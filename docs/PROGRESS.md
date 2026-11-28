@@ -1625,15 +1625,21 @@ attempt reverted them (item 49). After the spec, owns and acceptance were extend
 
 ### Found while running and publishing `g27`
 
-- [ ] **48. Cancelled git commands are killed with SIGKILL.** `internal/gitx` runs git through
+- [x] **48. Cancelled git commands are killed with SIGKILL.** `internal/gitx` runs git through
       `exec.CommandContext`, which SIGKILLs on cancel; git then leaves lock files
       (`index.lock`, `HEAD.lock`, ref locks) behind. Send SIGTERM (git removes its locks on
       signals) with a short `WaitDelay` before the hard kill, for every git mill runs.
-- [ ] **49. The verifier overrides operator findings.** Findings from `mill review changes`
+      Done in `g28` (`gitx-sigterm-cancel`, `cli-git-through-gitx`): `gitx.Command` sends
+      SIGTERM on cancel with a 2s `WaitDelay` before the hard kill.
+- [x] **49. The verifier overrides operator findings.** Findings from `mill review changes`
       reach the implementer, but the verifier judges the change against the original spec and
       calls the requested fixes out of scope, so the next attempt reverts them. Operator
       findings should become part of the task's scope for the verifier (and widen the owns
       check), or `review changes` should offer to extend the spec.
+      Done in `g28` (`prompt-scope-requests`, `pipeline-load-requests`,
+      `owns-exempt-request-files`): operator, merge-check and ci findings appear as "Requests
+      made after planning" for the implementer and the verifier on every later attempt, and
+      the files they name are exempt from the owns refusal.
 - [ ] **50. Probing CI before publishing is manual.** Twice a draft "do not merge" PR caught
       problems the local gate could not (Linux, races on slow runners). Consider a
       `mill review approve --goal --ci-probe` that pushes the combined branch, opens a draft PR
@@ -1681,4 +1687,41 @@ attempt reverted them (item 49). After the spec, owns and acceptance were extend
       `TestStartFailureBesideFlakyCommandTriagesOnlyTheCommandThatRan`), which started two paid
       fixers for nothing: reproduce them under load (`GOMAXPROCS=2`, CPU burners, `-count=20`)
       and record why each fails.
+- [ ] **56. A fixer run that changes nothing drops the task out of the approval queue.** In
+      `g29`, `keep`'s restack gates failed on flaky tests, the fixer ran on `tui-open-tmux`,
+      `recover-windows` and `readme-tmux` (changing no file), and the three went back to
+      "verified": approved but unpublished tasks had to be approved again by hand, and `keep`
+      did not say so. When the fixer leaves the tree unchanged (or the gate passes on a re-run),
+      keep the approval; when it changes code, say in `keep`'s output that the task needs a new
+      `review approve`.
+
+## Clean git cancellation and request scope: done (goal `g28` landed 2026-11-28, $2.49)
+
+Six tasks (PRs #238–#242, #244), planned at $3.46–$9.54; planning cost $0.44. Every git command
+mill runs goes through `gitx.Command`, which sends SIGTERM on cancel and kills hard after a 2s
+grace period, so a cancelled git removes its lock files. Findings from `mill review changes`,
+the merge check and the CI fixer stay in the task's scope: both the implementer and the verifier
+see them as "Requests made after planning" on every later attempt, and the files they name do
+not trigger the owns refusal. All tasks passed on the first attempt except the README (two).
+The CI probe before publishing was green on Linux, macOS and `flaky`.
+
+## tmux host: done (goal `g29` landed 2026-11-28, $7.86)
+
+Ten tasks (PRs #246–#248, #251–#254, #256–#258), planned at $4.27–$13.09; planning cost $0.61.
+The worker wrapper and file protocol moved out of the herdr host into a shared
+`internal/host/wrapper_unix.go`, used by both terminal hosts. The tmux host opens one detached
+window per worker and gate (`mill <task> a<n> implementer`), in the current session inside
+tmux or in a `mill-<repo>` session otherwise (with an attach hint), records its windows for
+crash recovery and closes them when the worker ends; `host.keep_failed` keeps a failed worker's
+window or tab open for a while. `--host tmux` / `host.kind = "tmux"` select it, and `auto` picks
+herdr inside herdr, tmux inside tmux, otherwise exec. `mill doctor` shows the tmux version and
+session; the TUI's `o` opens a tmux window. A real-tmux test runs on a private socket where tmux
+is installed (CI on Linux).
+
+Publishing took several rounds because of flaky tests under load: the combined check blamed a
+flaky failure on random pairs and held four tasks back (finding 52), restack gates failed on
+pipeline triage tests and started fixers that changed nothing (55), and those fixers dropped
+the tasks out of the approval queue (56). A CI probe had already shown all ten branches green on
+Linux and macOS. M7, the one-screen operator dashboard, is planned in `docs/MILESTONES.md` and
+UI4–UI8 (PR #249), to be built after M6.
 
