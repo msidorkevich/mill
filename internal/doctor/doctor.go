@@ -151,6 +151,11 @@ func Run(ctx context.Context, opts Options) Report {
 		add("sizes", Warn, "[sizes] is ignored because [models] is set: delete %s from %s", strings.Join(blocks, ", "), paths.Config)
 	}
 
+	// restack_gate = "ci" needs the status hook to read the review's checks.
+	if cfgOK && cfg.RestackGate == "ci" && !cfg.RestackGateCI() {
+		add("restack_gate", Warn, "restack_gate = \"ci\" but no status hook is configured: the keeper falls back to \"local\" and gates restacked tasks itself; set status = \"<command printing mill/status@1 JSON>\" in %s, or set restack_gate = \"local\"", paths.Config)
+	}
+
 	// database
 	if !initOK {
 		add("database", Skip, "needs mill init")
