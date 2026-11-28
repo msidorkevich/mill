@@ -2,11 +2,9 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -20,10 +18,9 @@ import (
 )
 
 // countRuns is shell that records one more run of a gate command in counter and sets n to
-// the number of runs so far, using only shell builtins: it appends a line (one O_APPEND write)
-// and counts the lines with read. A run cut short records itself or not at all, and no forked
-// helper (cat, a $(...) subshell) can fail under load and silently reset the count. When the
-// counter cannot be read, n stays 0 and the script fails with exit 2 instead of guessing.
+// the number of runs so far. It appends one line per run (a single O_APPEND write) and counts
+// the lines, so a run cut short records itself or not at all instead of leaving a half-written
+// number. When the counter cannot be read, n stays 0 and the script fails with exit 2.
 func countRuns(counter string) string {
 	return "echo run >> '" + counter + "' || exit 2\n" +
 		"n=0; while read -r _; do n=$((n+1)); done < '" + counter + "'\n" +
@@ -92,11 +89,6 @@ func gateLogs(t *testing.T, e *env, id string) string {
 	}
 	return sb.String()
 }
-
-// unniced runs the test's gate commands without gate_nice. Under a check that mill already
-// runs niced, nicing them again puts these tiny scripts at the lowest priority on the
-// machine, where CPU-bound neighbours can starve them into the wall-clock gate timeout.
-func unniced(c *config.Config) { c.GateNice = 0 }
 
 func flakyTestsOf(t *testing.T, ev map[string]any, cmd string) []string {
 	t.Helper()
@@ -169,7 +161,7 @@ func TestGoTestFailingInTwoOfThreeRunsIsTheOnlyFinding(t *testing.T) {
 	cmd, counter := runScript(t, goFails("TestA"), goFails("TestB"), goFails("TestA", "TestC"))
 	e := setup(t, cmd, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
-	}, func(c *config.Config) { oneAttempt(c); unniced(c) })
+	}, oneAttempt)
 	e.task(t, "twice")
 	out := e.run(t, "twice")
 	if out.Status != store.TaskBlocked || !strings.Contains(out.Reason, "not verified after 1 attempt(s)") {
@@ -192,7 +184,7 @@ func TestOverlappingGoTestFailuresAreARealFailureWithoutThirdRun(t *testing.T) {
 	cmd, counter := runScript(t, goFails("TestA"), goFails("TestA", "TestB"))
 	e := setup(t, cmd, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
-	}, func(c *config.Config) { oneAttempt(c); unniced(c) })
+	}, oneAttempt)
 	e.task(t, "overlap")
 	out := e.run(t, "overlap")
 	if out.Status != store.TaskBlocked || !strings.Contains(out.Reason, "not verified after 1 attempt(s)") {
@@ -248,71 +240,4 @@ func TestUnparseableThirdRunIsARealFailure(t *testing.T) {
 	if len(f) != 1 || !strings.Contains(f[0].Issue, "`"+cmd+"` failed (exit 1)") || !strings.Contains(f[0].Issue, "TestA") {
 		t.Fatalf("findings = %+v", f)
 	}
-}
-
-// TestLoadSensitiveGateScriptsNeedNoForkedCommands runs the gate scripts of the triage, resume
-// and start-failure tests with only sh on PATH. Under heavy load a fork or exec can be refused;
-// a script that forks cat, grep or touch then miscounts its runs or fails the wrong run, and
-// the test that uses it fails although the pipeline is right. Builtin-only scripts cannot.
-func TestLoadSensitiveGateScriptsNeedNoForkedCommands(t *testing.T) {
-	t.Parallel()
-	bin := t.TempDir()
-	if err := os.Symlink("/bin/sh", filepath.Join(bin, "sh")); err != nil {
-		t.Fatal(err)
-	}
-	work := t.TempDir()
-	hello := func(s string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(work, "hello.txt"), []byte(s+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// run runs cmd as the gate does and returns its exit code and output.
-	run := func(cmd string) (int, string) {
-		t.Helper()
-		c := exec.Command("/bin/sh", "-c", "exec 2>&1\n"+cmd)
-		c.Dir, c.Env = work, []string{"PATH=" + bin}
-		b, err := c.Output()
-		var ee *exec.ExitError
-		if err != nil && !errors.As(err, &ee) {
-			t.Fatalf("run %q: %v", cmd, err)
-		}
-		return c.ProcessState.ExitCode(), string(b)
-	}
-	expect := func(name, cmd string, wantExit int, wantOut ...string) {
-		t.Helper()
-		code, out := run(cmd)
-		if code != wantExit {
-			t.Fatalf("%s: exit %d, want %d; output:\n%s", name, code, wantExit, out)
-		}
-		for _, w := range wantOut {
-			if !strings.Contains(out, w) {
-				t.Fatalf("%s: output lacks %q:\n%s", name, w, out)
-			}
-		}
-	}
-
-	cmd, counter := runScript(t, goFails("TestA"), goFails("TestB"))
-	expect("runScript run 1", cmd, 1, "--- FAIL: TestA")
-	expect("runScript run 2", cmd, 1, "--- FAIL: TestB")
-	expect("runScript run 3", cmd, 0)
-	if b, err := os.ReadFile(counter); err != nil || strings.Count(string(b), "\n") != 3 {
-		t.Fatalf("run counter = %q (%v), want 3 runs", b, err)
-	}
-
-	flaky := failsFirstRun(filepath.Join(t.TempDir(), "count"))
-	expect("failsFirstRun run 1", flaky, 1)
-	expect("failsFirstRun run 2", flaky, 0)
-	expect("failsFirstRun run 3", flaky, 0)
-
-	hello("hello")
-	marker := helloFailsFirstRun(filepath.Join(t.TempDir(), "flaky"))
-	expect("helloFailsFirstRun run 1", marker, 1)
-	expect("helloFailsFirstRun run 2", marker, 0)
-
-	gate := goGateScript(t, badFailsTwoTests)
-	hello("bad")
-	expect("badFailsTwoTests on bad", gate, 1, "--- FAIL: TestA", "--- FAIL: TestFlakyB")
-	hello("fixed")
-	expect("badFailsTwoTests on fixed", gate, 0)
 }

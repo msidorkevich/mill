@@ -124,7 +124,7 @@ func TestStartFailureBesideFlakyCommandTriagesOnlyTheCommandThatRan(t *testing.T
 	flaky := failsFirstRun(filepath.Join(t.TempDir(), "count"))
 	e := setup(t, flaky, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
-	}, func(c *config.Config) { c.GateRerun, c.GateCheckBase, c.MaxAttempts = true, true, 1; unniced(c) })
+	}, func(c *config.Config) { c.GateRerun, c.GateCheckBase, c.MaxAttempts = true, true, 1 })
 	h := &unstartableHost{name: "exec", marker: "UNSTARTABLE"}
 	e.p.Host = h
 	e.task(t, "mixed", "echo UNSTARTABLE")

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -48,8 +47,7 @@ func testsOf(t *testing.T, ev map[string]any, cmd string) (head, base, headOnly 
 }
 
 // badFailsTwoTests is a gate script that passes when hello.txt says fixed and fails TestA and
-// TestFlakyB when it says bad. Shell builtins only: a forked grep that fails under load
-// (fork or exec refused) would change what fails.
+// TestFlakyB when it says bad.
 var badFailsTwoTests = "l=; read -r l 2>/dev/null < hello.txt\n" +
 	"[ \"$l\" = fixed ] && exit 0\n" +
 	"[ \"$l\" = bad ] && " + fail("TestA") + fail("TestFlakyB") + goFailFooter
@@ -60,7 +58,7 @@ func TestGoTestFailingOnlyOnHeadIsCausedByTask(t *testing.T) {
 	e := setup(t, cmd, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "bad\n"}), impl(map[string]string{"hello.txt": "fixed\n"})},
 		runner.RoleVerifier:    {verdict("pass")},
-	}, func(c *config.Config) { checkBase(c); unniced(c) })
+	}, checkBase)
 	e.task(t, "headonly")
 	out := e.run(t, "headonly")
 	if out.Status != store.TaskVerified || out.Attempts != 2 {
