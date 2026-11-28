@@ -36,9 +36,10 @@ func fakeTmux(t *testing.T) (tm *Tmux, log, dir string) {
 	dir = t.TempDir()
 	log = filepath.Join(dir, "tmux.log")
 	windows, sessions := shQuote(filepath.Join(dir, "windows")), shQuote(filepath.Join(dir, "sessions"))
-	// remover drops window id $2 from the list in file $1.
+	// remover drops window id $2 from the list in file $1; a window no longer listed (closed
+	// before its command ended) leaves the file untouched, so nothing writes late.
 	remover := filepath.Join(dir, "remove-window")
-	testenv.WriteExecutable(t, remover, []byte("#!/bin/sh\nt=$(mktemp \"$1.XXXXXX\") || exit 1\ngrep -vx -- \"$2\" \"$1\" > \"$t\"\nmv \"$t\" \"$1\"\n"))
+	testenv.WriteExecutable(t, remover, []byte("#!/bin/sh\ngrep -qx -- \"$2\" \"$1\" 2>/dev/null || exit 0\nt=$(mktemp \"$1.XXXXXX\") || exit 1\ngrep -vx -- \"$2\" \"$1\" > \"$t\"\nmv \"$t\" \"$1\"\n"))
 	script := "#!/bin/sh\n" +
 		"echo \"$*\" >> " + shQuote(log) + "\n" +
 		"if [ \"$1\" = -L ]; then shift 2; fi\n" +
@@ -369,7 +370,8 @@ func TestCloseTmuxWindowClosesOrReportsGone(t *testing.T) {
 func TestTmuxWaitReportsClosedWindow(t *testing.T) {
 	t.Parallel()
 	tm, _, fake := fakeTmux(t)
-	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: t.TempDir()})
+	logs := t.TempDir()
+	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +383,7 @@ func TestTmuxWaitReportsClosedWindow(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "tmux window @1") || !ex.Signaled {
 		t.Fatalf("Wait = %+v, %v, want a lost attempt naming the window", ex, err)
 	}
+	assertNoLateWrites(t, fake, logs)
 }
 
 func TestTmuxNameAndDefaults(t *testing.T) {

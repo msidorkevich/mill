@@ -17,6 +17,12 @@ import (
 // stuckHerdr is a herdr host whose fake binary creates tabs and accepts `pane run` but never
 // runs the wrapper, so the wrapper never writes its pid. Every call is logged to the
 // returned file, one per line.
+//
+// The pid never comes, so waiting longer for it proves nothing: the host gives up after
+// a few millisecond polls. Every start on this host shares the gate command's deadline
+// (opts' Timeout) with the fallback; a start timeout of seconds, waited twice, let a
+// loaded machine run past that deadline, and the gate then rightly reported the herdr
+// error instead of falling back. The deadline is not what these tests cover.
 func stuckHerdr(t *testing.T) (*host.Herdr, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,7 +34,7 @@ func stuckHerdr(t *testing.T) (*host.Herdr, string) {
 		"esac\nexit 0\n"
 	bin := filepath.Join(dir, "herdr")
 	testenv.WriteExecutable(t, bin, []byte(script))
-	return &host.Herdr{Bin: bin, Poll: time.Millisecond, StartTimeout: 2 * time.Second, Grace: 100 * time.Millisecond}, log
+	return &host.Herdr{Bin: bin, Poll: time.Millisecond, StartTimeout: 20 * time.Millisecond, Grace: 100 * time.Millisecond}, log
 }
 
 func countCalls(t *testing.T, log, prefix string) int {
