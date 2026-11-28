@@ -72,7 +72,10 @@ func setup(t *testing.T, checkCmd string, script runner.Script, tweak func(*conf
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
-	cfg.GateTimeout = config.Duration{Duration: 10 * time.Second}
+	// Far above any test gate even on a heavily loaded machine: with a short timeout the tiny
+	// gate scripts time out under load and triage and resume misbehave. Tests that exercise
+	// the gate timeout set their own short one.
+	cfg.GateTimeout = config.Duration{Duration: 2 * time.Minute}
 	cfg.Budget.Task = budget.Limits{} // unlimited unless a test sets it
 	// Most test gates check for the task's own output, which the starting point cannot pass;
 	// the gate triage tests turn the base check on.

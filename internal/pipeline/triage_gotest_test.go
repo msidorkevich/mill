@@ -46,10 +46,15 @@ func testsOf(t *testing.T, ev map[string]any, cmd string) (head, base, headOnly 
 	return strs("head"), strs("base"), strs("head_only")
 }
 
+// badFailsTwoTests is a gate script that passes when hello.txt says fixed and fails TestA and
+// TestFlakyB when it says bad.
+var badFailsTwoTests = "l=; read -r l 2>/dev/null < hello.txt\n" +
+	"[ \"$l\" = fixed ] && exit 0\n" +
+	"[ \"$l\" = bad ] && " + fail("TestA") + fail("TestFlakyB") + goFailFooter
+
 func TestGoTestFailingOnlyOnHeadIsCausedByTask(t *testing.T) {
 	t.Parallel()
-	cmd := goGateScript(t, "grep -q fixed hello.txt 2>/dev/null && exit 0\n"+
-		"grep -q bad hello.txt 2>/dev/null && "+fail("TestA")+fail("TestFlakyB")+goFailFooter)
+	cmd := goGateScript(t, badFailsTwoTests)
 	e := setup(t, cmd, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "bad\n"}), impl(map[string]string{"hello.txt": "fixed\n"})},
 		runner.RoleVerifier:    {verdict("pass")},
@@ -57,7 +62,7 @@ func TestGoTestFailingOnlyOnHeadIsCausedByTask(t *testing.T) {
 	e.task(t, "headonly")
 	out := e.run(t, "headonly")
 	if out.Status != store.TaskVerified || out.Attempts != 2 {
-		t.Fatalf("outcome = %+v\n%s", out, e.out)
+		t.Fatalf("outcome = %+v\n%s%s", out, e.out, gateLogs(t, e, "headonly"))
 	}
 	ip := prompts(e.fake, runner.RoleImplementer)
 	if len(ip) != 2 {
@@ -76,7 +81,7 @@ func TestGoTestFailingOnlyOnHeadIsCausedByTask(t *testing.T) {
 	}
 	evs := e.events(t, "headonly", "gate-base-compared")
 	if len(evs) != 1 || evs[0]["attempt"] != float64(1) || evs[0]["start"] == "" {
-		t.Fatalf("gate-base-compared events = %v", evs)
+		t.Fatalf("gate-base-compared events = %v\n%s", evs, gateLogs(t, e, "headonly"))
 	}
 	head, base, headOnly := testsOf(t, evs[0], cmd)
 	if !slices.Equal(head, []string{"TestA", "TestFlakyB"}) || !slices.Equal(base, []string{"TestFlakyB"}) ||
