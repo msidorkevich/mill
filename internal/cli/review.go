@@ -628,6 +628,11 @@ func runReviewApprove(ctx context.Context, env Env, args []string) int {
 	}
 	for _, id := range ids {
 		if err := approveClaimed(ctx, env, s, publish.Options{Store: s, Cfg: cfg, Paths: paths, TaskID: id, Out: env.Stdout, GateSlotPoll: approveGateSlotPoll}); err != nil {
+			// Approving a whole goal has nothing to do for such a task; naming it is refused.
+			if sha, ok := publish.AlreadyPublished(err); ok && *goalID != "" {
+				fmt.Fprintf(env.Stdout, "%s: already published at %s; skipped\n", id, short(sha))
+				continue
+			}
 			fmt.Fprintf(env.Stderr, "mill review approve: %v\n", err)
 			code = ExitError
 		}
