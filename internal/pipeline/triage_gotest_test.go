@@ -47,12 +47,16 @@ func testsOf(t *testing.T, ev map[string]any, cmd string) (head, base, headOnly 
 	return strs("head"), strs("base"), strs("head_only")
 }
 
+// badFailsTwoTests is a gate script that passes when hello.txt says fixed and fails TestA and
+// TestFlakyB when it says bad. Shell builtins only: a forked grep that fails under load
+// (fork or exec refused) would change what fails.
+var badFailsTwoTests = "l=; read -r l 2>/dev/null < hello.txt\n" +
+	"[ \"$l\" = fixed ] && exit 0\n" +
+	"[ \"$l\" = bad ] && " + fail("TestA") + fail("TestFlakyB") + goFailFooter
+
 func TestGoTestFailingOnlyOnHeadIsCausedByTask(t *testing.T) {
 	t.Parallel()
-	// Shell builtins only: a forked grep failing under load would change what fails.
-	cmd := goGateScript(t, "l=; read -r l 2>/dev/null < hello.txt\n"+
-		"[ \"$l\" = fixed ] && exit 0\n"+
-		"[ \"$l\" = bad ] && "+fail("TestA")+fail("TestFlakyB")+goFailFooter)
+	cmd := goGateScript(t, badFailsTwoTests)
 	e := setup(t, cmd, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "bad\n"}), impl(map[string]string{"hello.txt": "fixed\n"})},
 		runner.RoleVerifier:    {verdict("pass")},
