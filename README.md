@@ -603,12 +603,14 @@ whose attempt is older than the task's latest one (for example after the resolve
 the code). Restacks keep the approval: a rebase that replays the same commits onto a moved base
 is still the approved change.
 
-**When the fixer keeps an approval.** The fixer `mill keep` runs (for a red restacked gate or a
-failing CI check with `ci_fix`) can change the approved task. If it changes no file and the gate
-passes on its re-run, the approval stands and mill logs that. If it changes files, the approval is
-cleared with the reason "review it again", the task is listed under **Needs approval** in the
-`mill keep` summary (and `keeper.needs_approval` in `--json`), and the task is not published until
-you approve it again with `mill review approve <id>`.
+**When the fixer keeps an approval.** This applies only to a task that is approved but not yet
+published, when `mill keep` runs the fixer because its restacked gate turned red. If the fixer
+changes no file and the gate passes on its re-run, the approval stands and mill logs that. If it
+changes files, the approval is cleared with the reason "review it again", the task is listed under
+**Needs approval** in the `mill keep` summary (and `keeper.needs_approval` in `--json`), and the
+task is not published until you approve it again with `mill review approve <id>`. A fix to an
+already published task, after a red restacked gate or a failing CI check (`ci_fix`), is
+re-published without a new approval.
 
 `mill review approve --goal g1` first runs the combined check over the verified branches it would
 publish (the same check as `mill keep`, see below). Pairs that clash are held back and not
@@ -933,7 +935,9 @@ get it verified: <reason>`. Fix the cause, then unblock the task as for any bloc
 does nothing without a status hook.
 
 **Restack gate (`restack_gate`).** `restack_gate` in `.mill/config.toml` says what gates a published
-task that `mill keep` or `mill sync` restacked onto a moved base:
+task that `mill keep` restacked onto a moved base. Only the keeper's own restack step defers to
+CI. Restacks done by sync still gate locally, whatever the value: those of `mill sync` and of the
+sync that starts each `mill keep` pass (for example children of a landed parent).
 
 ```toml
 restack_gate = "local"   # "local" (default) or "ci"
@@ -969,7 +973,8 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
 - **Reuses recorded resolutions (rerere).** Conflicts that were resolved before are replayed.
 - **Asks the resolver agent** for the conflicts rerere does not know.
 - **Fixes red gates.** When a restacked branch's gate turns red, the fixer agent runs. With
-  `restack_gate = "ci"` the restacked child is gated by CI instead (see Restack gate below).
+  `restack_gate = "ci"`, published tasks that the keeper's own restack step moved are checked by
+  CI instead (see Restack gate above).
 - **Re-publishes** published tasks whose branch changed, so `review/*` follows.
 - **Publishes the approval queue** last, dependencies first: each approved task is published as
   `mill review approve` would. One still refused only because of a dependency stays queued and
@@ -983,7 +988,7 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
 The summary lists Landed, Rebased, Resolved by rerere, Resolved by agent, Fixed, Republished,
 Published from queue, Waiting (with the reason), Needs approval (approved tasks whose fixer changed
 files, see Reviewing above), Blocked (with the reason; inspect with `mill task show <id>`) and
-Combined check, or prints `Nothing to do.`.
+Combined check, or prints `Nothing to do.`. A pass that completes exits 0, even with blocked tasks.
 
 **Combined check: one re-run before bisecting.** A combined gate run that fails is re-run once
 before its failure counts, and before mill bisects a red merge order for the culprit. The re-run
@@ -991,7 +996,7 @@ covers only the failing commands: for a Go test command it runs just the tests t
 (`go test -run`), and a command whose failures cannot be read is re-run whole. If the re-run passes,
 the failure is not a clash: mill records a `combined-flaky` event that names the commands and tests
 that failed once, reports them, and does not hold the branches back. If the re-run still fails, or
-cannot decide, the failure counts as before. A pass that completes exits 0, even with blocked tasks.
+cannot decide, the failure counts as before.
 
 Flags:
 
