@@ -296,6 +296,61 @@ func TestCleanOnLandDefaultsToAllAndIsValidated(t *testing.T) {
 	}
 }
 
+func TestRestackGateDefaultsToLocalAndIsValidated(t *testing.T) {
+	t.Parallel()
+	if got := Default().RestackGate; got != "local" {
+		t.Errorf("default restack_gate = %q, want local", got)
+	}
+	cfg, err := Parse("")
+	if err != nil || cfg.RestackGate != "local" {
+		t.Errorf("empty file: restack_gate %q, err %v; want local", cfg.RestackGate, err)
+	}
+	for _, v := range []string{"local", "ci"} {
+		cfg, err := Parse(`restack_gate = "` + v + `"`)
+		if err != nil || cfg.RestackGate != v {
+			t.Errorf("restack_gate = %q: cfg %q, err %v", v, cfg.RestackGate, err)
+		}
+	}
+	_, err = Parse(`restack_gate = "remote"`)
+	if err == nil {
+		t.Fatal("restack_gate = \"remote\" accepted, want an error")
+	}
+	for _, want := range []string{"restack_gate", "local", "ci", "remote"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+}
+
+func TestRestackGateCIRequiresCIAndStatusHook(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"", false},
+		{`restack_gate = "local"`, false},
+		{"restack_gate = \"local\"\nstatus = \"./status.sh\"", false},
+		{`restack_gate = "ci"`, false},
+		{"restack_gate = \"ci\"\nstatus = \"./status.sh\"", true},
+	} {
+		cfg, err := Parse(tc.text)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.text, err)
+		}
+		if got := cfg.RestackGateCI(); got != tc.want {
+			t.Errorf("Parse(%q).RestackGateCI() = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestDefaultTOMLDocumentsRestackGate(t *testing.T) {
+	t.Parallel()
+	if !strings.Contains(DefaultTOML, `# restack_gate = "local"`) {
+		t.Errorf("DefaultTOML does not document restack_gate")
+	}
+}
+
 func TestModelsDefaultMapping(t *testing.T) {
 	t.Parallel()
 	cfg := Default()
