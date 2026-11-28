@@ -150,7 +150,7 @@ mill review show g1/a           # spec, acceptance, last verdict and gate, attem
 mill review changes g1/a -m "text"   # operator comments (blank line = one finding) for the next attempt; task goes pending (or --file)
 mill review reject g1/a -m "why"     # block the task; its non-landed descendants go on hold
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
-mill review approve --goal g1 [--no-combined]   # approve every verified task, parents first; children of unpublished parents are queued; already published tasks are skipped with a note
+mill review approve --goal g1 [--no-combined]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
@@ -598,7 +598,7 @@ a queued task with status `approved` and what it waits for (WAITING FOR, `waitin
 publishes queued tasks whose dependencies now allow it. An approval covers the code it was given
 for, so it is cleared when the task changes: `mill review changes`, `mill review reject`, a task
 put back to pending (`--retry-blocked`, crash recovery) or a new implementer or fixer attempt
-(including the fixer `mill keep` runs after a red gate). `mill keep` also clears an approval
+(except a `mill keep` fixer that changed no file, see below). `mill keep` also clears an approval
 whose attempt is older than the task's latest one (for example after the resolver agent changed
 the code). Restacks keep the approval: a rebase that replays the same commits onto a moved base
 is still the approved change.
@@ -617,9 +617,9 @@ publish (the same check as `mill keep`, see below). Pairs that clash are held ba
 published: mill names each pair and its failed commands, and the rest are published. `--no-combined`
 skips the check and publishes as before.
 
-With `--goal`, a task that is already published is not an error: mill prints
-`<id>: already published at <sha8>; skipped`, approves the rest, and exits 0. Naming such a task
-by id still fails.
+With `--goal`, a task that is already published with no new changes is not an error: mill prints
+`<id>: already published at <sha8>; skipped`, approves the rest, and exits 0. A published task
+with new changes is re-published as usual. Naming an unchanged published task by id still fails.
 
 The recommended loop for a stack: `mill review approve --goal g1` publishes what it can and
 queues the rest, then `mill keep --watch` publishes each queued child as soon as you merge its
