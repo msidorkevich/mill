@@ -121,10 +121,10 @@ func TestStartFailureIsNeverFlakyRerunOrBaseChecked(t *testing.T) {
 
 func TestStartFailureBesideFlakyCommandTriagesOnlyTheCommandThatRan(t *testing.T) {
 	t.Parallel()
-	flaky := flakyCmd(filepath.Join(t.TempDir(), "count"))
+	flaky := failsFirstRun(filepath.Join(t.TempDir(), "count"))
 	e := setup(t, flaky, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
-	}, func(c *config.Config) { c.GateRerun, c.GateCheckBase, c.MaxAttempts = true, true, 1 })
+	}, func(c *config.Config) { c.GateRerun, c.GateCheckBase, c.MaxAttempts = true, true, 1; unniced(c) })
 	h := &unstartableHost{name: "exec", marker: "UNSTARTABLE"}
 	e.p.Host = h
 	e.task(t, "mixed", "echo UNSTARTABLE")
@@ -137,7 +137,7 @@ func TestStartFailureBesideFlakyCommandTriagesOnlyTheCommandThatRan(t *testing.T
 	}
 	evs := e.events(t, "mixed", "gate-flaky")
 	if len(evs) != 1 {
-		t.Fatalf("gate-flaky events = %v", evs)
+		t.Fatalf("gate-flaky events = %v\n%s%s", evs, e.out, gateLogs(t, e, "mixed"))
 	}
 	if cmds, _ := evs[0]["commands"].([]any); len(cmds) != 1 || cmds[0] != flaky {
 		t.Fatalf("gate-flaky commands = %v, want only the command that ran", evs[0]["commands"])
@@ -148,6 +148,12 @@ func TestStartFailureBesideFlakyCommandTriagesOnlyTheCommandThatRan(t *testing.T
 	if _, err := os.Stat(filepath.Join(e.p.Paths.Runs, "mixed", "a1", "base")); !os.IsNotExist(err) {
 		t.Fatalf("base check ran (err %v)", err)
 	}
+}
+
+// failsFirstRun is a gate command that fails on its first run and passes on every later
+// one, counting its runs with shell builtins only (countRuns).
+func failsFirstRun(counter string) string {
+	return countRuns(counter) + `[ "$n" -ge 2 ]`
 }
 
 func jsonString(t *testing.T, v any) string {
