@@ -31,9 +31,6 @@ import (
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
-// ExitNotVerified means the task ran but ended blocked or failed.
-const ExitNotVerified = 4
-
 func runTask(ctx context.Context, env Env, args []string) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		w := env.Stderr

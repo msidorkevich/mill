@@ -30,6 +30,7 @@ const (
 	ExitError       = 1 // the command failed
 	ExitUsage       = 2 // bad command line
 	ExitCheckFailed = 3 // a check reported failure (doctor)
+	ExitNotVerified = 4 // the task ran but ended blocked or failed
 )
 
 // Env is what a command needs from the outside world. Tests pass their own.
