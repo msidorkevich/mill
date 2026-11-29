@@ -1,0 +1,226 @@
+// Package claimwork holds the helpers sync and the keeper share to change one claimed task at a
+// time: claiming it (WithClaim), recording what is being done on the claim (Activity),
+// blocking it, holding its worktree (LockWorktree) and checking that worktree before a
+// restack (Preflight).
+//
+// It lives in its own package because the keeper imports the syncer. Each caller keeps its own
+// result type: a Worker reports busy and blocked tasks through callbacks.
+package claimwork
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// Background is the pipelined step of the task being worked on (syncer.Step): work it defers
+// goes on in the background once the claimed part succeeds, holding the claim.
+type Background interface {
+	// Pending reports whether work was deferred and has not started.
+	Pending() bool
+	// Start runs the deferred work in the background; it calls release when done.
+	Start(ctx context.Context, release func() error)
+	// Drop discards the deferred work.
+	Drop()
+}
+
+// Worker holds what the helpers need. The zero value of the optional fields is safe.
+type Worker struct {
+	Store   *store.Store
+	Claimer store.Claimer
+	Out     io.Writer // one progress line per action; nil discards
+
+	// Used for the publish options (PublishOptions).
+	Cfg              config.Config
+	Paths            project.Paths
+	Host             host.Host
+	MaxParallelGates int
+	GateSlotPoll     time.Duration
+
+	// Who prefixes the reasons Preflight blocks a task with, e.g. "sync".
+	Who string
+	// Verb is what Preflight says the worktree cannot be, e.g. "restacked".
+	Verb string
+
+	// OnBusy is called for a task WithClaim leaves unchanged because it is busy.
+	OnBusy func(id, doing string)
+	// OnBlocked is called for a task Block or BlockRestack blocked.
+	OnBlocked func(id, reason string)
+	// Step is the pipelined step of the task; nil runs everything inline.
+	Step Background
+}
+
+// PublishOptions are the publish options for task id.
+func (w *Worker) PublishOptions(id string) publish.Options {
+	return publish.Options{Store: w.Store, Cfg: w.Cfg, Paths: w.Paths, Host: w.Host, TaskID: id, Out: w.Out,
+		MaxParallelGates: w.MaxParallelGates, GateSlotPoll: w.GateSlotPoll}
+}
+
+// Logf writes one progress line to Out.
+func (w *Worker) Logf(format string, a ...any) {
+	if w.Out != nil {
+		fmt.Fprintf(w.Out, format+"\n", a...)
+	}
+}
+
+// WithClaim claims task id, runs fn and releases the claim, also when fn fails. fn runs only
+// when the task still has status once claimed. A busy task is reported to OnBusy and fn does
+// not run. When fn succeeded and deferred work on Step, that work keeps the claim and
+// releases it when done.
+func (w *Worker) WithClaim(ctx context.Context, id, status string, fn func() error) error {
+	err := w.Store.ClaimTasks(ctx, w.Claimer, []string{id})
+	var busy *store.BusyError
+	if errors.As(err, &busy) {
+		if w.OnBusy != nil {
+			w.OnBusy(id, busy.Doing)
+		}
+		w.Logf("%s: busy (%s); left unchanged", id, busy.Doing)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ferr := func() error {
+		t, err := w.Store.GetTask(ctx, id)
+		if err != nil || t.Status != status {
+			return err // changed since it was read: leave it to the next pass
+		}
+		return fn()
+	}()
+	release := func() error { return w.Store.ReleaseClaims(context.WithoutCancel(ctx), w.Claimer, []string{id}) }
+	if w.Step != nil && w.Step.Pending() {
+		if ferr == nil {
+			// The gate and publish go on in the background; they keep the claim.
+			w.Step.Start(ctx, release)
+			return nil
+		}
+		w.Step.Drop()
+	}
+	if rerr := release(); rerr != nil {
+		return errors.Join(ferr, rerr)
+	}
+	return ferr
+}
+
+// Activity records step as what is being done with the claimed task id, as
+// "<command>: <step>" (the claimer's command). Without a Claimer (work run under its caller's
+// claim) it records nothing.
+func (w *Worker) Activity(ctx context.Context, id, step string) error {
+	if w.Claimer.Owner == "" {
+		return nil
+	}
+	if err := w.Store.SetClaimActivity(ctx, w.Claimer, id, w.Claimer.Command+": "+step); err != nil {
+		return fmt.Errorf("%s: record step %q on its claim: %w", id, step, err)
+	}
+	return nil
+}
+
+// RestackBlocked reports whether t is blocked because a restack of its branch conflicted.
+func RestackBlocked(t store.Task) bool {
+	return t.Status == store.TaskBlocked && t.RestackBlockedFrom != ""
+}
+
+// Block blocks task id with reason.
+func (w *Worker) Block(ctx context.Context, id, reason string) error {
+	if err := w.Store.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
+		return fmt.Errorf("block %s (%s): %w", id, reason, err)
+	}
+	w.blocked(id, reason)
+	return nil
+}
+
+// BlockRestack blocks t because its restack could not be done, recording the status it had
+// (or had before an earlier restack blocked it) so that a later sync retries the restack.
+func (w *Worker) BlockRestack(ctx context.Context, t store.Task, reason string) error {
+	from := t.Status
+	if RestackBlocked(t) {
+		from = t.RestackBlockedFrom
+	}
+	if err := w.Store.BlockRestack(ctx, t.ID, from, reason); err != nil {
+		return fmt.Errorf("block %s (%s): %w", t.ID, reason, err)
+	}
+	w.blocked(t.ID, reason)
+	return nil
+}
+
+func (w *Worker) blocked(id, reason string) {
+	if w.OnBlocked != nil {
+		w.OnBlocked(id, reason)
+	}
+	w.Logf("%s: blocked: %s", id, reason)
+}
+
+// blockPreflight blocks t because its worktree cannot be restacked. A task already blocked by
+// a restack stays a restack block, so later syncs keep retrying it.
+func (w *Worker) blockPreflight(ctx context.Context, t store.Task, reason string) error {
+	if RestackBlocked(t) {
+		return w.BlockRestack(ctx, t, reason)
+	}
+	return w.Block(ctx, t.ID, reason)
+}
+
+// LockWorktree holds the task worktree wt exclusively (gitx.LockWorktree) while body runs with
+// a context that holds it; nested calls made with that context re-enter the lock. A wt that is
+// not a checkout of branch cannot be locked: body runs unlocked, so that Preflight reports it.
+// When locking fails because ctx is done, the context error is returned and body does not run.
+func LockWorktree(ctx context.Context, wt, branch string, body func(ctx context.Context) error) error {
+	lctx, unlock, err := gitx.LockWorktree(ctx, wt)
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			if errors.Is(err, cerr) {
+				return err
+			}
+			return fmt.Errorf("%w (%v)", cerr, err)
+		}
+		if gitx.IsWorktreeOn(ctx, wt, branch) {
+			return err
+		}
+		return body(ctx)
+	}
+	defer unlock()
+	return body(lctx)
+}
+
+// Preflight checks the task's worktree can be restacked onto onto: it has a starting point,
+// is a clean checkout of the branch at the recorded head. A failed check blocks the task
+// (a task blocked by an earlier restack stays a restack block) and returns ok false.
+func (w *Worker) Preflight(ctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
+	if br.StartSHA == "" && br.BaseSHA == "" {
+		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: no recorded starting point, so its own commits cannot be told apart; rebase it by hand", w.Who))
+	}
+	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
+		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: worktree %s is not a checkout of %s, so it cannot be %s onto %s; restore it", w.Who, br.Worktree, br.Name, w.Verb, onto))
+	}
+	dirty, err := gitx.HasChanges(ctx, br.Worktree)
+	if err != nil {
+		return false, err
+	}
+	if dirty {
+		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: worktree %s has uncommitted changes, so it cannot be %s onto %s; commit or discard them", w.Who, br.Worktree, w.Verb, onto))
+	}
+	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
+	if err != nil {
+		return false, err
+	}
+	if head != br.HeadSHA {
+		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: branch %s is at %s but mill recorded head %s; it was not %s", w.Who, br.Name, Short(head), Short(br.HeadSHA), w.Verb))
+	}
+	return true, nil
+}
+
+// Short abbreviates a commit SHA to 8 characters.
+func Short(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}
