@@ -83,9 +83,13 @@ type Config struct {
 	// StatusInterval is how often the status hook runs for a published task.
 	StatusInterval Duration `toml:"status_interval"`
 	// CIFix lets mill act on failing review checks reported by the status hook.
-	CIFix  bool         `toml:"ci_fix"`
-	Runner RunnerConfig `toml:"runner"`
-	Host   HostConfig   `toml:"host"`
+	CIFix bool `toml:"ci_fix"`
+	// RestackGate says what gates a restacked task before it is pushed: "local" (mill runs
+	// the gate) or "ci" (the review's checks, read through the status hook). "ci" without a
+	// status hook falls back to "local"; see RestackGateCI.
+	RestackGate string       `toml:"restack_gate"`
+	Runner      RunnerConfig `toml:"runner"`
+	Host        HostConfig   `toml:"host"`
 	// Sizes is the legacy size -> model mapping, used only when the file has no [models].
 	Sizes map[string]Size `toml:"sizes"`
 	// Models maps a task's size and complexity to a model: size -> complexity -> model.
@@ -173,6 +177,7 @@ var (
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
 	ChildrenOnModes  = []string{"verified", "published"}
 	CleanOnLandModes = []string{"all", "local", "off"}
+	RestackGateModes = []string{"local", "ci"}
 	SizeNames        = []string{"S", "M", "L"}
 	Complexities     = []string{"low", "medium", "high"}
 )
@@ -199,6 +204,7 @@ func Default() Config {
 		EnvAllow:             []string{},
 		HookTimeout:          Duration{60 * time.Second},
 		StatusInterval:       Duration{2 * time.Minute},
+		RestackGate:          "local",
 		Runner: RunnerConfig{
 			Kind:           "claude",
 			ClaudeBin:      "claude",
@@ -268,6 +274,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # status = ""             # shell command run with "sh -c" that prints a published task's mill/status@1 JSON; empty = no status hook
 # status_interval = "2m"  # how often the status hook runs
 # ci_fix = false          # act on failing checks the status hook reports
+# restack_gate = "local"  # what gates a restacked task: "local" (mill runs the gate) or "ci" (the review's checks via the status hook; without a status hook, falls back to "local")
 
 # Model families from cheapest to strongest. A model belongs to the first tier whose name it
 # contains ("claude-opus-5-5" is opus); retries and verifiers move up this list.
@@ -430,6 +437,9 @@ func (c Config) Validate() error {
 	if !oneOf(c.CleanOnLand, CleanOnLandModes) {
 		add("clean_on_land must be one of %v, got %q", CleanOnLandModes, c.CleanOnLand)
 	}
+	if !oneOf(c.RestackGate, RestackGateModes) {
+		add("restack_gate must be one of %v, got %q", RestackGateModes, c.RestackGate)
+	}
 	if !oneOf(c.OwnsPolicy, OwnsPolicies) {
 		add("owns_policy must be one of %v, got %q", OwnsPolicies, c.OwnsPolicy)
 	}
@@ -544,6 +554,12 @@ func (c Config) Validate() error {
 		check("size."+name+".attempt", sb.Attempt)
 	}
 	return errors.Join(errs...)
+}
+
+// RestackGateCI reports whether restacked tasks are gated by the review's checks: true only
+// when restack_gate is "ci" and a status hook is configured to read them.
+func (c Config) RestackGateCI() bool {
+	return c.RestackGate == "ci" && strings.TrimSpace(c.Status) != ""
 }
 
 // AttemptBudget returns the per-attempt limits for a task of the given size: the default
