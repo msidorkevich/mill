@@ -174,3 +174,24 @@ func TestMigrationAddsMinimumReaderRecordToExistingDatabase(t *testing.T) {
 			version, minReader, LatestVersion, minReaderVersion(migrations[:LatestVersion]))
 	}
 }
+
+func TestMigrationAddsGateSlotHolderColumnsWithoutRaisingMinimumReader(t *testing.T) {
+	t.Parallel()
+	if len(migrations) < 15 || !migrations[14].Additive {
+		t.Fatalf("migration 15 missing or not additive")
+	}
+	s := newStore(t)
+	for _, col := range []string{"executable", "command"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('gate_slots') WHERE name = ?`, col).Scan(&n); err != nil {
+			t.Fatalf("read gate_slots columns: %v", err)
+		}
+		if n != 1 {
+			t.Errorf("gate_slots column %q missing after Open", col)
+		}
+	}
+	_, minReader := readMinReader(t, s)
+	if want := minReaderVersion(migrations[:14]); minReader != want {
+		t.Fatalf("min_reader = %d after migration 15, want %d (unchanged)", minReader, want)
+	}
+}
