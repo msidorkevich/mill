@@ -218,3 +218,30 @@ func TestFakeScriptFileTransientStep(t *testing.T) {
 		t.Fatalf("Run = %+v, %v; want transient", res, err)
 	}
 }
+
+func TestFakeAuthErrorStepReportsUsageAndEndsWithStatusAuth(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "script.json")
+	script := `{"implementer":[{"auth_error":"Failed to authenticate","usage":[{"input_tokens":7,"cost_usd":0.1}]}]}`
+	if err := os.WriteFile(path, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := LoadFakeScript(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen budget.Usage
+	res, err := NewFake(fs).Run(context.Background(), Request{
+		Role:    RoleImplementer,
+		OnUsage: func(d budget.Usage) { seen = seen.Add(d) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != StatusAuth || res.Error != "Failed to authenticate" {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.Usage == (budget.Usage{}) || res.Usage != seen {
+		t.Fatalf("usage = %+v, reported %+v", res.Usage, seen)
+	}
+}

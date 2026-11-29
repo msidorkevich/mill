@@ -22,6 +22,9 @@ type Step struct {
 	Error string `json:"error,omitempty"`
 	// Transient, with Error, makes the run end with StatusTransient instead of StatusError.
 	Transient bool `json:"transient,omitempty"`
+	// AuthError, when set, makes the run end with StatusAuth and this message after reporting
+	// Usage.
+	AuthError string `json:"auth_error,omitempty"`
 	// Files are written into Request.Dir before returning, simulating agent edits.
 	Files map[string]string `json:"files,omitempty"`
 	// DelayMS makes the fake wait this long before returning (cancelled early with the context).
@@ -153,6 +156,9 @@ func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	if rl := step.RateLimit; rl != nil {
 		return Result{Status: StatusRateLimited, Usage: total, Error: "usage limit reached",
 			LimitType: rl.Type, ResetsAt: rl.ResetsAt}, nil
+	}
+	if step.AuthError != "" {
+		return Result{Status: StatusAuth, Usage: total, Error: step.AuthError}, nil
 	}
 	if step.Error != "" && step.Transient {
 		return Result{Status: StatusTransient, Usage: total, Error: step.Error}, nil

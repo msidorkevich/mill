@@ -73,7 +73,17 @@ const (
 	StatusBudgetExceeded Status = "budget_exceeded" // stopped because a limit was reached
 	StatusRateLimited    Status = "rate_limited"    // the account hit a usage limit
 	StatusTransient      Status = "transient"       // an API timeout or overload the caller may retry
+	StatusAuth           Status = "auth"            // the agent's login expired or its credentials were rejected
 )
+
+// AuthHint says what to do after a run of the named runner ended with StatusAuth. Names other
+// than "opencode" get the claude command.
+func AuthHint(runnerName string) string {
+	if runnerName == "opencode" {
+		return "run `opencode auth login`"
+	}
+	return "run `claude auth login`"
+}
 
 // Result is the outcome of a Request.
 type Result struct {
