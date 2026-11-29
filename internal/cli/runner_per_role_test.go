@@ -50,7 +50,7 @@ func rprFakeOpencode(t *testing.T) string {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "opencode")
-	testenv.WriteExecutable(t, bin, []byte("#!/bin/sh\necho world >> a.txt\ncat "+testenv.Quote(fp)+"\n"))
+	testenv.WriteExecutable(t, bin, []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.4.1; exit 0; fi\necho world >> a.txt\ncat "+testenv.Quote(fp)+"\n"))
 	return bin
 }
 
@@ -199,7 +199,7 @@ func rprPlannerOpencode(t *testing.T) string {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "opencode")
-	testenv.WriteExecutable(t, bin, []byte("#!/bin/sh\ncat "+testenv.Quote(fp)+"\n"))
+	testenv.WriteExecutable(t, bin, []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 2.4.1; exit 0; fi\ncat "+testenv.Quote(fp)+"\n"))
 	return bin
 }
 

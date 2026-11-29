@@ -14,15 +14,18 @@ import (
 )
 
 // TestOpencodeLive runs the real opencode binary with a one-line prompt. It costs money, so it
-// runs only when MILL_OPENCODE_LIVE=1; MILL_OPENCODE_MODEL picks the model (default
-// opencode/glm-5.3, never a flash model).
+// runs only when MILL_OPENCODE_LIVE=1; MILL_OPENCODE_BIN picks the binary (default opencode on
+// PATH) and MILL_OPENCODE_MODEL the model (default opencode/glm-5.3, never a flash model).
 func TestOpencodeLive(t *testing.T) {
 	if os.Getenv("MILL_OPENCODE_LIVE") != "1" {
 		t.Skip("set MILL_OPENCODE_LIVE=1 to run the real opencode binary")
 	}
-	bin, err := exec.LookPath("opencode")
-	if err != nil {
-		t.Fatalf("MILL_OPENCODE_LIVE=1 but opencode is not on PATH: %v", err)
+	bin := os.Getenv("MILL_OPENCODE_BIN")
+	if bin == "" {
+		var err error
+		if bin, err = exec.LookPath("opencode"); err != nil {
+			t.Fatalf("MILL_OPENCODE_LIVE=1 but opencode is not on PATH and MILL_OPENCODE_BIN is not set: %v", err)
+		}
 	}
 	model := os.Getenv("MILL_OPENCODE_MODEL")
 	if model == "" {
