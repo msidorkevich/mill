@@ -68,6 +68,10 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	if req.Model == "" {
 		return Result{}, errors.New("opencode runner: request has no model; set the role's model to a provider/model id such as opencode/glm-5.3")
 	}
+	series, err := o.version(ctx, req.Env)
+	if err != nil {
+		return Result{Status: StatusError, Error: err.Error()}, nil
+	}
 	if err := os.MkdirAll(req.LogDir, 0o755); err != nil {
 		return Result{}, err
 	}
@@ -92,7 +96,12 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	env := setEnv(req.Env, "TMPDIR", tmpDir)
 	env = setEnv(env, "OPENCODE_CONFIG", configPath)
 
-	argv := []string{o.argv0(), "run", "--standalone", "--archived", "--format", "json", "--model", req.Model, prompt}
+	// --standalone and --archived exist only in opencode 2.4.
+	argv := []string{o.argv0(), "run"}
+	if series == "2.4" {
+		argv = append(argv, "--standalone", "--archived")
+	}
+	argv = append(argv, "--format", "json", "--model", req.Model, prompt)
 	h, err := o.Host.Start(ctx, host.ProcSpec{
 		Name:       req.Name,
 		Argv:       argv,
