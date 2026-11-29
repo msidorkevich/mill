@@ -151,18 +151,24 @@ func (r RunnerConfig) KindFor(role string) string {
 	return r.Kind
 }
 
-// uses reports whether Kind or any role override is kind.
+// uses reports whether Kind or the runner of any role in RunnerRoles is kind.
 func (r RunnerConfig) uses(kind string) bool {
 	if r.Kind == kind {
 		return true
 	}
-	for _, k := range r.Roles {
-		if k == kind {
+	for _, role := range RunnerRoles {
+		if r.KindFor(role) == kind {
 			return true
 		}
 	}
 	return false
 }
+
+// fixerRole is not a runner role: fix attempts run as implementer attempts, on the
+// implementer's runner and model. A [runner.roles] entry for it is rejected; a
+// [runner.opencode.models] entry for it is accepted and ignored, so that opencode configs
+// written when it was required still load.
+const fixerRole = "fixer"
 
 // validate reports every problem of the [runner] kinds, binaries and models through add.
 func (r RunnerConfig) validate(add func(format string, a ...any)) {
@@ -170,7 +176,9 @@ func (r RunnerConfig) validate(add func(format string, a ...any)) {
 		add("runner.kind must be one of %v, got %q", RunnerKinds, r.Kind)
 	}
 	for _, role := range sortedKeys(r.Roles) {
-		if !oneOf(role, RunnerRoles) {
+		if role == fixerRole {
+			add(`runner.roles.fixer = %q is not supported yet; use runner.roles.implementer (fix attempts run on the implementer's runner)`, r.Roles[role])
+		} else if !oneOf(role, RunnerRoles) {
 			add("runner.roles.%s: unknown role, rename it to one of %v or remove it", role, RunnerRoles)
 		} else if k := r.Roles[role]; !oneOf(k, RunnerKinds) {
 			add("runner.roles.%s must be one of %v, got %q", role, RunnerKinds, k)
@@ -178,6 +186,9 @@ func (r RunnerConfig) validate(add func(format string, a ...any)) {
 	}
 	for _, role := range sortedKeys(r.Opencode.Models) {
 		m := r.Opencode.Models[role]
+		if role == fixerRole {
+			continue
+		}
 		if !oneOf(role, RunnerRoles) {
 			add("runner.opencode.models.%s: unknown role, rename it to one of %v or remove it", role, RunnerRoles)
 		} else if provider, model, _ := strings.Cut(m, "/"); provider == "" || model == "" {
@@ -246,7 +257,7 @@ type SizeBudget struct {
 // Known values.
 var (
 	RunnerKinds      = []string{"claude", "opencode", "fake"}
-	RunnerRoles      = []string{"planner", "implementer", "verifier", "fixer", "resolver"}
+	RunnerRoles      = []string{"planner", "implementer", "verifier", "resolver"}
 	HostKinds        = []string{"auto", "exec", "herdr", "tmux"}
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
 	ChildrenOnModes  = []string{"verified"}
@@ -361,7 +372,8 @@ claude_bin = "claude"
 attempt_timeout = "30m"   # per agent run
 api_timeout = "15m"       # per API request of a claude run, passed as API_TIMEOUT_MS
 
-# Runner per role (planner, implementer, verifier, fixer, resolver); a role not listed uses kind.
+# Runner per role (planner, implementer, verifier, resolver); a role not listed uses kind.
+# Fix attempts run on the implementer's runner.
 # [runner.roles]
 # planner = "opencode"
 
