@@ -1,5 +1,6 @@
 // Package doctor checks that the machine and the repository are ready for mill.
-// It spends no tokens: agent CLIs are only located and asked for their version.
+// It spends no tokens: agent CLIs are only located and asked for local facts (their version
+// and, for opencode, its credentials and models); no model is run.
 package doctor
 
 import (
@@ -201,6 +202,7 @@ func Run(ctx context.Context, opts Options) Report {
 				add("runner", OK, "fake runner, script %s", p)
 			}
 		}
+		r.Checks = append(r.Checks, checkOpencode(opts, cfg)...)
 	}
 
 	// host
