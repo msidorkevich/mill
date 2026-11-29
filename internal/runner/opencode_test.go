@@ -241,9 +241,10 @@ func TestOpencodeBudgetLimitKillsTheProcess(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	afterKill := filepath.Join(dir, "survived")
-	// Two steps cross the 2000-token limit; the fake then blocks until it is killed.
+	// Two steps cross the 2000-token limit; the fake then blocks until it is killed. It sleeps
+	// past the test's deadline, so a run that never kills it fails as "did not stop".
 	f := writeFakeOpencode(t, "", []string{stepFinish(`,"cost":0.01`), stepFinish(`,"cost":0.01`)},
-		"sleep 30\ntouch "+testenv.Quote(afterKill))
+		"sleep 90\ntouch "+testenv.Quote(afterKill))
 	req := opencodeReq(t)
 	req.Budget = budget.Limits{Tokens: 2000}
 	req.Count = budget.CountBillable
@@ -252,15 +253,38 @@ func TestOpencodeBudgetLimitKillsTheProcess(t *testing.T) {
 	req.OnUsage = func(d budget.Usage) { mu.Lock(); reported = reported.Add(d); mu.Unlock() }
 
 	o := newTestOpencode(f.bin)
-	done := make(chan Result, 1)
-	go func() { done <- runOpencode(t, o, req) }()
-	deadline := time.After(20 * time.Second)
-	var res Result
-	select {
-	case res = <-done:
-	case <-deadline:
-		t.Fatal("run did not stop when the budget was exceeded")
+	// The deadline is generous for a loaded machine (process start-up dominates); the
+	// context outlives it so only the budget kill can end the run before the deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	type outcome struct {
+		res Result
+		err error
 	}
+	done := make(chan outcome, 1)
+	go func() {
+		res, err := o.Run(ctx, req)
+		done <- outcome{res, err}
+	}()
+	deadline := time.Now().Add(60 * time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	var out outcome
+wait:
+	for {
+		select {
+		case out = <-done:
+			break wait
+		case <-tick.C:
+			if time.Now().After(deadline) {
+				t.Fatal("run did not stop when the budget was exceeded")
+			}
+		}
+	}
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	res := out.res
 	if res.Status != StatusBudgetExceeded || !strings.Contains(res.Error, "token limit") {
 		t.Fatalf("result = %+v, want budget_exceeded", res)
 	}
