@@ -98,7 +98,7 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	if err := os.WriteFile(promptPath, []byte(prompt), 0o644); err != nil {
 		return Result{}, err
 	}
-	configPath, err := WriteOpencodeConfig(req.LogDir, req.Dir, req.Tools, req.ProtectedPaths)
+	configPath, err := WriteOpencodeConfig(req.LogDir, req.Dir, req.TmpDir, req.Tools, req.ProtectedPaths)
 	if err != nil {
 		return Result{}, fmt.Errorf("opencode runner: %w", err)
 	}

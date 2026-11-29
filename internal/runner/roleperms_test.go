@@ -1,9 +1,13 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -106,7 +110,16 @@ const rolePermGoldenBash = `
       "*.mill/*": "deny",
       "*.mill": "deny",
       "*/repo/.mill*": "deny"
-    },`
+    },
+    "external_directory": {
+      "*": "deny",
+      "/wt/.tmp/t1/a1": "allow",
+      "/wt/.tmp/t1/a1/**": "allow"
+    },
+    "doom_loop": "deny",`
+
+// rolePermTmpDir is the attempt TMPDIR the tests pass to the opencode config.
+const rolePermTmpDir = "/wt/.tmp/t1/a1/"
 
 func rolePermGolden(edit string) string {
 	return `{
@@ -114,6 +127,9 @@ func rolePermGolden(edit string) string {
     "edit": "` + edit + `",
     "read": {
       "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow",
       "*.mill/*": "deny",
       "*.mill": "deny",
       "/repo/.mill/*": "deny"
@@ -134,7 +150,7 @@ func TestOpencodeConfigGoldenForEveryRole(t *testing.T) {
 		RolePlanner:     rolePermGolden("deny"),
 	}
 	for role, tools := range rolePermRoleTools {
-		got, err := OpencodeConfig(tools, []string{"/repo/.mill/"})
+		got, err := OpencodeConfig(tools, []string{"/repo/.mill/"}, rolePermTmpDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,6 +165,8 @@ type opencodeConfigDoc struct {
 		Edit     string            `json:"edit"`
 		Read     map[string]string `json:"read"`
 		Bash     map[string]string `json:"bash"`
+		External map[string]string `json:"external_directory"`
+		DoomLoop string            `json:"doom_loop"`
 		Webfetch string            `json:"webfetch"`
 	} `json:"permission"`
 }
@@ -168,7 +186,7 @@ func TestOpencodeConfigDeniesEveryClaudeCommandRule(t *testing.T) {
 		if err := json.Unmarshal(cb, &cs); err != nil {
 			t.Fatal(err)
 		}
-		ob, err := OpencodeConfig(tools, []string{"/repo/.mill"})
+		ob, err := OpencodeConfig(tools, []string{"/repo/.mill"}, rolePermTmpDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +227,7 @@ func TestOpencodeConfigDeniesReadsOfMillAndProtectedPathsForEveryRole(t *testing
 	t.Parallel()
 	protected := []string{"/repo/.mill", "/home/u/.mill/", "/home/u/.claude"}
 	for role, tools := range rolePermRoleTools {
-		b, err := OpencodeConfig(tools, protected)
+		b, err := OpencodeConfig(tools, protected, rolePermTmpDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,8 +244,9 @@ func TestOpencodeConfigDeniesReadsOfMillAndProtectedPathsForEveryRole(t *testing
 				t.Errorf("%s: read[%q] = %q, want deny", role, pattern, oc.Permission.Read[pattern])
 			}
 		}
-		if len(oc.Permission.Read) != len(want)+1 {
-			t.Errorf("%s: read has %d rules, want %d: %v", role, len(oc.Permission.Read), len(want)+1, oc.Permission.Read)
+		// "*" plus the three .env rules.
+		if len(oc.Permission.Read) != len(want)+4 {
+			t.Errorf("%s: read has %d rules, want %d: %v", role, len(oc.Permission.Read), len(want)+4, oc.Permission.Read)
 		}
 		// The read key sits between edit and bash, and "*" precedes the denies so they win.
 		s := string(b)
@@ -238,6 +257,117 @@ func TestOpencodeConfigDeniesReadsOfMillAndProtectedPathsForEveryRole(t *testing
 		if star, deny := strings.Index(s[read:], `"*": "allow"`), strings.Index(s[read:], `"*.mill/*": "deny"`); star < 0 || deny < star {
 			t.Errorf("%s: read[*] does not precede the denies:\n%s", role, s)
 		}
+	}
+}
+
+// opencodeRuleOrder returns the patterns of a permission's pattern map in file order.
+func opencodeRuleOrder(t *testing.T, b []byte, key string) []string {
+	t.Helper()
+	var doc struct {
+		Permission map[string]json.RawMessage `json:"permission"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc.Permission[key]))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("permission %s is not an object: %s", key, doc.Permission[key])
+	}
+	var keys []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, tok.(string))
+		var v string
+		if err := dec.Decode(&v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return keys
+}
+
+func TestOpencodeConfigOverridesBuiltinAskRulesForEveryRole(t *testing.T) {
+	t.Parallel()
+	for role, tools := range rolePermRoleTools {
+		b, err := OpencodeConfig(tools, []string{"/repo/.mill"}, rolePermTmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var oc opencodeConfigDoc
+		if err := json.Unmarshal(b, &oc); err != nil {
+			t.Fatalf("%s: config is not valid JSON: %v\n%s", role, err, b)
+		}
+		for pattern, want := range map[string]string{"*.env": "deny", "*.env.*": "deny", "*.env.example": "allow"} {
+			if got := oc.Permission.Read[pattern]; got != want {
+				t.Errorf("%s: read[%q] = %q, want %s", role, pattern, got, want)
+			}
+		}
+		// opencode applies the last matching rule, so the allow must follow both denies, and
+		// the protected-path denies must follow the allow.
+		order := opencodeRuleOrder(t, b, "read")
+		idx := func(p string) int { return slices.Index(order, p) }
+		if !(idx("*.env") < idx("*.env.example") && idx("*.env.*") < idx("*.env.example") && idx("*.env.example") < idx("/repo/.mill/*")) {
+			t.Errorf("%s: read rules out of order: %v", role, order)
+		}
+		tmp := filepath.Clean(rolePermTmpDir)
+		wantExt := map[string]string{"*": "deny", tmp: "allow", tmp + "/**": "allow"}
+		if !maps.Equal(oc.Permission.External, wantExt) {
+			t.Errorf("%s: external_directory = %v, want %v", role, oc.Permission.External, wantExt)
+		}
+		if ext := opencodeRuleOrder(t, b, "external_directory"); len(ext) == 0 || ext[0] != "*" {
+			t.Errorf("%s: external_directory does not start with the \"*\" deny: %v", role, ext)
+		}
+		if oc.Permission.DoomLoop != "deny" {
+			t.Errorf("%s: doom_loop = %q, want deny", role, oc.Permission.DoomLoop)
+		}
+	}
+}
+
+// TestOpencodeConfigHasNoAskRuleForAnyRole walks every value of the generated config and
+// fails on any "ask" action.
+func TestOpencodeConfigHasNoAskRuleForAnyRole(t *testing.T) {
+	t.Parallel()
+	for role, tools := range rolePermRoleTools {
+		b, err := OpencodeConfig(tools, []string{"/repo/.mill", "/home/u/.claude"}, rolePermTmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc any
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatalf("%s: config is not valid JSON: %v\n%s", role, err, b)
+		}
+		actions := 0
+		var walk func(path string, v any)
+		walk = func(path string, v any) {
+			switch v := v.(type) {
+			case map[string]any:
+				for k, c := range v {
+					walk(path+"/"+k, c)
+				}
+			case []any:
+				for i, c := range v {
+					walk(fmt.Sprintf("%s[%d]", path, i), c)
+				}
+			case string:
+				actions++
+				if v == "ask" {
+					t.Errorf("%s: %s = ask", role, path)
+				}
+			}
+		}
+		walk("", doc)
+		if actions == 0 {
+			t.Fatalf("%s: no actions found in %s; the check cannot decide", role, b)
+		}
+	}
+}
+
+func TestOpencodeConfigRequiresTmpDir(t *testing.T) {
+	t.Parallel()
+	if b, err := OpencodeConfig(rolePermEditTools, nil, ""); err == nil || !strings.Contains(err.Error(), "TMPDIR") {
+		t.Fatalf("config = %s, err = %v; want an error naming TMPDIR", b, err)
 	}
 }
 
@@ -255,7 +385,7 @@ func TestOpencodeConfigEditFollowsTools(t *testing.T) {
 		{nil, "deny"},
 	}
 	for _, c := range cases {
-		b, err := OpencodeConfig(c.tools, nil)
+		b, err := OpencodeConfig(c.tools, nil, rolePermTmpDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,7 +407,7 @@ func TestRolePermWriteOpencodeConfigOutsideWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	runDir := filepath.Join(base, "runs", "t1", "a1")
-	path, err := WriteOpencodeConfig(runDir, worktree, rolePermReadOnlyTools, []string{"/repo/.mill"})
+	path, err := WriteOpencodeConfig(runDir, worktree, rolePermTmpDir, rolePermReadOnlyTools, []string{"/repo/.mill"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +418,7 @@ func TestRolePermWriteOpencodeConfigOutsideWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := OpencodeConfig(rolePermReadOnlyTools, []string{"/repo/.mill"})
+	want, err := OpencodeConfig(rolePermReadOnlyTools, []string{"/repo/.mill"}, rolePermTmpDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +451,7 @@ func TestRolePermWriteOpencodeConfigRejectsWorktreePath(t *testing.T) {
 		filepath.Join(worktree, "sub", "..", "x"),
 		filepath.Join(link, "runs"),
 	} {
-		if _, err := WriteOpencodeConfig(runDir, worktree, rolePermEditTools, nil); err == nil {
+		if _, err := WriteOpencodeConfig(runDir, worktree, rolePermTmpDir, rolePermEditTools, nil); err == nil {
 			t.Errorf("run directory %s inside the worktree accepted", runDir)
 		} else if !strings.Contains(err.Error(), "inside the worktree") {
 			t.Errorf("run directory %s: err = %v, want an error naming the worktree", runDir, err)
@@ -343,7 +473,7 @@ func TestRolePermWriteOpencodeConfigRejectsWorktreePath(t *testing.T) {
 		t.Fatalf("worktree gained %v", files)
 	}
 	// A sibling whose name starts with the worktree's name is outside it.
-	if _, err := WriteOpencodeConfig(worktree+"-runs", worktree, rolePermEditTools, nil); err != nil {
+	if _, err := WriteOpencodeConfig(worktree+"-runs", worktree, rolePermTmpDir, rolePermEditTools, nil); err != nil {
 		t.Fatalf("sibling directory rejected: %v", err)
 	}
 }
