@@ -180,6 +180,12 @@ ALTER TABLE task_claims ADD COLUMN activity_since TEXT NULL;
 	{Additive: true, SQL: `
 ALTER TABLE attempts ADD COLUMN agent_ms INTEGER NULL;
 `},
+	// 15: the executable and mill subcommand of a gate slot's holder, so a slot whose pid
+	// was reused by another program is reclaimed; '' on older rows (judged by pid alone).
+	{Additive: true, SQL: `
+ALTER TABLE gate_slots ADD COLUMN executable TEXT NOT NULL DEFAULT '';
+ALTER TABLE gate_slots ADD COLUMN command TEXT NOT NULL DEFAULT '';
+`},
 }
 
 // LatestVersion is the schema version this build writes.
