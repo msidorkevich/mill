@@ -110,7 +110,7 @@ func TestValidationErrors(t *testing.T) {
 	}{
 		{"max_parallel", "max_parallel = 0", "max_parallel"},
 		{"max_attempts", "max_attempts = 0", "max_attempts"},
-		{"start_children_on", `start_children_on = "merged"`, "start_children_on"},
+		{"start_children_on", `start_children_on = "merged"`, `start_children_on = "merged" is not supported yet; use "verified"`},
 		{"runner kind", "[runner]\nkind = \"gpt\"", "runner.kind"},
 		{"fake needs script", "[runner]\nkind = \"fake\"", "fake_script"},
 		{"host kind", "[host]\nkind = \"screen\"", "host.kind"},
@@ -130,6 +130,44 @@ func TestValidationErrors(t *testing.T) {
 				t.Fatalf("err = %v, want mention of %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadRejectsUnsupportedValues(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, toml, want string
+	}{
+		{"published", `start_children_on = "published"`, `start_children_on = "published" is not supported yet; use "verified"`},
+		{"unknown", `start_children_on = "merged"`, `start_children_on = "merged" is not supported yet; use "verified"`},
+		{"empty", `start_children_on = ""`, `start_children_on = "" is not supported yet; use "verified"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(p, []byte(tt.toml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(p); err == nil || err.Error() != tt.want {
+				t.Fatalf("Load error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestDefaultConfigDoesNotOfferPublishedStartMode(t *testing.T) {
+	t.Parallel()
+	if strings.Contains(DefaultTOML, `"published"`) {
+		t.Fatal(`default config offers "published"`)
+	}
+}
+
+func TestLoadAcceptsCIRestackGateWithoutStatusHook(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse(`restack_gate = "ci"`)
+	if err != nil || cfg.RestackGateCI() {
+		t.Fatalf("Parse = %v, RestackGateCI = %v; want it to load and fall back to local", err, cfg.RestackGateCI())
 	}
 }
 

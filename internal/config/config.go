@@ -249,7 +249,7 @@ var (
 	RunnerRoles      = []string{"planner", "implementer", "verifier", "fixer", "resolver"}
 	HostKinds        = []string{"auto", "exec", "herdr", "tmux"}
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
-	ChildrenOnModes  = []string{"verified", "published"}
+	ChildrenOnModes  = []string{"verified"}
 	CleanOnLandModes = []string{"all", "local", "off"}
 	RestackGateModes = []string{"local", "ci"}
 	SizeNames        = []string{"S", "M", "L"}
@@ -329,7 +329,7 @@ max_parallel = 2          # tasks running an agent at the same time
 max_parallel_gates = 1    # gates running at the same time, across all mill processes
 # max_in_flight = 3       # tasks started and not finished (agents and gates); default max_parallel + max_parallel_gates
 max_attempts = 3          # implement attempts per task before it is blocked
-start_children_on = "verified"   # or "published"
+start_children_on = "verified"   # when a dependent task may start; only "verified" is supported
 owns_policy = "warn"      # changes outside a task's owns: "warn" (verifier must justify them), "enforce" (finding, no gate) or "off"
 
 clean_on_land = "all"     # when sync finds a task landed, remove: "all" (worktree, local branch, remote review branch), "local" (worktree and local branch) or "off"
@@ -516,7 +516,7 @@ func (c Config) Validate() error {
 		add("max_attempts must be >= 1, got %d", c.MaxAttempts)
 	}
 	if !oneOf(c.StartChildrenOn, ChildrenOnModes) {
-		add("start_children_on must be one of %v, got %q", ChildrenOnModes, c.StartChildrenOn)
+		add(`start_children_on = %q is not supported yet; use "verified"`, c.StartChildrenOn)
 	}
 	if !oneOf(c.CleanOnLand, CleanOnLandModes) {
 		add("clean_on_land must be one of %v, got %q", CleanOnLandModes, c.CleanOnLand)
