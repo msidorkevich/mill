@@ -67,7 +67,7 @@ func (s *opencodeStream) Handle(line []byte) (budget.Usage, bool) {
 		}
 	case "tool_use":
 		st := ev.Part.State
-		if st.Status == "error" && strings.Contains(strings.ToLower(st.Error), "permission denied") {
+		if st.Status == "error" && ocsIsDenial(st.Error) {
 			w := "denied: " + ev.Part.Tool
 			if in := oneLine(toolInput(st.Input)); in != "" {
 				w += ": " + in
@@ -94,6 +94,17 @@ func (s *opencodeStream) Handle(line []byte) (budget.Usage, bool) {
 		}
 	}
 	return budget.Usage{}, false
+}
+
+// ocsRuleDenial is how opencode 1.19.x starts the error of a call its permission config
+// denied.
+const ocsRuleDenial = "The user has specified a rule which prevents you from using this specific tool call"
+
+// ocsIsDenial reports whether a failed tool call's error says the permission config denied it:
+// "Permission denied: <tool>" in 2.4.x, ocsRuleDenial in 1.19.x. The shell tool is named
+// "shell" in 2.4.x and "bash" in 1.19.x.
+func ocsIsDenial(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "permission denied") || strings.HasPrefix(msg, ocsRuleDenial)
 }
 
 // opencodeErrorMessage extracts the message of an error event's error field, which is either
