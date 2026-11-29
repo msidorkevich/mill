@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,8 @@ type Opencode struct {
 	// Prices holds token prices keyed by full model id (e.g. "opencode/glm-5.3"), used to
 	// estimate the cost of runs whose steps reported none.
 	Prices map[string]price.Rates
+	// DataDir, when set, holds opencode's XDG data, config, state and cache directories.
+	DataDir string
 }
 
 // NewOpencode returns an opencode runner using bin and h.
@@ -68,7 +71,20 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	if req.Model == "" {
 		return Result{}, errors.New("opencode runner: request has no model; set the role's model to a provider/model id such as opencode/glm-5.3")
 	}
-	series, err := o.version(ctx, req.Env)
+	xdg, err := OpencodeDataEnv(o.DataDir)
+	if err != nil {
+		return Result{Status: StatusError, Error: err.Error()}, nil
+	}
+	baseEnv := req.Env
+	if len(xdg) > 0 && baseEnv == nil {
+		// A nil Env means "inherit"; keep that when adding to it.
+		baseEnv = os.Environ()
+	}
+	for _, kv := range xdg {
+		k, v, _ := strings.Cut(kv, "=")
+		baseEnv = setEnv(baseEnv, k, v)
+	}
+	series, err := o.version(ctx, baseEnv)
 	if err != nil {
 		return Result{Status: StatusError, Error: err.Error()}, nil
 	}
@@ -93,7 +109,7 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
 		return Result{}, fmt.Errorf("opencode runner: create worker TMPDIR %s: %w", tmpDir, err)
 	}
-	env := setEnv(req.Env, "TMPDIR", tmpDir)
+	env := setEnv(baseEnv, "TMPDIR", tmpDir)
 	env = setEnv(env, "OPENCODE_CONFIG", configPath)
 
 	// --standalone and --archived exist only in opencode 2.4.
