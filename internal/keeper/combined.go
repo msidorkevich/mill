@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
@@ -171,7 +172,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		logDir: filepath.Join(o.Paths.Runs, "combined", filepath.Base(dir)),
 		env:    host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 	}
-	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, short(base))
+	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, claimwork.Short(base))
 
 	all, err := c.probe(ctx, ready)
 	if err != nil {
@@ -311,7 +312,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	}
 	defer unlock()
 	if _, err := gitx.Run(lctx, c.dir, "reset", "-q", "--hard", c.base); err != nil {
-		return probeResult{}, fmt.Errorf("combined check: reset the throwaway worktree to %s: %w", short(c.base), err)
+		return probeResult{}, fmt.Errorf("combined check: reset the throwaway worktree to %s: %w", claimwork.Short(c.base), err)
 	}
 	if _, err := gitx.Run(lctx, c.dir, "clean", "-q", "-ffdx"); err != nil {
 		return probeResult{}, fmt.Errorf("combined check: clean the throwaway worktree: %w", err)
@@ -552,7 +553,7 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 	}
 	for _, p := range [][2]string{{culprit.ID, partner.ID}, {partner.ID, culprit.ID}} {
 		reason := fmt.Sprintf("combined check: merged together with %s onto %s (%s) the gate fails:\n%s",
-			p[1], c.Cfg.Remote+"/"+c.Cfg.BaseBranch, short(c.base), failed)
+			p[1], c.Cfg.Remote+"/"+c.Cfg.BaseBranch, claimwork.Short(c.base), failed)
 		if err := c.Store.SetTaskReason(ctx, p[0], reason); err != nil {
 			return fmt.Errorf("record the combined conflict in the reason of %s: %w", p[0], err)
 		}

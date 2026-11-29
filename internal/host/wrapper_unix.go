@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// The worker wrapper protocol shared by the terminal hosts (herdr): the worker runs in a
+// The worker wrapper protocol shared by the terminal hosts (herdr, tmux): the worker runs in a
 // window of a terminal multiplexer, but its stdout, stderr, pid and exit code all go through
 // files written by a wrapper script, so results never depend on the window.
 
@@ -105,7 +105,7 @@ func startWrapped(ctx context.Context, term terminal, cfg wrapperConfig, spec Pr
 	if err != nil {
 		return nil, err
 	}
-	files, err := writeWrapper(spec, pgrun)
+	files, err := writeKindWrapper(kind, spec, pgrun)
 	if err != nil {
 		return nil, fmt.Errorf("%s host: %w", kind, err)
 	}
@@ -156,19 +156,25 @@ type wrapperFiles struct {
 	wrapper, pid, rc, exit, tab string
 }
 
-// writeWrapper writes the wrapper script into the log directory. Run as `sh wrapper`, it
+// writeWrapper writes the herdr host's wrapper.
+func writeWrapper(spec ProcSpec, pgrun []string) (wrapperFiles, error) {
+	return writeKindWrapper("herdr", spec, pgrun)
+}
+
+// writeKindWrapper writes the wrapper script into the log directory, naming its files and
+// comment after the host kind. Run as `sh wrapper`, it
 // prints a notice naming the worker, then starts itself again as `sh wrapper run <pid>`
 // through the pgrun prefix, which makes the inner copy the leader of a new process group
 // without job control, so its pid is the group id. That inner copy writes its own pid and
 // the outer one, runs the command and records its exit code; the outer copy survives a kill
 // of the group and writes the final exit code atomically.
-func writeWrapper(spec ProcSpec, pgrun []string) (wrapperFiles, error) {
+func writeKindWrapper(kind string, spec ProcSpec, pgrun []string) (wrapperFiles, error) {
 	dir := spec.LogDir
 	if dir == "" && spec.StdoutPath != "" {
 		dir = filepath.Dir(spec.StdoutPath)
 	}
 	if dir == "" {
-		d, err := os.MkdirTemp("", "mill-herdr-")
+		d, err := os.MkdirTemp("", "mill-"+kind+"-")
 		if err != nil {
 			return wrapperFiles{}, fmt.Errorf("log dir: %w", err)
 		}
@@ -177,7 +183,7 @@ func writeWrapper(spec ProcSpec, pgrun []string) (wrapperFiles, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return wrapperFiles{}, fmt.Errorf("log dir: %w", err)
 	}
-	f, err := os.CreateTemp(dir, "herdr-*.sh")
+	f, err := os.CreateTemp(dir, kind+"-*.sh")
 	if err != nil {
 		return wrapperFiles{}, fmt.Errorf("wrapper: %w", err)
 	}
@@ -207,7 +213,7 @@ func writeWrapper(spec ProcSpec, pgrun []string) (wrapperFiles, error) {
 	}
 	w, pid, rc, exit := shQuote(files.wrapper), shQuote(files.pid), shQuote(files.rc), shQuote(files.exit)
 	script := "#!/bin/sh\n" +
-		"# mill herdr wrapper" + strings.ReplaceAll(" "+spec.Name, "\n", " ") + "\n" +
+		"# mill " + kind + " wrapper" + strings.ReplaceAll(" "+spec.Name, "\n", " ") + "\n" +
 		"if [ \"$1\" = run ]; then\n" +
 		"  printf '%s %s\\n' \"$$\" \"$2\" > " + pid + ".tmp && mv " + pid + ".tmp " + pid + " || exit 1\n" +
 		"  { " + cd + strings.Join(cmd, " ") + " < " + shQuote(orNull(spec.StdinPath)) + " 2>> " + shQuote(orNull(spec.StderrPath)) +

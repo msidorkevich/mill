@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -48,7 +49,7 @@ func (k *keeper) queue(ctx context.Context) error {
 		if !t.Approved || t.Status != store.TaskVerified {
 			continue
 		}
-		if err := k.withClaim(ctx, t.ID, store.TaskVerified, func() error { return k.publishQueued(ctx, t.ID) }); err != nil {
+		if err := k.claims().WithClaim(ctx, t.ID, store.TaskVerified, func() error { return k.publishQueued(ctx, t.ID) }); err != nil {
 			return err
 		}
 	}
@@ -73,22 +74,22 @@ func (k *keeper) publishQueued(ctx context.Context, id string) error {
 		if err := k.Store.ClearApproval(ctx, t.ID, reason); err != nil {
 			return err
 		}
-		k.logf("%s: approval cleared: %s", t.ID, reason)
+		k.claims().Logf("%s: approval cleared: %s", t.ID, reason)
 		return nil
 	}
-	po := k.publishOptions(t.ID)
+	po := k.claims().PublishOptions(t.ID)
 	po.Out = nil // the pass logs the publish itself
 	pr, err := publish.Publish(ctx, po)
 	if _, ok := publish.ParentRefusal(err); ok {
 		k.res.Queue.Waiting = append(k.res.Queue.Waiting, QueueWaiting{TaskID: t.ID, Reason: err.Error()})
-		k.logf("%s: approved, waiting: %v", t.ID, err)
+		k.claims().Logf("%s: approved, waiting: %v", t.ID, err)
 		return nil
 	}
 	if err != nil {
-		return k.block(ctx, t.ID, fmt.Sprintf("keeper: publishing the approved task failed: %v", err))
+		return k.claims().Block(ctx, t.ID, fmt.Sprintf("keeper: publishing the approved task failed: %v", err))
 	}
 	k.res.Queue.Published = append(k.res.Queue.Published, QueuePublished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA})
-	k.logf("%s: published from the queue as %s at %s", t.ID, pr.Ref, short(pr.SHA))
+	k.claims().Logf("%s: published from the queue as %s at %s", t.ID, pr.Ref, claimwork.Short(pr.SHA))
 	publish.PrintHookReport(k.Out, os.Stderr, pr)
 	return nil
 }

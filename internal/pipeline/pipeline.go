@@ -176,10 +176,16 @@ func (p *Pipeline) Run(ctx context.Context, taskID string) (Outcome, error) {
 	if err != nil {
 		reason := "mill error: " + err.Error()
 		// Record the failure even if ctx is done.
-		_ = p.Store.SetTaskStatus(context.WithoutCancel(ctx), t.ID, store.TaskFailed, "", reason)
+		if serr := p.Store.SetTaskStatus(context.WithoutCancel(ctx), t.ID, store.TaskFailed, "", reason); serr != nil {
+			err = errors.Join(err, fmt.Errorf("record status %s for task %s: %w", store.TaskFailed, t.ID, serr))
+		}
 		out.Status, out.Reason = store.TaskFailed, reason
 	}
-	out.Usage, _ = p.Store.TaskUsage(context.WithoutCancel(ctx), t.ID)
+	usage, uerr := p.Store.TaskUsage(context.WithoutCancel(ctx), t.ID)
+	if uerr != nil {
+		err = errors.Join(err, fmt.Errorf("read usage for task %s: %w", t.ID, uerr))
+	}
+	out.Usage = usage
 	switch out.Status {
 	case store.TaskVerified:
 		p.logf("%s: verified at %s (%d attempt(s) this run; task total %s)", t.ID, short(out.HeadSHA), out.Attempts, fmtUsage(out.Usage))

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -41,7 +42,7 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		if !due {
 			continue
 		}
-		if err := k.withClaim(ctx, ts.ID, store.TaskPublished, func() error {
+		if err := k.claims().WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
 			// Read again under the claim: another process may have acted on it meanwhile.
 			rec, due, err := k.ciFailure(ctx, ts.ID)
 			if err != nil || !due {
@@ -102,32 +103,32 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 		names[i] = c.Name
 		checks[i] = pipeline.CICheck(c)
 	}
-	what := fmt.Sprintf("keeper: CI failed at %s: %s", short(rec.SHA), strings.Join(names, ", "))
+	what := fmt.Sprintf("keeper: CI failed at %s: %s", claimwork.Short(rec.SHA), strings.Join(names, ", "))
 	goalID, _ := store.SplitTaskID(id)
 	if _, err := k.Store.AppendEvent(ctx, CIFixStartedEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA}); err != nil {
 		return fmt.Errorf("record that the fixer starts on the CI failure of %s: %w", id, err)
 	}
 	if err := k.Pipeline.RecordCIFailure(ctx, id, checks); err != nil {
-		return k.block(ctx, id, fmt.Sprintf("%s; the failure could not be recorded for the fixer: %v", what, err))
+		return k.claims().Block(ctx, id, fmt.Sprintf("%s; the failure could not be recorded for the fixer: %v", what, err))
 	}
-	if err := k.activity(ctx, id, "fix"); err != nil {
+	if err := k.claims().Activity(ctx, id, "fix"); err != nil {
 		return err
 	}
-	k.logf("%s: CI failed at %s (%s); running the fixer", id, short(rec.SHA), strings.Join(names, ", "))
-	lctx, unlock, err := k.lockTask(ctx, id)
-	if err != nil {
+	k.claims().Logf("%s: CI failed at %s (%s); running the fixer", id, claimwork.Short(rec.SHA), strings.Join(names, ", "))
+	var out pipeline.Outcome
+	if err := k.lockTask(ctx, id, func(lctx context.Context) (err error) {
+		if out, err = k.Pipeline.Run(lctx, id); err != nil {
+			return fmt.Errorf("fixer for %s: %w", id, err)
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	out, err := k.Pipeline.Run(lctx, id)
-	unlock()
-	if err != nil {
-		return fmt.Errorf("fixer for %s: %w", id, err)
 	}
 	if out.Status != store.TaskVerified {
-		return k.block(ctx, id, fmt.Sprintf("%s; the fixer did not get it verified: %s", what, out.Reason))
+		return k.claims().Block(ctx, id, fmt.Sprintf("%s; the fixer did not get it verified: %s", what, out.Reason))
 	}
 	k.res.Fixed = append(k.res.Fixed, id)
-	k.logf("%s: fixed at %s", id, short(out.HeadSHA))
+	k.claims().Logf("%s: fixed at %s", id, claimwork.Short(out.HeadSHA))
 	// The review branch still holds the old head: the task stays published, so that the
 	// re-publish is an update (on_update runs) rather than a first publish.
 	if err := k.Store.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
