@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -346,12 +347,59 @@ func TestTmuxRecordsWindowFileAndRemovesItOnClose(t *testing.T) {
 	if err != nil || len(ws) != 1 || ws[0].Window != "@1" || ws[0].Session != "mill-my-repo" || ws[0].Socket != "sock" || ws[0].MillPID != os.Getpid() || ws[0].File != files[0] {
 		t.Fatalf("RecordedTmuxWindows = %+v, %v", ws, err)
 	}
+	// The fake window runs `sh -c '<wrapper>; remove-window ...'` as the leader of its own
+	// process group, which also holds the outer wrapper; the worker runs in a group of its own.
+	pids, _ := filepath.Glob(filepath.Join(logs, "tmux-*.pid"))
+	if len(pids) != 1 {
+		t.Fatalf("pid files = %v, want one", pids)
+	}
+	f := strings.Fields(read(t, pids[0]))
+	if len(f) != 2 {
+		t.Fatalf("pid file holds %q, want the worker and wrapper pids", f)
+	}
+	workerPgid, err1 := strconv.Atoi(f[0])
+	wrapperPID, err2 := strconv.Atoi(f[1])
+	if err1 != nil || err2 != nil {
+		t.Fatalf("pid file holds %q: %v %v", f, err1, err2)
+	}
+	windowPgid, _, alive, err := ProcessInfo(wrapperPID)
+	if err != nil || !alive || windowPgid == syscall.Getpgrp() || windowPgid == workerPgid {
+		t.Fatalf("wrapper %d: pgid=%d alive=%v err=%v, want a window group of its own", wrapperPID, windowPgid, alive, err)
+	}
 	if err := h.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	waitHerdr(t, h)
 	if ws, err := RecordedTmuxWindows(logs); err != nil || len(ws) != 0 {
 		t.Fatalf("after close: RecordedTmuxWindows = %+v, %v", ws, err)
+	}
+	// Once the wrapper has exited, the fake window's shell removes the window from its list
+	// even though Kill already did; that late write into the fake's temp dir would make
+	// TempDir cleanup fail, so wait for the window's and the worker's processes to be gone.
+	waitGroupsGone(t, windowPgid, workerPgid)
+}
+
+// waitGroupsGone waits, polling with a deadline, until no process is left in any of the
+// process groups pgids, so nothing they run can still write once the test returns.
+func waitGroupsGone(t *testing.T, pgids ...int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var left []int
+		for _, g := range pgids {
+			members, err := GroupMembers(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			left = append(left, members...)
+		}
+		if len(left) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("process groups %v still hold pids %v", pgids, left)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
