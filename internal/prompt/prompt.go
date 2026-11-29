@@ -131,6 +131,9 @@ type ImplementerInput struct {
 	// Requests are the operator, merge-check and ci findings recorded after planning,
 	// oldest first. They are part of the task's scope.
 	Requests []Finding
+	// PreviousNotes is the last text the previous attempt's agent wrote; empty when there
+	// is none.
+	PreviousNotes string
 }
 
 // Implementer builds the implementer prompt.
@@ -172,11 +175,15 @@ func Implementer(in ImplementerInput) string {
 		}
 		b.WriteString("\n")
 	}
+	if notes := strings.TrimSpace(in.PreviousNotes); notes != "" {
+		fmt.Fprintf(&b, "## Where the previous attempt got to\n%s\n\nContinue from there instead of starting over.\n\n", notes)
+	}
 	b.WriteString(`## Rules
 - Read the surrounding code first and match its style. Implement the spec and nothing more.
 - Add or update tests that prove each acceptance criterion.
 - Work only inside this directory. Do not run git commit, push, reset, checkout, rebase or branch: mill commits your changes.
 - Do not change files outside the task's scope to make checks pass.
+- For long investigations, first state the cause you found and the fix you plan in a short message, before running long experiments.
 `)
 	b.WriteString(processRules)
 	b.WriteString(`- When you are done, give your final answer as the structured output: summary, files_changed, notes.
