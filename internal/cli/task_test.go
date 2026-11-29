@@ -85,7 +85,7 @@ func TestTaskRunAndShow(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("task run: %+v", r)
 	}
-	for _, want := range []string{"hello a1 implementer ok", "hello a1 gate      ok", "verdict   pass", "hello: verified", "Review: git -C"} {
+	for _, want := range []string{"hello a1 implementer fake:sonnet ok", "hello a1 gate      ok", "verdict   pass", "hello: verified", "Review: git -C"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("output missing %q:\n%s", want, r.stdout)
 		}
@@ -466,7 +466,7 @@ func TestTaskRunRunsTaskItselfWhenSchedulerStops(t *testing.T) {
 	}
 	code := r.wait(t)
 	out := r.stdout.String()
-	if code != ExitOK || !strings.Contains(out, "running it here") || !strings.Contains(out, "hello a1 implementer ok") ||
+	if code != ExitOK || !strings.Contains(out, "running it here") || !strings.Contains(out, "hello a1 implementer fake:sonnet ok") ||
 		!strings.Contains(out, "hello: verified") || !strings.Contains(out, "Review: git -C") {
 		t.Fatalf("task run: code %d\nstdout: %s\nstderr: %s", code, out, r.stderr)
 	}
@@ -712,7 +712,7 @@ func TestTaskRunRateLimitedExitsBlockedWithReason(t *testing.T) {
 	if r.code != ExitNotVerified {
 		t.Fatalf("task run: %+v", r)
 	}
-	for _, want := range []string{"hello a1 implementer rate_limited",
+	for _, want := range []string{"hello a1 implementer fake:sonnet rate_limited",
 		"hello: blocked: rate limited: the five_hour usage limit was reached; resets at ", resets.Local().Format("15:04")} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("output missing %q:\n%s", want, r.stdout)

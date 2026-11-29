@@ -1090,7 +1090,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	if len(res.Warnings) > 0 {
 		detail += " [" + strings.Join(res.Warnings, "; ") + "]"
 	}
-	p.logf("%s a%d %-9s %s %s (%s)%s", t.ID, n, role, status, fmtUsageEst(res.Usage, res.CostEstimated), p.since(started), detail)
+	p.logf("%s a%d %-9s %s %s %s (%s)%s", t.ID, n, role, p.runlogRunner(role, model), status, fmtUsageEst(res.Usage, res.CostEstimated), p.since(started), detail)
 	if runErr != nil {
 		return ar, fmt.Errorf("%s run: %w", role, runErr)
 	}
@@ -1388,6 +1388,24 @@ func short(sha string) string {
 		return sha[:10]
 	}
 	return sha
+}
+
+// runlogRunner names the runner and model of an attempt's role for the run log: the model
+// alone when the role's runner is claude, else "<runner>:<model>" ("<runner>" when the model
+// is empty).
+func (p *Pipeline) runlogRunner(role runner.Role, model string) string {
+	r := p.Runner
+	if br, ok := p.Runner.(*runner.ByRole); ok {
+		r = br.RunnerFor(role)
+	}
+	name := r.Name()
+	if model == "" {
+		return name
+	}
+	if name == "claude" {
+		return model
+	}
+	return name + ":" + model
 }
 
 func fmtUsage(u budget.Usage) string { return fmtUsageEst(u, false) }
