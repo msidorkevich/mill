@@ -1647,31 +1647,37 @@ attempt reverted them (item 49). After the spec, owns and acceptance were extend
 
 ### Found while running and publishing `g28` and `g29`
 
-- [ ] **51. The keeper claim-activity tests fail under load.** In the `g29/doctor-tmux` gate
+- [x] **51. The keeper claim-activity tests fail under load.** In the `g29/doctor-tmux` gate
       (load average about 69) `TestKeepClaimActivityShowsWaitingForGateUntilItHoldsASlot`,
       `...ErrorStopsThePassNamingTaskAndStep` and `...ShowsGateWhileTheGateRuns` failed: the
       test's own gate went red, so the keeper started its fixer and the fake runner had no step
       for it (also `TestRetryWithoutRecordedPassedGateStartsImplementer`). Script the gate result
       in these tests instead of running a real command, or give them a gate that cannot fail
       under load. The attempt spent $0.12 on a failure the task did not cause.
-- [ ] **52. The combined check blames a flaky failure on random pairs.** Publishing `g29`, the
+      Done in `g30` (`keeper-claim-activity-flakes`): the tests script the gate result.
+- [x] **52. The combined check blames a flaky failure on random pairs.** Publishing `g29`, the
       first probe of all ten branches failed on the flaky herdr start tests in `internal/gate`;
       the bisect then named `keep-failed`/`readme-tmux` and `config-tmux`/`gate-tmux-test` as
       clashing and held four tasks back, although CI on GitHub had passed all ten merged
       together. Before bisecting, re-run the failing probe's failing commands (or use the gate's
       triage), and only bisect a failure that repeats.
-- [ ] **53. `review approve --goal` exits 1 on an already published task.** A second
+      Done in `g30` (`combined-rerun-before-bisect`): a failed probe re-runs its failing tests
+      once; only a repeated failure is bisected.
+- [x] **53. `review approve --goal` exits 1 on an already published task.** A second
       `approve --goal` after a partial publish refused `wrapper-protocol` ("already published
       ... nothing to publish") and exited 1 after publishing the rest. For `--goal`, skip
       published tasks without changes.
-- [ ] **54. The restack gate duplicates CI.** After a dependency lands, `mill keep` restacks every
+      Done in `g30` (`approve-goal-skip-published`).
+- [x] **54. The restack gate duplicates CI.** After a dependency lands, `mill keep` restacks every
       published child and re-runs the whole gate locally, one at a time, although each PR's CI
       runs the same check on Linux and macOS and the status hook reports it. Add
       `restack_gate = "local" | "ci"` (default "local"): with "ci" the keeper restacks and
       re-publishes without a local gate, and the status hook's result for the new head is the
       check (a failure starts the fixer with `ci_fix`, or appears for the operator). The
       identical-tree reuse stays. This repository would use "ci" with `ci_fix = true`.
-- [ ] **55. `TestTmuxWaitReportsClosedWindow` leaves files behind after it ends.** PR #254's
+      Done in `g30` (`restack-gate-config`, `restack-gate-ci`); this repository uses
+      `restack_gate = "ci"` with `ci_fix = true`.
+- [x] **55. `TestTmuxWaitReportsClosedWindow` leaves files behind after it ends.** PR #254's
       Linux CI: "TempDir RemoveAll cleanup: unlinkat .../001: directory not empty" (the same
       test passed on #251–#253). The test closes the fake tmux window while the worker
       (`sleep 30`) still runs; `Wait` reports the attempt lost, but something (the wrapper's outer
@@ -1687,13 +1693,18 @@ attempt reverted them (item 49). After the spec, owns and acceptance were extend
       `TestStartFailureBesideFlakyCommandTriagesOnlyTheCommandThatRan`), which started two paid
       fixers for nothing: reproduce them under load (`GOMAXPROCS=2`, CPU burners, `-count=20`)
       and record why each fails.
-- [ ] **56. A fixer run that changes nothing drops the task out of the approval queue.** In
+      Done in `g30` (`host-lost-window-cleanup`, `pipeline-load-flakes`,
+      `gate-start-load-flakes`): a lost window or tab kills the worker's group and waits for
+      the wrapper; the pipeline tests' 10s gate timeout was the cause of their failures under
+      load and is now 2 minutes.
+- [x] **56. A fixer run that changes nothing drops the task out of the approval queue.** In
       `g29`, `keep`'s restack gates failed on flaky tests, the fixer ran on `tui-open-tmux`,
       `recover-windows` and `readme-tmux` (changing no file), and the three went back to
       "verified": approved but unpublished tasks had to be approved again by hand, and `keep`
       did not say so. When the fixer leaves the tree unchanged (or the gate passes on a re-run),
       keep the approval; when it changes code, say in `keep`'s output that the task needs a new
       `review approve`.
+      Done in `g30` (`fixer-keeps-approval`).
 
 ## Clean git cancellation and request scope: done (goal `g28` landed 2026-11-28, $2.49)
 
@@ -1724,4 +1735,35 @@ pipeline triage tests and started fixers that changed nothing (55), and those fi
 the tasks out of the approval queue (56). A CI probe had already shown all ten branches green on
 Linux and macOS. M7, the one-screen operator dashboard, is planned in `docs/MILESTONES.md` and
 UI4–UI8 (PR #249), to be built after M6.
+
+## Flaky tests and gates that duplicate CI: done (goal `g30` landed 2026-11-29, $12.25)
+
+Ten tasks (PRs #261–#270), planned at $5.75–$15.80; planning cost $0.46. The tests that failed
+under load have their causes fixed: the pipeline tests' gate timeout, scripted gates in the
+keeper tests, the gate start tests, and a real bug in the terminal hosts, where a closed window
+or tab left the worker running. The combined check re-runs a failing probe before it bisects.
+`approve --goal` skips published tasks. `restack_gate = "ci"` lets `mill keep` restack and
+re-publish without a local gate, with the status hook's CI result as the check; a fixer that
+changes nothing keeps the task's approval.
+
+The run lost about $1.20 and three tasks' attempts when the Claude login expired: every task
+started then failed in seconds with "Failed to authenticate" and was blocked after three
+attempts (finding 57). After the login, `--retry-blocked` resumed them, and the interrupted
+attempt's work was committed and reused. `pipeline-load-flakes` timed out three times at the
+30-minute attempt limit while reproducing failures under load; its notes had found the cause,
+and after its spec was edited with that cause it finished in two minutes. The CI probe before
+publishing was green on Linux and macOS.
+
+### Found while running and publishing `g30`
+
+- [ ] **57. An expired login burns every task's attempts.** "Failed to authenticate: this login
+      reached its time limit" was treated as a failed attempt, so each task started in turn
+      used its three attempts in seconds and was blocked. Treat authentication errors like a
+      usage limit: pause the whole run, say "run `claude auth login`; mill resumes", and resume
+      when a probe call succeeds, without counting attempts.
+- [ ] **58. An agent can spend its whole attempt on investigation.** `pipeline-load-flakes` ran
+      load harnesses until the 30-minute limit three times ($3.54), although its first attempt's
+      notes already named the cause. The implementer prompt could ask for an interim summary
+      (cause found, fix planned) early, and mill could pass the previous attempt's notes to the
+      next one, so a timed-out attempt does not start over.
 
