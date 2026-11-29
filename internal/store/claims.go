@@ -63,10 +63,17 @@ type TaskClaim struct {
 type BusyError struct {
 	TaskID string
 	Doing  string // e.g. "attempt 2 (implementer) running", "running (gate)", "claimed by mill run (pid 42)"
+	// Recover is set when the task is running but no live process holds it: it was
+	// interrupted, and a mill run recovers it.
+	Recover bool
 }
 
 func (e *BusyError) Error() string {
-	return fmt.Sprintf("task %s is busy: %s; retry when it finishes", e.TaskID, e.Doing)
+	msg := fmt.Sprintf("task %s is busy: %s; retry when it finishes", e.TaskID, e.Doing)
+	if e.Recover {
+		msg += "; if no mill run is active, run `mill run <goal>` once to recover interrupted tasks"
+	}
+	return msg
 }
 
 // ClaimTasks claims every task in ids for c, or none of them. A task is busy when its
@@ -86,9 +93,11 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 	// First gather what each task is doing, then judge every claim held by another owner
 	// in one liveness pass, then decide in the order of ids.
 	type check struct {
-		err     error // not found or busy without looking at its claim
-		held    bool  // another owner holds a claim, judged by liveness
-		claimAt int   // index of that claim in others
+		err     error  // not found or busy without looking at its claim
+		running bool   // status is running: busy, and recovered only if no live holder exists
+		doing   string // what a running task is doing, for its BusyError
+		held    bool   // a claim is judged by liveness (another owner's, or on a running task)
+		claimAt int    // index of that claim in others
 	}
 	checks := make([]check, len(ids))
 	var others []TaskClaim
@@ -114,12 +123,11 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 			return fmt.Errorf("claim task %s: %w", id, err)
 		}
 		if status == TaskRunning {
-			doing := "running"
+			checks[i].running = true
+			checks[i].doing = "running"
 			if phase != "" {
-				doing += " (" + phase + ")"
+				checks[i].doing += " (" + phase + ")"
 			}
-			checks[i].err = &BusyError{TaskID: id, Doing: doing}
-			continue
 		}
 		held, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
 			FROM task_claims WHERE task_id = ?`, id))
@@ -127,8 +135,9 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return fmt.Errorf("claim task %s: %w", id, err)
-		case held.Owner != c.Owner:
-			checks[i] = check{held: true, claimAt: len(others)}
+		case status == TaskRunning || held.Owner != c.Owner:
+			checks[i].held = true
+			checks[i].claimAt = len(others)
 			others = append(others, held)
 		}
 	}
@@ -140,6 +149,12 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 		ch := checks[i]
 		if ch.err != nil {
 			return ch.err
+		}
+		if ch.running {
+			if ch.held && alive[ch.claimAt] {
+				return &BusyError{TaskID: id, Doing: ch.doing}
+			}
+			return &BusyError{TaskID: id, Doing: ch.doing, Recover: true}
 		}
 		if ch.held && alive[ch.claimAt] {
 			held := others[ch.claimAt]
