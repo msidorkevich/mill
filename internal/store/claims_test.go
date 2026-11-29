@@ -97,6 +97,46 @@ func TestClaimTasksRefusesRunningTaskWithoutAttempt(t *testing.T) {
 	wantBusy(t, err, "a", "running (gate)")
 }
 
+const recoverRemedy = "if no mill run is active, run `mill run <goal>` once to recover interrupted tasks"
+
+// runningTaskHeldBy returns a store where task a is running at the gate phase and claimed
+// by a holder with pid 101, whose liveness is judged by a hook that reports pid 101 dead
+// when dead is true.
+func runningTaskHeldBy(t *testing.T, dead bool) *Store {
+	t.Helper()
+	ctx := context.Background()
+	s := claimStore(t, map[int]bool{101: dead}, "a")
+	if err := s.ClaimTasks(ctx, Claimer{Owner: "o1", PID: 101, Command: "run"}, []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskStatus(ctx, "a", TaskRunning, PhaseGate, ""); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestBusyErrorNamesRecoveryWhenRunningTaskHolderIsDead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := runningTaskHeldBy(t, true)
+	err := s.ClaimTasks(ctx, Claimer{Owner: "o2", PID: 202, Command: "run"}, []string{"a"})
+	wantBusy(t, err, "a", "running (gate)")
+	if !strings.Contains(err.Error(), recoverRemedy) {
+		t.Errorf("Error() = %q; want it to contain %q", err.Error(), recoverRemedy)
+	}
+}
+
+func TestBusyErrorOmitsRecoveryWhenRunningTaskHolderIsAlive(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := runningTaskHeldBy(t, false)
+	err := s.ClaimTasks(ctx, Claimer{Owner: "o2", PID: 202, Command: "run"}, []string{"a"})
+	wantBusy(t, err, "a", "running (gate)")
+	if strings.Contains(err.Error(), "recover") {
+		t.Errorf("Error() = %q; want no recovery remedy while the holder is alive", err.Error())
+	}
+}
+
 func TestClaimTasksRefusesSecondOwnerInSameProcessUntilReleased(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
