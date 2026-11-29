@@ -720,7 +720,8 @@ made; the task is blocked with a reason such as `rate limited: the five_hour usa
 reached; resets at 12:50; run again after that` (local time; "the reset time is unknown" when the
 agent did not say). Because the limit is account-wide, `mill run` then starts no new task, lets
 the running ones finish, and ends the goal blocked (exit 4) with the reset time and the hint
-`mill run g1 --retry-blocked`, which puts the rate-limited tasks back to pending. With
+`mill run g1 --retry-blocked`, which puts the rate-limited tasks back to pending (the interrupted
+attempt's row is reused, see "Resuming an interrupted attempt" below). With
 `mill run g1 --wait-on-limit` mill instead prints one line with the time it will resume, waits
 until the reset time plus one minute (15 minutes when the reset time is unknown), puts the
 rate-limited tasks back to pending and continues; Ctrl-C during the wait stops like any other
@@ -760,6 +761,13 @@ retry starts a new implementer attempt as before.
 `mill run g1` recovers the half-finished tasks and continues where it stopped. Only the
 scheduler runs crash recovery, so other commands never reset a task that is merely slow.
 
+**Resuming an interrupted attempt.** When a role of the same attempt is interrupted (a usage limit,
+an expired login, a cancel or a crashed process) and is started again, for example
+`resuming at the verifier` or `mill run g1 --retry-blocked`, mill reuses that attempt's row. The
+earlier run is recorded as abandoned and its spend still counts toward the task and goal budgets.
+An attempt row that already finished is never overwritten: a retry after a finished attempt
+starts a new one.
+
 **One scheduler per repository.** A second `mill run` does not start another scheduler: it
 reports that one is running. `mill review approve|changes|reject`, `mill sync`, `mill keep`,
 `mill task rebase` and `mill clean` work during a run. They refuse or skip only a task that is
@@ -793,7 +801,11 @@ Once a goal's tasks are verified, you review them in mill and publish them for y
   that stay in the task's scope until the task lands. The implementer and the verifier see them
   under `Requests made after planning` on every attempt, and the verifier fails a change that does
   not address one. Files a request names are exempt from the owns refusal: they are recorded as
-  `owns-outside` notes rather than refused.
+  `owns-outside` notes rather than refused. The verifier findings of the latest failed verdict are
+  also requests made after planning: they appear under `Requests made after planning` in the
+  implementer and verifier prompts of the next attempt, their files are exempt from the owns
+  refusal the same way, and the verifier treats changes and tests that address them as in scope.
+  They stop counting once an attempt passes verification.
 
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
