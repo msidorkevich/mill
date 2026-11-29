@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
+	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -80,6 +81,22 @@ type Result struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// AuthError ends a run in which an agent reported that its runner's login expired. Run returns
+// it with the RunResult once running gates and agents have finished; the tasks that stopped
+// for it are pending.
+type AuthError struct {
+	Runner string // the runner whose login expired
+	Goal   string // the goal the run was limited to, if any
+}
+
+func (e *AuthError) Error() string {
+	next := "`mill run`"
+	if e.Goal != "" {
+		next = "`mill run " + e.Goal + "`"
+	}
+	return fmt.Sprintf("the %s login expired: %s, then %s", e.Runner, runner.AuthHint(e.Runner), next)
+}
+
 // InterruptedReason is the goal reason after a cancelled run.
 func InterruptedReason(goalID string) string {
 	return fmt.Sprintf("interrupted: run `mill run %s` to continue", goalID)
@@ -102,6 +119,7 @@ type agentSlots struct {
 	max     int
 	held    int
 	waiting int
+	paused  bool          // a runner's login expired: no agent starts any more
 	free    chan struct{} // closed and replaced on every release
 	wake    chan struct{} // tells the run loop a slot was released; holds at most one signal
 }
@@ -114,18 +132,24 @@ func newAgentSlots(n int) *agentSlots {
 func (a *agentSlots) tryTake() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.held >= a.max || a.waiting > 0 {
+	if a.held >= a.max || a.waiting > 0 || a.paused {
 		return false
 	}
 	a.held++
 	return true
 }
 
-// take waits for a free slot or for ctx to end.
+// take waits for a free slot or for ctx to end. Once the slots are paused it returns
+// pipeline.ErrAgentsPaused.
 func (a *agentSlots) take(ctx context.Context) error {
 	a.mu.Lock()
 	a.waiting++
-	for a.held >= a.max {
+	for a.held >= a.max || a.paused {
+		if a.paused {
+			a.waiting--
+			a.mu.Unlock()
+			return pipeline.ErrAgentsPaused
+		}
 		free := a.free
 		a.mu.Unlock()
 		select {
@@ -142,6 +166,19 @@ func (a *agentSlots) take(ctx context.Context) error {
 	a.held++
 	a.mu.Unlock()
 	return nil
+}
+
+// pause stops every later start of an agent: tryTake fails and take, including a take already
+// waiting, returns pipeline.ErrAgentsPaused. Slots already held stay held.
+func (a *agentSlots) pause() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.paused {
+		return
+	}
+	a.paused = true
+	close(a.free)
+	a.free = make(chan struct{})
 }
 
 // release gives a slot back and tells the run loop it can start another task.
@@ -182,6 +219,9 @@ func (t *taskSlot) Acquire(ctx context.Context) error {
 	t.held = true
 	return nil
 }
+
+// PauseAgents implements pipeline.AgentPauser: the run starts no more agents.
+func (t *taskSlot) PauseAgents() { t.slots.pause() }
 
 func (t *taskSlot) Release() {
 	t.mu.Lock()
@@ -282,6 +322,9 @@ type runState struct {
 	stuck map[string]bool
 	done  chan finished
 	limit limitHit // the usage limit is account-wide: once hit, nothing new starts
+	// auth names the runner whose login expired; once set, no agent starts and the run ends
+	// when running tasks have finished.
+	auth string
 	// goals this run works on and has not ended yet, and the order goals were taken up.
 	open    map[string]bool
 	order   []string
@@ -374,7 +417,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	var loopErr error
 	for {
 		waiting := false
-		if loopErr == nil && ctx.Err() == nil && len(st.limit.ids) == 0 {
+		if loopErr == nil && ctx.Err() == nil && len(st.limit.ids) == 0 && st.auth == "" {
 			w, err := s.poll(ctx, bg, st)
 			waiting = w
 			if err != nil {
@@ -384,6 +427,9 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			}
 		}
 		if len(st.running) == 0 {
+			if st.auth != "" {
+				break
+			}
 			if len(st.limit.ids) > 0 {
 				if !o.WaitOnLimit || loopErr != nil || ctx.Err() != nil {
 					break
@@ -421,7 +467,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			continue
 		}
 		var f finished
-		if loopErr == nil && ctx.Err() == nil && len(st.limit.ids) == 0 && len(st.running) < s.maxInFlight() {
+		if loopErr == nil && ctx.Err() == nil && len(st.limit.ids) == 0 && st.auth == "" && len(st.running) < s.maxInFlight() {
 			// There is room: new work found by the next poll could start before a task ends, or
 			// once a task enters its gate and frees an agent slot.
 			var ok bool
@@ -468,6 +514,9 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			return RunResult{}, err
 		}
 		out.Tasks = append(out.Tasks, TaskResult{TaskID: id, Status: t.Status, Reason: t.Reason})
+	}
+	if st.auth != "" {
+		return out, &AuthError{Runner: st.auth, Goal: o.Goal}
 	}
 	return out, nil
 }
@@ -539,6 +588,14 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	if f.err != nil {
 		s.logf("%s: mill error: %v", f.id, f.err)
 	}
+	if f.out.AuthExpired {
+		// The task's goroutine has already paused the slots; the run now only waits for the
+		// tasks still running.
+		if st.auth == "" {
+			st.auth = f.out.AuthRunner
+			s.logf("%s runner: login rejected; starting no more agents, waiting for running tasks to finish", f.out.AuthRunner)
+		}
+	}
 	if f.out.RateLimited {
 		st.limit.ids = append(st.limit.ids, f.id)
 		if f.out.ResetsAt.After(st.limit.resetsAt) {
@@ -554,7 +611,8 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	}
 	if terr != nil {
 		err = errors.Join(err, terr)
-	} else if (t.Status == store.TaskVerified || t.Status == store.TaskBlocked) && f.err == nil {
+	} else if (t.Status == store.TaskVerified || t.Status == store.TaskBlocked ||
+		(t.Status == store.TaskPending && f.out.Status == store.TaskPending && f.out.Reason == t.Reason)) && f.err == nil {
 		// The pipeline already logged "<task>: verified at <sha> (...)" or
 		// "<task>: blocked: <reason> (task total ...)". A mill error was logged above.
 	} else if t.Reason != "" {
@@ -653,6 +711,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		s.logf("%s: started", t.ID)
 		go func(id string) {
 			out, err := s.RunTask(pipeline.WithAgentSlot(ctx, slot), id)
+			if out.AuthExpired {
+				// Before the slot is released, so no waiting task takes it for an agent.
+				st.slots.pause()
+			}
 			slot.Release()
 			st.done <- finished{id, out, err}
 		}(t.ID)
@@ -860,6 +922,8 @@ func (s *Scheduler) endGoal(ctx, bg context.Context, st *runState, goalID string
 	switch {
 	case allDone:
 		res.Status = store.GoalDone
+	case st.auth != "":
+		res.Status, res.Reason = store.GoalBlocked, pipeline.AuthReason(st.auth)
 	case ctx.Err() != nil:
 		if _, err := s.Store.ResetGoalTasks(bg, goalID, []string{store.TaskBlocked}, ReasonInterrupted, ReasonInterrupted); err != nil {
 			return err

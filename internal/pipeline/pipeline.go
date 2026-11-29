@@ -79,6 +79,27 @@ type Outcome struct {
 	RateLimited bool `json:"rate_limited,omitempty"`
 	// ResetsAt is when the usage limit resets, when RateLimited and known.
 	ResetsAt time.Time `json:"resets_at,omitempty"`
+	// AuthExpired is true when an agent run ended because the runner's login expired; the
+	// task is back to pending and the attempt does not count against max_attempts.
+	AuthExpired bool `json:"auth_expired,omitempty"`
+	// AuthRunner names the runner whose login expired, when AuthExpired.
+	AuthRunner string `json:"auth_runner,omitempty"`
+}
+
+// ErrAgentsPaused is returned by an AgentSlot's Acquire once the run starts no more agents
+// because a runner's login expired. The task then goes back to pending like one whose own
+// login expired.
+var ErrAgentsPaused = errors.New("agents are paused: a runner's login expired")
+
+// AgentPauser is implemented by an AgentSlot that can stop the whole run from starting agents.
+// The pipeline calls PauseAgents as soon as an agent reports an expired login.
+type AgentPauser interface {
+	PauseAgents()
+}
+
+// AuthReason is the reason of a task paused because the named runner's login expired.
+func AuthReason(runnerName string) string {
+	return "paused until the " + runnerName + " login is renewed"
 }
 
 // AgentSlot is a task's hold on one of the scheduler's agent slots (max_parallel). A task
@@ -236,6 +257,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if ctx.Err() != nil {
 				return p.block(ctx, t.ID, store.PhaseImplement, "interrupted", out, nil)
 			}
+			if errors.Is(err, ErrAgentsPaused) {
+				// No agent ran for this attempt: it is not counted.
+				out.Attempts--
+				return p.pauseAuth(ctx, t, &br, n, false, out)
+			}
 			return out, fmt.Errorf("wait for an agent slot for attempt %d: %w", n, err)
 		}
 
@@ -276,6 +302,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
 		if err != nil {
 			return out, err
+		}
+		if ar.authExpired {
+			return p.pauseAuth(ctx, t, &br, n, true, out)
 		}
 		if ar.stop != "" {
 			out.RateLimited, out.ResetsAt = ar.rateLimited, ar.res.ResetsAt
@@ -433,6 +462,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if ctx.Err() != nil {
 				return p.block(ctx, t.ID, store.PhaseVerify, "interrupted", out, nil)
 			}
+			if errors.Is(err, ErrAgentsPaused) {
+				return p.pauseAuth(ctx, t, &br, n, false, out)
+			}
 			return out, fmt.Errorf("wait for an agent slot for the verifier of attempt %d: %w", n, err)
 		}
 		var done bool
@@ -528,6 +560,11 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	verModel, verWhy := p.verifierModel(v.implModel)
 	vr, err := p.agent(ctx, t, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, v.br.Worktree, v.logDir)
 	if err != nil {
+		return out, nil, true, false, err
+	}
+	if vr.authExpired {
+		br := v.br
+		out, err = p.pauseAuth(ctx, t, &br, n, true, out)
 		return out, nil, true, false, err
 	}
 	if vr.stop != "" {
@@ -941,6 +978,8 @@ type agentRun struct {
 	stop string // non-empty: the task must stop (budget exceeded, rate limited, interrupted, timed out)
 	// rateLimited is true when the run hit the account's usage limit.
 	rateLimited bool
+	// authExpired is true when the runner's login expired or its credentials were rejected.
+	authExpired bool
 }
 
 // agent runs one agent with budget enforcement (BG1) and records the attempt.
@@ -1006,6 +1045,13 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	switch {
 	case runErr != nil:
 		status = "error"
+	case res.Status == runner.StatusAuth:
+		// Every later agent would fail the same way: stop the run from starting more at once.
+		if ps, ok := AgentSlotFrom(ctx).(AgentPauser); ok {
+			ps.PauseAgents()
+		}
+		ar.authExpired = true
+		ar.stop = AuthReason(p.Runner.Name())
 	case res.Status == runner.StatusBudgetExceeded:
 		ar.stop = "budget exceeded in attempt " + fmt.Sprint(n) + " (" + string(role) + "): " + res.Error
 	case overReason != "" && res.Status != runner.StatusOK:
@@ -1193,6 +1239,37 @@ func (p *Pipeline) checkTaskBudget(ctx context.Context, t store.Task, step budge
 			what, fmtUsage(spent), fmtLimits(p.Cfg.Budget.Task), user, fmtLimits(need)), nil
 	}
 	return false, "", nil
+}
+
+// pauseAuth ends the run of t after the runner's login expired in attempt n (own) or another
+// task's did (the run starts no more agents). Whatever changed in the worktree is committed so
+// the next run builds on it, and the task goes back to pending, not blocked: a later run picks
+// it up with its full max_attempts, since each run counts its attempts from the highest one used.
+func (p *Pipeline) pauseAuth(ctx context.Context, t store.Task, br *store.Branch, n int, own bool, out Outcome) (Outcome, error) {
+	// The pause is recorded even when ctx is done, so the work and the status are never lost.
+	ctx = context.WithoutCancel(ctx)
+	name := p.Runner.Name()
+	msg := fmt.Sprintf("mill: %s attempt %d paused: the %s login expired\n\nMill-Task: %s\nMill-Attempt: %d\n", t.ID, n, name, t.ID, n)
+	head, changed, err := commitWorktree(ctx, br.Worktree, msg)
+	if err != nil {
+		return out, fmt.Errorf("commit the work of attempt %d before pausing for the expired %s login: %w", n, name, err)
+	}
+	if changed {
+		br.HeadSHA = head
+		if err := p.Store.SaveBranch(ctx, *br); err != nil {
+			return out, err
+		}
+	}
+	reason := AuthReason(name)
+	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskPending, "", reason); err != nil {
+		return out, err
+	}
+	out.Status, out.Reason = store.TaskPending, reason
+	out.AuthExpired, out.AuthRunner = own, ""
+	if own {
+		out.AuthRunner = name
+	}
+	return out, nil
 }
 
 func (p *Pipeline) block(ctx context.Context, taskID, phase, reason string, out Outcome, err error) (Outcome, error) {
