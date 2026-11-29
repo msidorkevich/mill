@@ -17,6 +17,8 @@ on_update = "env MILL_GITHUB_DRAFT=0 hooks/github/pr.sh"    # update and retarge
 status = "hooks/github/pr.sh"       # read the PR head's CI (combined status and check runs)
 hook_env = ["GITHUB_TOKEN"]
 merge_check_cmd = "go vet ./..."   # merge a newly verified task with its verified siblings and vet
+restack_gate = "ci"   # after a restack, trust the PR's CI (status hook) instead of re-running the gate here
+ci_fix = true        # a CI failure on a published task's head starts the fixer
 
 [runner]
 kind = "claude"           # or "fake" (scripted, zero tokens; set fake_script)
