@@ -186,6 +186,17 @@ ALTER TABLE attempts ADD COLUMN agent_ms INTEGER NULL;
 ALTER TABLE gate_slots ADD COLUMN executable TEXT NOT NULL DEFAULT '';
 ALTER TABLE gate_slots ADD COLUMN command TEXT NOT NULL DEFAULT '';
 `},
+	// 16: usage of earlier runs of a reused attempt row (StartAttempt on an unfinished row).
+	// The usage columns hold prior + the current run's usage, so sums over attempts count
+	// every run; older rows have zero prior usage.
+	{Additive: true, SQL: `
+ALTER TABLE attempts ADD COLUMN prior_input_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attempts ADD COLUMN prior_output_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attempts ADD COLUMN prior_cache_write_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attempts ADD COLUMN prior_cache_read_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attempts ADD COLUMN prior_cost_usd REAL NOT NULL DEFAULT 0;
+ALTER TABLE attempts ADD COLUMN prior_cost_estimated INTEGER NOT NULL DEFAULT 0;
+`},
 }
 
 // LatestVersion is the schema version this build writes.
