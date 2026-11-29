@@ -192,6 +192,11 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 		section("Resolved by rerere", r.ResolvedRerere)
 		section("Resolved by agent", r.ResolvedAgent)
 		section("Fixed", r.Fixed)
+		var needsApproval []string
+		for _, id := range r.NeedsApproval {
+			needsApproval = append(needsApproval, fmt.Sprintf("%s  the fixer changed files; approve it again with `mill review approve %s`", id, id))
+		}
+		section("Needs approval", needsApproval)
 		section("Republished", republished)
 		section("Published from queue", queued)
 		section("Waiting", waiting)

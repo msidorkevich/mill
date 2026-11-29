@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/msidorkevich/mill/internal/budget"
@@ -165,4 +166,38 @@ func (s *Store) RequestChanges(ctx context.Context, id string, attempt int, find
 		return err
 	}
 	return tx.Commit()
+}
+
+// KeepApproval moves the approval of a verified task to attempt without a new review, with a
+// task-approval-kept event naming reason: the attempts since the approval (a fixer that
+// changed no file) left the approved code as it was. A task without an approval gets one
+// back. A task in any other status is refused and left unchanged.
+func (s *Store) KeepApproval(ctx context.Context, id string, attempt int, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("keep the approval of %s: %w", id, err)
+	}
+	defer tx.Rollback()
+	var status, g string
+	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(goal_id, '') FROM tasks WHERE id = ?`, id).Scan(&status, &g)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("keep the approval of %s: %w", id, err)
+	}
+	if status != TaskVerified {
+		return fmt.Errorf("keep the approval of %s: it is %s, not verified: only a verified task keeps an approval", id, status)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET approved_at = COALESCE(approved_at, ?), approved_attempt = ? WHERE id = ?`,
+		s.ts(), attempt, id); err != nil {
+		return fmt.Errorf("keep the approval of %s: %w", id, err)
+	}
+	if err := s.appendEventTx(ctx, tx, "task-approval-kept", g, id, map[string]any{"attempt": attempt, "reason": reason}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("keep the approval of %s: %w", id, err)
+	}
+	return nil
 }

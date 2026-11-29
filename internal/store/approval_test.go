@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -369,5 +370,46 @@ func TestApprovedTasksAreVerifiedAndParentsComeFirst(t *testing.T) {
 		if pos[d[1]] > pos[d[0]] {
 			t.Fatalf("%s listed before its dependency %s: %v", d[0], d[1], ids)
 		}
+	}
+}
+
+func TestKeepApprovalMovesApprovalToLatestAttemptWithEvent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	verifiedTask(t, s, "t1")
+	approve(t, s, "t1", 1)
+	if err := s.KeepApproval(ctx, "t1", 4, "fixer changed nothing"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetTask(ctx, "t1")
+	if !got.Approved || got.ApprovedAttempt != 4 || got.ApprovedAt != fixed.Format(timeLayout) {
+		t.Fatalf("task = %+v", got)
+	}
+	evs := eventsOfKind(t, s, "t1", "task-approval-kept")
+	if len(evs) != 1 || evs[0]["attempt"] != float64(4) || evs[0]["reason"] != "fixer changed nothing" {
+		t.Fatalf("task-approval-kept events = %+v", evs)
+	}
+	if evs := eventsOfKind(t, s, "t1", "task-approved"); len(evs) != 1 {
+		t.Fatalf("task-approved events = %+v, want only the operator's", evs)
+	}
+}
+
+func TestKeepApprovalRefusesTaskThatIsNotVerified(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	if err := s.CreateTask(ctx, spec("pend")); err != nil {
+		t.Fatal(err)
+	}
+	err := s.KeepApproval(ctx, "pend", 2, "x")
+	if err == nil || !strings.Contains(err.Error(), "not verified") {
+		t.Fatalf("err = %v, want a refusal naming the status", err)
+	}
+	if got, _ := s.GetTask(ctx, "pend"); got.Approved {
+		t.Fatalf("pending task approved: %+v", got)
+	}
+	if err := s.KeepApproval(ctx, "missing", 2, "x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing task err = %v, want ErrNotFound", err)
 	}
 }
