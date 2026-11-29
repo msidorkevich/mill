@@ -1756,14 +1756,72 @@ publishing was green on Linux and macOS.
 
 ### Found while running and publishing `g30`
 
-- [ ] **57. An expired login burns every task's attempts.** "Failed to authenticate: this login
+- [x] **57. An expired login burns every task's attempts.** "Failed to authenticate: this login
       reached its time limit" was treated as a failed attempt, so each task started in turn
       used its three attempts in seconds and was blocked. Treat authentication errors like a
       usage limit: pause the whole run, say "run `claude auth login`; mill resumes", and resume
       when a probe call succeeds, without counting attempts.
-- [ ] **58. An agent can spend its whole attempt on investigation.** `pipeline-load-flakes` ran
+      Done in `g31` (`auth-status`, `auth-pause`): an auth error is status `auth`, not counted
+      against the attempt cap; the run stops starting agents and exits with the login command
+      to run.
+- [x] **58. An agent can spend its whole attempt on investigation.** `pipeline-load-flakes` ran
       load harnesses until the 30-minute limit three times ($3.54), although its first attempt's
       notes already named the cause. The implementer prompt could ask for an interim summary
       (cause found, fix planned) early, and mill could pass the previous attempt's notes to the
       next one, so a timed-out attempt does not start over.
+      Done in `g31` (`prev-notes-prompt`, `prev-notes-wiring`): an attempt that ended without
+      a result passes the last assistant text of its stream to the next attempt as "Where the
+      previous attempt got to".
+
+## opencode runner chosen per role: done (goal `g31` landed 2026-11-29, $11.41)
+
+Twelve tasks (PRs #276–#283, #285–#288), planned at $6.73–$17.38; planning cost $0.61. RN5:
+an `opencode` runner (`opencode run --format json`) next to `claude`, chosen per role in
+`[runner.roles]` with a model per role in `[runner.opencode.models]` (this repository's choice:
+Kimi `opencode/kimi-k3.1-pro` for planning and reviewing, GLM `opencode/glm-5.3` for the rest).
+Usage and cost come from the streamed `step_finish` events, mill enforces the budget itself, the
+answer is extracted from the last text part and checked against the role's JSON schema (a small
+stdlib validator), and denied tool calls are warnings. One role definition produces both the
+claude settings and the opencode `OPENCODE_CONFIG` permissions. `mill doctor` checks the version,
+credentials and models without model calls. An expired login stops the run without burning
+attempts (57), and an attempt that ended without a result passes its notes on (58). Tests replay
+three recorded opencode 2.4.1 streams (PR #273, about $0.03 of opencode credits to record); a
+live test runs only with `MILL_OPENCODE_LIVE=1`.
+
+`runner-per-role` needed three attempts: the owns check refused its first edit of a file owned by
+two sibling tasks, and the verifier found an opencode resolver given a claude model, the run
+log not naming the model, and a planner on opencode that could never write its logs.
+
+## opencode 1.19.x and 2.4.x: done (goal `g32` landed 2026-11-29, $5.36)
+
+Ten tasks (PRs #290–#299), planned at $3.45–$8.86; planning cost $0.81. The runner detects the
+opencode version once per binary (1.19.x and 2.4.x supported, anything else refused) and builds
+the matching command line; the parser accepts both versions' tool names (`bash`/`shell`) and
+denial messages; `runner.opencode.data_dir` gives a binary its own XDG directories (the two
+versions cannot share one); doctor checks both versions' credentials. The opencode config also
+denies reading `.mill` and protected paths (finding 59), verified against both binaries without
+a model call. The run log names each attempt's runner and model, and the planner builds its
+runners once. Two v1.19.5 streams were recorded (PR #274, about $0.012).
+
+`runlog-runner-model` blocked after three attempts: its new log format broke an older test in a
+file owned by a sibling task, which the owns check would not let it change; after it was given
+that task as a dependency and the file, it passed on the next attempt.
+
+### Found while running and publishing `g31` and `g32`
+
+- [x] **59. opencode could read `.mill` and protected paths.** The claude settings deny Read of
+      `.mill/**` and protected paths; the opencode config mapped only edit, bash and webfetch.
+      Done in `g32` (`oc-read-permission`): a `read` rule denies them, checked against opencode
+      1.19.5 and 2.4.1 with `opencode debug agent`.
+- [ ] **60. opencode's own `ask` rules can stall a run.** `opencode debug agent` shows built-in
+      defaults with action `ask`: `read *.env`, `external_directory` (paths outside the
+      worktree) and `doom_loop`. mill's generated config does not override them, so a
+      non-interactive run that hits one either waits for an approval that never comes (until
+      the attempt timeout) or is denied silently. Override them with `deny` in the role config
+      so a run never waits for approval (RN5), and test the generated JSON for both versions.
+- [ ] **61. A plan can change a format that an older test outside the goal depends on.**
+      `runlog-runner-model` changed the run log line; a `g31` test counted lines in the old
+      format, in a file a sibling task owned. The planner could list tests that match on
+      output a task changes (grep for the format string) and give the task those files or a
+      dependency.
 
