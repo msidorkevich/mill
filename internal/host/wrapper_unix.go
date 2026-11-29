@@ -390,9 +390,10 @@ func (h *wrapperHandle) Wait() (Exit, error) {
 	if err != nil {
 		ex := Exit{Code: -1}
 		if lost {
-			// Whatever the worker left running goes with it.
+			// Whatever the worker left running goes with it, and nothing writes to the
+			// run's files once Wait has returned.
 			ex.Signaled = true
-			err = errors.Join(err, KillGroup(h.pid))
+			err = errors.Join(err, h.stopLost())
 		}
 		return ex, errors.Join(err, h.releaseWindow(lost))
 	}
@@ -404,6 +405,42 @@ func (h *wrapperHandle) Wait() (Exit, error) {
 	h.mu.Unlock()
 	ex := Exit{Code: code, Signaled: code > 128 || killed}
 	return ex, errors.Join(killErr, h.releaseWindow(code != 0))
+}
+
+// stopLost ends a lost attempt: it kills the worker's process group and waits, up to
+// StartTimeout, until the outer wrapper has exited and no process is left in the group.
+// The wrapper outlives a closed window when the terminal does not kill it (it then writes
+// the exit file once the worker dies), so without the wait it could write after Wait.
+func (h *wrapperHandle) stopLost() error {
+	if err := KillGroup(h.pid); err != nil {
+		return fmt.Errorf("%s host: kill process group %d of the lost worker: %w", h.kind, h.pid, err)
+	}
+	deadline := time.Now().Add(h.cfg.startTimeout)
+	for {
+		_, command, alive, err := ProcessInfo(h.wrapperPID)
+		if err != nil {
+			return fmt.Errorf("%s host: check wrapper %d after killing the lost worker's process group %d: %w; stop the wrapper by hand if it still runs", h.kind, h.wrapperPID, h.pid, err)
+		}
+		wrapperUp := alive && strings.Contains(command, h.files.wrapper)
+		members, err := GroupMembers(h.pid)
+		if err != nil {
+			return fmt.Errorf("%s host: check the lost worker's process group %d after killing it: %w; look for its processes with ps and stop them by hand", h.kind, h.pid, err)
+		}
+		if !wrapperUp && len(members) == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			var left []string
+			if wrapperUp {
+				left = append(left, fmt.Sprintf("wrapper %d is still running", h.wrapperPID))
+			}
+			if len(members) > 0 {
+				left = append(left, fmt.Sprintf("process group %d still holds pids %v", h.pid, members))
+			}
+			return fmt.Errorf("%s host: killed the lost worker's process group %d, but after %s %s: stop them by hand", h.kind, h.pid, h.cfg.startTimeout, strings.Join(left, " and "))
+		}
+		time.Sleep(h.cfg.poll)
+	}
 }
 
 // Kill stops the process group, waits for the wrapper to record the exit and closes the
