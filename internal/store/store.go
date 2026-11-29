@@ -19,9 +19,11 @@ import (
 
 // Store is an open mill database.
 type Store struct {
-	db    *sql.DB
-	now   func() time.Time
-	alive func(TaskClaim) (bool, error)
+	db  *sql.DB
+	now func() time.Time
+	// alive is the injected per-claim liveness check; nil means the default batched check.
+	alive    func(TaskClaim) (bool, error)
+	commands func(pids []int) (map[int]string, error)
 }
 
 // Options configure Open.
@@ -31,6 +33,10 @@ type Options struct {
 	// ClaimAlive reports whether the process holding a task claim is still running it.
 	// Defaults to a check that the pid exists and still runs the claiming mill command.
 	ClaimAlive func(TaskClaim) (bool, error)
+	// ProcessCommands returns the command line of each of pids that is running; a pid
+	// missing from the map is not running. The default liveness check calls it once per
+	// pass over claims or gate slots. Defaults to one ps call. Ignored when ClaimAlive is set.
+	ProcessCommands func(pids []int) (map[int]string, error)
 	// migrations replaces the schema migrations. Defaults to the first LatestVersion
 	// entries of the package list. Tests inject longer or shorter lists.
 	migrations []migration
@@ -54,12 +60,12 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	// One writer at a time; SQLite serializes writes anyway and this avoids SQLITE_BUSY churn.
 	db.SetMaxOpenConns(1)
 
-	s := &Store{db: db, now: opts.Now, alive: opts.ClaimAlive}
+	s := &Store{db: db, now: opts.Now, alive: opts.ClaimAlive, commands: opts.ProcessCommands}
 	if s.now == nil {
 		s.now = time.Now
 	}
-	if s.alive == nil {
-		s.alive = claimProcessAlive
+	if s.commands == nil {
+		s.commands = psCommands
 	}
 	list := opts.migrations
 	if list == nil {

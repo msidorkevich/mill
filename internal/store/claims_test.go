@@ -366,3 +366,180 @@ func TestClaimTakenOverFromDeadProcessStartsWithoutActivity(t *testing.T) {
 		t.Errorf("claim on a = %+v; want live owner with no activity", a)
 	}
 }
+
+func TestLivenessPassRunsOnePSWhateverTheNumberOfClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const n = 20
+	pids := batchPSLivePIDs(t, n)
+	h := &batchPSHook{cmds: map[int]string{}}
+	var ids []string
+	for i := 0; i < n; i++ {
+		ids = append(ids, "t"+strconv.Itoa(i))
+		h.cmds[pids[i]] = "mill run --goal g"
+	}
+	s := batchPSStore(t, h, ids...)
+	for i, id := range ids {
+		c := Claimer{Owner: "o" + strconv.Itoa(i), PID: pids[i], Command: "run", Executable: "mill"}
+		if err := s.ClaimTasks(ctx, c, []string{id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.reset()
+	got, err := s.ClaimedTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != n {
+		t.Errorf("ClaimedTasks listed %d claims; want %d", len(got), n)
+	}
+	if calls := h.callList(); len(calls) != 1 || len(calls[0]) != n {
+		t.Fatalf("ClaimedTasks ps calls = %v; want one call with %d pids", calls, n)
+	}
+
+	h.reset()
+	err = s.ClaimTasks(ctx, NewClaimer("run"), ids)
+	wantBusy(t, err, "t0", "claimed by mill run (pid "+strconv.Itoa(pids[0])+")")
+	if calls := h.callList(); len(calls) != 1 || len(calls[0]) != n {
+		t.Fatalf("ClaimTasks ps calls = %v; want one call with %d pids", calls, n)
+	}
+
+	h.reset()
+	if _, _, err := s.RecoverInterrupted(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls := h.callList(); len(calls) != 1 || len(calls[0]) != n {
+		t.Fatalf("RecoverInterrupted ps calls = %v; want one call with %d pids", calls, n)
+	}
+
+	for i := 0; i < n; i++ {
+		h2 := GateHolder{TaskID: ids[i], Attempt: 1, PID: pids[i], Executable: "mill", Command: "run"}
+		if _, err := s.AcquireGateSlot(ctx, h2, n+1, time.Millisecond, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.reset()
+	if _, err := s.AcquireGateSlot(ctx, GateHolder{TaskID: "t0", Attempt: 2, PID: os.Getpid()}, n+1, time.Millisecond, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls := h.callList(); len(calls) != 1 || len(calls[0]) != n {
+		t.Fatalf("AcquireGateSlot ps calls = %v; want one call with %d pids", calls, n)
+	}
+}
+
+func TestLivenessClassifiesLiveDeadAndReusedPIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pids := batchPSLivePIDs(t, 3)
+	live, reused, vanished := pids[0], pids[1], pids[2]
+	dead := batchPSDeadPID(t)
+	h := &batchPSHook{cmds: map[int]string{
+		live:   "/usr/local/bin/mill run --goal g",
+		reused: "/usr/bin/vim notes.txt",
+		// vanished passes kill -0 but exits before ps lists it.
+	}}
+	s := batchPSStore(t, h, "live", "reused", "vanished", "dead")
+	holders := map[string]int{"live": live, "reused": reused, "vanished": vanished, "dead": dead}
+	for id, pid := range holders {
+		c := Claimer{Owner: id, PID: pid, Command: "run", Executable: "/usr/local/bin/mill"}
+		if err := s.ClaimTasks(ctx, c, []string{id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h.reset()
+	got, err := s.ClaimedTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["live"].PID != live {
+		t.Errorf("ClaimedTasks = %v; want only the claim of live pid %d", got, live)
+	}
+	for _, call := range h.callList() {
+		for _, p := range call {
+			if p == dead {
+				t.Errorf("gone pid %d was passed to ps: %v", dead, call)
+			}
+		}
+	}
+
+	// Taking over: the live claim is refused, the others are replaced.
+	err = s.ClaimTasks(ctx, NewClaimer("run"), []string{"reused", "vanished", "dead", "live"})
+	wantBusy(t, err, "live", "claimed by mill run (pid "+strconv.Itoa(live)+")")
+	if err := s.ClaimTasks(ctx, NewClaimer("run"), []string{"reused", "vanished", "dead"}); err != nil {
+		t.Fatalf("ClaimTasks over dead, vanished and reused pids: %v", err)
+	}
+
+	// Gate slots: only the live holder keeps its slot.
+	for id, pid := range holders {
+		gh := GateHolder{TaskID: id, Attempt: 1, PID: pid, Executable: "/usr/local/bin/mill", Command: "run"}
+		if _, err := s.AcquireGateSlot(ctx, gh, 10, time.Millisecond, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.AcquireGateSlot(ctx, GateHolder{TaskID: "live", Attempt: 2, PID: os.Getpid(), Executable: "me", Command: "gate"}, 2, time.Millisecond, nil); err != nil {
+		t.Fatalf("AcquireGateSlot with max 2 and one live holder: %v", err)
+	}
+	rows, err := s.DB().QueryContext(ctx, `SELECT task_id, attempt FROM gate_slots ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var slots []string
+	for rows.Next() {
+		var id string
+		var attempt int
+		if err := rows.Scan(&id, &attempt); err != nil {
+			t.Fatal(err)
+		}
+		slots = append(slots, id+"/"+strconv.Itoa(attempt))
+	}
+	if strings.Join(slots, ",") != "live/1,live/2" {
+		t.Errorf("gate slots = %v; want [live/1 live/2]", slots)
+	}
+}
+
+func TestLivenessPSFailureFailsClaimsAndGateSlots(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pid := batchPSLivePIDs(t, 1)[0]
+	h := &batchPSHook{cmds: map[int]string{pid: "mill run"}}
+	s := batchPSStore(t, h, "a")
+	if err := s.ClaimTasks(ctx, Claimer{Owner: "other", PID: pid, Command: "run", Executable: "mill"}, []string{"a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AcquireGateSlot(ctx, GateHolder{TaskID: "a", Attempt: 1, PID: pid, Executable: "mill", Command: "run"}, 5, time.Millisecond, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.err = errors.New("exit status 2: ps: broken")
+	wantPSErr := func(what string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s succeeded; want a ps failure", what)
+		}
+		msg := err.Error()
+		for _, w := range []string{"ps failed", strconv.Itoa(pid), "ps: broken"} {
+			if !strings.Contains(msg, w) {
+				t.Errorf("%s error %q; want it to mention %q", what, msg, w)
+			}
+		}
+	}
+	_, err := s.ClaimedTasks(ctx)
+	wantPSErr("ClaimedTasks", err)
+	wantPSErr("ClaimTasks", s.ClaimTasks(ctx, NewClaimer("run"), []string{"a"}))
+	_, _, err = s.RecoverInterrupted(ctx, nil)
+	wantPSErr("RecoverInterrupted", err)
+	_, err = s.AcquireGateSlot(ctx, GateHolder{TaskID: "a", Attempt: 2, PID: os.Getpid()}, 5, time.Millisecond, nil)
+	wantPSErr("AcquireGateSlot", err)
+
+	// Nothing was taken over on the failed checks.
+	h.err = nil
+	got, err := s.ClaimedTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["a"].Owner != "other" {
+		t.Errorf("claim on a = %+v; want it still held by other", got["a"])
+	}
+}

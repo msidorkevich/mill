@@ -83,11 +83,21 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 	}
 	defer tx.Rollback()
 	now := s.ts()
-	for _, id := range ids {
+	// First gather what each task is doing, then judge every claim held by another owner
+	// in one liveness pass, then decide in the order of ids.
+	type check struct {
+		err     error // not found or busy without looking at its claim
+		held    bool  // another owner holds a claim, judged by liveness
+		claimAt int   // index of that claim in others
+	}
+	checks := make([]check, len(ids))
+	var others []TaskClaim
+	for i, id := range ids {
 		var status, phase string
 		err := tx.QueryRowContext(ctx, `SELECT status, phase FROM tasks WHERE id = ?`, id).Scan(&status, &phase)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("claim task %s: %w", id, ErrNotFound)
+			checks[i].err = fmt.Errorf("claim task %s: %w", id, ErrNotFound)
+			continue
 		}
 		if err != nil {
 			return fmt.Errorf("claim task %s: %w", id, err)
@@ -98,7 +108,8 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 			ORDER BY id DESC LIMIT 1`, id, AttemptRunning).Scan(&n, &role)
 		switch {
 		case err == nil:
-			return &BusyError{TaskID: id, Doing: fmt.Sprintf("attempt %d (%s) running", n, role)}
+			checks[i].err = &BusyError{TaskID: id, Doing: fmt.Sprintf("attempt %d (%s) running", n, role)}
+			continue
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("claim task %s: %w", id, err)
 		}
@@ -107,7 +118,8 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 			if phase != "" {
 				doing += " (" + phase + ")"
 			}
-			return &BusyError{TaskID: id, Doing: doing}
+			checks[i].err = &BusyError{TaskID: id, Doing: doing}
+			continue
 		}
 		held, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
 			FROM task_claims WHERE task_id = ?`, id))
@@ -116,14 +128,25 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 		case err != nil:
 			return fmt.Errorf("claim task %s: %w", id, err)
 		case held.Owner != c.Owner:
-			alive, err := s.alive(held)
-			if err != nil {
-				return fmt.Errorf("claim task %s: check claim of pid %d: %w", id, held.PID, err)
-			}
-			if alive {
-				return &BusyError{TaskID: id, Doing: fmt.Sprintf("claimed by mill %s (pid %d)", held.Command, held.PID)}
-			}
+			checks[i] = check{held: true, claimAt: len(others)}
+			others = append(others, held)
 		}
+	}
+	alive, err := s.claimsAlive(others)
+	if err != nil {
+		return fmt.Errorf("claim tasks %s: %w", strings.Join(ids, ", "), err)
+	}
+	for i, id := range ids {
+		ch := checks[i]
+		if ch.err != nil {
+			return ch.err
+		}
+		if ch.held && alive[ch.claimAt] {
+			held := others[ch.claimAt]
+			return &BusyError{TaskID: id, Doing: fmt.Sprintf("claimed by mill %s (pid %d)", held.Command, held.PID)}
+		}
+	}
+	for _, id := range ids {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO task_claims (task_id, owner, pid, command, executable, claimed_at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (task_id) DO UPDATE SET owner = excluded.owner, pid = excluded.pid,
@@ -181,13 +204,13 @@ func (s *Store) ClaimedTasks(ctx context.Context) (map[string]TaskClaim, error) 
 	if err != nil {
 		return nil, fmt.Errorf("list task claims: %w", err)
 	}
+	alive, err := s.claimsAlive(claims)
+	if err != nil {
+		return nil, fmt.Errorf("list task claims: %w", err)
+	}
 	out := map[string]TaskClaim{}
-	for _, c := range claims {
-		alive, err := s.alive(c)
-		if err != nil {
-			return nil, fmt.Errorf("list task claims: check claim of pid %d on %s: %w", c.PID, c.TaskID, err)
-		}
-		if alive {
+	for i, c := range claims {
+		if alive[i] {
 			out[c.TaskID] = c
 		}
 	}
@@ -222,12 +245,12 @@ func (s *Store) deleteDeadClaimsTx(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return fmt.Errorf("list task claims: %w", err)
 	}
-	for _, c := range claims {
-		alive, err := s.alive(c)
-		if err != nil {
-			return fmt.Errorf("check claim of pid %d on %s: %w", c.PID, c.TaskID, err)
-		}
-		if alive {
+	alive, err := s.claimsAlive(claims)
+	if err != nil {
+		return err
+	}
+	for i, c := range claims {
+		if alive[i] {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, c.TaskID, c.Owner); err != nil {
@@ -251,34 +274,113 @@ func scanClaim(r rowScanner) (TaskClaim, error) {
 	return c, nil
 }
 
-// claimProcessAlive is the default liveness check: the pid exists and still runs the
-// claiming mill command. A pid reused by an unrelated process counts as dead.
-func claimProcessAlive(c TaskClaim) (bool, error) {
-	if c.PID <= 0 {
-		return false, nil
+// claimsAlive reports, for each claim in cs, whether its process is still alive and runs
+// the claiming mill command. A pid reused by an unrelated process counts as dead. With an
+// injected ClaimAlive it asks that per claim. Otherwise it runs kill -0 per pid to skip
+// gone pids, then one batched command lookup (ps) for the pids that remain, whatever the
+// number of claims.
+func (s *Store) claimsAlive(cs []TaskClaim) ([]bool, error) {
+	alive := make([]bool, len(cs))
+	if s.alive != nil {
+		for i, c := range cs {
+			ok, err := s.alive(c)
+			if err != nil {
+				return nil, fmt.Errorf("check claim of pid %d on %s: %w", c.PID, c.TaskID, err)
+			}
+			alive[i] = ok
+		}
+		return alive, nil
 	}
-	if err := syscall.Kill(c.PID, 0); err != nil {
+	checked := map[int]bool{}
+	exists := map[int]bool{}
+	var pids []int
+	for _, c := range cs {
+		if c.PID <= 0 || checked[c.PID] {
+			continue
+		}
+		checked[c.PID] = true
+		ok, err := pidExists(c.PID)
+		if err != nil {
+			return nil, fmt.Errorf("check claim of pid %d on %s: %w", c.PID, c.TaskID, err)
+		}
+		if ok {
+			exists[c.PID] = true
+			pids = append(pids, c.PID)
+		}
+	}
+	if len(pids) == 0 {
+		return alive, nil
+	}
+	cmds, err := s.commands(pids)
+	if err != nil {
+		return nil, fmt.Errorf("ps failed for pids %s: %w; check that ps works on this machine and retry", joinPIDs(pids), err)
+	}
+	for i, c := range cs {
+		line, ok := cmds[c.PID]
+		alive[i] = exists[c.PID] && ok && line != "" && runsClaimer(line, c.Executable, c.Command)
+	}
+	return alive, nil
+}
+
+// pidExists reports whether kill -0 finds pid. EPERM means it exists under another user.
+func pidExists(pid int) (bool, error) {
+	if err := syscall.Kill(pid, 0); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return false, nil
 		}
 		if !errors.Is(err, syscall.EPERM) {
-			return false, fmt.Errorf("kill -0 %d: %w", c.PID, err)
+			return false, fmt.Errorf("kill -0 %d: %w", pid, err)
 		}
 	}
-	out, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(c.PID)).Output()
-	line := strings.TrimSpace(string(out))
+	return true, nil
+}
+
+func joinPIDs(pids []int) string {
+	ss := make([]string, len(pids))
+	for i, p := range pids {
+		ss[i] = strconv.Itoa(p)
+	}
+	return strings.Join(ss, ",")
+}
+
+// psCommands is the default ProcessCommands: one `ps -o pid=,command= -p <pids>` call,
+// parsed into pid -> command line. Pids absent from the result are not running. ps exits
+// 1 when some of the pids are gone; that is told apart from a real failure by stderr being
+// empty and stdout parsing.
+func psCommands(pids []int) (map[int]string, error) {
+	cmd := exec.Command("ps", "-o", "pid=,command=", "-p", joinPIDs(pids))
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
-		// ps exits 1 with no output when the pid does not exist.
-		if errors.As(err, &ee) && ee.ExitCode() == 1 && line == "" {
-			return false, nil
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 || strings.TrimSpace(stderr.String()) != "" {
+			return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 		}
-		return false, fmt.Errorf("ps -p %d: %w", c.PID, err)
 	}
-	if line == "" {
-		return false, nil
+	return parsePSCommands(string(out))
+}
+
+// parsePSCommands parses `ps -o pid=,command=` output: one process per line, a pid padded
+// with leading spaces, then the command line (which may contain spaces).
+func parsePSCommands(out string) (map[int]string, error) {
+	cmds := map[int]string{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		pidStr, rest := line, ""
+		if i := strings.IndexAny(line, " \t"); i >= 0 {
+			pidStr, rest = line[:i], line[i+1:]
+		}
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil || pid <= 0 {
+			return nil, fmt.Errorf("unparsable ps output line %q: want a pid then the command", line)
+		}
+		cmds[pid] = strings.TrimSpace(rest)
 	}
-	return runsClaimer(line, c.Executable, c.Command), nil
+	return cmds, nil
 }
 
 // runsClaimer reports whether the command line cmdline is exe running the mill subcommand

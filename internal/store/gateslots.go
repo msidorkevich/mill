@@ -117,15 +117,19 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 	}
 	rows.Close()
 
+	// Rows written before migration 15 have empty executable and command and are judged
+	// by pid alone.
+	holders := make([]TaskClaim, len(held))
+	for i, sl := range held {
+		holders[i] = TaskClaim{TaskID: sl.taskID, PID: sl.pid, Executable: sl.executable, Command: sl.command}
+	}
+	alive, err := s.claimsAlive(holders)
+	if err != nil {
+		return 0, false, fmt.Errorf("check gate slots: %w", err)
+	}
 	inUse := 0
-	for _, sl := range held {
-		// Rows written before migration 15 have empty executable and command and are
-		// judged by pid alone.
-		alive, err := s.alive(TaskClaim{TaskID: sl.taskID, PID: sl.pid, Executable: sl.executable, Command: sl.command})
-		if err != nil {
-			return 0, false, fmt.Errorf("check gate slot of pid %d on %s: %w", sl.pid, sl.taskID, err)
-		}
-		if alive {
+	for i, sl := range held {
+		if alive[i] {
 			inUse++
 			continue
 		}
