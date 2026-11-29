@@ -15,7 +15,8 @@ import (
 )
 
 // resume runs the verify step of attempt n (the task's latest) when the task was blocked in
-// verify after its gate passed and nothing changed since: no implementer and no gate run.
+// verify, or paused by its verifier's auth error, after its gate passed and nothing changed
+// since: no implementer and no gate run.
 // resumed is false when the run must start a new implementer attempt as usual. Otherwise done
 // means the run ends with out or err, and findings are the verifier's for the next attempt.
 func (p *Pipeline) resume(ctx context.Context, t store.Task, br store.Branch, startSHA string, n int, limits budget.Limits, out Outcome) (_ Outcome, findings []prompt.Finding, resumed, done bool, err error) {
@@ -46,14 +47,15 @@ func (p *Pipeline) resume(ctx context.Context, t store.Task, br store.Branch, st
 
 // resumeGate decides whether attempt n of t resumes at the verifier, and returns the passed
 // gate result recorded for that attempt at the branch head. It resumes only when the task
-// was last blocked in verify, the gate passed on the recorded head, the worktree is at that
-// head with no uncommitted changes, and the passed gate is in the event log.
+// was last blocked in verify or the verifier of attempt n ended in an auth error, the gate
+// passed on the recorded head, the worktree is at that head with no uncommitted changes, and
+// the passed gate is in the event log.
 func (p *Pipeline) resumeGate(ctx context.Context, t store.Task, br store.Branch, n int) (gate.Result, bool, error) {
 	if n <= 0 || br.GateSHA == "" || br.GateSHA != br.HeadSHA {
 		return gate.Result{}, false, nil
 	}
-	phase, _, err := p.Store.LastBlockedPhase(ctx, t.ID)
-	if err != nil || phase != store.PhaseVerify {
+	stopped, err := p.stoppedInVerify(ctx, t.ID, n)
+	if err != nil || !stopped {
 		return gate.Result{}, false, err
 	}
 	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
@@ -71,6 +73,28 @@ func (p *Pipeline) resumeGate(ctx context.Context, t store.Task, br store.Branch
 		return gate.Result{}, false, nil
 	}
 	return p.recordedGate(ctx, t.ID, n, head)
+}
+
+// stoppedInVerify reports whether the task was last blocked in verify, or the verifier of
+// attempt n ended in an auth error: that returns the task to pending, not blocked.
+func (p *Pipeline) stoppedInVerify(ctx context.Context, taskID string, n int) (bool, error) {
+	phase, _, err := p.Store.LastBlockedPhase(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	if phase == store.PhaseVerify {
+		return true, nil
+	}
+	attempts, err := p.Store.Attempts(ctx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("read the attempts of %s to decide whether to resume: %w", taskID, err)
+	}
+	for _, a := range attempts {
+		if a.N == n && a.Role == string(runner.RoleVerifier) && a.Status == string(runner.StatusAuth) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // recordedGate returns the result of the last task-gate event of attempt n at head, ok only
