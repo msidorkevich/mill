@@ -430,6 +430,8 @@ verifier_min = "sonnet"
 - **Resolver.** The resolver agent that `mill keep` runs on merge conflicts uses the task's model
   from the mapping (or its override), without escalation.
 - **Planner.** `mill plan "<goal>"` uses `roles.planner`.
+- **Runners.** A role that runs on opencode uses its `runner.opencode.models` entry instead of
+  this mapping, with no escalation. See [Runners](#runners).
 
 `mill task show` prints the model of the task's next implementer attempt, and in brackets where
 it comes from: `task override` (the task's `model`), `mapping S/low` (the `[models]` entry),
@@ -458,6 +460,152 @@ Earlier versions wrote a `skipped_tests` event, which newer versions still read.
 
 `mill stats models` reports first-pass rate, average attempts and average cost by size,
 complexity and first-attempt model (`--json` for scripts), to help tune the mapping.
+
+### Runners
+
+`[runner]` in `.mill/config.toml` chooses the agent runner. `kind` is the runner of every role:
+`claude` (the default), `opencode`, or `fake` (scripted, zero tokens, for tests; needs
+`fake_script`). `[runner.roles]` overrides the kind for single roles: `planner`, `implementer`,
+`verifier`, `fixer` and `resolver`. A role not listed uses `kind`, so each role can run on its
+own runner.
+
+```toml
+[runner]
+kind = "claude"            # the runner of every role not listed in [runner.roles]
+claude_bin = "claude"
+
+[runner.roles]             # runner kind per role: "claude", "opencode" or "fake"
+implementer = "opencode"
+verifier = "opencode"
+
+[runner.opencode]
+bin = "opencode"           # opencode executable, looked up on PATH
+
+[runner.opencode.models]   # required for every role that runs on opencode, as provider/model
+implementer = "opencode/glm-5.3"
+verifier = "opencode/kimi-k3.1-pro"
+```
+
+mill checks the `[runner]` settings when it loads the config and reports every problem, naming the
+key to fix:
+
+- `runner.kind` and each `runner.roles` value must be `claude`, `opencode` or `fake`; a key of
+  `runner.roles` must be one of the five roles.
+- Each key of `runner.opencode.models` must be a role, and each value must be `provider/model`
+  with both parts non-empty.
+- Every role that runs on opencode needs an entry in `runner.opencode.models`. The error reads
+  `runner.opencode.models.<role> is required because the <role> runs on opencode`.
+- `runner.fake_script` is required when `fake` is used. `runner.claude_bin` must not be empty when
+  `claude` is used, and `runner.opencode.bin` when `opencode` is used.
+
+An opencode role always runs on its `runner.opencode.models` entry: the size and complexity
+mapping, escalation and `task.model` do not apply to it. A claude verifier that checks an opencode
+implementation runs on the verifier floor (`roles.verifier_min`).
+
+#### The opencode runner
+
+Install opencode 2.4.x: mill reads opencode's JSON event format, which 2.4 defines, and `mill
+doctor` warns about other versions. Then log in with `opencode auth login`. Model ids are
+`provider/model`, as `opencode models` lists them, for example `opencode/glm-5.3` or
+`opencode/kimi-k3.1-pro`.
+
+- **No budget or schema flag.** opencode has neither, so mill enforces the limits itself: it kills
+  the agent when a run crosses its attempt, task or goal budget. The output schema is added to the
+  prompt, and mill checks that the agent's final answer is one JSON object matching it. An answer
+  that does not match ends the attempt with an error.
+- **Costs.** opencode does not always report a cost. When it does not, mill estimates it from the
+  tokens with the `[prices]` entry of the full model id, and marks the cost as estimated:
+
+  ```toml
+  [prices."opencode/glm-5.3"]   # USD per million tokens; quote ids that contain a slash
+  input = 1.5                   # example rates: use your provider's prices
+  output = 6.0
+  ```
+
+  Without a matching entry the attempt says `cost could not be estimated: no [prices] entry for
+  model "<id>"`.
+
+**Role permissions.** Each opencode run gets its own `opencode.json` in its run directory, outside
+the worktree, and opencode reads it through the `OPENCODE_CONFIG` environment variable. It sets:
+
+- `edit`: denied for the verifier and the planner, which only read (`Read`, `Glob`, `Grep`);
+  allowed for the implementer, fixer and resolver.
+- `bash`: allowed, except these patterns, each denied alone and with arguments: `git push`,
+  `git commit`, `git reset`, `git checkout`, `git switch`, `git rebase`, `git merge`, `git branch`,
+  `git worktree`, `git tag`, `git remote`, `git config`, `sudo`, `pkill`, `killall`, `pgrep` and
+  `mill`. Any command that touches `.mill/` is denied too, and so is any command that contains a
+  protected path of the run (the pattern `*<path>*`).
+- `webfetch`: denied.
+
+A denied call fails at once and is never held for approval, because the config sets no approval
+option. mill reports each denied call as a warning in the attempt's log line, as `denied: <tool>:
+<input>`.
+
+**Live test.** The opencode tests replay recorded event streams and cost nothing. To run the real
+opencode once with a one-line prompt, set `MILL_OPENCODE_LIVE=1` and run `go test ./internal/runner
+-run TestOpencodeLive -count=1`. It costs money and is skipped without the flag. `MILL_OPENCODE_MODEL`
+picks the model (default `opencode/glm-5.3`).
+
+#### Doctor checks for opencode
+
+`mill doctor` checks opencode only when a role runs on it. It runs no model: only `--version`,
+`auth list --format json` and `models`.
+
+| check | result | fix |
+|---|---|---|
+| `opencode` | fail: binary not found, or `--version` fails | install opencode, or set `runner.opencode.bin` |
+| `opencode` | warn: the version is not 2.4.x | install opencode 2.4.x |
+| `opencode_auth` | fail: no credential | run `opencode auth login` |
+| `opencode_auth` | fail: `auth list` fails or its output cannot be read | run `opencode auth list` yourself; install opencode 2.4.x |
+| `opencode_models` | fail: `opencode models` itself fails | run `opencode models` yourself to see why |
+| `opencode_model_<role>` | fail: the role's model is not listed by `opencode models` | set `runner.opencode.models.<role>` to a listed model, or log in to its provider with `opencode auth login` |
+
+`opencode_models` reports `ok` when every configured role model is listed. `opencode_auth` and
+`opencode_models` report `skip` when the binary is not found or `--version` fails; a version
+warning does not skip them.
+
+#### Expired login: the auth pause
+
+When an agent reports that its runner's login has expired or its credentials were rejected (for
+claude, a `Failed to authenticate` or 401 error; for opencode, a 401, `unauthorized`, an invalid
+API key or an auth error), mill pauses the run instead of failing tasks:
+
+- It starts no new agent. Each task that is not verified yet goes back to `pending`, not
+  `blocked`, and the work of the attempt that hit the error is committed so the next run builds on
+  it.
+- The paused attempt is recorded with status `auth`, and it does not use up one of the task's
+  `max_attempts`.
+- The run prints the summary, then one line and exits with code 4, as for a usage limit. For
+  example, with `runner.kind = "opencode"`:
+
+  ```
+  the opencode login expired: run `opencode auth login`, then `mill run g1`
+  ```
+
+  The line is printed once. During a run, the runner name and the login command follow
+  `runner.kind`, not the runner of the role that failed. With the config example above
+  (`kind = "claude"`, implementer and verifier on opencode), an expired opencode login still
+  prints ``the claude login expired: run `claude auth login`, then `mill run g1` ``. In a mixed
+  setup, log in to the runner that the failing role uses. A planner that hits the error names the
+  planner's own runner, ends the line in "then run `mill plan` again", and creates no goal.
+
+To resume, log in (`opencode auth login` for opencode, `claude auth login` for claude), then run
+the goal again. No `--retry-blocked` is needed, because the paused tasks are pending:
+
+```sh
+opencode auth login
+mill run g1
+```
+
+The run continues with each task's full `max_attempts`.
+
+#### Previous-attempt notes
+
+When an implementer attempt ends without a result (a timeout, a cancellation, an abandoned run, an
+expired login, or an error with no output), the next implementer attempt gets the last text that
+agent wrote, under `## Where the previous attempt got to`, with the instruction to continue from
+there instead of starting over. mill passes the last 4096 bytes of that text. An attempt that
+produced a result passes its findings instead, and an attempt with no text passes no notes.
 
 ### Goal workflow: from plan to verified branches
 
