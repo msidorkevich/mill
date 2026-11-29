@@ -173,6 +173,10 @@ Rules for the plan:
 - Also, whatever the two rules above say: when a task's tests exercise a command or behaviour
   that another task in the plan changes, make it depend on that task, even if they share no
   files.
+- When a task changes an output format (a log line, a printed message, an error text, JSON
+  fields), search the repository's tests for that output (the format string or a distinctive
+  part of it). Add the matching test files to the task's owns, or make the task depend on the
+  task that owns them. Matching tests outside the goal belong to the task.
 - Test helpers added to a package shared with sibling tasks get a task-specific prefix, to
   avoid clashing declarations; say so in the spec of each such task.
 - Put tests that span several tasks' features in their own test task that depends on those
