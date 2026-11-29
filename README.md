@@ -150,7 +150,7 @@ mill review show g1/a           # spec, acceptance, last verdict and gate, attem
 mill review changes g1/a -m "text"   # operator comments (blank line = one finding) for the next attempt; task goes pending (or --file)
 mill review reject g1/a -m "why"     # block the task; its non-landed descendants go on hold
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
-mill review approve --goal g1 [--no-combined]   # approve every verified task, parents first; children of unpublished parents are queued
+mill review approve --goal g1 [--no-combined]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
@@ -598,15 +598,28 @@ a queued task with status `approved` and what it waits for (WAITING FOR, `waitin
 publishes queued tasks whose dependencies now allow it. An approval covers the code it was given
 for, so it is cleared when the task changes: `mill review changes`, `mill review reject`, a task
 put back to pending (`--retry-blocked`, crash recovery) or a new implementer or fixer attempt
-(including the fixer `mill keep` runs after a red gate). `mill keep` also clears an approval
+(except a `mill keep` fixer that changed no file, see below). `mill keep` also clears an approval
 whose attempt is older than the task's latest one (for example after the resolver agent changed
 the code). Restacks keep the approval: a rebase that replays the same commits onto a moved base
 is still the approved change.
+
+**When the fixer keeps an approval.** This applies only to a task that is approved but not yet
+published, when `mill keep` runs the fixer because its restacked gate turned red. If the fixer
+changes no file and the gate passes on its re-run, the approval stands and mill logs that. If it
+changes files, the approval is cleared with the reason "review it again", the task is listed under
+**Needs approval** in the `mill keep` summary (and `keeper.needs_approval` in `--json`), and the
+task is not published until you approve it again with `mill review approve <id>`. A fix to an
+already published task, after a red restacked gate or a failing CI check (`ci_fix`), is
+re-published without a new approval.
 
 `mill review approve --goal g1` first runs the combined check over the verified branches it would
 publish (the same check as `mill keep`, see below). Pairs that clash are held back and not
 published: mill names each pair and its failed commands, and the rest are published. `--no-combined`
 skips the check and publishes as before.
+
+With `--goal`, a task that is already published with no new changes is not an error: mill prints
+`<id>: already published at <sha8>; skipped`, approves the rest, and exits 0. A published task
+with new changes is re-published as usual. Naming an unchanged published task by id still fails.
 
 The recommended loop for a stack: `mill review approve --goal g1` publishes what it can and
 queues the rest, then `mill keep --watch` publishes each queued child as soon as you merge its
@@ -921,6 +934,27 @@ its reason says what happened, for example `keeper: CI failed at 1a2b3c4d: test;
 get it verified: <reason>`. Fix the cause, then unblock the task as for any blocked task. `ci_fix`
 does nothing without a status hook.
 
+**Restack gate (`restack_gate`).** `restack_gate` in `.mill/config.toml` says what gates a published
+task that `mill keep` restacked onto a moved base. Only the keeper's own restack step defers to
+CI. Restacks done by sync still gate locally, whatever the value: those of `mill sync` and of the
+sync that starts each `mill keep` pass (for example children of a landed parent).
+
+```toml
+restack_gate = "local"   # "local" (default) or "ci"
+```
+
+- `"local"`: mill rebases the child, runs the gate on the new head and then re-publishes it.
+- `"ci"` with a status hook (`status` set): the keeper re-publishes the restacked child without a
+  local gate run, and records a `gate-deferred-to-ci` event for it. The review's CI checks the new
+  head: the CI status is the check, and a failure there starts the fixer with `ci_fix` (see above).
+  A gate that already passed on the same tree is still reused, so no gate runs. Restacks that
+  needed the resolver agent still gate locally, whatever the value.
+- `"ci"` without a status hook: mill falls back to `"local"` and gates restacked tasks itself.
+  `mill doctor` warns about this: `restack_gate = "ci" but no status hook is configured`. Set
+  `status` (see CI status above), or set `restack_gate = "local"` to silence the warning.
+
+Any other value is a configuration error and is refused when the config is read.
+
 ### Keeping branches mergeable: `mill keep`
 
 ```
@@ -938,7 +972,9 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
   restacked tree that already passed the same gate is reused (see gate reuse above).
 - **Reuses recorded resolutions (rerere).** Conflicts that were resolved before are replayed.
 - **Asks the resolver agent** for the conflicts rerere does not know.
-- **Fixes red gates.** When a restacked branch's gate turns red, the fixer agent runs.
+- **Fixes red gates.** When a restacked branch's gate turns red, the fixer agent runs. With
+  `restack_gate = "ci"`, published tasks that the keeper's own restack step moved are checked by
+  CI instead (see Restack gate above).
 - **Re-publishes** published tasks whose branch changed, so `review/*` follows.
 - **Publishes the approval queue** last, dependencies first: each approved task is published as
   `mill review approve` would. One still refused only because of a dependency stays queued and
@@ -946,12 +982,21 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
   reason naming the publish failure.
 - **Runs the combined check** when at least two branches are ready (or with `--combined`): all
   ready branches are merged onto `<remote>/<base_branch>` in a throwaway worktree and the gate
-  runs there. When it fails, mill reports the culprit and its partner with the failed commands.
-  Neither task is blocked.
+  runs there. A red run is re-run once before it counts (see Combined check below). When it still
+  fails, mill reports the culprit and its partner with the failed commands. Neither task is blocked.
 
 The summary lists Landed, Rebased, Resolved by rerere, Resolved by agent, Fixed, Republished,
-Published from queue, Waiting (with the reason), Blocked (with the reason; inspect with `mill task show <id>`) and Combined check, or prints
-`Nothing to do.`. A pass that completes exits 0, even with blocked tasks.
+Published from queue, Waiting (with the reason), Needs approval (approved tasks whose fixer changed
+files, see Reviewing above), Blocked (with the reason; inspect with `mill task show <id>`) and
+Combined check, or prints `Nothing to do.`. A pass that completes exits 0, even with blocked tasks.
+
+**Combined check: one re-run before bisecting.** A combined gate run that fails is re-run once
+before its failure counts, and before mill bisects a red merge order for the culprit. The re-run
+covers only the failing commands: for a Go test command it runs just the tests that failed
+(`go test -run`), and a command whose failures cannot be read is re-run whole. If the re-run passes,
+the failure is not a clash: mill records a `combined-flaky` event that names the commands and tests
+that failed once, reports them, and does not hold the branches back. If the re-run still fails, or
+cannot decide, the failure counts as before.
 
 Flags:
 
