@@ -821,8 +821,11 @@ func (s *syncer) restackSteps(ctx context.Context, order []string, st *Stack[*Re
 			return err
 		}
 		p := st.Add(id, deps, &Result{})
-		ts := newSyncer(s.Options, p.Res, p)
-		ts.Out = &p.Out
+		// The step writes its progress to its own buffer, handed back in stack order by emit;
+		// the worker must get the same writer, so set it before building the syncer.
+		so := s.Options
+		so.Out = &p.Out
+		ts := newSyncer(so, p.Res, p)
 		if t.Status == store.TaskRunning {
 			err = ts.noteBusyRestack(ctx, t)
 		} else {
