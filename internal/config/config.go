@@ -138,6 +138,9 @@ type OpencodeConfig struct {
 	Bin string `toml:"bin"` // opencode executable, looked up on PATH
 	// Models maps a role to its model, written provider/model.
 	Models map[string]string `toml:"models"`
+	// DataDir is the directory opencode keeps its data in, passed to it as its data
+	// location. It must be an absolute path. "" means opencode's own default.
+	DataDir string `toml:"data_dir"`
 }
 
 // KindFor returns the runner kind of a role: its entry in Roles, else Kind.
@@ -194,6 +197,9 @@ func (r RunnerConfig) validate(add func(format string, a ...any)) {
 	}
 	if r.uses("opencode") && r.Opencode.Bin == "" {
 		add("runner.opencode.bin must not be empty; set it to the opencode executable")
+	}
+	if r.Opencode.DataDir != "" && !filepath.IsAbs(r.Opencode.DataDir) {
+		add("runner.opencode.data_dir must be an absolute path, got %q", r.Opencode.DataDir)
 	}
 }
 
