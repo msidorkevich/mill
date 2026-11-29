@@ -200,25 +200,9 @@ func (c *Claude) argv(req Request, settingsPath string) []string {
 
 // RoleSettings returns the claude settings JSON for a role: allow exactly tools, and deny
 // git operations that belong to mill plus any access to protected paths (SE1).
+// The rules come from the shared role definition in roleperms.go.
 func RoleSettings(tools []string, protected []string) ([]byte, error) {
-	deny := []string{
-		"Bash(git push:*)", "Bash(git commit:*)", "Bash(git reset:*)", "Bash(git checkout:*)",
-		"Bash(git switch:*)", "Bash(git rebase:*)", "Bash(git merge:*)", "Bash(git branch:*)",
-		"Bash(git worktree:*)", "Bash(git tag:*)", "Bash(git remote:*)", "Bash(git config:*)",
-		"Bash(sudo:*)", "Bash(pkill:*)", "Bash(killall:*)", "Bash(pgrep:*)", "Bash(mill:*)",
-	}
-	for _, p := range protected {
-		// Claude permission rules use //path for absolute paths.
-		rule := "//" + strings.TrimPrefix(filepath.Clean(p), "/") + "/**"
-		deny = append(deny, "Read("+rule+")", "Edit("+rule+")", "Write("+rule+")")
-	}
-	allow := tools
-	if allow == nil {
-		allow = []string{}
-	}
-	return json.MarshalIndent(map[string]any{
-		"permissions": map[string]any{"allow": allow, "deny": deny},
-	}, "", "  ")
+	return newRolePerms(tools, protected).claudeSettings()
 }
 
 // streamParser turns stream-json lines into usage reports and a final result.
