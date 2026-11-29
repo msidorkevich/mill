@@ -504,10 +504,37 @@ implementation runs on the verifier floor (`roles.verifier_min`).
 
 #### The opencode runner
 
-Install opencode 2.4.x: mill reads opencode's JSON event format, which 2.4 defines, and `mill
-doctor` warns about other versions. Then log in with `opencode auth login`. Model ids are
-`provider/model`, as `opencode models` lists them, for example `opencode/glm-5.3` or
-`opencode/kimi-k3.1-pro`.
+Supported versions are opencode 1.19.x and 2.4.x. Install one of them: mill reads opencode's JSON
+event format for each. A run refuses any other version with
+`opencode <version> is not supported: use 1.19.x or 2.4.x`. `mill doctor` reports the same message,
+followed by the binary and `install opencode 1.19.x or 2.4.x or set runner.opencode.bin`. Then
+log in with `opencode auth login`. Model ids are `provider/model`, as `opencode models` lists them,
+for example `opencode/glm-5.3` or `opencode/kimi-k3.1-pro`.
+
+Both versions are driven the same way, with these differences handled by mill:
+
+- **Command line flags.** 2.4.x gets `--standalone --archived` on `opencode run` (flags that exist
+  only in 2.4); 1.19.x does not. Both get `--format json --model <provider/model>`.
+- **Tool names.** The shell tool is `shell` in 2.4.x and `bash` in 1.19.x. mill reads both names
+  when it reports denied calls.
+
+**Sharing a machine.** opencode 1.19.x refuses a data directory written by 2.x, so when both versions
+run on one machine they need separate data directories. Set `runner.opencode.data_dir` in
+`.mill/config.toml` to an absolute path:
+
+```toml
+[runner.opencode]
+bin = "opencode"
+data_dir = "/Users/you/.mill-opencode-2"   # absolute path; created when missing
+```
+
+With `data_dir` set, every opencode run and doctor's opencode checks get `XDG_DATA_HOME`,
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` pointing at `data/`, `config/`, `state/`
+and `cache/` under that directory. mill creates the directory and its subdirectories when they are
+missing. Each version needs its own login in its own data directory: run `opencode auth login` with
+the four `XDG_*_HOME` variables pointing at those subdirectories (the same environment mill gives
+its runs), once per version, before `mill run`. Without `data_dir`, opencode uses its usual XDG
+locations.
 
 - **No budget or schema flag.** opencode has neither, so mill enforces the limits itself: it kills
   the agent when a run crosses its attempt, task or goal budget. The output schema is added to the
@@ -530,6 +557,8 @@ the worktree, and opencode reads it through the `OPENCODE_CONFIG` environment va
 
 - `edit`: denied for the verifier and the planner, which only read (`Read`, `Glob`, `Grep`);
   allowed for the implementer, fixer and resolver.
+- `read`: reads of the run's protected paths (`.mill/`, as in `bash` below) are denied through
+  opencode's read tool, so the agent cannot read mill's state through it.
 - `bash`: allowed, except these patterns, each denied alone and with arguments: `git push`,
   `git commit`, `git reset`, `git checkout`, `git switch`, `git rebase`, `git merge`, `git branch`,
   `git worktree`, `git tag`, `git remote`, `git config`, `sudo`, `pkill`, `killall`, `pgrep` and
@@ -541,28 +570,47 @@ A denied call fails at once and is never held for approval, because the config s
 option. mill reports each denied call as a warning in the attempt's log line, as `denied: <tool>:
 <input>`.
 
+**Run log.** Each attempt is one line in the run log, with the runner and model it ran on after
+the role. A claude attempt names the model (`sonnet`); an opencode attempt names
+`<runner>:<model>`, so the line shows the runner as well as the model:
+
+```
+add-reverse a1 implementer opencode:opencode/glm-5.3 ok 12.4k tok, ~$0.01 (41s)
+```
+
+The fields are the task, the attempt number, the role, the runner and model, the status, the usage
+and the duration. `~` marks an estimated cost. `mill task show` gives the same model per attempt.
+
 **Live test.** The opencode tests replay recorded event streams and cost nothing. To run the real
 opencode once with a one-line prompt, set `MILL_OPENCODE_LIVE=1` and run `go test ./internal/runner
 -run TestOpencodeLive -count=1`. It costs money and is skipped without the flag. `MILL_OPENCODE_MODEL`
-picks the model (default `opencode/glm-5.3`).
+picks the model (default `opencode/glm-5.3`). `MILL_OPENCODE_BIN` names the opencode executable
+the live test runs (default `opencode` on `PATH`); use it to test 1.19.x or a binary outside `PATH`,
+for example `MILL_OPENCODE_LIVE=1 MILL_OPENCODE_BIN=/path/to/opencode-1.19 go test ./internal/runner
+-run TestOpencodeLive -count=1`.
 
 #### Doctor checks for opencode
 
 `mill doctor` checks opencode only when a role runs on it. It runs no model: only `--version`,
-`auth list --format json` and `models`.
+`auth list` (`--format json` for 2.4.x) and `models`. Each check is run against the version found:
 
-| check | result | fix |
-|---|---|---|
-| `opencode` | fail: binary not found, or `--version` fails | install opencode, or set `runner.opencode.bin` |
-| `opencode` | warn: the version is not 2.4.x | install opencode 2.4.x |
-| `opencode_auth` | fail: no credential | run `opencode auth login` |
-| `opencode_auth` | fail: `auth list` fails or its output cannot be read | run `opencode auth list` yourself; install opencode 2.4.x |
-| `opencode_models` | fail: `opencode models` itself fails | run `opencode models` yourself to see why |
-| `opencode_model_<role>` | fail: the role's model is not listed by `opencode models` | set `runner.opencode.models.<role>` to a listed model, or log in to its provider with `opencode auth login` |
+| check | version | result | fix |
+|---|---|---|---|
+| `opencode` | any | fail: binary not found, or `--version` fails | install opencode, or set `runner.opencode.bin` |
+| `opencode` | not 1.19.x or 2.4.x | fail: not supported | install opencode 1.19.x or 2.4.x, or set `runner.opencode.bin` |
+| `opencode_auth` | 2.4.x | fail: no credential, from `opencode auth list --format json` | run `opencode auth login` |
+| `opencode_auth` | 2.4.x | fail: `auth list --format json` fails or its output cannot be read | run `opencode auth list --format json` yourself |
+| `opencode_auth` | 1.19.x | fail: no credential, from `opencode auth list` or the `auth.json` in the data directory | run `opencode auth login` |
+| `opencode_auth` | 1.19.x | fail: `auth list` fails or its output cannot be read | run `opencode auth list` yourself |
+| `opencode_models` | both | fail: `opencode models` itself fails | run `opencode models` yourself to see why |
+| `opencode_model_<role>` | both | fail: the role's model is not listed by `opencode models` | set `runner.opencode.models.<role>` to a listed model, or log in to its provider with `opencode auth login` |
 
-`opencode_models` reports `ok` when every configured role model is listed. `opencode_auth` and
-`opencode_models` report `skip` when the binary is not found or `--version` fails; a version
-warning does not skip them.
+For 1.19.x the credential check reads `opencode auth list` and, when `auth list` lists no
+credential, a non-empty `auth.json` in opencode's data directory (`runner.opencode.data_dir` when
+set, else `$XDG_DATA_HOME`, else `~/.local/share`). `opencode_models` reports `ok` when every
+configured role model is listed. `opencode_auth` and `opencode_models` report `skip`, and no role model is
+checked, when the binary is not found, the `data_dir` directories cannot be created (the `opencode`
+check fails with the reason), `--version` fails or the version is not supported.
 
 #### Expired login: the auth pause
 
