@@ -467,6 +467,15 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - A web UI.
 - Signed releases and version pinning.
 - Containers.
+- Forges other than GitHub and Bitbucket (GitLab, Gitea, ...): forge support lives in hooks
+  outside the core, so another forge is a hook script, not a feature of mill.
+- Hosts other than `exec`, `herdr` and `tmux` (remote machines, Docker).
+- Toolchains other than `go` and `gradle` (npm, Python, Cargo, ...).
+- Runners other than `claude`, `opencode` and `codex`.
+
+A proposal to add a forge, host, toolchain, runner or config key says which existing one it
+replaces, or why the list has to grow; a config key ships only when every value it accepts
+works, or the unsupported values are rejected at load with an accurate message.
 
 ## 5. Open decisions
 
