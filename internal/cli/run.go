@@ -93,10 +93,16 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		Goal:         id,
 		PollInterval: env.SchedulerPoll,
 	})
+	// An expired login stops the run with every task it reached pending: print the summary,
+	// then the one line saying how to log in and continue.
+	var authErr *scheduler.AuthError
+	if errors.As(err, &authErr) {
+		err = nil
+	}
 	if err != nil {
 		return fail(err)
 	}
-	if len(res.Goals) == 0 && len(res.Tasks) == 0 {
+	if len(res.Goals) == 0 && len(res.Tasks) == 0 && authErr == nil {
 		fmt.Fprintln(env.Stdout, "Nothing to run: no approved goal or queued task is ready.")
 		return ExitOK
 	}
@@ -118,6 +124,9 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		}
 		code = ExitNotVerified
 		fmt.Fprintf(env.Stdout, "Blocked: %s\n", g.Reason)
+		if authErr != nil {
+			continue
+		}
 		if strings.HasPrefix(g.Reason, "rate limited:") {
 			fmt.Fprintf(env.Stdout, "Next: after the usage limit resets, run `mill run %s --retry-blocked` (or add --wait-on-limit to wait automatically).\n", g.GoalID)
 			continue
@@ -136,6 +145,12 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		if t.Status != store.TaskVerified {
 			code = ExitNotVerified
 		}
+	}
+	if authErr != nil {
+		// The same exit code as a usage limit without --wait-on-limit.
+		fmt.Fprintln(env.Stdout)
+		fmt.Fprintf(env.Stdout, "%v\n", authErr)
+		return ExitNotVerified
 	}
 	return code
 }
