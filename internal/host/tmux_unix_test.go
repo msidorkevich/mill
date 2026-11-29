@@ -120,11 +120,11 @@ func TestTmuxOpensDetachedNamedWindowAndReportsExitCode(t *testing.T) {
 	if got := read(t, out); got != "hello\n" {
 		t.Fatalf("stdout = %q", got)
 	}
-	wrappers, _ := filepath.Glob(filepath.Join(logs, "herdr-*.sh"))
+	wrappers, _ := filepath.Glob(filepath.Join(logs, "tmux-*.sh"))
 	if len(wrappers) != 1 {
 		t.Fatalf("wrapper scripts = %v", wrappers)
 	}
-	if exits, _ := filepath.Glob(filepath.Join(logs, "herdr-*.exit")); len(exits) != 1 || strings.TrimSpace(read(t, exits[0])) != "3" {
+	if exits, _ := filepath.Glob(filepath.Join(logs, "tmux-*.exit")); len(exits) != 1 || strings.TrimSpace(read(t, exits[0])) != "3" {
 		t.Fatalf("exit files = %v, want the shared wrapper's exit file holding 3", exits)
 	}
 	calls := fakeTmuxCalls(t, log, "new-window")
@@ -265,6 +265,58 @@ func TestTmuxReusesExistingRepoSessionAndStillHints(t *testing.T) {
 	}
 }
 
+func TestTmuxWorkerWritesTmuxNamedWrapperFiles(t *testing.T) {
+	t.Parallel()
+	tm, _, _ := fakeTmux(t)
+	logs := t.TempDir()
+	h, err := tm.Start(context.Background(), ProcSpec{Name: "g1/x", Argv: []string{"/bin/sh", "-c", "exit 0"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: logs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitHerdr(t, h)
+	for _, ext := range []string{".sh", ".pid", ".exit"} {
+		if files, _ := filepath.Glob(filepath.Join(logs, "tmux-*"+ext)); len(files) != 1 {
+			t.Fatalf("tmux-*%s files = %v, want one", ext, files)
+		}
+	}
+	if old, _ := filepath.Glob(filepath.Join(logs, "herdr-*")); len(old) != 0 {
+		t.Fatalf("tmux worker wrote herdr files: %v", old)
+	}
+	wrappers, _ := filepath.Glob(filepath.Join(logs, "tmux-*.sh"))
+	if script := read(t, wrappers[0]); !strings.Contains(script, "\n# mill tmux wrapper g1/x\n") {
+		t.Fatalf("wrapper comment is not the tmux one:\n%s", script)
+	}
+}
+
+func TestTmuxRecoveryFindsRunWithLegacyHerdrNamedFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// What an older mill left behind for a tmux worker.
+	for name, body := range map[string]string{
+		"herdr-1.sh":    "#!/bin/sh\n# mill herdr wrapper\n",
+		"herdr-1.exit":  "0\n",
+		"tmux-1.window": `{"window":"@3","session":"work","socket":""}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := RecordedTmuxWindows(dir)
+	if err != nil || len(ws) != 1 || ws[0].Window != "@3" {
+		t.Fatalf("RecordedTmuxWindows = %+v, %v", ws, err)
+	}
+	// Both generations of wrapper names lead to the same window file.
+	for _, record := range []string{"herdr-1.tab", "tmux-1.tab"} {
+		if got := tmuxRecordPath(filepath.Join(dir, record)); got != ws[0].File {
+			t.Errorf("tmuxRecordPath(%s) = %s, want %s", record, got, ws[0].File)
+		}
+	}
+	h := &wrapperHandle{kind: "tmux", files: wrapperFiles{exit: filepath.Join(dir, "herdr-1.exit")}}
+	if code, ok, err := h.readExit(); err != nil || !ok || code != 0 {
+		t.Fatalf("legacy exit file = %d, %v, %v", code, ok, err)
+	}
+}
+
 func TestTmuxRecordsWindowFileAndRemovesItOnClose(t *testing.T) {
 	t.Parallel()
 	tm, _, _ := fakeTmux(t)
@@ -286,8 +338,8 @@ func TestTmuxRecordsWindowFileAndRemovesItOnClose(t *testing.T) {
 	if got := strings.TrimSpace(read(t, files[0])); got != want {
 		t.Fatalf("window file = %s, want %s", got, want)
 	}
-	wrappers, _ := filepath.Glob(filepath.Join(logs, "herdr-*.sh"))
-	if len(wrappers) != 1 || strings.TrimSuffix(filepath.Base(wrappers[0]), ".sh")[len("herdr-"):] != strings.TrimSuffix(filepath.Base(files[0]), ".window")[len("tmux-"):] {
+	wrappers, _ := filepath.Glob(filepath.Join(logs, "tmux-*.sh"))
+	if len(wrappers) != 1 || strings.TrimSuffix(filepath.Base(wrappers[0]), ".sh")[len("tmux-"):] != strings.TrimSuffix(filepath.Base(files[0]), ".window")[len("tmux-"):] {
 		t.Fatalf("window file %v does not match wrapper %v", files, wrappers)
 	}
 	ws, err := RecordedTmuxWindows(logs)

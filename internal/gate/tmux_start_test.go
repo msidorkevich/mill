@@ -105,7 +105,7 @@ func gateTmuxWindowNames(t *testing.T, log string) []string {
 // gateTmuxExitCodes returns the exit codes the shared wrapper wrote into logDir, sorted.
 func gateTmuxExitCodes(t *testing.T, logDir string) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(logDir, "herdr-*.exit"))
+	files, err := filepath.Glob(filepath.Join(logDir, "tmux-*.exit"))
 	if err != nil {
 		t.Fatal(err)
 	}

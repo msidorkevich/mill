@@ -200,10 +200,16 @@ type tmuxTerminal struct{ t *Tmux }
 func (tmuxTerminal) kind() string { return "tmux" }
 
 // tmuxRecordPath returns the tmux-*.window file next to the wrapper's files for the record
-// path the wrapper protocol names.
+// path the wrapper protocol names. It also accepts the herdr- prefix older mills gave the
+// wrapper files of tmux workers.
 func tmuxRecordPath(record string) string {
 	dir, name := filepath.Split(record)
-	name = strings.TrimSuffix(strings.TrimPrefix(name, "herdr-"), filepath.Ext(name))
+	name = strings.TrimSuffix(name, filepath.Ext(name))
+	if rest, ok := strings.CutPrefix(name, "tmux-"); ok {
+		name = rest
+	} else {
+		name = strings.TrimPrefix(name, "herdr-")
+	}
 	return filepath.Join(dir, "tmux-"+name+".window")
 }
 
