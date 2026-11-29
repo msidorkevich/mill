@@ -720,8 +720,9 @@ made; the task is blocked with a reason such as `rate limited: the five_hour usa
 reached; resets at 12:50; run again after that` (local time; "the reset time is unknown" when the
 agent did not say). Because the limit is account-wide, `mill run` then starts no new task, lets
 the running ones finish, and ends the goal blocked (exit 4) with the reset time and the hint
-`mill run g1 --retry-blocked`, which puts the rate-limited tasks back to pending (the interrupted
-attempt's row is reused, see "Resuming an interrupted attempt" below). With
+`mill run g1 --retry-blocked`, which puts the rate-limited tasks back to pending. A rate-limited
+verifier whose gate passed resumes at the verifier in the same attempt; a rate-limited implementer
+is retried as a new attempt (see "Resuming an interrupted attempt" below). With
 `mill run g1 --wait-on-limit` mill instead prints one line with the time it will resume, waits
 until the reset time plus one minute (15 minutes when the reset time is unknown), puts the
 rate-limited tasks back to pending and continues; Ctrl-C during the wait stops like any other
@@ -762,11 +763,18 @@ retry starts a new implementer attempt as before.
 scheduler runs crash recovery, so other commands never reset a task that is merely slow.
 
 **Resuming an interrupted attempt.** When a role of the same attempt is interrupted (a usage limit,
-an expired login, a cancel or a crashed process) and is started again, for example
-`resuming at the verifier` or `mill run g1 --retry-blocked`, mill reuses that attempt's row. The
-earlier run is recorded as abandoned and its spend still counts toward the task and goal budgets.
-An attempt row that already finished is never overwritten: a retry after a finished attempt
-starts a new one.
+an expired login, a cancel or a crashed process) and is started again, mill reuses that attempt's
+row. The earlier run is recorded as abandoned and its spend still counts toward the task and goal
+budgets. An attempt row that already finished is never overwritten.
+
+The same attempt is started again mainly when mill resumes at the verifier (see "Resuming at the
+verifier" above): for example, the verifier hit a usage limit or was cancelled after the gate
+passed, the task's branch head and worktree are unchanged, and you run
+`mill run g1 --retry-blocked`. A verifier stopped by an expired login resumes the same way when
+you log in and run `mill run g1`. Otherwise the next run starts a new attempt with a new row. That
+includes an interrupted implementer (a usage limit, an expired login, a cancel or crash recovery):
+its old row stays, and its spend still counts toward the budgets. A verifier cut off by a crash of
+mill itself also gets a new attempt, unless the task had earlier been blocked in verify.
 
 **One scheduler per repository.** A second `mill run` does not start another scheduler: it
 reports that one is running. `mill review approve|changes|reject`, `mill sync`, `mill keep`,
