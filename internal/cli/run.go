@@ -62,9 +62,6 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
-	if cfg.StartChildrenOn == "published" {
-		return fail(errors.New(`start_children_on = "published" is not supported yet (publishing does not exist); set start_children_on = "verified" in .mill/config.toml`))
-	}
 
 	release, code := acquireScheduler(ctx, env, paths, s, cfg.Prices, cfg.Host.TmuxBin)
 	if release == nil {

@@ -178,9 +178,18 @@ func TestRunGoalBlockedTaskExitsNotVerified(t *testing.T) {
 
 func TestRunGoalRefusesPublishedStartMode(t *testing.T) {
 	t.Parallel()
-	root := goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), `start_children_on = "published"`)
+	root := goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), "")
+	// Set after planning: every command that loads the config rejects the value.
+	path := project.PathsAt(root).Config
+	cfg, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append([]byte("start_children_on = \"published\"\n"), cfg...), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	r := groupBRun(t, root, "run", "g1")
-	if r.code != ExitError || !strings.Contains(r.stderr, `start_children_on = "verified"`) {
+	if r.code != ExitError || !strings.Contains(r.stderr, `start_children_on = "published" is not supported yet; use "verified"`) {
 		t.Fatalf("run: %+v", r)
 	}
 }
