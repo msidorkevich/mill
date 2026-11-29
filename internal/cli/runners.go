@@ -62,6 +62,7 @@ func newRunners(cfg config.Config, paths project.Paths, h host.Host) (runner.Run
 		case "opencode":
 			oc := runner.NewOpencode(cfg.Runner.Opencode.Bin, h)
 			oc.Prices = cfg.Prices
+			oc.DataDir = cfg.Runner.Opencode.DataDir
 			b = built{oc, opencodeEnvAllow(environ)}
 		case "fake":
 			sp := cfg.Runner.FakeScript
