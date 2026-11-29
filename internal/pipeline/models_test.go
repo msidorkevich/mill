@@ -204,3 +204,63 @@ func TestEscalatedAttemptsExhaustTaskBudgetAndBlock(t *testing.T) {
 		}
 	}
 }
+
+// opencodeRoles sets roles to run on opencode with the given provider/model ids.
+func opencodeRoles(models map[string]string) func(*config.Config) {
+	return func(c *config.Config) {
+		c.Runner.Roles = map[string]string{}
+		c.Runner.Opencode.Models = models
+		for role := range models {
+			c.Runner.Roles[role] = "opencode"
+		}
+	}
+}
+
+func TestModelOpencodeImplementerKeepsItsModelAfterFailedVerification(t *testing.T) {
+	t.Parallel()
+	e := setup(t, `true`, runner.Script{
+		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "helo\n"}), impl(map[string]string{"hello.txt": "hello\n"})},
+		runner.RoleVerifier:    {verdict("fail", "typo: helo"), verdict("pass")},
+	}, opencodeRoles(map[string]string{"implementer": "opencode/glm-5.3"}))
+	e.modelTask(t, "oc", "S", "low", "")
+	if out := e.run(t, "oc"); out.Status != store.TaskVerified || out.Attempts != 2 {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	wantList(t, "runner models", callModels(e.fake),
+		"implementer opencode/glm-5.3", "verifier sonnet", "implementer opencode/glm-5.3", "verifier sonnet")
+	wantList(t, "attempt models", e.attemptModels(t, "oc"),
+		"implementer 1 opencode/glm-5.3 (opencode model for implementer)",
+		"verifier 1 sonnet (verifier floor sonnet (implementer on opencode))",
+		"implementer 2 opencode/glm-5.3 (opencode model for implementer)",
+		"verifier 2 sonnet (verifier floor sonnet (implementer on opencode))")
+}
+
+func TestModelOpencodeImplementerIgnoresTaskOverride(t *testing.T) {
+	t.Parallel()
+	e := setup(t, `grep -q hello hello.txt`, runner.Script{
+		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
+		runner.RoleVerifier:    {verdict("pass")},
+	}, opencodeRoles(map[string]string{"implementer": "opencode/glm-5.3", "verifier": "opencode/kimi-k3.1-pro"}))
+	e.modelTask(t, "pinned", "M", "high", "claude-opus-5-5")
+	if out := e.run(t, "pinned"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	wantList(t, "attempt models", e.attemptModels(t, "pinned"),
+		"implementer 1 opencode/glm-5.3 (opencode model for implementer)",
+		"verifier 1 opencode/kimi-k3.1-pro (opencode model for verifier)")
+}
+
+func TestModelOpencodeVerifierOfClaudeImplementer(t *testing.T) {
+	t.Parallel()
+	e := setup(t, `grep -q hello hello.txt`, runner.Script{
+		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
+		runner.RoleVerifier:    {verdict("pass")},
+	}, opencodeRoles(map[string]string{"verifier": "opencode/kimi-k3.1-pro"}))
+	e.modelTask(t, "mixed", "S", "low", "")
+	if out := e.run(t, "mixed"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	wantList(t, "attempt models", e.attemptModels(t, "mixed"),
+		"implementer 1 haiku (mapping S/low)",
+		"verifier 1 opencode/kimi-k3.1-pro (opencode model for verifier)")
+}

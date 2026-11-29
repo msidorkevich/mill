@@ -1039,7 +1039,11 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	if len(res.Warnings) > 0 {
 		detail += " [" + strings.Join(res.Warnings, "; ") + "]"
 	}
-	p.logf("%s a%d %-9s %s %s (%s)%s", t.ID, n, role, status, fmtUsageEst(res.Usage, res.CostEstimated), p.since(started), detail)
+	on := ""
+	if model != "" {
+		on = " on " + model // provider/model for opencode, e.g. opencode/glm-5.3
+	}
+	p.logf("%s a%d %-9s %s %s (%s)%s%s", t.ID, n, role, status, fmtUsageEst(res.Usage, res.CostEstimated), p.since(started), on, detail)
 	if runErr != nil {
 		return ar, fmt.Errorf("%s run: %w", role, runErr)
 	}

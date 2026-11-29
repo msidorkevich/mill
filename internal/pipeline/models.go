@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
 // implementerModel picks the model for implementer (or fixer) attempt n of t: the task's base
 // model, escalated one tier for every earlier implementer attempt whose findings were
-// recorded. An empty model means the config has no mapping; why then says what to add.
+// recorded. An implementer on opencode always runs on its opencode model, without escalation.
+// An empty model means the config has no mapping; why then says what to add.
 func (p *Pipeline) implementerModel(ctx context.Context, t store.Task, n int) (model, why string, err error) {
+	if m, why, ok := p.opencodeModel(runner.RoleImplementer); ok {
+		return m, why, nil
+	}
 	base, baseWhy := p.Cfg.TaskModel(t.Size, t.Complexity, t.Model)
 	if base == "" {
 		return "", baseWhy, nil
@@ -68,8 +73,25 @@ func (p *Pipeline) failedImplementerAttempts(ctx context.Context, taskID string,
 	return out, nil
 }
 
-// verifierModel picks the verifier's model for an implementer that ran on impl.
+// opencodeModel returns the configured opencode model of role, the same on every attempt,
+// when role runs on opencode; ok is false for roles on other runners.
+func (p *Pipeline) opencodeModel(role runner.Role) (model, why string, ok bool) {
+	if p.Cfg.Runner.KindFor(string(role)) != "opencode" {
+		return "", "", false
+	}
+	return p.Cfg.Runner.Opencode.Models[string(role)], fmt.Sprintf("opencode model for %s", role), true
+}
+
+// verifierModel picks the verifier's model for an implementer that ran on impl: its opencode
+// model when the verifier runs on opencode, else the implementer's tier raised to the
+// verifier floor. A claude verifier of an opencode implementer runs on the floor.
 func (p *Pipeline) verifierModel(impl string) (model, why string) {
+	if m, why, ok := p.opencodeModel(runner.RoleVerifier); ok {
+		return m, why
+	}
+	if p.Cfg.Runner.KindFor(string(runner.RoleImplementer)) == "opencode" && p.Cfg.Tier(impl) < 0 && p.Cfg.Roles.VerifierMin != "" {
+		return p.Cfg.Roles.VerifierMin, "verifier floor " + p.Cfg.Roles.VerifierMin + " (implementer on opencode)"
+	}
 	model = p.Cfg.VerifierModel(impl)
 	if model != impl {
 		return model, "verifier floor " + p.Cfg.Roles.VerifierMin
