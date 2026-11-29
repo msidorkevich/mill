@@ -123,11 +123,78 @@ func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil
 
 // RunnerConfig selects the agent runner.
 type RunnerConfig struct {
-	Kind           string   `toml:"kind"`            // "claude" or "fake"
+	Kind           string   `toml:"kind"`            // "claude", "opencode" or "fake"
 	FakeScript     string   `toml:"fake_script"`     // path to a fake-runner script, relative to the repo root
 	ClaudeBin      string   `toml:"claude_bin"`      // claude executable, looked up on PATH
 	AttemptTimeout Duration `toml:"attempt_timeout"` // bounds one agent run
 	APITimeout     Duration `toml:"api_timeout"`     // bounds one API request of a claude run (API_TIMEOUT_MS)
+	// Roles overrides Kind per role (see RunnerRoles).
+	Roles    map[string]string `toml:"roles"`
+	Opencode OpencodeConfig    `toml:"opencode"`
+}
+
+// OpencodeConfig configures the opencode runner.
+type OpencodeConfig struct {
+	Bin string `toml:"bin"` // opencode executable, looked up on PATH
+	// Models maps a role to its model, written provider/model.
+	Models map[string]string `toml:"models"`
+}
+
+// KindFor returns the runner kind of a role: its entry in Roles, else Kind.
+func (r RunnerConfig) KindFor(role string) string {
+	if k, ok := r.Roles[role]; ok {
+		return k
+	}
+	return r.Kind
+}
+
+// uses reports whether Kind or any role override is kind.
+func (r RunnerConfig) uses(kind string) bool {
+	if r.Kind == kind {
+		return true
+	}
+	for _, k := range r.Roles {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// validate reports every problem of the [runner] kinds, binaries and models through add.
+func (r RunnerConfig) validate(add func(format string, a ...any)) {
+	if !oneOf(r.Kind, RunnerKinds) {
+		add("runner.kind must be one of %v, got %q", RunnerKinds, r.Kind)
+	}
+	for _, role := range sortedKeys(r.Roles) {
+		if !oneOf(role, RunnerRoles) {
+			add("runner.roles.%s: unknown role, rename it to one of %v or remove it", role, RunnerRoles)
+		} else if k := r.Roles[role]; !oneOf(k, RunnerKinds) {
+			add("runner.roles.%s must be one of %v, got %q", role, RunnerKinds, k)
+		}
+	}
+	for _, role := range sortedKeys(r.Opencode.Models) {
+		m := r.Opencode.Models[role]
+		if !oneOf(role, RunnerRoles) {
+			add("runner.opencode.models.%s: unknown role, rename it to one of %v or remove it", role, RunnerRoles)
+		} else if provider, model, _ := strings.Cut(m, "/"); provider == "" || model == "" {
+			add("runner.opencode.models.%s: %q is not a model id, write it as \"provider/model\"", role, m)
+		}
+	}
+	for _, role := range RunnerRoles {
+		if _, ok := r.Opencode.Models[role]; !ok && r.KindFor(role) == "opencode" {
+			add("runner.opencode.models.%s is required because the %s runs on opencode; set it to \"provider/model\"", role, role)
+		}
+	}
+	if r.uses("fake") && r.FakeScript == "" {
+		add("runner.fake_script is required when runner.kind or a runner.roles entry is \"fake\"")
+	}
+	if r.uses("claude") && r.ClaudeBin == "" {
+		add("runner.claude_bin must not be empty")
+	}
+	if r.uses("opencode") && r.Opencode.Bin == "" {
+		add("runner.opencode.bin must not be empty; set it to the opencode executable")
+	}
 }
 
 // HostConfig selects where worker processes run.
@@ -172,7 +239,8 @@ type SizeBudget struct {
 
 // Known values.
 var (
-	RunnerKinds      = []string{"claude", "fake"}
+	RunnerKinds      = []string{"claude", "opencode", "fake"}
+	RunnerRoles      = []string{"planner", "implementer", "verifier", "fixer", "resolver"}
 	HostKinds        = []string{"auto", "exec", "herdr", "tmux"}
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
 	ChildrenOnModes  = []string{"verified", "published"}
@@ -210,6 +278,7 @@ func Default() Config {
 			ClaudeBin:      "claude",
 			AttemptTimeout: Duration{30 * time.Minute},
 			APITimeout:     Duration{15 * time.Minute},
+			Opencode:       OpencodeConfig{Bin: "opencode"},
 		},
 		Host: HostConfig{Kind: "auto", TmuxBin: "tmux", KeepFailed: Duration{0}},
 		Models: map[string]map[string]string{
@@ -281,10 +350,19 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 model_tiers = ["haiku", "sonnet", "opus"]
 
 [runner]
-kind = "claude"           # or "fake" (scripted, zero tokens; set fake_script)
+kind = "claude"           # or "opencode" (set runner.opencode.models), or "fake" (scripted, zero tokens; set fake_script)
 claude_bin = "claude"
 attempt_timeout = "30m"   # per agent run
 api_timeout = "15m"       # per API request of a claude run, passed as API_TIMEOUT_MS
+
+# Runner per role (planner, implementer, verifier, fixer, resolver); a role not listed uses kind.
+# [runner.roles]
+# planner = "opencode"
+
+# [runner.opencode]
+# bin = "opencode"        # opencode executable, looked up on PATH
+# [runner.opencode.models]  # required for every role that runs on opencode, as provider/model
+# planner = "opencode/glm-5.3"
 
 [host]
 kind = "auto"             # "auto": herdr inside a herdr pane (HERDR_ENV=1, herdr on PATH), else tmux inside tmux with tmux on PATH, else exec; "exec": plain processes; "herdr": always herdr, fails outside a herdr pane; "tmux": always tmux, fails outside tmux
@@ -324,7 +402,7 @@ tokens = 6_000_000
 
 # Optional price overrides, USD per million tokens, used to estimate the cost of runs that end
 # without a result from claude. Keyed by model alias or id; built-in rates cover the Claude 5
-# models.
+# models. Quote a key that is a full model id with a slash: [prices."opencode/glm-5.3"].
 # [prices.opus]
 # input = 4.0
 # output = 20.0
@@ -443,15 +521,7 @@ func (c Config) Validate() error {
 	if !oneOf(c.OwnsPolicy, OwnsPolicies) {
 		add("owns_policy must be one of %v, got %q", OwnsPolicies, c.OwnsPolicy)
 	}
-	if !oneOf(c.Runner.Kind, RunnerKinds) {
-		add("runner.kind must be one of %v, got %q", RunnerKinds, c.Runner.Kind)
-	}
-	if c.Runner.Kind == "fake" && c.Runner.FakeScript == "" {
-		add("runner.fake_script is required when runner.kind = \"fake\"")
-	}
-	if c.Runner.Kind == "claude" && c.Runner.ClaudeBin == "" {
-		add("runner.claude_bin must not be empty")
-	}
+	c.Runner.validate(add)
 	if c.Runner.AttemptTimeout.Duration <= 0 {
 		add("runner.attempt_timeout must be > 0")
 	}
@@ -657,6 +727,15 @@ func (c Config) VerifierModel(impl string) string {
 		return c.Roles.VerifierMin
 	}
 	return impl
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func oneOf(v string, set []string) bool {
