@@ -258,8 +258,9 @@ is `done` (exit 0). When a task blocks or fails, the others continue; the goal t
 lets running tasks stop, returns them to pending and leaves the goal blocked; run `mill run g1`
 again to continue. A task reopened during a run (by the merge check, or by `mill review changes`
 on a verified task) goes back to pending and runs again in the same run; its dependents wait for
-it and start from its re-verified head. `start_children_on = "published"` is not supported yet;
-use `"verified"`.
+it and start from its re-verified head. `start_children_on` in `.mill/config.toml` accepts only
+`"verified"`; any other value fails at load with `start_children_on = "published" is not supported
+yet; use "verified"`.
 
 `owns_policy` in `.mill/config.toml` sets what happens when an attempt changes files outside the
 task's `owns` (a task with empty `owns` is never restricted):
@@ -432,6 +433,11 @@ verifier_min = "sonnet"
 - **Planner.** `mill plan "<goal>"` uses `roles.planner`.
 - **Runners.** A role that runs on opencode uses its `runner.opencode.models` entry instead of
   this mapping, with no escalation. See [Runners](#runners).
+
+A verifier on the same model family as the implementer can share its blind spots: it may miss the
+mistakes the implementer would make. Per-role runners make a different provider for the verifier a
+config choice: set `runner.roles.verifier` (or the runner kind for that role) to a runner on another
+provider, so the verifier is independent of the implementer's model. See [Runners](#runners).
 
 `mill task show` prints the model of the task's next implementer attempt, and in brackets where
 it comes from: `task override` (the task's `model`), `mapping S/low` (the `[models]` entry),
@@ -765,6 +771,10 @@ task g1/a is busy: attempt 2 (implementer) running; retry when it finishes
 
 `mill sync`, `mill keep` and `mill clean` leave such tasks alone and list them under
 `Busy (being worked on; run ... again later)`. Run the command again once the task finishes.
+
+If the busy error persists and no `mill run` is active (for example after a crash that left a task
+looking busy), run `mill run <goal>` once to recover interrupted tasks; the scheduler's crash
+recovery then clears the stale state.
 
 ### Reviewing, publishing and syncing
 
