@@ -409,25 +409,9 @@ func newPipeline(env Env, name string, paths project.Paths, cfg config.Config, h
 	if err != nil {
 		return nil, err
 	}
-	var r runner.Runner
-	var agentEnv []string
-	switch cfg.Runner.Kind {
-	case "claude":
-		cl := runner.NewClaude(cfg.Runner.ClaudeBin, h)
-		cl.Prices = cfg.Prices
-		cl.APITimeout = cfg.Runner.APITimeout.Duration
-		r = cl
-		agentEnv = runner.ClaudeEnvAllow
-	case "fake":
-		sp := cfg.Runner.FakeScript
-		if !filepath.IsAbs(sp) {
-			sp = filepath.Join(paths.Root, sp)
-		}
-		script, err := runner.LoadFakeScript(sp)
-		if err != nil {
-			return nil, err
-		}
-		r = runner.NewFake(script)
+	r, allow, err := newRunners(cfg, paths, h)
+	if err != nil {
+		return nil, err
 	}
 	home := env.Home
 	if home == "" {
@@ -438,7 +422,7 @@ func newPipeline(env Env, name string, paths project.Paths, cfg config.Config, h
 	}
 	return &pipeline.Pipeline{
 		Store: s, Runner: r, Host: h, Cfg: cfg, Paths: paths, Home: home,
-		Out: out, AgentEnvAllow: agentEnv,
+		Out: out, AgentEnvAllow: unionEnvAllow(allow),
 	}, nil
 }
 
@@ -913,7 +897,11 @@ func currentFirst(tasks []listedTask) ([]listedTask, int) {
 // nextImplementerModel is the model, and why, that t's next implementer attempt would run on:
 // the config's base model for t (Config.TaskModel), escalated one tier (Config.Escalate) for
 // every earlier implementer or fixer attempt with findings recorded, as the pipeline picks it.
+// An implementer on opencode always runs on its configured opencode model.
 func nextImplementerModel(cfg config.Config, t store.Task, attempts []store.Attempt, evs []store.Event) (model, why string, err error) {
+	if role := string(runner.RoleImplementer); cfg.Runner.KindFor(role) == "opencode" {
+		return cfg.Runner.Opencode.Models[role], "opencode model for " + role, nil
+	}
 	base, baseWhy := cfg.TaskModel(t.Size, t.Complexity, t.Model)
 	if base == "" {
 		return "", baseWhy, nil
