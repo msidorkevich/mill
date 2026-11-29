@@ -447,6 +447,11 @@ const (
 )
 
 // StartAttempt records the start of an agent run and returns its id.
+// When the task already has a row for attempt n and role whose run never finished (running,
+// abandoned, rate_limited, auth, cancelled or transient), it reuses that row: the earlier run
+// is recorded as an attempt-run-abandoned event, its usage stays counted in the row (as prior
+// usage that later usage updates add to), and the row starts over as running. A row that
+// already finished with any other status is refused.
 // An implementer or fixer run gives the task new code, so it clears the task's approval in
 // the same transaction; other roles (verifier, resolver) keep it.
 func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role string) (int64, error) {
@@ -455,15 +460,61 @@ func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role str
 		return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx,
-		`INSERT INTO attempts (task_id, n, role, status, started_at) VALUES (?, ?, ?, ?, ?)`,
-		taskID, n, role, AttemptRunning, s.ts())
-	if err != nil {
-		return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
+	var (
+		id           int64
+		status       string
+		cur, prior   budget.Usage
+		curEstimated bool
+	)
+	err = tx.QueryRowContext(ctx, `SELECT id, status FROM attempts WHERE task_id = ? AND n = ? AND role = ?`,
+		taskID, n, role).Scan(&id, &status)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		res, err := tx.ExecContext(ctx,
+			`INSERT INTO attempts (task_id, n, role, status, started_at) VALUES (?, ?, ?, ?, ?)`,
+			taskID, n, role, AttemptRunning, s.ts())
+		if err != nil {
+			return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
+		}
+		if id, err = res.LastInsertId(); err != nil {
+			return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
+		}
+	case err != nil:
+		return 0, fmt.Errorf("start attempt %s #%d %s: read existing row: %w", taskID, n, role, err)
+	case !unfinishedAttemptStatus(status):
+		return 0, fmt.Errorf("start attempt %s #%d %s: the row already finished with status %s; retry the task to start a new attempt",
+			taskID, n, role, status)
+	default:
+		if err := tx.QueryRowContext(ctx, `SELECT input_tokens, output_tokens, cache_write_tokens,
+			cache_read_tokens, cost_usd, cost_estimated, prior_input_tokens, prior_output_tokens,
+			prior_cache_write_tokens, prior_cache_read_tokens, prior_cost_usd FROM attempts WHERE id = ?`, id).
+			Scan(&cur.InputTokens, &cur.OutputTokens, &cur.CacheWriteTokens, &cur.CacheReadTokens, &cur.CostUSD,
+				&curEstimated, &prior.InputTokens, &prior.OutputTokens, &prior.CacheWriteTokens,
+				&prior.CacheReadTokens, &prior.CostUSD); err != nil {
+			return 0, fmt.Errorf("start attempt %s #%d %s: read usage of row %d: %w", taskID, n, role, id, err)
+		}
+		run := budget.Usage{
+			InputTokens:      cur.InputTokens - prior.InputTokens,
+			OutputTokens:     cur.OutputTokens - prior.OutputTokens,
+			CacheWriteTokens: cur.CacheWriteTokens - prior.CacheWriteTokens,
+			CacheReadTokens:  cur.CacheReadTokens - prior.CacheReadTokens,
+			CostUSD:          cur.CostUSD - prior.CostUSD,
+		}
+		if err := s.appendEventTx(ctx, tx, "attempt-run-abandoned", "", taskID, map[string]any{
+			"attempt": n, "role": role, "status": status, "usage": run, "cost_estimated": curEstimated,
+		}); err != nil {
+			return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
+		}
+		// The row's usage columns already hold prior + the earlier run, so they become the
+		// new prior; the usage columns keep that sum until the new run reports usage.
+		if _, err := tx.ExecContext(ctx, `UPDATE attempts SET status = ?, started_at = ?, ended_at = NULL,
+			agent_ms = NULL, pid = 0, command = '', output_path = '', log_path = '',
+			prior_input_tokens = input_tokens, prior_output_tokens = output_tokens,
+			prior_cache_write_tokens = cache_write_tokens, prior_cache_read_tokens = cache_read_tokens,
+			prior_cost_usd = cost_usd, prior_cost_estimated = cost_estimated WHERE id = ?`,
+			AttemptRunning, s.ts(), id); err != nil {
+			return 0, fmt.Errorf("start attempt %s #%d %s: reset row %d: %w", taskID, n, role, id, err)
+		}
 	}
 	if role == RoleImplementer || role == RoleFixer {
 		var g string
@@ -480,12 +531,30 @@ func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role str
 	return id, nil
 }
 
+// unfinishedAttemptStatus reports whether an attempt with status never finished its work, so
+// StartAttempt may reuse its row: the run is still marked running, was abandoned, or stopped
+// on a rate limit, an auth failure, a cancellation or a transient API error.
+func unfinishedAttemptStatus(status string) bool {
+	switch status {
+	case AttemptRunning, AttemptAbandoned, "rate_limited", "auth", "cancelled", "transient":
+		return true
+	}
+	return false
+}
+
 // Attempt roles that give a task new code; they match runner.RoleImplementer and
 // runner.RoleFixer, which the pipeline passes to StartAttempt.
 const (
 	RoleImplementer = "implementer"
 	RoleFixer       = "fixer"
 )
+
+// usageFromPrior sets an attempt's usage columns to the usage of its earlier runs (the
+// prior_ columns, zero unless StartAttempt reused the row) plus the five bound values: input,
+// output, cache write and cache read tokens, and cost.
+const usageFromPrior = `input_tokens = prior_input_tokens + ?, output_tokens = prior_output_tokens + ?,
+	cache_write_tokens = prior_cache_write_tokens + ?, cache_read_tokens = prior_cache_read_tokens + ?,
+	cost_usd = prior_cost_usd + ?`
 
 // FinishAttempt records how an agent run ended and what it spent. costEstimated marks a cost
 // estimated from tokens rather than reported by the agent. agent, when given and positive, is
@@ -495,9 +564,8 @@ func (s *Store) FinishAttempt(ctx context.Context, id int64, status string, u bu
 	if len(agent) > 0 && agent[0] > 0 {
 		agentMS = sql.NullInt64{Int64: agent[0].Milliseconds(), Valid: true}
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE attempts SET status = ?, ended_at = ?, cost_estimated = ?,
-		input_tokens = ?, output_tokens = ?, cache_write_tokens = ?, cache_read_tokens = ?, cost_usd = ?,
-		output_path = ?, log_path = ?, agent_ms = ? WHERE id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE attempts SET status = ?, ended_at = ?, cost_estimated = (? OR prior_cost_estimated),
+		`+usageFromPrior+`, output_path = ?, log_path = ?, agent_ms = ? WHERE id = ?`,
 		status, s.ts(), costEstimated, u.InputTokens, u.OutputTokens, u.CacheWriteTokens, u.CacheReadTokens, u.CostUSD,
 		outputPath, logPath, agentMS, id)
 	return err
@@ -506,8 +574,8 @@ func (s *Store) FinishAttempt(ctx context.Context, id int64, status string, u bu
 // UpdateAttemptUsage records the usage so far of a running attempt. It leaves a finished
 // attempt untouched: FinishAttempt holds the final numbers.
 func (s *Store) UpdateAttemptUsage(ctx context.Context, id int64, u budget.Usage, costEstimated bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE attempts SET cost_estimated = ?, input_tokens = ?, output_tokens = ?,
-		cache_write_tokens = ?, cache_read_tokens = ?, cost_usd = ? WHERE id = ? AND status = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE attempts SET cost_estimated = (? OR prior_cost_estimated),
+		`+usageFromPrior+` WHERE id = ? AND status = ?`,
 		costEstimated, u.InputTokens, u.OutputTokens, u.CacheWriteTokens, u.CacheReadTokens, u.CostUSD, id, AttemptRunning)
 	if err != nil {
 		return fmt.Errorf("update usage of attempt %d: %w", id, err)
@@ -837,9 +905,8 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 	arows.Close()
 	for _, id := range aids {
 		u := usage[id]
-		if _, err := tx.ExecContext(ctx, `UPDATE attempts SET status = ?, ended_at = ?, cost_estimated = ?,
-			input_tokens = ?, output_tokens = ?, cache_write_tokens = ?, cache_read_tokens = ?, cost_usd = ?
-			WHERE id = ?`, AttemptAbandoned, now, u.CostEstimated, u.Usage.InputTokens, u.Usage.OutputTokens,
+		if _, err := tx.ExecContext(ctx, `UPDATE attempts SET status = ?, ended_at = ?,
+			cost_estimated = (? OR prior_cost_estimated), `+usageFromPrior+` WHERE id = ?`, AttemptAbandoned, now, u.CostEstimated, u.Usage.InputTokens, u.Usage.OutputTokens,
 			u.Usage.CacheWriteTokens, u.Usage.CacheReadTokens, u.Usage.CostUSD, id); err != nil {
 			return 0, 0, fmt.Errorf("recover attempt %d: %w", id, err)
 		}

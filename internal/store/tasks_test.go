@@ -74,11 +74,14 @@ func TestAttemptsAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.StartAttempt(ctx, "t1", 1, "implementer"); err == nil {
-		t.Fatal("duplicate (task, n, role) accepted")
+	if again, err := s.StartAttempt(ctx, "t1", 1, "implementer"); err != nil || again != a1 {
+		t.Fatalf("duplicate start of a running (task, n, role) = %d, %v; want reuse of row %d", again, err, a1)
 	}
 	if err := s.FinishAttempt(ctx, a1, "ok", budget.Usage{InputTokens: 100, OutputTokens: 10, CostUSD: 0.5}, false, "out.json", "log"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.StartAttempt(ctx, "t1", 1, "implementer"); err == nil {
+		t.Fatal("duplicate start of a finished (task, n, role) accepted")
 	}
 	a2, _ := s.StartAttempt(ctx, "t1", 1, "verifier")
 	if err := s.FinishAttempt(ctx, a2, "ok", budget.Usage{InputTokens: 50, CacheReadTokens: 7, CostUSD: 0.25}, false, "", ""); err != nil {
