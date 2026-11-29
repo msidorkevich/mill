@@ -334,6 +334,17 @@ func TestOpencodeConfigAndTmpdirAreSetOutsideTheWorktree(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "/repo/.mill") {
 		t.Fatalf("config = %s, %v; want the protected path denied", b, err)
 	}
+	var oc struct {
+		Permission struct {
+			External map[string]string `json:"external_directory"`
+		} `json:"permission"`
+	}
+	if err := json.Unmarshal(b, &oc); err != nil {
+		t.Fatalf("config is not valid JSON: %v\n%s", err, b)
+	}
+	if ext := oc.Permission.External; ext["*"] != "deny" || ext[req.TmpDir] != "allow" || ext[req.TmpDir+"/**"] != "allow" {
+		t.Fatalf("external_directory = %v, want deny except the attempt TMPDIR %s", ext, req.TmpDir)
+	}
 	if got := f.env(t, "TMPDIR"); got != req.TmpDir {
 		t.Fatalf("TMPDIR = %q, want %q", got, req.TmpDir)
 	}

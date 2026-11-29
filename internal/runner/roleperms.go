@@ -85,10 +85,18 @@ func (r rolePerms) opencodeReadDeny() []string {
 	return deny
 }
 
-// opencodeConfig renders the definition as an opencode config. Keys are written in a fixed
-// order (edit, read, bash, webfetch) because opencode lets later patterns override earlier
-// ones: "*" comes first in each pattern map. It sets no option that makes opencode wait for
-// approval.
+// opencodeReadEnv lists the read rules for environment files, overriding opencode's built-in
+// "ask" for *.env and *.env.*: both are denied and *.env.example, which the later rule wins
+// for, is allowed.
+var opencodeReadEnv = [][2]string{{"*.env", "deny"}, {"*.env.*", "deny"}, {"*.env.example", "allow"}}
+
+// opencodeConfig renders the definition as an opencode config for an attempt whose TMPDIR is
+// tmpDir. Keys are written in a fixed order (edit, read, bash, external_directory, doom_loop,
+// webfetch) because opencode lets later patterns override earlier ones: "*" comes first in
+// each pattern map. Every permission whose built-in default is "ask" (read of .env files,
+// external_directory, doom_loop) gets an explicit rule, so no rule makes opencode wait for
+// approval: reads of .env files are denied except *.env.example, directories outside the
+// worktree are denied except tmpDir, and doom_loop is denied.
 //
 // Reads use the "read" permission key with a pattern map. Verified for opencode 2.4.1 by
 // running `opencode debug agents --standalone` with OPENCODE_CONFIG set to such a config
@@ -98,12 +106,18 @@ func (r rolePerms) opencodeReadDeny() []string {
 // evaluates the same permission/pattern/action rules (with a "*" permission catch-all), and
 // its README records that it honours the same OPENCODE_CONFIG permission format, so the same
 // "read" key is emitted for both versions.
-func (r rolePerms) opencodeConfig() ([]byte, error) {
+func (r rolePerms) opencodeConfig(tmpDir string) ([]byte, error) {
+	if tmpDir == "" {
+		return nil, fmt.Errorf("opencode config: the attempt's TMPDIR is not set; pass the request's TmpDir")
+	}
+	tmpDir = filepath.Clean(tmpDir)
 	edit := "deny"
 	if r.mayEdit {
 		edit = "allow"
 	}
-	read := [][2]string{{"*", "allow"}}
+	// The .env rules precede the protected-path denies so a protected *.env.example stays
+	// denied.
+	read := append([][2]string{{"*", "allow"}}, opencodeReadEnv...)
 	for _, p := range r.opencodeReadDeny() {
 		read = append(read, [2]string{p, "deny"})
 	}
@@ -124,7 +138,12 @@ func (r rolePerms) opencodeConfig() ([]byte, error) {
 	if err := writePatternMap(&b, bash); err != nil {
 		return nil, err
 	}
-	b.WriteString(",\n    \"webfetch\": \"deny\"\n  }\n}")
+	b.WriteString(",\n    \"external_directory\": ")
+	external := [][2]string{{"*", "deny"}, {tmpDir, "allow"}, {tmpDir + "/**", "allow"}}
+	if err := writePatternMap(&b, external); err != nil {
+		return nil, err
+	}
+	b.WriteString(",\n    \"doom_loop\": \"deny\",\n    \"webfetch\": \"deny\"\n  }\n}")
 	if !json.Valid(b.Bytes()) {
 		return nil, fmt.Errorf("opencode config is not valid JSON: %s", b.Bytes())
 	}
@@ -160,18 +179,20 @@ func writeJSONString(b *bytes.Buffer, s string) error {
 	return nil
 }
 
-// OpencodeConfig returns the opencode config JSON for a role: edit allowed only for roles
-// whose tools include Edit or Write, .mill directories and every protected path denied as
-// read patterns, every denied command and protected path denied as a bash pattern, and
-// webfetch denied.
-func OpencodeConfig(tools, protected []string) ([]byte, error) {
-	return newRolePerms(tools, protected).opencodeConfig()
+// OpencodeConfig returns the opencode config JSON for a role in an attempt whose TMPDIR is
+// tmpDir: edit allowed only for roles whose tools include Edit or Write, .mill directories,
+// every protected path and .env files (except *.env.example) denied as read patterns, every
+// denied command and protected path denied as a bash pattern, external directories denied
+// except tmpDir, and doom_loop and webfetch denied. No rule resolves to "ask".
+func OpencodeConfig(tools, protected []string, tmpDir string) ([]byte, error) {
+	return newRolePerms(tools, protected).opencodeConfig(tmpDir)
 }
 
 // WriteOpencodeConfig writes the role's opencode.json into runDir, the attempt's run
 // directory, and returns its path. It refuses a runDir inside worktree (Request.Dir), where
-// the agent could rewrite its own permissions.
-func WriteOpencodeConfig(runDir, worktree string, tools, protected []string) (string, error) {
+// the agent could rewrite its own permissions. tmpDir is the attempt's TMPDIR, the one
+// directory outside the worktree the agent may use.
+func WriteOpencodeConfig(runDir, worktree, tmpDir string, tools, protected []string) (string, error) {
 	if runDir == "" || worktree == "" {
 		return "", fmt.Errorf("write opencode config: run directory %q and worktree %q must both be set", runDir, worktree)
 	}
@@ -182,9 +203,9 @@ func WriteOpencodeConfig(runDir, worktree string, tools, protected []string) (st
 	if inside {
 		return "", fmt.Errorf("write opencode config: run directory %s lies inside the worktree %s; use a run directory outside the worktree", runDir, worktree)
 	}
-	b, err := OpencodeConfig(tools, protected)
+	b, err := OpencodeConfig(tools, protected, tmpDir)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("write opencode config: %w", err)
 	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return "", fmt.Errorf("write opencode config: create %s: %w", runDir, err)
