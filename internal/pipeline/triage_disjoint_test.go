@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,13 +17,23 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
+// countRuns is shell that records one more run of a gate command in counter and sets n to
+// the number of runs so far. It appends one line per run (a single O_APPEND write) and counts
+// the lines, so a run cut short records itself or not at all instead of leaving a half-written
+// number. When the counter cannot be read, n stays 0 and the script fails with exit 2.
+func countRuns(counter string) string {
+	return "echo run >> '" + counter + "' || exit 2\n" +
+		"n=0; while read -r _; do n=$((n+1)); done < '" + counter + "'\n" +
+		"[ \"$n\" -ge 1 ] || { echo 'could not count the runs in " + counter + "'; exit 2; }\n"
+}
+
 // runScript writes a gate script whose output depends on how often it has run: run k runs
 // runs[k-1], and runs past the end exit 0. It returns the gate command and the counter file.
 func runScript(t *testing.T, runs ...string) (cmd, counter string) {
 	t.Helper()
 	dir := t.TempDir()
 	counter = filepath.Join(dir, "count")
-	body := "n=$(cat '" + counter + "' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '" + counter + "'\ncase $n in\n"
+	body := countRuns(counter) + "case $n in\n"
 	for k, r := range runs {
 		body += strconv.Itoa(k+1) + ")\n" + r + "\n;;\n"
 	}
@@ -39,11 +51,43 @@ func goFails(tests ...string) string {
 	return s + goFailFooter
 }
 
-func assertRuns(t *testing.T, counter string, want string) {
+// assertRuns checks that the gate command ran want times: one counter line per run.
+func assertRuns(t *testing.T, e *env, id, counter string, want int) {
 	t.Helper()
-	if b, _ := os.ReadFile(counter); strings.TrimSpace(string(b)) != want {
-		t.Fatalf("gate command ran %q time(s), want %s", strings.TrimSpace(string(b)), want)
+	b, err := os.ReadFile(counter)
+	if err != nil {
+		t.Fatalf("read the run counter: %v\n%s", err, gateLogs(t, e, id))
 	}
+	if got := strings.Count(string(b), "\n"); got != want {
+		t.Fatalf("gate command ran %d time(s), want %d\n%s", got, want, gateLogs(t, e, id))
+	}
+}
+
+// gateLogs returns every gate log of task id with its contents, and the first gate's result
+// per command, so a failed assertion shows how each run ended (e.g. timed out, killed).
+func gateLogs(t *testing.T, e *env, id string) string {
+	t.Helper()
+	var sb strings.Builder
+	for _, ev := range e.events(t, id, "task-gate") {
+		fmt.Fprintf(&sb, "task-gate attempt %v: %v\n", ev["attempt"], jsonString(t, ev["result"]))
+	}
+	root := filepath.Join(e.p.Paths.Runs, id)
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "gate-") {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		fmt.Fprintf(&sb, "%s:\n%s\n", rel, b)
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(&sb, "listing the gate logs under %s failed: %v\n", root, err)
+	}
+	return sb.String()
 }
 
 func flakyTestsOf(t *testing.T, ev map[string]any, cmd string) []string {
@@ -74,7 +118,7 @@ func TestDisjointGoTestFailuresThenPassAreFlaky(t *testing.T) {
 	if out.Status != store.TaskVerified || out.Attempts != 1 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	assertRuns(t, counter, "3")
+	assertRuns(t, e, "disjoint", counter, 3)
 	evs := e.events(t, "disjoint", "gate-flaky")
 	if len(evs) != 1 {
 		t.Fatalf("gate-flaky events = %v", evs)
@@ -102,7 +146,7 @@ func TestDisjointGoTestFailuresThenOnlyNewFailuresAreFlaky(t *testing.T) {
 	if out.Status != store.TaskVerified || out.Attempts != 1 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	assertRuns(t, counter, "3")
+	assertRuns(t, e, "newfail", counter, 3)
 	evs := e.events(t, "newfail", "gate-flaky")
 	if len(evs) != 1 {
 		t.Fatalf("gate-flaky events = %v", evs)
@@ -121,9 +165,9 @@ func TestGoTestFailingInTwoOfThreeRunsIsTheOnlyFinding(t *testing.T) {
 	e.task(t, "twice")
 	out := e.run(t, "twice")
 	if out.Status != store.TaskBlocked || !strings.Contains(out.Reason, "not verified after 1 attempt(s)") {
-		t.Fatalf("outcome = %+v\n%s", out, e.out)
+		t.Fatalf("outcome = %+v\n%s%s", out, e.out, gateLogs(t, e, "twice"))
 	}
-	assertRuns(t, counter, "3")
+	assertRuns(t, e, "twice", counter, 3)
 	if evs := e.events(t, "twice", "gate-flaky"); len(evs) != 0 {
 		t.Fatalf("gate-flaky recorded for a real failure: %v", evs)
 	}
@@ -144,9 +188,9 @@ func TestOverlappingGoTestFailuresAreARealFailureWithoutThirdRun(t *testing.T) {
 	e.task(t, "overlap")
 	out := e.run(t, "overlap")
 	if out.Status != store.TaskBlocked || !strings.Contains(out.Reason, "not verified after 1 attempt(s)") {
-		t.Fatalf("outcome = %+v\n%s", out, e.out)
+		t.Fatalf("outcome = %+v\n%s%s", out, e.out, gateLogs(t, e, "overlap"))
 	}
-	assertRuns(t, counter, "2")
+	assertRuns(t, e, "overlap", counter, 2)
 	if evs := e.events(t, "overlap", "gate-flaky"); len(evs) != 0 {
 		t.Fatalf("gate-flaky recorded for a real failure: %v", evs)
 	}
@@ -167,7 +211,7 @@ func TestNonGoCommandFailingTwiceIsARealFailure(t *testing.T) {
 	if out.Status != store.TaskBlocked || !strings.Contains(out.Reason, "not verified after 1 attempt(s)") {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	assertRuns(t, counter, "2")
+	assertRuns(t, e, "nongo2", counter, 2)
 	if evs := e.events(t, "nongo2", "gate-flaky"); len(evs) != 0 {
 		t.Fatalf("gate-flaky recorded for a real failure: %v", evs)
 	}
@@ -188,7 +232,7 @@ func TestUnparseableThirdRunIsARealFailure(t *testing.T) {
 	if out.Status != store.TaskBlocked || !strings.Contains(out.Reason, "not verified after 1 attempt(s)") {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	assertRuns(t, counter, "3")
+	assertRuns(t, e, "undecided", counter, 3)
 	if evs := e.events(t, "undecided", "gate-flaky"); len(evs) != 0 {
 		t.Fatalf("gate-flaky recorded although the check could not decide: %v", evs)
 	}

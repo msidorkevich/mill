@@ -173,8 +173,7 @@ func TestRetryWithoutRecordedPassedGateStartsImplementer(t *testing.T) {
 	// The gate fails on its first run and passes on the re-run: the branch records the gate
 	// as passed, but the attempt's task-gate event holds the failed run.
 	marker := filepath.Join(t.TempDir(), "flaky")
-	check := "grep -q hello hello.txt && if [ -f '" + marker + "' ]; then true; else touch '" + marker + "'; false; fi"
-	e, _ := resumeSetup(t, check, resumeScript(verdict("pass")), func(c *config.Config) { c.GateRerun = true })
+	e, _ := resumeSetup(t, helloFailsFirstRun(marker), resumeScript(verdict("pass")), func(c *config.Config) { c.GateRerun = true })
 	br, err := e.p.Store.GetBranch(context.Background(), "r")
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +182,13 @@ func TestRetryWithoutRecordedPassedGateStartsImplementer(t *testing.T) {
 		t.Fatalf("branch = %+v, want the gate recorded as passed on the head", br)
 	}
 	assertRetryImplements(t, e)
+}
+
+// helloFailsFirstRun is a gate command that fails unless hello.txt says hello, and fails its
+// first such run, creating marker.
+func helloFailsFirstRun(marker string) string {
+	return "read -r l < hello.txt && case $l in *hello*) ;; *) exit 1;; esac && " +
+		"if [ -f '" + marker + "' ]; then true; else : > '" + marker + "'; false; fi"
 }
 
 // assertRetryImplements re-runs task "r" and checks that it started a new implementer attempt
