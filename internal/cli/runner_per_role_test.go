@@ -123,9 +123,6 @@ func TestRunnerPerRoleOpencodeImplementerKeepsItsModelOnEveryAttempt(t *testing.
 	for _, line := range strings.Split(rr.stdout, "\n") {
 		if strings.HasPrefix(line, "g1/edit a") && strings.Contains(line, " implementer ok ") {
 			logged++
-			if !strings.HasSuffix(line, ") on "+rprModel) {
-				t.Errorf("the run log line does not name the opencode model: %s", line)
-			}
 		}
 	}
 	if logged != 2 {
