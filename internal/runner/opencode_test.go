@@ -49,7 +49,8 @@ func (f fakeOpencode) env(t *testing.T, key string) string {
 	return ""
 }
 
-// writeFakeOpencode writes an executable that records its argv and environment, replays
+// writeFakeOpencode writes an executable that answers --version with 2.4.1; otherwise it
+// records its argv and environment, replays
 // fixture (a file under testdata/opencode, or "" for none), prints lines, then runs tail.
 func writeFakeOpencode(t *testing.T, fixture string, lines []string, tail string) fakeOpencode {
 	t.Helper()
@@ -57,6 +58,7 @@ func writeFakeOpencode(t *testing.T, fixture string, lines []string, tail string
 	f := fakeOpencode{bin: filepath.Join(dir, "opencode"), argsFile: filepath.Join(dir, "args"), envFile: filepath.Join(dir, "env")}
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
+	b.WriteString(`if [ "$1" = --version ]; then echo 2.4.1; exit 0; fi` + "\n")
 	b.WriteString(`printf '%s\0' "$@" > ` + testenv.Quote(f.argsFile) + "\n")
 	b.WriteString("env > " + testenv.Quote(f.envFile) + "\n")
 	if fixture != "" {
