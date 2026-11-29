@@ -185,7 +185,14 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	if err != nil {
 		return fail(err)
 	}
-	logDir, err := newPlanLogDir(paths.Runs)
+	// The opencode runner refuses a run directory inside the directory it runs in, and the
+	// planner runs in the repository, so an opencode planner keeps its logs beside the
+	// worktrees instead of in .mill/runs.
+	runs := paths.Runs
+	if cfg.Runner.KindFor(string(runner.RolePlanner)) == "opencode" {
+		runs = filepath.Join(cfg.Worktrees(paths.Root, p.Home), ".runs")
+	}
+	logDir, err := newPlanLogDir(runs)
 	if err != nil {
 		return fail(err)
 	}

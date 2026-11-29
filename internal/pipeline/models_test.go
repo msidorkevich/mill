@@ -264,3 +264,17 @@ func TestModelOpencodeVerifierOfClaudeImplementer(t *testing.T) {
 		"implementer 1 haiku (mapping S/low)",
 		"verifier 1 opencode/kimi-k3.1-pro (opencode model for verifier)")
 }
+
+func TestModelOpencodeResolverRunsItsOpencodeModel(t *testing.T) {
+	t.Parallel()
+	e := setup(t, "true", runner.Script{
+		runner.RoleResolver: {resolved()},
+	}, opencodeRoles(map[string]string{"resolver": "opencode/glm-5.3"}))
+	e.modelTask(t, "keep", "S", "low", "")
+	if _, err := e.p.Resolve(context.Background(), "keep", resolverInput(), t.TempDir()); err != nil {
+		t.Fatalf("Resolve: %v\n%s", err, e.out)
+	}
+	wantList(t, "runner models", callModels(e.fake), "resolver opencode/glm-5.3")
+	wantList(t, "attempt models", e.attemptModels(t, "keep"),
+		"resolver 1 opencode/glm-5.3 (opencode model for resolver)")
+}

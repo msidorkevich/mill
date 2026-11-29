@@ -22,9 +22,11 @@ const rprModel = "opencode/glm-5.3"
 // rprPlan has one task that appends to a.txt.
 const rprPlan = `{
   "goal": "Runner per role",
+  "assumptions": [],
   "tasks": [
     {"id": "edit", "title": "Edit", "kind": "implement", "spec": "append world to a.txt", "acceptance": ["a.txt has world"],
-     "checks": ["grep -q world a.txt"], "owns": ["a.txt"], "size": "S", "complexity": "low"}
+     "checks": ["grep -q world a.txt"], "owns": ["a.txt"], "size": "S", "complexity": "low",
+     "complexity_reason": "one line", "depends_on": []}
   ]
 }`
 
@@ -227,14 +229,15 @@ planner = "` + rprModel + `"
 	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(`{}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The planner's request reaches the opencode runner on its configured model. (The opencode
-	// runner refuses run directories inside the repository, where mill plan keeps its logs, so
-	// the run itself does not get as far as creating a goal yet.)
+	// The planner runs on opencode with its configured model and its plan becomes a draft goal.
 	r := run(t, root, nil, "plan", "Runner per role")
+	if r.code != ExitOK {
+		t.Fatalf("plan: %+v", r)
+	}
 	if !strings.Contains(r.stdout, "Planning (model "+rprModel+", opencode model for planner,") {
 		t.Errorf("plan does not name the planner's opencode model:\n%s", r.stdout)
 	}
-	if !strings.Contains(r.stderr, "opencode runner") {
-		t.Errorf("the planner did not run on opencode: %+v", r)
+	if r := run(t, root, nil, "goal", "list"); !strings.Contains(r.stdout, "draft") {
+		t.Errorf("no draft goal after planning on opencode: %+v", r)
 	}
 }
