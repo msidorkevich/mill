@@ -151,18 +151,24 @@ func (r RunnerConfig) KindFor(role string) string {
 	return r.Kind
 }
 
-// uses reports whether Kind or any role override is kind.
+// uses reports whether Kind or the runner of any role in RunnerRoles is kind.
 func (r RunnerConfig) uses(kind string) bool {
 	if r.Kind == kind {
 		return true
 	}
-	for _, k := range r.Roles {
-		if k == kind {
+	for _, role := range RunnerRoles {
+		if r.KindFor(role) == kind {
 			return true
 		}
 	}
 	return false
 }
+
+// fixerRole is not a runner role: fix attempts run as implementer attempts, on the
+// implementer's runner and model. A [runner.roles] entry for it is rejected; a
+// [runner.opencode.models] entry for it is accepted and ignored, so that opencode configs
+// written when it was required still load.
+const fixerRole = "fixer"
 
 // validate reports every problem of the [runner] kinds, binaries and models through add.
 func (r RunnerConfig) validate(add func(format string, a ...any)) {
@@ -170,7 +176,9 @@ func (r RunnerConfig) validate(add func(format string, a ...any)) {
 		add("runner.kind must be one of %v, got %q", RunnerKinds, r.Kind)
 	}
 	for _, role := range sortedKeys(r.Roles) {
-		if !oneOf(role, RunnerRoles) {
+		if role == fixerRole {
+			add(`runner.roles.fixer = %q is not supported yet; use runner.roles.implementer (fix attempts run on the implementer's runner)`, r.Roles[role])
+		} else if !oneOf(role, RunnerRoles) {
 			add("runner.roles.%s: unknown role, rename it to one of %v or remove it", role, RunnerRoles)
 		} else if k := r.Roles[role]; !oneOf(k, RunnerKinds) {
 			add("runner.roles.%s must be one of %v, got %q", role, RunnerKinds, k)
@@ -178,6 +186,9 @@ func (r RunnerConfig) validate(add func(format string, a ...any)) {
 	}
 	for _, role := range sortedKeys(r.Opencode.Models) {
 		m := r.Opencode.Models[role]
+		if role == fixerRole {
+			continue
+		}
 		if !oneOf(role, RunnerRoles) {
 			add("runner.opencode.models.%s: unknown role, rename it to one of %v or remove it", role, RunnerRoles)
 		} else if provider, model, _ := strings.Cut(m, "/"); provider == "" || model == "" {
@@ -246,10 +257,10 @@ type SizeBudget struct {
 // Known values.
 var (
 	RunnerKinds      = []string{"claude", "opencode", "fake"}
-	RunnerRoles      = []string{"planner", "implementer", "verifier", "fixer", "resolver"}
+	RunnerRoles      = []string{"planner", "implementer", "verifier", "resolver"}
 	HostKinds        = []string{"auto", "exec", "herdr", "tmux"}
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
-	ChildrenOnModes  = []string{"verified", "published"}
+	ChildrenOnModes  = []string{"verified"}
 	CleanOnLandModes = []string{"all", "local", "off"}
 	RestackGateModes = []string{"local", "ci"}
 	SizeNames        = []string{"S", "M", "L"}
@@ -329,7 +340,7 @@ max_parallel = 2          # tasks running an agent at the same time
 max_parallel_gates = 1    # gates running at the same time, across all mill processes
 # max_in_flight = 3       # tasks started and not finished (agents and gates); default max_parallel + max_parallel_gates
 max_attempts = 3          # implement attempts per task before it is blocked
-start_children_on = "verified"   # or "published"
+start_children_on = "verified"   # when a dependent task may start; only "verified" is supported
 owns_policy = "warn"      # changes outside a task's owns: "warn" (verifier must justify them), "enforce" (finding, no gate) or "off"
 
 clean_on_land = "all"     # when sync finds a task landed, remove: "all" (worktree, local branch, remote review branch), "local" (worktree and local branch) or "off"
@@ -361,7 +372,8 @@ claude_bin = "claude"
 attempt_timeout = "30m"   # per agent run
 api_timeout = "15m"       # per API request of a claude run, passed as API_TIMEOUT_MS
 
-# Runner per role (planner, implementer, verifier, fixer, resolver); a role not listed uses kind.
+# Runner per role (planner, implementer, verifier, resolver); a role not listed uses kind.
+# Fix attempts run on the implementer's runner.
 # [runner.roles]
 # planner = "opencode"
 
@@ -516,7 +528,7 @@ func (c Config) Validate() error {
 		add("max_attempts must be >= 1, got %d", c.MaxAttempts)
 	}
 	if !oneOf(c.StartChildrenOn, ChildrenOnModes) {
-		add("start_children_on must be one of %v, got %q", ChildrenOnModes, c.StartChildrenOn)
+		add(`start_children_on = %q is not supported yet; use "verified"`, c.StartChildrenOn)
 	}
 	if !oneOf(c.CleanOnLand, CleanOnLandModes) {
 		add("clean_on_land must be one of %v, got %q", CleanOnLandModes, c.CleanOnLand)

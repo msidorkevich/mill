@@ -110,7 +110,7 @@ func TestValidationErrors(t *testing.T) {
 	}{
 		{"max_parallel", "max_parallel = 0", "max_parallel"},
 		{"max_attempts", "max_attempts = 0", "max_attempts"},
-		{"start_children_on", `start_children_on = "merged"`, "start_children_on"},
+		{"start_children_on", `start_children_on = "merged"`, `start_children_on = "merged" is not supported yet; use "verified"`},
 		{"runner kind", "[runner]\nkind = \"gpt\"", "runner.kind"},
 		{"fake needs script", "[runner]\nkind = \"fake\"", "fake_script"},
 		{"host kind", "[host]\nkind = \"screen\"", "host.kind"},
@@ -130,6 +130,62 @@ func TestValidationErrors(t *testing.T) {
 				t.Fatalf("err = %v, want mention of %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadRejectsUnsupportedValues(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, toml, want string
+	}{
+		{"published", `start_children_on = "published"`, `start_children_on = "published" is not supported yet; use "verified"`},
+		{"unknown", `start_children_on = "merged"`, `start_children_on = "merged" is not supported yet; use "verified"`},
+		{"empty", `start_children_on = ""`, `start_children_on = "" is not supported yet; use "verified"`},
+		{"fixer runner opencode", "[runner.roles]\nfixer = \"opencode\"\n", fixerRoleUnsupported("opencode")},
+		{"fixer runner claude", "[runner.roles]\nfixer = \"claude\"\n", fixerRoleUnsupported("claude")},
+		{"fixer runner fake", "[runner.roles]\nfixer = \"fake\"\n", fixerRoleUnsupported("fake")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			p := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(p, []byte(tt.toml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(p); err == nil || err.Error() != tt.want {
+				t.Fatalf("Load error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func fixerRoleUnsupported(v string) string {
+	return `runner.roles.fixer = "` + v + `" is not supported yet; use runner.roles.implementer (fix attempts run on the implementer's runner)`
+}
+
+func TestOpencodeConfigNeedsNoFixerModel(t *testing.T) {
+	t.Parallel()
+	models := "[runner]\nkind = \"opencode\"\n[runner.opencode.models]\nplanner = \"a/b\"\nimplementer = \"a/b\"\nverifier = \"a/b\"\nresolver = \"a/b\"\n"
+	if _, err := Parse(models); err != nil {
+		t.Fatalf("opencode config without a fixer model: %v", err)
+	}
+	if _, err := Parse(models + "fixer = \"a/b\"\n"); err != nil {
+		t.Fatalf("opencode config with a legacy fixer model: %v", err)
+	}
+}
+
+func TestDefaultConfigDoesNotOfferPublishedStartMode(t *testing.T) {
+	t.Parallel()
+	if strings.Contains(DefaultTOML, `"published"`) {
+		t.Fatal(`default config offers "published"`)
+	}
+}
+
+func TestLoadAcceptsCIRestackGateWithoutStatusHook(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse(`restack_gate = "ci"`)
+	if err != nil || cfg.RestackGateCI() {
+		t.Fatalf("Parse = %v, RestackGateCI = %v; want it to load and fall back to local", err, cfg.RestackGateCI())
 	}
 }
 
@@ -920,7 +976,7 @@ output = 6.0
 		t.Fatal(err)
 	}
 	for role, want := range map[string]string{"planner": "opencode", "implementer": "claude",
-		"verifier": "claude", "fixer": "claude", "resolver": "claude"} {
+		"verifier": "claude", "resolver": "claude"} {
 		if got := cfg.Runner.KindFor(role); got != want {
 			t.Errorf("KindFor(%q) = %q, want %q", role, got, want)
 		}
@@ -1003,7 +1059,7 @@ func TestRunnerInvalidConfigNamesKey(t *testing.T) {
 		"unknown role":         {"[runner.roles]\nreviewer = \"claude\"\n", "runner.roles.reviewer"},
 		"unknown kind":         {"[runner]\nkind = \"codex\"\n", "runner.kind"},
 		"unknown role kind":    {"[runner.roles]\nverifier = \"codex\"\n", "runner.roles.verifier"},
-		"role without model":   {"[runner.roles]\nfixer = \"opencode\"\n", "runner.opencode.models.fixer"},
+		"role without model":   {"[runner.roles]\nverifier = \"opencode\"\n", "runner.opencode.models.verifier"},
 		"kind without model":   {"[runner]\nkind = \"opencode\"\n", "runner.opencode.models.resolver"},
 		"model without slash":  {"[runner.opencode.models]\nplanner = \"glm-5.3\"\n", "runner.opencode.models.planner"},
 		"model without name":   {"[runner.opencode.models]\nplanner = \"opencode/\"\n", "runner.opencode.models.planner"},
