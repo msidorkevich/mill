@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -591,7 +590,15 @@ func TestCombinedClaimsEveryBranchWithCombinedCheckActivity(t *testing.T) {
 	if after := e.liveClaims(t); len(after) != 0 {
 		t.Fatalf("claims left after the combined check: %+v", after)
 	}
-	if got := h.started(); fmt.Sprint(got) != fmt.Sprint([]string{"combined check 1"}) {
-		t.Fatalf("gate names = %q, want [combined check 1]", got)
+	// A red probe is re-run once before the bisect, so the gate may run more than once; every
+	// gate run must still be named for the combined check.
+	names := h.started()
+	if len(names) == 0 {
+		t.Fatalf("no gate ran during the combined check\n%s", e.out)
+	}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "combined check ") {
+			t.Fatalf("gate names = %q, want every gate named combined check N", names)
+		}
 	}
 }
