@@ -3,15 +3,46 @@ package store
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 )
 
 // GateHolder identifies who holds a gate slot: the task attempt running its gate and the
-// mill process running it.
+// mill process running it. Executable and Command identify that process the way a
+// Claimer does, so a slot whose pid was reused by another program is reclaimed; when
+// empty they default to this process (argv[0] and its mill subcommand).
 type GateHolder struct {
-	TaskID  string
-	Attempt int
-	PID     int
+	TaskID     string
+	Attempt    int
+	PID        int
+	Executable string // argv[0] of the holding process
+	Command    string // mill subcommand of the holding process, e.g. "run"
+}
+
+// withProcess fills the holder's empty Executable and Command from this process.
+func (h GateHolder) withProcess() GateHolder {
+	if h.Executable == "" && len(os.Args) > 0 {
+		h.Executable = os.Args[0]
+	}
+	if h.Command == "" {
+		h.Command = millSubcommand(os.Args)
+	}
+	return h
+}
+
+// millSubcommand returns the first argument after argv[0] that is not a flag, or "" when
+// there is none.
+func millSubcommand(args []string) string {
+	if len(args) < 2 {
+		return ""
+	}
+	for _, a := range args[1:] {
+		if a != "" && !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
 }
 
 // AcquireGateSlot takes one of max gate slots shared by every mill process on this
@@ -25,6 +56,7 @@ func (s *Store) AcquireGateSlot(ctx context.Context, h GateHolder, max int, poll
 	if poll <= 0 {
 		return nil, fmt.Errorf("acquire gate slot for %s: poll interval must be > 0, got %s", h.TaskID, poll)
 	}
+	h = h.withProcess()
 	waited := false
 	for {
 		id, ok, err := s.tryGateSlot(ctx, h, max)
@@ -59,19 +91,21 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id, task_id, pid FROM gate_slots ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT id, task_id, pid, executable, command FROM gate_slots ORDER BY id`)
 	if err != nil {
 		return 0, false, fmt.Errorf("list gate slots: %w", err)
 	}
 	type slot struct {
-		id     int64
-		taskID string
-		pid    int
+		id         int64
+		taskID     string
+		pid        int
+		executable string
+		command    string
 	}
 	var held []slot
 	for rows.Next() {
 		var sl slot
-		if err := rows.Scan(&sl.id, &sl.taskID, &sl.pid); err != nil {
+		if err := rows.Scan(&sl.id, &sl.taskID, &sl.pid, &sl.executable, &sl.command); err != nil {
 			rows.Close()
 			return 0, false, fmt.Errorf("list gate slots: %w", err)
 		}
@@ -85,7 +119,9 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 
 	inUse := 0
 	for _, sl := range held {
-		alive, err := s.alive(TaskClaim{TaskID: sl.taskID, PID: sl.pid})
+		// Rows written before migration 15 have empty executable and command and are
+		// judged by pid alone.
+		alive, err := s.alive(TaskClaim{TaskID: sl.taskID, PID: sl.pid, Executable: sl.executable, Command: sl.command})
 		if err != nil {
 			return 0, false, fmt.Errorf("check gate slot of pid %d on %s: %w", sl.pid, sl.taskID, err)
 		}
@@ -94,7 +130,7 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM gate_slots WHERE id = ?`, sl.id); err != nil {
-			return 0, false, fmt.Errorf("reclaim gate slot of dead pid %d on %s: %w", sl.pid, sl.taskID, err)
+			return 0, false, fmt.Errorf("reclaim gate slot of dead or reused pid %d on %s: %w", sl.pid, sl.taskID, err)
 		}
 	}
 	if inUse >= max {
@@ -104,8 +140,8 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 		}
 		return 0, false, nil
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO gate_slots (task_id, attempt, pid, acquired_at) VALUES (?, ?, ?, ?)`,
-		h.TaskID, h.Attempt, h.PID, s.ts())
+	res, err := tx.ExecContext(ctx, `INSERT INTO gate_slots (task_id, attempt, pid, executable, command, acquired_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		h.TaskID, h.Attempt, h.PID, h.Executable, h.Command, s.ts())
 	if err != nil {
 		return 0, false, fmt.Errorf("insert gate slot: %w", err)
 	}
