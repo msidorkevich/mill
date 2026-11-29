@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -333,17 +334,26 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		cmds = append(cmds, b.task.Checks...)
 	}
 	unlock()
-	g, err := c.gateInSlot(ctx, gate.Options{
+	opts := gate.Options{
 		Host: c.host, Dir: c.dir, Cmds: cmds, LogDir: filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.res.Probes)),
 		Env: c.env, Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
+		Fallback: host.NewExec(),
+	}
+	var g gate.Result
+	var rr rerunResult
+	err = c.gateInSlot(ctx, func() error {
+		g = gate.Run(ctx, opts)
+		c.notes(g)
+		if ctx.Err() != nil || cannotRun(g) != nil || g.Passed {
+			return nil
+		}
+		// A failure counts only when it repeats: re-run the failing commands once, in the same
+		// slot and the same worktree.
+		rr = c.rerun(ctx, opts, g)
+		return nil
 	})
 	if err != nil {
 		return probeResult{}, err
-	}
-	for _, cr := range g.Commands {
-		if cr.Note != "" {
-			c.logf("combined check: probe %d: %s: %s", c.res.Probes, cr.Cmd, cr.Note)
-		}
 	}
 	if ctx.Err() != nil {
 		return probeResult{}, fmt.Errorf("combined check interrupted: %w", ctx.Err())
@@ -356,16 +366,141 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		return probeResult{}, nil
 	}
 	failed := publish.FailedCommands(g)
+	if rr.passed {
+		if err := c.recordFlaky(ctx, ids, rr); err != nil {
+			return probeResult{}, err
+		}
+		c.logf("combined check: probe %d [%s]: green on re-run; first run failed:\n%s", c.res.Probes, strings.Join(ids, " "), failed)
+		return probeResult{}, nil
+	}
+	if rr.undecided != "" {
+		c.logf("combined check: probe %d: the re-run could not decide, the failure counts: %s", c.res.Probes, rr.undecided)
+	}
 	c.logf("combined check: probe %d [%s]: red\n%s", c.res.Probes, strings.Join(ids, " "), failed)
 	return probeResult{red: true, failed: failed}, nil
+}
+
+func (c *combined) notes(g gate.Result) {
+	for _, cr := range g.Commands {
+		if cr.Note != "" {
+			c.logf("combined check: probe %d: %s: %s", c.res.Probes, cr.Cmd, cr.Note)
+		}
+	}
+}
+
+// rerunResult is the outcome of re-running a probe's failing commands once.
+type rerunResult struct {
+	passed    bool                // every failing command passed on the re-run
+	undecided string              // why the re-run cannot decide; such a re-run counts as failed
+	commands  []string            // the failing commands, as the gate ran them
+	tests     map[string][]string // the failing tests of each command whose output names them
+}
+
+// flakyTests counts and lists what failed once: each named test, or the whole command when
+// its output names none.
+func (r rerunResult) flakyTests() (int, []string) {
+	var names []string
+	for _, cmd := range r.commands {
+		if t := r.tests[cmd]; len(t) > 0 {
+			names = append(names, t...)
+		} else {
+			names = append(names, cmd)
+		}
+	}
+	return len(names), names
+}
+
+// rerun runs each failing command of g once more. A Go test command re-runs only its failing
+// tests; a command whose failures cannot be parsed re-runs whole.
+func (c *combined) rerun(ctx context.Context, opts gate.Options, g gate.Result) rerunResult {
+	r := rerunResult{tests: map[string][]string{}}
+	var cmds []string
+	for _, cr := range g.Commands {
+		if cr.Passed() {
+			continue
+		}
+		r.commands = append(r.commands, cr.Cmd)
+		tests, ok, err := gate.GoTestFailuresFromLog(cr.LogPath)
+		if err != nil || !ok {
+			cmds = append(cmds, cr.Cmd)
+			continue
+		}
+		r.tests[cr.Cmd] = tests
+		cmds = append(cmds, goTestRerun(cr.Cmd, tests))
+	}
+	opts.Cmds = cmds
+	opts.LogDir = filepath.Join(opts.LogDir, "rerun")
+	c.logf("combined check: probe %d: re-running %d failing command(s) once", c.res.Probes, len(cmds))
+	rg := gate.Run(ctx, opts)
+	c.notes(rg)
+	if ctx.Err() != nil {
+		r.undecided = "interrupted"
+		return r
+	}
+	if err := cannotRun(rg); err != nil {
+		r.undecided = err.Error()
+		return r
+	}
+	r.passed = rg.Passed && len(rg.Commands) == len(cmds)
+	return r
+}
+
+// recordFlaky appends a combined-flaky event naming the commands and tests that failed once
+// and passed on the re-run, and reports them.
+func (c *combined) recordFlaky(ctx context.Context, ids []string, r rerunResult) error {
+	data := map[string]any{"probe": c.res.Probes, "branches": ids, "base": c.base, "commands": r.commands}
+	if len(r.tests) > 0 {
+		data["tests"] = r.tests
+	}
+	if _, err := c.Store.AppendEvent(ctx, "combined-flaky", "", "", data); err != nil {
+		return fmt.Errorf("record the combined check's flaky failures: %w", err)
+	}
+	n, names := r.flakyTests()
+	c.logf("combined check: %d test(s) failed once and passed on re-run: %s", n, strings.Join(names, ", "))
+	return nil
+}
+
+// goTestRerun returns cmd narrowed to tests with -run when cmd is a plain `go test` command
+// and every failure is a named test; otherwise cmd unchanged.
+func goTestRerun(cmd string, tests []string) string {
+	f := strings.Fields(cmd)
+	if len(f) < 2 || f[0] != "go" || f[1] != "test" || strings.ContainsAny(cmd, ";&|<>`$()'\"\\\n") {
+		return cmd
+	}
+	for _, a := range f[2:] {
+		if a == "-run" || strings.HasPrefix(a, "-run=") || a == "--run" || strings.HasPrefix(a, "--run=") ||
+			a == "-args" || a == "--args" {
+			return cmd
+		}
+	}
+	var top []string
+	for _, t := range tests {
+		if strings.HasPrefix(t, "pkg:") {
+			return cmd // a package failed without a failing test: nothing narrower to run
+		}
+		name, _, _ := strings.Cut(t, "/")
+		top = append(top, regexp.QuoteMeta(name))
+	}
+	if len(top) == 0 {
+		return cmd
+	}
+	slices.Sort(top)
+	top = slices.Compact(top)
+	pattern := "^(" + strings.Join(top, "|") + ")$"
+	return strings.Join(append([]string{"go", "test", "-run", shellQuote(pattern)}, f[2:]...), " ")
+}
+
+// shellQuote quotes s as one /bin/sh word.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // combinedGateHolder is the gate slot holder name of a combined check probe.
 const combinedGateHolder = "combined check"
 
-// gateInSlot runs one probe's gate inside a gate slot (max_parallel_gates), waiting for a free
-// slot first; the slot is released on every path.
-func (c *combined) gateInSlot(ctx context.Context, o gate.Options) (g gate.Result, err error) {
+// gateInSlot runs one probe's gate and its re-run (run) inside a gate slot
+// (max_parallel_gates), waiting for a free slot first; the slot is released on every path.
+func (c *combined) gateInSlot(ctx context.Context, run func() error) (err error) {
 	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.res.Probes, PID: os.Getpid()}
 	onWait := func() { c.logf("combined check: probe %d waits for a free gate slot", c.res.Probes) }
 	var release func() error
@@ -379,15 +514,14 @@ func (c *combined) gateInSlot(ctx context.Context, o gate.Options) (g gate.Resul
 		release, err = c.Store.AcquireGateSlot(ctx, h, max, pipeline.DefaultGateSlotPoll, onWait)
 	}
 	if err != nil {
-		return g, fmt.Errorf("combined check: %w", err)
+		return fmt.Errorf("combined check: %w", err)
 	}
 	defer func() {
 		if rerr := release(); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("combined check: %w", rerr))
 		}
 	}()
-	o.Fallback = host.NewExec()
-	return gate.Run(ctx, o), nil
+	return run()
 }
 
 // cannotRun reports why a gate result is not a verdict on the code: no commands, or a command
