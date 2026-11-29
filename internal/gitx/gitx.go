@@ -247,8 +247,9 @@ func RebaseOnto(ctx context.Context, dir, onto, upstream string) (string, error)
 		return RevParse(ctx, dir, "HEAD")
 	}
 	files, lsErr := Run(ctx, dir, "diff", "--name-only", "--diff-filter=U")
-	_, inProgress := Run(ctx, dir, "rev-parse", "-q", "--verify", "REBASE_HEAD")
-	if inProgress == nil {
+	_, rebaseHeadErr := Run(ctx, dir, "rev-parse", "-q", "--verify", "REBASE_HEAD")
+	rebaseInProgress := rebaseHeadErr == nil
+	if rebaseInProgress {
 		if _, err := Run(ctx, dir, "rebase", "--abort"); err != nil {
 			return "", fmt.Errorf("%w; and aborting the rebase failed, run `git rebase --abort` in %s: %v", rebaseErr, dir, err)
 		}
