@@ -1813,15 +1813,62 @@ that task as a dependency and the file, it passed on the next attempt.
       `.mill/**` and protected paths; the opencode config mapped only edit, bash and webfetch.
       Done in `g32` (`oc-read-permission`): a `read` rule denies them, checked against opencode
       1.19.5 and 2.4.1 with `opencode debug agent`.
-- [ ] **60. opencode's own `ask` rules can stall a run.** `opencode debug agent` shows built-in
+- [x] **60. opencode's own `ask` rules can stall a run.** `opencode debug agent` shows built-in
       defaults with action `ask`: `read *.env`, `external_directory` (paths outside the
       worktree) and `doom_loop`. mill's generated config does not override them, so a
       non-interactive run that hits one either waits for an approval that never comes (until
       the attempt timeout) or is denied silently. Override them with `deny` in the role config
       so a run never waits for approval (RN5), and test the generated JSON for both versions.
-- [ ] **61. A plan can change a format that an older test outside the goal depends on.**
+      Done in `g33` (`opencode-never-ask`): the generated config denies those cases
+      explicitly; a test asserts no rule resolves to `ask`.
+- [x] **61. A plan can change a format that an older test outside the goal depends on.**
       `runlog-runner-model` changed the run log line; a `g31` test counted lines in the old
       format, in a file a sibling task owned. The planner could list tests that match on
       output a task changes (grep for the format string) and give the task those files or a
       dependency.
+      Done in `g33` (`planner-format-tests`): the planner prompt gives a task the existing
+      tests that match output it changes.
+
+## Consolidation C1: done (goal `g33` landed 2026-11-29, $8.09)
+
+Twelve tasks (PRs #302–#313), planned at $4.56–$12.33; planning cost $0.47. From the design
+review: gate slots record the holder's executable and command (migration 15, additive) and are
+reclaimed like claims, so a reused pid no longer keeps a slot; claim and slot liveness use one
+batched `ps` per pass; the syncer and the keeper share their helpers in `internal/claimwork`,
+with one `lockWorktree` that keeps the cancelled-context guard; unsupported config values such
+as `start_children_on = "published"` are rejected at load; small fixes (the ignored status error
+in `Pipeline.Run`, the misleading rebase variable, the busy error naming the recovery, wrapper
+files named by host kind, `pipeline/keeper.go` renamed to `resolve.go`, `ExitNotVerified` with the
+other exit codes); README notes the trade-off of a same-family verifier; stale PROGRESS notes
+are marked superseded. Also findings 60 (opencode never asks) and 61 (the planner gives a task
+the tests that match output it changes).
+
+The run paused at the five-hour usage limit while two verifiers were running; on resume both
+failed with a duplicate attempt row (finding 63) and failed again on retry. An empty commit in
+each worktree made mill start a normal new attempt (implementer found the work done, the gate was
+reused by tree, the verifier passed), about $0.4 each. The syncer extraction needed three attempts:
+the verifier found that the per-step output buffer was assigned after the shared helpers copied
+the writer; the attempt that fixed it also added a regression test, which the next verifier
+rejected as outside the task's files, so the fix landed without its test (finding 64).
+
+### Found while running and publishing `g33`
+
+- [ ] **62. Recent tests assume nothing is slow or retried.** Flaky under load in `g33`'s gates:
+      `TestOpencodeBudgetLimitKillsTheProcess` ("run did not stop when the budget was exceeded"
+      after 20 s), `TestTmuxRecordsWindowFileAndRemovesItOnClose` (a late write into its temp
+      dir, like item 55's tmux test), and `TestCombinedClaimsEveryBranchWithCombinedCheckActivity`
+      (two "combined check 1" gates: the re-run before bisecting ran under load). Check whether
+      the opencode budget kill itself is slow under load (that would be a real bug), and make the
+      tests tolerate a retry and a slow machine.
+- [ ] **63. A usage-limit pause during a verifier cannot resume.** On resume, mill starts verifier
+      attempt n again ("resuming at the verifier") and the insert fails: "UNIQUE constraint
+      failed: attempts.task_id, attempts.n, attempts.role"; the task fails, and `--retry-blocked`
+      repeats it. Reuse or replace an attempt row whose status is rate_limited, auth or
+      cancelled when the same role of the same attempt starts again, for every role.
+- [ ] **64. A test guarding a verifier-requested fix is rejected as out of scope.** Requests
+      made after planning (item 49) cover operator, merge-check and ci findings, not the previous
+      attempt's verifier findings, so a regression test for a verifier-found bug is "outside the
+      files the task owns". Treat the previous verifier's findings the same way, and restore the
+      dropped test: the syncer's per-step output buffer must reach the shared helpers (the
+      ordering bug fixed in `shared-claim-helpers-syncer`).
 
