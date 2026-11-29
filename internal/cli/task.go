@@ -397,9 +397,18 @@ func interruptedUsage(ctx context.Context, out io.Writer, s *store.Store, prices
 	return usage, nil
 }
 
+// newRunnersFn is newRunners; tests wrap it to count how often runners are built.
+var newRunnersFn = newRunners
+
 // newPipeline builds the pipeline from the project config: host, runner and agent env.
 // hostKind overrides host.kind from the config when not empty.
 func newPipeline(env Env, name string, paths project.Paths, cfg config.Config, hostKind string, s *store.Store, out io.Writer) (*pipeline.Pipeline, error) {
+	p, _, err := newPipelineAllow(env, name, paths, cfg, hostKind, s, out)
+	return p, err
+}
+
+// newPipelineAllow is newPipeline that also returns each role's agent env allow-list.
+func newPipelineAllow(env Env, name string, paths project.Paths, cfg config.Config, hostKind string, s *store.Store, out io.Writer) (*pipeline.Pipeline, map[runner.Role][]string, error) {
 	if hostKind == "" {
 		hostKind = cfg.Host.Kind
 	}
@@ -407,23 +416,23 @@ func newPipeline(env Env, name string, paths project.Paths, cfg config.Config, h
 		TmuxBin: cfg.Host.TmuxBin, KeepFailed: cfg.Host.KeepFailed.Duration, RepoRoot: paths.Root, Out: env.Stderr,
 	}, env.getenv, env.lookPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	r, allow, err := newRunners(cfg, paths, h)
+	r, allow, err := newRunnersFn(cfg, paths, h)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	home := env.Home
 	if home == "" {
 		var err error
 		if home, err = os.UserHomeDir(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	return &pipeline.Pipeline{
 		Store: s, Runner: r, Host: h, Cfg: cfg, Paths: paths, Home: home,
 		Out: out, AgentEnvAllow: unionEnvAllow(allow),
-	}, nil
+	}, allow, nil
 }
 
 type taskView struct {
