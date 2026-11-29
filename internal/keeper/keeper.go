@@ -840,6 +840,10 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 	}
 	k.logf("%s: rebased onto %s (%s), head %s -> %s (resolved by %s)", t.ID, r.onto, short(r.tip), short(old.HeadSHA), short(newHead), by)
 
+	if !r.agent && wasPublished && k.Cfg.RestackGateCI() {
+		// restack_gate = "ci": the review's CI checks the re-published head instead.
+		return k.deferGateToCI(ctx, t, br, r, po)
+	}
 	if !r.agent {
 		// KP3: after a rebase without the agent the gate is re-run, the verifier is not.
 		if err := k.activity(ctx, t.ID, "waiting for gate"); err != nil {
@@ -875,6 +879,55 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		return true, nil
 	}
 	return true, k.republish(ctx, t.ID)
+}
+
+// GateDeferredToCIEvent records that a restacked published task was re-published without a
+// local gate run: the review's CI checks its new head (restack_gate = "ci").
+const GateDeferredToCIEvent = "gate-deferred-to-ci"
+
+// deferGateToCI re-publishes the published task t, restacked without the resolver to br's
+// head, without running the gate locally: the status hook reads the review's CI at the new
+// head, and a failure there goes to the fixer when ci_fix is on (fixCI). A gate that already
+// passed on the same tree is reused first; gate_sha is set only then.
+func (k *keeper) deferGateToCI(ctx context.Context, t store.Task, br store.Branch, r restacked, po publish.Options) (bool, error) {
+	newHead := br.HeadSHA
+	g, reused, err := k.reusedGateAtHead(ctx, po, t, br)
+	if parent, perr := k.failedParent(ctx); perr != nil || parent != "" {
+		if perr != nil {
+			return false, errors.Join(perr, err)
+		}
+		return false, k.blockRestack(ctx, t, parentFailedReason(r.onto, parent))
+	}
+	if stale, serr := k.staleParent(ctx, t, newHead); serr != nil || stale {
+		return false, serr
+	}
+	if err != nil {
+		return false, k.block(ctx, t.ID, fmt.Sprintf("keeper: the restacked head could not be checked for a reusable gate: %v", err))
+	}
+	if reused && g.Passed {
+		br.GateSHA = newHead
+		if err := k.Store.SaveBranch(ctx, br); err != nil {
+			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, short(newHead), err)
+		}
+		return true, k.republish(ctx, t.ID)
+	}
+	goalID, _ := store.SplitTaskID(t.ID)
+	if _, err := k.Store.AppendEvent(ctx, GateDeferredToCIEvent, goalID, t.ID, map[string]string{"head": newHead, "onto": r.onto, "onto_sha": r.tip}); err != nil {
+		return false, fmt.Errorf("record that the gate of %s at %s is deferred to CI: %w", t.ID, short(newHead), err)
+	}
+	k.logf("%s: gate deferred to CI at %s (restack_gate = \"ci\")", t.ID, short(newHead))
+	return true, k.republishWith(ctx, t.ID, true)
+}
+
+// reusedGateAtHead reuses a gate that already passed on the tree of br's head, holding its
+// worktree while it reads it; reused is false when there is none. No gate command runs.
+func (k *keeper) reusedGateAtHead(ctx context.Context, po publish.Options, t store.Task, br store.Branch) (g gate.Result, reused bool, err error) {
+	lctx, unlock, err := lockWorktree(ctx, br.Worktree, br.Name)
+	if err != nil {
+		return gate.Result{}, false, err
+	}
+	defer unlock()
+	return publish.ReusedGateAtHead(lctx, po, t, br, "keeper")
 }
 
 // gateAtHead re-runs the gate of the restacked task t at br's head with po, holding its
@@ -1055,11 +1108,18 @@ func (k *keeper) staleParent(ctx context.Context, t store.Task, head string) (bo
 // republish pushes a changed published task again. A refusal by the dependency rule is
 // reported as waiting for its parent; any other failure blocks it.
 func (k *keeper) republish(ctx context.Context, id string) error {
+	return k.republishWith(ctx, id, false)
+}
+
+// republishWith re-publishes task id; skipGate publishes a head the gate did not pass at
+// without running it (publish.Options.SkipGate), for CI to check.
+func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) error {
 	if err := k.activity(ctx, id, "publish"); err != nil {
 		return err
 	}
 	po := k.publishOptions(id)
 	po.Out = nil // the pass logs the publish itself
+	po.SkipGate = skipGate
 	var pr publish.Result
 	var err error
 	publishIt := func() { pr, err = publish.Publish(ctx, po) }

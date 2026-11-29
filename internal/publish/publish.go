@@ -46,6 +46,9 @@ type Options struct {
 	// before it waits for a gate slot, "gate" once it holds one. A reused gate tells it
 	// nothing. An error stops the gate and is returned as it is.
 	GateActivity func(step string) error
+	// SkipGate publishes a head the gate did not pass at without re-running it: the review's
+	// CI checks it instead (restack_gate = "ci"). gate_sha is left unchanged.
+	SkipGate bool
 }
 
 // DefaultGateSlotPoll is how often a gate waiting for a slot checks again when
@@ -228,7 +231,7 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 
 	// Gate green at the current head.
 	gateCmds := nonEmpty(append([]string{cfg.CheckCmd}, t.Checks...))
-	if br.GateSHA != br.HeadSHA {
+	if br.GateSHA != br.HeadSHA && !o.SkipGate {
 		g, err := rerunGate(ctx, o, t, br, gateCmds, "publish")
 		if err != nil {
 			return res, err
@@ -563,43 +566,9 @@ func FailedCommands(g gate.Result) string { return failedCmds(g) }
 // printed. A pass is recorded for reuse; a failure never is. A gate that runs takes a gate
 // slot (max_parallel_gates) first and frees it on every path.
 func rerunGate(ctx context.Context, o Options, t store.Task, br store.Branch, cmds []string, phase string) (_ gate.Result, err error) {
-	if br.Worktree == "" {
-		return gate.Result{}, fmt.Errorf("task %s has no worktree to re-run the gate in", t.ID)
-	}
-	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
-		return gate.Result{}, fmt.Errorf("%s is not a worktree on %s, so the gate cannot be re-run at the head", br.Worktree, br.Name)
-	}
-	if dirty, err := gitx.HasChanges(ctx, br.Worktree); err != nil {
-		return gate.Result{}, err
-	} else if dirty {
-		return gate.Result{}, fmt.Errorf("worktree %s has uncommitted changes; commit or discard them before publishing", br.Worktree)
-	}
-	// The same tree gated with the same commands already passed: reuse it. A reuse runs no
-	// command, so it takes no gate slot.
-	tree, err := gitx.HeadTree(ctx, br.Worktree)
-	if err != nil {
-		return gate.Result{}, err
-	}
-	fp := store.GateFingerprint(o.Cfg.CheckCmd, t.Checks)
-	prev, ok, err := o.Store.PassedGate(ctx, tree, fp)
-	if err != nil {
-		return gate.Result{}, err
-	}
-	if ok {
-		var g gate.Result
-		if err := json.Unmarshal(prev.Result, &g); err != nil {
-			return gate.Result{}, fmt.Errorf("the stored gate result of tree %s is unreadable: %w", tree, err)
-		}
-		if !g.Passed {
-			return gate.Result{}, fmt.Errorf("the stored gate result of tree %s is not a pass", tree)
-		}
-		if err := recordGate(ctx, o, t, br, g, phase, map[string]any{"reused": true, "tree": tree, "reused_from": prev.TaskID}); err != nil {
-			return g, err
-		}
-		if o.Out != nil {
-			fmt.Fprintf(o.Out, "%s: gate reused (tree %s)\n", t.ID, tree)
-		}
-		return g, nil
+	g, tree, ok, err := reuseGate(ctx, o, t, br, phase)
+	if err != nil || ok {
+		return g, err
 	}
 	if err := gateActivity(o, "waiting for gate"); err != nil {
 		return gate.Result{}, err
@@ -620,7 +589,7 @@ func rerunGate(ctx context.Context, o Options, t store.Task, br store.Branch, cm
 	if h == nil {
 		h = host.NewExec()
 	}
-	g := gate.Run(ctx, gate.Options{
+	g = gate.Run(ctx, gate.Options{
 		Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: cmds, LogDir: filepath.Join(o.Paths.Runs, t.ID, phase),
 		Env:     host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 		Timeout: o.Cfg.GateTimeout.Duration,
@@ -638,11 +607,61 @@ func rerunGate(ctx context.Context, o Options, t store.Task, br store.Branch, cm
 		if err != nil {
 			return g, fmt.Errorf("encode the gate result of %s: %w", t.ID, err)
 		}
-		if err := o.Store.RecordGatePass(ctx, tree, fp, t.ID, res); err != nil {
+		if err := o.Store.RecordGatePass(ctx, tree, fp(o, t), t.ID, res); err != nil {
 			return g, err
 		}
 	}
 	return g, nil
+}
+
+// ReusedGateAtHead reuses a gate that already passed with the task's commands on the tree of
+// the worktree's HEAD, as rerunGate does, without running any command: ok is false when there
+// is none to reuse. A reuse records a task-gate event marked reused.
+func ReusedGateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (g gate.Result, ok bool, err error) {
+	g, _, ok, err = reuseGate(ctx, o, t, br, phase)
+	return g, ok, err
+}
+
+func fp(o Options, t store.Task) string { return store.GateFingerprint(o.Cfg.CheckCmd, t.Checks) }
+
+// reuseGate checks the worktree of br can be gated and returns its HEAD tree; ok reports that a
+// gate with the same commands already passed on that tree and was reused.
+func reuseGate(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (_ gate.Result, tree string, ok bool, err error) {
+	if br.Worktree == "" {
+		return gate.Result{}, "", false, fmt.Errorf("task %s has no worktree to re-run the gate in", t.ID)
+	}
+	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
+		return gate.Result{}, "", false, fmt.Errorf("%s is not a worktree on %s, so the gate cannot be re-run at the head", br.Worktree, br.Name)
+	}
+	if dirty, err := gitx.HasChanges(ctx, br.Worktree); err != nil {
+		return gate.Result{}, "", false, err
+	} else if dirty {
+		return gate.Result{}, "", false, fmt.Errorf("worktree %s has uncommitted changes; commit or discard them before publishing", br.Worktree)
+	}
+	// The same tree gated with the same commands already passed: reuse it. A reuse runs no
+	// command, so it takes no gate slot.
+	tree, err = gitx.HeadTree(ctx, br.Worktree)
+	if err != nil {
+		return gate.Result{}, "", false, err
+	}
+	prev, ok, err := o.Store.PassedGate(ctx, tree, fp(o, t))
+	if err != nil || !ok {
+		return gate.Result{}, tree, false, err
+	}
+	var g gate.Result
+	if err := json.Unmarshal(prev.Result, &g); err != nil {
+		return gate.Result{}, tree, false, fmt.Errorf("the stored gate result of tree %s is unreadable: %w", tree, err)
+	}
+	if !g.Passed {
+		return gate.Result{}, tree, false, fmt.Errorf("the stored gate result of tree %s is not a pass", tree)
+	}
+	if err := recordGate(ctx, o, t, br, g, phase, map[string]any{"reused": true, "tree": tree, "reused_from": prev.TaskID}); err != nil {
+		return g, tree, false, err
+	}
+	if o.Out != nil {
+		fmt.Fprintf(o.Out, "%s: gate reused (tree %s)\n", t.ID, tree)
+	}
+	return g, tree, true, nil
 }
 
 // gateActivity tells o.GateActivity, if set, that the gate is at step.
@@ -750,7 +769,11 @@ func message(ctx context.Context, s *store.Store, cfg config.Config, t store.Tas
 			fmt.Fprintf(&b, "- [x] %s\n", oneLine(a))
 		}
 	}
-	fmt.Fprintf(&b, "\nGate: gate passed at %s\n", short(br.HeadSHA))
+	if br.GateSHA == br.HeadSHA {
+		fmt.Fprintf(&b, "\nGate: gate passed at %s\n", short(br.HeadSHA))
+	} else {
+		fmt.Fprintf(&b, "\nGate: deferred to CI at %s\n", short(br.HeadSHA))
+	}
 	for _, c := range gateCmds {
 		fmt.Fprintf(&b, "  %s\n", oneLine(c))
 	}
