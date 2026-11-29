@@ -967,6 +967,36 @@ func TestRunnerOpencodeKindWithModelsForEveryRole(t *testing.T) {
 	}
 }
 
+func TestOpencodeDataDirLoadsFromConfigFile(t *testing.T) {
+	t.Parallel()
+	cfg, err := runnerCfgLoad(t, "[runner.opencode]\ndata_dir = \"/x\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Runner.Opencode.DataDir != "/x" {
+		t.Fatalf("Runner.Opencode.DataDir = %q, want /x", cfg.Runner.Opencode.DataDir)
+	}
+}
+
+func TestOpencodeDataDirDefaultsToEmpty(t *testing.T) {
+	t.Parallel()
+	if got := Default().Runner.Opencode.DataDir; got != "" {
+		t.Fatalf("default runner.opencode.data_dir = %q, want empty", got)
+	}
+	cfg, err := Parse("")
+	if err != nil || cfg.Runner.Opencode.DataDir != "" {
+		t.Fatalf("empty file: data_dir = %q, err %v; want empty", cfg.Runner.Opencode.DataDir, err)
+	}
+}
+
+func TestOpencodeDataDirRelativePathIsRejected(t *testing.T) {
+	t.Parallel()
+	_, err := Parse("[runner.opencode]\ndata_dir = \"relative/dir\"\n")
+	if err == nil || !strings.Contains(err.Error(), "runner.opencode.data_dir") || !strings.Contains(err.Error(), `"relative/dir"`) {
+		t.Fatalf("err = %v, want a runner.opencode.data_dir error naming the value", err)
+	}
+}
+
 func TestRunnerInvalidConfigNamesKey(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ text, want string }{
