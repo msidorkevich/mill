@@ -366,6 +366,9 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	case res.Status == runner.StatusOK:
 	case res.Status == runner.StatusBudgetExceeded:
 		return nil, res.Usage, fmt.Errorf("planner stopped: budget exceeded: %s", res.Error)
+	case res.Status == runner.StatusAuth:
+		name := o.Runner.Name()
+		return nil, res.Usage, fmt.Errorf("planner stopped: the %s login expired: %s, then run `mill plan` again", name, runner.AuthHint(name))
 	case res.Status == runner.StatusRateLimited:
 		return nil, res.Usage, &RateLimitedError{LimitType: res.LimitType, ResetsAt: res.ResetsAt, now: time.Now()}
 	case overReason != "":
