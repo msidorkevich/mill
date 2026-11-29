@@ -892,3 +892,101 @@ func TestConfigStatusIntervalMustBePositive(t *testing.T) {
 		}
 	}
 }
+
+// runnerCfgLoad writes text to a config file in a temporary directory and loads it.
+func runnerCfgLoad(t *testing.T, text string) (Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return Load(path)
+}
+
+func TestRunnerPerRoleWithOpencodeModelAndPrices(t *testing.T) {
+	t.Parallel()
+	cfg, err := runnerCfgLoad(t, `
+[runner.roles]
+planner = "opencode"
+
+[runner.opencode.models]
+planner = "opencode/glm-5.3"
+
+[prices."opencode/glm-5.3"]
+input = 1.5
+output = 6.0
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, want := range map[string]string{"planner": "opencode", "implementer": "claude",
+		"verifier": "claude", "fixer": "claude", "resolver": "claude"} {
+		if got := cfg.Runner.KindFor(role); got != want {
+			t.Errorf("KindFor(%q) = %q, want %q", role, got, want)
+		}
+	}
+	if got := cfg.Runner.Opencode; got.Bin != "opencode" || got.Models["planner"] != "opencode/glm-5.3" {
+		t.Errorf("opencode = %+v", got)
+	}
+	if r, ok := price.Lookup("opencode/glm-5.3", cfg.Prices); !ok || r.Input != 1.5 || r.Output != 6 {
+		t.Errorf("price = %+v, %v", r, ok)
+	}
+}
+
+func TestRunnerDefaultsWithoutRoles(t *testing.T) {
+	t.Parallel()
+	cfg, err := runnerCfgLoad(t, "[runner]\nclaude_bin = \"claude\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg.Runner, Default().Runner) {
+		t.Fatalf("runner = %+v, want %+v", cfg.Runner, Default().Runner)
+	}
+	if cfg.Runner.Kind != "claude" || cfg.Runner.Opencode.Bin != "opencode" {
+		t.Fatalf("runner = %+v", cfg.Runner)
+	}
+	for _, role := range RunnerRoles {
+		if got := cfg.Runner.KindFor(role); got != "claude" {
+			t.Errorf("KindFor(%q) = %q, want claude", role, got)
+		}
+	}
+}
+
+func TestRunnerOpencodeKindWithModelsForEveryRole(t *testing.T) {
+	t.Parallel()
+	text := "[runner]\nkind = \"opencode\"\n[runner.opencode]\nbin = \"/opt/opencode\"\n[runner.opencode.models]\n"
+	for _, role := range RunnerRoles {
+		text += role + " = \"openrouter/vendor/model\"\n"
+	}
+	cfg, err := runnerCfgLoad(t, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Runner.KindFor("verifier") != "opencode" || cfg.Runner.Opencode.Bin != "/opt/opencode" {
+		t.Fatalf("runner = %+v", cfg.Runner)
+	}
+}
+
+func TestRunnerInvalidConfigNamesKey(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ text, want string }{
+		"unknown role":         {"[runner.roles]\nreviewer = \"claude\"\n", "runner.roles.reviewer"},
+		"unknown kind":         {"[runner]\nkind = \"codex\"\n", "runner.kind"},
+		"unknown role kind":    {"[runner.roles]\nverifier = \"codex\"\n", "runner.roles.verifier"},
+		"role without model":   {"[runner.roles]\nfixer = \"opencode\"\n", "runner.opencode.models.fixer"},
+		"kind without model":   {"[runner]\nkind = \"opencode\"\n", "runner.opencode.models.resolver"},
+		"model without slash":  {"[runner.opencode.models]\nplanner = \"glm-5.3\"\n", "runner.opencode.models.planner"},
+		"model without name":   {"[runner.opencode.models]\nplanner = \"opencode/\"\n", "runner.opencode.models.planner"},
+		"unknown model key":    {"[runner.opencode.models]\nreviewer = \"a/b\"\n", "runner.opencode.models.reviewer"},
+		"fake role, no script": {"[runner.roles]\nverifier = \"fake\"\n", "runner.fake_script"},
+		"empty opencode bin": {"[runner.roles]\nplanner = \"opencode\"\n[runner.opencode]\nbin = \"\"\n[runner.opencode.models]\nplanner = \"a/b\"\n",
+			"runner.opencode.bin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := runnerCfgLoad(t, tc.text); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to name %s", err, tc.want)
+			}
+		})
+	}
+}
