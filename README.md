@@ -533,7 +533,8 @@ the worktree, and opencode reads it through the `OPENCODE_CONFIG` environment va
 - `bash`: allowed, except these patterns, each denied alone and with arguments: `git push`,
   `git commit`, `git reset`, `git checkout`, `git switch`, `git rebase`, `git merge`, `git branch`,
   `git worktree`, `git tag`, `git remote`, `git config`, `sudo`, `pkill`, `killall`, `pgrep` and
-  `mill`. Any command that touches `.mill/` is denied too.
+  `mill`. Any command that touches `.mill/` is denied too, and so is any command that contains a
+  protected path of the run (the pattern `*<path>*`).
 - `webfetch`: denied.
 
 A denied call fails at once and is never held for approval, because the config sets no approval
@@ -556,9 +557,12 @@ picks the model (default `opencode/glm-5.3`).
 | `opencode` | warn: the version is not 2.4.x | install opencode 2.4.x |
 | `opencode_auth` | fail: no credential | run `opencode auth login` |
 | `opencode_auth` | fail: `auth list` fails or its output cannot be read | run `opencode auth list` yourself; install opencode 2.4.x |
+| `opencode_models` | fail: `opencode models` itself fails | run `opencode models` yourself to see why |
 | `opencode_model_<role>` | fail: the role's model is not listed by `opencode models` | set `runner.opencode.models.<role>` to a listed model, or log in to its provider with `opencode auth login` |
 
-`opencode_auth` and `opencode_models` report `skip` when the binary or its version check fails.
+`opencode_models` reports `ok` when every configured role model is listed. `opencode_auth` and
+`opencode_models` report `skip` when the binary is not found or `--version` fails; a version
+warning does not skip them.
 
 #### Expired login: the auth pause
 
@@ -571,17 +575,22 @@ API key or an auth error), mill pauses the run instead of failing tasks:
   it.
 - The paused attempt is recorded with status `auth`, and it does not use up one of the task's
   `max_attempts`.
-- The run prints the summary, then one line and exits with code 4, as for a usage limit:
+- The run prints the summary, then one line and exits with code 4, as for a usage limit. For
+  example, with `runner.kind = "opencode"`:
 
   ```
   the opencode login expired: run `opencode auth login`, then `mill run g1`
   ```
 
-  The line is printed once. It names `claude auth login` for the claude runner. A planner that hits
-  the error prints the same kind of line, ending in "then run `mill plan` again", and creates no goal.
+  The line is printed once. During a run, the runner name and the login command follow
+  `runner.kind`, not the runner of the role that failed. With the config example above
+  (`kind = "claude"`, implementer and verifier on opencode), an expired opencode login still
+  prints ``the claude login expired: run `claude auth login`, then `mill run g1` ``. In a mixed
+  setup, log in to the runner that the failing role uses. A planner that hits the error names the
+  planner's own runner, ends the line in "then run `mill plan` again", and creates no goal.
 
-To resume, log in, then run the goal again. No `--retry-blocked` is needed, because the paused
-tasks are pending:
+To resume, log in (`opencode auth login` for opencode, `claude auth login` for claude), then run
+the goal again. No `--retry-blocked` is needed, because the paused tasks are pending:
 
 ```sh
 opencode auth login
