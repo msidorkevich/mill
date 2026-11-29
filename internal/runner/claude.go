@@ -444,6 +444,9 @@ func (p *streamParser) result(ctx context.Context, ex host.Exit, stderrTail, req
 		res.Status, res.Error = StatusCancelled, ctx.Err().Error()
 	case last == nil:
 		res.Status = StatusError
+		if authFailureText(stderrTail) {
+			res.Status = StatusAuth
+		}
 		res.Error = fmt.Sprintf("claude exited (code %d) without a result", ex.Code)
 		if stderrTail != "" {
 			res.Error += ": " + stderrTail
@@ -463,6 +466,10 @@ func (p *streamParser) result(ctx context.Context, ex host.Exit, stderrTail, req
 				res.Error += ", resets at " + res.ResetsAt.Local().Format(localTimeFormat)
 			}
 		}
+	case (last.IsError || last.Subtype != "success") && authFailure(last):
+		res.Status, res.Error = StatusAuth, resultError(last)
+	case (last.IsError || last.Subtype != "success") && authFailureText(stderrTail):
+		res.Status, res.Error = StatusAuth, resultError(last)+": "+stderrTail
 	case last.IsError || last.Subtype != "success":
 		res.Status = StatusError
 		if transient(last) {
@@ -500,6 +507,24 @@ func transient(r *resultEvent) bool {
 	text := strings.ToLower(r.Result)
 	for _, t := range transientTexts {
 		if strings.Contains(text, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// authTexts are texts (lower case) of an expired login or rejected credentials.
+var authTexts = []string{"failed to authenticate", "authentication_error"}
+
+// authFailure reports whether a failed result is an expired login or rejected credentials.
+func authFailure(r *resultEvent) bool {
+	return r.APIErrorStatus == 401 || authFailureText(r.Result+" "+strings.Join(r.Errors, " "))
+}
+
+func authFailureText(s string) bool {
+	s = strings.ToLower(s)
+	for _, t := range authTexts {
+		if strings.Contains(s, t) {
 			return true
 		}
 	}
