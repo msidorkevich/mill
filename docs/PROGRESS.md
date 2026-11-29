@@ -1853,22 +1853,54 @@ rejected as outside the task's files, so the fix landed without its test (findin
 
 ### Found while running and publishing `g33`
 
-- [ ] **62. Recent tests assume nothing is slow or retried.** Flaky under load in `g33`'s gates:
+- [x] **62. Recent tests assume nothing is slow or retried.** Flaky under load in `g33`'s gates:
       `TestOpencodeBudgetLimitKillsTheProcess` ("run did not stop when the budget was exceeded"
       after 20 s), `TestTmuxRecordsWindowFileAndRemovesItOnClose` (a late write into its temp
       dir, like item 55's tmux test), and `TestCombinedClaimsEveryBranchWithCombinedCheckActivity`
       (two "combined check 1" gates: the re-run before bisecting ran under load). Check whether
       the opencode budget kill itself is slow under load (that would be a real bug), and make the
       tests tolerate a retry and a slow machine.
-- [ ] **63. A usage-limit pause during a verifier cannot resume.** On resume, mill starts verifier
+      Done in `g34` (`opencode-budget-kill-under-load`, `tmux-window-file-late-write`,
+      `keeper-combined-claim-activity-test`): the budget kill path was found not to wait on
+      load; the likelier cause is item 65.
+- [x] **63. A usage-limit pause during a verifier cannot resume.** On resume, mill starts verifier
       attempt n again ("resuming at the verifier") and the insert fails: "UNIQUE constraint
       failed: attempts.task_id, attempts.n, attempts.role"; the task fails, and `--retry-blocked`
       repeats it. Reuse or replace an attempt row whose status is rate_limited, auth or
       cancelled when the same role of the same attempt starts again, for every role.
-- [ ] **64. A test guarding a verifier-requested fix is rejected as out of scope.** Requests
+      Done in `g34` (`store-reuse-interrupted-attempt`, `pipeline-resume-interrupted-role`):
+      an unfinished row of the same attempt and role is reused, with the earlier run's usage
+      kept in prior_* columns (migration 16).
+- [x] **64. A test guarding a verifier-requested fix is rejected as out of scope.** Requests
       made after planning (item 49) cover operator, merge-check and ci findings, not the previous
       attempt's verifier findings, so a regression test for a verifier-found bug is "outside the
       files the task owns". Treat the previous verifier's findings the same way, and restore the
       dropped test: the syncer's per-step output buffer must reach the shared helpers (the
       ordering bug fixed in `shared-claim-helpers-syncer`).
+      Done in `g34` (`verifier-findings-as-requests`, `syncer-step-output-order-test`): the
+      previous failed verdict's findings are requests made after planning; the dropped
+      regression test is restored.
+
+## Resume, verifier requests and flaky tests: done (goal `g34` landed 2026-11-29, $5.17)
+
+Eight tasks (PRs #316–#323), planned at $3.41–$8.83; planning cost $0.77. A role interrupted
+by a usage limit, an expired login or a crash resumes on the same attempt: the unfinished
+attempt row is reused and its earlier usage kept (migration 16). The previous failed verdict's
+findings count as requests made after planning, so tests for them stay in scope; the syncer's
+output-ordering regression test is back. Three tests that assumed nothing is slow or retried
+were fixed. Seven tasks passed on the first attempt.
+
+### Found while running and publishing `g34`
+
+- [ ] **65. The opencode version check holds a lock while it runs.** `opencode_version.go`
+      holds the shared `opencodeVersions` mutex during `<bin> --version`, so every parallel
+      opencode run waits behind a slow probe under load (the likely cause of the budget-kill
+      test's timeout).
+- [ ] **66. Agents leave background processes running.** Tasks that reproduced flaky tests
+      under load started `yes > /dev/null` burners (as the goal text suggested) and never
+      stopped them: 54 processes, re-parented to launchd, ran for up to an hour, the load
+      average reached about 180 and a README task's gate took 15 minutes instead of 2. mill
+      kills the worker's process group, but the agent's shell tool starts commands in their own
+      groups. Mark every worker's environment with the attempt and kill marked leftovers when
+      the attempt ends; prompts must not suggest CPU load.
 
