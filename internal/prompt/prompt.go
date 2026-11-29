@@ -292,7 +292,7 @@ func Verifier(in VerifierInput) string {
 		b.WriteString("\n")
 	}
 	if len(in.Requests) > 0 {
-		writeRequests(&b, in.Requests, "Fail the verdict with a finding for any request that is not addressed. Do not call changes made for a request out of scope.")
+		writeRequests(&b, in.Requests, "Fail the verdict with a finding for any request that is not addressed. Changes and tests that address these requests are in scope, including tests in files outside the files the task owns: do not call them out of scope.")
 	}
 	if len(in.Siblings) > 0 {
 		b.WriteString("## Other tasks of this goal\n")
