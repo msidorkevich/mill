@@ -296,8 +296,13 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseImplement, ""); err != nil {
 			return out, err
 		}
+		notes, err := p.previousNotes(ctx, t.ID)
+		if err != nil {
+			return out, err
+		}
 		implPrompt := prompt.Implementer(prompt.ImplementerInput{
 			Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
+			PreviousNotes: notes,
 		})
 		ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
 		if err != nil {
