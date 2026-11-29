@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -101,6 +102,36 @@ func (p *Pipeline) recordedGate(ctx context.Context, taskID string, n int, head 
 		return g, g.Passed, nil
 	}
 	return gate.Result{}, false, nil
+}
+
+// previousNotesMax bounds the notes passed from one attempt to the next, in bytes.
+const previousNotesMax = 4096
+
+// previousNotes is the last assistant text of the task's latest implementer attempt when that
+// attempt ended without a result: timed out, cancelled, abandoned, an expired login, or an
+// error with no output. It is "" otherwise, and when the attempt's raw stream holds no text.
+func (p *Pipeline) previousNotes(ctx context.Context, taskID string) (string, error) {
+	attempts, err := p.Store.Attempts(ctx, taskID)
+	if err != nil {
+		return "", fmt.Errorf("read the attempts of %s: %w", taskID, err)
+	}
+	for i := len(attempts) - 1; i >= 0; i-- {
+		a := attempts[i]
+		if a.Role != store.RoleImplementer {
+			continue
+		}
+		switch a.Status {
+		case "timeout", string(runner.StatusCancelled), store.AttemptAbandoned, string(runner.StatusAuth):
+		case string(runner.StatusError):
+			if a.OutputPath != "" {
+				return "", nil
+			}
+		default:
+			return "", nil
+		}
+		return runner.LastAssistantText(a.LogPath, previousNotesMax), nil
+	}
+	return "", nil
 }
 
 // attemptImplementerModel is the model recorded for the implementer (or fixer) of attempt n,
