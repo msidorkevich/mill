@@ -14,9 +14,12 @@ import (
 // task's scope rather than report a defect of one attempt.
 var requestSources = []string{"operator", "merge-check", "ci"}
 
-// ScopeRequests returns the operator, merge-check and ci findings recorded for a task since
-// its last task-landed event (all of them when it never landed), oldest first, with exact
-// duplicates collapsed.
+// ScopeRequests returns the requests made for a task since its last task-landed event (all
+// of its events when it never landed): the operator, merge-check and ci findings, oldest
+// first, followed by the verifier findings of the most recent failed verdict, with exact
+// duplicates collapsed. A later failed verdict replaces the verifier findings of an earlier
+// one and a later passing verdict clears them; findings the verdict left to other tasks (its
+// verifier-out-of-scope event) are not requests of this task.
 func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt.Finding, error) {
 	evs, err := s.TaskEvents(ctx, taskID)
 	if err != nil {
@@ -29,21 +32,56 @@ func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt
 			break
 		}
 	}
-	var out []prompt.Finding
+	var out, verifier []prompt.Finding
+	verdictAttempt := 0
 	for _, ev := range evs[start:] {
-		if ev.Kind != "attempt-findings" {
-			continue
-		}
-		var d struct {
-			Findings []prompt.Finding `json:"findings"`
-		}
-		if err := json.Unmarshal(ev.Data, &d); err != nil {
-			return nil, fmt.Errorf("read the findings of task %s in event %d: %w", taskID, ev.Seq, err)
-		}
-		for _, f := range d.Findings {
-			if slices.Contains(requestSources, f.Source) && !slices.Contains(out, f) {
-				out = append(out, f)
+		switch ev.Kind {
+		case "attempt-findings":
+			var d struct {
+				Findings []prompt.Finding `json:"findings"`
 			}
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return nil, fmt.Errorf("read the findings of task %s in event %d: %w", taskID, ev.Seq, err)
+			}
+			for _, f := range d.Findings {
+				if slices.Contains(requestSources, f.Source) && !slices.Contains(out, f) {
+					out = append(out, f)
+				}
+			}
+		case "task-verdict":
+			var d struct {
+				Attempt int                   `json:"attempt"`
+				Verdict prompt.VerifierOutput `json:"verdict"`
+			}
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return nil, fmt.Errorf("read the verdict of task %s in event %d: %w", taskID, ev.Seq, err)
+			}
+			verifier, verdictAttempt = nil, d.Attempt
+			if d.Verdict.Verdict == "pass" {
+				continue
+			}
+			for _, f := range d.Verdict.Findings {
+				if f.Source == "verifier" {
+					verifier = append(verifier, f)
+				}
+			}
+		case "verifier-out-of-scope":
+			var d struct {
+				Attempt  int              `json:"attempt"`
+				Findings []prompt.Finding `json:"findings"`
+			}
+			if err := json.Unmarshal(ev.Data, &d); err != nil {
+				return nil, fmt.Errorf("read the out-of-scope findings of task %s in event %d: %w", taskID, ev.Seq, err)
+			}
+			if d.Attempt != verdictAttempt {
+				continue
+			}
+			verifier = slices.DeleteFunc(verifier, func(f prompt.Finding) bool { return slices.Contains(d.Findings, f) })
+		}
+	}
+	for _, f := range verifier {
+		if !slices.Contains(out, f) {
+			out = append(out, f)
 		}
 	}
 	return out, nil
