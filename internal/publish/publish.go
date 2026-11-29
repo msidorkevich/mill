@@ -95,6 +95,9 @@ type RefusedError struct {
 	// Restack is set for the dependency rule when the parent is published but the task's
 	// branch does not hold its head: the task must be restacked onto the parent first.
 	Restack bool
+	// PublishedSHA is set when the task is refused only because it is already published, at
+	// this commit, with no new changes.
+	PublishedSHA string
 }
 
 func (e *RefusedError) Error() string { return fmt.Sprintf("refused (%s): %s", e.Rule, e.Msg) }
@@ -116,6 +119,16 @@ func ParentRefusal(err error) (parent string, ok bool) {
 func RestackRefusal(err error) bool {
 	var re *RefusedError
 	return errors.As(err, &re) && re.Rule == ruleParent && re.Restack
+}
+
+// AlreadyPublished reports whether err is a refusal because the task is already published
+// with no new changes. sha is the published commit.
+func AlreadyPublished(err error) (sha string, ok bool) {
+	var re *RefusedError
+	if errors.As(err, &re) && re.PublishedSHA != "" {
+		return re.PublishedSHA, true
+	}
+	return "", false
 }
 
 const (
@@ -256,7 +269,8 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 		if err == nil {
 			pubParent, perr := gitx.RevParse(ctx, root, br.PublishedSHA+"^")
 			if perr == nil && pubTree == tree && pubParent == st.parentSHA {
-				return res, refuse(ruleStatus, "task %s is already published at %s with no new changes; nothing to publish", id, short(br.PublishedSHA))
+				return res, &RefusedError{Rule: ruleStatus, PublishedSHA: br.PublishedSHA,
+					Msg: fmt.Sprintf("task %s is already published at %s with no new changes; nothing to publish", id, short(br.PublishedSHA))}
 			}
 		}
 	}
