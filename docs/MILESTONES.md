@@ -161,9 +161,37 @@ flagged correctly.
 - a goal runs to verified with `--host tmux`, both inside a tmux session and from a plain
   terminal, and a killed mill leaves no tmux window open after the next run's recovery.
 
+## Consolidation (after RN5, before the rest of M6)
+
+M6 so far added hooks, CI signals, a tmux host and per-role runners; the keeper, gates and
+integration checks grew per call site. Before codex (RN4), Java + Gradle (TC1–TC4) and M7, the
+core is consolidated, in this order:
+
+- **C1. Correctness and hygiene.** Gate slots record the holder's executable and command and
+  are reclaimed like claims (a reused pid no longer leaks a slot); liveness checks batch `ps`;
+  the syncer and the keeper share one set of helpers (claims, activity, publish options,
+  blocking, preflight, one `lockWorktree`); `start_children_on` is validated at config load;
+  small fixes (an ignored state-changing error, a misleading identifier, the busy-claim message
+  naming the recovery, wrapper files named by host kind, `pipeline/keeper.go` renamed); stale
+  notes in PROGRESS.md marked superseded; README notes the trade-off of a same-family verifier.
+- **C2. One gate engine.** Slot acquisition, gate reuse, logs and triage live in
+  `internal/gate` behind one entry point used by the pipeline, publish, keeper, syncer, merge
+  check and combined check.
+- **C3. One integration check.** The merge check (on verify) and the combined check (before
+  publishing, in the keeper) share one engine for merging branches, running a command,
+  re-running failures and naming the culprits; one republish path in `internal/publish`.
+- **C4. Invariants and visibility.** A legal-transition table for task statuses in
+  `internal/store`; spend reports (BG4) that include the keeper's cost (resolver and fixer
+  attempts, restacks) per goal next to the implementer's; versioned `mill/<cmd>@1` JSON
+  documents with tests that pin their fields.
+
+**Exit criterion:** every gate and integration check runs through one engine each, the syncer
+and the keeper share their helpers, a task status change outside the transition table is
+refused, and `mill stats` shows what the keeper costs per goal.
+
 ## M7. Operator dashboard
 
-Built after M6. The TUI becomes one screen an operator can watch without switching tabs:
+Built after M6 and the consolidation milestone. The TUI becomes one screen an operator can watch without switching tabs:
 
 - Three panes on one screen: every goal with its progress; the selected goal's tasks as a tree;
   and "Needs you", the items across all goals that wait for the operator, and nothing else.
