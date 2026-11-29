@@ -75,13 +75,37 @@ func (r rolePerms) opencodeBashDeny() []string {
 	return deny
 }
 
+// opencodeReadDeny lists the opencode read patterns the role must not read, the
+// counterpart of claude's Read denies: any .mill/ directory and every protected path.
+func (r rolePerms) opencodeReadDeny() []string {
+	deny := []string{"*.mill/*", "*.mill"}
+	for _, p := range r.protected {
+		deny = append(deny, p+"/*")
+	}
+	return deny
+}
+
 // opencodeConfig renders the definition as an opencode config. Keys are written in a fixed
-// order because opencode lets later bash patterns override earlier ones: "*" comes first.
-// It sets no option that makes opencode wait for approval.
+// order (edit, read, bash, webfetch) because opencode lets later patterns override earlier
+// ones: "*" comes first in each pattern map. It sets no option that makes opencode wait for
+// approval.
+//
+// Reads use the "read" permission key with a pattern map. Verified for opencode 2.4.1 by
+// running `opencode debug agents --standalone` with OPENCODE_CONFIG set to such a config
+// (isolated XDG directories, no model call): every agent's resolved rules list
+// {"action": "read", "resource": <pattern>, "effect": "deny"} for each pattern. opencode
+// 1.19.5 is not installed here; the recording testdata/opencode/v1.19.5-denied.jsonl shows it
+// evaluates the same permission/pattern/action rules (with a "*" permission catch-all), and
+// its README records that it honours the same OPENCODE_CONFIG permission format, so the same
+// "read" key is emitted for both versions.
 func (r rolePerms) opencodeConfig() ([]byte, error) {
 	edit := "deny"
 	if r.mayEdit {
 		edit = "allow"
+	}
+	read := [][2]string{{"*", "allow"}}
+	for _, p := range r.opencodeReadDeny() {
+		read = append(read, [2]string{p, "deny"})
 	}
 	bash := [][2]string{{"*", "allow"}}
 	for _, p := range r.opencodeBashDeny() {
@@ -92,25 +116,39 @@ func (r rolePerms) opencodeConfig() ([]byte, error) {
 	if err := writeJSONString(&b, edit); err != nil {
 		return nil, err
 	}
-	b.WriteString(",\n    \"bash\": {")
-	for i, kv := range bash {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		b.WriteString("\n      ")
-		if err := writeJSONString(&b, kv[0]); err != nil {
-			return nil, err
-		}
-		b.WriteString(": ")
-		if err := writeJSONString(&b, kv[1]); err != nil {
-			return nil, err
-		}
+	b.WriteString(",\n    \"read\": ")
+	if err := writePatternMap(&b, read); err != nil {
+		return nil, err
 	}
-	b.WriteString("\n    },\n    \"webfetch\": \"deny\"\n  }\n}")
+	b.WriteString(",\n    \"bash\": ")
+	if err := writePatternMap(&b, bash); err != nil {
+		return nil, err
+	}
+	b.WriteString(",\n    \"webfetch\": \"deny\"\n  }\n}")
 	if !json.Valid(b.Bytes()) {
 		return nil, fmt.Errorf("opencode config is not valid JSON: %s", b.Bytes())
 	}
 	return b.Bytes(), nil
+}
+
+// writePatternMap writes pattern/action pairs as a JSON object in the given order.
+func writePatternMap(b *bytes.Buffer, kvs [][2]string) error {
+	b.WriteString("{")
+	for i, kv := range kvs {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString("\n      ")
+		if err := writeJSONString(b, kv[0]); err != nil {
+			return err
+		}
+		b.WriteString(": ")
+		if err := writeJSONString(b, kv[1]); err != nil {
+			return err
+		}
+	}
+	b.WriteString("\n    }")
+	return nil
 }
 
 func writeJSONString(b *bytes.Buffer, s string) error {
@@ -123,8 +161,9 @@ func writeJSONString(b *bytes.Buffer, s string) error {
 }
 
 // OpencodeConfig returns the opencode config JSON for a role: edit allowed only for roles
-// whose tools include Edit or Write, every denied command and protected path denied as a
-// bash pattern, and webfetch denied.
+// whose tools include Edit or Write, .mill directories and every protected path denied as
+// read patterns, every denied command and protected path denied as a bash pattern, and
+// webfetch denied.
 func OpencodeConfig(tools, protected []string) ([]byte, error) {
 	return newRolePerms(tools, protected).opencodeConfig()
 }

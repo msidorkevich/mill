@@ -112,6 +112,12 @@ func rolePermGolden(edit string) string {
 	return `{
   "permission": {
     "edit": "` + edit + `",
+    "read": {
+      "*": "allow",
+      "*.mill/*": "deny",
+      "*.mill": "deny",
+      "/repo/.mill/*": "deny"
+    },
     "bash": {` + rolePermGoldenBash + `
     "webfetch": "deny"
   }
@@ -141,6 +147,7 @@ func TestOpencodeConfigGoldenForEveryRole(t *testing.T) {
 type opencodeConfigDoc struct {
 	Permission struct {
 		Edit     string            `json:"edit"`
+		Read     map[string]string `json:"read"`
 		Bash     map[string]string `json:"bash"`
 		Webfetch string            `json:"webfetch"`
 	} `json:"permission"`
@@ -194,6 +201,42 @@ func TestOpencodeConfigDeniesEveryClaudeCommandRule(t *testing.T) {
 		}
 		if oc.Permission.Webfetch != "deny" {
 			t.Errorf("%s: webfetch = %q, want deny", role, oc.Permission.Webfetch)
+		}
+	}
+}
+
+func TestOpencodeConfigDeniesReadsOfMillAndProtectedPathsForEveryRole(t *testing.T) {
+	t.Parallel()
+	protected := []string{"/repo/.mill", "/home/u/.mill/", "/home/u/.claude"}
+	for role, tools := range rolePermRoleTools {
+		b, err := OpencodeConfig(tools, protected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var oc opencodeConfigDoc
+		if err := json.Unmarshal(b, &oc); err != nil {
+			t.Fatalf("%s: config is not valid JSON: %v\n%s", role, err, b)
+		}
+		if oc.Permission.Read["*"] != "allow" {
+			t.Errorf("%s: read[*] = %q, want allow", role, oc.Permission.Read["*"])
+		}
+		want := []string{"*.mill/*", "*.mill", "/repo/.mill/*", "/home/u/.mill/*", "/home/u/.claude/*"}
+		for _, pattern := range want {
+			if oc.Permission.Read[pattern] != "deny" {
+				t.Errorf("%s: read[%q] = %q, want deny", role, pattern, oc.Permission.Read[pattern])
+			}
+		}
+		if len(oc.Permission.Read) != len(want)+1 {
+			t.Errorf("%s: read has %d rules, want %d: %v", role, len(oc.Permission.Read), len(want)+1, oc.Permission.Read)
+		}
+		// The read key sits between edit and bash, and "*" precedes the denies so they win.
+		s := string(b)
+		edit, read, bash := strings.Index(s, `"edit"`), strings.Index(s, `"read"`), strings.Index(s, `"bash"`)
+		if edit < 0 || read < edit || bash < read {
+			t.Errorf("%s: keys out of order (edit %d, read %d, bash %d):\n%s", role, edit, read, bash, s)
+		}
+		if star, deny := strings.Index(s[read:], `"*": "allow"`), strings.Index(s[read:], `"*.mill/*": "deny"`); star < 0 || deny < star {
+			t.Errorf("%s: read[*] does not precede the denies:\n%s", role, s)
 		}
 	}
 }
