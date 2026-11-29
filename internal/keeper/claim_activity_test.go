@@ -17,7 +17,77 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// claimActivityLatch is a gate command or git hook that creates started and waits until
+// claimActivityDeadline bounds each wait for the pass to reach a step. It only ends a hung
+// test, so it is far longer than a step takes on a loaded machine.
+const claimActivityDeadline = time.Minute
+
+// claimActivityGate is a process host with a scripted gate: it starts no process, holds the
+// gate until open and then reports success, so load cannot turn the gate red.
+type claimActivityGate struct {
+	started, release chan struct{}
+	start, open      func()
+}
+
+// scriptGate makes e's pass run its gate on a claimActivityGate, with a gate_timeout that
+// does not expire while the test holds the gate.
+func (e *env) scriptGate(t *testing.T) *claimActivityGate {
+	g := &claimActivityGate{started: make(chan struct{}), release: make(chan struct{})}
+	g.start = sync.OnceFunc(func() { close(g.started) })
+	g.open = sync.OnceFunc(func() { close(g.release) })
+	t.Cleanup(g.open)
+	e.o.Host, e.o.Pipeline.Host = g, g
+	e.o.Cfg.GateTimeout.Duration = time.Hour
+	e.o.Pipeline.Cfg.GateTimeout.Duration = time.Hour
+	return g
+}
+
+func (g *claimActivityGate) Name() string { return "scripted" }
+
+func (g *claimActivityGate) Start(ctx context.Context, _ host.ProcSpec) (host.Handle, error) {
+	g.start()
+	return claimActivityGateRun{ctx: ctx, release: g.release}, nil
+}
+
+func (g *claimActivityGate) hasStarted() bool {
+	select {
+	case <-g.started:
+		return true
+	default:
+		return false
+	}
+}
+
+// wait polls until the gate started, failing the test after a deadline.
+func (g *claimActivityGate) wait(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(claimActivityDeadline)
+	for !g.hasStarted() {
+		if time.Now().After(deadline) {
+			t.Fatal("the gate never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+type claimActivityGateRun struct {
+	ctx     context.Context
+	release <-chan struct{}
+}
+
+func (r claimActivityGateRun) PID() int { return 0 }
+
+func (r claimActivityGateRun) Wait() (host.Exit, error) {
+	select {
+	case <-r.release:
+		return host.Exit{}, nil
+	case <-r.ctx.Done():
+		return host.Exit{Code: -1, Signaled: true}, nil
+	}
+}
+
+func (r claimActivityGateRun) Kill() error { return nil }
+
+// claimActivityLatch is a git hook that creates started and waits until
 // release exists. The waiting shell runs in its own process group, killed when the test
 // ends, and gives up on its own once the latch directory is gone or after a minute.
 type claimActivityLatch struct {
@@ -38,7 +108,7 @@ func (l claimActivityLatch) script() string {
 // wait polls until the latch's holder started, failing the test after a deadline.
 func (l claimActivityLatch) wait(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(claimActivityDeadline)
 	for {
 		if _, err := os.Stat(l.started); err == nil {
 			return
@@ -100,13 +170,13 @@ func rebasedByRerere(t *testing.T, gate string) *env {
 
 func TestKeepClaimActivityShowsGateWhileTheGateRuns(t *testing.T) {
 	t.Parallel()
-	l := newClaimActivityLatch(t)
-	e := rebasedByRerere(t, l.script())
+	e := rebasedByRerere(t, "true")
+	g := e.scriptGate(t)
 	done := e.claimActivityPass()
 
-	l.wait(t)
+	g.wait(t)
 	c := e.claimOf(t, taskID)
-	l.open(t)
+	g.open()
 	if err := <-done; err != nil {
 		t.Fatalf("Pass: %v\n%s", err, e.out)
 	}
@@ -151,18 +221,18 @@ func TestKeepClaimActivityShowsPublishWhileRepublishing(t *testing.T) {
 
 func TestKeepClaimActivityErrorStopsThePassNamingTaskAndStep(t *testing.T) {
 	t.Parallel()
-	l := newClaimActivityLatch(t)
-	e := publishedRebase(t, l.script())
+	e := publishedRebase(t, "true")
+	g := e.scriptGate(t)
 	e.o.Claimer = store.NewClaimer("keep")
 	before := git(t, e.bare, "rev-parse", "refs/heads/"+publish.ReviewRef(taskID))
 	done := e.claimActivityPass()
 
 	// The claim is lost while the gate runs: recording the next step must fail.
-	l.wait(t)
+	g.wait(t)
 	if err := e.o.Store.ReleaseClaims(context.Background(), e.o.Claimer, []string{taskID}); err != nil {
 		t.Fatal(err)
 	}
-	l.open(t)
+	g.open()
 	err := <-done
 	if err == nil || !strings.Contains(err.Error(), taskID) || !strings.Contains(err.Error(), `"publish"`) {
 		t.Fatalf("Pass error = %v, want one naming %s and step publish\n%s", err, taskID, e.out)
@@ -182,7 +252,7 @@ func (e *env) claimActivityUntil(t *testing.T, id string, what string, want func
 		t.Fatal(err)
 	}
 	defer s.Close()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(claimActivityDeadline)
 	for {
 		claims, err := s.ClaimedTasks(ctx)
 		if err != nil {
@@ -200,8 +270,8 @@ func (e *env) claimActivityUntil(t *testing.T, id string, what string, want func
 
 func TestKeepClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testing.T) {
 	t.Parallel()
-	l := newClaimActivityLatch(t)
-	e := rebasedByRerere(t, l.script())
+	e := rebasedByRerere(t, "true")
+	g := e.scriptGate(t)
 	e.o.MaxParallelGates, e.o.GateSlotPoll = 1, gateSlotPipelinePoll
 	release := gateSlotPipelineHold(t, e.o.Store)
 	done := e.claimActivityPass()
@@ -214,13 +284,13 @@ func TestKeepClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testing.T) {
 	if c.Command != "keep" || c.Activity != "keep: waiting for gate" {
 		t.Fatalf("claim while waiting for a gate slot = %+v, want keep: waiting for gate", c)
 	}
-	if _, err := os.Stat(l.started); !os.IsNotExist(err) {
-		t.Fatalf("the gate ran while every slot was held (stat: %v)", err)
+	if g.hasStarted() {
+		t.Fatal("the gate ran while every slot was held")
 	}
 	release()
-	l.wait(t)
+	g.wait(t)
 	c = e.claimOf(t, taskID)
-	l.open(t)
+	g.open()
 	if err := <-done; err != nil {
 		t.Fatalf("Pass: %v\n%s", err, e.out)
 	}
