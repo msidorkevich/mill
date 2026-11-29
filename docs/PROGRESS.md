@@ -20,8 +20,8 @@ Tracks finished subtasks per milestone. Milestones and requirement IDs:
 
 - **Toolchain:** Go 1.24. Dependencies are pinned to versions that build with it
   (`modernc.org/sqlite` v1.40.1, `github.com/BurntSushi/toml` v1.5.0); newer sqlite releases
-  require Go 1.26.
-- **Module path** is `mill` for now; rename when the repo gets a remote.
+  require Go 1.26. *Superseded: go.mod now says Go 1.27 (see `go.mod`).*
+- **Module path** is `mill` for now; rename when the repo gets a remote. *Superseded: the module path is `github.com/msidorkevich/mill` (see `go.mod`).*
 - **SQLite driver** is `modernc.org/sqlite` (pure Go, no CGO).
 - **Config is strict:** unknown keys are errors, so a typo never silently falls back to a default.
   A file that sets `[sizes]` or `[budget.size]` replaces that whole map.
