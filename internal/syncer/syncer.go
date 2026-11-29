@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/cleanup"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/fanin"
@@ -179,6 +180,7 @@ type syncer struct {
 	upstream string // <remote>/<base_branch>
 	res      *Result
 	step     *Step[*Result] // the task being restacked in a pipelined goal; nil runs inline
+	w        *claimwork.Worker
 }
 
 // add appends the lists of o to r.
@@ -194,12 +196,6 @@ func (r *Result) add(o *Result) {
 	r.Cleaned = append(r.Cleaned, o.Cleaned...)
 	r.NotCleaned = append(r.NotCleaned, o.NotCleaned...)
 	r.Busy = append(r.Busy, o.Busy...)
-}
-
-// publishOptions are the publish options for task id.
-func (s *syncer) publishOptions(id string) publish.Options {
-	return publish.Options{Store: s.Store, Cfg: s.Cfg, Paths: s.Paths, Host: s.Host, TaskID: id, Out: s.Out,
-		MaxParallelGates: s.MaxParallelGates, GateSlotPoll: s.GateSlotPoll}
 }
 
 // Stack pipelines the restacks of a goal's tasks (sync and the keeper): restacking a child
@@ -376,61 +372,6 @@ func (st *Stack[R]) Drain(wait bool, emit func(*Step[R])) error {
 	return errors.Join(errs...)
 }
 
-func (s *syncer) logf(format string, a ...any) {
-	if s.Out != nil {
-		fmt.Fprintf(s.Out, format+"\n", a...)
-	}
-}
-
-// withClaim claims task id, runs fn and releases the claim, also when fn fails. fn runs only
-// when the task still has status once claimed. A busy task is listed in Result.Busy and fn
-// does not run.
-func (s *syncer) withClaim(ctx context.Context, id, status string, fn func() error) error {
-	err := s.Store.ClaimTasks(ctx, s.Claimer, []string{id})
-	var busy *store.BusyError
-	if errors.As(err, &busy) {
-		s.res.Busy = append(s.res.Busy, Busy{TaskID: id, Doing: busy.Doing})
-		s.logf("%s: busy (%s); left unchanged", id, busy.Doing)
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	ferr := func() error {
-		t, err := s.Store.GetTask(ctx, id)
-		if err != nil || t.Status != status {
-			return err // changed since it was read: leave it to the next sync
-		}
-		return fn()
-	}()
-	release := func() error { return s.Store.ReleaseClaims(context.WithoutCancel(ctx), s.Claimer, []string{id}) }
-	if s.step != nil && s.step.Pending() {
-		if ferr == nil {
-			// The gate and publish go on in the background; they keep the claim.
-			s.step.Start(ctx, release)
-			return nil
-		}
-		s.step.Drop()
-	}
-	if rerr := release(); rerr != nil {
-		return errors.Join(ferr, rerr)
-	}
-	return ferr
-}
-
-// activity records step as what this sync is doing with the claimed task id, as
-// "<command>: <step>" (the claimer's command: sync, or keep when the keeper syncs). Restore
-// runs under its caller's claim (no Claimer) and records nothing.
-func (s *syncer) activity(ctx context.Context, id, step string) error {
-	if s.Claimer.Owner == "" {
-		return nil
-	}
-	if err := s.Store.SetClaimActivity(ctx, s.Claimer, id, s.Claimer.Command+": "+step); err != nil {
-		return fmt.Errorf("%s: record step %q on its claim: %w", id, step, err)
-	}
-	return nil
-}
-
 // newResult is an empty result whose lists are empty rather than nil.
 func newResult(o Options) Result {
 	return Result{Remote: o.Cfg.Remote, BaseBranch: o.Cfg.BaseBranch,
@@ -457,7 +398,7 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	if err := gitx.Fetch(ctx, root, o.Cfg.Remote); err != nil {
 		return res, fmt.Errorf("fetch %s: %w", o.Cfg.Remote, err)
 	}
-	s := &syncer{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res}
+	s := newSyncer(o, &res, nil)
 	tip, err := gitx.RevParse(ctx, root, "refs/remotes/"+s.upstream)
 	if err != nil {
 		return res, fmt.Errorf("remote %s has no branch %s, so merges cannot be detected; push %s to %s first",
@@ -506,14 +447,14 @@ func Restore(ctx context.Context, o Options, id, onto string) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	if !restackBlocked(t) {
+	if !claimwork.RestackBlocked(t) {
 		return res, nil
 	}
 	br, err := o.Store.GetBranch(ctx, id)
 	if err != nil {
 		return res, fmt.Errorf("task %s is blocked but its branch cannot be loaded: %w", id, err)
 	}
-	s := &syncer{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res}
+	s := newSyncer(o, &res, nil)
 	return res, s.settle(ctx, t, br, onto)
 }
 
@@ -531,7 +472,7 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 	holders, extra, err := s.landedDependents(ctx, candidates)
 	if err != nil {
 		s.res.NotCleaned = append(s.res.NotCleaned, NotCleaned{Reason: fmt.Sprintf("find dependents of landed tasks: %v; run `mill sync` again", err)})
-		s.logf("not cleaned up: find dependents of landed tasks: %v", err)
+		s.w.Logf("not cleaned up: find dependents of landed tasks: %v", err)
 		return
 	}
 	candidates = append(candidates, extra...)
@@ -541,7 +482,7 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 	o := cleanup.Options{Store: s.Store, Root: s.Paths.Root, Remote: s.Cfg.Remote, DeleteRemote: mode == "all", KeepDirty: true, Claimer: s.Claimer}
 	notCleaned := func(id, reason string) {
 		s.res.NotCleaned = append(s.res.NotCleaned, NotCleaned{TaskID: id, Reason: reason})
-		s.logf("%s: not cleaned up: %s", id, reason)
+		s.w.Logf("%s: not cleaned up: %s", id, reason)
 	}
 	cleaned := false
 	for _, id := range candidates {
@@ -585,7 +526,7 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 		if r.RemoteBranch != "" {
 			parts = append(parts, s.Cfg.Remote+"/"+r.RemoteBranch)
 		}
-		s.logf("%s: cleaned up %s", l.TaskID, strings.Join(parts, ", "))
+		s.w.Logf("%s: cleaned up %s", l.TaskID, strings.Join(parts, ", "))
 	}
 	if !cleaned {
 		return
@@ -595,14 +536,14 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 		h, err := os.UserHomeDir()
 		if err != nil {
 			s.res.NotCleaned = append(s.res.NotCleaned, NotCleaned{Reason: fmt.Sprintf("find home directory to prune empty worktree directories: %v", err)})
-			s.logf("not cleaned up: find home directory: %v", err)
+			s.w.Logf("not cleaned up: find home directory: %v", err)
 			return
 		}
 		home = h
 	}
 	if _, err := cleanup.PruneEmptyDirs(nil, s.Cfg.Worktrees(s.Paths.Root, home), false); err != nil {
 		s.res.NotCleaned = append(s.res.NotCleaned, NotCleaned{Reason: err.Error()})
-		s.logf("not cleaned up: %v", err)
+		s.w.Logf("not cleaned up: %v", err)
 	}
 }
 
@@ -715,7 +656,7 @@ func (s *syncer) detectPublished(ctx context.Context) error {
 		if method == "" {
 			continue
 		}
-		err = s.withClaim(ctx, ts.ID, store.TaskPublished, func() error {
+		err = s.w.WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
 			return s.land(ctx, ts.ID, method, commit, map[string]string{"published_sha": br.PublishedSHA})
 		})
 		if err != nil {
@@ -756,7 +697,7 @@ func (s *syncer) detectMerged(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("merge detection for %s: %w", ts.ID, err)
 		}
-		err = s.withClaim(ctx, ts.ID, store.TaskVerified, func() error {
+		err = s.w.WithClaim(ctx, ts.ID, store.TaskVerified, func() error {
 			return s.land(ctx, ts.ID, MethodMerged, commit, map[string]string{"head_sha": br.HeadSHA})
 		})
 		if err != nil {
@@ -769,15 +710,15 @@ func (s *syncer) detectMerged(ctx context.Context) error {
 // land records a task as landed in commit and reports it.
 func (s *syncer) land(ctx context.Context, id, method, commit string, data map[string]string) error {
 	if err := s.Store.SetTaskStatus(ctx, id, store.TaskLanded, "", ""); err != nil {
-		return fmt.Errorf("%s landed in %s but recording it failed: %w", id, short(commit), err)
+		return fmt.Errorf("%s landed in %s but recording it failed: %w", id, claimwork.Short(commit), err)
 	}
 	data["method"], data["commit"], data["upstream"] = method, commit, s.upstream
 	goalID, _ := store.SplitTaskID(id)
 	if _, err := s.Store.AppendEvent(ctx, "task-landed", goalID, id, data); err != nil {
-		return fmt.Errorf("%s landed in %s but recording the event failed: %w", id, short(commit), err)
+		return fmt.Errorf("%s landed in %s but recording the event failed: %w", id, claimwork.Short(commit), err)
 	}
 	s.res.Landed = append(s.res.Landed, Landed{TaskID: id, Method: method, Commit: commit})
-	s.logf("%s: landed in %s (%s)", id, short(commit), method)
+	s.w.Logf("%s: landed in %s (%s)", id, claimwork.Short(commit), method)
 	return nil
 }
 
@@ -806,7 +747,7 @@ func (s *syncer) landedBy(ctx context.Context, id, published string) (method, co
 			return "", "", err
 		}
 		if !ok {
-			return "", "", fmt.Errorf("git cherry says %s has the patch of %s, but no commit with that patch was found", s.upstream, short(published))
+			return "", "", fmt.Errorf("git cherry says %s has the patch of %s, but no commit with that patch was found", s.upstream, claimwork.Short(published))
 		}
 		return MethodPatch, c, nil
 	}
@@ -872,7 +813,7 @@ func (s *syncer) restackSteps(ctx context.Context, order []string, st *Stack[*Re
 			return err
 		}
 		// A task blocked by a restack conflict is retried: the cause may be gone.
-		if t.Status != store.TaskRunning && t.Status != store.TaskVerified && t.Status != store.TaskPublished && !restackBlocked(t) {
+		if t.Status != store.TaskRunning && t.Status != store.TaskVerified && t.Status != store.TaskPublished && !claimwork.RestackBlocked(t) {
 			continue
 		}
 		deps, err := s.Store.TaskDeps(ctx, id)
@@ -880,8 +821,11 @@ func (s *syncer) restackSteps(ctx context.Context, order []string, st *Stack[*Re
 			return err
 		}
 		p := st.Add(id, deps, &Result{})
-		ts := &syncer{Options: s.Options, upstream: s.upstream, res: p.Res, step: p}
-		ts.Out = &p.Out
+		// The step writes its progress to its own buffer, handed back in stack order by emit;
+		// the worker must get the same writer, so set it before building the syncer.
+		so := s.Options
+		so.Out = &p.Out
+		ts := newSyncer(so, p.Res, p)
 		if t.Status == store.TaskRunning {
 			err = ts.noteBusyRestack(ctx, t)
 		} else {
@@ -917,12 +861,7 @@ func (s *syncer) noteBusyRestack(ctx context.Context, t store.Task) error {
 	if br.Base != db.Name {
 		return nil // already moved off the dependency's branch
 	}
-	return s.withClaim(ctx, t.ID, t.Status, func() error { return nil })
-}
-
-// restackBlocked reports whether t is blocked because a restack of its branch conflicted.
-func restackBlocked(t store.Task) bool {
-	return t.Status == store.TaskBlocked && t.RestackBlockedFrom != ""
+	return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return nil })
 }
 
 // restack rebases one task when its dependency landed or moved (KP2), re-runs the gate (KP3)
@@ -933,7 +872,7 @@ func (s *syncer) restack(ctx context.Context, t store.Task) error {
 	if err != nil {
 		return err
 	}
-	if len(deps) == 0 && !restackBlocked(t) {
+	if len(deps) == 0 && !claimwork.RestackBlocked(t) {
 		return nil
 	}
 	br, err := s.Store.GetBranch(ctx, t.ID)
@@ -946,7 +885,7 @@ func (s *syncer) restack(ctx context.Context, t store.Task) error {
 	if len(deps) > 1 {
 		// A restack-blocked fan-in task is retried here even when the caller restacks fan-in
 		// tasks itself: the caller only looks at verified and published tasks.
-		if s.LeaveFanIn && !restackBlocked(t) {
+		if s.LeaveFanIn && !claimwork.RestackBlocked(t) {
 			return nil
 		}
 		return s.restackFanIn(ctx, t, br)
@@ -965,7 +904,7 @@ func (s *syncer) restack(ctx context.Context, t store.Task) error {
 	switch {
 	case dt.Status == store.TaskLanded:
 		if br.Base != db.Name {
-			if restackBlocked(t) {
+			if claimwork.RestackBlocked(t) {
 				// Blocked restacking onto the base branch (the keeper's restack).
 				return s.retryOntoBase(ctx, t, br)
 			}
@@ -980,9 +919,9 @@ func (s *syncer) restack(ctx context.Context, t store.Task) error {
 			return nil
 		}
 		if db.HeadSHA == br.BaseSHA {
-			if restackBlocked(t) {
+			if claimwork.RestackBlocked(t) {
 				// The dependency is back where the task starts: nothing to restack.
-				return s.withClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, db.Name) })
+				return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, db.Name) })
 			}
 			// Already on the dependency's head; a published task restacked earlier may
 			// still wait for its re-publish, which needs the dependency's own re-publish.
@@ -1003,7 +942,7 @@ func (s *syncer) restack(ctx context.Context, t store.Task) error {
 	default:
 		return nil // the dependency is being reworked; wait for it
 	}
-	return s.withClaim(ctx, t.ID, t.Status, func() error { return s.rebase(ctx, t, br, onto, ontoSHA, landed) })
+	return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.rebase(ctx, t, br, onto, ontoSHA, landed) })
 }
 
 // retryOntoBase retries the restack of a restack-blocked task that sits on the base branch:
@@ -1021,9 +960,9 @@ func (s *syncer) retryOntoBase(ctx context.Context, t store.Task, br store.Branc
 		return fmt.Errorf("compare %s with %s: %w", t.ID, s.upstream, err)
 	}
 	if in {
-		return s.withClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, s.Cfg.BaseBranch) })
+		return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, s.Cfg.BaseBranch) })
 	}
-	return s.withClaim(ctx, t.ID, t.Status, func() error { return s.rebase(ctx, t, br, s.Cfg.BaseBranch, tip, false) })
+	return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.rebase(ctx, t, br, s.Cfg.BaseBranch, tip, false) })
 }
 
 // restackFanIn restacks a fan-in task whose dependencies moved or landed onto its deepest
@@ -1042,34 +981,40 @@ func (s *syncer) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		return fmt.Errorf("compare fan-in task %s with its dependencies: %w", t.ID, err)
 	}
 	if !moved {
-		if restackBlocked(t) {
+		if claimwork.RestackBlocked(t) {
 			// The dependencies are back where the task starts: nothing to restack.
-			return s.withClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, tg.Onto) })
+			return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, tg.Onto) })
 		}
 		return nil
 	}
-	return s.withClaim(ctx, t.ID, t.Status, func() error { return s.restackFanInClaimed(ctx, t, br, tg) })
+	return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.restackFanInClaimed(ctx, t, br, tg) })
 }
 
 // restackFanInClaimed restacks the claimed fan-in task t onto tg.
 func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store.Branch, tg fanin.Target) error {
-	if err := s.activity(ctx, t.ID, "restack"); err != nil {
+	if err := s.w.Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
-	lctx, unlock, err := lockWorktree(ctx, br.Worktree, br.Name)
-	if err != nil {
-		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, err)
+	// The body records its outcome: an error LockWorktree returns is the lock's.
+	var ok bool
+	var fr fanin.Result
+	var perr, err error
+	if lerr := claimwork.LockWorktree(ctx, br.Worktree, br.Name, func(lctx context.Context) error {
+		if ok, perr = s.w.Preflight(lctx, t, br, tg.Onto); perr != nil || !ok {
+			return nil
+		}
+		fr, err = fanin.Restack(lctx, fanin.Options{Branch: br, Target: tg})
+		return nil
+	}); lerr != nil {
+		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, lerr)
 	}
-	defer unlock()
-	if ok, err := s.preflight(lctx, t, br, tg.Onto); err != nil || !ok {
-		return err
+	if perr != nil || !ok {
+		return perr
 	}
-	fr, err := fanin.Restack(lctx, fanin.Options{Branch: br, Target: tg})
-	unlock()
 	var ce *fanin.ConflictError
 	if errors.As(err, &ce) {
-		return s.blockRestack(ctx, t, fmt.Sprintf("sync: restacking fan-in task onto %s (%s) conflicts at %s in %s; the branch is unchanged. Every sync retries the restack; or restack it by hand in %s, then run `mill task rebase %s`",
-			tg.Onto, short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), br.Worktree, t.ID))
+		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking fan-in task onto %s (%s) conflicts at %s in %s; the branch is unchanged. Every sync retries the restack; or restack it by hand in %s, then run `mill task rebase %s`",
+			tg.Onto, claimwork.Short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), br.Worktree, t.ID))
 	}
 	if err != nil {
 		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, err)
@@ -1083,104 +1028,36 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 	return s.finish(ctx, t, old, br, tg.Onto, oldStart)
 }
 
-func (s *syncer) block(ctx context.Context, id, reason string) error {
-	if err := s.Store.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
-		return fmt.Errorf("block %s (%s): %w", id, reason, err)
-	}
-	s.res.Blocked = append(s.res.Blocked, Blocked{TaskID: id, Reason: reason})
-	s.logf("%s: blocked: %s", id, reason)
-	return nil
-}
-
-// blockRestack blocks t because its restack could not be done, recording the status it had
-// (or had before an earlier restack blocked it) so that a later sync retries the restack.
-func (s *syncer) blockRestack(ctx context.Context, t store.Task, reason string) error {
-	from := t.Status
-	if restackBlocked(t) {
-		from = t.RestackBlockedFrom
-	}
-	if err := s.Store.BlockRestack(ctx, t.ID, from, reason); err != nil {
-		return fmt.Errorf("block %s (%s): %w", t.ID, reason, err)
-	}
-	s.res.Blocked = append(s.res.Blocked, Blocked{TaskID: t.ID, Reason: reason})
-	s.logf("%s: blocked: %s", t.ID, reason)
-	return nil
-}
-
-// blockPreflight blocks t because its worktree cannot be restacked. A task already blocked by
-// a restack stays a restack block, so later syncs keep retrying it.
-func (s *syncer) blockPreflight(ctx context.Context, t store.Task, reason string) error {
-	if restackBlocked(t) {
-		return s.blockRestack(ctx, t, reason)
-	}
-	return s.block(ctx, t.ID, reason)
-}
-
-// lockWorktree holds the task worktree wt exclusively (gitx.LockWorktree) while the syncer
-// restacks it; pass the returned context down so that nested calls, and calls made with a
-// context that already holds the lock, re-enter it. A wt that is not a checkout of branch
-// cannot be locked: it is returned unlocked, so that preflight reports it.
-func lockWorktree(ctx context.Context, wt, branch string) (context.Context, func(), error) {
-	lctx, unlock, err := gitx.LockWorktree(ctx, wt)
-	if err != nil {
-		if ctx.Err() == nil && !gitx.IsWorktreeOn(ctx, wt, branch) {
-			return ctx, func() {}, nil
-		}
-		return nil, nil, err
-	}
-	return lctx, unlock, nil
-}
-
-// preflight checks the task's worktree can be restacked onto onto: it has a starting point,
-// is a clean checkout of the branch at the recorded head. A failed check blocks the task.
-func (s *syncer) preflight(ctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
-	if br.StartSHA == "" && br.BaseSHA == "" {
-		return false, s.blockPreflight(ctx, t, "sync: no recorded starting point, so its own commits cannot be told apart; rebase it by hand")
-	}
-	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
-		return false, s.blockPreflight(ctx, t, fmt.Sprintf("sync: worktree %s is not a checkout of %s, so it cannot be restacked onto %s; restore it", br.Worktree, br.Name, onto))
-	}
-	dirty, err := gitx.HasChanges(ctx, br.Worktree)
-	if err != nil {
-		return false, err
-	}
-	if dirty {
-		return false, s.blockPreflight(ctx, t, fmt.Sprintf("sync: worktree %s has uncommitted changes, so it cannot be restacked onto %s; commit or discard them", br.Worktree, onto))
-	}
-	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
-	if err != nil {
-		return false, err
-	}
-	if head != br.HeadSHA {
-		return false, s.blockPreflight(ctx, t, fmt.Sprintf("sync: branch %s is at %s but mill recorded head %s; it was not restacked", br.Name, short(head), short(br.HeadSHA)))
-	}
-	return true, nil
-}
-
 // rebase replays the net change of the task's own commits onto ontoSHA, re-gates and
 // re-publishes it.
 func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, landed bool) error {
-	if err := s.activity(ctx, t.ID, "restack"); err != nil {
-		return err
-	}
-	lctx, unlock, err := lockWorktree(ctx, br.Worktree, br.Name)
-	if err != nil {
-		return fmt.Errorf("restack %s onto %s: %w", t.ID, onto, err)
-	}
-	defer unlock()
-	if ok, err := s.preflight(lctx, t, br, onto); err != nil || !ok {
+	if err := s.w.Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
 	oldStart := br.StartSHA
 	if oldStart == "" {
 		oldStart = br.BaseSHA
 	}
-	newHead, err := gitx.ReplayOnto(lctx, br.Worktree, t.ID, ontoSHA, oldStart)
-	unlock()
+	// The body records its outcome: an error LockWorktree returns is the lock's.
+	var ok bool
+	var newHead string
+	var perr, err error
+	if lerr := claimwork.LockWorktree(ctx, br.Worktree, br.Name, func(lctx context.Context) error {
+		if ok, perr = s.w.Preflight(lctx, t, br, onto); perr != nil || !ok {
+			return nil
+		}
+		newHead, err = gitx.ReplayOnto(lctx, br.Worktree, t.ID, ontoSHA, oldStart)
+		return nil
+	}); lerr != nil {
+		return fmt.Errorf("restack %s onto %s: %w", t.ID, onto, lerr)
+	}
+	if perr != nil || !ok {
+		return perr
+	}
 	var ce *gitx.RebaseConflictError
 	if errors.As(err, &ce) {
-		return s.blockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) conflicts in %s; the branch is unchanged. Every sync retries the restack; or rebase it by hand in %s, then run `mill task rebase %s`",
-			onto, short(ontoSHA), strings.Join(ce.Files, ", "), br.Worktree, t.ID))
+		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) conflicts in %s; the branch is unchanged. Every sync retries the restack; or rebase it by hand in %s, then run `mill task rebase %s`",
+			onto, claimwork.Short(ontoSHA), strings.Join(ce.Files, ", "), br.Worktree, t.ID))
 	}
 	if err != nil {
 		return fmt.Errorf("restack %s onto %s: %w", t.ID, onto, err)
@@ -1199,7 +1076,7 @@ func (s *syncer) finish(ctx context.Context, t store.Task, old, br store.Branch,
 	oldHead, newHead, ontoSHA := old.HeadSHA, br.HeadSHA, br.BaseSHA
 	if err := s.Store.SaveBranch(ctx, br); err != nil {
 		return fmt.Errorf("%s was restacked to %s but recording it failed: %w; reset %s to %s by hand or record the new head",
-			t.ID, short(newHead), err, br.Name, short(oldHead))
+			t.ID, claimwork.Short(newHead), err, br.Name, claimwork.Short(oldHead))
 	}
 	goalID, _ := store.SplitTaskID(t.ID)
 	if _, err := s.Store.AppendEvent(ctx, "task-restacked", goalID, t.ID,
@@ -1207,21 +1084,21 @@ func (s *syncer) finish(ctx context.Context, t store.Task, old, br store.Branch,
 		return err
 	}
 	s.res.Restacked = append(s.res.Restacked, Restacked{TaskID: t.ID, Onto: onto, OntoSHA: ontoSHA, OldHead: oldHead, NewHead: newHead})
-	s.logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, onto, short(ontoSHA), short(oldHead), short(newHead))
+	s.w.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, onto, claimwork.Short(ontoSHA), claimwork.Short(oldHead), claimwork.Short(newHead))
 	return s.settle(ctx, t, br, onto)
 }
 
 // settle checks a restacked task t at br's head: a task blocked by an earlier restack gets
 // back the status it had, the gate is re-run and a published task is re-published.
 func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto string) error {
-	if restackBlocked(t) {
+	if claimwork.RestackBlocked(t) {
 		from := t.RestackBlockedFrom
 		if err := s.Store.SetTaskStatus(ctx, t.ID, from, "", ""); err != nil {
 			return fmt.Errorf("%s was restacked but restoring its status %s failed: %w", t.ID, from, err)
 		}
 		t.Status, t.Reason, t.RestackBlockedFrom = from, "", ""
 		s.res.Restored = append(s.res.Restored, Restored{TaskID: t.ID, Status: from})
-		s.logf("%s: restack succeeded; %s again", t.ID, from)
+		s.w.Logf("%s: restack succeeded; %s again", t.ID, from)
 	}
 
 	if s.step != nil {
@@ -1247,15 +1124,15 @@ func (s *syncer) failedParent(ctx context.Context) (string, error) {
 // neither gated nor published: it is blocked for later syncs to retry.
 func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
 	newHead := br.HeadSHA
-	if err := s.activity(ctx, t.ID, "waiting for gate"); err != nil {
+	if err := s.w.Activity(ctx, t.ID, "waiting for gate"); err != nil {
 		return false, err
 	}
 	// KP3: the gate is re-run, the verifier is not. The claim reads "waiting for gate" until
 	// the gate holds a slot, then "gate".
-	po := s.publishOptions(t.ID)
+	po := s.w.PublishOptions(t.ID)
 	var actErr error
 	po.GateActivity = func(step string) error {
-		actErr = s.activity(ctx, t.ID, step)
+		actErr = s.w.Activity(ctx, t.ID, step)
 		return actErr
 	}
 	g, err := publish.GateAtHead(gctx, po, t, br, "sync")
@@ -1267,23 +1144,23 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 		return false, errors.Join(perr, err)
 	}
 	if parent != "" {
-		return false, s.blockRestack(ctx, t, fmt.Sprintf("sync: not gated or re-published after restacking onto %s because the gate of its parent %s failed; every sync retries it once %s is green again",
+		return false, s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: not gated or re-published after restacking onto %s because the gate of its parent %s failed; every sync retries it once %s is green again",
 			onto, parent, parent))
 	}
 	if err != nil {
-		return false, s.block(ctx, t.ID, fmt.Sprintf("sync: the gate could not be re-run after the restack: %v", err))
+		return false, s.w.Block(ctx, t.ID, fmt.Sprintf("sync: the gate could not be re-run after the restack: %v", err))
 	}
 	if !g.Passed {
 		if s.ReportRedGate {
 			s.res.GateRed = append(s.res.GateRed, GateRed{TaskID: t.ID, Gate: g})
-			s.logf("%s: the gate failed after restacking onto %s; left for the fixer", t.ID, onto)
+			s.w.Logf("%s: the gate failed after restacking onto %s; left for the fixer", t.ID, onto)
 			return false, nil
 		}
-		return false, s.block(ctx, t.ID, fmt.Sprintf("sync: the gate failed after restacking onto %s:\n%s", onto, publish.FailedCommands(g)))
+		return false, s.w.Block(ctx, t.ID, fmt.Sprintf("sync: the gate failed after restacking onto %s:\n%s", onto, publish.FailedCommands(g)))
 	}
 	br.GateSHA = newHead
 	if err := s.Store.SaveBranch(ctx, br); err != nil {
-		return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, short(newHead), err)
+		return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(newHead), err)
 	}
 
 	if t.Status != store.TaskPublished {
@@ -1303,7 +1180,7 @@ func (s *syncer) republishIfStale(ctx context.Context, t store.Task, br store.Br
 	if dt.Status == store.TaskPublished && db.PublishedSHA != "" {
 		parent, err := gitx.RevParse(ctx, root, br.PublishedSHA+"^")
 		if err != nil {
-			return fmt.Errorf("read the parent of %s's published commit %s: %w", t.ID, short(br.PublishedSHA), err)
+			return fmt.Errorf("read the parent of %s's published commit %s: %w", t.ID, claimwork.Short(br.PublishedSHA), err)
 		}
 		stale = parent != db.PublishedSHA
 	}
@@ -1321,16 +1198,16 @@ func (s *syncer) republishIfStale(ctx context.Context, t store.Task, br store.Br
 	if !stale {
 		return nil
 	}
-	return s.withClaim(ctx, t.ID, t.Status, func() error { return s.republish(ctx, t) })
+	return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.republish(ctx, t) })
 }
 
 // republish pushes a published task again. A refusal by the dependency rule leaves it
 // published and reports it as waiting for its parent; any other failure blocks it.
 func (s *syncer) republish(ctx context.Context, t store.Task) error {
-	if err := s.activity(ctx, t.ID, "push"); err != nil {
+	if err := s.w.Activity(ctx, t.ID, "push"); err != nil {
 		return err
 	}
-	po := s.publishOptions(t.ID)
+	po := s.w.PublishOptions(t.ID)
 	po.Out = nil // the result reports the publish itself
 	var pr publish.Result
 	var err error
@@ -1349,14 +1226,14 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 			next = "run `mill sync` again to restack it onto " + parent
 		}
 		s.res.NeedsRepublish = append(s.res.NeedsRepublish, NeedsRepublish{TaskID: t.ID, After: parent, Reason: err.Error()})
-		s.logf("%s: not re-published yet: %v; %s", t.ID, err, next)
+		s.w.Logf("%s: not re-published yet: %v; %s", t.ID, err, next)
 		return nil
 	}
 	if err != nil {
-		return s.block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", err))
+		return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", err))
 	}
 	s.res.Republished = append(s.res.Republished, Republished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent})
-	s.logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, short(pr.SHA), short(pr.Parent))
+	s.w.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, claimwork.Short(pr.SHA), claimwork.Short(pr.Parent))
 	publish.PrintHookReport(s.Out, os.Stderr, pr)
 	return nil
 }
@@ -1382,13 +1259,24 @@ func (s *syncer) landGoal(ctx context.Context, g store.Goal) error {
 		return fmt.Errorf("every task of goal %s landed but recording it failed: %w", g.ID, err)
 	}
 	s.res.GoalsLanded = append(s.res.GoalsLanded, g.ID)
-	s.logf("goal %s: landed", g.ID)
+	s.w.Logf("goal %s: landed", g.ID)
 	return nil
 }
 
-func short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
+// newSyncer is a syncer for o that records into res; step is the task's pipelined step, nil
+// to run inline.
+func newSyncer(o Options, res *Result, step *Step[*Result]) *syncer {
+	s := &syncer{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: res, step: step}
+	s.w = &claimwork.Worker{Store: o.Store, Claimer: o.Claimer, Out: o.Out,
+		Cfg: o.Cfg, Paths: o.Paths, Host: o.Host, MaxParallelGates: o.MaxParallelGates, GateSlotPoll: o.GateSlotPoll,
+		Who: "sync", Verb: "restacked",
+		OnBusy:    func(id, doing string) { res.Busy = append(res.Busy, Busy{TaskID: id, Doing: doing}) },
+		OnBlocked: func(id, reason string) { res.Blocked = append(res.Blocked, Blocked{TaskID: id, Reason: reason}) }}
+	if step != nil {
+		s.w.Step = step // not a nil *Step in a non-nil interface
 	}
-	return sha
+	return s
 }
+
+// short abbreviates a commit SHA (claimwork.Short); the package's tests use it.
+var short = claimwork.Short
