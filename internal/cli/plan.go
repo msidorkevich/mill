@@ -181,7 +181,7 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 		return fail(err)
 	}
 	defer s.Close()
-	p, err := newPipeline(env, "plan", paths, cfg, "", s, env.Stdout)
+	p, agentEnv, err := newPipelineAllow(env, "plan", paths, cfg, "", s, env.Stdout)
 	if err != nil {
 		return fail(err)
 	}
@@ -196,13 +196,9 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	if err != nil {
 		return fail(err)
 	}
-	runners, agentEnv, err := newRunners(cfg, paths, p.Host)
-	if err != nil {
-		return fail(err)
-	}
 	allow := append(append(append([]string{}, host.DefaultEnvAllow...), cfg.EnvAllow...), agentEnv[runner.RolePlanner]...)
-	var r runner.Runner = runners
-	if br, ok := runners.(*runner.ByRole); ok {
+	r := p.Runner
+	if br, ok := r.(*runner.ByRole); ok {
 		r = br.RunnerFor(runner.RolePlanner)
 	}
 	if wrapPlanRunner != nil {
