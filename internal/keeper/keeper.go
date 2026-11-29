@@ -91,13 +91,15 @@ type Skipped struct {
 
 // Result is what one pass did.
 type Result struct {
-	Sync           syncer.Result        `json:"sync"`
-	Rebased        []Rebased            `json:"rebased"`
-	ResolvedRerere []string             `json:"resolved_rerere"`
-	ResolvedAgent  []string             `json:"resolved_agent"`
-	Fixed          []string             `json:"fixed"`
-	Blocked        []Blocked            `json:"blocked"`
-	Republished    []syncer.Republished `json:"republished"`
+	Sync           syncer.Result `json:"sync"`
+	Rebased        []Rebased     `json:"rebased"`
+	ResolvedRerere []string      `json:"resolved_rerere"`
+	ResolvedAgent  []string      `json:"resolved_agent"`
+	Fixed          []string      `json:"fixed"`
+	// NeedsApproval lists approved tasks whose fixer changed files: their approval was cleared.
+	NeedsApproval []string             `json:"needs_approval"`
+	Blocked       []Blocked            `json:"blocked"`
+	Republished   []syncer.Republished `json:"republished"`
 	// NeedsRepublish lists changed published tasks whose re-publish waits for their parent.
 	NeedsRepublish []syncer.NeedsRepublish `json:"needs_republish"`
 	Skipped        []Skipped               `json:"skipped"`
@@ -123,6 +125,7 @@ func (r *Result) add(o *Result) {
 	r.ResolvedRerere = append(r.ResolvedRerere, o.ResolvedRerere...)
 	r.ResolvedAgent = append(r.ResolvedAgent, o.ResolvedAgent...)
 	r.Fixed = append(r.Fixed, o.Fixed...)
+	r.NeedsApproval = append(r.NeedsApproval, o.NeedsApproval...)
 	r.Blocked = append(r.Blocked, o.Blocked...)
 	r.Republished = append(r.Republished, o.Republished...)
 	r.NeedsRepublish = append(r.NeedsRepublish, o.NeedsRepublish...)
@@ -261,7 +264,7 @@ func (k *keeper) activity(ctx context.Context, id, step string) error {
 // Pass runs one reconcile pass. Problems with one task block that task and are reported in
 // the result; an error means the pass itself could not continue.
 func Pass(ctx context.Context, o Options) (Result, error) {
-	res := Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{},
+	res := Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
 		Blocked: []Blocked{}, Republished: []syncer.Republished{}, NeedsRepublish: []syncer.NeedsRepublish{}, Skipped: []Skipped{},
 		Queue: Queue{Published: []QueuePublished{}, Waiting: []QueueWaiting{}}, Busy: []syncer.Busy{}, CI: []cistatus.Change{}}
 	if o.Claimer.Owner == "" {
@@ -1047,6 +1050,10 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 		return false, err
 	}
 	k.logf("%s: the gate failed after the restack; running the fixer", t.ID)
+	before, approved, err := k.approvedHead(ctx, t.ID, wasPublished)
+	if err != nil {
+		return false, err
+	}
 	lctx, unlock, err := k.lockTask(ctx, t.ID)
 	if err != nil {
 		return false, err
@@ -1064,10 +1071,76 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 	}
 	k.res.Fixed = append(k.res.Fixed, t.ID)
 	k.logf("%s: fixed at %s", t.ID, short(out.HeadSHA))
+	if approved {
+		if err := k.settleApproval(ctx, t.ID, before, out.HeadSHA); err != nil {
+			return false, err
+		}
+	}
 	if !wasPublished {
 		return true, nil
 	}
 	return true, k.republish(ctx, t.ID)
+}
+
+// approvedHead reports whether task id is approved but not published (wasPublished is
+// false) and, if so, the head the fixer starts from, so that settleApproval can tell
+// whether the fixer changed the approved code.
+func (k *keeper) approvedHead(ctx context.Context, id string, wasPublished bool) (head string, approved bool, err error) {
+	if wasPublished {
+		return "", false, nil
+	}
+	t, err := k.Store.GetTask(ctx, id)
+	if err != nil {
+		return "", false, fmt.Errorf("%s: load it to check its approval before the fixer: %w", id, err)
+	}
+	if !t.Approved {
+		return "", false, nil
+	}
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return "", false, fmt.Errorf("%s: load its branch to record the approved head before the fixer: %w", id, err)
+	}
+	if br.HeadSHA == "" {
+		return "", false, fmt.Errorf("%s is approved but its branch %s has no recorded head; restore the branch and run keep again", id, br.Name)
+	}
+	return br.HeadSHA, true, nil
+}
+
+// settleApproval keeps the approval of the approved task id, fixed from head before to head
+// after, when the fixer left its tree as it was: the approved code is unchanged, so it stays
+// in the publish queue. A fixer that changed files clears the approval and lists the task
+// under NeedsApproval.
+func (k *keeper) settleApproval(ctx context.Context, id, before, after string) error {
+	treeBefore, err := gitx.TreeOf(ctx, k.Paths.Root, before)
+	if err != nil {
+		return fmt.Errorf("%s: read the tree of its head %s before the fixer to decide on its approval: %w", id, short(before), err)
+	}
+	treeAfter, err := gitx.TreeOf(ctx, k.Paths.Root, after)
+	if err != nil {
+		return fmt.Errorf("%s: read the tree of its head %s after the fixer to decide on its approval: %w", id, short(after), err)
+	}
+	if treeBefore == treeAfter {
+		n, err := k.Store.MaxAttemptN(ctx, id)
+		if err != nil {
+			return fmt.Errorf("%s: read its latest attempt to keep its approval: %w", id, err)
+		}
+		if err := k.Store.KeepApproval(ctx, id, n, "keeper: the fixer changed no file and the gate passed on its re-run"); err != nil {
+			return fmt.Errorf("%s: %w; approve it again with `mill review approve %s`", id, err, id)
+		}
+		k.logf("%s: the fixer changed no file; the approval stands", id)
+		return nil
+	}
+	files, err := gitx.ChangedPaths(ctx, k.Paths.Root, before, after)
+	if err != nil {
+		return fmt.Errorf("%s: count the files the fixer changed between %s and %s: %w", id, short(before), short(after), err)
+	}
+	reason := fmt.Sprintf("keeper: the fixer changed %d file(s) after the approval; review it again", len(files))
+	if err := k.Store.ClearApproval(ctx, id, reason); err != nil {
+		return fmt.Errorf("%s: %w", id, err)
+	}
+	k.res.NeedsApproval = append(k.res.NeedsApproval, id)
+	k.logf("%s: the fixer changed %d file(s); approve it again with `mill review approve %s`", id, len(files), id)
+	return nil
 }
 
 // staleParent reports whether the restacked task t (now at head) sits on a parent head that
