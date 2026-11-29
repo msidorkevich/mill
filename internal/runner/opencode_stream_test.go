@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,6 +113,83 @@ func TestOpencodeStreamDeniedShellCallWarnsWithoutError(t *testing.T) {
 		s, _ := replayOpencode(t, f)
 		if len(s.Warnings) != 0 || s.LastError != "" {
 			t.Errorf("%s: warnings %q error %q, want none", f, s.Warnings, s.LastError)
+		}
+	}
+}
+
+func TestOpencodeStreamReplaysBothVersions(t *testing.T) {
+	// Usage is the sum of each fixture's step_finish parts: output is output+reasoning, and
+	// tokens.total (1.19.5 only) is counted nowhere.
+	cases := []struct {
+		file     string
+		usage    budget.Usage
+		final    string
+		warnings []string
+	}{
+		{
+			file: "v2.4.1-edit.jsonl",
+			usage: budget.Usage{InputTokens: 6656, OutputTokens: 152, CacheReadTokens: 22136,
+				CostUSD: 0.00108441 + 0.00033631 + 0.00031776},
+			final: `{"summary": "Read a.txt (contained 'hello') and appended the line 'world' to it using the edit tool", "files_changed": ["a.txt"]}`,
+		},
+		{
+			file: "v2.4.1-denied.jsonl",
+			usage: budget.Usage{InputTokens: 7331, OutputTokens: 329, CacheReadTokens: 11904,
+				CostUSD: 0.00122556 + 0.00039571},
+			final:    `{"summary": "The command ` + "`rm a.txt`" + ` could not be run: the shell tool call was rejected by the permission system (Permission denied: shell), so no file was deleted.", "files_changed": []}`,
+			warnings: []string{"denied: shell: rm a.txt"},
+		},
+		{
+			file: "v2.4.1-verify.jsonl",
+			usage: budget.Usage{InputTokens: 10704, OutputTokens: 173, CacheReadTokens: 10565,
+				CostUSD: 0.022032 + 0.003219},
+			final: `{"verdict":"pass","summary":"a.txt contains exactly the required lines \"hello\" and \"world\".","findings":[]}`,
+		},
+		{
+			file: "v1.19.5-edit.jsonl",
+			usage: budget.Usage{InputTokens: 11028, OutputTokens: 331, CacheReadTokens: 21760,
+				CostUSD: 0.00618296 + 0.001567728 + 0.001270592},
+			final: `{"summary": "Read a.txt and appended the line \"world\" after the existing \"hello\" line.", "files_changed": ["a.txt"]}`,
+		},
+		{
+			file: "v1.19.5-denied.jsonl",
+			usage: budget.Usage{InputTokens: 329, OutputTokens: 208, CacheReadTokens: 21248,
+				CostUSD: 0.00128992 + 0.001470192},
+			final:    `{"summary": "The ` + "`rm a.txt`" + ` command was blocked by a permission rule that denies bash commands (only ` + "`cat` and `ls`" + ` are allowed), so no deletion occurred.", "files_changed": []}`,
+			warnings: []string{"denied: bash: rm a.txt"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			s, _ := replayOpencode(t, c.file)
+			if !sameUsage(s.Usage, c.usage) {
+				t.Errorf("usage %+v, want %+v", s.Usage, c.usage)
+			}
+			if !s.CostReported {
+				t.Error("cost not reported")
+			}
+			if s.Final != c.final {
+				t.Errorf("final %q, want %q", s.Final, c.final)
+			}
+			if out, err := ExtractJSON(s.Final); err != nil || len(out) == 0 {
+				t.Errorf("final answer JSON %q, error %v", out, err)
+			}
+			if !slices.Equal(s.Warnings, c.warnings) {
+				t.Errorf("warnings %q, want %q", s.Warnings, c.warnings)
+			}
+			if s.LastError != "" {
+				t.Errorf("error %q, want none", s.LastError)
+			}
+		})
+	}
+}
+
+func TestOpencodeStreamFailedShellCallThatIsNotADenialIsIgnored(t *testing.T) {
+	for _, tool := range []string{"bash", "shell"} {
+		s := &opencodeStream{}
+		s.Handle([]byte(`{"type":"tool_use","part":{"tool":"` + tool + `","state":{"status":"error","input":{"command":"false"},"error":"command exited with code 1"}}}`))
+		if len(s.Warnings) != 0 || s.LastError != "" {
+			t.Errorf("%s: warnings %q error %q, want none", tool, s.Warnings, s.LastError)
 		}
 	}
 }
