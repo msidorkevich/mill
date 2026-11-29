@@ -47,7 +47,10 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 		return AgentOutcome{}, err
 	}
 	n := prev + 1
-	model, why := p.Cfg.TaskModel(t.Size, t.Complexity, t.Model)
+	model, why, onOpencode := p.opencodeModel(runner.RoleResolver)
+	if !onOpencode {
+		model, why = p.Cfg.TaskModel(t.Size, t.Complexity, t.Model)
+	}
 	if model == "" {
 		return AgentOutcome{Attempt: n, Stop: why}, nil
 	}

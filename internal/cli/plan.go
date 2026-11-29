@@ -158,6 +158,15 @@ func printDraftGoal(env Env, g store.Goal, p plan.Plan, checkCmd string) {
 // it to record the planner's requests; nil uses the pipeline's runner unchanged.
 var wrapPlanRunner func(runner.Runner) runner.Runner
 
+// plannerModel is the planner's model and why: the opencode model for the planner when the
+// planner runs on opencode, else roles.planner.
+func plannerModel(cfg config.Config) (model, why string) {
+	if cfg.Runner.KindFor(string(runner.RolePlanner)) == "opencode" {
+		return cfg.Runner.Opencode.Models[string(runner.RolePlanner)], "opencode model for planner"
+	}
+	return cfg.Roles.Planner, "roles.planner"
+}
+
 // runPlanGoal asks the planner agent for a plan of goal and creates a draft goal from it.
 func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	fail := func(err error) int {
@@ -176,18 +185,32 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	if err != nil {
 		return fail(err)
 	}
-	logDir, err := newPlanLogDir(paths.Runs)
+	// The opencode runner refuses a run directory inside the directory it runs in, and the
+	// planner runs in the repository, so an opencode planner keeps its logs beside the
+	// worktrees instead of in .mill/runs.
+	runs := paths.Runs
+	if cfg.Runner.KindFor(string(runner.RolePlanner)) == "opencode" {
+		runs = filepath.Join(cfg.Worktrees(paths.Root, p.Home), ".runs")
+	}
+	logDir, err := newPlanLogDir(runs)
 	if err != nil {
 		return fail(err)
 	}
-	allow := append(append(append([]string{}, host.DefaultEnvAllow...), cfg.EnvAllow...), p.AgentEnvAllow...)
-	r := p.Runner
+	runners, agentEnv, err := newRunners(cfg, paths, p.Host)
+	if err != nil {
+		return fail(err)
+	}
+	allow := append(append(append([]string{}, host.DefaultEnvAllow...), cfg.EnvAllow...), agentEnv[runner.RolePlanner]...)
+	var r runner.Runner = runners
+	if br, ok := runners.(*runner.ByRole); ok {
+		r = br.RunnerFor(runner.RolePlanner)
+	}
 	if wrapPlanRunner != nil {
 		r = wrapPlanRunner(r)
 	}
 
-	model := cfg.Roles.Planner
-	fmt.Fprintf(env.Stdout, "Planning (model %s, logs in %s)...\n", model, logDir)
+	model, modelWhy := plannerModel(cfg)
+	fmt.Fprintf(env.Stdout, "Planning (model %s, %s, logs in %s)...\n", model, modelWhy, logDir)
 	res, err := planner.Generate(ctx, planner.Options{
 		Runner: r, Goal: goal, Root: paths.Root, CheckCmd: cfg.CheckCmd,
 		Model: model, Budget: cfg.AttemptBudget("M"), Count: cfg.Budget.Count,
