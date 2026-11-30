@@ -1412,9 +1412,12 @@ On macOS, Apple's own programs (for example `/usr/bin/yes`, `/bin/sleep` and `/b
 expose their environment, so the marker cannot find them. To catch those too, mill samples the
 process groups used by the worker's descendants every second during an attempt or planner call.
 When the run ends, mill kills the user's processes in those groups that started after the attempt
-began, with the same SIGTERM, then SIGKILL after about 2s. Processes found this way are reported in
-the same line and `leftover_killed` event as marker finds; the event's `found` field says `marker`
-or `group`. The sampled groups are stored, so crash recovery kills them too.
+or planner call began, with the same SIGTERM, then SIGKILL after about 2s.
+
+For an attempt, processes found this way are reported in the same line and `leftover_killed` event as
+marker finds, and the event's `found` field says `marker` or `group`. The attempt's sampled groups
+are stored, so crash recovery kills them too. The planner's sampled groups are not stored, so crash
+recovery does not kill them, and what mill finds in them appears only in the planner's log line.
 
 A process that moves itself into a new process group or session between two samples is not caught.
 
@@ -1428,10 +1431,15 @@ and records a `leftover_killed` event in the store. Gate commands and the planne
 also only when something was killed:
 
 - A gate command adds `mill: killed <k> leftover process(es) started by the gate command: <names>`
-  to its gate log. For a task's gate, mill also logs
-  `<task> a<n>: killed <k> leftover process(es) started by the gate: <names>` and records a
-  `leftover_killed` event. Every other gate run (triage, merge check, keeper, publish) also logs
-  and records its leftovers, naming the task, the goal, or "combined" in the line and the event.
+  to its gate log.
+- Every gate run also logs and records its leftovers as a `leftover_killed` event. A gate run for a
+  task names the task in both the line and the event: the task's own gate logs
+  `<task> a<n>: killed <k> leftover process(es) started by the gate: <names>`, and a triage, merge
+  check, keeper or publish run logs the same line with its phase in place of `a<n>` (for example
+  `<task> merge check:`). The exception is a gate re-run inside a publish that the keeper itself
+  starts: it records the event and writes the gate log, but prints no progress line.
+- The combined check's line starts `combined check: probe <n>:` and does not name the goal. Its
+  event names the goal, or has the task id `combined` when there is no goal.
 - The planner logs `planner: killed <k> leftover process(es) started by the planner: <names>` and
   records no event.
 
