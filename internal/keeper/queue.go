@@ -79,13 +79,14 @@ func (k *keeper) publishQueued(ctx context.Context, id string) error {
 	}
 	po := k.claims().PublishOptions(t.ID)
 	po.Out = nil // the pass logs the publish itself
-	pr, err := publish.Publish(ctx, po)
-	if _, ok := publish.ParentRefusal(err); ok {
+	r := publish.Republish(ctx, po, nil)
+	pr, err := r.Result, r.Err
+	if r.Outcome == publish.WaitingForParent {
 		k.res.Queue.Waiting = append(k.res.Queue.Waiting, QueueWaiting{TaskID: t.ID, Reason: err.Error()})
 		k.claims().Logf("%s: approved, waiting: %v", t.ID, err)
 		return nil
 	}
-	if err != nil {
+	if r.Outcome != publish.Published {
 		return k.claims().Block(ctx, t.ID, fmt.Sprintf("keeper: publishing the approved task failed: %v", err))
 	}
 	k.res.Queue.Published = append(k.res.Queue.Published, QueuePublished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA})
