@@ -61,6 +61,11 @@ type Pipeline struct {
 	// GateSlotPoll is how often a gate waiting for a slot checks again; zero means
 	// DefaultGateSlotPoll.
 	GateSlotPoll time.Duration
+	// ReapGrace and ReapPoll time the killing of the processes an agent attempt left
+	// running; zero means host.ReapGrace and host.ReapPoll.
+	ReapGrace time.Duration
+	ReapPoll  time.Duration
+	reap      func(marker string, grace, poll time.Duration) ([]host.Leftover, error) // nil means host.ReapMarked
 
 	// A Pipeline may run several tasks from different goroutines. gitMu serializes the git
 	// operations that touch the shared repository; outMu keeps progress lines whole.
@@ -420,7 +425,8 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		gopts := gate.Options{
 			Host: p.Host, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: gateCmds, LogDir: logDir,
 			Env: p.env(nil), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
-			Label: fmt.Sprintf("%s a%d gate", t.ID, n),
+			Label:     fmt.Sprintf("%s a%d gate", t.ID, n),
+			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
 		}
 		// The gate runs no agent: its agent slot is free for another task meanwhile.
 		slot.Release()
@@ -810,6 +816,9 @@ func (p *Pipeline) gateInSlot(ctx context.Context, t store.Task, n int, startSHA
 	}
 	gr.started = p.now()
 	gr.gate = gate.Run(ctx, gopts)
+	if err := p.logGateLeftovers(context.WithoutCancel(ctx), t.ID, n, gr.gate); err != nil {
+		return gr, err
+	}
 	// Record the gate even when ctx is done, so an interrupted gate blocks the task as
 	// interrupted instead of failing it on the event write.
 	if _, err := p.Store.AppendEvent(context.WithoutCancel(ctx), "task-gate", "", t.ID, map[string]any{"attempt": n, "head": head, "result": gr.gate}); err != nil {
@@ -1007,6 +1016,12 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 		ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, "error", budget.Usage{}, false, "", "")
 		return agentRun{}, errors.Join(err, ferr)
 	}
+	marker := host.NewMarker(t.ID, fmt.Sprintf("a%d", n), string(role))
+	if err := p.Store.SetAttemptMarker(ctx, id, marker); err != nil {
+		// The attempt never ran: close it so it does not stay running.
+		ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, "error", budget.Usage{}, false, "", "")
+		return agentRun{}, errors.Join(err, ferr)
+	}
 	rctx, cancel := context.WithTimeout(ctx, p.Cfg.Runner.AttemptTimeout.Duration)
 	defer cancel()
 
@@ -1021,7 +1036,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 		Role: role, TaskID: t.ID, Prompt: promptText, Dir: dir, Schema: schema, Tools: tools,
 		Model: model, Budget: limits, Count: p.Cfg.Budget.Count,
 		Name:   fmt.Sprintf("%s a%d %s", t.ID, n, role),
-		LogDir: logDir, ProtectedPaths: []string{p.Paths.MillDir}, Env: p.env(p.AgentEnvAllow),
+		LogDir: logDir, ProtectedPaths: []string{p.Paths.MillDir}, Env: host.WithMarker(p.env(p.AgentEnvAllow), marker),
 		TmpDir: filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".tmp", t.ID, fmt.Sprintf("a%d-%s", n, role)),
 		OnStart: func(st runner.Started) {
 			if err := p.Store.SetAttemptProcess(context.WithoutCancel(ctx), id, st.PID, st.Command, st.RawPath); err != nil {
@@ -1042,6 +1057,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 		},
 	})
 	live.stop()
+	p.reapAttempt(context.WithoutCancel(ctx), t.ID, n, role, marker)
 	mu.Lock()
 	overReason := over
 	recErr := startErr
@@ -1104,6 +1120,55 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 		return ar, fmt.Errorf("%s run: %w", role, recErr)
 	}
 	return ar, nil
+}
+
+// reapAttempt kills the processes still carrying the attempt's marker, on every outcome of
+// the run. It logs what it killed and records a leftover_killed event; a failure to check is
+// logged as a warning and leaves the attempt's outcome alone.
+func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role runner.Role, marker string) {
+	grace, poll := p.ReapGrace, p.ReapPoll
+	if grace == 0 {
+		grace = host.ReapGrace
+	}
+	if poll == 0 {
+		poll = host.ReapPoll
+	}
+	reap := p.reap
+	if reap == nil {
+		reap = host.ReapMarked
+	}
+	found, err := reap(marker, grace, poll)
+	if len(found) > 0 {
+		pids := make([]int, len(found))
+		cmds := make([]string, len(found))
+		for i, l := range found {
+			pids[i], cmds[i] = l.PID, l.Command
+		}
+		p.logf("%s a%d: killed %d leftover process(es) started by the attempt: %s", taskID, n, len(found), host.FormatLeftovers(found))
+		data := map[string]any{"n": n, "role": string(role), "pids": pids, "commands": cmds}
+		if _, eerr := p.Store.AppendEvent(ctx, "leftover_killed", "", taskID, data); eerr != nil {
+			p.logf("%s a%d: warning: could not record the killed leftover processes: %v", taskID, n, eerr)
+		}
+	}
+	if err != nil {
+		p.logf("%s a%d: warning: could not check for leftover processes: %v; stop them by hand", taskID, n, err)
+	}
+}
+
+// logGateLeftovers logs and records the processes the gate's commands left running, which
+// the gate killed.
+func (p *Pipeline) logGateLeftovers(ctx context.Context, taskID string, n int, g gate.Result) error {
+	for _, c := range g.Commands {
+		if len(c.Leftover) == 0 {
+			continue
+		}
+		p.logf("%s a%d: killed %d leftover process(es) started by the gate: %s", taskID, n, len(c.Leftover), strings.Join(c.Leftover, ", "))
+		data := map[string]any{"n": n, "role": "gate", "cmd": c.Cmd, "commands": c.Leftover}
+		if _, err := p.Store.AppendEvent(ctx, "leftover_killed", "", taskID, data); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RateLimitReason is the block reason for a run that hit the account's usage limit, e.g.
