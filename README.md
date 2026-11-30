@@ -1395,3 +1395,22 @@ directory before the agent starts, removes it after a successful attempt, keeps 
 one for inspection, and `mill clean` removes it together with the task's worktree.
 Workers are denied `pkill`, `killall` and `pgrep`, because other agents share the machine, so
 they may only wait on and stop processes they started themselves.
+
+**Leftover processes.** Every worker and gate command mill starts gets the environment variable
+`MILL_ATTEMPT`, and everything it starts inherits it. Its value identifies the attempt:
+`<task id>/a<n>/<role>/<random>` for a worker (for example `add-reverse/a1/implementer/3f9c2b7e1d04a8c6`),
+`gate/<label>/<i>/<random>` for a gate command, and `plan/<random>` for the planner. The random part
+is different for every process.
+
+When an attempt or a gate command ends, on any outcome, mill finds the user's processes whose
+environment carries that exact `MILL_ATTEMPT` value and stops them: it sends SIGTERM, then SIGKILL
+to any process still running after about 2s. Crash recovery does the same for attempts whose mill
+process is gone. Each time, mill logs
+
+```
+<task> a<n>: killed <k> leftover process(es) started by the attempt: <names>
+```
+
+and records a `leftover_killed` event in the store. On macOS mill reads each process's environment
+with `ps -E`; on Linux it reads `/proc/<pid>/environ`. A process whose environment cannot be read is
+left alone.
