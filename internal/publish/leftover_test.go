@@ -135,8 +135,8 @@ func TestPublishGateLeftoverIsLoggedAndRecorded(t *testing.T) {
 	}
 }
 
-// A closed store stands for any failure to record. recordGateLeftovers returns nothing, so
-// the warning is all such a failure does to the gate.
+// A closed store stands for any failure to record. The leftover recorder returns no error,
+// so the warning is all such a failure does to the gate.
 func TestLeftoverRecordingFailureOnlyWarns(t *testing.T) {
 	t.Parallel()
 	o, _, _ := fixture(t)
@@ -145,8 +145,10 @@ func TestLeftoverRecordingFailureOnlyWarns(t *testing.T) {
 	if err := o.Store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	recordGateLeftovers(context.Background(), o, "t1", "publish",
-		gate.Result{Passed: true, Commands: []gate.CmdResult{{Cmd: "check", Leftover: []string{"sleep"}}}})
+	if err := (leftovers{o: o, id: "t1", phase: "publish"}).RecordLeftovers(context.Background(), "gate",
+		gate.Result{Passed: true, Commands: []gate.CmdResult{{Cmd: "check", Leftover: []string{"sleep"}}}}); err != nil {
+		t.Fatalf("recording leftovers failed the gate: %v", err)
+	}
 	for _, want := range []string{
 		"t1 publish: killed 1 leftover process(es) started by the gate: sleep\n",
 		"t1 publish: warning: could not record the killed leftover processes: ",
