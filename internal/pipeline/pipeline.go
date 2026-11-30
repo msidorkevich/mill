@@ -439,7 +439,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 		// The gate runs no agent: its agent slot is free for another task meanwhile.
 		slot.Release()
-		gr, err := p.gateInSlot(ctx, t, n, startSHA, br.HeadSHA, gopts)
+		gr, err := p.taskGate(ctx, t, n, startSHA, br.HeadSHA, gopts)
 		if err != nil {
 			return out, err
 		}
@@ -760,14 +760,21 @@ func (p *Pipeline) gateSlotPoll() time.Duration {
 	return DefaultGateSlotPoll
 }
 
+// GateSlot is the gate slot request for h: one of the max_parallel_gates slots, polled
+// every gateSlotPoll; onWait (if not nil) is called once when every slot is held.
+func (p *Pipeline) GateSlot(h store.GateHolder, onWait func()) *gate.Slot {
+	if h.PID == 0 {
+		h.PID = os.Getpid()
+	}
+	return &gate.Slot{Store: p.Store, Holder: h, Max: p.maxParallelGates(), Poll: p.gateSlotPoll(), OnWait: onWait}
+}
+
 // AcquireGateSlot takes one of the max_parallel_gates gate slots for h, waiting while every
 // slot is held; onWait (if not nil) is called once when it has to wait. Call the returned
 // release once the gate is done, on every path.
 func (p *Pipeline) AcquireGateSlot(ctx context.Context, h store.GateHolder, onWait func()) (release func() error, err error) {
-	if h.PID == 0 {
-		h.PID = os.Getpid()
-	}
-	return p.Store.AcquireGateSlot(ctx, h, p.maxParallelGates(), p.gateSlotPoll(), onWait)
+	s := p.GateSlot(h, onWait)
+	return p.Store.AcquireGateSlot(ctx, s.Holder, s.Max, s.Poll, s.OnWait)
 }
 
 // gateRun is the outcome of a task's gate, with its triage when it failed.
@@ -777,99 +784,113 @@ type gateRun struct {
 	started time.Time    // when the slot was taken and the gate began
 }
 
-// gateInSlot runs the task's gate, and the triage re-runs when it fails, inside one gate
-// slot. While it waits for the slot the task is in phase PhaseGateWait, then PhaseGate. The
-// slot is released on every path. The caller checks ctx afterwards: an interrupted gate (or
-// wait for a slot) is meaningless.
-func (p *Pipeline) gateInSlot(ctx context.Context, t store.Task, n int, startSHA, head string, gopts gate.Options) (gr gateRun, err error) {
-	// The same tree gated with the same commands already passed: reuse it without a slot.
+// taskGate runs the task's gate through gate.Check: a stored pass of the same tree is
+// reused, else the gate and the triage of a failure run inside one gate slot. While it waits
+// for the slot the task is in phase PhaseGateWait, then PhaseGate. The caller checks ctx
+// afterwards: an interrupted gate (or wait for a slot) is meaningless.
+func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, head string, gopts gate.Options) (gr gateRun, err error) {
 	tree, err := gitx.HeadTree(ctx, gopts.Dir)
 	if err != nil {
 		return gr, fmt.Errorf("gate of attempt %d: %w", n, err)
 	}
-	fp := store.GateFingerprint(p.Cfg.CheckCmd, t.Checks)
-	reused, ok, err := p.reusedGate(ctx, t, n, head, tree, fp)
-	if err != nil || ok {
-		gr.gate, gr.started = reused, p.now()
-		return gr, err
-	}
-	defer func() {
+	var waitErr error
+	req := gate.Request{
+		Options: gopts,
+		Now:     p.now,
+		Reuse: &gate.Reuse{
+			Store: p.Store, Tree: tree, Fingerprint: store.GateFingerprint(p.Cfg.CheckCmd, t.Checks),
+			OnReuse: func(ctx context.Context, g gate.Result, reusedFrom string) error {
+				if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGate, ""); err != nil {
+					return err
+				}
+				if _, err := p.Store.AppendEvent(ctx, "task-gate", "", t.ID, map[string]any{"attempt": n, "head": head, "result": g, "reused": true, "tree": tree, "reused_from": reusedFrom}); err != nil {
+					return err
+				}
+				p.logf("%s a%d gate reused (tree %s)", t.ID, n, tree)
+				return nil
+			},
+		},
+		Slot: p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
+			waitErr = p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGateWait, "")
+			p.logf("%s a%d gate      waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
+		}),
+		OnAcquired: func() error {
+			if waitErr != nil {
+				return waitErr
+			}
+			return p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGate, "")
+		},
+		Leftovers: gateLeftovers{p: p, taskID: t.ID, n: n},
+		// Record the gate even when ctx is done, so an interrupted gate blocks the task as
+		// interrupted instead of failing it on the event write.
+		Record: func(ctx context.Context, g gate.Result) error {
+			_, err := p.Store.AppendEvent(context.WithoutCancel(ctx), "task-gate", "", t.ID, map[string]any{"attempt": n, "head": head, "result": g})
+			return err
+		},
 		// Only a gate that passed outright is recorded: a failure, or a pass only on a triage
 		// re-run, is never reused.
-		if err == nil && ctx.Err() == nil && gr.gate.Passed {
-			err = p.recordGatePass(ctx, t, tree, fp, gr.gate)
-		}
-	}()
-	var waitErr error
-	release, err := p.AcquireGateSlot(ctx, store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
-		waitErr = p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGateWait, "")
-		p.logf("%s a%d gate      waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
-	})
+		RecordPass: true,
+		Triage: &gate.Triage{
+			Rerun:     p.Cfg.GateRerun,
+			CheckBase: p.Cfg.GateCheckBase,
+			BaseDir: func(ctx context.Context) (string, func(), error) {
+				return p.baseWorktree(ctx, t, startSHA)
+			},
+			OnFlaky: func(flaky []string, flakyTests map[string][]string) error {
+				return p.recordFlaky(ctx, t, n, flaky, flakyTests)
+			},
+		},
+	}
+	co, err := gate.Check(ctx, req)
 	if err != nil {
-		if ctx.Err() != nil && waitErr == nil {
+		if co.Interrupted && waitErr == nil {
 			// Interrupted while waiting for a slot: no slot was taken.
 			return gr, nil
 		}
 		return gr, errors.Join(err, waitErr)
 	}
-	defer func() {
-		if rerr := release(); rerr != nil {
-			err = errors.Join(err, rerr)
-		}
-	}()
-	if waitErr != nil {
-		return gr, waitErr
+	gr.gate, gr.started = co.Result, co.Started
+	if co.Reused {
+		gr.started = p.now()
 	}
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGate, ""); err != nil {
-		return gr, err
-	}
-	gr.started = p.now()
-	gr.gate = gate.Run(ctx, gopts)
-	if err := p.logGateLeftovers(context.WithoutCancel(ctx), t.ID, n, gr.gate); err != nil {
-		return gr, err
-	}
-	// Record the gate even when ctx is done, so an interrupted gate blocks the task as
-	// interrupted instead of failing it on the event write.
-	if _, err := p.Store.AppendEvent(context.WithoutCancel(ctx), "task-gate", "", t.ID, map[string]any{"attempt": n, "head": head, "result": gr.gate}); err != nil {
-		return gr, err
-	}
-	if ctx.Err() != nil || gr.gate.Passed || len(gr.gate.Commands) == 0 {
+	if co.Triage == nil || ctx.Err() != nil {
 		return gr, nil
 	}
-	gr.triage, err = p.triage(ctx, t, n, startSHA, gopts, gr.gate)
+	gr.triage, err = p.triage(ctx, t, n, startSHA, *co.Triage)
 	return gr, err
 }
 
-// reusedGate returns the stored passing gate for tree and fp, if there is one, and records it
-// as the attempt's gate result marked reused. ok is false when the gate must run.
-func (p *Pipeline) reusedGate(ctx context.Context, t store.Task, n int, head, tree, fp string) (g gate.Result, ok bool, err error) {
-	prev, ok, err := p.Store.PassedGate(ctx, tree, fp)
-	if err != nil || !ok {
-		return g, false, err
+// baseWorktree creates a temporary detached worktree at startSHA under .base/<task> and
+// returns its directory and a cleanup that removes it, even when ctx is done.
+func (p *Pipeline) baseWorktree(ctx context.Context, t store.Task, startSHA string) (dir string, cleanup func(), err error) {
+	if startSHA == "" {
+		return "", nil, errors.New("the task has no recorded starting point")
 	}
-	if err := json.Unmarshal(prev.Result, &g); err != nil {
-		return g, false, fmt.Errorf("the stored gate result of tree %s is unreadable: %w", tree, err)
+	parent := filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".base", t.ID)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", nil, err
 	}
-	if !g.Passed {
-		return g, false, fmt.Errorf("the stored gate result of tree %s is not a pass", tree)
-	}
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGate, ""); err != nil {
-		return g, false, err
-	}
-	if _, err := p.Store.AppendEvent(ctx, "task-gate", "", t.ID, map[string]any{"attempt": n, "head": head, "result": g, "reused": true, "tree": tree, "reused_from": prev.TaskID}); err != nil {
-		return g, false, err
-	}
-	p.logf("%s a%d gate reused (tree %s)", t.ID, n, tree)
-	return g, true, nil
-}
-
-// recordGatePass stores a passing gate result for reuse on the same tree.
-func (p *Pipeline) recordGatePass(ctx context.Context, t store.Task, tree, fp string, g gate.Result) error {
-	res, err := json.Marshal(g)
+	dir, err = os.MkdirTemp(parent, "wt-")
 	if err != nil {
-		return fmt.Errorf("encode the gate result of %s: %w", t.ID, err)
+		return "", nil, err
 	}
-	return p.Store.RecordGatePass(ctx, tree, fp, t.ID, res)
+	p.gitMu.Lock()
+	addErr := gitx.AddDetachedWorktree(ctx, p.Paths.Root, dir, startSHA)
+	p.gitMu.Unlock()
+	if addErr != nil {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			return "", nil, fmt.Errorf("create base worktree: %w; and removing %s failed: %v", addErr, dir, rmErr)
+		}
+		return "", nil, fmt.Errorf("create base worktree: %w", addErr)
+	}
+	return dir, func() {
+		p.gitMu.Lock()
+		defer p.gitMu.Unlock()
+		// Remove even when ctx is done, so nothing is left behind.
+		if rmErr := gitx.RemoveWorktree(context.WithoutCancel(ctx), p.Paths.Root, dir); rmErr != nil {
+			p.logf("%s: warning: removing the temporary base worktree failed: %v; run `git worktree remove --force %s`", t.ID, rmErr, dir)
+		}
+	}, nil
 }
 
 // prepare creates (or reattaches) the task's branch and worktree (TP1).
@@ -1208,22 +1229,6 @@ func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role r
 	if gerr != nil {
 		p.logf("%s a%d: warning: could not check the worker's process groups for leftover processes: %v; stop them by hand", taskID, n, gerr)
 	}
-}
-
-// logGateLeftovers logs and records the processes the gate's commands left running, which
-// the gate killed.
-func (p *Pipeline) logGateLeftovers(ctx context.Context, taskID string, n int, g gate.Result) error {
-	for _, c := range g.Commands {
-		if len(c.Leftover) == 0 {
-			continue
-		}
-		p.logf("%s a%d: killed %d leftover process(es) started by the gate: %s", taskID, n, len(c.Leftover), strings.Join(c.Leftover, ", "))
-		data := map[string]any{"n": n, "role": "gate", "cmd": c.Cmd, "commands": c.Leftover}
-		if _, err := p.Store.AppendEvent(ctx, "leftover_killed", "", taskID, data); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // RateLimitReason is the block reason for a run that hit the account's usage limit, e.g.
