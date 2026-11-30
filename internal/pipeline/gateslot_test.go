@@ -267,11 +267,12 @@ func TestGateSlotWaitEndsWhenCancelled(t *testing.T) {
 	gateSlotPipelineHold(t, e)()
 }
 
-func TestGateSlotSharesTheSlotsOfAcquireGateSlot(t *testing.T) {
+func TestGateSlotHoldersShareTheSlots(t *testing.T) {
 	t.Parallel()
 	e := gateSlotPipelineSetup(t, "true", nil, func(c *config.Config) { c.MaxParallelGates = 1 })
 	ctx := context.Background()
-	release, err := e.p.AcquireGateSlot(ctx, store.GateHolder{TaskID: "keeper", Attempt: 1}, nil)
+	keeper := e.p.GateSlot(store.GateHolder{TaskID: "keeper", Attempt: 1}, nil)
+	release, err := keeper.Store.AcquireGateSlot(ctx, keeper.Holder, keeper.Max, keeper.Poll, keeper.OnWait)
 	if err != nil {
 		t.Fatal(err)
 	}
