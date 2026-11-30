@@ -80,16 +80,17 @@ func (e *BusyError) Error() string {
 // status is running, when it has a running attempt, or when another owner's live process
 // holds a claim on it; ClaimTasks then returns a *BusyError and claims nothing. A claim
 // held by a dead process is replaced.
+//
+// Like tryGateSlot, it judges liveness (the batched ps) before the write transaction and
+// never while holding SQLite's write lock: it reads the tasks and their claims, judges the
+// claims held by other owners in one pass, and only then opens the immediate transaction.
+// Inside it, it re-checks each task, deletes the claims judged dead by task id and owner
+// (owner carries a random nonce, so a claim taken after the read never matches), and
+// treats any other owner's claim that appeared since the read as live.
 func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 	if c.Owner == "" {
 		return errors.New("claim tasks: claimer has no owner; build it with NewClaimer")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("claim tasks: %w", err)
-	}
-	defer tx.Rollback()
-	now := s.ts()
 	// First gather what each task is doing, then judge every claim held by another owner
 	// in one liveness pass, then decide in the order of ids.
 	type check struct {
@@ -102,40 +103,25 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 	checks := make([]check, len(ids))
 	var others []TaskClaim
 	for i, id := range ids {
-		var status, phase string
-		err := tx.QueryRowContext(ctx, `SELECT status, phase FROM tasks WHERE id = ?`, id).Scan(&status, &phase)
-		if errors.Is(err, sql.ErrNoRows) {
-			checks[i].err = fmt.Errorf("claim task %s: %w", id, ErrNotFound)
-			continue
-		}
+		busy, doing, err := s.claimTaskState(ctx, s.db, id)
 		if err != nil {
-			return fmt.Errorf("claim task %s: %w", id, err)
+			return err
 		}
-		var n int
-		var role string
-		err = tx.QueryRowContext(ctx, `SELECT n, role FROM attempts WHERE task_id = ? AND status = ?
-			ORDER BY id DESC LIMIT 1`, id, AttemptRunning).Scan(&n, &role)
-		switch {
-		case err == nil:
-			checks[i].err = &BusyError{TaskID: id, Doing: fmt.Sprintf("attempt %d (%s) running", n, role)}
+		if busy != nil {
+			checks[i].err = busy
 			continue
-		case !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("claim task %s: %w", id, err)
 		}
-		if status == TaskRunning {
+		if doing != "" {
 			checks[i].running = true
-			checks[i].doing = "running"
-			if phase != "" {
-				checks[i].doing += " (" + phase + ")"
-			}
+			checks[i].doing = doing
 		}
-		held, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
+		held, err := scanClaim(s.db.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
 			FROM task_claims WHERE task_id = ?`, id))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return fmt.Errorf("claim task %s: %w", id, err)
-		case status == TaskRunning || held.Owner != c.Owner:
+		case checks[i].running || held.Owner != c.Owner:
 			checks[i].held = true
 			checks[i].claimAt = len(others)
 			others = append(others, held)
@@ -145,6 +131,7 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 	if err != nil {
 		return fmt.Errorf("claim tasks %s: %w", strings.Join(ids, ", "), err)
 	}
+	dead := map[string]string{} // task id -> owner of the claim judged dead
 	for i, id := range ids {
 		ch := checks[i]
 		if ch.err != nil {
@@ -156,12 +143,50 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 			}
 			return &BusyError{TaskID: id, Doing: ch.doing, Recover: true}
 		}
-		if ch.held && alive[ch.claimAt] {
+		if ch.held {
 			held := others[ch.claimAt]
-			return &BusyError{TaskID: id, Doing: fmt.Sprintf("claimed by mill %s (pid %d)", held.Command, held.PID)}
+			if alive[ch.claimAt] {
+				return &BusyError{TaskID: id, Doing: fmt.Sprintf("claimed by mill %s (pid %d)", held.Command, held.PID)}
+			}
+			dead[id] = held.Owner
 		}
 	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("claim tasks: %w", err)
+	}
+	defer tx.Rollback()
+	now := s.ts()
 	for _, id := range ids {
+		// The task may have started running, or been claimed, since the read.
+		busy, doing, err := s.claimTaskState(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if busy != nil {
+			return busy
+		}
+		if doing != "" {
+			// Not running at the read, running now: whoever started it is alive.
+			return &BusyError{TaskID: id, Doing: doing}
+		}
+		if owner, ok := dead[id]; ok {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, id, owner); err != nil {
+				return fmt.Errorf("delete dead claim on %s: %w", id, err)
+			}
+		}
+		held, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
+			FROM task_claims WHERE task_id = ?`, id))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("claim task %s: %w", id, err)
+		case held.Owner != c.Owner:
+			// Claimed by another owner after the read: its process has just claimed, so
+			// it is alive.
+			return &BusyError{TaskID: id, Doing: fmt.Sprintf("claimed by mill %s (pid %d)", held.Command, held.PID)}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO task_claims (task_id, owner, pid, command, executable, claimed_at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (task_id) DO UPDATE SET owner = excluded.owner, pid = excluded.pid,
@@ -175,6 +200,42 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 		return fmt.Errorf("claim tasks: %w", err)
 	}
 	return nil
+}
+
+type rowQueryer interface {
+	QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row
+}
+
+// claimTaskState reads what task id is doing through q. busy is set when the task is
+// missing (wrapping ErrNotFound) or has a running attempt. Otherwise doing describes a
+// running task ("running (phase)"), or is "" when the task is not running. err is a failed
+// query.
+func (s *Store) claimTaskState(ctx context.Context, q rowQueryer, id string) (busy error, doing string, err error) {
+	var status, phase string
+	err = q.QueryRowContext(ctx, `SELECT status, phase FROM tasks WHERE id = ?`, id).Scan(&status, &phase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("claim task %s: %w", id, ErrNotFound), "", nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("claim task %s: %w", id, err)
+	}
+	var n int
+	var role string
+	err = q.QueryRowContext(ctx, `SELECT n, role FROM attempts WHERE task_id = ? AND status = ?
+		ORDER BY id DESC LIMIT 1`, id, AttemptRunning).Scan(&n, &role)
+	switch {
+	case err == nil:
+		return &BusyError{TaskID: id, Doing: fmt.Sprintf("attempt %d (%s) running", n, role)}, "", nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, "", fmt.Errorf("claim task %s: %w", id, err)
+	}
+	if status == TaskRunning {
+		doing = "running"
+		if phase != "" {
+			doing += " (" + phase + ")"
+		}
+	}
+	return nil, doing, nil
 }
 
 // ReleaseClaims deletes c's claims on ids. Claims held by other owners are left alone.
@@ -254,20 +315,32 @@ func (s *Store) allClaims(ctx context.Context, q queryer) ([]TaskClaim, error) {
 	return out, rows.Err()
 }
 
-// deleteDeadClaimsTx removes the claims whose process has died.
-func (s *Store) deleteDeadClaimsTx(ctx context.Context, tx *sql.Tx) error {
-	claims, err := s.allClaims(ctx, tx)
+// deadClaims reads every claim and returns those whose process has died. It runs outside
+// any transaction, so the liveness check (ps) never runs while the write lock is held;
+// pass its result to deleteDeadClaimsTx.
+func (s *Store) deadClaims(ctx context.Context) ([]TaskClaim, error) {
+	claims, err := s.allClaims(ctx, s.db)
 	if err != nil {
-		return fmt.Errorf("list task claims: %w", err)
+		return nil, fmt.Errorf("list task claims: %w", err)
 	}
 	alive, err := s.claimsAlive(claims)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var dead []TaskClaim
 	for i, c := range claims {
-		if alive[i] {
-			continue
+		if !alive[i] {
+			dead = append(dead, c)
 		}
+	}
+	return dead, nil
+}
+
+// deleteDeadClaimsTx removes the claims in dead, judged dead by deadClaims before tx
+// began. Each is deleted by task id and owner, so a claim taken since the read (always by
+// a new owner, whose nonce differs) is left alone.
+func (s *Store) deleteDeadClaimsTx(ctx context.Context, tx *sql.Tx, dead []TaskClaim) error {
+	for _, c := range dead {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, c.TaskID, c.Owner); err != nil {
 			return fmt.Errorf("delete dead claim on %s: %w", c.TaskID, err)
 		}
