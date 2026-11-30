@@ -57,7 +57,11 @@ type Request struct {
 	// RecordPass stores the result for reuse when ctx is not done and the gate passed
 	// outright. It needs Reuse (the tree and fingerprint) and Slot (the holder's task).
 	RecordPass bool
-	// Then is a follow-up that runs while the slot is still held, after the pass record.
+	// Triage triages a failed gate that ran commands, when ctx is not done, inside the same
+	// slot, after the pass record and before Then. Its outcome is in Outcome.Triage.
+	Triage *Triage
+	// Then is a follow-up that runs while the slot is still held, after the pass record and
+	// triage. It gets the triaged gate (TriageOutcome.Gate) when triage ran, else the gate.
 	Then func(ctx context.Context, g Result) error
 }
 
@@ -69,15 +73,20 @@ type Outcome struct {
 	// Interrupted is set when ctx was done while waiting for a slot: no slot was taken and
 	// nothing ran. The returned error wraps ctx.Err().
 	Interrupted bool
+	// Triage is what triage found; nil when it did not run.
+	Triage *TriageOutcome
 }
 
 // Check runs a gate with its surrounding steps, in this order, each only when r asks for
 // it: reuse of a stored pass, a gate slot, OnAcquired, the run, leftovers, Record, the pass
-// record, Then. The slot, once taken, is released on every path; a release error is
+// record, triage, Then. The slot, once taken, is released on every path; a release error is
 // joined to the returned error.
 func Check(ctx context.Context, r Request) (out Outcome, err error) {
 	if r.RecordPass && (r.Reuse == nil || r.Slot == nil) {
 		return out, errors.New("gate check: RecordPass needs Reuse (tree and fingerprint) and Slot (the holder's task)")
+	}
+	if r.Triage != nil && r.Triage.CheckBase && r.Triage.BaseDir == nil {
+		return out, errors.New("gate check: Triage.CheckBase needs Triage.BaseDir (the worktree at the starting point)")
 	}
 	if r.Reuse != nil {
 		g, from, ok, err := reused(ctx, r.Reuse)
@@ -144,10 +153,17 @@ func Check(ctx context.Context, r Request) (out Outcome, err error) {
 		}
 	}
 
-	// --- Triage: the next task adds a Triage step here, between the pass record and Then.
-
+	g := out.Result
+	if r.Triage != nil && !out.Result.Passed && ctx.Err() == nil && len(out.Result.Commands) > 0 {
+		t, err := triage(ctx, r.Triage, r.Options, r.Leftovers, out.Result)
+		out.Triage = &t
+		if err != nil {
+			return out, err
+		}
+		g = t.Gate
+	}
 	if r.Then != nil {
-		if err := r.Then(ctx, out.Result); err != nil {
+		if err := r.Then(ctx, g); err != nil {
 			return out, err
 		}
 	}
