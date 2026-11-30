@@ -1917,7 +1917,7 @@ first attempt; the README needed a second (the verifier caught wrong scope in th
 
 ### Found while running and publishing `g35`
 
-- [ ] **67. Reaping misses Apple's own programs on macOS, and some gates record nothing.**
+- [x] **67. Reaping misses Apple's own programs on macOS, and some gates record nothing.**
       `ps -E` shows no environment for Apple platform binaries (`/usr/bin/yes`, `/bin/sleep`,
       `/bin/zsh`, `/usr/bin/perl` were all checked), so the `yes` burners of item 66 would
       still escape on macOS; Linux reads `/proc/<pid>/environ` and sees everything. Possible
@@ -1927,7 +1927,44 @@ first attempt; the README needed a second (the verifier caught wrong scope in th
       started after the attempt began. Gates outside a task attempt (triage, merge check,
       keeper, publish) reap but record no event. The README says the random part differs
       per process (it differs per run) and does not mention the macOS limit.
-- [ ] **68. Two more tests assume nothing is slow.** `TestCombinedClaimsEveryBranchWithCombinedCheckActivity`
+- [x] **68. Two more tests assume nothing is slow.** `TestCombinedClaimsEveryBranchWithCombinedCheckActivity`
       gives its blocked gate command a 10 s gate timeout, which expired under load and sent the
       combined check into bisection; `TestTmuxOpensDetachedNamedWindowAndReportsExitCode`
       left a late write in its temp dir (the sibling of the test fixed in `g34`).
+
+## Leftovers by process group: done (goal `g36` landed 2026-11-30, $12.15)
+
+Twelve tasks (PRs #339–#350), planned at $6.10–$16.66; planning cost $0.80.
+While an agent attempt or planner call runs, mill samples the process groups of the worker's
+descendants every second; when it ends it also kills the user's processes in those groups that
+started during the attempt, which catches Apple platform binaries that `ps -E` cannot read. The
+groups are stored with the attempt (migration 18), so crash recovery kills them too, bounded to
+the attempt's time window so a reused group id is left alone. Triage, merge-check, publish,
+sync and keeper gates now log and record their leftovers. Two load-sensitive tests were fixed.
+Four tasks needed more than one attempt: an operator request (recovery must bound its window
+against pid reuse), a new test that assumed a probe never re-runs, two new tests that assumed
+the marker cannot see `/bin/sleep` (true only on a Mac with SIP; CI caught it), and a tmux
+test helper that panicked on the real tmux host (CI caught it: tmux was not installed locally;
+it is now).
+
+### Found while running and publishing `g36`
+
+- [ ] **69. `TestGateReapsAfterEveryOutcome` flakes on Linux.** Its gate command waits with
+      `testenv.WaitForFileScript`, which runs `date` every 10 ms; on Linux the reaper can catch a
+      live `date` and reports `date, sleep` instead of `sleep`. Assert that the sleeper is among
+      the leftovers, or wait without spawning processes.
+- [ ] **70. `TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot` hit
+      SQLITE_BUSY on ubuntu** ("release gate slot of other attempt 1: database is locked").
+      Find which connection holds the write lock and whether the store's busy timeout applies.
+- [ ] **71. A verified dependent stays on its parent's old head after `review changes`.**
+      Sending a verified parent back leaves its verified children (and fan-ins) on the old
+      commits until publish or keep restacks them; a goal-level CI probe has to merge both
+      versions. Restack verified dependents when their parent is verified again.
+
+## Notes and decisions (2026-11-30)
+
+- devenv (Nix) as mill's execution layer was considered and rejected: it provides tools and
+  services, not test semantics, so it would not stop mill from learning each language.
+  Language independence comes from a contract instead: the project declares its check and
+  narrow-test commands, and test results come as JUnit XML. To be proposed for the Java +
+  Gradle work (TC1–TC4).

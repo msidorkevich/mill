@@ -471,6 +471,8 @@ agent, and delivers each task as its own branch for a human to review and merge 
   outside the core, so another forge is a hook script, not a feature of mill.
 - Hosts other than `exec`, `herdr` and `tmux` (remote machines, Docker).
 - Toolchains other than `go` and `gradle` (npm, Python, Cargo, ...).
+- Environment managers (devenv, Nix) as the layer that runs tasks: commands run on the
+  machine, and a project may wrap them itself.
 - Runners other than `claude`, `opencode` and `codex`.
 
 A proposal to add a forge, host, toolchain, runner or config key says which existing one it
