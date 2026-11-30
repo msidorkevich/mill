@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,6 +217,143 @@ func TestFakeScriptFileTransientStep(t *testing.T) {
 	res, err := NewFake(fs).Run(context.Background(), Request{Role: RoleImplementer})
 	if err != nil || res.Status != StatusTransient {
 		t.Fatalf("Run = %+v, %v; want transient", res, err)
+	}
+}
+
+func TestFakeShellRunsInDirWithExactEnv(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script := `printf '%s' "$MILL_ATTEMPT" > attempt.txt && pwd > cwd.txt`
+	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
+	env := []string{"PATH=" + os.Getenv("PATH"), "MILL_ATTEMPT=3"}
+	res, err := f.Run(context.Background(), Request{Role: RoleImplementer, Dir: dir, Env: env})
+	if err != nil || res.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v; want OK", res, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "attempt.txt"))
+	if err != nil || string(got) != "3" {
+		t.Fatalf("MILL_ATTEMPT seen = %q, %v; want 3", got, err)
+	}
+	cwd, err := os.ReadFile(filepath.Join(dir, "cwd.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// pwd may spell the temporary directory through a symlink (/var is /private/var on macOS).
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(cwd)); got != want {
+		t.Fatalf("shell ran in %q; want %q", got, want)
+	}
+}
+
+func TestFakeShellNilEnvIsEmpty(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// Only the shell builtins are used: with an empty environment there is no PATH to search.
+	script := `if [ -z "${HOME:-}" ]; then printf empty > env.txt; else printf inherited > env.txt; fi`
+	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
+	res, err := f.Run(context.Background(), Request{Role: RoleImplementer, Dir: dir})
+	if err != nil || res.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v; want OK", res, err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "env.txt"))
+	if err != nil || string(got) != "empty" {
+		t.Fatalf("environment = %q, %v; want empty", got, err)
+	}
+}
+
+func TestFakeShellReturnsWhenShellExitsDespiteBackgroundJob(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script := `sleep 30 >/dev/null 2>&1 & printf done > done.txt`
+	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	start := time.Now()
+	res, err := f.Run(context.Background(), Request{Role: RoleImplementer, Dir: dir, Env: env})
+	if err != nil || res.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v; want OK", res, err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("Run took %s; it waited for the background job", elapsed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "done.txt")); err != nil {
+		t.Fatalf("shell did not finish: %v", err)
+	}
+}
+
+func TestFakeShellFailureEndsWithStatusError(t *testing.T) {
+	t.Parallel()
+	f := NewFake(Script{RoleImplementer: {{Shell: `echo broken; exit 3`}}})
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	res, err := f.Run(context.Background(), Request{Role: RoleImplementer, Dir: t.TempDir(), Env: env})
+	if err != nil || res.Status != StatusError || !strings.Contains(res.Error, "exit status 3") {
+		t.Fatalf("Run = %+v, %v; want StatusError with exit status 3", res, err)
+	}
+}
+
+func TestFakeShellRunsAfterUsageAndBeforeFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// The shell fails if the scripted file already exists, so it must run before Files are written.
+	script := `if [ -e made.txt ]; then exit 1; fi`
+	f := NewFake(Script{RoleImplementer: {{
+		Shell: script,
+		Usage: []budget.Usage{{InputTokens: 9}},
+		Files: map[string]string{"made.txt": "x"},
+	}}})
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	var seen budget.Usage
+	res, err := f.Run(context.Background(), Request{
+		Role:    RoleImplementer,
+		Dir:     dir,
+		Env:     env,
+		OnUsage: func(d budget.Usage) { seen = seen.Add(d) },
+	})
+	if err != nil || res.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v; want OK", res, err)
+	}
+	if seen.InputTokens != 9 || res.Usage.InputTokens != 9 {
+		t.Fatalf("usage reported %+v, result %+v; want 9 input tokens", seen, res.Usage)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "made.txt")); err != nil {
+		t.Fatalf("scripted file not written after shell: %v", err)
+	}
+}
+
+func TestFakeShellCancelledWithContextEndsCancelled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script := `touch started.txt && sleep 30`
+	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan Result, 1)
+	go func() {
+		res, _ := f.Run(ctx, Request{Role: RoleImplementer, Dir: dir, Env: env})
+		done <- res
+	}()
+	started := filepath.Join(dir, "started.txt")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("shell never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case res := <-done:
+		if res.Status != StatusCancelled {
+			t.Fatalf("status = %s, want cancelled", res.Status)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after cancellation")
 	}
 }
 
