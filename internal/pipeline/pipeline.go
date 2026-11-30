@@ -66,6 +66,15 @@ type Pipeline struct {
 	ReapGrace time.Duration
 	ReapPoll  time.Duration
 	reap      func(marker string, grace, poll time.Duration) ([]host.Leftover, error) // nil means host.ReapMarked
+	// reapGroups kills the leftovers of the process groups sampled during an attempt; nil
+	// means host.ReapGroups.
+	reapGroups func(pgids []int, since time.Time, grace, poll time.Duration) ([]host.Leftover, error)
+	// GroupSampleInterval is how often the process groups of an agent's descendants are
+	// sampled during an attempt; zero means host.GroupSampleInterval.
+	GroupSampleInterval time.Duration
+	// onGroupSeen, when set, is called with each process group sampled during an attempt,
+	// after it is recorded. Tests use it.
+	onGroupSeen func(pgid int)
 
 	// A Pipeline may run several tasks from different goroutines. gitMu serializes the git
 	// operations that touch the shared repository; outMu keeps progress lines whole.
@@ -1032,6 +1041,18 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	started := p.now()
 	live := p.startLiveUsage(ctx, id, t.ID, model)
 	defer live.stop() // also on a runner panic; the normal path stops it explicitly below
+	var watch *host.GroupWatch
+	stopWatch := func() ([]int, time.Time) {
+		mu.Lock()
+		w := watch
+		mu.Unlock()
+		if w == nil {
+			return nil, time.Time{}
+		}
+		return w.Stop(), w.Since()
+	}
+	defer stopWatch() // also on a runner panic; the normal path stops it explicitly below
+	var recordWarn, sampleWarn sync.Once
 	res, runErr := p.Runner.Run(rctx, runner.Request{
 		Role: role, TaskID: t.ID, Prompt: promptText, Dir: dir, Schema: schema, Tools: tools,
 		Model: model, Budget: limits, Count: p.Cfg.Budget.Count,
@@ -1044,6 +1065,24 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 				startErr = err
 				mu.Unlock()
 			}
+			w := host.StartGroupWatch(st.PID, p.GroupSampleInterval, func(pgid int, since time.Time) {
+				// Recorded at once, so crash recovery can reap the group too.
+				if err := p.Store.AddAttemptGroup(context.WithoutCancel(ctx), id, pgid, since); err != nil {
+					recordWarn.Do(func() {
+						p.logf("%s a%d: warning: could not record the worker's process group: %v", t.ID, n, err)
+					})
+				}
+				if p.onGroupSeen != nil {
+					p.onGroupSeen(pgid)
+				}
+			}, func(err error) {
+				sampleWarn.Do(func() {
+					p.logf("%s a%d: warning: could not sample the worker's process groups: %v", t.ID, n, err)
+				})
+			})
+			mu.Lock()
+			watch = w
+			mu.Unlock()
 		},
 		OnUsage: func(d budget.Usage) {
 			mu.Lock()
@@ -1057,7 +1096,8 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 		},
 	})
 	live.stop()
-	p.reapAttempt(context.WithoutCancel(ctx), t.ID, n, role, marker)
+	groups, since := stopWatch()
+	p.reapAttempt(context.WithoutCancel(ctx), t.ID, n, role, marker, groups, since)
 	mu.Lock()
 	overReason := over
 	recErr := startErr
@@ -1122,10 +1162,11 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	return ar, nil
 }
 
-// reapAttempt kills the processes still carrying the attempt's marker, on every outcome of
-// the run. It logs what it killed and records a leftover_killed event; a failure to check is
-// logged as a warning and leaves the attempt's outcome alone.
-func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role runner.Role, marker string) {
+// reapAttempt kills the processes still carrying the attempt's marker, then those started
+// since since in the process groups sampled during the attempt, on every outcome of the run.
+// It logs what it killed in one line and records one leftover_killed event; a failure to
+// check is logged as a warning and leaves the attempt's outcome alone.
+func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role runner.Role, marker string, groups []int, since time.Time) {
 	grace, poll := p.ReapGrace, p.ReapPoll
 	if grace == 0 {
 		grace = host.ReapGrace
@@ -1137,21 +1178,35 @@ func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role r
 	if reap == nil {
 		reap = host.ReapMarked
 	}
-	found, err := reap(marker, grace, poll)
+	reapGroups := p.reapGroups
+	if reapGroups == nil {
+		reapGroups = host.ReapGroups
+	}
+	marked, err := reap(marker, grace, poll)
+	var grouped []host.Leftover
+	var gerr error
+	if len(groups) > 0 {
+		grouped, gerr = reapGroups(groups, since, grace, poll)
+	}
+	found := host.MergeLeftovers(marked, grouped)
 	if len(found) > 0 {
 		pids := make([]int, len(found))
 		cmds := make([]string, len(found))
+		how := make([]string, len(found))
 		for i, l := range found {
-			pids[i], cmds[i] = l.PID, l.Command
+			pids[i], cmds[i], how[i] = l.PID, l.Command, l.Found
 		}
 		p.logf("%s a%d: killed %d leftover process(es) started by the attempt: %s", taskID, n, len(found), host.FormatLeftovers(found))
-		data := map[string]any{"n": n, "role": string(role), "pids": pids, "commands": cmds}
+		data := map[string]any{"n": n, "role": string(role), "pids": pids, "commands": cmds, "found": how}
 		if _, eerr := p.Store.AppendEvent(ctx, "leftover_killed", "", taskID, data); eerr != nil {
 			p.logf("%s a%d: warning: could not record the killed leftover processes: %v", taskID, n, eerr)
 		}
 	}
 	if err != nil {
 		p.logf("%s a%d: warning: could not check for leftover processes: %v; stop them by hand", taskID, n, err)
+	}
+	if gerr != nil {
+		p.logf("%s a%d: warning: could not check the worker's process groups for leftover processes: %v; stop them by hand", taskID, n, gerr)
 	}
 }
 

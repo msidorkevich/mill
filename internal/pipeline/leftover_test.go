@@ -183,6 +183,11 @@ func loAssertKilled(t *testing.T, e *env, id string, pid int) {
 	if len(pids) != 1 || pids[0] != float64(pid) || len(cmds) != 1 || cmds[0] != "sleep" {
 		t.Fatalf("event = %s, want pid %d running sleep", b, pid)
 	}
+	// The marker reap runs first, so a process the group sampling also saw counts as found
+	// by the marker.
+	if found, _ := ev["found"].([]any); len(found) != 1 || found[0] != "marker" {
+		t.Fatalf("event = %s, want found [marker]", b)
+	}
 }
 
 func loImpl(shell string) runner.Step {
