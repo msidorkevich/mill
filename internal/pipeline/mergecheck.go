@@ -94,6 +94,10 @@ func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch
 	}
 	// Anything but the bare errMergeCheckDone means releasing the slot failed too.
 	if err != errMergeCheckDone {
+		// gate.Check joined the release failure to errMergeCheckDone: report only the former.
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			err = errors.Join(j.Unwrap()[1:]...)
+		}
 		return reopened, reason, errors.Join(workErr, fmt.Errorf("merge check of %s: %w", t.ID, err))
 	}
 	return reopened, reason, workErr
