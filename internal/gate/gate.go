@@ -24,8 +24,11 @@ type CmdResult struct {
 	Error   string `json:"error,omitempty"` // why it could not run, or timed out
 	LogPath string `json:"log_path"`
 	Tail    string `json:"tail"` // last lines of output, for findings and the verifier
-	// Note says where the command ran when the gate's host could not start it.
+	// Note says where the command ran when the gate's host could not start it, and why
+	// leftover processes could not be checked.
 	Note string `json:"note,omitempty"`
+	// Leftover names the processes the command left running, which the gate killed.
+	Leftover []string `json:"leftover,omitempty"`
 	// StartFailed is true when no host could start the command, so it never ran: a re-run
 	// or a run on the task's starting point says nothing about it.
 	StartFailed bool `json:"start_failed,omitempty"`
@@ -56,6 +59,11 @@ type Options struct {
 	// Label names the gate's commands on the host (a herdr tab): command i is "<Label> <i>".
 	// Empty means "gate".
 	Label string
+	// ReapGrace and ReapPoll time the killing of a command's leftover processes; zero means
+	// host.ReapGrace and host.ReapPoll.
+	ReapGrace time.Duration
+	ReapPoll  time.Duration
+	reap      func(marker string, grace, poll time.Duration) ([]host.Leftover, error) // nil means host.ReapMarked
 }
 
 // TailLines and TailBytes bound how much output is kept for findings.
@@ -100,7 +108,17 @@ func Run(ctx context.Context, o Options) Result {
 	return res
 }
 
+// runOne runs command i and then, however it ended, kills the processes it left behind.
 func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
+	// The marker must hold no whitespace: macOS lists environments space-separated, so a
+	// marker with a space in it would never be found.
+	marker := host.NewMarker("gate", strings.Join(strings.Fields(label(o)), "-"), strconv.Itoa(i))
+	cr := runMarked(ctx, o, i, cmd, marker)
+	reapLeftovers(o, marker, &cr)
+	return cr
+}
+
+func runMarked(ctx context.Context, o Options, i int, cmd, marker string) CmdResult {
 	cr := CmdResult{Cmd: cmd, Exit: -1, LogPath: uniqueLog(o.LogDir, i)}
 	cctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
@@ -113,7 +131,7 @@ func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
 		Name:       fmt.Sprintf("%s %d", label(o), i),
 		Argv:       argv,
 		Dir:        o.Dir,
-		Env:        o.Env,
+		Env:        host.WithMarker(o.Env, marker),
 		StdoutPath: cr.LogPath,
 	})
 	cr.Note = note
@@ -137,6 +155,61 @@ func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
 		cr.Exit = ex.Code
 	}
 	return cr
+}
+
+// reapLeftovers kills the processes still carrying marker and records them in cr and its
+// log. cr.Tail is left alone, so findings show only the command's own output.
+func reapLeftovers(o Options, marker string, cr *CmdResult) {
+	reap := o.reap
+	if reap == nil {
+		reap = host.ReapMarked
+	}
+	grace, poll := o.ReapGrace, o.ReapPoll
+	if grace == 0 {
+		grace = host.ReapGrace
+	}
+	if poll == 0 {
+		poll = host.ReapPoll
+	}
+	found, err := reap(marker, grace, poll)
+	if err != nil {
+		addNote(cr, "could not check for leftover processes: "+err.Error())
+		return
+	}
+	if len(found) == 0 {
+		return
+	}
+	names := host.FormatLeftovers(found)
+	cr.Leftover = strings.Split(names, ", ")
+	line := fmt.Sprintf("mill: killed %d leftover process(es) started by the gate command: %s", len(found), names)
+	if err := appendLine(cr.LogPath, line); err != nil {
+		addNote(cr, fmt.Sprintf("%s; could not add that to the log: %v", line, err))
+	}
+}
+
+func addNote(cr *CmdResult, note string) {
+	if cr.Note != "" {
+		note = cr.Note + "; " + note
+	}
+	cr.Note = note
+}
+
+// appendLine adds line to the file at path as a line of its own, creating the file if needed.
+func appendLine(path, line string) (err error) {
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		line = "\n" + line
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	_, err = f.WriteString(line + "\n")
+	return err
 }
 
 // label is the name prefix of o's commands.
