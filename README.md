@@ -293,6 +293,14 @@ already landed, or by no task, is an ordinary outside-owns file. `mill review sh
 `owns-outside` file with its owner, as `owns-outside: a.go (owned by g1/b)`, so you can see which
 task the change belongs to. Under `off` there is no check and no owner is shown.
 
+**One gate engine.** Every gate goes through the same engine: the task gate (`mill run`,
+`mill task run`), the merge check, the gates that publishing, `mill sync` and `mill keep` re-run
+after a restack, and the `mill keep` combined check. Each runs the same steps in order: reuse (a
+tree that already passed is not run again), slot (wait for a `max_parallel_gates` slot), run,
+leftovers (stop the processes the gate left behind), result, pass record (the passing result that
+later reuse checks), and triage when a command fails. The sections below describe each step; where a
+caller differs, its own section says how.
+
 When gate commands fail, mill triages them before handing them to the implementer (not when no
 checks are configured, and not when the run was interrupted):
 
@@ -351,8 +359,8 @@ slots. A task being run (`mill run`, `mill task run`) that is waiting for a slot
 `mill sync` re-run after restacks; there a wait is not shown by `mill watch`, and the command
 prints `<task>: waiting for a free gate slot (max_parallel_gates = N)` instead.
 
-**Gate reuse.** Before a gate runs, mill checks whether the same tree already passed the same
-`check_cmd` and the same task checks. If it did, the gate is not run again and no slot is taken:
+**Gate reuse.** Before any gate runs (see the gate engine above), mill checks whether the same tree
+already passed the same `check_cmd` and the same task checks. If it did, the gate is not run again and no slot is taken:
 mill prints `gate reused (tree <sha>)` and records the attempt's gate as reused. Only passing
 gates are reused; a failure always runs again, and so does a gate that passed only after a triage
 re-run. A change to `check_cmd` or to the task's checks changes the fingerprint, so the gate
@@ -814,6 +822,10 @@ Once a goal's tasks are verified, you review them in mill and publish them for y
   implementer and verifier prompts of the next attempt, their files are exempt from the owns
   refusal the same way, and the verifier treats changes and tests that address them as in scope.
   They stop counting once an attempt passes verification.
+
+When `mill review changes` sends a verified task back and it is verified again, mill restacks its
+verified dependents (and any fan-in tasks stacked on it) onto the task's new head, so they build on
+the reviewed code. A dependent that conflicts with the new head goes to the resolver agent.
 
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
