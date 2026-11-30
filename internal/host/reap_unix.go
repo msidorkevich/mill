@@ -23,10 +23,11 @@ const (
 	ReapPoll  = 50 * time.Millisecond // how often they are checked meanwhile
 )
 
-// Leftover is a live process that still carries an attempt marker.
+// Leftover is a live process left behind by an attempt.
 type Leftover struct {
 	PID     int
 	Command string // base name of the executable
+	Found   string // how it was found: "marker" (ReapMarked) or "group" (ReapGroups)
 }
 
 // NewMarker returns the parts joined with "/" followed by "/" and 8 random bytes in hex, so
@@ -62,9 +63,21 @@ func FormatLeftovers(ls []Leftover) string {
 	return strings.Join(slices.Compact(names), ", ")
 }
 
+// MergeLeftovers returns marker followed by the entries of group whose pid is not in marker.
+func MergeLeftovers(marker, group []Leftover) []Leftover {
+	out := slices.Clone(marker)
+	for _, g := range group {
+		if !slices.ContainsFunc(marker, func(m Leftover) bool { return m.PID == g.PID }) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // ReapMarked stops every live process of the current user whose environment holds
 // AttemptEnv=marker: each gets SIGTERM, the rest get SIGKILL once none is left or grace has
-// passed, checked every poll. It returns the processes found at the start.
+// passed, checked every poll. It returns the processes found at the start, with Found
+// "marker".
 func ReapMarked(marker string, grace, poll time.Duration) ([]Leftover, error) {
 	if marker == "" {
 		return nil, errors.New("reap leftover processes: empty attempt marker")
@@ -73,8 +86,20 @@ func ReapMarked(marker string, grace, poll time.Duration) ([]Leftover, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reap leftover processes: %w", err)
 	}
+	for i := range found {
+		found[i].Found = "marker"
+	}
+	if err := reapFound(found, func() ([]Leftover, error) { return MarkedProcesses(marker) }, grace, poll); err != nil {
+		return found, fmt.Errorf("reap leftover processes of attempt %s: %w: stop them by hand with kill", marker, err)
+	}
+	return found, nil
+}
+
+// reapFound sends SIGTERM to every process in found, then SIGKILL to those that list still
+// returns once grace has passed, checked every poll. It returns the joined failures.
+func reapFound(found []Leftover, list func() ([]Leftover, error), grace, poll time.Duration) error {
 	if len(found) == 0 {
-		return found, nil
+		return nil
 	}
 	var errs []error
 	signal := func(pid int, sig syscall.Signal) {
@@ -89,7 +114,7 @@ func ReapMarked(marker string, grace, poll time.Duration) ([]Leftover, error) {
 	deadline := time.Now().Add(grace)
 	for len(alive) > 0 && time.Now().Before(deadline) {
 		time.Sleep(min(poll, time.Until(deadline)))
-		now, err := MarkedProcesses(marker)
+		now, err := list()
 		if err != nil {
 			// Unable to tell who is left, so every process found at the start gets SIGKILL.
 			errs = append(errs, fmt.Errorf("check leftover processes: %w", err))
@@ -103,10 +128,7 @@ func ReapMarked(marker string, grace, poll time.Duration) ([]Leftover, error) {
 	for _, pid := range alive {
 		signal(pid, syscall.SIGKILL)
 	}
-	if len(errs) > 0 {
-		return found, fmt.Errorf("reap leftover processes of attempt %s: %w: stop them by hand with kill", marker, errors.Join(errs...))
-	}
-	return found, nil
+	return errors.Join(errs...)
 }
 
 func pidsOf(ls []Leftover) []int {
