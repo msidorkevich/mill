@@ -1,0 +1,331 @@
+package gate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Triage asks Check to triage a failed gate: a flaky command passes on a re-run (Rerun); a
+// command that also fails on the task's starting point is not the task's fault (CheckBase).
+// A command no host could start never ran: it is neither re-run nor checked on the starting
+// point, and never counted as flaky.
+type Triage struct {
+	Rerun     bool // gate_rerun: re-run the failed commands
+	CheckBase bool // gate_check_base: run the still failing commands on the starting point
+	// BaseDir creates a temporary worktree at the task's starting point and returns its
+	// directory and a cleanup that removes it. Check calls cleanup (when non-nil) on every
+	// path, even when err is set. An error means the commands cannot be checked on the
+	// starting point; it ends up in TriageOutcome.BaseErr. Required when CheckBase is set.
+	BaseDir func(ctx context.Context) (dir string, cleanup func(), err error)
+	// OnFlaky is called right after the re-runs when some commands were flaky (failed once,
+	// then passed), with the flaky tests of the commands found flaky by their Go tests. An
+	// error ends Check.
+	OnFlaky func(flaky []string, flakyTests map[string][]string) error
+}
+
+// TriageOutcome is what triage found. When ctx was done during triage the outcome is
+// partial and means nothing; the caller checks ctx.
+type TriageOutcome struct {
+	Gate       Result              // the gate with re-run results folded in
+	Flaky      []string            // commands that failed once and passed on a re-run
+	FlakyTests map[string][]string // flaky Go tests, per command found flaky by its tests
+	// Failed holds the indexes into Gate.Commands of the commands that ran and still fail
+	// after the re-runs; Unstarted those no host could start.
+	Failed    []int
+	Unstarted []int
+	// RealTests holds, per index into Gate.Commands, the Go tests that failed in two of
+	// three runs of a command whose first two runs failed on different tests. Only they are
+	// the command's failures.
+	RealTests map[int][]string
+	// Base is the run of the Failed commands on the starting point: Base.Commands[k] is
+	// Failed[k]. It is set only when CheckBase is set, commands still failed and they could
+	// run there (BaseErr is nil).
+	Base Result
+	// BaseErr says why the commands could not be run on the starting point, so their
+	// results there say nothing.
+	BaseErr error
+	// GoTests holds, per index into Gate.Commands, the comparison of the failing Go tests of
+	// a command that fails on the head and on the starting point, both as go test output.
+	GoTests map[int]GoTestComparison
+}
+
+// GoTestComparison is the failing tests of one gate command on the task's head and on its
+// starting point.
+type GoTestComparison struct {
+	Head, Base         []string
+	HeadOnly, BaseOnly []string
+	Shared             []string
+}
+
+// triage decides what the failed gate g means. It runs inside the gate slot the caller
+// holds for the gate, so its re-runs take turns with other gates too. Leftovers of its
+// runs are recorded with steps "triage rerun", "triage rerun 2" and "triage base".
+func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRecorder, g Result) (TriageOutcome, error) {
+	out := TriageOutcome{Gate: g}
+	var failed []int    // indexes into out.Gate.Commands of commands that ran and failed
+	var unstarted []int // indexes of commands no host could start
+	for i, c := range g.Commands {
+		switch {
+		case c.Passed():
+		case c.StartFailed:
+			unstarted = append(unstarted, i)
+		default:
+			failed = append(failed, i)
+		}
+	}
+	out.Failed, out.Unstarted = failed, unstarted
+	if len(failed) == 0 {
+		return out, nil
+	}
+
+	if tr.Rerun {
+		ro := opts
+		ro.Cmds = triageCmdsAt(g, failed)
+		ro.LogDir = filepath.Join(opts.LogDir, "rerun")
+		rr := Run(ctx, ro)
+		if err := triageLeftovers(ctx, leftovers, "triage rerun", rr); err != nil {
+			return out, err
+		}
+		if ctx.Err() != nil {
+			return out, nil
+		}
+		var still []int
+		var disjoint []int                  // commands whose two runs failed on different Go tests
+		seen := map[int][]string{}          // failing tests of the earlier runs, per disjoint command
+		flakyTests := map[string][]string{} // flaky tests, per command found flaky by its tests
+		out.Gate.Commands = append([]CmdResult(nil), g.Commands...)
+		for k, i := range failed {
+			if k < len(rr.Commands) && rr.Commands[k].Passed() {
+				out.Flaky = append(out.Flaky, g.Commands[i].Cmd)
+				out.Gate.Commands[i] = rr.Commands[k]
+				continue
+			}
+			if k < len(rr.Commands) {
+				if tests, ok := disjointGoTests(g.Commands[i].LogPath, rr.Commands[k].LogPath); ok {
+					disjoint = append(disjoint, i)
+					seen[i] = tests
+					continue
+				}
+			}
+			still = append(still, i)
+		}
+		if len(disjoint) > 0 {
+			// Two runs failing on different tests say nothing yet: a third run decides.
+			ro.Cmds = triageCmdsAt(g, disjoint)
+			ro.LogDir = filepath.Join(opts.LogDir, "rerun2")
+			r3 := Run(ctx, ro)
+			if err := triageLeftovers(ctx, leftovers, "triage rerun 2", r3); err != nil {
+				return out, err
+			}
+			if ctx.Err() != nil {
+				return out, nil
+			}
+			for k, i := range disjoint {
+				if k >= len(r3.Commands) {
+					still = append(still, i)
+					continue
+				}
+				c3 := r3.Commands[k]
+				if c3.Passed() {
+					out.Flaky = append(out.Flaky, c3.Cmd)
+					flakyTests[c3.Cmd] = seen[i]
+					out.Gate.Commands[i] = c3
+					continue
+				}
+				third, ok, err := GoTestFailuresFromLog(c3.LogPath)
+				if err != nil || !ok {
+					// The check cannot decide: the command's first failure stands.
+					still = append(still, i)
+					continue
+				}
+				out.Gate.Commands[i] = c3
+				var real []string // tests failing in two of the three runs
+				for _, x := range third {
+					if slices.Contains(seen[i], x) {
+						real = append(real, x)
+					}
+				}
+				if len(real) == 0 {
+					out.Flaky = append(out.Flaky, c3.Cmd)
+					all := append(slices.Clone(seen[i]), third...)
+					slices.Sort(all)
+					flakyTests[c3.Cmd] = slices.Compact(all)
+					continue
+				}
+				if out.RealTests == nil {
+					out.RealTests = map[int][]string{}
+				}
+				out.RealTests[i] = real
+				still = append(still, i)
+			}
+			slices.Sort(still)
+		}
+		if len(flakyTests) > 0 {
+			out.FlakyTests = flakyTests
+		}
+		if len(out.Flaky) > 0 && tr.OnFlaky != nil {
+			if err := tr.OnFlaky(out.Flaky, out.FlakyTests); err != nil {
+				return out, err
+			}
+		}
+		failed = still
+		out.Failed = failed
+		if len(still) == 0 && len(unstarted) == 0 {
+			out.Gate.Passed, out.Gate.Reason = true, ""
+			return out, nil
+		}
+		out.Gate.Reason = "failed: " + strings.Join(triageCmdsAt(out.Gate, slices.Sorted(slices.Values(append(slices.Clone(failed), unstarted...)))), "; ")
+		if len(failed) == 0 {
+			return out, nil
+		}
+	}
+
+	if !tr.CheckBase {
+		return out, nil
+	}
+	base, err := triageRunOnBase(ctx, tr, opts, leftovers, triageCmdsAt(out.Gate, failed))
+	if ctx.Err() != nil {
+		return out, nil
+	}
+	var lerr triageLeftoverError
+	if errors.As(err, &lerr) {
+		return out, lerr.err
+	}
+	if err != nil {
+		out.BaseErr = err
+		return out, nil
+	}
+	out.Base = base
+	for k, i := range failed {
+		c := out.Gate.Commands[i]
+		b := base.Commands[k]
+		if b.Passed() {
+			continue
+		}
+		cmp, ok := compareGoTests(c.LogPath, b.LogPath)
+		if !ok {
+			continue
+		}
+		if real, restricted := out.RealTests[i]; restricted {
+			cmp = restrictHead(cmp, real)
+		}
+		if out.GoTests == nil {
+			out.GoTests = map[int]GoTestComparison{}
+		}
+		out.GoTests[i] = cmp
+	}
+	return out, nil
+}
+
+// triageLeftoverError marks a failure to record leftovers of the base run, which ends
+// Check, unlike a failure to run the commands there.
+type triageLeftoverError struct{ err error }
+
+func (e triageLeftoverError) Error() string { return e.err.Error() }
+
+// triageLeftovers records the leftover processes of a triage run, even when ctx is done.
+func triageLeftovers(ctx context.Context, leftovers LeftoverRecorder, step string, g Result) error {
+	if leftovers == nil {
+		return nil
+	}
+	return leftovers.RecordLeftovers(context.WithoutCancel(ctx), step, g)
+}
+
+// triageRunOnBase runs cmds in the temporary worktree at the starting point that
+// tr.BaseDir creates, with the gate's environment and timeout, logging under
+// <LogDir>/base. The worktree's cleanup always runs. An error means the commands could not
+// be run there, so their results say nothing.
+func triageRunOnBase(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRecorder, cmds []string) (res Result, err error) {
+	dir, cleanup, err := tr.BaseDir(ctx)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	if err != nil {
+		return res, err
+	}
+	bo := opts
+	bo.Dir = dir
+	bo.Cmds = cmds
+	bo.LogDir = filepath.Join(opts.LogDir, "base")
+	res = Run(ctx, bo)
+	if err := triageLeftovers(ctx, leftovers, "triage base", res); err != nil {
+		return res, triageLeftoverError{err}
+	}
+	if len(res.Commands) != len(cmds) {
+		return res, fmt.Errorf("ran %d of %d command(s) on the starting point: %s", len(res.Commands), len(cmds), res.Reason)
+	}
+	for _, c := range res.Commands {
+		if c.StartFailed || strings.HasPrefix(c.Error, "could not run") {
+			return res, fmt.Errorf("`%s` on the starting point: %s", c.Cmd, c.Error)
+		}
+	}
+	return res, nil
+}
+
+// compareGoTests reads the failing tests from the head and base logs of one command. ok is
+// false when either log cannot be read or is not go test output; the caller then compares
+// the whole command.
+func compareGoTests(headLog, baseLog string) (GoTestComparison, bool) {
+	head, hok, herr := GoTestFailuresFromLog(headLog)
+	base, bok, berr := GoTestFailuresFromLog(baseLog)
+	if herr != nil || berr != nil || !hok || !bok {
+		return GoTestComparison{}, false
+	}
+	cmp := GoTestComparison{Head: head, Base: base, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
+	for _, h := range head {
+		if slices.Contains(base, h) {
+			cmp.Shared = append(cmp.Shared, h)
+		} else {
+			cmp.HeadOnly = append(cmp.HeadOnly, h)
+		}
+	}
+	for _, b := range base {
+		if !slices.Contains(head, b) {
+			cmp.BaseOnly = append(cmp.BaseOnly, b)
+		}
+	}
+	return cmp, true
+}
+
+// disjointGoTests reads the failing Go tests of two failed runs of one command. ok is true
+// only when both logs are go test output and no test failed in both runs; tests is then the
+// failing tests of both runs, sorted.
+func disjointGoTests(firstLog, secondLog string) (tests []string, ok bool) {
+	cmp, ok := compareGoTests(secondLog, firstLog)
+	if !ok || len(cmp.Shared) > 0 {
+		return nil, false
+	}
+	tests = append(slices.Clone(cmp.Head), cmp.Base...)
+	slices.Sort(tests)
+	return tests, true
+}
+
+// restrictHead narrows a head/base comparison to the head's real failing tests.
+func restrictHead(cmp GoTestComparison, real []string) GoTestComparison {
+	out := GoTestComparison{Head: real, Base: cmp.Base, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
+	for _, h := range real {
+		if slices.Contains(cmp.Base, h) {
+			out.Shared = append(out.Shared, h)
+		} else {
+			out.HeadOnly = append(out.HeadOnly, h)
+		}
+	}
+	for _, b := range cmp.Base {
+		if !slices.Contains(real, b) {
+			out.BaseOnly = append(out.BaseOnly, b)
+		}
+	}
+	return out
+}
+
+func triageCmdsAt(g Result, idx []int) []string {
+	out := make([]string, len(idx))
+	for k, i := range idx {
+		out[k] = g.Commands[i].Cmd
+	}
+	return out
+}
