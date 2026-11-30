@@ -1457,7 +1457,7 @@ also only when something was killed:
   example `<task> merge check:` or `<task> sync:`). The exception is a gate re-run inside a
   re-publish started by the keeper or by `mill sync`: it records the event and writes the gate log,
   but prints no progress line.
-- The combined check's lines start `combined check: probe <n>` and do not name the goal. Its
+- The combined check's line starts `combined check: probe <n>:` and does not name the goal. Its
   event names the goal, or has the task id `combined` when there is no goal.
 - The planner logs `planner: killed <k> leftover process(es) started by the planner: <names>` and
   records no event.
