@@ -1105,20 +1105,19 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 	po := k.claims().PublishOptions(id)
 	po.Out = nil // the pass logs the publish itself
 	po.SkipGate = skipGate
-	var pr publish.Result
-	var err error
-	publishIt := func() { pr, err = publish.Publish(ctx, po) }
+	var step func(func())
 	if k.step != nil {
-		k.step.Serialize(publishIt)
-	} else {
-		publishIt()
+		step = k.step.Serialize
 	}
-	if parent, ok := publish.ParentRefusal(err); ok {
+	r := publish.Republish(ctx, po, step)
+	pr, err := r.Result, r.Err
+	if r.Outcome == publish.WaitingForParent {
+		parent := r.Parent
 		k.res.NeedsRepublish = append(k.res.NeedsRepublish, syncer.NeedsRepublish{TaskID: id, After: parent, Reason: err.Error()})
 		k.claims().Logf("%s: not re-published yet: %v", id, err)
 		return nil
 	}
-	if err != nil {
+	if r.Outcome != publish.Published {
 		return k.claims().Block(ctx, id, fmt.Sprintf("keeper: re-publishing failed: %v", err))
 	}
 	k.res.Republished = append(k.res.Republished, syncer.Republished{TaskID: id, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent})
