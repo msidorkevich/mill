@@ -232,7 +232,7 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 	// Gate green at the current head.
 	gateCmds := nonEmpty(append([]string{cfg.CheckCmd}, t.Checks...))
 	if br.GateSHA != br.HeadSHA && !o.SkipGate {
-		g, err := rerunGate(ctx, o, t, br, gateCmds, "publish")
+		g, err := GateAtHead(ctx, o, t, br, "publish")
 		if err != nil {
 			return res, err
 		}
@@ -553,132 +553,22 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 // GateAtHead re-runs the task's gate (check_cmd and its checks) at the branch head in its
 // worktree and records a task-gate event. phase names the log directory (runs/<id>/<phase>) and
 // is recorded in the event. It does not change the branch row: the caller records gate_sha.
-func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (gate.Result, error) {
-	return rerunGate(ctx, o, t, br, nonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)), phase)
-}
-
-// FailedCommands lists the failing commands of a gate result, one per line.
-func FailedCommands(g gate.Result) string { return failedCmds(g) }
-
-// rerunGate runs check_cmd and the task's checks in the worktree, as the pipeline does. When
-// a gate with the same commands already passed on the worktree's HEAD tree, it is reused: no
-// command runs, the task-gate event is marked reused and "gate reused (tree <sha>)" is
-// printed. A pass is recorded for reuse; a failure never is. A gate that runs takes a gate
+//
+// When a gate with the same commands already passed on the worktree's HEAD tree, it is
+// reused: no command runs, the task-gate event is marked reused and "gate reused (tree <sha>)"
+// is printed. A pass is recorded for reuse; a failure never is. A gate that runs takes a gate
 // slot (max_parallel_gates) first and frees it on every path.
-func rerunGate(ctx context.Context, o Options, t store.Task, br store.Branch, cmds []string, phase string) (_ gate.Result, err error) {
-	g, tree, ok, err := reuseGate(ctx, o, t, br, phase)
-	if err != nil || ok {
+func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (gate.Result, error) {
+	tree, err := headTree(ctx, br, t)
+	if err != nil {
+		return gate.Result{}, err
+	}
+	if g, ok, err := reuseGate(ctx, o, t, br, phase, tree); err != nil || ok {
 		return g, err
 	}
 	if err := gateActivity(o, "waiting for gate"); err != nil {
 		return gate.Result{}, err
 	}
-	release, err := gateSlot(ctx, o, t.ID)
-	if err != nil {
-		return gate.Result{}, err
-	}
-	defer func() {
-		if rerr := release(); rerr != nil {
-			err = errors.Join(err, rerr)
-		}
-	}()
-	if err := gateActivity(o, "gate"); err != nil {
-		return gate.Result{}, err
-	}
-	h := o.Host
-	if h == nil {
-		h = host.NewExec()
-	}
-	g = gate.Run(ctx, gate.Options{
-		Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: cmds, LogDir: filepath.Join(o.Paths.Runs, t.ID, phase),
-		Env:     host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
-		Timeout: o.Cfg.GateTimeout.Duration,
-		Nice:    o.Cfg.GateNice,
-		Label:   t.ID + " " + phase + " gate",
-	})
-	// The processes are already killed, so they are recorded even when the gate was
-	// interrupted.
-	recordGateLeftovers(context.WithoutCancel(ctx), o, t.ID, phase, g)
-	if ctx.Err() != nil {
-		return g, fmt.Errorf("gate re-run interrupted: %w", ctx.Err())
-	}
-	if err := recordGate(ctx, o, t, br, g, phase, map[string]any{"tree": tree}); err != nil {
-		return g, err
-	}
-	if g.Passed {
-		res, err := json.Marshal(g)
-		if err != nil {
-			return g, fmt.Errorf("encode the gate result of %s: %w", t.ID, err)
-		}
-		if err := o.Store.RecordGatePass(ctx, tree, fp(o, t), t.ID, res); err != nil {
-			return g, err
-		}
-	}
-	return g, nil
-}
-
-// ReusedGateAtHead reuses a gate that already passed with the task's commands on the tree of
-// the worktree's HEAD, as rerunGate does, without running any command: ok is false when there
-// is none to reuse. A reuse records a task-gate event marked reused.
-func ReusedGateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (g gate.Result, ok bool, err error) {
-	g, _, ok, err = reuseGate(ctx, o, t, br, phase)
-	return g, ok, err
-}
-
-func fp(o Options, t store.Task) string { return store.GateFingerprint(o.Cfg.CheckCmd, t.Checks) }
-
-// reuseGate checks the worktree of br can be gated and returns its HEAD tree; ok reports that a
-// gate with the same commands already passed on that tree and was reused.
-func reuseGate(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (_ gate.Result, tree string, ok bool, err error) {
-	if br.Worktree == "" {
-		return gate.Result{}, "", false, fmt.Errorf("task %s has no worktree to re-run the gate in", t.ID)
-	}
-	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
-		return gate.Result{}, "", false, fmt.Errorf("%s is not a worktree on %s, so the gate cannot be re-run at the head", br.Worktree, br.Name)
-	}
-	if dirty, err := gitx.HasChanges(ctx, br.Worktree); err != nil {
-		return gate.Result{}, "", false, err
-	} else if dirty {
-		return gate.Result{}, "", false, fmt.Errorf("worktree %s has uncommitted changes; commit or discard them before publishing", br.Worktree)
-	}
-	// The same tree gated with the same commands already passed: reuse it. A reuse runs no
-	// command, so it takes no gate slot.
-	tree, err = gitx.HeadTree(ctx, br.Worktree)
-	if err != nil {
-		return gate.Result{}, "", false, err
-	}
-	prev, ok, err := o.Store.PassedGate(ctx, tree, fp(o, t))
-	if err != nil || !ok {
-		return gate.Result{}, tree, false, err
-	}
-	var g gate.Result
-	if err := json.Unmarshal(prev.Result, &g); err != nil {
-		return gate.Result{}, tree, false, fmt.Errorf("the stored gate result of tree %s is unreadable: %w", tree, err)
-	}
-	if !g.Passed {
-		return gate.Result{}, tree, false, fmt.Errorf("the stored gate result of tree %s is not a pass", tree)
-	}
-	if err := recordGate(ctx, o, t, br, g, phase, map[string]any{"reused": true, "tree": tree, "reused_from": prev.TaskID}); err != nil {
-		return g, tree, false, err
-	}
-	if o.Out != nil {
-		fmt.Fprintf(o.Out, "%s: gate reused (tree %s)\n", t.ID, tree)
-	}
-	return g, tree, true, nil
-}
-
-// gateActivity tells o.GateActivity, if set, that the gate is at step.
-func gateActivity(o Options, step string) error {
-	if o.GateActivity == nil {
-		return nil
-	}
-	return o.GateActivity(step)
-}
-
-// gateSlot takes one of the max_parallel_gates gate slots for task id. While every slot is
-// held the task is in phase PhaseGateWait; it gets its phase back once a slot is taken or the
-// wait ends. Call the returned release once the gate is done.
-func gateSlot(ctx context.Context, o Options, id string) (func() error, error) {
 	max := o.MaxParallelGates
 	if max < 1 {
 		max = o.Cfg.MaxParallelGates
@@ -690,35 +580,154 @@ func gateSlot(ctx context.Context, o Options, id string) (func() error, error) {
 	if poll <= 0 {
 		poll = DefaultGateSlotPoll
 	}
+	h := o.Host
+	if h == nil {
+		h = host.NewExec()
+	}
+	// While every slot is held the task is in phase PhaseGateWait; it gets its phase back
+	// once a slot is taken or the wait ends.
 	var (
-		cur     store.Task
-		waited  bool
-		waitErr error
+		cur      store.Task
+		waited   bool
+		waitErr  error
+		acquired bool
 	)
-	release, err := o.Store.AcquireGateSlot(ctx, store.GateHolder{TaskID: id, PID: os.Getpid()}, max, poll, func() {
-		if cur, waitErr = o.Store.GetTask(ctx, id); waitErr != nil {
-			return
+	phaseBack := func() error {
+		if !waited {
+			return nil
 		}
-		if waitErr = o.Store.SetTaskStatus(ctx, id, cur.Status, store.PhaseGateWait, cur.Reason); waitErr != nil {
-			return
+		waited = false
+		if err := o.Store.SetTaskStatus(context.WithoutCancel(ctx), t.ID, cur.Status, cur.Phase, cur.Reason); err != nil {
+			return fmt.Errorf("give %s its phase back after waiting for a gate slot: %w", t.ID, err)
 		}
-		waited = true
-		if o.Out != nil {
-			fmt.Fprintf(o.Out, "%s: waiting for a free gate slot (max_parallel_gates = %d)\n", id, max)
-		}
+		return nil
+	}
+	out, err := gate.Check(ctx, gate.Request{
+		Options: gate.Options{
+			Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: nonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
+			LogDir:  filepath.Join(o.Paths.Runs, t.ID, phase),
+			Env:     host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
+			Timeout: o.Cfg.GateTimeout.Duration,
+			Nice:    o.Cfg.GateNice,
+			Label:   t.ID + " " + phase + " gate",
+		},
+		Reuse: gateReuse(ctx, o, t, br, phase, tree),
+		Slot: &gate.Slot{
+			Store: o.Store, Holder: store.GateHolder{TaskID: t.ID, PID: os.Getpid()}, Max: max, Poll: poll,
+			OnWait: func() {
+				if cur, waitErr = o.Store.GetTask(ctx, t.ID); waitErr != nil {
+					return
+				}
+				if waitErr = o.Store.SetTaskStatus(ctx, t.ID, cur.Status, store.PhaseGateWait, cur.Reason); waitErr != nil {
+					return
+				}
+				waited = true
+				if o.Out != nil {
+					fmt.Fprintf(o.Out, "%s: waiting for a free gate slot (max_parallel_gates = %d)\n", t.ID, max)
+				}
+			},
+		},
+		OnAcquired: func() error {
+			acquired = true
+			if err := errors.Join(waitErr, phaseBack()); err != nil {
+				return err
+			}
+			return gateActivity(o, "gate")
+		},
+		// The processes are already killed, so they are recorded even when the gate was
+		// interrupted.
+		Leftovers: leftovers{o: o, id: t.ID, phase: phase},
+		Record: func(ctx context.Context, g gate.Result) error {
+			if ctx.Err() != nil {
+				return fmt.Errorf("gate re-run interrupted: %w", ctx.Err())
+			}
+			return recordGate(ctx, o, t, br, g, phase, map[string]any{"tree": tree})
+		},
+		RecordPass: true,
 	})
-	if waited {
-		if perr := o.Store.SetTaskStatus(context.WithoutCancel(ctx), id, cur.Status, cur.Phase, cur.Reason); perr != nil {
-			waitErr = fmt.Errorf("give %s its phase back after waiting for a gate slot: %w", id, perr)
-		}
+	if !acquired && err != nil {
+		// The wait ended without a slot (interrupted, or a failed acquire): give the phase
+		// back here.
+		err = errors.Join(err, waitErr, phaseBack())
+	}
+	return out.Result, err
+}
+
+// FailedCommands lists the failing commands of a gate result, one per line.
+func FailedCommands(g gate.Result) string { return failedCmds(g) }
+
+// ReusedGateAtHead reuses a gate that already passed with the task's commands on the tree of
+// the worktree's HEAD, as GateAtHead does, without running any command: ok is false when there
+// is none to reuse. A reuse records a task-gate event marked reused.
+func ReusedGateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (g gate.Result, ok bool, err error) {
+	tree, err := headTree(ctx, br, t)
+	if err != nil {
+		return gate.Result{}, false, err
+	}
+	return reuseGate(ctx, o, t, br, phase, tree)
+}
+
+func fp(o Options, t store.Task) string { return store.GateFingerprint(o.Cfg.CheckCmd, t.Checks) }
+
+// headTree checks the worktree of br can be gated and returns its HEAD tree.
+func headTree(ctx context.Context, br store.Branch, t store.Task) (string, error) {
+	if br.Worktree == "" {
+		return "", fmt.Errorf("task %s has no worktree to re-run the gate in", t.ID)
+	}
+	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
+		return "", fmt.Errorf("%s is not a worktree on %s, so the gate cannot be re-run at the head", br.Worktree, br.Name)
+	}
+	if dirty, err := gitx.HasChanges(ctx, br.Worktree); err != nil {
+		return "", err
+	} else if dirty {
+		return "", fmt.Errorf("worktree %s has uncommitted changes; commit or discard them before publishing", br.Worktree)
+	}
+	return gitx.HeadTree(ctx, br.Worktree)
+}
+
+// errNoReuse stops a reuse-only gate.Check before it runs anything.
+var errNoReuse = errors.New("no gate to reuse")
+
+// reuseGate reuses a gate with the same commands that already passed on tree; ok is false
+// when there is none. A reuse runs no command, so it takes no gate slot and tells
+// GateActivity nothing.
+func reuseGate(ctx context.Context, o Options, t store.Task, br store.Branch, phase, tree string) (gate.Result, bool, error) {
+	out, err := gate.Check(ctx, gate.Request{
+		Reuse:      gateReuse(ctx, o, t, br, phase, tree),
+		OnAcquired: func() error { return errNoReuse },
+	})
+	if errors.Is(err, errNoReuse) {
+		return gate.Result{}, false, nil
 	}
 	if err != nil {
-		return nil, errors.Join(err, waitErr)
+		return out.Result, false, err
 	}
-	if waitErr != nil {
-		return nil, errors.Join(waitErr, release())
+	return out.Result, out.Reused, nil
+}
+
+// gateReuse is the reuse step of a gate at the head of br: a hit records the task-gate event
+// marked reused and prints "gate reused (tree <sha>)".
+func gateReuse(ctx context.Context, o Options, t store.Task, br store.Branch, phase, tree string) *gate.Reuse {
+	return &gate.Reuse{
+		Store: o.Store, Tree: tree, Fingerprint: fp(o, t),
+		OnReuse: func(ctx context.Context, g gate.Result, reusedFrom string) error {
+			if err := recordGate(ctx, o, t, br, g, phase, map[string]any{"reused": true, "tree": tree, "reused_from": reusedFrom}); err != nil {
+				return err
+			}
+			if o.Out != nil {
+				fmt.Fprintf(o.Out, "%s: gate reused (tree %s)\n", t.ID, tree)
+			}
+			return nil
+		},
 	}
-	return release, nil
+}
+
+// gateActivity tells o.GateActivity, if set, that the gate is at step.
+func gateActivity(o Options, step string) error {
+	if o.GateActivity == nil {
+		return nil
+	}
+	return o.GateActivity(step)
 }
 
 // recordGate appends the task-gate event of a gate at the branch head, with extra fields.
@@ -735,12 +744,17 @@ func recordGate(ctx context.Context, o Options, t store.Task, br store.Branch, g
 	return err
 }
 
-// recordGateLeftovers logs and records the processes the gate's commands left running, which
-// the gate killed. A failure to record is a warning and leaves the gate's outcome alone.
-func recordGateLeftovers(ctx context.Context, o Options, id, phase string, g gate.Result) {
+// leftovers logs and records the processes the gate's commands left running, which the gate
+// killed. A failure to record is a warning and leaves the gate's outcome alone.
+type leftovers struct {
+	o         Options
+	id, phase string
+}
+
+func (l leftovers) RecordLeftovers(ctx context.Context, _ string, g gate.Result) error {
 	logf := func(format string, a ...any) {
-		if o.Out != nil {
-			fmt.Fprintf(o.Out, "%s %s: "+format+"\n", append([]any{id, phase}, a...)...)
+		if l.o.Out != nil {
+			fmt.Fprintf(l.o.Out, "%s %s: "+format+"\n", append([]any{l.id, l.phase}, a...)...)
 		}
 	}
 	for _, c := range g.Commands {
@@ -748,11 +762,12 @@ func recordGateLeftovers(ctx context.Context, o Options, id, phase string, g gat
 			continue
 		}
 		logf("killed %d leftover process(es) started by the gate: %s", len(c.Leftover), strings.Join(c.Leftover, ", "))
-		data := map[string]any{"role": "gate", "phase": phase, "cmd": c.Cmd, "commands": c.Leftover}
-		if _, err := o.Store.AppendEvent(ctx, "leftover_killed", "", id, data); err != nil {
+		data := map[string]any{"role": "gate", "phase": l.phase, "cmd": c.Cmd, "commands": c.Leftover}
+		if _, err := l.o.Store.AppendEvent(ctx, "leftover_killed", "", l.id, data); err != nil {
 			logf("warning: could not record the killed leftover processes: %v", err)
 		}
 	}
+	return nil
 }
 
 func failedCmds(g gate.Result) string {
