@@ -1464,3 +1464,7 @@ also only when something was killed:
 
 On macOS mill reads each process's environment with `ps -E`; on Linux it reads
 `/proc/<pid>/environ`. A process whose environment cannot be read is left alone.
+
+## License
+
+mill is released under the [MIT License](LICENSE).
