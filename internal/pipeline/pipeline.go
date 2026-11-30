@@ -771,14 +771,6 @@ func (p *Pipeline) GateSlot(h store.GateHolder, onWait func()) *gate.Slot {
 	return &gate.Slot{Store: p.Store, Holder: h, Max: p.maxParallelGates(), Poll: p.gateSlotPoll(), OnWait: onWait}
 }
 
-// AcquireGateSlot takes one of the max_parallel_gates gate slots for h, waiting while every
-// slot is held; onWait (if not nil) is called once when it has to wait. Call the returned
-// release once the gate is done, on every path.
-func (p *Pipeline) AcquireGateSlot(ctx context.Context, h store.GateHolder, onWait func()) (release func() error, err error) {
-	s := p.GateSlot(h, onWait)
-	return p.Store.AcquireGateSlot(ctx, s.Holder, s.Max, s.Poll, s.OnWait)
-}
-
 // gateRun is the outcome of a task's gate, with its triage when it failed.
 type gateRun struct {
 	gate    gate.Result
