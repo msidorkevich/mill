@@ -130,6 +130,8 @@ mill runs check_cmd (~make check~) in the gate after you finish and returns its 
 - Do not run git commands that change history or the index (commit, add, rm, reset, checkout, restore --staged, rebase, merge, cherry-pick, stash): mill stages the files and continues.
 - Wait only on processes you started yourself (your own background jobs). Never wait on, poll or kill machine-wide process patterns (pgrep, pkill, ps | grep): other agents share this machine.
 - Write scratch files under $TMPDIR, never in this directory.
+- Reproduce timing problems only with GOMAXPROCS, -race and -count; never start background CPU load (yes, stress tools, busy loops).
+- Stop every background process you started before you finish.
 - When you are done, give your final answer as the structured output: summary, resolved (the files you resolved).
 `
 

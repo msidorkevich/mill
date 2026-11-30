@@ -1,11 +1,14 @@
 package runner
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -63,6 +66,160 @@ func ocvProbes(t *testing.T, f ocvFake) int {
 		t.Fatal(err)
 	}
 	return strings.Count(string(b), "probe\n")
+}
+
+// ocvGated is a fake opencode whose --version records a probe, then blocks until the release
+// file exists; it then fails if the fail file exists and prints 2.4.1 otherwise.
+type ocvGated struct {
+	bin, probes, release, fail string
+}
+
+// ocvWriteGatedFake writes an ocvGated fake in a fresh temporary directory.
+func ocvWriteGatedFake(t *testing.T) ocvGated {
+	t.Helper()
+	dir := t.TempDir()
+	g := ocvGated{
+		bin:     filepath.Join(dir, "opencode"),
+		probes:  filepath.Join(dir, "probes"),
+		release: filepath.Join(dir, "release"),
+		fail:    filepath.Join(dir, "fail"),
+	}
+	script := "#!/bin/sh\n" +
+		`[ "$1" = --version ] || exit 2` + "\n" +
+		"echo probe >> " + testenv.Quote(g.probes) + "\n" +
+		testenv.WaitForFileScript(dir, "release") + "\n" +
+		"if [ -e " + testenv.Quote(g.fail) + " ]; then echo broken >&2; exit 3; fi\n" +
+		"echo 2.4.1\n"
+	testenv.WriteExecutable(t, g.bin, []byte(script))
+	return g
+}
+
+// ocvTouch creates an empty file at path.
+func ocvTouch(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ocvWaitProbes polls every millisecond until the probes file records n probes.
+func ocvWaitProbes(t *testing.T, probes string, n int) {
+	t.Helper()
+	f := ocvFake{probes: probes}
+	deadline := time.Now().Add(30 * time.Second)
+	for ocvProbes(t, f) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s recorded %d probes after 30s, want %d", probes, ocvProbes(t, f), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// ocvResult is the outcome of one version call.
+type ocvResult struct {
+	series string
+	err    error
+}
+
+// ocvVersionAsync calls version for bin in a goroutine and delivers its outcome.
+func ocvVersionAsync(ctx context.Context, bin string) <-chan ocvResult {
+	ch := make(chan ocvResult, 1)
+	go func() {
+		s, err := newTestOpencode(bin).version(ctx, nil)
+		ch <- ocvResult{s, err}
+	}()
+	return ch
+}
+
+// ocvAwait returns the outcome on ch, failing the test after 30s.
+func ocvAwait(t *testing.T, ch <-chan ocvResult) ocvResult {
+	t.Helper()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(30 * time.Second):
+		t.Fatal("version call did not return within 30s")
+		return ocvResult{}
+	}
+}
+
+func TestOpencodeVersionOtherBinCompletesWhileOneProbeBlocks(t *testing.T) {
+	t.Parallel()
+	g := ocvWriteGatedFake(t)
+	blocked := ocvVersionAsync(context.Background(), g.bin)
+	ocvWaitProbes(t, g.probes, 1)
+
+	other := ocvWriteFake(t, "1.19.2")
+	r := ocvAwait(t, ocvVersionAsync(context.Background(), other.bin))
+	if r.err != nil || r.series != "1.19" {
+		t.Fatalf("version of the other bin = %q, %v; want 1.19", r.series, r.err)
+	}
+	select {
+	case r := <-blocked:
+		t.Fatalf("the gated probe returned %q, %v before its release", r.series, r.err)
+	default:
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if r := ocvAwait(t, ocvVersionAsync(ctx, g.bin)); !errors.Is(r.err, context.Canceled) {
+		t.Fatalf("waiter with a cancelled context = %q, %v; want context.Canceled", r.series, r.err)
+	}
+
+	ocvTouch(t, g.release)
+	if r := ocvAwait(t, blocked); r.err != nil || r.series != "2.4" {
+		t.Fatalf("gated version = %q, %v; want 2.4", r.series, r.err)
+	}
+}
+
+func TestOpencodeVersionConcurrentCallsProbeOnce(t *testing.T) {
+	t.Parallel()
+	g := ocvWriteGatedFake(t)
+	const n = 8
+	var chs []<-chan ocvResult
+	for i := 0; i < n; i++ {
+		chs = append(chs, ocvVersionAsync(context.Background(), g.bin))
+	}
+	ocvWaitProbes(t, g.probes, 1)
+	ocvTouch(t, g.release)
+	for i, ch := range chs {
+		if r := ocvAwait(t, ch); r.err != nil || r.series != "2.4" {
+			t.Fatalf("call %d = %q, %v; want 2.4", i+1, r.series, r.err)
+		}
+	}
+	if got := ocvProbes(t, ocvFake{probes: g.probes}); got != 1 {
+		t.Fatalf("--version ran %d times for %d concurrent calls, want 1", got, n)
+	}
+}
+
+func TestOpencodeVersionFailedProbeIsRetried(t *testing.T) {
+	t.Parallel()
+	g := ocvWriteGatedFake(t)
+	ocvTouch(t, g.fail)
+	const n = 8
+	var chs []<-chan ocvResult
+	for i := 0; i < n; i++ {
+		chs = append(chs, ocvVersionAsync(context.Background(), g.bin))
+	}
+	ocvWaitProbes(t, g.probes, 1)
+	ocvTouch(t, g.release)
+	want := "`" + g.bin + " --version` failed: exit status 3: broken; install opencode 1.19.x or 2.4.x or set runner.opencode.bin"
+	for i, ch := range chs {
+		if r := ocvAwait(t, ch); r.err == nil || r.err.Error() != want {
+			t.Fatalf("call %d = %q, %v; want the error %q", i+1, r.series, r.err, want)
+		}
+	}
+
+	before := ocvProbes(t, ocvFake{probes: g.probes})
+	if err := os.Remove(g.fail); err != nil {
+		t.Fatal(err)
+	}
+	if r := ocvAwait(t, ocvVersionAsync(context.Background(), g.bin)); r.err != nil || r.series != "2.4" {
+		t.Fatalf("version after the failure = %q, %v; want 2.4", r.series, r.err)
+	}
+	if got := ocvProbes(t, ocvFake{probes: g.probes}); got != before+1 {
+		t.Fatalf("--version ran %d times, want %d: the failure must not be cached", got, before+1)
+	}
 }
 
 func TestOpencode24RunsStandaloneArchived(t *testing.T) {
