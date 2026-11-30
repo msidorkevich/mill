@@ -210,8 +210,13 @@ func TestGenerateReturnsValidPlanFromFirstCall(t *testing.T) {
 	c := calls[0]
 	if c.Role != runner.RolePlanner || c.Dir != o.Root || string(c.Schema) != string(PlanSchema) ||
 		!slices.Equal(c.Tools, []string{"Read", "Glob", "Grep"}) || c.Model != "opus" ||
-		!slices.Equal(c.ProtectedPaths, o.ProtectedPaths) || !slices.Equal(c.Env, o.Env) || c.Budget != o.Budget || c.TmpDir != o.TmpDir {
+		!slices.Equal(c.ProtectedPaths, o.ProtectedPaths) || c.Budget != o.Budget || c.TmpDir != o.TmpDir {
 		t.Errorf("request = %+v", c)
+	}
+	n := len(o.Env)
+	if len(c.Env) != n+1 || !slices.Equal(c.Env[:n], o.Env) || !strings.HasPrefix(c.Env[n], "MILL_ATTEMPT=plan/") ||
+		c.Env[n] == "MILL_ATTEMPT=plan/" {
+		t.Errorf("request env = %q, want %q plus a MILL_ATTEMPT=plan/<random> entry", c.Env, o.Env)
 	}
 	if !strings.Contains(c.Prompt, "add a greeting") || !strings.Contains(c.Prompt, "go.mod") {
 		t.Errorf("prompt lacks goal or survey:\n%s", c.Prompt)

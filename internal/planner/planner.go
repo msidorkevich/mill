@@ -16,6 +16,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/runner"
 )
@@ -221,6 +222,17 @@ type Options struct {
 	TmpDir         string        // the planner agent's TMPDIR, outside the repository
 	Timeout        time.Duration // per agent call; 0 means no limit
 	Log            io.Writer     // progress messages, e.g. a retry; nil means os.Stderr
+	// ReapGrace and ReapPoll control how processes a run left behind are stopped; zero means
+	// host.ReapGrace and host.ReapPoll.
+	ReapGrace time.Duration
+	ReapPoll  time.Duration
+}
+
+func (o Options) logWriter() io.Writer {
+	if o.Log == nil {
+		return os.Stderr
+	}
+	return o.Log
 }
 
 // Result is what Generate produced.
@@ -287,11 +299,7 @@ func Generate(ctx context.Context, o Options) (Result, error) {
 		res.Usage = res.Usage.Add(usage)
 		var te *transientError
 		if errors.As(err, &te) {
-			logw := o.Log
-			if logw == nil {
-				logw = os.Stderr
-			}
-			fmt.Fprintf(logw, "planner: %s; retrying\n", te.msg)
+			fmt.Fprintf(o.logWriter(), "planner: %s; retrying\n", te.msg)
 			// The retry logs beside the failed run so that run's logs survive.
 			if logDir != "" {
 				logDir += "-retry"
@@ -342,10 +350,11 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	var mu sync.Mutex
 	var spent budget.Usage
 	var over string
+	marker := host.NewMarker("plan")
 	res, err := o.Runner.Run(rctx, runner.Request{
 		Role: runner.RolePlanner, Prompt: promptText, Dir: o.Root, Schema: PlanSchema,
 		Tools: append([]string(nil), Tools...), Model: o.Model, Budget: o.Budget, Count: o.Count,
-		Name: "planner", LogDir: logDir, ProtectedPaths: o.ProtectedPaths, Env: o.Env,
+		Name: "planner", LogDir: logDir, ProtectedPaths: o.ProtectedPaths, Env: host.WithMarker(o.Env, marker),
 		TmpDir: o.TmpDir,
 		OnUsage: func(d budget.Usage) {
 			mu.Lock()
@@ -357,10 +366,14 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 			}
 		},
 	})
+	// Read before reaping, which takes time that does not count against the call's timeout.
+	timedOut := o.Timeout > 0 && ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded)
+	// Whatever the outcome, nothing the planner started may outlive its run.
+	reapLeftovers(o, marker)
 	mu.Lock()
 	overReason := over
 	mu.Unlock()
-	if o.Timeout > 0 && ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded) && overReason == "" {
+	if timedOut && overReason == "" {
 		return nil, res.Usage, fmt.Errorf("the planner timed out after %s on call %d; raise runner.attempt_timeout in the mill config to give it more time", o.Timeout, call)
 	}
 	if err != nil {
@@ -388,6 +401,24 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 		}
 	}
 	return res.Output, res.Usage, nil
+}
+
+// reapLeftovers stops the processes still carrying marker and logs what it did.
+func reapLeftovers(o Options, marker string) {
+	grace, poll := o.ReapGrace, o.ReapPoll
+	if grace == 0 {
+		grace = host.ReapGrace
+	}
+	if poll == 0 {
+		poll = host.ReapPoll
+	}
+	killed, err := host.ReapMarked(marker, grace, poll)
+	switch {
+	case err != nil:
+		fmt.Fprintf(o.logWriter(), "planner: warning: could not check for leftover processes: %v; stop them by hand\n", err)
+	case len(killed) > 0:
+		fmt.Fprintf(o.logWriter(), "planner: killed %d leftover process(es) started by the planner: %s\n", len(killed), host.FormatLeftovers(killed))
+	}
 }
 
 func problemList(err error) []string {
