@@ -17,19 +17,20 @@ func DescendantGroups(rootPID int) ([]int, error) {
 	return descendantGroupsFrom("ps", rootPID)
 }
 
-// GroupProcesses lists the live processes of the current user in one of pgids that started
-// at or after since, never this process.
-func GroupProcesses(pgids []int, since time.Time) ([]Leftover, error) {
-	return groupProcessesFrom("ps", pgids, since)
+// ListGroupProcesses lists the live processes of the current user in one of pgids, with
+// their start times, never this process. It runs ps once.
+func ListGroupProcesses(pgids []int) ([]GroupProcess, error) {
+	return listGroupProcessesFrom("ps", pgids)
 }
 
 // lstartLayout is the layout of ps's lstart column in the C locale.
 const lstartLayout = "Mon Jan 2 15:04:05 2006"
 
-// groupProcessesFrom is GroupProcesses with the ps binary injected. One ps call lists the
-// group, owner, state, start time and name of every process.
-func groupProcessesFrom(ps string, pgids []int, since time.Time) ([]Leftover, error) {
-	ls := []Leftover{}
+// listGroupProcessesFrom is ListGroupProcesses with the ps binary injected. One ps call
+// lists the group, owner, state, start time and name of every process. Start times are
+// truncated to the second.
+func listGroupProcessesFrom(ps string, pgids []int) ([]GroupProcess, error) {
+	ls := []GroupProcess{}
 	if len(pgids) == 0 {
 		return ls, nil
 	}
@@ -65,15 +66,12 @@ func groupProcessesFrom(ps string, pgids []int, since time.Time) ([]Leftover, er
 		if err != nil {
 			return nil, fmt.Errorf("list processes of process groups with ps -A: read the start time of process %d: %w", pid, err)
 		}
-		if start.Before(since) {
-			continue
-		}
 		comm := strings.TrimSpace(line)
 		for _, field := range f[:9] {
 			comm = strings.TrimSpace(comm[strings.Index(comm, field)+len(field):])
 		}
-		ls = append(ls, Leftover{PID: pid, Command: filepath.Base(comm)})
+		ls = append(ls, GroupProcess{PID: pid, PGID: pgid, Start: start, Command: filepath.Base(comm)})
 	}
-	slices.SortFunc(ls, func(a, b Leftover) int { return a.PID - b.PID })
+	slices.SortFunc(ls, func(a, b GroupProcess) int { return a.PID - b.PID })
 	return ls, nil
 }

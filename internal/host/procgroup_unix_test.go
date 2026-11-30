@@ -303,3 +303,29 @@ func TestReapGroupsKillsAProcessThatIgnoresTermAfterGrace(t *testing.T) {
 		t.Fatalf("process ended by %v, want SIGKILL", sig)
 	}
 }
+
+func TestGroupsWithinWindowLeaveReusedGroupsAndLateProcessesAlone(t *testing.T) {
+	since := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	until := since.Add(30 * time.Minute)
+	procs := []GroupProcess{
+		// Group 100: its leader started in the window, one member after it.
+		{PID: 100, PGID: 100, Start: since.Add(time.Minute), Command: "agent"},
+		{PID: 101, PGID: 100, Start: since.Add(2 * time.Minute), Command: "go"},
+		{PID: 102, PGID: 100, Start: until.Add(time.Hour), Command: "late"},
+		// Group 200: its leader started after the window, so the id was reused; the
+		// member that started inside the window is left alone too.
+		{PID: 200, PGID: 200, Start: until.Add(time.Second), Command: "zsh"},
+		{PID: 201, PGID: 200, Start: since.Add(time.Minute), Command: "vim"},
+		// Group 300: its leader started before the window.
+		{PID: 300, PGID: 300, Start: since.Add(-time.Hour), Command: "zsh"},
+		{PID: 301, PGID: 300, Start: since.Add(time.Minute), Command: "make"},
+		// Group 400: its leader is gone; one member started before the window.
+		{PID: 401, PGID: 400, Start: since.Add(-time.Second), Command: "early"},
+		{PID: 402, PGID: 400, Start: until, Command: "sleep"},
+	}
+	got := withinWindow(procs, since, until)
+	want := []Leftover{{PID: 100, Command: "agent"}, {PID: 101, Command: "go"}, {PID: 402, Command: "sleep"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("withinWindow = %v, want %v", got, want)
+	}
+}

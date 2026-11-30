@@ -153,6 +153,85 @@ func (w *GroupWatch) Stop() []int {
 	return groups
 }
 
+// GroupProcess is a live process in one of the listed process groups.
+type GroupProcess struct {
+	PID     int
+	PGID    int
+	Start   time.Time // may read up to a second early: the source has whole seconds
+	Command string    // base name of the executable
+}
+
+// startedAtOrAfter reports whether p started at or after since, allowing for its start time
+// reading up to a second early.
+func (p GroupProcess) startedAtOrAfter(since time.Time) bool {
+	return p.Start.Add(time.Second).After(since)
+}
+
+// GroupProcesses lists the live processes of the current user in one of pgids that started
+// at or after since, never this process.
+func GroupProcesses(pgids []int, since time.Time) ([]Leftover, error) {
+	procs, err := ListGroupProcesses(pgids)
+	if err != nil {
+		return nil, err
+	}
+	ls := []Leftover{}
+	for _, p := range procs {
+		if p.startedAtOrAfter(since) {
+			ls = append(ls, Leftover{PID: p.PID, Command: p.Command})
+		}
+	}
+	return ls, nil
+}
+
+// GroupProcessesWithin lists the live processes of the current user in one of pgids that
+// started within [since, until], never this process. A group whose leader (pid == pgid) is
+// alive and started outside that window is skipped whole: its id was reused by a process
+// that has nothing to do with the one the group was recorded for.
+func GroupProcessesWithin(pgids []int, since, until time.Time) ([]Leftover, error) {
+	procs, err := ListGroupProcesses(pgids)
+	if err != nil {
+		return nil, err
+	}
+	return withinWindow(procs, since, until), nil
+}
+
+// withinWindow returns the processes of procs that started within [since, until], without
+// every member of a group whose leader is among procs and started outside it.
+func withinWindow(procs []GroupProcess, since, until time.Time) []Leftover {
+	in := func(p GroupProcess) bool { return p.startedAtOrAfter(since) && !p.Start.After(until) }
+	reused := map[int]bool{}
+	for _, p := range procs {
+		if p.PID == p.PGID && !in(p) {
+			reused[p.PGID] = true
+		}
+	}
+	ls := []Leftover{}
+	for _, p := range procs {
+		if !reused[p.PGID] && in(p) {
+			ls = append(ls, Leftover{PID: p.PID, Command: p.Command})
+		}
+	}
+	return ls
+}
+
+// ReapGroupsWithin is ReapGroups for processes that started within [since, until], as
+// GroupProcessesWithin finds them: crash recovery's reap, which may run long after the
+// groups were recorded, when their ids may have been reused.
+func ReapGroupsWithin(pgids []int, since, until time.Time, grace, poll time.Duration) ([]Leftover, error) {
+	list := func() ([]Leftover, error) { return GroupProcessesWithin(pgids, since, until) }
+	found, err := list()
+	if err != nil {
+		return nil, fmt.Errorf("reap leftover process groups: %w", err)
+	}
+	for i := range found {
+		found[i].Found = "group"
+	}
+	if errs := reapFound(found, list, grace, poll); errs != nil {
+		return found, fmt.Errorf("reap leftover processes of process groups %v: %w: stop them by hand with kill", pgids, errs)
+	}
+	return found, nil
+}
+
 // ReapGroups stops every live process of the current user in one of pgids that started at
 // or after since: each gets SIGTERM, the rest get SIGKILL once none is left or grace has
 // passed, checked every poll. It returns the processes found at the start, with Found

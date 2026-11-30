@@ -147,13 +147,15 @@ func TestRecoveryReapsProcessesMarkedWithADeadAttemptsMarker(t *testing.T) {
 			Role     string   `json:"role"`
 			PIDs     []int    `json:"pids"`
 			Commands []string `json:"commands"`
+			Found    []string `json:"found"`
 		}
 		if err := json.Unmarshal(e.Data, &data); err != nil {
 			t.Fatal(err)
 		}
 		if e.TaskID != "t1" || data.N != 2 || data.Role != "implementer" ||
-			!slices.Equal(data.PIDs, []int{pid}) || !slices.Equal(data.Commands, []string{"sleep"}) {
-			t.Fatalf("leftover_killed event = task %q %+v, want t1 n=2 implementer pids=[%d] commands=[sleep]", e.TaskID, data, pid)
+			!slices.Equal(data.PIDs, []int{pid}) || !slices.Equal(data.Commands, []string{"sleep"}) ||
+			!slices.Equal(data.Found, []string{"marker"}) {
+			t.Fatalf("leftover_killed event = task %q %+v, want t1 n=2 implementer pids=[%d] commands=[sleep] found=[marker]", e.TaskID, data, pid)
 		}
 		recorded++
 	}
