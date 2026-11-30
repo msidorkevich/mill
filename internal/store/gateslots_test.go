@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -264,6 +265,76 @@ func TestGateSlotConcurrentAcquirersNeverExceedMax(t *testing.T) {
 	wg.Wait()
 	close(errs)
 	for err := range errs {
+		t.Errorf("acquirer: %v", err)
+	}
+	if p := peak.Load(); p > max {
+		t.Fatalf("peak gates in progress = %d, want <= %d", p, max)
+	}
+	if n := gateSlotCount(t, stores[0]); n != 0 {
+		t.Fatalf("gate slots after all released = %d, want 0", n)
+	}
+}
+
+func TestGateSlotManyAcquirersOnSeparateStoresNeverHitBusy(t *testing.T) {
+	const (
+		max       = 2
+		acquirers = 16
+		rounds    = 10
+		// slowCheck stands in for a slow ps call. It is spent inside the liveness
+		// check and is never used to wait for state.
+		slowCheck = 5 * time.Millisecond
+	)
+	path := gateSlotPath(t)
+	stores := make([]*Store, acquirers)
+	for i := range stores {
+		s, err := Open(context.Background(), path, Options{
+			Now: func() time.Time { return fixed },
+			ClaimAlive: func(TaskClaim) (bool, error) {
+				time.Sleep(slowCheck)
+				return true, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { s.Close() })
+		stores[i] = s
+	}
+	var inGate, peak atomic.Int32
+	var wg sync.WaitGroup
+	errs := make(chan error, acquirers*rounds)
+	for i := range acquirers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range rounds {
+				release, err := stores[i].AcquireGateSlot(context.Background(), gateSlotHolder(i), max, gateSlotPoll, nil)
+				if err != nil {
+					errs <- err
+					return
+				}
+				n := inGate.Add(1)
+				for {
+					p := peak.Load()
+					if n <= p || peak.CompareAndSwap(p, n) {
+						break
+					}
+				}
+				inGate.Add(-1)
+				if err := release(); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if strings.Contains(err.Error(), "SQLITE_BUSY") {
+			t.Errorf("acquirer hit SQLITE_BUSY: %v", err)
+			continue
+		}
 		t.Errorf("acquirer: %v", err)
 	}
 	if p := peak.Load(); p > max {

@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -187,4 +189,86 @@ func TestGateReuseFailedGateIsNotReused(t *testing.T) {
 	if _, ok, err := o.Store.PassedGate(ctx, tree, store.GateFingerprint(o.Cfg.CheckCmd, tk.Checks)); err != nil || ok {
 		t.Fatalf("PassedGate after a failure = %v, %v; want a miss", ok, err)
 	}
+}
+
+func TestGateWaitingForASlotGivesThePhaseBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o, tk, br, counter, out := gateReuseFixture(t)
+	if err := o.Store.SetTaskStatus(ctx, "t1", tk.Status, "review", tk.Reason); err != nil {
+		t.Fatal(err)
+	}
+	release, err := o.Store.AcquireGateSlot(ctx, store.GateHolder{TaskID: "other", PID: os.Getpid()}, 1, time.Millisecond, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.MaxParallelGates, o.GateSlotPoll = 1, time.Millisecond
+	var mu sync.Mutex
+	var steps []string
+	o.GateActivity = func(step string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, step)
+		return nil
+	}
+	o.Out = &lockedBuffer{b: out}
+	type res struct {
+		passed bool
+		err    error
+	}
+	done := make(chan res, 1)
+	go func() {
+		g, err := GateAtHead(ctx, o, tk, br, "sync")
+		done <- res{g.Passed, err}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		cur, err := o.Store.GetTask(ctx, "t1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur.Phase == store.PhaseGateWait {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("task never waited for a gate slot; phase %q", cur.Phase)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil || !r.passed {
+		t.Fatalf("gate = passed %v, %v", r.passed, r.err)
+	}
+	if n := gateReuseRuns(t, counter); n != 1 {
+		t.Fatalf("gate ran %d times, want 1", n)
+	}
+	cur, err := o.Store.GetTask(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Phase != "review" {
+		t.Fatalf("phase after the gate = %q, want it back to %q", cur.Phase, "review")
+	}
+	if want := "t1: waiting for a free gate slot (max_parallel_gates = 1)\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("output %q lacks %q", out, want)
+	}
+	if got := strings.Join(steps, ","); got != "waiting for gate,gate" {
+		t.Fatalf("gate activity = %q, want %q", got, "waiting for gate,gate")
+	}
+}
+
+// lockedBuffer serialises writes to b, which a gate in another goroutine makes.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  *bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
 }
