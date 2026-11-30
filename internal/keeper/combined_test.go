@@ -560,6 +560,10 @@ func TestCombinedClaimsEveryBranchWithCombinedCheckActivity(t *testing.T) {
 	t.Parallel()
 	l := newClaimActivityLatch(t)
 	e := combinedSetup(t, l.script(), []string{"a", "b"}, nil)
+	// The gate is held until the test releases it, so the timeout only guards against a hang.
+	// A short timeout would turn a slow machine into a red gate, because the gate's clock runs
+	// while the test is still reading the claims.
+	e.o.Cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
 	h := &nameHost{}
 	e.o.Host = h
 	type result struct {
