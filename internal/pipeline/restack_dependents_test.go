@@ -1,0 +1,398 @@
+package pipeline_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/pipeline"
+	"github.com/msidorkevich/mill/internal/plan"
+	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/taskspec"
+)
+
+type restackDepsEnv struct {
+	p    *pipeline.Pipeline
+	s    *store.Store
+	fake *runner.Fake
+	out  *mergeCheckBuf
+	root string
+	goal string
+}
+
+// restackDepsSetup creates a temporary repo, a goal whose tasks depend on each other per deps
+// (local ids, in plan order) and a pipeline on the fake runner playing scripts (by local id),
+// with a fixed clock and millisecond polls.
+func restackDepsSetup(t *testing.T, order []string, deps map[string][]string, scripts map[string]runner.Script) *restackDepsEnv {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gitx.Run(ctx, root, "init", "-q", "-b", "main"); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"README": "hi\n", ".gitignore": ".mill/runs/\n.mill/mill.db*\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := gitx.CommitAll(ctx, root, "initial"); err != nil {
+		t.Fatal(err)
+	}
+	paths := project.PathsAt(root)
+	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(ctx, paths.DB, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	pl := plan.Plan{Goal: "goal", Assumptions: []string{}}
+	for _, id := range order {
+		d := deps[id]
+		if d == nil {
+			d = []string{}
+		}
+		pl.Tasks = append(pl.Tasks, taskspec.Spec{ID: id, Title: id, Kind: "implement", Spec: "do " + id,
+			Acceptance: []string{"works"}, Checks: []string{}, Owns: []string{}, Size: "S", DependsOn: d})
+	}
+	g, err := s.CreateGoal(ctx, "goal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApproveGoal(ctx, g.ID, pl); err != nil {
+		t.Fatal(err)
+	}
+	tasks := map[string]runner.Script{}
+	for id, sc := range scripts {
+		tasks[store.TaskID(g.ID, id)] = sc
+	}
+	cfg := config.Default()
+	cfg.CheckCmd = "true"
+	cfg.GateCheckBase = false
+	cfg.OwnsPolicy = "off"
+	cfg.WorktreeRoot = t.TempDir()
+	cfg.GateTimeout = config.Duration{Duration: 2 * time.Minute}
+	cfg.Runner.Kind = "fake"
+	cfg.Runner.FakeScript = "unused"
+	cfg.Budget.Task = budget.Limits{}
+	fake := runner.NewFake(runner.FakeScript{Tasks: tasks})
+	out := &mergeCheckBuf{}
+	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	p := &pipeline.Pipeline{Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(),
+		Out: out, Now: func() time.Time { return clock }, GateSlotPoll: time.Millisecond, ReapPoll: time.Millisecond}
+	return &restackDepsEnv{p: p, s: s, fake: fake, out: out, root: root, goal: g.ID}
+}
+
+func (e *restackDepsEnv) id(short string) string { return store.TaskID(e.goal, short) }
+
+func (e *restackDepsEnv) run(t *testing.T, short string) pipeline.Outcome {
+	t.Helper()
+	out, err := e.p.Run(context.Background(), e.id(short))
+	if err != nil {
+		t.Fatalf("Run %s: %v\nlog:\n%s", short, err, e.out)
+	}
+	if out.Status != store.TaskVerified {
+		t.Fatalf("Run %s = %+v, want verified\nlog:\n%s", short, out, e.out)
+	}
+	return out
+}
+
+// sendBack records what `mill review changes` does to a verified task.
+func (e *restackDepsEnv) sendBack(t *testing.T, short string) {
+	t.Helper()
+	ctx := context.Background()
+	n, err := e.s.MaxAttemptN(ctx, e.id(short))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.RequestChanges(ctx, e.id(short), n, []prompt.Finding{{Source: "operator", Issue: "redo it"}}, "changes requested"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *restackDepsEnv) branch(t *testing.T, short string) store.Branch {
+	t.Helper()
+	br, err := e.s.GetBranch(context.Background(), e.id(short))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return br
+}
+
+// calls counts the fake runner's calls for task short in role.
+func (e *restackDepsEnv) calls(short string, role runner.Role) int {
+	n := 0
+	for _, c := range e.fake.Calls() {
+		if c.TaskID == e.id(short) && c.Role == role {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *restackDepsEnv) restackEvents(t *testing.T, short string) []map[string]string {
+	t.Helper()
+	evs, err := e.s.TaskEvents(context.Background(), e.id(short))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]string
+	for _, ev := range evs {
+		if ev.Kind != pipeline.RestackedDependentEvent {
+			continue
+		}
+		var d map[string]string
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+func (e *restackDepsEnv) ancestor(t *testing.T, a, b string) bool {
+	t.Helper()
+	in, err := gitx.IsAncestor(context.Background(), e.root, a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// show returns file at commit rev.
+func (e *restackDepsEnv) show(t *testing.T, rev, file string) string {
+	t.Helper()
+	out, err := gitx.Run(context.Background(), e.root, "show", rev+":"+file)
+	if err != nil {
+		t.Fatalf("git show %s:%s: %v", rev, file, err)
+	}
+	return out
+}
+
+func restackDepsTask(attempts ...map[string]string) runner.Script {
+	sc := runner.Script{}
+	for _, files := range attempts {
+		sc[runner.RoleImplementer] = append(sc[runner.RoleImplementer], mcImpl(files))
+		sc[runner.RoleVerifier] = append(sc[runner.RoleVerifier], mcPass())
+	}
+	return sc
+}
+
+func restackDepsAssertRestacked(t *testing.T, e *restackDepsEnv, short, parent, newHead string, own map[string]string) store.Branch {
+	t.Helper()
+	br := e.branch(t, short)
+	if !e.ancestor(t, newHead, br.HeadSHA) {
+		t.Fatalf("%s head %s does not contain %s's new head %s\nlog:\n%s", short, br.HeadSHA, parent, newHead, e.out)
+	}
+	head, err := gitx.RevParse(context.Background(), br.Worktree, "HEAD")
+	if err != nil || head != br.HeadSHA {
+		t.Fatalf("%s worktree HEAD = %s, %v; want the recorded head %s", short, head, err, br.HeadSHA)
+	}
+	for f, want := range own {
+		if got := e.show(t, br.HeadSHA, f); got != strings.TrimSuffix(want, "\n") && got != want {
+			t.Errorf("%s:%s = %q, want %q", short, f, got, want)
+		}
+	}
+	evs := e.restackEvents(t, short)
+	if len(evs) != 1 || evs[0]["new_head"] != br.HeadSHA || evs[0]["after_verified"] != e.id(parent) || evs[0]["new_start"] != br.StartSHA {
+		t.Errorf("%s restack events = %v, want one to %s", short, evs, br.HeadSHA)
+	}
+	if want := e.id(short) + " restacked onto " + e.id(parent); !strings.Contains(e.out.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, e.out)
+	}
+	if tk, err := e.s.GetTask(context.Background(), e.id(short)); err != nil || tk.Status != store.TaskVerified {
+		t.Errorf("%s = %+v, %v; want still verified", short, tk.Status, err)
+	}
+	return br
+}
+
+func TestRestackDepsMovesVerifiedChildAndFanInOntoSentBackParentsNewHead(t *testing.T) {
+	t.Parallel()
+	e := restackDepsSetup(t, []string{"a", "x", "b", "c", "f"},
+		map[string][]string{"b": {"a"}, "c": {"b"}, "f": {"x", "a"}},
+		map[string]runner.Script{
+			"a": restackDepsTask(map[string]string{"a.txt": "a1\n"}, map[string]string{"a.txt": "a2\n"}),
+			"x": restackDepsTask(map[string]string{"x.txt": "x\n"}),
+			"b": restackDepsTask(map[string]string{"b.txt": "b\n"}),
+			"c": restackDepsTask(map[string]string{"c.txt": "c\n"}),
+			"f": restackDepsTask(map[string]string{"f.txt": "f\n"}),
+		})
+	oldA := e.run(t, "a").HeadSHA
+	e.run(t, "x")
+	e.run(t, "b")
+	e.run(t, "c")
+	e.run(t, "f")
+	if !e.ancestor(t, oldA, e.branch(t, "b").HeadSHA) || !e.ancestor(t, oldA, e.branch(t, "f").HeadSHA) {
+		t.Fatalf("b and f are not based on a's head\nlog:\n%s", e.out)
+	}
+	before := len(e.fake.Calls())
+
+	e.sendBack(t, "a")
+	newA := e.run(t, "a").HeadSHA
+	if newA == oldA {
+		t.Fatalf("a's head did not move")
+	}
+
+	b := restackDepsAssertRestacked(t, e, "b", "a", newA, map[string]string{"b.txt": "b\n", "a.txt": "a2\n"})
+	if b.Base != pipeline.BranchName(e.id("a")) || b.BaseSHA != newA {
+		t.Errorf("b base = %s %s, want a's branch at %s", b.Base, b.BaseSHA, newA)
+	}
+	// c is stacked on b, so it follows b onto a's new head.
+	c := restackDepsAssertRestacked(t, e, "c", "a", newA, map[string]string{"c.txt": "c\n", "b.txt": "b\n"})
+	if c.BaseSHA != b.HeadSHA {
+		t.Errorf("c base = %s, want b's new head %s", c.BaseSHA, b.HeadSHA)
+	}
+	restackDepsAssertRestacked(t, e, "f", "a", newA, map[string]string{"f.txt": "f\n", "x.txt": "x\n", "a.txt": "a2\n"})
+
+	// Only a's two agents ran after the send-back: none of the dependents'.
+	if got := len(e.fake.Calls()) - before; got != 2 {
+		t.Errorf("%d agent calls after the send-back, want 2 (a's implementer and verifier)", got)
+	}
+	for _, d := range []string{"b", "c", "f"} {
+		if e.calls(d, runner.RoleImplementer) != 1 || e.calls(d, runner.RoleVerifier) != 1 || e.calls(d, runner.RoleResolver) != 0 {
+			t.Errorf("%s agent calls: implementer %d, verifier %d, resolver %d; want 1, 1, 0", d,
+				e.calls(d, runner.RoleImplementer), e.calls(d, runner.RoleVerifier), e.calls(d, runner.RoleResolver))
+		}
+	}
+	// c is restacked after b, its dependency.
+	log := e.out.String()
+	if bi, ci := strings.Index(log, e.id("b")+" restacked"), strings.Index(log, e.id("c")+" restacked"); bi < 0 || ci < bi {
+		t.Errorf("b must be restacked before c:\n%s", log)
+	}
+}
+
+func TestRestackDepsConflictingChildGoesToResolver(t *testing.T) {
+	t.Parallel()
+	b := restackDepsTask(map[string]string{"shared.txt": "b\n"})
+	b[runner.RoleResolver] = []runner.Step{{Output: json.RawMessage(`{"summary":"kept both","resolved":["shared.txt"]}`),
+		Files: map[string]string{"shared.txt": "a2 and b\n"}}}
+	e := restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
+		"a": restackDepsTask(map[string]string{"shared.txt": "a1\n"}, map[string]string{"shared.txt": "a2\n"}),
+		"b": b,
+	})
+	e.run(t, "a")
+	e.run(t, "b")
+	e.sendBack(t, "a")
+	newA := e.run(t, "a").HeadSHA
+
+	restackDepsAssertRestacked(t, e, "b", "a", newA, map[string]string{"shared.txt": "a2 and b\n"})
+	if e.calls("b", runner.RoleResolver) != 1 || e.calls("b", runner.RoleImplementer) != 1 || e.calls("b", runner.RoleVerifier) != 1 {
+		t.Errorf("b agent calls: resolver %d, implementer %d, verifier %d; want 1, 1, 1",
+			e.calls("b", runner.RoleResolver), e.calls("b", runner.RoleImplementer), e.calls("b", runner.RoleVerifier))
+	}
+	if evs := e.restackEvents(t, "b"); len(evs) != 1 || evs[0]["resolved_by"] != "agent" {
+		t.Errorf("b restack events = %v, want resolved_by agent", evs)
+	}
+}
+
+func TestRestackDepsUnresolvedConflictLeavesChildUntouched(t *testing.T) {
+	t.Parallel()
+	b := restackDepsTask(map[string]string{"shared.txt": "b\n"})
+	// The resolver answers but edits nothing: the conflict markers stay.
+	b[runner.RoleResolver] = []runner.Step{{Output: json.RawMessage(`{"summary":"gave up","resolved":[]}`)}}
+	e := restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
+		"a": restackDepsTask(map[string]string{"shared.txt": "a1\n"}, map[string]string{"shared.txt": "a2\n"}),
+		"b": b,
+	})
+	e.run(t, "a")
+	e.run(t, "b")
+	oldB := e.branch(t, "b")
+	e.sendBack(t, "a")
+	out := e.run(t, "a")
+
+	if out.Status != store.TaskVerified {
+		t.Errorf("a = %s, want verified despite b's failed restack", out.Status)
+	}
+	if e.calls("b", runner.RoleResolver) != 1 {
+		t.Errorf("b resolver calls = %d, want 1", e.calls("b", runner.RoleResolver))
+	}
+	if got := e.branch(t, "b"); got.HeadSHA != oldB.HeadSHA || got.StartSHA != oldB.StartSHA || got.BaseSHA != oldB.BaseSHA {
+		t.Errorf("b branch = %+v, want unchanged %+v", got, oldB)
+	}
+	head, err := gitx.RevParse(context.Background(), oldB.Worktree, "HEAD")
+	if err != nil || head != oldB.HeadSHA {
+		t.Errorf("b worktree HEAD = %s, %v; want %s", head, err, oldB.HeadSHA)
+	}
+	if dirty, err := gitx.HasChanges(context.Background(), oldB.Worktree); err != nil || dirty {
+		t.Errorf("b worktree dirty = %v, %v; want clean", dirty, err)
+	}
+	if evs := e.restackEvents(t, "b"); len(evs) != 0 {
+		t.Errorf("b restack events = %v, want none", evs)
+	}
+	if tk, _ := e.s.GetTask(context.Background(), e.id("b")); tk.Status != store.TaskVerified {
+		t.Errorf("b = %s, want still verified", tk.Status)
+	}
+	if want := e.id("b") + ": not restacked onto " + e.id("a") + " after it was verified again: "; !strings.Contains(e.out.String(), want) ||
+		!strings.Contains(e.out.String(), "conflict markers are left") {
+		t.Errorf("log lacks the reason %q:\n%s", want, e.out)
+	}
+}
+
+func TestRestackDepsLeavesUnverifiedChildAlone(t *testing.T) {
+	t.Parallel()
+	e := restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
+		"a": restackDepsTask(map[string]string{"a.txt": "a1\n"}, map[string]string{"a.txt": "a2\n"}),
+		"b": restackDepsTask(map[string]string{"b.txt": "b\n"}),
+	})
+	e.run(t, "a")
+	e.run(t, "b")
+	ctx := context.Background()
+	if err := e.s.SetTaskStatus(ctx, e.id("b"), store.TaskBlocked, "", "held by the operator"); err != nil {
+		t.Fatal(err)
+	}
+	oldB := e.branch(t, "b")
+	e.sendBack(t, "a")
+	e.run(t, "a")
+
+	if got := e.branch(t, "b"); got.HeadSHA != oldB.HeadSHA || got.StartSHA != oldB.StartSHA {
+		t.Errorf("b branch = %+v, want unchanged %+v", got, oldB)
+	}
+	if evs := e.restackEvents(t, "b"); len(evs) != 0 {
+		t.Errorf("b restack events = %v, want none", evs)
+	}
+	if strings.Contains(e.out.String(), e.id("b")+" restacked") {
+		t.Errorf("b was restacked:\n%s", e.out)
+	}
+}
+
+func TestRestackDepsIgnoresParentNeverSentBack(t *testing.T) {
+	t.Parallel()
+	e := restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
+		"a": restackDepsTask(map[string]string{"a.txt": "a1\n"}, map[string]string{"a.txt": "a2\n"}),
+		"b": restackDepsTask(map[string]string{"b.txt": "b\n"}),
+	})
+	e.run(t, "a")
+	e.run(t, "b")
+	oldB := e.branch(t, "b")
+	// A retry that is not `mill review changes`.
+	if err := e.s.SetTaskStatus(context.Background(), e.id("a"), store.TaskPending, "", "retry"); err != nil {
+		t.Fatal(err)
+	}
+	e.run(t, "a")
+
+	if got := e.branch(t, "b"); got.HeadSHA != oldB.HeadSHA {
+		t.Errorf("b head = %s, want unchanged %s", got.HeadSHA, oldB.HeadSHA)
+	}
+	if evs := e.restackEvents(t, "b"); len(evs) != 0 {
+		t.Errorf("b restack events = %v, want none", evs)
+	}
+}
