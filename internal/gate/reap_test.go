@@ -170,6 +170,27 @@ func TestGateReapsLeftoverProcessAndSparesOthers(t *testing.T) {
 	}
 }
 
+// grLineFor is the log line the gate writes for the named leftovers.
+func grLineFor(names []string) string {
+	return "mill: killed " + strconv.Itoa(len(names)) + " leftover process(es) started by the gate command: " +
+		strings.Join(names, ", ") + "\n"
+}
+
+// grLeftoverIsOurs reports whether the leftovers are the sleeper plus, at most, the commands
+// that testenv.WaitForFileScript's loop runs: `date` for its deadline and `sleep` for its poll.
+// The reaper can catch those while the loop is live, so only the sleeper must be present.
+func grLeftoverIsOurs(leftover []string) bool {
+	if !slices.Contains(leftover, "sleep") {
+		return false
+	}
+	for _, name := range leftover {
+		if name != "sleep" && name != "date" {
+			return false
+		}
+	}
+	return true
+}
+
 func TestGateReapsAfterEveryOutcome(t *testing.T) {
 	t.Parallel()
 	bin := grSleepBin(t)
@@ -209,7 +230,7 @@ func TestGateReapsAfterEveryOutcome(t *testing.T) {
 				t.Fatalf("command = %+v, want error %q", c, want)
 			}
 			grWaitGone(t, pid)
-			if !slices.Equal(c.Leftover, []string{"sleep"}) || !strings.HasSuffix(grLog(t, c), grLine) {
+			if !grLeftoverIsOurs(c.Leftover) || !strings.HasSuffix(grLog(t, c), grLineFor(c.Leftover)) {
 				t.Fatalf("leftover = %q, log = %q", c.Leftover, grLog(t, c))
 			}
 		})
