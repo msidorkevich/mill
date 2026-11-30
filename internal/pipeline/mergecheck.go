@@ -175,8 +175,10 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt, head str
 	g := gate.Run(ctx, gate.Options{
 		Host: p.Host, Fallback: host.NewExec(), Dir: wt, Cmds: []string{cmd}, LogDir: logDir,
 		Env: p.env(nil), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
-		Label: fmt.Sprintf("%s a%d merge check", t.ID, n),
+		Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
+		ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
 	})
+	p.logGateRunLeftovers(ctx, t.ID, "merge check", g)
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("merge check of %s interrupted: %w", t.ID, err)
 	}

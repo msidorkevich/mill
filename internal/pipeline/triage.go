@@ -55,6 +55,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 		ro.Cmds = cmdsAt(g, failed)
 		ro.LogDir = filepath.Join(opts.LogDir, "rerun")
 		rr := gate.Run(ctx, ro)
+		p.logGateRunLeftovers(ctx, t.ID, "triage rerun", rr)
 		if ctx.Err() != nil {
 			return tr, nil
 		}
@@ -83,6 +84,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 			ro.Cmds = cmdsAt(g, disjoint)
 			ro.LogDir = filepath.Join(opts.LogDir, "rerun2")
 			r3 := gate.Run(ctx, ro)
+			p.logGateRunLeftovers(ctx, t.ID, "triage rerun 2", r3)
 			if ctx.Err() != nil {
 				return tr, nil
 			}
@@ -264,6 +266,7 @@ func (p *Pipeline) runOnBase(ctx context.Context, t store.Task, startSHA string,
 	bo.Cmds = cmds
 	bo.LogDir = filepath.Join(opts.LogDir, "base")
 	res = gate.Run(ctx, bo)
+	p.logGateRunLeftovers(ctx, t.ID, "triage base", res)
 	if len(res.Commands) != len(cmds) {
 		return res, fmt.Errorf("ran %d of %d command(s) on the starting point: %s", len(res.Commands), len(cmds), res.Reason)
 	}
