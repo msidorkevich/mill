@@ -907,6 +907,11 @@ type AbandonedUsage struct {
 // processes are deleted. It records a task-recovered event
 // per task. Only call it while holding the run lock.
 func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]AbandonedUsage) (tasks int, attempts int, err error) {
+	// Judge claim liveness (ps) before the write transaction, never while holding its lock.
+	dead, err := s.deadClaims(ctx)
+	if err != nil {
+		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
@@ -977,7 +982,7 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		}
 	}
 	n := len(aids)
-	if err := s.deleteDeadClaimsTx(ctx, tx); err != nil {
+	if err := s.deleteDeadClaimsTx(ctx, tx, dead); err != nil {
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
