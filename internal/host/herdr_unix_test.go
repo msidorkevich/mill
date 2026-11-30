@@ -32,7 +32,8 @@ const (
 // in the background in its own process group (through the testenv pgrun helper) for
 // `pane run` (mirroring the pane to
 // pane.out and writing the wrapper's pid to wrapper.pid) and answers `tab close`. create
-// overrides the tab create behaviour with a shell snippet.
+// overrides the tab create behaviour with a shell snippet. Before the temp dirs are removed,
+// the test waits for every pane's wrapper and worker to exit (waitStartedGone).
 func fakeHerdr(t *testing.T, create string) (h *Herdr, log, dir string) {
 	t.Helper()
 	return fakeHerdrShell(t, create, `"$4"`)
@@ -44,6 +45,8 @@ func fakeHerdrShell(t *testing.T, create, shell string) (h *Herdr, log, dir stri
 	t.Helper()
 	dir = t.TempDir()
 	log = filepath.Join(dir, "herdr.log")
+	started := filepath.Join(dir, "started")
+	t.Cleanup(func() { waitStartedGone(t, started) })
 	if create == "" {
 		create = `echo '` + realTabCreate + `'`
 	}
@@ -53,7 +56,8 @@ func fakeHerdrShell(t *testing.T, create, shell string) (h *Herdr, log, dir stri
 		"case \"$1 $2\" in\n" +
 		"'tab create') " + create + " ;;\n" +
 		"'pane run') " + testenv.PgrunPrefix() + " " + shell + " \"$5\" > " + shQuote(filepath.Join(dir, "pane.out")) + " 2>&1 < /dev/null &\n" +
-		"  echo \"$!\" > " + shQuote(filepath.Join(dir, "wrapper.pid")) + " ;;\n" +
+		"  echo \"$!\" > " + shQuote(filepath.Join(dir, "wrapper.pid")) + "\n" +
+		"  echo \"$! $5\" >> " + shQuote(started) + " ;;\n" +
 		"'tab close') echo '" + realTabClose + "' ;;\n" +
 		"*) echo \"unexpected herdr call: $*\" >&2; exit 2 ;;\n" +
 		"esac\n"
@@ -446,7 +450,8 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 		"'tab create') echo '" + realTabCreate + "' ;;\n" +
 		"'pane run') p=\"${5%.sh}.pid\"\n" +
 		"  " + testenv.PgrunPrefix() + " sh " + shQuote(stuck) + " \"$p\" \"$5\" > /dev/null 2>&1 < /dev/null &\n" +
-		"  echo \"$!\" > " + shQuote(wpid) + " ;;\n" +
+		"  echo \"$!\" > " + shQuote(wpid) + "\n" +
+		"  echo \"$! $5\" >> " + shQuote(filepath.Join(fake, "started")) + " ;;\n" +
 		"'tab close') echo '" + realTabClose + "' ;;\n" +
 		"esac\n"
 	testenv.WriteExecutable(t, hh.Bin, []byte(script))
@@ -817,6 +822,8 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	if got := read(t, filepath.Join(dir, "out")); got != "hi\n" {
 		t.Fatalf("stdout = %q", got)
 	}
+	waitGone(t, h.wrapperPID)
+	waitGroupsGone(t, h.pid)
 	if term.closes != 1 {
 		t.Fatalf("window closed %d times, want once", term.closes)
 	}
@@ -840,5 +847,6 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	if ex.Code != -1 || !ex.Signaled {
 		t.Fatalf("exit = %+v, want code -1 signaled", ex)
 	}
-	waitGone(t, h.pid)
+	waitGone(t, h.wrapperPID)
+	waitGroupsGone(t, h.pid)
 }

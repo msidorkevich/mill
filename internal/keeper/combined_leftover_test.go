@@ -94,29 +94,30 @@ func cclEvents(t *testing.T, e *combinedEnv) ([]store.Event, []map[string]any) {
 	return evs, data
 }
 
-// cclAssert checks one log line and one event of probe 1 per run of check.
-func cclAssert(t *testing.T, e *combinedEnv, check, goalID, taskID string, runs int) {
+// cclAssert checks that probe 1 logged and recorded its leftover at least min times, and
+// that every leftover_killed event names goalID and taskID. A failed probe is re-run, and a
+// slow machine can fail a green one, so the tests never depend on the exact number of runs.
+func cclAssert(t *testing.T, e *combinedEnv, check, goalID, taskID string, min int) {
 	t.Helper()
 	line := "combined check: probe 1: killed 1 leftover process(es) started by the gate: sleep\n"
-	if n := strings.Count(e.out.String(), line); n != runs {
-		t.Fatalf("log has %q %d times, want %d:\n%s", line, n, runs, e.out)
+	if n := strings.Count(e.out.String(), line); n < min {
+		t.Fatalf("log has %q %d times, want at least %d:\n%s", line, n, min, e.out)
 	}
 	evs, data := cclEvents(t, e)
 	var first int
 	for i, ev := range evs {
 		d := data[i]
-		if d["probe"] != float64(1) {
-			continue
-		}
-		first++
 		cmds, _ := d["commands"].([]any)
 		if ev.GoalID != goalID || ev.TaskID != taskID || d["role"] != "gate" || d["phase"] != "combined check" ||
 			d["cmd"] != check || !slices.Equal(cmds, []any{"sleep"}) {
 			t.Fatalf("event goal = %q task = %q data = %v, want goal %q task %q", ev.GoalID, ev.TaskID, d, goalID, taskID)
 		}
+		if d["probe"] == float64(1) {
+			first++
+		}
 	}
-	if first != runs {
-		t.Fatalf("leftover_killed events of probe 1 = %d, want %d: %v", first, runs, data)
+	if first < min {
+		t.Fatalf("leftover_killed events of probe 1 = %d, want at least %d: %v", first, min, data)
 	}
 }
 
@@ -152,7 +153,13 @@ func TestCombinedLeftoverOfARerunIsLoggedAndRecorded(t *testing.T) {
 	if err != nil || res.Passed {
 		t.Fatalf("Combined = %+v, %v, want red\nlog:\n%s", res, err, e.out)
 	}
+	// The first run and the re-run each leave a process behind.
 	cclAssert(t, e, check, "", "combined", 2)
+	out := e.out.String()
+	rerun := strings.Index(out, "combined check: probe 1: re-running")
+	if rerun < 0 || !strings.Contains(out[rerun:], "combined check: probe 1: killed 1 leftover process(es) started by the gate: sleep\n") {
+		t.Fatalf("log lacks the re-run's leftover line:\n%s", out)
+	}
 }
 
 func TestCombinedLeftoverRecordingFailureIsAWarning(t *testing.T) {

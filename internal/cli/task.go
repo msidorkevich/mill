@@ -121,7 +121,7 @@ func runTaskRun(ctx context.Context, env Env, args []string) int {
 		return joinScheduler(ctx, env, paths, cfg, *hostFlag, s, spec, *retry, pid)
 	}
 
-	release, err := lockAndRecover(ctx, env, "task run", paths, s, cfg.Prices, cfg.Host.TmuxBin)
+	release, err := lockAndRecover(ctx, env, "task run", paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if err != nil {
 		// A scheduler may have started between the probe and taking the lock.
 		if pid, held, herr := runlock.Held(paths.RunLock); herr == nil && held {
@@ -248,7 +248,7 @@ func joinScheduler(ctx context.Context, env Env, paths project.Paths, cfg config
 		}
 		if !held {
 			// The scheduler stopped without finishing the task: run it here.
-			release, err := lockAndRecover(ctx, env, "task run", paths, s, cfg.Prices, cfg.Host.TmuxBin)
+			release, err := lockAndRecover(ctx, env, "task run", paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 			if err != nil {
 				if _, h, herr := runlock.Held(paths.RunLock); herr == nil && h {
 					continue // another scheduler took the lock first; it runs the task
@@ -321,7 +321,7 @@ func printJoinedOutcome(ctx context.Context, env Env, s *store.Store, t store.Ta
 
 // lockAndRecover takes the run lock and repairs what a killed run left behind. Call release
 // when the run ends.
-func lockAndRecover(ctx context.Context, env Env, name string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string) (release func(), err error) {
+func lockAndRecover(ctx context.Context, env Env, name string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), err error) {
 	lock, err := runlock.Acquire(paths.RunLock)
 	if err != nil {
 		return nil, err
@@ -331,7 +331,7 @@ func lockAndRecover(ctx context.Context, env Env, name string, paths project.Pat
 			fmt.Fprintf(env.Stderr, "mill %s: %v\n", name, err)
 		}
 	}
-	if err := killLeftoverWorkers(ctx, env.Stdout, s, hostWindows{runs: paths.Runs, lookPath: env.lookPath, tmuxBin: tmuxBin}); err != nil {
+	if err := killLeftoverWorkers(ctx, env.Stdout, s, hostWindows{runs: paths.Runs, lookPath: env.lookPath, tmuxBin: tmuxBin, attemptTimeout: attemptTimeout}); err != nil {
 		release()
 		return nil, err
 	}
@@ -1072,7 +1072,7 @@ func killLeftoverWorkers(ctx context.Context, out io.Writer, s *store.Store, win
 		return err
 	}
 	for _, a := range running {
-		if err := killLeftoverProcesses(ctx, out, s, a); err != nil {
+		if err := killLeftoverProcesses(ctx, out, s, a, windows.attemptTimeout); err != nil {
 			return err
 		}
 		if err := closeRecordedTabs(out, windows, a); err != nil {
@@ -1083,18 +1083,27 @@ func killLeftoverWorkers(ctx context.Context, out io.Writer, s *store.Store, win
 }
 
 // killLeftoverProcesses kills what is left of one running attempt's worker.
-func killLeftoverProcesses(ctx context.Context, out io.Writer, s *store.Store, a store.Attempt) error {
+// attemptTimeout bounds how long after its recorded since time the attempt can have started
+// processes when it has no ended_at; 0 leaves that unbounded.
+func killLeftoverProcesses(ctx context.Context, out io.Writer, s *store.Store, a store.Attempt, attemptTimeout time.Duration) error {
 	if err := killLeftoverGroup(ctx, out, s, a); err != nil {
 		return err
 	}
-	return reapMarkedLeftovers(ctx, out, s, a)
+	return reapMarkedLeftovers(ctx, out, s, a, attemptTimeout)
 }
 
 // reapMarkedLeftovers kills every process that still carries the attempt's marker in its
-// environment, then every process started since the recorded time in the process groups
-// recorded for the attempt: what the worker started and left behind, wherever it runs.
-// Attempts with neither a marker nor recorded groups are left to killLeftoverGroup alone.
-func reapMarkedLeftovers(ctx context.Context, out io.Writer, s *store.Store, a store.Attempt) error {
+// environment, then every process in the process groups recorded for the attempt that
+// started while the attempt could have started it: what the worker started and left behind,
+// wherever it runs. Attempts with neither a marker nor recorded groups are left to
+// killLeftoverGroup alone.
+//
+// Recovery can run hours after the crash, when a recorded group id may have been reused by
+// a shell or program the user started since, so "started at or after since" is not enough.
+// The window ends at the attempt's ended_at when one is recorded, else at since plus
+// attemptTimeout (unbounded when 0), plus the reap grace; a group whose leader is alive and
+// started outside the window is skipped whole.
+func reapMarkedLeftovers(ctx context.Context, out io.Writer, s *store.Store, a store.Attempt, attemptTimeout time.Duration) error {
 	groups, since, err := s.AttemptGroups(ctx, a.ID)
 	if err != nil {
 		return fmt.Errorf("check leftover processes started by %s attempt %d %s: %w; stop them by hand and retry", a.TaskID, a.N, a.Role, err)
@@ -1108,7 +1117,7 @@ func reapMarkedLeftovers(ctx context.Context, out io.Writer, s *store.Store, a s
 	}
 	var grouped []host.Leftover
 	if len(groups) > 0 {
-		grouped, err = host.ReapGroups(groups, since, host.ReapGrace, host.ReapPoll)
+		grouped, err = host.ReapGroupsWithin(groups, since, attemptWindowEnd(a, since, attemptTimeout), host.ReapGrace, host.ReapPoll)
 		if err != nil {
 			return fmt.Errorf("kill leftover processes in the process groups of %s attempt %d %s: %w; stop them by hand and retry", a.TaskID, a.N, a.Role, err)
 		}
@@ -1129,6 +1138,20 @@ func reapMarkedLeftovers(ctx context.Context, out io.Writer, s *store.Store, a s
 		return fmt.Errorf("record leftover processes killed for %s attempt %d %s: %w; check the database and retry", a.TaskID, a.N, a.Role, err)
 	}
 	return nil
+}
+
+// attemptWindowEnd returns the latest time a process the attempt started can have started:
+// its ended_at when recorded, else since plus attemptTimeout, plus the reap grace. With
+// neither ended_at nor a timeout it is unbounded (the far future).
+func attemptWindowEnd(a store.Attempt, since time.Time, attemptTimeout time.Duration) time.Time {
+	switch {
+	case a.EndedAt != nil:
+		return a.EndedAt.Add(host.ReapGrace)
+	case attemptTimeout > 0:
+		return since.Add(attemptTimeout + host.ReapGrace)
+	default:
+		return time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
 }
 
 // killLeftoverGroup kills the recorded worker's process group, or what is left of it.
