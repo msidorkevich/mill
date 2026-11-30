@@ -293,8 +293,24 @@ already landed, or by no task, is an ordinary outside-owns file. `mill review sh
 `owns-outside` file with its owner, as `owns-outside: a.go (owned by g1/b)`, so you can see which
 task the change belongs to. Under `off` there is no check and no owner is shown.
 
-When gate commands fail, mill triages them before handing them to the implementer (not when no
-checks are configured, and not when the run was interrupted):
+**One gate engine.** Every gate goes through the same engine: the task gate (`mill run`,
+`mill task run`), the merge check, the gates that publishing, `mill sync` and `mill keep` re-run
+after a restack, and the `mill keep` combined check. The engine's steps come in this order: reuse
+(a tree that already passed is not run again), slot (wait for a `max_parallel_gates` slot), run,
+leftovers (stop the processes the gate left behind), result (record the gate's result), pass record
+(store a pass for later reuse) and triage of a failure. Each caller uses only the steps that apply
+to it:
+
+- The task gate uses all of them.
+- The publish, sync and keeper restack gates do not triage.
+- The merge check only takes a slot, runs and handles leftovers, and acts on the outcome itself
+  (see Merge check below): it never reuses a pass, records none and does not triage.
+- The combined check never reuses or records a pass and does not triage; it has its own single
+  re-run (see Combined check below).
+
+**Triage** applies to the task gate (`mill run`, `mill task run`) only. When its commands fail,
+mill triages them before handing them to the implementer (not when no checks are configured, and
+not when the run was interrupted):
 
 1. Re-run (`gate_rerun = true`, the default): only the failed commands run once more (logs under
    `.mill/runs/<task>/a<n>/rerun/`). If they all pass, the gate passes, mill records a
@@ -336,12 +352,11 @@ When it is `false`, they run the task's `checks` and the tests of the packages t
 only the gate runs `check_cmd`. When it is `true`, they run `check_cmd` too.
 
 **Gate start failures.** When the host cannot start a gate command, mill retries the start once on
-the same host. If that fails too, what happens depends on the gate. In a task gate (`mill run`,
-`mill task run`) on a host other than exec, the command runs on the exec host instead, and the
-gate's note says so (for example `herdr could not start it (twice: ...); ran on exec`). If the exec
-host also fails, the gate fails and reports both errors. The gates re-run by publishing or
-restacking and the `mill keep` combined check have no exec fallback: the command fails after the
-retry. A failed start never ran the command.
+the same host. If that fails too, on a host other than exec the command runs on the exec host
+instead, and the gate's note says so (for example
+`herdr could not start it (twice: ...); ran on exec`). If the exec host also fails, the gate fails
+and reports both errors. On the exec host there is no fallback: the command fails after the retry.
+A failed start never ran the command.
 
 **Gate slots.** `max_parallel_gates` in `.mill/config.toml` (default `1`, at least `1`) sets how
 many gates run at the same time across all mill processes. It is separate from `max_parallel`:
@@ -351,9 +366,9 @@ slots. A task being run (`mill run`, `mill task run`) that is waiting for a slot
 `mill sync` re-run after restacks; there a wait is not shown by `mill watch`, and the command
 prints `<task>: waiting for a free gate slot (max_parallel_gates = N)` instead.
 
-**Gate reuse.** Before a gate runs, mill checks whether the same tree already passed the same
-`check_cmd` and the same task checks. If it did, the gate is not run again and no slot is taken:
-mill prints `gate reused (tree <sha>)` and records the attempt's gate as reused. Only passing
+**Gate reuse.** Before the task gate or a publish, sync or keeper restack gate runs, mill checks
+whether the same tree already passed the same `check_cmd` and the same task checks. If it did, the gate is not run
+again and no slot is taken: mill prints `gate reused (tree <sha>)` and records the attempt's gate as reused. Only passing
 gates are reused; a failure always runs again, and so does a gate that passed only after a triage
 re-run. A change to `check_cmd` or to the task's checks changes the fingerprint, so the gate
 runs again.
@@ -814,6 +829,10 @@ Once a goal's tasks are verified, you review them in mill and publish them for y
   implementer and verifier prompts of the next attempt, their files are exempt from the owns
   refusal the same way, and the verifier treats changes and tests that address them as in scope.
   They stop counting once an attempt passes verification.
+
+When `mill review changes` sends a verified task back and it is verified again, mill restacks its
+verified dependents (and any fan-in tasks stacked on it) onto the task's new head, so they build on
+the reviewed code. A dependent that conflicts with the new head goes to the resolver agent.
 
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
@@ -1382,8 +1401,7 @@ a later `mill run` or `mill task run` closes it.
 
 When the herdr host starts a process, it waits up to 30 seconds for the wrapper to write the
 process's pid file. A start that does not get one in time fails. For gate commands the gate
-start-failure rules above apply: only task gates fall back to the exec host; the others retry once
-and then fail.
+start-failure rules above apply.
 
 **Worker environment.** Each agent attempt gets its own `TMPDIR`, so workers never share or clean
 up one another's temporary files. For a task it is `<worktree root>/.tmp/<task id>/a<n>-<role>`.
