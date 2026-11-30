@@ -193,10 +193,30 @@ func statusOf(t *testing.T, s *store.Store, id string) (status, phase string) {
 	return tk.Status, tk.Phase
 }
 
+// schedHangLimit only guards against a hung run: it matches the 60 s the run helpers above
+// allow, because under -race on few CPUs a task's gate alone can take tens of seconds.
+const schedHangLimit = 60 * time.Second
+
+// waitSched polls cond every groupBPoll until it holds, failing only after schedHangLimit.
+func waitSched(t *testing.T, r *asyncRun, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.NewTimer(schedHangLimit)
+	defer deadline.Stop()
+	tick := time.NewTicker(groupBPoll)
+	defer tick.Stop()
+	for !cond() {
+		select {
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s\nstdout: %s\nstderr: %s", what, r.stdout, r.stderr)
+		case <-tick.C:
+		}
+	}
+}
+
 // waitHeld waits until every task in ids is running its gate (held at its barrier).
 func waitHeld(t *testing.T, s *store.Store, r *asyncRun, ids ...string) {
 	t.Helper()
-	waitFor(t, strings.Join(ids, ", ")+" to be held in the gate", func() bool {
+	waitSched(t, r, strings.Join(ids, ", ")+" to be held in the gate", func() bool {
 		for _, id := range ids {
 			if st, ph := statusOf(t, s, id); st != store.TaskRunning || ph != store.PhaseGate {
 				return false
@@ -210,9 +230,9 @@ func waitHeld(t *testing.T, s *store.Store, r *asyncRun, ids ...string) {
 }
 
 // waitStatus waits until task id has status want.
-func waitStatus(t *testing.T, s *store.Store, id, want string) {
+func waitStatus(t *testing.T, s *store.Store, r *asyncRun, id, want string) {
 	t.Helper()
-	waitFor(t, id+" to be "+want, func() bool {
+	waitSched(t, r, id+" to be "+want, func() bool {
 		st, _ := statusOf(t, s, id)
 		return st == want
 	})
@@ -281,7 +301,7 @@ func TestTwoGoalsRunUnderOneScheduler(t *testing.T) {
 
 	// With g2/y ended, a slot is free but g2/s still overlaps g1/s.
 	g.release(t, "g2-y")
-	waitStatus(t, s, "g2/y", store.TaskBlocked)
+	waitStatus(t, s, r, "g2/y", store.TaskBlocked)
 	if st, _ := statusOf(t, s, "g2/s"); st != store.TaskPending {
 		t.Fatalf("g2/s = %s while g1/s runs, want pending", st)
 	}
@@ -298,7 +318,7 @@ func TestTwoGoalsRunUnderOneScheduler(t *testing.T) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
 	}
-	if gs := strings.Index(out, "g2/s: started"); gs < 0 || gs < strings.Index(out, "g1/s: verified") {
+	if gs, v := strings.Index(out, "g2/s: started"), strings.Index(out, "g1/s: verified"); gs < 0 || v < 0 || gs < v {
 		t.Errorf("g2/s started before g1/s ended:\n%s", out)
 	}
 	crossGoal := false
@@ -335,8 +355,8 @@ func approveRepo(t *testing.T) (root, bare string, g *gates, s *store.Store, r *
 	s = openTestStore(t, root)
 	r = startRun(t, root, g)
 	waitHeld(t, s, r, "g2/q")
-	waitStatus(t, s, "g1/a", store.TaskVerified)
-	waitStatus(t, s, "g2/p", store.TaskVerified)
+	waitStatus(t, s, r, "g1/a", store.TaskVerified)
+	waitStatus(t, s, r, "g2/p", store.TaskVerified)
 	return root, bare, g, s, r
 }
 
@@ -423,7 +443,7 @@ func TestPlanApproveDuringRunStartsGoalInSameRun(t *testing.T) {
 	waitHeld(t, s, r, "g1/a")
 
 	approvePlan(t, root, "g2", schedPlan(t, g, "Second", schedTask{id: "b", file: "b.txt"}))
-	waitStatus(t, s, "g2/b", store.TaskVerified)
+	waitStatus(t, s, r, "g2/b", store.TaskVerified)
 	if st, _ := statusOf(t, s, "g1/a"); st != store.TaskRunning {
 		t.Fatalf("g1/a = %s, want still running: g2/b must run in the same run", st)
 	}
@@ -654,7 +674,7 @@ func TestSchedulerStartsThirdTaskWhileOneIsInGate(t *testing.T) {
 
 	// One task holds the only gate slot; the other two left their agents and wait for it, so
 	// three tasks are in flight though max_parallel is 2.
-	waitFor(t, "a task held in its gate and the other two waiting for a gate slot", func() bool {
+	waitSched(t, r, "a task held in its gate and the other two waiting for a gate slot", func() bool {
 		gated, waiting := 0, 0
 		for _, id := range ids {
 			switch st, ph := statusOf(t, s, id); {
