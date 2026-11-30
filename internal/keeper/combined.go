@@ -345,6 +345,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	err = c.gateInSlot(ctx, func() error {
 		g = gate.Run(ctx, opts)
 		c.notes(g)
+		c.leftovers(ctx, g)
 		if ctx.Err() != nil || cannotRun(g) != nil || g.Passed {
 			return nil
 		}
@@ -385,6 +386,27 @@ func (c *combined) notes(g gate.Result) {
 	for _, cr := range g.Commands {
 		if cr.Note != "" {
 			c.logf("combined check: probe %d: %s: %s", c.res.Probes, cr.Cmd, cr.Note)
+		}
+	}
+}
+
+// leftovers logs and records the processes the gate's commands left running, which the gate
+// killed. The event names the goal when the check runs for one goal and the task id
+// "combined" otherwise. It is recorded also when the check is interrupted; a failure to
+// record is a warning and leaves the probe's result alone.
+func (c *combined) leftovers(ctx context.Context, g gate.Result) {
+	taskID := ""
+	if c.Goal == "" {
+		taskID = "combined"
+	}
+	for _, cr := range g.Commands {
+		if len(cr.Leftover) == 0 {
+			continue
+		}
+		c.logf("combined check: probe %d: killed %d leftover process(es) started by the gate: %s", c.res.Probes, len(cr.Leftover), strings.Join(cr.Leftover, ", "))
+		data := map[string]any{"role": "gate", "phase": "combined check", "probe": c.res.Probes, "cmd": cr.Cmd, "commands": cr.Leftover}
+		if _, err := c.Store.AppendEvent(context.WithoutCancel(ctx), "leftover_killed", c.Goal, taskID, data); err != nil {
+			c.logf("combined check: probe %d: warning: could not record the killed leftover processes: %v", c.res.Probes, err)
 		}
 	}
 }
@@ -434,6 +456,7 @@ func (c *combined) rerun(ctx context.Context, opts gate.Options, g gate.Result) 
 	c.logf("combined check: probe %d: re-running %d failing command(s) once", c.res.Probes, len(cmds))
 	rg := gate.Run(ctx, opts)
 	c.notes(rg)
+	c.leftovers(ctx, rg)
 	if ctx.Err() != nil {
 		r.undecided = "interrupted"
 		return r
