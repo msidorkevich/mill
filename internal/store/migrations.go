@@ -197,6 +197,10 @@ ALTER TABLE attempts ADD COLUMN prior_cache_read_tokens INTEGER NOT NULL DEFAULT
 ALTER TABLE attempts ADD COLUMN prior_cost_usd REAL NOT NULL DEFAULT 0;
 ALTER TABLE attempts ADD COLUMN prior_cost_estimated INTEGER NOT NULL DEFAULT 0;
 `},
+	// 17: the marker of a running attempt; '' on older rows.
+	{Additive: true, SQL: `
+ALTER TABLE attempts ADD COLUMN marker TEXT NOT NULL DEFAULT '';
+`},
 }
 
 // LatestVersion is the schema version this build writes.

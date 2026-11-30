@@ -426,6 +426,8 @@ type Attempt struct {
 	AgentDuration time.Duration `json:"-"`
 	// AgentMS is AgentDuration in milliseconds for JSON output; nil when unknown.
 	AgentMS *int64 `json:"agent_ms"`
+	// Marker is the value SetAttemptMarker recorded for the run; '' when none was.
+	Marker string `json:"-"`
 }
 
 // Duration is how long the attempt took: the agent-reported duration when known, else the
@@ -508,7 +510,7 @@ func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role str
 		// The row's usage columns already hold prior + the earlier run, so they become the
 		// new prior; the usage columns keep that sum until the new run reports usage.
 		if _, err := tx.ExecContext(ctx, `UPDATE attempts SET status = ?, started_at = ?, ended_at = NULL,
-			agent_ms = NULL, pid = 0, command = '', output_path = '', log_path = '',
+			agent_ms = NULL, pid = 0, command = '', marker = '', output_path = '', log_path = '',
 			prior_input_tokens = input_tokens, prior_output_tokens = output_tokens,
 			prior_cache_write_tokens = cache_write_tokens, prior_cache_read_tokens = cache_read_tokens,
 			prior_cost_usd = cost_usd, prior_cost_estimated = cost_estimated WHERE id = ?`,
@@ -596,6 +598,23 @@ func (s *Store) SetAttemptProcess(ctx context.Context, id int64, pid int, comman
 	return nil
 }
 
+// SetAttemptMarker records the marker of a running attempt.
+func (s *Store) SetAttemptMarker(ctx context.Context, id int64, marker string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE attempts SET marker = ? WHERE id = ? AND status = ?`,
+		marker, id, AttemptRunning)
+	if err != nil {
+		return fmt.Errorf("record marker of attempt %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("record marker of attempt %d: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("record marker of attempt %d: no running attempt with that id", id)
+	}
+	return nil
+}
+
 // SetAttemptModel records the model an attempt runs with and why it was chosen.
 func (s *Store) SetAttemptModel(ctx context.Context, attemptID int64, model, reason string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE attempts SET model = ?, model_reason = ? WHERE id = ?`,
@@ -659,7 +678,7 @@ func (s *Store) Attempts(ctx context.Context, taskID string) ([]Attempt, error) 
 func (s *Store) queryAttempts(ctx context.Context, where string, arg any) ([]Attempt, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, n, role, status, started_at, ended_at,
 		input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, output_path, log_path,
-		pid, command, cost_estimated, model, model_reason, agent_ms FROM attempts `+where+` ORDER BY id`, arg)
+		pid, command, cost_estimated, model, model_reason, agent_ms, marker FROM attempts `+where+` ORDER BY id`, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -673,7 +692,7 @@ func (s *Store) queryAttempts(ctx context.Context, where string, arg any) ([]Att
 		if err := rows.Scan(&a.ID, &a.TaskID, &a.N, &a.Role, &a.Status, &started, &ended,
 			&a.Usage.InputTokens, &a.Usage.OutputTokens, &a.Usage.CacheWriteTokens, &a.Usage.CacheReadTokens,
 			&a.Usage.CostUSD, &a.OutputPath, &a.LogPath, &a.PID, &a.Command, &a.CostEstimated,
-			&a.Model, &a.ModelReason, &agentMS); err != nil {
+			&a.Model, &a.ModelReason, &agentMS, &a.Marker); err != nil {
 			return nil, err
 		}
 		if agentMS.Valid {
