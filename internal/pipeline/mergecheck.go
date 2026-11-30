@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -13,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/integrate"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -144,79 +144,74 @@ func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head stri
 // with one sibling at a time to find the clashing ones; when none clashes alone, the clash is
 // reported against all of them.
 func (p *Pipeline) mergeCheckRun(ctx context.Context, t store.Task, head string, n int, cmd string, sibs []mergeSibling) (clashes []mergeClash, err error) {
-	wt, err := p.addMergeCheckWorktree(ctx, t, head)
+	parent := filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".merge-check")
+	wt, err := integrate.Add(ctx, p.Paths.Root, parent, strings.ReplaceAll(t.ID, "/", "-")+"-", head, &p.gitMu)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("merge check of %s: %w", t.ID, err)
 	}
 	defer func() {
-		if rerr := p.removeMergeCheckWorktree(ctx, wt); rerr != nil {
-			err = errors.Join(err, rerr)
+		if rerr := wt.Remove(ctx); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("removing the merge check worktree %s failed; remove it by hand (git worktree remove --force %s): %w", wt.Dir(), wt.Dir(), rerr))
 		}
 	}()
 	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n), "merge-check")
 
-	all := make([]string, len(sibs))
-	for i, s := range sibs {
-		all[i] = s.id
-	}
-	combined, err := p.mergeAndCheck(ctx, t, wt, head, n, cmd, logDir, sibs, all)
-	if err != nil || combined == nil {
+	found, err := integrate.Isolate(ctx, len(sibs), func(ctx context.Context, idx []int) (*mergeClash, bool, error) {
+		picked := make([]mergeSibling, len(idx))
+		ids := make([]string, len(idx))
+		for i, k := range idx {
+			picked[i] = sibs[k]
+			ids[i] = sibs[k].id
+		}
+		c, err := p.mergeAndCheck(ctx, t, wt, head, n, cmd, logDir, picked, ids)
+		return c, c != nil, err
+	})
+	if err != nil || !found.Red {
 		return nil, err
 	}
-	if len(sibs) == 1 {
-		return []mergeClash{*combined}, nil
-	}
-	for _, s := range sibs {
-		c, err := p.mergeAndCheck(ctx, t, wt, head, n, cmd, logDir, []mergeSibling{s}, []string{s.id})
-		if err != nil {
-			return nil, err
-		}
-		if c != nil {
-			clashes = append(clashes, *c)
-		}
-	}
-	if len(clashes) == 0 {
+	if found.Together {
 		// No sibling clashes alone: the clash needs several of them, and all are reported.
-		return []mergeClash{*combined}, nil
+		return []mergeClash{*found.All}, nil
+	}
+	for _, c := range found.Clashes {
+		clashes = append(clashes, *c.Result)
 	}
 	return clashes, nil
 }
 
-// mergeAndCheck resets wt to head, merges the siblings' branches and runs cmd. It returns nil
-// when everything merged and cmd passed, and the clash (named after ids) otherwise.
-func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt, head string, n int, cmd, logDir string, sibs []mergeSibling, ids []string) (*mergeClash, error) {
-	if _, err := gitx.Run(ctx, wt, "reset", "-q", "--hard", head); err != nil {
-		return nil, fmt.Errorf("merge check of %s: reset the throwaway worktree %s to %s: %w", t.ID, wt, short(head), err)
+// mergeAndCheck is the merge check's probe: it resets wt to head, merges the siblings'
+// branches and runs cmd. It returns nil when everything merged and cmd passed, and the clash
+// (named after ids) otherwise.
+func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrate.Worktree, head string, n int, cmd, logDir string, sibs []mergeSibling, ids []string) (*mergeClash, error) {
+	if err := wt.Reset(ctx, head, integrate.CleanUntracked); err != nil {
+		return nil, fmt.Errorf("merge check of %s: %w", t.ID, err)
 	}
-	if _, err := gitx.Run(ctx, wt, "clean", "-q", "-fdx"); err != nil {
-		return nil, fmt.Errorf("merge check of %s: clean the throwaway worktree %s: %w", t.ID, wt, err)
+	branches := make([]integrate.Branch, len(sibs))
+	for i, s := range sibs {
+		branches[i] = integrate.Branch{Ref: s.branch, Message: fmt.Sprintf("mill: merge check of %s with %s", t.ID, s.id)}
 	}
-	for _, s := range sibs {
-		msg := fmt.Sprintf("mill: merge check of %s with %s", t.ID, s.id)
-		err := gitx.Merge(ctx, wt, s.branch, msg)
-		var ce *gitx.ConflictError
-		if errors.As(err, &ce) {
-			return &mergeClash{siblings: ids, files: ce.Files}, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("merge check of %s: merge %s (task %s) in %s: %w", t.ID, s.branch, s.id, wt, err)
-		}
+	conflict, err := wt.MergeAll(ctx, branches)
+	if err != nil {
+		return nil, mergeError(t.ID, wt.Dir(), sibs, err)
+	}
+	if conflict != nil {
+		return &mergeClash{siblings: ids, files: conflict.Files}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("merge check of %s interrupted: %w", t.ID, err)
 	}
-	co, err := gate.Check(ctx, gate.Request{
+	co, err := integrate.Run(ctx, gate.Request{
 		Options: gate.Options{
-			Host: p.Host, Fallback: host.NewExec(), Dir: wt, Cmds: []string{cmd}, LogDir: logDir,
+			Host: p.Host, Fallback: host.NewExec(), Dir: wt.Dir(), Cmds: []string{cmd}, LogDir: logDir,
 			Env: p.env(nil), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
 			Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
 		},
 		Now:       p.now,
 		Leftovers: mergeLeftovers{p: p, taskID: t.ID},
-	})
+	}, false)
 	if err != nil {
-		return nil, fmt.Errorf("merge check of %s: run %s in %s: %w", t.ID, cmd, wt, err)
+		return nil, fmt.Errorf("merge check of %s: run %s in %s: %w", t.ID, cmd, wt.Dir(), err)
 	}
 	g := co.Result
 	if err := ctx.Err(); err != nil {
@@ -231,6 +226,18 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt, head str
 	}
 	c := g.Commands[0]
 	return &mergeClash{siblings: ids, cmd: &c}, nil
+}
+
+// mergeError describes a failed merge (not a conflict) of MergeAll, naming the sibling task
+// whose branch failed to merge. integrate names only the branch ("merge <ref> in <dir>: ...").
+func mergeError(taskID, wt string, sibs []mergeSibling, err error) error {
+	cause := errors.Unwrap(err)
+	for _, s := range sibs {
+		if cause != nil && strings.HasPrefix(err.Error(), "merge "+s.branch+" in "+wt+": ") {
+			return fmt.Errorf("merge check of %s: merge %s (task %s) in %s: %w", taskID, s.branch, s.id, wt, cause)
+		}
+	}
+	return fmt.Errorf("merge check of %s: %w", taskID, err)
 }
 
 // mergeClashFinding describes a clash for the task's next attempt.
@@ -324,43 +331,4 @@ func fileDirs(files []string) map[string]bool {
 		dirs[path.Dir(f)] = true
 	}
 	return dirs
-}
-
-// addMergeCheckWorktree creates a detached throwaway worktree at head under the worktree root.
-func (p *Pipeline) addMergeCheckWorktree(ctx context.Context, t store.Task, head string) (string, error) {
-	p.gitMu.Lock()
-	defer p.gitMu.Unlock()
-	parent := filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".merge-check")
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", fmt.Errorf("merge check of %s: create %s: %w", t.ID, parent, err)
-	}
-	wt, err := os.MkdirTemp(parent, strings.ReplaceAll(t.ID, "/", "-")+"-")
-	if err != nil {
-		return "", fmt.Errorf("merge check of %s: create a throwaway worktree directory in %s: %w", t.ID, parent, err)
-	}
-	if err := gitx.AddDetachedWorktree(ctx, p.Paths.Root, wt, head); err != nil {
-		if rerr := os.RemoveAll(wt); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("remove %s by hand: %w", wt, rerr))
-		}
-		return "", fmt.Errorf("merge check of %s: add a throwaway worktree at %s: %w", t.ID, short(head), err)
-	}
-	return wt, nil
-}
-
-// removeMergeCheckWorktree removes the throwaway worktree, even when ctx is done.
-func (p *Pipeline) removeMergeCheckWorktree(ctx context.Context, wt string) error {
-	ctx = context.WithoutCancel(ctx)
-	p.gitMu.Lock()
-	defer p.gitMu.Unlock()
-	var errs []error
-	if err := gitx.RemoveWorktree(ctx, p.Paths.Root, wt); err != nil {
-		errs = append(errs, err)
-	}
-	if err := os.RemoveAll(wt); err != nil {
-		errs = append(errs, err)
-	}
-	if len(errs) == 0 {
-		return nil
-	}
-	return fmt.Errorf("removing the merge check worktree %s failed; remove it by hand (git worktree remove --force %s): %w", wt, wt, errors.Join(errs...))
 }
