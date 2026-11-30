@@ -19,16 +19,17 @@ func DescendantGroups(rootPID int) ([]int, error) {
 	return descendantGroupsFrom("ps", rootPID)
 }
 
-// GroupProcesses lists the live processes of the current user in one of pgids that started
-// at or after since, never this process.
-func GroupProcesses(pgids []int, since time.Time) ([]Leftover, error) {
-	return groupProcessesFrom("/proc", pgids, since)
+// ListGroupProcesses lists the live processes of the current user in one of pgids, with
+// their start times, never this process.
+func ListGroupProcesses(pgids []int) ([]GroupProcess, error) {
+	return listGroupProcessesFrom("/proc", pgids)
 }
 
-// groupProcessesFrom is GroupProcesses with the proc file system root injected. A process
-// that exits while it is read is skipped; any other read failure is an error.
-func groupProcessesFrom(proc string, pgids []int, since time.Time) ([]Leftover, error) {
-	ls := []Leftover{}
+// listGroupProcessesFrom is ListGroupProcesses with the proc file system root injected. A
+// process that exits while it is read is skipped; any other read failure is an error. The
+// boot time is truncated to the second, so start times read up to a second early.
+func listGroupProcessesFrom(proc string, pgids []int) ([]GroupProcess, error) {
+	ls := []GroupProcess{}
 	if len(pgids) == 0 {
 		return ls, nil
 	}
@@ -73,10 +74,6 @@ func groupProcessesFrom(proc string, pgids []int, since time.Time) ([]Leftover, 
 			continue
 		}
 		start := boot.Add(time.Duration(ticks/hz)*time.Second + time.Duration(ticks%hz)*time.Second/time.Duration(hz))
-		// btime is truncated to the second, so start reads up to a second early.
-		if !start.Add(time.Second).After(since) {
-			continue
-		}
 		comm, err := os.ReadFile(filepath.Join(dir, "comm"))
 		if procGone(err) {
 			continue
@@ -84,9 +81,9 @@ func groupProcessesFrom(proc string, pgids []int, since time.Time) ([]Leftover, 
 		if err != nil {
 			return nil, fmt.Errorf("read process %d: %w", pid, err)
 		}
-		ls = append(ls, Leftover{PID: pid, Command: filepath.Base(strings.TrimSpace(string(comm)))})
+		ls = append(ls, GroupProcess{PID: pid, PGID: pgid, Start: start, Command: filepath.Base(strings.TrimSpace(string(comm)))})
 	}
-	slices.SortFunc(ls, func(a, b Leftover) int { return a.PID - b.PID })
+	slices.SortFunc(ls, func(a, b GroupProcess) int { return a.PID - b.PID })
 	return ls, nil
 }
 
