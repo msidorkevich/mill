@@ -141,3 +141,39 @@ func TestGateSlotCombinedCheckWaitEndsWhenCancelled(t *testing.T) {
 	gateSlotPipelineHold(t, e.o.Store)()
 	e.assertNoThrowaway(t)
 }
+
+// gateSlotRerunWriter tries to take the only gate slot whenever a re-run is announced.
+type gateSlotRerunWriter struct {
+	s            *store.Store
+	reruns, held int
+}
+
+func (w *gateSlotRerunWriter) Write(p []byte) (int, error) {
+	if !strings.Contains(string(p), "re-running") {
+		return len(p), nil
+	}
+	w.reruns++
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	release, err := w.s.AcquireGateSlot(ctx, store.GateHolder{TaskID: "other", Attempt: 1, PID: os.Getpid()},
+		1, gateSlotPipelinePoll, func() { w.held++; cancel() })
+	if err == nil {
+		return len(p), release()
+	}
+	return len(p), nil
+}
+
+func TestGateSlotCombinedCheckHoldsSlotDuringRerun(t *testing.T) {
+	t.Parallel()
+	e := combinedSetup(t, "test ! -f b.txt", []string{"a", "b"}, nil)
+	e.o.Cfg.MaxParallelGates = 1
+	out := &gateSlotRerunWriter{s: e.o.Store}
+	e.o.Out = out
+	if res, err := Combined(context.Background(), e.o); err != nil || res.Passed {
+		t.Fatalf("Combined = %+v, %v", res, err)
+	}
+	if out.reruns == 0 || out.held != out.reruns {
+		t.Fatalf("the slot was held during %d of %d re-runs", out.held, out.reruns)
+	}
+	gateSlotPipelineHold(t, e.o.Store)()
+}
