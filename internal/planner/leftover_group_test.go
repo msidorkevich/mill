@@ -41,9 +41,11 @@ func (b *plgSyncBuffer) String() string {
 
 // plgLeaveSleep returns a shell script that leaves /bin/sleep 300 running in a new process
 // group, writes its pid to pidFile and waits until the planner has seen that group: until
-// readyDir holds a file named after the pid, the group id.
+// readyDir holds a file named after the pid, the group id. The sleeper runs without the
+// attempt marker in its environment, so only group sampling can find it on every platform
+// (Linux and some macOS hosts let the marker reaping read every process's environment).
 func plgLeaveSleep(pidFile, readyDir string) string {
-	return testenv.PgrunPrefix() + " /bin/sleep 300 &\n" +
+	return "env -u " + host.AttemptEnv + " " + testenv.PgrunPrefix() + " /bin/sleep 300 &\n" +
 		"echo $! > " + testenv.Quote(pidFile) + "\n" +
 		"i=0\n" +
 		"while [ ! -f " + testenv.Quote(readyDir) + "/$(cat " + testenv.Quote(pidFile) + ") ]; do i=$((i+1)); [ $i -lt 1000 ] || exit 9; sleep 0.01; done\n"
