@@ -183,7 +183,7 @@ func Implementer(in ImplementerInput) string {
 - Add or update tests that prove each acceptance criterion.
 - Work only inside this directory. Do not run git commit, push, reset, checkout, rebase or branch: mill commits your changes.
 - Do not change files outside the task's scope to make checks pass.
-- For long investigations, first state the cause you found and the fix you plan in a short message, before running long experiments.
+- For long investigations, first state the cause you found and the fix you plan in a short message, before running long test runs.
 `)
 	b.WriteString(processRules)
 	b.WriteString(`- When you are done, give your final answer as the structured output: summary, files_changed, notes.
@@ -195,6 +195,8 @@ func Implementer(in ImplementerInput) string {
 // fixer and resolver prompts.
 const processRules = `- Wait only on processes you started yourself (your own background jobs). Never wait on, poll or kill machine-wide process patterns (pgrep, pkill, ps | grep): other agents share this machine.
 - Write scratch files under $TMPDIR, never in this directory.
+- Reproduce timing problems only with GOMAXPROCS, -race and -count; never start background CPU load (yes, stress tools, busy loops).
+- Stop every background process you started before you finish.
 `
 
 // writeChecks writes the commands the agent runs before it finishes. With runsCheck it
