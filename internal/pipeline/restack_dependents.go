@@ -1,0 +1,382 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/msidorkevich/mill/internal/fanin"
+	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// restackDepsSentBackReason is the task-status reason `mill review changes` (runReviewChanges
+// in internal/cli/review.go) records when it sends a verified task back to pending.
+const restackDepsSentBackReason = "changes requested"
+
+// RestackedDependentEvent is the kind of the event recording that a verified dependent was
+// restacked onto its parent's new head after the parent was verified again.
+const RestackedDependentEvent = "task-restacked"
+
+// restackDependents runs once task t is verified at br.HeadSHA for good. When t had been sent
+// back by `mill review changes` after an earlier verification, its verified dependents (direct
+// and transitive, fan-in tasks included) whose branches still hold t's old head are restacked
+// onto the new one, oldest first in dependency order. Their agents do not run unless a restack
+// stops on conflicts, which go to the resolver. A dependent that cannot be restacked is left
+// as it was with a logged reason; t's outcome never changes.
+func (p *Pipeline) restackDependents(ctx context.Context, t store.Task, br store.Branch) {
+	oldHead, err := p.restackDepsOldHead(ctx, t.ID)
+	if err != nil {
+		p.logf("%s: its dependents were not restacked: reading its events failed: %v; run `mill keep` to restack them", t.ID, err)
+		return
+	}
+	if oldHead == "" || oldHead == br.HeadSHA || br.HeadSHA == "" {
+		return
+	}
+	deps, err := p.restackDepsOrdered(ctx, t)
+	if err != nil {
+		p.logf("%s: its dependents were not restacked: %v; run `mill keep` to restack them", t.ID, err)
+		return
+	}
+	for _, d := range deps {
+		if reason := p.restackDepsOne(ctx, t, d, oldHead, br.HeadSHA); reason != "" {
+			p.logf("%s: not restacked onto %s after it was verified again: %s", d, t.ID, reason)
+		}
+	}
+}
+
+// restackDepsOldHead returns the head task id was verified at before `mill review changes`
+// last sent it back, or "" when it was never sent back after a verification.
+func (p *Pipeline) restackDepsOldHead(ctx context.Context, id string) (string, error) {
+	evs, err := p.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	sentBack := -1
+	for i, ev := range evs {
+		if ev.Kind != "task-status" {
+			continue
+		}
+		var d struct{ Status, Reason string }
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return "", fmt.Errorf("event %d: %w", ev.Seq, err)
+		}
+		if d.Status == store.TaskPending && d.Reason == restackDepsSentBackReason {
+			sentBack = i
+		}
+	}
+	for i := sentBack - 1; i >= 0; i-- {
+		if evs[i].Kind != "task-verdict" {
+			continue
+		}
+		var d struct {
+			Head    string `json:"head"`
+			Verdict struct {
+				Verdict string `json:"verdict"`
+			} `json:"verdict"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return "", fmt.Errorf("event %d: %w", evs[i].Seq, err)
+		}
+		if d.Verdict.Verdict == "pass" && d.Head != "" {
+			return d.Head, nil
+		}
+	}
+	return "", nil
+}
+
+// restackDepsOrdered returns the tasks of t's goal that depend on t directly or transitively,
+// each after its dependencies among them, in the goal's task order otherwise.
+func (p *Pipeline) restackDepsOrdered(ctx context.Context, t store.Task) ([]string, error) {
+	goalID, _ := store.SplitTaskID(t.ID)
+	if goalID == "" {
+		return nil, nil
+	}
+	tasks, err := p.Store.GoalTasks(ctx, goalID)
+	if err != nil {
+		return nil, fmt.Errorf("list the tasks of goal %s: %w", goalID, err)
+	}
+	deps := map[string][]string{}
+	for _, gt := range tasks {
+		ds, err := p.Store.TaskDeps(ctx, gt.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read the dependencies of %s: %w", gt.ID, err)
+		}
+		deps[gt.ID] = ds
+	}
+	// below reports whether id depends on t, directly or transitively.
+	memo := map[string]bool{}
+	var below func(id string, seen map[string]bool) bool
+	below = func(id string, seen map[string]bool) bool {
+		if v, ok := memo[id]; ok {
+			return v
+		}
+		if seen[id] {
+			return false
+		}
+		seen[id] = true
+		res := false
+		for _, d := range deps[id] {
+			if d == t.ID || below(d, seen) {
+				res = true
+				break
+			}
+		}
+		memo[id] = res
+		return res
+	}
+	var rest []string
+	for _, gt := range tasks {
+		if gt.ID != t.ID && below(gt.ID, map[string]bool{}) {
+			rest = append(rest, gt.ID)
+		}
+	}
+	done := map[string]bool{t.ID: true}
+	var out []string
+	for len(rest) > 0 {
+		var next []string
+		for _, id := range rest {
+			ready := true
+			for _, d := range deps[id] {
+				if memo[d] && !done[d] {
+					ready = false
+					break
+				}
+			}
+			if ready {
+				out = append(out, id)
+				done[id] = true
+			} else {
+				next = append(next, id)
+			}
+		}
+		if len(next) == len(rest) {
+			return nil, fmt.Errorf("the dependencies of %s form a cycle", strings.Join(next, ", "))
+		}
+		rest = next
+	}
+	return out, nil
+}
+
+// restackDepsOne restacks dependent id of parent when it is verified and its branch holds
+// oldHead but not newHead. It returns why a dependent that needed it was not restacked, or "".
+func (p *Pipeline) restackDepsOne(ctx context.Context, parent store.Task, id, oldHead, newHead string) string {
+	dt, err := p.Store.GetTask(ctx, id)
+	if err != nil {
+		return err.Error()
+	}
+	if dt.Status != store.TaskVerified {
+		return ""
+	}
+	br, err := p.Store.GetBranch(ctx, id)
+	if err != nil {
+		return err.Error()
+	}
+	if br.HeadSHA == "" {
+		return ""
+	}
+	root := p.Paths.Root
+	hasOld, err := gitx.IsAncestor(ctx, root, oldHead, br.HeadSHA)
+	if err != nil {
+		return fmt.Sprintf("comparing its branch with %s's old head %s failed: %v", parent.ID, short(oldHead), err)
+	}
+	if !hasOld {
+		return ""
+	}
+	hasNew, err := gitx.IsAncestor(ctx, root, newHead, br.HeadSHA)
+	if err != nil {
+		return fmt.Sprintf("comparing its branch with %s's new head %s failed: %v", parent.ID, short(newHead), err)
+	}
+	if hasNew {
+		return ""
+	}
+
+	c := store.NewClaimer("run")
+	err = p.Store.ClaimTasks(ctx, c, []string{id})
+	var busy *store.BusyError
+	if errors.As(err, &busy) {
+		return fmt.Sprintf("it is busy (%s); `mill keep` restacks it later", busy.Doing)
+	}
+	if err != nil {
+		return fmt.Sprintf("claiming it failed: %v", err)
+	}
+	reason := p.restackDepsClaimed(ctx, parent, id)
+	if rerr := p.Store.ReleaseClaims(context.WithoutCancel(ctx), c, []string{id}); rerr != nil {
+		p.logf("%s: releasing its claim after the restack failed: %v; `mill run` recovers it once this process exits", id, rerr)
+	}
+	return reason
+}
+
+// restackDepsClaimed restacks the claimed dependent id onto its dependencies as they are now,
+// holding its worktree. It returns why it was left unchanged, or "".
+func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id string) string {
+	// Read again under the claim: the task may have changed since it was looked at.
+	dt, err := p.Store.GetTask(ctx, id)
+	if err != nil {
+		return err.Error()
+	}
+	if dt.Status != store.TaskVerified {
+		return fmt.Sprintf("it is %s now, no longer verified", dt.Status)
+	}
+	br, err := p.Store.GetBranch(ctx, id)
+	if err != nil {
+		return err.Error()
+	}
+	tg, err := p.restackDepsTarget(ctx, dt)
+	if err != nil {
+		return err.Error()
+	}
+	if tg.Wait != "" {
+		return tg.Wait
+	}
+	lctx, unlock, err := gitx.LockWorktree(ctx, br.Worktree)
+	if err != nil {
+		return fmt.Sprintf("its worktree %s could not be locked: %v", br.Worktree, err)
+	}
+	defer unlock()
+	if reason, err := restackDepsPreflight(lctx, br); err != nil || reason != "" {
+		if err != nil {
+			return err.Error()
+		}
+		return reason
+	}
+
+	var baseCommits []prompt.BaseCommit
+	if br.HeadSHA != "" {
+		if baseCommits, err = commitsBetween(lctx, p.Paths.Root, br.HeadSHA, tg.BaseSHA); err != nil {
+			return fmt.Sprintf("listing the commits it is restacked onto failed: %v", err)
+		}
+	}
+	// failed carries why the resolver could not resolve a stop out of fanin.Restack.
+	var failed string
+	resolver := func(ctx context.Context, stop fanin.Stop) error {
+		p.logf("%s: restack stopped %s on conflicts in %s; running the resolver", id, stop.Step, strings.Join(stop.Files, ", "))
+		if failed = p.restackDepsResolve(ctx, dt, br.Worktree, stop, baseCommits); failed != "" {
+			return errors.New(failed)
+		}
+		return nil
+	}
+	fr, err := fanin.Restack(lctx, fanin.Options{Branch: br, Target: tg, Resolve: resolver})
+	var ce *fanin.ConflictError
+	switch {
+	case errors.As(err, &ce) && failed != "":
+		return fmt.Sprintf("%s conflicts in %s and the resolver could not resolve them (%s); the branch is unchanged", ce.Step, strings.Join(ce.Files, ", "), failed)
+	case errors.As(err, &ce):
+		return fmt.Sprintf("%s; the branch is unchanged", err)
+	case err != nil:
+		return fmt.Sprintf("the restack failed: %v", err)
+	}
+
+	old := br
+	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, fr.StartSHA, fr.Head
+	if err := p.Store.SaveBranch(ctx, br); err != nil {
+		return fmt.Sprintf("restacked to %s but recording the new head failed: %v; run `mill task rebase %s`", short(fr.Head), err, id)
+	}
+	by := "none"
+	switch {
+	case fr.Resolved:
+		by = "agent"
+	case fr.Rerere > 0:
+		by = "rerere"
+	}
+	goalID, _ := store.SplitTaskID(id)
+	data := map[string]string{"onto": tg.Onto, "onto_sha": tg.BaseSHA, "old_start": old.StartSHA, "old_head": old.HeadSHA,
+		"new_start": fr.StartSHA, "new_head": fr.Head, "resolved_by": by, "after_verified": parent.ID}
+	if _, err := p.Store.AppendEvent(ctx, RestackedDependentEvent, goalID, id, data); err != nil {
+		p.logf("%s: restacked to %s but recording the event failed: %v", id, short(fr.Head), err)
+	}
+	p.logf("%s restacked onto %s (%s) after it was verified again", id, parent.ID, short(tg.BaseSHA))
+	return ""
+}
+
+// restackDepsTarget works out what dependent dt is restacked onto: fanin.Plan for a fan-in
+// task, else the current head of its one dependency.
+func (p *Pipeline) restackDepsTarget(ctx context.Context, dt store.Task) (fanin.Target, error) {
+	deps, err := p.Store.TaskDeps(ctx, dt.ID)
+	if err != nil {
+		return fanin.Target{}, err
+	}
+	if len(deps) > 1 {
+		return fanin.Plan(ctx, p.Store, p.Cfg, p.Paths.Root, dt)
+	}
+	if len(deps) == 0 {
+		return fanin.Target{Wait: "it has no dependency"}, nil
+	}
+	pt, err := p.Store.GetTask(ctx, deps[0])
+	if err != nil {
+		return fanin.Target{}, err
+	}
+	if !store.Done(pt.Status) || pt.Status == store.TaskLanded {
+		return fanin.Target{Wait: fmt.Sprintf("its dependency %s is %s", pt.ID, pt.Status)}, nil
+	}
+	pb, err := p.Store.GetBranch(ctx, pt.ID)
+	if err != nil {
+		return fanin.Target{}, fmt.Errorf("dependency %s has no branch: %w", pt.ID, err)
+	}
+	if pb.HeadSHA == "" {
+		return fanin.Target{Wait: fmt.Sprintf("its dependency %s has no recorded head commit", pt.ID)}, nil
+	}
+	parent := fanin.Parent{ID: pt.ID, Branch: pb.Name, Head: pb.HeadSHA, Deepest: true}
+	return fanin.Target{Parents: []fanin.Parent{parent}, Onto: pb.Name, Base: pb.Name, BaseSHA: pb.HeadSHA}, nil
+}
+
+// restackDepsPreflight checks that br's worktree can be restacked without blocking the task:
+// it has a starting point and is a clean checkout of the branch at the recorded head. It
+// returns why not, or "".
+func restackDepsPreflight(ctx context.Context, br store.Branch) (string, error) {
+	if br.StartSHA == "" && br.BaseSHA == "" {
+		return "its branch has no recorded starting point, so its own commits cannot be told apart", nil
+	}
+	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
+		return fmt.Sprintf("worktree %s is not a checkout of %s", br.Worktree, br.Name), nil
+	}
+	dirty, err := gitx.HasChanges(ctx, br.Worktree)
+	if err != nil {
+		return "", fmt.Errorf("checking worktree %s for changes failed: %w", br.Worktree, err)
+	}
+	if dirty {
+		return fmt.Sprintf("worktree %s has uncommitted changes; commit or discard them, then run `mill keep`", br.Worktree), nil
+	}
+	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("reading the head of %s failed: %w", br.Worktree, err)
+	}
+	if head != br.HeadSHA {
+		return fmt.Sprintf("branch %s is at %s but mill recorded head %s", br.Name, short(head), short(br.HeadSHA)), nil
+	}
+	return "", nil
+}
+
+// restackDepsResolve runs the resolver on the conflicts of stop in worktree wt of task t. It
+// returns why they are not resolved, or "".
+func (p *Pipeline) restackDepsResolve(ctx context.Context, t store.Task, wt string, stop fanin.Stop, baseCommits []prompt.BaseCommit) string {
+	in := prompt.ResolverInput{Task: t.Spec, BaseCommits: baseCommits, Onto: stop.Onto}
+	for _, f := range stop.Files {
+		h, err := gitx.ConflictHunks(ctx, wt, f)
+		if err != nil {
+			return "reading the conflicts failed: " + err.Error()
+		}
+		in.Conflicts = append(in.Conflicts, prompt.ConflictFile{Path: f, Hunks: h})
+	}
+	out, err := p.Resolve(ctx, t.ID, in, wt)
+	if err != nil {
+		return "the resolver failed: " + err.Error()
+	}
+	if out.Stop != "" {
+		return "the resolver stopped: " + out.Stop
+	}
+	if out.Reason != "" {
+		return out.Reason
+	}
+	left, err := gitx.HasConflictMarkers(ctx, wt, stop.Files)
+	if err != nil {
+		return "checking the resolution failed: " + err.Error()
+	}
+	if len(left) > 0 {
+		return "conflict markers are left in " + strings.Join(left, ", ")
+	}
+	return ""
+}
