@@ -121,3 +121,22 @@ func TestGoTestExcerptCapsTotalLines(t *testing.T) {
 		}
 	}
 }
+
+func TestUnreadableGoTestLogFallsBackToWholeCommand(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "gate-1.log")
+	if err := os.WriteFile(log, []byte("--- FAIL: TestA (0.00s)\nFAIL\tx/pkg\t0.01s\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.log")
+	if _, ok := compareGoTests(log, missing); ok {
+		t.Fatal("compared by tests with an unreadable base log")
+	}
+	if _, ok := compareGoTests(missing, log); ok {
+		t.Fatal("compared by tests with an unreadable head log")
+	}
+	if cmp, ok := compareGoTests(log, log); !ok || len(cmp.HeadOnly) != 0 {
+		t.Fatalf("same logs: %+v, %v", cmp, ok)
+	}
+}

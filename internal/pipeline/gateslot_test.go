@@ -266,3 +266,38 @@ func TestGateSlotWaitEndsWhenCancelled(t *testing.T) {
 	release()
 	gateSlotPipelineHold(t, e)()
 }
+
+func TestGateSlotSharesTheSlotsOfAcquireGateSlot(t *testing.T) {
+	t.Parallel()
+	e := gateSlotPipelineSetup(t, "true", nil, func(c *config.Config) { c.MaxParallelGates = 1 })
+	ctx := context.Background()
+	release, err := e.p.AcquireGateSlot(ctx, store.GateHolder{TaskID: "keeper", Attempt: 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan struct{})
+	s := e.p.GateSlot(store.GateHolder{TaskID: "merge", Attempt: 2}, func() { close(waited) })
+	if s.Store != e.p.Store || s.Max != 1 || s.Poll != gateSlotPipelinePoll || s.Holder.PID != os.Getpid() {
+		t.Fatalf("slot = %+v", s)
+	}
+	type acquired struct {
+		release func() error
+		err     error
+	}
+	got := make(chan acquired, 1)
+	go func() {
+		r, err := s.Store.AcquireGateSlot(ctx, s.Holder, s.Max, s.Poll, s.OnWait)
+		got <- acquired{r, err}
+	}()
+	<-waited
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	a := <-got
+	if a.err != nil {
+		t.Fatalf("GateSlot holder after release: %v", a.err)
+	}
+	if err := a.release(); err != nil {
+		t.Fatal(err)
+	}
+}
