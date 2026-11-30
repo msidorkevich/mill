@@ -199,7 +199,38 @@ func TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain(t *testing.T) {
 	if n := strings.Count(log, b+": started"); n != 1 {
 		t.Errorf("%s started %d times, want 1\n%s", b, n, log)
 	}
-	if i, j := strings.LastIndex(log, a+": verified at"), strings.Index(log, b+": started"); i < 0 || j < i {
-		t.Errorf("%s started before %s was verified again\n%s", b, a, log)
+	// Order comes from the store's event sequence, not from log lines: a's status is
+	// recorded verified before its "verified at" line is printed.
+	reverified := nthStatusEventSeq(t, s, a, func(st string) bool { return st == store.TaskVerified }, 2)
+	started := nthStatusEventSeq(t, s, b, func(st string) bool { return st != store.TaskPending }, 1)
+	if reverified == 0 || started == 0 || started < reverified {
+		t.Errorf("%s started (event %d) before %s was verified again (event %d)\n%s", b, started, a, reverified, log)
 	}
+}
+
+// nthStatusEventSeq returns the sequence number of id's nth task-status event whose status
+// matches, or 0 when there are fewer than n.
+func nthStatusEventSeq(t *testing.T, s *store.Store, id string, match func(string) bool, n int) int64 {
+	t.Helper()
+	evs, err := s.TaskEvents(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Kind != "task-status" {
+			continue
+		}
+		var d struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatalf("task-status event %d of %s: %v", ev.Seq, id, err)
+		}
+		if match(d.Status) {
+			if n--; n == 0 {
+				return ev.Seq
+			}
+		}
+	}
+	return 0
 }
