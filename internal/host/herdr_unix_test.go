@@ -121,6 +121,7 @@ func TestHerdrCapturesOutputExitCodeAndExactEnv(t *testing.T) {
 	if ex.Code != 3 || ex.Signaled {
 		t.Fatalf("exit = %+v, want code 3", ex)
 	}
+	waitHandleExited(t, h)
 	if got := read(t, out); got != "before\nhello\n" {
 		t.Fatalf("stdout = %q, want appended", got)
 	}
@@ -822,8 +823,7 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	if got := read(t, filepath.Join(dir, "out")); got != "hi\n" {
 		t.Fatalf("stdout = %q", got)
 	}
-	waitGone(t, h.wrapperPID)
-	waitGroupsGone(t, h.pid)
+	waitHandleExited(t, h)
 	if term.closes != 1 {
 		t.Fatalf("window closed %d times, want once", term.closes)
 	}
@@ -847,6 +847,5 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	if ex.Code != -1 || !ex.Signaled {
 		t.Fatalf("exit = %+v, want code -1 signaled", ex)
 	}
-	waitGone(t, h.wrapperPID)
-	waitGroupsGone(t, h.pid)
+	waitHandleExited(t, h)
 }

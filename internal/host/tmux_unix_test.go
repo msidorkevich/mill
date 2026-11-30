@@ -124,6 +124,7 @@ func TestTmuxOpensDetachedNamedWindowAndReportsExitCode(t *testing.T) {
 	if ex.Code != 3 || ex.Signaled {
 		t.Fatalf("exit = %+v, want code 3 from the exit file", ex)
 	}
+	waitHandleExited(t, h)
 	if got := read(t, out); got != "hello\n" {
 		t.Fatalf("stdout = %q", got)
 	}
@@ -434,6 +435,25 @@ func waitStartedGone(t *testing.T, started string) {
 
 // waitGroupsGone waits, polling with a deadline, until no process is left in any of the
 // process groups pgids, so nothing they run can still write once the test returns.
+// waitHandleExited waits until the wrapper and the worker's process group behind h
+// are gone. It accepts every handle the tmux and herdr hosts and startWrapped return.
+func waitHandleExited(t *testing.T, h Handle) {
+	t.Helper()
+	var hd *wrapperHandle
+	switch v := h.(type) {
+	case *wrapperHandle:
+		hd = v
+	case *tmuxHandle:
+		hd = v.wrapperHandle
+	case *herdrHandle:
+		hd = v.wrapperHandle
+	default:
+		t.Fatalf("waitHandleExited: handle %T is not a wrapper handle", h)
+	}
+	waitGone(t, hd.wrapperPID)
+	waitGroupsGone(t, hd.pid)
+}
+
 func waitGroupsGone(t *testing.T, pgids ...int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -576,14 +596,6 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 		return string(out)
 	}
 
-	// waitExited waits for h's wrapper and worker, which real tmux runs, to exit.
-	waitExited := func(h Handle) {
-		t.Helper()
-		hd := h.(*wrapperHandle)
-		waitGone(t, hd.wrapperPID)
-		waitGroupsGone(t, hd.pid)
-	}
-
 	h, err := tm.Start(context.Background(), ProcSpec{Name: "t a1 implementer", Argv: []string{"/bin/sh", "-c", "exit 3"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -591,7 +603,7 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 	if ex := waitHerdr(t, h); ex.Code != 3 {
 		t.Fatalf("exit = %+v, want 3", ex)
 	}
-	waitExited(h)
+	waitHandleExited(t, h)
 
 	logs := t.TempDir()
 	h, err = tm.Start(context.Background(), ProcSpec{Name: "t a1 gate 1", Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: logs})
@@ -611,7 +623,7 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 	if ex := waitHerdr(t, h); !ex.Signaled {
 		t.Fatalf("exit = %+v, want signaled", ex)
 	}
-	waitExited(h)
+	waitHandleExited(t, h)
 	if got := listWindows(); strings.Contains(got, ws[0].Window+" ") {
 		t.Fatalf("windows after Kill = %q, want %s gone", got, ws[0].Window)
 	}
