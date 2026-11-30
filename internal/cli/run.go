@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
@@ -63,7 +64,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	}
 	defer s.Close()
 
-	release, code := acquireScheduler(ctx, env, paths, s, cfg.Prices, cfg.Host.TmuxBin)
+	release, code := acquireScheduler(ctx, env, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if release == nil {
 		return code
 	}
@@ -155,7 +156,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 // acquireScheduler makes this process the repository's single scheduler: it takes the run
 // lock, then repairs what a killed run left behind. When it fails it prints why and returns a
 // nil release with the exit code; otherwise call release when the run ends.
-func acquireScheduler(ctx context.Context, env Env, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string) (release func(), code int) {
+func acquireScheduler(ctx context.Context, env Env, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), code int) {
 	lock, err := runlock.Acquire(paths.RunLock)
 	if err != nil {
 		if pid, held, herr := runlock.Held(paths.RunLock); herr == nil && held {
@@ -175,7 +176,7 @@ func acquireScheduler(ctx context.Context, env Env, paths project.Paths, s *stor
 		fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
 		return nil, ExitError
 	}
-	if err := killLeftoverWorkers(ctx, env.Stdout, s, hostWindows{runs: paths.Runs, lookPath: env.lookPath, tmuxBin: tmuxBin}); err != nil {
+	if err := killLeftoverWorkers(ctx, env.Stdout, s, hostWindows{runs: paths.Runs, lookPath: env.lookPath, tmuxBin: tmuxBin, attemptTimeout: attemptTimeout}); err != nil {
 		return fail(err)
 	}
 	usage, err := interruptedUsage(ctx, env.Stdout, s, prices)

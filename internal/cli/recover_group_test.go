@@ -210,3 +210,117 @@ func rgEventEqual(a, b rgLeftoverEvent) bool {
 	return a.N == b.N && a.Role == b.Role && slices.Equal(a.PIDs, b.PIDs) &&
 		slices.Equal(a.Commands, b.Commands) && slices.Equal(a.Found, b.Found)
 }
+
+// rgStartOrphanedSleeper starts a shell as the leader of a new process group through the
+// pgrun helper; the shell starts /bin/sleep 300 in the background and exits. It returns the
+// group id and the sleeper's pid once the shell is gone and only the sleeper is left.
+func rgStartOrphanedSleeper(t *testing.T) (int, int) {
+	t.Helper()
+	argv := append(testenv.PgrunArgv(), "/bin/sh", "-c", "/bin/sleep 300 & exit 0")
+	cmd := exec.Command(argv[0], argv[1:]...)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := cmd.Process.Pid
+	t.Cleanup(func() { syscall.Kill(-pgid, syscall.SIGKILL) })
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("shell starting the sleeper: %v", err)
+	}
+	found, err := host.GroupProcesses([]int{pgid}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || found[0].Command != "sleep" || found[0].PID == pgid {
+		t.Fatalf("group %d = %v, want only the background sleep", pgid, found)
+	}
+	return pgid, found[0].PID
+}
+
+// rgAlive reports whether pid is still listed in group pgid.
+func rgAlive(t *testing.T, pgid, pid int) bool {
+	t.Helper()
+	found, err := host.GroupProcesses([]int{pgid}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(found, func(l host.Leftover) bool { return l.PID == pid })
+}
+
+func TestRecoveryLeavesARecordedGroupAloneWhenItsLeaderStartedAfterTheAttempt(t *testing.T) {
+	t.Parallel()
+	root, tf, s, id := rgRunningAttempt(t)
+	// The attempt's window (since + the 30m attempt timeout + grace) ended long before the
+	// sleeper started: its group id was reused by a process the attempt never started.
+	since := time.Now().Add(-2 * time.Hour)
+	pid, done := rgStartSleeper(t)
+	if err := s.AddAttemptGroup(context.Background(), id, pid, since); err != nil {
+		t.Fatal(err)
+	}
+
+	r := groupBRun(t, root, "task", "run", "--file", tf, "--retry")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "recovered 1 interrupted task") {
+		t.Fatalf("run: %+v", r)
+	}
+	select {
+	case <-done:
+		t.Fatal("leader of a reused group was killed")
+	default:
+	}
+	if strings.Contains(r.stdout, "leftover process") {
+		t.Fatalf("output = %q, want no leftover processes reported", r.stdout)
+	}
+	if events := rgLeftoverEvents(t, s); len(events) != 0 {
+		t.Fatalf("leftover_killed events = %+v, want none", events)
+	}
+}
+
+func TestRecoveryLeavesAProcessInARecordedGroupAloneWhenItStartedAfterTheAttempt(t *testing.T) {
+	t.Parallel()
+	root, tf, s, id := rgRunningAttempt(t)
+	since := time.Now().Add(-2 * time.Hour)
+	// The group's leader is gone, so only the member's own start time can tell.
+	pgid, pid := rgStartOrphanedSleeper(t)
+	if err := s.AddAttemptGroup(context.Background(), id, pgid, since); err != nil {
+		t.Fatal(err)
+	}
+
+	r := groupBRun(t, root, "task", "run", "--file", tf, "--retry")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "recovered 1 interrupted task") {
+		t.Fatalf("run: %+v", r)
+	}
+	if !rgAlive(t, pgid, pid) {
+		t.Fatal("process that started after the attempt's window was killed")
+	}
+	if strings.Contains(r.stdout, "leftover process") {
+		t.Fatalf("output = %q, want no leftover processes reported", r.stdout)
+	}
+	if events := rgLeftoverEvents(t, s); len(events) != 0 {
+		t.Fatalf("leftover_killed events = %+v, want none", events)
+	}
+}
+
+func TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt(t *testing.T) {
+	t.Parallel()
+	root, tf, s, id := rgRunningAttempt(t)
+	since := time.Now().Add(-2 * time.Second)
+	pgid, pid := rgStartOrphanedSleeper(t)
+	if err := s.AddAttemptGroup(context.Background(), id, pgid, since); err != nil {
+		t.Fatal(err)
+	}
+
+	r := groupBRun(t, root, "task", "run", "--file", tf, "--retry")
+	if r.code != ExitOK {
+		t.Fatalf("run: %+v", r)
+	}
+	want := "hello a2: killed 1 leftover process(es) started by the attempt: sleep\n"
+	if !strings.Contains(r.stdout, want) {
+		t.Fatalf("output = %q, want %q", r.stdout, want)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for rgAlive(t, pgid, pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("process in the attempt's recorded group still running")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

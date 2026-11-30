@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/store"
@@ -18,6 +19,9 @@ type hostWindows struct {
 	runs     string                       // the project's runs directory; "" = no windows to close
 	lookPath func(string) (string, error) // finds herdr and tmux; nil = exec.LookPath
 	tmuxBin  string                       // tmux executable (host.tmux_bin), looked up on PATH; "" = "tmux"
+	// attemptTimeout is runner.attempt_timeout: how long after its recorded since time an
+	// attempt that has no ended_at can have started processes. 0 = not bounded.
+	attemptTimeout time.Duration
 }
 
 // recordedWindow is a worker window recorded in a run directory by either host: a herdr tab
