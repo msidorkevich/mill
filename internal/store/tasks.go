@@ -517,6 +517,10 @@ func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role str
 			AttemptRunning, s.ts(), id); err != nil {
 			return 0, fmt.Errorf("start attempt %s #%d %s: reset row %d: %w", taskID, n, role, id, err)
 		}
+		// The earlier run's process groups do not belong to the new run.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM attempt_groups WHERE attempt_id = ?`, id); err != nil {
+			return 0, fmt.Errorf("start attempt %s #%d %s: clear process groups of row %d: %w", taskID, n, role, id, err)
+		}
 	}
 	if role == RoleImplementer || role == RoleFixer {
 		var g string
@@ -613,6 +617,48 @@ func (s *Store) SetAttemptMarker(ctx context.Context, id int64, marker string) e
 		return fmt.Errorf("record marker of attempt %d: no running attempt with that id", id)
 	}
 	return nil
+}
+
+// AddAttemptGroup records a process group sampled for an attempt, with the time since which
+// it is recorded, kept to whole seconds. Adding a pgid the attempt already has is a no-op
+// that keeps the first time. An unknown attempt is refused.
+func (s *Store) AddAttemptGroup(ctx context.Context, attemptID int64, pgid int, since time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO attempt_groups (attempt_id, pgid, since_unix) VALUES (?, ?, ?)
+		ON CONFLICT (attempt_id, pgid) DO NOTHING`, attemptID, pgid, since.Unix()); err != nil {
+		return fmt.Errorf("record process group %d of attempt %d: %w", pgid, attemptID, err)
+	}
+	return nil
+}
+
+// AttemptGroups returns the process groups recorded for an attempt, sorted, and the earliest
+// since time among them (UTC, whole seconds). An attempt with none recorded gives no pgids
+// and the zero time. Crash recovery reads the groups of each of RunningAttempts through it;
+// Attempt does not carry them. They stay readable after the attempt ends, until StartAttempt
+// reuses its row.
+func (s *Store) AttemptGroups(ctx context.Context, attemptID int64) ([]int, time.Time, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT pgid, since_unix FROM attempt_groups WHERE attempt_id = ? ORDER BY pgid`, attemptID)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("read process groups of attempt %d: %w", attemptID, err)
+	}
+	defer rows.Close()
+	var pgids []int
+	var since time.Time
+	for rows.Next() {
+		var pgid int
+		var unix int64
+		if err := rows.Scan(&pgid, &unix); err != nil {
+			return nil, time.Time{}, fmt.Errorf("read process groups of attempt %d: %w", attemptID, err)
+		}
+		if t := time.Unix(unix, 0).UTC(); len(pgids) == 0 || t.Before(since) {
+			since = t
+		}
+		pgids = append(pgids, pgid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, time.Time{}, fmt.Errorf("read process groups of attempt %d: %w", attemptID, err)
+	}
+	return pgids, since, nil
 }
 
 // SetAttemptModel records the model an attempt runs with and why it was chosen.

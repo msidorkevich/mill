@@ -201,6 +201,15 @@ ALTER TABLE attempts ADD COLUMN prior_cost_estimated INTEGER NOT NULL DEFAULT 0;
 	{Additive: true, SQL: `
 ALTER TABLE attempts ADD COLUMN marker TEXT NOT NULL DEFAULT '';
 `},
+	// 18: the process groups sampled for an attempt; older attempts have none.
+	{Additive: true, SQL: `
+CREATE TABLE attempt_groups (
+	attempt_id INTEGER NOT NULL REFERENCES attempts(id),
+	pgid       INTEGER NOT NULL,
+	since_unix INTEGER NOT NULL,             -- Unix seconds
+	PRIMARY KEY (attempt_id, pgid)
+);
+`},
 }
 
 // LatestVersion is the schema version this build writes.
