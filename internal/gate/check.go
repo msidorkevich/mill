@@ -1,0 +1,171 @@
+package gate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// LeftoverRecorder records the processes the commands of a gate left running, which the
+// gate killed. step names the run, e.g. "gate".
+type LeftoverRecorder interface {
+	RecordLeftovers(ctx context.Context, step string, g Result) error
+}
+
+// Reuse asks Check to reuse a stored passing gate of the same tree and commands instead
+// of running the gate.
+type Reuse struct {
+	Store       *store.Store
+	Tree        string // the tree SHA of the gated head
+	Fingerprint string // store.GateFingerprint of the gate's commands
+	// OnReuse is called on a hit with the stored result and the task whose gate passed.
+	// The caller sets its phase, writes its event and log there.
+	OnReuse func(ctx context.Context, g Result, reusedFrom string) error
+}
+
+// Slot asks Check to run the gate inside one of Max gate slots shared by every mill
+// process on Store.
+type Slot struct {
+	Store  *store.Store
+	Holder store.GateHolder
+	Max    int
+	Poll   time.Duration
+	OnWait func() // called once when every slot is held and Check starts to wait
+}
+
+// Request describes one gate check. Every step but the run is optional and runs only when
+// its field is set.
+type Request struct {
+	Options Options          // what Run runs
+	Now     func() time.Time // the clock for Outcome.Started; defaults to time.Now
+
+	Reuse *Reuse // step 1: reuse a stored pass of the same tree and commands
+	Slot  *Slot  // step 2: run inside a gate slot
+	// OnAcquired runs right after the slot is taken (or before the run when there is no
+	// slot); an error ends Check.
+	OnAcquired func() error
+	// Leftovers records the leftover processes of the run, with step "gate", even when ctx
+	// is done. An error ends Check.
+	Leftovers LeftoverRecorder
+	// Record is the caller's result event. It gets the original ctx: the caller decides
+	// how to treat an interrupted gate. An error ends Check.
+	Record func(ctx context.Context, g Result) error
+	// RecordPass stores the result for reuse when ctx is not done and the gate passed
+	// outright. It needs Reuse (the tree and fingerprint) and Slot (the holder's task).
+	RecordPass bool
+	// Then is a follow-up that runs while the slot is still held, after the pass record.
+	Then func(ctx context.Context, g Result) error
+}
+
+// Outcome is what Check did.
+type Outcome struct {
+	Result  Result
+	Reused  bool      // the result is a stored pass; no command ran and no slot was taken
+	Started time.Time // when the run began; zero when the gate did not run
+	// Interrupted is set when ctx was done while waiting for a slot: no slot was taken and
+	// nothing ran. The returned error wraps ctx.Err().
+	Interrupted bool
+}
+
+// Check runs a gate with its surrounding steps, in this order, each only when r asks for
+// it: reuse of a stored pass, a gate slot, OnAcquired, the run, leftovers, Record, the pass
+// record, Then. The slot, once taken, is released on every path; a release error is
+// joined to the returned error.
+func Check(ctx context.Context, r Request) (out Outcome, err error) {
+	if r.RecordPass && (r.Reuse == nil || r.Slot == nil) {
+		return out, errors.New("gate check: RecordPass needs Reuse (tree and fingerprint) and Slot (the holder's task)")
+	}
+	if r.Reuse != nil {
+		g, from, ok, err := reused(ctx, r.Reuse)
+		if err != nil {
+			return out, err
+		}
+		if ok {
+			out.Result, out.Reused = g, true
+			if r.Reuse.OnReuse != nil {
+				if err := r.Reuse.OnReuse(ctx, g, from); err != nil {
+					return out, err
+				}
+			}
+			return out, nil
+		}
+	}
+	if r.Slot != nil {
+		s := r.Slot
+		release, err := s.Store.AcquireGateSlot(ctx, s.Holder, s.Max, s.Poll, s.OnWait)
+		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				// Interrupted while waiting: no slot was taken.
+				out.Interrupted = true
+				if !errors.Is(err, cerr) {
+					err = fmt.Errorf("%w: %w", err, cerr)
+				}
+			}
+			return out, err
+		}
+		defer func() {
+			if rerr := release(); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("release the gate slot of %s: %w", s.Holder.TaskID, rerr))
+			}
+		}()
+	}
+	if r.OnAcquired != nil {
+		if err := r.OnAcquired(); err != nil {
+			return out, err
+		}
+	}
+	now := r.Now
+	if now == nil {
+		now = time.Now
+	}
+	out.Started = now()
+	out.Result = Run(ctx, r.Options)
+	if r.Leftovers != nil {
+		if err := r.Leftovers.RecordLeftovers(context.WithoutCancel(ctx), "gate", out.Result); err != nil {
+			return out, err
+		}
+	}
+	if r.Record != nil {
+		if err := r.Record(ctx, out.Result); err != nil {
+			return out, err
+		}
+	}
+	if r.RecordPass && ctx.Err() == nil && out.Result.Passed {
+		res, err := json.Marshal(out.Result)
+		if err != nil {
+			return out, fmt.Errorf("encode the gate result of %s: %w", r.Slot.Holder.TaskID, err)
+		}
+		if err := r.Reuse.Store.RecordGatePass(ctx, r.Reuse.Tree, r.Reuse.Fingerprint, r.Slot.Holder.TaskID, res); err != nil {
+			return out, err
+		}
+	}
+
+	// --- Triage: the next task adds a Triage step here, between the pass record and Then.
+
+	if r.Then != nil {
+		if err := r.Then(ctx, out.Result); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// reused returns the stored passing gate for the tree and fingerprint of u and the task
+// whose gate passed; ok is false when the gate must run.
+func reused(ctx context.Context, u *Reuse) (g Result, from string, ok bool, err error) {
+	prev, ok, err := u.Store.PassedGate(ctx, u.Tree, u.Fingerprint)
+	if err != nil || !ok {
+		return g, "", false, err
+	}
+	if err := json.Unmarshal(prev.Result, &g); err != nil {
+		return Result{}, "", false, fmt.Errorf("the stored gate result of tree %s is unreadable: %w", u.Tree, err)
+	}
+	if !g.Passed {
+		return Result{}, "", false, fmt.Errorf("the stored gate result of tree %s is not a pass", u.Tree)
+	}
+	return g, prev.TaskID, true, nil
+}
