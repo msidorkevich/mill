@@ -665,7 +665,9 @@ func (p *Pipeline) verified(ctx context.Context, t store.Task, v verifyStep, out
 	}
 	if reopened {
 		out.Status, out.Reason = OutcomeReopened, reason
+		return out, nil
 	}
+	p.restackDependents(ctx, t, v.br)
 	return out, nil
 }
 
