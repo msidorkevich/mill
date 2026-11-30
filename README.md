@@ -1395,3 +1395,33 @@ directory before the agent starts, removes it after a successful attempt, keeps 
 one for inspection, and `mill clean` removes it together with the task's worktree.
 Workers are denied `pkill`, `killall` and `pgrep`, because other agents share the machine, so
 they may only wait on and stop processes they started themselves.
+
+**Leftover processes.** Every worker and gate command mill starts gets the environment variable
+`MILL_ATTEMPT`, and everything it starts inherits it. Its value identifies the attempt:
+`<task id>/a<n>/<role>/<random>` for a worker (for example `add-reverse/a1/implementer/3f9c2b7e1d04a8c6`),
+`gate/<label>/<i>/<random>` for a gate command, and `plan/<random>` for the planner. The random part
+differs for every worker, gate command and planner run; the processes each one starts share its
+value.
+
+When an attempt, a gate command or a planner run ends, on any outcome, mill finds the user's
+processes whose environment carries that exact `MILL_ATTEMPT` value and stops them: it sends
+SIGTERM, then SIGKILL to any process still running after about 2s. Crash recovery does the same for
+attempts whose mill process is gone. When an agent attempt or crash recovery has killed something,
+mill logs
+
+```
+<task> a<n>: killed <k> leftover process(es) started by the attempt: <names>
+```
+
+and records a `leftover_killed` event in the store. Gate commands and the planner report differently,
+also only when something was killed:
+
+- A gate command adds `mill: killed <k> leftover process(es) started by the gate command: <names>`
+  to its gate log. For a task's gate, mill also logs
+  `<task> a<n>: killed <k> leftover process(es) started by the gate: <names>` and records a
+  `leftover_killed` event. Other gate runs (triage, merge check, keeper, publish) record no event.
+- The planner logs `planner: killed <k> leftover process(es) started by the planner: <names>` and
+  records no event.
+
+On macOS mill reads each process's environment with `ps -E`; on Linux it reads
+`/proc/<pid>/environ`. A process whose environment cannot be read is left alone.
