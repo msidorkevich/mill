@@ -1892,11 +1892,11 @@ were fixed. Seven tasks passed on the first attempt.
 
 ### Found while running and publishing `g34`
 
-- [ ] **65. The opencode version check holds a lock while it runs.** `opencode_version.go`
+- [x] **65. The opencode version check holds a lock while it runs.** `opencode_version.go`
       holds the shared `opencodeVersions` mutex during `<bin> --version`, so every parallel
       opencode run waits behind a slow probe under load (the likely cause of the budget-kill
       test's timeout).
-- [ ] **66. Agents leave background processes running.** Tasks that reproduced flaky tests
+- [x] **66. Agents leave background processes running.** Tasks that reproduced flaky tests
       under load started `yes > /dev/null` burners (as the goal text suggested) and never
       stopped them: 54 processes, re-parented to launchd, ran for up to an hour, the load
       average reached about 180 and a README task's gate took 15 minutes instead of 2. mill
@@ -1904,3 +1904,30 @@ were fixed. Seven tasks passed on the first attempt.
       groups. Mark every worker's environment with the attempt and kill marked leftovers when
       the attempt ends; prompts must not suggest CPU load.
 
+## Reaping leftover processes: done (goal `g35` landed 2026-11-30, $5.54)
+
+Ten tasks (PRs #326–#335), planned at $4.02–$11.19; planning cost $1.05. Every
+worker, gate command and planner run gets `MILL_ATTEMPT=<id>/<random>` in its environment; when
+it ends, on any outcome, mill kills the user's processes that carry that exact value (SIGTERM,
+then SIGKILL after 2s), logs them and records a `leftover_killed` event for attempts. Crash
+recovery does the same for an attempt whose mill is gone (migration 17 keeps the marker). The
+prompts no longer allow CPU load to reproduce timing problems and say to stop background
+processes. The opencode version probe no longer holds the shared lock. Nine tasks passed on the
+first attempt; the README needed a second (the verifier caught wrong scope in the text).
+
+### Found while running and publishing `g35`
+
+- [ ] **67. Reaping misses Apple's own programs on macOS, and some gates record nothing.**
+      `ps -E` shows no environment for Apple platform binaries (`/usr/bin/yes`, `/bin/sleep`,
+      `/bin/zsh`, `/usr/bin/perl` were all checked), so the `yes` burners of item 66 would
+      still escape on macOS; Linux reads `/proc/<pid>/environ` and sees everything. Possible
+      fix: run every agent shell command through a mill wrapper (Claude Code's
+      `CLAUDE_CODE_SHELL_PREFIX`, an absolute path; an equivalent for opencode is still to
+      find) that records the command's process group, and kill those groups' processes
+      started after the attempt began. Gates outside a task attempt (triage, merge check,
+      keeper, publish) reap but record no event. The README says the random part differs
+      per process (it differs per run) and does not mention the macOS limit.
+- [ ] **68. Two more tests assume nothing is slow.** `TestCombinedClaimsEveryBranchWithCombinedCheckActivity`
+      gives its blocked gate command a 10 s gate timeout, which expired under load and sent the
+      combined check into bisection; `TestTmuxOpensDetachedNamedWindowAndReportsExitCode`
+      left a late write in its temp dir (the sibling of the test fixed in `g34`).
