@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,10 +23,11 @@ import (
 )
 
 // lgShell returns a Shell step that starts /bin/sleep 300 as the leader of a new process
-// group, writes its pid to dir/pid and loops until dir/ready exists. /bin/sleep keeps no
-// visible marker on macOS, so only the group sampling can find it there.
+// group, writes its pid to dir/pid and loops until dir/ready exists. The sleeper runs
+// without the attempt marker in its environment, so on every platform only the group
+// sampling can find it.
 func lgShell(dir string) string {
-	return testenv.PgrunPrefix() + " /bin/sleep 300 >/dev/null 2>&1 & echo $! > " +
+	return testenv.PgrunPrefix() + " env -u " + host.AttemptEnv + " /bin/sleep 300 >/dev/null 2>&1 & echo $! > " +
 		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileScript(dir, "ready")
 }
 
@@ -112,14 +112,9 @@ func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
 	if cmds[at] != "sleep" {
 		t.Fatalf("event = %s, want pid %d running sleep", b, pid)
 	}
-	// On macOS the environment of /bin/sleep is hidden, so only its group finds it; on Linux
-	// the marker reap, which runs first, may find it too.
-	if runtime.GOOS == "darwin" {
-		if len(found) != 1 || found[0] != "group" {
-			t.Fatalf("event = %s, want found [group]", b)
-		}
-	} else if found[at] != "group" && found[at] != "marker" {
-		t.Fatalf("event = %s, want pid %d found by its group or marker", b, pid)
+	// The sleeper carries no marker, so only its group finds it.
+	if len(found) != 1 || found[0] != "group" {
+		t.Fatalf("event = %s, want found [group]", b)
 	}
 
 	as, err := e.p.Store.Attempts(context.Background(), "lg-own")
