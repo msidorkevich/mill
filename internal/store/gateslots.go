@@ -82,16 +82,21 @@ func (s *Store) AcquireGateSlot(ctx context.Context, h GateHolder, max int, poll
 	}
 }
 
-// tryGateSlot reclaims slots of dead processes and takes a free slot if there is one, in
-// one transaction. ok is false when every slot is held.
+// tryGateSlot reclaims slots of dead processes and takes a free slot if there is one. ok
+// is false when every slot is held.
+//
+// The liveness check (ps) runs before the write transaction, never inside it. Open sets
+// _txlock=immediate, so BeginTx takes SQLite's write lock at once. tryGateSlot used to hold
+// that lock while claimsAlive ran ps. With several mill processes (or Store instances)
+// polling every few milliseconds, the lock was free only for short gaps between those
+// long transactions. A waiter in SQLite's busy handler sleeps with growing back-off, so it
+// kept missing the gaps until busy_timeout(5000) ran out. A gate's release (a plain DELETE)
+// then failed with SQLITE_BUSY. Now the write transaction holds the lock only for a few
+// statements: it deletes the slots judged dead and re-counts the slots before it inserts.
+// A slot inserted after the read counts as held. ids come from AUTOINCREMENT and are never
+// reused, so deleting a dead slot by id cannot remove a newer slot.
 func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int64, ok bool, err error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, false, err
-	}
-	defer tx.Rollback()
-
-	rows, err := tx.QueryContext(ctx, `SELECT id, task_id, pid, executable, command FROM gate_slots ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, pid, executable, command FROM gate_slots ORDER BY id`)
 	if err != nil {
 		return 0, false, fmt.Errorf("list gate slots: %w", err)
 	}
@@ -127,17 +132,35 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 	if err != nil {
 		return 0, false, fmt.Errorf("check gate slots: %w", err)
 	}
+	var dead []slot
 	inUse := 0
 	for i, sl := range held {
 		if alive[i] {
 			inUse++
 			continue
 		}
+		dead = append(dead, sl)
+	}
+	if len(dead) == 0 && inUse >= max {
+		// Nothing to reclaim and nothing free: skip the write lock entirely.
+		return 0, false, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	for _, sl := range dead {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM gate_slots WHERE id = ?`, sl.id); err != nil {
 			return 0, false, fmt.Errorf("reclaim gate slot of dead or reused pid %d on %s: %w", sl.pid, sl.taskID, err)
 		}
 	}
-	if inUse >= max {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gate_slots`).Scan(&n); err != nil {
+		return 0, false, fmt.Errorf("count gate slots: %w", err)
+	}
+	if n >= max {
 		// Commit anyway so reclaimed slots stay reclaimed.
 		if err := tx.Commit(); err != nil {
 			return 0, false, fmt.Errorf("commit gate slot reclaim: %w", err)

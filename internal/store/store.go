@@ -45,6 +45,9 @@ type Options struct {
 // Open opens (or creates) the database at path, enables WAL mode and applies pending
 // migrations.
 func Open(ctx context.Context, path string, opts Options) (*Store, error) {
+	// The driver runs every _pragma on each connection it opens, so a connection the pool
+	// reopens also gets busy_timeout. busy_timeout only waits for the lock; a transaction
+	// that keeps the write lock for a long time can still exceed it (see tryGateSlot).
 	q := url.Values{}
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
