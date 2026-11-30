@@ -25,6 +25,22 @@ const OutcomeReopened = "reopened"
 // back to pending.
 const MergeCheckFailedEvent = "merge-check-failed"
 
+// errMergeCheckDone ends the gate.Check that holds the merge check's slot: all the work is
+// done in OnAcquired, so that Check has no run of its own.
+var errMergeCheckDone = errors.New("the merge check finished its work in the gate slot")
+
+// mergeLeftovers records the leftover processes of a merge check run for gate.Check; a
+// failure to record is only a warning.
+type mergeLeftovers struct {
+	p      *Pipeline
+	taskID string
+}
+
+func (r mergeLeftovers) RecordLeftovers(ctx context.Context, _ string, g gate.Result) error {
+	r.p.logGateRunLeftovers(ctx, r.taskID, "merge check", g)
+	return nil
+}
+
 // mergeSibling is a verified, unlanded task of the same goal whose changes the merge check
 // merges with the task just verified.
 type mergeSibling struct {
@@ -60,19 +76,36 @@ func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch
 	}
 	p.logf("%s a%d merge check with %s: %s", t.ID, n, strings.Join(ids, ", "), cmd)
 
-	release, err := p.AcquireGateSlot(ctx, store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
-		p.logf("%s a%d merge check waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
+	// The slot covers everything below: the merges, every run and the reopening.
+	var acquired bool
+	var workErr error
+	_, err = gate.Check(ctx, gate.Request{
+		Slot: p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
+			p.logf("%s a%d merge check waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
+		}),
+		OnAcquired: func() error {
+			acquired = true
+			reopened, reason, workErr = p.mergeCheckInSlot(ctx, t, br.HeadSHA, n, cmd, sibs)
+			return errMergeCheckDone
+		},
 	})
-	if err != nil {
+	if !acquired {
 		return false, "", fmt.Errorf("merge check of %s: wait for a gate slot: %w", t.ID, err)
 	}
-	defer func() {
-		if rerr := release(); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("merge check of %s: release the gate slot: %w", t.ID, rerr))
+	// Anything but the bare errMergeCheckDone means releasing the slot failed too.
+	if err != errMergeCheckDone {
+		// gate.Check joined the release failure to errMergeCheckDone: report only the former.
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			err = errors.Join(j.Unwrap()[1:]...)
 		}
-	}()
+		return reopened, reason, errors.Join(workErr, fmt.Errorf("merge check of %s: %w", t.ID, err))
+	}
+	return reopened, reason, workErr
+}
 
-	clashes, err := p.mergeCheckRun(ctx, t, br.HeadSHA, n, cmd, sibs)
+// mergeCheckInSlot is the part of mergeCheck that runs while it holds its gate slot.
+func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head string, n int, cmd string, sibs []mergeSibling) (reopened bool, reason string, err error) {
+	clashes, err := p.mergeCheckRun(ctx, t, head, n, cmd, sibs)
 	if err != nil {
 		return false, "", err
 	}
@@ -96,7 +129,7 @@ func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch
 	reason = fmt.Sprintf("merge check failed against sibling task(s) %s", strings.Join(names, ", "))
 	p.logf("%s a%d merge check FAIL: clashes with %s", t.ID, n, strings.Join(names, ", "))
 	if _, err := p.Store.AppendEvent(ctx, MergeCheckFailedEvent, "", t.ID, map[string]any{
-		"attempt": n, "head": br.HeadSHA, "cmd": cmd, "siblings": names, "findings": findings,
+		"attempt": n, "head": head, "cmd": cmd, "siblings": names, "findings": findings,
 	}); err != nil {
 		return false, "", fmt.Errorf("record the failed merge check of %s; check the mill database and run the task again: %w", t.ID, err)
 	}
@@ -172,13 +205,20 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt, head str
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("merge check of %s interrupted: %w", t.ID, err)
 	}
-	g := gate.Run(ctx, gate.Options{
-		Host: p.Host, Fallback: host.NewExec(), Dir: wt, Cmds: []string{cmd}, LogDir: logDir,
-		Env: p.env(nil), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
-		Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
-		ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
+	co, err := gate.Check(ctx, gate.Request{
+		Options: gate.Options{
+			Host: p.Host, Fallback: host.NewExec(), Dir: wt, Cmds: []string{cmd}, LogDir: logDir,
+			Env: p.env(nil), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
+			Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
+			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
+		},
+		Now:       p.now,
+		Leftovers: mergeLeftovers{p: p, taskID: t.ID},
 	})
-	p.logGateRunLeftovers(ctx, t.ID, "merge check", g)
+	if err != nil {
+		return nil, fmt.Errorf("merge check of %s: run %s in %s: %w", t.ID, cmd, wt, err)
+	}
+	g := co.Result
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("merge check of %s interrupted: %w", t.ID, err)
 	}
