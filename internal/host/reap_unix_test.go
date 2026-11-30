@@ -169,7 +169,7 @@ func TestReapMarkedKillsOnlyProcessesWithTheExactMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReapMarked: %v", err)
 	}
-	if want := []Leftover{{PID: target.pid(), Command: "sleep"}}; !slices.Equal(found, want) {
+	if want := []Leftover{{PID: target.pid(), Command: "sleep", Found: "marker"}}; !slices.Equal(found, want) {
 		t.Fatalf("found %v, want %v", found, want)
 	}
 	if sig := reapWaitExit(t, target); sig != syscall.SIGTERM {
@@ -199,7 +199,7 @@ func TestReapMarkedKillsAProcessThatIgnoresTermAfterGrace(t *testing.T) {
 	if elapsed := time.Since(start); elapsed < grace {
 		t.Fatalf("ReapMarked returned after %v, before the grace of %v", elapsed, grace)
 	}
-	if want := []Leftover{{PID: p.pid(), Command: "sleep"}}; !slices.Equal(found, want) {
+	if want := []Leftover{{PID: p.pid(), Command: "sleep", Found: "marker"}}; !slices.Equal(found, want) {
 		t.Fatalf("found %v, want %v", found, want)
 	}
 	if sig := reapWaitExit(t, p); sig != syscall.SIGKILL {
@@ -289,7 +289,7 @@ func TestWithMarkerReplacesExistingEntryWithoutChangingInput(t *testing.T) {
 
 func TestFormatLeftoversSortsAndDeduplicatesNames(t *testing.T) {
 	t.Parallel()
-	got := FormatLeftovers([]Leftover{{1, "sleep"}, {2, "node"}, {3, "sleep"}, {4, "bash"}})
+	got := FormatLeftovers([]Leftover{{PID: 1, Command: "sleep"}, {PID: 2, Command: "node"}, {PID: 3, Command: "sleep"}, {PID: 4, Command: "bash"}})
 	if want := "bash, node, sleep"; got != want {
 		t.Fatalf("FormatLeftovers = %q, want %q", got, want)
 	}
