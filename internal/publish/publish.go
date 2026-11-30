@@ -596,6 +596,9 @@ func rerunGate(ctx context.Context, o Options, t store.Task, br store.Branch, cm
 		Nice:    o.Cfg.GateNice,
 		Label:   t.ID + " " + phase + " gate",
 	})
+	// The processes are already killed, so they are recorded even when the gate was
+	// interrupted.
+	recordGateLeftovers(context.WithoutCancel(ctx), o, t.ID, phase, g)
 	if ctx.Err() != nil {
 		return g, fmt.Errorf("gate re-run interrupted: %w", ctx.Err())
 	}
@@ -730,6 +733,26 @@ func recordGate(ctx context.Context, o Options, t store.Task, br store.Branch, g
 	}
 	_, err = o.Store.AppendEvent(ctx, "task-gate", "", t.ID, data)
 	return err
+}
+
+// recordGateLeftovers logs and records the processes the gate's commands left running, which
+// the gate killed. A failure to record is a warning and leaves the gate's outcome alone.
+func recordGateLeftovers(ctx context.Context, o Options, id, phase string, g gate.Result) {
+	logf := func(format string, a ...any) {
+		if o.Out != nil {
+			fmt.Fprintf(o.Out, "%s %s: "+format+"\n", append([]any{id, phase}, a...)...)
+		}
+	}
+	for _, c := range g.Commands {
+		if len(c.Leftover) == 0 {
+			continue
+		}
+		logf("killed %d leftover process(es) started by the gate: %s", len(c.Leftover), strings.Join(c.Leftover, ", "))
+		data := map[string]any{"role": "gate", "phase": phase, "cmd": c.Cmd, "commands": c.Leftover}
+		if _, err := o.Store.AppendEvent(ctx, "leftover_killed", "", id, data); err != nil {
+			logf("warning: could not record the killed leftover processes: %v", err)
+		}
+	}
 }
 
 func failedCmds(g gate.Result) string {
