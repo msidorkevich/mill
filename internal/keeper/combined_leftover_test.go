@@ -65,11 +65,14 @@ func cclCheck(t *testing.T, tail string) string {
 		}
 	}
 	dir := t.TempDir()
-	ready := testenv.Quote(filepath.Join(dir, "ready"))
-	// Each run waits for its own process, not for the file of an earlier one.
-	return "rm -f " + ready + "; " + cclSleepEnv + "=1 " + cclReadyEnv + "=" + ready + " " +
-		testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 >/dev/null 2>&1 & " +
-		testenv.WaitForFileScript(dir, "ready") + "; " + tail
+	// Each run waits for a ready file of its own, named after its shell's pid, so it exits
+	// only once its own process is up and leaves exactly that one behind. The wait uses shell
+	// builtins only; it gives up when the process died or the test's directory is gone.
+	ready := testenv.Quote(filepath.Join(dir, "ready")) + ".$$"
+	return "ccl_ready=" + ready + "; rm -f \"$ccl_ready\"; " + cclSleepEnv + "=1 " + cclReadyEnv + "=\"$ccl_ready\" " +
+		testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 >/dev/null 2>&1 & ccl_pid=$!; " +
+		"while [ ! -e \"$ccl_ready\" ]; do " +
+		"if [ ! -d " + testenv.Quote(dir) + " ] || ! kill -0 \"$ccl_pid\" 2>/dev/null; then exit 1; fi; done; " + tail
 }
 
 // cclEvents returns every leftover_killed event with its decoded data.

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/integrate"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -43,7 +43,8 @@ type readyBranch struct {
 // combined holds the state of one combined check.
 type combined struct {
 	Options
-	dir    string // the throwaway worktree
+	wt     *integrate.Worktree // the throwaway worktree
+	dir    string
 	base   string // the remote base branch tip
 	logDir string
 	host   host.Host
@@ -147,92 +148,62 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 	}
 	wtRoot := o.Cfg.Worktrees(o.Paths.Root, home)
-	if err := os.MkdirAll(wtRoot, 0o755); err != nil {
-		return res, fmt.Errorf("combined check: create the worktree root %s: %w", wtRoot, err)
-	}
-	dir, err := os.MkdirTemp(wtRoot, ".combined-")
+	wt, err := integrate.Add(ctx, o.Paths.Root, wtRoot, ".combined-", base, nil)
 	if err != nil {
-		return res, fmt.Errorf("combined check: create a throwaway worktree under %s: %w", wtRoot, err)
+		return res, fmt.Errorf("combined check: %w", err)
 	}
 	defer func() {
-		if cerr := removeThrowaway(context.WithoutCancel(ctx), o.Paths.Root, dir); cerr != nil {
-			err = errors.Join(err, cerr)
+		if cerr := wt.Remove(ctx); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("combined check: %w", cerr))
 		}
 	}()
-	if err := gitx.AddDetachedWorktree(ctx, o.Paths.Root, dir, base); err != nil {
-		return res, fmt.Errorf("combined check: add a throwaway worktree at %s: %w", dir, err)
-	}
+	dir := wt.Dir()
 
 	h := o.Host
 	if h == nil {
 		h = host.NewExec()
 	}
 	c := &combined{
-		Options: o, dir: dir, base: base, host: h, res: &res,
+		Options: o, wt: wt, dir: dir, base: base, host: h, res: &res,
 		logDir: filepath.Join(o.Paths.Runs, "combined", filepath.Base(dir)),
 		env:    host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 	}
 	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, claimwork.Short(base))
 
-	all, err := c.probe(ctx, ready)
+	found, err := integrate.Bisect(ctx, len(ready), func(ctx context.Context, idx []int) (probeResult, bool, error) {
+		branches := make([]readyBranch, len(idx))
+		for i, j := range idx {
+			branches[i] = ready[j]
+		}
+		p, err := c.probe(ctx, branches)
+		return p, p.red, err
+	})
 	if err != nil {
 		return res, err
 	}
-	if !all.red {
+	if !found.Red {
 		res.Passed = true
 		c.logf("combined check: green")
 		return res, nil
 	}
-
-	// The shortest red prefix: prefixes shorter than lo are green, the prefix of hi is red.
-	failures := map[int]probeResult{len(ready): all}
-	lo, hi := 1, len(ready)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		p, err := c.probe(ctx, ready[:mid])
-		if err != nil {
-			return res, err
-		}
-		if p.red {
-			failures[mid] = p
-			hi = mid
-		} else {
-			lo = mid + 1
-		}
-	}
-	culprit := ready[hi-1]
+	culprit := ready[found.Culprit]
 	res.Culprit = culprit.task.ID
-
-	// A culprit red with the base alone has no partner: every pair with it would be red.
-	alone := failures[1]
-	if hi > 1 {
-		if alone, err = c.probe(ctx, []readyBranch{culprit}); err != nil {
-			return res, err
-		}
-	}
-	if alone.red {
-		res.Failed = alone.failed
-		c.logf("combined check: %s is red with the base alone:\n%s", culprit.task.ID, alone.failed)
+	switch {
+	case found.AloneRed:
+		res.Failed = found.Result.failed
+		c.logf("combined check: %s is red with the base alone:\n%s", culprit.task.ID, found.Result.failed)
 		return res, nil
+	case found.Partner >= 0:
+		p := ready[found.Partner]
+		res.Partner, res.Failed = p.task.ID, found.Result.failed
+		return res, c.recordPair(ctx, culprit.task, p.task, found.Result.failed)
 	}
-
-	for _, p := range ready[:hi-1] {
-		pr, err := c.probe(ctx, []readyBranch{p, culprit})
-		if err != nil {
-			return res, err
-		}
-		if pr.red {
-			res.Partner, res.Failed = p.task.ID, pr.failed
-			return res, c.recordPair(ctx, culprit.task, p.task, pr.failed)
-		}
-	}
-
 	var earlier []string
-	for _, p := range ready[:hi-1] {
-		earlier = append(earlier, p.task.ID)
+	for _, i := range found.Earlier {
+		earlier = append(earlier, ready[i].task.ID)
 	}
 	res.Failed = fmt.Sprintf("red only together with several of %s, never with one of them alone:\n%s",
-		strings.Join(earlier, ", "), failures[hi].failed)
+		strings.Join(earlier, ", "), found.Result.failed)
 	c.logf("combined check: %s is %s", culprit.task.ID, res.Failed)
 	return res, nil
 }
@@ -305,63 +276,60 @@ func (c *combined) logf(format string, a ...any) {
 // check_cmd plus each merged task's checks. A merge conflict is red. An error means the state
 // could not be built or the gate could not run.
 func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResult, error) {
-	// The reset, clean and merges hold the throwaway worktree exclusively; the gate runs after.
-	lctx, unlock, err := gitx.LockWorktree(ctx, c.dir)
-	if err != nil {
+	if err := c.wt.Reset(ctx, c.base, integrate.CleanNested); err != nil {
 		return probeResult{}, fmt.Errorf("combined check: %w", err)
 	}
-	defer unlock()
-	if _, err := gitx.Run(lctx, c.dir, "reset", "-q", "--hard", c.base); err != nil {
-		return probeResult{}, fmt.Errorf("combined check: reset the throwaway worktree to %s: %w", claimwork.Short(c.base), err)
-	}
-	if _, err := gitx.Run(lctx, c.dir, "clean", "-q", "-ffdx"); err != nil {
-		return probeResult{}, fmt.Errorf("combined check: clean the throwaway worktree: %w", err)
-	}
 	c.res.Probes++
-	var ids []string
+	ids := make([]string, 0, len(branches))
+	merges := make([]integrate.Branch, 0, len(branches))
 	cmds := []string{c.Cfg.CheckCmd}
 	for _, b := range branches {
 		ids = append(ids, b.task.ID)
-		err := gitx.Merge(lctx, c.dir, b.br.HeadSHA, fmt.Sprintf("mill: combined check merges %s (%s)", b.br.Name, b.task.ID))
-		var ce *gitx.ConflictError
-		if errors.As(err, &ce) {
-			failed := fmt.Sprintf("  merge conflict: %s (%s) conflicts in %s", b.task.ID, b.br.Name, strings.Join(ce.Files, ", "))
-			c.logf("combined check: probe %d [%s]: red\n%s", c.res.Probes, strings.Join(ids, " "), failed)
-			return probeResult{red: true, failed: failed}, nil
-		}
-		if err != nil {
-			return probeResult{}, fmt.Errorf("combined check: merge %s (%s) into the throwaway worktree: %w", b.task.ID, b.br.Name, err)
-		}
+		merges = append(merges, integrate.Branch{Ref: b.br.HeadSHA,
+			Message: fmt.Sprintf("mill: combined check merges %s (%s)", b.br.Name, b.task.ID)})
 		cmds = append(cmds, b.task.Checks...)
 	}
-	unlock()
+	conflict, err := c.wt.MergeAll(ctx, merges)
+	if err != nil {
+		return probeResult{}, fmt.Errorf("combined check: merge into the throwaway worktree: %w", err)
+	}
+	if conflict != nil {
+		b := branches[conflict.Index]
+		failed := fmt.Sprintf("  merge conflict: %s (%s) conflicts in %s", b.task.ID, b.br.Name, strings.Join(conflict.Files, ", "))
+		c.logf("combined check: probe %d [%s]: red\n%s", c.res.Probes, strings.Join(ids[:conflict.Index+1], " "), failed)
+		return probeResult{red: true, failed: failed}, nil
+	}
 	opts := gate.Options{
 		Host: c.host, Dir: c.dir, Cmds: cmds, LogDir: filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.res.Probes)),
 		Env: c.env, Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
 		Fallback: host.NewExec(),
 	}
-	var rr rerunResult
 	req := c.gateRequest(opts)
 	req.Slot = c.gateSlot()
-	// A failure counts only when it repeats: re-run the failing commands once, in the same
-	// slot and the same worktree.
+	// A failure counts only when it repeats: integrate.Run re-runs the failing commands once,
+	// in the same slot and the same worktree, after this.
 	req.Then = func(ctx context.Context, g gate.Result) error {
-		if ctx.Err() != nil || cannotRun(g) != nil || g.Passed {
+		if ctx.Err() != nil || integrate.CannotRun(g) != nil || g.Passed {
 			return nil
 		}
-		var err error
-		rr, err = c.rerun(ctx, opts, g)
-		return err
+		n := 0
+		for _, cr := range g.Commands {
+			if !cr.Passed() {
+				n++
+			}
+		}
+		c.logf("combined check: probe %d: re-running %d failing command(s) once", c.res.Probes, n)
+		return nil
 	}
-	out, err := gate.Check(ctx, req)
+	out, err := integrate.Run(ctx, req, true)
 	if err != nil {
 		return probeResult{}, fmt.Errorf("combined check: %w", err)
 	}
-	g := out.Result
+	g, rr := out.Result, out.Rerun
 	if ctx.Err() != nil {
 		return probeResult{}, fmt.Errorf("combined check interrupted: %w", ctx.Err())
 	}
-	if err := cannotRun(g); err != nil {
+	if err := integrate.CannotRun(g); err != nil {
 		return probeResult{}, fmt.Errorf("combined check: the gate could not run on [%s]: %w", strings.Join(ids, " "), err)
 	}
 	if g.Passed {
@@ -369,15 +337,15 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		return probeResult{}, nil
 	}
 	failed := publish.FailedCommands(g)
-	if rr.passed {
+	if rr.Passed {
 		if err := c.recordFlaky(ctx, ids, rr); err != nil {
 			return probeResult{}, err
 		}
 		c.logf("combined check: probe %d [%s]: green on re-run; first run failed:\n%s", c.res.Probes, strings.Join(ids, " "), failed)
 		return probeResult{}, nil
 	}
-	if rr.undecided != "" {
-		c.logf("combined check: probe %d: the re-run could not decide, the failure counts: %s", c.res.Probes, rr.undecided)
+	if rr.Undecided != "" {
+		c.logf("combined check: probe %d: the re-run could not decide, the failure counts: %s", c.res.Probes, rr.Undecided)
 	}
 	c.logf("combined check: probe %d [%s]: red\n%s", c.res.Probes, strings.Join(ids, " "), failed)
 	return probeResult{red: true, failed: failed}, nil
@@ -445,132 +413,23 @@ func (r combinedLeftovers) RecordLeftovers(ctx context.Context, _ string, g gate
 	return nil
 }
 
-// rerunResult is the outcome of re-running a probe's failing commands once.
-type rerunResult struct {
-	passed    bool                // every failing command passed on the re-run
-	undecided string              // why the re-run cannot decide; such a re-run counts as failed
-	commands  []string            // the failing commands, as the gate ran them
-	tests     map[string][]string // the failing tests of each command whose output names them
-}
-
-// flakyTests counts and lists what failed once: each named test, or the whole command when
-// its output names none.
-func (r rerunResult) flakyTests() (int, []string) {
-	var names []string
-	for _, cmd := range r.commands {
-		if t := r.tests[cmd]; len(t) > 0 {
-			names = append(names, t...)
-		} else {
-			names = append(names, cmd)
-		}
-	}
-	return len(names), names
-}
-
-// rerun runs each failing command of g once more. A Go test command re-runs only its failing
-// tests; a command whose failures cannot be parsed re-runs whole.
-func (c *combined) rerun(ctx context.Context, opts gate.Options, g gate.Result) (rerunResult, error) {
-	r := rerunResult{tests: map[string][]string{}}
-	var cmds []string
-	for _, cr := range g.Commands {
-		if cr.Passed() {
-			continue
-		}
-		r.commands = append(r.commands, cr.Cmd)
-		tests, ok, err := gate.GoTestFailuresFromLog(cr.LogPath)
-		if err != nil || !ok {
-			cmds = append(cmds, cr.Cmd)
-			continue
-		}
-		r.tests[cr.Cmd] = tests
-		cmds = append(cmds, goTestRerun(cr.Cmd, tests))
-	}
-	opts.Cmds = cmds
-	opts.LogDir = filepath.Join(opts.LogDir, "rerun")
-	c.logf("combined check: probe %d: re-running %d failing command(s) once", c.res.Probes, len(cmds))
-	out, err := gate.Check(ctx, c.gateRequest(opts))
-	if err != nil {
-		return r, err
-	}
-	rg := out.Result
-	if ctx.Err() != nil {
-		r.undecided = "interrupted"
-		return r, nil
-	}
-	if err := cannotRun(rg); err != nil {
-		r.undecided = err.Error()
-		return r, nil
-	}
-	r.passed = rg.Passed && len(rg.Commands) == len(cmds)
-	return r, nil
-}
-
 // recordFlaky appends a combined-flaky event naming the commands and tests that failed once
 // and passed on the re-run, and reports them.
-func (c *combined) recordFlaky(ctx context.Context, ids []string, r rerunResult) error {
-	data := map[string]any{"probe": c.res.Probes, "branches": ids, "base": c.base, "commands": r.commands}
-	if len(r.tests) > 0 {
-		data["tests"] = r.tests
+func (c *combined) recordFlaky(ctx context.Context, ids []string, r integrate.Rerun) error {
+	data := map[string]any{"probe": c.res.Probes, "branches": ids, "base": c.base, "commands": r.Commands}
+	if len(r.Tests) > 0 {
+		data["tests"] = r.Tests
 	}
 	if _, err := c.Store.AppendEvent(ctx, "combined-flaky", "", "", data); err != nil {
 		return fmt.Errorf("record the combined check's flaky failures: %w", err)
 	}
-	n, names := r.flakyTests()
+	n, names := r.FlakyTests()
 	c.logf("combined check: %d test(s) failed once and passed on re-run: %s", n, strings.Join(names, ", "))
 	return nil
 }
 
-// goTestRerun returns cmd narrowed to tests with -run when cmd is a plain `go test` command
-// and every failure is a named test; otherwise cmd unchanged.
-func goTestRerun(cmd string, tests []string) string {
-	f := strings.Fields(cmd)
-	if len(f) < 2 || f[0] != "go" || f[1] != "test" || strings.ContainsAny(cmd, ";&|<>`$()'\"\\\n") {
-		return cmd
-	}
-	for _, a := range f[2:] {
-		if a == "-run" || strings.HasPrefix(a, "-run=") || a == "--run" || strings.HasPrefix(a, "--run=") ||
-			a == "-args" || a == "--args" {
-			return cmd
-		}
-	}
-	var top []string
-	for _, t := range tests {
-		if strings.HasPrefix(t, "pkg:") {
-			return cmd // a package failed without a failing test: nothing narrower to run
-		}
-		name, _, _ := strings.Cut(t, "/")
-		top = append(top, regexp.QuoteMeta(name))
-	}
-	if len(top) == 0 {
-		return cmd
-	}
-	slices.Sort(top)
-	top = slices.Compact(top)
-	pattern := "^(" + strings.Join(top, "|") + ")$"
-	return strings.Join(append([]string{"go", "test", "-run", shellQuote(pattern)}, f[2:]...), " ")
-}
-
-// shellQuote quotes s as one /bin/sh word.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 // combinedGateHolder is the gate slot holder name of a combined check probe.
 const combinedGateHolder = "combined check"
-
-// cannotRun reports why a gate result is not a verdict on the code: no commands, or a command
-// that could not be started or was interrupted.
-func cannotRun(g gate.Result) error {
-	if len(g.Commands) == 0 {
-		return errors.New(g.Reason)
-	}
-	for _, cr := range g.Commands {
-		if strings.HasPrefix(cr.Error, "could not run") || cr.Error == "interrupted" {
-			return fmt.Errorf("%s: %s", cr.Cmd, cr.Error)
-		}
-	}
-	return nil
-}
 
 // recordPair appends a combined-conflict event naming both tasks and sets both reasons. The
 // statuses are left alone.
@@ -593,39 +452,6 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 	}
 	c.logf("combined check: %s and %s fail together:\n%s", partner.ID, culprit.ID, failed)
 	return nil
-}
-
-// removeThrowaway removes the throwaway worktree and git's record of it.
-func removeThrowaway(ctx context.Context, repo, dir string) error {
-	var errs []error
-	if listed, err := worktreeListed(ctx, repo, dir); err != nil {
-		errs = append(errs, err)
-	} else if listed {
-		if err := gitx.RemoveWorktree(ctx, repo, dir); err != nil {
-			errs = append(errs, fmt.Errorf("remove the throwaway worktree %s: %w", dir, err))
-		}
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		errs = append(errs, fmt.Errorf("delete the throwaway worktree directory %s: %w", dir, err))
-	}
-	if err := gitx.PruneWorktrees(ctx, repo); err != nil {
-		errs = append(errs, fmt.Errorf("prune worktrees after removing %s: %w", dir, err))
-	}
-	return errors.Join(errs...)
-}
-
-// worktreeListed reports whether git records a worktree at dir.
-func worktreeListed(ctx context.Context, repo, dir string) (bool, error) {
-	out, err := gitx.Run(ctx, repo, "worktree", "list", "--porcelain")
-	if err != nil {
-		return false, fmt.Errorf("list worktrees: %w", err)
-	}
-	for _, l := range strings.Split(out, "\n") {
-		if p, ok := strings.CutPrefix(l, "worktree "); ok && filepath.Clean(p) == filepath.Clean(dir) {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // readyBranches lists the verified and published tasks whose gate ran at their head, ordered
