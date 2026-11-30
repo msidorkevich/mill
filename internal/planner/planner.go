@@ -226,6 +226,15 @@ type Options struct {
 	// host.ReapGrace and host.ReapPoll.
 	ReapGrace time.Duration
 	ReapPoll  time.Duration
+	// GroupSampleInterval is how often the planner's process groups are sampled while it
+	// runs; 0 means host.GroupSampleInterval.
+	GroupSampleInterval time.Duration
+	// onGroupSeen, when set, is called for each new process group seen under the planner.
+	onGroupSeen func(pgid int)
+	// startGroupWatch and reapGroups replace host.StartGroupWatch and host.ReapGroups in
+	// tests when set.
+	startGroupWatch func(rootPID int, interval time.Duration, onGroup func(int, time.Time), onErr func(error)) *host.GroupWatch
+	reapGroups      func(pgids []int, since time.Time, grace, poll time.Duration) ([]host.Leftover, error)
 }
 
 func (o Options) logWriter() io.Writer {
@@ -351,11 +360,28 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	var spent budget.Usage
 	var over string
 	marker := host.NewMarker("plan")
+	var watches []*host.GroupWatch
+	startWatch := host.StartGroupWatch
+	if o.startGroupWatch != nil {
+		startWatch = o.startGroupWatch
+	}
+	onStart := func(st runner.Started) {
+		w := startWatch(st.PID, o.GroupSampleInterval, func(pgid int, _ time.Time) {
+			if o.onGroupSeen != nil {
+				o.onGroupSeen(pgid)
+			}
+		}, func(err error) {
+			fmt.Fprintf(o.logWriter(), "planner: warning: could not sample the planner's process groups: %v\n", err)
+		})
+		mu.Lock()
+		watches = append(watches, w)
+		mu.Unlock()
+	}
 	res, err := o.Runner.Run(rctx, runner.Request{
 		Role: runner.RolePlanner, Prompt: promptText, Dir: o.Root, Schema: PlanSchema,
 		Tools: append([]string(nil), Tools...), Model: o.Model, Budget: o.Budget, Count: o.Count,
 		Name: "planner", LogDir: logDir, ProtectedPaths: o.ProtectedPaths, Env: host.WithMarker(o.Env, marker),
-		TmpDir: o.TmpDir,
+		TmpDir: o.TmpDir, OnStart: onStart,
 		OnUsage: func(d budget.Usage) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -368,8 +394,19 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	})
 	// Read before reaping, which takes time that does not count against the call's timeout.
 	timedOut := o.Timeout > 0 && ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded)
+	mu.Lock()
+	started := watches
+	mu.Unlock()
+	var groups []int
+	var since time.Time
+	for _, w := range started {
+		groups = append(groups, w.Stop()...)
+		if since.IsZero() || w.Since().Before(since) {
+			since = w.Since()
+		}
+	}
 	// Whatever the outcome, nothing the planner started may outlive its run.
-	reapLeftovers(o, marker)
+	reapLeftovers(o, marker, groups, since)
 	mu.Lock()
 	overReason := over
 	mu.Unlock()
@@ -403,8 +440,9 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	return res.Output, res.Usage, nil
 }
 
-// reapLeftovers stops the processes still carrying marker and logs what it did.
-func reapLeftovers(o Options, marker string) {
+// reapLeftovers stops the processes still carrying marker and those that started since
+// since in one of groups, and logs what it did.
+func reapLeftovers(o Options, marker string, groups []int, since time.Time) {
 	grace, poll := o.ReapGrace, o.ReapPoll
 	if grace == 0 {
 		grace = host.ReapGrace
@@ -412,11 +450,26 @@ func reapLeftovers(o Options, marker string) {
 	if poll == 0 {
 		poll = host.ReapPoll
 	}
-	killed, err := host.ReapMarked(marker, grace, poll)
-	switch {
-	case err != nil:
+	var killed []host.Leftover
+	marked, err := host.ReapMarked(marker, grace, poll)
+	if err != nil {
 		fmt.Fprintf(o.logWriter(), "planner: warning: could not check for leftover processes: %v; stop them by hand\n", err)
-	case len(killed) > 0:
+	} else {
+		killed = marked
+	}
+	if len(groups) > 0 {
+		reap := host.ReapGroups
+		if o.reapGroups != nil {
+			reap = o.reapGroups
+		}
+		grouped, err := reap(groups, since, grace, poll)
+		if err != nil {
+			fmt.Fprintf(o.logWriter(), "planner: warning: could not check the planner's process groups for leftover processes: %v; stop them by hand\n", err)
+		} else {
+			killed = host.MergeLeftovers(killed, grouped)
+		}
+	}
+	if len(killed) > 0 {
 		fmt.Fprintf(o.logWriter(), "planner: killed %d leftover process(es) started by the planner: %s\n", len(killed), host.FormatLeftovers(killed))
 	}
 }
