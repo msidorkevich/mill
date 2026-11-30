@@ -1435,9 +1435,10 @@ also only when something was killed:
 - Every gate run also logs and records its leftovers as a `leftover_killed` event. A gate run for a
   task names the task in both the line and the event: the task's own gate logs
   `<task> a<n>: killed <k> leftover process(es) started by the gate: <names>`, and a triage, merge
-  check, keeper or publish run logs the same line with its phase in place of `a<n>` (for example
-  `<task> merge check:`). The exception is a gate re-run inside a publish that the keeper itself
-  starts: it records the event and writes the gate log, but prints no progress line.
+  check, keeper, publish or sync run logs the same line with its phase in place of `a<n>` (for
+  example `<task> merge check:` or `<task> sync:`). The exception is a gate re-run inside a
+  re-publish started by the keeper or by `mill sync`: it records the event and writes the gate log,
+  but prints no progress line.
 - The combined check's line starts `combined check: probe <n>:` and does not name the goal. Its
   event names the goal, or has the task id `combined` when there is no goal.
 - The planner logs `planner: killed <k> leftover process(es) started by the planner: <names>` and
