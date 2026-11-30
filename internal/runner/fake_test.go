@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -355,6 +357,74 @@ func TestFakeShellCancelledWithContextEndsCancelled(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run did not return after cancellation")
 	}
+}
+
+func TestFakeShellReportsItsPidToOnStartBeforeItExits(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// The shell exits zero only once OnStart has made release.txt, so OnStart must run while it is
+	// alive. The loop is bounded so that a missing call fails the test instead of hanging it.
+	script := `printf '%s' $$ > pid.txt
+n=0
+while [ ! -e release.txt ]; do
+	n=$((n+1)); [ $n -le 1000 ] || exit 1
+	sleep 0.01
+done`
+	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
+	var got []Started
+	res, err := f.Run(context.Background(), Request{
+		Role: RoleImplementer, Dir: dir, Env: []string{"PATH=" + os.Getenv("PATH")},
+		OnStart: func(s Started) {
+			got = append(got, s)
+			if err := os.WriteFile(filepath.Join(dir, "release.txt"), nil, 0o644); err != nil {
+				t.Error(err)
+			}
+		},
+	})
+	if err != nil || res.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v; want OK", res, err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("OnStart called %d times, want once", len(got))
+	}
+	want := Started{PID: fsgReadInt(t, filepath.Join(dir, "pid.txt")), Command: "sh"}
+	if got[0] != want {
+		t.Fatalf("Started = %+v, want %+v", got[0], want)
+	}
+}
+
+func TestFakeShellLeadsItsOwnProcessGroup(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("process groups are a unix feature")
+	}
+	dir := t.TempDir()
+	f := NewFake(Script{RoleImplementer: {{Shell: `ps -o pgid= -p $$ > pgid.txt`}}})
+	var pid int
+	res, err := f.Run(context.Background(), Request{
+		Role: RoleImplementer, Dir: dir, Env: []string{"PATH=" + os.Getenv("PATH")},
+		OnStart: func(s Started) { pid = s.PID },
+	})
+	if err != nil || res.Status != StatusOK {
+		t.Fatalf("Run = %+v, %v; want OK", res, err)
+	}
+	if pgid := fsgReadInt(t, filepath.Join(dir, "pgid.txt")); pid == 0 || pgid != pid {
+		t.Fatalf("shell process group = %d, pid = %d; want the shell to lead its group", pgid, pid)
+	}
+}
+
+// fsgReadInt returns the integer a shell step wrote to path.
+func fsgReadInt(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return n
 }
 
 func TestFakeAuthErrorStepReportsUsageAndEndsWithStatusAuth(t *testing.T) {

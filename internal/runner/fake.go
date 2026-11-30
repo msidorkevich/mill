@@ -35,8 +35,10 @@ type Step struct {
 	// DurationMS is returned as Result.Duration on success, the agent-reported run time.
 	DurationMS int `json:"duration_ms,omitempty"`
 	// Shell, when set, runs as `/bin/sh -c Shell` in Request.Dir with exactly Request.Env, after
-	// Usage and before Files are written. Its stdio is /dev/null, so Run returns when the shell
-	// exits even if it started background jobs. A non-zero exit ends the run with StatusError.
+	// Usage and before Files are written. On unix the shell leads its own process group, as real
+	// agent CLIs do, and its pid is reported to Request.OnStart. Its stdio is /dev/null, so Run
+	// returns when the shell exits even if it started background jobs. A non-zero exit ends the
+	// run with StatusError.
 	Shell string `json:"shell,omitempty"`
 }
 
@@ -194,7 +196,15 @@ func runShell(ctx context.Context, req Request, command string, usage budget.Usa
 	cmd.Dir = req.Dir
 	// A nil Env would make exec inherit the parent environment; the fake must see exactly req.Env.
 	cmd.Env = append([]string{}, req.Env...)
-	if err := cmd.Run(); err != nil {
+	cmd.SysProcAttr = fsgSysProcAttr()
+	err := cmd.Start()
+	if err == nil {
+		if req.OnStart != nil {
+			req.OnStart(Started{PID: cmd.Process.Pid, Command: "sh"})
+		}
+		err = cmd.Wait()
+	}
+	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return Result{Status: StatusCancelled, Usage: usage, Error: ctxErr.Error()}, false
 		}
