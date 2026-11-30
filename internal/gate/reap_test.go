@@ -60,14 +60,32 @@ func grSleepBin(t *testing.T) string {
 	return bin
 }
 
+// grFifo creates a named pipe at path.
+func grFifo(t *testing.T, path string) {
+	t.Helper()
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatalf("mkfifo %s: %v", path, err)
+	}
+}
+
+// grRead returns a script line that blocks on the named pipe at path until its writer closes
+// it. It uses only shell builtins and forks nothing, so the reaper has no short-lived process
+// of the wait to catch.
+func grRead(path string) string {
+	return "read -r _ < " + testenv.Quote(path) + " || :"
+}
+
 // grLeave returns a script that leaves `sleep 300` running in its own process group with
 // its output redirected, and waits until it runs. Its pid is written to <dir>/pid.
-func grLeave(bin, dir string) string {
+func grLeave(t *testing.T, bin, dir string) string {
+	t.Helper()
+	// The sleeper's write of the ready file ends the script's read of it.
 	ready := filepath.Join(dir, "ready")
+	grFifo(t, ready)
 	return grReadyEnv + "=" + testenv.Quote(ready) + " " + testenv.PgrunPrefix() + " " +
 		testenv.Quote(bin) + " 300 >/dev/null 2>&1 &\n" +
 		"echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "\n" +
-		testenv.WaitForFileScript(dir, "ready")
+		grRead(ready)
 }
 
 // grPid reads the pid grLeave recorded and kills that process group when the test ends, in
@@ -123,13 +141,12 @@ func grLog(t *testing.T, c CmdResult) string {
 
 const grLine = "mill: killed 1 leftover process(es) started by the gate command: sleep\n"
 
-func TestGateReapsLeftoverProcessAndSparesOthers(t *testing.T) {
-	t.Parallel()
-	bin, dir := grSleepBin(t), t.TempDir()
-
-	ready := filepath.Join(t.TempDir(), "ready")
+// grBystander starts a `sleep 300` that no gate command started and returns a check that it
+// is still running.
+func grBystander(t *testing.T, bin string) (spared func()) {
+	t.Helper()
 	other := exec.Command(bin, "300")
-	other.Env = []string{grReadyEnv + "=" + ready}
+	other.Env = []string{grReadyEnv + "=" + filepath.Join(t.TempDir(), "ready")}
 	if err := testenv.StartRetry(other); err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +161,23 @@ func TestGateReapsLeftoverProcessAndSparesOthers(t *testing.T) {
 		}
 		<-done
 	})
+	return func() {
+		t.Helper()
+		select {
+		case <-done:
+			t.Fatalf("the unrelated process was stopped: %v", other.ProcessState)
+		default:
+		}
+	}
+}
 
-	o := grOpts(t, "printf 'no newline'\n"+grLeave(bin, dir))
+func TestGateReapsLeftoverProcessAndSparesOthers(t *testing.T) {
+	t.Parallel()
+	bin, dir := grSleepBin(t), t.TempDir()
+
+	spared := grBystander(t, bin)
+
+	o := grOpts(t, "printf 'no newline'\n"+grLeave(t, bin, dir))
 	o.Label = "g1/task a1 gate" // real labels hold spaces
 	r := Run(context.Background(), o)
 	pid := grPid(t, dir)
@@ -154,11 +186,7 @@ func TestGateReapsLeftoverProcessAndSparesOthers(t *testing.T) {
 		t.Fatalf("result = %+v", r)
 	}
 	grWaitGone(t, pid)
-	select {
-	case <-done:
-		t.Fatalf("the unrelated process was stopped: %v", other.ProcessState)
-	default:
-	}
+	spared()
 	if !slices.Equal(c.Leftover, []string{"sleep"}) {
 		t.Fatalf("leftover = %q, want [sleep]", c.Leftover)
 	}
@@ -170,27 +198,6 @@ func TestGateReapsLeftoverProcessAndSparesOthers(t *testing.T) {
 	}
 }
 
-// grLineFor is the log line the gate writes for the named leftovers.
-func grLineFor(names []string) string {
-	return "mill: killed " + strconv.Itoa(len(names)) + " leftover process(es) started by the gate command: " +
-		strings.Join(names, ", ") + "\n"
-}
-
-// grLeftoverIsOurs reports whether the leftovers are the sleeper plus, at most, the commands
-// that testenv.WaitForFileScript's loop runs: `date` for its deadline and `sleep` for its poll.
-// The reaper can catch those while the loop is live, so only the sleeper must be present.
-func grLeftoverIsOurs(leftover []string) bool {
-	if !slices.Contains(leftover, "sleep") {
-		return false
-	}
-	for _, name := range leftover {
-		if name != "sleep" && name != "date" {
-			return false
-		}
-	}
-	return true
-}
-
 func TestGateReapsAfterEveryOutcome(t *testing.T) {
 	t.Parallel()
 	bin := grSleepBin(t)
@@ -198,11 +205,24 @@ func TestGateReapsAfterEveryOutcome(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			script := grLeave(bin, dir) + "\n"
+			spared := grBystander(t, bin)
+			script := grLeave(t, bin, dir) + "\n"
 			if end == "wait" {
-				// A foreground wait that ends with the test's directory at the latest.
+				// A foreground wait on a pipe the test holds open and never writes to: it ends
+				// when the gate kills the command, or with the test process at the latest.
+				never := filepath.Join(dir, "never")
+				grFifo(t, never)
+				held, err := os.OpenFile(never, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := held.Close(); err != nil {
+						t.Errorf("close %s: %v", never, err)
+					}
+				})
 				script += ": > " + testenv.Quote(filepath.Join(dir, "waiting")) + "\n" +
-					testenv.WaitForFileScript(dir, "never")
+					grRead(never)
 			} else {
 				script += end
 			}
@@ -214,7 +234,8 @@ func TestGateReapsAfterEveryOutcome(t *testing.T) {
 				o.Timeout = 5 * time.Second
 			case "interrupt":
 				go func() {
-					for ctx.Err() == nil {
+					deadline := time.Now().Add(o.Timeout)
+					for ctx.Err() == nil && time.Now().Before(deadline) {
 						if _, err := os.Stat(filepath.Join(dir, "waiting")); err == nil {
 							cancel()
 						}
@@ -230,7 +251,8 @@ func TestGateReapsAfterEveryOutcome(t *testing.T) {
 				t.Fatalf("command = %+v, want error %q", c, want)
 			}
 			grWaitGone(t, pid)
-			if !grLeftoverIsOurs(c.Leftover) || !strings.HasSuffix(grLog(t, c), grLineFor(c.Leftover)) {
+			spared()
+			if !slices.Equal(c.Leftover, []string{"sleep"}) || !strings.HasSuffix(grLog(t, c), grLine) {
 				t.Fatalf("leftover = %q, log = %q", c.Leftover, grLog(t, c))
 			}
 		})
