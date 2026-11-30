@@ -1400,14 +1400,28 @@ they may only wait on and stop processes they started themselves.
 `MILL_ATTEMPT`, and everything it starts inherits it. Its value identifies the attempt:
 `<task id>/a<n>/<role>/<random>` for a worker (for example `add-reverse/a1/implementer/3f9c2b7e1d04a8c6`),
 `gate/<label>/<i>/<random>` for a gate command, and `plan/<random>` for the planner. The random part
-differs for every worker, gate command and planner run; the processes each one starts share its
-value.
+is drawn once per worker run, gate command and planner call, not per process; the processes each
+one starts share its value.
 
 When an attempt, a gate command or a planner run ends, on any outcome, mill finds the user's
 processes whose environment carries that exact `MILL_ATTEMPT` value and stops them: it sends
 SIGTERM, then SIGKILL to any process still running after about 2s. Crash recovery does the same for
-attempts whose mill process is gone. When an agent attempt or crash recovery has killed something,
-mill logs
+attempts whose mill process is gone.
+
+On macOS, Apple's own programs (for example `/usr/bin/yes`, `/bin/sleep` and `/bin/zsh`) do not
+expose their environment, so the marker cannot find them. To catch those too, mill samples the
+process groups used by the worker's descendants every second during an attempt or planner call.
+When the run ends, mill kills the user's processes in those groups that started after the attempt
+or planner call began, with the same SIGTERM, then SIGKILL after about 2s.
+
+For an attempt, processes found this way are reported in the same line and `leftover_killed` event as
+marker finds, and the event's `found` field says `marker` or `group`. The attempt's sampled groups
+are stored, so crash recovery kills them too. The planner's sampled groups are not stored, so crash
+recovery does not kill them, and what mill finds in them appears only in the planner's log line.
+
+A process that moves itself into a new process group or session between two samples is not caught.
+
+When an agent attempt or crash recovery has killed something, mill logs
 
 ```
 <task> a<n>: killed <k> leftover process(es) started by the attempt: <names>
@@ -1417,9 +1431,16 @@ and records a `leftover_killed` event in the store. Gate commands and the planne
 also only when something was killed:
 
 - A gate command adds `mill: killed <k> leftover process(es) started by the gate command: <names>`
-  to its gate log. For a task's gate, mill also logs
-  `<task> a<n>: killed <k> leftover process(es) started by the gate: <names>` and records a
-  `leftover_killed` event. Other gate runs (triage, merge check, keeper, publish) record no event.
+  to its gate log.
+- Every gate run also logs and records its leftovers as a `leftover_killed` event. A gate run for a
+  task names the task in both the line and the event: the task's own gate logs
+  `<task> a<n>: killed <k> leftover process(es) started by the gate: <names>`, and a triage, merge
+  check, keeper, publish or sync run logs the same line with its phase in place of `a<n>` (for
+  example `<task> merge check:` or `<task> sync:`). The exception is a gate re-run inside a
+  re-publish started by the keeper or by `mill sync`: it records the event and writes the gate log,
+  but prints no progress line.
+- The combined check's line starts `combined check: probe <n>:` and does not name the goal. Its
+  event names the goal, or has the task id `combined` when there is no goal.
 - The planner logs `planner: killed <k> leftover process(es) started by the planner: <names>` and
   records no event.
 
