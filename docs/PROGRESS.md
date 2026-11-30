@@ -1949,14 +1949,14 @@ it is now).
 
 ### Found while running and publishing `g36`
 
-- [ ] **69. `TestGateReapsAfterEveryOutcome` flakes on Linux.** Its gate command waits with
+- [x] **69. `TestGateReapsAfterEveryOutcome` flakes on Linux.** Its gate command waits with
       `testenv.WaitForFileScript`, which runs `date` every 10 ms; on Linux the reaper can catch a
       live `date` and reports `date, sleep` instead of `sleep`. Assert that the sleeper is among
       the leftovers, or wait without spawning processes.
-- [ ] **70. `TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot` hit
+- [x] **70. `TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot` hit
       SQLITE_BUSY on ubuntu** ("release gate slot of other attempt 1: database is locked").
       Find which connection holds the write lock and whether the store's busy timeout applies.
-- [ ] **71. A verified dependent stays on its parent's old head after `review changes`.**
+- [x] **71. A verified dependent stays on its parent's old head after `review changes`.**
       Sending a verified parent back leaves its verified children (and fan-ins) on the old
       commits until publish or keep restacks them; a goal-level CI probe has to merge both
       versions. Restack verified dependents when their parent is verified again.
@@ -1968,3 +1968,31 @@ it is now).
   Language independence comes from a contract instead: the project declares its check and
   narrow-test commands, and test results come as JUnit XML. To be proposed for the Java +
   Gradle work (TC1–TC4).
+
+## Consolidation C2, one gate engine: done (goal `g37` landed 2026-11-30, $9.55)
+
+Ten tasks (PRs #353–#362), planned at $6.22–$16.78; planning cost $0.95. `gate.Check` in
+`internal/gate` is the one entry point for a gate: reuse of a stored pass, a gate slot,
+running the commands, leftovers, the result event, the pass record and triage, each step only
+when the caller asks for it. The task gate and triage, the merge check, publish (with sync and
+keeper restack) and the keeper's combined check use it; no production code outside
+`internal/gate` runs a gate or takes a slot directly. Gate slots no longer run `ps` inside the
+write transaction, which caused the SQLITE_BUSY of item 70. Verified dependents are restacked
+when a parent sent back with `review changes` is verified again. A reused task gate now logs
+"gate reused (tree ...)". Five tasks needed a second round: two usage-limit pauses, two
+verifier rejections, and one operator request (a test that checked log order instead of
+recorded order).
+
+### Found while running and publishing `g37`
+
+- [ ] **72. Tests write executables with `os.WriteFile` and run them at once.** On Linux this
+      fails with "text file busy" when another test's fork still holds the file open
+      (`TestDescendantGroupsReportsGroupsBelowTheRootButNotItsOrMillsGroup` on ubuntu CI;
+      `internal/host/procgroup_unix_test.go`, `internal/pipeline/mergecheck_leftover_test.go`).
+      Use `testenv.WriteExecutable` everywhere and add a check that rejects the pattern.
+- [ ] **73. Claims still run `ps` inside write transactions.** `ClaimTasks` and
+      `deleteDeadClaimsTx` judge liveness inside an immediate transaction, the pattern that
+      caused item 70 for gate slots.
+- [ ] **74. `Pipeline.AcquireGateSlot` is left only for tests** after C2; remove it.
+- [ ] **75. `TestTwoGoalsRunUnderOneScheduler` timed out under load** ("timed out waiting for
+      g2/y to be blocked" after 41 s, in a gate).
