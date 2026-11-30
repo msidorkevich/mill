@@ -1091,26 +1091,40 @@ func killLeftoverProcesses(ctx context.Context, out io.Writer, s *store.Store, a
 }
 
 // reapMarkedLeftovers kills every process that still carries the attempt's marker in its
-// environment: what the worker started and left behind, wherever it runs. Attempts without
-// a marker are left to killLeftoverGroup alone.
+// environment, then every process started since the recorded time in the process groups
+// recorded for the attempt: what the worker started and left behind, wherever it runs.
+// Attempts with neither a marker nor recorded groups are left to killLeftoverGroup alone.
 func reapMarkedLeftovers(ctx context.Context, out io.Writer, s *store.Store, a store.Attempt) error {
-	if a.Marker == "" {
-		return nil
-	}
-	killed, err := host.ReapMarked(a.Marker, host.ReapGrace, host.ReapPoll)
+	groups, since, err := s.AttemptGroups(ctx, a.ID)
 	if err != nil {
-		return fmt.Errorf("kill leftover processes started by %s attempt %d %s: %w; stop them by hand and retry", a.TaskID, a.N, a.Role, err)
+		return fmt.Errorf("check leftover processes started by %s attempt %d %s: %w; stop them by hand and retry", a.TaskID, a.N, a.Role, err)
 	}
+	var marked []host.Leftover
+	if a.Marker != "" {
+		marked, err = host.ReapMarked(a.Marker, host.ReapGrace, host.ReapPoll)
+		if err != nil {
+			return fmt.Errorf("kill leftover processes started by %s attempt %d %s: %w; stop them by hand and retry", a.TaskID, a.N, a.Role, err)
+		}
+	}
+	var grouped []host.Leftover
+	if len(groups) > 0 {
+		grouped, err = host.ReapGroups(groups, since, host.ReapGrace, host.ReapPoll)
+		if err != nil {
+			return fmt.Errorf("kill leftover processes in the process groups of %s attempt %d %s: %w; stop them by hand and retry", a.TaskID, a.N, a.Role, err)
+		}
+	}
+	killed := host.MergeLeftovers(marked, grouped)
 	if len(killed) == 0 {
 		return nil
 	}
 	pids := make([]int, len(killed))
 	commands := make([]string, len(killed))
+	found := make([]string, len(killed))
 	for i, l := range killed {
-		pids[i], commands[i] = l.PID, l.Command
+		pids[i], commands[i], found[i] = l.PID, l.Command, l.Found
 	}
 	fmt.Fprintf(out, "%s a%d: killed %d leftover process(es) started by the attempt: %s\n", a.TaskID, a.N, len(killed), host.FormatLeftovers(killed))
-	data := map[string]any{"n": a.N, "role": a.Role, "pids": pids, "commands": commands}
+	data := map[string]any{"n": a.N, "role": a.Role, "pids": pids, "commands": commands, "found": found}
 	if _, err := s.AppendEvent(ctx, "leftover_killed", "", a.TaskID, data); err != nil {
 		return fmt.Errorf("record leftover processes killed for %s attempt %d %s: %w; check the database and retry", a.TaskID, a.N, a.Role, err)
 	}
