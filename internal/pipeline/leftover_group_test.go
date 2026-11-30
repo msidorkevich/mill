@@ -1,0 +1,231 @@
+//go:build unix
+
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
+)
+
+// lgShell returns a Shell step that starts /bin/sleep 300 as the leader of a new process
+// group, writes its pid to dir/pid and loops until dir/ready exists. The sleeper runs
+// without the attempt marker in its environment, so on every platform only the group
+// sampling can find it.
+func lgShell(dir string) string {
+	return testenv.PgrunPrefix() + " env -u " + host.AttemptEnv + " /bin/sleep 300 >/dev/null 2>&1 & echo $! > " +
+		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileScript(dir, "ready")
+}
+
+// lgReadPid waits for dir/pid to hold a pid, until a deadline. It returns 0 when it does not.
+func lgReadPid(dir string) int {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil && strings.HasSuffix(string(b), "\n") {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				return pid
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return 0
+}
+
+// lgKillOnCleanup kills the process recorded in dir/pid, if any, when the test ends.
+func lgKillOnCleanup(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		b, err := os.ReadFile(filepath.Join(dir, "pid"))
+		if err != nil {
+			return // the shell step never started the sleeper
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil || pid <= 1 {
+			return
+		}
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill the sleeper %d: %v", pid, err)
+		}
+	})
+}
+
+func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lgKillOnCleanup(t, dir)
+	e := loSetup(t, "true", runner.Script{
+		runner.RoleImplementer: {loImpl(lgShell(dir))},
+		runner.RoleVerifier:    {verdict("pass")},
+	}, nil)
+	e.p.GroupSampleInterval = 5 * time.Millisecond
+	e.p.onGroupSeen = func(pgid int) {
+		// pgrun execs the sleeper in place, so its pid is the group id.
+		if pid := lgReadPid(dir); pid != 0 && pid == pgid {
+			if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
+				t.Errorf("write the ready file: %v", err)
+			}
+		}
+	}
+	unrelated := loUnrelated(t)
+	e.task(t, "lg-own")
+	if out := e.run(t, "lg-own"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	pid := loPid(t, dir)
+	loAssertGone(t, pid)
+	loAssertAlive(t, unrelated)
+
+	line := "lg-own a1: killed 1 leftover process(es) started by the attempt: sleep"
+	if n := strings.Count(e.out.String(), line); n != 1 {
+		t.Fatalf("log has %d lines %q, want 1:\n%s", n, line, e.out)
+	}
+	evs := e.events(t, "lg-own", "leftover_killed")
+	if len(evs) != 1 {
+		t.Fatalf("leftover_killed events = %v, want 1", evs)
+	}
+	ev := evs[0]
+	b, _ := json.Marshal(ev)
+	pids, _ := ev["pids"].([]any)
+	cmds, _ := ev["commands"].([]any)
+	found, _ := ev["found"].([]any)
+	if len(pids) != len(cmds) || len(pids) != len(found) {
+		t.Fatalf("event = %s, want parallel pids, commands and found", b)
+	}
+	at := slices.Index(pids, any(float64(pid)))
+	if at < 0 || slices.Index(pids[at+1:], any(float64(pid))) >= 0 {
+		t.Fatalf("event = %s, want pid %d exactly once", b, pid)
+	}
+	if cmds[at] != "sleep" {
+		t.Fatalf("event = %s, want pid %d running sleep", b, pid)
+	}
+	// The sleeper carries no marker, so only its group finds it.
+	if len(found) != 1 || found[0] != "group" {
+		t.Fatalf("event = %s, want found [group]", b)
+	}
+
+	as, err := e.p.Store.Attempts(context.Background(), "lg-own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) == 0 {
+		t.Fatal("no attempts recorded")
+	}
+	groups, _, err := e.p.Store.AttemptGroups(context.Background(), as[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(groups, pid) {
+		t.Fatalf("attempt_groups of a1 = %v, want the sleeper's group %d", groups, pid)
+	}
+}
+
+// TestAttemptGroupSampleFailureIsOneWarning puts a ps first on PATH that fails the listing of
+// process groups and passes every other call to the real ps. It changes PATH, so it does not
+// run in parallel.
+func TestAttemptGroupSampleFailureIsOneWarning(t *testing.T) {
+	realPS, err := exec.LookPath("ps")
+	if err != nil {
+		t.Skip("ps not installed")
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$2\" = pid=,ppid=,pgid=,uid= ]; then echo 'ps broke' >&2; exit 1; fi\nexec " +
+		testenv.Quote(realPS) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e := loSetup(t, "true", runner.Script{
+		runner.RoleImplementer: {loImpl("sleep 0.2")},
+		runner.RoleVerifier:    {verdict("pass")},
+	}, nil)
+	e.p.GroupSampleInterval = time.Millisecond
+	e.task(t, "lg-sample")
+	if out := e.run(t, "lg-sample"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	prefix := "lg-sample a1: warning: could not sample the worker's process groups: "
+	if n := strings.Count(e.out.String(), prefix); n != 1 {
+		t.Fatalf("log has %d lines starting %q, want 1:\n%s", n, prefix, e.out)
+	}
+	if st := e.attemptStatuses(t, "lg-sample"); len(st) == 0 || st[0] != "implementer:ok" {
+		t.Fatalf("attempt statuses = %v, want the first ok\n%s", st, e.out)
+	}
+}
+
+func TestAttemptMarkerReapRunsBeforeGroupReapInOneLineAndEvent(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lgKillOnCleanup(t, dir)
+	e := loSetup(t, "true", runner.Script{
+		runner.RoleImplementer: {loImpl(lgShell(dir))},
+		runner.RoleVerifier:    {verdict("pass")},
+	}, nil)
+	e.p.GroupSampleInterval = 5 * time.Millisecond
+	e.p.onGroupSeen = func(int) {
+		if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
+			t.Errorf("write the ready file: %v", err)
+		}
+	}
+	var calls []string
+	var gotGroups []int
+	e.p.reap = func(string, time.Duration, time.Duration) ([]host.Leftover, error) {
+		calls = append(calls, "marker")
+		return []host.Leftover{{PID: 101, Command: "node", Found: "marker"}, {PID: 102, Command: "sleep", Found: "marker"}}, nil
+	}
+	e.p.reapGroups = func(pgids []int, _ time.Time, _, _ time.Duration) ([]host.Leftover, error) {
+		calls = append(calls, "group")
+		gotGroups = pgids
+		return []host.Leftover{{PID: 102, Command: "sleep", Found: "group"}, {PID: 103, Command: "sleep", Found: "group"}},
+			errors.New("kill 104 failed")
+	}
+	e.task(t, "lg-order")
+	if out := e.run(t, "lg-order"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	if want := []string{"marker", "group"}; !slices.Equal(calls[:2], want) {
+		t.Fatalf("reap calls = %v, want the marker reap before the group reap for a1", calls)
+	}
+	if pid := loPid(t, dir); !slices.Contains(gotGroups, pid) {
+		t.Fatalf("group reap got %v, want the sleeper's group %d", gotGroups, pid)
+	}
+	line := "lg-order a1: killed 3 leftover process(es) started by the attempt: node, sleep"
+	if n := strings.Count(e.out.String(), line); n != 1 {
+		t.Fatalf("log has %d lines %q, want 1:\n%s", n, line, e.out)
+	}
+	warn := "lg-order a1: warning: could not check the worker's process groups for leftover processes: kill 104 failed; stop them by hand"
+	if !strings.Contains(e.out.String(), warn) {
+		t.Fatalf("log lacks %q:\n%s", warn, e.out)
+	}
+	evs := e.events(t, "lg-order", "leftover_killed")
+	var a1 []map[string]any
+	for _, ev := range evs {
+		if ev["n"] == float64(1) && ev["role"] == "implementer" {
+			a1 = append(a1, ev)
+		}
+	}
+	if len(a1) != 1 {
+		t.Fatalf("leftover_killed events = %v, want 1 for a1 implementer", evs)
+	}
+	b, _ := json.Marshal(a1[0]["pids"])
+	f, _ := json.Marshal(a1[0]["found"])
+	if string(b) != "[101,102,103]" || string(f) != `["marker","marker","group"]` {
+		t.Fatalf("event = %v, want pids [101,102,103] found [marker marker group]", a1[0])
+	}
+	if st := e.attemptStatuses(t, "lg-order"); len(st) == 0 || st[0] != "implementer:ok" {
+		t.Fatalf("attempt statuses = %v, want the first ok", st)
+	}
+}
