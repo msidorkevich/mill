@@ -6,21 +6,25 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func TestResolveGitBinary(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
-	file := func(name string, mode os.FileMode) string {
+	file := func(name string, executable bool) string {
 		path := filepath.Join(tmp, name)
-		if err := os.WriteFile(path, []byte("#!/bin/sh\n"), mode); err != nil {
+		if executable {
+			testenv.WriteExecutable(t, path, []byte("#!/bin/sh\n"))
+		} else if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return path
 	}
-	target := file("real-git", 0o755)
-	onPath := file("path-git", 0o755)
-	plain := file("not-executable", 0o644)
+	target := file("real-git", true)
+	onPath := file("path-git", true)
+	plain := file("not-executable", false)
 	dir := filepath.Join(tmp, "directory")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)

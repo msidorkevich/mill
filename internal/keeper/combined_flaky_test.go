@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // flakyGo puts a scripted `go` first on PATH for the gate. Each run appends its arguments as
@@ -19,9 +21,7 @@ func flakyGo(t *testing.T, body string) (argsFile string) {
 	state := t.TempDir()
 	argsFile = filepath.Join(state, "args")
 	script := "#!/bin/sh\nSTATE=" + state + "\necho \"$*\" >> \"$STATE/args\"\n" + body + "\n"
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(script))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return argsFile
 }
