@@ -1,0 +1,299 @@
+//go:build unix
+
+package host
+
+import (
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
+)
+
+// reapHelperEnv turns the test binary into `sleep 300`: "sleep" sleeps, "ignore-term" ignores
+// SIGTERM first. Once ready it creates the file named in reapReadyEnv. macOS hides the
+// environment of Apple platform binaries such as /bin/sleep from ps, so the tests run a
+// copy of the test binary named sleep instead.
+const (
+	reapHelperEnv = "MILL_TEST_REAP_HELPER"
+	reapReadyEnv  = "MILL_TEST_REAP_READY"
+)
+
+func init() {
+	mode := os.Getenv(reapHelperEnv)
+	if mode == "" {
+		return
+	}
+	if mode == "ignore-term" {
+		signal.Ignore(syscall.SIGTERM)
+	}
+	if err := os.WriteFile(os.Getenv(reapReadyEnv), nil, 0o644); err != nil {
+		os.Stderr.WriteString("reap helper: " + err.Error() + "\n")
+		os.Exit(127)
+	}
+	time.Sleep(300 * time.Second)
+	os.Exit(0)
+}
+
+// reapSleepBin returns a copy of the test binary named sleep.
+func reapSleepBin(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "sleep")
+	if os.Link(exe, bin) == nil {
+		return bin
+	}
+	src, err := os.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(bin, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+type reapProc struct {
+	cmd  *exec.Cmd
+	done chan struct{} // closed once the process has been waited for
+}
+
+func (p *reapProc) pid() int { return p.cmd.Process.Pid }
+
+func (p *reapProc) exited() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// reapStart starts `sleep 300` in a new process group with AttemptEnv=marker in its
+// environment (none when marker is ""), and waits until it is running. With ignoreTerm the
+// process ignores SIGTERM and is started through sh -c 'trap "" TERM; exec ...'.
+func reapStart(t *testing.T, bin, marker string, ignoreTerm bool) *reapProc {
+	t.Helper()
+	ready := filepath.Join(t.TempDir(), "ready")
+	mode := "sleep"
+	argv := append(testenv.PgrunArgv(), bin, "300")
+	if ignoreTerm {
+		mode = "ignore-term"
+		argv = append(testenv.PgrunArgv(), "/bin/sh", "-c", `trap "" TERM; exec "$0" 300`, bin)
+	}
+	env := []string{"PATH=" + os.Getenv("PATH"), reapHelperEnv + "=" + mode, reapReadyEnv + "=" + ready}
+	if marker != "" {
+		env = WithMarker(env, marker)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := &reapProc{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait() // the outcome is read from cmd.ProcessState
+		close(p.done)
+	}()
+	t.Cleanup(func() {
+		if !p.exited() {
+			if err := syscall.Kill(-p.pid(), syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+				t.Errorf("kill process group %d: %v", p.pid(), err)
+			}
+		}
+		<-p.done
+	})
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return p
+		}
+		if p.exited() {
+			t.Fatalf("sleep exited before it was ready: %v", cmd.ProcessState)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("sleep never became ready")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// reapWaitExit waits until p has exited and returns the signal that ended it.
+func reapWaitExit(t *testing.T, p *reapProc) syscall.Signal {
+	t.Helper()
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("process %d is still alive", p.pid())
+	}
+	ws, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() {
+		t.Fatalf("process %d exited with %v, want a signal", p.pid(), p.cmd.ProcessState)
+	}
+	return ws.Signal()
+}
+
+func TestReapMarkedKillsOnlyProcessesWithTheExactMarker(t *testing.T) {
+	t.Parallel()
+	bin := reapSleepBin(t)
+	m := NewMarker("test", "reap")
+	target := reapStart(t, bin, m, false)
+	others := map[string]*reapProc{
+		"different marker": reapStart(t, bin, NewMarker("test", "reap"), false),
+		"marker prefix":    reapStart(t, bin, m+"0", false),
+		"extended marker":  reapStart(t, bin, m+"/child", false),
+		"no marker":        reapStart(t, bin, "", false),
+	}
+
+	found, err := ReapMarked(m, 5*time.Second, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("ReapMarked: %v", err)
+	}
+	if want := []Leftover{{PID: target.pid(), Command: "sleep"}}; !slices.Equal(found, want) {
+		t.Fatalf("found %v, want %v", found, want)
+	}
+	if sig := reapWaitExit(t, target); sig != syscall.SIGTERM {
+		t.Fatalf("marked process ended by %v, want SIGTERM", sig)
+	}
+	for name, p := range others {
+		if p.exited() {
+			t.Errorf("%s: process %d was stopped: %v", name, p.pid(), p.cmd.ProcessState)
+		} else if err := syscall.Kill(p.pid(), 0); err != nil {
+			t.Errorf("%s: process %d is gone: %v", name, p.pid(), err)
+		}
+	}
+}
+
+func TestReapMarkedKillsAProcessThatIgnoresTermAfterGrace(t *testing.T) {
+	t.Parallel()
+	bin := reapSleepBin(t)
+	m := NewMarker("test", "reap-ignore-term")
+	p := reapStart(t, bin, m, true)
+
+	const grace = 200 * time.Millisecond
+	start := time.Now()
+	found, err := ReapMarked(m, grace, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("ReapMarked: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < grace {
+		t.Fatalf("ReapMarked returned after %v, before the grace of %v", elapsed, grace)
+	}
+	if want := []Leftover{{PID: p.pid(), Command: "sleep"}}; !slices.Equal(found, want) {
+		t.Fatalf("found %v, want %v", found, want)
+	}
+	if sig := reapWaitExit(t, p); sig != syscall.SIGKILL {
+		t.Fatalf("process ended by %v, want SIGKILL", sig)
+	}
+}
+
+func TestReapMarkedWithNoProcessesFindsNone(t *testing.T) {
+	t.Parallel()
+	found, err := ReapMarked(NewMarker("test", "nobody"), time.Second, 5*time.Millisecond)
+	if err != nil || len(found) != 0 {
+		t.Fatalf("ReapMarked = %v, %v, want no processes and no error", found, err)
+	}
+}
+
+func TestReapMarkedRejectsAnEmptyMarker(t *testing.T) {
+	t.Parallel()
+	if found, err := ReapMarked("", time.Second, 5*time.Millisecond); err == nil {
+		t.Fatalf("ReapMarked(\"\") = %v, nil, want an error", found)
+	}
+}
+
+func TestMarkedProcessesFailsWhenTheSourceCannotBeRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var cases map[string]string
+	switch runtime.GOOS {
+	case "darwin":
+		cases = map[string]string{
+			"ps fails":             script("ps-fails", "echo 'ps: broken' >&2; exit 1"),
+			"ps prints garbage":    script("ps-garbage", "echo 'not a process list'"),
+			"ps is missing":        filepath.Join(dir, "no-such-ps"),
+			"names ps fails":       script("ps-names-fails", `case "$1" in -E) echo "1 x MILL_ATTEMPT=m";; *) exit 1;; esac`),
+			"names ps has garbage": script("ps-names-garbage", `case "$1" in -E) echo "1 x MILL_ATTEMPT=m";; *) echo "x";; esac`),
+		}
+	case "linux":
+		cases = map[string]string{"no proc file system": filepath.Join(dir, "no-proc")}
+	default:
+		cases = map[string]string{"platform cannot read environments": ""}
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			if ls, err := markedProcessesFrom(src, "m"); err == nil {
+				t.Fatalf("markedProcessesFrom = %v, nil, want an error", ls)
+			}
+		})
+	}
+}
+
+func TestNewMarkerJoinsPartsAndAddsRandomSuffix(t *testing.T) {
+	t.Parallel()
+	a, b := NewMarker("g1", "task", "a1"), NewMarker("g1", "task", "a1")
+	if a == b {
+		t.Fatalf("two markers for the same parts are both %q", a)
+	}
+	for _, m := range []string{a, b} {
+		suffix, ok := strings.CutPrefix(m, "g1/task/a1/")
+		if !ok || len(suffix) != 16 || strings.Trim(suffix, "0123456789abcdef") != "" {
+			t.Fatalf("marker %q, want g1/task/a1/ and 16 hex digits", m)
+		}
+	}
+}
+
+func TestWithMarkerReplacesExistingEntryWithoutChangingInput(t *testing.T) {
+	t.Parallel()
+	env := []string{"A=1", AttemptEnv + "=old", "B=2", AttemptEnv + "=older", AttemptEnv + "X=keep"}
+	orig := slices.Clone(env)
+	got := WithMarker(env, "new")
+	want := []string{"A=1", "B=2", AttemptEnv + "X=keep", AttemptEnv + "=new"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("WithMarker = %q, want %q", got, want)
+	}
+	if !slices.Equal(env, orig) {
+		t.Fatalf("WithMarker changed its input to %q, want %q", env, orig)
+	}
+	if got := WithMarker(nil, "m"); !slices.Equal(got, []string{AttemptEnv + "=m"}) {
+		t.Fatalf("WithMarker(nil) = %q", got)
+	}
+}
+
+func TestFormatLeftoversSortsAndDeduplicatesNames(t *testing.T) {
+	t.Parallel()
+	got := FormatLeftovers([]Leftover{{1, "sleep"}, {2, "node"}, {3, "sleep"}, {4, "bash"}})
+	if want := "bash, node, sleep"; got != want {
+		t.Fatalf("FormatLeftovers = %q, want %q", got, want)
+	}
+	if got := FormatLeftovers(nil); got != "" {
+		t.Fatalf("FormatLeftovers(nil) = %q, want empty", got)
+	}
+}
