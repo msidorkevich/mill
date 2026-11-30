@@ -1209,27 +1209,26 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	}
 	po := s.w.PublishOptions(t.ID)
 	po.Out = nil // the result reports the publish itself
-	var pr publish.Result
-	var err error
-	publishIt := func() { pr, err = publish.Publish(ctx, po) }
+	var step func(func())
 	if s.step != nil {
-		s.step.Serialize(publishIt)
-	} else {
-		publishIt()
+		step = s.step.Serialize
 	}
-	if parent, ok := publish.ParentRefusal(err); ok {
+	r := publish.Republish(ctx, po, step)
+	pr, err := r.Result, r.Err
+	if r.Outcome == publish.WaitingForParent {
+		parent := r.Parent
 		next := fmt.Sprintf("publish %s with `mill review approve %s`, then run `mill sync`", parent, parent)
 		if parent == "" {
 			next = "publish its dependencies, then run `mill sync`"
 		}
-		if publish.RestackRefusal(err) {
+		if r.Restack {
 			next = "run `mill sync` again to restack it onto " + parent
 		}
 		s.res.NeedsRepublish = append(s.res.NeedsRepublish, NeedsRepublish{TaskID: t.ID, After: parent, Reason: err.Error()})
 		s.w.Logf("%s: not re-published yet: %v; %s", t.ID, err, next)
 		return nil
 	}
-	if err != nil {
+	if r.Outcome != publish.Published {
 		return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", err))
 	}
 	s.res.Republished = append(s.res.Republished, Republished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent})
