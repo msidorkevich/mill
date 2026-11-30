@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"sync"
 	"time"
 
@@ -33,6 +34,10 @@ type Step struct {
 	RateLimit *RateLimit `json:"rate_limit,omitempty"`
 	// DurationMS is returned as Result.Duration on success, the agent-reported run time.
 	DurationMS int `json:"duration_ms,omitempty"`
+	// Shell, when set, runs as `/bin/sh -c Shell` in Request.Dir with exactly Request.Env, after
+	// Usage and before Files are written. Its stdio is /dev/null, so Run returns when the shell
+	// exits even if it started background jobs. A non-zero exit ends the run with StatusError.
+	Shell string `json:"shell,omitempty"`
 }
 
 // RateLimit describes the usage limit a scripted run hits.
@@ -166,6 +171,11 @@ func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	if step.Error != "" {
 		return Result{Status: StatusError, Usage: total, Error: step.Error}, nil
 	}
+	if step.Shell != "" {
+		if res, ok := runShell(ctx, req, step.Shell, total); !ok {
+			return res, nil
+		}
+	}
 	if err := writeFiles(req.Dir, step.Files); err != nil {
 		return Result{}, err
 	}
@@ -175,4 +185,21 @@ func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	return Result{Status: StatusOK, Output: out, Usage: total,
 		Duration: time.Duration(step.DurationMS) * time.Millisecond}, nil
+}
+
+// runShell runs a Shell step as the fake agent. It returns ok=false with the Result to report
+// when the command fails or the context ends first; ok=true when the command exits zero.
+func runShell(ctx context.Context, req Request, command string, usage budget.Usage) (Result, bool) {
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	cmd.Dir = req.Dir
+	// A nil Env would make exec inherit the parent environment; the fake must see exactly req.Env.
+	cmd.Env = append([]string{}, req.Env...)
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return Result{Status: StatusCancelled, Usage: usage, Error: ctxErr.Error()}, false
+		}
+		return Result{Status: StatusError, Usage: usage,
+			Error: fmt.Sprintf("shell step %q: %v", command, err)}, false
+	}
+	return Result{}, true
 }
