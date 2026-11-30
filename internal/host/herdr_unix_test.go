@@ -93,7 +93,7 @@ func waitHerdr(t *testing.T, h Handle) Exit {
 
 func TestHerdrCapturesOutputExitCodeAndExactEnv(t *testing.T) {
 	t.Parallel()
-	hh, log, _ := fakeHerdr(t, "")
+	hh, log, fake := fakeHerdr(t, "")
 	dir := t.TempDir()
 	logs := filepath.Join(dir, "logs")
 	out, errp := filepath.Join(logs, "out"), filepath.Join(logs, "err")
@@ -157,6 +157,7 @@ func TestHerdrCapturesOutputExitCodeAndExactEnv(t *testing.T) {
 	if ex := waitHerdr(t, h); ex.Code != 0 {
 		t.Fatalf("env exit = %+v", ex)
 	}
+	waitFakeGone(t, fake)
 	got := strings.Split(strings.TrimSpace(read(t, envOut)), "\n")
 	sort.Strings(got)
 	want := append([]string{}, env...)
@@ -187,6 +188,7 @@ func TestHerdrStdinDirAndPaneMirror(t *testing.T) {
 	if ex := waitHerdr(t, h); ex.Code != 0 {
 		t.Fatalf("exit = %+v", ex)
 	}
+	waitFakeGone(t, fake)
 	want := dir + "\nprompt text\n"
 	if got := read(t, out); got != want {
 		t.Fatalf("stdout = %q, want %q", got, want)
@@ -201,7 +203,7 @@ func TestHerdrStdinDirAndPaneMirror(t *testing.T) {
 
 func TestHerdrKillStopsProcessGroupAndClosesPane(t *testing.T) {
 	t.Parallel()
-	hh, log, _ := fakeHerdr(t, "")
+	hh, log, fake := fakeHerdr(t, "")
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	h, err := hh.Start(context.Background(), ProcSpec{
@@ -221,6 +223,7 @@ func TestHerdrKillStopsProcessGroupAndClosesPane(t *testing.T) {
 		t.Fatalf("exit = %+v, want signaled", ex)
 	}
 	waitGone(t, childPID)
+	waitFakeGone(t, fake)
 	calls := herdrLog(t, log)
 	if calls[len(calls)-1] != "tab close w8:t2" {
 		t.Fatalf("herdr calls = %q, want tab close w8:t2 last", calls)
@@ -229,7 +232,7 @@ func TestHerdrKillStopsProcessGroupAndClosesPane(t *testing.T) {
 
 func TestHerdrContextCancelKills(t *testing.T) {
 	t.Parallel()
-	hh, log, _ := fakeHerdr(t, "")
+	hh, log, fake := fakeHerdr(t, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	h, err := hh.Start(ctx, ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}})
 	if err != nil {
@@ -239,6 +242,7 @@ func TestHerdrContextCancelKills(t *testing.T) {
 	if ex := waitHerdr(t, h); !ex.Signaled {
 		t.Fatalf("exit = %+v, want signaled", ex)
 	}
+	waitFakeGone(t, fake)
 	if calls := herdrLog(t, log); calls[len(calls)-1] != "tab close w8:t2" {
 		t.Fatalf("herdr calls = %q", calls)
 	}
@@ -393,6 +397,7 @@ func TestHerdrRunsEachWorkerInOwnLabelledTabWithNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitHerdr(t, h)
+	waitFakeGone(t, fake)
 	calls = herdrLog(t, log)
 	if want := "tab create --label mill worker --cwd " + dir; !slices.Contains(calls, want) {
 		t.Fatalf("herdr calls = %q, want %q", calls, want)
@@ -429,6 +434,7 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 		t.Fatalf("Wait took %s after the pane closed", took)
 	}
 	waitGone(t, childPID)
+	waitFakeGone(t, fake)
 	if calls := herdrLog(t, log); calls[len(calls)-1] != "tab close w8:t2" {
 		t.Fatalf("herdr calls = %q, want tab close w8:t2 last", calls)
 	}
@@ -462,10 +468,13 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The stuck wrapper only ends when killed: kill it and wait for it and its worker before
+	// the test's temp dirs (whose removal was registered earlier) are removed.
 	t.Cleanup(func() {
 		if err := KillGroup(waitForPID(t, wpid)); err != nil {
 			t.Error(err)
 		}
+		waitFakeGone(t, fake)
 	})
 	cancel()
 	ex, err, took := waitHerdrResult(t, h)
@@ -486,7 +495,7 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 
 func TestHerdrStartRecordsTabFileWithMillPidInLogDir(t *testing.T) {
 	t.Parallel()
-	hh, _, _ := fakeHerdr(t, "")
+	hh, _, fake := fakeHerdr(t, "")
 	millPid := strconv.Itoa(os.Getpid())
 	dir := t.TempDir()
 	logs := filepath.Join(dir, "a1")
@@ -512,6 +521,7 @@ func TestHerdrStartRecordsTabFileWithMillPidInLogDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitHerdr(t, h)
+	waitFakeGone(t, fake)
 	// Once mill closed the tab, recovery has nothing left to close.
 	if tabs, err := RecordedHerdrTabs(logs); err != nil || len(tabs) != 0 {
 		t.Fatalf("after close: RecordedHerdrTabs = %+v, %v", tabs, err)
@@ -532,6 +542,7 @@ func TestHerdrStartRecordsTabFileWithMillPidInLogDir(t *testing.T) {
 			t.Error(err)
 		}
 		waitHerdr(t, h)
+		waitFakeGone(t, fake)
 	}()
 	files, _ = filepath.Glob(filepath.Join(logs2, "herdr-*.tab"))
 	if len(files) != 1 || strings.TrimSpace(read(t, files[0])) != `{"tab":"w8:t2","workspace":"","mill_pid":`+millPid+`}` {
@@ -737,6 +748,7 @@ func TestHerdrWrapperUnderDashLeadsItsOwnGroupAndKillStopsIt(t *testing.T) {
 	}
 	waitGone(t, workerPID)
 	waitGone(t, childPID)
+	waitFakeGone(t, fake)
 	if _, err := os.Stat(hd.files.exit); err != nil {
 		t.Fatalf("exit file after the group kill: %v", err)
 	}
@@ -763,6 +775,7 @@ func TestHerdrWrapperUnderDashRecordsExitWithoutJobControlNoise(t *testing.T) {
 	if ex := waitHerdr(t, h); ex.Code != 4 || ex.Signaled {
 		t.Fatalf("exit = %+v, want code 4", ex)
 	}
+	waitFakeGone(t, fake)
 	if got, want := read(t, filepath.Join(fake, "pane.out")), "mill worker: worker. Closing this tab stops the task.\ndone\n"; got != want {
 		t.Fatalf("pane shows %q, want %q", got, want)
 	}
