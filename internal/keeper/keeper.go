@@ -66,7 +66,17 @@ type Options struct {
 	// GateSlotPoll is how often a gate waiting for a slot checks again; zero means
 	// publish.DefaultGateSlotPoll.
 	GateSlotPoll time.Duration
+	// MergeRecheckInterval is how long the base fetched for the check whether a task merged
+	// meanwhile (before its fixer, resolver or re-publish) stays fresh; zero means
+	// DefaultMergeRecheckInterval, a negative value fetches before every check.
+	MergeRecheckInterval time.Duration
+	// Fetch fetches remote in dir for that check; nil means gitx.Fetch.
+	Fetch func(ctx context.Context, dir, remote string) error
 }
+
+// DefaultMergeRecheckInterval is how often, at most, a pass fetches the base again to check
+// whether a task merged before acting on it. The fetch of the pass's sync counts.
+const DefaultMergeRecheckInterval = time.Minute
 
 // Rebased is a task whose own commits were replayed onto its moved base.
 type Rebased struct {
@@ -118,6 +128,72 @@ type keeper struct {
 	upstream string // <remote>/<base_branch>
 	res      *Result
 	step     *syncer.Step[*Result] // the task being restacked in a pipelined goal; nil runs inline
+	recheck  *mergeRecheck         // shared by every keeper of the pass
+}
+
+// mergeRecheck is when the pass last fetched the base.
+type mergeRecheck struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+// fetchBase fetches the remote unless the pass fetched it less than MergeRecheckInterval ago.
+// A failed fetch is an error: the task is not taken for unmerged.
+func (k *keeper) fetchBase(ctx context.Context, id, action string) error {
+	interval := k.MergeRecheckInterval
+	if interval == 0 {
+		interval = DefaultMergeRecheckInterval
+	}
+	if k.recheck == nil { // a keeper outside a pass has not fetched yet
+		k.recheck = &mergeRecheck{}
+	}
+	k.recheck.mu.Lock()
+	defer k.recheck.mu.Unlock()
+	now := k.now()
+	if interval > 0 && !k.recheck.last.IsZero() && now.Sub(k.recheck.last) < interval {
+		return nil
+	}
+	fetch := k.Fetch
+	if fetch == nil {
+		fetch = gitx.Fetch
+	}
+	if err := fetch(ctx, k.Paths.Root, k.Cfg.Remote); err != nil {
+		return fmt.Errorf("fetch %s to check whether %s merged before %s: %w; check the remote and run keep again", k.Cfg.Remote, id, action, err)
+	}
+	k.recheck.last = now
+	return nil
+}
+
+// landedMeanwhile checks, before action on task id, whether the task merged since the pass's
+// sync, and records it as landed if so (in Result.Sync.Landed); the caller then skips the
+// action. It must be called without holding the task's claim.
+func (k *keeper) landedMeanwhile(ctx context.Context, id, action string) (bool, error) {
+	if err := k.fetchBase(ctx, id, action); err != nil {
+		return false, err
+	}
+	landed, method, err := syncer.LandIfMerged(ctx, syncer.Options{Store: k.Store, Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, Out: k.Out,
+		Stderr: k.Stderr, Now: k.Now, Claimer: k.Claimer}, id)
+	if err != nil {
+		return false, fmt.Errorf("check whether %s merged before %s: %w", id, action, err)
+	}
+	if !landed {
+		return false, nil
+	}
+	l := syncer.Landed{TaskID: id, Method: method}
+	evs, err := k.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return true, fmt.Errorf("%s landed; read its events to report the commit: %w", id, err)
+	}
+	for _, e := range evs {
+		var d struct {
+			Commit string `json:"commit"`
+		}
+		if e.Kind == "task-landed" && json.Unmarshal(e.Data, &d) == nil {
+			l.Commit = d.Commit
+		}
+	}
+	k.res.Sync.Landed = append(k.res.Sync.Landed, l)
+	return true, nil
 }
 
 // claims are the helpers shared with sync, reporting into the pass's current result.
@@ -140,6 +216,7 @@ func (k *keeper) claims() *claimwork.Worker {
 
 // add appends the lists a goal's restacks fill of o to r.
 func (r *Result) add(o *Result) {
+	r.Sync.Landed = append(r.Sync.Landed, o.Sync.Landed...)
 	r.Rebased = append(r.Rebased, o.Rebased...)
 	r.ResolvedRerere = append(r.ResolvedRerere, o.ResolvedRerere...)
 	r.ResolvedAgent = append(r.ResolvedAgent, o.ResolvedAgent...)
@@ -221,19 +298,33 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	if o.Pipeline == nil {
 		return res, errors.New("keeper: no pipeline to run the resolver, verifier and fixer with")
 	}
+	// The sync fetches first: the merge re-checks count that fetch.
+	recheck := &mergeRecheck{}
+	if o.Now != nil {
+		recheck.last = o.Now()
+	} else {
+		recheck.last = time.Now()
+	}
 	sr, err := syncer.Sync(ctx, syncer.Options{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, Host: o.Host, Out: o.Out, Stderr: o.Stderr, Now: o.Now, SkipCIStatus: true,
 		ReportRedGate: true, LeaveFanIn: true, Claimer: o.Claimer, MaxParallelGates: o.MaxParallelGates, GateSlotPoll: o.GateSlotPoll})
 	res.Sync = sr
 	if err != nil {
 		return res, err
 	}
-	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res}
+	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res, recheck: recheck}
 
 	// KP7 for the branches sync restacked: their gate is red, so the fixer runs.
 	for _, gr := range sr.GateRed {
 		t, err := k.Store.GetTask(ctx, gr.TaskID)
 		if err != nil {
 			return res, err
+		}
+		// The sync detected merges before its restacks and gates: a task merged meanwhile is
+		// landed, not fixed and re-published.
+		if landed, err := k.landedMeanwhile(ctx, t.ID, "running the fixer"); err != nil {
+			return res, err
+		} else if landed {
+			continue
 		}
 		if err := k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
 			_, err := k.fix(ctx, t, gr.Gate, t.Status == store.TaskPublished)
@@ -402,7 +493,7 @@ func (k *keeper) goalSteps(ctx context.Context, g store.Goal, locals []string, k
 			return err
 		}
 		p := st.Add(id, deps, &Result{})
-		tk := &keeper{Options: k.Options, upstream: k.upstream, res: p.Res, step: p}
+		tk := &keeper{Options: k.Options, upstream: k.upstream, res: p.Res, step: p, recheck: k.recheck}
 		tk.Out = &p.Out
 		if rt != nil {
 			rt.add(id, &p.Out)
@@ -439,6 +530,19 @@ func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error 
 		}
 		switch {
 		case dt.Status == store.TaskLanded:
+			if t.Status == store.TaskPublished {
+				_, parentRef, ok, err := syncer.MergedIntoLandedParent(ctx, k.Store, k.Paths.Root, k.Cfg.Remote, t, br)
+				if err != nil {
+					return fmt.Errorf("check where the review of %s was merged: %w", t.ID, err)
+				}
+				if ok {
+					// Its review sits on a branch that already landed: rebasing and pushing it
+					// would publish changes the review already carried. Wait for a human.
+					return k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
+						return k.claims().Block(ctx, t.ID, syncer.MergedIntoLandedParentReason(t.ID, parentRef, k.Cfg.BaseBranch))
+					})
+				}
+			}
 			landed = br.Base == db.Name
 		case store.Done(dt.Status) && db.HeadSHA != "":
 			onto, tip, stacked = db.Name, db.HeadSHA, true
@@ -474,6 +578,9 @@ func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error 
 		if !stacked {
 			return nil
 		}
+		if landed, err := k.landedMeanwhile(ctx, t.ID, "rebasing it"); err != nil || landed {
+			return err
+		}
 		// A branch stacked on a parent whose head moved (restacked or fixed earlier in this
 		// pass) is restacked even without a conflict: published from a branch that lacks the
 		// parent's head, it would be stacked on a stale parent.
@@ -481,6 +588,10 @@ func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error 
 			k.claims().Logf("%s: does not hold the head of %s (%s); rebasing", t.ID, onto, claimwork.Short(tip))
 			return k.rebase(ctx, t, br, onto, tip, landed)
 		})
+	}
+	// The resolver and the re-publish must not run for a task merged since the sync.
+	if landed, err := k.landedMeanwhile(ctx, t.ID, "rebasing it"); err != nil || landed {
+		return err
 	}
 	return k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
 		k.claims().Logf("%s: conflicts with %s (%s) in %s; rebasing", t.ID, onto, claimwork.Short(tip), strings.Join(files, ", "))
@@ -1118,12 +1229,38 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 		return nil
 	}
 	if r.Outcome != publish.Published {
+		var de *publish.BranchDeletedError
+		if errors.As(err, &de) {
+			return k.deletedReviewBranch(ctx, id, err)
+		}
 		return k.claims().Block(ctx, id, fmt.Sprintf("keeper: re-publishing failed: %v", err))
 	}
 	k.res.Republished = append(k.res.Republished, syncer.Republished{TaskID: id, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent})
 	k.claims().Logf("%s: republished %s at %s", id, pr.Ref, claimwork.Short(pr.SHA))
 	publish.PrintHookReport(k.Out, os.Stderr, pr)
 	return nil
+}
+
+// deletedReviewBranch blocks task id, whose re-publish failed with pubErr because its review
+// branch was deleted: with the reason when its review was merged into a landed parent's
+// branch, with pubErr otherwise.
+func (k *keeper) deletedReviewBranch(ctx context.Context, id string, pubErr error) error {
+	t, err := k.Store.GetTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
+	}
+	_, parentRef, ok, err := syncer.MergedIntoLandedParent(ctx, k.Store, k.Paths.Root, k.Cfg.Remote, t, br)
+	if err != nil {
+		return fmt.Errorf("check where the review of %s was merged: %w", id, err)
+	}
+	if ok {
+		return k.claims().Block(ctx, id, syncer.MergedIntoLandedParentReason(id, parentRef, k.Cfg.BaseBranch))
+	}
+	return k.claims().Block(ctx, id, fmt.Sprintf("keeper: re-publishing failed: %v", pubErr))
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

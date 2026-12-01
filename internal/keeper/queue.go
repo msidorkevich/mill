@@ -89,6 +89,10 @@ func (k *keeper) publishQueued(ctx context.Context, id string) error {
 	if r.Outcome != publish.Published {
 		return k.claims().Block(ctx, t.ID, fmt.Sprintf("keeper: publishing the approved task failed: %v", err))
 	}
+	if r.Empty {
+		k.claims().Logf("%s: approved, landed without a pull request: no net change (empty)", t.ID)
+		return nil
+	}
 	k.res.Queue.Published = append(k.res.Queue.Published, QueuePublished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA})
 	k.claims().Logf("%s: published from the queue as %s at %s", t.ID, pr.Ref, claimwork.Short(pr.SHA))
 	publish.PrintHookReport(k.Out, os.Stderr, pr)

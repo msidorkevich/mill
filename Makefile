@@ -2,6 +2,24 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
 # The mill gate passes GOTESTFLAGS=-count=1 so a cached test pass never stands in for a run.
 GOTESTFLAGS ?=
+# Optional path of a JUnit XML report; only gotestsum can write it.
+JUNITFILE ?=
+
+# Runs the tests with the go test flags in $(1). gotestsum is used when it is on PATH.
+# When MILL_TEST_REPORT_DIR is set, the go test JSON stream is written there as go-test.json.
+# Each branch ends in the test run itself, so its exit status is the recipe's.
+define run_tests
+@if command -v gotestsum >/dev/null 2>&1; then \
+	set -x; \
+	gotestsum --format dots-v2 $${MILL_TEST_REPORT_DIR:+--jsonfile "$$MILL_TEST_REPORT_DIR/go-test.json"} $(if $(JUNITFILE),--junitfile "$(JUNITFILE)") -- $(1) ./...; \
+elif [ -n "$$MILL_TEST_REPORT_DIR" ]; then \
+	echo "gotestsum not found: writing go test -json results to $$MILL_TEST_REPORT_DIR/go-test.json"; \
+	go test -json $(1) ./... > "$$MILL_TEST_REPORT_DIR/go-test.json"; \
+else \
+	set -x; \
+	go test $(1) ./...; \
+fi
+endef
 
 .PHONY: check fmt vet test flaky build install clean
 
@@ -23,11 +41,11 @@ vet:
 	go vet ./...
 
 test:
-	go test $(GOTESTFLAGS) ./...
+	$(call run_tests,$(GOTESTFLAGS))
 
 # Repeats every test three times under the race detector to expose flaky tests. Not part of check.
 flaky:
-	go test -count=3 -race ./...
+	$(call run_tests,-count=3 -race)
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/mill ./cmd/mill

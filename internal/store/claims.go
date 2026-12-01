@@ -315,28 +315,56 @@ func (s *Store) allClaims(ctx context.Context, q queryer) ([]TaskClaim, error) {
 	return out, rows.Err()
 }
 
-// deadClaims reads every claim and returns those whose process has died. It runs outside
-// any transaction, so the liveness check (ps) never runs while the write lock is held;
-// pass its result to deleteDeadClaimsTx.
-func (s *Store) deadClaims(ctx context.Context) ([]TaskClaim, error) {
+// liveClaimSplit reads every claim and judges its process: it returns the claims whose
+// process is alive and those whose process has died. It runs outside any transaction, so
+// the liveness check (ps) never runs while the write lock is held; pass the dead ones to
+// deleteDeadClaimsTx.
+func (s *Store) liveClaimSplit(ctx context.Context) (live, dead []TaskClaim, err error) {
 	claims, err := s.allClaims(ctx, s.db)
 	if err != nil {
-		return nil, fmt.Errorf("list task claims: %w", err)
+		return nil, nil, fmt.Errorf("list task claims: %w", err)
 	}
 	alive, err := s.claimsAlive(claims)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var dead []TaskClaim
 	for i, c := range claims {
-		if !alive[i] {
+		if alive[i] {
+			live = append(live, c)
+		} else {
 			dead = append(dead, c)
 		}
 	}
-	return dead, nil
+	return live, dead, nil
 }
 
-// deleteDeadClaimsTx removes the claims in dead, judged dead by deadClaims before tx
+// RecoverableAttempts lists the running attempts crash recovery may abandon: those whose
+// task holds no live claim. Attempts of a task another live mill process has claimed (say
+// `mill keep` fixing it) belong to that process and are left out. Liveness is judged
+// outside any transaction.
+func (s *Store) RecoverableAttempts(ctx context.Context) ([]Attempt, error) {
+	live, _, err := s.liveClaimSplit(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list recoverable attempts: %w", err)
+	}
+	running, err := s.RunningAttempts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list recoverable attempts: %w", err)
+	}
+	held := map[string]bool{}
+	for _, c := range live {
+		held[c.TaskID] = true
+	}
+	var out []Attempt
+	for _, a := range running {
+		if !held[a.TaskID] {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// deleteDeadClaimsTx removes the claims in dead, judged dead by liveClaimSplit before tx
 // began. Each is deleted by task id and owner, so a claim taken since the read (always by
 // a new owner, whose nonce differs) is left alone.
 func (s *Store) deleteDeadClaimsTx(ctx context.Context, tx *sql.Tx, dead []TaskClaim) error {
@@ -346,6 +374,27 @@ func (s *Store) deleteDeadClaimsTx(ctx context.Context, tx *sql.Tx, dead []TaskC
 		}
 	}
 	return nil
+}
+
+// liveClaimHeldTx returns the ids of the tasks whose claim inside tx is not one of dead,
+// judged dead by liveClaimSplit before tx began. A claim taken since that read (always by
+// a new owner) counts as live, as ClaimTasks treats it.
+func (s *Store) liveClaimHeldTx(ctx context.Context, tx *sql.Tx, dead []TaskClaim) (map[string]bool, error) {
+	claims, err := s.allClaims(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("list task claims: %w", err)
+	}
+	gone := map[string]bool{}
+	for _, c := range dead {
+		gone[c.TaskID+"\x00"+c.Owner] = true
+	}
+	held := map[string]bool{}
+	for _, c := range claims {
+		if !gone[c.TaskID+"\x00"+c.Owner] {
+			held[c.TaskID] = true
+		}
+	}
+	return held, nil
 }
 
 func scanClaim(r rowScanner) (TaskClaim, error) {

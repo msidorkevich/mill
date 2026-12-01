@@ -57,13 +57,16 @@ const DefaultGateSlotPoll = 100 * time.Millisecond
 
 // Result is what was published.
 type Result struct {
-	TaskID    string       `json:"task_id"`
-	Remote    string       `json:"remote"`
-	Ref       string       `json:"ref"`        // review/<id>
-	SHA       string       `json:"sha"`        // the pushed commit
-	Parent    string       `json:"parent"`     // its parent commit
-	Onto      string       `json:"onto"`       // the branch a PR should target: review/<parent> or the base branch
-	Republish bool         `json:"republish"`  // the task was already published
+	TaskID    string `json:"task_id"`
+	Remote    string `json:"remote"`
+	Ref       string `json:"ref"`       // review/<id>
+	SHA       string `json:"sha"`       // the pushed commit
+	Parent    string `json:"parent"`    // its parent commit
+	Onto      string `json:"onto"`      // the branch a PR should target: review/<parent> or the base branch
+	Republish bool   `json:"republish"` // the task was already published
+	// Empty is set when the task had no net change against its parent: it was landed
+	// (MethodEmpty) without a commit, a push or a hook run, and SHA is "".
+	Empty     bool         `json:"empty"`
 	GateRerun *gate.Result `json:"gate_rerun"` // set when the gate was re-run at the head
 	// HookReport is what the on_publish/on_update hook run reports. Publish writes none of
 	// it: the caller prints it with PrintHookReport after its own line for the task.
@@ -160,6 +163,10 @@ func refuse(rule, format string, a ...any) error {
 	return &RefusedError{Rule: rule, Msg: fmt.Sprintf(format, a...)}
 }
 
+// MethodEmpty is the task-landed method of a task landed by Publish because its squashed tree
+// equals its parent's: it had no net change, so there is nothing to review.
+const MethodEmpty = "empty"
+
 // ReviewRef is the remote branch a task is published to.
 func ReviewRef(taskID string) string { return gitx.ReviewPrefix + taskID }
 
@@ -238,8 +245,15 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("conflict check of %s against %s: %w", br.Name, conflictTo, err)
 	}
 	if len(files) > 0 {
-		return res, refuse(ruleConflict, "%s conflicts with %s in %s; run `mill task rebase %s`",
-			br.Name, conflictTo, strings.Join(files, ", "), id)
+		// A verified task is refused by review changes only after it is sent back, so the hint
+		// names that step first, then the rebase, then the run that gets it verified again.
+		goalID, _ := store.SplitTaskID(id)
+		next := "mill task run --file <file> --retry"
+		if goalID != "" {
+			next = "mill run " + goalID
+		}
+		return res, refuse(ruleConflict, "%s conflicts with %s in %s; send it back with `mill review changes %s -m \"<why>\"`, then run `mill task rebase %s`, then `%s`",
+			br.Name, conflictTo, strings.Join(files, ", "), id, id, next)
 	}
 
 	// Gate green at the current head.
@@ -279,6 +293,15 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 	}
 	if err := checkOwnPaths(ctx, root, id, start, br.HeadSHA, st.parentSHA, tree); err != nil {
 		return res, err
+	}
+	if !res.Republish {
+		parentTree, err := gitx.TreeOf(ctx, root, st.parentSHA)
+		if err != nil {
+			return res, fmt.Errorf("read the tree of %s (%s) to check %s for a net change: %w", st.onto, short(st.parentSHA), id, err)
+		}
+		if parentTree == tree {
+			return landEmpty(ctx, o, t, st, res)
+		}
 	}
 	if res.Republish && br.PublishedSHA != "" {
 		pubTree, err := gitx.TreeOf(ctx, root, br.PublishedSHA)
@@ -343,6 +366,24 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 	res.HookReport = runHook(ctx, o, t.GoalID, event, previousBase)
+	return res, nil
+}
+
+// landEmpty records a verified task with no net change against its parent as landed
+// (MethodEmpty): nothing is committed or pushed and no hook runs.
+func landEmpty(ctx context.Context, o Options, t store.Task, st stack, res Result) (Result, error) {
+	s, id := o.Store, t.ID
+	if err := s.SetTaskStatus(ctx, id, store.TaskLanded, "", ""); err != nil {
+		return res, fmt.Errorf("%s has no net change against %s but recording it as landed failed: %w", id, st.onto, err)
+	}
+	if _, err := s.AppendEvent(ctx, "task-landed", t.GoalID, id,
+		map[string]string{"method": MethodEmpty, "commit": st.parentSHA, "onto": st.onto}); err != nil {
+		return res, fmt.Errorf("%s was landed as empty but recording the event failed: %w", id, err)
+	}
+	if o.Out != nil {
+		fmt.Fprintf(o.Out, "%s: no net change against %s (%s); landed without a review branch (empty)\n", id, st.onto, short(st.parentSHA))
+	}
+	res.Empty, res.Parent, res.Onto = true, st.parentSHA, st.onto
 	return res, nil
 }
 

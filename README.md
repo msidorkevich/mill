@@ -30,6 +30,15 @@ make build     # bin/mill
 make install   # go install (only from a merged main)
 ```
 
+`make check` shows live progress when [gotestsum](https://github.com/gotestyourself/gotestsum) is on
+your PATH. Install it with `brew install gotestsum` or
+`go install gotest.tools/gotestsum@v1.13.0`. Without it, `make check` falls back to plain
+`go test`. `make check JUNITFILE=report.xml` also writes a JUnit XML report (only gotestsum can
+write it). When `MILL_TEST_REPORT_DIR` is set (mill sets it for gate commands, see
+[Test reports](#test-reports)), `make check` writes the `go test -json` stream there as
+`go-test.json`. CI installs gotestsum and uploads the JUnit XML it writes as an artifact
+(`.github/workflows/check.yml`).
+
 **Linux.** mill runs on Linux and macOS. The herdr wrapper and the tests also work under dash
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
 through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make check` on
@@ -122,6 +131,55 @@ tip (or every dependency) is reported as up to date and left alone.
 
 A verified task is a branch `mill/t/<id>` in a worktree outside your checkout; mill prints the
 command to review its diff. mill pushes only `review/<task>` branches, on `mill review approve`, and never touches `main`.
+
+### Test reports
+
+Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of an empty
+directory, created beside the command's gate log (`gate-<i>.reports`, next to `gate-<i>.log`, in
+the gate's log directory; a task gate's logs are under `.mill/runs/<task>/a<n>/`). A check command
+may write any number of test reports there; mill reads and merges every one of them:
+
+- `*.json`: `go test -json` event streams, for example
+  `gotestsum --jsonfile "$MILL_TEST_REPORT_DIR/go-test.json" -- ./...`, or
+  `go test -json ./... > "$MILL_TEST_REPORT_DIR/go-test.json"`.
+- `*.xml`: JUnit XML, for example `gotestsum --junitfile "$MILL_TEST_REPORT_DIR/junit.xml" -- ./...`
+  (gotestsum), a Gradle `TEST-*.xml` file (Gradle writes these into `build/test-results/test/`;
+  copy them into the directory), or `pytest --junitxml="$MILL_TEST_REPORT_DIR/junit.xml"`.
+
+Other files and subdirectories are ignored. Mill reads the reports after the command exits and uses
+them in two ways:
+
+- Triage (see **Triage** below) uses them to find the failed tests. The failing tests on
+  the task's head are compared with those on its starting point. The failing tests of the re-runs
+  are compared too: when the first run and the re-run of a command fail on different tests, a third
+  run decides what is flaky. A test that fails in the third run and in one of the earlier two is a
+  real failure; if the third run passes, or none of its failing tests failed before, the command is
+  flaky.
+- When the gate passes, mill uses them to name the skipped tests among the test skips the task added
+  (see **Skipped tests** below). The names are stored in the `skipped-tests` event and appear in
+  the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
+  `skipped_tests` field of the [publish hook](#publish-hooks) document. `mill review show` and
+  `mill task show` list the skips by `file:line` and reason, without test names.
+
+A report that is empty, or that cannot be read or parsed, is skipped and noted; it is never an
+error. Without any readable report, mill reads the `go test` text output as before.
+
+Example `check_cmd` values:
+
+```toml
+# Go: gotestsum writes the JSON stream; plain go test works the same way
+check_cmd = "gotestsum --jsonfile \"$MILL_TEST_REPORT_DIR/go-test.json\" -- ./..."
+
+# pytest: JUnit XML
+check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
+
+# Gradle: the test task writes TEST-*.xml under build/test-results/test/; copy them out
+# even when tests fail, and keep gradle's exit status
+check_cmd = "gradle test; s=$?; cp build/test-results/test/TEST-*.xml \"$MILL_TEST_REPORT_DIR/\"; exit $s"
+```
+
+mill's own `make check` already does this, with or without gotestsum (see
+[Build and test](#build-and-test)).
 
 ### Plans and goals
 
@@ -319,14 +377,15 @@ not when the run was interrupted):
 2. Base check (`gate_check_base = true`, the default): the commands still failing run in a
    temporary detached worktree at the task's starting point, with the same environment and
    timeout (logs under `a<n>/base/`); the worktree is removed afterwards.
-   - Mill then compares each command's head and starting-point results. When both outputs are
-     `go test` failure output, it compares the failing tests rather than the whole command: the
-     task caused the failure only if some test fails on the task's head and not on the starting
-     point. For any other output it compares whole commands: the task caused the failure only if
-     the command passes on the starting point.
+   - Mill then compares each command's head and starting-point results. When each side has
+     failing tests, taken from its [test reports](#test-reports) (any language: `go test -json`
+     or JUnit XML) or, without reports, from `go test` failure output, it compares the failing
+     tests rather than the whole command: the task caused the failure only if some test fails on
+     the task's head and not on the starting point. Otherwise it compares whole commands: the
+     task caused the failure only if the command passes on the starting point.
    - If the task caused none of the failures, it is blocked in the gate phase with a reason
-     naming the commands. That means every one of them also fails on the starting point and, for
-     `go test` output, no test fails only on the task's head. Mill records `gate-base-failing`
+     naming the commands. That means every one of them also fails on the starting point and, when
+     failing tests are known, no test fails only on the task's head. Mill records `gate-base-failing`
      and makes no further attempt; fix the commands on the base branch, then `--retry`.
    - Otherwise the failures become findings and the attempt is retried. A command that passes on
      the starting point gets a finding saying the task's changes cause it. A `go test` command
@@ -964,7 +1023,7 @@ after the assignments, so the check runs the same program the hook runs.
 | `verifier` | `{"verdict", "summary"}`: the task's latest verifier verdict |
 | `gate` | `{"passed", "sha"}`: the task's latest gate result and the commit it ran at |
 | `cost_usd` | what the task has cost so far |
-| `skipped_tests` | the test skips the task added: a list of `{"file", "line", "reason"}` (an empty list when none) |
+| `skipped_tests` | the test skips the task added: a list of `{"file", "line", "reason"}`, plus `"test"` (the test's name) when [test reports](#test-reports) named it (an empty list when none) |
 
 **When a hook fails.** A hook that exits non-zero or times out is reported on stderr, naming the
 event, the task, the failure and the last lines of its output, then the re-run command: for
@@ -1092,6 +1151,24 @@ exists, the hook cannot open that child's PR. So first let every PR of the stack
 open child PR to the base branch. A merge clicked while that switch is still running fails with
 `Validation failed`. Refresh the child PR page, check that its base is now the base branch, and
 then merge it.
+
+**Merge a child only after its PR targets the base branch.** A child PR is opened against its
+parent's review branch. Merge it only once its PR targets the base branch. Mill retargets the
+child on the next `mill sync` or `mill keep`, so wait for that retarget before you merge the child.
+
+**A child merged into a landed parent's review branch is blocked.** If you merged a child into
+`review/<parent>` after the parent had already landed, its changes are not in the base branch.
+Mill does not re-publish such a child. It blocks the child with the reason:
+
+```
+the review of <task> was merged into review/<parent>, which had already landed, so its changes are not in <base>; open a pull request from review/<parent> into <base>, merge it, then run `mill sync`
+```
+
+Re-publishing a child whose review branch was deleted also fails. Mill reports that the remote
+branch was deleted (probably because its review was merged) and does not re-publish the child.
+
+**Recover a blocked child.** Open a pull request from `review/<parent>` into the base branch, and
+merge it. Then run `mill sync`. Mill marks the child landed, and its dependents proceed.
 
 ### CI status
 

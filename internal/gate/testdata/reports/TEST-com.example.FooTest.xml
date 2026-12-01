@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.example.FooTest" tests="4" skipped="1" failures="1" errors="1" timestamp="2026-12-01T07:41:02" hostname="buildhost" time="0.042">
+  <properties/>
+  <testcase name="addsNumbers()" classname="com.example.FooTest" time="0.004"/>
+  <testcase name="dividesByZero()" classname="com.example.FooTest" time="0.021">
+    <failure message="org.opentest4j.AssertionFailedError: expected: &lt;ArithmeticException&gt; but was: &lt;nothing&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;ArithmeticException&gt; but was: &lt;nothing&gt;
+	at com.example.FooTest.dividesByZero(FooTest.java:27)
+</failure>
+    <system-out><![CDATA[dividing 1 by 0
+]]></system-out>
+  </testcase>
+  <testcase name="loadsConfig()" classname="com.example.FooTest" time="0.011">
+    <error message="java.io.FileNotFoundException: config.yml" type="java.io.FileNotFoundException">java.io.FileNotFoundException: config.yml
+	at com.example.FooTest.loadsConfig(FooTest.java:41)
+</error>
+  </testcase>
+  <testcase name="slowPath()" classname="com.example.FooTest" time="0.0">
+    <skipped message="slow tests disabled"/>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

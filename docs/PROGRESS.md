@@ -1990,9 +1990,69 @@ recorded order).
       (`TestDescendantGroupsReportsGroupsBelowTheRootButNotItsOrMillsGroup` on ubuntu CI;
       `internal/host/procgroup_unix_test.go`, `internal/pipeline/mergecheck_leftover_test.go`).
       Use `testenv.WriteExecutable` everywhere and add a check that rejects the pattern.
-- [ ] **73. Claims still run `ps` inside write transactions.** `ClaimTasks` and
+- [x] **73. Claims still run `ps` inside write transactions.** `ClaimTasks` and
       `deleteDeadClaimsTx` judge liveness inside an immediate transaction, the pattern that
       caused item 70 for gate slots.
-- [ ] **74. `Pipeline.AcquireGateSlot` is left only for tests** after C2; remove it.
-- [ ] **75. `TestTwoGoalsRunUnderOneScheduler` timed out under load** ("timed out waiting for
+- [x] **74. `Pipeline.AcquireGateSlot` is left only for tests** after C2; remove it.
+- [x] **75. `TestTwoGoalsRunUnderOneScheduler` timed out under load** ("timed out waiting for
       g2/y to be blocked" after 41 s, in a gate).
+
+## Consolidation C3, one integration check: landed except one task (goal `g38`, $8.13)
+
+Eleven tasks, planned at $4.96–$13.83; planning cost $0.64. `internal/integrate` is the one
+engine for the merge check and the combined check: the throwaway worktree (always removed),
+merging branches in order, running the command through `gate.Check` with one re-run, and both
+culprit searches (one sibling at a time; bisection with a partner search). `publish.Republish`
+is the one publish-and-classify path for the keeper, the queue and sync. Claims judge liveness
+before the write transaction (73), `Pipeline.AcquireGateSlot` is gone (74), and the
+two-goals scheduler test no longer depends on a short shared deadline (75). The scan that
+rejects tests writing executables with `os.WriteFile` (72) is still pending: its branch
+predates `internal/maketest` and mill could not move it onto current master (item 80).
+Publishing went wrong once: two stacked reviews were merged into their parent's review branch
+after the parent had landed (item 76); recovered with PR #374.
+
+## Recovery from a stacked review merged into a landed parent: done (goal `g39` landed 2026-12-01, $5.74)
+
+Nine tasks, planned at $3.50–$7.95; planning cost $2.14. Sync marks a blocked task landed when
+its published commit reaches the base. A review merged into a landed parent's branch is
+reported with what to do, not restacked and pushed. A push to a deleted review branch says so.
+`task rebase`, the scheduler and fan-in fall back to the base when a landed dependency's
+branch is gone. An end-to-end test replays the `g38` sequence. Three tasks were sent back
+once, because their tests wrote executables the way the `g38` scan rejects.
+
+## Test reports and live test progress: done (goal `g40` landed 2026-12-01, $4.52)
+
+Nine tasks, planned at $3.63–$10.03; planning cost $0.74. Every gate command gets an empty
+`MILL_TEST_REPORT_DIR`; mill reads `go test -json` streams and JUnit XML written there into
+structured results (failed and skipped tests) that triage, gate findings and skipped-test
+detection use, with text scraping as the fallback. mill's own `make check` and `make flaky`
+use gotestsum (`dots-v2`, live progress) when it is installed, and CI installs gotestsum
+1.13.0 and uploads the JUnit XML as an artifact.
+
+### Found while running and publishing `g38`–`g40`
+
+- [x] **76. A stacked review merged into its parent's review branch after the parent landed.**
+      Its changes never reached the base, the re-publish push failed with "stale info", and the
+      tasks stayed blocked. Fixed in `g39`.
+- [ ] **77. Crash recovery resets a task that `mill keep` holds a live claim on.** Starting
+      `mill run g40` while keep ran a fixer on `g38/readme-integration-republish` put that task
+      back to pending ("recovered 1 interrupted task").
+- [ ] **78. `mill keep` acts on stale state during a long pass.** It ran CI fixers on PRs the
+      operator had merged minutes earlier (about $1.60) because it does not re-check merges
+      between steps.
+- [ ] **79. The combined check blamed a docs-only task.** With a real clash (the executable
+      scan against three new tests) and flaky tests in the same run, bisection named
+      `g38/readme-integration-republish`, "red with the base alone".
+- [ ] **80. A verified task cannot be moved onto a newer base.** `review approve` refused
+      `g38/tests-write-executables-safely` for a conflict with origin/master and suggested
+      `mill task rebase`, which refuses verified tasks and, for a pending one, only follows the
+      task's dependencies ("already contains its dependencies"); nothing moves a task onto the
+      current tip of the base.
+- [ ] **81. A task with no net change gets a pull request.** The `g38` README task's second
+      attempt reverted its first, and keep published an empty PR (#382).
+- [ ] **82. `mill review show` does not print the names of skipped tests** that `g40` now
+      records.
+- [ ] **83. Leftover-process tests are load-sensitive.** `TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded`
+      (a gate failed under load and a fixer ran that the test had not scripted) and
+      `TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain` ("timed out waiting for RunGoal")
+      failed in gates under a load average of 70–110.
