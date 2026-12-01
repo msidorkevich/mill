@@ -67,11 +67,12 @@ type Options struct {
 	// Reprepare, when set, moves a task retried by RetryBlocked onto its current dependencies
 	// (or base) before it runs, as `mill task rebase` does. It is called, with the task
 	// claimed, only for a task whose branch no longer contains a dependency's branch head (or,
-	// without dependencies, the tip of BaseBranch). RepoDir is the repository the branches are
-	// read from.
+	// without dependencies, the tip of BaseBranch; for a landed dependency, the tip of
+	// BaseBranch on Remote). RepoDir is the repository the branches are read from.
 	Reprepare  func(ctx context.Context, t store.Task) error
 	RepoDir    string
 	BaseBranch string
+	Remote     string
 }
 
 // Result is how the goal ended.
@@ -769,9 +770,10 @@ func (s *Scheduler) reprepare(bg context.Context, st *runState, id string) error
 
 // stale reports whether task t's branch no longer contains its starting point: a dependency's
 // current branch head, or for a task without dependencies the tip of o.BaseBranch, is not an
-// ancestor of the task's branch head. A task without a branch, or with a dependency that is
-// not verified or published yet, is not stale (it is retried as before); a landed dependency
-// is skipped.
+// ancestor of the task's branch head. A landed dependency counts as the base tip (see
+// landedTip); its own branch is not read, as it may have been cleaned up. A task without a
+// branch, or with a dependency that is not verified, published or landed, is not stale (it is
+// retried as before).
 func (s *Scheduler) stale(bg context.Context, o Options, t store.Task) (bool, error) {
 	br, err := s.Store.GetBranch(bg, t.ID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -799,6 +801,7 @@ func (s *Scheduler) stale(bg context.Context, o Options, t store.Task) (bool, er
 		}
 		tips = append(tips, tip)
 	}
+	landed := false
 	for _, d := range deps {
 		dt, err := s.Store.GetTask(bg, d)
 		if err != nil {
@@ -808,6 +811,7 @@ func (s *Scheduler) stale(bg context.Context, o Options, t store.Task) (bool, er
 			return false, nil
 		}
 		if dt.Status == store.TaskLanded {
+			landed = true
 			continue
 		}
 		db, err := s.Store.GetBranch(bg, d)
@@ -817,6 +821,13 @@ func (s *Scheduler) stale(bg context.Context, o Options, t store.Task) (bool, er
 		tip, err := gitx.RevParse(bg, o.RepoDir, db.Name)
 		if err != nil {
 			return false, fmt.Errorf("dependency branch %q: %w", db.Name, err)
+		}
+		tips = append(tips, tip)
+	}
+	if landed {
+		tip, err := landedTip(bg, o)
+		if err != nil {
+			return false, err
 		}
 		tips = append(tips, tip)
 	}
@@ -830,6 +841,26 @@ func (s *Scheduler) stale(bg context.Context, o Options, t store.Task) (bool, er
 		}
 	}
 	return false, nil
+}
+
+// landedTip returns the commit a landed dependency counts as: the tip of o.BaseBranch on
+// o.Remote, or of the local o.BaseBranch when the repository has no such remote. It does not
+// fetch.
+func landedTip(ctx context.Context, o Options) (string, error) {
+	if o.BaseBranch == "" {
+		return "", errors.New("no base branch is configured")
+	}
+	ref := o.BaseBranch
+	if o.Remote != "" {
+		if _, err := gitx.RemoteURL(ctx, o.RepoDir, o.Remote); err == nil {
+			ref = "refs/remotes/" + o.Remote + "/" + o.BaseBranch
+		}
+	}
+	tip, err := gitx.RevParse(ctx, o.RepoDir, ref)
+	if err != nil {
+		return "", fmt.Errorf("base branch %q: %w", ref, err)
+	}
+	return tip, nil
 }
 
 // depsDone reads each dependency's status from the store now and reports whether every one
