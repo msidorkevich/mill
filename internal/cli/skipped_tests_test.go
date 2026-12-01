@@ -56,6 +56,28 @@ func TestSkippedTestsShownByReviewShow(t *testing.T) {
 	}
 }
 
+// skipNameSkips has one skip with its test name recorded and one without.
+var skipNameSkips = []skiptest.Skip{
+	{File: "a_test.go", Line: 7, Reason: "flaky on CI", Test: "TestFlaky"},
+	{File: "b_test.go", Line: 3, Test: "TestSlow"},
+	{File: "c_test.go", Line: 9, Reason: "no name"},
+}
+
+const skipNameSection = "\nSkipped tests added (3):\n  a_test.go:7  TestFlaky  flaky on CI\n  b_test.go:3  TestSlow\n  c_test.go:9  no name\n"
+
+func TestSkipNameShownByTaskAndReviewShow(t *testing.T) {
+	t.Parallel()
+	root := verifiedGoal(t)
+	appendSkippedTests(t, root, skipNameSkips...)
+
+	for _, args := range [][]string{{"task", "show", "g1/a"}, {"review", "show", "g1/a"}} {
+		r := run(t, root, nil, args...)
+		if r.code != ExitOK || !strings.Contains(r.stdout, skipNameSection) {
+			t.Errorf("%v: %+v\nwant section:\n%s", args, r, skipNameSection)
+		}
+	}
+}
+
 func TestSkippedTestsInTaskShowJSON(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
