@@ -24,6 +24,12 @@ type CmdResult struct {
 	Error   string `json:"error,omitempty"` // why it could not run, or timed out
 	LogPath string `json:"log_path"`
 	Tail    string `json:"tail"` // last lines of output, for findings and the verifier
+	// Tests is the structured result of the test reports the command wrote to ReportDir;
+	// nil when it wrote none that could be read.
+	Tests *TestReport `json:"tests,omitempty"`
+	// ReportDir is the empty directory the command got as MILL_TEST_REPORT_DIR; empty when
+	// it could not be created.
+	ReportDir string `json:"report_dir,omitempty"`
 	// Note says where the command ran when the gate's host could not start it, and why
 	// leftover processes could not be checked.
 	Note string `json:"note,omitempty"`
@@ -65,6 +71,10 @@ type Options struct {
 	ReapPoll  time.Duration
 	reap      func(marker string, grace, poll time.Duration) ([]host.Leftover, error) // nil means host.ReapMarked
 }
+
+// ReportDirEnv names the environment variable that tells a gate command where to write
+// its test reports.
+const ReportDirEnv = "MILL_TEST_REPORT_DIR"
 
 // TailLines and TailBytes bound how much output is kept for findings.
 const (
@@ -113,13 +123,30 @@ func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
 	// The marker must hold no whitespace: macOS lists environments space-separated, so a
 	// marker with a space in it would never be found.
 	marker := host.NewMarker("gate", strings.Join(strings.Fields(label(o)), "-"), strconv.Itoa(i))
-	cr := runMarked(ctx, o, i, cmd, marker)
+	cr, started := runMarked(ctx, o, i, cmd, marker)
 	reapLeftovers(o, marker, &cr)
+	// Read the reports only once the command and anything it left behind are gone.
+	if started && cr.ReportDir != "" {
+		var notes []string
+		cr.Tests, notes = ReadReports(cr.ReportDir)
+		for _, n := range notes {
+			addNote(&cr, n)
+		}
+	}
 	return cr
 }
 
-func runMarked(ctx context.Context, o Options, i int, cmd, marker string) CmdResult {
-	cr := CmdResult{Cmd: cmd, Exit: -1, LogPath: uniqueLog(o.LogDir, i)}
+// runMarked runs command i; started is false when no host could start it.
+func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr CmdResult, started bool) {
+	cr = CmdResult{Cmd: cmd, Exit: -1, LogPath: uniqueLog(o.LogDir, i)}
+	env := withoutVar(o.Env, ReportDirEnv)
+	dir, derr := makeReportDir(cr.LogPath)
+	if derr != nil {
+		defer addNote(&cr, fmt.Sprintf("could not create the test reports directory, ran without %s: %v", ReportDirEnv, derr))
+	} else {
+		cr.ReportDir = dir
+		env = append(env, ReportDirEnv+"="+dir)
+	}
 	cctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	// Merge stderr into stdout so the log reads in order.
@@ -131,14 +158,14 @@ func runMarked(ctx context.Context, o Options, i int, cmd, marker string) CmdRes
 		Name:       fmt.Sprintf("%s %d", label(o), i),
 		Argv:       argv,
 		Dir:        o.Dir,
-		Env:        host.WithMarker(o.Env, marker),
+		Env:        host.WithMarker(env, marker),
 		StdoutPath: cr.LogPath,
 	})
 	cr.Note = note
 	if err != nil {
 		cr.Error = "could not run: " + err.Error()
 		cr.StartFailed = ctx.Err() == nil && !errors.Is(cctx.Err(), context.DeadlineExceeded)
-		return cr
+		return cr, false
 	}
 	ex, err := h.Wait()
 	cr.Tail = tail(cr.LogPath)
@@ -154,7 +181,41 @@ func runMarked(ctx context.Context, o Options, i int, cmd, marker string) CmdRes
 	default:
 		cr.Exit = ex.Code
 	}
-	return cr
+	return cr, true
+}
+
+// reportDirFor returns the reports directory that goes with a gate log:
+// gate-<i>.log -> gate-<i>.reports, gate-<i>.<k>.log -> gate-<i>.<k>.reports.
+func reportDirFor(logPath string) string {
+	return strings.TrimSuffix(logPath, ".log") + ".reports"
+}
+
+// makeReportDir creates the empty reports directory for logPath and returns its absolute
+// path. It creates the log directory if it is missing (the host would create it for the
+// log anyway), and fails rather than reuse a reports directory that already exists.
+func makeReportDir(logPath string) (string, error) {
+	dir, err := filepath.Abs(reportDirFor(logPath))
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// withoutVar returns env without any entry for the variable name.
+func withoutVar(env []string, name string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, name+"=") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // reapLeftovers kills the processes still carrying marker and records them in cr and its
@@ -243,16 +304,22 @@ func start(ctx context.Context, o Options, spec host.ProcSpec) (h host.Handle, n
 	return h, note, nil
 }
 
-// uniqueLog returns <dir>/gate-<i>.log, or gate-<i>.<k>.log if that exists (TP3: never
-// overwrite an earlier run's output).
+// uniqueLog returns <dir>/gate-<i>.log, or gate-<i>.<k>.log if that or its reports
+// directory exists (TP3: never overwrite an earlier run's output).
 func uniqueLog(dir string, i int) string {
 	p := filepath.Join(dir, fmt.Sprintf("gate-%d.log", i))
 	for k := 2; ; k++ {
-		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+		if !exists(p) && !exists(reportDirFor(p)) {
 			return p
 		}
 		p = filepath.Join(dir, fmt.Sprintf("gate-%d.%d.log", i, k))
 	}
+}
+
+// exists reports whether something may be at path: only a definite "does not exist" is no.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func tail(path string) string {
