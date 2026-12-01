@@ -22,6 +22,7 @@ const (
 	TaskLanded    = "landed"
 	TaskBlocked   = "blocked"
 	TaskFailed    = "failed"
+	TaskDropped   = "dropped" // abandoned by the operator; never runs again
 )
 
 // Done reports whether status is a finished task whose code later tasks may build on:
@@ -32,6 +33,12 @@ func Done(status string) bool {
 		return true
 	}
 	return false
+}
+
+// Finished reports whether status ends a task for good: landed or dropped. Dependents of a
+// finished task no longer wait on its work.
+func Finished(status string) bool {
+	return status == TaskLanded || status == TaskDropped
 }
 
 // Task phases while running.
@@ -774,7 +781,7 @@ func (s *Store) MaxAttemptN(ctx context.Context, taskID string) (int, error) {
 }
 
 // TaskStatuses lists every valid task status.
-var TaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskLanded, TaskBlocked, TaskFailed}
+var TaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
 
 // TaskSummary is a task with its aggregated attempts and spend.
 type TaskSummary struct {

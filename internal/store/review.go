@@ -86,8 +86,8 @@ func (s *Store) TaskDescendants(ctx context.Context, taskID string) ([]string, e
 	return out, nil
 }
 
-// RejectTask blocks a task with reason and puts every descendant that is not landed on
-// hold (blocked, reason "on hold: dependency <id> was rejected"), in one transaction with a
+// RejectTask blocks a task with reason and puts every descendant that is not landed or
+// dropped on hold (blocked, reason "on hold: dependency <id> was rejected"), in one transaction with a
 // task-status event for each. It returns the ids put on hold.
 func (s *Store) RejectTask(ctx context.Context, id, reason string) ([]string, error) {
 	desc, err := s.TaskDescendants(ctx, id)
@@ -124,7 +124,7 @@ func (s *Store) RejectTask(ctx context.Context, id, reason string) ([]string, er
 		if err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, d).Scan(&status); err != nil {
 			return nil, fmt.Errorf("reject %s: task %s: %w", id, d, err)
 		}
-		if status == TaskLanded {
+		if Finished(status) {
 			continue
 		}
 		if err := set(d, fmt.Sprintf("on hold: dependency %s was rejected", id)); err != nil {

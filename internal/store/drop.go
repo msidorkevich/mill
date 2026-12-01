@@ -1,0 +1,133 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// DropTask sets a task dropped with reason and records a task-dropped event, in one
+// transaction. Only a blocked task, or a pending task that never ran an attempt, can be
+// dropped, and only when every task that depends on it is landed or dropped.
+func (s *Store) DropTask(ctx context.Context, id, reason string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("drop task %s: %w", id, err)
+	}
+	defer tx.Rollback()
+	var status, g string
+	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(goal_id, '') FROM tasks WHERE id = ?`, id).Scan(&status, &g)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("drop task %s: %w", id, err)
+	}
+	switch status {
+	case TaskBlocked:
+	case TaskPending:
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM attempts WHERE task_id = ?`, id).Scan(&n); err != nil {
+			return fmt.Errorf("drop task %s: count its attempts: %w", id, err)
+		}
+		if n > 0 {
+			return fmt.Errorf("cannot drop %s: it is pending after %d attempt(s), so it may be queued to run again; wait until it is blocked, then drop it", id, n)
+		}
+	case TaskRunning:
+		return fmt.Errorf("cannot drop %s: it is running; stop it first, then drop it", id)
+	case TaskVerified, TaskPublished:
+		return fmt.Errorf("cannot drop %s: it is %s; request changes on it or merge it instead", id, status)
+	case TaskLanded:
+		return fmt.Errorf("cannot drop %s: it has landed, so there is nothing to drop", id)
+	case TaskFailed:
+		return fmt.Errorf("cannot drop %s: it failed; retry it, and drop it if it ends blocked", id)
+	case TaskDropped:
+		return fmt.Errorf("cannot drop %s: it is already dropped", id)
+	default:
+		return fmt.Errorf("cannot drop %s: its status %q is unknown; only a blocked or never-run pending task can be dropped", id, status)
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT t.id, t.status FROM deps d JOIN tasks t ON t.id = d.task_id
+		WHERE d.depends_on = ? ORDER BY t.id`, id)
+	if err != nil {
+		return fmt.Errorf("drop task %s: read its dependents: %w", id, err)
+	}
+	var open []string
+	for rows.Next() {
+		var did, dstatus string
+		if err := rows.Scan(&did, &dstatus); err != nil {
+			rows.Close()
+			return fmt.Errorf("drop task %s: read its dependents: %w", id, err)
+		}
+		if !Finished(dstatus) {
+			open = append(open, fmt.Sprintf("%s (%s)", did, dstatus))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("drop task %s: read its dependents: %w", id, err)
+	}
+	rows.Close()
+	if len(open) > 0 {
+		return fmt.Errorf("cannot drop %s: these tasks depend on it and are not landed or dropped: %s; drop or land them first",
+			id, strings.Join(open, ", "))
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE tasks SET status = ?, phase = '', reason = ?, updated_at = ? WHERE id = ?`,
+		TaskDropped, reason, s.ts(), id); err != nil {
+		return fmt.Errorf("drop task %s: %w", id, err)
+	}
+	if err := s.appendEventTx(ctx, tx, "task-dropped", g, id,
+		map[string]string{"status": TaskDropped, "from": status, "reason": reason}); err != nil {
+		return err
+	}
+	if err := s.clearApprovalTx(ctx, tx, g, id, "task dropped: "+reason); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("drop task %s: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteDraftGoal deletes a draft goal that has no tasks and records a goal-deleted event.
+// Any other goal is refused and left unchanged. The goal's earlier events stay, since the
+// event log is append-only.
+func (s *Store) DeleteDraftGoal(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("delete goal %s: %w", id, err)
+	}
+	defer tx.Rollback()
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("goal %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("delete goal %s: %w", id, err)
+	}
+	if status != GoalDraft {
+		return fmt.Errorf("cannot delete goal %s: it is %s, and only a draft goal can be deleted; drop its unfinished tasks instead", id, status)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE goal_id = ?`, id).Scan(&n); err != nil {
+		return fmt.Errorf("delete goal %s: count its tasks: %w", id, err)
+	}
+	if n > 0 {
+		return fmt.Errorf("cannot delete goal %s: it is a draft but has %d task(s); drop its unfinished tasks instead", id, n)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM goals WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("delete goal %s: %w", id, err)
+	}
+	if err := s.appendEventTx(ctx, tx, "goal-deleted", id, "", map[string]string{"status": status}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("delete goal %s: %w", id, err)
+	}
+	return nil
+}
