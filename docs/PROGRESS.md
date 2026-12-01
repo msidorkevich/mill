@@ -1985,7 +1985,7 @@ recorded order).
 
 ### Found while running and publishing `g37`
 
-- [ ] **72. Tests write executables with `os.WriteFile` and run them at once.** On Linux this
+- [x] **72. Tests write executables with `os.WriteFile` and run them at once.** On Linux this
       fails with "text file busy" when another test's fork still holds the file open
       (`TestDescendantGroupsReportsGroupsBelowTheRootButNotItsOrMillsGroup` on ubuntu CI;
       `internal/host/procgroup_unix_test.go`, `internal/pipeline/mergecheck_leftover_test.go`).
@@ -2034,25 +2034,53 @@ use gotestsum (`dots-v2`, live progress) when it is installed, and CI installs g
 - [x] **76. A stacked review merged into its parent's review branch after the parent landed.**
       Its changes never reached the base, the re-publish push failed with "stale info", and the
       tasks stayed blocked. Fixed in `g39`.
-- [ ] **77. Crash recovery resets a task that `mill keep` holds a live claim on.** Starting
+- [x] **77. Crash recovery resets a task that `mill keep` holds a live claim on.** Starting
       `mill run g40` while keep ran a fixer on `g38/readme-integration-republish` put that task
       back to pending ("recovered 1 interrupted task").
-- [ ] **78. `mill keep` acts on stale state during a long pass.** It ran CI fixers on PRs the
+- [x] **78. `mill keep` acts on stale state during a long pass.** It ran CI fixers on PRs the
       operator had merged minutes earlier (about $1.60) because it does not re-check merges
       between steps.
 - [ ] **79. The combined check blamed a docs-only task.** With a real clash (the executable
       scan against three new tests) and flaky tests in the same run, bisection named
       `g38/readme-integration-republish`, "red with the base alone".
-- [ ] **80. A verified task cannot be moved onto a newer base.** `review approve` refused
+- [x] **80. A verified task cannot be moved onto a newer base.** `review approve` refused
       `g38/tests-write-executables-safely` for a conflict with origin/master and suggested
       `mill task rebase`, which refuses verified tasks and, for a pending one, only follows the
       task's dependencies ("already contains its dependencies"); nothing moves a task onto the
       current tip of the base.
-- [ ] **81. A task with no net change gets a pull request.** The `g38` README task's second
+- [x] **81. A task with no net change gets a pull request.** The `g38` README task's second
       attempt reverted its first, and keep published an empty PR (#382).
-- [ ] **82. `mill review show` does not print the names of skipped tests** that `g40` now
+- [x] **82. `mill review show` does not print the names of skipped tests** that `g40` now
       records.
 - [ ] **83. Leftover-process tests are load-sensitive.** `TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded`
       (a gate failed under load and a fixer ran that the test had not scripted) and
       `TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain` ("timed out waiting for RunGoal")
       failed in gates under a load average of 70–110.
+
+## Findings 77, 78, 80, 81, 82: done (goal `g41` landed 2026-12-01, $6.39)
+
+Eight tasks, planned at $3.92–$11.51; planning cost $1.10. `mill task rebase` moves a task whose
+dependencies have all landed onto the current tip of the base, and `review approve`'s conflict
+refusal names commands that work. A task with no net change lands as "empty" without a pull
+request. `review show` and `task show` print skipped test names. Crash recovery leaves tasks
+claimed by a live process alone. `mill keep` re-checks whether a task merged before it runs a
+fixer, a resolver or a re-publish.
+
+## Fork-safe test executables: done (goal `g43` landed 2026-12-01, $1.24)
+
+One task. Every test that writes or copies an executable uses `testenv.WriteExecutable` or the
+new `testenv.CopyExecutable`, and a scan test rejects `os.WriteFile` and `os.OpenFile` with an
+executable mode (item 72). It replaces `g38/tests-write-executables-safely`, which was rejected:
+after a hand rebase in its worktree mill still recorded the old base, and its pull request
+(#408, closed) showed all of master since then. Goal `g42` (a narrower draft) was not run.
+
+Also merged directly: pull requests run CI on Linux only, master, nightly and manual runs on
+Linux and macOS (#407); `make test` uses gotestsum's live `dots-v2` format only on a terminal and
+one line per package in gate logs and CI (#410).
+
+### Found while finishing `g38`–`g43`
+
+- [ ] **84. A goal with a rejected task never completes, and a draft goal cannot be removed.**
+      `g38` stays "approved 10/11" because its rejected task is replaced by `g43`, and the unused
+      draft `g42` stays in `mill goal list`. A way to drop a task from a goal (marking it replaced)
+      and to delete a draft goal is missing.
