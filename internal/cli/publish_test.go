@@ -287,7 +287,8 @@ func TestApproveRefusesConflictWithBase(t *testing.T) {
 
 	r := run(t, root, nil, "review", "approve", "g1/a")
 	if r.code != ExitError || !strings.Contains(r.stderr, "no conflict with the base") || !strings.Contains(r.stderr, "a.txt") ||
-		!strings.Contains(r.stderr, "origin/main") || !strings.Contains(r.stderr, "mill task rebase g1/a") {
+		!strings.Contains(r.stderr, "origin/main") || !strings.Contains(r.stderr, "mill review changes g1/a -m") ||
+		!strings.Contains(r.stderr, "mill task rebase g1/a") || !strings.Contains(r.stderr, "mill run g1") {
 		t.Fatalf("approve: %+v", r)
 	}
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g1/a"]; ok {
