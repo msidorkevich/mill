@@ -146,12 +146,21 @@ may write test reports there, one file per run:
   (gotestsum), a Gradle `TEST-*.xml` file (Gradle writes these into `build/test-results/test/`;
   copy them into the directory), or `pytest --junitxml="$MILL_TEST_REPORT_DIR/junit.xml"`.
 
-Other files and subdirectories are ignored. Mill reads the reports after the command exits. It
-uses them to find the failed and skipped tests for triage: the failing tests on the task's head
-are compared with those on its starting point (see Triage above), and the skipped tests are named in
-the gate's findings. A report that is empty, or that cannot be read or parsed, is skipped and
-noted; it is never an error. Without any readable report, mill reads the `go test` text output as
-before.
+Other files and subdirectories are ignored. Mill reads the reports after the command exits and uses
+them in two ways:
+
+- Triage (see **Triage** below) uses them to find the failed tests. The failing tests on
+  the task's head are compared with those on its starting point. The failing tests of the re-runs
+  are compared too: when the first run and the re-run of a command fail on different tests, a third
+  run decides what is flaky. A test that fails in the third run and in one of the earlier two is a
+  real failure; if the third run passes, or none of its failing tests failed before, the command is
+  flaky.
+- When the gate passes, mill uses them to name the skipped tests among the test skips the task added
+  (see **Skipped tests** below). The names are stored in the `skipped-tests` event and appear in
+  `mill review show` and in the `skipped_tests` field of the [publish hook](#publish-hooks) document.
+
+A report that is empty, or that cannot be read or parsed, is skipped and noted; it is never an
+error. Without any readable report, mill reads the `go test` text output as before.
 
 Example `check_cmd` values:
 
@@ -167,7 +176,7 @@ check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
 check_cmd = "gradle test; s=$?; cp build/test-results/test/TEST-*.xml \"$MILL_TEST_REPORT_DIR/\"; exit $s"
 ```
 
-For a Go project, `make check` already does this when gotestsum is installed (see
+mill's own `make check` already does this, with or without gotestsum (see
 [Build and test](#build-and-test)).
 
 ### Plans and goals
