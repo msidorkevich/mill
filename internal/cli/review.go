@@ -733,6 +733,10 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 		fmt.Fprintf(env.Stdout, "approved %s: queued, will publish when %s\n", id, reason)
 		return nil
 	}
+	if res.Empty {
+		fmt.Fprintf(env.Stdout, "Landed %s without a pull request: no net change (empty).\n", id)
+		return nil
+	}
 	verb := "Published"
 	if res.Republish {
 		verb = "Republished"
