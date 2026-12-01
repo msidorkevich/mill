@@ -171,9 +171,10 @@ type depNotReadyError struct {
 
 func (e *depNotReadyError) Error() string { return e.msg }
 
-// moveTaskOntoBase moves task t's own commits onto its current base: the base branch for a
-// task without dependencies, its dependency's branch for one dependency, and a restack onto
-// its dependencies (fanin.Plan and fanin.Restack) for several. It records the new branch
+// moveTaskOntoBase moves task t's own commits onto its current base: the current tip of the
+// base branch (fetched when a remote is configured) for a task whose dependencies are all
+// landed or that has none, its dependency's branch for one dependency that is not landed, and
+// a restack onto its dependencies (fanin.Plan and fanin.Restack) for several. It records the new branch
 // state and appends a task-rebased event. A conflict returns a *moveConflictError and leaves
 // the branch unchanged; a dependency that is not done returns a *depNotReadyError. The caller
 // holds the task's claim and checks its status.
@@ -213,17 +214,27 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 	if err != nil {
 		return mr, err
 	}
-	switch len(deps) {
-	case 0:
-		mr.Onto = cfg.BaseBranch
-		if mr.OntoSHA, err = gitx.RevParse(ctx, paths.Root, mr.Onto); err != nil {
-			return mr, fmt.Errorf("base branch %q: %w", mr.Onto, err)
-		}
-	case 1:
-		dt, err := s.GetTask(ctx, deps[0])
+	allLanded := true
+	var depTasks []store.Task
+	for _, d := range deps {
+		dt, err := s.GetTask(ctx, d)
 		if err != nil {
 			return mr, err
 		}
+		depTasks = append(depTasks, dt)
+		allLanded = allLanded && dt.Status == store.TaskLanded
+	}
+	switch {
+	case allLanded:
+		// No dependency left that is not on the base branch: move onto its current tip.
+		mr.Onto = cfg.BaseBranch
+		if mr.OntoSHA, err = currentBaseTip(ctx, cfg, paths.Root); err != nil {
+			return mr, err
+		}
+		// The branch is no longer stacked on a dependency: record the base branch.
+		br.Base = cfg.BaseBranch
+	case len(deps) == 1:
+		dt := depTasks[0]
 		if !store.Done(dt.Status) {
 			return mr, &depNotReadyError{Task: id, msg: fmt.Sprintf("dependency %s is %s, not verified, published or landed; run it first", deps[0], dt.Status)}
 		}
@@ -231,16 +242,6 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 		noRow := errors.Is(err, store.ErrNotFound)
 		if err != nil && !noRow {
 			return mr, fmt.Errorf("dependency %s is %s but reading its branch failed: %w", deps[0], dt.Status, err)
-		}
-		// A landed dependency's work is on the base branch, so its branch may be gone.
-		if dt.Status == store.TaskLanded && (noRow || !gitx.BranchExists(ctx, paths.Root, db.Name)) {
-			mr.Onto = cfg.BaseBranch
-			if mr.OntoSHA, err = landedBaseTip(ctx, cfg, paths.Root); err != nil {
-				return mr, err
-			}
-			// The branch is no longer stacked on the dependency: record the base branch.
-			br.Base = cfg.BaseBranch
-			break
 		}
 		if noRow {
 			return mr, fmt.Errorf("dependency %s is %s but has no branch: %w", deps[0], dt.Status, err)
@@ -291,6 +292,19 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 		return mr, err
 	}
 	return mr, nil
+}
+
+// currentBaseTip fetches the remote, when one is configured in git, and returns the tip of
+// the base branch that holds landed work (see landedBaseTip).
+func currentBaseTip(ctx context.Context, cfg config.Config, root string) (string, error) {
+	if cfg.Remote != "" {
+		if _, err := gitx.RemoteURL(ctx, root, cfg.Remote); err == nil {
+			if err := gitx.Fetch(ctx, root, cfg.Remote); err != nil {
+				return "", fmt.Errorf("fetch %s: %w; check that remote %q is reachable, then rebase again", cfg.Remote, err, cfg.Remote)
+			}
+		}
+	}
+	return landedBaseTip(ctx, cfg, root)
 }
 
 // landedBaseTip returns the commit of the base branch that holds landed work: the remote
