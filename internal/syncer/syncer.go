@@ -627,8 +627,9 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 	return holders, extra, nil
 }
 
-// detect marks every published task that reached the base branch as landed (GT6), and every
-// verified task whose branch was merged into it without being published.
+// detect marks every published task that reached the base branch as landed (GT6), every
+// blocked task whose earlier published commit reached it, and every verified task whose branch
+// was merged into it without being published.
 func (s *syncer) detect(ctx context.Context) error {
 	if err := s.detectPublished(ctx); err != nil {
 		return err
@@ -657,6 +658,42 @@ func (s *syncer) detectPublished(ctx context.Context) error {
 			continue
 		}
 		err = s.w.WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
+			return s.land(ctx, ts.ID, method, commit, map[string]string{"published_sha": br.PublishedSHA})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return s.detectBlockedPublished(ctx)
+}
+
+// detectBlockedPublished marks blocked tasks landed whose earlier published commit reached the
+// base branch, for example after a failed re-publish blocked the task. Blocked tasks without a
+// branch or that were never published are left alone.
+func (s *syncer) detectBlockedPublished(ctx context.Context) error {
+	blocked, err := s.Store.TaskSummaries(ctx, store.TaskBlocked)
+	if err != nil {
+		return err
+	}
+	for _, ts := range blocked {
+		br, err := s.Store.GetBranch(ctx, ts.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("task %s is blocked but its branch cannot be loaded: %w", ts.ID, err)
+		}
+		if br.PublishedSHA == "" {
+			continue
+		}
+		method, commit, err := s.landedBy(ctx, ts.ID, br.PublishedSHA)
+		if err != nil {
+			return fmt.Errorf("merge detection for %s: %w", ts.ID, err)
+		}
+		if method == "" {
+			continue
+		}
+		err = s.w.WithClaim(ctx, ts.ID, store.TaskBlocked, func() error {
 			return s.land(ctx, ts.ID, method, commit, map[string]string{"published_sha": br.PublishedSHA})
 		})
 		if err != nil {
@@ -903,6 +940,19 @@ func (s *syncer) restack(ctx context.Context, t store.Task) error {
 	landed := false
 	switch {
 	case dt.Status == store.TaskLanded:
+		if t.Status == store.TaskPublished {
+			_, parentRef, ok, err := MergedIntoLandedParent(ctx, s.Store, s.Paths.Root, s.Cfg.Remote, t, br)
+			if err != nil {
+				return fmt.Errorf("check where the review of %s was merged: %w", t.ID, err)
+			}
+			if ok {
+				// Its review sits on a branch that already landed: restacking and pushing
+				// it would publish changes the review already carried. Wait for a human.
+				return s.w.WithClaim(ctx, t.ID, t.Status, func() error {
+					return s.w.Block(ctx, t.ID, MergedIntoLandedParentReason(t.ID, parentRef, s.Cfg.BaseBranch))
+				})
+			}
+		}
 		if br.Base != db.Name {
 			if claimwork.RestackBlocked(t) {
 				// Blocked restacking onto the base branch (the keeper's restack).
@@ -1228,6 +1278,10 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 		s.w.Logf("%s: not re-published yet: %v; %s", t.ID, err, next)
 		return nil
 	}
+	var de *publish.BranchDeletedError
+	if r.Outcome != publish.Published && errors.As(err, &de) {
+		return s.deletedReviewBranch(ctx, t, err)
+	}
 	if r.Outcome != publish.Published {
 		return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", err))
 	}
@@ -1235,6 +1289,34 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	s.w.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, claimwork.Short(pr.SHA), claimwork.Short(pr.Parent))
 	publish.PrintHookReport(s.Out, os.Stderr, pr)
 	return nil
+}
+
+// deletedReviewBranch handles a re-publish of t that failed with pubErr because its review
+// branch was deleted: t is marked landed when its published commit reached the base branch,
+// blocked with the reason when its review was merged into a landed parent's branch, and
+// blocked with pubErr otherwise.
+func (s *syncer) deletedReviewBranch(ctx context.Context, t store.Task, pubErr error) error {
+	br, err := s.Store.GetBranch(ctx, t.ID)
+	if err != nil {
+		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", t.ID, t.Status, err)
+	}
+	if br.PublishedSHA != "" {
+		method, commit, err := s.landedBy(ctx, t.ID, br.PublishedSHA)
+		if err != nil {
+			return fmt.Errorf("merge detection for %s: %w", t.ID, err)
+		}
+		if method != "" {
+			return s.land(ctx, t.ID, method, commit, map[string]string{"published_sha": br.PublishedSHA})
+		}
+	}
+	_, parentRef, ok, err := MergedIntoLandedParent(ctx, s.Store, s.Paths.Root, s.Cfg.Remote, t, br)
+	if err != nil {
+		return fmt.Errorf("check where the review of %s was merged: %w", t.ID, err)
+	}
+	if ok {
+		return s.w.Block(ctx, t.ID, MergedIntoLandedParentReason(t.ID, parentRef, s.Cfg.BaseBranch))
+	}
+	return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", pubErr))
 }
 
 // landGoal marks a goal landed when every one of its tasks has landed.
