@@ -105,6 +105,19 @@ type RefusedError struct {
 
 func (e *RefusedError) Error() string { return fmt.Sprintf("refused (%s): %s", e.Rule, e.Msg) }
 
+// BranchDeletedError is a re-publish whose push failed and whose review branch is no longer on
+// the remote. Nothing was pushed.
+type BranchDeletedError struct {
+	Ref          string // the review branch, review/<task>
+	Remote       string
+	PublishedSHA string // the commit mill last pushed to Ref
+}
+
+func (e *BranchDeletedError) Error() string {
+	return fmt.Sprintf("the remote branch %s on %s was deleted (probably because its review was merged), so %s was not re-published; run `mill sync` so mill can check whether the review landed",
+		e.Ref, e.Remote, strings.TrimPrefix(e.Ref, gitx.ReviewPrefix))
+}
+
 // ParentRefusal reports whether err is a refusal by the dependency rule: the task itself is
 // fine but its parent is not published (or not in a state the task can be stacked on). parent
 // is the dependency to publish first, "" when the refusal names several.
@@ -295,8 +308,19 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 		if br.PublishedSHA != "" {
 			lease = "it must still be at " + short(br.PublishedSHA)
 		}
-		return res, fmt.Errorf("push %s to %s (%s): %w; if someone else moved the branch, fetch and inspect it before publishing again",
+		pushErr := fmt.Errorf("push %s to %s (%s): %w; if someone else moved the branch, fetch and inspect it before publishing again",
 			res.Ref, cfg.Remote, lease, err)
+		if br.PublishedSHA == "" {
+			return res, pushErr
+		}
+		_, exists, lookupErr := gitx.RemoteBranchSHA(ctx, root, cfg.Remote, res.Ref)
+		if lookupErr != nil {
+			return res, errors.Join(pushErr, fmt.Errorf("checking whether %s still exists on %s failed: %w", res.Ref, cfg.Remote, lookupErr))
+		}
+		if !exists {
+			return res, &BranchDeletedError{Ref: res.Ref, Remote: cfg.Remote, PublishedSHA: br.PublishedSHA}
+		}
+		return res, pushErr
 	}
 	res.SHA, res.Parent, res.Onto = sha, st.parentSHA, st.onto
 
