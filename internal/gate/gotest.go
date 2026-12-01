@@ -52,6 +52,17 @@ func GoTestFailuresFromLog(path string) ([]string, bool, error) {
 	return failed, ok, nil
 }
 
+// FailedTests returns the failing tests of a command's run: from its test reports when it
+// wrote any, from the go test text in its log otherwise. Keys are in the format of
+// GoTestFailures either way. ok is false when no failing test was found.
+func FailedTests(c CmdResult) (tests []string, ok bool, err error) {
+	if c.Tests != nil {
+		tests = c.Tests.FailedKeys()
+		return tests, len(tests) > 0, nil
+	}
+	return GoTestFailuresFromLog(c.LogPath)
+}
+
 // GoTestExcerpt returns the output belonging to each of names, which are keys as returned by
 // GoTestFailures. The result has at most maxLines lines; when lines are cut, the last one
 // says how many.
