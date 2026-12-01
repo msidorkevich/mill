@@ -15,7 +15,7 @@ import (
 type Node struct {
 	ID     string // unique within the graph; edges refer to it
 	Label  string // what is shown for the node (for tasks: the local id)
-	Status string // task status: landed, published, verified, running, pending, blocked, failed
+	Status string // task status: landed, published, verified, running, pending, blocked, failed, dropped
 }
 
 // Edge says that task From depends on task To.
@@ -31,7 +31,7 @@ type Graph struct {
 }
 
 // statusOrder is the order statuses are counted and styled in.
-var statusOrder = []string{"landed", "published", "verified", "running", "pending", "blocked", "failed"}
+var statusOrder = []string{"landed", "published", "verified", "running", "pending", "blocked", "failed", "dropped"}
 
 var marks = map[string]string{
 	"landed":    "✓",
@@ -41,6 +41,7 @@ var marks = map[string]string{
 	"pending":   "○",
 	"blocked":   "✗",
 	"failed":    "✗",
+	"dropped":   "–",
 }
 
 // Mark returns the status mark for status ("?" for an unknown status).
@@ -332,6 +333,7 @@ var classDefs = map[string]string{
 	"pending":   "fill:#d0d7de,stroke:#8c959f,color:#000000",
 	"blocked":   "fill:#cf222e,stroke:#a40e26,color:#ffffff",
 	"failed":    "fill:#cf222e,stroke:#a40e26,color:#ffffff",
+	"dropped":   "fill:#ffffff,stroke:#8c959f,color:#57606a,stroke-dasharray:5 5",
 }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9_]`)

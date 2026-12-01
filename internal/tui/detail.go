@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -195,6 +196,13 @@ func (v *detailView) View(width, height int) string {
 	} else {
 		t := d.show.Task
 		fmt.Fprintf(&b, "%s  %s  %s\n", t.ID, t.Status, t.Title)
+		if t.Status == store.TaskDropped {
+			reason := t.Reason
+			if reason == "" {
+				reason = "no reason given"
+			}
+			fmt.Fprintf(&b, "%s dropped: %s (it never runs again)\n", graph.Mark(t.Status), oneLine(reason))
+		}
 		fmt.Fprintf(&b, "attempts: %d  cost: $%.2f\n", len(d.show.Attempts), d.show.Usage.CostUSD)
 		b.WriteString("\nSpec:\n")
 		for _, l := range strings.Split(strings.TrimRight(t.Spec.Spec, "\n"), "\n") {
