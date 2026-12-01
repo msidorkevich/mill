@@ -30,6 +30,15 @@ make build     # bin/mill
 make install   # go install (only from a merged main)
 ```
 
+`make check` shows live progress when [gotestsum](https://github.com/gotestyourself/gotestsum) is on
+your PATH. Install it with `brew install gotestsum` or
+`go install gotest.tools/gotestsum@v1.13.0`. Without it, `make check` falls back to plain
+`go test`. `make check JUNITFILE=report.xml` also writes a JUnit XML report (only gotestsum can
+write it). When `MILL_TEST_REPORT_DIR` is set (mill sets it for gate commands, see
+[Test reports](#test-reports)), `make check` writes the `go test -json` stream there as
+`go-test.json`. CI installs gotestsum and uploads the JUnit XML it writes as an artifact
+(`.github/workflows/check.yml`).
+
 **Linux.** mill runs on Linux and macOS. The herdr wrapper and the tests also work under dash
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
 through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make check` on
@@ -122,6 +131,44 @@ tip (or every dependency) is reported as up to date and left alone.
 
 A verified task is a branch `mill/t/<id>` in a worktree outside your checkout; mill prints the
 command to review its diff. mill pushes only `review/<task>` branches, on `mill review approve`, and never touches `main`.
+
+### Test reports
+
+Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of an empty
+directory, created beside the command's gate log (`gate-<i>.reports`, next to `gate-<i>.log`, in
+the gate's log directory; a task gate's logs are under `.mill/runs/<task>/a<n>/`). A check command
+may write test reports there, one file per run:
+
+- `*.json`: `go test -json` event streams, for example
+  `gotestsum --jsonfile "$MILL_TEST_REPORT_DIR/go-test.json" -- ./...`, or
+  `go test -json ./... > "$MILL_TEST_REPORT_DIR/go-test.json"`.
+- `*.xml`: JUnit XML, for example `gotestsum --junitfile "$MILL_TEST_REPORT_DIR/junit.xml" -- ./...`
+  (gotestsum), a Gradle `TEST-*.xml` file (Gradle writes these into `build/test-results/test/`;
+  copy them into the directory), or `pytest --junitxml="$MILL_TEST_REPORT_DIR/junit.xml"`.
+
+Other files and subdirectories are ignored. Mill reads the reports after the command exits. It
+uses them to find the failed and skipped tests for triage: the failing tests on the task's head
+are compared with those on its starting point (see Triage above), and the skipped tests are named in
+the gate's findings. A report that is empty, or that cannot be read or parsed, is skipped and
+noted; it is never an error. Without any readable report, mill reads the `go test` text output as
+before.
+
+Example `check_cmd` values:
+
+```toml
+# Go: gotestsum writes the JSON stream; plain go test works the same way
+check_cmd = "gotestsum --jsonfile \"$MILL_TEST_REPORT_DIR/go-test.json\" -- ./..."
+
+# pytest: JUnit XML
+check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
+
+# Gradle: the test task writes TEST-*.xml under build/test-results/test/; copy them out
+# even when tests fail, and keep gradle's exit status
+check_cmd = "gradle test; s=$?; cp build/test-results/test/TEST-*.xml \"$MILL_TEST_REPORT_DIR/\"; exit $s"
+```
+
+For a Go project, `make check` already does this when gotestsum is installed (see
+[Build and test](#build-and-test)).
 
 ### Plans and goals
 
