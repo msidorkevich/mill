@@ -92,6 +92,7 @@ mill task list                                      # current work first, then b
 mill task run --file ../add-reverse.json --retry    # after editing the spec or raising a budget
 mill task edit <id> [--file spec.json]              # change a pending, blocked or failed task's spec
 mill task rebase <id>                                # move a pending, blocked or failed task's own commits onto its base's current tip (after a fetch of origin/<base>)
+mill task drop <id> -m "<why>"                       # drop a blocked task, or a pending one that never ran, and remove its worktree and branch; `mill sync` then lands its goal without it
 ```
 
 `mill task list` by default shows running and claimed tasks first, then blocked and failed tasks,

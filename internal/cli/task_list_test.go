@@ -367,3 +367,28 @@ func TestTaskListAcceptsAllFlag(t *testing.T) {
 		t.Fatalf("task list --all: %+v", r)
 	}
 }
+
+func TestTaskListDefaultViewShowsDroppedTasksAmongTheOthers(t *testing.T) {
+	t.Parallel()
+	clock := time.Date(2026, 11, 26, 9, 0, 0, 0, time.UTC)
+	s := taskListStore(t, &clock)
+	for _, tk := range [][2]string{{"v1", store.TaskVerified}, {"d1", store.TaskDropped}, {"b1", store.TaskBlocked}} {
+		addTask(t, s, &clock, tk[0], tk[1])
+	}
+
+	out := listTasks(t, s, taskListOptions{}, clock)
+	if got := rowIDs(out); strings.Join(got, " ") != "b1 d1 v1" {
+		t.Fatalf("rows = %v, want b1 d1 v1:\n%s", got, out)
+	}
+	if !strings.Contains(out, "d1  dropped") {
+		t.Errorf("dropped row lacks its status:\n%s", out)
+	}
+	out = listTasks(t, s, taskListOptions{Status: store.TaskDropped}, clock)
+	if got := rowIDs(out); strings.Join(got, " ") != "d1" {
+		t.Fatalf("dropped rows = %v:\n%s", got, out)
+	}
+	out = listTasks(t, s, taskListOptions{JSON: true}, clock)
+	if !strings.Contains(out, `"id": "d1"`) || !strings.Contains(out, `"status": "dropped"`) {
+		t.Errorf("JSON lacks the dropped task:\n%s", out)
+	}
+}
