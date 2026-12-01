@@ -591,6 +591,10 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 				}
 				continue
 			}
+			// A dropped task never runs again, so it holds no branch.
+			if t.Status == store.TaskDropped {
+				continue
+			}
 			deps, err := s.Store.TaskDeps(ctx, t.ID)
 			if err != nil {
 				return nil, nil, err
@@ -1341,7 +1345,8 @@ func (s *syncer) deletedReviewBranch(ctx context.Context, t store.Task, pubErr e
 	return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", pubErr))
 }
 
-// landGoal marks a goal landed when every one of its tasks has landed.
+// landGoal marks a goal landed when every one of its tasks has landed or been dropped, and at
+// least one has landed.
 func (s *syncer) landGoal(ctx context.Context, g store.Goal) error {
 	if g.Status == store.GoalLanded || g.Status == store.GoalDraft {
 		return nil
@@ -1353,13 +1358,18 @@ func (s *syncer) landGoal(ctx context.Context, g store.Goal) error {
 	if len(tasks) == 0 {
 		return nil
 	}
+	landed := false
 	for _, t := range tasks {
-		if t.Status != store.TaskLanded {
+		if !store.Finished(t.Status) {
 			return nil
 		}
+		landed = landed || t.Status == store.TaskLanded
+	}
+	if !landed {
+		return nil
 	}
 	if err := s.Store.SetGoalStatus(ctx, g.ID, store.GoalLanded, ""); err != nil {
-		return fmt.Errorf("every task of goal %s landed but recording it failed: %w", g.ID, err)
+		return fmt.Errorf("every task of goal %s landed or was dropped but recording it failed: %w", g.ID, err)
 	}
 	s.res.GoalsLanded = append(s.res.GoalsLanded, g.ID)
 	s.w.Logf("goal %s: landed", g.ID)

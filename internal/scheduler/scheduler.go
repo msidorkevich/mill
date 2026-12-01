@@ -522,6 +522,12 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	return out, nil
 }
 
+// settled reports whether a task with status leaves its goal nothing to do: it is verified,
+// published, landed or dropped. It is not for dependencies: dropped work cannot be built on.
+func settled(status string) bool {
+	return store.Done(status) || status == store.TaskDropped
+}
+
 // checkGoal refuses a goal that cannot run: a draft, a done goal with every task finished,
 // or an unknown status.
 func (s *Scheduler) checkGoal(ctx context.Context, goalID string) error {
@@ -540,7 +546,7 @@ func (s *Scheduler) checkGoal(ctx context.Context, goalID string) error {
 			return err
 		}
 		for _, t := range tasks {
-			if !store.Done(t.Status) {
+			if !settled(t.Status) {
 				return nil
 			}
 		}
@@ -946,7 +952,7 @@ func (s *Scheduler) endGoal(ctx, bg context.Context, st *runState, goalID string
 	res := Result{GoalID: goalID}
 	allDone := true
 	for _, t := range tasks {
-		if !store.Done(t.Status) {
+		if !settled(t.Status) {
 			allDone = false
 		}
 	}
@@ -1026,7 +1032,7 @@ func (s *Scheduler) blockedReason(ctx context.Context, tasks []store.Task, stuck
 	var stopped, waiting []string
 	for _, t := range tasks {
 		switch {
-		case store.Done(t.Status):
+		case settled(t.Status):
 		case t.Status == store.TaskPending:
 			if stuck[t.ID] {
 				stopped = append(stopped, t.ID+" stuck (it did not leave pending after running)")
