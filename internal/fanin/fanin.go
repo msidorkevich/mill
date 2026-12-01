@@ -52,7 +52,8 @@ type Target struct {
 
 // Plan works out the target of fan-in task t: its deepest parent per the goal plan and the
 // other dependencies to merge. A landed deepest parent is replaced by the remote-tracking
-// <remote>/<base_branch>.
+// <remote>/<base_branch>. A landed dependency needs no branch: without one, and without a
+// recorded landing, the tip of <remote>/<base_branch> is merged.
 func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task) (Target, error) {
 	deps, err := s.TaskDeps(ctx, t.ID)
 	if err != nil {
@@ -88,7 +89,7 @@ func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t
 			return tg, nil
 		}
 		db, err := s.GetBranch(ctx, d)
-		if err != nil {
+		if err != nil && !(dt.Status == store.TaskLanded && errors.Is(err, store.ErrNotFound)) {
 			return Target{}, fmt.Errorf("dependency %s of %s has no branch: %w", d, t.ID, err)
 		}
 		p := Parent{ID: d, Branch: db.Name, Head: db.HeadSHA, Landed: dt.Status == store.TaskLanded, Deepest: d == deepest}
@@ -135,9 +136,12 @@ func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t
 		if !q.Landed {
 			continue
 		}
-		in, err := gitx.IsAncestor(ctx, root, q.landed(), tg.BaseSHA)
-		if err != nil {
-			return Target{}, err
+		// With neither a landing nor a head, nothing shows the base has the changes.
+		in := false
+		if c := q.landed(); c != "" {
+			if in, err = gitx.IsAncestor(ctx, root, c, tg.BaseSHA); err != nil {
+				return Target{}, err
+			}
 		}
 		if !in {
 			tip, err := upstreamTip()
