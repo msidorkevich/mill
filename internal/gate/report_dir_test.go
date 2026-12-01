@@ -178,3 +178,17 @@ func TestReportDirCreationFailureIsNotedAndCommandRuns(t *testing.T) {
 		t.Fatalf("note = %q", c.Note)
 	}
 }
+
+func TestReportDirCreatesMissingLogDir(t *testing.T) {
+	t.Parallel()
+	o := reportDirOpts(t, `test -d "$MILL_TEST_REPORT_DIR"`)
+	o.LogDir = filepath.Join(o.LogDir, "runs", "t1", "sync")
+	r := Run(context.Background(), o)
+	c := r.Commands[0]
+	if !r.Passed || c.Note != "" {
+		t.Fatalf("result = %+v, want a pass without a note", r)
+	}
+	if want := filepath.Join(o.LogDir, "gate-1.reports"); c.ReportDir != want {
+		t.Fatalf("ReportDir = %q, want %q", c.ReportDir, want)
+	}
+}

@@ -191,10 +191,14 @@ func reportDirFor(logPath string) string {
 }
 
 // makeReportDir creates the empty reports directory for logPath and returns its absolute
-// path. It fails rather than reuse a directory that already exists.
+// path. It creates the log directory if it is missing (the host would create it for the
+// log anyway), and fails rather than reuse a reports directory that already exists.
 func makeReportDir(logPath string) (string, error) {
 	dir, err := filepath.Abs(reportDirFor(logPath))
 	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return "", err
 	}
 	if err := os.Mkdir(dir, 0o755); err != nil {
