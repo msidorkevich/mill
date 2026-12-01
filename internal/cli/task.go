@@ -351,11 +351,12 @@ func lockAndRecover(ctx context.Context, env Env, name string, paths project.Pat
 	return release, nil
 }
 
-// interruptedUsage reads the raw stream of every running attempt that has one and returns the
-// usage to record when the attempts are abandoned. Streams without a result event get an
-// estimated cost. It prints what was recovered.
+// interruptedUsage reads the raw stream of every recoverable running attempt (its task holds
+// no live claim) that has one and returns the usage to record when the attempts are
+// abandoned. Streams without a result event get an estimated cost. It prints what was
+// recovered.
 func interruptedUsage(ctx context.Context, out io.Writer, s *store.Store, prices map[string]price.Rates) (map[int64]store.AbandonedUsage, error) {
-	running, err := s.RunningAttempts(ctx)
+	running, err := s.RecoverableAttempts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1069,9 +1070,10 @@ func fmtInt(n int64) string {
 // closes the herdr tabs or tmux windows they ran in, plus every one recorded under the runs
 // directory whose recorded mill process is gone. A recorded process is only killed when it
 // is alive, leads its own group and its command line contains the recorded command;
-// anything else (gone, or pid reused) is left alone.
+// anything else (gone, or pid reused) is left alone. Attempts of tasks a live mill process
+// has claimed are not leftovers and are left alone too.
 func killLeftoverWorkers(ctx context.Context, out io.Writer, s *store.Store, windows hostWindows) error {
-	running, err := s.RunningAttempts(ctx)
+	running, err := s.RecoverableAttempts(ctx)
 	if err != nil {
 		return err
 	}

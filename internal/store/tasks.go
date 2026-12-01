@@ -905,10 +905,12 @@ type AbandonedUsage struct {
 // pending and running attempts become abandoned, in one transaction, recording the usage
 // given per attempt id (attempts not in usage keep zero), and task claims of dead
 // processes are deleted. It records a task-recovered event
-// per task. Only call it while holding the run lock.
+// per task. A task whose claim is held by a live process (say `mill keep` fixing it) is
+// not interrupted: it and its running attempts are left alone, as RecoverableAttempts
+// leaves them out. Only call it while holding the run lock.
 func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]AbandonedUsage) (tasks int, attempts int, err error) {
 	// Judge claim liveness (ps) before the write transaction, never while holding its lock.
-	dead, err := s.deadClaims(ctx)
+	_, dead, err := s.liveClaimSplit(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
@@ -918,6 +920,10 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 	}
 	defer tx.Rollback()
 	const reason = "recovered after an interrupted run"
+	held, err := s.liveClaimHeldTx(ctx, tx, dead)
+	if err != nil {
+		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
+	}
 
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE status = ? ORDER BY id`, TaskRunning)
 	if err != nil {
@@ -929,6 +935,9 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return 0, 0, err
+		}
+		if held[id] {
+			continue
 		}
 		ids = append(ids, id)
 	}
@@ -955,16 +964,20 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 			return 0, 0, err
 		}
 	}
-	arows, err := tx.QueryContext(ctx, `SELECT id FROM attempts WHERE status = ? ORDER BY id`, AttemptRunning)
+	arows, err := tx.QueryContext(ctx, `SELECT id, task_id FROM attempts WHERE status = ? ORDER BY id`, AttemptRunning)
 	if err != nil {
 		return 0, 0, fmt.Errorf("recover attempts: %w", err)
 	}
 	var aids []int64
 	for arows.Next() {
 		var id int64
-		if err := arows.Scan(&id); err != nil {
+		var taskID string
+		if err := arows.Scan(&id, &taskID); err != nil {
 			arows.Close()
 			return 0, 0, err
+		}
+		if held[taskID] {
+			continue
 		}
 		aids = append(aids, id)
 	}
