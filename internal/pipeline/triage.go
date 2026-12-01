@@ -130,10 +130,7 @@ const goTestExcerptLines = 60
 func goTestFinding(c gate.CmdResult, cmp gate.GoTestComparison, startSHA string) prompt.Finding {
 	issue := fmt.Sprintf("`%s` failed with these tests failing only on the task's head: %s. They pass on the task's starting point %s, so the task's changes cause them.",
 		c.Cmd, strings.Join(cmp.HeadOnly, ", "), short(startSHA))
-	excerpt := ""
-	if b, err := os.ReadFile(c.LogPath); err == nil {
-		excerpt = gate.GoTestExcerpt(string(b), cmp.HeadOnly, goTestExcerptLines)
-	}
+	excerpt := testExcerpt(c, cmp.HeadOnly)
 	if excerpt != "" {
 		issue += " Output of those tests:\n" + indent(excerpt)
 	} else if c.Tail != "" {
@@ -144,6 +141,31 @@ func goTestFinding(c gate.CmdResult, cmp gate.GoTestComparison, startSHA string)
 		issue += fmt.Sprintf("\nAlso failing on the starting point %s, not your fault; do not try to fix them: %s.", short(startSHA), strings.Join(pre, ", "))
 	}
 	return prompt.Finding{Source: "gate", Issue: issue}
+}
+
+// testExcerpt returns the output of the named tests of a command's run: from its test
+// reports when it wrote any, from the go test text in its log otherwise. It is empty when
+// there is no such output; the caller then shows the command's Tail.
+func testExcerpt(c gate.CmdResult, names []string) string {
+	if c.Tests == nil {
+		b, err := os.ReadFile(c.LogPath)
+		if err != nil {
+			return ""
+		}
+		return gate.GoTestExcerpt(string(b), names, goTestExcerptLines)
+	}
+	var lines []string
+	for _, name := range names {
+		out, _ := c.Tests.Output(name)
+		if out = strings.TrimRight(out, "\n"); out != "" {
+			lines = append(lines, strings.Split(out, "\n")...)
+		}
+	}
+	if len(lines) > goTestExcerptLines {
+		cut := len(lines) - (goTestExcerptLines - 1)
+		lines = append(lines[:goTestExcerptLines-1], fmt.Sprintf("... (%d lines cut)", cut))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // gateFindings is the findings of the triaged gate's failing commands; a command with real
@@ -170,10 +192,7 @@ func (tr triageResult) gateFindings() []prompt.Finding {
 // whose third run failed some of them again: only those tests are the command's failures.
 func realTestFinding(c gate.CmdResult, real []string) prompt.Finding {
 	issue := fmt.Sprintf("`%s` failed with these tests failing in two of three runs: %s.", c.Cmd, strings.Join(real, ", "))
-	excerpt := ""
-	if b, err := os.ReadFile(c.LogPath); err == nil {
-		excerpt = gate.GoTestExcerpt(string(b), real, goTestExcerptLines)
-	}
+	excerpt := testExcerpt(c, real)
 	if excerpt != "" {
 		issue += " Output of those tests:\n" + indent(excerpt)
 	} else if c.Tail != "" {
