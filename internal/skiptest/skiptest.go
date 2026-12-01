@@ -5,6 +5,7 @@ package skiptest
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,8 +16,67 @@ import (
 // Skip is one added line that skips a test.
 type Skip struct {
 	File   string `json:"file"`
-	Line   int    `json:"line"`   // line number in the new file
-	Reason string `json:"reason"` // the first argument when it is a string literal, unquoted
+	Line   int    `json:"line"`           // line number in the new file
+	Reason string `json:"reason"`         // the first argument when it is a string literal, unquoted
+	Test   string `json:"test,omitempty"` // name of the skipped test, set by Name
+}
+
+// Skipped is one test that reported itself as skipped in a test run.
+type Skipped struct {
+	Package string
+	Name    string
+	Output  string // the test's output, where go test prints "file.go:line:" before the reason
+}
+
+// Name returns a copy of skips with Test set to the name of the skipped test each skip belongs
+// to. A skip matches a skipped test whose Output contains "<base>:<line>:" for the skip's file
+// and line, with <base> as a whole file name. Failing that, it matches the only skipped test whose Output contains the skip's
+// Reason. Skips without a match keep an empty Test.
+func Name(skips []Skip, skipped []Skipped) []Skip {
+	if len(skipped) == 0 {
+		return skips
+	}
+	out := make([]Skip, len(skips))
+	copy(out, skips)
+	for i := range out {
+		s := &out[i]
+		if name, ok := firstAt(skipped, filepath.Base(s.File), s.Line); ok {
+			s.Test = name
+			continue
+		}
+		if s.Reason == "" {
+			continue
+		}
+		if name, ok := onlyContaining(skipped, s.Reason); ok {
+			s.Test = name
+		}
+	}
+	return out
+}
+
+// firstAt returns the name of the first skipped test whose Output mentions "<base>:<line>:".
+// base must start the output or follow whitespace or a path separator, so that a_test.go does
+// not match data_a_test.go.
+func firstAt(skipped []Skipped, base string, line int) (string, bool) {
+	at := regexp.MustCompile(`(^|[\s/])` + regexp.QuoteMeta(fmt.Sprintf("%s:%d:", base, line)))
+	for _, s := range skipped {
+		if at.MatchString(s.Output) {
+			return s.Name, true
+		}
+	}
+	return "", false
+}
+
+// onlyContaining returns the name of the single skipped test whose Output contains text.
+func onlyContaining(skipped []Skipped, text string) (string, bool) {
+	name, n := "", 0
+	for _, s := range skipped {
+		if strings.Contains(s.Output, text) {
+			name = s.Name
+			n++
+		}
+	}
+	return name, n == 1
 }
 
 // skipCall matches a Skip, Skipf or SkipNow call on any receiver identifier.
