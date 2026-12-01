@@ -720,8 +720,10 @@ Verified tasks are not run again.
 since it was prepared, mill re-prepares the task before it runs: it rebases the task onto its
 dependencies' current branch heads (or, for a task without dependencies, onto the base branch) and
 logs `<task>: dependencies changed since preparation; rebased`. The dependencies count as changed
-when the task's branch does not contain the current head of each dependency's branch (landed
-dependencies are skipped) or, for a task without dependencies, the current tip of the base branch.
+when the task's branch does not contain the current head of each dependency's branch or, for a task
+without dependencies, the current tip of the base branch. A landed dependency's branch is not read
+(it may have been cleaned up): it counts as the tip of the base branch on the remote, as last
+fetched, or of the local base branch when there is no remote.
 A task without a branch, or with a dependency that is not verified, published or landed yet, is
 retried as before. When the check cannot decide or the rebase fails (for example on a conflict),
 the task is blocked again with a reason such as

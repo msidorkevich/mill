@@ -87,7 +87,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 				_, err := moveTaskOntoBase(ctx, s, cfg, paths, t)
 				return err
 			},
-			RepoDir: paths.Root, BaseBranch: cfg.BaseBranch},
+			RepoDir: paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
 		Goal:         id,
 		PollInterval: env.SchedulerPoll,
 	})
