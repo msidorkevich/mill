@@ -5,13 +5,17 @@ GOTESTFLAGS ?=
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
 
-# Runs the tests with the go test flags in $(1). gotestsum is used when it is on PATH.
+# Runs the tests with the go test flags in $(1). gotestsum is used when it is on PATH: with live
+# progress (dots-v2) on a terminal, one line per package and the failed tests otherwise (gate logs,
+# CI), because dots-v2 redraws lines and turns a log file into one long line.
+# GOTESTSUM_FORMAT overrides the choice.
 # When MILL_TEST_REPORT_DIR is set, the go test JSON stream is written there as go-test.json.
 # Each branch ends in the test run itself, so its exit status is the recipe's.
 define run_tests
 @if command -v gotestsum >/dev/null 2>&1; then \
+	fmt=pkgname-and-test-fails; [ -t 1 ] && fmt=dots-v2; fmt=$${GOTESTSUM_FORMAT:-$$fmt}; \
 	set -x; \
-	gotestsum --format dots-v2 $${MILL_TEST_REPORT_DIR:+--jsonfile "$$MILL_TEST_REPORT_DIR/go-test.json"} $(if $(JUNITFILE),--junitfile "$(JUNITFILE)") -- $(1) ./...; \
+	gotestsum --format "$$fmt" $${MILL_TEST_REPORT_DIR:+--jsonfile "$$MILL_TEST_REPORT_DIR/go-test.json"} $(if $(JUNITFILE),--junitfile "$(JUNITFILE)") -- $(1) ./...; \
 elif [ -n "$$MILL_TEST_REPORT_DIR" ]; then \
 	echo "gotestsum not found: writing go test -json results to $$MILL_TEST_REPORT_DIR/go-test.json"; \
 	go test -json $(1) ./... > "$$MILL_TEST_REPORT_DIR/go-test.json"; \
