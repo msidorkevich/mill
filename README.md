@@ -137,7 +137,7 @@ command to review its diff. mill pushes only `review/<task>` branches, on `mill 
 Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of an empty
 directory, created beside the command's gate log (`gate-<i>.reports`, next to `gate-<i>.log`, in
 the gate's log directory; a task gate's logs are under `.mill/runs/<task>/a<n>/`). A check command
-may write test reports there, one file per run:
+may write any number of test reports there; mill reads and merges every one of them:
 
 - `*.json`: `go test -json` event streams, for example
   `gotestsum --jsonfile "$MILL_TEST_REPORT_DIR/go-test.json" -- ./...`, or
@@ -157,7 +157,9 @@ them in two ways:
   flaky.
 - When the gate passes, mill uses them to name the skipped tests among the test skips the task added
   (see **Skipped tests** below). The names are stored in the `skipped-tests` event and appear in
-  `mill review show` and in the `skipped_tests` field of the [publish hook](#publish-hooks) document.
+  the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
+  `skipped_tests` field of the [publish hook](#publish-hooks) document. `mill review show` and
+  `mill task show` list the skips by `file:line` and reason, without test names.
 
 A report that is empty, or that cannot be read or parsed, is skipped and noted; it is never an
 error. Without any readable report, mill reads the `go test` text output as before.
@@ -375,14 +377,15 @@ not when the run was interrupted):
 2. Base check (`gate_check_base = true`, the default): the commands still failing run in a
    temporary detached worktree at the task's starting point, with the same environment and
    timeout (logs under `a<n>/base/`); the worktree is removed afterwards.
-   - Mill then compares each command's head and starting-point results. When both outputs are
-     `go test` failure output, it compares the failing tests rather than the whole command: the
-     task caused the failure only if some test fails on the task's head and not on the starting
-     point. For any other output it compares whole commands: the task caused the failure only if
-     the command passes on the starting point.
+   - Mill then compares each command's head and starting-point results. When each side has
+     failing tests, taken from its [test reports](#test-reports) (any language: `go test -json`
+     or JUnit XML) or, without reports, from `go test` failure output, it compares the failing
+     tests rather than the whole command: the task caused the failure only if some test fails on
+     the task's head and not on the starting point. Otherwise it compares whole commands: the
+     task caused the failure only if the command passes on the starting point.
    - If the task caused none of the failures, it is blocked in the gate phase with a reason
-     naming the commands. That means every one of them also fails on the starting point and, for
-     `go test` output, no test fails only on the task's head. Mill records `gate-base-failing`
+     naming the commands. That means every one of them also fails on the starting point and, when
+     failing tests are known, no test fails only on the task's head. Mill records `gate-base-failing`
      and makes no further attempt; fix the commands on the base branch, then `--retry`.
    - Otherwise the failures become findings and the attempt is retried. A command that passes on
      the starting point gets a finding saying the task's changes cause it. A `go test` command
@@ -1020,7 +1023,7 @@ after the assignments, so the check runs the same program the hook runs.
 | `verifier` | `{"verdict", "summary"}`: the task's latest verifier verdict |
 | `gate` | `{"passed", "sha"}`: the task's latest gate result and the commit it ran at |
 | `cost_usd` | what the task has cost so far |
-| `skipped_tests` | the test skips the task added: a list of `{"file", "line", "reason"}` (an empty list when none) |
+| `skipped_tests` | the test skips the task added: a list of `{"file", "line", "reason"}`, plus `"test"` (the test's name) when [test reports](#test-reports) named it (an empty list when none) |
 
 **When a hook fails.** A hook that exits non-zero or times out is reported on stderr, naming the
 event, the task, the failure and the last lines of its output, then the re-run command: for
