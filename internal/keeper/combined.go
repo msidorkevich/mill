@@ -27,12 +27,35 @@ type CombinedResult struct {
 	Ran      bool     `json:"ran"`      // false when fewer than two branches were ready
 	Passed   bool     `json:"passed"`   // every ready branch merged together passes the gate
 	Branches []string `json:"branches"` // the ready tasks, in merge order
-	Culprit  string   `json:"culprit,omitempty"`
-	Partner  string   `json:"partner,omitempty"` // empty when the culprit is red with the base alone
-	Failed   string   `json:"failed,omitempty"`  // what failed for the culprit (and its partner)
-	Probes   int      `json:"probes"`            // gate runs on merged states
-	Cached   bool     `json:"cached"`            // nothing changed since the last check; this is its result
+	// Verdict is the search's single conclusion: "alone" (the culprit is red on top of its
+	// dependencies with the base), "pair" (red only with Partner), "several" (red only with
+	// several of the earlier branches, never with one alone) or "green". Empty when not run.
+	Verdict string `json:"verdict"`
+	Culprit string `json:"culprit,omitempty"`
+	Partner string `json:"partner,omitempty"` // set for the pair verdict only
+	// With are the other branches the culprit is red with: the partner for pair, the earlier
+	// branches for several.
+	With   []string `json:"with,omitempty"`
+	Failed string   `json:"failed,omitempty"` // what failed in the probe that decided
+	// Probes are the gate runs on merged states, in the order they ran.
+	Probes []ProbeSummary `json:"probes"`
+	Cached bool           `json:"cached"` // nothing changed since the last check; this is its result
 }
+
+// ProbeSummary is one probe of a combined check.
+type ProbeSummary struct {
+	Branches []string `json:"branches"` // the merged tasks, in merge order; empty for the base alone
+	Result   string   `json:"result"`   // "red" or "green": what the gate's first run reported
+	// Note explains a red probe that did not count as red: "green on re-run" or "fails on
+	// base too".
+	Note string `json:"note,omitempty"`
+}
+
+// Probe notes.
+const (
+	noteRerunGreen = "green on re-run"
+	noteOnBase     = "fails on base too"
+)
 
 // readyBranch is a verified or published task whose gate ran at its head.
 type readyBranch struct {
@@ -50,12 +73,23 @@ type combined struct {
 	host   host.Host
 	env    []string
 	res    *CombinedResult
+	n      int // the number of the current probe, counting from 1
+
+	baseRan   bool
+	baseRes   probeResult
+	baseErr   error
+	baseFails []string // the base's failing tests when it is red with known ones
 }
 
 // probeResult is the outcome of the gate on one merged state.
 type probeResult struct {
-	red    bool
-	failed string
+	red        bool // the gate failed, and so did its re-run
+	rerunGreen bool // the gate failed and passed on re-run
+	failed     string
+	// tests are the failing tests, as "<command>: <test>"; known is false when a failing
+	// command named none (or the state did not merge).
+	tests []string
+	known bool
 }
 
 // Combined merges every ready branch onto the remote base branch in a throwaway worktree and
@@ -115,8 +149,14 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		if ok {
 			cached.Branches = res.Branches
 			verdict := "green"
-			if !cached.Passed {
+			switch {
+			case cached.Passed:
+			case cached.Partner != "":
 				verdict = "red: " + cached.Culprit + "/" + cached.Partner
+			case cached.Verdict == "several":
+				verdict = "red: " + cached.Culprit + " with several"
+			default:
+				verdict = "red: " + cached.Culprit + " alone"
 			}
 			if o.Out != nil {
 				fmt.Fprintf(o.Out, "combined check: unchanged since the last check (%s)\n", verdict)
@@ -134,7 +174,8 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 		if _, aerr := o.Store.AppendEvent(ctx, "combined-checked", "", "", map[string]any{
 			"fingerprint": fp, "base": base, "branches": res.Branches, "result": result,
-			"culprit": res.Culprit, "partner": res.Partner, "failed": res.Failed}); aerr != nil {
+			"verdict": res.Verdict, "culprit": res.Culprit, "partner": res.Partner, "with": res.With, "failed": res.Failed,
+			"probes": res.Probes}); aerr != nil {
 			err = fmt.Errorf("record the combined check result: %w", aerr)
 		}
 	}()
@@ -170,42 +211,187 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	}
 	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, claimwork.Short(base))
 
+	deps, err := readyDeps(ctx, o, ready)
+	if err != nil {
+		return res, err
+	}
 	found, err := integrate.Bisect(ctx, len(ready), func(ctx context.Context, idx []int) (probeResult, bool, error) {
 		branches := make([]readyBranch, len(idx))
 		for i, j := range idx {
 			branches[i] = ready[j]
 		}
-		p, err := c.probe(ctx, branches)
+		p, err := c.step(ctx, branches)
 		return p, p.red, err
-	}, integrate.BisectOptions[probeResult]{})
+	}, integrate.BisectOptions[probeResult]{
+		Deps: deps,
+		// step has run the base by the time the search asks for it: at the first red probe.
+		Base: func(ctx context.Context) (probeResult, bool, error) {
+			if err := c.runBase(ctx); err != nil {
+				return probeResult{}, false, err
+			}
+			return c.baseRes, c.baseRes.red, nil
+		},
+		Failures: func(p probeResult) ([]string, bool) { return p.tests, p.known },
+	})
 	if err != nil {
 		return res, err
 	}
+	res.Verdict = found.Verdict.String()
 	if found.Verdict == integrate.Green {
 		res.Passed = true
-		c.logf("combined check: green")
+		c.logf("combined check: verdict: green")
 		return res, nil
 	}
 	culprit := ready[found.Culprit]
-	res.Culprit = culprit.task.ID
+	res.Culprit, res.Failed = culprit.task.ID, found.Result.failed
+	for _, i := range found.With {
+		res.With = append(res.With, ready[i].task.ID)
+	}
 	switch found.Verdict {
 	case integrate.Alone:
-		res.Failed = found.Result.failed
-		c.logf("combined check: %s is red with the base alone:\n%s", culprit.task.ID, found.Result.failed)
+		c.logf("combined check: verdict: %s is red on top of its dependencies with the base", culprit.task.ID)
 		return res, nil
 	case integrate.Pair:
 		p := ready[found.With[0]]
-		res.Partner, res.Failed = p.task.ID, found.Result.failed
+		res.Partner = p.task.ID
+		c.logf("combined check: verdict: %s is red together with %s", culprit.task.ID, p.task.ID)
 		return res, c.recordPair(ctx, culprit.task, p.task, found.Result.failed)
+	case integrate.Several:
+		c.logf("combined check: verdict: %s is red only together with several of %s, never with one alone",
+			culprit.task.ID, strings.Join(res.With, ", "))
+		return res, nil
 	}
-	var earlier []string
-	for _, i := range found.With {
-		earlier = append(earlier, ready[i].task.ID)
+	return res, fmt.Errorf("combined check: the search returned an unknown verdict %s; this is a bug in mill", found.Verdict)
+}
+
+// readyDeps returns, for each ready branch, the indices of the earlier ready branches its
+// task depends on, directly or through other tasks. A dependency later in the merge order is
+// left out: the merge order cannot stack on it.
+func readyDeps(ctx context.Context, o Options, ready []readyBranch) ([][]int, error) {
+	pos := map[string]int{}
+	for i, r := range ready {
+		pos[r.task.ID] = i
 	}
-	res.Failed = fmt.Sprintf("red only together with several of %s, never with one of them alone:\n%s",
-		strings.Join(earlier, ", "), found.Result.failed)
-	c.logf("combined check: %s is %s", culprit.task.ID, res.Failed)
-	return res, nil
+	deps := make([][]int, len(ready))
+	for i, r := range ready {
+		seen := map[string]bool{}
+		queue := []string{r.task.ID}
+		for len(queue) > 0 {
+			id := queue[0]
+			queue = queue[1:]
+			ds, err := o.Store.TaskDeps(ctx, id)
+			if err != nil {
+				return nil, fmt.Errorf("combined check: read the dependencies of %s: %w", id, err)
+			}
+			for _, d := range ds {
+				if seen[d] {
+					continue
+				}
+				seen[d] = true
+				queue = append(queue, d)
+				if j, ok := pos[d]; ok && j < i {
+					deps[i] = append(deps[i], j)
+				}
+			}
+		}
+		slices.Sort(deps[i])
+	}
+	return deps, nil
+}
+
+// step runs one probe of branches for the search and logs and records it. At the first red
+// probe it runs the base first, so that the probe's line can say whether the base explains
+// it. The base is probed at most once per check.
+func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResult, error) {
+	p, err := c.probe(ctx, branches)
+	if err != nil {
+		return p, err
+	}
+	n := c.n
+	note := ""
+	switch {
+	case p.rerunGreen:
+		note = noteRerunGreen
+	case p.red:
+		if err := c.runBase(ctx); err != nil {
+			return p, err
+		}
+		if c.onBase(p) {
+			note = noteOnBase
+		}
+	}
+	c.record(n, branchIDs(branches), p.red || p.rerunGreen, note)
+	return p, nil
+}
+
+// runBase probes the base with no branches, once; later calls return its first error.
+func (c *combined) runBase(ctx context.Context) error {
+	if c.baseRan {
+		return c.baseErr
+	}
+	c.baseRan = true
+	p, err := c.probe(ctx, nil)
+	if err != nil {
+		c.baseErr = err
+		return err
+	}
+	c.baseRes = p
+	if p.red && p.known {
+		c.baseFails = p.tests
+	}
+	note := ""
+	if p.rerunGreen {
+		note = noteRerunGreen
+	}
+	c.record(c.n, []string{}, p.red || p.rerunGreen, note)
+	return nil
+}
+
+// onBase reports whether p is red with known failing tests that all fail on the base too.
+func (c *combined) onBase(p probeResult) bool {
+	if !p.red || !p.known || len(p.tests) == 0 || len(c.baseFails) == 0 {
+		return false
+	}
+	for _, t := range p.tests {
+		if !slices.Contains(c.baseFails, t) {
+			return false
+		}
+	}
+	return true
+}
+
+// record logs probe n's line and adds its summary to the result, in probe order.
+func (c *combined) record(n int, ids []string, red bool, note string) {
+	s := ProbeSummary{Branches: ids, Result: "green", Note: note}
+	if red {
+		s.Result = "red"
+	}
+	line := fmt.Sprintf("combined check: probe %d %s: %s", n, ProbeLabel(ids), s.Result)
+	if note != "" {
+		line += " (" + note + ")"
+	}
+	c.logf("%s", line)
+	for len(c.res.Probes) < n {
+		c.res.Probes = append(c.res.Probes, ProbeSummary{})
+	}
+	c.res.Probes[n-1] = s
+}
+
+// ProbeLabel is how reports name a probe's merged tasks: "[a b]", or "[base]" for the base
+// with no branches.
+func ProbeLabel(ids []string) string {
+	if len(ids) == 0 {
+		return "[base]"
+	}
+	return "[" + strings.Join(ids, " ") + "]"
+}
+
+func branchIDs(branches []readyBranch) []string {
+	ids := make([]string, 0, len(branches))
+	for _, b := range branches {
+		ids = append(ids, b.task.ID)
+	}
+	return ids
 }
 
 // claimReady claims each ready branch's task for c, so that nothing changes it during the
@@ -250,11 +436,14 @@ func cachedCombined(ctx context.Context, o Options, fp string) (CombinedResult, 
 		return CombinedResult{}, false, err
 	}
 	var d struct {
-		Fingerprint string `json:"fingerprint"`
-		Result      string `json:"result"`
-		Culprit     string `json:"culprit"`
-		Partner     string `json:"partner"`
-		Failed      string `json:"failed"`
+		Fingerprint string         `json:"fingerprint"`
+		Result      string         `json:"result"`
+		Culprit     string         `json:"culprit"`
+		Partner     string         `json:"partner"`
+		Failed      string         `json:"failed"`
+		Verdict     string         `json:"verdict"`
+		With        []string       `json:"with"`
+		Probes      []ProbeSummary `json:"probes"`
 	}
 	if err := json.Unmarshal(ev.Data, &d); err != nil {
 		return CombinedResult{}, false, fmt.Errorf("combined-checked event %d is unreadable: %w", ev.Seq, err)
@@ -262,8 +451,13 @@ func cachedCombined(ctx context.Context, o Options, fp string) (CombinedResult, 
 	if d.Fingerprint != fp {
 		return CombinedResult{}, false, nil
 	}
-	return CombinedResult{Ran: true, Passed: d.Result == "green", Culprit: d.Culprit, Partner: d.Partner,
-		Failed: d.Failed, Cached: true}, true, nil
+	if d.Verdict == "" && d.Result == "green" {
+		d.Verdict = "green" // recorded before verdicts were
+	} else if d.Verdict == "" && d.Partner != "" {
+		d.Verdict = "pair"
+	}
+	return CombinedResult{Ran: true, Passed: d.Result == "green", Verdict: d.Verdict, Culprit: d.Culprit,
+		Partner: d.Partner, With: d.With, Failed: d.Failed, Probes: d.Probes, Cached: true}, true, nil
 }
 
 func (c *combined) logf(format string, a ...any) {
@@ -279,7 +473,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	if err := c.wt.Reset(ctx, c.base, integrate.CleanNested); err != nil {
 		return probeResult{}, fmt.Errorf("combined check: %w", err)
 	}
-	c.res.Probes++
+	c.n++
 	ids := make([]string, 0, len(branches))
 	merges := make([]integrate.Branch, 0, len(branches))
 	cmds := []string{c.Cfg.CheckCmd}
@@ -296,11 +490,10 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	if conflict != nil {
 		b := branches[conflict.Index]
 		failed := fmt.Sprintf("  merge conflict: %s (%s) conflicts in %s", b.task.ID, b.br.Name, strings.Join(conflict.Files, ", "))
-		c.logf("combined check: probe %d [%s]: red\n%s", c.res.Probes, strings.Join(ids[:conflict.Index+1], " "), failed)
 		return probeResult{red: true, failed: failed}, nil
 	}
 	opts := gate.Options{
-		Host: c.host, Dir: c.dir, Cmds: cmds, LogDir: filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.res.Probes)),
+		Host: c.host, Dir: c.dir, Cmds: cmds, LogDir: filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.n)),
 		Env: c.env, Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
 		Fallback: host.NewExec(),
 	}
@@ -318,7 +511,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 				n++
 			}
 		}
-		c.logf("combined check: probe %d: re-running %d failing command(s) once", c.res.Probes, n)
+		c.logf("combined check: probe %d: re-running %d failing command(s) once", c.n, n)
 		return nil
 	}
 	out, err := integrate.Run(ctx, req, true)
@@ -330,10 +523,9 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		return probeResult{}, fmt.Errorf("combined check interrupted: %w", ctx.Err())
 	}
 	if err := integrate.CannotRun(g); err != nil {
-		return probeResult{}, fmt.Errorf("combined check: the gate could not run on [%s]: %w", strings.Join(ids, " "), err)
+		return probeResult{}, fmt.Errorf("combined check: the gate could not run on %s: %w", ProbeLabel(ids), err)
 	}
 	if g.Passed {
-		c.logf("combined check: probe %d [%s]: green", c.res.Probes, strings.Join(ids, " "))
 		return probeResult{}, nil
 	}
 	failed := publish.FailedCommands(g)
@@ -341,14 +533,35 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		if err := c.recordFlaky(ctx, ids, rr); err != nil {
 			return probeResult{}, err
 		}
-		c.logf("combined check: probe %d [%s]: green on re-run; first run failed:\n%s", c.res.Probes, strings.Join(ids, " "), failed)
-		return probeResult{}, nil
+		return probeResult{rerunGreen: true, failed: failed}, nil
 	}
 	if rr.Undecided != "" {
-		c.logf("combined check: probe %d: the re-run could not decide, the failure counts: %s", c.res.Probes, rr.Undecided)
+		c.logf("combined check: probe %d: the re-run could not decide, the failure counts: %s", c.n, rr.Undecided)
 	}
-	c.logf("combined check: probe %d [%s]: red\n%s", c.res.Probes, strings.Join(ids, " "), failed)
-	return probeResult{red: true, failed: failed}, nil
+	tests, known := failingTests(g, rr)
+	return probeResult{red: true, failed: failed, tests: tests, known: known}, nil
+}
+
+// failingTests returns the failing tests of g, as "<command>: <test>": from each failing
+// command's structured results, or else from the tests its re-run named. known is false when
+// a failing command names no test.
+func failingTests(g gate.Result, rr integrate.Rerun) (tests []string, known bool) {
+	for _, cr := range g.Commands {
+		if cr.Passed() {
+			continue
+		}
+		names, ok, err := gate.FailedTests(cr)
+		if err != nil || !ok {
+			names = rr.Tests[cr.Cmd]
+		}
+		if len(names) == 0 {
+			return nil, false
+		}
+		for _, t := range names {
+			tests = append(tests, cr.Cmd+": "+t)
+		}
+	}
+	return tests, len(tests) > 0
 }
 
 // gateRequest is the gate.Check request of one run of a probe: the run with opts, its
@@ -367,8 +580,8 @@ func (c *combined) gateRequest(opts gate.Options) gate.Request {
 // gateSlot is the gate slot (max_parallel_gates) of the current probe: its gate and re-run
 // run inside it.
 func (c *combined) gateSlot() *gate.Slot {
-	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.res.Probes, PID: os.Getpid()}
-	onWait := func() { c.logf("combined check: probe %d waits for a free gate slot", c.res.Probes) }
+	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.n, PID: os.Getpid()}
+	onWait := func() { c.logf("combined check: probe %d waits for a free gate slot", c.n) }
 	if c.Pipeline != nil {
 		return c.Pipeline.GateSlot(h, onWait)
 	}
@@ -378,7 +591,7 @@ func (c *combined) gateSlot() *gate.Slot {
 func (c *combined) notes(g gate.Result) {
 	for _, cr := range g.Commands {
 		if cr.Note != "" {
-			c.logf("combined check: probe %d: %s: %s", c.res.Probes, cr.Cmd, cr.Note)
+			c.logf("combined check: probe %d: %s: %s", c.n, cr.Cmd, cr.Note)
 		}
 	}
 }
@@ -396,10 +609,10 @@ func (c *combined) leftovers(ctx context.Context, g gate.Result) {
 		if len(cr.Leftover) == 0 {
 			continue
 		}
-		c.logf("combined check: probe %d: killed %d leftover process(es) started by the gate: %s", c.res.Probes, len(cr.Leftover), strings.Join(cr.Leftover, ", "))
-		data := map[string]any{"role": "gate", "phase": "combined check", "probe": c.res.Probes, "cmd": cr.Cmd, "commands": cr.Leftover}
+		c.logf("combined check: probe %d: killed %d leftover process(es) started by the gate: %s", c.n, len(cr.Leftover), strings.Join(cr.Leftover, ", "))
+		data := map[string]any{"role": "gate", "phase": "combined check", "probe": c.n, "cmd": cr.Cmd, "commands": cr.Leftover}
 		if _, err := c.Store.AppendEvent(context.WithoutCancel(ctx), "leftover_killed", c.Goal, taskID, data); err != nil {
-			c.logf("combined check: probe %d: warning: could not record the killed leftover processes: %v", c.res.Probes, err)
+			c.logf("combined check: probe %d: warning: could not record the killed leftover processes: %v", c.n, err)
 		}
 	}
 }
@@ -416,7 +629,7 @@ func (r combinedLeftovers) RecordLeftovers(ctx context.Context, _ string, g gate
 // recordFlaky appends a combined-flaky event naming the commands and tests that failed once
 // and passed on the re-run, and reports them.
 func (c *combined) recordFlaky(ctx context.Context, ids []string, r integrate.Rerun) error {
-	data := map[string]any{"probe": c.res.Probes, "branches": ids, "base": c.base, "commands": r.Commands}
+	data := map[string]any{"probe": c.n, "branches": ids, "base": c.base, "commands": r.Commands}
 	if len(r.Tests) > 0 {
 		data["tests"] = r.Tests
 	}
@@ -450,7 +663,6 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 			return fmt.Errorf("record the combined conflict in the reason of %s: %w", p[0], err)
 		}
 	}
-	c.logf("combined check: %s and %s fail together:\n%s", partner.ID, culprit.ID, failed)
 	return nil
 }
 

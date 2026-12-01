@@ -31,7 +31,7 @@ func TestCombinedChecksOnlyGivenTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.Passed || !second.Cached || second.Probes != 0 || runs() != after || !slices.Equal(second.Branches, want) {
+	if !second.Passed || !second.Cached || runs() != after || !slices.Equal(second.Branches, want) {
 		t.Fatalf("second = %+v, gate runs %d -> %d", second, after, runs())
 	}
 	e.assertNoThrowaway(t)
