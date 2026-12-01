@@ -228,7 +228,21 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 			return mr, &depNotReadyError{Task: id, msg: fmt.Sprintf("dependency %s is %s, not verified, published or landed; run it first", deps[0], dt.Status)}
 		}
 		db, err := s.GetBranch(ctx, deps[0])
-		if err != nil {
+		noRow := errors.Is(err, store.ErrNotFound)
+		if err != nil && !noRow {
+			return mr, fmt.Errorf("dependency %s is %s but reading its branch failed: %w", deps[0], dt.Status, err)
+		}
+		// A landed dependency's work is on the base branch, so its branch may be gone.
+		if dt.Status == store.TaskLanded && (noRow || !gitx.BranchExists(ctx, paths.Root, db.Name)) {
+			mr.Onto = cfg.BaseBranch
+			if mr.OntoSHA, err = landedBaseTip(ctx, cfg, paths.Root); err != nil {
+				return mr, err
+			}
+			// The branch is no longer stacked on the dependency: record the base branch.
+			br.Base = cfg.BaseBranch
+			break
+		}
+		if noRow {
 			return mr, fmt.Errorf("dependency %s is %s but has no branch: %w", deps[0], dt.Status, err)
 		}
 		mr.Onto = db.Name
@@ -277,6 +291,22 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 		return mr, err
 	}
 	return mr, nil
+}
+
+// landedBaseTip returns the commit of the base branch that holds landed work: the remote
+// tracking ref, or the local base branch when no remote is configured (as fanin does).
+func landedBaseTip(ctx context.Context, cfg config.Config, root string) (string, error) {
+	ref := "refs/heads/" + cfg.BaseBranch
+	if cfg.Remote != "" {
+		if _, err := gitx.RemoteURL(ctx, root, cfg.Remote); err == nil {
+			ref = "refs/remotes/" + cfg.Remote + "/" + cfg.BaseBranch
+		}
+	}
+	tip, err := gitx.RevParse(ctx, root, ref)
+	if err != nil {
+		return "", fmt.Errorf("base branch %q: resolve %s: %w; fetch or restore it, then rebase again", cfg.BaseBranch, ref, err)
+	}
+	return tip, nil
 }
 
 // restackTask moves a task with several dependencies: it resets the branch to its deepest
