@@ -12,7 +12,8 @@ const (
 	// WaitingForParent is a refusal by the dependency rule (ParentRefusal): nothing was
 	// pushed and the task itself is fine.
 	WaitingForParent
-	// Published is a successful publish.
+	// Published is a successful publish, or a task landed without one because it had no net
+	// change (RepublishResult.Empty).
 	Published
 )
 
@@ -27,6 +28,9 @@ type RepublishResult struct {
 	// Restack is set for WaitingForParent when it is a RestackRefusal: the task must be
 	// restacked onto Parent first.
 	Restack bool
+	// Empty is set for Published when the task had no net change and was landed without a
+	// review branch (MethodEmpty) instead of published.
+	Empty bool
 }
 
 // Republish calls Publish and classifies how it ended. A non-nil step runs the publish, so
@@ -47,5 +51,5 @@ func Republish(ctx context.Context, po Options, step func(func())) RepublishResu
 	if err != nil {
 		return RepublishResult{Outcome: Failed, Result: pr, Err: err}
 	}
-	return RepublishResult{Outcome: Published, Result: pr}
+	return RepublishResult{Outcome: Published, Result: pr, Empty: pr.Empty}
 }
