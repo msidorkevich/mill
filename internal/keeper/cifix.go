@@ -42,6 +42,12 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		if !due {
 			continue
 		}
+		// A task merged since the pass's sync is landed, not fixed.
+		if landed, err := k.landedMeanwhile(ctx, ts.ID, "running the CI fixer"); err != nil {
+			return err
+		} else if landed {
+			continue
+		}
 		if err := k.claims().WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
 			// Read again under the claim: another process may have acted on it meanwhile.
 			rec, due, err := k.ciFailure(ctx, ts.ID)
