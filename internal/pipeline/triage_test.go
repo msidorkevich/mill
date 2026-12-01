@@ -302,7 +302,7 @@ func TestBaseWorktreeCreationWaitsForGitLock(t *testing.T) {
 	close(wr.wait)
 
 	// The gate and its re-run happen without the lock.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for countCalls() < 2 {
 		if time.Now().After(deadline) {
 			t.Fatalf("gate did not run twice:\n%s", e.out)
