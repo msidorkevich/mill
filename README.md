@@ -161,7 +161,8 @@ them in two ways:
   (see **Skipped tests** below). The names are stored in the `skipped-tests` event and appear in
   the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
   `skipped_tests` field of the [publish hook](#publish-hooks) document. `mill review show` and
-  `mill task show` list the skips by `file:line` and reason, without test names.
+  `mill task show` list the skips by `file:line` and reason, with the test name between them when
+  it is known.
 
 A report that is empty, or that cannot be read or parsed, is skipped and noted; it is never an
 error. Without any readable report, mill reads the `go test` text output as before.
@@ -291,8 +292,6 @@ flowchart TD
 `mill sync` fetches the remote and marks each published task landed when its published commit
 is in `<remote>/<base_branch>` (method `ancestor`), a commit there has the same patch (`patch`,
 after a squash or rebase), or a commit there carries its `Mill-Task: <id>` trailer (`trailer`).
-A task whose squashed change is empty (nothing is left to publish) lands with method `empty`: no
-review branch is pushed, no `on_publish` hook runs, and its dependents proceed.
 A verified or published single-dependency task whose parent landed is rebased onto
 `<remote>/<base_branch>`; one whose parent got new commits is rebased onto the parent's new
 head. The gate is re-run (not the verifier) and published tasks are re-published with the lease.
@@ -885,8 +884,14 @@ Once a goal's tasks are verified, you review them in mill and publish them for y
 - `mill review approve g1/a` publishes the task. `mill review changes g1/a -m "text"` records
   your comments (a blank line separates findings) and sends the task back for another attempt.
   `mill review reject g1/a -m "why"` blocks the task and puts its non-landed descendants on hold.
-  When the task's branch conflicts with its base, `approve` refuses and suggests the remedy:
-  `mill review changes <id> -m "<why>"`, `mill task rebase <id>`, or `mill run <goal>`.
+  When the task's branch conflicts with its base, `approve` refuses and suggests the remedy, three
+  steps run in order: first `mill review changes <id> -m "<why>"`, then `mill task rebase <id>`,
+  then `mill run <goal>`. For a task without a goal, the last step is
+  `mill task run --file <file> --retry`.
+- A task whose squashed change is empty (nothing is left to publish) is landed when it is first
+  published, by `mill review approve` or by a `mill keep` publishing a queued approval, with
+  method `empty`. No review branch is pushed, so no pull request is opened, no `on_publish` hook
+  runs, and its dependents proceed.
 - Findings from `mill review changes -m` or `--file`, the merge check and the CI fixer are requests
   that stay in the task's scope until the task lands. The implementer and the verifier see them
   under `Requests made after planning` on every attempt, and the verifier fails a change that does
