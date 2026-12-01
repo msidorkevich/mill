@@ -238,8 +238,15 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("conflict check of %s against %s: %w", br.Name, conflictTo, err)
 	}
 	if len(files) > 0 {
-		return res, refuse(ruleConflict, "%s conflicts with %s in %s; run `mill task rebase %s`",
-			br.Name, conflictTo, strings.Join(files, ", "), id)
+		// A verified task is refused by review changes only after it is sent back, so the hint
+		// names that step first, then the rebase, then the run that gets it verified again.
+		goalID, _ := store.SplitTaskID(id)
+		next := "mill task run --file <file> --retry"
+		if goalID != "" {
+			next = "mill run " + goalID
+		}
+		return res, refuse(ruleConflict, "%s conflicts with %s in %s; send it back with `mill review changes %s -m \"<why>\"`, then run `mill task rebase %s`, then `%s`",
+			br.Name, conflictTo, strings.Join(files, ", "), id, id, next)
 	}
 
 	// Gate green at the current head.
