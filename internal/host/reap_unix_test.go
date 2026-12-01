@@ -227,9 +227,7 @@ func TestMarkedProcessesFailsWhenTheSourceCannotBeRead(t *testing.T) {
 	dir := t.TempDir()
 	script := func(name, body string) string {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testenv.WriteExecutable(t, p, []byte("#!/bin/sh\n"+body+"\n"))
 		return p
 	}
 	var cases map[string]string

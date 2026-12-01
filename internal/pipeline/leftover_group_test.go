@@ -144,9 +144,7 @@ func TestAttemptGroupSampleFailureIsOneWarning(t *testing.T) {
 	bin := t.TempDir()
 	script := "#!/bin/sh\nif [ \"$2\" = pid=,ppid=,pgid=,uid= ]; then echo 'ps broke' >&2; exit 1; fi\nexec " +
 		testenv.Quote(realPS) + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testenv.WriteExecutable(t, filepath.Join(bin, "ps"), []byte(script))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e := loSetup(t, "true", runner.Script{
 		runner.RoleImplementer: {loImpl("sleep 0.2")},
