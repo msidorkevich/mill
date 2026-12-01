@@ -119,7 +119,8 @@ func TestMakeRunsGotestsumWithRequestedReports(t *testing.T) {
 				if res.err != nil {
 					t.Fatalf("make %s: %v\n%s", target, res.err, res.output)
 				}
-				want := []string{"gotestsum", "--format", "dots-v2"}
+				// make runs without a terminal here, as in a gate log or CI: one line per package.
+				want := []string{"gotestsum", "--format", "pkgname-and-test-fails"}
 				if reportDir {
 					want = append(want, "--jsonfile", filepath.Join(res.reportDir, "go-test.json"))
 				}
