@@ -1,0 +1,193 @@
+// Package maketest tests the repository's Makefile against fake tools.
+package maketest
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fakeTool records its name, argv and git maintenance setting, prints one line of
+// output and exits with $FAKE_EXIT. It uses shell builtins only: PATH holds nothing else.
+const fakeTool = `#!/bin/sh
+{
+	printf '%s\n' "${0##*/}"
+	for a in "$@"; do printf '%s\n' "$a"; done
+} >> "$FAKE_LOG"
+printf '%s' "$GIT_CONFIG_COUNT" > "$FAKE_LOG.gitconfig"
+echo '{"Action":"fake"}'
+exit "$FAKE_EXIT"
+`
+
+// targets maps each make target to the go test arguments it must pass.
+var targets = map[string][]string{
+	"test":  {"-count=1", "./..."},
+	"flaky": {"-count=3", "-race", "./..."},
+}
+
+type run struct {
+	target    string
+	gotestsum bool   // whether gotestsum is on PATH
+	reportDir bool   // whether MILL_TEST_REPORT_DIR is set
+	junitFile string // JUNITFILE make variable, when non-empty
+	exit      string // exit status of the fake tools
+}
+
+type result struct {
+	argv      []string // tool name followed by its arguments
+	output    string
+	reportDir string
+	err       error
+}
+
+// runMake runs a target of a copy of the Makefile with only the fake tools on PATH.
+func runMake(t *testing.T, r run) result {
+	t.Helper()
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The space in the report directory checks that the recipe quotes it.
+	dir, bin, reports := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "test reports")
+	if err := os.Mkdir(reports, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tools := []string{"go"}
+	if r.gotestsum {
+		tools = append(tools, "gotestsum")
+	}
+	for _, name := range tools {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(fakeTool), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	args := []string{r.target}
+	if r.junitFile != "" {
+		args = append(args, "JUNITFILE="+r.junitFile)
+	}
+	if r.target == "test" {
+		args = append(args, "GOTESTFLAGS=-count=1")
+	}
+	log := filepath.Join(dir, "argv.log")
+	cmd := exec.Command(makeBin, args...)
+	cmd.Dir = dir
+	// A fresh environment: nothing from an outer make (MAKEFLAGS) or the caller leaks in.
+	cmd.Env = []string{"PATH=" + bin, "HOME=" + dir, "FAKE_LOG=" + log, "FAKE_EXIT=" + r.exit}
+	if r.reportDir {
+		cmd.Env = append(cmd.Env, "MILL_TEST_REPORT_DIR="+reports)
+	} else {
+		cmd.Env = append(cmd.Env, "MILL_TEST_REPORT_DIR=")
+	}
+	out, runErr := cmd.CombinedOutput()
+
+	recorded, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("no tool ran: %v\n%s", err, out)
+	}
+	gitConfig, err := os.ReadFile(log + ".gitconfig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gitConfig) != "2" {
+		t.Errorf("GIT_CONFIG_COUNT = %q, want 2", gitConfig)
+	}
+	return result{
+		argv:      strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n"),
+		output:    string(out),
+		reportDir: reports,
+		err:       runErr,
+	}
+}
+
+func TestMakeRunsGotestsumWithRequestedReports(t *testing.T) {
+	for target, testArgs := range targets {
+		for _, reportDir := range []bool{false, true} {
+			for _, junit := range []string{"", "junit report.xml"} {
+				res := runMake(t, run{target: target, gotestsum: true, reportDir: reportDir, junitFile: junit, exit: "0"})
+				if res.err != nil {
+					t.Fatalf("make %s: %v\n%s", target, res.err, res.output)
+				}
+				want := []string{"gotestsum", "--format", "dots-v2"}
+				if reportDir {
+					want = append(want, "--jsonfile", filepath.Join(res.reportDir, "go-test.json"))
+				}
+				if junit != "" {
+					want = append(want, "--junitfile", junit)
+				}
+				want = append(append(want, "--"), testArgs...)
+				if !slices.Equal(res.argv, want) {
+					t.Errorf("make %s (reportDir=%v junit=%q) ran %q, want %q", target, reportDir, junit, res.argv, want)
+				}
+			}
+		}
+	}
+}
+
+func TestMakeFallsBackToGoTestWithoutGotestsum(t *testing.T) {
+	for target, testArgs := range targets {
+		res := runMake(t, run{target: target, exit: "0"})
+		if res.err != nil {
+			t.Fatalf("make %s: %v\n%s", target, res.err, res.output)
+		}
+		if want := append([]string{"go", "test"}, testArgs...); !slices.Equal(res.argv, want) {
+			t.Errorf("make %s ran %q, want %q", target, res.argv, want)
+		}
+		if !strings.Contains(res.output, `{"Action":"fake"}`) {
+			t.Errorf("make %s did not show the test output:\n%s", target, res.output)
+		}
+	}
+}
+
+func TestMakeFallbackWritesJSONReport(t *testing.T) {
+	for target, testArgs := range targets {
+		res := runMake(t, run{target: target, reportDir: true, exit: "0"})
+		if res.err != nil {
+			t.Fatalf("make %s: %v\n%s", target, res.err, res.output)
+		}
+		if want := append([]string{"go", "test", "-json"}, testArgs...); !slices.Equal(res.argv, want) {
+			t.Errorf("make %s ran %q, want %q", target, res.argv, want)
+		}
+		path := filepath.Join(res.reportDir, "go-test.json")
+		report, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(report) != "{\"Action\":\"fake\"}\n" {
+			t.Errorf("make %s report = %q", target, report)
+		}
+		if !strings.Contains(res.output, "results to "+path) {
+			t.Errorf("make %s did not say where the results went:\n%s", target, res.output)
+		}
+	}
+}
+
+func TestMakeFailsWithTheTestRunStatus(t *testing.T) {
+	for target := range targets {
+		for _, gotestsum := range []bool{false, true} {
+			for _, reportDir := range []bool{false, true} {
+				res := runMake(t, run{target: target, gotestsum: gotestsum, reportDir: reportDir, exit: "7"})
+				var exitErr *exec.ExitError
+				if !errors.As(res.err, &exitErr) {
+					t.Fatalf("make %s (gotestsum=%v reportDir=%v): err = %v, want a failure\n%s",
+						target, gotestsum, reportDir, res.err, res.output)
+				}
+				// make itself exits 2; it reports the recipe's status as "Error 7".
+				if !strings.Contains(res.output, "Error 7") {
+					t.Errorf("make %s (gotestsum=%v reportDir=%v) lost status 7:\n%s", target, gotestsum, reportDir, res.output)
+				}
+			}
+		}
+	}
+}
