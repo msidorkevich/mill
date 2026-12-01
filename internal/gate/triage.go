@@ -105,7 +105,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 				continue
 			}
 			if k < len(rr.Commands) {
-				if tests, ok := disjointGoTests(g.Commands[i].LogPath, rr.Commands[k].LogPath); ok {
+				if tests, ok := disjointGoTests(g.Commands[i], rr.Commands[k]); ok {
 					disjoint = append(disjoint, i)
 					seen[i] = tests
 					continue
@@ -136,7 +136,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 					out.Gate.Commands[i] = c3
 					continue
 				}
-				third, ok, err := GoTestFailuresFromLog(c3.LogPath)
+				third, ok, err := FailedTests(c3)
 				if err != nil || !ok {
 					// The check cannot decide: the command's first failure stands.
 					still = append(still, i)
@@ -206,7 +206,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 		if b.Passed() {
 			continue
 		}
-		cmp, ok := compareGoTests(c.LogPath, b.LogPath)
+		cmp, ok := compareGoTests(c, b)
 		if !ok {
 			continue
 		}
@@ -266,25 +266,25 @@ func triageRunOnBase(ctx context.Context, tr *Triage, opts Options, leftovers Le
 	return res, nil
 }
 
-// compareGoTests reads the failing tests from the head and base logs of one command. ok is
-// false when either log cannot be read or is not go test output; the caller then compares
-// the whole command.
-func compareGoTests(headLog, baseLog string) (GoTestComparison, bool) {
-	head, hok, herr := GoTestFailuresFromLog(headLog)
-	base, bok, berr := GoTestFailuresFromLog(baseLog)
+// compareGoTests reads the failing tests of the head and base runs of one command, each from
+// its test reports or else its log (see FailedTests). ok is false when either side's
+// failures cannot be read or none are found; the caller then compares the whole command.
+func compareGoTests(head, base CmdResult) (GoTestComparison, bool) {
+	headTests, hok, herr := FailedTests(head)
+	baseTests, bok, berr := FailedTests(base)
 	if herr != nil || berr != nil || !hok || !bok {
 		return GoTestComparison{}, false
 	}
-	cmp := GoTestComparison{Head: head, Base: base, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
-	for _, h := range head {
-		if slices.Contains(base, h) {
+	cmp := GoTestComparison{Head: headTests, Base: baseTests, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
+	for _, h := range headTests {
+		if slices.Contains(baseTests, h) {
 			cmp.Shared = append(cmp.Shared, h)
 		} else {
 			cmp.HeadOnly = append(cmp.HeadOnly, h)
 		}
 	}
-	for _, b := range base {
-		if !slices.Contains(head, b) {
+	for _, b := range baseTests {
+		if !slices.Contains(headTests, b) {
 			cmp.BaseOnly = append(cmp.BaseOnly, b)
 		}
 	}
@@ -292,10 +292,10 @@ func compareGoTests(headLog, baseLog string) (GoTestComparison, bool) {
 }
 
 // disjointGoTests reads the failing Go tests of two failed runs of one command. ok is true
-// only when both logs are go test output and no test failed in both runs; tests is then the
-// failing tests of both runs, sorted.
-func disjointGoTests(firstLog, secondLog string) (tests []string, ok bool) {
-	cmp, ok := compareGoTests(secondLog, firstLog)
+// only when both runs show failing tests (see FailedTests) and no test failed in both;
+// tests is then the failing tests of both runs, sorted.
+func disjointGoTests(first, second CmdResult) (tests []string, ok bool) {
+	cmp, ok := compareGoTests(second, first)
 	if !ok || len(cmp.Shared) > 0 {
 		return nil, false
 	}
