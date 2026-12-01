@@ -620,8 +620,9 @@ func latestSkippedTests(evs []store.Event) ([]skiptest.Skip, error) {
 	return nil, nil
 }
 
-// printSkippedTests prints the skips a task added, one "file:line  reason" line each, and
-// nothing when there are none.
+// printSkippedTests prints the skips a task added, one line each: "file:line  TestName  reason"
+// when the skip's test name is known, "file:line  reason" otherwise. An empty reason is
+// omitted, and nothing is printed when there are no skips.
 func printSkippedTests(w io.Writer, skips []skiptest.Skip) {
 	if len(skips) == 0 {
 		return
@@ -629,6 +630,9 @@ func printSkippedTests(w io.Writer, skips []skiptest.Skip) {
 	fmt.Fprintf(w, "\nSkipped tests added (%d):\n", len(skips))
 	for _, s := range skips {
 		line := fmt.Sprintf("  %s:%d", s.File, s.Line)
+		if s.Test != "" {
+			line += "  " + s.Test
+		}
 		if s.Reason != "" {
 			line += "  " + s.Reason
 		}
