@@ -439,6 +439,19 @@ func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error 
 		}
 		switch {
 		case dt.Status == store.TaskLanded:
+			if t.Status == store.TaskPublished {
+				_, parentRef, ok, err := syncer.MergedIntoLandedParent(ctx, k.Store, k.Paths.Root, k.Cfg.Remote, t, br)
+				if err != nil {
+					return fmt.Errorf("check where the review of %s was merged: %w", t.ID, err)
+				}
+				if ok {
+					// Its review sits on a branch that already landed: rebasing and pushing it
+					// would publish changes the review already carried. Wait for a human.
+					return k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
+						return k.claims().Block(ctx, t.ID, syncer.MergedIntoLandedParentReason(t.ID, parentRef, k.Cfg.BaseBranch))
+					})
+				}
+			}
 			landed = br.Base == db.Name
 		case store.Done(dt.Status) && db.HeadSHA != "":
 			onto, tip, stacked = db.Name, db.HeadSHA, true
@@ -1118,12 +1131,38 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 		return nil
 	}
 	if r.Outcome != publish.Published {
+		var de *publish.BranchDeletedError
+		if errors.As(err, &de) {
+			return k.deletedReviewBranch(ctx, id, err)
+		}
 		return k.claims().Block(ctx, id, fmt.Sprintf("keeper: re-publishing failed: %v", err))
 	}
 	k.res.Republished = append(k.res.Republished, syncer.Republished{TaskID: id, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent})
 	k.claims().Logf("%s: republished %s at %s", id, pr.Ref, claimwork.Short(pr.SHA))
 	publish.PrintHookReport(k.Out, os.Stderr, pr)
 	return nil
+}
+
+// deletedReviewBranch blocks task id, whose re-publish failed with pubErr because its review
+// branch was deleted: with the reason when its review was merged into a landed parent's
+// branch, with pubErr otherwise.
+func (k *keeper) deletedReviewBranch(ctx context.Context, id string, pubErr error) error {
+	t, err := k.Store.GetTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
+	}
+	_, parentRef, ok, err := syncer.MergedIntoLandedParent(ctx, k.Store, k.Paths.Root, k.Cfg.Remote, t, br)
+	if err != nil {
+		return fmt.Errorf("check where the review of %s was merged: %w", id, err)
+	}
+	if ok {
+		return k.claims().Block(ctx, id, syncer.MergedIntoLandedParentReason(id, parentRef, k.Cfg.BaseBranch))
+	}
+	return k.claims().Block(ctx, id, fmt.Sprintf("keeper: re-publishing failed: %v", pubErr))
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
