@@ -351,11 +351,12 @@ func lockAndRecover(ctx context.Context, env Env, name string, paths project.Pat
 	return release, nil
 }
 
-// interruptedUsage reads the raw stream of every running attempt that has one and returns the
-// usage to record when the attempts are abandoned. Streams without a result event get an
-// estimated cost. It prints what was recovered.
+// interruptedUsage reads the raw stream of every recoverable running attempt (its task holds
+// no live claim) that has one and returns the usage to record when the attempts are
+// abandoned. Streams without a result event get an estimated cost. It prints what was
+// recovered.
 func interruptedUsage(ctx context.Context, out io.Writer, s *store.Store, prices map[string]price.Rates) (map[int64]store.AbandonedUsage, error) {
-	running, err := s.RunningAttempts(ctx)
+	running, err := s.RecoverableAttempts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -620,8 +621,9 @@ func latestSkippedTests(evs []store.Event) ([]skiptest.Skip, error) {
 	return nil, nil
 }
 
-// printSkippedTests prints the skips a task added, one "file:line  reason" line each, and
-// nothing when there are none.
+// printSkippedTests prints the skips a task added, one line each: "file:line  TestName  reason"
+// when the skip's test name is known, "file:line  reason" otherwise. An empty reason is
+// omitted, and nothing is printed when there are no skips.
 func printSkippedTests(w io.Writer, skips []skiptest.Skip) {
 	if len(skips) == 0 {
 		return
@@ -629,6 +631,9 @@ func printSkippedTests(w io.Writer, skips []skiptest.Skip) {
 	fmt.Fprintf(w, "\nSkipped tests added (%d):\n", len(skips))
 	for _, s := range skips {
 		line := fmt.Sprintf("  %s:%d", s.File, s.Line)
+		if s.Test != "" {
+			line += "  " + s.Test
+		}
 		if s.Reason != "" {
 			line += "  " + s.Reason
 		}
@@ -1065,9 +1070,10 @@ func fmtInt(n int64) string {
 // closes the herdr tabs or tmux windows they ran in, plus every one recorded under the runs
 // directory whose recorded mill process is gone. A recorded process is only killed when it
 // is alive, leads its own group and its command line contains the recorded command;
-// anything else (gone, or pid reused) is left alone.
+// anything else (gone, or pid reused) is left alone. Attempts of tasks a live mill process
+// has claimed are not leftovers and are left alone too.
 func killLeftoverWorkers(ctx context.Context, out io.Writer, s *store.Store, windows hostWindows) error {
-	running, err := s.RunningAttempts(ctx)
+	running, err := s.RecoverableAttempts(ctx)
 	if err != nil {
 		return err
 	}
