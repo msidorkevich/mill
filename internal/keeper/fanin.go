@@ -62,6 +62,10 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		}
 		k.claims().Logf("%s: conflicts with %s; restacking onto %s (%s)", t.ID, strings.Join(conflicts, "; "), tg.Onto, claimwork.Short(tg.BaseSHA))
 	}
+	// The resolver and the re-publish must not run for a task merged since the sync.
+	if landed, err := k.landedMeanwhile(ctx, t.ID, "restacking it"); err != nil || landed {
+		return err
+	}
 	return k.claims().WithClaim(ctx, t.ID, t.Status, func() error { return k.restack(ctx, t, br, tg) })
 }
 
