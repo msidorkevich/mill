@@ -30,7 +30,7 @@ type Skipped struct {
 
 // Name returns a copy of skips with Test set to the name of the skipped test each skip belongs
 // to. A skip matches a skipped test whose Output contains "<base>:<line>:" for the skip's file
-// and line. Failing that, it matches the only skipped test whose Output contains the skip's
+// and line, with <base> as a whole file name. Failing that, it matches the only skipped test whose Output contains the skip's
 // Reason. Skips without a match keep an empty Test.
 func Name(skips []Skip, skipped []Skipped) []Skip {
 	if len(skipped) == 0 {
@@ -40,8 +40,7 @@ func Name(skips []Skip, skipped []Skipped) []Skip {
 	copy(out, skips)
 	for i := range out {
 		s := &out[i]
-		needle := fmt.Sprintf("%s:%d:", filepath.Base(s.File), s.Line)
-		if name, ok := firstContaining(skipped, needle); ok {
+		if name, ok := firstAt(skipped, filepath.Base(s.File), s.Line); ok {
 			s.Test = name
 			continue
 		}
@@ -55,10 +54,13 @@ func Name(skips []Skip, skipped []Skipped) []Skip {
 	return out
 }
 
-// firstContaining returns the name of the first skipped test whose Output contains needle.
-func firstContaining(skipped []Skipped, needle string) (string, bool) {
+// firstAt returns the name of the first skipped test whose Output mentions "<base>:<line>:".
+// base must start the output or follow whitespace or a path separator, so that a_test.go does
+// not match data_a_test.go.
+func firstAt(skipped []Skipped, base string, line int) (string, bool) {
+	at := regexp.MustCompile(`(^|[\s/])` + regexp.QuoteMeta(fmt.Sprintf("%s:%d:", base, line)))
 	for _, s := range skipped {
-		if strings.Contains(s.Output, needle) {
+		if at.MatchString(s.Output) {
 			return s.Name, true
 		}
 	}

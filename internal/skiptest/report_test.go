@@ -29,6 +29,36 @@ func TestReportNameMatchesLineNotPrefixOfLine(t *testing.T) {
 	}
 }
 
+func TestReportNameIgnoresSuffixCollidingFile(t *testing.T) {
+	skipped := []Skipped{
+		{Name: "TestGate", Output: "    gate_report_test.go:6: gate\n"},
+		{Name: "TestReport", Output: "    report_test.go:6: report\n"},
+	}
+	skips := []Skip{{File: "pkg/a/report_test.go", Line: 6}}
+	got := Name(skips, skipped)
+	if got[0].Test != "TestReport" {
+		t.Fatalf("Test = %q, want TestReport", got[0].Test)
+	}
+}
+
+func TestReportNameLeavesOnlyCollidingFileUnnamed(t *testing.T) {
+	skipped := []Skipped{{Name: "TestData", Output: "    data_a_test.go:6: data\n"}}
+	skips := []Skip{{File: "pkg/a/a_test.go", Line: 6, Reason: "why"}}
+	got := Name(skips, skipped)
+	if got[0].Test != "" {
+		t.Fatalf("Test = %q, want empty: data_a_test.go is not a_test.go", got[0].Test)
+	}
+}
+
+func TestReportNameMatchesFileAtStartOrAfterPath(t *testing.T) {
+	for _, output := range []string{"a_test.go:6: why\n", "    pkg/a/a_test.go:6: why\n", "=== RUN\na_test.go:6: why\n"} {
+		got := Name([]Skip{{File: "pkg/a/a_test.go", Line: 6}}, []Skipped{{Name: "TestA", Output: output}})
+		if got[0].Test != "TestA" {
+			t.Errorf("output %q: Test = %q, want TestA", output, got[0].Test)
+		}
+	}
+}
+
 func TestReportNameMatchesUniqueReason(t *testing.T) {
 	skips := []Skip{{File: "pkg/c/c_test.go", Line: 3, Reason: "flaky on CI"}}
 	got := Name(skips, reportSkipped())
