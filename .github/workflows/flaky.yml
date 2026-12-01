@@ -1,6 +1,7 @@
 # Repeats the tests under the race detector (make flaky: go test -count=3 -race ./...) to expose
 # flaky tests and data races. It runs after every push to master and once a night, not on pull
 # requests, so a flaky test never turns a PR's checks red; a failure here is a finding to fix.
+# gotestsum runs the tests and writes a JUnit XML report, uploaded as an artifact even when tests fail.
 name: flaky
 
 on:
@@ -26,5 +27,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: install gotestsum
+        run: go install gotest.tools/gotestsum@v1.13.0
       - name: make flaky
-        run: make flaky
+        run: make flaky JUNITFILE=${{ runner.temp }}/junit.xml
+      - name: upload JUnit XML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-flaky
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: warn
