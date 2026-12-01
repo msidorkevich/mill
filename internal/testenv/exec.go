@@ -20,7 +20,7 @@ const (
 	startRetryWait = 5 * time.Millisecond
 )
 
-// tempSeq makes the temporary names WriteExecutable uses unique within the process.
+// tempSeq makes the temporary names WriteExecutable and CopyExecutable use unique within the process.
 var tempSeq atomic.Uint64
 
 // WriteExecutable writes body to path as an executable (mode 0o755) that can be run at once,
@@ -32,19 +32,42 @@ var tempSeq atomic.Uint64
 // No descriptor open for writing on the file can leak into a child. Failures end the test.
 func WriteExecutable(t testing.TB, path string, body []byte) {
 	t.Helper()
+	placeExecutable(t, path, body, "write executable "+path)
+}
+
+// CopyExecutable copies the file at src to dst as an executable (mode 0o755) that can be run
+// at once, even while other goroutines fork. A plain os.OpenFile + io.Copy leaves a descriptor
+// open for writing on dst that a child forked meanwhile by another goroutine inherits, and
+// Linux then refuses to exec dst (ETXTBSY). So src is read whole and dst is written the way
+// WriteExecutable writes: O_CLOEXEC temporary file in dst's directory, written and closed
+// under syscall.ForkLock, then renamed into place. Failures end the test.
+func CopyExecutable(t testing.TB, dst, src string) {
+	t.Helper()
+	body, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("copy executable %s to %s: read source: %v", src, dst, err)
+	}
+	placeExecutable(t, dst, body, "copy executable "+src+" to "+dst)
+}
+
+// placeExecutable writes body to a temporary name next to path with writeClosed and renames
+// it onto path, removing the temporary file on failure. what describes the operation in the
+// failure message.
+func placeExecutable(t testing.TB, path string, body []byte, what string) {
+	t.Helper()
 	tmp := filepath.Join(filepath.Dir(path),
 		"."+filepath.Base(path)+".tmp-"+strconv.Itoa(os.Getpid())+"-"+strconv.FormatUint(tempSeq.Add(1), 10))
 	if err := writeClosed(tmp, body); err != nil {
 		if rmErr := os.Remove(tmp); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			t.Errorf("remove temporary file %s: %v", tmp, rmErr)
 		}
-		t.Fatalf("write executable %s: %v", path, err)
+		t.Fatalf("%s: %v", what, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		if rmErr := os.Remove(tmp); rmErr != nil {
 			t.Errorf("remove temporary file %s: %v", tmp, rmErr)
 		}
-		t.Fatalf("move executable into place at %s: %v", path, err)
+		t.Fatalf("%s: move into place at %s: %v", what, path, err)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // openModel returns a model over s with fake env and recorders for herdr and the shell.
@@ -243,9 +244,7 @@ func TestOpenWithTmuxHostExecsConfiguredBinary(t *testing.T) {
 	dir := t.TempDir()
 	bin, log := filepath.Join(dir, "my-tmux"), filepath.Join(dir, "args")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + log + "'\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testenv.WriteExecutable(t, bin, []byte(script))
 	m := New(Options{
 		Store:    s,
 		Paths:    project.PathsAt(t.TempDir()),

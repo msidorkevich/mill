@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // fakeTool records its name, argv and git maintenance setting, prints one line of
@@ -68,9 +70,7 @@ func runMake(t *testing.T, r run) result {
 		tools = append(tools, "gotestsum")
 	}
 	for _, name := range tools {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(fakeTool), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testenv.WriteExecutable(t, filepath.Join(bin, name), []byte(fakeTool))
 	}
 
 	args := []string{r.target}

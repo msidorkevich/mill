@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // cancelFakeGit installs a shell script as the git binary for the test and restores the real
@@ -15,9 +17,7 @@ import (
 func cancelFakeGit(t *testing.T, script string, grace time.Duration) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testenv.WriteExecutable(t, path, []byte(script))
 	prevBin, prevGrace := Bin(), gracePeriod
 	binPath, gracePeriod = path, grace
 	t.Cleanup(func() { binPath, gracePeriod = prevBin, prevGrace })

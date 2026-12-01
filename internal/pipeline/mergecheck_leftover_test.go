@@ -32,13 +32,7 @@ func mglSleepBin(t *testing.T) string {
 	if os.Link(exe, bin) == nil {
 		return bin
 	}
-	b, err := os.ReadFile(exe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(bin, b, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testenv.CopyExecutable(t, bin, exe)
 	return bin
 }
 
