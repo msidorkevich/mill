@@ -627,8 +627,9 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 	return holders, extra, nil
 }
 
-// detect marks every published task that reached the base branch as landed (GT6), and every
-// verified task whose branch was merged into it without being published.
+// detect marks every published task that reached the base branch as landed (GT6), every
+// blocked task whose earlier published commit reached it, and every verified task whose branch
+// was merged into it without being published.
 func (s *syncer) detect(ctx context.Context) error {
 	if err := s.detectPublished(ctx); err != nil {
 		return err
@@ -657,6 +658,42 @@ func (s *syncer) detectPublished(ctx context.Context) error {
 			continue
 		}
 		err = s.w.WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
+			return s.land(ctx, ts.ID, method, commit, map[string]string{"published_sha": br.PublishedSHA})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return s.detectBlockedPublished(ctx)
+}
+
+// detectBlockedPublished marks blocked tasks landed whose earlier published commit reached the
+// base branch, for example after a failed re-publish blocked the task. Blocked tasks without a
+// branch or that were never published are left alone.
+func (s *syncer) detectBlockedPublished(ctx context.Context) error {
+	blocked, err := s.Store.TaskSummaries(ctx, store.TaskBlocked)
+	if err != nil {
+		return err
+	}
+	for _, ts := range blocked {
+		br, err := s.Store.GetBranch(ctx, ts.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("task %s is blocked but its branch cannot be loaded: %w", ts.ID, err)
+		}
+		if br.PublishedSHA == "" {
+			continue
+		}
+		method, commit, err := s.landedBy(ctx, ts.ID, br.PublishedSHA)
+		if err != nil {
+			return fmt.Errorf("merge detection for %s: %w", ts.ID, err)
+		}
+		if method == "" {
+			continue
+		}
+		err = s.w.WithClaim(ctx, ts.ID, store.TaskBlocked, func() error {
 			return s.land(ctx, ts.ID, method, commit, map[string]string{"published_sha": br.PublishedSHA})
 		})
 		if err != nil {
