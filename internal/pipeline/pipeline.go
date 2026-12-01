@@ -621,7 +621,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	}
 	if verdict.Verdict == "pass" {
 		p.logf("%s a%d verdict   pass: %s", t.ID, n, oneLine(verdict.Summary))
-		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA); err != nil {
+		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA, v.gate); err != nil {
 			return out, nil, true, false, err
 		}
 		out, err = p.verified(ctx, t, v, out)
@@ -639,7 +639,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	}
 	if len(outScope) > 0 && len(findings) == 0 {
 		p.logf("%s a%d verdict   pass with notes: %d out-of-scope finding(s)", t.ID, n, len(outScope))
-		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA); err != nil {
+		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA, v.gate); err != nil {
 			return out, nil, true, false, err
 		}
 		out, err = p.verified(ctx, t, v, out)
@@ -697,10 +697,11 @@ func (p *Pipeline) baseChanges(ctx context.Context, t store.Task, br store.Branc
 }
 
 // recordSkippedTests appends a skipped-tests event listing the test skips the task added
-// between startSHA and head, when there are any. When there are none but an earlier attempt
+// between startSHA and head, when there are any, naming the skipped tests that the test
+// reports of g, the gate that passed on head, list. When there are none but an earlier attempt
 // recorded skips, it appends an empty event so readers stop showing the stale ones. A
 // detection failure is returned: the task is not verified without the check.
-func (p *Pipeline) recordSkippedTests(ctx context.Context, taskID string, n int, dir, startSHA, head string) error {
+func (p *Pipeline) recordSkippedTests(ctx context.Context, taskID string, n int, dir, startSHA, head string, g gate.Result) error {
 	skips, err := skiptest.Added(ctx, dir, startSHA, head)
 	if err != nil {
 		return fmt.Errorf("%s: detect skipped tests: %w", taskID, err)
@@ -714,6 +715,16 @@ func (p *Pipeline) recordSkippedTests(ctx context.Context, taskID string, n int,
 		_, err = p.Store.AppendEvent(ctx, SkippedTestsEvent, "", taskID, map[string]any{"attempt": n, "head": head, "skips": []skiptest.Skip{}})
 		return err
 	}
+	var skipped []skiptest.Skipped
+	for _, c := range g.Commands {
+		if c.Tests == nil {
+			continue
+		}
+		for _, tc := range c.Tests.Skipped {
+			skipped = append(skipped, skiptest.Skipped{Package: tc.Package, Name: tc.Name, Output: tc.Output})
+		}
+	}
+	skips = skiptest.Name(skips, skipped)
 	p.logf("%s a%d added %d test skip(s)", taskID, n, len(skips))
 	_, err = p.Store.AppendEvent(ctx, SkippedTestsEvent, "", taskID, map[string]any{"attempt": n, "head": head, "skips": skips})
 	return err
