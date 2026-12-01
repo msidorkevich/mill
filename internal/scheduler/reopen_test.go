@@ -43,7 +43,7 @@ func heldRun(run func(context.Context, string) (pipeline.Outcome, error), gates 
 // waitTaskStatus polls the store until the task has want, failing after a deadline.
 func waitTaskStatus(t *testing.T, s *store.Store, id, want string) store.Task {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for {
 		tk := status(t, s, id)
 		if tk.Status == want {
@@ -171,7 +171,7 @@ func TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain(t *testing.T) {
 	}
 	close(gateH)
 
-	r := wait(t, ch)
+	r := wait(t, ch, out.String, func() string { return taskStates(s, a, b, h) })
 	log := out.String()
 	if r.err != nil || r.res.Status != store.GoalDone {
 		t.Fatalf("RunGoal = %+v, %v\n%s", r.res, r.err, log)
