@@ -1093,6 +1093,24 @@ open child PR to the base branch. A merge clicked while that switch is still run
 `Validation failed`. Refresh the child PR page, check that its base is now the base branch, and
 then merge it.
 
+**Merge a child only after its PR targets the base branch.** A child PR is opened against its
+parent's review branch. Merge it only once its PR targets the base branch. Mill retargets the
+child on the next `mill sync` or `mill keep`, so wait for that retarget before you merge the child.
+
+**A child merged into a landed parent's review branch is blocked.** If you merged a child into
+`review/<parent>` after the parent had already landed, its changes are not in the base branch.
+Mill does not re-publish such a child. It blocks the child with the reason:
+
+```
+the review of <task> was merged into review/<parent>, which had already landed, so its changes are not in <base>; open a pull request from review/<parent> into <base>, merge it, then run `mill sync`
+```
+
+Re-publishing a child whose review branch was deleted also fails. Mill reports that the remote
+branch was deleted (probably because its review was merged) and does not re-publish the child.
+
+**Recover a blocked child.** Open a pull request from `review/<parent>` into the base branch, and
+merge it. Then run `mill sync`. Mill marks the child landed, and its dependents proceed.
+
 ### CI status
 
 A status hook reads the review status (CI checks) of each published task from your forge. It is
