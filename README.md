@@ -91,7 +91,7 @@ mill task show add-reverse                          # status, complexity, model,
 mill task list                                      # current work first, then blocked and failed, then the 20 newest others (--all: every task, oldest first; --status S, --json)
 mill task run --file ../add-reverse.json --retry    # after editing the spec or raising a budget
 mill task edit <id> [--file spec.json]              # change a pending, blocked or failed task's spec
-mill task rebase <id>                                # move a pending, blocked or failed task's own commits onto its base's current tip
+mill task rebase <id>                                # move a pending, blocked or failed task's own commits onto its base's current tip (after a fetch of origin/<base>)
 ```
 
 `mill task list` by default shows running and claimed tasks first, then blocked and failed tasks,
@@ -118,7 +118,9 @@ the problems and keeps the file.
 `mill task rebase <id>` fixes a task that gate triage blocked because a check also fails on its
 starting point: after you fix the base branch, it replays only the task's own commits (from its
 recorded start) onto the base branch's current tip, or, for a goal task with one dependency, onto
-that verified dependency's branch head. A task with several dependencies is restacked: its branch
+that verified dependency's branch head. For a task whose dependencies have all landed, or a task
+with no dependencies, mill first fetches the remote and moves the task onto the current tip of
+`origin/<base>`. A task with several dependencies is restacked: its branch
 is reset to its deepest dependency's branch head (or to the remote base branch tip when that
 dependency landed), the other dependencies that have not landed are merged again, and its own
 commits (the non-merge commits after its recorded start) are replayed on top; the commit after
@@ -159,7 +161,8 @@ them in two ways:
   (see **Skipped tests** below). The names are stored in the `skipped-tests` event and appear in
   the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
   `skipped_tests` field of the [publish hook](#publish-hooks) document. `mill review show` and
-  `mill task show` list the skips by `file:line` and reason, without test names.
+  `mill task show` list the skips by `file:line` and reason, with the test name between them when
+  it is known.
 
 A report that is empty, or that cannot be read or parsed, is skipped and noted; it is never an
 error. Without any readable report, mill reads the `go test` text output as before.
@@ -533,8 +536,9 @@ the wall time is `ended_at` minus `started_at`.
 
 **Skipped tests.** mill lists the test skips a task adds: lines added to a `*_test.go` file between
 the task's start and its head that call `t.Skip`, `t.Skipf` or `t.SkipNow`. `mill review show` and
-`mill task show` print a `Skipped tests added (N):` section with one `file:line  reason` line per
-skip, so a task that silences a test is on record. mill stores them as a `skipped-tests` event.
+`mill task show` print a `Skipped tests added (N):` section with one line per skip:
+`file:line  TestName  reason` when the test's name is known (from [test reports](#test-reports)),
+otherwise `file:line  reason`. A task that silences a test is on record. mill stores them as a `skipped-tests` event.
 Earlier versions wrote a `skipped_tests` event, which newer versions still read. `mill task show
 --json` carries them as `skipped_tests`.
 
@@ -834,7 +838,8 @@ retry starts a new implementer attempt as before.
 
 **Interrupted or killed runs.** After Ctrl-C, a crash or `kill -9`, nothing is lost. The next
 `mill run g1` recovers the half-finished tasks and continues where it stopped. Only the
-scheduler runs crash recovery, so other commands never reset a task that is merely slow.
+scheduler runs crash recovery, so other commands never reset a task that is merely slow. Recovery
+also leaves tasks claimed by live processes (for example a running `mill keep`) alone.
 
 **Resuming an interrupted attempt.** When a role of the same attempt is interrupted (a usage limit,
 an expired login, a cancel or a crashed process) and is started again, mill reuses that attempt's
@@ -879,6 +884,14 @@ Once a goal's tasks are verified, you review them in mill and publish them for y
 - `mill review approve g1/a` publishes the task. `mill review changes g1/a -m "text"` records
   your comments (a blank line separates findings) and sends the task back for another attempt.
   `mill review reject g1/a -m "why"` blocks the task and puts its non-landed descendants on hold.
+  When the task's branch conflicts with its base, `approve` refuses and suggests the remedy, three
+  steps run in order: first `mill review changes <id> -m "<why>"`, then `mill task rebase <id>`,
+  then `mill run <goal>`. For a task without a goal, the last step is
+  `mill task run --file <file> --retry`.
+- A task whose squashed change is empty (nothing is left to publish) is landed when it is first
+  published, by `mill review approve` or by a `mill keep` publishing a queued approval, with
+  method `empty`. No review branch is pushed, so no pull request is opened, no `on_publish` hook
+  runs, and its dependents proceed.
 - Findings from `mill review changes -m` or `--file`, the merge check and the CI fixer are requests
   that stay in the task's scope until the task lands. The implementer and the verifier see them
   under `Requests made after planning` on every attempt, and the verifier fails a change that does
@@ -1287,6 +1300,9 @@ mill keep [<goal>] [--watch] [--interval 5m] [--combined] [--json]
 a run and leaves a task that is being worked on alone, naming it as busy. One pass does the following:
 
 - **Fetches and syncs** like `mill sync`: detects merged reviews and marks them landed.
+  Before a pass runs a fixer, a resolver or a re-publish, it checks whether the task has merged
+  meanwhile: the base is fetched at most once a minute, and a merged task is landed instead of
+  acted on. So a merge made during a pass is noticed without waiting for the next pass.
 - **Rebases lazily.** Only branches that would conflict with their base are rebased; the others
   are left alone. Fan-in tasks are restacked onto their moved dependencies.
 - **Pipelines restacks**, as `mill sync` does. In a goal, a child is restacked while its
