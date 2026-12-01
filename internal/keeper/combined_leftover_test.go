@@ -5,7 +5,6 @@ package keeper
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,21 +47,7 @@ func cclCheck(t *testing.T, tail string) string {
 	}
 	bin := filepath.Join(t.TempDir(), "sleep")
 	if os.Link(exe, bin) != nil {
-		src, err := os.Open(exe)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer src.Close()
-		dst, err := os.OpenFile(bin, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.Copy(dst, src); err != nil {
-			t.Fatal(err)
-		}
-		if err := dst.Close(); err != nil {
-			t.Fatal(err)
-		}
+		testenv.CopyExecutable(t, bin, exe)
 	}
 	dir := t.TempDir()
 	// Each run waits for a ready file of its own, named after its shell's pid, so it exits
