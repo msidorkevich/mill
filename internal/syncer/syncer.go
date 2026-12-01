@@ -647,12 +647,9 @@ func (s *syncer) detectPublished(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("task %s is published but its branch cannot be loaded: %w", ts.ID, err)
 		}
-		if br.PublishedSHA == "" {
-			return fmt.Errorf("task %s is published but has no recorded published commit; publish it again with `mill review approve %s`", ts.ID, ts.ID)
-		}
-		method, commit, err := s.landedBy(ctx, ts.ID, br.PublishedSHA)
+		method, commit, err := s.publishedLanding(ctx, ts.ID, br)
 		if err != nil {
-			return fmt.Errorf("merge detection for %s: %w", ts.ID, err)
+			return err
 		}
 		if method == "" {
 			continue
@@ -710,38 +707,63 @@ func (s *syncer) detectMerged(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	root := s.Paths.Root
 	for _, ts := range ver {
 		br, err := s.Store.GetBranch(ctx, ts.ID)
 		if err != nil {
 			return fmt.Errorf("task %s is verified but its branch cannot be loaded: %w", ts.ID, err)
 		}
-		if br.HeadSHA == "" {
-			return fmt.Errorf("task %s is verified but has no recorded head commit; run `mill task show %s`", ts.ID, ts.ID)
-		}
-		// A branch without commits of its own is trivially in the base branch.
-		if br.HeadSHA == br.BaseSHA || br.HeadSHA == br.StartSHA {
-			continue
-		}
-		in, err := gitx.IsAncestor(ctx, root, br.HeadSHA, s.upstream)
+		method, commit, err := s.mergedLanding(ctx, ts.ID, br)
 		if err != nil {
-			return fmt.Errorf("merge detection for %s: %w", ts.ID, err)
+			return err
 		}
-		if !in {
+		if method == "" {
 			continue
-		}
-		commit, err := gitx.ContainingCommit(ctx, root, s.upstream, br.HeadSHA)
-		if err != nil {
-			return fmt.Errorf("merge detection for %s: %w", ts.ID, err)
 		}
 		err = s.w.WithClaim(ctx, ts.ID, store.TaskVerified, func() error {
-			return s.land(ctx, ts.ID, MethodMerged, commit, map[string]string{"head_sha": br.HeadSHA})
+			return s.land(ctx, ts.ID, method, commit, map[string]string{"head_sha": br.HeadSHA})
 		})
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// publishedLanding is landedBy for the published task id with branch br.
+func (s *syncer) publishedLanding(ctx context.Context, id string, br store.Branch) (method, commit string, err error) {
+	if br.PublishedSHA == "" {
+		return "", "", fmt.Errorf("task %s is published but has no recorded published commit; publish it again with `mill review approve %s`", id, id)
+	}
+	method, commit, err = s.landedBy(ctx, id, br.PublishedSHA)
+	if err != nil {
+		return "", "", fmt.Errorf("merge detection for %s: %w", id, err)
+	}
+	return method, commit, nil
+}
+
+// mergedLanding reports whether the branch head of the verified task id is in the base branch:
+// method is MethodMerged and commit the base-branch commit that contains it, or both are "".
+func (s *syncer) mergedLanding(ctx context.Context, id string, br store.Branch) (method, commit string, err error) {
+	if br.HeadSHA == "" {
+		return "", "", fmt.Errorf("task %s is verified but has no recorded head commit; run `mill task show %s`", id, id)
+	}
+	// A branch without commits of its own is trivially in the base branch.
+	if br.HeadSHA == br.BaseSHA || br.HeadSHA == br.StartSHA {
+		return "", "", nil
+	}
+	root := s.Paths.Root
+	in, err := gitx.IsAncestor(ctx, root, br.HeadSHA, s.upstream)
+	if err != nil {
+		return "", "", fmt.Errorf("merge detection for %s: %w", id, err)
+	}
+	if !in {
+		return "", "", nil
+	}
+	commit, err = gitx.ContainingCommit(ctx, root, s.upstream, br.HeadSHA)
+	if err != nil {
+		return "", "", fmt.Errorf("merge detection for %s: %w", id, err)
+	}
+	return MethodMerged, commit, nil
 }
 
 // land records a task as landed in commit and reports it.
