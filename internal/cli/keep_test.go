@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
@@ -220,10 +221,65 @@ func TestKeepCombinedReportsCulpritAndPartner(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("keep --combined: %+v", r)
 	}
-	for _, want := range []string{"Combined check: failed", "culprit: g2/b", "partner: g2/a"} {
+	for _, want := range []string{"Combined check: failed", "culprit: g2/b", "partner: g2/a",
+		"probe 1 [g2/a g2/b]: red", "probe 2 [base]: green"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("output missing %q:\n%s", want, r.stdout)
 		}
+	}
+	if strings.Contains(r.stdout, "red with the base alone") || strings.Contains(r.stdout, "several") {
+		t.Errorf("output states another verdict besides the pair:\n%s", r.stdout)
+	}
+}
+
+func TestKeepPrintsOneCombinedVerdictWithProbes(t *testing.T) {
+	t.Parallel()
+	probes := []keeper.ProbeSummary{
+		{Branches: []string{"g/a", "g/b", "g/c"}, Result: "red"},
+		{Branches: []string{}, Result: "green"},
+		{Branches: []string{"g/a"}, Result: "red", Note: "green on re-run"},
+		{Branches: []string{"g/b"}, Result: "red", Note: "fails on base too"},
+		{Branches: []string{"g/c"}, Result: "green"},
+	}
+	verdicts := []string{"red on top of its dependencies with the base", "partner: ", "red only together with several of"}
+	for _, tc := range []struct {
+		name string
+		res  keeper.CombinedResult
+		want string
+	}{
+		{"alone", keeper.CombinedResult{Verdict: "alone"}, "  red on top of its dependencies with the base\n"},
+		{"pair", keeper.CombinedResult{Verdict: "pair", Partner: "g/a", With: []string{"g/a"}}, "  partner: g/a\n"},
+		{"several", keeper.CombinedResult{Verdict: "several", With: []string{"g/a", "g/b"}},
+			"  red only together with several of g/a, g/b, never with one alone\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.res
+			c.Ran, c.Culprit, c.Failed, c.Probes = true, "g/c", "  check failed", probes
+			c.Branches = []string{"g/a", "g/b", "g/c"}
+			var out bytes.Buffer
+			printKeep(&out, nil, c)
+			got := out.String()
+			want := "Combined check: failed.\n  culprit: g/c\n" + tc.want +
+				"    probe 1 [g/a g/b g/c]: red\n" +
+				"    probe 2 [base]: green\n" +
+				"    probe 3 [g/a]: red (green on re-run)\n" +
+				"    probe 4 [g/b]: red (fails on base too)\n" +
+				"    probe 5 [g/c]: green\n" +
+				"  failed:   check failed\n"
+			if !strings.Contains(got, want) {
+				t.Fatalf("output:\n%s\nwant it to contain:\n%s", got, want)
+			}
+			n := 0
+			for _, v := range verdicts {
+				n += strings.Count(got, v)
+			}
+			if n != 1 {
+				t.Fatalf("output states %d verdicts, want exactly one:\n%s", n, got)
+			}
+			if strings.Contains(got, "red with the base alone") {
+				t.Fatalf("output has the old alone wording:\n%s", got)
+			}
+		})
 	}
 }
 
