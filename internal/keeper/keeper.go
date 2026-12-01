@@ -319,6 +319,13 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		if err != nil {
 			return res, err
 		}
+		// The sync detected merges before its restacks and gates: a task merged meanwhile is
+		// landed, not fixed and re-published.
+		if landed, err := k.landedMeanwhile(ctx, t.ID, "running the fixer"); err != nil {
+			return res, err
+		} else if landed {
+			continue
+		}
 		if err := k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
 			_, err := k.fix(ctx, t, gr.Gate, t.Status == store.TaskPublished)
 			return err

@@ -176,3 +176,79 @@ func TestMergeRecheckLandsTaskMergedBeforeResolverOrRepublish(t *testing.T) {
 		}
 	}
 }
+
+// A fan-in task whose re-merge conflicts is merged on the remote after the sync: neither the
+// resolver nor a re-publish runs for it.
+func TestMergeRecheckLandsFanInTaskMergedBeforeRestack(t *testing.T) {
+	t.Parallel()
+	f := remergeConflict(t, runner.Script{
+		runner.RoleResolver: {resolverStep(map[string]string{"fan.txt": "one\ntwo\nthree\nfour\nfive a b\n"})},
+		runner.RoleVerifier: {verdictStep("pass")},
+	})
+	// The fan-in's head, kept off main on the remote until the re-check's fetch.
+	git(t, f.root, "push", "-q", "origin", f.cHead+":refs/merge-recheck/c")
+	var fetches atomic.Int32
+	f.o.MergeRecheckInterval = -1
+	f.o.Fetch = func(ctx context.Context, dir, remote string) error {
+		if fetches.Add(1) == 1 {
+			git(t, f.bare, "update-ref", "refs/heads/main", f.cHead)
+		}
+		return gitx.Fetch(ctx, dir, remote)
+	}
+
+	res := f.pass(t)
+	if !mergeRecheckLanded(res, fanInID) || fetches.Load() == 0 {
+		t.Fatalf("landed = %+v, fetches %d; want %s landed\n%s", res.Sync.Landed, fetches.Load(), fanInID, f.out)
+	}
+	if n := f.roleCalls(runner.RoleResolver); n != 0 || f.gates(t) != 0 || len(res.Rebased) != 0 || len(res.Republished) != 0 {
+		t.Fatalf("resolver runs %d, gates %d, result = %+v; want no restack and no re-publish", n, f.gates(t), res)
+	}
+	if head := git(t, f.cWT, "rev-parse", "HEAD"); head != f.cHead {
+		t.Fatalf("fan-in head = %s, want %s unchanged", head, f.cHead)
+	}
+	if tk := mergeRecheckStatus(t, f.o.Store, fanInID); tk.Status != store.TaskLanded {
+		t.Fatalf("status = %s (%s), want landed", tk.Status, tk.Reason)
+	}
+}
+
+// The sync restacks child g1/c onto its parent's new head and the child's gate is red; the
+// gate pushes the restacked head to main on the remote, so the child merged after the sync's
+// merge detection. Keep lands it instead of running the fixer and re-publishing it.
+func TestMergeRecheckLandsTaskMergedBeforeGateRedFixer(t *testing.T) {
+	t.Parallel()
+	e := ksmSetup(t)
+	e.fake = runner.NewFake(runner.Script{
+		runner.RoleImplementer: {implStep(map[string]string{"c.txt": "fixed\n"})},
+		runner.RoleVerifier:    {verdictStep("pass")},
+	})
+	e.o.Pipeline.Runner = e.fake
+	pushed := filepath.Join(t.TempDir(), "pushed")
+	check := "if [ ! -e '" + pushed + "' ]; then touch '" + pushed + "' && git push -q '" + e.bare +
+		"' HEAD:refs/heads/main; fi; grep -q fixed c.txt"
+	e.o.Cfg.CheckCmd, e.o.Pipeline.Cfg.CheckCmd = check, check
+	e.o.MergeRecheckInterval = -1
+	parent := writeCommit(t, e.wt, "a2.txt", "more work on a\n", "more work on a")
+	ctx := context.Background()
+	br, err := e.o.Store.GetBranch(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br.HeadSHA, br.GateSHA = parent, parent
+	if err := e.o.Store.SaveBranch(ctx, br); err != nil {
+		t.Fatal(err)
+	}
+
+	res := e.pass(t)
+	if len(res.Sync.GateRed) != 1 || res.Sync.GateRed[0].TaskID != ksmChild {
+		t.Fatalf("sync gate red = %+v, want %s\n%s", res.Sync.GateRed, ksmChild, e.out)
+	}
+	if !mergeRecheckLanded(res, ksmChild) {
+		t.Fatalf("landed = %+v, want %s\n%s", res.Sync.Landed, ksmChild, e.out)
+	}
+	if n := e.roleCalls(runner.RoleImplementer); n != 0 || len(res.Fixed) != 0 || len(res.Republished) != 0 || len(res.Blocked) != 0 {
+		t.Fatalf("fixer runs %d, result = %+v; want no fixer and no re-publish", n, res)
+	}
+	if tk := mergeRecheckStatus(t, e.o.Store, ksmChild); tk.Status != store.TaskLanded {
+		t.Fatalf("status = %s (%s), want landed", tk.Status, tk.Reason)
+	}
+}
