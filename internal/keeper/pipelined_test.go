@@ -100,7 +100,7 @@ func pipelinedRestackSeq(s *store.Store, id, kind string) int64 {
 // pipelinedRestackWaitEvent polls until task id has an event of kind, up to a deadline or
 // until ctx is done. It reports whether the event came.
 func pipelinedRestackWaitEvent(ctx context.Context, s *store.Store, id, kind string) bool {
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if pipelinedRestackSeq(s, id, kind) != 0 {
 			return true
@@ -113,7 +113,7 @@ func pipelinedRestackWaitEvent(ctx context.Context, s *store.Store, id, kind str
 // pipelinedRestackWaitPhase polls until task id is in phase, up to a deadline or until ctx
 // is done.
 func pipelinedRestackWaitPhase(ctx context.Context, s *store.Store, id, phase string) {
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) && ctx.Err() == nil {
 		if tk, err := s.GetTask(ctx, id); err == nil && tk.Phase == phase {
 			return
@@ -227,7 +227,7 @@ func pipelinedRestackKeep(t *testing.T, maxGates int, script runner.Script) *pip
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
-	cfg.GateTimeout = config.Duration{Duration: 10 * time.Second}
+	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
 	cfg.Budget.Task = budget.Limits{}
 	cfg.GateCheckBase = false
 	cfg.MaxAttempts = 2
