@@ -163,7 +163,7 @@ func startRun(t *testing.T, root string, g *gates) *asyncRun {
 		select {
 		case code := <-r.done:
 			r.done <- code
-		case <-time.After(60 * time.Second):
+		case <-time.After(schedRunHangLimit):
 			t.Errorf("mill run did not end\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
 		}
 	})
@@ -177,7 +177,7 @@ func (r *asyncRun) finish(t *testing.T) int {
 	case code := <-r.done:
 		r.done <- code
 		return code
-	case <-time.After(60 * time.Second):
+	case <-time.After(schedRunHangLimit):
 		t.Fatalf("mill run did not end\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
 		return 0
 	}
@@ -193,9 +193,12 @@ func statusOf(t *testing.T, s *store.Store, id string) (status, phase string) {
 	return tk.Status, tk.Phase
 }
 
-// schedHangLimit only guards against a hung run: it matches the 60 s the run helpers above
-// allow, because under -race on few CPUs a task's gate alone can take tens of seconds.
-const schedHangLimit = 60 * time.Second
+// schedRunHangLimit and schedHangLimit only guard against a hung run. They are minutes, not
+// seconds, because under -race on few CPUs a task's gate alone can take tens of seconds.
+const (
+	schedRunHangLimit = 5 * time.Minute
+	schedHangLimit    = 5 * time.Minute
+)
 
 // waitSched polls cond every groupBPoll until it holds, failing only after schedHangLimit.
 func waitSched(t *testing.T, r *asyncRun, what string, cond func() bool) {
