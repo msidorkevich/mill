@@ -155,18 +155,19 @@ mill prints the command that finishes the step (for example `git -C <root> workt
 
 `dropped` counts as finished (its mark in `mill goal graph` is `–`, see below): a dependent of a dropped task
 no longer waits on its work, and `mill goal list` counts it among the finished tasks. `mill sync`
-does not mark a goal landed while one of its tasks is dropped: it marks a goal landed only when
-every task has landed. So a goal with a dropped task keeps its status until that is changed.
+marks a goal landed when every one of its tasks is landed or dropped, so dropping the last
+unfinished task lets `mill sync` land the goal.
 After a drop of a goal task, mill prints `Next: mill sync`.
 
 Example: goal `g38` had a rejected task, `g38/tests-write-executables-safely`, that the new goal
-`g43` replaces. The rejected task stays blocked and, while it stays in `g38`, the goal cannot be
-finished. Drop it with the reason, then check the goal:
+`g43` replaces. The rejected task stays blocked and, while it is not finished, the goal cannot
+land. Drop it with the reason, check the goal, then sync:
 
 ```sh
 mill review reject g38/tests-write-executables-safely -m "replaced by g43"   # block the rejected task (if it is not already)
 mill task drop g38/tests-write-executables-safely -m "replaced by g43"      # remove its worktree and branch; it is dropped
 mill goal show g38                                                           # the dropped task counts as finished in TASKS
+mill sync                                                                    # every task is landed or dropped: g38 is marked landed
 ```
 
 A verified task is a branch `mill/t/<id>` in a worktree outside your checkout; mill prints the
