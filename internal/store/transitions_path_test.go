@@ -6,21 +6,8 @@ import (
 	"testing"
 )
 
-func TestNextTaskStatusesExcludesSeedingOnlyEntries(t *testing.T) {
+func TestNextTaskStatusesListsPendingAndLanded(t *testing.T) {
 	t.Parallel()
-	for from, seeded := range seedingOnlyTransitions {
-		next := NextTaskStatuses(from)
-		for _, to := range seeded {
-			for _, n := range next {
-				if n == to {
-					t.Errorf("NextTaskStatuses(%s) includes seeding-only %s", from, to)
-				}
-			}
-			if !LegalTaskTransition(from, to) {
-				t.Errorf("LegalTaskTransition(%s, %s) = false, want true while seeding is allowed", from, to)
-			}
-		}
-	}
 	want := []string{TaskRunning, TaskBlocked, TaskDropped}
 	if got := NextTaskStatuses(TaskPending); !reflect.DeepEqual(got, want) {
 		t.Fatalf("NextTaskStatuses(pending) = %v, want %v", got, want)

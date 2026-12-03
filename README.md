@@ -317,17 +317,17 @@ separates them):
 
 A task moves between statuses only along the allowed transitions below. Writing a task's current
 status again is always allowed. Any other change is refused with an error that names the task and
-both statuses, and the task is left unchanged. `*` marks a transition that only tests use.
+both statuses, and the task is left unchanged.
 
 | From | Allowed to |
 |------|------------|
-| `pending` | `running`, `blocked`, `dropped`, `verified`*, `published`*, `landed`*, `failed`* |
-| `running` | `pending`, `verified`, `failed`, `blocked`, `landed`* |
-| `verified` | `running`, `published`, `landed`, `blocked`, `pending`, `failed`* |
+| `pending` | `running`, `blocked`, `dropped` |
+| `running` | `pending`, `verified`, `failed`, `blocked` |
+| `verified` | `running`, `published`, `landed`, `blocked`, `pending`, `failed` |
 | `published` | `running`, `verified`, `landed`, `blocked`, `pending` |
 | `blocked` | `pending`, `running`, `verified`, `published`, `failed`, `dropped`, `landed` |
 | `failed` | `pending`, `running`, `blocked` |
-| `landed` | `verified`*, `pending`* |
+| `landed` | none |
 | `dropped` | none |
 
 `mill goal graph g1 --mermaid` prints the same graph as a Mermaid flowchart, one node per task
