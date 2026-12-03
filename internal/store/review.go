@@ -99,14 +99,12 @@ func (s *Store) RejectTask(ctx context.Context, id, reason string) ([]string, er
 		return nil, fmt.Errorf("reject %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	now := s.ts()
 	set := func(tid, why string) error {
 		var g string
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(goal_id, '') FROM tasks WHERE id = ?`, tid).Scan(&g); err != nil {
 			return fmt.Errorf("task %s: %w", tid, err)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, phase = '', reason = ?, updated_at = ? WHERE id = ?`,
-			TaskBlocked, why, now, tid); err != nil {
+		if _, err := s.setTaskStatusTx(ctx, tx, tid, TaskBlocked, "", why, statusOpts{}); err != nil {
 			return err
 		}
 		if err := s.appendEventTx(ctx, tx, "task-status", g, tid,
@@ -154,8 +152,7 @@ func (s *Store) RequestChanges(ctx context.Context, id string, attempt int, find
 		map[string]any{"attempt": attempt, "findings": findings}); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status = ?, phase = '', reason = ?, updated_at = ? WHERE id = ?`,
-		TaskPending, reason, s.ts(), id); err != nil {
+	if _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
 		return err
 	}
 	if err := s.appendEventTx(ctx, tx, "task-status", g, id,
