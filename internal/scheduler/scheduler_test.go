@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -138,7 +139,7 @@ func (f *fake) waitStart(t *testing.T) string {
 	select {
 	case id := <-f.started:
 		return id
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("timed out waiting for a task to start")
 		return ""
 	}
@@ -194,15 +195,40 @@ func runAsync(ctx context.Context, sch *Scheduler, goalID string, o Options) cha
 	return ch
 }
 
-func wait(t *testing.T, ch chan runResult) runResult {
+// hangGuard is the deadline for waits on gates, git and the scheduler. It only stops a
+// genuinely stuck test; a slow run under -race on few CPUs must never reach it.
+const hangGuard = 5 * time.Minute
+
+// wait returns the result of a RunGoal started by runAsync. On timeout it fails with the
+// output of each diag function (log, task states) so a stuck run can be told from a slow one.
+func wait(t *testing.T, ch chan runResult, diag ...func() string) runResult {
 	t.Helper()
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for RunGoal")
+	case <-time.After(hangGuard):
+		var b strings.Builder
+		for _, d := range diag {
+			b.WriteString(d())
+			b.WriteString("\n")
+		}
+		t.Fatalf("timed out waiting for RunGoal\n%s", b.String())
 		return runResult{}
 	}
+}
+
+// taskStates describes the status of each task id, for failure messages.
+func taskStates(s *store.Store, ids ...string) string {
+	var b strings.Builder
+	for _, id := range ids {
+		tk, err := s.GetTask(context.Background(), id)
+		if err != nil {
+			fmt.Fprintf(&b, "task %s: %v\n", id, err)
+			continue
+		}
+		fmt.Fprintf(&b, "task %s: %s\n", id, tk.Status)
+	}
+	return b.String()
 }
 
 func status(t *testing.T, s *store.Store, id string) store.Task {
@@ -581,7 +607,7 @@ func TestRateLimitStopsNewStartsLetsRunningFinishAndBlocksGoal(t *testing.T) {
 	f.waitStart(t)
 	f.waitStart(t)
 	// a ended rate limited at once; b is still running and must be allowed to finish.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for f.index("end "+a) < 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("a did not end")
