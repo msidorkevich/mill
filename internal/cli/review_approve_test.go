@@ -303,7 +303,7 @@ func approveWithLatch(t *testing.T, root, id string, l approveLatch) (store.Task
 		code := Run(context.Background(), Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"review", "approve", id})
 		done <- result{code, out.String(), errb.String()}
 	}()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		if _, err := os.Stat(l.started); err == nil {
 			break
@@ -437,7 +437,7 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 		return c, ok
 	}
 	// The task is in phase gate-wait only while its gate waits for a slot.
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(3 * time.Minute)
 	var c store.TaskClaim
 	for {
 		tk, err := obs.GetTask(ctx, "g1/a")

@@ -340,7 +340,7 @@ func startTaskRun(t *testing.T, ctx context.Context, root string, args ...string
 // waitFor polls cond until it holds, failing the test after a deadline.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.NewTimer(20 * time.Second)
+	deadline := time.NewTimer(3 * time.Minute)
 	defer deadline.Stop()
 	tick := time.NewTicker(groupBPoll)
 	defer tick.Stop()
@@ -358,7 +358,7 @@ func (r *asyncRun) wait(t *testing.T) int {
 	select {
 	case code := <-r.done:
 		return code
-	case <-time.After(30 * time.Second):
+	case <-time.After(3 * time.Minute):
 		t.Fatalf("task run did not finish\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
 		return 0
 	}

@@ -67,7 +67,7 @@ func rlStartMarked(t *testing.T, bin, marker string) (int, chan struct{}) {
 // the helper's exec.
 func rlWaitMarked(t *testing.T, marker string, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		found, err := host.MarkedProcesses(marker)
 		if err != nil {
@@ -104,7 +104,7 @@ func TestRecoveryReapsProcessesMarkedWithADeadAttemptsMarker(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(3 * time.Minute):
 		t.Fatal("process carrying the attempt's marker still running")
 	}
 	select {

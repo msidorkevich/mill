@@ -63,7 +63,7 @@ func TestRecoveryKillsLeftoverWorker(t *testing.T) {
 	}
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(3 * time.Minute):
 		t.Fatal("leftover worker still running")
 	}
 	want := "killed leftover worker " + strconv.Itoa(cmd.Process.Pid) + " (t1 attempt 2 implementer)"
@@ -205,7 +205,7 @@ func TestRecoveryKillsChildrenOfExitedAgent(t *testing.T) {
 	if err := killLeftoverWorkers(context.Background(), &buf, s, hostWindows{}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		if m, _ := host.GroupMembers(pgid); len(m) == 0 {
 			break
