@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -81,9 +82,7 @@ func setupFanIn(t *testing.T, checkCmd string, script runner.Script) *fanIn {
 		if err := s.SaveBranch(ctx, br); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTaskStatus(ctx, br.TaskID, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, br.TaskID, store.TaskVerified)
 	}
 	if aid, err := s.StartAttempt(ctx, fanInID, 1, "implementer"); err != nil {
 		t.Fatal(err)
@@ -265,9 +264,7 @@ func TestFanInTaskWhoseDeepestParentLandedIsBasedOnRemoteBase(t *testing.T) {
 	git(t, f.root, "merge", "-q", "--no-ff", "-m", "land b", f.bBranch)
 	landed := git(t, f.root, "rev-parse", "HEAD")
 	git(t, f.root, "push", "-q", "origin", "main")
-	if err := f.o.Store.SetTaskStatus(ctx, "g2/b", store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, f.o.Store, "g2/b", store.TaskLanded)
 
 	res := f.pass(t)
 	if len(res.Rebased) != 1 || res.Rebased[0].Onto != "origin/main" || res.Rebased[0].OntoSHA != landed || len(res.Blocked) != 0 {

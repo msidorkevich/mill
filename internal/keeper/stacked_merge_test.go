@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/syncer"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -42,9 +43,7 @@ func ksmSetup(t *testing.T) *ksmEnv {
 		"verdict": map[string]any{"verdict": "pass", "summary": "fine", "findings": []any{}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.o.Store.SetTaskStatus(ctx, ksmChild, store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, e.o.Store, ksmChild, store.TaskVerified)
 	e.o.Now = func() time.Time { return time.Unix(0, 0) }
 	e.o.GateSlotPoll = time.Millisecond
 	e.o.Cfg.CleanOnLand = "off"
@@ -113,10 +112,7 @@ func ksmRead(t *testing.T, path string) string {
 // the parent was marked landed (as sync does) and the remote fetched.
 func (e *ksmEnv) ksmKeeper(t *testing.T) (*keeper, *Result) {
 	t.Helper()
-	ctx := context.Background()
-	if err := e.o.Store.SetTaskStatus(ctx, taskID, store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, e.o.Store, taskID, store.TaskLanded)
 	git(t, e.root, "fetch", "-q", "--prune", "origin")
 	o := e.o
 	o.Claimer = store.NewClaimer("keep")

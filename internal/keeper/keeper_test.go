@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -127,9 +128,7 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 		"verdict": map[string]any{"verdict": "pass", "summary": "fine", "findings": []any{}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, taskID, store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, taskID, store.TaskVerified)
 
 	cfg := config.Default()
 	cfg.CheckCmd = checkCmd

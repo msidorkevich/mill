@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -199,9 +200,7 @@ func pipelinedRestackKeep(t *testing.T, maxGates int, script runner.Script) *pip
 			"verdict": map[string]any{"verdict": "pass", "summary": "fine", "findings": []any{}}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTaskStatus(ctx, tid, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, tid, store.TaskVerified)
 		from, fromBranch = head, name
 	}
 

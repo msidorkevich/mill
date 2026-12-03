@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -146,9 +147,7 @@ func pipelinedRestackStack(t *testing.T, maxGates int) (Options, *pipelinedResta
 		if err := o.Store.SaveBranch(ctx, br); err != nil {
 			t.Fatal(err)
 		}
-		if err := o.Store.SetTaskStatus(ctx, br.TaskID, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, o.Store, br.TaskID, store.TaskVerified)
 	}
 	h := &pipelinedRestackHost{inner: host.NewExec(), hold: map[string]func(context.Context){}, fail: map[string]bool{}}
 	o.Host = h
@@ -243,9 +242,7 @@ func TestPipelinedRestackParentGateFailureKeepsChildUnpublished(t *testing.T) {
 	if err := o.Store.SaveBranch(ctx, br); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.Store.SetTaskStatus(ctx, "g1/t2", store.TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, o.Store, "g1/t2", store.TaskPublished)
 	out := &bytes.Buffer{}
 	o.Out = out
 	res, err := Sync(ctx, o)
