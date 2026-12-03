@@ -33,7 +33,7 @@ var complexityRank = map[string]int{"low": 0, "medium": 1, "high": 2}
 
 // ModelStats groups the tasks that have at least one implementer attempt by size,
 // complexity and first-attempt model, ordered by size, complexity (low, medium, high) and
-// model. Sizes follow taskspec.Sizes (S, M). It changes nothing.
+// model. Sizes follow taskspec.Sizes (S, M). Dropped tasks are left out. It changes nothing.
 func (s *Store) ModelStats(ctx context.Context) ([]ModelStat, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.size, t.complexity, t.status,
 		COALESCE((SELECT a.model FROM attempts a WHERE a.task_id = t.id AND a.role = ?
@@ -61,6 +61,9 @@ func (s *Store) ModelStats(ctx context.Context) ([]ModelStat, error) {
 		var cost float64
 		if err := rows.Scan(&size, &complexity, &status, &model, &attempts, &firstN, &cost); err != nil {
 			return nil, fmt.Errorf("read model stats: %w", err)
+		}
+		if status == TaskDropped {
+			continue // abandoned: counts as neither a pass nor a failure
 		}
 		if complexity == "" {
 			complexity = "medium" // as GetTask reads tasks created before complexity was stored
@@ -132,7 +135,7 @@ func (s *Store) ModelStats(ctx context.Context) ([]ModelStat, error) {
 }
 
 // GroupTaskCosts returns the total cost (all attempts, retries included) of each finished
-// task (verified, published, landed, failed or blocked) with at least one implementer attempt
+// task (verified, published, landed, failed or blocked; dropped tasks are left out) with at least one implementer attempt
 // in the (size, complexity, model) group, grouped as ModelStats groups them: model is the
 // model of the task's first implementer attempt ("-" when unrecorded) and a task without a
 // stored complexity counts as medium. Costs are in ascending order. It changes nothing.

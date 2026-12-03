@@ -37,7 +37,7 @@ func (s *Store) ScheduleCandidates(ctx context.Context) (Schedule, error) {
 		if g.Status == GoalDone {
 			unfinished := false
 			for _, t := range tasks {
-				if !Done(t.Status) {
+				if !Done(t.Status) && t.Status != TaskDropped {
 					unfinished = true
 					break
 				}
