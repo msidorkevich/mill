@@ -92,7 +92,7 @@ mill task list                                      # current work first, then b
 mill task run --file ../add-reverse.json --retry    # after editing the spec or raising a budget
 mill task edit <id> [--file spec.json]              # change a pending, blocked or failed task's spec
 mill task rebase <id>                                # move a pending, blocked or failed task's own commits onto its base's current tip (after a fetch of origin/<base>)
-mill task drop <id> -m "<why>"                       # drop a blocked task, or a pending one that never ran, and remove its worktree and branch; `mill sync` then lands its goal without it
+mill task drop <id> -m "<why>"                       # drop a blocked task, or a pending one that never ran, and remove its worktree and branch (see Dropping a task below)
 ```
 
 `mill task list` by default shows running and claimed tasks first, then blocked and failed tasks,
@@ -131,6 +131,44 @@ running and verified tasks, tasks without a branch, a worktree with uncommitted 
 dependencies that are not verified, published or landed. On a conflict it aborts, leaves the
 branch unchanged, lists the conflicting files and exits 1. A branch that already contains the new
 tip (or every dependency) is reported as up to date and left alone.
+
+**Dropping a task.** `mill task drop <id> -m "<why>"` gives up a task for good. `-m` is required
+and says why; without it the command is a usage error (exit 2). It accepts two kinds of task:
+
+- a **blocked** task (`mill task show` gives the reason), including one you rejected with
+  `mill review reject`;
+- a **pending** task that never ran an attempt.
+
+It refuses the others and names the next step. A pending task that has run an attempt may be
+queued to run again: wait until it is blocked, then drop it. A running task: stop it first. A
+verified or published task: request changes on it or merge it instead. A failed task: retry it,
+and drop it if it ends blocked. A landed task has nothing to drop, and a dropped task is already
+dropped. A task with a dependent that is neither landed nor dropped is refused, and the message
+names those dependents: drop or land them first, so drop the end of a chain before its start.
+
+A dropped task's worktree is removed and its local branch deleted, and mill prints each removal
+(`removed worktree <path>`, `deleted branch <name>`). A task that never ran has neither, and mill
+prints `<id> never ran: no worktree or branch to remove`. The task's status becomes `dropped` and
+the reason is kept. If removing the worktree or deleting the branch fails after the task is dropped,
+mill prints the command that finishes the step (for example `git -C <root> worktree remove --force
+<path>` or `git -C <root> branch -D <name>`) and exits 1; the task stays dropped.
+
+`dropped` counts as finished (its mark in `mill goal graph` is `–`, see below): a dependent of a dropped task
+no longer waits on its work, and `mill goal list` counts it among the finished tasks. `mill sync`
+marks a goal landed when every one of its tasks is landed or dropped, so dropping the last
+unfinished task lets `mill sync` land the goal.
+After a drop of a goal task, mill prints `Next: mill sync`.
+
+Example: goal `g38` had a rejected task, `g38/tests-write-executables-safely`, that the new goal
+`g43` replaces. The rejected task stays blocked and, while it is not finished, the goal cannot
+land. Drop it with the reason, check the goal, then sync:
+
+```sh
+mill review reject g38/tests-write-executables-safely -m "replaced by g43"   # block the rejected task (if it is not already)
+mill task drop g38/tests-write-executables-safely -m "replaced by g43"      # remove its worktree and branch; it is dropped
+mill goal show g38                                                           # the dropped task counts as finished in TASKS
+mill sync                                                                    # every task is landed or dropped: g38 is marked landed
+```
 
 A verified task is a branch `mill/t/<id>` in a worktree outside your checkout; mill prints the
 command to review its diff. mill pushes only `review/<task>` branches, on `mill review approve`, and never touches `main`.
@@ -220,6 +258,13 @@ mill clean                      # remove worktrees and local branches of landed 
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
 ```
 
+**Discarding a draft.** `mill plan discard <goal>` deletes a draft goal you no longer want. It
+accepts only a draft goal with no tasks; it prints `discarded draft goal <goal>`. A goal that has
+been approved (`mill plan approve` creates its tasks) or that has tasks is refused: the message says
+to drop its unfinished tasks instead, and to see its tasks with `mill goal show <goal>`. An unknown
+goal fails and lists the existing goals with `mill goal list`. The goal's earlier events stay in the
+event log.
+
 `mill watch` also lists tasks that a mill command holds a claim on without running them (for
 example `mill review approve` while it gates, or `mill task edit`), one line each: the task, the
 command and pid holding it, what it says it is doing (`-` when it says nothing) and how long it
@@ -254,8 +299,9 @@ duration. `--json` carries it as `longest_chain` (`ids`, `estimate_ms`, `null` w
 
 `mill goal graph g1` draws one row per task in dependency order, with ASCII lines from each
 task to its dependencies, the status mark (landed ✓, published ↑, verified ●, running ▶,
-pending ○, blocked/failed ✗), the task id, its status and its direct dependencies after `←`, then
-the counts by status. Unrelated tasks never share a lane on consecutive rows (a blank line
+pending ○, blocked/failed ✗, dropped –), the task id, its status and its direct dependencies after
+`←`, then the counts by status. The statuses are `pending`, `running`, `verified`, `published`,
+`landed`, `blocked`, `failed` and `dropped`; a dropped task is one `mill task drop` gave up for good. Unrelated tasks never share a lane on consecutive rows (a blank line
 separates them):
 
 ```
@@ -1337,6 +1383,34 @@ covers only the failing commands: for a Go test command it runs just the tests t
 the failure is not a clash: mill records a `combined-flaky` event that names the commands and tests
 that failed once, reports them, and does not hold the branches back. If the re-run still fails, or
 cannot decide, the failure counts as before.
+
+**Combined check: how a failure is reported.** The branches are merged in order, and each branch
+is probed with the ready branches it stacks on (its dependencies that are also ready, directly or
+through other tasks), so a stacked branch is never judged without its ready parents. A red probe
+does not steer the search when its re-run passes (`green on re-run`) or when every failing test it
+reports also fails on the base alone (`fails on base too`); it counts as green. The base is probed
+once, at the first red probe, and is listed as `[base]`. If the base itself is red and its failing
+tests are unknown, the check fails with `mill keep: bisect: the base with no branches is red and its
+failing tests are unknown; fix the base or report its failing tests`.
+
+A red check prints `Combined check: failed.`, then `culprit: <task>` and one verdict line:
+
+- `red on top of its dependencies with the base`: the culprit is red alone on top of its ready
+  dependencies, and those dependencies are green without it.
+- `partner: <task>`: the culprit is red only together with that one partner (each with its
+  dependencies), and that set is green without the culprit. mill records a `combined-conflict` event
+  and writes the pair into both tasks' reasons; neither task is blocked.
+- `red only together with several of <tasks>, never with one alone`: the culprit is red only with
+  a set of earlier branches, and none of them is red with it alone.
+
+Then one line per probe, in the order they ran: `probe <n> [<tasks>]: red` or `green`, with
+`(green on re-run)` or `(fails on base too)` when the probe did not count as red, and `[base]` for
+the base alone. `failed: <what failed>` names the commands and tests of the probe that decided. When a
+result is reused because nothing changed since the last check, the first line carries the note
+`(cached: nothing changed since the last check)`, on a failed check as well as on a passed one:
+`Combined check: failed (cached: nothing changed since the last check).` is followed by the same
+culprit, verdict and probe lines, and `Combined check: passed (<n> branches merged: <branches>)
+(cached: nothing changed since the last check).` stands alone.
 
 Flags:
 
