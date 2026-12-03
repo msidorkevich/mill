@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -73,9 +74,7 @@ func fixture(t *testing.T, ids ...string) (Options, string) {
 		if err := s.SaveBranch(ctx, br); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTaskStatus(ctx, id, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, store.TaskVerified)
 	}
 	cfg := config.Default()
 	cfg.CheckCmd = "true"
@@ -196,9 +195,7 @@ func stackedGoal(t *testing.T, reportRedGate bool) Options {
 		if err := o.Store.SaveBranch(ctx, br); err != nil {
 			t.Fatal(err)
 		}
-		if err := o.Store.SetTaskStatus(ctx, br.TaskID, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, o.Store, br.TaskID, store.TaskVerified)
 	}
 	o.Cfg.CheckCmd = "test ! -f a2.txt" // red once b sits on a's new head
 	o.ReportRedGate = reportRedGate
@@ -350,9 +347,7 @@ func revertingGoal(t *testing.T, revert bool) (Options, string) {
 		if err := o.Store.SaveBranch(ctx, br); err != nil {
 			t.Fatal(err)
 		}
-		if err := o.Store.SetTaskStatus(ctx, br.TaskID, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, o.Store, br.TaskID, store.TaskVerified)
 	}
 	return o, aNew
 }
@@ -510,9 +505,7 @@ func stackedForClean(t *testing.T, childStatus string) (Options, string, string)
 	o.Cfg.CheckCmd = "true"
 	o.Cfg.CleanOnLand = "all"
 	bare := git(t, o.Paths.Root, "remote", "get-url", "origin")
-	if err := o.Store.SetTaskStatus(context.Background(), "g1/b", childStatus, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, o.Store, "g1/b", childStatus)
 	aWT, err := o.Store.GetBranch(context.Background(), "g1/a")
 	if err != nil {
 		t.Fatal(err)
@@ -559,9 +552,7 @@ func TestSyncCleansLandedParentOnLaterSyncOnceChildIsRestacked(t *testing.T) {
 	if _, err := Sync(ctx, o); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.Store.SetTaskStatus(ctx, "g1/b", store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, o.Store, "g1/b", store.TaskVerified)
 
 	res, err := Sync(ctx, o)
 	if err != nil {
@@ -592,9 +583,7 @@ func TestSyncCleansKeptLandedParentOnceChildLandsToo(t *testing.T) {
 	if !gitx.BranchExists(ctx, o.Paths.Root, "mill/g1/a") {
 		t.Fatal("parent branch should be kept while the child runs")
 	}
-	if err := o.Store.SetTaskStatus(ctx, "g1/b", store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, o.Store, "g1/b", store.TaskLanded)
 
 	res, err := Sync(ctx, o)
 	if err != nil {

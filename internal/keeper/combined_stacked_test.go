@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -91,9 +92,7 @@ func cstSetup(t *testing.T, checkCmd string, tasks []cstTask) *combinedEnv {
 			HeadSHA: head, GateSHA: head, Worktree: wt}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTaskStatus(ctx, id, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, store.TaskVerified)
 		e.ids = append(e.ids, id)
 	}
 	cfg := config.Default()

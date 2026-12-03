@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -27,9 +28,7 @@ func lbFixture(t *testing.T, published []string, ids ...string) (Options, string
 		if err := o.Store.SaveBranch(ctx, br); err != nil {
 			t.Fatal(err)
 		}
-		if err := o.Store.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, o.Store, id, store.TaskPublished)
 	}
 	var out bytes.Buffer
 	o.Out = &out

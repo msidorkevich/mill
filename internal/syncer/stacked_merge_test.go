@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -59,9 +60,7 @@ func smSetup(t *testing.T) *smEnv {
 		if err := o.Store.SaveBranch(ctx, br); err != nil {
 			t.Fatal(err)
 		}
-		if err := o.Store.SetTaskStatus(ctx, id, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, o.Store, id, store.TaskVerified)
 		if _, err := o.Store.AppendEvent(ctx, "task-verdict", g.ID, id, map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
 			t.Fatal(err)
 		}
@@ -339,9 +338,7 @@ func TestSyncMergedIntoLandedParentIgnoresMissingRemoteRef(t *testing.T) {
 	p, c := e.ids["p"], e.ids["c"]
 	e.smPublish(t, "p")
 	e.smPublish(t, "c")
-	if err := e.o.Store.SetTaskStatus(ctx, p, store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, e.o.Store, p, store.TaskLanded)
 	tk, _ := e.o.Store.GetTask(ctx, c)
 	br, _ := e.o.Store.GetBranch(ctx, c)
 	// Merge c's review into review/p, but the local repo has not fetched review/p at all.

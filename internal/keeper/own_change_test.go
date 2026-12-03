@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -67,9 +68,7 @@ func stackedOnPublished(t *testing.T) *env {
 		"verdict": map[string]any{"verdict": "pass", "summary": "fine", "findings": []any{}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, childID, store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, childID, store.TaskVerified)
 	if err := s.ApproveTask(ctx, childID, 1); err != nil {
 		t.Fatal(err)
 	}

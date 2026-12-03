@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 const ciFixInterval = 2 * time.Minute
@@ -239,9 +240,7 @@ func TestCIFixAttemptCapBlocksWithCIReasonAndSameFailureIsNotFixedTwice(t *testi
 
 	// Put back as published at the same head: the same failure record is not acted on again,
 	// even when the hook is queried again and reports it unchanged.
-	if err := e.o.Store.SetTaskStatus(context.Background(), taskID, store.TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, e.o.Store, taskID, store.TaskPublished)
 	git(t, e.wt, "reset", "-q", "--hard", e.head)
 	git(t, e.wt, "clean", "-fdq")
 	e.now = e.now.Add(ciFixInterval)

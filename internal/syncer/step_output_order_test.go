@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // stepOutWriter is a buffer safe for concurrent writes, so that steps writing straight to
@@ -38,9 +39,7 @@ func stepOutStack(t *testing.T) (Options, *pipelinedRestackHost, map[string]stri
 	t.Helper()
 	o, h, wts := pipelinedRestackStack(t, 2)
 	ctx := context.Background()
-	if err := o.Store.SetTaskStatus(ctx, "g1/t3", store.TaskPending, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, o.Store, "g1/t3", store.TaskPending)
 	for _, id := range []string{"g1/p", "g1/t1", "g1/t2"} {
 		if _, err := o.Store.AppendEvent(ctx, "task-verdict", "g1", id, map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
 			t.Fatal(err)

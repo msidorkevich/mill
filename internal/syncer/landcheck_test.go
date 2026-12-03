@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // landCheckPublished is a fixture whose task "t" is published: its branch is pushed to the
@@ -28,9 +29,7 @@ func landCheckPublished(t *testing.T) (Options, string, store.Branch) {
 	if err := o.Store.SaveBranch(ctx, br); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.Store.SetTaskStatus(ctx, "t", store.TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, o.Store, "t", store.TaskPublished)
 	return o, bare, br
 }
 
@@ -125,9 +124,7 @@ func TestLandCheckLeavesUnmergedTaskUnchanged(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			o, _, _ := landCheckPublished(t)
-			if err := o.Store.SetTaskStatus(ctx, "t", status, "", ""); err != nil {
-				t.Fatal(err)
-			}
+			storetest.SetStatus(t, o.Store, "t", status)
 			var out bytes.Buffer
 			o.Out = &out
 			tk, evs := landCheckState(t, o)
