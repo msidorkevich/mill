@@ -315,6 +315,21 @@ separates them):
 4 tasks: 1 landed, 1 verified, 1 running, 1 pending
 ```
 
+A task moves between statuses only along the allowed transitions below. Writing a task's current
+status again is always allowed. Any other change is refused with an error that names the task and
+both statuses, and the task is left unchanged. `*` marks a transition that only tests use.
+
+| From | Allowed to |
+|------|------------|
+| `pending` | `running`, `blocked`, `dropped`, `verified`*, `published`*, `landed`*, `failed`* |
+| `running` | `pending`, `verified`, `failed`, `blocked`, `landed`* |
+| `verified` | `running`, `published`, `landed`, `blocked`, `pending`, `failed`* |
+| `published` | `running`, `verified`, `landed`, `blocked`, `pending` |
+| `blocked` | `pending`, `running`, `verified`, `published`, `failed`, `dropped`, `landed` |
+| `failed` | `pending`, `running`, `blocked` |
+| `landed` | `verified`*, `pending`* |
+| `dropped` | none |
+
 `mill goal graph g1 --mermaid` prints the same graph as a Mermaid flowchart, one node per task
 coloured by status, which GitHub renders when pasted into a ` ```mermaid ` block:
 
