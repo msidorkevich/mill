@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -419,6 +420,8 @@ type Attempt struct {
 	AgentMS *int64 `json:"agent_ms"`
 	// Marker is the value SetAttemptMarker recorded for the run; '' when none was.
 	Marker string `json:"-"`
+	// Origin is what started the attempt: one of the Origin constants.
+	Origin string `json:"origin"`
 }
 
 // Duration is how long the attempt took: the agent-reported duration when known, else the
@@ -439,7 +442,27 @@ const (
 	AttemptAbandoned = "abandoned"
 )
 
-// StartAttempt records the start of an agent run and returns its id.
+// Attempt origins: what started an attempt. OriginRun is the pipeline (mill run); the
+// keep- origins are the keeper's CI fix, review fix and conflict resolution; OriginResolve is
+// a conflict resolution outside the keeper.
+const (
+	OriginRun         = "run"
+	OriginKeepCIFix   = "keep-ci-fix"
+	OriginKeepFix     = "keep-fix"
+	OriginKeepResolve = "keep-resolve"
+	OriginResolve     = "resolve"
+)
+
+// attemptOrigins lists the valid attempt origins in the order errors name them.
+var attemptOrigins = []string{OriginRun, OriginKeepCIFix, OriginKeepFix, OriginKeepResolve, OriginResolve}
+
+// StartAttempt records the start of an agent run by the pipeline (OriginRun); see
+// StartAttemptOrigin.
+func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role string) (int64, error) {
+	return s.StartAttemptOrigin(ctx, taskID, n, role, OriginRun)
+}
+
+// StartAttemptOrigin records the start of an agent run with what started it and returns its id.
 // When the task already has a row for attempt n and role whose run never finished (running,
 // abandoned, rate_limited, auth, cancelled or transient), it reuses that row: the earlier run
 // is recorded as an attempt-run-abandoned event, its usage stays counted in the row (as prior
@@ -447,7 +470,13 @@ const (
 // already finished with any other status is refused.
 // An implementer or fixer run gives the task new code, so it clears the task's approval in
 // the same transaction; other roles (verifier, resolver) keep it.
-func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role string) (int64, error) {
+// The origin is stored on a new row and replaces the origin of a reused one; an empty or
+// unknown origin is refused.
+func (s *Store) StartAttemptOrigin(ctx context.Context, taskID string, n int, role, origin string) (int64, error) {
+	if !slices.Contains(attemptOrigins, origin) {
+		return 0, fmt.Errorf("start attempt %s #%d %s: unknown origin %q; use one of %s",
+			taskID, n, role, origin, strings.Join(attemptOrigins, ", "))
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
@@ -463,9 +492,14 @@ func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role str
 		taskID, n, role).Scan(&id, &status)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO attempts (task_id, n, role, status, started_at) VALUES (?, ?, ?, ?, ?)`,
-			taskID, n, role, AttemptRunning, s.ts())
+		// OriginRun is the column default, so the insert leaves origin out for it.
+		q := `INSERT INTO attempts (task_id, n, role, status, started_at) VALUES (?, ?, ?, ?, ?)`
+		args := []any{taskID, n, role, AttemptRunning, s.ts()}
+		if origin != OriginRun {
+			q = `INSERT INTO attempts (task_id, n, role, status, started_at, origin) VALUES (?, ?, ?, ?, ?, ?)`
+			args = append(args, origin)
+		}
+		res, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
 			return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
 		}
@@ -504,8 +538,8 @@ func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role str
 			agent_ms = NULL, pid = 0, command = '', marker = '', output_path = '', log_path = '',
 			prior_input_tokens = input_tokens, prior_output_tokens = output_tokens,
 			prior_cache_write_tokens = cache_write_tokens, prior_cache_read_tokens = cache_read_tokens,
-			prior_cost_usd = cost_usd, prior_cost_estimated = cost_estimated WHERE id = ?`,
-			AttemptRunning, s.ts(), id); err != nil {
+			prior_cost_usd = cost_usd, prior_cost_estimated = cost_estimated, origin = ? WHERE id = ?`,
+			AttemptRunning, s.ts(), origin, id); err != nil {
 			return 0, fmt.Errorf("start attempt %s #%d %s: reset row %d: %w", taskID, n, role, id, err)
 		}
 		// The earlier run's process groups do not belong to the new run.
@@ -715,7 +749,7 @@ func (s *Store) Attempts(ctx context.Context, taskID string) ([]Attempt, error) 
 func (s *Store) queryAttempts(ctx context.Context, where string, arg any) ([]Attempt, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, n, role, status, started_at, ended_at,
 		input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, output_path, log_path,
-		pid, command, cost_estimated, model, model_reason, agent_ms, marker FROM attempts `+where+` ORDER BY id`, arg)
+		pid, command, cost_estimated, model, model_reason, agent_ms, marker, origin FROM attempts `+where+` ORDER BY id`, arg)
 	if err != nil {
 		return nil, err
 	}
@@ -729,7 +763,7 @@ func (s *Store) queryAttempts(ctx context.Context, where string, arg any) ([]Att
 		if err := rows.Scan(&a.ID, &a.TaskID, &a.N, &a.Role, &a.Status, &started, &ended,
 			&a.Usage.InputTokens, &a.Usage.OutputTokens, &a.Usage.CacheWriteTokens, &a.Usage.CacheReadTokens,
 			&a.Usage.CostUSD, &a.OutputPath, &a.LogPath, &a.PID, &a.Command, &a.CostEstimated,
-			&a.Model, &a.ModelReason, &agentMS, &a.Marker); err != nil {
+			&a.Model, &a.ModelReason, &agentMS, &a.Marker, &a.Origin); err != nil {
 			return nil, err
 		}
 		if agentMS.Valid {
