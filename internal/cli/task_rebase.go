@@ -415,7 +415,12 @@ func checkMoveWorktree(ctx context.Context, br store.Branch) error {
 // back the status it had (verified or published), as a sync does after a restack: the gate
 // re-runs and a published task is re-published. The caller holds the task's claim.
 func restoreAfterRebase(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, onto string) int {
-	res, err := syncer.Restore(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Out: env.Stdout, Home: env.Home}, t.ID, onto)
+	h, err := selectGateHost(env, paths, cfg)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill task rebase: %s was rebased but its status %s could not be restored: %v; fix the host config ([host] in the project config), then run `mill task rebase %s` again\n", t.ID, t.RestackBlockedFrom, err, t.ID)
+		return ExitError
+	}
+	res, err := syncer.Restore(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: env.Stdout, Home: env.Home}, t.ID, onto)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill task rebase: %s was rebased but restoring its status %s failed: %v; run `mill task rebase %s` again\n", t.ID, t.RestackBlockedFrom, err, t.ID)
 		return ExitError
