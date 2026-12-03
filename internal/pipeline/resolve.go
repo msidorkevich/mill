@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // AgentOutcome is how one resolver run ended. Exactly one of Stop, Reason or a usable
@@ -34,6 +35,11 @@ type AgentOutcome struct {
 // next attempt. It does not touch git: the caller stages the files and continues. A returned
 // error means mill itself failed; a failed run is reported in the outcome.
 func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.ResolverInput, dir string) (AgentOutcome, error) {
+	// A resolver started by the pipeline itself records OriginResolve; an origin the caller
+	// set (the keeper's) is kept.
+	if _, ok := attemptOrigin(ctx); !ok {
+		ctx = WithAttemptOrigin(ctx, store.OriginResolve)
+	}
 	t, err := p.Store.GetTask(ctx, taskID)
 	if err != nil {
 		return AgentOutcome{}, err
