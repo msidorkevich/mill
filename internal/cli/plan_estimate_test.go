@@ -10,6 +10,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -40,9 +41,7 @@ func planEstimateSeed(t *testing.T, root string, costs ...float64) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.SetTaskStatus(ctx, id, store.TaskLanded, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, store.TaskLanded)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -54,9 +55,7 @@ func statsModelsSeed(t *testing.T, root string) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.SetTaskStatus(ctx, id, status, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, status)
 	}
 	add("a", "S", "low", store.TaskVerified, att{"sonnet", 1})
 	add("b", "S", "low", store.TaskLanded, att{"sonnet", 2}, att{"opus", 3})
