@@ -100,7 +100,7 @@ func (p *phased) next(t *testing.T) string {
 	select {
 	case ev := <-p.events:
 		return ev
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("timed out waiting for a task to enter a phase")
 		return ""
 	}
