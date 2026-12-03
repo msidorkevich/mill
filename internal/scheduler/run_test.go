@@ -10,6 +10,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -432,6 +433,7 @@ func TestRetryBlockedAcrossGoalsRequeuesEveryGoal(t *testing.T) {
 	if err := s.SetTaskStatus(ctx, store.TaskID(g1, "a"), store.TaskBlocked, "", "gate failed"); err != nil {
 		t.Fatal(err)
 	}
+	storetest.SetStatus(t, s, store.TaskID(g2, "b"), store.TaskFailed)
 	if err := s.SetTaskStatus(ctx, store.TaskID(g2, "b"), store.TaskFailed, "", "mill error"); err != nil {
 		t.Fatal(err)
 	}
