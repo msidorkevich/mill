@@ -380,11 +380,8 @@ func (s *Store) ResetGoalTasks(ctx context.Context, goalID string, statuses []st
 		return nil, err
 	}
 	rows.Close()
-	now := s.ts()
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE tasks SET status = ?, phase = '', reason = ?, updated_at = ? WHERE id = ?`,
-			TaskPending, reason, now, id); err != nil {
+		if _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
 			return nil, fmt.Errorf("reset task %s: %w", id, err)
 		}
 		if err := s.appendEventTx(ctx, tx, "task-status", goalID, id,

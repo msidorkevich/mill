@@ -182,14 +182,8 @@ func (s *Store) BlockRestack(ctx context.Context, id, from, reason string) error
 		return fmt.Errorf("block task %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE tasks SET status = ?, phase = '', reason = ?, updated_at = ? WHERE id = ?`,
-		TaskBlocked, reason, s.ts(), id)
-	if err != nil {
+	if _, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{}); err != nil {
 		return fmt.Errorf("block task %s: %w", id, err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
 	if err := s.appendEventTx(ctx, tx, "task-status", "", id,
 		map[string]string{"status": TaskBlocked, "phase": "", "reason": reason, "restack_from": from}); err != nil {
@@ -209,23 +203,13 @@ func (s *Store) SetTaskStatus(ctx context.Context, id, status, phase, reason str
 		return fmt.Errorf("set status of task %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ? WHERE id = ?`,
-		status, phase, reason, s.ts(), id)
-	if err != nil {
+	if _, err := s.setTaskStatusTx(ctx, tx, id, status, phase, reason,
+		statusOpts{clearApprovalOnPending: true, approvalReason: "task set pending: " + reason}); err != nil {
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
 	if err := s.appendEventTx(ctx, tx, "task-status", "", id,
 		map[string]string{"status": status, "phase": phase, "reason": reason}); err != nil {
 		return err
-	}
-	if status == TaskPending {
-		if err := s.clearApprovalTx(ctx, tx, "", id, "task set pending: "+reason); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
@@ -956,9 +940,7 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 
 	now := s.ts()
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE tasks SET status = ?, phase = '', reason = ?, updated_at = ? WHERE id = ?`,
-			TaskPending, reason, now, id); err != nil {
+		if _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
 			return 0, 0, fmt.Errorf("recover task %s: %w", id, err)
 		}
 		payload, _ := json.Marshal(map[string]string{"status": TaskPending, "reason": reason})
