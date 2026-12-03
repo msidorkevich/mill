@@ -84,7 +84,7 @@ func TestCombinedFailureThatPassesOnRerunIsFlakyNotBisected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Combined: %v\nlog:\n%s", err, e.out)
 	}
-	if !res.Ran || !res.Passed || res.Culprit != "" || res.Partner != "" || res.Probes != 1 {
+	if !res.Ran || !res.Passed || res.Culprit != "" || res.Partner != "" || len(res.Probes) != 1 {
 		t.Fatalf("result = %+v, want green after one probe\nlog:\n%s", res, e.out)
 	}
 	args := flakyArgs(t, argsFile)
@@ -128,15 +128,16 @@ func TestCombinedRepeatingFailureIsBisectedToThePair(t *testing.T) {
 	if evs := flakyEvents(t, e); len(evs) != 0 {
 		t.Fatalf("combined-flaky events = %v, want none", evs)
 	}
-	// Probes: [a b] red, [a] green, [b] green, [a b] red; each red probe re-ran its test once.
+	// Probes: [a b] red, the base green, [a] green, [b] green, [a b] red; each red probe re-ran
+	// its test once.
 	var reruns int
 	for _, a := range flakyArgs(t, argsFile) {
 		if a == "test -run ^(TestClash)$ ./..." {
 			reruns++
 		}
 	}
-	if res.Probes != 4 || reruns != 2 {
-		t.Fatalf("probes = %d, re-runs = %d, want 4 and 2\nlog:\n%s", res.Probes, reruns, e.out)
+	if len(res.Probes) != 5 || reruns != 2 {
+		t.Fatalf("probes = %d, re-runs = %d, want 5 and 2\nlog:\n%s", len(res.Probes), reruns, e.out)
 	}
 }
 

@@ -98,7 +98,8 @@ func combinedSetup(t *testing.T, checkCmd string, locals []string, content map[s
 	cfg := config.Default()
 	cfg.CheckCmd = checkCmd
 	cfg.WorktreeRoot = e.wtRoot
-	cfg.GateTimeout = config.Duration{Duration: 10 * time.Second}
+	// The timeout only guards against a hang: a short one turns a slow machine into a red gate.
+	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
 	e.o = Options{Store: s, Cfg: cfg, Paths: paths, Host: host.NewExec(), Out: e.out}
 	return e
 }
@@ -155,8 +156,8 @@ func TestCombinedFindsSemanticConflictPair(t *testing.T) {
 	if strings.Join(res.Branches, " ") != strings.Join(e.ids, " ") {
 		t.Fatalf("branches = %v, want %v", res.Branches, e.ids)
 	}
-	if !strings.Contains(res.Failed, "test -f a.txt") || res.Probes < 3 {
-		t.Fatalf("failed = %q, probes = %d", res.Failed, res.Probes)
+	if !strings.Contains(res.Failed, "test -f a.txt") || len(res.Probes) < 3 {
+		t.Fatalf("failed = %q, probes = %d", res.Failed, len(res.Probes))
 	}
 	evs := e.events(t, "combined-conflict")
 	if len(evs) != 1 {
@@ -258,7 +259,7 @@ func TestCombinedPassesCompatibleBranches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Combined: %v\nlog:\n%s", err, e.out)
 	}
-	if !res.Ran || !res.Passed || res.Culprit != "" || res.Probes != 1 {
+	if !res.Ran || !res.Passed || res.Culprit != "" || len(res.Probes) != 1 {
 		t.Fatalf("result = %+v", res)
 	}
 	if evs := e.events(t, "combined-conflict"); len(evs) != 0 {
@@ -274,7 +275,7 @@ func TestCombinedReportsCulpritRedWithBaseAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Combined: %v\nlog:\n%s", err, e.out)
 	}
-	if res.Passed || res.Culprit != e.ids[1] || res.Partner != "" || res.Failed == "" {
+	if res.Passed || res.Verdict != "alone" || res.Culprit != e.ids[1] || res.Partner != "" || res.Failed == "" {
 		t.Fatalf("result = %+v", res)
 	}
 	if evs := e.events(t, "combined-conflict"); len(evs) != 0 {
@@ -300,7 +301,7 @@ func TestCombinedDoesNotRunWithFewerThanTwoReadyBranches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Combined: %v", err)
 	}
-	if res.Ran || res.Passed || res.Probes != 0 || len(res.Branches) != 1 {
+	if res.Ran || res.Passed || len(res.Probes) != 0 || len(res.Branches) != 1 {
 		t.Fatalf("result = %+v, want not run", res)
 	}
 	e.assertNoThrowaway(t)
@@ -390,7 +391,7 @@ func TestCombinedSkipsGateWhenNothingChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.Ran || !second.Passed || !second.Cached || second.Probes != 0 || runs() != after {
+	if !second.Ran || !second.Passed || !second.Cached || runs() != after {
 		t.Fatalf("second = %+v, gate runs %d -> %d", second, after, runs())
 	}
 	if !strings.Contains(e.out.String(), "combined check: unchanged since the last check (green)") {

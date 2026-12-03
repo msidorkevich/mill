@@ -101,7 +101,7 @@ func TestGateSlotCombinedCheckReleasesSlotAfterRedProbes(t *testing.T) {
 	// No pipeline: the slot comes from the store with max_parallel_gates from the config.
 	e := combinedSetup(t, "test ! -f b.txt", []string{"a", "b"}, nil)
 	res, err := Combined(context.Background(), e.o)
-	if err != nil || res.Passed || res.Culprit == "" || res.Probes < 2 {
+	if err != nil || res.Passed || res.Culprit == "" || len(res.Probes) < 2 {
 		t.Fatalf("Combined = %+v, %v\n%s", res, err, e.out)
 	}
 	gateSlotPipelineHold(t, e.o.Store)()
