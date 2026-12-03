@@ -243,3 +243,30 @@ func TestDetailLogTailsLatestAttemptActions(t *testing.T) {
 		t.Errorf("second l did not hide the log:\n%s", v)
 	}
 }
+
+func TestDetailShowsDroppedStatusAndReason(t *testing.T) {
+	t.Parallel()
+	m, f := newModel(t, seedReview(t))
+	sp := spec("z", "")
+	sp.ID = "g1/z"
+	show, err := json.Marshal(map[string]any{
+		"schema":   "mill/task@1",
+		"task":     store.Task{Spec: sp, Status: store.TaskDropped, Reason: "superseded by g2", CreatedAt: clock, UpdatedAt: clock},
+		"attempts": []store.Attempt{},
+		"usage":    budget.Usage{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Script(FakeResult{Stdout: string(show)}, "task", "show", "g1/z", "--json")
+	f.Script(FakeResult{Stdout: reviewShowJSON(t, "g1/z")}, "review", "show", "g1/z", "--json")
+	f.Script(FakeResult{Stdout: ""}, "review", "show", "g1/z", "--diff")
+	toReview(m)
+	drain(m, press(m, "enter"))
+	v := screen(m)
+	for _, want := range []string{"g1/z  dropped", "– dropped: superseded by g2 (it never runs again)"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+}
