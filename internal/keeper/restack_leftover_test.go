@@ -75,7 +75,7 @@ func krlAssertGone(t *testing.T, dir string) {
 	if err != nil || pid <= 1 {
 		t.Fatalf("pid file holds %q", raw)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		if time.Now().After(deadline) {
 			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {

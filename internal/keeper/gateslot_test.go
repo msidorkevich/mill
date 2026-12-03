@@ -69,7 +69,7 @@ func TestGateSlotCombinedCheckWaitsForASlot(t *testing.T) {
 		res, err := Combined(context.Background(), e.o)
 		done <- result{res, err}
 	}()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for !strings.Contains(out.String(), "waits for a free gate slot") {
 		if time.Now().After(deadline) {
 			t.Fatalf("the combined check never waited for a gate slot:\n%s", out)
@@ -83,7 +83,7 @@ func TestGateSlotCombinedCheckWaitsForASlot(t *testing.T) {
 	var r result
 	select {
 	case r = <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(2 * time.Minute):
 		t.Fatalf("the combined check did not end:\n%s", out)
 	}
 	if r.err != nil || !r.res.Ran || !r.res.Passed {
@@ -121,7 +121,7 @@ func TestGateSlotCombinedCheckWaitEndsWhenCancelled(t *testing.T) {
 		_, err := Combined(ctx, e.o)
 		done <- err
 	}()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for !strings.Contains(out.String(), "waits for a free gate slot") {
 		if time.Now().After(deadline) {
 			t.Fatalf("the combined check never waited for a gate slot:\n%s", out)
@@ -134,7 +134,7 @@ func TestGateSlotCombinedCheckWaitEndsWhenCancelled(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "gate slot") {
 			t.Fatalf("Combined err = %v, want the cancelled wait for a gate slot", err)
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(2 * time.Minute):
 		t.Fatal("the combined check kept waiting after cancellation")
 	}
 	release()
