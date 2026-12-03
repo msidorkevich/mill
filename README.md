@@ -244,7 +244,7 @@ mill goal graph g1              # the task graph as lanes, dependencies above de
 mill run                        # one scheduler: run every approved goal and queued single task
 mill run g1                     # same scheduler, only goal g1's tasks, in dependency order
 mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tasks go back to pending
-mill run g1 --wait-on-limit     # on a usage limit, wait for the reset and continue instead of stopping
+mill run g1 --wait-on-limit     # on a usage limit, wait for the reset (wall clock, polled every 30s) and continue instead of stopping
 mill watch [g1|g1/a]            # running attempts: task, attempt, role, elapsed, tokens, cost, latest action; tasks a command holds a claim on; redraws every 2s (--once, --interval 5s)
 mill review                     # verified and published tasks, oldest first: ID, STATUS, ATTEMPTS, COST, TITLE, BRANCH, CI (--json)
 mill review show g1/a           # spec, acceptance, last verdict and gate, attempts, cost, branch, CI, diff stat, skipped tests added (--diff, --json)
@@ -274,7 +274,8 @@ has held the claim, for example `g1/a  claimed by review approve (pid 4242): app
 that is waiting for a gate slot (see `max_parallel_gates` below) shows the stage
 `waiting for gate` with no detail; once its gate starts, the stage is `gate` and the detail is
 the newest gate log's last line. Gates that `mill sync` and `mill keep` re-run after restacks
-are not listed there.
+are not listed there. They run on the configured host (`host.kind`), as `mill keep`'s do, rather
+than as plain hidden processes; so do the gates of `mill task rebase`'s restore.
 
 `mill plan` and `mill plan show` warn when a task's `checks` contain a whole-package `go test`
 without `-run` while `check_cmd` already runs `go test ./...` (or `make check`): the gate runs
@@ -404,8 +405,10 @@ task the change belongs to. Under `off` there is no check and no owner is shown.
 
 **One gate engine.** Every gate goes through the same engine: the task gate (`mill run`,
 `mill task run`), the merge check, the gates that publishing, `mill sync` and `mill keep` re-run
-after a restack, and the `mill keep` combined check. The engine's steps come in this order: reuse
-(a tree that already passed is not run again), slot (wait for a `max_parallel_gates` slot), run,
+after a restack, the gates of `mill task rebase`'s restore, and the `mill keep` combined check.
+The gates of `mill sync` and `mill task rebase`'s restore run on the configured host (`host.kind`),
+as `mill keep`'s do, rather than as plain hidden processes. The engine's steps come in this order:
+reuse (a tree that already passed is not run again), slot (wait for a `max_parallel_gates` slot), run,
 leftovers (stop the processes the gate left behind), result (record the gate's result), pass record
 (store a pass for later reuse) and triage of a failure. Each caller uses only the steps that apply
 to it:
@@ -474,7 +477,8 @@ agents still run in parallel (up to `max_parallel`), while their gates take turn
 slots. A task being run (`mill run`, `mill task run`) that is waiting for a slot is shown as
 `waiting for gate` by `mill watch`. The same slots bound the gates that `mill keep` and
 `mill sync` re-run after restacks; there a wait is not shown by `mill watch`, and the command
-prints `<task>: waiting for a free gate slot (max_parallel_gates = N)` instead.
+prints `<task>: waiting for a free gate slot (max_parallel_gates = N)` instead. Those gates, like
+`mill keep`'s, run on the configured host (`host.kind`) rather than as plain hidden processes.
 
 **Gate reuse.** Before the task gate or a publish, sync or keeper restack gate runs, mill checks
 whether the same tree already passed the same `check_cmd` and the same task checks. If it did, the gate is not run
@@ -851,7 +855,9 @@ verifier whose gate passed resumes at the verifier in the same attempt; a rate-l
 is retried as a new attempt (see "Resuming an interrupted attempt" below). With
 `mill run g1 --wait-on-limit` mill instead prints one line with the time it will resume, waits
 until the reset time plus one minute (15 minutes when the reset time is unknown), puts the
-rate-limited tasks back to pending and continues; Ctrl-C during the wait stops like any other
+rate-limited tasks back to pending and continues. The wait is measured on the wall clock and
+checks it about every 30 seconds, so a run whose Mac slept through the reset resumes within a
+poll of waking instead of late; Ctrl-C during the wait stops like any other
 interruption. `mill task run` ends a rate-limited task blocked (exit 4) with the same reason, and
 a rate-limited `mill plan "<goal>"` prints the limit and its reset time and creates no goal.
 
