@@ -32,6 +32,9 @@ const (
 	LimitResetSlack = time.Minute
 	// LimitUnknownWait is how long to wait when the reset time is unknown.
 	LimitUnknownWait = 15 * time.Minute
+	// DefaultLimitPollInterval is the longest single sleep of the limit wait when
+	// Scheduler.LimitPollInterval is zero.
+	DefaultLimitPollInterval = 30 * time.Second
 )
 
 // Scheduler runs the tasks of goals and single tasks.
@@ -53,6 +56,10 @@ type Scheduler struct {
 	Now func() time.Time
 	// Sleep waits for d or until ctx ends, returning ctx.Err() then; defaults to a timer.
 	Sleep func(ctx context.Context, d time.Duration) error
+	// LimitPollInterval is the longest single Sleep while waiting for a usage limit to reset
+	// (--wait-on-limit). The wait compares wall-clock time after each slice, so a machine
+	// that slept resumes within one slice. Defaults to DefaultLimitPollInterval when zero.
+	LimitPollInterval time.Duration
 
 	outMu sync.Mutex
 }
@@ -244,6 +251,24 @@ func (s *Scheduler) now() time.Time {
 		return s.Now()
 	}
 	return time.Now()
+}
+
+// waitUntilWallClock sleeps in slices of at most LimitPollInterval until the wall clock
+// reaches resume (which must have no monotonic reading). It returns ctx's error if ctx ends.
+func (s *Scheduler) waitUntilWallClock(ctx context.Context, resume time.Time) error {
+	slice := s.LimitPollInterval
+	if slice <= 0 {
+		slice = DefaultLimitPollInterval
+	}
+	for {
+		now := s.now().Round(0)
+		if !now.Before(resume) {
+			return nil
+		}
+		if err := s.sleep(ctx, min(slice, resume.Sub(now))); err != nil {
+			return err
+		}
+	}
 }
 
 func (s *Scheduler) sleep(ctx context.Context, d time.Duration) error {
@@ -440,12 +465,13 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 				if !st.limit.resetsAt.IsZero() {
 					resume = st.limit.resetsAt.Add(LimitResetSlack)
 				}
+				resume = resume.Round(0) // wall clock only: the monotonic clock stops during Mac sleep
 				prefix := ""
 				if o.Goal != "" {
 					prefix = "goal " + o.Goal + ": "
 				}
 				s.logf("%susage limit reached; waiting until %s to resume (Ctrl-C stops)", prefix, pipeline.FormatResetTime(resume, now))
-				if err := s.sleep(ctx, resume.Sub(now)); err != nil {
+				if err := s.waitUntilWallClock(ctx, resume); err != nil {
 					break
 				}
 				for _, id := range st.limit.ids {
