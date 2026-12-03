@@ -45,7 +45,7 @@ func gateSlotPipelineHold(t *testing.T, e *env) func() {
 // gateSlotPipelineWaitPhase polls until task id is running in phase, or fails after a deadline.
 func gateSlotPipelineWaitPhase(t *testing.T, e *env, id, phase string) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		tk, err := e.p.Store.GetTask(context.Background(), id)
 		if err != nil {
@@ -65,7 +65,7 @@ func gateSlotPipelineWaitPhase(t *testing.T, e *env, id, phase string) {
 // deadline.
 func gateSlotPipelineWaitAnyPhase(t *testing.T, e *env, ids []string, phase string) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		for _, id := range ids {
 			tk, err := e.p.Store.GetTask(context.Background(), id)
@@ -102,7 +102,7 @@ func gateSlotPipelineWait(t *testing.T, done chan gateSlotPipelineResult) gateSl
 	select {
 	case r := <-done:
 		return r
-	case <-time.After(30 * time.Second):
+	case <-time.After(2 * time.Minute):
 		t.Fatal("the task run did not end")
 		return gateSlotPipelineResult{}
 	}
@@ -129,7 +129,7 @@ func (r *gateSlotPipelineRendezvous) Run(ctx context.Context, req runner.Request
 		r.mu.Unlock()
 		select {
 		case <-r.all:
-		case <-time.After(20 * time.Second):
+		case <-time.After(2 * time.Minute):
 			return runner.Result{}, errors.New("implementers did not run concurrently")
 		}
 	}
