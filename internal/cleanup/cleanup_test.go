@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -59,9 +60,7 @@ func landedTaskWithID(t *testing.T, id, rel string) (Options, store.Branch, stri
 	if err := s.SaveBranch(ctx, br); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, id, store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, id, store.TaskLanded)
 	return Options{Store: s, Root: root, Remote: "origin", Claimer: store.NewClaimer("clean")}, br, wtRoot
 }
 

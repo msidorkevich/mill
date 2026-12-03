@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -46,9 +47,7 @@ func seed(t *testing.T) *store.Store {
 	if err := s.ApproveGoal(ctx, g1.ID, p); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, "g1/a", store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, "g1/a", store.TaskLanded)
 	if _, err := s.CreateGoal(ctx, "Polish the docs", nil); err != nil {
 		t.Fatal(err)
 	}

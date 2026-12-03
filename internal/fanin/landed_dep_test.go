@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -49,6 +50,13 @@ type fldFixture struct {
 // given (the last of equally deep dependencies is the deepest). The landed dependency was
 // squash-landed and its local branch deleted; withRow keeps its branch row in the store.
 func fldSetup(t *testing.T, deps []string, withRow bool) fldFixture {
+	t.Helper()
+	return fldSetupLandedAs(t, deps, withRow, store.TaskLanded)
+}
+
+// fldSetupLandedAs is fldSetup with the dependency named landed in status landedStatus. The
+// task-landed event is recorded either way, so only the status differs.
+func fldSetupLandedAs(t *testing.T, deps []string, withRow bool, landedStatus string) fldFixture {
 	t.Helper()
 	ctx := context.Background()
 	remote, root := t.TempDir(), t.TempDir()
@@ -91,10 +99,8 @@ func fldSetup(t *testing.T, deps []string, withRow bool) fldFixture {
 	if err := s.ApproveGoal(ctx, g.ID, pl); err != nil {
 		t.Fatal(err)
 	}
-	for id, status := range map[string]string{"landed": store.TaskLanded, "verified": store.TaskVerified} {
-		if err := s.SetTaskStatus(ctx, "g1/"+id, status, "", ""); err != nil {
-			t.Fatal(err)
-		}
+	for id, status := range map[string]string{"landed": landedStatus, "verified": store.TaskVerified} {
+		storetest.SetStatus(t, s, "g1/"+id, status)
 		if id == "landed" && !withRow {
 			continue
 		}
@@ -182,10 +188,7 @@ func TestPlanMergesBaseTipForLandedDepWithoutBranchOrLanding(t *testing.T) {
 }
 
 func TestPlanFailsOnNotLandedDepWithoutBranchRow(t *testing.T) {
-	f := fldSetup(t, fldOrders["verified is deepest"], false)
-	if err := f.s.SetTaskStatus(context.Background(), "g1/landed", store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	f := fldSetupLandedAs(t, fldOrders["verified is deepest"], false, store.TaskVerified)
 	_, err := Plan(context.Background(), f.s, f.cfg, f.root, f.task)
 	if err == nil || !strings.Contains(err.Error(), "dependency g1/landed of g1/c has no branch") {
 		t.Fatalf("error = %v", err)

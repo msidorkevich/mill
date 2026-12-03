@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -100,9 +101,7 @@ func stack(t *testing.T) env {
 		if _, err := s.AppendEvent(ctx, "task-verdict", "", br.TaskID, map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine " + br.TaskID}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTaskStatus(ctx, br.TaskID, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, br.TaskID, store.TaskVerified)
 	}
 	if _, err := s.AppendEvent(ctx, "task-gate", "", "g1/a", map[string]any{"attempt": 1, "head": aHead, "result": gate.Result{Passed: true}}); err != nil {
 		t.Fatal(err)

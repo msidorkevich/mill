@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -40,9 +41,7 @@ func seedReview(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"g1/z", "g1/m", "solo"} {
-		if err := s.SetTaskStatus(ctx, id, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, store.TaskVerified)
 	}
 	return s
 }
