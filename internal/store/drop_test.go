@@ -120,6 +120,7 @@ func TestDropRefusesOtherStatusesWithActionableErrors(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			storeSeedStatus(t, s, d, c.status)
 			if err := s.SetTaskStatus(ctx, d, c.status, "", "was "+c.status); err != nil {
 				t.Fatal(err)
 			}
@@ -163,9 +164,7 @@ func TestDropRefusesUnfinishedDependentsNamingThem(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), b) || strings.Contains(err.Error(), c) {
 		t.Fatalf("err = %v, want one naming only %s", err, b)
 	}
-	if err := s.SetTaskStatus(ctx, b, TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, b, TaskLanded)
 	if err := s.DropTask(ctx, a, "drop"); err != nil {
 		t.Fatalf("drop a with landed and dropped dependents: %v", err)
 	}

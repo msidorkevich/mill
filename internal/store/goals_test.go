@@ -318,6 +318,7 @@ func TestResetGoalTasksMatchesStatusAndReason(t *testing.T) {
 	for _, x := range []struct{ id, status, reason string }{
 		{a, TaskBlocked, "interrupted"}, {b, TaskFailed, "mill error: boom"}, {c, TaskBlocked, "gate failed"},
 	} {
+		storeSeedStatus(t, s, x.id, x.status)
 		if err := s.SetTaskStatus(ctx, x.id, x.status, PhaseGate, x.reason); err != nil {
 			t.Fatal(err)
 		}

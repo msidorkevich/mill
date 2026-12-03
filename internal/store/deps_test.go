@@ -115,9 +115,7 @@ func TestAddTaskDepsRefusesInvalidAndChangesNothing(t *testing.T) {
 	if err := s.SetTaskStatus(ctx, TaskID(g, "b"), TaskRunning, PhaseImplement, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, TaskID(g, "d"), TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, TaskID(g, "d"), TaskVerified)
 	for _, tc := range []struct {
 		name     string
 		task     string
@@ -159,6 +157,7 @@ func TestAddTaskDepsAllowsBlockedAndFailedTasks(t *testing.T) {
 		if st == TaskFailed {
 			id = TaskID(g, "b")
 		}
+		storeSeedStatus(t, s, id, st)
 		if err := s.SetTaskStatus(ctx, id, st, "", "x"); err != nil {
 			t.Fatal(err)
 		}
