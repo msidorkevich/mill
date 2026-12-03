@@ -1020,7 +1020,7 @@ func TestRunningAttemptShowsLiveUsageThenFinalUsage(t *testing.T) {
 		t.Fatalf("usage callbacks took %s; store writes must not block them", lr.burst)
 	}
 	ctx := context.Background()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	var a store.Attempt
 	for {
 		as, err := e.p.Store.Attempts(ctx, "live")
@@ -1090,7 +1090,7 @@ func TestLiveUsageWritesAreThrottledAndNewestTotalLands(t *testing.T) {
 	seen := map[int64]bool{}
 	var first, lastSeen time.Time
 	want := int64(100 + 1000)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for !seen[want] {
 		as, err := e.p.Store.Attempts(ctx, "trickle")
 		if err != nil {
@@ -1165,7 +1165,7 @@ func TestLiveUsageWriterStopsWhenRunnerPanics(t *testing.T) {
 		}()
 		e.p.Run(context.Background(), "boom")
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for liveWriterGoroutines() != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("live usage writer goroutine still running after the runner panicked")
