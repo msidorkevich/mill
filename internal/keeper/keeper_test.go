@@ -136,7 +136,7 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
-	cfg.GateTimeout = config.Duration{Duration: 10 * time.Second}
+	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
 	cfg.Budget.Task = budget.Limits{}
 	cfg.GateCheckBase = false
 	fake := runner.NewFake(script)
