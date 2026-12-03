@@ -64,7 +64,7 @@ func (r *authPauseRunner) snapshot() []string {
 // authPauseWait polls cond every millisecond until it holds, failing after a deadline.
 func authPauseWait(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -147,7 +147,7 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 	var ro runOut
 	select {
 	case ro = <-ch:
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("the run did not end")
 	}
 	var ae *AuthError
@@ -258,7 +258,7 @@ func TestAuthPauseTaskWaitingForAgentSlotGoesBackToPending(t *testing.T) {
 		if !errors.Is(err, pipeline.ErrAgentsPaused) {
 			t.Fatalf("Acquire = %v, want ErrAgentsPaused", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("the waiting Acquire did not return after the pause")
 	}
 	held.Release()

@@ -85,7 +85,7 @@ func (p *poller) poke(t *testing.T) {
 	t.Helper()
 	select {
 	case p.tick <- struct{}{}:
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("timed out waiting for Run to wait for the next poll")
 	}
 }
@@ -93,7 +93,7 @@ func (p *poller) poke(t *testing.T) {
 // pokeUntilStart lets Run poll until a task starts and returns its id.
 func (p *poller) pokeUntilStart(t *testing.T, f *fake) string {
 	t.Helper()
-	timeout := time.After(10 * time.Second)
+	timeout := time.After(hangGuard)
 	for {
 		select {
 		case id := <-f.started:
@@ -128,7 +128,7 @@ func waitAll(t *testing.T, ch chan runAllResult) runAllResult {
 			t.Fatalf("Run: %v", r.err)
 		}
 		return r
-	case <-time.After(10 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("timed out waiting for Run")
 		return runAllResult{}
 	}
@@ -314,7 +314,7 @@ func TestOneGoalBlockingAcrossGoalsDoesNotStopTheOther(t *testing.T) {
 	f.release[a] <- store.TaskBlocked
 
 	// g1 ends blocked while c of g2 still runs.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for goalStatus(t, s, g1).Status != store.GoalBlocked {
 		if time.Now().After(deadline) {
 			t.Fatalf("goal %s did not end blocked: %+v", g1, goalStatus(t, s, g1))
