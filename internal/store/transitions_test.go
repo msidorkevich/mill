@@ -201,8 +201,7 @@ func transitionTestStatuses() []string {
 	return out
 }
 
-// transitionTestTask creates task id and puts it in status from. A new task is pending, and
-// the table lets a pending task move straight to every other status.
+// transitionTestTask creates task id and puts it in status from, walking allowed transitions.
 func transitionTestTask(t *testing.T, s *Store, id, from string) {
 	t.Helper()
 	ctx := context.Background()
@@ -212,9 +211,7 @@ func transitionTestTask(t *testing.T, s *Store, id, from string) {
 	if from == TaskPending {
 		return
 	}
-	if err := s.SetTaskStatus(ctx, id, from, "seed phase", "seed reason"); err != nil {
-		t.Fatalf("put task %s in %s: %v", id, from, err)
-	}
+	storeSeedStatus(t, s, id, from)
 }
 
 func transitionTestStatusEvents(t *testing.T, s *Store, id string) int {
@@ -266,7 +263,9 @@ func TestIllegalTaskStatusTransitionIsRefused(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []pair{{TaskLanded, TaskRunning}, {TaskDropped, TaskPending}, {TaskFailed, TaskVerified}} {
+	for _, want := range []pair{{TaskLanded, TaskRunning}, {TaskDropped, TaskPending}, {TaskFailed, TaskVerified},
+		{TaskPending, TaskVerified}, {TaskPending, TaskPublished}, {TaskPending, TaskLanded}, {TaskPending, TaskFailed},
+		{TaskRunning, TaskLanded}, {TaskLanded, TaskVerified}, {TaskLanded, TaskPending}} {
 		found := false
 		for _, p := range pairs {
 			found = found || p == want

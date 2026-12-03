@@ -29,6 +29,7 @@ var taskTransitions = map[string][]string{
 		TaskLanded,    // landing detected
 		TaskBlocked,   // a restack conflicted; rejected; a rejected dependency holds it
 		TaskPending,   // changes requested; retried
+		TaskFailed,    // pipeline.Pipeline.Run records a failure when mergeCheck errors after verified marked the task verified
 	},
 	TaskPublished: {
 		TaskRunning,  // the CI fixer runs on it
@@ -55,18 +56,6 @@ var taskTransitions = map[string][]string{
 	TaskDropped: nil,
 }
 
-// seedingOnlyTransitions are status changes no harness code makes, which tests across the
-// repository still use to seed a task's status with SetTaskStatus straight from where
-// CreateTask leaves it. It is temporary: it exists only until those tests seed through
-// storetest.SetStatus, which walks legal transitions instead. LegalTaskTransition accepts
-// these; NextTaskStatuses and TaskStatusPath do not.
-var seedingOnlyTransitions = map[string][]string{
-	TaskPending:  {TaskVerified, TaskPublished, TaskLanded, TaskFailed},
-	TaskRunning:  {TaskLanded},
-	TaskVerified: {TaskFailed},
-	TaskLanded:   {TaskVerified, TaskPending},
-}
-
 // LegalTaskTransition reports whether a task may change status from from to to. A write of
 // the status a task already has is always legal.
 func LegalTaskTransition(from, to string) bool {
@@ -78,23 +67,17 @@ func LegalTaskTransition(from, to string) bool {
 			return true
 		}
 	}
-	for _, s := range seedingOnlyTransitions[from] {
-		if s == to {
-			return true
-		}
-	}
 	return false
 }
 
-// NextTaskStatuses returns the statuses a task in status from may become, in table order,
-// excluding the seeding-only transitions. The result is a copy the caller may change.
+// NextTaskStatuses returns the statuses a task in status from may become, in table order.
+// The result is a copy the caller may change.
 func NextTaskStatuses(from string) []string {
 	return append([]string(nil), taskTransitions[from]...)
 }
 
 // TaskStatusPath returns the shortest list of statuses to set, one after another, to take a
-// task from status from to status to through allowed transitions (seeding-only ones
-// excluded). The list ends in to; it is empty when from equals to. Among paths of the same
+// task from status from to status to through allowed transitions. The list ends in to; it is empty when from equals to. Among paths of the same
 // length, the one that comes first in table order wins.
 func TaskStatusPath(from, to string) ([]string, error) {
 	if _, ok := taskTransitions[from]; !ok {
