@@ -1405,9 +1405,12 @@ A red check prints `Combined check: failed.`, then `culprit: <task>` and one ver
 
 Then one line per probe, in the order they ran: `probe <n> [<tasks>]: red` or `green`, with
 `(green on re-run)` or `(fails on base too)` when the probe did not count as red, and `[base]` for
-the base alone. `failed: <what failed>` names the commands and tests of the probe that decided. A
-result that is reused because nothing changed since the last check ends with
-`(cached: nothing changed since the last check)`.
+the base alone. `failed: <what failed>` names the commands and tests of the probe that decided. When a
+result is reused because nothing changed since the last check, the first line carries the note
+`(cached: nothing changed since the last check)`, on a failed check as well as on a passed one:
+`Combined check: failed (cached: nothing changed since the last check).` is followed by the same
+culprit, verdict and probe lines, and `Combined check: passed (<n> branches merged: <branches>)
+(cached: nothing changed since the last check).` stands alone.
 
 Flags:
 
