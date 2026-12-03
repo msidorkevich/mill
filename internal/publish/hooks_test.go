@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -205,9 +206,7 @@ func stackedFixture(t *testing.T) (Options, store.Branch, store.Branch) {
 		if _, err := s.AppendEvent(ctx, "task-verdict", "", br.TaskID, map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTaskStatus(ctx, br.TaskID, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, br.TaskID, store.TaskVerified)
 	}
 	return o, a, b
 }
@@ -228,9 +227,7 @@ func TestHookUpdateAfterParentLandsCarriesPreviousBase(t *testing.T) {
 	root := o.Paths.Root
 	git(t, root, "merge", "-q", "--ff-only", a.HeadSHA)
 	git(t, root, "push", "-q", "origin", "main")
-	if err := o.Store.SetTaskStatus(ctx, a.TaskID, store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, o.Store, a.TaskID, store.TaskLanded)
 	cur, err := o.Store.GetBranch(ctx, b.TaskID)
 	if err != nil {
 		t.Fatal(err)

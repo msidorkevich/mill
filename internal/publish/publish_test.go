@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -75,9 +76,7 @@ func fixture(t *testing.T) (Options, string, store.Branch) {
 	if _, err := s.AppendEvent(ctx, "task-verdict", "", "t1", map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, "t1", store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, "t1", store.TaskVerified)
 	cfg := config.Default()
 	cfg.CheckCmd = "true"
 	return Options{Store: s, Cfg: cfg, Paths: paths, TaskID: "t1"}, bare, br

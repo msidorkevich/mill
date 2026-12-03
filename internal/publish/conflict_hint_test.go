@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -66,9 +67,7 @@ func conflictHintFixture(t *testing.T, taskID string) (Options, string) {
 	if _, err := s.AppendEvent(ctx, "task-verdict", "", taskID, map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, taskID, store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, taskID, store.TaskVerified)
 	cfg := config.Default()
 	cfg.CheckCmd = "true"
 	return Options{Store: s, Cfg: cfg, Paths: paths, TaskID: taskID}, bare

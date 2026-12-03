@@ -9,6 +9,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // fileVerdict is a verifier step whose findings are about the given file → issue pairs.
@@ -116,9 +117,7 @@ func TestOutOfScopeFindingOnLandedSiblingFileStaysAFail(t *testing.T) {
 		},
 	}, nil)
 	e.ownsGoal(t)
-	if err := e.p.Store.SetTaskStatus(context.Background(), "g1/b", store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskLanded)
 	if out := e.run(t, "g1/a"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}

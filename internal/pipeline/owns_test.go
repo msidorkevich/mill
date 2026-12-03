@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -122,9 +123,7 @@ func TestOwnsLandedSiblingFileCountsAsUnowned(t *testing.T) {
 		runner.RoleVerifier:    {verdict("pass")},
 	}, func(c *config.Config) { c.OwnsPolicy = "warn" })
 	e.ownsGoal(t)
-	if err := e.p.Store.SetTaskStatus(context.Background(), "g1/b", store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskLanded)
 	if out := e.run(t, "g1/a"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}

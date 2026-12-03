@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -395,9 +396,7 @@ func TestDraftAndDoneGoalsAreRefused(t *testing.T) {
 		!strings.Contains(err.Error(), "mill plan approve "+draft.ID) {
 		t.Fatalf("draft: %v", err)
 	}
-	if err := s.SetTaskStatus(ctx, g+"/a", store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, g+"/a", store.TaskVerified)
 	if err := s.SetGoalStatus(ctx, g, store.GoalDone, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -454,6 +453,7 @@ func TestRetryBlockedRequeuesBlockedAndFailedTasks(t *testing.T) {
 	if err := s.SetTaskStatus(ctx, a, store.TaskBlocked, store.PhaseGate, "gate failed"); err != nil {
 		t.Fatal(err)
 	}
+	storetest.SetStatus(t, s, b, store.TaskFailed)
 	if err := s.SetTaskStatus(ctx, b, store.TaskFailed, "", "mill error: x"); err != nil {
 		t.Fatal(err)
 	}
@@ -535,9 +535,7 @@ func TestPublishedDependencyUnblocksDependent(t *testing.T) {
 	ctx := context.Background()
 	s, g := newGoal(t, task{id: "a"}, task{id: "b", deps: []string{"a"}})
 	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
-	if err := s.SetTaskStatus(ctx, a, store.TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, a, store.TaskPublished)
 	f := newFake(s)
 	res, err := (&Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep}).RunGoal(ctx, g, Options{})
 	if err != nil || res.Status != store.GoalDone {
@@ -555,12 +553,8 @@ func TestGoalOfPublishedAndLandedTasksIsDone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, g := newGoal(t, task{id: "a"}, task{id: "b"})
-	if err := s.SetTaskStatus(ctx, store.TaskID(g, "a"), store.TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetTaskStatus(ctx, store.TaskID(g, "b"), store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, store.TaskID(g, "a"), store.TaskPublished)
+	storetest.SetStatus(t, s, store.TaskID(g, "b"), store.TaskLanded)
 	f := newFake(s)
 	res, err := (&Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep}).RunGoal(ctx, g, Options{})
 	if err != nil || res.Status != store.GoalDone || res.Reason != "" {
@@ -577,12 +571,8 @@ func TestBlockedReasonTreatsPublishedAndLandedAsFinished(t *testing.T) {
 	ctx := context.Background()
 	s, g := newGoal(t, task{id: "a"}, task{id: "l"}, task{id: "x"}, task{id: "b", deps: []string{"a", "l", "x"}})
 	a, l, x, b := store.TaskID(g, "a"), store.TaskID(g, "l"), store.TaskID(g, "x"), store.TaskID(g, "b")
-	if err := s.SetTaskStatus(ctx, a, store.TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetTaskStatus(ctx, l, store.TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, a, store.TaskPublished)
+	storetest.SetStatus(t, s, l, store.TaskLanded)
 	f := newFake(s)
 	f.decide = func(string) (string, string, error) { return store.TaskBlocked, "nope", nil }
 	res, err := (&Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep}).RunGoal(ctx, g, Options{})
@@ -741,9 +731,7 @@ func TestDoneGoalWithUnfinishedTaskRunsAsApproved(t *testing.T) {
 	ctx := context.Background()
 	s, g := newGoal(t, task{id: "a"}, task{id: "b"})
 	a, b := g+"/a", g+"/b"
-	if err := s.SetTaskStatus(ctx, a, store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, a, store.TaskVerified)
 	if err := s.SetGoalStatus(ctx, g, store.GoalDone, ""); err != nil {
 		t.Fatal(err)
 	}

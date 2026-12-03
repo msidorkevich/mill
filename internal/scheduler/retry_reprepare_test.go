@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // repo is a temporary git repository with a commit on main.
@@ -83,9 +84,7 @@ func (rc *recorder) called() []string {
 func setStatuses(t *testing.T, s *store.Store, status string, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
-		if err := s.SetTaskStatus(context.Background(), id, status, "", "test"); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, status)
 	}
 }
 
