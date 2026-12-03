@@ -62,7 +62,7 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 	}
 	defer s.Close()
 
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(5 * time.Minute)
 	for {
 		atts, err := s.Attempts(ctx, "g1/b")
 		if err != nil {

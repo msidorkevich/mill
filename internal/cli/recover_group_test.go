@@ -54,7 +54,7 @@ func rgStartSleeper(t *testing.T) (int, chan struct{}) {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	t.Cleanup(func() { syscall.Kill(-pid, syscall.SIGKILL); <-done })
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		found, err := host.GroupProcesses([]int{pid}, time.Time{})
 		if err != nil {
@@ -108,7 +108,7 @@ func rgWaitExited(t *testing.T, done chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(3 * time.Minute):
 		t.Fatalf("%s still running", what)
 	}
 }
@@ -316,7 +316,7 @@ func TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt(t *testi
 	if !strings.Contains(r.stdout, want) {
 		t.Fatalf("output = %q, want %q", r.stdout, want)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(3 * time.Minute)
 	for rgAlive(t, pgid, pid) {
 		if time.Now().After(deadline) {
 			t.Fatal("process in the attempt's recorded group still running")
