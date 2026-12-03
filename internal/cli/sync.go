@@ -25,6 +25,10 @@ func runSync(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
+	h, err := selectGateHost(env, paths, cfg)
+	if err != nil {
+		return fail(err)
+	}
 
 	// With --json, stdout holds only the document; progress goes nowhere.
 	// No run lock: the syncer claims each task it changes and skips busy ones.
@@ -32,7 +36,7 @@ func runSync(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		out = nil
 	}
-	res, err := syncer.Sync(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Out: out, Stderr: env.Stderr, Home: env.Home, MaxParallelGates: cfg.MaxParallelGates})
+	res, err := syncer.Sync(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: out, Stderr: env.Stderr, Home: env.Home, MaxParallelGates: cfg.MaxParallelGates})
 	if err != nil {
 		return fail(err)
 	}
