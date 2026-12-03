@@ -2099,10 +2099,18 @@ draft `g42` was discarded.
 
 ### Found while running and publishing `g44`
 
-- [ ] **85. `--wait-on-limit` resumes far too late after the Mac sleeps.** It waits for the limit
+- [x] **85. `--wait-on-limit` resumes far too late after the Mac sleeps.** It waits for the limit
       reset with one long Go timer, and on macOS the monotonic clock stops while the Mac sleeps.
-      Polling the wall clock (for example every 30 s) would resume on time.
-- [ ] **86. Gates of `mill sync` and of `task rebase`'s restore run hidden.** `internal/cli/sync.go`
+      Polling the wall clock (for example every 30 s) would resume on time. Fixed in `g45`.
+- [x] **86. Gates of `mill sync` and of `task rebase`'s restore run hidden.** `internal/cli/sync.go`
       and the restore in `internal/cli/task_rebase.go` pass no host, so their gates run as plain
       processes instead of herdr or tmux tabs. They should resolve the host the way `mill keep`
-      does.
+      does. Fixed in `g45`.
+
+## Findings 85, 86: done (goal `g45` landed 2026-12-03, $0.93)
+
+Three tasks, each verified on its first attempt; planning cost $0.46. The `--wait-on-limit` wait
+sleeps in slices of at most 30 s and compares the wall clock against the resume time after each
+one, so a Mac that slept through the reset resumes within a slice of waking (85). `mill sync` and
+`mill task rebase`'s restore select the configured host, as `mill keep` does, and run their gates
+there; a host that cannot be selected fails the command with the reason (86).
