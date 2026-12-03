@@ -20,6 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -113,9 +114,7 @@ func ciSetup(t *testing.T) *ciEnv {
 		if _, err := s.AppendEvent(ctx, "task-verdict", "", taskID, map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetTaskStatus(ctx, taskID, store.TaskVerified, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, taskID, store.TaskVerified)
 	}
 	e.cfg = config.Default()
 	e.cfg.CheckCmd = "true"
