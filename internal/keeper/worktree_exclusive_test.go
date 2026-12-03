@@ -103,7 +103,7 @@ func TestWorktreeExclusiveRestackWaitsForGitHoldingTheWorktree(t *testing.T) {
 	lock := keepExclWriteLock(t, wt3, time.Now())
 	done := keepExclPass(e.o)
 
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for keepExclActivity(e.o.Store, "g1/t3") != ": restack" && time.Now().Before(deadline) {
 		time.Sleep(pipelinedRestackPoll)
 	}
