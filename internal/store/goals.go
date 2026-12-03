@@ -78,6 +78,7 @@ func planOrEmpty(p json.RawMessage) string {
 }
 
 // CreateGoal stores a new draft goal with the next id (g1, g2, ...) and records goal-created.
+// Ids of deleted goals are not reused, so their events never mix with a new goal's.
 func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage) (Goal, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -85,7 +86,7 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM goals`)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM goals UNION SELECT goal_id FROM events WHERE kind = 'goal-deleted' AND goal_id IS NOT NULL`)
 	if err != nil {
 		return Goal{}, err
 	}

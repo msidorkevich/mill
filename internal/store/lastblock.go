@@ -9,7 +9,7 @@ import (
 
 // LastBlockedPhase returns the phase and reason of the task's most recent task-status event
 // whose status is blocked. Both are empty when the task was never blocked, or when a later
-// event moved it to verified, published or landed. A later reset to pending keeps the result,
+// event moved it to verified, published, landed or dropped. A later reset to pending keeps the result,
 // since that is what --retry-blocked does.
 func (s *Store) LastBlockedPhase(ctx context.Context, taskID string) (phase, reason string, err error) {
 	evs, err := s.queryEvents(ctx, `SELECT seq, at, kind, COALESCE(goal_id, ''), COALESCE(task_id, ''), data
@@ -33,7 +33,7 @@ func (s *Store) LastBlockedPhase(ctx context.Context, taskID string) (phase, rea
 		if d.Status == TaskBlocked {
 			return d.Phase, d.Reason, nil
 		}
-		if Done(d.Status) {
+		if Done(d.Status) || d.Status == TaskDropped {
 			break
 		}
 	}
