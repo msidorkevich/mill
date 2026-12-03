@@ -39,6 +39,8 @@ func runPlan(ctx context.Context, env Env, args []string) int {
 		return runPlanEdit(ctx, env, args[1:])
 	case "approve":
 		return runPlanApprove(ctx, env, args[1:])
+	case "discard":
+		return runPlanDiscard(ctx, env, args[1:])
 	}
 	return runPlanCreate(ctx, env, args)
 }
@@ -50,6 +52,7 @@ func planUsage(w io.Writer) {
 	fmt.Fprintln(w, "  mill plan show <goal> [--json]             show a goal's plan")
 	fmt.Fprintln(w, "  mill plan edit <goal> [--file plan.json]   replace a draft plan (opens $EDITOR without --file)")
 	fmt.Fprintln(w, "  mill plan approve <goal>                   approve a draft plan and create its tasks")
+	fmt.Fprintln(w, "  mill plan discard <goal>                   delete a draft goal that has no tasks")
 }
 
 // problems prints every problem in err, one per line.
@@ -751,6 +754,33 @@ func runPlanApprove(ctx context.Context, env Env, args []string) int {
 	return ExitOK
 }
 
+func runPlanDiscard(ctx context.Context, env Env, args []string) int {
+	fs := newFlags(env, "plan discard")
+	id, code, ok := goalArg(env, "plan discard", "mill plan discard <goal>", fs, args)
+	if !ok {
+		return code
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(env.Stderr, "mill plan discard: %v\n", err)
+		return ExitError
+	}
+	_, _, s, err := openProject(ctx, env)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	if err := s.DeleteDraftGoal(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fail(fmt.Errorf("%w; list goals with `mill goal list`", err))
+		}
+		fmt.Fprintf(env.Stderr, "mill plan discard: %v\n", err)
+		fmt.Fprintf(env.Stderr, "Only a draft goal with no tasks can be discarded; leave this goal as it is, and see its tasks with `mill goal show %s`.\n", id)
+		return ExitError
+	}
+	fmt.Fprintf(env.Stdout, "discarded draft goal %s\n", id)
+	return ExitOK
+}
+
 func runGoal(ctx context.Context, env Env, args []string) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		w := env.Stderr
@@ -782,6 +812,7 @@ type goalSummary struct {
 	Status        string       `json:"status"`
 	TasksTotal    int          `json:"tasks_total"`
 	TasksVerified int          `json:"tasks_verified"`
+	TasksDropped  int          `json:"tasks_dropped"`
 	Usage         budget.Usage `json:"usage"`
 }
 
@@ -816,8 +847,13 @@ func runGoalList(ctx context.Context, env Env, args []string) int {
 		}
 		r := goalSummary{ID: g.ID, Title: g.Title, Status: g.Status, TasksTotal: len(tasks), Usage: u}
 		for _, t := range tasks {
-			if store.Done(t.Status) {
+			switch {
+			case store.Done(t.Status):
 				r.TasksVerified++
+			case t.Status == store.TaskDropped:
+				// A dropped task never runs again, so it counts as finished.
+				r.TasksVerified++
+				r.TasksDropped++
 			}
 		}
 		rows = append(rows, r)
