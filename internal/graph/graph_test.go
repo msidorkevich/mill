@@ -151,3 +151,32 @@ func TestGraphMermaidFanIn(t *testing.T) {
   class n_end failed
 `)
 }
+
+func TestGraphRendersDroppedStatus(t *testing.T) {
+	t.Parallel()
+	g := Graph{
+		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "dropped"}, {"c", "c", "failed"}},
+		Edges: []Edge{{"b", "a"}},
+	}
+	check(t, terminal(t, g), `* ✓ a  landed
+* – b  dropped  ← a
+
+* ✗ c  failed
+3 tasks: 1 landed, 1 failed, 1 dropped
+`)
+	check(t, mermaid(t, g), `flowchart TD
+  a["a<br/>landed"]
+  b["b<br/>dropped"]
+  c["c<br/>failed"]
+  a --> b
+  classDef landed fill:#2da44e,stroke:#1a7f37,color:#ffffff
+  classDef failed fill:#cf222e,stroke:#a40e26,color:#ffffff
+  classDef dropped fill:#ffffff,stroke:#8c959f,color:#57606a,stroke-dasharray:5 5
+  class a landed
+  class c failed
+  class b dropped
+`)
+	if Mark("dropped") == Mark("failed") || Mark("dropped") == "?" {
+		t.Errorf("dropped mark = %q, want its own mark", Mark("dropped"))
+	}
+}

@@ -199,7 +199,8 @@ mill plan --file plan.json      # validate, create draft goal g1; prints every p
 mill plan show g1               # tasks in dependency order with complexity, model and estimated cost; checks are untrusted until approved (--json)
 mill plan edit g1               # edit in $EDITOR (default vi); or: mill plan edit g1 --file plan.json
 mill plan approve g1            # create the goal's tasks; the plan can no longer be edited
-mill goal list                  # ID, STATUS, TASKS (verified/total), TOKENS, COST, TITLE (--json)
+mill plan discard g1            # delete a draft goal you no longer want (only a draft without tasks)
+mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json)
 mill goal show g1               # tasks in plan order with status, dependencies, attempts, spend (--json)
 mill goal graph g1              # the task graph as lanes, dependencies above dependents (--mermaid for a Mermaid flowchart)
 mill run                        # one scheduler: run every approved goal and queued single task
