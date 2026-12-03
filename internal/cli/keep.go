@@ -152,6 +152,20 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 	return ExitOK, busy
 }
 
+// combinedVerdictLine is the one line that states a red combined check's verdict; empty when
+// the result names none (a check recorded before verdicts were, without a partner).
+func combinedVerdictLine(c keeper.CombinedResult) string {
+	switch {
+	case c.Verdict == "alone":
+		return "red on top of its dependencies with the base"
+	case c.Verdict == "pair" || (c.Verdict == "" && c.Partner != ""):
+		return "partner: " + c.Partner
+	case c.Verdict == "several":
+		return "red only together with several of " + strings.Join(c.With, ", ") + ", never with one alone"
+	}
+	return ""
+}
+
 func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 	fmt.Fprintln(w)
 	empty := true
@@ -221,10 +235,15 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 	case c.Ran && c.Culprit != "":
 		empty = false
 		fmt.Fprintf(w, "Combined check: failed%s.\n  culprit: %s\n", cachedNote, c.Culprit)
-		if c.Partner != "" {
-			fmt.Fprintf(w, "  partner: %s\n", c.Partner)
-		} else {
-			fmt.Fprintln(w, "  partner: none (red with the base alone)")
+		if v := combinedVerdictLine(c); v != "" {
+			fmt.Fprintf(w, "  %s\n", v)
+		}
+		for i, p := range c.Probes {
+			line := fmt.Sprintf("probe %d %s: %s", i+1, keeper.ProbeLabel(p.Branches), p.Result)
+			if p.Note != "" {
+				line += " (" + p.Note + ")"
+			}
+			fmt.Fprintf(w, "    %s\n", line)
 		}
 		if c.Failed != "" {
 			fmt.Fprintf(w, "  failed: %s\n", strings.ReplaceAll(c.Failed, "\n", "\n    "))

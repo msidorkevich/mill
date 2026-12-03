@@ -134,8 +134,8 @@ func TestCombinedLeftoverEventNamesTheOnlyGoal(t *testing.T) {
 
 func TestCombinedLeftoverOfARerunIsLoggedAndRecorded(t *testing.T) {
 	t.Parallel()
-	// The check fails every time, so the first probe runs it and then re-runs it.
-	check := cclCheck(t, "false")
+	// The check fails whenever b is merged, so the first probe runs it and then re-runs it.
+	check := cclCheck(t, "! test -f b.txt")
 	e := combinedSetup(t, check, []string{"a", "b"}, nil)
 	res, err := Combined(context.Background(), e.o)
 	if err != nil || res.Passed {
@@ -157,7 +157,7 @@ func TestCombinedLeftoverRecordingFailureIsAWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A closed store fails only the recording here; a whole check could not run on it.
-	c := &combined{Options: e.o, res: &CombinedResult{Probes: 1}}
+	c := &combined{Options: e.o, n: 1, res: &CombinedResult{}}
 	c.leftovers(context.Background(), gate.Result{Commands: []gate.CmdResult{{Cmd: "check", Leftover: []string{"sleep"}}}})
 	for _, want := range []string{
 		"combined check: probe 1: killed 1 leftover process(es) started by the gate: sleep",
