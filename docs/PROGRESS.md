@@ -2114,3 +2114,23 @@ sleeps in slices of at most 30 s and compares the wall clock against the resume 
 one, so a Mac that slept through the reset resumes within a slice of waking (85). `mill sync` and
 `mill task rebase`'s restore select the configured host, as `mill keep` does, and run their gates
 there; a host that cannot be selected fails the command with the reason (86).
+
+## Consolidation C4, task status transitions: done (goals `g46` and `g47` landed 2026-12-03, $1.72 and $2.29)
+
+`g46`: three tasks; planning cost $0.19. `internal/store/transitions.go` holds the one table of
+allowed task status changes, and every status write in the store goes through one helper that
+checks it inside the transaction. A change not in the table is refused, naming the task and
+both statuses, and nothing is written; writing the current status again is always allowed.
+README lists the table. `g47`: seven tasks, each verified on its first attempt; planning cost
+$0.36. `storetest.SetStatus` moves a task to the status a test needs along allowed changes,
+tests in every package use it instead of setting statuses directly, and the transitions that
+only tests needed are gone (87). The only one kept is `verified` to `failed`, which
+`Pipeline.Run` makes when the merge check errors after the task was marked verified.
+
+### Found while running `g46`
+
+- [x] **87. The transition table allowed changes that only tests make.** Eight entries, among
+      them `pending` to `landed` and `landed` to `pending`, existed because 136 test calls in 60
+      files set statuses straight from where `CreateTask` leaves a task; without them 380 tests
+      failed. Fixed in `g47`.
+
