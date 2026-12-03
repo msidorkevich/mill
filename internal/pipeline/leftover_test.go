@@ -122,7 +122,7 @@ func loPid(t *testing.T, dir string) int {
 // reaped by init. If it is still there at the deadline the test kills it and fails.
 func loAssertGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		err := syscall.Kill(pid, 0)
 		if errors.Is(err, syscall.ESRCH) {

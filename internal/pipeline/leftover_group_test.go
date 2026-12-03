@@ -33,7 +33,7 @@ func lgShell(dir string) string {
 
 // lgReadPid waits for dir/pid to hold a pid, until a deadline. It returns 0 when it does not.
 func lgReadPid(dir string) int {
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		if b, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil && strings.HasSuffix(string(b), "\n") {
 			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {

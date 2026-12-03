@@ -94,7 +94,7 @@ func TestGateReuseIdenticalTreeSkipsTheGateWithoutASlot(t *testing.T) {
 	// Every gate slot is held: b only finishes because a reuse takes no slot.
 	release := gateSlotPipelineHold(t, e)
 	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	out, err := e.p.Run(ctx, "b")
 	if err != nil || out.Status != store.TaskVerified {

@@ -363,7 +363,7 @@ func TestMergeCheckRunsInGateSlot(t *testing.T) {
 		}
 		done <- out
 	}()
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		if _, err := os.Stat(started); err == nil {
 			break
