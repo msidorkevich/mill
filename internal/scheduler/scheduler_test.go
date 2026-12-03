@@ -651,23 +651,28 @@ func TestWaitOnLimitSleepsUntilResetThenFinishesGoal(t *testing.T) {
 	f := newFake(s)
 	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.Local)
 	f.limits[a] = time.Date(2026, 11, 22, 12, 50, 0, 0, time.Local)
-	var slept []time.Duration
+	clock := &limitWaitClock{now: now}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Out: out,
-		Now: func() time.Time { return now },
+		Now: clock.Now,
 		Sleep: func(ctx context.Context, d time.Duration) error {
-			slept = append(slept, d)
 			if f.index("start "+b) >= 0 {
 				t.Errorf("b started before the wait")
 			}
-			return nil
+			return clock.Sleep(ctx, d)
 		}}
 	res, err := sch.RunGoal(ctx, g, Options{WaitOnLimit: true})
 	if err != nil || res.Status != store.GoalDone {
 		t.Fatalf("RunGoal = %+v, %v\n%s", res, err, out)
 	}
-	if want := 2*time.Hour + 51*time.Minute; len(slept) != 1 || slept[0] != want {
-		t.Fatalf("slept %v, want [%v]", slept, want)
+	slept := clock.sleeps()
+	if want := 2*time.Hour + 51*time.Minute; limitWaitSum(slept) != want || !clock.Now().Equal(now.Add(want)) {
+		t.Fatalf("slept %d slices totalling %v, want %v", len(slept), limitWaitSum(slept), want)
+	}
+	for _, d := range slept {
+		if d > DefaultLimitPollInterval {
+			t.Fatalf("slice %v longer than the default %v", d, DefaultLimitPollInterval)
+		}
 	}
 	if !strings.Contains(out.String(), "waiting until 12:51 to resume") {
 		t.Fatalf("output:\n%s", out)
@@ -688,15 +693,14 @@ func TestWaitOnLimitWaitsFifteenMinutesWhenResetUnknown(t *testing.T) {
 	s, g := newGoal(t, task{id: "a"})
 	f := newFake(s)
 	f.limits[store.TaskID(g, "a")] = time.Time{}
-	var slept []time.Duration
-	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run,
-		Sleep: func(ctx context.Context, d time.Duration) error { slept = append(slept, d); return nil }}
+	clock := &limitWaitClock{now: time.Date(2026, 11, 22, 10, 0, 0, 0, time.Local)}
+	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Now: clock.Now, Sleep: clock.Sleep}
 	res, err := sch.RunGoal(context.Background(), g, Options{WaitOnLimit: true})
 	if err != nil || res.Status != store.GoalDone {
 		t.Fatalf("RunGoal = %+v, %v", res, err)
 	}
-	if len(slept) != 1 || slept[0] != 15*time.Minute {
-		t.Fatalf("slept %v, want [15m]", slept)
+	if got := limitWaitSum(clock.sleeps()); got != 15*time.Minute {
+		t.Fatalf("slept %v in total, want 15m", got)
 	}
 }
 
