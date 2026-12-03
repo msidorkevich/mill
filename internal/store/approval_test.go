@@ -16,9 +16,7 @@ func verifiedTask(t *testing.T, s *Store, id string) {
 	if err := s.CreateTask(ctx, spec(id)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, id, TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, id, TaskVerified)
 }
 
 func approve(t *testing.T, s *Store, id string, attempt int) {
@@ -165,9 +163,7 @@ func TestApproveRefusesPublishedAndPendingTasks(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	verifiedTask(t, s, "pub")
-	if err := s.SetTaskStatus(ctx, "pub", TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, "pub", TaskPublished)
 	if err := s.CreateTask(ctx, spec("pend")); err != nil {
 		t.Fatal(err)
 	}
@@ -301,9 +297,7 @@ func TestResetGoalTasksClearsApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := TaskID(g.ID, "a")
-	if err := s.SetTaskStatus(ctx, a, TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, a, TaskVerified)
 	approve(t, s, a, 1)
 	ids, err := s.ResetGoalTasks(ctx, g.ID, []string{TaskVerified}, "", "replanned")
 	if err != nil || len(ids) != 1 || ids[0] != a {
@@ -345,9 +339,7 @@ func TestApprovedTasksAreVerifiedAndParentsComeFirst(t *testing.T) {
 	for _, id := range []string{"a-top", "z-base", "b-merge", "x-left", "y-right", "d-published"} {
 		approve(t, s, id, 1)
 	}
-	if err := s.SetTaskStatus(ctx, "d-published", TaskPublished, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, "d-published", TaskPublished)
 
 	got, err := s.ApprovedTasks(ctx)
 	if err != nil {

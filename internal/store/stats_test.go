@@ -43,9 +43,7 @@ func statsModelsTask(t *testing.T, s *Store, id, size, complexity, status string
 			t.Fatal(err)
 		}
 	}
-	if err := s.SetTaskStatus(ctx, id, status, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, id, status)
 }
 
 func statsModelsNear(a, b float64) bool { return math.Abs(a-b) < 1e-9 }

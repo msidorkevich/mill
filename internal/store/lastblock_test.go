@@ -64,7 +64,9 @@ func TestLastBlockedPhaseIsClearedWhenTaskLaterFinishes(t *testing.T) {
 		s := lastBlockStore(t)
 		lastBlockSet(t, s, TaskBlocked, PhaseVerify, "r")
 		lastBlockSet(t, s, done, "", "")
-		lastBlockSet(t, s, TaskPending, "", "changes requested")
+		if done != TaskLanded { // landed is final: the task cannot be retried
+			lastBlockSet(t, s, TaskPending, "", "changes requested")
+		}
 		assertLastBlock(t, s, "", "")
 	}
 }

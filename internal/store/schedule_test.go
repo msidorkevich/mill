@@ -23,9 +23,7 @@ func TestScheduleCandidatesListsRunnableGoalsAndPendingSingleTasks(t *testing.T)
 			t.Fatal(err)
 		}
 		for _, local := range verified {
-			if err := s.SetTaskStatus(ctx, TaskID(g.ID, local), TaskVerified, "", ""); err != nil {
-				t.Fatal(err)
-			}
+			storeSeedStatus(t, s, TaskID(g.ID, local), TaskVerified)
 		}
 		if err := s.SetGoalStatus(ctx, g.ID, status, ""); err != nil {
 			t.Fatal(err)

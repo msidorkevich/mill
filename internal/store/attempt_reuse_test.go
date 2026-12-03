@@ -142,9 +142,7 @@ func TestStartAttemptReusesUnfinishedRowAndKeepsItsSpend(t *testing.T) {
 				total.CacheReadTokens != want.CacheReadTokens || !near(total.CostUSD, 1+want.CostUSD) {
 				t.Fatalf("TaskUsage = %+v, want implementer (1 token, $1) + earlier + new %+v", total, want)
 			}
-			if err := s.SetTaskStatus(ctx, "t1", TaskLanded, "", ""); err != nil {
-				t.Fatal(err)
-			}
+			storeSeedStatus(t, s, "t1", TaskLanded)
 			costs, err := s.GroupTaskCosts(ctx, "S", "low", "sonnet")
 			if err != nil || len(costs) != 1 || !near(costs[0], 1.75) {
 				t.Fatalf("GroupTaskCosts = %v, %v; want [1.75]", costs, err)

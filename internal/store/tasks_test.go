@@ -384,7 +384,7 @@ func TestRecoverInterruptedResetsOnlyRunningWork(t *testing.T) {
 	}
 	must(s.SetTaskStatus(ctx, "run1", TaskRunning, PhaseGate, ""))
 	must(s.SetTaskStatus(ctx, "run2", TaskRunning, PhaseImplement, ""))
-	must(s.SetTaskStatus(ctx, "done", TaskVerified, "", ""))
+	storeSeedStatus(t, s, "done", TaskVerified)
 	if _, err := s.StartAttempt(ctx, "run1", 1, "implementer"); err != nil {
 		t.Fatal(err)
 	}
@@ -698,9 +698,7 @@ func TestTaskDescendantsAreTransitiveAndRejectHoldsNonLanded(t *testing.T) {
 	if err != nil || len(got) != 3 || got[0] != "g/b" || got[1] != "g/d" || got[2] != "g/c" {
 		t.Fatalf("descendants = %v, %v", got, err)
 	}
-	if err := s.SetTaskStatus(ctx, "g/c", TaskLanded, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, "g/c", TaskLanded)
 	held, err := s.RejectTask(ctx, "g/a", "rejected: no")
 	if err != nil || len(held) != 2 {
 		t.Fatalf("held = %v, %v", held, err)
@@ -751,9 +749,7 @@ func TestSetTaskReasonKeepsStatusAndPhase(t *testing.T) {
 	if err := s.CreateTask(ctx, spec("t1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, "t1", TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, "t1", TaskVerified)
 	if err := s.SetTaskReason(ctx, "t1", "conflicts with t2"); err != nil {
 		t.Fatal(err)
 	}
@@ -810,9 +806,7 @@ func TestBlockRestackRecordsFormerStatusUntilTheNextStatusChange(t *testing.T) {
 	if err := s.CreateTask(ctx, spec("t1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, "t1", TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storeSeedStatus(t, s, "t1", TaskVerified)
 	if err := s.ApproveTask(ctx, "t1", 1); err != nil {
 		t.Fatal(err)
 	}
