@@ -13,6 +13,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -42,9 +43,7 @@ func addTask(t *testing.T, s *store.Store, clock *time.Time, id, status string) 
 		t.Fatal(err)
 	}
 	if status != store.TaskPending {
-		if err := s.SetTaskStatus(ctx, id, status, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, status)
 	}
 }
 
@@ -285,9 +284,7 @@ func addRepoTask(t *testing.T, s *store.Store, id, status string, pid int, comma
 		}
 	}
 	if status != store.TaskPending {
-		if err := s.SetTaskStatus(ctx, id, status, "", ""); err != nil {
-			t.Fatal(err)
-		}
+		storetest.SetStatus(t, s, id, status)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -29,7 +30,9 @@ func openStore(t *testing.T, root string) *store.Store {
 
 func setStatus(t *testing.T, root, id, status string) {
 	t.Helper()
-	if err := openStore(t, root).SetTaskStatus(context.Background(), id, status, "", "test"); err != nil {
+	s := openStore(t, root)
+	storetest.SetStatus(t, s, id, status)
+	if err := s.SetTaskStatus(context.Background(), id, status, "", "test"); err != nil {
 		t.Fatal(err)
 	}
 }

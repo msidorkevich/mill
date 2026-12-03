@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -240,9 +241,7 @@ func claimRepo(t *testing.T) (project.Paths, *store.Store, time.Time) {
 	if err := s.ApproveGoal(ctx, g.ID, plan.Plan{Goal: "goal", Assumptions: []string{}, Tasks: []taskspec.Spec{spec("a"), spec("b")}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetTaskStatus(ctx, "g1/a", store.TaskVerified, "", ""); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SetStatus(t, s, "g1/a", store.TaskVerified)
 	c := store.Claimer{Owner: "o1", PID: 4242, Command: "run", Executable: "mill"}
 	if err := s.ClaimTasks(ctx, c, []string{"g1/a"}); err != nil {
 		t.Fatal(err)
