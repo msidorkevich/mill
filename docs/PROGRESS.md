@@ -2040,9 +2040,9 @@ use gotestsum (`dots-v2`, live progress) when it is installed, and CI installs g
 - [x] **78. `mill keep` acts on stale state during a long pass.** It ran CI fixers on PRs the
       operator had merged minutes earlier (about $1.60) because it does not re-check merges
       between steps.
-- [ ] **79. The combined check blamed a docs-only task.** With a real clash (the executable
+- [x] **79. The combined check blamed a docs-only task.** With a real clash (the executable
       scan against three new tests) and flaky tests in the same run, bisection named
-      `g38/readme-integration-republish`, "red with the base alone".
+      `g38/readme-integration-republish`, "red with the base alone". Fixed in `g44`.
 - [x] **80. A verified task cannot be moved onto a newer base.** `review approve` refused
       `g38/tests-write-executables-safely` for a conflict with origin/master and suggested
       `mill task rebase`, which refuses verified tasks and, for a pending one, only follows the
@@ -2055,7 +2055,7 @@ use gotestsum (`dots-v2`, live progress) when it is installed, and CI installs g
 - [ ] **83. Leftover-process tests are load-sensitive.** `TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded`
       (a gate failed under load and a fixer ran that the test had not scripted) and
       `TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain` ("timed out waiting for RunGoal")
-      failed in gates under a load average of 70–110.
+      failed in gates under a load average of 70–110. Fixed in `g44`.
 
 ## Findings 77, 78, 80, 81, 82: done (goal `g41` landed 2026-12-01, $6.39)
 
@@ -2080,7 +2080,29 @@ one line per package in gate logs and CI (#410).
 
 ### Found while finishing `g38`–`g43`
 
-- [ ] **84. A goal with a rejected task never completes, and a draft goal cannot be removed.**
+- [x] **84. A goal with a rejected task never completes, and a draft goal cannot be removed.**
       `g38` stays "approved 10/11" because its rejected task is replaced by `g43`, and the unused
       draft `g42` stays in `mill goal list`. A way to drop a task from a goal (marking it replaced)
-      and to delete a draft goal is missing.
+      and to delete a draft goal is missing. Fixed in `g44`.
+
+## Findings 79, 83, 84: done (goal `g44` landed 2026-12-03, $9.32)
+
+Twelve tasks. The combined check's bisection probes a stacked branch together with its ready
+dependencies and judges it by what it adds; a probe that is green on re-run, or whose failing
+tests also fail on the base, does not steer the search; the result is one verdict (alone, with
+one partner, or only with several) with the list of probes, and `mill keep` prints exactly that
+(79). Keeper, scheduler, pipeline and CLI tests wait on gates and git with deadlines that only
+guard against hangs (83). `mill task drop <id> -m "<why>"` drops a blocked task, or a pending one
+that never ran, removes its worktree and branch, and lets `mill sync` land the goal; `mill plan
+discard <goal>` deletes a draft goal (84). `g38` landed after its replaced task was dropped, and
+draft `g42` was discarded.
+
+### Found while running and publishing `g44`
+
+- [ ] **85. `--wait-on-limit` resumes far too late after the Mac sleeps.** It waits for the limit
+      reset with one long Go timer, and on macOS the monotonic clock stops while the Mac sleeps.
+      Polling the wall clock (for example every 30 s) would resume on time.
+- [ ] **86. Gates of `mill sync` and of `task rebase`'s restore run hidden.** `internal/cli/sync.go`
+      and the restore in `internal/cli/task_rebase.go` pass no host, so their gates run as plain
+      processes instead of herdr or tmux tabs. They should resolve the host the way `mill keep`
+      does.
