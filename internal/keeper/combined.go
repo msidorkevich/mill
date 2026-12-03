@@ -177,29 +177,29 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 		p, err := c.probe(ctx, branches)
 		return p, p.red, err
-	})
+	}, integrate.BisectOptions[probeResult]{})
 	if err != nil {
 		return res, err
 	}
-	if !found.Red {
+	if found.Verdict == integrate.Green {
 		res.Passed = true
 		c.logf("combined check: green")
 		return res, nil
 	}
 	culprit := ready[found.Culprit]
 	res.Culprit = culprit.task.ID
-	switch {
-	case found.AloneRed:
+	switch found.Verdict {
+	case integrate.Alone:
 		res.Failed = found.Result.failed
 		c.logf("combined check: %s is red with the base alone:\n%s", culprit.task.ID, found.Result.failed)
 		return res, nil
-	case found.Partner >= 0:
-		p := ready[found.Partner]
+	case integrate.Pair:
+		p := ready[found.With[0]]
 		res.Partner, res.Failed = p.task.ID, found.Result.failed
 		return res, c.recordPair(ctx, culprit.task, p.task, found.Result.failed)
 	}
 	var earlier []string
-	for _, i := range found.Earlier {
+	for _, i := range found.With {
 		earlier = append(earlier, ready[i].task.ID)
 	}
 	res.Failed = fmt.Sprintf("red only together with several of %s, never with one of them alone:\n%s",
