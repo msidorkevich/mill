@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,6 +67,12 @@ type Config struct {
 	// EnvAllow lists extra environment variables passed to workers and gate commands, on top
 	// of the built-in allowlist (SE3).
 	EnvAllow []string `toml:"env_allow"`
+	// TestReports lists the report files mill reads after each gate command: globs relative
+	// to the worktree, where ** matches any number of directories. Empty means none.
+	TestReports []string `toml:"test_reports"`
+	// BuildOutputs lists worktree paths that the owns check, gate reuse and the
+	// unchanged-worktree check ignore. Empty means none.
+	BuildOutputs []string `toml:"build_outputs"`
 	// OnPublish is a shell command run with `sh -c` when a task's branch is published. Empty
 	// means no hook.
 	OnPublish string `toml:"on_publish"`
@@ -413,6 +420,8 @@ gate_check_base = true    # run still-failing commands on the task's starting po
 # merge_check_cmd = ""    # run after a task is verified, on it merged with its verified siblings in the same directories, e.g. "go vet ./..."; empty = off
 implementer_runs_check = false   # true: implementer, fixer and resolver agents run check_cmd themselves; false: only the gate runs it
 env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY", "NPM_TOKEN"]
+# test_reports = []       # report files mill reads after each gate command, relative globs, ** allowed, e.g. ["**/build/test-results/**/TEST-*.xml"]
+# build_outputs = []      # paths the owns check, gate reuse and the unchanged-worktree check ignore, e.g. ["build/", ".gradle/"]
 # on_publish = ""         # shell command run with "sh -c" when a task's branch is published; empty = no hook
 # on_update = ""          # shell command run with "sh -c" when a task's review is updated; empty = no hook
 # hook_env = []           # extra env vars for hook commands, e.g. ["SLACK_WEBHOOK"]
@@ -571,6 +580,21 @@ func checkKeepFailed(text string) error {
 	return nil
 }
 
+// checkRelPaths reports every entry of the list key that is empty, absolute or has a ".."
+// segment: entries are paths relative to the worktree.
+func checkRelPaths(add func(format string, a ...any), key string, entries []string) {
+	for _, e := range entries {
+		switch {
+		case strings.TrimSpace(e) == "":
+			add("%s: empty entry; remove it or write a path relative to the worktree", key)
+		case strings.HasPrefix(e, "/") || filepath.IsAbs(e):
+			add("%s: %q is absolute; write it relative to the worktree, e.g. %q", key, e, strings.TrimLeft(filepath.ToSlash(e), "/"))
+		case slices.Contains(strings.Split(filepath.ToSlash(e), "/"), ".."):
+			add("%s: %q has a \"..\" segment; write a path inside the worktree without \"..\"", key, e)
+		}
+	}
+}
+
 // Validate checks every field and reports all problems at once.
 func (c Config) Validate() error {
 	var errs []error
@@ -624,6 +648,8 @@ func (c Config) Validate() error {
 			add("env_allow: %q is not a valid environment variable name", k)
 		}
 	}
+	checkRelPaths(add, "test_reports", c.TestReports)
+	checkRelPaths(add, "build_outputs", c.BuildOutputs)
 	if c.HookTimeout.Duration <= 0 {
 		add("hook_timeout must be > 0, got %s", c.HookTimeout)
 	}

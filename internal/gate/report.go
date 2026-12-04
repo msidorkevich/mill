@@ -30,7 +30,9 @@ type TestCase struct {
 type TestReport struct {
 	Failed  []TestCase `json:"failed"`
 	Skipped []TestCase `json:"skipped,omitempty"`
-	Files   []string   `json:"files"` // base names of the report files read
+	// Files names the report files read: base names for MILL_TEST_REPORT_DIR, worktree-relative
+	// slash paths for test_reports matches.
+	Files []string `json:"files"`
 }
 
 // ReadReports reads the test reports in dir: *.json files as go test -json event streams
@@ -39,40 +41,76 @@ type TestReport struct {
 // an error. rep is nil when no file could be read as a report, so that callers fall back to
 // scraping the text output.
 func ReadReports(dir string) (rep *TestReport, notes []string) {
+	files, notes := reportDirFiles(dir)
+	rep, more := readReportFiles(files)
+	return rep, append(notes, more...)
+}
+
+// reportFile is a report file to read: Path is where it is, Name what TestReport.Files and
+// notes call it.
+type reportFile struct{ Path, Name string }
+
+// reportDirFiles lists the *.json and *.xml regular files in dir, sorted by name.
+func reportDirFiles(dir string) ([]reportFile, []string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("reports directory %s: %v; ignored", dir, err)}
 	}
 	// os.ReadDir returns the entries sorted by file name.
-	r := &TestReport{}
+	var files []reportFile
 	for _, e := range entries {
 		name := e.Name()
-		ext := strings.ToLower(filepath.Ext(name))
-		if !e.Type().IsRegular() || (ext != ".json" && ext != ".xml") {
+		if !e.Type().IsRegular() || reportKind(name) == "" {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(dir, name))
+		files = append(files, reportFile{Path: filepath.Join(dir, name), Name: name})
+	}
+	return files, nil
+}
+
+// reportKind returns "json" or "xml" for a report file name, or "" for any other file.
+func reportKind(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".json":
+		return "json"
+	case ".xml":
+		return "xml"
+	}
+	return ""
+}
+
+// readReportFiles reads files into one TestReport and applies the caps to it. A file that is
+// empty or cannot be read or parsed is skipped with a note. rep is nil when no file could be
+// read as a report.
+func readReportFiles(files []reportFile) (rep *TestReport, notes []string) {
+	r := &TestReport{}
+	for _, f := range files {
+		kind := reportKind(f.Name)
+		if kind == "" {
+			continue
+		}
+		b, err := os.ReadFile(f.Path)
 		if err != nil {
-			notes = append(notes, fmt.Sprintf("report %s: %v; ignored", name, err))
+			notes = append(notes, fmt.Sprintf("report %s: %v; ignored", f.Name, err))
 			continue
 		}
 		if len(strings.TrimSpace(string(b))) == 0 {
-			notes = append(notes, fmt.Sprintf("report %s: empty file; ignored", name))
+			notes = append(notes, fmt.Sprintf("report %s: empty file; ignored", f.Name))
 			continue
 		}
 		var failed, skipped []TestCase
-		if ext == ".json" {
+		if kind == "json" {
 			failed, skipped, err = parseGoTestJSON(b)
 		} else {
 			failed, skipped, err = parseJUnit(b)
 		}
 		if err != nil {
-			notes = append(notes, fmt.Sprintf("report %s: %v; ignored", name, err))
+			notes = append(notes, fmt.Sprintf("report %s: %v; ignored", f.Name, err))
 			continue
 		}
 		r.Failed = append(r.Failed, failed...)
 		r.Skipped = append(r.Skipped, skipped...)
-		r.Files = append(r.Files, name)
+		r.Files = append(r.Files, f.Name)
 	}
 	if len(r.Files) == 0 {
 		return nil, notes
@@ -260,6 +298,17 @@ type junitCase struct {
 	SystemErr string         `xml:"system-err"`
 }
 
+// name returns the test name as Class.method, with a trailing "()" removed (JUnit 5 writes
+// name="addsTwoNumbers()"). A classname with a slash is a Go import path (go-junit-report,
+// gotestsum), whose test names stay as they are so they match go test's own names.
+func (c junitCase) name() string {
+	n := strings.TrimSuffix(c.Name, "()")
+	if c.Classname == "" || strings.Contains(c.Classname, "/") || n == "" {
+		return n
+	}
+	return c.Classname + "." + n
+}
+
 type junitMessage struct {
 	Message string `xml:"message,attr"`
 	Text    string `xml:",chardata"`
@@ -306,9 +355,9 @@ func parseJUnit(b []byte) (failed, skipped []TestCase, err error) {
 					parts = append(parts, m.text())
 				}
 				parts = append(parts, c.SystemOut, c.SystemErr)
-				failed = append(failed, TestCase{Package: c.Classname, Name: c.Name, Output: reportJoin(parts...)})
+				failed = append(failed, TestCase{Package: c.Classname, Name: c.name(), Output: reportJoin(parts...)})
 			} else if c.Skipped != nil {
-				skipped = append(skipped, TestCase{Package: c.Classname, Name: c.Name, Output: c.Skipped.text()})
+				skipped = append(skipped, TestCase{Package: c.Classname, Name: c.name(), Output: c.Skipped.text()})
 			}
 		}
 		for _, s := range n.Suites {

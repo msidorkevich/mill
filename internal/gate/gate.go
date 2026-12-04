@@ -65,6 +65,9 @@ type Options struct {
 	// Label names the gate's commands on the host (a herdr tab): command i is "<Label> <i>".
 	// Empty means "gate".
 	Label string
+	// TestReports lists globs, relative to Dir, of report files to read after each command
+	// (test_reports); * and ? match within a path segment, ** matches any number of them.
+	TestReports []string
 	// ReapGrace and ReapPoll time the killing of a command's leftover processes; zero means
 	// host.ReapGrace and host.ReapPoll.
 	ReapGrace time.Duration
@@ -123,21 +126,34 @@ func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
 	// The marker must hold no whitespace: macOS lists environments space-separated, so a
 	// marker with a space in it would never be found.
 	marker := host.NewMarker("gate", strings.Join(strings.Fields(label(o)), "-"), strconv.Itoa(i))
-	cr, started := runMarked(ctx, o, i, cmd, marker)
+	cr, startedAt, started := runMarked(ctx, o, i, cmd, marker)
 	reapLeftovers(o, marker, &cr)
 	// Read the reports only once the command and anything it left behind are gone.
-	if started && cr.ReportDir != "" {
-		var notes []string
-		cr.Tests, notes = ReadReports(cr.ReportDir)
-		for _, n := range notes {
-			addNote(&cr, n)
-		}
+	if !started {
+		return cr
+	}
+	var files []reportFile
+	var notes []string
+	if cr.ReportDir != "" {
+		files, notes = reportDirFiles(cr.ReportDir)
+	}
+	// Report files from before the command started belong to an earlier run.
+	rels, more := globFiles(o.Dir, o.TestReports, startedAt)
+	notes = append(notes, more...)
+	for _, rel := range rels {
+		files = append(files, reportFile{Path: filepath.Join(o.Dir, filepath.FromSlash(rel)), Name: rel})
+	}
+	var rnotes []string
+	cr.Tests, rnotes = readReportFiles(files)
+	for _, n := range append(notes, rnotes...) {
+		addNote(&cr, n)
 	}
 	return cr
 }
 
-// runMarked runs command i; started is false when no host could start it.
-func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr CmdResult, started bool) {
+// runMarked runs command i; started is false when no host could start it. startedAt is the
+// time just before the command was started.
+func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr CmdResult, startedAt time.Time, started bool) {
 	cr = CmdResult{Cmd: cmd, Exit: -1, LogPath: uniqueLog(o.LogDir, i)}
 	env := withoutVar(o.Env, ReportDirEnv)
 	dir, derr := makeReportDir(cr.LogPath)
@@ -154,6 +170,7 @@ func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr Cm
 	if o.Nice > 0 {
 		argv = append([]string{"nice", "-n", strconv.Itoa(o.Nice)}, argv...)
 	}
+	startedAt = time.Now()
 	h, note, err := start(cctx, o, host.ProcSpec{
 		Name:       fmt.Sprintf("%s %d", label(o), i),
 		Argv:       argv,
@@ -165,7 +182,7 @@ func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr Cm
 	if err != nil {
 		cr.Error = "could not run: " + err.Error()
 		cr.StartFailed = ctx.Err() == nil && !errors.Is(cctx.Err(), context.DeadlineExceeded)
-		return cr, false
+		return cr, startedAt, false
 	}
 	ex, err := h.Wait()
 	cr.Tail = tail(cr.LogPath)
@@ -181,7 +198,7 @@ func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr Cm
 	default:
 		cr.Exit = ex.Code
 	}
-	return cr, true
+	return cr, startedAt, true
 }
 
 // reportDirFor returns the reports directory that goes with a gate log:

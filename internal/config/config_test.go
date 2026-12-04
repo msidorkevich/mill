@@ -1076,3 +1076,46 @@ func TestRunnerInvalidConfigNamesKey(t *testing.T) {
 		})
 	}
 }
+
+func TestTestReportsDefaultEmptyAndValidated(t *testing.T) {
+	t.Parallel()
+	if got := Default().TestReports; len(got) != 0 {
+		t.Errorf("Default().TestReports = %q, want empty", got)
+	}
+	if got := Default().BuildOutputs; len(got) != 0 {
+		t.Errorf("Default().BuildOutputs = %q, want empty", got)
+	}
+	if !strings.Contains(DefaultTOML, "# test_reports = []") || !strings.Contains(DefaultTOML, "# build_outputs = []") {
+		t.Error("DefaultTOML does not document test_reports and build_outputs")
+	}
+	cfg, err := Parse(`test_reports = ["**/build/test-results/**/TEST-*.xml"]` + "\n" + `build_outputs = ["build/", ".gradle/"]`)
+	if err != nil {
+		t.Fatalf("valid entries rejected: %v", err)
+	}
+	if len(cfg.TestReports) != 1 || len(cfg.BuildOutputs) != 2 {
+		t.Errorf("TestReports = %q, BuildOutputs = %q", cfg.TestReports, cfg.BuildOutputs)
+	}
+	tests := []struct{ name, toml, want string }{
+		{"absolute", `test_reports = ["/abs"]`, `test_reports: "/abs" is absolute`},
+		{"dotdot", `test_reports = ["../x"]`, `test_reports: "../x" has a ".." segment`},
+		{"inner dotdot", `test_reports = ["a/../../x"]`, `test_reports: "a/../../x" has a ".." segment`},
+		{"empty", `test_reports = [""]`, "test_reports: empty entry"},
+		{"build outputs absolute", `build_outputs = ["/build"]`, `build_outputs: "/build" is absolute`},
+		{"build outputs dotdot", `build_outputs = [".."]`, `build_outputs: ".." has a ".." segment`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Parse(tt.toml); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(`test_reports = ["/abs"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "test_reports") {
+		t.Fatalf("Load err = %v, want one naming test_reports", err)
+	}
+}

@@ -179,15 +179,19 @@ func TestReadReportsGradleJUnit(t *testing.T) {
 	if !slices.Equal(rep.Files, []string{file}) {
 		t.Errorf("Files = %v", rep.Files)
 	}
-	wantFailed := []string{"com.example.FooTest dividesByZero()", "com.example.FooTest loadsConfig()"}
+	wantFailed := []string{"com.example.FooTest com.example.FooTest.dividesByZero", "com.example.FooTest com.example.FooTest.loadsConfig"}
 	if got := reportNames(rep.Failed); !slices.Equal(got, wantFailed) {
 		t.Errorf("Failed = %q, want %q", got, wantFailed)
 	}
 	reportContains(t, "failure output", rep.Failed[0].Output,
 		"expected: <ArithmeticException> but was: <nothing>", "FooTest.java:27", "dividing 1 by 0")
 	reportContains(t, "error output", rep.Failed[1].Output, "FileNotFoundException: config.yml", "FooTest.java:41")
-	if got := reportNames(rep.Skipped); !slices.Equal(got, []string{"com.example.FooTest slowPath()"}) {
+	if got := reportNames(rep.Skipped); !slices.Equal(got, []string{"com.example.FooTest com.example.FooTest.slowPath"}) {
 		t.Errorf("Skipped = %q", got)
+	}
+	wantKeys := []string{"com.example.FooTest.dividesByZero", "com.example.FooTest.loadsConfig"}
+	if got := rep.FailedKeys(); !slices.Equal(got, wantKeys) {
+		t.Errorf("FailedKeys = %q, want %q", got, wantKeys)
 	}
 	reportContains(t, "skip output", rep.Skipped[0].Output, "slow tests disabled")
 }
