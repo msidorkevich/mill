@@ -795,6 +795,7 @@ func runGoal(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintln(w, "  mill goal list [--json]             list all goals, oldest first")
 		fmt.Fprintln(w, "  mill goal show <goal> [--json]      show a goal, its tasks and spend")
 		fmt.Fprintln(w, "  mill goal graph <goal> [--mermaid]  draw the goal's task graph (or print it as Mermaid)")
+		fmt.Fprintln(w, "  mill goal add-task <goal> --file <task.json>  add a task to an approved goal")
 		return code
 	}
 	switch args[0] {
@@ -804,6 +805,8 @@ func runGoal(ctx context.Context, env Env, args []string) int {
 		return runGoalShow(ctx, env, args[1:])
 	case "graph":
 		return runGoalGraph(ctx, env, args[1:])
+	case "add-task":
+		return runGoalAddTask(ctx, env, args[1:])
 	}
 	fmt.Fprintf(env.Stderr, "mill goal: unknown subcommand %q\n", args[0])
 	return ExitUsage
