@@ -210,6 +210,27 @@ CREATE TABLE attempt_groups (
 	PRIMARY KEY (attempt_id, pgid)
 );
 `},
+	// 19: what started an attempt (see the Origin constants); older rows are backfilled best
+	// effort: resolver attempts came from resolve, and the first implementer or fixer attempt
+	// started at or after a ci-fix-started event of its task (and that attempt's verifier)
+	// came from the keeper's CI fix. Attempt timestamps are fixed-width (migration 3) but
+	// events were never rewritten, so an event's at is brought to the same width before the
+	// string comparison.
+	{Additive: true, SQL: `
+ALTER TABLE attempts ADD COLUMN origin TEXT NOT NULL DEFAULT 'run';
+UPDATE attempts SET origin = 'resolve' WHERE role = 'resolver';
+UPDATE attempts SET origin = 'keep-ci-fix' WHERE id IN (
+	SELECT (SELECT a.id FROM attempts a
+		WHERE a.task_id = e.task_id AND a.role IN ('implementer', 'fixer')
+		AND a.started_at >= CASE WHEN e.at LIKE '____-__-__T__:__:__%Z'
+			THEN substr(e.at,1,19) || '.' || substr(CASE WHEN length(e.at) > 20 THEN substr(e.at,21,length(e.at)-21) ELSE '' END || '000000000',1,9) || 'Z'
+			ELSE e.at END
+		ORDER BY a.started_at, a.id LIMIT 1)
+	FROM events e WHERE e.kind = 'ci-fix-started' AND e.task_id IS NOT NULL);
+UPDATE attempts SET origin = 'keep-ci-fix' WHERE role = 'verifier' AND EXISTS (
+	SELECT 1 FROM attempts f WHERE f.task_id = attempts.task_id AND f.n = attempts.n
+	AND f.role IN ('implementer', 'fixer') AND f.origin = 'keep-ci-fix');
+`},
 }
 
 // LatestVersion is the schema version this build writes.
