@@ -1119,3 +1119,209 @@ func TestTestReportsDefaultEmptyAndValidated(t *testing.T) {
 		t.Fatalf("Load err = %v, want one naming test_reports", err)
 	}
 }
+
+func TestToolchainKeysAbsentLoadEmpty(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.NarrowCheck != "" || cfg.VerifyHint != "" || cfg.Rerun != nil || len(cfg.BroadChecks) != 0 ||
+		len(cfg.CoveringChecks) != 0 || len(cfg.SkipPatterns) != 0 || len(cfg.GateEnv) != 0 ||
+		len(cfg.DoctorCmds) != 0 || len(cfg.IgnoredPaths) != 0 {
+		t.Fatalf("toolchain keys not empty by default: %+v", cfg)
+	}
+}
+
+func TestToolchainKeysLoad(t *testing.T) {
+	t.Parallel()
+	text := `
+narrow_check = "go test ./pkg/..."
+verify_hint = "run the changed tests"
+broad_checks = [{ pattern = "^make check", except = "-run" }]
+covering_checks = [{ pattern = '^go test \./\.\.\.' }]
+rerun = { match = '^go test (?P<args>.*)', except = "-race", cmd = "go test -run '{tests}' {args}" }
+gate_env = ["CGO_ENABLED=0", "EMPTY="]
+doctor_cmds = ["go version"]
+ignored_paths = ["out/"]
+env_allow = ["GOPROXY"]
+test_reports = ["reports/*.xml"]
+
+[[skip_patterns]]
+files = ["*_test.go"]
+pattern = '\bt\.Skip(f|Now)?\('
+comments = ["//"]
+declarations = ['^func (?P<method>Test\w*)\(']
+not_methods = ["TestMain"]
+next_declaration = true
+`
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.NarrowCheck != "go test ./pkg/..." || cfg.VerifyHint != "run the changed tests" {
+		t.Errorf("narrow_check = %q, verify_hint = %q", cfg.NarrowCheck, cfg.VerifyHint)
+	}
+	if !reflect.DeepEqual(cfg.GateEnv, []string{"CGO_ENABLED=0", "EMPTY="}) || !reflect.DeepEqual(cfg.DoctorCmds, []string{"go version"}) ||
+		!reflect.DeepEqual(cfg.IgnoredPaths, []string{"out/"}) || !reflect.DeepEqual(cfg.EnvAllow, []string{"GOPROXY"}) ||
+		!reflect.DeepEqual(cfg.TestReports, []string{"reports/*.xml"}) {
+		t.Errorf("lists = %q %q %q %q %q", cfg.GateEnv, cfg.DoctorCmds, cfg.IgnoredPaths, cfg.EnvAllow, cfg.TestReports)
+	}
+	if len(cfg.BroadChecks) != 1 || !cfg.BroadChecks[0].Matches("make check GOTESTFLAGS=1") || cfg.BroadChecks[0].Matches("make check -run X") {
+		t.Errorf("broad_checks = %+v", cfg.BroadChecks)
+	}
+	if len(cfg.CoveringChecks) != 1 || !cfg.CoveringChecks[0].Matches("go test ./...") || cfg.CoveringChecks[0].Matches("go test ./x") {
+		t.Errorf("covering_checks = %+v", cfg.CoveringChecks)
+	}
+	r := cfg.Rerun
+	if r == nil || r.Cmd != "go test -run '{tests}' {args}" || r.MatchRegexp() == nil || r.ExceptRegexp() == nil {
+		t.Fatalf("rerun = %+v", r)
+	}
+	if m := r.MatchRegexp().FindStringSubmatch("go test -count=1 ./x"); m == nil || m[r.MatchRegexp().SubexpIndex("args")] != "-count=1 ./x" {
+		t.Errorf("rerun.match submatch = %q", m)
+	}
+	if len(cfg.SkipPatterns) != 1 {
+		t.Fatalf("skip_patterns = %+v", cfg.SkipPatterns)
+	}
+	s := cfg.SkipPatterns[0]
+	if !reflect.DeepEqual(s.Files, []string{"*_test.go"}) || !reflect.DeepEqual(s.Comments, []string{"//"}) ||
+		!reflect.DeepEqual(s.NotMethods, []string{"TestMain"}) || !s.NextDeclaration {
+		t.Errorf("skip_patterns[0] = %+v", s)
+	}
+	if !s.PatternRegexp().MatchString(`t.Skip("flaky")`) {
+		t.Error("skip pattern does not match t.Skip")
+	}
+	decls := s.DeclarationRegexps()
+	if len(decls) != 1 || decls[0].FindStringSubmatch("func TestX(t *testing.T) {")[decls[0].SubexpIndex("method")] != "TestX" {
+		t.Errorf("declarations = %v", decls)
+	}
+}
+
+func TestToolchainKeysCheckRuleMatchesRespectsExcept(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		rule CheckRule
+		cmd  string
+		want bool
+	}{
+		{CheckRule{Pattern: "^go test"}, "go test ./...", true},
+		{CheckRule{Pattern: "^go test"}, "go vet ./...", false},
+		{CheckRule{Pattern: "^go test", Except: "-run"}, "go test ./...", true},
+		{CheckRule{Pattern: "^go test", Except: "-run"}, "go test -run X ./...", false},
+		{CheckRule{Pattern: "("}, "(", false},
+	}
+	for _, tt := range tests {
+		if got := tt.rule.Matches(tt.cmd); got != tt.want {
+			t.Errorf("%+v.Matches(%q) = %v, want %v", tt.rule, tt.cmd, got, tt.want)
+		}
+	}
+	cfg, err := Parse(`covering_checks = [{ pattern = "^go test", except = "-run" }]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.CoveringChecks[0].Matches("go test ./...") || cfg.CoveringChecks[0].Matches("go test -run X") {
+		t.Errorf("loaded rule ignores except: %+v", cfg.CoveringChecks[0])
+	}
+}
+
+func TestToolchainKeysRejectBadRegexp(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, toml, want string }{
+		{"broad pattern", `broad_checks = [{ pattern = "(" }]`, `broad_checks[0].pattern: "(" is not a valid regexp`},
+		{"broad except", `broad_checks = [{ pattern = "x", except = "[" }]`, `broad_checks[0].except: "[" is not a valid regexp`},
+		{"covering pattern", `covering_checks = [{ pattern = "a" }, { pattern = "(" }]`, `covering_checks[1].pattern: "(" is not a valid regexp`},
+		{"rerun match", `rerun = { match = "(", cmd = "x" }`, `rerun.match: "(" is not a valid regexp`},
+		{"rerun except", `rerun = { match = "(?P<args>.*)", except = "(", cmd = "x" }`, `rerun.except: "(" is not a valid regexp`},
+		{"skip pattern", `skip_patterns = [{ pattern = "(" }]`, `skip_patterns[0].pattern: "(" is not a valid regexp`},
+		{"skip declaration", `skip_patterns = [{ pattern = "x", declarations = ["("] }]`, `skip_patterns[0].declarations[0]: "(" is not a valid regexp`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(tt.toml)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "fix it") {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestToolchainKeysRejectBadRerun(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, toml, want string }{
+		{"no args group", `rerun = { match = "^go test (.*)", cmd = "x" }`, `rerun.match: "^go test (.*)" has no named group "args"; add one`},
+		{"empty cmd", `rerun = { match = "(?P<args>.*)" }`, "rerun.cmd must not be empty when rerun is set"},
+		{"declaration without group", `skip_patterns = [{ pattern = "x", declarations = ["^func"] }]`, `has no named group "class" or "method"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Parse(tt.toml); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestToolchainKeysRejectBadGateEnv(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, toml, want string }{
+		{"no equals", `gate_env = ["CGO_ENABLED"]`, `gate_env: "CGO_ENABLED" is not NAME=VALUE; write it as e.g. "CGO_ENABLED=value"`},
+		{"bad name", `gate_env = ["1X=2"]`, `gate_env: "1X=2" has an invalid variable name "1X"`},
+		{"empty name", `gate_env = ["=v"]`, `gate_env: "=v" has an invalid variable name ""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Parse(tt.toml); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestToolchainKeysDefaultTextParses(t *testing.T) {
+	t.Parallel()
+	text := RenderDefaultTOML("trunk")
+	cfg, err := Parse(text)
+	if err != nil {
+		t.Fatalf("rendered default does not parse: %v", err)
+	}
+	if cfg.NarrowCheck != "" || cfg.VerifyHint != "" || cfg.Rerun != nil || cfg.BroadChecks != nil ||
+		cfg.CoveringChecks != nil || cfg.SkipPatterns != nil || cfg.GateEnv != nil || cfg.DoctorCmds != nil || cfg.IgnoredPaths != nil {
+		t.Fatalf("rendered default enables a toolchain key: %+v", cfg)
+	}
+	if strings.Contains(text, ".gradle/") {
+		t.Error("build_outputs comment still has the Gradle example")
+	}
+	// Every commented example is valid when uncommented.
+	var lines []string
+	for _, key := range []string{"narrow_check", "verify_hint", "broad_checks", "covering_checks", "rerun", "skip_patterns", "gate_env", "doctor_cmds", "ignored_paths"} {
+		prefix := "# " + key + " = "
+		i := strings.Index(text, prefix)
+		if i < 0 {
+			t.Fatalf("rendered default does not document %s", key)
+		}
+		line := text[i+2:]
+		line = line[:strings.Index(line, "\n")]
+		if key == "skip_patterns" {
+			line = key + " = " + strings.TrimPrefix(strings.SplitN(text[i:], "\n", 3)[1], "#   ")
+		} else if e := strings.Index(line, " e.g. "); e >= 0 {
+			line = key + " = " + line[e+len(" e.g. "):]
+		} else {
+			line = line[:strings.Index(line, "#")]
+		}
+		lines = append(lines, line)
+	}
+	cfg, err = Parse(strings.Join(lines, "\n"))
+	if err != nil {
+		t.Fatalf("uncommented examples do not parse: %v\n%s", err, strings.Join(lines, "\n"))
+	}
+	if cfg.Rerun == nil || len(cfg.SkipPatterns) != 1 || len(cfg.BroadChecks) != 1 || len(cfg.GateEnv) != 1 {
+		t.Errorf("examples = %+v", cfg)
+	}
+}
