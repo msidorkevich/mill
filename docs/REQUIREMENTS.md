@@ -174,59 +174,67 @@ agent, and delivers each task as its own branch for a human to review and merge 
 ### Test reports and project toolchains (TC)
 
 mill is language-neutral. It has no per-language adapters: a project in any language works as long
-as its gate writes structured test reports, and the Gradle support below is configuration plus
-suggestions, not a separate code path. Decided by the operator on 2026-12-04.
+as its gate writes structured test reports. Knowledge of a tool (Go, Gradle, pytest) is data: config
+keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided by the operator on 2026-12-04.
 
 - **TC1. Test results come only from structured reports.**
   - The reports are `go test -json` event streams (`*.json`) and JUnit XML (`*.xml`).
   - They are read from two places: the directory in `MILL_TEST_REPORT_DIR` (set for every gate
     command) and the `test_reports` globs in `.mill/config.toml`.
-  - mill parses no tool's text output. It parses no Gradle output at all. Gate logs are shown to
-    the operator and the verifier, never scraped for results.
+  - Gate logs are shown to the operator and the verifier. mill parses no tool's text output, with
+    one known exception: when a command wrote no reports, triage and integrate still read
+    `go test` `--- FAIL` lines from its gate log to name the failing tests. This Go-specific
+    fallback lives in mill's code, not in a profile; it is a known gap in this requirement.
   - Only report files modified since the gate command started count. Older files, left over from
     an earlier run, are ignored.
   - A JUnit test is named `Class.method`, without `()`. The same form is used for `--tests`
     filters and for the names in triage and skipped-test output.
-  - A failing command that produces no reports (for example a compile error in `:app:compileJava`)
+  - A failing command that produces no reports (for example a compile error)
     is a whole-command failure. Triage names it by the failing command and its exit status, not by
     a test. It is never reported as a passing gate.
 - **TC2. Build outputs are git-ignored.**
-  - Build output directories (`build/`, `.gradle/`) must be ignored by git. `mill doctor` warns
-    when a Gradle project's `.gitignore` does not ignore them.
+  - Build output directories must be ignored by git. The `ignored_paths` key lists them, and
+    `mill doctor` warns when git does not ignore one (the Gradle profile lists `build/` and
+    `.gradle/`).
   - The config key `build_outputs` lists the same paths for mill. Git-ignored build outputs are
     ignored by commits, the owns check, gate reuse and the dirty and unchanged-worktree checks.
     A task's build output never makes its branch look changed, and never stops a gate from being
     reused.
-- **TC3. Gradle projects.**
-  - **Detection and init.** `mill init` detects a Gradle project from `gradlew` together with
-    `settings.gradle(.kts)` or `build.gradle(.kts)`. For a new config it suggests (and writes)
-    `check_cmd = "./gradlew check"` and `test_reports = ["**/build/test-results/**/TEST-*.xml"]`,
-    and says so in its output. The operator reviews both values.
-  - **Gate and checks.** `./gradlew` is the required wrapper. Narrow task checks take the form
-    `./gradlew :<module>:test --tests '<pkg.Class>'` or `--tests '<pkg.Class.method>'`, with no
-    `()` (TC1). Planner guidance covers this form and forbids a whole `check` or a whole `test`
-    as a task check. Plan validation warns about a Gradle `test` check without `--tests` that
-    repeats the whole gate.
-  - **Skipped tests.** A task adds a skipped test when it adds `@Disabled` or `@Ignore`, or an
-    `Assumptions.assume*` / `Assume.assume*` call, under `src/test/` in Java or Kotlin. The skipped
-    test is named by its class and method when mill can tell (TC1).
-  - **Environment.** Workers and gates keep `JAVA_HOME` and `GRADLE_USER_HOME` through the
-    environment allowlist (SE3). The Gradle user home is shared, so dependencies are not downloaded
-    again for each worktree.
-  - **Daemons.** Daemons are allowed. Gate commands run with a short daemon idle timeout (60 s), so a
-    daemon started for a worktree exits on its own. mill never runs `./gradlew --stop` or
-    `gradle --stop`: that would also stop the operator's daemons.
-  - **Role settings** allow `./gradlew` for the implementer and the verifier (SE1).
-  - **Doctor.** `mill doctor` runs `./gradlew --version` and shows the Java it uses. A failing
-    wrapper fails the check and names what to fix, such as `JAVA_HOME`. The check also warns about
-    build output directories that git does not ignore (TC2).
+- **TC3. Toolchain profiles are data.**
+  - **Keys.** Everything tool-specific is a generic key in `.mill/config.toml`: `test_reports`,
+    `narrow_check`, `verify_hint`, `broad_checks`, `covering_checks`, `rerun`, `skip_patterns`,
+    `gate_env`, `env_allow`, `doctor_cmds`, `ignored_paths` and `spare_processes`. Apart from two known
+    exceptions, the keys are the only place a tool is named: the `go test` log fallback in triage
+    and integrate (TC1), and the plan warning about owns that overlap only on `_test.go` files,
+    which is hard-coded for Go. Without these keys mill gives no tool-specific advice, warnings,
+    narrowing or skip detection.
+  - **Built-in profiles.** `internal/profile` holds two profiles as embedded TOML files of
+    top-level keys: `go.toml` and `gradle.toml`. The Gradle profile sets
+    `check_cmd = "./gradlew check"` and `test_reports = ["**/build/test-results/**/TEST-*.xml"]`
+    among its keys.
+  - **Detection and init.** For a new config, `mill init` picks `go` when the repository has
+    `go.mod`, else `gradle` when it has `gradlew` together with `settings.gradle(.kts)` or
+    `build.gradle(.kts)`, else none. It writes the profile's keys under a comment naming the profile
+    and says which profile it chose. It never rewrites an existing config. The operator reviews the
+    keys.
+  - **Narrow checks and skips.** Narrow task checks, the planner and verifier guidance, the plan
+    warning about a broad check that repeats the gate, the re-run of failed tests and the skipped-test
+    check all read the profile's keys. Test names follow TC1.
+  - **Environment and daemons.** `env_allow` and `gate_env` carry the tool's environment (for Gradle:
+    `JAVA_HOME`, `GRADLE_USER_HOME`, a short daemon idle timeout). `spare_processes` names processes
+    a gate may leave running, such as a Gradle daemon; the gate neither kills nor reports them. mill
+    never runs a tool's `--stop` command: that would also stop the operator's daemons.
+  - **Doctor.** `mill doctor` runs each `doctor_cmds` command; a failing command fails the check and
+    names what to fix. It warns about `ignored_paths` that git does not ignore (TC2).
 - **TC4. Tests for the contract cost nothing (P8).**
-  - Report parsing is tested with recorded JUnit XML and `go test -json` files. Gate and planner
-    behaviour for Gradle is tested with a fake `gradlew` and recorded `--version` output. No Gradle,
-    no network and no real agent run in these tests.
-  - One optional end-to-end test runs a tiny Gradle project through the gate. It runs only when
-    Gradle and its dependencies are available offline. Otherwise it is skipped, and the skip
-    message gives the reason.
+  - Report parsing is tested with recorded JUnit XML and `go test -json` files. Profile keys are
+    tested by loading the embedded profiles and by running init in temporary repos. Gate and planner
+    behaviour for a tool is tested with fake commands and recorded output. No real toolchain, no
+    network and no real agent run in these tests.
+  - Each built-in profile loads, and its keys validate against the config schema.
+  - An optional end-to-end test runs a tiny project through the gate with a profile's keys. It runs
+    only when the tool and its dependencies are available offline. Otherwise it is skipped, and the
+    skip message gives the reason.
 
 ### Git and branches (GT)
 
