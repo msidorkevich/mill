@@ -15,5 +15,8 @@ func TestMain(m *testing.M) {
 	if os.Getenv(wtAdminHelperEnv) != "" {
 		os.Exit(wtAdminHelperMain())
 	}
+	if os.Getenv(flockTCloneEnv) != "" {
+		os.Exit(flockTHelperMain())
+	}
 	os.Exit(m.Run())
 }

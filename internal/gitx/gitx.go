@@ -429,8 +429,9 @@ func hasIdentity(ctx context.Context, dir string) (bool, error) {
 	return v == "yes", nil
 }
 
-// fetchLocks serializes fetches of the same repository within the process: two concurrent
-// fetches updating the same remote-tracking refs can fail with "cannot lock ref".
+// fetchLocks serializes fetches and pushes of the same repository within the process: two
+// concurrent fetches or pushes updating the same remote-tracking refs can fail with "cannot
+// lock ref". withGitLock adds the cross-process flock inside it.
 var fetchLocks sync.Map // repository key -> *sync.Mutex
 
 // repoLock returns the fetch mutex of the repository dir belongs to. Worktrees share their
@@ -450,16 +451,15 @@ func repoLock(ctx context.Context, dir string) *sync.Mutex {
 }
 
 // Fetch fetches the branches of remote (its configured remote-tracking refs). Fetches of the
-// same repository run one at a time.
+// same repository run one at a time, also across processes (withGitLock).
 func Fetch(ctx context.Context, dir, remote string) error {
 	if strings.HasPrefix(remote, "-") || remote == "" {
 		return fmt.Errorf("fetch: invalid remote %q", remote)
 	}
-	mu := repoLock(ctx, dir)
-	mu.Lock()
-	defer mu.Unlock()
-	_, err := Run(ctx, dir, "fetch", "--quiet", "--prune", remote)
-	return err
+	return withGitLock(ctx, dir, func() error {
+		_, err := Run(ctx, dir, "fetch", "--quiet", "--prune", remote)
+		return err
+	})
 }
 
 // MergeConflicts reports the paths that conflict when merging branch into base, without
@@ -571,8 +571,10 @@ func PushReview(ctx context.Context, dir, remote, sha, branch, expected string) 
 		return fmt.Errorf("refusing to push %q to remote %q: invalid remote or sha", sha, remote)
 	}
 	ref := "refs/heads/" + branch
-	_, err := Run(ctx, dir, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, sha+":"+ref)
-	return err
+	return withGitLock(ctx, dir, func() error {
+		_, err := Run(ctx, dir, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, sha+":"+ref)
+		return err
+	})
 }
 
 // DeleteReview deletes refs/heads/<branch> on remote, only if it is still at expected. Like
@@ -585,8 +587,10 @@ func DeleteReview(ctx context.Context, dir, remote, branch, expected string) err
 		return fmt.Errorf("refusing to delete %q on remote %q: invalid remote or expected sha", branch, remote)
 	}
 	ref := "refs/heads/" + branch
-	_, err := Run(ctx, dir, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, ":"+ref)
-	return err
+	return withGitLock(ctx, dir, func() error {
+		_, err := Run(ctx, dir, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, ":"+ref)
+		return err
+	})
 }
 
 // RemoteBranchSHA returns the sha of refs/heads/<branch> on remote, or ok=false when the
