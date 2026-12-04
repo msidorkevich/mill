@@ -670,13 +670,14 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 	out, err := gate.Check(ctx, gate.Request{
 		Options: gate.Options{
 			Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: nonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
-			LogDir:      filepath.Join(o.Paths.Runs, t.ID, phase),
-			Env:         host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
-			ExtraEnv:    o.Cfg.GateEnv,
-			Timeout:     o.Cfg.GateTimeout.Duration,
-			Nice:        o.Cfg.GateNice,
-			Label:       t.ID + " " + phase + " gate",
-			TestReports: o.Cfg.TestReports,
+			LogDir:         filepath.Join(o.Paths.Runs, t.ID, phase),
+			Env:            host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
+			ExtraEnv:       o.Cfg.GateEnv,
+			SpareProcesses: o.Cfg.SpareProcessRegexps(),
+			Timeout:        o.Cfg.GateTimeout.Duration,
+			Nice:           o.Cfg.GateNice,
+			Label:          t.ID + " " + phase + " gate",
+			TestReports:    o.Cfg.TestReports,
 		},
 		Reuse: gateReuse(ctx, o, t, br, phase, tree),
 		Slot: &gate.Slot{

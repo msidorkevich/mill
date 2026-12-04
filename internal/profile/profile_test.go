@@ -159,6 +159,36 @@ func TestProfileFilesGradleBroadChecks(t *testing.T) {
 	}
 }
 
+func TestProfileFilesGradleSparesDaemon(t *testing.T) {
+	t.Parallel()
+	rules := load(t, "gradle").SpareProcessRegexps()
+	spared := func(cmdline string) bool {
+		for _, re := range rules {
+			if re.MatchString(cmdline) {
+				return true
+			}
+		}
+		return false
+	}
+	tests := []struct {
+		cmdline string
+		want    bool
+	}{
+		{"/usr/lib/jvm/java-21/bin/java --add-opens=java.base/java.util=ALL-UNNAMED -Xmx512m -Dfile.encoding=UTF-8 -cp /home/u/.gradle/wrapper/dists/gradle-9.9.3-bin/abc/gradle-9.9.3/lib/gradle-daemon-main-9.9.3.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.9.3", true},
+		{"/path/java -cp /path/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain check", false},
+		{"/path/java -cp /path/gradle-worker.jar worker.org.gradle.process.internal.worker.GradleWorkerMain 'Gradle Test Executor 1'", false},
+		{"/bin/sh ./gradlew check", false},
+	}
+	for _, tt := range tests {
+		if got := spared(tt.cmdline); got != tt.want {
+			t.Errorf("gradle spare_processes on %q = %v, want %v", tt.cmdline, got, tt.want)
+		}
+	}
+	if g := load(t, "go"); len(g.SpareProcesses) != 0 {
+		t.Errorf("go profile spare_processes = %q, want none", g.SpareProcesses)
+	}
+}
+
 func TestProfileFilesGoRerun(t *testing.T) {
 	t.Parallel()
 	r := load(t, "go").Rerun

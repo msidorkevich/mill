@@ -494,7 +494,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	}
 	opts := gate.Options{
 		Host: c.host, Dir: c.dir, Cmds: cmds, LogDir: filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.n)),
-		Env: c.env, ExtraEnv: c.Cfg.GateEnv, Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
+		Env: c.env, ExtraEnv: c.Cfg.GateEnv, SpareProcesses: c.Cfg.SpareProcessRegexps(), Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
 		Fallback: host.NewExec(), TestReports: c.Cfg.TestReports,
 	}
 	req := c.gateRequest(opts)

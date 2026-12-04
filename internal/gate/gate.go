@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,7 +77,11 @@ type Options struct {
 	// host.ReapGrace and host.ReapPoll.
 	ReapGrace time.Duration
 	ReapPoll  time.Duration
-	reap      func(marker string, grace, poll time.Duration) ([]host.Leftover, error) // nil means host.ReapMarked
+	// SpareProcesses (spare_processes) match the command lines of leftover processes the gate
+	// leaves running: they are neither killed nor reported as leftovers. Empty means none.
+	SpareProcesses []*regexp.Regexp
+	// reap replaces the reaping of leftovers, rules or not; nil means host.ReapMarkedExcept.
+	reap func(marker string, grace, poll time.Duration) ([]host.Leftover, error)
 }
 
 // ReportDirEnv names the environment variable that tells a gate command where to write
@@ -260,12 +265,9 @@ func withoutVar(env []string, name string) []string {
 }
 
 // reapLeftovers kills the processes still carrying marker and records them in cr and its
-// log. cr.Tail is left alone, so findings show only the command's own output.
+// log; those matching o.SpareProcesses are left running and only named once in the log.
+// cr.Tail is left alone, so findings show only the command's own output.
 func reapLeftovers(o Options, marker string, cr *CmdResult) {
-	reap := o.reap
-	if reap == nil {
-		reap = host.ReapMarked
-	}
 	grace, poll := o.ReapGrace, o.ReapPoll
 	if grace == 0 {
 		grace = host.ReapGrace
@@ -273,7 +275,19 @@ func reapLeftovers(o Options, marker string, cr *CmdResult) {
 	if poll == 0 {
 		poll = host.ReapPoll
 	}
-	found, err := reap(marker, grace, poll)
+	var found, spared []host.Leftover
+	var err error
+	if o.reap != nil {
+		found, err = o.reap(marker, grace, poll)
+	} else {
+		found, spared, err = host.ReapMarkedExcept(marker, spareFunc(o.SpareProcesses), grace, poll)
+	}
+	if len(spared) > 0 {
+		line := fmt.Sprintf("mill: left %d spared process(es) running (spare_processes): %s", len(spared), host.FormatLeftovers(spared))
+		if aerr := appendLine(cr.LogPath, line); aerr != nil {
+			addNote(cr, fmt.Sprintf("%s; could not add that to the log: %v", line, aerr))
+		}
+	}
 	if err != nil {
 		addNote(cr, "could not check for leftover processes: "+err.Error())
 		return
@@ -286,6 +300,21 @@ func reapLeftovers(o Options, marker string, cr *CmdResult) {
 	line := fmt.Sprintf("mill: killed %d leftover process(es) started by the gate command: %s", len(found), names)
 	if err := appendLine(cr.LogPath, line); err != nil {
 		addNote(cr, fmt.Sprintf("%s; could not add that to the log: %v", line, err))
+	}
+}
+
+// spareFunc returns whether a leftover's command line matches one of rules; nil when there
+// are no rules. A process whose command line cannot be read is not spared.
+func spareFunc(rules []*regexp.Regexp) func(host.Leftover) bool {
+	if len(rules) == 0 {
+		return nil
+	}
+	return func(l host.Leftover) bool {
+		cmdline, err := host.CommandLine(l.PID)
+		if err != nil || cmdline == "" {
+			return false
+		}
+		return slices.ContainsFunc(rules, func(re *regexp.Regexp) bool { return re != nil && re.MatchString(cmdline) })
 	}
 }
 

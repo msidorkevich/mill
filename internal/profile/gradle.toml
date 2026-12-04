@@ -9,6 +9,7 @@ skip_patterns = [
   { files = ["*/src/test/*.java", "src/test/*.java", "*/src/test/*.kt", "src/test/*.kt"], pattern = '\b(?:Assumptions|Assume)\s*\.\s*assume[A-Za-z]*\s*\(', comments = ["//", "*", "/*"], declarations = ['\b(?:class|interface|object)\s+(?P<class>[A-Za-z_][A-Za-z0-9_]*)', '\bfun\s+(?:<[^>]*>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\(', '^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]*>\s*)?([A-Za-z_][A-Za-z0-9_<>\[\],.?]*)\s+(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*$'], not_methods = ["return", "new", "else", "throw", "case", "assert"], next_declaration = false },
 ]
 gate_env = ["GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000"]
+spare_processes = ['(?:^|\s)org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon(?:\s|$)']
 env_allow = ["JAVA_HOME", "GRADLE_USER_HOME"]
 doctor_cmds = ["./gradlew --version"]
 ignored_paths = ["build/", ".gradle/"]
