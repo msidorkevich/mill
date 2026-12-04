@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
@@ -25,13 +26,22 @@ func skippedTestsEvents(t *testing.T, e *env, id string) []store.Event {
 	return out
 }
 
+// skipPatGo configures the Go skip pattern, as the Go profile does.
+func skipPatGo(cfg *config.Config) {
+	cfg.SkipPatterns = []config.SkipPattern{{
+		Files:    []string{"*_test.go"},
+		Pattern:  `\b[A-Za-z_][A-Za-z0-9_]*\.(SkipNow|Skipf|Skip)\s*\(`,
+		Comments: []string{"//"},
+	}}
+}
+
 func TestSkippedTestsAddedByTaskAreRecordedOnVerification(t *testing.T) {
 	t.Parallel()
 	src := "package x\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tt.Skip(\"later\")\n}\n"
 	e := setup(t, `grep -q hello hello.txt`, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n", "x/hello_test.go": src})},
 		runner.RoleVerifier:    {verdict("pass")},
-	}, nil)
+	}, skipPatGo)
 	e.task(t, "hello")
 	out := e.run(t, "hello")
 	if out.Status != store.TaskVerified {
@@ -60,7 +70,7 @@ func TestSkippedTestsNotRecordedWithoutAddedSkips(t *testing.T) {
 	e := setup(t, `grep -q hello hello.txt`, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n", "x/hello_test.go": src})},
 		runner.RoleVerifier:    {verdict("pass")},
-	}, nil)
+	}, skipPatGo)
 	e.task(t, "hello")
 	if out := e.run(t, "hello"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
@@ -79,7 +89,7 @@ func TestSkippedTestsClearedWhenLaterAttemptVerifiesWithoutSkips(t *testing.T) {
 			e := setup(t, `grep -q hello hello.txt`, runner.Script{
 				runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n", "x/hello_test.go": src})},
 				runner.RoleVerifier:    {verdict("pass")},
-			}, nil)
+			}, skipPatGo)
 			e.task(t, "hello")
 			// An earlier attempt was verified with a skip that the task no longer adds.
 			old := map[string]any{"attempt": 1, "head": "deadbeef", "skips": []skiptest.Skip{{File: "x/hello_test.go", Line: 6}}}
@@ -105,5 +115,21 @@ func TestSkippedTestsClearedWhenLaterAttemptVerifiesWithoutSkips(t *testing.T) {
 				t.Fatalf("clearing event data = %s", evs[1].Data)
 			}
 		})
+	}
+}
+
+func TestSkippedTestsNotRecordedWithoutSkipPatterns(t *testing.T) {
+	t.Parallel()
+	src := "package x\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tt.Skip(\"later\")\n}\n"
+	e := setup(t, `grep -q hello hello.txt`, runner.Script{
+		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n", "x/hello_test.go": src})},
+		runner.RoleVerifier:    {verdict("pass")},
+	}, nil)
+	e.task(t, "hello")
+	if out := e.run(t, "hello"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	if evs := skippedTestsEvents(t, e, "hello"); len(evs) != 0 {
+		t.Fatalf("skipped-tests events = %+v, want none", evs)
 	}
 }
