@@ -1403,6 +1403,34 @@ restack_gate = "local"   # "local" (default) or "ci"
 
 Any other value is a configuration error and is refused when the config is read.
 
+### Versioned JSON documents
+
+Every `--json` output and every hook document is one JSON object whose top-level `"schema"` field
+names its version as `mill/<cmd>@1`. Scripts can check that field before they read anything else.
+
+| schema | produced by |
+|---|---|
+| `mill/task@1` | `mill task show --json` |
+| `mill/task-list@1` | `mill task list --json` |
+| `mill/plan@1` | `mill plan show <goal> --json` |
+| `mill/goal-list@1` | `mill goal list --json` |
+| `mill/goal@1` | `mill goal show <goal> --json` |
+| `mill/sync@1` | `mill sync --json` |
+| `mill/review-list@1` | `mill review --json` |
+| `mill/review@1` | `mill review show <task> --json` |
+| `mill/doctor@1` | `mill doctor --json` |
+| `mill/stats-models@1` | `mill stats models --json` |
+| `mill/stats-goals@1` | `mill stats goals --json` |
+| `mill/keep@1` | `mill keep --json` |
+| `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
+| `mill/status@1` | stdout of the [status hook](#ci-status) |
+
+Within `@1`, fields are never removed, renamed or retyped. Any change to the field set of a document
+needs a new `@2` schema. The field sets are pinned by the golden files
+`internal/cli/testdata/json-documents.golden` and `internal/hook/testdata/json-documents.golden`,
+which are regenerated only for an intentional change, with
+`go test -run TestJSONDocumentFields -update`.
+
 ### Keeping branches mergeable: `mill keep`
 
 ```
