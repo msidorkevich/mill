@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
+	"path/filepath"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -37,13 +39,16 @@ type Options struct {
 	// missing from the map is not running. The default liveness check calls it once per
 	// pass over claims or gate slots. Defaults to one ps call. Ignored when ClaimAlive is set.
 	ProcessCommands func(pids []int) (map[int]string, error)
+	// Log receives one line per backup Open takes before migrating. nil means no output.
+	Log io.Writer
 	// migrations replaces the schema migrations. Defaults to the first LatestVersion
 	// entries of the package list. Tests inject longer or shorter lists.
 	migrations []migration
 }
 
 // Open opens (or creates) the database at path, enables WAL mode and applies pending
-// migrations.
+// migrations. A database that already has a schema is first backed up to
+// <dir of path>/backups/mill-v<old>-to-v<new>-<ts>.db; if that fails nothing is migrated.
 func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	// The driver runs every _pragma on each connection it opens, so a connection the pool
 	// reopens also gets busy_timeout. busy_timeout only waits for the lock; a transaction
@@ -74,7 +79,19 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	if list == nil {
 		list = migrations[:LatestVersion]
 	}
-	if err := s.migrate(ctx, list); err != nil {
+	backup := func(old, new int) error {
+		dst, err := s.Backup(ctx, filepath.Join(filepath.Dir(path), "backups"), MigrationBackupName(old, new, s.now()))
+		if err != nil {
+			return err
+		}
+		if opts.Log != nil {
+			if _, err := fmt.Fprintf(opts.Log, "Backed up %s to %s before migrating v%d to v%d\n", path, dst, old, new); err != nil {
+				return fmt.Errorf("report the backup %s: %w", dst, err)
+			}
+		}
+		return nil
+	}
+	if err := s.migrate(ctx, list, backup); err != nil {
 		db.Close()
 		return nil, err
 	}
