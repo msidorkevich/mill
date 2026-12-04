@@ -703,7 +703,7 @@ func (p *Pipeline) baseChanges(ctx context.Context, t store.Task, br store.Branc
 // recorded skips, it appends an empty event so readers stop showing the stale ones. A
 // detection failure is returned: the task is not verified without the check.
 func (p *Pipeline) recordSkippedTests(ctx context.Context, taskID string, n int, dir, startSHA, head string, g gate.Result) error {
-	skips, err := skiptest.Added(ctx, dir, startSHA, head)
+	skips, err := skiptest.Added(ctx, dir, startSHA, head, p.Cfg.SkipPatterns)
 	if err != nil {
 		return fmt.Errorf("%s: detect skipped tests: %w", taskID, err)
 	}

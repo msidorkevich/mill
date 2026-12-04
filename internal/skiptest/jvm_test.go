@@ -51,3 +51,32 @@ func TestJavaSkipsOutsideSrcTestAreIgnored(t *testing.T) {
 		t.Fatalf("skips = %+v, want none", got)
 	}
 }
+
+func TestKotlinFunAndAssumeAreNamedClassMethod(t *testing.T) {
+	kt := "src/test/kotlin/demo/CalcTest.kt"
+	dir, start := repo(t, map[string]string{kt: "package demo\n"})
+	head := commit(t, dir, map[string]string{kt: "package demo\n\nclass CalcTest {\n    @Test\n    fun adds() {\n        Assumptions.assumeTrue(ready, \"not ready\")\n    }\n\n    @Disabled(value = \"slow\")\n    @Test\n    fun subtracts() {\n    }\n}\n"})
+	got := added(t, dir, start, head)
+	if len(got) != 2 || got[0].Line != 6 || got[1].Line != 9 || got[1].Reason != "slow" {
+		t.Fatalf("skips = %+v", got)
+	}
+	named := Name(got, []Skipped{{Name: "demo.CalcTest.adds()"}, {Name: "demo.CalcTest.subtracts()"}})
+	if named[0].Test != "demo.CalcTest.adds()" || named[1].Test != "demo.CalcTest.subtracts()" {
+		t.Fatalf("named = %+v", named)
+	}
+}
+
+func TestJavaClassFallsBackToFileNameAndReturnIsNoMethod(t *testing.T) {
+	f := "src/test/java/demo/WidgetTest.java"
+	dir, start := repo(t, map[string]string{f: "package demo;\n"})
+	// No class declaration among the added lines; "return helper(" is not a method.
+	head := commit(t, dir, map[string]string{f: "package demo;\n    void check() {\n        return helper(\n            x);\n        Assume.assumeTrue(y);\n    }\n"})
+	got := added(t, dir, start, head)
+	if len(got) != 1 {
+		t.Fatalf("skips = %+v", got)
+	}
+	named := Name(got, []Skipped{{Name: "demo.WidgetTest.check()"}, {Name: "demo.WidgetTest.helper()"}})
+	if named[0].Test != "demo.WidgetTest.check()" {
+		t.Fatalf("Test = %q", named[0].Test)
+	}
+}

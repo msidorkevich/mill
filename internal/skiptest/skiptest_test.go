@@ -8,8 +8,39 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 )
+
+// goPattern finds Go test skips, as the Go profile does.
+var goPattern = config.SkipPattern{
+	Files:    []string{"*_test.go"},
+	Pattern:  `\b[A-Za-z_][A-Za-z0-9_]*\.(SkipNow|Skipf|Skip)\s*\(`,
+	Comments: []string{"//"},
+}
+
+// jvmFiles are the Java and Kotlin test sources.
+var jvmFiles = []string{"*/src/test/*.java", "src/test/*.java", "*/src/test/*.kt", "src/test/*.kt"}
+
+// jvmDeclarations find Java and Kotlin class and method declarations.
+var jvmDeclarations = []string{
+	`\b(?:class|interface|object)\s+(?P<class>[A-Za-z_][A-Za-z0-9_]*)`,
+	`\bfun\s+(?:<[^>]*>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\(`,
+	`^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]*>\s*)?(?P<type>[A-Za-z_][A-Za-z0-9_<>\[\],.?]*)\s+(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*$`,
+}
+
+var jvmNotMethods = []string{"return", "new", "else", "throw", "case", "assert"}
+
+// jvmPatterns find JUnit skip annotations and assumptions, as the Java/Kotlin profiles do.
+var jvmPatterns = []config.SkipPattern{
+	{Files: jvmFiles, Pattern: `@(?:Disabled|Ignore)\b`, Comments: []string{"//", "*", "/*"},
+		Declarations: jvmDeclarations, NotMethods: jvmNotMethods, NextDeclaration: true},
+	{Files: jvmFiles, Pattern: `\b(?:Assumptions|Assume)\s*\.\s*assume[A-Za-z]*\s*\(`, Comments: []string{"//", "*", "/*"},
+		Declarations: jvmDeclarations, NotMethods: jvmNotMethods},
+}
+
+// allPatterns are the Go and Java/Kotlin patterns together.
+var allPatterns = append([]config.SkipPattern{goPattern}, jvmPatterns...)
 
 // repo creates a temporary git repo whose first commit holds files and returns its dir and sha.
 func repo(t *testing.T, files map[string]string) (string, string) {
@@ -44,7 +75,7 @@ func commit(t *testing.T, dir string, files map[string]string) string {
 
 func added(t *testing.T, dir, start, head string) []Skip {
 	t.Helper()
-	got, err := Added(context.Background(), dir, start, head)
+	got, err := Added(context.Background(), dir, start, head, allPatterns)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +139,51 @@ func TestSkipInNonTestFileIsIgnored(t *testing.T) {
 
 func TestSkipDetectionFailsOnUnknownRevision(t *testing.T) {
 	dir, start := repo(t, map[string]string{"a_test.go": base})
-	if _, err := Added(context.Background(), dir, start, "0000000000000000000000000000000000000000"); err == nil {
+	if _, err := Added(context.Background(), dir, start, "0000000000000000000000000000000000000000", allPatterns); err == nil {
 		t.Fatal("Added succeeded on an unknown revision")
+	}
+}
+
+func TestSkipInCommentIsIgnored(t *testing.T) {
+	dir, start := repo(t, map[string]string{"a_test.go": base})
+	head := commit(t, dir, map[string]string{"a_test.go": base + "\n// t.Skip(\"no\")\n\t// t.SkipNow()\n"})
+	if got := added(t, dir, start, head); len(got) != 0 {
+		t.Fatalf("skips = %+v, want none", got)
+	}
+}
+
+func TestAddedFindsNothingWithoutSkipPatterns(t *testing.T) {
+	dir, start := repo(t, map[string]string{"a_test.go": base})
+	head := commit(t, dir, map[string]string{"a_test.go": base + "\nfunc TestB(t *testing.T) {\n\tt.Skip(\"why\")\n}\n"})
+	for _, patterns := range [][]config.SkipPattern{nil, {}} {
+		// An unknown directory proves no git command runs.
+		got, err := Added(context.Background(), filepath.Join(dir, "missing"), start, head, patterns)
+		if err != nil || got != nil {
+			t.Fatalf("Added = %+v, %v; want nil, nil", got, err)
+		}
+	}
+}
+
+func TestAddedScansOnlyFilesOfEachPattern(t *testing.T) {
+	dir, start := repo(t, map[string]string{"a_test.go": base, "src/test/java/A.java": "class A {}\n"})
+	head := commit(t, dir, map[string]string{
+		"a_test.go":            base + "\nfunc TestB(t *testing.T) {\n\tt.Skip(\"go\")\n}\n",
+		"src/test/java/A.java": "class A {\n    @Disabled(\"java\")\n    void a() {}\n}\n",
+	})
+	got, err := Added(context.Background(), dir, start, head, []config.SkipPattern{goPattern})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Skip{{File: "a_test.go", Line: 9, Reason: "go"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("skips = %+v, want %+v", got, want)
+	}
+}
+
+func TestAddedFailsOnPatternThatDoesNotCompile(t *testing.T) {
+	dir, start := repo(t, map[string]string{"a_test.go": base})
+	bad := []config.SkipPattern{{Files: []string{"*_test.go"}, Pattern: "("}}
+	if _, err := Added(context.Background(), dir, start, start, bad); err == nil {
+		t.Fatal("Added succeeded with a pattern that does not compile")
 	}
 }

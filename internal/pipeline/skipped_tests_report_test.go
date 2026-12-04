@@ -26,7 +26,7 @@ func skipReportRun(t *testing.T, checks ...string) map[string]any {
 	e := setup(t, `grep -q hello hello.txt`, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n", "x/hello_test.go": src})},
 		runner.RoleVerifier:    {verdict("pass")},
-	}, nil)
+	}, skipPatGo)
 	e.task(t, "hello", checks...)
 	out := e.run(t, "hello")
 	if out.Status != store.TaskVerified {

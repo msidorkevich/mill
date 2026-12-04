@@ -1,5 +1,5 @@
-// Package skiptest finds the test skips (t.Skip, t.Skipf, t.SkipNow) a change adds, so a
-// task that silences a test instead of fixing it is on record.
+// Package skiptest finds the test skips a change adds, as described by the configured
+// skip_patterns, so a task that silences a test instead of fixing it is on record.
 package skiptest
 
 import (
@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 )
 
@@ -20,8 +21,8 @@ type Skip struct {
 	Reason string `json:"reason"`         // the first argument when it is a string literal, unquoted
 	Test   string `json:"test,omitempty"` // name of the skipped test, set by Name
 
-	// class and method name the enclosing Java/Kotlin declarations; Name matches them
-	// against JUnit names (Class.method). Empty for Go skips.
+	// class and method name the enclosing declarations found by the pattern's declarations;
+	// Name matches them against JUnit names (Class.method). Empty without declarations.
 	class, method string
 }
 
@@ -75,7 +76,7 @@ func firstAt(skipped []Skipped, base string, line int) (string, bool) {
 	return "", false
 }
 
-// byDeclaration matches a Java/Kotlin skip to the skipped test named Class.method (a trailing
+// byDeclaration matches a skip with declarations to the skipped test named Class.method (a trailing
 // "()" is ignored, a package prefix is allowed). A skip without a method matches the only
 // skipped test of its class.
 func byDeclaration(skipped []Skipped, s *Skip) (string, bool) {
@@ -110,34 +111,136 @@ func onlyContaining(skipped []Skipped, text string) (string, bool) {
 	return name, n == 1
 }
 
-// skipCall matches a Skip, Skipf or SkipNow call on any receiver identifier.
-var skipCall = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*\.(SkipNow|Skipf|Skip)\s*\(`)
-
 // hunkHeader captures the new-file start line of a hunk.
 var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 
-// Added returns every line added to a *_test.go file between startSHA and head that calls
-// Skip, Skipf or SkipNow, in diff order.
-func Added(ctx context.Context, dir, startSHA, head string) ([]Skip, error) {
-	out, err := gitx.Run(ctx, dir, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
-		"-U0", "-M", "--src-prefix=a/", "--dst-prefix=b/", startSHA+".."+head, "--", "*_test.go",
-		"*/src/test/*.java", "src/test/*.java", "*/src/test/*.kt", "src/test/*.kt")
+// Pattern is a config.SkipPattern compiled for scanning.
+type Pattern struct {
+	files        []*regexp.Regexp // the Files pathspecs as regexps over the whole path
+	pattern      *regexp.Regexp
+	comments     []string
+	declarations []*regexp.Regexp
+	notMethods   map[string]bool
+	nextDecl     bool
+}
+
+// Compile compiles the skip patterns of a config. It fails on a pattern or declaration that
+// does not compile, or a pattern without files.
+func Compile(patterns []config.SkipPattern) ([]Pattern, error) {
+	out := make([]Pattern, 0, len(patterns))
+	for i, sp := range patterns {
+		p := Pattern{pattern: sp.PatternRegexp(), comments: sp.Comments, notMethods: map[string]bool{}, nextDecl: sp.NextDeclaration}
+		if p.pattern == nil {
+			return nil, fmt.Errorf("skip_patterns[%d]: pattern %q does not compile; fix it in the mill config", i, sp.Pattern)
+		}
+		if len(sp.Files) == 0 {
+			return nil, fmt.Errorf("skip_patterns[%d]: no files; list the pathspecs to scan in the mill config", i)
+		}
+		for _, f := range sp.Files {
+			p.files = append(p.files, pathspecRegexp(f))
+		}
+		for j, d := range sp.DeclarationRegexps() {
+			if d == nil {
+				return nil, fmt.Errorf("skip_patterns[%d]: declaration %q does not compile; fix it in the mill config", i, sp.Declarations[j])
+			}
+			p.declarations = append(p.declarations, d)
+		}
+		for _, n := range sp.NotMethods {
+			p.notMethods[n] = true
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// pathspecRegexp converts a git glob pathspec to a regexp over a repository-relative path.
+// As in git, '*' and '?' also match '/', and a pathspec without wildcards matches the path
+// itself and everything under it.
+func pathspecRegexp(spec string) *regexp.Regexp {
+	if !strings.ContainsAny(spec, "*?[") {
+		spec = strings.TrimSuffix(spec, "/")
+		return regexp.MustCompile(`^` + regexp.QuoteMeta(spec) + `(?:/.*)?$`)
+	}
+	var b strings.Builder
+	b.WriteString(`^`)
+	for i := 0; i < len(spec); i++ {
+		switch c := spec[i]; c {
+		case '*':
+			b.WriteString(`.*`)
+		case '?':
+			b.WriteString(`.`)
+		case '[':
+			end := strings.IndexByte(spec[i+1:], ']')
+			if end < 0 {
+				b.WriteString(`\[`)
+				continue
+			}
+			class := spec[i+1 : i+1+end]
+			if strings.HasPrefix(class, "!") {
+				class = "^" + class[1:]
+			}
+			b.WriteString("[" + strings.ReplaceAll(class, `\`, `\\`) + "]")
+			i += end + 1
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	b.WriteString(`$`)
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return regexp.MustCompile(`^` + regexp.QuoteMeta(spec) + `$`)
+	}
+	return re
+}
+
+func (p *Pattern) matchesFile(file string) bool {
+	for _, f := range p.files {
+		if f.MatchString(file) {
+			return true
+		}
+	}
+	return false
+}
+
+// Added returns every line added between startSHA and head, in a file matching one of the
+// patterns' files, that matches that pattern, in diff order. Without patterns it returns nil
+// and runs no git command.
+func Added(ctx context.Context, dir, startSHA, head string, patterns []config.SkipPattern) ([]Skip, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	pats, err := Compile(patterns)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+		"-U0", "-M", "--src-prefix=a/", "--dst-prefix=b/", startSHA + ".." + head, "--"}
+	seen := map[string]bool{}
+	for _, sp := range patterns {
+		for _, f := range sp.Files {
+			if !seen[f] {
+				seen[f] = true
+				args = append(args, f)
+			}
+		}
+	}
+	out, err := gitx.Run(ctx, dir, args...)
 	if err != nil {
 		return nil, fmt.Errorf("diff test files %s..%s: %w", short(startSHA), short(head), err)
 	}
-	return parse(out)
+	return parse(out, pats)
 }
 
-// parse reads a -U0 unified diff and returns the added skip calls.
-func parse(diff string) ([]Skip, error) {
+// parse reads a -U0 unified diff and returns the added skips.
+func parse(diff string, pats []Pattern) ([]Skip, error) {
 	var skips []Skip
 	file, line, inHunk := "", 0, false
-	var decl declState
+	var decls []declState // one per pattern, for the current file
 	for _, l := range strings.Split(diff, "\n") {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
 			file, inHunk = "", false
-			decl = declState{}
+			decls = make([]declState, len(pats))
 		case !inHunk && strings.HasPrefix(l, "+++ "):
 			name := strings.TrimPrefix(l, "+++ ")
 			if name == "/dev/null" {
@@ -155,33 +258,21 @@ func parse(diff string) ([]Skip, error) {
 				return nil, fmt.Errorf("unreadable hunk header %q in the test diff: %w", l, err)
 			}
 			line, inHunk = n, true
-			decl.pending = nil
+			for i := range decls {
+				decls[i].pending = nil
+			}
 		case inHunk && strings.HasPrefix(l, "+"):
-			if file != "" && strings.HasSuffix(file, "_test.go") {
-				skips = append(skips, skipsIn(file, line, l[1:])...)
-			} else if isJVMTest(file) {
-				skips = decl.add(skips, file, line, l[1:])
+			if file != "" {
+				for i := range pats {
+					if pats[i].matchesFile(file) {
+						skips = decls[i].add(skips, &pats[i], file, line, l[1:])
+					}
+				}
 			}
 			line++
 		}
 	}
 	return skips, nil
-}
-
-// skipsIn returns the skip calls on one source line. Comment-only lines are ignored.
-func skipsIn(file string, line int, src string) []Skip {
-	if strings.HasPrefix(strings.TrimSpace(src), "//") {
-		return nil
-	}
-	var skips []Skip
-	for _, m := range skipCall.FindAllStringSubmatchIndex(src, -1) {
-		reason := ""
-		if src[m[2]:m[3]] != "SkipNow" {
-			reason = literal(src[m[1]:])
-		}
-		skips = append(skips, Skip{File: file, Line: line, Reason: reason})
-	}
-	return skips
 }
 
 // literal returns the unquoted string literal at the start of s (after spaces), or "".
@@ -205,90 +296,94 @@ func short(sha string) string {
 	return sha
 }
 
-// isJVMTest reports whether file is a Java or Kotlin file under src/test/ at any depth.
-func isJVMTest(file string) bool {
-	if !strings.HasSuffix(file, ".java") && !strings.HasSuffix(file, ".kt") {
-		return false
-	}
-	return strings.HasPrefix(file, "src/test/") || strings.Contains(file, "/src/test/")
-}
-
-var (
-	jvmAnnotation = regexp.MustCompile(`@(?:Disabled|Ignore)\b`)
-	jvmAssume     = regexp.MustCompile(`\b(?:Assumptions|Assume)\s*\.\s*assume[A-Za-z]*\s*\(`)
-	jvmClass      = regexp.MustCompile(`\b(?:class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)`)
-	ktMethod      = regexp.MustCompile(`\bfun\s+(?:<[^>]*>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	javaMethod    = regexp.MustCompile(`^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]*>\s*)?([A-Za-z_][A-Za-z0-9_<>\[\],.?]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*$`)
-	nonMethodWord = map[string]bool{"return": true, "new": true, "else": true, "throw": true, "case": true, "assert": true}
-)
-
 // declState tracks the nearest declarations seen among the added lines of one file.
 type declState struct {
 	class, method string
-	pending       []int // indexes of annotation skips awaiting their declaration
+	pending       []int // indexes of skips awaiting their declaration
 }
 
-// declaration returns the class or method declared on src, if any.
-func declaration(src string) (class, method string) {
-	if m := jvmClass.FindStringSubmatch(src); m != nil {
-		class = m[1]
+// declaration returns the class or method declared on src, if any. A method named in the
+// pattern's not_methods, or a declaration with another group naming one, is no method.
+func (p *Pattern) declaration(src string) (class, method string) {
+	for _, re := range p.declarations {
+		m := re.FindStringSubmatch(src)
+		if m == nil {
+			continue
+		}
+		c, meth, rejected := "", "", false
+		for i, name := range re.SubexpNames() {
+			switch {
+			case name == "class":
+				c = m[i]
+			case name == "method":
+				meth = m[i]
+				rejected = rejected || p.notMethods[m[i]]
+			case i > 0 && name != "":
+				rejected = rejected || p.notMethods[m[i]]
+			}
+		}
+		if class == "" {
+			class = c
+		}
+		if method == "" && !rejected {
+			method = meth
+		}
 	}
-	if m := ktMethod.FindStringSubmatch(src); m != nil {
-		return class, m[1]
-	}
-	if m := javaMethod.FindStringSubmatch(src); m != nil && !nonMethodWord[m[1]] && !nonMethodWord[m[2]] &&
-		!strings.HasPrefix(strings.TrimSpace(src), "@") {
-		return class, m[2]
-	}
-	return class, ""
+	return class, method
 }
 
-// add appends the skips on one added line. A skip is attributed to the declaration on its
-// own line, else (for annotations) the next declaration, else the nearest preceding one.
-func (d *declState) add(skips []Skip, file string, line int, src string) []Skip {
+// add appends the skips on one added line. With declarations, a skip is attributed to the
+// declaration on its own line, else (with next_declaration) the next declaration, else the
+// nearest preceding one; the class defaults to the file's base name without its extension.
+func (d *declState) add(skips []Skip, p *Pattern, file string, line int, src string) []Skip {
 	t := strings.TrimSpace(src)
-	if strings.HasPrefix(t, "//") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "/*") {
-		return skips
-	}
-	class, method := declaration(src)
-	if class != "" {
-		d.class, d.method = class, ""
-	}
-	if method != "" {
-		d.method = method
-	}
-	cur := d.class
-	if cur == "" {
-		cur = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(file), ".java"), ".kt")
-	}
-	if class != "" || method != "" {
-		for _, i := range d.pending {
-			skips[i].class, skips[i].method = cur, d.method
+	for _, c := range p.comments {
+		if c != "" && strings.HasPrefix(t, c) {
+			return skips
 		}
-		d.pending = nil
 	}
-	if loc := jvmAnnotation.FindStringIndex(src); loc != nil {
-		if class == "" && method == "" {
-			d.pending = append(d.pending, len(skips))
+	var class, method, cur string
+	if len(p.declarations) > 0 {
+		class, method = p.declaration(src)
+		if class != "" {
+			d.class, d.method = class, ""
 		}
-		skips = append(skips, Skip{File: file, Line: line, Reason: literal(annotationArg(src[loc[1]:])), class: cur, method: d.method})
+		if method != "" {
+			d.method = method
+		}
+		cur = d.class
+		if cur == "" {
+			b := filepath.Base(file)
+			cur = strings.TrimSuffix(b, filepath.Ext(b))
+		}
+		if class != "" || method != "" {
+			for _, i := range d.pending {
+				skips[i].class, skips[i].method = cur, d.method
+			}
+			d.pending = nil
+		}
 	}
-	for _, m := range jvmAssume.FindAllStringIndex(src, -1) {
-		skips = append(skips, Skip{File: file, Line: line, Reason: literal(src[m[1]:]), class: cur, method: d.method})
+	for _, m := range p.pattern.FindAllStringIndex(src, -1) {
+		s := Skip{File: file, Line: line, Reason: literal(argument(src[m[1]:]))}
+		if len(p.declarations) > 0 {
+			if p.nextDecl && class == "" && method == "" {
+				d.pending = append(d.pending, len(skips))
+			}
+			s.class, s.method = cur, d.method
+		}
+		skips = append(skips, s)
 	}
 	return skips
 }
 
-// annotationArg returns the text of an annotation's first argument, "" when it has none.
-func annotationArg(rest string) string {
+// argument returns the text after a skip match with a leading "(" and "value =" skipped.
+func argument(rest string) string {
 	rest = strings.TrimLeft(rest, " \t")
-	if !strings.HasPrefix(rest, "(") {
-		return ""
-	}
-	rest = strings.TrimLeft(rest[1:], " \t")
-	if strings.HasPrefix(rest, "value") {
-		rest = strings.TrimLeft(strings.TrimPrefix(rest, "value"), " \t")
-		rest = strings.TrimLeft(strings.TrimPrefix(rest, "="), " \t")
+	rest = strings.TrimLeft(strings.TrimPrefix(rest, "("), " \t")
+	if v, ok := strings.CutPrefix(rest, "value"); ok {
+		if v = strings.TrimLeft(v, " \t"); strings.HasPrefix(v, "=") {
+			rest = strings.TrimLeft(v[1:], " \t")
+		}
 	}
 	return rest
 }
