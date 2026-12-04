@@ -64,7 +64,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	}
 	defer s.Close()
 
-	release, code := acquireScheduler(ctx, env, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
+	release, code := acquireScheduler(ctx, env, id, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if release == nil {
 		return code
 	}
@@ -153,14 +153,32 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	return code
 }
 
+// alreadyRunningMessage says what the scheduler holding the lock (pid, limited to sc) does
+// for a run asking for goal ("" for every approved goal), and what to do instead.
+func alreadyRunningMessage(pid int, sc runlock.Scope, goal string) string {
+	head := fmt.Sprintf("a scheduler is already running for this repository (pid %d)", pid)
+	switch {
+	case sc.Goal != "" && sc.Goal == goal:
+		return fmt.Sprintf("%s for goal %s; it is already running this goal and picks up its new tasks, follow it with `mill watch`", head, sc.Goal)
+	case sc.Goal != "" && goal != "":
+		return fmt.Sprintf("%s for goal %s only; goal %s runs after it ends (or start `mill run` without a goal then, which runs every approved goal); follow it with `mill watch`", head, sc.Goal, goal)
+	case sc.Goal != "":
+		return fmt.Sprintf("%s for goal %s only; this run starts after it ends; follow it with `mill watch`", head, sc.Goal)
+	case sc.Task != "":
+		return fmt.Sprintf("%s for task %s only; other work runs after it ends; follow it with `mill watch`", head, sc.Task)
+	}
+	return head + "; it picks up newly approved goals and queued tasks, follow it with `mill watch`"
+}
+
 // acquireScheduler makes this process the repository's single scheduler: it takes the run
 // lock, then repairs what a killed run left behind. When it fails it prints why and returns a
-// nil release with the exit code; otherwise call release when the run ends.
-func acquireScheduler(ctx context.Context, env Env, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), code int) {
-	lock, err := runlock.Acquire(paths.RunLock)
+// nil release with the exit code; otherwise call release when the run ends. goal is the goal
+// this run is limited to, "" for every approved goal; the lock records it.
+func acquireScheduler(ctx context.Context, env Env, goal string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), code int) {
+	lock, err := runlock.AcquireScoped(paths.RunLock, runlock.Scope{Goal: goal})
 	if err != nil {
-		if pid, held, herr := runlock.Held(paths.RunLock); herr == nil && held {
-			fmt.Fprintf(env.Stderr, "mill run: a scheduler is already running for this repository (pid %d); it picks up newly approved goals and queued tasks, follow it with `mill watch`\n", pid)
+		if pid, sc, held, herr := runlock.Holder(paths.RunLock); herr == nil && held {
+			fmt.Fprintf(env.Stderr, "mill run: %s\n", alreadyRunningMessage(pid, sc, goal))
 		} else {
 			fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
 		}

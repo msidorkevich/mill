@@ -124,7 +124,7 @@ func runTaskRun(ctx context.Context, env Env, args []string) int {
 		return joinScheduler(ctx, env, paths, cfg, *hostFlag, s, spec, *retry, pid)
 	}
 
-	release, err := lockAndRecover(ctx, env, "task run", paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
+	release, err := lockAndRecover(ctx, env, "task run", spec.ID, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if err != nil {
 		// A scheduler may have started between the probe and taking the lock.
 		if pid, held, herr := runlock.Held(paths.RunLock); herr == nil && held {
@@ -251,7 +251,7 @@ func joinScheduler(ctx context.Context, env Env, paths project.Paths, cfg config
 		}
 		if !held {
 			// The scheduler stopped without finishing the task: run it here.
-			release, err := lockAndRecover(ctx, env, "task run", paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
+			release, err := lockAndRecover(ctx, env, "task run", spec.ID, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 			if err != nil {
 				if _, h, herr := runlock.Held(paths.RunLock); herr == nil && h {
 					continue // another scheduler took the lock first; it runs the task
@@ -323,9 +323,9 @@ func printJoinedOutcome(ctx context.Context, env Env, s *store.Store, t store.Ta
 }
 
 // lockAndRecover takes the run lock and repairs what a killed run left behind. Call release
-// when the run ends.
-func lockAndRecover(ctx context.Context, env Env, name string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), err error) {
-	lock, err := runlock.Acquire(paths.RunLock)
+// when the run ends. The lock records task as the run's scope.
+func lockAndRecover(ctx context.Context, env Env, name, task string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), err error) {
+	lock, err := runlock.AcquireScoped(paths.RunLock, runlock.Scope{Task: task})
 	if err != nil {
 		return nil, err
 	}
