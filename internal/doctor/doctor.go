@@ -60,6 +60,9 @@ type Options struct {
 	LookPath func(string) (string, error)                      // defaults to exec.LookPath
 	Output   func(name string, args ...string) (string, error) // runs a command, returns stdout
 	Getenv   func(string) string                               // defaults to os.Getenv
+	// CombinedOutput runs a command and returns stdout and stderr combined, together with
+	// the error (an *exec.ExitError on a non-zero exit) when it fails.
+	CombinedOutput func(name string, args ...string) (string, error)
 	// OutputEnv runs a command with env added to the process environment and returns its
 	// stdout. Opencode commands use it for runner.opencode.data_dir.
 	OutputEnv func(env []string, name string, args ...string) (string, error)
@@ -81,6 +84,12 @@ func (o *Options) defaults() {
 	if o.Output == nil {
 		o.Output = func(name string, args ...string) (string, error) {
 			out, err := exec.Command(name, args...).Output()
+			return string(out), err
+		}
+	}
+	if o.CombinedOutput == nil {
+		o.CombinedOutput = func(name string, args ...string) (string, error) {
+			out, err := exec.Command(name, args...).CombinedOutput()
 			return string(out), err
 		}
 	}

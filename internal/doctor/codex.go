@@ -2,7 +2,9 @@ package doctor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
@@ -43,12 +45,17 @@ func checkCodex(opts Options, cfg config.Config) []Check {
 	}
 	add("codex", OK, "%s at %s", firstLine(out), path)
 
-	out, err = opts.Output(bin, "login", "status")
+	out, err = opts.CombinedOutput(bin, "login", "status")
+	var exitErr *exec.ExitError
 	switch {
-	case err != nil:
+	case err != nil && !errors.As(err, &exitErr):
 		add("codex_auth", Fail, "`%s login status` failed: %v; run `codex login`", bin, err)
-	case !strings.Contains(out, "Logged in"):
-		add("codex_auth", Fail, "codex is not logged in (%s); run `codex login`", firstLine(out))
+	case err != nil:
+		detail := firstLine(out)
+		if detail == "" {
+			detail = err.Error()
+		}
+		add("codex_auth", Fail, "codex is not logged in (%s); run `codex login`", detail)
 	default:
 		add("codex_auth", OK, "%s", firstLine(out))
 	}
