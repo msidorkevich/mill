@@ -25,13 +25,6 @@ type keepOpts struct {
 	asJSON   bool
 }
 
-// keepDoc is the --json document of one pass. Keeper is null when only the combined check ran.
-type keepDoc struct {
-	Schema   string                 `json:"schema"`
-	Keeper   *keeper.Result         `json:"keeper"`
-	Combined *keeper.CombinedResult `json:"combined"`
-}
-
 func runKeep(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "keep")
 	watch := fs.Bool("watch", false, "repeat every --interval until interrupted")
@@ -146,7 +139,7 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 		return fail(err)
 	}
 	if o.asJSON {
-		return encodeJSON(env, "mill keep", keepDoc{Schema: "mill/keep@1", Keeper: kres, Combined: &cres}), busy
+		return encodeJSON(env, "mill keep", keepDoc{Schema: schemaKeep, Keeper: kres, Combined: &cres}), busy
 	}
 	printKeep(env.Stdout, kres, cres)
 	return ExitOK, busy

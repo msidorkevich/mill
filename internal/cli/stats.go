@@ -30,11 +30,6 @@ func runStats(ctx context.Context, env Env, args []string) int {
 	return ExitUsage
 }
 
-type statsModelsDoc struct {
-	Schema string            `json:"schema"`
-	Models []store.ModelStat `json:"models"`
-}
-
 func runStatsModels(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "stats models")
 	asJSON := fs.Bool("json", false, "print one JSON document")
@@ -55,7 +50,7 @@ func runStatsModels(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	if *asJSON {
-		return encodeJSON(env, "mill stats models", statsModelsDoc{Schema: "mill/stats-models@1", Models: stats})
+		return encodeJSON(env, "mill stats models", statsModelsDoc{Schema: schemaStatsModels, Models: stats})
 	}
 	if len(stats) == 0 {
 		fmt.Fprintln(env.Stdout, "no tasks with attempts yet")
@@ -71,12 +66,6 @@ func printModelStats(w io.Writer, stats []store.ModelStat) {
 		fmt.Fprintf(w, "%-5s %-10s %-20s %6d %7.0f%% %12.2f %9.2f\n",
 			m.Size, m.Complexity, m.Model, m.Tasks, m.FirstAttemptPass*100, m.AvgAttempts, m.AvgCostUSD)
 	}
-}
-
-type statsGoalsDoc struct {
-	Schema string           `json:"schema"`
-	Goals  []store.GoalStat `json:"goals"`
-	Total  store.GoalStat   `json:"total"`
 }
 
 func runStatsGoals(ctx context.Context, env Env, args []string) int {
@@ -102,7 +91,7 @@ func runStatsGoals(ctx context.Context, env Env, args []string) int {
 		rows = []store.GoalStat{}
 	}
 	if *asJSON {
-		return encodeJSON(env, "mill stats goals", statsGoalsDoc{Schema: "mill/stats-goals@1", Goals: rows, Total: total})
+		return encodeJSON(env, "mill stats goals", statsGoalsDoc{Schema: schemaStatsGoals, Goals: rows, Total: total})
 	}
 	if len(rows) == 0 {
 		fmt.Fprintln(env.Stdout, "no goals with attempts yet")

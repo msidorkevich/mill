@@ -41,10 +41,7 @@ func runSync(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	if *asJSON {
-		if code := encodeJSON(env, "mill sync", struct {
-			Schema string `json:"schema"`
-			syncer.Result
-		}{"mill/sync@1", res}); code != ExitOK || len(res.Busy) == 0 {
+		if code := encodeJSON(env, "mill sync", syncDoc{schemaSync, res}); code != ExitOK || len(res.Busy) == 0 {
 			return code
 		}
 		return ExitError
