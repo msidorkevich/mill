@@ -155,7 +155,7 @@ func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
 // time just before the command was started.
 func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr CmdResult, startedAt time.Time, started bool) {
 	cr = CmdResult{Cmd: cmd, Exit: -1, LogPath: uniqueLog(o.LogDir, i)}
-	env := withoutVar(o.Env, ReportDirEnv)
+	env := withGradleIdleTimeout(withoutVar(o.Env, ReportDirEnv))
 	dir, derr := makeReportDir(cr.LogPath)
 	if derr != nil {
 		defer addNote(&cr, fmt.Sprintf("could not create the test reports directory, ran without %s: %v", ReportDirEnv, derr))

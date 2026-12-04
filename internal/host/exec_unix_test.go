@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -87,7 +88,8 @@ func TestExecStdin(t *testing.T) {
 func TestExecDoesNotInheritEnvironment(t *testing.T) {
 	t.Parallel()
 	// The environment the allowlist filters, as if mill had been started with a secret.
-	environ := append(os.Environ(), "MILL_TEST_SECRET=s3cret")
+	environ := append(withoutKeys(os.Environ(), "JAVA_HOME", "GRADLE_USER_HOME"),
+		"MILL_TEST_SECRET=s3cret", "JAVA_HOME=/opt/test-jdk", "GRADLE_USER_HOME=/opt/test-gradle-home")
 	dir := t.TempDir()
 
 	// nil Env means an empty environment.
@@ -107,12 +109,38 @@ func TestExecDoesNotInheritEnvironment(t *testing.T) {
 	if !strings.Contains(got, "PATH=") {
 		t.Fatalf("PATH missing from WorkerEnv: %q", got)
 	}
+	for _, kv := range []string{"JAVA_HOME=/opt/test-jdk\n", "GRADLE_USER_HOME=/opt/test-gradle-home\n"} {
+		if !strings.Contains(got, kv) {
+			t.Fatalf("%s missing from the default allowlisted env: %q", strings.TrimSpace(kv), got)
+		}
+	}
 
 	// An explicit extra key is passed through.
 	out = filepath.Join(dir, "extra-env")
 	run(t, context.Background(), ProcSpec{Argv: []string{"/usr/bin/env"}, Env: AllowEnv(environ, append(append([]string{}, DefaultEnvAllow...), "MILL_TEST_SECRET")), StdoutPath: out})
 	if !strings.Contains(read(t, out), "MILL_TEST_SECRET=s3cret") {
 		t.Fatal("extra allowlisted key not passed")
+	}
+}
+
+// withoutKeys returns environ without the entries for keys.
+func withoutKeys(environ []string, keys ...string) []string {
+	var out []string
+	for _, kv := range environ {
+		k, _, _ := strings.Cut(kv, "=")
+		if !slices.Contains(keys, k) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func TestDefaultEnvAllowKeepsJavaAndGradleHome(t *testing.T) {
+	t.Parallel()
+	got := AllowEnv([]string{"JAVA_HOME=/jdk", "GRADLE_USER_HOME=/gh", "SECRET=x"}, DefaultEnvAllow)
+	want := []string{"JAVA_HOME=/jdk", "GRADLE_USER_HOME=/gh"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("AllowEnv with DefaultEnvAllow = %v, want %v", got, want)
 	}
 }
 
