@@ -10,7 +10,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/doctor"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pgrun"
+	"github.com/msidorkevich/mill/internal/profile"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -240,13 +242,13 @@ func runInit(ctx context.Context, env Env, args []string) int {
 		branch = "main"
 	}
 	cfgText := config.RenderDefaultTOML(branch)
-	gradle, err := project.IsGradle(root)
+	prof, err := profile.Detect(root)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 		return ExitError
 	}
-	if gradle {
-		if cfgText, err = withGradleDefaults(cfgText); err != nil {
+	if prof != "" {
+		if cfgText, err = withProfile(cfgText, prof); err != nil {
 			fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 			return ExitError
 		}
@@ -282,8 +284,15 @@ func runInit(ctx context.Context, env Env, args []string) int {
 	fmt.Fprintf(env.Stdout, "Initialized mill in %s\n", p.MillDir)
 	fmt.Fprintf(env.Stdout, "  config.toml  %s\n", cfgState)
 	fmt.Fprintf(env.Stdout, "  base branch  %s\n", cfg.BaseBranch)
-	if gradle && cfgState == "created" {
-		fmt.Fprintf(env.Stdout, "  gradle       detected; suggested check_cmd = %q and test_reports = [%q]\n", gradleCheckCmd, gradleTestReport)
+	if cfgState == "created" {
+		switch prof {
+		case "go":
+			fmt.Fprintf(env.Stdout, "  profile      go (detected from go.mod)\n")
+		case "gradle":
+			fmt.Fprintf(env.Stdout, "  profile      gradle (detected from gradlew and a Gradle build file)\n")
+		default:
+			fmt.Fprintf(env.Stdout, "  profile      none (no go.mod or Gradle build detected; no toolchain keys written)\n")
+		}
 	}
 	if !detected && cfgState == "created" {
 		fmt.Fprintf(env.Stdout, "  could not read the current branch (%v); wrote base_branch = \"main\". Check base_branch in .mill/config.toml.\n", branchErr)
@@ -296,20 +305,41 @@ func runInit(ctx context.Context, env Env, args []string) int {
 	return ExitOK
 }
 
-const (
-	gradleCheckCmd   = "./gradlew check"
-	gradleTestReport = "**/build/test-results/**/TEST-*.xml"
-)
+// profileKey matches a line that sets a top-level key, capturing the key.
+var profileKey = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=`)
 
-// withGradleDefaults sets the Gradle check_cmd and test_reports in the rendered default
-// config, keeping its comments.
-func withGradleDefaults(text string) (string, error) {
-	const checkOld, reportsOld = `check_cmd = ""`, "# test_reports = []"
-	if !strings.Contains(text, checkOld) || !strings.Contains(text, reportsOld) {
-		return "", errors.New("the default config no longer has the check_cmd and test_reports lines mill init edits; this is a mill bug, set them by hand in .mill/config.toml")
+// withProfile writes the keys of the named built-in profile into the rendered default config,
+// under a comment naming the profile, before the first table header. A key the default text
+// already sets has its default line replaced by a pointer to the profile, so no key is set
+// twice; the default text's comments are kept.
+func withProfile(text, name string) (string, error) {
+	keysText, err := profile.Text(name)
+	if err != nil {
+		return "", err
 	}
-	text = strings.Replace(text, checkOld, "check_cmd = "+strconv.Quote(gradleCheckCmd), 1)
-	return strings.Replace(text, reportsOld, "test_reports = ["+strconv.Quote(gradleTestReport)+"]", 1), nil
+	keys := map[string]bool{}
+	for _, l := range strings.Split(keysText, "\n") {
+		if m := profileKey.FindStringSubmatch(l); m != nil {
+			keys[m[1]] = true
+		}
+	}
+	lines := strings.Split(text, "\n")
+	header := -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, "[") {
+			header = i
+			break
+		}
+		if m := profileKey.FindStringSubmatch(l); m != nil && keys[m[1]] {
+			lines[i] = fmt.Sprintf("# %s: set by the toolchain profile below", m[1])
+		}
+	}
+	if header < 0 {
+		return "", errors.New("the default config has no table header to write the profile keys before; this is a mill bug, copy the profile keys into .mill/config.toml by hand")
+	}
+	block := fmt.Sprintf("# Toolchain profile: %s (built-in; edit or delete these keys)\n%s\n", name, strings.TrimRight(keysText, "\n"))
+	out := append(slices.Clone(lines[:header]), strings.Split(block, "\n")...)
+	return strings.Join(append(out, lines[header:]...), "\n"), nil
 }
 
 // currentBranch returns the branch HEAD points to; it works before the first commit.
