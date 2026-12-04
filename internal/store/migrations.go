@@ -261,7 +261,9 @@ func minReaderVersion(list []migration) int {
 
 // migrate brings the database up to len(list). A database newer than list opens unmigrated
 // when its recorded minimum reader version is at most len(list); otherwise it is refused.
-func (s *Store) migrate(ctx context.Context, list []migration) error {
+// When the database has a schema (version > 0) and a migration is pending, backup is called
+// first with the old and new versions; if it fails nothing is migrated.
+func (s *Store) migrate(ctx context.Context, list []migration, backup func(old, new int) error) error {
 	latest := len(list)
 	cur, err := s.SchemaVersion(ctx)
 	if err != nil {
@@ -276,6 +278,11 @@ func (s *Store) migrate(ctx context.Context, list []migration) error {
 			return nil
 		}
 		return fmt.Errorf("database schema version %d is newer than this mill (%d); upgrade mill", cur, latest)
+	}
+	if cur > 0 && cur < latest && backup != nil {
+		if err := backup(cur, latest); err != nil {
+			return fmt.Errorf("backup before migrating schema v%d to v%d failed, nothing was migrated (the database is still at v%d); fix the backups directory or free disk space and retry: %w", cur, latest, cur, err)
+		}
 	}
 	for v := cur; v < latest; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
