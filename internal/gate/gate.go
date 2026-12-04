@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,10 +57,13 @@ type Options struct {
 	// Fallback runs a command Host could not start twice (e.g. the exec host); nil, or the
 	// same kind of host as Host, means none.
 	Fallback host.Host
-	Dir      string        // the worktree
-	Cmds     []string      // check_cmd first, then the task's checks; empty entries are skipped
-	LogDir   string        // gate-<i>.log files are written here; never overwritten
-	Env      []string      // complete environment for the commands
+	Dir      string   // the worktree
+	Cmds     []string // check_cmd first, then the task's checks; empty entries are skipped
+	LogDir   string   // gate-<i>.log files are written here; never overwritten
+	Env      []string // complete environment for the commands
+	// ExtraEnv lists NAME=VALUE entries (gate_env) added to Env for the commands: a VALUE is
+	// appended after a single space to a NAME Env already has, otherwise NAME=VALUE is added.
+	ExtraEnv []string
 	Timeout  time.Duration // per command
 	Nice     int           // > 0 runs each command under `nice -n Nice`; 0 runs it unchanged
 	// Label names the gate's commands on the host (a herdr tab): command i is "<Label> <i>".
@@ -155,7 +159,7 @@ func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
 // time just before the command was started.
 func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr CmdResult, startedAt time.Time, started bool) {
 	cr = CmdResult{Cmd: cmd, Exit: -1, LogPath: uniqueLog(o.LogDir, i)}
-	env := withGradleIdleTimeout(withoutVar(o.Env, ReportDirEnv))
+	env := withoutVar(withExtraEnv(o.Env, o.ExtraEnv), ReportDirEnv)
 	dir, derr := makeReportDir(cr.LogPath)
 	if derr != nil {
 		defer addNote(&cr, fmt.Sprintf("could not create the test reports directory, ran without %s: %v", ReportDirEnv, derr))
@@ -222,6 +226,26 @@ func makeReportDir(logPath string) (string, error) {
 		return "", err
 	}
 	return dir, nil
+}
+
+// withExtraEnv returns a copy of env with each NAME=VALUE entry of extra applied: VALUE is
+// appended after a single space to a NAME env already has (or replaces an empty value),
+// otherwise NAME=VALUE is added. env itself is never modified.
+func withExtraEnv(env, extra []string) []string {
+	out := append(make([]string, 0, len(env)+len(extra)), env...)
+	for _, e := range extra {
+		name, value, _ := strings.Cut(e, "=")
+		i := slices.IndexFunc(out, func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+		if i < 0 {
+			out = append(out, name+"="+value)
+			continue
+		}
+		if old := strings.TrimPrefix(out[i], name+"="); strings.TrimSpace(old) != "" {
+			value = old + " " + value
+		}
+		out[i] = name + "=" + value
+	}
+	return out
 }
 
 // withoutVar returns env without any entry for the variable name.

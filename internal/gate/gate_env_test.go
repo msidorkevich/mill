@@ -16,11 +16,11 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 )
 
-// gradleEnvCmd prints the environment line by line; tests read GRADLE_OPTS from its log.
-const gradleEnvCmd = "env"
-
-func gradleOptsLines(t *testing.T, r Result) []string {
+// envLines runs env in a gate with o and returns the lines of its output that set name.
+func envLines(t *testing.T, o Options, name string) []string {
 	t.Helper()
+	o.Cmds = []string{"env"}
+	r := Run(context.Background(), o)
 	if !r.Passed || len(r.Commands) != 1 {
 		t.Fatalf("gate = %+v", r)
 	}
@@ -30,35 +30,46 @@ func gradleOptsLines(t *testing.T, r Result) []string {
 	}
 	var lines []string
 	for _, l := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(l, "GRADLE_OPTS=") {
+		if strings.HasPrefix(l, name+"=") {
 			lines = append(lines, l)
 		}
 	}
 	return lines
 }
 
-func TestGateCommandSeesGradleDaemonIdleTimeout(t *testing.T) {
+func TestGateEnvAppendsToExistingVariable(t *testing.T) {
 	t.Parallel()
-	o := opts(t, gradleEnvCmd)
-	o.Env = withoutVar(o.Env, "GRADLE_OPTS")
-	got := gradleOptsLines(t, Run(context.Background(), o))
-	want := "GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000"
+	o := opts(t)
+	o.Env = append(withoutVar(o.Env, "MILL_GATE_OPTS"), "MILL_GATE_OPTS=-Xmx512m -Dfoo=bar")
+	o.ExtraEnv = []string{"MILL_GATE_OPTS=-Didle=60000"}
+	got := envLines(t, o, "MILL_GATE_OPTS")
+	want := "MILL_GATE_OPTS=-Xmx512m -Dfoo=bar -Didle=60000"
 	if len(got) != 1 || got[0] != want {
-		t.Fatalf("GRADLE_OPTS in the gate command = %q, want [%q]", got, want)
+		t.Fatalf("MILL_GATE_OPTS in the gate command = %q, want [%q]", got, want)
+	}
+	if o.Env[len(o.Env)-1] != "MILL_GATE_OPTS=-Xmx512m -Dfoo=bar" {
+		t.Fatalf("gate modified the caller's Env: %q", o.Env)
 	}
 }
 
-func TestGateCommandKeepsExistingGradleOpts(t *testing.T) {
+func TestGateEnvSetsMissingVariable(t *testing.T) {
 	t.Parallel()
-	o := opts(t, gradleEnvCmd)
-	o.Env = append(withoutVar(o.Env, "GRADLE_OPTS"), "GRADLE_OPTS=-Xmx512m -Dfoo=bar")
-	got := gradleOptsLines(t, Run(context.Background(), o))
-	want := "GRADLE_OPTS=-Xmx512m -Dfoo=bar -Dorg.gradle.daemon.idletimeout=60000"
+	o := opts(t)
+	o.Env = withoutVar(o.Env, "MILL_GATE_EXTRA")
+	o.ExtraEnv = []string{"MILL_GATE_EXTRA=a=b c"}
+	got := envLines(t, o, "MILL_GATE_EXTRA")
+	want := "MILL_GATE_EXTRA=a=b c"
 	if len(got) != 1 || got[0] != want {
-		t.Fatalf("GRADLE_OPTS in the gate command = %q, want [%q]", got, want)
+		t.Fatalf("MILL_GATE_EXTRA in the gate command = %q, want [%q]", got, want)
 	}
-	if o.Env[len(o.Env)-1] != "GRADLE_OPTS=-Xmx512m -Dfoo=bar" {
-		t.Fatalf("gate modified the caller's Env: %q", o.Env)
+}
+
+func TestGateWithoutGateEnvAddsNothing(t *testing.T) {
+	t.Parallel()
+	o := opts(t)
+	o.Env = withoutVar(o.Env, "GRADLE_OPTS")
+	if got := envLines(t, o, "GRADLE_OPTS"); len(got) != 0 {
+		t.Fatalf("GRADLE_OPTS in the gate command = %q, want none", got)
 	}
 }
 
@@ -81,7 +92,6 @@ func TestGateNeverAddsGradleStopCommand(t *testing.T) {
 	h := &recordingHost{Host: host.NewExec()}
 	o := opts(t, "./gradlew build", "gradle test")
 	o.Host = h
-	o.Env = append(o.Env, "GRADLE_OPTS=-Xmx1g")
 	Run(context.Background(), o)
 	if len(h.argvs) != 2 {
 		t.Fatalf("gate started %d commands, want the 2 configured: %q", len(h.argvs), h.argvs)

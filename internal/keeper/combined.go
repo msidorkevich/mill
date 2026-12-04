@@ -494,7 +494,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	}
 	opts := gate.Options{
 		Host: c.host, Dir: c.dir, Cmds: cmds, LogDir: filepath.Join(c.logDir, fmt.Sprintf("probe-%d", c.n)),
-		Env: c.env, Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
+		Env: c.env, ExtraEnv: c.Cfg.GateEnv, Timeout: c.Cfg.GateTimeout.Duration, Nice: c.Cfg.GateNice, Label: "combined check",
 		Fallback: host.NewExec(), TestReports: c.Cfg.TestReports,
 	}
 	req := c.gateRequest(opts)
@@ -514,7 +514,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		c.logf("combined check: probe %d: re-running %d failing command(s) once", c.n, n)
 		return nil
 	}
-	out, err := integrate.Run(ctx, req, true)
+	out, err := integrate.Run(ctx, req, true, c.Cfg.Rerun)
 	if err != nil {
 		return probeResult{}, fmt.Errorf("combined check: %w", err)
 	}

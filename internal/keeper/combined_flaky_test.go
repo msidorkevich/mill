@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -34,6 +35,15 @@ func flakyArgs(t *testing.T, argsFile string) []string {
 		t.Fatal(err)
 	}
 	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+}
+
+// goRerun sets a rerun rule narrowing a plain go test command to its failing tests.
+func goRerun(e *combinedEnv) {
+	e.o.Cfg.Rerun = &config.RerunRule{
+		Match:  `^go test (?P<args>.*)$`,
+		Except: `(^|\s)--?(run|args)(=|\s|$)|[;&|<>` + "`" + `$()'"\\]`,
+		Cmd:    "go test -run {tests} {args}",
+	}
 }
 
 // flakyFail prints a go test failure of test and exits 1.
@@ -80,6 +90,7 @@ func TestCombinedFailureThatPassesOnRerunIsFlakyNotBisected(t *testing.T) {
 	// The Go tests fail on their first run only.
 	argsFile := flakyGo(t, `if [ ! -f "$STATE/ran" ]; then touch "$STATE/ran"; `+flakyFail("TestFlaky/sub")+`; fi; exit 0`)
 	e := combinedSetup(t, "go test -count=1 ./...", []string{"a", "b", "c"}, nil)
+	goRerun(e)
 	res, err := Combined(context.Background(), e.o)
 	if err != nil {
 		t.Fatalf("Combined: %v\nlog:\n%s", err, e.out)
@@ -114,6 +125,7 @@ func TestCombinedRepeatingFailureIsBisectedToThePair(t *testing.T) {
 	// a and b together fail every time.
 	argsFile := flakyGo(t, `if [ -f a.txt ] && [ -f b.txt ]; then `+flakyFail("TestClash")+`; fi; exit 0`)
 	e := combinedSetup(t, "go test ./...", []string{"a", "b"}, nil)
+	goRerun(e)
 	res, err := Combined(context.Background(), e.o)
 	if err != nil {
 		t.Fatalf("Combined: %v\nlog:\n%s", err, e.out)
