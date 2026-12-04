@@ -171,44 +171,62 @@ agent, and delivers each task as its own branch for a human to review and merge 
   - the wrapper and file protocol are shared with the herdr host, not copied; tests use a fake
     tmux like the fake herdr, and one real-tmux test runs only when tmux is installed.
 
-### Project toolchains (TC)
+### Test reports and project toolchains (TC)
 
-- **TC1.** Language-specific behaviour lives in toolchain adapters in code: `go` (today's
-  behaviour) and `gradle` (Java/Kotlin with Gradle). The toolchain is detected from build files
-  (`go.mod`; `settings.gradle(.kts)`, `build.gradle(.kts)`, `gradlew`) and can be set with
-  `toolchain = "go" | "gradle" | "none"` in `.mill/config.toml`. An adapter supplies:
-  - the suggested `check_cmd` for `mill init`;
-  - the planner's guidance for narrow task checks, and the plan validation that warns about a
-    task check repeating the whole gate (PL3);
-  - failing-test parsing for gate triage (TP8);
-  - detection of skipped tests added by a task;
-  - `mill doctor` checks.
-  With `none`, or a command the adapter cannot parse, mill keeps the whole-command behaviour.
-- **TC2.** Gradle gate and checks:
-  - `check_cmd` defaults to `./gradlew check` (the wrapper is required; doctor checks that
-    `./gradlew --version` runs and shows the Java it uses).
-  - Narrow task checks are `./gradlew :<module>:test --tests '<pkg.Class>'`; a Gradle test task
-    without `--tests` is warned about when `check_cmd` already runs every test.
-  - Triage reads the JUnit XML reports (`**/build/test-results/**/TEST-*.xml`, every module),
-    taking failed and errored test cases as `Class.method`. Reports older than the gate run are
-    ignored. A failure with no reports (e.g. `:app:compileJava`) is a build failure named by the
-    failing Gradle task, from the `FAILURE: Build failed` block.
-  - Added skipped tests are `@Disabled` and `@Ignore` annotations and `Assumptions.assume*` /
-    `Assume.assume*` calls added under `src/test/`.
-- **TC3.** Gradle in worktrees:
-  - build outputs (`build/`, `.gradle/`) stay in each worktree and are ignored by the owns check,
-    gate fingerprints and the unchanged-worktree check;
-  - the Gradle user home (`~/.gradle`, or `GRADLE_USER_HOME`) is shared, so dependencies are not
-    downloaded per worktree; the worker environment allowlist (SE3) passes `JAVA_HOME` and
-    `GRADLE_USER_HOME`;
-  - daemons are allowed but gates set a short daemon idle timeout, so daemons started for
-    worktrees exit on their own; mill never runs `./gradlew --stop`, which would also stop the
-    operator's daemons;
-  - role settings allow `./gradlew` for the implementer and verifier.
-- **TC4.** Tests cost nothing here too (P8): adapters are tested with recorded Gradle output and
-  XML reports, no Gradle and no network. One end-to-end test on a tiny Gradle project runs only
-  when Gradle and its dependencies are available offline, and is skipped with the reason
-  otherwise.
+mill is language-neutral. It has no per-language adapters: a project in any language works as long
+as its gate writes structured test reports, and the Gradle support below is configuration plus
+suggestions, not a separate code path. Decided by the operator on 2026-12-04.
+
+- **TC1. Test results come only from structured reports.**
+  - The reports are `go test -json` event streams (`*.json`) and JUnit XML (`*.xml`).
+  - They are read from two places: the directory in `MILL_TEST_REPORT_DIR` (set for every gate
+    command) and the `test_reports` globs in `.mill/config.toml`.
+  - mill parses no tool's text output. It parses no Gradle output at all. Gate logs are shown to
+    the operator and the verifier, never scraped for results.
+  - Only report files modified since the gate command started count. Older files, left over from
+    an earlier run, are ignored.
+  - A JUnit test is named `Class.method`, without `()`. The same form is used for `--tests`
+    filters and for the names in triage and skipped-test output.
+  - A failing command that produces no reports (for example a compile error in `:app:compileJava`)
+    is a whole-command failure. Triage names it by the failing command and its exit status, not by
+    a test. It is never reported as a passing gate.
+- **TC2. Build outputs are git-ignored.**
+  - Build output directories (`build/`, `.gradle/`) must be ignored by git. `mill doctor` warns
+    when a Gradle project's `.gitignore` does not ignore them.
+  - The config key `build_outputs` lists the same paths for mill. Git-ignored build outputs are
+    ignored by commits, the owns check, gate reuse and the dirty and unchanged-worktree checks.
+    A task's build output never makes its branch look changed, and never stops a gate from being
+    reused.
+- **TC3. Gradle projects.**
+  - **Detection and init.** `mill init` detects a Gradle project from `gradlew` together with
+    `settings.gradle(.kts)` or `build.gradle(.kts)`. For a new config it suggests (and writes)
+    `check_cmd = "./gradlew check"` and `test_reports = ["**/build/test-results/**/TEST-*.xml"]`,
+    and says so in its output. The operator reviews both values.
+  - **Gate and checks.** `./gradlew` is the required wrapper. Narrow task checks take the form
+    `./gradlew :<module>:test --tests '<pkg.Class>'` or `--tests '<pkg.Class.method>'`, with no
+    `()` (TC1). Planner guidance covers this form and forbids a whole `check` or a whole `test`
+    as a task check. Plan validation warns about a Gradle `test` check without `--tests` that
+    repeats the whole gate.
+  - **Skipped tests.** A task adds a skipped test when it adds `@Disabled` or `@Ignore`, or an
+    `Assumptions.assume*` / `Assume.assume*` call, under `src/test/` in Java or Kotlin. The skipped
+    test is named by its class and method when mill can tell (TC1).
+  - **Environment.** Workers and gates keep `JAVA_HOME` and `GRADLE_USER_HOME` through the
+    environment allowlist (SE3). The Gradle user home is shared, so dependencies are not downloaded
+    again for each worktree.
+  - **Daemons.** Daemons are allowed. Gate commands run with a short daemon idle timeout (60 s), so a
+    daemon started for a worktree exits on its own. mill never runs `./gradlew --stop` or
+    `gradle --stop`: that would also stop the operator's daemons.
+  - **Role settings** allow `./gradlew` for the implementer and the verifier (SE1).
+  - **Doctor.** `mill doctor` runs `./gradlew --version` and shows the Java it uses. A failing
+    wrapper fails the check and names what to fix, such as `JAVA_HOME`. The check also warns about
+    build output directories that git does not ignore (TC2).
+- **TC4. Tests for the contract cost nothing (P8).**
+  - Report parsing is tested with recorded JUnit XML and `go test -json` files. Gate and planner
+    behaviour for Gradle is tested with a fake `gradlew` and recorded `--version` output. No Gradle,
+    no network and no real agent run in these tests.
+  - One optional end-to-end test runs a tiny Gradle project through the gate. It runs only when
+    Gradle and its dependencies are available offline. Otherwise it is skipped, and the skip
+    message gives the reason.
 
 ### Git and branches (GT)
 
@@ -480,7 +498,9 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - Forges other than GitHub and Bitbucket (GitLab, Gitea, ...): forge support lives in hooks
   outside the core, so another forge is a hook script, not a feature of mill.
 - Hosts other than `exec`, `herdr` and `tmux` (remote machines, Docker).
-- Toolchains other than `go` and `gradle` (npm, Python, Cargo, ...).
+- Per-language toolchain adapters (npm, Python, Cargo, ...). Any language works through the
+  test-report contract (TC1); a language-specific helper needs the same justification as a new
+  config key.
 - Runners other than `claude`, `opencode` and `codex`.
 
 A proposal to add a forge, host, toolchain, runner or config key says which existing one it

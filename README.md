@@ -175,20 +175,31 @@ command to review its diff. mill pushes only `review/<task>` branches, on `mill 
 
 ### Test reports
 
-Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of an empty
-directory, created beside the command's gate log (`gate-<i>.reports`, next to `gate-<i>.log`, in
-the gate's log directory; a task gate's logs are under `.mill/runs/<task>/a<n>/`). A check command
-may write any number of test reports there; mill reads and merges every one of them:
+Test results come only from structured reports. Mill parses no tool's text output, and no Gradle
+output at all. Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of
+an empty directory, created beside the command's gate log (`gate-<i>.reports`, next to
+`gate-<i>.log`, in the gate's log directory; a task gate's logs are under `.mill/runs/<task>/a<n>/`).
+A check command may write any number of test reports there, and mill also reads the files that
+match the `test_reports` globs in `.mill/config.toml` (paths relative to the worktree, `**` allowed).
+It reads and merges every one of them:
 
 - `*.json`: `go test -json` event streams, for example
   `gotestsum --jsonfile "$MILL_TEST_REPORT_DIR/go-test.json" -- ./...`, or
   `go test -json ./... > "$MILL_TEST_REPORT_DIR/go-test.json"`.
 - `*.xml`: JUnit XML, for example `gotestsum --junitfile "$MILL_TEST_REPORT_DIR/junit.xml" -- ./...`
-  (gotestsum), a Gradle `TEST-*.xml` file (Gradle writes these into `build/test-results/test/`;
-  copy them into the directory), or `pytest --junitxml="$MILL_TEST_REPORT_DIR/junit.xml"`.
+  (gotestsum), a Gradle `TEST-*.xml` file (see [Java + Gradle projects](#java--gradle-projects)), or
+  `pytest --junitxml="$MILL_TEST_REPORT_DIR/junit.xml"`. A JUnit test is named `Class.method`, without
+  `()`.
 
-Other files and subdirectories are ignored. Mill reads the reports after the command exits and uses
-them in two ways:
+```toml
+test_reports = ["**/build/test-results/**/TEST-*.xml"]   # globs, relative to the worktree
+build_outputs = ["build/", ".gradle/"]                    # git-ignored build output paths (see below)
+```
+
+Only report files modified since the gate command started count; older files are ignored. Other
+files and subdirectories are ignored. A command that fails without writing any report (for example
+a compile error) is a whole-command failure: mill names the command and its exit status, not a test.
+Mill reads the reports after the command exits and uses them in two ways:
 
 - Triage (see **Triage** below) uses them to find the failed tests. The failing tests on
   the task's head are compared with those on its starting point. The failing tests of the re-runs
@@ -204,7 +215,7 @@ them in two ways:
   it is known.
 
 A report that is empty, or that cannot be read or parsed, is skipped and noted; it is never an
-error. Without any readable report, mill reads the `go test` text output as before.
+error.
 
 Example `check_cmd` values:
 
@@ -215,13 +226,61 @@ check_cmd = "gotestsum --jsonfile \"$MILL_TEST_REPORT_DIR/go-test.json\" -- ./..
 # pytest: JUnit XML
 check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
 
-# Gradle: the test task writes TEST-*.xml under build/test-results/test/; copy them out
-# even when tests fail, and keep gradle's exit status
-check_cmd = "gradle test; s=$?; cp build/test-results/test/TEST-*.xml \"$MILL_TEST_REPORT_DIR/\"; exit $s"
+# Gradle: see "Java + Gradle projects" below for the suggested values
+check_cmd = "./gradlew check"
 ```
 
 mill's own `make check` already does this, with or without gotestsum (see
 [Build and test](#build-and-test)).
+
+### Java + Gradle projects
+
+`mill init` detects a Gradle project when the repository has a `gradlew` wrapper and
+`settings.gradle(.kts)` or `build.gradle(.kts)`. For a new `.mill/config.toml` it writes these two
+values and prints them:
+
+```toml
+check_cmd = "./gradlew check"
+test_reports = ["**/build/test-results/**/TEST-*.xml"]
+```
+
+Review them: `check_cmd` runs every test, and `test_reports` reads the JUnit XML that Gradle writes
+under `build/test-results/` in every module.
+
+**Build outputs must be git-ignored.** Add `build/` and `.gradle/` to the repository's `.gitignore`.
+`mill doctor` warns when git does not ignore them. The `build_outputs` key lists the same paths for
+mill (`build_outputs = ["build/", ".gradle/"]`, not written by `mill init`): git-ignored build outputs
+stay out of commits, the owns check, gate reuse and the dirty and unchanged-worktree checks.
+
+**Narrow checks.** A task's `checks` should run one class or method, not the whole gate. Use
+`--tests` with a `Class.method` name, with no `()`:
+
+```sh
+./gradlew :app:test --tests 'com.example.StrUtilTest'
+./gradlew :app:test --tests 'com.example.StrUtilTest.reversesRunes'
+```
+
+The planner is told this form, and `mill plan` warns about a Gradle `test` check without `--tests`
+when the gate already runs `check_cmd` over every test, since that repeats the whole gate.
+
+**Skipped tests.** The skip check also covers Java and Kotlin tests: a task that adds `@Disabled` or
+`@Ignore`, or an `Assumptions.assume*` / `Assume.assume*` call, under `src/test/` has those skips
+listed, and the test names come from the reports when they name them (see
+[Test reports](#test-reports)).
+
+**Shared Gradle home.** Workers and gates keep `JAVA_HOME` and `GRADLE_USER_HOME` from the
+environment, so every worktree uses the same Gradle user home (`~/.gradle` unless
+`GRADLE_USER_HOME` is set) and dependencies are downloaded once. Set `env_allow` in the config
+only for other variables the build needs.
+
+**Daemon idle timeout.** Gradle daemons are allowed. Gate commands start them with a 60-second idle
+timeout (`-Dorg.gradle.daemon.idletimeout=60000` in `GRADLE_OPTS`), so a daemon started for a
+worktree exits on its own. mill never runs `./gradlew --stop`, because that would also stop your own
+daemons.
+
+**Doctor check.** `mill doctor` runs `./gradlew --version` and shows the Gradle and JVM versions it
+reports. If the wrapper fails, the check fails and names what to fix; check that `JAVA_HOME` points
+at a JDK the build supports. The check also warns when `build/` or `.gradle/` is not git-ignored.
 
 ### Plans and goals
 
