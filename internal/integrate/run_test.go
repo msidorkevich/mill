@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -83,7 +84,7 @@ func TestRunPassesAndWorktreeIsRemovedAfterSuccess(t *testing.T) {
 	t.Parallel()
 	e := newRunEnv(t)
 	e.command(t, "green", `echo "$0" >> "$STATE/runs"; exit 0`)
-	out, err := Run(context.Background(), e.request(t, "green"), true)
+	out, err := Run(context.Background(), e.request(t, "green"), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestRunReportsRedCommandWithoutRerun(t *testing.T) {
 	t.Parallel()
 	e := newRunEnv(t)
 	e.command(t, "red", `echo run >> "$STATE/runs"; echo broken; exit 3`)
-	out, err := Run(context.Background(), e.request(t, "red"), false)
+	out, err := Run(context.Background(), e.request(t, "red"), false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestRunRerunPassesFlakyCommand(t *testing.T) {
 	req := e.request(t, "green", "flaky")
 	var records int
 	req.Record = func(context.Context, gate.Result) error { records++; return nil }
-	out, err := Run(context.Background(), req, true)
+	out, err := Run(context.Background(), req, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestRunRerunReportsRepeatedFailure(t *testing.T) {
 	t.Parallel()
 	e := newRunEnv(t)
 	e.command(t, "red", `echo run >> "$STATE/runs"; exit 1`)
-	out, err := Run(context.Background(), e.request(t, "red"), true)
+	out, err := Run(context.Background(), e.request(t, "red"), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,11 +167,18 @@ func TestRunRerunReportsRepeatedFailure(t *testing.T) {
 	e.removeAndCheck(t)
 }
 
-func TestRunRerunNarrowsGoTestToFailingTestsAndReportsThemFlaky(t *testing.T) {
+// goRerunRule is a rerun rule narrowing a plain go test command to its failing tests.
+var goRerunRule = &config.RerunRule{
+	Match:  `^go test (?P<args>.*)$`,
+	Except: `(^|\s)--?(run|args)(=|\s|$)|[;&|<>` + "`" + `$()'"\\]`,
+	Cmd:    "go test -run {tests} {args}",
+}
+
+func TestRerunNarrowsToFailingTestsWithRule(t *testing.T) {
 	t.Parallel()
 	e := newRunEnv(t)
 	e.command(t, "go", `echo "$*" >> "$STATE/args"; if [ ! -f "$STATE/ran" ]; then touch "$STATE/ran"; `+goTestFail("TestFlaky/sub")+`; fi; exit 0`)
-	out, err := Run(context.Background(), e.request(t, "go test -count=1 ./..."), true)
+	out, err := Run(context.Background(), e.request(t, "go test -count=1 ./..."), true, goRerunRule)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +198,45 @@ func TestRunRerunNarrowsGoTestToFailingTestsAndReportsThemFlaky(t *testing.T) {
 	e.removeAndCheck(t)
 }
 
+func TestRerunRepeatsWholeCommandWithoutRule(t *testing.T) {
+	t.Parallel()
+	e := newRunEnv(t)
+	e.command(t, "go", `echo "$*" >> "$STATE/args"; if [ ! -f "$STATE/ran" ]; then touch "$STATE/ran"; `+goTestFail("TestFlaky")+`; fi; exit 0`)
+	out, err := Run(context.Background(), e.request(t, "go test -count=1 ./..."), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Result.Passed || !out.Rerun.Passed {
+		t.Fatalf("outcome = %+v, want red then green on re-run", out)
+	}
+	want := []string{"test -count=1 ./...", "test -count=1 ./..."}
+	if got := readLines(t, filepath.Join(e.state, "args")); !slices.Equal(got, want) {
+		t.Fatalf("go runs = %q, want %q", got, want)
+	}
+	e.removeAndCheck(t)
+}
+
+func TestRerunRepeatsWholeCommandWhenPackageFails(t *testing.T) {
+	t.Parallel()
+	e := newRunEnv(t)
+	e.command(t, "go", `echo "$*" >> "$STATE/args"; if [ ! -f "$STATE/ran" ]; then touch "$STATE/ran"; echo '--- FAIL: TestA (0.00s)'; printf 'FAIL\texample.com/a\t0.01s\nFAIL\texample.com/b [build failed]\n'; exit 1; fi; exit 0`)
+	out, err := Run(context.Background(), e.request(t, "go test -count=1 ./..."), true, goRerunRule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Result.Passed || !out.Rerun.Passed {
+		t.Fatalf("outcome = %+v, want red then green on re-run", out)
+	}
+	want := []string{"test -count=1 ./...", "test -count=1 ./..."}
+	if got := readLines(t, filepath.Join(e.state, "args")); !slices.Equal(got, want) {
+		t.Fatalf("go runs = %q, want %q", got, want)
+	}
+	if got := out.Rerun.Tests["go test -count=1 ./..."]; !slices.Equal(got, []string{"TestA", "pkg:example.com/b"}) {
+		t.Fatalf("tests = %v, want TestA and the failed package", out.Rerun.Tests)
+	}
+	e.removeAndCheck(t)
+}
+
 func TestRunErrorLeavesWorktreeRemovable(t *testing.T) {
 	t.Parallel()
 	e := newRunEnv(t)
@@ -197,7 +244,7 @@ func TestRunErrorLeavesWorktreeRemovable(t *testing.T) {
 	req := e.request(t, "green")
 	boom := errors.New("record failed")
 	req.Record = func(context.Context, gate.Result) error { return boom }
-	if _, err := Run(context.Background(), req, true); !errors.Is(err, boom) {
+	if _, err := Run(context.Background(), req, true, nil); !errors.Is(err, boom) {
 		t.Fatalf("Run error = %v, want %v", err, boom)
 	}
 	e.removeAndCheck(t)
@@ -215,7 +262,7 @@ func TestRunCancelledMidRunLeavesWorktreeRemovable(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		out, err := Run(ctx, e.request(t, "hang"), true)
+		out, err := Run(ctx, e.request(t, "hang"), true, nil)
 		done <- result{out, err}
 	}()
 	deadline := time.Now().Add(30 * time.Second)
@@ -244,7 +291,7 @@ func TestRunCancelledMidRunLeavesWorktreeRemovable(t *testing.T) {
 	e.removeAndCheck(t)
 }
 
-func TestGoTestRerunLeavesUnsafeCommandsWhole(t *testing.T) {
+func TestRerunRuleLeavesUnmatchedCommandsWhole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		cmd   string
@@ -254,12 +301,16 @@ func TestGoTestRerunLeavesUnsafeCommandsWhole(t *testing.T) {
 		{"go test ./...", []string{"TestA/x", "TestB", "TestA"}, "go test -run '^(TestA|TestB)$' ./..."},
 		{"go test -run X ./...", []string{"TestA"}, "go test -run X ./..."},
 		{"go test ./... | tee log", []string{"TestA"}, "go test ./... | tee log"},
-		{"go test ./...", []string{"pkg:example.com/p"}, "go test ./..."},
+		{"go test ./...", []string{"TestA", "pkg:example.com/p"}, "go test ./..."},
 		{"make test", []string{"TestA"}, "make test"},
 	} {
-		if got := goTestRerun(tc.cmd, tc.tests); got != tc.want {
-			t.Errorf("goTestRerun(%q, %v) = %q, want %q", tc.cmd, tc.tests, got, tc.want)
+		if got := narrowed(goRerunRule, tc.cmd, tc.tests); got != tc.want {
+			t.Errorf("narrowed(%q, %v) = %q, want %q", tc.cmd, tc.tests, got, tc.want)
 		}
+	}
+	quoted := &config.RerunRule{Match: goRerunRule.Match, Cmd: "go test -run '{tests}' {args}"}
+	if got, want := narrowed(quoted, "go test ./p", []string{"TestA"}), "go test -run '^(TestA)$' ./p"; got != want {
+		t.Errorf("narrowed with a quoted placeholder = %q, want %q", got, want)
 	}
 }
 

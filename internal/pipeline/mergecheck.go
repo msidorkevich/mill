@@ -203,14 +203,14 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrat
 	co, err := integrate.Run(ctx, gate.Request{
 		Options: gate.Options{
 			Host: p.Host, Fallback: host.NewExec(), Dir: wt.Dir(), Cmds: []string{cmd}, LogDir: logDir,
-			Env: p.env(nil), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
+			Env: p.env(nil), ExtraEnv: p.Cfg.GateEnv, Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
 			Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
 			TestReports: p.Cfg.TestReports,
 		},
 		Now:       p.now,
 		Leftovers: mergeLeftovers{p: p, taskID: t.ID},
-	}, false)
+	}, false, p.Cfg.Rerun)
 	if err != nil {
 		return nil, fmt.Errorf("merge check of %s: run %s in %s: %w", t.ID, cmd, wt.Dir(), err)
 	}

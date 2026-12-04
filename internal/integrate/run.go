@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
 )
 
@@ -43,9 +44,10 @@ func (r Rerun) FlakyTests() (int, []string) {
 
 // Run runs req through gate.Check; the caller sets its slot, label, leftovers and notes. With
 // rerun, a failure counts only when it repeats: when the gate ran and failed, its failing
-// commands run once more in the same slot and worktree, after req.Then. A Go test command
-// re-runs only its failing tests; a command whose failures cannot be parsed re-runs whole.
-func Run(ctx context.Context, req gate.Request, rerun bool) (Outcome, error) {
+// commands run once more in the same slot and worktree, after req.Then. A command that rule
+// (the configured rerun rule; nil means none) matches, and whose failures are all named
+// tests, re-runs only those tests; any other failing command re-runs whole.
+func Run(ctx context.Context, req gate.Request, rerun bool, rule *config.RerunRule) (Outcome, error) {
 	var out Outcome
 	if rerun {
 		then := req.Then
@@ -59,7 +61,7 @@ func Run(ctx context.Context, req gate.Request, rerun bool) (Outcome, error) {
 				return nil
 			}
 			var err error
-			out.Rerun, err = rerunFailing(ctx, req, g)
+			out.Rerun, err = rerunFailing(ctx, req, g, rule)
 			return err
 		}
 	}
@@ -70,7 +72,7 @@ func Run(ctx context.Context, req gate.Request, rerun bool) (Outcome, error) {
 
 // rerunFailing runs each failing command of g once more, with req's options, leftovers and
 // record but no slot of its own: it runs inside the slot of the first run.
-func rerunFailing(ctx context.Context, req gate.Request, g gate.Result) (Rerun, error) {
+func rerunFailing(ctx context.Context, req gate.Request, g gate.Result, rule *config.RerunRule) (Rerun, error) {
 	r := Rerun{Tests: map[string][]string{}}
 	var cmds []string
 	for _, cr := range g.Commands {
@@ -84,7 +86,7 @@ func rerunFailing(ctx context.Context, req gate.Request, g gate.Result) (Rerun, 
 			continue
 		}
 		r.Tests[cr.Cmd] = tests
-		cmds = append(cmds, goTestRerun(cr.Cmd, tests))
+		cmds = append(cmds, narrowed(rule, cr.Cmd, tests))
 	}
 	opts := req.Options
 	opts.Cmds = cmds
@@ -106,16 +108,26 @@ func rerunFailing(ctx context.Context, req gate.Request, g gate.Result) (Rerun, 
 	return r, nil
 }
 
-// goTestRerun returns cmd narrowed to tests with -run when cmd is a plain `go test` command
-// and every failure is a named test; otherwise cmd unchanged.
-func goTestRerun(cmd string, tests []string) string {
-	f := strings.Fields(cmd)
-	if len(f) < 2 || f[0] != "go" || f[1] != "test" || strings.ContainsAny(cmd, ";&|<>`$()'\"\\\n") {
+// narrowed returns cmd re-running only tests, through rule: when rule is set, cmd matches
+// its Match and not its Except, and every failure is a named test (no "pkg:" entry), it is
+// rule.Cmd with {tests} replaced by the shell-quoted ^(A|B)$ alternation of the top-level
+// test names and {args} by the match's args group. Otherwise it is cmd unchanged.
+func narrowed(rule *config.RerunRule, cmd string, tests []string) string {
+	if rule == nil || len(tests) == 0 {
 		return cmd
 	}
-	for _, a := range f[2:] {
-		if a == "-run" || strings.HasPrefix(a, "-run=") || a == "--run" || strings.HasPrefix(a, "--run=") ||
-			a == "-args" || a == "--args" {
+	match := rule.MatchRegexp()
+	if match == nil {
+		return cmd
+	}
+	m := match.FindStringSubmatch(cmd)
+	args := match.SubexpIndex("args")
+	if m == nil || args < 0 {
+		return cmd
+	}
+	if rule.Except != "" {
+		except := rule.ExceptRegexp()
+		if except == nil || except.MatchString(cmd) {
 			return cmd
 		}
 	}
@@ -127,13 +139,12 @@ func goTestRerun(cmd string, tests []string) string {
 		name, _, _ := strings.Cut(t, "/")
 		top = append(top, regexp.QuoteMeta(name))
 	}
-	if len(top) == 0 {
-		return cmd
-	}
 	slices.Sort(top)
 	top = slices.Compact(top)
 	pattern := "^(" + strings.Join(top, "|") + ")$"
-	return strings.Join(append([]string{"go", "test", "-run", shellQuote(pattern)}, f[2:]...), " ")
+	// A template that quotes the placeholder itself ('{tests}') gets the same single quoting.
+	q := shellQuote(pattern)
+	return strings.NewReplacer("'{tests}'", q, "{tests}", q, "{args}", m[args]).Replace(rule.Cmd)
 }
 
 // shellQuote quotes s as one /bin/sh word.
