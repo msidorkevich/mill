@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -206,6 +207,52 @@ func TestGoalStatsOrdersGoalsByNumericID(t *testing.T) {
 	rows, _ := goalStatsRead(t, s)
 	if len(rows) != 2 || rows[0].Goal != "g2" || rows[1].Goal != "g10" {
 		t.Fatalf("rows = %+v, want g2 then g10", rows)
+	}
+}
+
+func TestGoalStatsTotalsUseSortedGoalOrder(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	ids := []string{
+		goalStatsGoalTask(t, s, "a"),
+		goalStatsGoalTask(t, s, "b"),
+		goalStatsGoalTask(t, s, "c"),
+	}
+	// This sorted order sums to 1; a different order can round away the final 1.
+	for i, usd := range []float64{1e16, -1e16, 1} {
+		goalStatsAttempt(t, s, ids[i], 1, RoleImplementer, OriginRun, 0, usd)
+	}
+
+	var expected float64
+	for _, usd := range []float64{1e16, -1e16, 1} {
+		expected += usd
+	}
+
+	var first uint64
+	for call := 0; call < 10; call++ {
+		rows, total := goalStatsRead(t, s)
+		if len(rows) != len(ids) {
+			t.Fatalf("rows = %+v, want %d goals", rows, len(ids))
+		}
+		var inOrder float64
+		for i, row := range rows {
+			if row.Goal != "g"+strconv.Itoa(i+1) {
+				t.Fatalf("rows[%d].Goal = %q, want g%d", i, row.Goal, i+1)
+			}
+			inOrder += row.ImplementerUSD
+		}
+		bits := math.Float64bits(total.ImplementerUSD)
+		if bits != math.Float64bits(inOrder) {
+			t.Fatalf("call %d total implementer USD = %.17g, want sorted-row sum %.17g", call, total.ImplementerUSD, inOrder)
+		}
+		if call == 0 {
+			first = bits
+		} else if bits != first {
+			t.Fatalf("call %d total implementer USD bits = %x, first call = %x", call, bits, first)
+		}
+		if bits != math.Float64bits(expected) {
+			t.Fatalf("total implementer USD = %.17g, want in-order sum %.17g", total.ImplementerUSD, expected)
+		}
 	}
 }
 
