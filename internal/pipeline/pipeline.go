@@ -433,7 +433,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		// gate
 		gopts := gate.Options{
 			Host: p.Host, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: gateCmds, LogDir: logDir,
-			Env: p.env(nil), ExtraEnv: p.Cfg.GateEnv, Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
+			Env: p.env(nil), ExtraEnv: p.Cfg.GateEnv, SpareProcesses: p.Cfg.SpareProcessRegexps(), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
 			Label:     fmt.Sprintf("%s a%d gate", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
 			TestReports: p.Cfg.TestReports,

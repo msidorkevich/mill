@@ -84,6 +84,9 @@ type Config struct {
 	SkipPatterns []SkipPattern `toml:"skip_patterns"`
 	// GateEnv lists NAME=VALUE entries set for gate commands. Empty means none.
 	GateEnv []string `toml:"gate_env"`
+	// SpareProcesses lists regexps of the command lines of processes a gate command may leave
+	// running, such as a build daemon: the gate neither kills nor reports them. Empty means none.
+	SpareProcesses []string `toml:"spare_processes"`
 	// DoctorCmds lists commands `mill doctor` runs to check the toolchain. Empty means none.
 	DoctorCmds []string `toml:"doctor_cmds"`
 	// IgnoredPaths lists worktree paths mill ignores. Empty means none.
@@ -128,6 +131,23 @@ type Config struct {
 	// Prices overrides the built-in token prices (USD per million tokens), keyed by model
 	// alias or id. Used to estimate the cost of runs that end without a result.
 	Prices map[string]price.Rates `toml:"prices"`
+
+	spareProcesses []*regexp.Regexp // SpareProcesses compiled at load
+}
+
+// SpareProcessRegexps returns the compiled SpareProcesses; an entry that does not compile is
+// left out.
+func (c Config) SpareProcessRegexps() []*regexp.Regexp {
+	if len(c.spareProcesses) == len(c.SpareProcesses) {
+		return c.spareProcesses
+	}
+	out := []*regexp.Regexp{}
+	for _, p := range c.SpareProcesses {
+		if re := compiled(nil, p); re != nil {
+			out = append(out, re)
+		}
+	}
+	return out
 }
 
 // CheckRule matches a command by regexp: Pattern must match and Except, when set, must not.
@@ -541,6 +561,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # skip_patterns = []      # find skipped tests in changed files, e.g.
 #   [{ files = ["*_test.go"], pattern = '\bt\.Skip(f|Now)?\(', comments = ["//"], declarations = ['^func (?P<method>Test\w*)\('], not_methods = ["TestMain"], next_declaration = false }]
 # gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
+# spare_processes = []    # regexps of command lines of processes gate commands may leave running, e.g. a build daemon
 # doctor_cmds = []        # commands that check the toolchain, e.g. ["go version"]
 # ignored_paths = []      # worktree paths mill ignores, e.g. ["out/"]
 # on_publish = ""         # shell command run with "sh -c" when a task's branch is published; empty = no hook
@@ -725,6 +746,13 @@ func (c *Config) compileToolchain() error {
 			s.declarations[j] = re(fmt.Sprintf("skip_patterns[%d].declarations[%d]", i, j), d)
 		}
 	}
+	c.spareProcesses = nil
+	if len(c.SpareProcesses) > 0 {
+		c.spareProcesses = make([]*regexp.Regexp, len(c.SpareProcesses))
+	}
+	for i, p := range c.SpareProcesses {
+		c.spareProcesses[i] = re(fmt.Sprintf("spare_processes[%d]", i), p)
+	}
 	return errors.Join(errs...)
 }
 
@@ -774,6 +802,13 @@ func (c Config) validateToolchain(add func(format string, a ...any)) {
 			if m := compile(key, d); m != nil && !slices.Contains(m.SubexpNames(), "class") && !slices.Contains(m.SubexpNames(), "method") {
 				add("%s: %q has no named group \"class\" or \"method\"; add one, e.g. '^func (?P<method>Test\\w*)\\('", key, d)
 			}
+		}
+	}
+	for i, p := range c.SpareProcesses {
+		if p == "" {
+			add("spare_processes[%d] must not be empty; set a regexp of the command lines to leave running or remove the entry", i)
+		} else {
+			compile(fmt.Sprintf("spare_processes[%d]", i), p)
 		}
 	}
 	for _, e := range c.GateEnv {

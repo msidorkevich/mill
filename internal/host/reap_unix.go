@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -93,6 +95,47 @@ func ReapMarked(marker string, grace, poll time.Duration) ([]Leftover, error) {
 		return found, fmt.Errorf("reap leftover processes of attempt %s: %w: stop them by hand with kill", marker, err)
 	}
 	return found, nil
+}
+
+// ReapMarkedExcept is ReapMarked, except that the processes spare reports true for are left
+// running: it returns the processes it stopped and, apart, those it spared, both with Found
+// "marker". A nil spare spares nothing.
+func ReapMarkedExcept(marker string, spare func(Leftover) bool, grace, poll time.Duration) (found, spared []Leftover, err error) {
+	if marker == "" {
+		return nil, nil, errors.New("reap leftover processes: empty attempt marker")
+	}
+	all, err := MarkedProcesses(marker)
+	if err != nil {
+		return nil, nil, fmt.Errorf("reap leftover processes: %w", err)
+	}
+	found = []Leftover{}
+	for _, l := range all {
+		l.Found = "marker"
+		if spare != nil && spare(l) {
+			spared = append(spared, l)
+		} else {
+			found = append(found, l)
+		}
+	}
+	list := func() ([]Leftover, error) {
+		now, err := MarkedProcesses(marker)
+		return slices.DeleteFunc(now, func(l Leftover) bool {
+			return slices.ContainsFunc(spared, func(s Leftover) bool { return s.PID == l.PID })
+		}), err
+	}
+	if err := reapFound(found, list, grace, poll); err != nil {
+		return found, spared, fmt.Errorf("reap leftover processes of attempt %s: %w: stop them by hand with kill", marker, err)
+	}
+	return found, spared, nil
+}
+
+// CommandLine returns the command line of process pid with its arguments, as ps shows it.
+func CommandLine(pid int) (string, error) {
+	out, err := exec.Command("ps", "-ww", "-o", "args=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return "", fmt.Errorf("read the command line of process %d with ps: %w", pid, err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // reapFound sends SIGTERM to every process in found, then SIGKILL to those that list still
