@@ -49,7 +49,7 @@ func planUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  mill plan \"<goal>\"                        let the planner agent write a plan; create a draft goal")
 	fmt.Fprintln(w, "  mill plan --file plan.json                 create a draft goal from a written plan")
-	fmt.Fprintln(w, "  mill plan show <goal> [--json]             show a goal's plan")
+	fmt.Fprintln(w, "  mill plan show <goal> [--json] [--color]   show a goal's plan with its task tree")
 	fmt.Fprintln(w, "  mill plan edit <goal> [--file plan.json]   replace a draft plan (opens $EDITOR without --file)")
 	fmt.Fprintln(w, "  mill plan approve <goal>                   approve a draft plan and create its tasks")
 	fmt.Fprintln(w, "  mill plan discard <goal>                   delete a draft goal that has no tasks")
@@ -343,7 +343,8 @@ type planTask struct {
 func runPlanShow(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "plan show")
 	asJSON := fs.Bool("json", false, "print one JSON document")
-	id, code, ok := goalArg(env, "plan show", "mill plan show <goal> [--json]", fs, args)
+	color := fs.Bool("color", false, "force colour in the task tree (NO_COLOR disables it)")
+	id, code, ok := goalArg(env, "plan show", "mill plan show <goal> [--json] [--color]", fs, args)
 	if !ok {
 		return code
 	}
@@ -436,6 +437,30 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 		for _, a := range p.Assumptions {
 			fmt.Fprintf(w, "  - %s\n", a)
 		}
+	}
+	var tg graph.Graph
+	for _, t := range tasks {
+		status := t.Status
+		if status == "" {
+			status = store.TaskPending
+		}
+		tg.Nodes = append(tg.Nodes, graph.Node{ID: t.ID, Label: t.ID, Status: status})
+		for _, d := range t.DependsOn {
+			tg.Edges = append(tg.Edges, graph.Edge{From: t.ID, To: d})
+		}
+	}
+	rows, err := graph.Tree(tg)
+	if err != nil {
+		return fail(fmt.Errorf("cannot draw the task tree of %s: %w; fix the plan with `mill plan edit %s`", id, err, id))
+	}
+	var tree strings.Builder
+	noColor := env.getenv("NO_COLOR")
+	if err := graph.RenderTree(&tree, rows, graph.UseColor(env.Stdout, noColor, *color)); err != nil {
+		return fail(err)
+	}
+	fmt.Fprintln(w, "\nGraph:")
+	for _, line := range strings.Split(strings.TrimSuffix(tree.String(), "\n"), "\n") {
+		fmt.Fprintf(w, "  %s\n", line)
 	}
 	fmt.Fprintf(w, "\nTasks (%d, in dependency order):\n", len(tasks))
 	checksLabel := "checks"
