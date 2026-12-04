@@ -256,6 +256,7 @@ mill sync                       # after merges on the forge: mark landed, restac
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
+mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks and CI fixes (--json)
 ```
 
 **Discarding a draft.** `mill plan discard <goal>` deletes a draft goal you no longer want. It
@@ -611,6 +612,49 @@ Earlier versions wrote a `skipped_tests` event, which newer versions still read.
 
 `mill stats models` reports first-pass rate, average attempts and average cost by size,
 complexity and first-attempt model (`--json` for scripts), to help tune the mapping.
+
+`mill stats goals [--json]` reports, per goal, what its attempts spent and how often the keeper
+restacked, combined-checked and CI-fixed its tasks. Rows are ordered by goal id (g2 before g10)
+and end with a `total` row. The table columns are:
+
+- `IMPL TOK`, `IMPL $`: tokens and cost of implementer and fixer attempts started by `mill run`
+  (origin `run`).
+- `VERIFY TOK`, `VERIFY $`: tokens and cost of verifier attempts started by `mill run` (origin
+  `run`).
+- `KEEPER TOK`, `KEEPER $`: tokens and cost of every attempt with another origin (see below).
+- `KEEPER %`: keeper cost as a share of the goal's total cost.
+- `RESTACKS`: `task-restacked` events for the goal's tasks.
+- `COMBINED`: `combined-checked` events naming a branch of one of the goal's tasks. Each event
+  counts once per goal.
+- `CI FIXES`: `ci-fix-started` events for the goal's tasks.
+
+Tokens are input, output, cache-write and cache-read tokens together. Costs are the recorded
+`cost_usd` of the attempts.
+
+Keeper cost is the attempts whose origin is not `run`:
+
+- `keep-ci-fix`: the keeper's CI fixer.
+- `keep-fix`: the fixer the keeper runs after a red gate on a restack.
+- `keep-resolve`: the keeper's conflict resolver, and the verifier that checks its result.
+- `resolve`: the conflict resolver that `mill run` runs.
+
+Verifiers of these attempts are keeper cost too, so `KEEPER` includes them. The implementer and
+verifier columns count only origin `run`.
+
+`--json` prints one document with schema `mill/stats-goals@1`:
+
+- `goals`: one object per goal, with `goal`, `implementer_tokens`, `implementer_usd`,
+  `verifier_tokens`, `verifier_usd`, `keeper_tokens`, `keeper_usd`, `total_tokens`,
+  `total_usd`, `keeper_share` (a fraction from 0 to 1, not a percentage), `restacks`,
+  `combined_checks` and `ci_fixes`.
+- `total`: the same fields, summed over all goals, with `goal` set to `"total"`.
+
+Attempts recorded before the origin column existed (schema migration 19) are backfilled best
+effort. Resolver attempts are marked `resolve`, and the first implementer or fixer attempt of a
+task that starts at or after one of its `ci-fix-started` events is marked `keep-ci-fix`, with
+its verifier. Older keeper fixer runs may therefore be counted as implementer cost, and older
+keeper resolver runs are counted as `resolve`. Both are keeper cost, but the split between
+implementer and keeper may be off for those older attempts.
 
 ### Runners
 
