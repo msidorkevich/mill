@@ -383,7 +383,9 @@ commit, rebase, squash), and mill detects each one.
       plus the task's `-race` checks). Consider sharding, or skipping the duplicate run when a
       task's checks are a subset of `check_cmd`.
 - [x] (done: `defer live.stop()` in the pipeline's agent call.) Minor (from the verifier): if `Runner.Run` panics, the live-usage writer goroutine leaks.
-- [ ] GT7 (rebuild state from git) stays deferred, see the design notes.
+- [x] GT7 (rebuild state from git) stays deferred, see the design notes. Decided 2026-12-04: losing the
+      store costs only the goals in flight and the history, so `g57` backs it up before every
+      migration and on `mill backup` instead.
 
 
 ## M3 follow-ups through GitHub: done (goal `g7`)
@@ -495,7 +497,7 @@ made the CLI task size S.
 
 ### Follow-ups found in M4
 
-- [ ] The fan-in publish rule makes a wide DAG land slowly (four merge rounds for six tasks).
+- [x] (done: `mill review waves`, `g57`.) The fan-in publish rule makes a wide DAG land slowly (four merge rounds for six tasks).
       Consider publishing a fan-in on top of a temporary merge of its unlanded parents, or a
       documented "land in waves" helper that says which PRs can be merged now.
 
@@ -973,7 +975,7 @@ Findings from running it:
       `g16`, task `resume-at-verifier`.) The
       implementer found nothing to do ($0.40, 8 minutes) before the verifier ran. A task
       blocked after a passed gate should resume at the verifier.
-- [ ] **Background re-publishes fetch while the next task is restacked.** Since pipelined
+- [x] (done: a cross-process git lock around fetch and push, `g57`.) **Background re-publishes fetch while the next task is restacked.** Since pipelined
       restacks, a re-publish (fetch and push in the shared repository) can overlap with the
       next task's rebase. Git locks refs one at a time, so a clash is unlikely; watch for
       "cannot lock ref" errors in `sync` and `keep` and serialise those git calls if they occur.
@@ -1640,7 +1642,7 @@ attempt reverted them (item 49). After the spec, owns and acceptance were extend
       `owns-exempt-request-files`): operator, merge-check and ci findings appear as "Requests
       made after planning" for the implementer and the verifier on every later attempt, and
       the files they name are exempt from the owns refusal.
-- [ ] **50. Probing CI before publishing is manual.** Twice a draft "do not merge" PR caught
+- [x] (done: `mill review approve --goal <g> --ci-probe`, `g57`.) **50. Probing CI before publishing is manual.** Twice a draft "do not merge" PR caught
       problems the local gate could not (Linux, races on slow runners). Consider a
       `mill review approve --goal --ci-probe` that pushes the combined branch, opens a draft PR
       through a hook, waits for the status hook and publishes only when it is green.
@@ -2312,4 +2314,23 @@ which happened (97). With `merge_check_task_checks = true`, now set in mill's ow
 merge check also runs the task checks of the newly verified task and its merged siblings,
 de-duplicated, after `merge_check_cmd`; a failure reopens the task as a merge check failure does
 (98). Finding 83's box was left unticked when `g44` fixed it; ticked now.
+
+## Follow-ups: done (goal `g57` landed 2026-12-04, $6.64)
+
+Seven tasks; planning cost $0.67. `mill review waves [--goal] [--json]` groups published review
+branches into merge rounds (what to merge now, what after which PR) and lists queued tasks; its
+first real use ordered `g57`'s own last PRs. `mill review approve --goal <g> --ci-probe` pushes
+the combined branch to `review/<goal>/ci-probe`, waits for its CI through the status hook (new
+hook input for a branch head without a PR) and publishes only when it is green (50); mill's
+`check.yml` runs on those pushes, Linux only. Fetch and push take an advisory file lock shared by
+`sync`, `keep` and `run`. Before any schema migration the store is copied with SQLite's online
+backup to `.mill/backups/` (newest five kept), and a failed backup migrates nothing; `mill backup`
+copies it on demand. This replaces GT7, which stays deferred.
+
+### Found after `g57`
+
+- [ ] **99. `.mill/backups/` is not git-ignored.** `mill init` writes `.mill/.gitignore` and
+      `mill doctor` checks its required lines, but neither knows the new directory, so
+      `git add -A` would commit full copies of the store. Also, `mill review waves` says "publishes
+      after <one task> land" instead of "lands".
 
