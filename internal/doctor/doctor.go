@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
@@ -63,13 +64,12 @@ type Options struct {
 	// OutputEnv runs a command with env added to the process environment and returns its
 	// stdout. Opencode commands use it for runner.opencode.data_dir.
 	OutputEnv func(env []string, name string, args ...string) (string, error)
-	// GradleTimeout bounds `./gradlew --version`; zero means DefaultGradleTimeout.
-	GradleTimeout time.Duration
+	// CmdTimeout bounds each doctor_cmds command; zero means DefaultCmdTimeout.
+	CmdTimeout time.Duration
 }
 
-// DefaultGradleTimeout bounds `./gradlew --version`, which may first download the Gradle
-// distribution the wrapper names.
-const DefaultGradleTimeout = 3 * time.Minute
+// DefaultCmdTimeout bounds each doctor_cmds command, which may first download a toolchain.
+const DefaultCmdTimeout = 3 * time.Minute
 
 func (o *Options) defaults() {
 	if o.GitBin == nil {
@@ -87,8 +87,8 @@ func (o *Options) defaults() {
 	if o.Getenv == nil {
 		o.Getenv = os.Getenv
 	}
-	if o.GradleTimeout <= 0 {
-		o.GradleTimeout = DefaultGradleTimeout
+	if o.CmdTimeout <= 0 {
+		o.CmdTimeout = DefaultCmdTimeout
 	}
 	if o.OutputEnv == nil {
 		o.OutputEnv = func(env []string, name string, args ...string) (string, error) {
@@ -256,10 +256,23 @@ func Run(ctx context.Context, opts Options) Report {
 		add("gitignore", OK, "%s has every required line", paths.GitIgnore)
 	}
 
-	// gradle, only for a repository with a gradlew or Gradle build files
-	if repoOK {
-		if c, ok := checkGradle(ctx, opts, paths.Root); ok {
-			r.Checks = append(r.Checks, c)
+	// toolchain and ignored_paths, only when the config names commands or paths
+	if cfgOK {
+		for _, cmd := range cfg.DoctorCmds {
+			if out, err := runDoctorCmd(ctx, cmd, paths.Root, opts.CmdTimeout); err != nil {
+				add("toolchain", Fail, "%s in %s failed: %v; check that the command runs (and any tool environment such as env_allow variables)", cmd, paths.Root, err)
+			} else {
+				add("toolchain", OK, "%s: %s", cmd, out)
+			}
+		}
+		if len(cfg.IgnoredPaths) > 0 {
+			if missing, err := notIgnored(ctx, paths.Root, cfg.IgnoredPaths); err != nil {
+				add("ignored_paths", Fail, "could not check whether git ignores %s: %v; check that git check-ignore runs in %s", strings.Join(cfg.IgnoredPaths, ", "), err, paths.Root)
+			} else if len(missing) > 0 {
+				add("ignored_paths", Warn, "git does not ignore %s: add them to .gitignore so they stay out of commits", strings.Join(missing, ", "))
+			} else {
+				add("ignored_paths", OK, "git ignores %s", strings.Join(cfg.IgnoredPaths, ", "))
+			}
 		}
 	}
 
@@ -367,68 +380,14 @@ func tmuxSession(opts Options, bin, root string) (string, error) {
 	return name, nil
 }
 
-// GradleIgnoredDirs are the Gradle build output directories a Gradle project must keep
-// out of git.
-var GradleIgnoredDirs = []string{"build/", ".gradle/"}
-
-// checkGradle runs `./gradlew --version` in root when root has a gradlew, and for a Gradle
-// project warns about each of GradleIgnoredDirs git does not ignore. ok is false when root
-// has neither a gradlew nor Gradle build files: the check does not apply.
-func checkGradle(ctx context.Context, opts Options, root string) (c Check, ok bool) {
-	c = Check{Name: "gradle"}
-	wrapper := filepath.Join(root, "gradlew")
-	_, err := os.Stat(wrapper)
-	hasWrapper := err == nil
-	if !hasWrapper && !isGradleProject(root) {
-		return c, false
-	}
-	var details []string
-	if hasWrapper {
-		version, err := gradleVersion(ctx, wrapper, root, opts.GradleTimeout)
-		if err != nil {
-			c.Status = Fail
-			details = append(details, fmt.Sprintf("./gradlew --version in %s failed: %v; check that JAVA_HOME points at a JDK the build supports and that ./gradlew runs", root, err))
-		} else {
-			c.Status = OK
-			details = append(details, version)
-		}
-	} else {
-		c.Status = OK
-		details = append(details, "Gradle project without gradlew: gate commands use the gradle on PATH")
-	}
-	missing, err := gradleNotIgnored(ctx, root)
-	switch {
-	case err != nil:
-		c.Status = Fail
-		details = append(details, fmt.Sprintf("could not check whether git ignores %s: %v", strings.Join(GradleIgnoredDirs, " and "), err))
-	case len(missing) > 0:
-		if c.Status != Fail {
-			c.Status = Warn
-		}
-		details = append(details, fmt.Sprintf("git does not ignore %s: add them to .gitignore so build outputs stay out of commits, the owns check and gate reuse", strings.Join(missing, ", ")))
-	}
-	c.Detail = strings.Join(details, "; ")
-	return c, true
-}
-
-// isGradleProject reports whether root holds a Gradle wrapper or Gradle build files.
-func isGradleProject(root string) bool {
-	for _, name := range []string{"gradlew", "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"} {
-		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// gradleVersion runs wrapper (root's gradlew) with --version in root and returns its "Gradle <version>" line,
-// or else its first line with text in it.
-func gradleVersion(ctx context.Context, wrapper, root string, timeout time.Duration) (string, error) {
+// runDoctorCmd runs cmd with `sh -c` in root, bounded by timeout, and returns the first
+// line of its output with a letter or digit in it.
+func runDoctorCmd(ctx context.Context, command, root string, timeout time.Duration) (string, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, wrapper, "--version")
+	cmd := exec.CommandContext(cctx, "sh", "-c", command)
 	cmd.Dir = root
-	// gradlew may leave a child holding the output pipe; do not wait on it forever.
+	// The command may leave a child holding the output pipe; do not wait on it forever.
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
@@ -437,20 +396,12 @@ func gradleVersion(ctx context.Context, wrapper, root string, timeout time.Durat
 	if err != nil {
 		return "", fmt.Errorf("%w: %s", err, lastLines(string(out), 5))
 	}
-	first := ""
 	for _, l := range strings.Split(string(out), "\n") {
-		l = strings.TrimSpace(l)
-		if strings.HasPrefix(l, "Gradle ") {
+		if l = strings.TrimSpace(l); strings.IndexFunc(l, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0 {
 			return l, nil
 		}
-		if first == "" && strings.Trim(l, "-") != "" {
-			first = l
-		}
 	}
-	if first == "" {
-		return "", errors.New("it printed no version")
-	}
-	return first, nil
+	return "", errors.New("it printed nothing")
 }
 
 // lastLines returns the last n non-empty lines of s joined with " | ".
@@ -467,17 +418,21 @@ func lastLines(s string, n int) string {
 	return strings.Join(lines, " | ")
 }
 
-// gradleNotIgnored returns the entries of GradleIgnoredDirs git does not ignore in root,
-// asking `git check-ignore` about a path under each.
-func gradleNotIgnored(ctx context.Context, root string) ([]string, error) {
+// notIgnored returns the entries of paths git does not ignore in root. A path ending in /
+// is a directory: git is asked about a path under it.
+func notIgnored(ctx context.Context, root string, paths []string) ([]string, error) {
 	var missing []string
-	for _, dir := range GradleIgnoredDirs {
-		_, err := gitx.Run(ctx, root, "check-ignore", "-q", "--", dir+"mill-doctor-probe")
+	for _, p := range paths {
+		probe := p
+		if strings.HasSuffix(p, "/") {
+			probe = p + "mill-doctor-probe"
+		}
+		_, err := gitx.Run(ctx, root, "check-ignore", "-q", "--", probe)
 		var exit *exec.ExitError
 		switch {
 		case err == nil:
 		case errors.As(err, &exit) && exit.ExitCode() == 1:
-			missing = append(missing, dir)
+			missing = append(missing, p)
 		default:
 			return nil, err
 		}

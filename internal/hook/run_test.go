@@ -325,16 +325,15 @@ func TestRunPassesOnlyAllowedEnv(t *testing.T) {
 	if !strings.Contains(env, "MILL_HOOK_EVENT=publish\n") {
 		t.Errorf("MILL_HOOK_EVENT missing:\n%s", env)
 	}
-	for _, kv := range []string{"JAVA_HOME=/opt/test-jdk\n", "GRADLE_USER_HOME=/opt/test-gradle-home\n"} {
-		if !strings.Contains(env, kv) {
-			t.Errorf("default allowlisted %q missing from hook env:\n%s", strings.TrimSpace(kv), env)
+	for _, k := range []string{"JAVA_HOME=", "GRADLE_USER_HOME="} {
+		if strings.Contains(env, k) {
+			t.Errorf("%s reached the hook without hook_env naming it:\n%s", strings.TrimSuffix(k, "="), env)
 		}
 	}
 	for _, line := range strings.Split(strings.TrimSpace(env), "\n") {
 		k, _, _ := strings.Cut(line, "=")
 		switch k {
 		case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
-			"JAVA_HOME", "GRADLE_USER_HOME",
 			"MILL_TEST_HOOK_ALLOWED", "MILL_HOOK_EVENT",
 			"PWD", "SHLVL", "_", "OLDPWD": // set by sh itself
 		default:
