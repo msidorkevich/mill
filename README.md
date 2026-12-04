@@ -176,8 +176,9 @@ command to review its diff. mill pushes only `review/<task>` branches, on `mill 
 
 ### Test reports
 
-Test results come only from structured reports. Mill parses no tool's text output, and no Gradle
-output at all. Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of
+Test results come from structured reports. The one exception is a fallback for commands that
+wrote no report: triage still recognises `go test` failure lines in the command's log (see
+**Triage** below); no other tool's text output is parsed. Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of
 an empty directory, created beside the command's gate log (`gate-<i>.reports`, next to
 `gate-<i>.log`, in the gate's log directory; a task gate's logs are under `.mill/runs/<task>/a<n>/`).
 A check command may write any number of test reports there, and mill also reads the files that
@@ -188,13 +189,13 @@ It reads and merges every one of them:
   `gotestsum --jsonfile "$MILL_TEST_REPORT_DIR/go-test.json" -- ./...`, or
   `go test -json ./... > "$MILL_TEST_REPORT_DIR/go-test.json"`.
 - `*.xml`: JUnit XML, for example `gotestsum --junitfile "$MILL_TEST_REPORT_DIR/junit.xml" -- ./...`
-  (gotestsum), a Gradle `TEST-*.xml` file (see [Java + Gradle projects](#java--gradle-projects)), or
+  (gotestsum), a Gradle `TEST-*.xml` file (see [Toolchain profiles](#toolchain-profiles)), or
   `pytest --junitxml="$MILL_TEST_REPORT_DIR/junit.xml"`. A JUnit test is named `Class.method`, without
   `()`.
 
 ```toml
 test_reports = ["**/build/test-results/**/TEST-*.xml"]   # globs, relative to the worktree
-build_outputs = ["build/", ".gradle/"]                    # git-ignored build output paths (see below)
+build_outputs = ["build/", ".gradle/"]                    # git-ignored build output paths (see Toolchain profiles)
 ```
 
 Only report files modified since the gate command started count; older files are ignored. Other
@@ -227,61 +228,90 @@ check_cmd = "gotestsum --jsonfile \"$MILL_TEST_REPORT_DIR/go-test.json\" -- ./..
 # pytest: JUnit XML
 check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
 
-# Gradle: see "Java + Gradle projects" below for the suggested values
+# Gradle: see "Toolchain profiles" below for the profile values
 check_cmd = "./gradlew check"
 ```
 
 mill's own `make check` already does this, with or without gotestsum (see
 [Build and test](#build-and-test)).
 
-### Java + Gradle projects
+### Toolchain profiles
 
-`mill init` detects a Gradle project when the repository has a `gradlew` wrapper and
-`settings.gradle(.kts)` or `build.gradle(.kts)`. For a new `.mill/config.toml` it writes these two
-values and prints them:
+mill is language-neutral: what it knows about a toolchain is data in `.mill/config.toml`, in the
+keys below. Two Go-specific behaviours are still in mill's code rather than in a profile: triage's
+`go test` log fallback for commands without reports ([Test reports](#test-reports)) and the plan
+warning about owns that overlap only on `_test.go` files. Without these keys mill gives no
+tool-specific advice, warnings, narrowing or skip detection; the gate still runs `check_cmd` and
+reads whatever [test reports](#test-reports) it finds. Every key is optional, and an empty value
+means off.
+
+| Key | What it holds | What reads it |
+| --- | --- | --- |
+| `test_reports` | globs of report files, relative to the worktree (`**` allowed) | the gate, after each gate command ([Test reports](#test-reports)) |
+| `narrow_check` | the command agents run to check only what they changed | the planner and implementer prompts |
+| `verify_hint` | how the verifier should verify the project's changes | the verifier prompt |
+| `broad_checks` | rules (`pattern`, optional `except` regexps) matching commands that check the whole project | `mill plan` and `mill plan show` warn about a task check that matches while `check_cmd` already covers it |
+| `covering_checks` | rules (`pattern`, optional `except`) matching commands that cover a task's checks | the same plan warning: a `check_cmd` that matches covers the task checks |
+| `rerun` | one table: `match` (a regexp with a named group `args`), optional `except`, and `cmd`, a template with `{tests}` and `{args}` | the gate and `mill keep`, to re-run only the failed tests of a command |
+| `skip_patterns` | tables with `files` (git pathspec globs), `pattern`, `comments`, and optionally `declarations`, `not_methods`, `next_declaration` | the skipped-test check on the task's added lines |
+| `gate_env` | `NAME=VALUE` entries | set for every gate command |
+| `env_allow` | extra environment variable names | kept for workers and gate commands, on top of the built-in allowlist |
+| `doctor_cmds` | commands | `mill doctor` runs each and shows the output; a failing command fails the check |
+| `ignored_paths` | paths such as `build/` | `mill doctor` warns when git does not ignore them |
+| `spare_processes` | regexps of process command lines | the leftover-process reaper after a gate command: a matching process (such as a build daemon) is neither killed nor reported |
+
+`build_outputs` (not part of a profile, not written by `mill init`) lists git-ignored build output
+paths that the owns check, gate reuse and the dirty and unchanged-worktree checks ignore.
+
+**Built-in profiles.** `internal/profile` embeds two profiles, `go.toml` and `gradle.toml`. Each is
+a plain list of top-level config keys:
+
+- `go` sets `narrow_check` (`go test -run 'TestName' ./pkg/`), `verify_hint`, `broad_checks` and
+  `covering_checks` (a whole `go test`, `go test ./...` or `make check`), `rerun` (re-run a
+  `go test` command with `-run` over the failed tests) and `skip_patterns` (`t.Skip`, `t.Skipf`,
+  `t.SkipNow` in `*_test.go`).
+- `gradle` sets `check_cmd = "./gradlew check"`, `test_reports =
+  ["**/build/test-results/**/TEST-*.xml"]`, `narrow_check` (`./gradlew :<module>:test --tests
+  '<pkg.Class>'`), `verify_hint`, `broad_checks` and `covering_checks` (a `test` or `check` task
+  without `--tests`), `skip_patterns` (`@Disabled`, `@Ignore`, `Assumptions.assume*` and
+  `Assume.assume*` in Java and Kotlin under `src/test/`), `gate_env`
+  (`GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000`), `spare_processes` (the Gradle daemon),
+  `env_allow` (`JAVA_HOME`, `GRADLE_USER_HOME`), `doctor_cmds` (`./gradlew --version`) and
+  `ignored_paths` (`build/`, `.gradle/`).
+
+**What `mill init` does.** For a new `.mill/config.toml`, `mill init` chooses a profile: `go` when
+the repository has a `go.mod`, else `gradle` when it has a `gradlew` wrapper and
+`settings.gradle(.kts)` or `build.gradle(.kts)`, else none. It writes the profile's keys before the
+first table header, under the comment `# Toolchain profile: <name> (built-in; edit or delete these
+keys)`, and prints a `profile` line naming the profile and what it was detected from (or that none
+was chosen and no toolchain keys were written). A key that the default config also sets is set once,
+by the profile. `mill init` never rewrites an existing config: it keeps the file and claims no
+profile. To switch tools, edit or delete the keys by hand.
+
+**Another tool.** Keys for pytest with JUnit XML:
 
 ```toml
-check_cmd = "./gradlew check"
-test_reports = ["**/build/test-results/**/TEST-*.xml"]
+check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
+narrow_check = "pytest tests/test_x.py::test_name"
+verify_hint = "Run `pytest <path>::<test>` for the tests you changed."
+broad_checks = [{ pattern = '(?:^|\s)pytest(?:\s|$)', except = '::' }]
+skip_patterns = [{ files = ["test_*.py", "*/test_*.py"], pattern = '@pytest\.mark\.skip|pytest\.skip\(', comments = ["#"] }]
+ignored_paths = [".pytest_cache/", "__pycache__/"]
+doctor_cmds = ["pytest --version"]
 ```
 
-Review them: `check_cmd` runs every test, and `test_reports` reads the JUnit XML that Gradle writes
-under `build/test-results/` in every module.
+**Gradle notes.** These stay true with the `gradle` profile:
 
-**Build outputs must be git-ignored.** Add `build/` and `.gradle/` to the repository's `.gitignore`.
-`mill doctor` warns when git does not ignore them. The `build_outputs` key lists the same paths for
-mill (`build_outputs = ["build/", ".gradle/"]`, not written by `mill init`): git-ignored build outputs
-stay out of commits, the owns check, gate reuse and the dirty and unchanged-worktree checks.
+- **Build outputs must be git-ignored.** Add `build/` and `.gradle/` to the repository's
+  `.gitignore`. `mill doctor` warns through `ignored_paths` when git does not ignore them.
+- **Daemon idle timeout.** Gradle daemons are allowed. `gate_env` starts them from gate commands with
+  a 60-second idle timeout, so a daemon started for a worktree exits on its own, and
+  `spare_processes` keeps the leftover-process reaper from killing or reporting it. mill never runs
+  `./gradlew --stop`, because that would also stop your own daemons.
+- **Shared Gradle home.** `env_allow` keeps `JAVA_HOME` and `GRADLE_USER_HOME`, so every worktree
+  uses the same Gradle user home and dependencies are downloaded once.
+- **Test names.** A JUnit test is named `Class.method`, without `()`; use that form in `--tests`.
 
-**Narrow checks.** A task's `checks` should run one class or method, not the whole gate. Use
-`--tests` with a `Class.method` name, with no `()`:
-
-```sh
-./gradlew :app:test --tests 'com.example.StrUtilTest'
-./gradlew :app:test --tests 'com.example.StrUtilTest.reversesRunes'
-```
-
-The planner is told this form, and `mill plan` warns about a Gradle `test` check without `--tests`
-when the gate already runs `check_cmd` over every test, since that repeats the whole gate.
-
-**Skipped tests.** The skip check also covers Java and Kotlin tests: a task that adds `@Disabled` or
-`@Ignore`, or an `Assumptions.assume*` / `Assume.assume*` call, under `src/test/` has those skips
-listed, and the test names come from the reports when they name them (see
-[Test reports](#test-reports)).
-
-**Shared Gradle home.** Workers and gates keep `JAVA_HOME` and `GRADLE_USER_HOME` from the
-environment, so every worktree uses the same Gradle user home (`~/.gradle` unless
-`GRADLE_USER_HOME` is set) and dependencies are downloaded once. Set `env_allow` in the config
-only for other variables the build needs.
-
-**Daemon idle timeout.** Gradle daemons are allowed. Gate commands start them with a 60-second idle
-timeout (`-Dorg.gradle.daemon.idletimeout=60000` in `GRADLE_OPTS`), so a daemon started for a
-worktree exits on its own. mill never runs `./gradlew --stop`, because that would also stop your own
-daemons.
-
-**Doctor check.** `mill doctor` runs `./gradlew --version` and shows the Gradle and JVM versions it
-reports. If the wrapper fails, the check fails and names what to fix; check that `JAVA_HOME` points
-at a JDK the build supports. The check also warns when `build/` or `.gradle/` is not git-ignored.
 
 ### Plans and goals
 
@@ -376,14 +406,18 @@ the newest gate log's last line. Gates that `mill sync` and `mill keep` re-run a
 are not listed there. They run on the configured host (`host.kind`), as `mill keep`'s do, rather
 than as plain hidden processes; so do the gates of `mill task rebase`'s restore.
 
-`mill plan` and `mill plan show` warn when a task's `checks` contain a whole-package `go test`
-without `-run` while `check_cmd` already runs `go test ./...` (or `make check`): the gate runs
-those tests anyway, so the task check should be narrow, for example
-`go test -run 'TestName' ./pkg/`. The warning does not stop the plan from being created.
+`mill plan` and `mill plan show` warn when a task's `checks` match a `broad_checks` rule while
+`check_cmd` matches a `covering_checks` rule (see [Toolchain profiles](#toolchain-profiles)): the
+gate runs those tests anyway, so the task check should be narrow, as `narrow_check` shows. With the
+`go` profile that is a whole-package `go test` without `-run` while `check_cmd` runs
+`go test ./...` or `make check`. Without these keys there is no warning. The warning does not stop
+the plan from being created.
 
 `mill plan` and `mill plan show` also warn when a task depends on another task and their `owns`
-overlap only on test files (`*_test.go`), for example `b depends on a but they share only test
-files (...)`: consider moving the shared test into its own task. The warning does not stop the plan.
+overlap only on test files, for example `b depends on a but they share only test files (...)`:
+consider moving the shared test into its own task. The warning does not stop the plan. This check
+is Go-specific and not driven by a profile: it counts an overlap as test files only when both
+overlapping `owns` patterns end in `_test.go`, so it never fires for other languages.
 
 `mill plan` and `mill plan show` also warn when an acceptance criterion asks to change a path that
 another task owns (for example `Update internal/x.go` or `internal/x.go documents ...` when task b
@@ -550,7 +584,8 @@ not when the run was interrupted):
    timeout (logs under `a<n>/base/`); the worktree is removed afterwards.
    - Mill then compares each command's head and starting-point results. When each side has
      failing tests, taken from its [test reports](#test-reports) (any language: `go test -json`
-     or JUnit XML) or, without reports, from `go test` failure output, it compares the failing
+     or JUnit XML) or, for a command that wrote no report, from `go test` failure lines in its
+     log (a Go-specific fallback that is in mill's code, not in a profile), it compares the failing
      tests rather than the whole command: the task caused the failure only if some test fails on
      the task's head and not on the starting point. Otherwise it compares whole commands: the
      task caused the failure only if the command passes on the starting point.
@@ -559,7 +594,7 @@ not when the run was interrupted):
      failing tests are known, no test fails only on the task's head. Mill records `gate-base-failing`
      and makes no further attempt; fix the commands on the base branch, then `--retry`.
    - Otherwise the failures become findings and the attempt is retried. A command that passes on
-     the starting point gets a finding saying the task's changes cause it. A `go test` command
+     the starting point gets a finding saying the task's changes cause it. A command
      with tests failing only on the head gets a finding saying the task's changes cause those
      tests to fail; it also lists the tests failing on the starting point as not the task's
      fault. Any other command that also fails there gets a finding saying it is not caused by
@@ -703,8 +738,11 @@ the wall time from start to end. `mill task show --json` carries both: `agent_ms
 agent-reported duration in milliseconds, `null` when unknown) and `started_at` and `ended_at`, so
 the wall time is `ended_at` minus `started_at`.
 
-**Skipped tests.** mill lists the test skips a task adds: lines added to a `*_test.go` file between
-the task's start and its head that call `t.Skip`, `t.Skipf` or `t.SkipNow`. `mill review show` and
+**Skipped tests.** mill lists the test skips a task adds: lines added between the task's start and
+its head, in files matching a `skip_patterns` rule's `files`, that match its `pattern` (see
+[Toolchain profiles](#toolchain-profiles)). Without `skip_patterns` there is no skip detection. With
+the `go` profile, for example, these are calls to `t.Skip`, `t.Skipf` or `t.SkipNow` in
+`*_test.go` files. `mill review show` and
 `mill task show` print a `Skipped tests added (N):` section with one line per skip:
 `file:line  TestName  reason` when the test's name is known (from [test reports](#test-reports)),
 otherwise `file:line  reason`. A task that silences a test is on record. mill stores them as a `skipped-tests` event.
@@ -1664,8 +1702,9 @@ Combined check, or prints `Nothing to do.`. A pass that completes exits 0, even 
 
 **Combined check: one re-run before bisecting.** A combined gate run that fails is re-run once
 before its failure counts, and before mill bisects a red merge order for the culprit. The re-run
-covers only the failing commands: for a Go test command it runs just the tests that failed
-(`go test -run`), and a command whose failures cannot be read is re-run whole. If the re-run passes,
+covers only the failing commands: for a command that matches the `rerun` key it runs just the tests that failed
+(with the `go` profile, `go test -run`), and any other command, or one whose failures cannot be
+read, is re-run whole. If the re-run passes,
 the failure is not a clash: mill records a `combined-flaky` event that names the commands and tests
 that failed once, reports them, and does not hold the branches back. If the re-run still fails, or
 cannot decide, the failure counts as before.
