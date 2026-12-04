@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,5 +102,30 @@ func TestBroadCheckExceptSuppressesWarning(t *testing.T) {
 	tc.Covering = []config.CheckRule{{Pattern: `^make check`, Except: `GOTESTFLAGS`}}
 	if w := mk(a).WarningsFor("make check GOTESTFLAGS=-count=1", tc); len(w) != 0 {
 		t.Errorf("covering except did not suppress the warning: %v", w)
+	}
+}
+
+func TestBroadCheckWarningsAreTheBroadPartOfWarningsFor(t *testing.T) {
+	t.Parallel()
+	a := task("a")
+	a.Checks = []string{"go test ./pkg/", "go test -run X ./pkg/"}
+	b := task("b")
+	b.Checks = []string{"go test ./other/"}
+	p := mk(a, b)
+	got := p.BroadCheckWarnings("make check", goToolchain)
+	if len(got) != 2 || !strings.Contains(got[0], `task "a" check "go test ./pkg/"`) || !strings.Contains(got[1], `task "b" check "go test ./other/"`) {
+		t.Errorf("BroadCheckWarnings = %q, want one per broad check", got)
+	}
+	all := p.WarningsFor("make check", goToolchain)
+	for _, w := range got {
+		if !slices.Contains(all, w) {
+			t.Errorf("WarningsFor lacks %q", w)
+		}
+	}
+	if w := p.BroadCheckWarnings("make check", Toolchain{}); w != nil {
+		t.Errorf("empty toolchain: got %q", w)
+	}
+	if w := p.BroadCheckWarnings("go vet ./pkg/", goToolchain); w != nil {
+		t.Errorf("uncovered check_cmd: got %q", w)
 	}
 }
