@@ -326,6 +326,34 @@ to drop its unfinished tasks instead, and to see its tasks with `mill goal show 
 goal fails and lists the existing goals with `mill goal list`. The goal's earlier events stay in the
 event log.
 
+**Adding a task to a goal.** `mill goal add-task <goal> --file task.json` adds one task to a goal
+whose plan is already approved, without re-planning the whole goal. It accepts a goal with status
+`approved`, `running`, `blocked` or `done`. A `draft` goal is refused: edit it with
+`mill plan edit <goal>` instead. A `landed` goal is refused: plan a new goal for more work. A `done`
+goal goes back to `approved`, so `mill run` runs the new task; the command says so.
+
+The task file has the same format as `mill task run --file` (`id`, `title`, `kind`, `spec`,
+`acceptance`, `checks`, `owns`, `size`, `complexity`, `complexity_reason`, and an optional `model`),
+plus `depends_on`: the ids of tasks in the same goal. The file is checked as a task file is, and
+the new id must be unique within the goal.
+
+Dependency rules:
+
+- A dependency must be a task of the same goal. A dependency that was dropped is refused: remove
+  it from `depends_on`.
+- A dependency that has landed is not a problem: the new task starts from the base branch.
+- A task with no dependency starts from the base branch too.
+
+The checks in the file count as approved, the same as a plan's checks once you approve it. They are
+commands mill will run, so read them before you add the task. The command prints the plan warnings
+about the new task, for example `owns` paths that overlap another task's with no dependency path
+between them, and still adds the task: a warning never stops the add.
+
+After it adds the task, the command prints `Next:` with what runs it. With no scheduler running, it
+is `mill run <goal>`. With a scheduler running for this goal, the running scheduler picks the task up
+(follow it with `mill watch`). With a scheduler running for another goal or for a single task, it is
+`mill run <goal>` after that scheduler ends.
+
 `mill watch` also lists tasks that a mill command holds a claim on without running them (for
 example `mill review approve` while it gates, or `mill task edit`), one line each: the task, the
 command and pid holding it, what it says it is doing (`-` when it says nothing) and how long it
@@ -427,9 +455,11 @@ dependencies that have not landed merged again); a conflict blocks it and leaves
 unchanged. A goal whose tasks have all landed becomes `landed`.
 
 `mill run` with no argument runs every approved goal and every queued single task under one
-scheduler per repository; `mill run <goal>` does the same for one goal only. A running scheduler
-picks up goals approved with `mill plan approve` and tasks queued with `mill task run` while it
-runs; `mill task run` joins the scheduler and waits for its task's result (same exit codes as
+scheduler per repository. `mill run <goal>` is the same scheduler limited to that goal: it runs only
+that goal's tasks, in dependency order, and picks up tasks added to it with `mill goal add-task`
+while it runs. A scheduler started with no goal picks up goals approved with `mill plan approve`,
+tasks added with `mill goal add-task` and tasks queued with `mill task run` while it runs.
+`mill task run` joins the scheduler and waits for its task's result (same exit codes as
 before). If no scheduler is running, `mill task run` starts one for that task. The scheduler
 starts a task once all its dependencies are verified, and never runs two tasks whose `owns`
 overlap together; both limits apply across all goals. `max_parallel` (default `2`) counts agents
@@ -1116,8 +1146,15 @@ includes an interrupted implementer (a usage limit, an expired login, a cancel o
 its old row stays, and its spend still counts toward the budgets. A verifier cut off by a crash of
 mill itself also gets a new attempt, unless the task had earlier been blocked in verify.
 
-**One scheduler per repository.** A second `mill run` does not start another scheduler: it
-reports that one is running. `mill review approve|changes|reject`, `mill sync`, `mill keep`,
+**One scheduler per repository.** A second `mill run` does not start another scheduler. While one
+holds the run lock, the second run is refused (exit 1) with a message that names the running
+scheduler's goal or task:
+
+- `mill run g1` while a scheduler for goal g1 runs: `a scheduler is already running for this repository (pid 4242) for goal g1; it is already running this goal and picks up its new tasks, follow it with mill watch`.
+- `mill run g2` (or `mill run`) while that scheduler runs only g1: the message says the running scheduler is for goal g1 only, and that goal g2 runs after it ends (or that `mill run` without a goal then runs every approved goal).
+- `mill run` while a scheduler runs with no goal: it picks up newly approved goals and queued tasks, and the message says so.
+
+`mill review approve|changes|reject`, `mill sync`, `mill keep`,
 `mill task rebase` and `mill clean` work during a run. They refuse or skip only a task that is
 being worked on, and name it, for example:
 
