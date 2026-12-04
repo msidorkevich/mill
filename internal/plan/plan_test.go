@@ -301,36 +301,6 @@ func TestComplexityExampleCarriesComplexityOnEveryTask(t *testing.T) {
 	}
 }
 
-func TestCheckWarningsFlagBroadGoTestWhenCheckCmdCoversAll(t *testing.T) {
-	t.Parallel()
-	a := task("foo-task")
-	a.Checks = []string{"go test ./internal/foo/"}
-	for _, cc := range []string{"make check", "gofmt -l . && go test ./..."} {
-		p := mk(a)
-		w := p.WarningsFor(cc)
-		if len(w) != 1 || !strings.Contains(w[0], `"foo-task"`) || !strings.Contains(w[0], "go test ./internal/foo/") || !strings.Contains(w[0], "-run") {
-			t.Errorf("check_cmd %q: got %v", cc, w)
-		}
-		if err := p.Validate(Options{}); err != nil {
-			t.Errorf("warnings must not fail validation: %v", err)
-		}
-	}
-}
-
-func TestCheckWarningsIgnoreNarrowOrUncoveredChecks(t *testing.T) {
-	t.Parallel()
-	a := task("a")
-	a.Checks = []string{"go test -run TestX ./internal/foo/", "go test -run=TestX ./...", "true"}
-	if w := mk(a).WarningsFor("make check"); len(w) != 0 {
-		t.Errorf("narrow checks warned: %v", w)
-	}
-	b := task("b")
-	b.Checks = []string{"go test ./internal/foo/"}
-	if w := mk(b).WarningsFor("go vet ./..."); len(w) != 0 {
-		t.Errorf("warned although check_cmd has no go test: %v", w)
-	}
-}
-
 func TestAcceptanceWarningsFlagCriterionNamingSiblingsFile(t *testing.T) {
 	t.Parallel()
 	a := task("a")
@@ -342,7 +312,7 @@ func TestAcceptanceWarningsFlagCriterionNamingSiblingsFile(t *testing.T) {
 	}
 	b := task("b")
 	b.Owns = []string{"README.md", "internal/b/**"}
-	w := mk(a, b).WarningsFor("")
+	w := mk(a, b).WarningsFor("", Toolchain{})
 	want := `task a: acceptance "README.md documents Foo" names README.md, owned by b and not by a`
 	if len(w) != 1 || w[0] != want {
 		t.Fatalf("got %q, want only %q", w, want)
@@ -356,7 +326,7 @@ func TestAcceptanceWarningsIgnorePathsTheTaskOwns(t *testing.T) {
 	a.Acceptance = []string{"internal/shared/x.go handles the empty case"}
 	b := task("b", "a")
 	b.Owns = []string{"internal/shared/x.go"}
-	if w := mk(a, b).WarningsFor(""); len(w) != 0 {
+	if w := mk(a, b).WarningsFor("", Toolchain{}); len(w) != 0 {
 		t.Errorf("warned about a path the task owns: %v", w)
 	}
 }
@@ -368,7 +338,7 @@ func siblingWarnings(owned, criterion string) []string {
 	a.Acceptance = []string{criterion}
 	b := task("b")
 	b.Owns = []string{owned}
-	return mk(a, b).WarningsFor("")
+	return mk(a, b).WarningsFor("", Toolchain{})
 }
 
 func TestAcceptanceWarningsIgnoreMentionsThatAskNoChange(t *testing.T) {

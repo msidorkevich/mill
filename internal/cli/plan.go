@@ -20,7 +20,6 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/planner"
 	"github.com/msidorkevich/mill/internal/price"
-	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -88,8 +87,14 @@ func absPath(env Env, p string) string {
 	return filepath.Join(env.Dir, p)
 }
 
-func printWarnings(env Env, p plan.Plan, checkCmd string) {
-	for _, w := range p.WarningsFor(checkCmd) {
+// planToolchain is the plan warning rules of cfg (covering_checks, broad_checks and
+// narrow_check).
+func planToolchain(cfg config.Config) plan.Toolchain {
+	return plan.Toolchain{Covering: cfg.CoveringChecks, Broad: cfg.BroadChecks, NarrowCheck: cfg.NarrowCheck}
+}
+
+func printWarnings(env Env, p plan.Plan, cfg config.Config) {
+	for _, w := range p.WarningsFor(cfg.CheckCmd, planToolchain(cfg)) {
 		fmt.Fprintf(env.Stdout, "warning: %s\n", w)
 	}
 }
@@ -138,7 +143,7 @@ func runPlanCreate(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	printDraftGoal(env, g, p, cfg.CheckCmd)
+	printDraftGoal(env, g, p, cfg)
 	return ExitOK
 }
 
@@ -151,10 +156,10 @@ func createDraftGoal(ctx context.Context, s *store.Store, p plan.Plan) (store.Go
 	return s.CreateGoal(ctx, p.Goal, raw)
 }
 
-func printDraftGoal(env Env, g store.Goal, p plan.Plan, checkCmd string) {
+func printDraftGoal(env Env, g store.Goal, p plan.Plan, cfg config.Config) {
 	fmt.Fprintf(env.Stdout, "Created goal %s (draft): %s\n", g.ID, p.Goal)
 	fmt.Fprintf(env.Stdout, "%d tasks\n", len(p.Tasks))
-	printWarnings(env, p, checkCmd)
+	printWarnings(env, p, cfg)
 	fmt.Fprintf(env.Stdout, "\nNext: review with `mill plan show %s`, then `mill plan approve %s`.\n", g.ID, g.ID)
 }
 
@@ -213,13 +218,9 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	}
 
 	model, modelWhy := plannerModel(cfg)
-	gradle, err := project.IsGradle(paths.Root)
-	if err != nil {
-		return fail(err)
-	}
 	fmt.Fprintf(env.Stdout, "Planning (model %s, %s, logs in %s)...\n", model, modelWhy, logDir)
 	res, err := planner.Generate(ctx, planner.Options{
-		Runner: r, Goal: goal, Root: paths.Root, CheckCmd: cfg.CheckCmd, Gradle: gradle,
+		Runner: r, Goal: goal, Root: paths.Root, CheckCmd: cfg.CheckCmd, NarrowCheck: cfg.NarrowCheck,
 		Model: model, Budget: cfg.AttemptBudget("M"), Count: cfg.Budget.Count,
 		LogDir: logDir, ProtectedPaths: []string{paths.MillDir}, Env: host.AllowEnv(os.Environ(), allow),
 		TmpDir:  filepath.Join(cfg.Worktrees(paths.Root, p.Home), ".tmp", "plan-"+filepath.Base(logDir)),
@@ -252,7 +253,7 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	if err != nil {
 		return fail(err)
 	}
-	printDraftGoal(env, g, res.Plan, cfg.CheckCmd)
+	printDraftGoal(env, g, res.Plan, cfg)
 	fmt.Fprintf(env.Stdout, "%s\n", strings.ToUpper(cost[:1])+cost[1:])
 	return ExitOK
 }
@@ -401,7 +402,7 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	warnings := p.WarningsFor(cfg.CheckCmd)
+	warnings := p.WarningsFor(cfg.CheckCmd, planToolchain(cfg))
 	if warnings == nil {
 		warnings = []string{}
 	}
@@ -714,7 +715,7 @@ func runPlanEdit(ctx context.Context, env Env, args []string) int {
 		os.Remove(path)
 	}
 	fmt.Fprintf(env.Stdout, "Updated plan of %s (%d tasks)\n", id, len(p.Tasks))
-	printWarnings(env, p, cfg.CheckCmd)
+	printWarnings(env, p, cfg)
 	fmt.Fprintf(env.Stdout, "\nNext: `mill plan show %s`, then `mill plan approve %s`.\n", id, id)
 	return ExitOK
 }

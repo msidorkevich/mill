@@ -60,6 +60,11 @@ type ResolverInput struct {
 	CheckCmd    string // the project gate (config check_cmd); the task's checks are in Task.Checks
 	// RunsCheck (config implementer_runs_check) asks the agent to run check_cmd itself.
 	RunsCheck bool
+	// NarrowCheck (config narrow_check) is an example of running only the changed code's
+	// tests; empty means none.
+	NarrowCheck string
+	// VerifyHint (config verify_hint) says how to verify the changes; empty means none.
+	VerifyHint string
 	// Merging is the dependency task id and branch being merged into the worktree while the
 	// task is prepared. Empty means a restack: the prompt uses the restack wording.
 	Merging string
@@ -99,7 +104,7 @@ func Resolver(in ResolverInput) string {
 	for _, c := range in.Conflicts {
 		fmt.Fprintf(&b, "### %s\n```\n%s\n```\n\n", c.Path, strings.TrimRight(c.Hunks, "\n"))
 	}
-	writeChecks(&b, in.CheckCmd, t.Checks, in.RunsCheck)
+	writeChecks(&b, in.CheckCmd, t.Checks, in.RunsCheck, in.NarrowCheck, in.VerifyHint)
 	b.WriteString("## Rules\n- Edit only the conflicted files listed above.\n- Remove every conflict marker (<<<<<<<, =======, >>>>>>>) from each of them.\n")
 	if in.Merging != "" {
 		b.WriteString("- Keep both intents: both dependencies' changes must survive, the commits already in the worktree and the commits of " + in.Merging + ".\n")

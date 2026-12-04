@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -337,10 +338,21 @@ func overlappingOwns(a, b []string) []ownsPair {
 	return out
 }
 
-// WarningsFor is Warnings plus a warning for every task check that is a whole-package
-// `go test` without -run while checkCmd already runs go test over everything.
-func (p Plan) WarningsFor(checkCmd string) []string {
-	out := append(p.Warnings(), p.checkWarnings(checkCmd)...)
+// Toolchain holds the project's rules for telling broad task checks apart (config
+// covering_checks, broad_checks and narrow_check). The zero Toolchain warns about nothing.
+type Toolchain struct {
+	// Covering match check commands that already run everything.
+	Covering []config.CheckRule
+	// Broad match task checks that run a whole test suite or package.
+	Broad []config.CheckRule
+	// NarrowCheck is an example of a narrow check, suggested in warnings; empty means none.
+	NarrowCheck string
+}
+
+// WarningsFor is Warnings plus a warning for every task check that matches a broad rule of
+// tc while checkCmd matches a covering rule of tc: the gate already runs it.
+func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
+	out := append(p.Warnings(), p.checkWarnings(checkCmd, tc)...)
 	return append(out, p.acceptanceWarnings()...)
 }
 
@@ -483,76 +495,35 @@ func hasFileExt(w string) bool {
 	return letter
 }
 
-// coversAll reports whether checkCmd runs go test over ./... (`make check` is taken to).
-func coversAll(checkCmd string) bool {
-	c := strings.Join(strings.Fields(checkCmd), " ")
-	return strings.Contains(c, "go test ./...") || c == "make check" || strings.HasPrefix(c, "make check ") ||
-		broadGradleTest(c)
-}
-
-// broadGradleTest reports whether check runs a ./gradlew or gradle test or check task (also
-// with a :module: prefix) with no --tests argument, before any && || ; |.
-func broadGradleTest(check string) bool {
-	f := strings.Fields(check)
-	for i, w := range f {
-		if w != "./gradlew" && w != "gradle" && !strings.HasSuffix(w, "/gradlew") {
-			continue
-		}
-		broad := false
-		for _, a := range f[i+1:] {
-			if a == "&&" || a == "||" || a == ";" || a == "|" {
-				break
-			}
-			if a == "--tests" || strings.HasPrefix(a, "--tests=") {
-				return false
-			}
-			if a == "test" || a == "check" || strings.HasSuffix(a, ":test") || strings.HasSuffix(a, ":check") {
-				broad = true
-			}
-		}
-		return broad
-	}
-	return false
-}
-
-// broadGoTest reports whether check is a go test of packages with no -run filter.
-func broadGoTest(check string) bool {
-	f := strings.Fields(check)
-	for i := 0; i+1 < len(f); i++ {
-		if f[i] != "go" || f[i+1] != "test" {
-			continue
-		}
-		for _, a := range f[i+2:] {
-			if a == "&&" || a == "||" || a == ";" || a == "|" {
-				break
-			}
-			if a == "-run" || strings.HasPrefix(a, "-run=") || strings.HasPrefix(a, "--run") {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
-
-func (p Plan) checkWarnings(checkCmd string) []string {
-	if !coversAll(checkCmd) {
+func (p Plan) checkWarnings(checkCmd string, tc Toolchain) []string {
+	if !matchesAny(tc.Covering, checkCmd) {
 		return nil
 	}
 	var out []string
 	for _, t := range p.Tasks {
 		for _, c := range t.Checks {
-			if broadGradleTest(c) {
-				out = append(out, fmt.Sprintf("task %q check %q runs Gradle tests without --tests, but the gate already runs check_cmd (%s) over everything; narrow it, e.g. `./gradlew :<module>:test --tests '<pkg.Class>'`",
-					t.ID, c, strings.TrimSpace(checkCmd)))
+			if !matchesAny(tc.Broad, c) {
+				continue
 			}
-			if broadGoTest(c) {
-				out = append(out, fmt.Sprintf("task %q check %q runs go test without -run, but the gate already runs check_cmd (%s) over everything; narrow it, e.g. `go test -run 'TestName' ./pkg/`",
-					t.ID, c, strings.TrimSpace(checkCmd)))
+			w := fmt.Sprintf("task %q check %q is a broad test run (matches broad_checks), but the gate already runs check_cmd (%s) over everything; narrow it",
+				t.ID, c, strings.TrimSpace(checkCmd))
+			if n := strings.TrimSpace(tc.NarrowCheck); n != "" {
+				w += fmt.Sprintf(", e.g. `%s`", n)
 			}
+			out = append(out, w)
 		}
 	}
 	return out
+}
+
+// matchesAny reports whether some rule in rules matches cmd.
+func matchesAny(rules []config.CheckRule, cmd string) bool {
+	for _, r := range rules {
+		if r.Matches(cmd) {
+			return true
+		}
+	}
+	return false
 }
 
 // MatchOwns reports whether path is matched by an owns pattern: slash-separated, `*` and `?`

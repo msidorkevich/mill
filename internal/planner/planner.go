@@ -142,12 +142,19 @@ var PlanSchema = json.RawMessage(`{
 // Prompt returns the planner's instructions for goal. When problems is not empty, the
 // previous plan was invalid and the prompt asks for a corrected one.
 func Prompt(goal, survey string, problems []string) string {
-	return PromptFor(goal, survey, problems, false)
+	return PromptFor(goal, survey, problems, Toolchain{})
 }
 
-// PromptFor is Prompt for a project that is (gradle) or is not a Gradle project; a Gradle
-// project's prompt adds guidance on narrow Gradle test checks.
-func PromptFor(goal, survey string, problems []string, gradle bool) string {
+// Toolchain is what the planner prompt says about the project's tools.
+type Toolchain struct {
+	// NarrowCheck (config narrow_check) is an example of a narrow task check; empty means
+	// the prompt names no tool.
+	NarrowCheck string
+}
+
+// PromptFor is Prompt for a project with toolchain tc: a set NarrowCheck is shown as an
+// example of a narrow task check.
+func PromptFor(goal, survey string, problems []string, tc Toolchain) string {
 	var b strings.Builder
 	b.WriteString(`You are the planner. Break the goal below into a plan of tasks that coding agents will
 implement one at a time, each on its own branch, each reviewed independently.
@@ -168,10 +175,9 @@ Rules for the plan:
 - spec says exactly what to build; acceptance lists criteria a reviewer can check one by one.
 - checks are shell commands run from the repository root that must pass when the task is done.
   Every implement task has at least one check.
-- Task checks must be narrow: go test with -run patterns, or a single package with -run. The
-  gate runs the project's check command on everything, so never repeat it (no "make check",
-  no "go test ./...", no whole-package go test without -run) as a task check.
-` + gradleRule(gradle) + `- Test tasks must use injected millisecond polling intervals (fast polling); never production
+- Task checks must be narrow (one test or one small package). The gate runs the project's
+  check command (check_cmd) on everything, so never repeat it as a task check.
+` + narrowCheckRule(tc.NarrowCheck) + `- Test tasks must use injected millisecond polling intervals (fast polling); never production
   default intervals or sleeps to wait for state.
 - owns lists the files the task may change, as file globs (e.g. "internal/foo/**", "README.md").
 - depends_on lists only tasks whose code this task needs; leave it empty otherwise.
@@ -219,7 +225,7 @@ type Options struct {
 	Goal           string
 	Root           string // repository root; the planner runs here
 	CheckCmd       string
-	Gradle         bool // the project is a Gradle project: the prompt adds Gradle check guidance
+	NarrowCheck    string // config narrow_check, shown in the prompt as an example; "" for none
 	Model          string
 	Budget         budget.Limits // per agent call
 	Count          budget.Count
@@ -309,7 +315,7 @@ func Generate(ctx context.Context, o Options) (Result, error) {
 				return res, err
 			}
 		}
-		prompt := PromptFor(o.Goal, survey, problems, o.Gradle)
+		prompt := PromptFor(o.Goal, survey, problems, Toolchain{NarrowCheck: o.NarrowCheck})
 		out, usage, err := runOnce(ctx, o, call, prompt, logDir)
 		res.Calls++
 		res.Usage = res.Usage.Add(usage)
@@ -492,12 +498,11 @@ func problemList(err error) []string {
 	return []string{err.Error()}
 }
 
-// gradleRule is the extra narrow-checks guidance for Gradle projects, "" otherwise.
-func gradleRule(gradle bool) string {
-	if !gradle {
+// narrowCheckRule is the line that shows narrowCheck as an example, "" when it is empty.
+func narrowCheckRule(narrowCheck string) string {
+	narrowCheck = strings.TrimSpace(narrowCheck)
+	if narrowCheck == "" {
 		return ""
 	}
-	return `  For Gradle, run one test class or method: ./gradlew :<module>:test --tests '<pkg.Class>' or
-  '<pkg.Class.method>' (no "()"); never ./gradlew check or a whole ./gradlew test.
-`
+	return "  Example of a narrow check: `" + narrowCheck + "`\n"
 }

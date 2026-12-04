@@ -408,7 +408,7 @@ func TestPlannerPromptPrefersParallelTasks(t *testing.T) {
 func TestPromptAsksForNarrowChecksAndFastPolling(t *testing.T) {
 	t.Parallel()
 	p := Prompt("goal", "survey", nil)
-	for _, want := range []string{"Task checks must be narrow", "-run", "millisecond polling", "never production"} {
+	for _, want := range []string{"Task checks must be narrow (one test or one small package)", "never repeat it as a task check", "millisecond polling", "never production"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}

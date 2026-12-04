@@ -414,3 +414,52 @@ func TestPlanDepsCappedWithDependsMoreCount(t *testing.T) {
 		t.Errorf("three row = %q, want prefix %q\n%s", rows["three"], want, r.stdout)
 	}
 }
+
+// broadCheckPlan has one task with a whole-package go test check and one narrowed with -run.
+const broadCheckPlan = `{
+  "goal": "Broad checks",
+  "tasks": [
+    {"id": "a", "title": "A", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["go test ./pkg/"], "owns": ["a.go"], "size": "S"},
+    {"id": "b", "title": "B", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["go test -run X ./pkg/"], "owns": ["b.go"], "size": "S"}
+  ]
+}`
+
+// planGoToolchainConfig sets check_cmd and a Go project's broad/covering rules, written out
+// here rather than taken from a built-in profile.
+const planGoToolchainConfig = `check_cmd = "make check"
+narrow_check = "go test -run 'TestName' ./pkg/"
+covering_checks = [{ pattern = '^make check\b' }]
+broad_checks = [{ pattern = '(^|[;&|]\s*)go test\b', except = '\s-{1,2}run[\s=]' }]
+`
+
+func TestPlanWarnsBroadCheckFromConfiguredRules(t *testing.T) {
+	t.Parallel()
+	root := planRepo(t)
+	if err := os.WriteFile(project.PathsAt(root).Config, []byte(planGoToolchainConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := "warning: task \"a\" check \"go test ./pkg/\" is a broad test run (matches broad_checks), but the gate already runs check_cmd (make check) over everything; narrow it, e.g. `go test -run 'TestName' ./pkg/`"
+	r := run(t, root, nil, "plan", "--file", writePlan(t, broadCheckPlan))
+	if r.code != ExitOK {
+		t.Fatalf("plan: %+v", r)
+	}
+	if !strings.Contains(r.stdout, want) || strings.Count(r.stdout, "warning:") != 1 {
+		t.Errorf("want only the warning %q:\n%s", want, r.stdout)
+	}
+	s := run(t, root, nil, "plan", "show", "g1")
+	if s.code != ExitOK || strings.Count(s.stdout, "is a broad test run") != 1 || strings.Contains(s.stdout, `check "go test -run X ./pkg/"`) {
+		t.Errorf("plan show:\n%s", s.stdout)
+	}
+}
+
+func TestPlanWithoutToolchainRulesWarnsAboutNoCheck(t *testing.T) {
+	t.Parallel()
+	root := planRepo(t)
+	if err := os.WriteFile(project.PathsAt(root).Config, []byte("check_cmd = \"make check\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, root, nil, "plan", "--file", writePlan(t, broadCheckPlan))
+	if r.code != ExitOK || strings.Contains(r.stdout, "warning:") || r.stderr != "" {
+		t.Errorf("plan without rules: %+v", r)
+	}
+}

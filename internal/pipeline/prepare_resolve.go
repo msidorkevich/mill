@@ -89,7 +89,8 @@ func (p *Pipeline) mergeDependency(ctx context.Context, t store.Task, wt, name s
 // prepareResolverInput builds the resolver's input for a stopped merge of m into wt: the
 // conflicted files' hunks and the commits on both sides since their merge base.
 func (p *Pipeline) prepareResolverInput(ctx context.Context, t store.Task, wt string, m mergeDep, files []string) (prompt.ResolverInput, error) {
-	in := prompt.ResolverInput{Task: t.Spec, Merging: fmt.Sprintf("%s (branch %s)", m.id, m.branch)}
+	in := prompt.ResolverInput{Task: t.Spec, Merging: fmt.Sprintf("%s (branch %s)", m.id, m.branch),
+		NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint}
 	for _, f := range files {
 		h, err := gitx.ConflictHunks(ctx, wt, f)
 		if err != nil {

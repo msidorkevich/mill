@@ -322,7 +322,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 		implPrompt := prompt.Implementer(prompt.ImplementerInput{
 			Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
-			PreviousNotes: notes,
+			PreviousNotes: notes, NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
 		})
 		ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
 		if err != nil {
