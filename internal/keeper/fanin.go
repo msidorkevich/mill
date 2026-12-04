@@ -36,7 +36,12 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 	if err != nil {
 		return fmt.Errorf("compare fan-in task %s with its dependencies: %w", t.ID, err)
 	}
+	blocked := claimwork.RestackBlocked(t)
 	if !moved {
+		if blocked {
+			// The dependencies are back where the task starts: nothing to restack.
+			return k.claims().WithClaim(ctx, t.ID, t.Status, func() error { return k.unblock(ctx, t) })
+		}
 		return nil
 	}
 	landed := tg.Landed || tg.Upstream != nil
@@ -57,10 +62,14 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 				conflicts = append(conflicts, fmt.Sprintf("%s (%s)", p.Branch, strings.Join(files, ", ")))
 			}
 		}
-		if len(conflicts) == 0 {
+		switch {
+		case len(conflicts) > 0:
+			k.claims().Logf("%s: conflicts with %s; restacking onto %s (%s)", t.ID, strings.Join(conflicts, "; "), tg.Onto, claimwork.Short(tg.BaseSHA))
+		case blocked:
+			k.claims().Logf("%s: blocked by a restack; restacking onto %s (%s) again", t.ID, tg.Onto, claimwork.Short(tg.BaseSHA))
+		default:
 			return nil
 		}
-		k.claims().Logf("%s: conflicts with %s; restacking onto %s (%s)", t.ID, strings.Join(conflicts, "; "), tg.Onto, claimwork.Short(tg.BaseSHA))
 	}
 	// The resolver and the re-publish must not run for a task merged since the sync.
 	if landed, err := k.landedMeanwhile(ctx, t.ID, "restacking it"); err != nil || landed {
@@ -96,19 +105,7 @@ func (k *keeper) restack(ctx context.Context, t store.Task, br store.Branch, tg 
 		// undo puts the branch back and blocks the task; a block during the restack itself
 		// (restack) is retried by later syncs.
 		undo := func(ctx context.Context, restack bool, step string, files []string, detail string) error {
-			if err := k.restore(ctx, old); err != nil {
-				return fmt.Errorf("%s: restacking onto %s failed (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, step, detail, err)
-			}
-			where := ""
-			if len(files) > 0 {
-				where = " in " + strings.Join(files, ", ")
-			}
-			reason := fmt.Sprintf("keeper: restacking fan-in task onto %s (%s) failed at %s%s: %s; the branch is unchanged. Resolve the conflict by hand, then run `mill task rebase %s` or `mill run --retry-blocked`",
-				tg.Onto, claimwork.Short(tg.BaseSHA), step, where, detail, t.ID)
-			if restack {
-				return k.claims().BlockRestack(ctx, t, reason)
-			}
-			return k.claims().Block(ctx, t.ID, reason)
+			return k.undo(ctx, t, old, restack, "restacking fan-in task onto "+tg.Onto, tg.BaseSHA, step, files, detail)
 		}
 		fail := func(step string, files []string, detail string) error { return undo(lctx, true, step, files, detail) }
 		if err := k.clearStaleIndexLock(lctx, t.ID, br.Worktree); err != nil {

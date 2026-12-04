@@ -2,7 +2,6 @@ package keeper
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/runner"
@@ -13,7 +12,7 @@ import (
 func TestKeeperRestackConflictRecordsRestackBlock(t *testing.T) {
 	t.Parallel()
 	e := setup(t, "true", runner.Script{
-		runner.RoleResolver: {resolverStep(nil)}, // leaves the conflict markers
+		runner.RoleResolver: {resolverStep(nil), resolverStep(nil)}, // both leave the conflict markers
 	})
 	e.moveMain(t, "shared.txt", mainSide)
 	if res := e.pass(t); len(res.Blocked) != 1 {
@@ -23,9 +22,10 @@ func TestKeeperRestackConflictRecordsRestackBlock(t *testing.T) {
 	if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskVerified {
 		t.Fatalf("task = %s from %q", tk.Status, tk.RestackBlockedFrom)
 	}
-	// The next pass retries it (without the resolver) and keeps it blocked.
+	// The next pass's sync retries it with the resolver once and keeps it blocked; the keeper
+	// does not run the resolver on it again in the same pass.
 	res := e.pass(t)
-	if len(res.Sync.Blocked) != 1 || e.roleCalls(runner.RoleResolver) != 1 {
+	if len(res.Sync.Blocked) != 1 || len(res.Blocked) != 0 || e.roleCalls(runner.RoleResolver) != 2 {
 		t.Fatalf("second pass = %+v\n%s", res, e.out)
 	}
 }
@@ -44,19 +44,9 @@ func TestRestackBlockedApprovedTaskIsRetriedRestoredAndPublishedFromQueue(t *tes
 		t.Fatal(err)
 	}
 
-	// Still conflicting: the sync step retries and keeps it blocked, without the resolver.
-	res := e.pass(t)
-	if len(res.Sync.Blocked) != 1 || res.Sync.Blocked[0].TaskID != taskID || len(res.Queue.Published) != 0 {
-		t.Fatalf("first pass = %+v\n%s", res, e.out)
-	}
-	if tk, _ := s.GetTask(ctx, taskID); tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskVerified ||
-		!strings.Contains(tk.Reason, "conflicts in shared.txt") {
-		t.Fatalf("task = %s from %q: %q", tk.Status, tk.RestackBlockedFrom, tk.Reason)
-	}
-
 	// main takes its change back: the restack now replays cleanly.
 	tip := e.moveMain(t, "shared.txt", original)
-	res = e.pass(t)
+	res := e.pass(t)
 	if len(res.Sync.Restored) != 1 || res.Sync.Restored[0] != (syncer.Restored{TaskID: taskID, Status: store.TaskVerified}) || len(res.Sync.Restacked) != 1 {
 		t.Fatalf("second pass sync = %+v\n%s", res.Sync, e.out)
 	}

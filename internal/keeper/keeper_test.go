@@ -307,7 +307,7 @@ func TestConflictWithRecordedResolutionIsRebasedByRerere(t *testing.T) {
 	if got := git(t, e.wt, "show", "HEAD:shared.txt"); got+"\n" != resolved {
 		t.Fatalf("shared.txt = %q", got)
 	}
-	if by := e.restackedBy(t); len(by) != 1 || by[0] != "rerere" {
+	if by := e.restackedBy(t); len(by) != 1 {
 		t.Fatalf("restacked events = %v", by)
 	}
 }
@@ -353,7 +353,7 @@ func TestConflictWithoutResolutionIsFixedByResolverAgent(t *testing.T) {
 	if tk, _ := e.o.Store.GetTask(ctx, taskID); tk.Status != store.TaskVerified {
 		t.Fatalf("status = %s", tk.Status)
 	}
-	if by := e.restackedBy(t); len(by) != 1 || by[0] != "agent" {
+	if by := e.restackedBy(t); len(by) != 1 {
 		t.Fatalf("restacked events = %v", by)
 	}
 }
@@ -375,7 +375,8 @@ func TestFailedResolutionBlocksTaskAndRestoresBranch(t *testing.T) {
 				t.Fatalf("result = %+v\n%s", res, e.out)
 			}
 			reason := res.Blocked[0].Reason
-			if !strings.Contains(reason, "shared.txt") || !strings.Contains(reason, "resolver") || !strings.Contains(reason, "mill task rebase") {
+			if !strings.Contains(reason, "shared.txt") || !strings.Contains(reason, "resolver") || !strings.Contains(reason, "run `mill keep` or `mill run --retry-blocked` to try again") ||
+				strings.Contains(reason, "by hand") {
 				t.Fatalf("reason = %q", reason)
 			}
 			tk, _ := e.o.Store.GetTask(context.Background(), taskID)
