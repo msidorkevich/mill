@@ -2154,10 +2154,10 @@ understated (the backfill finds $0.63, 0.2% of all goal spend).
       It should poll until the group holds only `sleep`, with a deadline that only guards
       against a hang. Fixed in `g49`.
 
-- [ ] **89. `mill stats goals` totals are not deterministic.** `store.GoalStats` adds each goal to
+- [x] **89. `mill stats goals` totals are not deterministic.** `store.GoalStats` adds each goal to
       the totals row while ranging over a map, so the float sums come out in a different order
       each run (six runs gave four values, from 220.5356821599999 to 220.53568216). Sum the
-      sorted rows instead.
+      sorted rows instead. Fixed by #461, implemented by codex (see below).
 
 ## Consolidation C4, versioned JSON: done (goal `g49` landed 2026-12-04, $1.99)
 
@@ -2175,4 +2175,52 @@ until its group holds only `sleep` (88).
 With `g49`, the consolidation milestone (C1–C4) is complete: one gate engine, one integration
 check, shared syncer and keeper helpers, a task status transition table that refuses other
 changes, and `mill stats goals` showing the keeper's cost per goal.
+
+## codex runner: done (goal `g50` landed 2026-12-04, $3.19)
+
+Six tasks; planning cost $1.05. `runner.kind` and `[runner.roles]` accept `codex`; the runner
+runs `codex exec --json --ephemeral --sandbox <mode> -C <worktree> [--add-dir ...] -m <model>
+[--output-schema ...] -o <file> -` with the prompt on stdin, and maps `turn.completed` usage to
+mill's tokens (cached input as cache reads, reasoning tokens as output). codex reports no USD
+cost; without a `[prices]` entry the cost is recorded as 0 with a warning. `[runner.codex]` has
+`codex_bin`, `sandbox`, `add_dirs` (default: Go's build and module caches, so `go test` works
+in the sandbox) and a model per role; `mill doctor` checks `codex_auth` and `codex_models`
+(from `codex debug models`). Interrupted codex attempts start over. The tests use a recorded
+`codex exec --json` run; `MILL_CODEX_LIVE=1` runs one live test, which passed.
+
+Smoke test: in a scratch clone with a fresh store and no hooks, codex `gpt-6-luna` implemented
+finding 89 as a single task (27.7k tokens, 1m15s), the gate passed on a re-run (92) and the
+Claude verifier passed it. The commit was published unchanged as #461.
+
+## Java + Gradle through test reports: done (goal `g51` landed 2026-12-04, $3.92)
+
+Seven tasks; planning cost $0.90. Decided 2026-12-04: no per-language adapters; mill parses no
+Gradle output. `test_reports` globs make every gate read JUnit XML or `go test -json` files the
+command wrote (reports older than the run are ignored; a trailing `()` in JUnit names is
+dropped). `mill init` suggests `./gradlew check` and the report glob for a Gradle project;
+Java and Kotlin skips (`@Disabled`, `@Ignore`, `assume*`) are detected under `src/test/`; gates
+give Gradle daemons a 60 s idle timeout and never run `--stop`; doctor checks `./gradlew
+--version` and that `build/` and `.gradle/` are git-ignored. An optional end-to-end test runs a
+real Gradle build offline (it passed here). Finding 90 is covered by a test on real
+`build-fail` events. A `build_outputs` key was planned and dropped: `.gitignore` already keeps
+build outputs out of everything mill compares.
+
+The operator rejected how `g51` wired this in (`planner.Options.Gradle bool`, Gradle and Go
+rules in the planner, plan warnings, gate and doctor code). Goal `g52` replaces it with
+toolchain profiles: data written by `mill init`, read through generic config keys, for Go and
+Gradle alike.
+
+### Found while running `g50` and `g51`
+
+- [x] **90. No test covers `go test -json` build failures** (`build-output`, `build-fail` and
+      `FailedBuild` events, `internal/gate/report.go`). Fixed in `g51`.
+- [ ] **91. `mill doctor` reports codex as not logged in.** `codex login status` prints "Logged
+      in using ChatGPT" to stderr, and `internal/doctor/codex.go` reads only stdout.
+- [ ] **92. Two tests fail under load.** `TestStartFailureIsRetriedThenRunsOnExecWithNote`
+      (`internal/gate`) and `TestHerdrWaitReportsClosedPane` (`internal/host`) failed in the
+      smoke test's gate while `g51` ran its gates at the same time (13m42s instead of about 4).
+- [ ] **93. Every Gradle gate kills its own daemon.** The daemon inherits the gate's
+      `MILL_ATTEMPT` marker, so the leftover reaper stops it when the gate ends and logs it as a
+      leftover; each gate starts a cold daemon. Sparing Gradle daemons (the idle timeout already
+      ends them) would keep them warm between gates.
 
