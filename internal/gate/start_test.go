@@ -23,6 +23,9 @@ import (
 // (opts' Timeout) with the fallback; a start timeout of seconds, waited twice, let a
 // loaded machine run past that deadline, and the gate then rightly reported the herdr
 // error instead of falling back. The deadline is not what these tests cover.
+//
+// StartTimeout is the one deadline that must expire here, and it does: the pid never comes.
+// Grace only times Wait on a started handle, which this host never returns.
 func stuckHerdr(t *testing.T) (*host.Herdr, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -35,6 +38,18 @@ func stuckHerdr(t *testing.T) (*host.Herdr, string) {
 	bin := filepath.Join(dir, "herdr")
 	testenv.WriteExecutable(t, bin, []byte(script))
 	return &host.Herdr{Bin: bin, Poll: time.Millisecond, StartTimeout: 20 * time.Millisecond, Grace: 100 * time.Millisecond}, log
+}
+
+// stuckOpts is opts for cmd on a stuckHerdr host. The command's deadline (Timeout) covers
+// both herdr starts and the run that follows, and every herdr call forks the fake binary;
+// on a loaded machine with -race, 10s did not always cover that, and the gate then
+// reported the timeout instead of the result these tests check. Nothing here asserts on
+// that deadline, so it is only a hang guard, measured in minutes.
+func stuckOpts(t *testing.T, cmd string) Options {
+	t.Helper()
+	o := opts(t, cmd)
+	o.Timeout = 5 * time.Minute
+	return o
 }
 
 func countCalls(t *testing.T, log, prefix string) int {
@@ -55,7 +70,7 @@ func countCalls(t *testing.T, log, prefix string) int {
 func TestStartFailureIsRetriedThenRunsOnExecWithNote(t *testing.T) {
 	t.Parallel()
 	h, log := stuckHerdr(t)
-	o := opts(t, "echo from exec; exit 3")
+	o := stuckOpts(t, "echo from exec; exit 3")
 	o.Host, o.Fallback = h, host.NewExec()
 	r := Run(context.Background(), o)
 	if got := countCalls(t, log, "pane run"); got != 2 {
@@ -76,7 +91,7 @@ func TestStartFailureIsRetriedThenRunsOnExecWithNote(t *testing.T) {
 func TestStartFailureFallbackPassesGate(t *testing.T) {
 	t.Parallel()
 	h, _ := stuckHerdr(t)
-	o := opts(t, "true")
+	o := stuckOpts(t, "true")
 	o.Host, o.Fallback = h, host.NewExec()
 	r := Run(context.Background(), o)
 	if !r.Passed || r.Commands[0].Note == "" {
@@ -87,7 +102,7 @@ func TestStartFailureFallbackPassesGate(t *testing.T) {
 func TestStartFailureOnEveryHostIsMarkedStartFailed(t *testing.T) {
 	t.Parallel()
 	h, log := stuckHerdr(t)
-	o := opts(t, "true")
+	o := stuckOpts(t, "true")
 	o.Host, o.Fallback = h, host.NewExec()
 	o.Dir = "/nonexistent/dir" // exec cannot start it either
 	r := Run(context.Background(), o)
@@ -122,7 +137,7 @@ func TestCommandThatRanAndFailedIsNotStartFailed(t *testing.T) {
 func TestStartFailureWithoutFallbackIsMarkedStartFailed(t *testing.T) {
 	t.Parallel()
 	h, log := stuckHerdr(t)
-	o := opts(t, "true")
+	o := stuckOpts(t, "true")
 	o.Host = h
 	r := Run(context.Background(), o)
 	c := r.Commands[0]
