@@ -77,10 +77,13 @@ const (
 )
 
 // AuthHint says what to do after a run of the named runner ended with StatusAuth. Names other
-// than "opencode" get the claude command.
+// than "opencode" and "codex" get the claude command.
 func AuthHint(runnerName string) string {
-	if runnerName == "opencode" {
+	switch runnerName {
+	case "opencode":
 		return "run `opencode auth login`"
+	case "codex":
+		return "run `codex login`"
 	}
 	return "run `claude auth login`"
 }
