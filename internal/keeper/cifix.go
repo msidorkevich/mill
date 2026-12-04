@@ -123,7 +123,7 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 	k.claims().Logf("%s: CI failed at %s (%s); running the fixer", id, claimwork.Short(rec.SHA), strings.Join(names, ", "))
 	var out pipeline.Outcome
 	if err := k.lockTask(ctx, id, func(lctx context.Context) (err error) {
-		if out, err = k.Pipeline.Run(lctx, id); err != nil {
+		if out, err = k.Pipeline.Run(pipeline.WithAttemptOrigin(lctx, store.OriginKeepCIFix), id); err != nil {
 			return fmt.Errorf("fixer for %s: %w", id, err)
 		}
 		return nil

@@ -635,7 +635,7 @@ func (k *keeper) resolve(ctx context.Context, t store.Task, wt, onto string, bas
 		}
 		in.Conflicts = append(in.Conflicts, prompt.ConflictFile{Path: f, Hunks: h})
 	}
-	out, err := k.Pipeline.Resolve(ctx, t.ID, in, wt)
+	out, err := k.Pipeline.Resolve(pipeline.WithAttemptOrigin(ctx, store.OriginKeepResolve), t.ID, in, wt)
 	if err != nil {
 		return "the resolver", files, err.Error()
 	}
@@ -827,7 +827,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		if err := k.claims().Activity(ctx, t.ID, "verify"); err != nil {
 			return false, err
 		}
-		v, stop, err := k.Pipeline.Verify(ctx, t.ID)
+		v, stop, err := k.Pipeline.Verify(pipeline.WithAttemptOrigin(ctx, store.OriginKeepResolve), t.ID)
 		if err != nil {
 			return false, fail("the verifier", nil, err.Error())
 		}
@@ -1079,7 +1079,7 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 	}
 	var out pipeline.Outcome
 	if err := k.lockTask(ctx, t.ID, func(lctx context.Context) (err error) {
-		if out, err = k.Pipeline.Run(lctx, t.ID); err != nil {
+		if out, err = k.Pipeline.Run(pipeline.WithAttemptOrigin(lctx, store.OriginKeepFix), t.ID); err != nil {
 			return fmt.Errorf("fixer for %s: %w", t.ID, err)
 		}
 		return nil

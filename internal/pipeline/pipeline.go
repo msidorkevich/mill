@@ -1042,7 +1042,8 @@ type agentRun struct {
 // the attempt.
 func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.Role, model, modelWhy, promptText string,
 	schema json.RawMessage, tools []string, limits budget.Limits, dir, logDir string) (agentRun, error) {
-	id, err := p.Store.StartAttempt(ctx, t.ID, n, string(role))
+	origin, _ := attemptOrigin(ctx)
+	id, err := p.Store.StartAttemptOrigin(ctx, t.ID, n, string(role), origin)
 	if err != nil {
 		return agentRun{}, err
 	}
