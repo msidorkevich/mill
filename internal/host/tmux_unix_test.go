@@ -472,7 +472,7 @@ func waitHandleExited(t *testing.T, h Handle) {
 // process groups pgids, so nothing they run can still write once the test returns.
 func waitGroupsGone(t *testing.T, pgids ...int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for {
 		var left []int
 		for _, g := range pgids {
