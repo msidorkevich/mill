@@ -1,0 +1,14 @@
+check_cmd = "./gradlew check"
+test_reports = ["**/build/test-results/**/TEST-*.xml"]
+narrow_check = "./gradlew :<module>:test --tests '<pkg.Class>'"
+verify_hint = "Run the tests of the changed modules with `./gradlew :<module>:test --tests '<pkg.Class>'`; narrow to one method with `--tests '<pkg.Class.method>'` (no \"()\")."
+broad_checks = [{ pattern = '(?:^|\s)(?:gradle|\S*/gradlew)(?:\s+[^\s;&|]+)*?\s+(?:[^\s;&|]*:)?(?:test|check)(?:\s|$)', except = '(?:^|\s)(?:gradle|\S*/gradlew)(?:\s+[^\s;&|]+)*?\s+--tests(?:=|\s|$)' }]
+covering_checks = [{ pattern = '(?:^|\s)(?:gradle|\S*/gradlew)(?:\s+[^\s;&|]+)*?\s+(?:[^\s;&|]*:)?(?:test|check)(?:\s|$)', except = '(?:^|\s)(?:gradle|\S*/gradlew)(?:\s+[^\s;&|]+)*?\s+--tests(?:=|\s|$)' }]
+skip_patterns = [
+  { files = ["*/src/test/*.java", "src/test/*.java", "*/src/test/*.kt", "src/test/*.kt"], pattern = '@(?:Disabled|Ignore)\b(?:\s*\(\s*(?:value\s*=\s*)?)?', comments = ["//", "*", "/*"], declarations = ['\b(?:class|interface|object)\s+(?P<class>[A-Za-z_][A-Za-z0-9_]*)', '\bfun\s+(?:<[^>]*>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\(', '^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]*>\s*)?([A-Za-z_][A-Za-z0-9_<>\[\],.?]*)\s+(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*$'], not_methods = ["return", "new", "else", "throw", "case", "assert"], next_declaration = true },
+  { files = ["*/src/test/*.java", "src/test/*.java", "*/src/test/*.kt", "src/test/*.kt"], pattern = '\b(?:Assumptions|Assume)\s*\.\s*assume[A-Za-z]*\s*\(', comments = ["//", "*", "/*"], declarations = ['\b(?:class|interface|object)\s+(?P<class>[A-Za-z_][A-Za-z0-9_]*)', '\bfun\s+(?:<[^>]*>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\(', '^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]*>\s*)?([A-Za-z_][A-Za-z0-9_<>\[\],.?]*)\s+(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*$'], not_methods = ["return", "new", "else", "throw", "case", "assert"], next_declaration = false },
+]
+gate_env = ["GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000"]
+env_allow = ["JAVA_HOME", "GRADLE_USER_HOME"]
+doctor_cmds = ["./gradlew --version"]
+ignored_paths = ["build/", ".gradle/"]
