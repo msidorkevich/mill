@@ -265,7 +265,11 @@ func printReviewWaves(w io.Writer, doc reviewWavesDoc, base string) {
 		}
 		fmt.Fprintln(w, "Queued approvals:")
 		for _, q := range doc.Queued {
-			fmt.Fprintf(w, "  %s: publishes after %s land\n", q.TaskID, strings.Join(q.After, ", "))
+			verb := "land"
+			if len(q.After) == 1 {
+				verb = "lands"
+			}
+			fmt.Fprintf(w, "  %s: publishes after %s %s\n", q.TaskID, strings.Join(q.After, ", "), verb)
 		}
 	}
 }

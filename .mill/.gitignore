@@ -3,3 +3,4 @@ runs/
 mill.db
 mill.db-*
 run.lock
+backups/

@@ -157,8 +157,8 @@ func TestInitCreatesLayoutFromSubdirectory(t *testing.T) {
 			t.Errorf("%s not created: %v", f, err)
 		}
 	}
-	if got, _ := os.ReadFile(p.GitIgnore); !strings.Contains(string(got), "run.lock") {
-		t.Errorf(".mill/.gitignore does not ignore run.lock: %q", got)
+	if got, _ := os.ReadFile(p.GitIgnore); !strings.Contains(string(got), "run.lock") || !strings.Contains(string(got), "backups/") {
+		t.Errorf(".mill/.gitignore does not ignore run.lock and backups/: %q", got)
 	}
 	if fi, err := os.Stat(p.Runs); err != nil || !fi.IsDir() {
 		t.Errorf("runs/ not created: %v", err)
@@ -371,11 +371,11 @@ func TestInitAppendsMissingGitignoreLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := run(t, root, nil, "init")
-	if r.code != ExitOK || !strings.Contains(r.stdout, ".gitignore   updated (added: run.lock)") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, ".gitignore   updated (added: run.lock, backups/)") {
 		t.Fatalf("init: %+v", r)
 	}
 	got, _ := os.ReadFile(p.GitIgnore)
-	if string(got) != old+"\nrun.lock\n" {
+	if string(got) != old+"\nrun.lock\nbackups/\n" {
 		t.Errorf(".gitignore = %q", got)
 	}
 	r = run(t, root, nil, "init")

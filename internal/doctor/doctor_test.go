@@ -317,6 +317,20 @@ func TestGitignoreMissingLinesWarn(t *testing.T) {
 	}
 }
 
+func TestGitignoreMissingBackupsWarns(t *testing.T) {
+	t.Parallel()
+	dir := gitRepo(t)
+	p := initRepo(t, dir, `check_cmd = "go test ./..."`)
+	if err := os.WriteFile(p.GitIgnore, []byte("runs/\nmill.db\nmill.db-*\nrun.lock\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := Run(context.Background(), fakeEnv{tools: goodTools}.opts(dir))
+	c := byName(r)["gitignore"]
+	if c.Status != Warn || !strings.Contains(c.Detail, "backups/") {
+		t.Fatalf("gitignore check = %+v", c)
+	}
+}
+
 func TestGitignoreSkippedWhenNotInitialized(t *testing.T) {
 	t.Parallel()
 	dir := gitRepo(t)

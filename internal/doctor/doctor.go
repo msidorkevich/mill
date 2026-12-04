@@ -491,7 +491,7 @@ func programFound(lookPath func(string) (string, error), root, program string) b
 
 // GitignoreLines are the lines .mill/.gitignore must contain to keep machine-local state
 // out of git. `mill init` and the gitignore check both use this one list.
-var GitignoreLines = []string{"runs/", "mill.db", "mill.db-*", "run.lock"}
+var GitignoreLines = []string{"runs/", "mill.db", "mill.db-*", "run.lock", "backups/"}
 
 // GitignoreText is the content `mill init` writes to a new .mill/.gitignore.
 func GitignoreText() string {
