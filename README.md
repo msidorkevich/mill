@@ -659,7 +659,7 @@ implementer and keeper may be off for those older attempts.
 ### Runners
 
 `[runner]` in `.mill/config.toml` chooses the agent runner. `kind` is the runner of every role:
-`claude` (the default), `opencode`, or `fake` (scripted, zero tokens, for tests; needs
+`claude` (the default), `opencode`, `codex`, or `fake` (scripted, zero tokens, for tests; needs
 `fake_script`). `[runner.roles]` overrides the kind for single roles: `planner`, `implementer`,
 `verifier`, `fixer` and `resolver`. A role not listed uses `kind`, so each role can run on its
 own runner.
@@ -669,7 +669,7 @@ own runner.
 kind = "claude"            # the runner of every role not listed in [runner.roles]
 claude_bin = "claude"
 
-[runner.roles]             # runner kind per role: "claude", "opencode" or "fake"
+[runner.roles]             # runner kind per role: "claude", "opencode", "codex" or "fake"
 implementer = "opencode"
 verifier = "opencode"
 
@@ -679,19 +679,34 @@ bin = "opencode"           # opencode executable, looked up on PATH
 [runner.opencode.models]   # required for every role that runs on opencode, as provider/model
 implementer = "opencode/glm-5.3"
 verifier = "opencode/kimi-k3.1-pro"
+
+[runner.codex]             # used when a role runs on codex; see "The codex runner"
+codex_bin = "codex"
+sandbox = "workspace-write"
+
+[runner.codex.models]      # required for every role that runs on codex, as listed by `codex debug models`
+verifier = "gpt-6-luna"
 ```
 
 mill checks the `[runner]` settings when it loads the config and reports every problem, naming the
 key to fix:
 
-- `runner.kind` and each `runner.roles` value must be `claude`, `opencode` or `fake`; a key of
-  `runner.roles` must be one of the five roles.
+- `runner.kind` and each `runner.roles` value must be `claude`, `opencode`, `codex` or `fake`; a key
+  of `runner.roles` must be one of the five roles.
 - Each key of `runner.opencode.models` must be a role, and each value must be `provider/model`
   with both parts non-empty.
 - Every role that runs on opencode needs an entry in `runner.opencode.models`. The error reads
   `runner.opencode.models.<role> is required because the <role> runs on opencode`.
+- Each key of `runner.codex.models` must be a role, and each value must be a non-empty model slug
+  without whitespace.
+- Every role that runs on codex needs an entry in `runner.codex.models`. The error reads
+  `runner.codex.models.<role> is required because the <role> runs on codex`.
+- `runner.codex.codex_bin` must not be empty when `codex` is used. `runner.codex.sandbox` must be
+  `workspace-write` or `danger-full-access`. Each `runner.codex.add_dirs` entry must be an absolute
+  path.
 - `runner.fake_script` is required when `fake` is used. `runner.claude_bin` must not be empty when
-  `claude` is used, and `runner.opencode.bin` when `opencode` is used.
+  `claude` is used, `runner.opencode.bin` when `opencode` is used, and `runner.codex.codex_bin` when
+  `codex` is used.
 
 An opencode role always runs on its `runner.opencode.models` entry: the size and complexity
 mapping, escalation and `task.model` do not apply to it. A claude verifier that checks an opencode
@@ -806,6 +821,79 @@ set, else `$XDG_DATA_HOME`, else `~/.local/share`). `opencode_models` reports `o
 configured role model is listed. `opencode_auth` and `opencode_models` report `skip`, and no role model is
 checked, when the binary is not found, the `data_dir` directories cannot be created (the `opencode`
 check fails with the reason), `--version` fails or the version is not supported.
+
+#### The codex runner
+
+A role that runs on codex runs `codex exec` headless. Install the codex CLI, then log in with
+`codex login` before `mill run`. Settings live in `[runner.codex]`:
+
+```toml
+[runner.codex]
+codex_bin = "codex"                # codex executable, looked up on PATH
+sandbox = "workspace-write"        # or "danger-full-access"
+add_dirs = ["/Users/you/go/pkg/mod"]   # extra writable directories, absolute paths; [] adds none
+
+[runner.codex.models]              # required for every role that runs on codex
+implementer = "gpt-6-luna"         # a slug from `codex debug models` with visibility "list"
+verifier = "gpt-6-luna"
+```
+
+- **`codex_bin`** is the codex executable. Default `codex`.
+- **`sandbox`** is codex's sandbox mode. `workspace-write` (the default) lets the agent write only in
+  the worktree and the `add_dirs`. `danger-full-access` turns the sandbox off.
+- **`add_dirs`** are passed as `--add-dir`. When unset, the default is the Go build and module
+  caches: the output of `go env GOCACHE GOMODCACHE` when `go` is on `PATH`, else none. The default
+  exists because `workspace-write` confined to the worktree breaks `go test`. An explicit `[]` means
+  none. If `go env` fails, mill stops with an error that names `runner.codex.add_dirs`, so set the
+  list yourself.
+- **`models`** holds one slug per role that runs on codex. The slug must be listed by
+  `codex debug models` with visibility `"list"`, for example `gpt-6-luna`. A codex role always runs
+  on its `runner.codex.models` entry, as an opencode role does.
+
+mill runs each codex attempt as:
+
+```sh
+codex exec --json --ephemeral --sandbox <mode> -C <worktree> [--add-dir <dir>...] -m <model> \
+  [--output-schema <schema file>] -o <last message file> -
+```
+
+The prompt goes on stdin, and `--output-schema` is passed for roles that have a schema. mill reads
+the JSON event stream for usage and the agent's final answer, and validates the answer against the
+schema.
+
+**Costs.** codex reports tokens but no USD cost. When the model has a `[prices]` entry, mill prices
+the tokens with it and marks the cost as estimated, as for opencode. Without an entry, the attempt
+records a cost of 0 and warns `cost not reported by codex and could not be estimated: no [prices]
+entry for model "<id>"`. Token budgets apply to codex. USD budgets cannot be enforced for a model
+without a price, because its cost stays 0.
+
+**Rate limits.** When codex's output or stderr names a rate or usage limit (`rate limit`, `usage
+limit`, `too many requests` or `429`), the attempt ends as `rate_limited`. Any other failure is an
+error.
+
+**No resume.** codex attempts are not resumed. An interrupted codex attempt starts fresh on the next
+run rather than continuing the earlier session.
+
+**Role permissions.** codex has no per-tool permission config, so mill writes no settings for it.
+Role tool limits (a planner or verifier does not edit) and protected paths (`.mill/`) rely on the
+sandbox alone. A codex planner or verifier can therefore write files in the worktree under
+`workspace-write`, which the claude and opencode runners block.
+
+**Doctor checks for codex.** `mill doctor` checks codex only when a role runs on it. It runs no
+model: only `--version`, `login status` and `debug models`.
+
+| check | result | fix |
+|---|---|---|
+| `codex` | fail: binary not found, or `--version` fails | install codex, or set `runner.codex.codex_bin` |
+| `codex_auth` | fail: `codex login status` fails or reports no login | run `codex login` |
+| `codex_models` | fail: `codex debug models` fails, or its output cannot be read | run `codex debug models` yourself to see why |
+| `codex_models` | fail: a role's model is not listed with visibility `"list"` | set `runner.codex.models.<role>` to a slug from `codex debug models` |
+
+`codex_auth` and `codex_models` report `skip` when the binary is not found or `--version` fails.
+`codex_models` reports `ok` when every configured role model is listed.
+
+An expired codex login is not detected as an auth pause (see below): the attempt fails with codex's
+error, and `codex login` is the fix.
 
 #### Expired login: the auth pause
 

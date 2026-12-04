@@ -114,8 +114,18 @@ agent, and delivers each task as its own branch for a human to review and merge 
   each `assistant` event carries `message.usage` (deduplicated per message id), the final
   `result` event carries the authoritative usage, `total_cost_usd` and `structured_output`, and
   `--json-schema` works with stream-json.
-- **RN4.** Later: a `codex` runner, e.g. so the verifier uses a different provider than the
-  implementer.
+- **RN4.** A `codex` runner, so the verifier can use a different provider than the implementer:
+  - `codex exec --json --ephemeral --sandbox <mode> -C <worktree> -m <model>`, with the prompt on
+    stdin and `--output-schema` for roles with a schema; mill reads the JSON events for tokens.
+  - Sandbox `workspace-write` (default) or `danger-full-access`; `add_dirs` default to the Go build
+    and module caches when go is installed, so `go test` works under the sandbox.
+  - Models are per role (`runner.codex.models`), slugs listed by `codex debug models`.
+  - codex reports tokens but no USD cost: cost comes from `[prices]` when the model has an entry,
+    else 0 with a warning, so USD budgets need a price. Token budgets apply.
+  - No per-tool permissions: role tool limits and protected paths rely on the sandbox.
+  - Rate limits are reported as `rate_limited` when the output names them. An interrupted attempt
+    starts fresh; codex runs are not resumed.
+  - `mill doctor` checks the codex binary, login (`codex login status`) and the configured models.
 - **RN5.** An `opencode` runner, so any provider opencode supports can implement or verify:
   - `opencode run --format json --model <provider/model>`; mill reads the JSON events as they
     arrive for tokens and cost, so the token limit (BG1) works as with claude.
