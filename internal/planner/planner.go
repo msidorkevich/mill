@@ -175,9 +175,12 @@ Rules for the plan:
 - spec says exactly what to build; acceptance lists criteria a reviewer can check one by one.
 - checks are shell commands run from the repository root that must pass when the task is done.
   Every implement task has at least one check.
-- Task checks must be narrow (one test or one small package). The gate runs the project's
-  check command (check_cmd) on everything, so never repeat it as a task check.
-` + narrowCheckRule(tc.NarrowCheck) + `- Test tasks must use injected millisecond polling intervals (fast polling); never production
+- Task checks must be narrow. The gate already runs the project's check command (check_cmd)
+  over everything, so never repeat it as a task check. Each task check must exercise only that
+  task's own tests (one test or one small package or module), never a whole suite.
+` + narrowCheckRule(tc.NarrowCheck) + `- A task check that matches broad_checks while check_cmd matches covering_checks is flagged as
+  a broad check and sent back to be narrowed.
+- Test tasks must use injected millisecond polling intervals (fast polling); never production
   default intervals or sleeps to wait for state.
 - owns lists the files the task may change, as file globs (e.g. "internal/foo/**", "README.md").
 - depends_on lists only tasks whose code this task needs; leave it empty otherwise.
