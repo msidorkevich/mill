@@ -424,13 +424,25 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			}
 		}
 		for _, g := range goals {
+			// A task a restack blocked loses that mark when it is put back to pending; keep it
+			// for reprepare, which gives such a task its former status back.
+			tasks, err := s.Store.GoalTasks(bg, g)
+			if err != nil {
+				return RunResult{}, err
+			}
+			restackFrom := map[string]string{}
+			for _, t := range tasks {
+				if t.Status == store.TaskBlocked && t.RestackBlockedFrom != "" {
+					restackFrom[t.ID] = t.RestackBlockedFrom
+				}
+			}
 			ids, err := s.Store.ResetGoalTasks(bg, g, []string{store.TaskBlocked, store.TaskFailed}, "", ReasonRetry)
 			if err != nil {
 				return RunResult{}, err
 			}
 			for _, id := range ids {
 				s.logf("%s: back to pending (%s)", id, ReasonRetry)
-				if err := s.reprepare(bg, st, id); err != nil {
+				if err := s.reprepare(bg, st, id, restackFrom[id]); err != nil {
 					return RunResult{}, err
 				}
 			}
@@ -756,15 +768,18 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 }
 
 // reprepare re-prepares task id, just put back to pending by --retry-blocked, when its
-// starting point is stale (see stale). When re-preparing fails, or staleness cannot be
-// decided, the task is blocked again with a reason saying what failed, so it never starts on
-// a stale starting point. A returned error means mill itself failed.
-func (s *Scheduler) reprepare(bg context.Context, st *runState, id string) error {
+// starting point is stale (see stale), or always when a restack blocked it (restackFrom, the
+// status it had then): Reprepare gets the task with RestackBlockedFrom set and gives it that
+// status back. When re-preparing fails, or staleness cannot be decided, the task is blocked
+// again with a reason saying what failed, so it never starts on a stale starting point. A task
+// Reprepare left no longer pending (restored, or blocked with its own reason) is not started.
+// A returned error means mill itself failed.
+func (s *Scheduler) reprepare(bg context.Context, st *runState, id, restackFrom string) error {
 	if st.o.Reprepare == nil {
 		return nil
 	}
 	block := func(what string, cause error) error {
-		reason := fmt.Sprintf("%s: %v; fix it, then run `mill task rebase %s` and `mill run --retry-blocked`", what, cause, id)
+		reason := fmt.Sprintf("%s: %v", what, cause)
 		if err := s.Store.SetTaskStatus(bg, id, store.TaskBlocked, store.PhasePrepare, reason); err != nil {
 			return err
 		}
@@ -775,13 +790,16 @@ func (s *Scheduler) reprepare(bg context.Context, st *runState, id string) error
 	if err != nil {
 		return err
 	}
-	stale, err := s.stale(bg, st.o.Options, t)
-	if err != nil {
-		return block("checking whether its dependencies changed since preparation failed", err)
+	if restackFrom == "" {
+		stale, err := s.stale(bg, st.o.Options, t)
+		if err != nil {
+			return block("checking whether its dependencies changed since preparation failed", err)
+		}
+		if !stale {
+			return nil
+		}
 	}
-	if !stale {
-		return nil
-	}
+	t.RestackBlockedFrom = restackFrom
 	if err := s.Store.ClaimTasks(bg, st.claimer, []string{id}); err != nil {
 		var busy *store.BusyError
 		if errors.As(err, &busy) {
@@ -792,6 +810,18 @@ func (s *Scheduler) reprepare(bg context.Context, st *runState, id string) error
 	rerr := st.o.Reprepare(bg, t)
 	if err := s.Store.ReleaseClaims(bg, st.claimer, []string{id}); err != nil {
 		return err
+	}
+	now, err := s.Store.GetTask(bg, id)
+	if err != nil {
+		return err
+	}
+	if now.Status != store.TaskPending {
+		if now.Status == store.TaskBlocked {
+			s.logf("%s: %s: %s", id, store.TaskBlocked, now.Reason)
+		} else {
+			s.logf("%s: rebased onto its current base; %s again", id, now.Status)
+		}
+		return nil
 	}
 	if rerr != nil {
 		return block("dependencies changed since preparation and rebasing onto them failed", rerr)

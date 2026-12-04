@@ -123,8 +123,9 @@ func TestTaskRebaseConflictLeavesBranchUnchanged(t *testing.T) {
 	before, _ := s.GetBranch(ctx, "solo")
 	commitOnMain(t, root, "clash.txt", "main\n")
 
-	r := run(t, root, nil, "task", "rebase", "solo")
-	if r.code != ExitError || !strings.Contains(r.stderr, "clash.txt") || !strings.Contains(r.stderr, "aborted") {
+	r := run(t, root, nil, "task", "rebase", "--no-resolve", "solo")
+	if r.code != ExitError || !strings.Contains(r.stderr, "clash.txt") || !strings.Contains(r.stderr, "aborted") ||
+		!strings.Contains(r.stderr, "Run `mill task rebase solo` without --no-resolve to let the resolver try") || strings.Contains(r.stderr, "by hand") {
 		t.Fatalf("rebase: %+v", r)
 	}
 	after, _ := s.GetBranch(ctx, "solo")

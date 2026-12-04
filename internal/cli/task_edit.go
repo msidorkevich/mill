@@ -304,7 +304,7 @@ func moveAfterAddedDeps(ctx context.Context, env Env, s *store.Store, cfg config
 		return fail(fmt.Errorf("dependencies %s were added to %s but it cannot be reloaded: %w; run `mill task rebase %s` to move its branch", ids, id, err, id))
 	}
 
-	mr, err := moveTaskOntoBase(ctx, s, cfg, paths, t)
+	mr, err := moveTaskOntoBase(ctx, s, cfg, paths, t, nil)
 	var dn *depNotReadyError
 	var ce *moveConflictError
 	switch {
@@ -312,8 +312,8 @@ func moveAfterAddedDeps(ctx context.Context, env Env, s *store.Store, cfg config
 		fmt.Fprintf(env.Stdout, "The dependency was recorded, but the branch was not moved: %v.\nThe branch moves when you run `mill task rebase %s` after %s is verified.\n", err, id, ids)
 		return ExitOK
 	case errors.As(err, &ce):
-		reason := fmt.Sprintf("dependencies %s were added, but moving the branch onto its new base %s (%s) conflicts in %s; resolve by hand in %s, or edit the task and run it again from scratch",
-			ids, mr.Onto, short(mr.OntoSHA), strings.Join(ce.Files, ", "), mr.Worktree)
+		reason := fmt.Sprintf("dependencies %s were added, but moving the branch onto its new base %s (%s) conflicts in %s; run `mill task rebase %s` to let the resolver try, or edit the task and run it again from scratch",
+			ids, mr.Onto, short(mr.OntoSHA), strings.Join(ce.Files, ", "), id)
 		if err := s.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
 			return fail(fmt.Errorf("%s; and blocking %s failed: %w", reason, id, err))
 		}

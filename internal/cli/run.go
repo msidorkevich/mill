@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -82,10 +83,11 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	res, err := sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: *retry, WaitOnLimit: *waitLimit,
 			// A retried task whose dependencies moved is first moved onto them, as
-			// `mill task rebase` does.
+			// `mill task rebase` does, resolving a conflict.
 			Reprepare: func(ctx context.Context, t store.Task) error {
-				_, err := moveTaskOntoBase(ctx, s, cfg, paths, t)
-				return err
+				renv := env
+				renv.Stdout = out
+				return reprepareTask(ctx, renv, s, cfg, paths, &moveResolver{Pipeline: p, Out: out, Who: "run"}, t)
 			},
 			RepoDir: paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
 		Goal:         id,
@@ -151,6 +153,51 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return ExitNotVerified
 	}
 	return code
+}
+
+// reprepareTask moves task t, put back to pending by --retry-blocked, onto its current base
+// with the resolver (moveTaskOntoBase). A task a restack blocked (t.RestackBlockedFrom) gets
+// the status it had back, a published one re-published (as `mill task rebase` does), instead
+// of staying pending; when that fails it stays a restack block, so a later keep or retry tries
+// again. The caller holds the task's claim.
+func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, rv *moveResolver, t store.Task) error {
+	from := t.RestackBlockedFrom
+	if from == "" {
+		_, err := moveTaskOntoBase(ctx, s, cfg, paths, t, rv)
+		return err
+	}
+	// Block it as a restack block again: a failed move then keeps it one, and the restore
+	// finds it.
+	if err := s.BlockRestack(ctx, t.ID, from, "run: restacking onto its current base (--retry-blocked)"); err != nil {
+		return err
+	}
+	t, err := s.GetTask(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	mr, err := moveTaskOntoBase(ctx, s, cfg, paths, t, rv)
+	var be *moveBlockedError
+	if errors.As(err, &be) {
+		return err
+	}
+	if err == nil {
+		_, err = restoreRestackBlocked(ctx, env, s, cfg, paths, t, mr.Onto)
+		if err == nil {
+			return nil
+		}
+		now, gerr := s.GetTask(ctx, t.ID)
+		if gerr != nil {
+			return errors.Join(err, gerr)
+		}
+		if now.Status != store.TaskBlocked || now.Reason != t.Reason {
+			return err // the restore blocked it with its own reason, or it is no longer blocked
+		}
+	}
+	reason := fmt.Sprintf("run: rebasing onto its current base failed: %v; run `mill run --retry-blocked` to try again", err)
+	if berr := s.BlockRestack(ctx, t.ID, from, reason); berr != nil {
+		return errors.Join(err, berr)
+	}
+	return err
 }
 
 // alreadyRunningMessage says what the scheduler holding the lock (pid, limited to sc) does
