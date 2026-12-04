@@ -127,10 +127,15 @@ func TestGoalsViewListsGoalsAndSelectedGoalGraph(t *testing.T) {
 		Nodes: []graph.Node{{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "pending"}, {ID: "c", Label: "c", Status: "pending"}},
 		Edges: []graph.Edge{{From: "b", To: "a"}, {From: "c", To: "a"}},
 	}
-	var want strings.Builder
-	if err := graph.Terminal(&want, gr); err != nil {
+	rows, err := graph.Tree(gr)
+	if err != nil {
 		t.Fatal(err)
 	}
+	var want strings.Builder
+	if err := graph.RenderTree(&want, rows, false); err != nil {
+		t.Fatal(err)
+	}
+	want.WriteString(graph.Counts(gr) + "\n")
 	for _, line := range strings.Split(strings.TrimRight(want.String(), "\n"), "\n") {
 		if !strings.Contains(v, line) {
 			t.Errorf("view lacks graph line %q:\n%s", line, v)

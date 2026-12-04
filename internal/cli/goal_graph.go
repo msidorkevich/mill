@@ -3,15 +3,19 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/msidorkevich/mill/internal/graph"
 )
 
-// runGoalGraph prints a goal's task graph: a lane drawing, or a Mermaid flowchart with --mermaid.
+// runGoalGraph prints a goal's task graph: the task tree and the counts by status, or a
+// Mermaid flowchart with --mermaid.
 func runGoalGraph(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "goal graph")
 	asMermaid := fs.Bool("mermaid", false, "print a Mermaid flowchart (renders in GitHub Markdown)")
-	id, code, ok := goalArg(env, "goal graph", "mill goal graph <goal> [--mermaid]", fs, args)
+	color := fs.Bool("color", false, "force colour even when stdout is not a terminal")
+	id, code, ok := goalArg(env, "goal graph", "mill goal graph <goal> [--mermaid] [--color]", fs, args)
 	if !ok {
 		return code
 	}
@@ -39,11 +43,22 @@ func runGoalGraph(ctx context.Context, env Env, args []string) int {
 			g.Edges = append(g.Edges, graph.Edge{From: t.LocalID, To: d})
 		}
 	}
-	render := graph.Terminal
 	if *asMermaid {
-		render = graph.Mermaid
+		if err := graph.Mermaid(env.Stdout, g); err != nil {
+			return fail(err)
+		}
+		return ExitOK
 	}
-	if err := render(env.Stdout, g); err != nil {
+	rows, err := graph.Tree(g)
+	if err != nil {
+		return fail(err)
+	}
+	var b strings.Builder
+	if err := graph.RenderTree(&b, rows, graph.UseColor(env.Stdout, env.getenv("NO_COLOR"), *color)); err != nil {
+		return fail(err)
+	}
+	b.WriteString(graph.Counts(g) + "\n")
+	if _, err := io.WriteString(env.Stdout, b.String()); err != nil {
 		return fail(err)
 	}
 	return ExitOK

@@ -32,23 +32,88 @@ func diamondGoal(t *testing.T) string {
 	return root
 }
 
-func TestGoalGraphDrawsLanesInDependencyOrder(t *testing.T) {
+func TestGoalGraphDrawsTaskTree(t *testing.T) {
 	t.Parallel()
 	root := diamondGoal(t)
 	r := run(t, root, nil, "goal", "graph", "g1")
 	if r.code != ExitOK {
 		t.Fatalf("graph: %+v", r)
 	}
-	want := `*   ✔ a  landed
-|\
-* | ◆ b  verified  ← a
-| * ● c  running   ← a
-|/
-*   ○ d  pending   ← b, c
+	want := `✔ a      landed
+├─ ◆ b   verified
+├─ ● c   running
+└─▶ ○ d  pending  ⇐ joins b, c
 4 tasks: 1 landed, 1 verified, 1 running, 1 pending
 `
 	if r.stdout != want {
 		t.Errorf("got:\n%s\nwant:\n%s", r.stdout, want)
+	}
+}
+
+func TestGoalGraphColorForcedShowsStatusColours(t *testing.T) {
+	t.Parallel()
+	root := diamondGoal(t)
+	r := runEnv(t, root, Env{Getenv: fakeGetenv(nil)}, "goal", "graph", "--color", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("graph: %+v", r)
+	}
+	for _, want := range []string{"\x1b[32m✔\x1b[0m", "\x1b[32mlanded\x1b[0m", "\x1b[33m●\x1b[0m", "\x1b[33mrunning\x1b[0m",
+		"◆", "○", "⇐ joins b, c", "4 tasks: 1 landed, 1 verified, 1 running, 1 pending"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("output lacks %q:\n%q", want, r.stdout)
+		}
+	}
+}
+
+func TestGoalGraphNoColorEnvDisablesColour(t *testing.T) {
+	t.Parallel()
+	root := diamondGoal(t)
+	r := runEnv(t, root, Env{Getenv: fakeGetenv(map[string]string{"NO_COLOR": "1"})}, "goal", "graph", "--color", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("graph: %+v", r)
+	}
+	if strings.Contains(r.stdout, "\x1b") || !strings.Contains(r.stdout, "✔ a") {
+		t.Errorf("NO_COLOR with --color: %q", r.stdout)
+	}
+}
+
+const goalGraphFanInPlan = `{
+  "goal": "Fan-in",
+  "tasks": [
+    {"id": "restack-engine", "title": "x", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["true"], "owns": ["a.go"], "depends_on": [], "size": "S"},
+    {"id": "sync-uses-engine", "title": "x", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["true"], "owns": ["b.go"], "depends_on": ["restack-engine"], "size": "S"},
+    {"id": "keep-uses-engine", "title": "x", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["true"], "owns": ["c.go"], "depends_on": ["sync-uses-engine"], "size": "S"},
+    {"id": "rebase-reprepare-resolve", "title": "x", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["true"], "owns": ["d.go"], "depends_on": ["restack-engine"], "size": "S"},
+    {"id": "restack-resolve-e2e", "title": "x", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["true"], "owns": ["e.go"], "depends_on": ["keep-uses-engine", "rebase-reprepare-resolve", "restack-engine"], "size": "S"},
+    {"id": "readme-resolve-path", "title": "x", "kind": "implement", "spec": "x", "acceptance": ["x"], "checks": ["true"], "owns": ["f.go"], "depends_on": ["keep-uses-engine", "rebase-reprepare-resolve"], "size": "S"}
+  ]
+}`
+
+func TestGoalGraphFanInShowsWaitsFor(t *testing.T) {
+	t.Parallel()
+	root := planRepo(t)
+	if r := run(t, root, nil, "plan", "--file", writePlan(t, goalGraphFanInPlan)); r.code != ExitOK {
+		t.Fatalf("plan: %+v", r)
+	}
+	if r := run(t, root, nil, "plan", "approve", "g1"); r.code != ExitOK {
+		t.Fatalf("approve: %+v", r)
+	}
+	setStatus(t, root, "g1/restack-engine", store.TaskLanded)
+	r := run(t, root, nil, "goal", "graph", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("graph: %+v", r)
+	}
+	for _, want := range []string{
+		"│     ├─ ○ restack-resolve-e2e  pending  + waits for rebase-reprepare-resolve\n",
+		"│     └─ ○ readme-resolve-path  pending  + waits for rebase-reprepare-resolve\n",
+		"6 tasks: 1 landed, 5 pending\n",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	if strings.Contains(r.stdout, "\x1b") {
+		t.Errorf("escape in output to a non-terminal: %q", r.stdout)
 	}
 }
 

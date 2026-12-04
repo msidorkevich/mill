@@ -5,21 +5,13 @@ import (
 	"testing"
 )
 
-func render(t *testing.T, f func(*strings.Builder) error) string {
+func mermaid(t *testing.T, g Graph) string {
 	t.Helper()
 	var b strings.Builder
-	if err := f(&b); err != nil {
+	if err := Mermaid(&b, g); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()
-}
-
-func terminal(t *testing.T, g Graph) string {
-	return render(t, func(b *strings.Builder) error { return Terminal(b, g) })
-}
-
-func mermaid(t *testing.T, g Graph) string {
-	return render(t, func(b *strings.Builder) error { return Mermaid(b, g) })
 }
 
 func check(t *testing.T, got, want string) {
@@ -29,94 +21,11 @@ func check(t *testing.T, got, want string) {
 	}
 }
 
-func TestGraphDrawsChainInDependencyOrder(t *testing.T) {
-	t.Parallel()
-	// Input order is not dependency order: rows must put dependencies first.
-	g := Graph{
-		Nodes: []Node{{"c", "c", "pending"}, {"b", "b", "running"}, {"a", "a", "landed"}},
-		Edges: []Edge{{"c", "b"}, {"b", "a"}},
-	}
-	check(t, terminal(t, g), `* ✔ a  landed
-* ● b  running  ← a
-* ○ c  pending  ← b
-3 tasks: 1 landed, 1 running, 1 pending
-`)
-}
-
-func TestGraphDrawsFanOutAndFanIn(t *testing.T) {
-	t.Parallel()
-	g := Graph{
-		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "verified"}, {"c", "c", "published"}, {"d", "d", "pending"}},
-		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"d", "b"}, {"d", "c"}},
-	}
-	check(t, terminal(t, g), `*   ✔ a  landed
-|\
-* | ◆ b  verified   ← a
-| * ◆ c  published  ← a
-|/
-*   ○ d  pending    ← b, c
-4 tasks: 1 landed, 1 published, 1 verified, 1 pending
-`)
-}
-
-func TestGraphDrawsWideFanOutAndEndingLane(t *testing.T) {
-	t.Parallel()
-	g := Graph{
-		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "running"}, {"c", "c", "blocked"},
-			{"d", "d", "failed"}, {"long", "long", "pending"}},
-		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"d", "a"}, {"long", "b"}, {"long", "d"}},
-	}
-	check(t, terminal(t, g), `*     ✔ a     landed
-|\
-| |\
-* | | ● b     running  ← a
-| * | ✖ c     blocked  ← a
-|  /
-| *   ✖ d     failed   ← a
-|/
-*     ○ long  pending  ← b, d
-5 tasks: 1 landed, 1 running, 1 pending, 1 blocked, 1 failed
-`)
-}
-
-func TestGraphKeepsIndependentTasksApart(t *testing.T) {
-	t.Parallel()
-	// Two unrelated tasks must not be drawn as consecutive * in one lane (a chain).
-	g := Graph{Nodes: []Node{{"x", "x", "landed"}, {"y", "y", "pending"}}}
-	check(t, terminal(t, g), `* ✔ x  landed
-
-* ○ y  pending
-2 tasks: 1 landed, 1 pending
-`)
-	// An unrelated task next to a lane still in use gets its own lane.
-	g = Graph{
-		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "pending"}, {"c", "c", "pending"}},
-		Edges: []Edge{{"c", "a"}},
-	}
-	check(t, terminal(t, g), `*   ✔ a  landed
-| * ○ b  pending
-*   ○ c  pending  ← a
-3 tasks: 1 landed, 2 pending
-`)
-}
-
-func TestGraphListsDependenciesInInputOrder(t *testing.T) {
-	t.Parallel()
-	g := Graph{
-		Nodes: []Node{{"m", "m", "pending"}, {"z", "z", "landed"}, {"a", "a", "landed"}},
-		Edges: []Edge{{"m", "a"}, {"m", "z"}},
-	}
-	got := terminal(t, g)
-	if !strings.Contains(got, "○ m  pending  ← z, a\n") {
-		t.Errorf("dependencies not listed in input order:\n%s", got)
-	}
-}
-
-func TestGraphRejectsCycleAndUnknownDependency(t *testing.T) {
+func TestMermaidRejectsCycleAndUnknownDependency(t *testing.T) {
 	t.Parallel()
 	var b strings.Builder
 	cycle := Graph{Nodes: []Node{{"a", "a", "pending"}, {"b", "b", "pending"}}, Edges: []Edge{{"a", "b"}, {"b", "a"}}}
-	if err := Terminal(&b, cycle); err == nil || !strings.Contains(err.Error(), "cycle") {
+	if err := Mermaid(&b, cycle); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Errorf("cycle: err = %v", err)
 	}
 	unknown := Graph{Nodes: []Node{{"a", "a", "pending"}}, Edges: []Edge{{"a", "zzz"}}}
@@ -128,7 +37,7 @@ func TestGraphRejectsCycleAndUnknownDependency(t *testing.T) {
 	}
 }
 
-func TestGraphMermaidFanIn(t *testing.T) {
+func TestMermaidFanIn(t *testing.T) {
 	t.Parallel()
 	g := Graph{
 		Nodes: []Node{{"merge-all", "merge-all", "pending"}, {"api.v2", "api.v2", "landed"},
@@ -152,18 +61,12 @@ func TestGraphMermaidFanIn(t *testing.T) {
 `)
 }
 
-func TestGraphRendersDroppedStatus(t *testing.T) {
+func TestMermaidRendersDroppedStatus(t *testing.T) {
 	t.Parallel()
 	g := Graph{
 		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "dropped"}, {"c", "c", "failed"}},
 		Edges: []Edge{{"b", "a"}},
 	}
-	check(t, terminal(t, g), `* ✔ a  landed
-* – b  dropped  ← a
-
-* ✖ c  failed
-3 tasks: 1 landed, 1 failed, 1 dropped
-`)
 	check(t, mermaid(t, g), `flowchart TD
   a["a<br/>landed"]
   b["b<br/>dropped"]
@@ -176,7 +79,23 @@ func TestGraphRendersDroppedStatus(t *testing.T) {
   class c failed
   class b dropped
 `)
+}
+
+func TestMarkGivesDroppedItsOwnMark(t *testing.T) {
+	t.Parallel()
 	if Mark("dropped") == Mark("failed") || Mark("dropped") == "?" {
 		t.Errorf("dropped mark = %q, want its own mark", Mark("dropped"))
 	}
+	if Mark("nonsense") != "?" {
+		t.Errorf("unknown status mark = %q, want ?", Mark("nonsense"))
+	}
+}
+
+func TestCountsListsStatusesInOrder(t *testing.T) {
+	t.Parallel()
+	g := Graph{Nodes: []Node{{"a", "a", "pending"}, {"b", "b", "zzz"}, {"c", "c", "landed"},
+		{"d", "d", "dropped"}, {"e", "e", "pending"}}}
+	check(t, Counts(g), "5 tasks: 1 landed, 2 pending, 1 dropped, 1 zzz")
+	check(t, Counts(Graph{Nodes: []Node{{"a", "a", "running"}}}), "1 task: 1 running")
+	check(t, Counts(Graph{}), "0 tasks")
 }
