@@ -226,14 +226,21 @@ func rgStartOrphanedSleeper(t *testing.T) (int, int) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("shell starting the sleeper: %v", err)
 	}
-	found, err := host.GroupProcesses([]int{pgid}, time.Time{})
-	if err != nil {
-		t.Fatal(err)
+	// The background child may still be named sh until it has exec'd sleep, so poll.
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		found, err := host.GroupProcesses([]int{pgid}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found) == 1 && found[0].Command == "sleep" && found[0].PID != pgid {
+			return pgid, found[0].PID
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("group %d = %v, want only the background sleep", pgid, found)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	if len(found) != 1 || found[0].Command != "sleep" || found[0].PID == pgid {
-		t.Fatalf("group %d = %v, want only the background sleep", pgid, found)
-	}
-	return pgid, found[0].PID
 }
 
 // rgAlive reports whether pid is still listed in group pgid.
