@@ -134,7 +134,7 @@ func TestTaskEditAddedDependencyConflictBlocksTask(t *testing.T) {
 	}
 	tk, _ := s.GetTask(ctx, "g1/b")
 	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "b.txt") || !strings.Contains(tk.Reason, "mill/g1/a") ||
-		!strings.Contains(tk.Reason, "resolve by hand") {
+		!strings.Contains(tk.Reason, "run `mill task rebase g1/b` to let the resolver try") || strings.Contains(tk.Reason, "by hand") {
 		t.Errorf("task = %s %q", tk.Status, tk.Reason)
 	}
 	if deps, _ := s.TaskDeps(ctx, "g1/b"); !reflect.DeepEqual(deps, []string{"g1/a"}) {

@@ -82,7 +82,7 @@ func TestTaskRebaseOntoBaseTipConflictLeavesBranchUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := run(t, root, nil, "task", "rebase", "g2/b")
+	r := run(t, root, nil, "task", "rebase", "--no-resolve", "g2/b")
 	if r.code != ExitError || !strings.Contains(r.stderr, "conflicts") || !strings.Contains(r.stderr, "b.txt") || !strings.Contains(r.stderr, "branch is unchanged") {
 		t.Fatalf("rebase: %+v", r)
 	}

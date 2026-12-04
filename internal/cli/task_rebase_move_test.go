@@ -14,7 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// moveTask runs moveTaskOntoBase for task id in the repository at root.
+// moveTask runs moveTaskOntoBase, without the resolver, for task id in the repository at root.
 func moveTask(t *testing.T, root, id string) (moveResult, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -28,7 +28,7 @@ func moveTask(t *testing.T, root, id string) (moveResult, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return moveTaskOntoBase(ctx, s, cfg, paths, task)
+	return moveTaskOntoBase(ctx, s, cfg, paths, task, nil)
 }
 
 func TestMoveTaskOntoBaseReportsMovedCommits(t *testing.T) {

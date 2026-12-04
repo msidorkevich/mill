@@ -92,6 +92,7 @@ mill task list                                      # current work first, then b
 mill task run --file ../add-reverse.json --retry    # after editing the spec or raising a budget
 mill task edit <id> [--file spec.json]              # change a pending, blocked or failed task's spec
 mill task rebase <id>                                # move a pending, blocked or failed task's own commits onto its base's current tip (after a fetch of origin/<base>)
+mill task rebase --no-resolve <id>                   # the same, but a conflict aborts and lists the conflicting files instead of running the resolver
 mill task drop <id> -m "<why>"                       # drop a blocked task, or a pending one that never ran, and remove its worktree and branch (see Dropping a task below)
 mill goal add-task <goal> --file task.json           # add a task to an approved, running, done or blocked goal (see Adding a task to a goal below)
 ```
@@ -1086,9 +1087,11 @@ logs `<task>: dependencies changed since preparation; rebased`. The dependencies
 when the task's branch does not contain the current head of each dependency's branch (landed
 dependencies are skipped) or, for a task without dependencies, the current tip of the base branch.
 A task without a branch, or with a dependency that is not verified, published or landed yet, is
-retried as before. When the check cannot decide or the rebase fails (for example on a conflict),
-the task is blocked again with a reason such as
-`` dependencies changed since preparation and rebasing onto them failed: <cause>; fix it, then run `mill task rebase <task>` and `mill run --retry-blocked` ``.
+retried as before. A conflict runs the resolver once; the gate and the verifier check its
+resolution. A task a restack blocked gets its former status back (a published one is
+re-published) instead of running again. When the check cannot decide or the rebase fails (for
+example when the resolver gives up), the task is blocked again with the reason, such as
+`` dependencies changed since preparation and rebasing onto them failed: <cause> ``.
 It never starts on a stale starting point.
 
 **Usage limits.** When an agent run hits the account's usage limit (for example Claude's

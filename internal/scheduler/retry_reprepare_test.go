@@ -175,7 +175,60 @@ func TestRetryBlockedReprepareFailureLeavesTaskBlocked(t *testing.T) {
 		t.Errorf("%s started on its stale starting point", b)
 	}
 	tk := status(t, s, b)
-	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "conflicts in b.txt") || !strings.Contains(tk.Reason, "mill task rebase "+b) {
-		t.Errorf("%s = %s (%s), want blocked with the failure and `mill task rebase %s`", b, tk.Status, tk.Reason, b)
+	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "conflicts in b.txt") || strings.Contains(tk.Reason, "fix it, then") {
+		t.Errorf("%s = %s (%s), want blocked with the failure", b, tk.Status, tk.Reason)
+	}
+}
+
+// rebaseResolveRestorer is a Reprepare callback that gives a restack-blocked task the status
+// it had back, as the CLI's does, and records the RestackBlockedFrom it was given.
+type rebaseResolveRestorer struct {
+	t    *testing.T
+	s    *store.Store
+	mu   sync.Mutex
+	from map[string]string
+}
+
+func (rr *rebaseResolveRestorer) reprepare(ctx context.Context, t store.Task) error {
+	rr.mu.Lock()
+	rr.from[t.ID] = t.RestackBlockedFrom
+	rr.mu.Unlock()
+	if t.RestackBlockedFrom == "" {
+		return nil
+	}
+	storetest.SetStatus(rr.t, rr.s, t.ID, t.RestackBlockedFrom)
+	return nil
+}
+
+func TestRetryBlockedRestoresRestackBlockedTaskWithoutStartingIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, g := newGoal(t, task{id: "a"}, task{id: "b", deps: []string{"a"}})
+	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
+	r := newRepo(t)
+	r.branch(s, a, "mill/a", r.git("rev-parse", "main"))
+	// b's branch contains a's head: it is not stale, yet a restack blocked it.
+	r.branch(s, b, "mill/b", r.git("rev-parse", "mill/a"))
+	setStatuses(t, s, store.TaskVerified, a, b)
+	if err := s.BlockRestack(ctx, b, store.TaskVerified, "sync: restacking conflicts"); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := &rebaseResolveRestorer{t: t, s: s, from: map[string]string{}}
+	f := newFake(s)
+	out := &syncBuf{}
+	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep, Out: out}
+	res, err := sch.RunGoal(ctx, g, Options{RetryBlocked: true, Reprepare: rr.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	if err != nil || res.Status != store.GoalDone {
+		t.Fatalf("retry run = %+v, %v\n%s", res, err, out.String())
+	}
+	if got := rr.from[b]; got != store.TaskVerified {
+		t.Errorf("Reprepare got %s with RestackBlockedFrom %q, want verified", b, got)
+	}
+	if f.index("start "+b) >= 0 {
+		t.Errorf("%s started after Reprepare restored it", b)
+	}
+	if tk := status(t, s, b); tk.Status != store.TaskVerified {
+		t.Errorf("%s = %s (%s), want verified", b, tk.Status, tk.Reason)
 	}
 }

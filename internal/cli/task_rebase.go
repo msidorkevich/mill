@@ -4,19 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/fanin"
+	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
 func runTaskRebase(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "task rebase")
-	id, code, ok := goalArg(env, "task rebase", "mill task rebase <id>", fs, args)
+	noResolve := fs.Bool("no-resolve", false, "abort on a conflict and list the conflicting files instead of running the resolver")
+	id, code, ok := goalArg(env, "task rebase", "mill task rebase [--no-resolve] <id>", fs, args)
 	if !ok {
 		return code
 	}
@@ -46,7 +53,13 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 		return fail(fmt.Errorf("task %s is %s: only a pending, blocked or failed task can be rebased", id, t.Status))
 	}
 
-	mr, err := moveTaskOntoBase(ctx, s, cfg, paths, t)
+	var rv *moveResolver
+	if !*noResolve {
+		if rv, err = newMoveResolver(env, "task rebase", paths, cfg, s, env.Stdout); err != nil {
+			return fail(err)
+		}
+	}
+	mr, err := moveTaskOntoBase(ctx, s, cfg, paths, t, rv)
 	if mr.Restacked {
 		return rebaseFanIn(ctx, env, s, cfg, paths, t, mr, err)
 	}
@@ -56,7 +69,12 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 		for _, f := range ce.Files {
 			fmt.Fprintf(env.Stderr, "  %s\n", f)
 		}
-		fmt.Fprintf(env.Stderr, "Resolve by hand in %s, or edit the task and run it again from scratch.\n", mr.Worktree)
+		fmt.Fprintf(env.Stderr, "Run `mill task rebase %s` without --no-resolve to let the resolver try, or edit the task and run it again from scratch.\n", id)
+		return ExitError
+	}
+	var be *moveBlockedError
+	if errors.As(err, &be) {
+		fmt.Fprintf(env.Stderr, "mill task rebase: %s is blocked: %s\n", id, be.Reason)
 		return ExitError
 	}
 	if err != nil {
@@ -71,6 +89,9 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 	}
 
 	fmt.Fprintf(env.Stdout, "Rebased %s onto %s.\n  starting point  %s -> %s\n  head            %s -> %s\n", id, mr.Onto, short(mr.OldStart), short(mr.NewStart), short(mr.OldHead), short(mr.NewHead))
+	if mr.Resolved {
+		fmt.Fprintln(env.Stdout, "The resolver resolved the conflicts; the gate and the verifier passed.")
+	}
 	if t.RestackBlockedFrom != "" {
 		return restoreAfterRebase(ctx, env, s, cfg, paths, t, mr.Onto)
 	}
@@ -93,7 +114,7 @@ func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config
 		for _, f := range ce.Files {
 			fmt.Fprintf(env.Stderr, "  %s\n", f)
 		}
-		fmt.Fprintf(env.Stderr, "Resolve by hand in %s, or edit the task and run it again from scratch.\n", mr.Worktree)
+		fmt.Fprintln(env.Stderr, "Edit the task and run it again from scratch.")
 		return ExitError
 	}
 	if err != nil {
@@ -142,7 +163,37 @@ type moveResult struct {
 	// ConflictFiles and ConflictStep are set when the move conflicted; the branch is unchanged.
 	ConflictFiles []string
 	ConflictStep  string
+	// Resolved is set when the resolver agent resolved a conflict of the move.
+	Resolved bool
 }
+
+// moveResolver lets moveTaskOntoBase resolve a conflict of a linear move with the resolver
+// agent (restack.Move), checked by the publish gate at the new head and the verifier.
+type moveResolver struct {
+	Pipeline *pipeline.Pipeline
+	Out      io.Writer
+	Who      string // prefixes the reasons the move blocks the task with
+}
+
+// newMoveResolver builds the pipeline the resolver and verifier of a move run in, as run and
+// keep build theirs.
+func newMoveResolver(env Env, name string, paths project.Paths, cfg config.Config, s *store.Store, out io.Writer) (*moveResolver, error) {
+	p, err := newPipeline(env, name, paths, cfg, "", s, out)
+	if err != nil {
+		return nil, err
+	}
+	p.MaxParallelGates = cfg.MaxParallelGates
+	return &moveResolver{Pipeline: p, Out: out, Who: name}, nil
+}
+
+// moveBlockedError reports that a move with the resolver failed: the branch is unchanged and
+// the task was blocked with Reason.
+type moveBlockedError struct {
+	Task   string
+	Reason string
+}
+
+func (e *moveBlockedError) Error() string { return e.Reason }
 
 // moveConflictError reports that moving a task onto its base conflicted. The move was
 // aborted and the branch is unchanged.
@@ -178,7 +229,10 @@ func (e *depNotReadyError) Error() string { return e.msg }
 // state and appends a task-rebased event. A conflict returns a *moveConflictError and leaves
 // the branch unchanged; a dependency that is not done returns a *depNotReadyError. The caller
 // holds the task's claim and checks its status.
-func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task) (moveResult, error) {
+//
+// With rv set, a conflict of a linear move is resolved instead (moveResolving): a move that
+// fails blocks the task and returns a *moveBlockedError. A fan-in restack never resolves.
+func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, rv *moveResolver) (moveResult, error) {
 	id := t.ID
 	var mr moveResult
 	br, err := s.GetBranch(ctx, id)
@@ -208,6 +262,7 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 		lctx, unlock = ctx, func() {}
 	}
 	defer unlock()
+	octx := ctx
 	ctx = lctx
 
 	deps, err := s.TaskDeps(ctx, id)
@@ -271,6 +326,11 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 		mr.UpToDate, mr.NewStart, mr.NewHead = true, oldStart, head
 		return mr, nil
 	}
+	if rv != nil {
+		// restack.Move holds the worktree itself, and runs the gate and the verifier without it.
+		unlock()
+		return moveResolving(octx, s, cfg, paths, rv, t, br, mr, allLanded)
+	}
 
 	newHead, err := gitx.ReplayOnto(ctx, br.Worktree, id, mr.OntoSHA, oldStart)
 	var ce *gitx.RebaseConflictError
@@ -289,6 +349,60 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 	mr.NewStart, mr.NewHead = mr.OntoSHA, newHead
 	goalID, _ := store.SplitTaskID(id)
 	if _, err := s.AppendEvent(ctx, "task-rebased", goalID, id, map[string]any{"old_start": oldStart, "new_start": mr.OntoSHA}); err != nil {
+		return mr, err
+	}
+	return mr, nil
+}
+
+// moveResolving moves task t's branch br onto mr.OntoSHA with restack.Move: a conflict runs the
+// resolver once, and a resolution must pass the publish gate at the new head and the verifier.
+// It records the branch as a plain rebase does and appends a task-rebased event. A failed move
+// leaves the branch unchanged, blocks the task and returns a *moveBlockedError; a task that was
+// not blocked by a restack is blocked plainly, so that sync never restores it.
+func moveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, rv *moveResolver, t store.Task, br store.Branch, mr moveResult, landed bool) (moveResult, error) {
+	id := t.ID
+	restackBlocked := claimwork.RestackBlocked(t)
+	mt := t
+	if !restackBlocked {
+		// restack.Move blocks a failed move as a restack block, recording the task's status,
+		// which must be verified or published; the plain block below replaces it.
+		mt.Status = store.TaskVerified
+	}
+	o := restack.Options{
+		Pipeline: rv.Pipeline, Store: s, Cfg: cfg, Origin: store.OriginResolve, Verify: true,
+		Claims: &claimwork.Worker{Store: s, Out: rv.Out, Cfg: cfg, Paths: paths, Host: rv.Pipeline.Host,
+			MaxParallelGates: cfg.MaxParallelGates, Who: rv.Who, Verb: "rebased"},
+		Gate: func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error) {
+			po := publish.Options{Store: s, Cfg: cfg, Paths: paths, Host: rv.Pipeline.Host, TaskID: t.ID, Out: rv.Out,
+				MaxParallelGates: cfg.MaxParallelGates}
+			return publish.GateAtHead(ctx, po, t, br, "rebase")
+		},
+	}
+	res, err := restack.Move(ctx, o, mt, br, restack.Target{Onto: mr.Onto, OntoSHA: mr.OntoSHA, Landed: landed})
+	if err != nil {
+		return mr, err
+	}
+	if res.Blocked {
+		if !restackBlocked {
+			now, err := s.GetTask(ctx, id)
+			if err != nil {
+				return mr, err
+			}
+			if now.RestackBlockedFrom != "" {
+				if err := s.SetTaskStatus(ctx, id, store.TaskBlocked, "", res.Reason); err != nil {
+					return mr, fmt.Errorf("block %s (%s): %w", id, res.Reason, err)
+				}
+			}
+		}
+		return mr, &moveBlockedError{Task: id, Reason: res.Reason}
+	}
+	if res.UpToDate {
+		mr.UpToDate, mr.NewStart, mr.NewHead = true, mr.OldStart, mr.OldHead
+		return mr, nil
+	}
+	mr.NewStart, mr.NewHead, mr.Resolved = res.New.StartSHA, res.New.HeadSHA, res.Agent
+	goalID, _ := store.SplitTaskID(id)
+	if _, err := s.AppendEvent(ctx, "task-rebased", goalID, id, map[string]any{"old_start": mr.OldStart, "new_start": mr.NewStart}); err != nil {
 		return mr, err
 	}
 	return mr, nil
@@ -385,7 +499,7 @@ func restackTask(ctx context.Context, s *store.Store, cfg config.Config, paths p
 
 	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, fr.StartSHA, fr.Head
 	if err := s.SaveBranch(ctx, br); err != nil {
-		return mr, fmt.Errorf("the branch was restacked to %s but recording it failed: %w; reset %s to %s by hand, or record the new head", short(fr.Head), err, br.Name, short(head))
+		return mr, fmt.Errorf("the branch was restacked to %s but recording it failed: %w; run `git reset --hard %s` in %s, or record the new head", short(fr.Head), err, head, br.Worktree)
 	}
 	mr.NewStart, mr.NewHead, mr.Merged = fr.StartSHA, fr.Head, fr.Merged
 	goalID, _ := store.SplitTaskID(id)
@@ -415,25 +529,32 @@ func checkMoveWorktree(ctx context.Context, br store.Branch) error {
 // back the status it had (verified or published), as a sync does after a restack: the gate
 // re-runs and a published task is re-published. The caller holds the task's claim.
 func restoreAfterRebase(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, onto string) int {
-	h, err := selectGateHost(env, paths, cfg)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill task rebase: %s was rebased but its status %s could not be restored: %v; fix the host config ([host] in the project config), then run `mill task rebase %s` again\n", t.ID, t.RestackBlockedFrom, err, t.ID)
-		return ExitError
-	}
-	res, err := syncer.Restore(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: env.Stdout, Home: env.Home}, t.ID, onto)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill task rebase: %s was rebased but restoring its status %s failed: %v; run `mill task rebase %s` again\n", t.ID, t.RestackBlockedFrom, err, t.ID)
-		return ExitError
-	}
-	if len(res.Blocked) > 0 {
-		fmt.Fprintf(env.Stderr, "mill task rebase: %s was rebased but is blocked again: %s\n", t.ID, res.Blocked[0].Reason)
-		return ExitError
-	}
-	now, err := s.GetTask(ctx, t.ID)
+	status, err := restoreRestackBlocked(ctx, env, s, cfg, paths, t, onto)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill task rebase: %v\n", err)
 		return ExitError
 	}
-	fmt.Fprintf(env.Stdout, "%s is %s again; it was blocked only because a restack conflicted.\n", t.ID, now.Status)
+	fmt.Fprintf(env.Stdout, "%s is %s again; it was blocked only because a restack conflicted.\n", t.ID, status)
 	return ExitOK
+}
+
+// restoreRestackBlocked is restoreAfterRebase without the output: it returns the task's
+// status after the restore, or an error saying what failed and what to do next.
+func restoreRestackBlocked(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, onto string) (string, error) {
+	h, err := selectGateHost(env, paths, cfg)
+	if err != nil {
+		return "", fmt.Errorf("%s was rebased but its status %s could not be restored: %v; fix the host config ([host] in the project config), then run `mill task rebase %s` again", t.ID, t.RestackBlockedFrom, err, t.ID)
+	}
+	res, err := syncer.Restore(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: env.Stdout, Home: env.Home}, t.ID, onto)
+	if err != nil {
+		return "", fmt.Errorf("%s was rebased but restoring its status %s failed: %v; run `mill task rebase %s` again", t.ID, t.RestackBlockedFrom, err, t.ID)
+	}
+	if len(res.Blocked) > 0 {
+		return "", fmt.Errorf("%s was rebased but is blocked again: %s", t.ID, res.Blocked[0].Reason)
+	}
+	now, err := s.GetTask(ctx, t.ID)
+	if err != nil {
+		return "", err
+	}
+	return now.Status, nil
 }
