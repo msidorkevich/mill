@@ -883,10 +883,13 @@ func currentFirst(tasks []listedTask) ([]listedTask, int) {
 // nextImplementerModel is the model, and why, that t's next implementer attempt would run on:
 // the config's base model for t (Config.TaskModel), escalated one tier (Config.Escalate) for
 // every earlier implementer or fixer attempt with findings recorded, as the pipeline picks it.
-// An implementer on opencode always runs on its configured opencode model.
+// An implementer on opencode or codex always runs on its configured model of that runner.
 func nextImplementerModel(cfg config.Config, t store.Task, attempts []store.Attempt, evs []store.Event) (model, why string, err error) {
-	if role := string(runner.RoleImplementer); cfg.Runner.KindFor(role) == "opencode" {
+	switch role := string(runner.RoleImplementer); cfg.Runner.KindFor(role) {
+	case "opencode":
 		return cfg.Runner.Opencode.Models[role], "opencode model for " + role, nil
+	case "codex":
+		return cfg.Runner.Codex.Models[role], "codex model for " + role, nil
 	}
 	base, baseWhy := cfg.TaskModel(t.Size, t.Complexity, t.Model)
 	if base == "" {
