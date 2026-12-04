@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
@@ -79,7 +80,7 @@ func addTaskSnap(t *testing.T, s *Store, goalID string) addTaskSnapshot {
 func addTaskRefused(t *testing.T, s *Store, goalID string, spec taskspec.Spec, want ...string) error {
 	t.Helper()
 	before := addTaskSnap(t, s, goalID)
-	_, err := s.AddGoalTask(context.Background(), goalID, spec, "make check")
+	_, err := s.AddGoalTask(context.Background(), goalID, spec, "make check", plan.Toolchain{})
 	if err == nil {
 		t.Fatal("add succeeded, want an error")
 	}
@@ -124,7 +125,7 @@ func TestAddGoalTaskToApprovedGoal(t *testing.T) {
 	c := addTaskSpec("c")
 	c.DependsOn = []string{"a", "b"}
 	c.Size = ""
-	got, err := s.AddGoalTask(ctx, g, c, "make check")
+	got, err := s.AddGoalTask(ctx, g, c, "make check", plan.Toolchain{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestAddGoalTaskBeyondTwelveTasks(t *testing.T) {
 	s := newStore(t)
 	g := addTaskGoal(t, s, GoalApproved)
 	for i := 0; i < 12; i++ {
-		if _, err := s.AddGoalTask(ctx, g, addTaskSpec("t"+string(rune('a'+i))), ""); err != nil {
+		if _, err := s.AddGoalTask(ctx, g, addTaskSpec("t"+string(rune('a'+i))), "", plan.Toolchain{}); err != nil {
 			t.Fatalf("add %d: %v", i, err)
 		}
 	}
@@ -195,7 +196,7 @@ func TestAddGoalTaskReopensDoneGoal(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := addTaskGoalStatusEvents(t, s, g)
-	if _, err := s.AddGoalTask(ctx, g, addTaskSpec("c"), ""); err != nil {
+	if _, err := s.AddGoalTask(ctx, g, addTaskSpec("c"), "", plan.Toolchain{}); err != nil {
 		t.Fatal(err)
 	}
 	goal, err := s.GetGoal(ctx, g)
@@ -217,7 +218,7 @@ func TestAddGoalTaskKeepsRunningAndBlockedGoalStatus(t *testing.T) {
 		s := newStore(t)
 		g := addTaskGoal(t, s, st)
 		before := addTaskGoalStatusEvents(t, s, g)
-		if _, err := s.AddGoalTask(ctx, g, addTaskSpec("c"), ""); err != nil {
+		if _, err := s.AddGoalTask(ctx, g, addTaskSpec("c"), "", plan.Toolchain{}); err != nil {
 			t.Fatalf("%s: %v", st, err)
 		}
 		goal, err := s.GetGoal(ctx, g)
@@ -251,7 +252,7 @@ func TestAddGoalTaskRefusesDraftAndLandedGoals(t *testing.T) {
 func TestAddGoalTaskRefusesUnknownGoal(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
-	_, err := s.AddGoalTask(context.Background(), "g9", addTaskSpec("c"), "")
+	_, err := s.AddGoalTask(context.Background(), "g9", addTaskSpec("c"), "", plan.Toolchain{})
 	if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "g9") {
 		t.Fatalf("err = %v, want not found naming g9", err)
 	}
@@ -320,7 +321,7 @@ func TestAddGoalTaskAllowsLandedDependency(t *testing.T) {
 	addTaskSetStatus(t, s, "g1/a", TaskLanded)
 	c := addTaskSpec("c")
 	c.DependsOn = []string{"a"}
-	got, err := s.AddGoalTask(ctx, g, c, "")
+	got, err := s.AddGoalTask(ctx, g, c, "", plan.Toolchain{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +361,7 @@ func TestAddGoalTaskWarnsAboutOverlapWithUnfinishedTasksOnly(t *testing.T) {
 
 	c := addTaskSpec("c")
 	c.Owns = []string{"b.go"}
-	got, err := s.AddGoalTask(ctx, g, c, "make check")
+	got, err := s.AddGoalTask(ctx, g, c, "make check", plan.Toolchain{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +372,7 @@ func TestAddGoalTaskWarnsAboutOverlapWithUnfinishedTasksOnly(t *testing.T) {
 	addTaskSetStatus(t, s, "g1/b", TaskVerified)
 	d := addTaskSpec("d")
 	d.Owns = []string{"b.go"}
-	got, err = s.AddGoalTask(ctx, g, d, "make check")
+	got, err = s.AddGoalTask(ctx, g, d, "make check", plan.Toolchain{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,12 +391,12 @@ func TestAddGoalTaskOmitsWarningsAboutOtherTasks(t *testing.T) {
 	// c overlaps the pending b, so the plan now has an unfinished pair that warns.
 	c := addTaskSpec("c")
 	c.Owns = []string{"b.go"}
-	if _, err := s.AddGoalTask(ctx, g, c, "make check"); err != nil {
+	if _, err := s.AddGoalTask(ctx, g, c, "make check", plan.Toolchain{}); err != nil {
 		t.Fatal(err)
 	}
 
 	e := addTaskSpec("e")
-	got, err := s.AddGoalTask(ctx, g, e, "make check")
+	got, err := s.AddGoalTask(ctx, g, e, "make check", plan.Toolchain{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,17 +416,39 @@ func TestAddGoalTaskIgnoresIDThatIsOnlyAPathSegmentOfAWarning(t *testing.T) {
 	x.Owns = []string{"internal/store/**"}
 	y.Owns = []string{"internal/store/**"}
 	for _, sp := range []taskspec.Spec{x, y} {
-		if _, err := s.AddGoalTask(ctx, g, sp, "make check"); err != nil {
+		if _, err := s.AddGoalTask(ctx, g, sp, "make check", plan.Toolchain{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// "store" is a path segment of the x/y warning but not a task that warning names.
-	got, err := s.AddGoalTask(ctx, g, addTaskSpec("store"), "make check")
+	got, err := s.AddGoalTask(ctx, g, addTaskSpec("store"), "make check", plan.Toolchain{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Warnings) != 0 {
 		t.Fatalf("warnings = %v, want none: the x/y overlap does not involve task store", got.Warnings)
+	}
+}
+
+func TestAddGoalTaskWarnsAboutBroadCheckWhenGateCoversIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	g := addTaskGoal(t, s, GoalRunning)
+
+	tc := plan.Toolchain{
+		Covering:    []config.CheckRule{{Pattern: `^make check`}},
+		Broad:       []config.CheckRule{{Pattern: `^go test \./\.\.\.`}},
+		NarrowCheck: "go test -run X ./x/",
+	}
+	c := addTaskSpec("c")
+	c.Checks = []string{"go test ./..."}
+	got, err := s.AddGoalTask(ctx, g, c, "make check", tc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], `task "c" check "go test ./..." is a broad test run`) {
+		t.Fatalf("warnings = %v, want one broad-check warning for c", got.Warnings)
 	}
 }

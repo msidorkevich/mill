@@ -89,7 +89,7 @@ func TestRunningSchedulerStartsAddedTaskWithoutRestart(t *testing.T) {
 	addedTaskAwait(t, "a and b to run", func() bool {
 		return addedTaskIs(t, s, a, store.TaskRunning)() && addedTaskIs(t, s, b, store.TaskVerified)()
 	})
-	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c"), ""); err != nil {
+	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c"), "", plan.Toolchain{}); err != nil {
 		t.Fatal(err)
 	}
 	addedTaskAwait(t, "c to verify while a is held", addedTaskIs(t, s, c, store.TaskVerified))
@@ -124,7 +124,7 @@ func TestDoneGoalRunsAddedTaskAndEndsDone(t *testing.T) {
 	if err := sch.checkGoal(ctx, g); err == nil {
 		t.Fatal("checkGoal accepted a done goal with nothing to run")
 	}
-	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c"), ""); err != nil {
+	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c"), "", plan.Toolchain{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := sch.checkGoal(ctx, g); err != nil {
@@ -150,7 +150,7 @@ func TestAddedTaskWaitsForRunningDependency(t *testing.T) {
 	f := newFake(s, a)
 	ch := runAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
 	addedTaskAwait(t, "a to run", addedTaskIs(t, s, a, store.TaskRunning))
-	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c", "a"), ""); err != nil {
+	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c", "a"), "", plan.Toolchain{}); err != nil {
 		t.Fatal(err)
 	}
 	// c must not start before a ends; the event order below proves it.

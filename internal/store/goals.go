@@ -314,8 +314,8 @@ var ownsWarningRe = regexp.MustCompile(`^tasks "([^"]*)" and "([^"]*)" own overl
 // AddGoalTask adds spec as a new pending task of an approved, running, done or blocked goal, in
 // one transaction: it validates the extended plan, inserts the task, its dependencies and
 // events, stores the extended plan and puts a done goal back to approved. checkCmd is the
-// project's check command, used only for warnings.
-func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Spec, checkCmd string) (AddedTask, error) {
+// project's check command and tc its toolchain rules, both used only for warnings.
+func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Spec, checkCmd string, tc plan.Toolchain) (AddedTask, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return AddedTask{}, err
@@ -424,7 +424,7 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 		return ok && (Done(st) || st == TaskDropped)
 	}
 	var warnings []string
-	for _, w := range p.WarningsFor(checkCmd) {
+	for _, w := range p.WarningsFor(checkCmd, tc) {
 		if !mentionsID(w, spec.ID) {
 			continue
 		}
