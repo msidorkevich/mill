@@ -62,6 +62,34 @@ table or column that older versions ignore) or not, and the database records the
 non-additive one. An older mill opens a newer database when its own schema reaches that
 migration; otherwise it refuses with `upgrade mill`.
 
+**Backups.** Backups of `.mill/mill.db` are written to `.mill/backups/`, by two commands:
+
+- **Before a migration**, when a command opens a database whose schema is older than this mill's,
+  mill copies the database to `.mill/backups/mill-v<old>-to-v<new>-<ts>.db` (`<ts>` is the UTC
+  time, for example `20260104T120000Z`) and then migrates. It prints one line on stderr,
+  `Backed up <database> to <copy> before migrating v<old> to v<new>`. A failed backup stops the
+  migration: nothing is migrated, the database stays at its old version, and the command fails
+  with the cause. Fix the backups directory or free disk space, then run the command again.
+- **`mill backup`** copies the database to `.mill/backups/mill-manual-<ts>.db` and prints the
+  copy's path on stdout.
+
+Mill keeps the newest 5 `mill-*.db` backups in `.mill/backups`, both kinds together, by the
+timestamp in their names. Each new backup removes the older ones. Files in that directory whose
+names carry no timestamp are left alone.
+
+**Restore a backup.** Stop every mill process first (`mill run`, `mill keep`, `mill watch`,
+`mill sync` and any other), so none has the database open. Then copy the backup over the database
+and remove the WAL files left beside it:
+
+```sh
+cp .mill/backups/<backup>.db .mill/mill.db
+rm -f .mill/mill.db-wal .mill/mill.db-shm
+```
+
+A backup holds the database as it was when it was taken, so tasks and events recorded after that
+are gone. A restored database that is older than this mill is migrated again when it is opened,
+and that migration takes its own backup first.
+
 Set `check_cmd` in `.mill/config.toml` (your project's gate, e.g. `make check`), then write a
 task file outside the checkout:
 
@@ -353,7 +381,8 @@ mill review show g1/a           # spec, acceptance, last verdict and gate, attem
 mill review changes g1/a -m "text"   # operator comments (blank line = one finding) for the next attempt; task goes pending (or --file)
 mill review reject g1/a -m "why"     # block the task; its non-landed descendants go on hold
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
-mill review approve --goal g1 [--no-combined]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note
+mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
+mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
@@ -362,8 +391,8 @@ mill stats goals                # implementer, verifier and keeper cost per goal
 mill backup                     # copy .mill/mill.db to .mill/backups/mill-manual-<ts>.db and print its path (keeps the newest 5)
 ```
 
-A command that has to migrate the database first copies it to `.mill/backups/mill-v<old>-to-v<new>-<ts>.db`
-and prints one `Backed up ...` line on stderr naming the copy.
+A command that has to migrate the database first backs it up; see **Backups** under Use for the
+copy's name, retention and how to restore it.
 
 **Discarding a draft.** `mill plan discard <goal>` deletes a draft goal you no longer want. It
 accepts only a draft goal with no tasks; it prints `discarded draft goal <goal>`. A goal that has
@@ -1310,6 +1339,38 @@ publish (the same check as `mill keep`, see below). Pairs that clash are held ba
 published: mill names each pair and its failed commands, and the rest are published. `--no-combined`
 skips the check and publishes as before.
 
+**CI probe before publishing (`--ci-probe`).** `mill review approve --goal g1 --ci-probe` checks
+CI on the goal's tasks merged together before anything is published. It needs `--goal` and a
+status hook (`status` set, see [CI status](#ci-status)); without one it refuses and publishes
+nothing. It then:
+
+1. fetches the remote, merges the goal's ready tasks (the verified or published ones that
+   `--goal` would approve, dependencies first) onto the base branch in one commit, and pushes that
+   commit to the probe branch `review/g1/ci-probe`;
+2. prints `CI probe: pushed review/g1/ci-probe (...)  waiting for CI (at most 30m0s)` and asks the
+   status hook for the probe branch every 30 seconds;
+3. on `success`, prints `CI probe green` and approves the goal as it would without the flag (the
+   combined check, then publishing);
+4. on `failure`, prints `CI probe red`, the review URL and the failing checks, and exits 1; or
+5. when CI is still `pending` or `none` at the deadline, prints `CI probe timed out` and exits 1.
+
+In cases 4 and 5 nothing is published. Fix the failing checks and run the command again. In every
+case mill deletes `review/g1/ci-probe` from the remote, but only while it still points at the
+probed commit. If the delete fails, mill says so and prints the `git push ... --delete` command to
+run by hand.
+
+The deadline is the `ci_probe_timeout` key in `.mill/config.toml`, a duration such as `"45m"` or
+`"1h"` that must be above 0. The default is `"30m"`.
+
+```toml
+ci_probe_timeout = "30m"   # how long --ci-probe waits for CI on review/<goal>/ci-probe
+```
+
+Two things must be set up on your side. The forge's CI must run on pushes to `review/*/ci-probe`:
+mill's own `.github/workflows/check.yml` does, and a probe branch that CI never runs ends in
+timeout. The status hook must report CI for the probe branch; it receives the `ci_probe` input
+described under [Publish hooks](#publish-hooks).
+
 With `--goal`, a task that is already published with no new changes is not an error: mill prints
 `<id>: already published at <sha8>; skipped`, approves the rest, and exits 0. A published task
 with new changes is re-published as usual. Naming an unchanged published task by id still fails.
@@ -1317,6 +1378,43 @@ with new changes is re-published as usual. Naming an unchanged published task by
 The recommended loop for a stack: `mill review approve --goal g1` publishes what it can and
 queues the rest, then `mill keep --watch` publishes each queued child as soon as you merge its
 parent on the forge.
+
+**Merge order: `mill review waves`.** It lists the open review branches (published, not yet
+landed) in merge rounds, with each PR and the branch it merges into:
+
+```
+Round 1 (merge now, any order):
+  g1/a  https://example.test/pr/1  into main
+  g1/c  https://example.test/pr/3  into main
+Round 2 (after round 1; GitHub retargets to main):
+  g1/b  https://example.test/pr/2  into review/g1/a  after g1/a (https://example.test/pr/1)
+Queued approvals:
+  g1/d: publishes after g1/b land
+```
+
+- **Round 1** holds the tasks that do not wait for another open review branch. They can be merged
+  now, in any order.
+- **A later round** holds a stacked task that waits for an open parent. Its round is one more than
+  the highest round of its unlanded parents, so it comes after them. Merge it after the earlier
+  rounds: once its parent's PR has merged, GitHub retargets the child PR to the base branch (see
+  [Publish hooks](#publish-hooks)). A child is listed `into` its parent's review branch until then.
+- The rounds are computed over every goal. `--goal g1` only limits what is listed, and a round
+  with nothing left to list is dropped, keeping the numbers of the rest.
+- **Queued approvals** are approved tasks that wait for parents to land. They publish by themselves
+  on a later `mill keep` pass, once those parents have landed (see **The approval queue** above).
+- With nothing open, `mill review waves` prints `No open review branches.`
+
+`mill review waves --json` prints one `mill/review-waves@1` document. `goal` is present only with
+`--goal`. `rounds` lists `{round, tasks}`, and each task has `task_id`, `goal_id`, `pr_url` (empty
+when no hook reported a URL), `review_branch`, `target_branch` and `wait_for` (its parents that
+have not landed). `queued` lists `{task_id, goal_id, after}`, where `after` are the parents still
+to land. Empty lists are `[]`.
+
+After `mill review approve` or `mill keep` publishes a stacked PR (one that targets another task's
+review branch), the text output ends with a hint, for example
+``Stacked PRs published: see `mill review waves --goal g1` for the merge order.`` When the run
+published for more than one goal, the hint reads ``see `mill review waves` for the merge order.``
+Nothing is printed when no stacked PR was published, and `mill keep --json` never prints it.
 
 **What a published branch contains.** `review/g1/a` on the remote is one squashed commit with
 the task's whole change, not its attempt history. The message holds a description (title,
@@ -1413,6 +1511,14 @@ after the assignments, so the check runs the same program the hook runs.
 | `gate` | `{"passed", "sha"}`: the task's latest gate result and the commit it ran at |
 | `cost_usd` | what the task has cost so far |
 | `skipped_tests` | the test skips the task added: a list of `{"file", "line", "reason"}`, plus `"test"` (the test's name) when [test reports](#test-reports) named it (an empty list when none) |
+| `ci_probe` | `true` on a `status` event for a CI probe branch, otherwise `false`. Then `task_id` is empty, `goal_id` is the goal and `review_branch` is `review/<goal>/ci-probe` |
+
+**The status event for a CI probe.** `mill review approve --goal g1 --ci-probe` runs the status
+hook with `ci_probe` set to `true` for the probe branch `review/g1/ci-probe`, which holds the goal's
+tasks merged together (see [Reviewing](#reviewing-publishing-and-syncing)). There is no task and no
+pull request for it, so the hook must not look up or create a PR. It reports the checks of
+`head_sha` and prints its `mill/status@1` object as for any status run. `ci_probe_timeout` bounds
+how long mill waits for that state.
 
 **When a hook fails.** A hook that exits non-zero or times out is reported on stderr, naming the
 event, the task, the failure and the last lines of its output, then the re-run command: for
@@ -1681,6 +1787,7 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/sync@1` | `mill sync --json` |
 | `mill/review-list@1` | `mill review --json` |
 | `mill/review@1` | `mill review show <task> --json` |
+| `mill/review-waves@1` | `mill review waves --json` |
 | `mill/doctor@1` | `mill doctor --json` |
 | `mill/stats-models@1` | `mill stats models --json` |
 | `mill/stats-goals@1` | `mill stats goals --json` |
@@ -1784,9 +1891,17 @@ Flags:
 **mill only ever pushes `review/*` branches.** It never pushes to `main` or any other branch;
 merging stays with you and your forge.
 
-**Lock files.** Concurrent `mill keep` and `mill run` in one repository do not step on each other
-through two lock files:
+**Lock files.** Concurrent `mill keep`, `mill sync` and `mill run` in one repository do not step on
+each other through three lock files:
 
+- `<git common dir>/mill-git.lock` (for example `.git/mill-git.lock`) serializes `git fetch`, `git
+  push` and the delete of a review branch across mill processes, so two of them do not clash with
+  `cannot lock ref`. It is held only around each fetch or push, not for the whole command. A
+  process that finds it held waits for it, up to 10 minutes. If it is still held then, the command
+  fails with `git lock <path> still held after 10m0s: another mill process may be stuck in git
+  fetch/push; stop it and retry`. Ctrl-C during the wait ends the command with `wait for git lock
+  ...`. Stop the stuck mill process, or wait for the one holding the lock, then run the command
+  again.
 - `<git common dir>/mill-worktrees.lock` (for example `.git/mill-worktrees.lock`) serializes
   `git worktree add`, `remove` and `prune` for the whole repository, one at a time.
 - `.git/worktrees/<name>/mill-worktree.lock` holds one task worktree exclusively while mill
