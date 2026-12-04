@@ -206,6 +206,7 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrat
 			Env: p.env(nil), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
 			Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
+			TestReports: p.Cfg.TestReports,
 		},
 		Now:       p.now,
 		Leftovers: mergeLeftovers{p: p, taskID: t.ID},
