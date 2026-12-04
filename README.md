@@ -300,6 +300,7 @@ mill plan discard g1            # delete a draft goal you no longer want (only a
 mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json)
 mill goal show g1               # tasks in plan order with status, dependencies, attempts, spend (--json)
 mill goal graph g1              # the task graph as lanes, dependencies above dependents (--mermaid for a Mermaid flowchart)
+mill goal add-task g1 --file task.json   # add a task (depends_on may name the goal's tasks) to an approved, running, blocked or done goal; a done goal is approved again
 mill run                        # one scheduler: run every approved goal and queued single task
 mill run g1                     # same scheduler, only goal g1's tasks, in dependency order
 mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tasks go back to pending

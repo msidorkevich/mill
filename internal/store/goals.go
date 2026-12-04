@@ -424,7 +424,7 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 		return ok && (Done(st) || st == TaskDropped)
 	}
 	var warnings []string
-	for _, w := range p.WarningsFor(checkCmd) {
+	for _, w := range p.WarningsFor(checkCmd, plan.Toolchain{}) {
 		if !mentionsID(w, spec.ID) {
 			continue
 		}
