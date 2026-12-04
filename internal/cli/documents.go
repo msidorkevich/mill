@@ -27,6 +27,7 @@ const (
 	schemaStatsModels = "mill/stats-models@1"
 	schemaStatsGoals  = "mill/stats-goals@1"
 	schemaKeep        = "mill/keep@1"
+	schemaReviewWaves = "mill/review-waves@1"
 )
 
 // jsonDocument pairs a --json document type with its schema.
@@ -50,6 +51,7 @@ func jsonDocuments() []jsonDocument {
 		{schemaStatsModels, statsModelsDoc{}},
 		{schemaStatsGoals, statsGoalsDoc{}},
 		{schemaKeep, keepDoc{}},
+		{schemaReviewWaves, reviewWavesDoc{}},
 	}
 }
 

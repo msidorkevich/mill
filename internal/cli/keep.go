@@ -142,6 +142,22 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 		return encodeJSON(env, "mill keep", keepDoc{Schema: schemaKeep, Keeper: kres, Combined: &cres}), busy
 	}
 	printKeep(env.Stdout, kres, cres)
+	if kres != nil {
+		var published []string
+		for _, p := range append(append([]syncer.Republished{}, kres.Sync.Republished...), kres.Republished...) {
+			published = append(published, p.TaskID)
+		}
+		for _, p := range kres.Queue.Published {
+			published = append(published, p.TaskID)
+		}
+		hint, err := stackedPRHint(ctx, s, cfg.BaseBranch, published)
+		if err != nil {
+			return fail(err)
+		}
+		if hint != "" {
+			fmt.Fprintln(env.Stdout, hint)
+		}
+	}
 	return ExitOK, busy
 }
 
