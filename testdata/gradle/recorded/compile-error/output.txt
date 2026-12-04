@@ -1,0 +1,33 @@
+> Task :lib:compileJava
+> Task :lib:processResources NO-SOURCE
+> Task :lib:classes
+> Task :lib:jar
+
+> Task :app:compileJava FAILED
+/work/demo/app/src/main/java/demo/app/App.java:6: error: cannot find symbol
+    public static String greet(String name) { return "hello " + nam + " " + Calc.add(1, 1); }
+                                                                ^
+  symbol:   variable nam
+  location: class App
+1 error
+
+[Incubating] Problems report is available at: file:///work/demo/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':app:compileJava' (registered by plugin class 'org.gradle.api.plugins.JavaBasePlugin').
+> Compilation failed; see the compiler output below.
+  /work/demo/app/src/main/java/demo/app/App.java:6: error: cannot find symbol
+      public static String greet(String name) { return "hello " + nam + " " + Calc.add(1, 1); }
+                                                                  ^
+    symbol:   variable nam
+    location: class App
+  1 error
+
+* Try:
+> Check your code and dependencies to fix the compilation error(s)
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+
+BUILD FAILED in 3s
+3 actionable tasks: 3 executed

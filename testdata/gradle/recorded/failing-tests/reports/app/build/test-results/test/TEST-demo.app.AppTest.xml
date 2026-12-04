@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="demo.app.AppTest" tests="2" skipped="0" failures="1" errors="0" timestamp="2026-12-04T07:48:03.144Z" hostname="build-host" time="0.39">
+  <properties/>
+  <testcase name="greetsByName()" classname="demo.app.AppTest" time="0.158"/>
+  <testcase name="failsWithError()" classname="demo.app.AppTest" time="0.015">
+    <failure message="java.lang.IllegalStateException: boom" type="java.lang.IllegalStateException">java.lang.IllegalStateException: boom
+	at demo.app.AppTest.failsWithError(AppTest.java:8)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:565)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1604)
+</failure>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
