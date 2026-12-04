@@ -20,7 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path>) | reject <id> -m <reason> | approve (<id>... | --goal <g> [--no-combined]) | waves [--goal <g>] [--json]"
+const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path>) | reject <id> -m <reason> | approve (<id>... | --goal <g> [--no-combined] [--ci-probe]) | waves [--goal <g>] [--json]"
 
 func runReview(ctx context.Context, env Env, args []string) int {
 	if len(args) > 0 {
@@ -547,12 +547,13 @@ func runReviewReject(ctx context.Context, env Env, args []string) int {
 	return ExitOK
 }
 
-const approveUsage = "mill review approve (<id>... | --goal <g> [--no-combined])"
+const approveUsage = "mill review approve (<id>... | --goal <g> [--no-combined] [--ci-probe])"
 
 func runReviewApprove(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "review approve")
 	goalID := fs.String("goal", "", "approve every verified or published task of this goal, dependencies first")
 	noCombined := fs.Bool("no-combined", false, "skip the combined check of the verified branches before publishing")
+	ciProbeFlag := fs.Bool("ci-probe", false, "with --goal: push the goal's ready tasks merged together to review/<g>/ci-probe and publish only when CI there is green")
 	var ids []string
 	for len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		ids, args = append(ids, args[0]), args[1:]
@@ -566,6 +567,10 @@ func runReviewApprove(ctx context.Context, env Env, args []string) int {
 	ids = append(ids, fs.Args()...)
 	if (*goalID == "") == (len(ids) == 0) {
 		fmt.Fprintln(env.Stderr, "mill review approve: give one or more task ids or --goal <g>, not both\nUsage: "+approveUsage)
+		return ExitUsage
+	}
+	if *ciProbeFlag && *goalID == "" {
+		fmt.Fprintln(env.Stderr, "mill review approve: --ci-probe needs --goal <g>\nUsage: "+approveUsage)
 		return ExitUsage
 	}
 	fail := func(err error) int {
@@ -584,6 +589,13 @@ func runReviewApprove(ctx context.Context, env Env, args []string) int {
 		}
 		if len(ids) == 0 {
 			return fail(fmt.Errorf("goal %s has no verified or published task to approve; see `mill review`", *goalID))
+		}
+	}
+	if *ciProbeFlag {
+		if err := ciProbe(ctx, env, paths, cfg, s, *goalID); errors.Is(err, errCIProbeNotGreen) {
+			return ExitError
+		} else if err != nil {
+			return fail(err)
 		}
 	}
 	code := ExitOK
