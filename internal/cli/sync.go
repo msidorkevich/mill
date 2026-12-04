@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
@@ -32,11 +33,21 @@ func runSync(ctx context.Context, env Env, args []string) int {
 
 	// With --json, stdout holds only the document; progress goes nowhere.
 	// No run lock: the syncer claims each task it changes and skips busy ones.
-	var out io.Writer = env.Stdout
-	if *asJSON {
-		out = nil
+	// The sync and its pipeline write progress from several goroutines.
+	var out io.Writer
+	pout := &lockedWriter{w: io.Discard}
+	if !*asJSON {
+		pout.w = env.Stdout
+		out = pout
 	}
-	res, err := syncer.Sync(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: out, Stderr: env.Stderr, Home: env.Home, MaxParallelGates: cfg.MaxParallelGates})
+	// The pipeline runs the resolver on a restack conflict, as `mill keep` does.
+	p, err := newPipeline(env, "sync", paths, cfg, "", s, pout)
+	if err != nil {
+		return fail(err)
+	}
+	p.MaxParallelGates = cfg.MaxParallelGates
+	res, err := syncer.Sync(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: out, Stderr: env.Stderr, Home: env.Home, MaxParallelGates: cfg.MaxParallelGates,
+		Pipeline: p, ResolveOrigin: store.OriginResolve})
 	if err != nil {
 		return fail(err)
 	}

@@ -195,7 +195,7 @@ func LockWorktree(ctx context.Context, wt, branch string, body func(ctx context.
 // (a task blocked by an earlier restack stays a restack block) and returns ok false.
 func (w *Worker) Preflight(ctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
 	if br.StartSHA == "" && br.BaseSHA == "" {
-		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: no recorded starting point, so its own commits cannot be told apart; rebase it by hand", w.Who))
+		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: no recorded starting point, so its own commits cannot be told apart; run `mill task rebase %s` once its branch is where it should start from", w.Who, t.ID))
 	}
 	if !gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
 		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: worktree %s is not a checkout of %s, so it cannot be %s onto %s; restore it", w.Who, br.Worktree, br.Name, w.Verb, onto))

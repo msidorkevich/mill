@@ -27,9 +27,11 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -74,6 +76,12 @@ type Options struct {
 	// GateSlotPoll is how often a gate waiting for a slot checks again; zero means
 	// publish.DefaultGateSlotPoll.
 	GateSlotPoll time.Duration
+	// Pipeline runs the resolver and the verifier when a restack onto a single parent or the
+	// base branch stops on a conflict (restack.Move); nil blocks the task on a conflict.
+	Pipeline *pipeline.Pipeline
+	// ResolveOrigin is recorded on the attempts the resolver and the verifier make; ""
+	// means store.OriginResolve.
+	ResolveOrigin string
 }
 
 // Busy is a task the sync would have changed but left alone because it is being worked on.
@@ -1089,8 +1097,8 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 	}
 	var ce *fanin.ConflictError
 	if errors.As(err, &ce) {
-		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking fan-in task onto %s (%s) conflicts at %s in %s; the branch is unchanged. Every sync retries the restack; or restack it by hand in %s, then run `mill task rebase %s`",
-			tg.Onto, claimwork.Short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), br.Worktree, t.ID))
+		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking fan-in task onto %s (%s) conflicts at %s in %s; the branch is unchanged. %s",
+			tg.Onto, claimwork.Short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), conflictAdvice))
 	}
 	if err != nil {
 		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, err)
@@ -1109,6 +1117,9 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, landed bool) error {
 	if err := s.w.Activity(ctx, t.ID, "restack"); err != nil {
 		return err
+	}
+	if s.Pipeline != nil {
+		return s.move(ctx, t, br, onto, ontoSHA, landed)
 	}
 	oldStart := br.StartSHA
 	if oldStart == "" {
@@ -1132,8 +1143,8 @@ func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 	}
 	var ce *gitx.RebaseConflictError
 	if errors.As(err, &ce) {
-		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) conflicts in %s; the branch is unchanged. Every sync retries the restack; or rebase it by hand in %s, then run `mill task rebase %s`",
-			onto, claimwork.Short(ontoSHA), strings.Join(ce.Files, ", "), br.Worktree, t.ID))
+		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) conflicts in %s; the branch is unchanged. %s",
+			onto, claimwork.Short(ontoSHA), strings.Join(ce.Files, ", "), conflictAdvice))
 	}
 	if err != nil {
 		return fmt.Errorf("restack %s onto %s: %w", t.ID, onto, err)
@@ -1145,6 +1156,72 @@ func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 	}
 	br.BaseSHA, br.StartSHA, br.HeadSHA = ontoSHA, ontoSHA, newHead
 	return s.finish(ctx, t, old, br, onto, oldStart)
+}
+
+// conflictAdvice ends the reason a restack conflict blocks a task with when no resolver runs.
+const conflictAdvice = "Run `mill keep` or `mill run --retry-blocked` to resolve it"
+
+// move moves the claimed task t onto ontoSHA with the restack engine, which runs the resolver
+// on a conflict and blocks the task when the move fails. A moved task is settled as finish
+// settles it.
+func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, landed bool) error {
+	origin := s.ResolveOrigin
+	if origin == "" {
+		origin = store.OriginResolve
+	}
+	ro := restack.Options{Pipeline: s.Pipeline, Store: s.Store, Cfg: s.Cfg, Claims: s.w, Origin: origin, Verify: true,
+		Gate: func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error) {
+			return publish.GateAtHead(ctx, s.w.PublishOptions(t.ID), t, br, "sync")
+		}}
+	res, err := restack.Move(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed})
+	if err != nil {
+		return s.moveFailed(ctx, t, br, onto, ontoSHA, err)
+	}
+	if res.Blocked {
+		return nil // the engine blocked the task and said why
+	}
+	if res.UpToDate {
+		// The branch already contains ontoSHA: record it as the task's base.
+		if landed {
+			br.Base = s.Cfg.BaseBranch
+		}
+		br.BaseSHA = ontoSHA
+		if err := s.Store.SaveBranch(ctx, br); err != nil {
+			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, claimwork.Short(ontoSHA), err)
+		}
+		return s.settle(ctx, t, br, onto)
+	}
+	// The engine recorded the branch and the task-restacked event.
+	return s.restacked(ctx, t, res.Old, res.New, onto)
+}
+
+// moveFailed handles a restack.Move of t that returned err (for example, the resolver agent
+// could not run). When the branch is verifiably back at its old head, the task is blocked with
+// err as the reason, so the rest of the sync goes on; otherwise err is returned.
+func (s *syncer) moveFailed(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, err error) error {
+	if ctx.Err() != nil || !s.unchanged(ctx, br) {
+		return err
+	}
+	return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) failed: %v; the branch is unchanged. %s",
+		onto, claimwork.Short(ontoSHA), err, conflictAdvice))
+}
+
+// unchanged reports whether br's worktree is clean on br.Name at br.HeadSHA, with no rebase
+// in progress (a rebase detaches HEAD from the branch).
+func (s *syncer) unchanged(ctx context.Context, br store.Branch) bool {
+	if br.Worktree == "" || br.Name == "" || br.HeadSHA == "" {
+		return false
+	}
+	head, err := gitx.Run(ctx, br.Worktree, "symbolic-ref", "-q", "--short", "HEAD")
+	if err != nil || strings.TrimSpace(head) != br.Name {
+		return false
+	}
+	sha, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
+	if err != nil || sha != br.HeadSHA {
+		return false
+	}
+	dirty, err := gitx.HasChanges(ctx, br.Worktree)
+	return err == nil && !dirty
 }
 
 // finish records a restacked branch (br, formerly old), re-gates and re-publishes it.
@@ -1159,8 +1236,13 @@ func (s *syncer) finish(ctx context.Context, t store.Task, old, br store.Branch,
 		map[string]string{"onto": onto, "onto_sha": ontoSHA, "old_start": oldStart, "new_start": br.StartSHA, "old_head": oldHead, "new_head": newHead}); err != nil {
 		return err
 	}
-	s.res.Restacked = append(s.res.Restacked, Restacked{TaskID: t.ID, Onto: onto, OntoSHA: ontoSHA, OldHead: oldHead, NewHead: newHead})
 	s.w.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, onto, claimwork.Short(ontoSHA), claimwork.Short(oldHead), claimwork.Short(newHead))
+	return s.restacked(ctx, t, old, br, onto)
+}
+
+// restacked reports the recorded restack of t (br, formerly old) and settles it.
+func (s *syncer) restacked(ctx context.Context, t store.Task, old, br store.Branch, onto string) error {
+	s.res.Restacked = append(s.res.Restacked, Restacked{TaskID: t.ID, Onto: onto, OntoSHA: br.BaseSHA, OldHead: old.HeadSHA, NewHead: br.HeadSHA})
 	return s.settle(ctx, t, br, onto)
 }
 
