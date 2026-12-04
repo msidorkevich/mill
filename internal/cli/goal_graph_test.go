@@ -39,10 +39,10 @@ func TestGoalGraphDrawsLanesInDependencyOrder(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("graph: %+v", r)
 	}
-	want := `*   ✓ a  landed
+	want := `*   ✔ a  landed
 |\
-* | ● b  verified  ← a
-| * ▶ c  running   ← a
+* | ◆ b  verified  ← a
+| * ● c  running   ← a
 |/
 *   ○ d  pending   ← b, c
 4 tasks: 1 landed, 1 verified, 1 running, 1 pending
