@@ -142,6 +142,12 @@ var PlanSchema = json.RawMessage(`{
 // Prompt returns the planner's instructions for goal. When problems is not empty, the
 // previous plan was invalid and the prompt asks for a corrected one.
 func Prompt(goal, survey string, problems []string) string {
+	return PromptFor(goal, survey, problems, false)
+}
+
+// PromptFor is Prompt for a project that is (gradle) or is not a Gradle project; a Gradle
+// project's prompt adds guidance on narrow Gradle test checks.
+func PromptFor(goal, survey string, problems []string, gradle bool) string {
 	var b strings.Builder
 	b.WriteString(`You are the planner. Break the goal below into a plan of tasks that coding agents will
 implement one at a time, each on its own branch, each reviewed independently.
@@ -165,7 +171,7 @@ Rules for the plan:
 - Task checks must be narrow: go test with -run patterns, or a single package with -run. The
   gate runs the project's check command on everything, so never repeat it (no "make check",
   no "go test ./...", no whole-package go test without -run) as a task check.
-- Test tasks must use injected millisecond polling intervals (fast polling); never production
+` + gradleRule(gradle) + `- Test tasks must use injected millisecond polling intervals (fast polling); never production
   default intervals or sleeps to wait for state.
 - owns lists the files the task may change, as file globs (e.g. "internal/foo/**", "README.md").
 - depends_on lists only tasks whose code this task needs; leave it empty otherwise.
@@ -213,6 +219,7 @@ type Options struct {
 	Goal           string
 	Root           string // repository root; the planner runs here
 	CheckCmd       string
+	Gradle         bool // the project is a Gradle project: the prompt adds Gradle check guidance
 	Model          string
 	Budget         budget.Limits // per agent call
 	Count          budget.Count
@@ -302,7 +309,7 @@ func Generate(ctx context.Context, o Options) (Result, error) {
 				return res, err
 			}
 		}
-		prompt := Prompt(o.Goal, survey, problems)
+		prompt := PromptFor(o.Goal, survey, problems, o.Gradle)
 		out, usage, err := runOnce(ctx, o, call, prompt, logDir)
 		res.Calls++
 		res.Usage = res.Usage.Add(usage)
@@ -483,4 +490,14 @@ func problemList(err error) []string {
 		return out
 	}
 	return []string{err.Error()}
+}
+
+// gradleRule is the extra narrow-checks guidance for Gradle projects, "" otherwise.
+func gradleRule(gradle bool) string {
+	if !gradle {
+		return ""
+	}
+	return `  For Gradle, run one test class or method: ./gradlew :<module>:test --tests '<pkg.Class>' or
+  '<pkg.Class.method>' (no "()"); never ./gradlew check or a whole ./gradlew test.
+`
 }

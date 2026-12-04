@@ -20,6 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/planner"
 	"github.com/msidorkevich/mill/internal/price"
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -209,9 +210,13 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	}
 
 	model, modelWhy := plannerModel(cfg)
+	gradle, err := project.IsGradle(paths.Root)
+	if err != nil {
+		return fail(err)
+	}
 	fmt.Fprintf(env.Stdout, "Planning (model %s, %s, logs in %s)...\n", model, modelWhy, logDir)
 	res, err := planner.Generate(ctx, planner.Options{
-		Runner: r, Goal: goal, Root: paths.Root, CheckCmd: cfg.CheckCmd,
+		Runner: r, Goal: goal, Root: paths.Root, CheckCmd: cfg.CheckCmd, Gradle: gradle,
 		Model: model, Budget: cfg.AttemptBudget("M"), Count: cfg.Budget.Count,
 		LogDir: logDir, ProtectedPaths: []string{paths.MillDir}, Env: host.AllowEnv(os.Environ(), allow),
 		TmpDir:  filepath.Join(cfg.Worktrees(paths.Root, p.Home), ".tmp", "plan-"+filepath.Base(logDir)),

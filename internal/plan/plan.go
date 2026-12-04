@@ -486,7 +486,33 @@ func hasFileExt(w string) bool {
 // coversAll reports whether checkCmd runs go test over ./... (`make check` is taken to).
 func coversAll(checkCmd string) bool {
 	c := strings.Join(strings.Fields(checkCmd), " ")
-	return strings.Contains(c, "go test ./...") || c == "make check" || strings.HasPrefix(c, "make check ")
+	return strings.Contains(c, "go test ./...") || c == "make check" || strings.HasPrefix(c, "make check ") ||
+		broadGradleTest(c)
+}
+
+// broadGradleTest reports whether check runs a ./gradlew or gradle test or check task (also
+// with a :module: prefix) with no --tests argument, before any && || ; |.
+func broadGradleTest(check string) bool {
+	f := strings.Fields(check)
+	for i, w := range f {
+		if w != "./gradlew" && w != "gradle" && !strings.HasSuffix(w, "/gradlew") {
+			continue
+		}
+		broad := false
+		for _, a := range f[i+1:] {
+			if a == "&&" || a == "||" || a == ";" || a == "|" {
+				break
+			}
+			if a == "--tests" || strings.HasPrefix(a, "--tests=") {
+				return false
+			}
+			if a == "test" || a == "check" || strings.HasSuffix(a, ":test") || strings.HasSuffix(a, ":check") {
+				broad = true
+			}
+		}
+		return broad
+	}
+	return false
 }
 
 // broadGoTest reports whether check is a go test of packages with no -run filter.
@@ -516,6 +542,10 @@ func (p Plan) checkWarnings(checkCmd string) []string {
 	var out []string
 	for _, t := range p.Tasks {
 		for _, c := range t.Checks {
+			if broadGradleTest(c) {
+				out = append(out, fmt.Sprintf("task %q check %q runs Gradle tests without --tests, but the gate already runs check_cmd (%s) over everything; narrow it, e.g. `./gradlew :<module>:test --tests '<pkg.Class>'`",
+					t.ID, c, strings.TrimSpace(checkCmd)))
+			}
 			if broadGoTest(c) {
 				out = append(out, fmt.Sprintf("task %q check %q runs go test without -run, but the gate already runs check_cmd (%s) over everything; narrow it, e.g. `go test -run 'TestName' ./pkg/`",
 					t.ID, c, strings.TrimSpace(checkCmd)))
