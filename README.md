@@ -424,6 +424,14 @@ gate runs those tests anyway, so the task check should be narrow, as `narrow_che
 `go test ./...` or `make check`. Without these keys there is no warning. The warning does not stop
 the plan from being created.
 
+When a plan has such broad-check warnings, `mill plan` sends them back to the planner once, asking
+it to narrow only those checks. The revised plan is kept if it validates; otherwise the first plan
+is kept. Planning cost counts both planner calls. `mill plan` prints `The plan was revised once for
+broad task checks.` when the revised plan is kept, or `The planner's revision for broad task checks
+was rejected; kept the first plan:` followed by the reasons when it is not, and then prints the
+warnings that remain. No revision happens when the plan has no broad-check warnings, or when the
+toolchain keys (`broad_checks` and `covering_checks`) are unset.
+
 `mill plan` and `mill plan show` also warn when a task depends on another task and their `owns`
 overlap only on test files, for example `b depends on a but they share only test files (...)`:
 consider moving the shared test into its own task. The warning does not stop the plan. This check
@@ -656,6 +664,13 @@ that checks a verified task against the tasks it can clash with:
 ```toml
 merge_check_cmd = "go vet ./..."
 ```
+
+`merge_check_task_checks` (default `false`) also runs task checks in the merge check. When it is
+`true`, the merge check runs the task checks of the newly verified task and of each merged sibling
+after `merge_check_cmd`, deduplicated by their text, with the same gate and rerun rules as the
+task's own gate. A failing check reopens the task with the failing command and its output as
+findings, as a failing `merge_check_cmd` does. With `merge_check_task_checks` on, the merge check
+also runs when `merge_check_cmd` is empty.
 
 The check runs right after a task is verified. Its siblings are the other tasks of the same goal
 that are verified or published, not landed yet, and whose changed files share a directory with the
