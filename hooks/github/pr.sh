@@ -15,6 +15,8 @@
 # On publish/update it prints the PR's html_url. On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
 #    "checks": [{"name", "url", "state", "summary" (failures only)}]}
+# A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
+# reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
 
 set -eu
 
@@ -180,11 +182,13 @@ if [ "$event" = status ]; then
 	owner=${repo%%/*}
 	statuses=$(api_call GET "/repos/$repo/commits/$head_sha/status?per_page=100")
 	runs=$(api_call GET "/repos/$repo/commits/$head_sha/check-runs?per_page=100")
+	# A CI probe branch has no PR: report its head's state and print url "".
+	ci_probe=$(field ci_probe)
 	pr_url=""
-	if [ -n "$branch" ]; then
+	if [ "$ci_probe" != true ] && [ -n "$branch" ]; then
 		pr_url=$(find_pr_url "$branch")
 	fi
-	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --arg url "$pr_url" '
+	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --arg url "$pr_url" --arg probe "$ci_probe" '
 		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
 		def cut($n):
 			reduce explode[] as $c ({len: 0, out: [], full: false};
@@ -215,7 +219,7 @@ if [ "$event" = status ]; then
 				else "none" end),
 			checks: $checks
 		}
-		+ (if $url != "" then {url: $url} else {} end)' ||
+		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' ||
 		die "unexpected response reading the statuses and check runs of $head_sha"
 	exit 0
 fi

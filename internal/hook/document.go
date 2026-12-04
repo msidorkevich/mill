@@ -55,6 +55,10 @@ type Document struct {
 	Gate          Gate            `json:"gate"`
 	CostUSD       float64         `json:"cost_usd"`
 	SkippedTests  []skiptest.Skip `json:"skipped_tests"` // the test skips the task added
+	// CIProbe is set on a status event for a CI probe branch: task_id is empty,
+	// review_branch names the probe branch, head_sha is its head, and the hook must not
+	// look up a PR.
+	CIProbe bool `json:"ci_probe"`
 }
 
 // Verifier is the task's latest verdict.
