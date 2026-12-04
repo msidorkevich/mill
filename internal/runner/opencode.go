@@ -134,51 +134,14 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	}
 
 	s := &opencodeStream{}
-	var (
-		mu       sync.Mutex
-		overMsg  string
-		killErr  error
-		tailErr  error
-		wg       sync.WaitGroup
-		done     = make(chan struct{})
-		stopping bool
-	)
-	onLine := func(line []byte) {
+	var mu sync.Mutex
+	run := watchStream(h, streamPath, o.poll(), req, func(line []byte) (budget.Usage, budget.Usage, bool) {
 		mu.Lock()
+		defer mu.Unlock()
 		delta, ok := s.Handle(line)
-		spent := s.Usage
-		mu.Unlock()
-		if !ok {
-			return
-		}
-		if req.OnUsage != nil && delta != (budget.Usage{}) {
-			req.OnUsage(delta)
-		}
-		if over, why := budget.Exceeded(spent, req.Budget, req.Count); over {
-			mu.Lock()
-			first := !stopping
-			stopping = true
-			if first {
-				overMsg = why
-			}
-			mu.Unlock()
-			if first {
-				if err := h.Kill(); err != nil {
-					mu.Lock()
-					killErr = err
-					mu.Unlock()
-				}
-			}
-		}
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		tailErr = tailFile(streamPath, o.poll(), done, onLine)
-	}()
-	ex, waitErr := h.Wait()
-	close(done)
-	wg.Wait()
+		return delta, s.Usage, ok
+	})
+	ex, waitErr, overMsg, killErr, tailErr := run.exit, run.waitErr, run.overMsg, run.killErr, run.tailErr
 
 	res := Result{Usage: s.Usage, RawPath: streamPath}
 	res.Warnings = append(res.Warnings, s.Warnings...)
@@ -231,4 +194,66 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// streamRun is how a watched agent process ended.
+type streamRun struct {
+	exit    host.Exit
+	waitErr error
+	overMsg string // why the budget stopped the agent; "" when it did not
+	killErr error  // killing the agent after the budget was exceeded failed
+	tailErr error  // reading the stream file failed
+}
+
+// watchStream tails streamPath every poll while h runs, feeding each line to handle, which
+// returns the line's usage delta, the usage spent so far and whether the line carried usage.
+// Deltas go to req.OnUsage; once req.Budget is exceeded the process is killed. handle is
+// called from one goroutine at a time.
+func watchStream(h host.Handle, streamPath string, poll time.Duration, req Request,
+	handle func(line []byte) (delta, spent budget.Usage, ok bool)) streamRun {
+	var (
+		mu       sync.Mutex
+		run      streamRun
+		wg       sync.WaitGroup
+		done     = make(chan struct{})
+		stopping bool
+	)
+	onLine := func(line []byte) {
+		delta, spent, ok := handle(line)
+		if !ok {
+			return
+		}
+		if req.OnUsage != nil && delta != (budget.Usage{}) {
+			req.OnUsage(delta)
+		}
+		if over, why := budget.Exceeded(spent, req.Budget, req.Count); over {
+			mu.Lock()
+			first := !stopping
+			stopping = true
+			if first {
+				run.overMsg = why
+			}
+			mu.Unlock()
+			if first {
+				if err := h.Kill(); err != nil {
+					mu.Lock()
+					run.killErr = err
+					mu.Unlock()
+				}
+			}
+		}
+	}
+	var tailErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tailErr = tailFile(streamPath, poll, done, onLine)
+	}()
+	ex, waitErr := h.Wait()
+	close(done)
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	run.exit, run.waitErr, run.tailErr = ex, waitErr, tailErr
+	return run
 }
