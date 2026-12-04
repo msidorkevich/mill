@@ -121,6 +121,7 @@ func init() {
 		{"clean", "remove worktrees and branches of landed tasks (--remote, --dry-run)", runClean},
 		{"watch", "show running agents, live spend and their latest action (--once, --interval)", runWatch},
 		{"stats", "report first-pass rate, attempts and cost by size, complexity and model (models, --json)", runStats},
+		{"backup", "copy .mill/mill.db to .mill/backups (keeps the newest 5)", runBackup},
 		{"tui", "interactive terminal UI", runTUI},
 		{"version", "print the mill version", runVersion},
 		{"help", "show this help", func(_ context.Context, env Env, _ []string) int {
@@ -269,7 +270,7 @@ func runInit(ctx context.Context, env Env, args []string) int {
 		return ExitError
 	}
 
-	s, err := store.Open(ctx, p.DB, store.Options{})
+	s, err := store.Open(ctx, p.DB, store.Options{Log: env.Stderr})
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 		return ExitError

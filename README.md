@@ -359,7 +359,11 @@ mill hook run g1/a [--event publish|update|status]   # re-run a published task's
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
 mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks and CI fixes (--json)
+mill backup                     # copy .mill/mill.db to .mill/backups/mill-manual-<ts>.db and print its path (keeps the newest 5)
 ```
+
+A command that has to migrate the database first copies it to `.mill/backups/mill-v<old>-to-v<new>-<ts>.db`
+and prints one `Backed up ...` line on stderr naming the copy.
 
 **Discarding a draft.** `mill plan discard <goal>` deletes a draft goal you no longer want. It
 accepts only a draft goal with no tasks; it prints `discarded draft goal <goal>`. A goal that has
