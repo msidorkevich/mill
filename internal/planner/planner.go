@@ -238,6 +238,10 @@ type Options struct {
 	TmpDir         string        // the planner agent's TMPDIR, outside the repository
 	Timeout        time.Duration // per agent call; 0 means no limit
 	Log            io.Writer     // progress messages, e.g. a retry; nil means os.Stderr
+	// PlanRules are the project's covering_checks, broad_checks and narrow_check. A valid
+	// plan with broad task checks under them goes back to the planner once to be narrowed;
+	// the zero value never triggers a revision.
+	PlanRules plan.Toolchain
 	// ReapGrace and ReapPoll control how processes a run left behind are stopped; zero means
 	// host.ReapGrace and host.ReapPoll.
 	ReapGrace time.Duration
@@ -266,6 +270,12 @@ type Result struct {
 	Raw   json.RawMessage // the last plan the agent returned
 	Usage budget.Usage    // total over all calls
 	Calls int
+	// Revision is the outcome of the broad-check revision: RevisionNone, RevisionKept or
+	// RevisionRejected.
+	Revision string
+	// RevisionProblems are the revised plan's validation problems or the revision call's
+	// error when Revision is RevisionRejected.
+	RevisionProblems []string
 }
 
 // InvalidPlanError reports a plan that was still invalid after the retry.
@@ -349,11 +359,55 @@ func Generate(ctx context.Context, o Options) (Result, error) {
 		}
 		if perr == nil {
 			res.Plan = p
-			return res, nil
+			return revise(ctx, o, survey, res)
 		}
 		problems = problemList(perr)
 	}
 	return res, &InvalidPlanError{Problems: problems}
+}
+
+// revise sends res.Plan back to the planner once when it has broad task checks under
+// o.PlanRules. A valid revised plan replaces it; an invalid or failed revision keeps it.
+// Only a cancelled ctx is an error.
+func revise(ctx context.Context, o Options, survey string, res Result) (Result, error) {
+	warnings := res.Plan.BroadCheckWarnings(o.CheckCmd, o.PlanRules)
+	if len(warnings) == 0 {
+		return res, nil
+	}
+	logDir := ""
+	if o.LogDir != "" {
+		logDir = filepath.Join(o.LogDir, "revise")
+		if err := os.MkdirAll(logDir, 0o755); err != nil {
+			return res, err
+		}
+	}
+	prompt := revisePrompt(o.Goal, survey, res.Raw, warnings, o.PlanRules.NarrowCheck)
+	out, usage, err := runOnce(ctx, o, res.Calls+1, prompt, logDir)
+	res.Calls++
+	res.Usage = res.Usage.Add(usage)
+	if err != nil {
+		if ctx.Err() != nil {
+			return res, err
+		}
+		res.Revision = RevisionRejected
+		res.RevisionProblems = []string{err.Error()}
+		fmt.Fprintf(o.logWriter(), "planner: revising broad task checks failed: %v; keeping the first plan\n", err)
+		return res, nil
+	}
+	p, perr := plan.Parse(out)
+	if perr == nil {
+		perr = p.Validate(plan.Options{})
+	}
+	if perr != nil {
+		res.Revision = RevisionRejected
+		res.RevisionProblems = problemList(perr)
+		fmt.Fprintf(o.logWriter(), "planner: the revised plan is invalid: %s; keeping the first plan\n", strings.Join(res.RevisionProblems, "; "))
+		return res, nil
+	}
+	res.Plan = p
+	res.Raw = out
+	res.Revision = RevisionKept
+	return res, nil
 }
 
 // transientError reports a planner run that ended with runner.StatusTransient.

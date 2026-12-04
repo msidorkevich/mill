@@ -352,7 +352,7 @@ type Toolchain struct {
 // WarningsFor is Warnings plus a warning for every task check that matches a broad rule of
 // tc while checkCmd matches a covering rule of tc: the gate already runs it.
 func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
-	out := append(p.Warnings(), p.checkWarnings(checkCmd, tc)...)
+	out := append(p.Warnings(), p.BroadCheckWarnings(checkCmd, tc)...)
 	return append(out, p.acceptanceWarnings()...)
 }
 
@@ -495,7 +495,9 @@ func hasFileExt(w string) bool {
 	return letter
 }
 
-func (p Plan) checkWarnings(checkCmd string, tc Toolchain) []string {
+// BroadCheckWarnings returns a warning for every task check that matches a broad rule of tc
+// while checkCmd matches a covering rule of tc. It is the broad-check part of WarningsFor.
+func (p Plan) BroadCheckWarnings(checkCmd string, tc Toolchain) []string {
 	if !matchesAny(tc.Covering, checkCmd) {
 		return nil
 	}
