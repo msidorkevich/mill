@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="demo.app.AppTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-04T07:47:46.137Z" hostname="build-host" time="0.342">
-  <properties/>
-  <testcase name="greetsByName()" classname="demo.app.AppTest" time="0.175"/>
-  <system-out><![CDATA[]]></system-out>
-  <system-err><![CDATA[]]></system-err>
-</testsuite>

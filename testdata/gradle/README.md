@@ -1,18 +1,12 @@
 # Gradle test data
 
-`demo/` is a two-module Gradle project (`lib`, and `app` depending on `lib`) with JUnit 5
-tests and the Gradle 9.9.3 wrapper. `recorded/` holds what real runs on it produced
-(Gradle 9.9.3, Temurin 25.0.5.1, macOS), with the host name and paths replaced
-(`build-host`, `/work/demo`). Each scenario directory has `output.txt` (stdout and stderr,
-`--console=plain`), `exit-code` and `reports/<module>/build/test-results/test/TEST-*.xml`.
+Recorded from real runs of `./gradlew --console=plain` (Gradle 9.9.3, Temurin 25.0.5.1, macOS)
+on a two-module JUnit 5 project (`lib`, and `app` depending on `lib`), with the host name and
+paths replaced (`build-host`, `/work/demo`). Each scenario has `output.txt` (stdout and
+stderr), `exit-code` and, where Gradle wrote them, `reports/<module>/build/test-results/test/TEST-*.xml`.
 
-| Scenario | Command | Change to `demo/` |
+| Scenario | Command | What it shows |
 |---|---|---|
-| `pass` | `./gradlew check` | none |
-| `failing-tests` | `./gradlew check --continue` | `CalcTest.addsTwoNumbers` expects 6; `AppTest.failsWithError` throws `IllegalStateException` (JUnit 5 reports it as `<failure>`, not `<error>`) |
-| `compile-error` | `./gradlew check` | `App.java` uses an undefined variable: `:app:compileJava` fails and no reports are written |
-| `skipped-tests` | `./gradlew check` | `diff.patch`: one `@Disabled` test and one failed `Assumptions.assumeTrue`, both `<skipped>` |
-| `narrow-failing` | `./gradlew :lib:test --tests 'demo.lib.CalcTest'` | `CalcTest.addsTwoNumbers` expects 6 |
-
-Test case names in the reports carry `()` (e.g. `addsTwoNumbers()`); a `--tests` filter takes
-the method name without them.
+| `failing-tests` | `./gradlew check --continue` | `CalcTest.addsTwoNumbers` fails an assertion; `AppTest.failsWithError` throws `IllegalStateException`, which JUnit 5 reports as `<failure>`, not `<error>`. Test case names carry `()` (`addsTwoNumbers()`); a `--tests` filter takes the name without them. |
+| `compile-error` | `./gradlew check` | `:app:compileJava` fails: no reports are written, and the failing task is named only in the `FAILURE: Build failed` block. |
+| `skipped-tests` | `./gradlew check` | `diff.patch` adds one `@Disabled` test and one failed `Assumptions.assumeTrue`; both are `<skipped>` in the report. |
