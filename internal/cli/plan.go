@@ -221,7 +221,8 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	fmt.Fprintf(env.Stdout, "Planning (model %s, %s, logs in %s)...\n", model, modelWhy, logDir)
 	res, err := planner.Generate(ctx, planner.Options{
 		Runner: r, Goal: goal, Root: paths.Root, CheckCmd: cfg.CheckCmd, NarrowCheck: cfg.NarrowCheck,
-		Model: model, Budget: cfg.AttemptBudget("M"), Count: cfg.Budget.Count,
+		PlanRules: planToolchain(cfg),
+		Model:     model, Budget: cfg.AttemptBudget("M"), Count: cfg.Budget.Count,
 		LogDir: logDir, ProtectedPaths: []string{paths.MillDir}, Env: host.AllowEnv(os.Environ(), allow),
 		TmpDir:  filepath.Join(cfg.Worktrees(paths.Root, p.Home), ".tmp", "plan-"+filepath.Base(logDir)),
 		Timeout: cfg.Runner.AttemptTimeout.Duration,
@@ -252,6 +253,15 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	g, err := createDraftGoal(ctx, s, res.Plan)
 	if err != nil {
 		return fail(err)
+	}
+	switch res.Revision {
+	case planner.RevisionKept:
+		fmt.Fprintln(env.Stdout, "The plan was revised once for broad task checks.")
+	case planner.RevisionRejected:
+		fmt.Fprintln(env.Stdout, "The planner's revision for broad task checks was rejected; kept the first plan:")
+		for _, pr := range res.RevisionProblems {
+			fmt.Fprintf(env.Stdout, "  - %s\n", pr)
+		}
 	}
 	printDraftGoal(env, g, res.Plan, cfg)
 	fmt.Fprintf(env.Stdout, "%s\n", strings.ToUpper(cost[:1])+cost[1:])
