@@ -850,3 +850,40 @@ func TestGhDraftDefaultAndDisabled(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubStatusForCIProbeSkipsPRLookup(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		// An open PR from the branch must not be looked up or reported.
+		s.open["mill/g1/ci-probe"] = 4
+		s.checkRuns = []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}
+	})
+	in := ghInput(t, map[string]any{"event": "status", "ci_probe": true, "task_id": "", "title": "",
+		"description": "", "review_branch": "mill/g1/ci-probe"})
+	res := ghRunHook(t, t.TempDir(), in, ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v\n%s", err, res.Stdout)
+	}
+	if doc["schema"] != "mill/status@1" || doc["state"] != "success" {
+		t.Fatalf("stdout = %s, want a mill/status@1 object with state success", res.Stdout)
+	}
+	if url, ok := doc["url"]; !ok || url != "" {
+		t.Fatalf("url = %v (present %t), want \"\" for a CI probe", url, ok)
+	}
+	var paths []string
+	for _, r := range s.recorded() {
+		if strings.HasSuffix(r.Path, "/pulls") {
+			t.Fatalf("request %s %s?head=%s: a CI probe must not list pull requests", r.Method, r.Path, r.Head)
+		}
+		paths = append(paths, r.Path)
+	}
+	want := []string{"/repos/acme/widgets/commits/" + ghSHA + "/status", "/repos/acme/widgets/commits/" + ghSHA + "/check-runs"}
+	if strings.Join(paths, " ") != strings.Join(want, " ") {
+		t.Fatalf("requests = %v, want %v", paths, want)
+	}
+}

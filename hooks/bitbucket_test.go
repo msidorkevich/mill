@@ -977,3 +977,42 @@ func TestBbDraftZeroCreatesNormalPR(t *testing.T) {
 		t.Fatalf("POSTs = %+v, want one with draft false", posts)
 	}
 }
+
+func TestBitbucketStatusForCIProbeSkipsPRLookup(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() {
+		// An open PR from the branch must not be looked up or reported.
+		s.open["mill/g1/ci-probe"] = 4
+		s.statuses[bbHeadSHA] = []map[string]any{
+			bbStatus("FAILED", "unit", "Unit tests", "https://ci.example/unit", "3 tests failed"),
+		}
+	})
+	in := bbInput(t, map[string]any{"event": "status", "ci_probe": true, "task_id": "", "title": "",
+		"description": "", "review_branch": "mill/g1/ci-probe"})
+	res := bbRunHook(t, t.TempDir(), in, bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v\n%s", err, res.Stdout)
+	}
+	if doc["schema"] != "mill/status@1" || doc["state"] != "failure" {
+		t.Fatalf("stdout = %s, want a mill/status@1 object with state failure", res.Stdout)
+	}
+	if url, ok := doc["url"]; !ok || url != "" {
+		t.Fatalf("url = %v (present %t), want \"\" for a CI probe", url, ok)
+	}
+	var paths []string
+	for _, r := range s.recorded() {
+		if strings.HasSuffix(r.Path, "/pullrequests") {
+			t.Fatalf("request %s %s?%s: a CI probe must not list pull requests", r.Method, r.Path, r.RawQuery)
+		}
+		paths = append(paths, r.Path)
+	}
+	want := []string{"/repositories/acme/widgets/commit/" + bbHeadSHA + "/statuses"}
+	if strings.Join(paths, " ") != strings.Join(want, " ") {
+		t.Fatalf("requests = %v, want %v", paths, want)
+	}
+}

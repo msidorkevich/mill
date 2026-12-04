@@ -1,4 +1,5 @@
 mill/hook@1 .base_branch string
+mill/hook@1 .ci_probe bool
 mill/hook@1 .cost_usd number
 mill/hook@1 .description string
 mill/hook@1 .event string
