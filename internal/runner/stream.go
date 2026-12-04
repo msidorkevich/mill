@@ -40,8 +40,12 @@ func LastAction(path string) (string, error) {
 	return last, nil
 }
 
-// actionOf describes the last tool call or text block of an assistant event line.
+// actionOf describes the last tool call or text block of an assistant event line, or the
+// action of a codex event line.
 func actionOf(line []byte) string {
+	if a := codexAction(line); a != "" {
+		return a
+	}
 	var ev struct {
 		Type    string `json:"type"`
 		Message struct {

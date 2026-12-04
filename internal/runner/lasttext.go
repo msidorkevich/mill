@@ -10,7 +10,7 @@ import (
 )
 
 // LastAssistantText returns the last assistant text in a raw agent stream file, claude
-// stream-json or opencode JSON, truncated to its last max bytes. The format is detected line
+// stream-json, opencode JSON or codex JSON, truncated to its last max bytes. The format is detected line
 // by line. It returns "" when the file cannot be read or holds no text. Lines that do not
 // parse, such as a partially written last line, are skipped.
 func LastAssistantText(path string, max int) string {
@@ -25,6 +25,8 @@ func LastAssistantText(path string, max int) string {
 	for {
 		line, rerr := r.ReadBytes('\n')
 		if t := claudeText(line); t != "" {
+			last, opencode = t, false
+		} else if t := codexText(line); t != "" {
 			last, opencode = t, false
 		} else if isOpencodeText(line) {
 			opencode = true
