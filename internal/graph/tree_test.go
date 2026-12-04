@@ -1,0 +1,233 @@
+package graph
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// treeNodes builds nodes whose label is their id, all with status.
+func treeNodes(status string, ids ...string) []Node {
+	var out []Node
+	for _, id := range ids {
+		out = append(out, Node{ID: id, Label: id, Status: status})
+	}
+	return out
+}
+
+// treeLines shows rows as one line each: prefix, connector, label, then joins and waits.
+func treeLines(rows []Row) string {
+	var b strings.Builder
+	for _, r := range rows {
+		fmt.Fprintf(&b, "%d|%s%s%s %s", r.Depth, r.Prefix, r.Connector, r.Label, r.Status)
+		if r.Joins != nil {
+			fmt.Fprintf(&b, " joins %s", strings.Join(r.Joins, ","))
+		}
+		if r.WaitsFor != nil {
+			fmt.Fprintf(&b, " waits %s", strings.Join(r.WaitsFor, ","))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func treeCheck(t *testing.T, g Graph, want string) {
+	t.Helper()
+	rows, err := Tree(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := treeLines(rows); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestTreeDropsEdgeImpliedByLongerPath(t *testing.T) {
+	t.Parallel()
+	g := Graph{
+		Nodes: treeNodes("pending", "a", "b", "c"),
+		Edges: []Edge{{"c", "a"}, {"b", "a"}, {"c", "b"}},
+	}
+	treeCheck(t, g, `0|a pending
+1|└─ b pending
+2|   └─ c pending
+`)
+}
+
+func TestTreeChain(t *testing.T) {
+	t.Parallel()
+	g := Graph{
+		Nodes: []Node{{"c", "c", "pending"}, {"b", "b", "running"}, {"a", "a", "landed"}},
+		Edges: []Edge{{"c", "b"}, {"b", "a"}},
+	}
+	treeCheck(t, g, `0|a landed
+1|└─ b running
+2|   └─ c pending
+`)
+}
+
+func TestTreePrimaryParentIsDeepestDependency(t *testing.T) {
+	t.Parallel()
+	// e depends on b (depth 1) and d (depth 2): it hangs under d, the longer chain.
+	g := Graph{
+		Nodes: treeNodes("pending", "a", "b", "c", "d", "e"),
+		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"d", "c"}, {"e", "b"}, {"e", "d"}},
+	}
+	treeCheck(t, g, `0|a pending
+1|├─ b pending
+1|└─ c pending
+2|   └─ d pending
+3|      └─ e pending waits b
+`)
+}
+
+func TestTreePrimaryParentTieGoesToPlanOrder(t *testing.T) {
+	t.Parallel()
+	// d depends on c and b, both at depth 1 under different roots: b comes first in plan order.
+	g := Graph{
+		Nodes: treeNodes("pending", "x", "y", "b", "c", "d"),
+		Edges: []Edge{{"b", "x"}, {"c", "y"}, {"d", "c"}, {"d", "b"}},
+	}
+	treeCheck(t, g, `0|x pending
+1|└─ b pending
+2|   └─ d pending waits c
+0|y pending
+1|└─ c pending
+`)
+}
+
+func TestTreeJoinFollowsItsSiblings(t *testing.T) {
+	t.Parallel()
+	g := Graph{
+		Nodes: treeNodes("pending", "a", "b", "c", "e", "d", "f"),
+		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"e", "a"}, {"d", "b"}, {"d", "c"}, {"f", "d"}},
+	}
+	treeCheck(t, g, `0|a pending
+1|├─ b pending
+1|├─ c pending
+1|├─▶ d pending joins b,c
+2|│  └─ f pending
+1|└─ e pending
+`)
+	rows, err := Tree(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[3].WaitsFor != nil {
+		t.Errorf("join waits for %v, want nil", rows[3].WaitsFor)
+	}
+}
+
+func TestTreeLastJoinGetsCornerConnector(t *testing.T) {
+	t.Parallel()
+	g := Graph{
+		Nodes: treeNodes("pending", "a", "b", "c", "d"),
+		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"d", "b"}, {"d", "c"}},
+	}
+	treeCheck(t, g, `0|a pending
+1|├─ b pending
+1|├─ c pending
+1|└─▶ d pending joins b,c
+`)
+}
+
+func TestTreeDiamondUnderRootIsJoin(t *testing.T) {
+	t.Parallel()
+	// A diamond whose top is not a root: the join sits under the fan-out task.
+	g := Graph{
+		Nodes: treeNodes("landed", "r", "a", "b", "c", "d"),
+		Edges: []Edge{{"a", "r"}, {"b", "a"}, {"c", "a"}, {"d", "b"}, {"d", "c"}},
+	}
+	treeCheck(t, g, `0|r landed
+1|└─ a landed
+2|   ├─ b landed
+2|   ├─ c landed
+2|   └─▶ d landed joins b,c
+`)
+}
+
+func TestTreeWaitsForOnlyUnfinishedDependencies(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status string
+		want   string
+	}{
+		{"pending", " waits x"},
+		{"failed", " waits x"},
+		{"landed", ""},
+		{"dropped", ""},
+	} {
+		g := Graph{
+			Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "landed"}, {"x", "x", tc.status}, {"c", "c", "pending"}},
+			Edges: []Edge{{"b", "a"}, {"c", "b"}, {"c", "x"}},
+		}
+		treeCheck(t, g, `0|a landed
+1|└─ b landed
+2|   └─ c pending`+tc.want+`
+0|x `+tc.status+`
+`)
+	}
+}
+
+func TestTreeG55Shape(t *testing.T) {
+	t.Parallel()
+	nodes := func(rebase string) []Node {
+		return []Node{
+			{"restack-engine", "restack-engine", "landed"},
+			{"sync-uses-engine", "sync-uses-engine", "landed"},
+			{"keep-uses-engine", "keep-uses-engine", "landed"},
+			{"rebase-reprepare-resolve", "rebase-reprepare-resolve", rebase},
+			{"restack-resolve-e2e", "restack-resolve-e2e", "pending"},
+			{"readme-resolve-path", "readme-resolve-path", "pending"},
+		}
+	}
+	edges := []Edge{
+		{"sync-uses-engine", "restack-engine"},
+		{"keep-uses-engine", "sync-uses-engine"},
+		{"rebase-reprepare-resolve", "restack-engine"},
+		{"restack-resolve-e2e", "keep-uses-engine"},
+		{"restack-resolve-e2e", "rebase-reprepare-resolve"},
+		{"restack-resolve-e2e", "restack-engine"},
+		{"readme-resolve-path", "keep-uses-engine"},
+		{"readme-resolve-path", "rebase-reprepare-resolve"},
+	}
+	treeCheck(t, Graph{Nodes: nodes("blocked"), Edges: edges}, `0|restack-engine landed
+1|├─ sync-uses-engine landed
+2|│  └─ keep-uses-engine landed
+3|│     ├─ restack-resolve-e2e pending waits rebase-reprepare-resolve
+3|│     └─ readme-resolve-path pending waits rebase-reprepare-resolve
+1|└─ rebase-reprepare-resolve blocked
+`)
+	treeCheck(t, Graph{Nodes: nodes("landed"), Edges: edges}, `0|restack-engine landed
+1|├─ sync-uses-engine landed
+2|│  └─ keep-uses-engine landed
+3|│     ├─ restack-resolve-e2e pending
+3|│     └─ readme-resolve-path pending
+1|└─ rebase-reprepare-resolve landed
+`)
+}
+
+func TestTreeRejectsCycleAndUnknownNode(t *testing.T) {
+	t.Parallel()
+	cycle := Graph{Nodes: treeNodes("pending", "a", "b"), Edges: []Edge{{"a", "b"}, {"b", "a"}}}
+	if rows, err := Tree(cycle); err == nil || !strings.Contains(err.Error(), "cycle") || rows != nil {
+		t.Errorf("cycle: rows = %v, err = %v", rows, err)
+	}
+	unknown := Graph{Nodes: treeNodes("pending", "a"), Edges: []Edge{{"a", "zzz"}}}
+	if rows, err := Tree(unknown); err == nil || !strings.Contains(err.Error(), "zzz") || rows != nil {
+		t.Errorf("unknown: rows = %v, err = %v", rows, err)
+	}
+	dup := Graph{Nodes: treeNodes("pending", "a", "a")}
+	if _, err := Tree(dup); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("duplicate: err = %v", err)
+	}
+}
+
+func TestTreeFinishedMeansLandedOrDropped(t *testing.T) {
+	t.Parallel()
+	for _, s := range statusOrder {
+		if got, want := Finished(s), s == "landed" || s == "dropped"; got != want {
+			t.Errorf("Finished(%q) = %v, want %v", s, got, want)
+		}
+	}
+}
