@@ -2143,7 +2143,7 @@ attempts after a `ci-fix-started` event). `mill stats goals [--json]` (`mill/sta
 shows per goal the implementer, verifier and keeper tokens and USD, the keeper's share, and
 the number of restacks, combined checks and CI fixes. Older keeper fixes after a red restack
 gate are not marked in the data and still count as `run`, so keeper cost before `g48` is
-understated (0.3% of all spend by the backfill).
+understated (the backfill finds $0.63, 0.2% of all goal spend).
 
 ### Found while publishing `g48`
 
