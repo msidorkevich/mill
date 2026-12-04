@@ -2262,12 +2262,12 @@ task (#487), the command's first real use being the two tasks added to `g52`.
 
 - [x] **94. `mill run <goal>` claims the running scheduler picks up new goals.** A scheduler
       started for one goal runs only that goal, so `g53` waited for `g52`'s run. Fixed in `g54`.
-- [ ] **95. mill cannot resolve a task's conflict with its base.** Sync blocks a restack conflict
+- [x] **95. mill cannot resolve a task's conflict with its base.** Sync blocks a restack conflict
       ("rebase it by hand"), `mill keep` resolves only a dependent's conflict with its parent,
       prepare refuses to move a task's own commits onto a changed dependency, and `review
       changes` refuses blocked tasks. Hit twice (`g52/docs-and-mill-config`,
       `g54/cli-goal-add-task`); both were dropped and redone. Goal `g55` adds one restack-and-
-      resolve path for sync, keep, prepare and `task rebase`.
+      resolve path for sync, keep, prepare and `task rebase`. Fixed in `g55`.
 - [x] **96. Two separately green PRs broke master's build.** #472 changed `plan.WarningsFor`'s
       signature, #480 (planned before it) called the old one; both were merged within minutes,
       each green on its own base, and nothing re-checked #480 against the new master (the keeper
@@ -2276,4 +2276,28 @@ task (#487), the command's first real use being the two tasks added to `g52`.
 - [ ] **97. The planner writes broad task checks more often since `g52`.** The built-in rule
       "task checks must be narrow" became a single `narrow_check` example line; `g55`'s plan got
       three broad-check warnings where earlier plans rarely had one.
+
+## One restack-and-resolve path: done (goal `g55` landed 2026-12-04, $12.83)
+
+Six tasks, planned at $4.47–$12.67; planning cost $0.83. `internal/restack.Move` moves a task's
+own commits onto a new base for `mill sync`, `mill keep` (a published task whose branch no
+longer merges into the base, and a task sync blocked), prepare after a dependency changed or
+landed (so `mill run --retry-blocked` recovers a restack-blocked task without re-running the
+implementer) and `mill task rebase` (`--no-resolve` keeps the old abort). On a conflict it runs
+the resolver once, then the gate and the verifier, records the new base exactly as a clean
+restack does, and restores the branch and blocks with the resolver's or verifier's summary when
+either fails; a second conflict in the same move blocks. The "rebase it by hand" advice is gone.
+End-to-end tests replay both cases from `g52` and `g54` (95).
+
+One task was sent back: its tests created the restack-blocked state by running `mill sync`,
+which its sibling `sync-uses-engine` changed to resolve instead of block, so merged together they
+failed (98). The README and e2e tasks that build on both were blocked as "fails on the starting
+point too" and retried after the fix.
+
+### Found while running `g55`
+
+- [ ] **98. Sibling tasks verified separately can break each other's tests.** Each task's gate
+      runs on its own branch; the first gate that sees two siblings together is a later fan-in
+      task's starting point, which then blocks that innocent task. The combined check would see
+      it, but only at publish time.
 
