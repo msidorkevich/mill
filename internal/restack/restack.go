@@ -1,0 +1,381 @@
+// Package restack moves one task branch onto a new base: it replays the net change of the
+// task's own commits (gitx.SquashOwn, then a rebase with rerere), runs the resolver agent at
+// most once on a stop, and checks a resolution with the caller's gate and the verifier. Any
+// failure puts the branch back at its old head and blocks the task as a restack block, so a
+// later keep or retry tries again.
+package restack
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/claimwork"
+	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/pipeline"
+	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// Options configure Move.
+type Options struct {
+	Pipeline *pipeline.Pipeline
+	Store    *store.Store
+	Cfg      config.Config
+	Claims   *claimwork.Worker
+	// Origin is recorded on the resolver and verifier attempts: store.OriginResolve or
+	// store.OriginKeepResolve.
+	Origin string
+	// Verify runs the gate and the verifier after an agent resolution.
+	Verify bool
+	// Gate runs the caller's gate of t at br's head.
+	Gate func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error)
+}
+
+// Target is where Move moves the branch.
+type Target struct {
+	Onto, OntoSHA string
+	// Landed means Onto is the base branch the task's landed dependency went into.
+	Landed bool
+}
+
+// Result is how a move ended.
+type Result struct {
+	Old, New store.Branch
+	OldStart string
+	Agent    bool // the resolver agent resolved the stop
+	Rerere   int  // stops rerere resolved
+	Blocked  bool
+	Reason   string // why the task was blocked
+	UpToDate bool   // the branch already contained the onto commit; nothing changed
+}
+
+// staleIndexLockAge is how old an index.lock in a task worktree must be before a move removes
+// it as left behind by a crashed git; a younger one may belong to a running git.
+const staleIndexLockAge = time.Minute
+
+// failure is a failed step of a move, which blocks the task.
+type failure struct {
+	step   string
+	files  []string
+	detail string
+}
+
+// Move moves branch br of task t onto tg. A conflict is resolved at most once by the resolver
+// agent; any failure restores the branch to its old head and blocks the task
+// (claimwork.BlockRestack). A returned error means mill itself failed.
+func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target) (Result, error) {
+	res := Result{Old: br, New: br}
+	if br.HeadSHA != "" && tg.OntoSHA != "" {
+		in, err := gitx.IsAncestor(ctx, br.Worktree, tg.OntoSHA, br.HeadSHA)
+		if err != nil {
+			return res, fmt.Errorf("%s: check whether %s already contains %s (%s): %w", t.ID, br.Name, tg.Onto, claimwork.Short(tg.OntoSHA), err)
+		}
+		if in {
+			res.UpToDate = true
+			return res, nil
+		}
+	}
+	oldStart := br.StartSHA
+	if oldStart == "" {
+		oldStart = br.BaseSHA
+	}
+	oldBase := br.BaseSHA
+	if oldBase == "" {
+		oldBase = oldStart
+	}
+	res.OldStart = oldStart
+
+	var fail *failure
+	var preflightBlocked bool
+	body := func(lctx context.Context) error {
+		ok, err := o.Claims.Preflight(lctx, t, br, tg.Onto)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			preflightBlocked = true
+			return nil
+		}
+		fail, err = rebase(lctx, o, t, br, tg, oldStart, oldBase, &res)
+		if err != nil {
+			// Never leave a rebase in progress behind a mill failure: put the branch back first,
+			// even when ctx was cancelled.
+			if rerr := restoreLocked(context.WithoutCancel(lctx), o.Store, br); rerr != nil {
+				return errors.Join(err, fmt.Errorf("%s: the branch could not be restored after the failed move: %w", t.ID, rerr))
+			}
+			return err
+		}
+		if fail != nil {
+			if err := restoreLocked(context.WithoutCancel(lctx), o.Store, br); err != nil {
+				return fmt.Errorf("%s: moving onto %s failed (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, fail.step, fail.detail, err)
+			}
+		}
+		return nil
+	}
+	if err := claimwork.LockWorktree(ctx, br.Worktree, br.Name, body); err != nil {
+		return res, fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, err)
+	}
+	if preflightBlocked {
+		cur, err := o.Store.GetTask(ctx, t.ID)
+		if err != nil {
+			return res, fmt.Errorf("%s: read the reason its restack was blocked: %w", t.ID, err)
+		}
+		res.Blocked, res.Reason = true, cur.Reason
+		return res, nil
+	}
+	if fail != nil {
+		return block(ctx, o, t, tg, *fail, res)
+	}
+
+	// Record the new head, exactly as sync records a restack.
+	old := br
+	if tg.Landed {
+		br.Base = o.Cfg.BaseBranch
+	}
+	br.BaseSHA, br.StartSHA, br.HeadSHA = tg.OntoSHA, tg.OntoSHA, res.New.HeadSHA
+	if err := o.Store.SaveBranch(ctx, br); err != nil {
+		rerr := restore(ctx, o.Store, old)
+		return res, errors.Join(fmt.Errorf("%s was restacked to %s but recording it failed: %w; reset %s to %s by hand or record the new head",
+			t.ID, claimwork.Short(br.HeadSHA), err, br.Name, claimwork.Short(old.HeadSHA)), rerr)
+	}
+	res.New = br
+	goalID, _ := store.SplitTaskID(t.ID)
+	if _, err := o.Store.AppendEvent(ctx, "task-restacked", goalID, t.ID,
+		map[string]string{"onto": tg.Onto, "onto_sha": tg.OntoSHA, "old_start": oldStart, "new_start": br.StartSHA, "old_head": old.HeadSHA, "new_head": br.HeadSHA}); err != nil {
+		return res, fmt.Errorf("%s: record its restack onto %s: %w", t.ID, tg.Onto, err)
+	}
+	o.Claims.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, tg.Onto, claimwork.Short(tg.OntoSHA), claimwork.Short(old.HeadSHA), claimwork.Short(br.HeadSHA))
+
+	if !res.Agent || !o.Verify {
+		return res, nil
+	}
+	// The agent changed code: the gate and the verifier check it, without the move's lock.
+	if f, err := check(ctx, o, t, br); err != nil || f != nil {
+		if err != nil {
+			return res, err
+		}
+		if err := restore(ctx, o.Store, old); err != nil {
+			return res, fmt.Errorf("%s: the resolution onto %s failed its check (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, f.step, f.detail, err)
+		}
+		res.New = old
+		return block(ctx, o, t, tg, *f, res)
+	}
+	br.GateSHA = br.HeadSHA
+	if err := o.Store.SaveBranch(ctx, br); err != nil {
+		return res, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(br.HeadSHA), err)
+	}
+	res.New = br
+	return res, nil
+}
+
+// rebase squashes the task's own commits and rebases them onto tg, running the resolver on
+// the first stop. ctx holds the worktree. On success it sets res.New.HeadSHA, res.Agent and
+// res.Rerere; a failed step is returned for the caller to restore and block.
+func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target, oldStart, oldBase string, res *Result) (*failure, error) {
+	wt := br.Worktree
+	if _, err := gitx.ClearStaleIndexLock(ctx, wt, staleIndexLockAge, time.Now, func(format string, a ...any) {
+		o.Claims.Logf("%s: %s", t.ID, fmt.Sprintf(format, a...))
+	}); err != nil {
+		return &failure{step: "clearing a stale index.lock", detail: err.Error()}, nil
+	}
+	if _, _, err := gitx.SquashOwn(ctx, wt, t.ID, oldStart); err != nil {
+		return &failure{step: "squashing the own commits", detail: err.Error()}, nil
+	}
+	st, err := gitx.RebaseStart(ctx, wt, tg.OntoSHA, oldStart, true)
+	if err != nil {
+		return &failure{step: "the rebase", detail: err.Error()}, nil
+	}
+	res.Rerere = st.RerereResolved
+	if !st.Done {
+		files := st.Files
+		o.Claims.Logf("%s: stopped at %s on conflicts in %s; running the resolver", t.ID, claimwork.Short(st.Stopped), strings.Join(files, ", "))
+		f, err := resolve(ctx, o, t, wt, tg, oldBase, files)
+		if err != nil || f != nil {
+			return f, err
+		}
+		res.Agent = true
+		if st, err = gitx.RebaseContinue(ctx, wt, files, true); err != nil {
+			return &failure{step: "continuing the rebase", files: files, detail: err.Error()}, nil
+		}
+		res.Rerere += st.RerereResolved
+		if !st.Done {
+			return &failure{step: "continuing the rebase", files: st.Files,
+				detail: fmt.Sprintf("a second conflict in the same move stopped at %s in %s; the resolver runs once per move",
+					claimwork.Short(st.Stopped), strings.Join(st.Files, ", "))}, nil
+		}
+	}
+	res.New.HeadSHA = st.Head
+	return nil, nil
+}
+
+// resolve runs the resolver once on the conflicted files in wt and checks no conflict markers
+// are left.
+func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target, oldBase string, files []string) (*failure, error) {
+	sums, err := gitx.CommitSummaries(ctx, wt, oldBase, tg.OntoSHA)
+	if err != nil {
+		return &failure{step: "reading the base commits", files: files, detail: err.Error()}, nil
+	}
+	in := prompt.ResolverInput{Task: t.Spec, Onto: tg.Onto, NarrowCheck: o.Cfg.NarrowCheck, VerifyHint: o.Cfg.VerifyHint}
+	for _, c := range sums {
+		in.BaseCommits = append(in.BaseCommits, prompt.BaseCommit{SHA: c.SHA, Subject: c.Subject, Trailers: strings.Join(c.Trailers, "\n")})
+	}
+	for _, f := range files {
+		h, err := gitx.ConflictHunks(ctx, wt, f)
+		if err != nil {
+			return &failure{step: "reading the conflicts", files: files, detail: err.Error()}, nil
+		}
+		in.Conflicts = append(in.Conflicts, prompt.ConflictFile{Path: f, Hunks: h})
+	}
+	out, err := o.Pipeline.Resolve(pipeline.WithAttemptOrigin(ctx, o.Origin), t.ID, in, wt)
+	if err != nil {
+		return nil, fmt.Errorf("%s: run the resolver on the conflicts in %s: %w", t.ID, strings.Join(files, ", "), err)
+	}
+	if out.Stop != "" {
+		return &failure{step: "the resolver", files: files, detail: "it stopped: " + out.Stop}, nil
+	}
+	if out.Reason != "" {
+		return &failure{step: "the resolver", files: files, detail: out.Reason}, nil
+	}
+	left, err := gitx.HasConflictMarkers(ctx, wt, files)
+	if err != nil {
+		return &failure{step: "checking the resolution", files: files, detail: err.Error()}, nil
+	}
+	if len(left) > 0 {
+		return &failure{step: "the resolver", files: left, detail: "conflict markers are left (the resolver said: " + oneLine(out.Output.Summary) + ")"}, nil
+	}
+	return nil, nil
+}
+
+// check runs the caller's gate at br's head, then the verifier.
+func check(ctx context.Context, o Options, t store.Task, br store.Branch) (*failure, error) {
+	if err := o.Claims.Activity(ctx, t.ID, "waiting for gate"); err != nil {
+		return nil, err
+	}
+	g, err := o.Gate(ctx, t, br)
+	if err != nil {
+		return &failure{step: "the gate", detail: err.Error()}, nil
+	}
+	if !g.Passed {
+		return &failure{step: "the gate", detail: "it failed after the resolution:\n" + publish.FailedCommands(g)}, nil
+	}
+	if err := o.Claims.Activity(ctx, t.ID, "verify"); err != nil {
+		return nil, err
+	}
+	v, stop, err := o.Pipeline.Verify(pipeline.WithAttemptOrigin(ctx, o.Origin), t.ID)
+	if err != nil {
+		return &failure{step: "the verifier", detail: err.Error()}, nil
+	}
+	if stop != "" {
+		return &failure{step: "the verifier", detail: "it stopped: " + stop}, nil
+	}
+	if v.Verdict != "pass" {
+		return &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, oneLine(v.Summary))}, nil
+	}
+	return nil, nil
+}
+
+// block blocks t as a restack block because step f of the move onto tg failed.
+func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, res Result) (Result, error) {
+	who := o.Claims.Who
+	if who == "" {
+		who = "restack"
+	}
+	where := ""
+	if len(f.files) > 0 {
+		where = " in " + strings.Join(f.files, ", ")
+	}
+	reason := fmt.Sprintf("%s: moving onto %s (%s) failed at %s%s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
+		who, tg.Onto, claimwork.Short(tg.OntoSHA), f.step, where, f.detail)
+	if err := o.Claims.BlockRestack(ctx, t, reason); err != nil {
+		return res, err
+	}
+	res.Blocked, res.Reason = true, reason
+	return res, nil
+}
+
+// restore puts the branch back at old's head, holding its worktree.
+func restore(ctx context.Context, s *store.Store, old store.Branch) error {
+	locked := false
+	err := claimwork.LockWorktree(ctx, old.Worktree, old.Name, func(ctx context.Context) error {
+		locked = true
+		return restoreLocked(ctx, s, old)
+	})
+	if err != nil && !locked {
+		return fmt.Errorf("restore %s: %w", old.Name, err)
+	}
+	return err
+}
+
+// restoreLocked aborts a rebase in progress, resets a finished one to old's head, records old
+// and checks the worktree is a clean checkout of the branch. ctx holds the worktree.
+func restoreLocked(ctx context.Context, s *store.Store, old store.Branch) error {
+	wt := old.Worktree
+	in, err := rebaseInProgress(ctx, wt)
+	if err != nil {
+		return err
+	}
+	if in {
+		if err := gitx.RebaseAbort(ctx, wt); err != nil {
+			return err
+		}
+	}
+	head, err := gitx.RevParse(ctx, wt, "HEAD")
+	if err != nil {
+		return fmt.Errorf("read the head of %s: %w", old.Name, err)
+	}
+	if head != old.HeadSHA {
+		if _, err := gitx.Run(ctx, wt, "reset", "-q", "--hard", old.HeadSHA); err != nil {
+			return fmt.Errorf("reset %s to %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
+		}
+	}
+	if head, err = gitx.RevParse(ctx, wt, "HEAD"); err != nil {
+		return fmt.Errorf("read the head of %s: %w", old.Name, err)
+	}
+	if head != old.HeadSHA {
+		return fmt.Errorf("branch %s is at %s, not at its old head %s; reset it with `git reset --hard %s` in %s",
+			old.Name, claimwork.Short(head), claimwork.Short(old.HeadSHA), old.HeadSHA, wt)
+	}
+	if !gitx.IsWorktreeOn(ctx, wt, old.Name) {
+		return fmt.Errorf("worktree %s is not on %s after the restore; run `git checkout %s` in it", wt, old.Name, old.Name)
+	}
+	dirty, err := gitx.HasChanges(ctx, wt)
+	if err != nil {
+		return err
+	}
+	if dirty {
+		return fmt.Errorf("worktree %s has changes after the restore; inspect it with `git status`", wt)
+	}
+	if err := s.SaveBranch(ctx, old); err != nil {
+		return fmt.Errorf("record %s back at %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
+	}
+	return nil
+}
+
+// rebaseInProgress reports whether a rebase is in progress in dir.
+func rebaseInProgress(ctx context.Context, dir string) (bool, error) {
+	for _, name := range []string{"rebase-merge", "rebase-apply"} {
+		p, err := gitx.Run(ctx, dir, "rev-parse", "--git-path", name)
+		if err != nil {
+			return false, fmt.Errorf("locating %s in %s: %w", name, dir, err)
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		if _, err := os.Stat(p); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("checking %s: %w", p, err)
+		}
+	}
+	return false, nil
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
