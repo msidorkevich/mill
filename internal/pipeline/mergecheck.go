@@ -46,24 +46,25 @@ func (r mergeLeftovers) RecordLeftovers(ctx context.Context, _ string, g gate.Re
 type mergeSibling struct {
 	id     string
 	branch string
+	checks []string // the sibling task's checks, from its stored task spec
 }
 
 // mergeClash is one reason the merge check failed: a merge conflict (files) or a failed
-// merge_check_cmd (cmd).
+// merge check command (cmd: merge_check_cmd or a task check).
 type mergeClash struct {
 	siblings []string
 	files    []string        // conflicting files, when a merge conflicted
 	cmd      *gate.CmdResult // the failed command, when the merge succeeded
 }
 
-// mergeCheck runs merge_check_cmd on the task just verified (at br.HeadSHA, attempt n) merged
-// with every sibling that shares a directory with it, in a throwaway worktree and a gate slot.
-// When the merge or the command fails it finds the clashing sibling(s), sends the task back to
-// pending with findings naming them and returns reopened. It does nothing when
-// merge_check_cmd is empty or there are no such siblings.
+// mergeCheck runs merge_check_cmd (and, with merge_check_task_checks, the task checks of the
+// merged tasks) on the task just verified (at br.HeadSHA, attempt n) merged with every sibling
+// that shares a directory with it, in a throwaway worktree and a gate slot. When the merge or a
+// command fails it finds the clashing sibling(s), sends the task back to pending with findings
+// naming them and returns reopened. It does nothing when there are no such siblings, or when
+// merge_check_cmd is empty and merge_check_task_checks is off.
 func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch, startSHA string, n int) (reopened bool, reason string, err error) {
-	cmd := strings.TrimSpace(p.Cfg.MergeCheckCmd)
-	if cmd == "" {
+	if strings.TrimSpace(p.Cfg.MergeCheckCmd) == "" && !p.Cfg.MergeCheckTaskChecks {
 		return false, "", nil
 	}
 	sibs, err := p.mergeSiblings(ctx, t, startSHA, br.HeadSHA)
@@ -74,7 +75,7 @@ func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch
 	for i, s := range sibs {
 		ids[i] = s.id
 	}
-	p.logf("%s a%d merge check with %s: %s", t.ID, n, strings.Join(ids, ", "), cmd)
+	p.logf("%s a%d merge check with %s: %s", t.ID, n, strings.Join(ids, ", "), strings.Join(p.mergeCheckCmds(t, sibs), " && "))
 
 	// The slot covers everything below: the merges, every run and the reopening.
 	var acquired bool
@@ -85,7 +86,7 @@ func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch
 		}),
 		OnAcquired: func() error {
 			acquired = true
-			reopened, reason, workErr = p.mergeCheckInSlot(ctx, t, br.HeadSHA, n, cmd, sibs)
+			reopened, reason, workErr = p.mergeCheckInSlot(ctx, t, br.HeadSHA, n, sibs)
 			return errMergeCheckDone
 		},
 	})
@@ -104,8 +105,8 @@ func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch
 }
 
 // mergeCheckInSlot is the part of mergeCheck that runs while it holds its gate slot.
-func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head string, n int, cmd string, sibs []mergeSibling) (reopened bool, reason string, err error) {
-	clashes, err := p.mergeCheckRun(ctx, t, head, n, cmd, sibs)
+func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head string, n int, sibs []mergeSibling) (reopened bool, reason string, err error) {
+	clashes, err := p.mergeCheckRun(ctx, t, head, n, sibs)
 	if err != nil {
 		return false, "", err
 	}
@@ -117,8 +118,16 @@ func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head stri
 	var findings []prompt.Finding
 	var names []string
 	seen := map[string]bool{}
+	// The event names the first failing command; with only conflicts, merge_check_cmd.
+	cmd := strings.TrimSpace(p.Cfg.MergeCheckCmd)
 	for _, c := range clashes {
-		findings = append(findings, mergeClashFinding(c, cmd))
+		if c.cmd != nil {
+			cmd = c.cmd.Cmd
+			break
+		}
+	}
+	for _, c := range clashes {
+		findings = append(findings, mergeClashFinding(c))
 		for _, id := range c.siblings {
 			if !seen[id] {
 				seen[id] = true
@@ -140,10 +149,10 @@ func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head stri
 }
 
 // mergeCheckRun merges head with every sibling in a throwaway worktree, which it always
-// removes, and runs cmd there. It returns no clashes when that passes. Otherwise it merges head
+// removes, and runs the merge check commands there. It returns no clashes when that passes. Otherwise it merges head
 // with one sibling at a time to find the clashing ones; when none clashes alone, the clash is
 // reported against all of them.
-func (p *Pipeline) mergeCheckRun(ctx context.Context, t store.Task, head string, n int, cmd string, sibs []mergeSibling) (clashes []mergeClash, err error) {
+func (p *Pipeline) mergeCheckRun(ctx context.Context, t store.Task, head string, n int, sibs []mergeSibling) (clashes []mergeClash, err error) {
 	parent := filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".merge-check")
 	wt, err := integrate.Add(ctx, p.Paths.Root, parent, strings.ReplaceAll(t.ID, "/", "-")+"-", head, &p.gitMu)
 	if err != nil {
@@ -163,7 +172,7 @@ func (p *Pipeline) mergeCheckRun(ctx context.Context, t store.Task, head string,
 			picked[i] = sibs[k]
 			ids[i] = sibs[k].id
 		}
-		c, err := p.mergeAndCheck(ctx, t, wt, head, n, cmd, logDir, picked, ids)
+		c, err := p.mergeAndCheck(ctx, t, wt, head, n, logDir, picked, ids)
 		return c, c != nil, err
 	})
 	if err != nil || !found.Red {
@@ -179,10 +188,38 @@ func (p *Pipeline) mergeCheckRun(ctx context.Context, t store.Task, head string,
 	return clashes, nil
 }
 
+// mergeCheckCmds is what the merge check runs on t merged with sibs: merge_check_cmd, then, with
+// merge_check_task_checks, the checks of t and of each sibling, deduplicated by their trimmed
+// text in first-seen order, without empty ones.
+func (p *Pipeline) mergeCheckCmds(t store.Task, sibs []mergeSibling) []string {
+	var cmds []string
+	seen := map[string]bool{}
+	add := func(c string) {
+		c = strings.TrimSpace(c)
+		if c != "" && !seen[c] {
+			seen[c] = true
+			cmds = append(cmds, c)
+		}
+	}
+	add(p.Cfg.MergeCheckCmd)
+	if p.Cfg.MergeCheckTaskChecks {
+		for _, c := range t.Checks {
+			add(c)
+		}
+		for _, s := range sibs {
+			for _, c := range s.checks {
+				add(c)
+			}
+		}
+	}
+	return cmds
+}
+
 // mergeAndCheck is the merge check's probe: it resets wt to head, merges the siblings'
-// branches and runs cmd. It returns nil when everything merged and cmd passed, and the clash
-// (named after ids) otherwise.
-func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrate.Worktree, head string, n int, cmd, logDir string, sibs []mergeSibling, ids []string) (*mergeClash, error) {
+// branches and runs the merge check commands. It returns nil when everything merged and the
+// commands passed, and the clash (named after ids) otherwise. With no command to run, the
+// merge alone is the check.
+func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrate.Worktree, head string, n int, logDir string, sibs []mergeSibling, ids []string) (*mergeClash, error) {
 	if err := wt.Reset(ctx, head, integrate.CleanUntracked); err != nil {
 		return nil, fmt.Errorf("merge check of %s: %w", t.ID, err)
 	}
@@ -200,9 +237,13 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrat
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("merge check of %s interrupted: %w", t.ID, err)
 	}
+	cmds := p.mergeCheckCmds(t, sibs)
+	if len(cmds) == 0 {
+		return nil, nil
+	}
 	co, err := integrate.Run(ctx, gate.Request{
 		Options: gate.Options{
-			Host: p.Host, Fallback: host.NewExec(), Dir: wt.Dir(), Cmds: []string{cmd}, LogDir: logDir,
+			Host: p.Host, Fallback: host.NewExec(), Dir: wt.Dir(), Cmds: cmds, LogDir: logDir,
 			Env: p.env(nil), ExtraEnv: p.Cfg.GateEnv, SpareProcesses: p.Cfg.SpareProcessRegexps(), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
 			Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
@@ -212,7 +253,7 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrat
 		Leftovers: mergeLeftovers{p: p, taskID: t.ID},
 	}, false, p.Cfg.Rerun)
 	if err != nil {
-		return nil, fmt.Errorf("merge check of %s: run %s in %s: %w", t.ID, cmd, wt.Dir(), err)
+		return nil, fmt.Errorf("merge check of %s: run %s in %s: %w", t.ID, strings.Join(cmds, " && "), wt.Dir(), err)
 	}
 	g := co.Result
 	if err := ctx.Err(); err != nil {
@@ -221,12 +262,17 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrat
 	if g.Passed {
 		return nil, nil
 	}
-	if len(g.Commands) == 0 {
-		// The command did not run: the check cannot decide, so it fails.
-		return &mergeClash{siblings: ids, cmd: &gate.CmdResult{Cmd: cmd, Exit: -1, Error: g.Reason}}, nil
+	for _, c := range g.Commands {
+		if !c.Passed() {
+			return &mergeClash{siblings: ids, cmd: &c}, nil
+		}
 	}
-	c := g.Commands[0]
-	return &mergeClash{siblings: ids, cmd: &c}, nil
+	if len(g.Commands) > 0 {
+		c := g.Commands[0]
+		return &mergeClash{siblings: ids, cmd: &c}, nil
+	}
+	// No command ran: the check cannot decide, so it fails, blaming the first command.
+	return &mergeClash{siblings: ids, cmd: &gate.CmdResult{Cmd: cmds[0], Exit: -1, Error: g.Reason}}, nil
 }
 
 // mergeError describes a failed merge (not a conflict) of MergeAll, naming the sibling task
@@ -242,7 +288,7 @@ func mergeError(taskID, wt string, sibs []mergeSibling, err error) error {
 }
 
 // mergeClashFinding describes a clash for the task's next attempt.
-func mergeClashFinding(c mergeClash, cmd string) prompt.Finding {
+func mergeClashFinding(c mergeClash) prompt.Finding {
 	with := "verified sibling task " + c.siblings[0]
 	if len(c.siblings) > 1 {
 		with = "verified sibling tasks " + strings.Join(c.siblings, ", ") + " (together; no single one clashes alone)"
@@ -257,7 +303,7 @@ func mergeClashFinding(c mergeClash, cmd string) prompt.Finding {
 		what = c.cmd.Error
 	}
 	issue := fmt.Sprintf("merged with %s, the merge check `%s` fails (%s). Change this task so that it works together with %s.",
-		with, cmd, what, strings.Join(c.siblings, ", "))
+		with, c.cmd.Cmd, what, strings.Join(c.siblings, ", "))
 	if c.cmd.Tail != "" {
 		issue += " Output (last lines):\n" + indent(c.cmd.Tail)
 	}
@@ -318,7 +364,7 @@ func (p *Pipeline) mergeSiblings(ctx context.Context, t store.Task, startSHA, he
 			return nil, fmt.Errorf("merge check of %s: cannot tell whether %s already contains sibling %s; check that branch %s exists, then run the task again: %w", t.ID, short(head), s.ID, sb.Name, err)
 		}
 		if !contained {
-			out = append(out, mergeSibling{id: s.ID, branch: sb.Name})
+			out = append(out, mergeSibling{id: s.ID, branch: sb.Name, checks: s.Checks})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })

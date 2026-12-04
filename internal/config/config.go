@@ -60,6 +60,10 @@ type Config struct {
 	// task with its verified, unlanded siblings that touch the same directories. A failure
 	// sends the task back to pending. Empty means the check is off.
 	MergeCheckCmd string `toml:"merge_check_cmd"`
+	// MergeCheckTaskChecks makes the merge check also run the task checks of the newly
+	// verified task and of the siblings merged with it, after MergeCheckCmd. With it, the
+	// merge check runs even when MergeCheckCmd is empty.
+	MergeCheckTaskChecks bool `toml:"merge_check_task_checks"`
 	// ImplementerRunsCheck tells implementer, fixer and resolver agents to run check_cmd
 	// themselves before they finish. When false, mill runs check_cmd only in the gate and
 	// the agents run the task's checks and the tests of the packages they changed.
@@ -549,6 +553,7 @@ gate_rerun = true         # re-run failed gate commands once; passing then = fla
 gate_check_base = true    # run still-failing commands on the task's starting point; failing there too blocks the task
 # gate_nice = 10          # run gate commands under "nice -n <value>"; 0 disables. Default: 10 on macOS and Linux, 0 elsewhere
 # merge_check_cmd = ""    # run after a task is verified, on it merged with its verified siblings in the same directories, e.g. "go vet ./..."; empty = off
+# merge_check_task_checks = false  # also run the task checks of the merged tasks in the merge check
 implementer_runs_check = false   # true: implementer, fixer and resolver agents run check_cmd themselves; false: only the gate runs it
 env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY", "NPM_TOKEN"]
 # test_reports = []       # report files mill reads after each gate command, relative globs, ** allowed, e.g. ["**/build/test-results/**/TEST-*.xml"]
