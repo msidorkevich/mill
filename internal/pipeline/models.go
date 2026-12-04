@@ -12,10 +12,11 @@ import (
 
 // implementerModel picks the model for implementer (or fixer) attempt n of t: the task's base
 // model, escalated one tier for every earlier implementer attempt whose findings were
-// recorded. An implementer on opencode always runs on its opencode model, without escalation.
+// recorded. An implementer on opencode or codex always runs on its configured model of that
+// runner, without escalation.
 // An empty model means the config has no mapping; why then says what to add.
 func (p *Pipeline) implementerModel(ctx context.Context, t store.Task, n int) (model, why string, err error) {
-	if m, why, ok := p.opencodeModel(runner.RoleImplementer); ok {
+	if m, why, ok := p.runnerModel(runner.RoleImplementer); ok {
 		return m, why, nil
 	}
 	base, baseWhy := p.Cfg.TaskModel(t.Size, t.Complexity, t.Model)
@@ -73,24 +74,28 @@ func (p *Pipeline) failedImplementerAttempts(ctx context.Context, taskID string,
 	return out, nil
 }
 
-// opencodeModel returns the configured opencode model of role, the same on every attempt,
-// when role runs on opencode; ok is false for roles on other runners.
-func (p *Pipeline) opencodeModel(role runner.Role) (model, why string, ok bool) {
-	if p.Cfg.Runner.KindFor(string(role)) != "opencode" {
-		return "", "", false
+// runnerModel returns the configured model of role, the same on every attempt, when role runs
+// on opencode (runner.opencode.models) or codex (runner.codex.models); ok is false for roles
+// on other runners.
+func (p *Pipeline) runnerModel(role runner.Role) (model, why string, ok bool) {
+	switch kind := p.Cfg.Runner.KindFor(string(role)); kind {
+	case "opencode":
+		return p.Cfg.Runner.Opencode.Models[string(role)], fmt.Sprintf("opencode model for %s", role), true
+	case "codex":
+		return p.Cfg.Runner.Codex.Models[string(role)], fmt.Sprintf("codex model for %s", role), true
 	}
-	return p.Cfg.Runner.Opencode.Models[string(role)], fmt.Sprintf("opencode model for %s", role), true
+	return "", "", false
 }
 
 // verifierModel picks the verifier's model for an implementer that ran on impl: its opencode
-// model when the verifier runs on opencode, else the implementer's tier raised to the
-// verifier floor. A claude verifier of an opencode implementer runs on the floor.
+// or codex model when the verifier runs on one of them, else the implementer's tier raised to
+// the verifier floor. A claude verifier of an opencode or codex implementer runs on the floor.
 func (p *Pipeline) verifierModel(impl string) (model, why string) {
-	if m, why, ok := p.opencodeModel(runner.RoleVerifier); ok {
+	if m, why, ok := p.runnerModel(runner.RoleVerifier); ok {
 		return m, why
 	}
-	if p.Cfg.Runner.KindFor(string(runner.RoleImplementer)) == "opencode" && p.Cfg.Tier(impl) < 0 && p.Cfg.Roles.VerifierMin != "" {
-		return p.Cfg.Roles.VerifierMin, "verifier floor " + p.Cfg.Roles.VerifierMin + " (implementer on opencode)"
+	if kind := p.Cfg.Runner.KindFor(string(runner.RoleImplementer)); (kind == "opencode" || kind == "codex") && p.Cfg.Tier(impl) < 0 && p.Cfg.Roles.VerifierMin != "" {
+		return p.Cfg.Roles.VerifierMin, "verifier floor " + p.Cfg.Roles.VerifierMin + " (implementer on " + kind + ")"
 	}
 	model = p.Cfg.VerifierModel(impl)
 	if model != impl {

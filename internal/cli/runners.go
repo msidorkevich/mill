@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -37,10 +38,56 @@ func opencodeEnvAllow(environ []string) []string {
 	return out
 }
 
+// codexEnvAllow is the codex runner's allow-list: claude's list, the OpenAI key and base URL,
+// CODEX_HOME and every CODEX_* variable set in environ.
+func codexEnvAllow(environ []string) []string {
+	out := append(append([]string{}, runner.ClaudeEnvAllow...), "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME")
+	for _, kv := range environ {
+		if k, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "CODEX_") && k != "CODEX_HOME" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// codexAddDirs resolves runner.codex.add_dirs: an explicit list as is; when unset, the Go
+// build and module caches (`go env GOCACHE GOMODCACHE`) when go is on PATH, else none.
+// lookPath finds go and goEnv runs `go env GOCACHE GOMODCACHE` with the found binary.
+func codexAddDirs(c config.CodexConfig, lookPath func(string) (string, error), goEnv func(bin string) ([]byte, error)) ([]string, error) {
+	if dirs, ok := c.AddDirsSet(); ok {
+		return dirs, nil
+	}
+	bin, err := lookPath("go")
+	if err != nil {
+		return nil, nil
+	}
+	out, err := goEnv(bin)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the codex add_dirs default: `%s env GOCACHE GOMODCACHE` failed: %w; set runner.codex.add_dirs to the directories codex may write besides the worktree (or [] for none)", bin, err)
+	}
+	var dirs []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			dirs = append(dirs, line)
+		}
+	}
+	return dirs, nil
+}
+
+// goEnvCaches runs `bin env GOCACHE GOMODCACHE` and returns its output.
+func goEnvCaches(bin string) ([]byte, error) {
+	out, err := exec.Command(bin, "env", "GOCACHE", "GOMODCACHE").Output()
+	if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(ee.Stderr)))
+	}
+	return out, err
+}
+
 // newRunners builds the runner of every role from [runner]: kind for the default and each
 // runner.roles override. It is the only place mill builds runners. The returned runner
 // dispatches on Request.Role; envAllow holds the extra variables each role's runner may
-// receive (claude's list for claude, opencode's for opencode, none for fake).
+// receive (claude's list for claude, opencode's for opencode, codex's for codex, none for
+// fake).
 func newRunners(cfg config.Config, paths project.Paths, h host.Host) (runner.Runner, map[runner.Role][]string, error) {
 	environ := os.Environ()
 	type built struct {
@@ -64,6 +111,16 @@ func newRunners(cfg config.Config, paths project.Paths, h host.Host) (runner.Run
 			oc.Prices = cfg.Prices
 			oc.DataDir = cfg.Runner.Opencode.DataDir
 			b = built{oc, opencodeEnvAllow(environ)}
+		case "codex":
+			dirs, err := codexAddDirs(cfg.Runner.Codex, exec.LookPath, goEnvCaches)
+			if err != nil {
+				return built{}, err
+			}
+			cx := runner.NewCodex(cfg.Runner.Codex.Bin, h)
+			cx.Prices = cfg.Prices
+			cx.Sandbox = cfg.Runner.Codex.Sandbox
+			cx.AddDirs = dirs
+			b = built{cx, codexEnvAllow(environ)}
 		case "fake":
 			sp := cfg.Runner.FakeScript
 			if !filepath.IsAbs(sp) {

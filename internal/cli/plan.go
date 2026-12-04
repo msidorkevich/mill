@@ -161,11 +161,14 @@ func printDraftGoal(env Env, g store.Goal, p plan.Plan, checkCmd string) {
 // it to record the planner's requests; nil uses the pipeline's runner unchanged.
 var wrapPlanRunner func(runner.Runner) runner.Runner
 
-// plannerModel is the planner's model and why: the opencode model for the planner when the
-// planner runs on opencode, else roles.planner.
+// plannerModel is the planner's model and why: the opencode or codex model for the planner
+// when the planner runs on opencode or codex, else roles.planner.
 func plannerModel(cfg config.Config) (model, why string) {
-	if cfg.Runner.KindFor(string(runner.RolePlanner)) == "opencode" {
+	switch cfg.Runner.KindFor(string(runner.RolePlanner)) {
+	case "opencode":
 		return cfg.Runner.Opencode.Models[string(runner.RolePlanner)], "opencode model for planner"
+	case "codex":
+		return cfg.Runner.Codex.Models[string(runner.RolePlanner)], "codex model for planner"
 	}
 	return cfg.Roles.Planner, "roles.planner"
 }
