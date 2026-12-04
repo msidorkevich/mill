@@ -599,6 +599,24 @@ func TestMergeCheckCmdDefaultsToOff(t *testing.T) {
 	}
 }
 
+func TestMergeCheckTaskChecksParsesAndDefaultsToOff(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse("")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.MergeCheckTaskChecks || Default().MergeCheckTaskChecks {
+		t.Fatalf("MergeCheckTaskChecks = %v (default %v), want false", cfg.MergeCheckTaskChecks, Default().MergeCheckTaskChecks)
+	}
+	if !strings.Contains(DefaultTOML, "# merge_check_task_checks = false") {
+		t.Fatal("DefaultTOML does not document merge_check_task_checks")
+	}
+	cfg, err = Parse("merge_check_task_checks = true")
+	if err != nil || !cfg.MergeCheckTaskChecks {
+		t.Fatalf("Parse(merge_check_task_checks = true) = %v, %v; want true", cfg.MergeCheckTaskChecks, err)
+	}
+}
+
 func TestVerifierShareDefaultsToQuarter(t *testing.T) {
 	t.Parallel()
 	if got := Default().Budget.VerifierShare; got != 0.25 {
