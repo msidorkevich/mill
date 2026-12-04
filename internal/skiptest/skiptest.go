@@ -19,6 +19,10 @@ type Skip struct {
 	Line   int    `json:"line"`           // line number in the new file
 	Reason string `json:"reason"`         // the first argument when it is a string literal, unquoted
 	Test   string `json:"test,omitempty"` // name of the skipped test, set by Name
+
+	// class and method name the enclosing Java/Kotlin declarations; Name matches them
+	// against JUnit names (Class.method). Empty for Go skips.
+	class, method string
 }
 
 // Skipped is one test that reported itself as skipped in a test run.
@@ -41,6 +45,10 @@ func Name(skips []Skip, skipped []Skipped) []Skip {
 	for i := range out {
 		s := &out[i]
 		if name, ok := firstAt(skipped, filepath.Base(s.File), s.Line); ok {
+			s.Test = name
+			continue
+		}
+		if name, ok := byDeclaration(skipped, s); ok {
 			s.Test = name
 			continue
 		}
@@ -67,6 +75,29 @@ func firstAt(skipped []Skipped, base string, line int) (string, bool) {
 	return "", false
 }
 
+// byDeclaration matches a Java/Kotlin skip to the skipped test named Class.method (a trailing
+// "()" is ignored, a package prefix is allowed). A skip without a method matches the only
+// skipped test of its class.
+func byDeclaration(skipped []Skipped, s *Skip) (string, bool) {
+	if s.class == "" {
+		return "", false
+	}
+	want := s.class
+	if s.method != "" {
+		want += "." + s.method
+	}
+	name, n := "", 0
+	for _, k := range skipped {
+		got := strings.TrimSuffix(k.Name, "()")
+		if got == want || strings.HasSuffix(got, "."+want) ||
+			(s.method == "" && (strings.HasPrefix(got, want+".") || strings.Contains(got, "."+want+"."))) {
+			name = k.Name
+			n++
+		}
+	}
+	return name, n == 1
+}
+
 // onlyContaining returns the name of the single skipped test whose Output contains text.
 func onlyContaining(skipped []Skipped, text string) (string, bool) {
 	name, n := "", 0
@@ -89,7 +120,8 @@ var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 // Skip, Skipf or SkipNow, in diff order.
 func Added(ctx context.Context, dir, startSHA, head string) ([]Skip, error) {
 	out, err := gitx.Run(ctx, dir, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
-		"-U0", "-M", "--src-prefix=a/", "--dst-prefix=b/", startSHA+".."+head, "--", "*_test.go")
+		"-U0", "-M", "--src-prefix=a/", "--dst-prefix=b/", startSHA+".."+head, "--", "*_test.go",
+		"*/src/test/*.java", "src/test/*.java", "*/src/test/*.kt", "src/test/*.kt")
 	if err != nil {
 		return nil, fmt.Errorf("diff test files %s..%s: %w", short(startSHA), short(head), err)
 	}
@@ -100,10 +132,12 @@ func Added(ctx context.Context, dir, startSHA, head string) ([]Skip, error) {
 func parse(diff string) ([]Skip, error) {
 	var skips []Skip
 	file, line, inHunk := "", 0, false
+	var decl declState
 	for _, l := range strings.Split(diff, "\n") {
 		switch {
 		case strings.HasPrefix(l, "diff --git "):
 			file, inHunk = "", false
+			decl = declState{}
 		case !inHunk && strings.HasPrefix(l, "+++ "):
 			name := strings.TrimPrefix(l, "+++ ")
 			if name == "/dev/null" {
@@ -121,9 +155,12 @@ func parse(diff string) ([]Skip, error) {
 				return nil, fmt.Errorf("unreadable hunk header %q in the test diff: %w", l, err)
 			}
 			line, inHunk = n, true
+			decl.pending = nil
 		case inHunk && strings.HasPrefix(l, "+"):
 			if file != "" && strings.HasSuffix(file, "_test.go") {
 				skips = append(skips, skipsIn(file, line, l[1:])...)
+			} else if isJVMTest(file) {
+				skips = decl.add(skips, file, line, l[1:])
 			}
 			line++
 		}
@@ -166,4 +203,92 @@ func short(sha string) string {
 		return sha[:12]
 	}
 	return sha
+}
+
+// isJVMTest reports whether file is a Java or Kotlin file under src/test/ at any depth.
+func isJVMTest(file string) bool {
+	if !strings.HasSuffix(file, ".java") && !strings.HasSuffix(file, ".kt") {
+		return false
+	}
+	return strings.HasPrefix(file, "src/test/") || strings.Contains(file, "/src/test/")
+}
+
+var (
+	jvmAnnotation = regexp.MustCompile(`@(?:Disabled|Ignore)\b`)
+	jvmAssume     = regexp.MustCompile(`\b(?:Assumptions|Assume)\s*\.\s*assume[A-Za-z]*\s*\(`)
+	jvmClass      = regexp.MustCompile(`\b(?:class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	ktMethod      = regexp.MustCompile(`\bfun\s+(?:<[^>]*>\s*)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	javaMethod    = regexp.MustCompile(`^\s*(?:(?:public|protected|private|static|final|synchronized|abstract|default)\s+)*(?:<[^>]*>\s*)?([A-Za-z_][A-Za-z0-9_<>\[\],.?]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*$`)
+	nonMethodWord = map[string]bool{"return": true, "new": true, "else": true, "throw": true, "case": true, "assert": true}
+)
+
+// declState tracks the nearest declarations seen among the added lines of one file.
+type declState struct {
+	class, method string
+	pending       []int // indexes of annotation skips awaiting their declaration
+}
+
+// declaration returns the class or method declared on src, if any.
+func declaration(src string) (class, method string) {
+	if m := jvmClass.FindStringSubmatch(src); m != nil {
+		class = m[1]
+	}
+	if m := ktMethod.FindStringSubmatch(src); m != nil {
+		return class, m[1]
+	}
+	if m := javaMethod.FindStringSubmatch(src); m != nil && !nonMethodWord[m[1]] && !nonMethodWord[m[2]] &&
+		!strings.HasPrefix(strings.TrimSpace(src), "@") {
+		return class, m[2]
+	}
+	return class, ""
+}
+
+// add appends the skips on one added line. A skip is attributed to the declaration on its
+// own line, else (for annotations) the next declaration, else the nearest preceding one.
+func (d *declState) add(skips []Skip, file string, line int, src string) []Skip {
+	t := strings.TrimSpace(src)
+	if strings.HasPrefix(t, "//") || strings.HasPrefix(t, "*") || strings.HasPrefix(t, "/*") {
+		return skips
+	}
+	class, method := declaration(src)
+	if class != "" {
+		d.class, d.method = class, ""
+	}
+	if method != "" {
+		d.method = method
+	}
+	cur := d.class
+	if cur == "" {
+		cur = strings.TrimSuffix(strings.TrimSuffix(filepath.Base(file), ".java"), ".kt")
+	}
+	if class != "" || method != "" {
+		for _, i := range d.pending {
+			skips[i].class, skips[i].method = cur, d.method
+		}
+		d.pending = nil
+	}
+	if loc := jvmAnnotation.FindStringIndex(src); loc != nil {
+		if class == "" && method == "" {
+			d.pending = append(d.pending, len(skips))
+		}
+		skips = append(skips, Skip{File: file, Line: line, Reason: literal(annotationArg(src[loc[1]:])), class: cur, method: d.method})
+	}
+	for _, m := range jvmAssume.FindAllStringIndex(src, -1) {
+		skips = append(skips, Skip{File: file, Line: line, Reason: literal(src[m[1]:]), class: cur, method: d.method})
+	}
+	return skips
+}
+
+// annotationArg returns the text of an annotation's first argument, "" when it has none.
+func annotationArg(rest string) string {
+	rest = strings.TrimLeft(rest, " \t")
+	if !strings.HasPrefix(rest, "(") {
+		return ""
+	}
+	rest = strings.TrimLeft(rest[1:], " \t")
+	if strings.HasPrefix(rest, "value") {
+		rest = strings.TrimLeft(strings.TrimPrefix(rest, "value"), " \t")
+		rest = strings.TrimLeft(strings.TrimPrefix(rest, "="), " \t")
+	}
+	return rest
 }
