@@ -20,7 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path>) | reject <id> -m <reason> | approve (<id>... | --goal <g> [--no-combined])"
+const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path>) | reject <id> -m <reason> | approve (<id>... | --goal <g> [--no-combined]) | waves [--goal <g>] [--json]"
 
 func runReview(ctx context.Context, env Env, args []string) int {
 	if len(args) > 0 {
@@ -33,6 +33,8 @@ func runReview(ctx context.Context, env Env, args []string) int {
 			return runReviewReject(ctx, env, args[1:])
 		case "approve":
 			return runReviewApprove(ctx, env, args[1:])
+		case "waves":
+			return runReviewWaves(ctx, env, args[1:])
 		}
 		if !strings.HasPrefix(args[0], "-") {
 			fmt.Fprintf(env.Stderr, "mill review: unknown subcommand %q\n%s\n", args[0], reviewUsage)
@@ -595,8 +597,13 @@ func runReviewApprove(ctx context.Context, env Env, args []string) int {
 			code = ExitError
 		}
 	}
+	var published []string
 	for _, id := range ids {
-		if err := approveClaimed(ctx, env, s, publish.Options{Store: s, Cfg: cfg, Paths: paths, TaskID: id, Out: env.Stdout, GateSlotPoll: approveGateSlotPoll}); err != nil {
+		res, err := approveClaimed(ctx, env, s, publish.Options{Store: s, Cfg: cfg, Paths: paths, TaskID: id, Out: env.Stdout, GateSlotPoll: approveGateSlotPoll})
+		if err == nil && res.SHA != "" {
+			published = append(published, id)
+		}
+		if err != nil {
 			// Approving a whole goal has nothing to do for such a task; naming it is refused.
 			if sha, ok := publish.AlreadyPublished(err); ok && *goalID != "" {
 				fmt.Fprintf(env.Stdout, "%s: already published at %s; skipped\n", id, short(sha))
@@ -605,6 +612,13 @@ func runReviewApprove(ctx context.Context, env Env, args []string) int {
 			fmt.Fprintf(env.Stderr, "mill review approve: %v\n", err)
 			code = ExitError
 		}
+	}
+	hint, err := stackedPRHint(ctx, s, cfg.BaseBranch, published)
+	if err != nil {
+		return fail(err)
+	}
+	if hint != "" {
+		fmt.Fprintln(env.Stdout, hint)
 	}
 	return code
 }
@@ -615,11 +629,11 @@ func runReviewApprove(ctx context.Context, env Env, args []string) int {
 // The claim's activity says what the approval is doing: "approve: waiting for gate" when the
 // gate must be re-run at the head before the push, until the gate holds a gate slot, then
 // "approve: gate"; "approve: push" otherwise.
-func approveClaimed(ctx context.Context, env Env, s *store.Store, o publish.Options) error {
+func approveClaimed(ctx context.Context, env Env, s *store.Store, o publish.Options) (publish.Result, error) {
 	c := store.NewClaimer("review approve")
 	release, err := claimTasksAs(ctx, env, s, c, o.TaskID)
 	if err != nil {
-		return err
+		return publish.Result{}, err
 	}
 	defer release()
 	activity := func(step string) error {
@@ -634,7 +648,7 @@ func approveClaimed(ctx context.Context, env Env, s *store.Store, o publish.Opti
 		step = "waiting for gate"
 	}
 	if err := activity(step); err != nil {
-		return err
+		return publish.Result{}, err
 	}
 	o.GateActivity = activity
 	return approveOne(ctx, env, s, o)
@@ -669,8 +683,9 @@ func claimTasksAs(ctx context.Context, env Env, s *store.Store, c store.Claimer,
 }
 
 // approveOne publishes one task, or queues its approval when only an unpublished dependency
-// stands in the way.
-func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options) error {
+// stands in the way. The result is that of the publish when it pushed a review branch, the
+// zero Result otherwise.
+func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options) (publish.Result, error) {
 	id := o.TaskID
 	res, err := publish.Publish(ctx, o)
 	if res.GateRerun != nil && err == nil {
@@ -678,33 +693,33 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 	}
 	if err != nil {
 		if _, ok := publish.ParentRefusal(err); !ok {
-			return err
+			return publish.Result{}, err
 		}
 		t, terr := s.GetTask(ctx, id)
 		if terr != nil {
-			return fmt.Errorf("%v; and the task cannot be loaded to queue its approval: %w", err, terr)
+			return publish.Result{}, fmt.Errorf("%v; and the task cannot be loaded to queue its approval: %w", err, terr)
 		}
 		if t.Status != store.TaskVerified {
-			return err
+			return publish.Result{}, err
 		}
 		n, nerr := s.MaxAttemptN(ctx, id)
 		if nerr != nil {
-			return fmt.Errorf("%v; and its latest attempt cannot be read to queue its approval: %w", err, nerr)
+			return publish.Result{}, fmt.Errorf("%v; and its latest attempt cannot be read to queue its approval: %w", err, nerr)
 		}
 		reason := waitingReason(err)
 		if err := s.ApproveTask(ctx, id, n); err != nil {
-			return err
+			return publish.Result{}, err
 		}
 		goalID, _ := store.SplitTaskID(id)
 		if _, err := s.AppendEvent(ctx, approvalWaitingEvent, goalID, id, approvalWaiting{Attempt: n, Reason: reason}); err != nil {
-			return fmt.Errorf("approved %s but could not record why it waits: %w; approve it again", id, err)
+			return publish.Result{}, fmt.Errorf("approved %s but could not record why it waits: %w; approve it again", id, err)
 		}
 		fmt.Fprintf(env.Stdout, "approved %s: queued, will publish when %s\n", id, reason)
-		return nil
+		return publish.Result{}, nil
 	}
 	if res.Empty {
 		fmt.Fprintf(env.Stdout, "Landed %s without a pull request: no net change (empty).\n", id)
-		return nil
+		return publish.Result{}, nil
 	}
 	verb := "Published"
 	if res.Republish {
@@ -713,7 +728,7 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 	fmt.Fprintf(env.Stdout, "%s %s as %s on %s at %s (parent %s).\n", verb, id, res.Ref, res.Remote, short(res.SHA), short(res.Parent))
 	publish.PrintHookReport(env.Stdout, env.Stderr, res)
 	fmt.Fprintf(env.Stdout, "\nNext: open a pull request from %s into %s.\n", res.Ref, res.Onto)
-	return nil
+	return res, nil
 }
 
 // approvalWaitingEvent records why a queued approval cannot publish yet; it follows the

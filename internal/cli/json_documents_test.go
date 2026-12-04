@@ -57,6 +57,7 @@ func TestEveryJSONCommandPrintsItsSchema(t *testing.T) {
 		{[]string{"doctor", "--json"}, schemaDoctor},
 		{[]string{"stats", "models", "--json"}, schemaStatsModels},
 		{[]string{"stats", "goals", "--json"}, schemaStatsGoals},
+		{[]string{"review", "waves", "--json"}, schemaReviewWaves},
 		{[]string{"keep", "--json"}, schemaKeep}, // last: it may change the tasks' state
 	}
 	if len(cases) != len(jsonDocuments()) {
