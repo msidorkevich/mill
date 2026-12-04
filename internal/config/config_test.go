@@ -1057,8 +1057,8 @@ func TestRunnerInvalidConfigNamesKey(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ text, want string }{
 		"unknown role":         {"[runner.roles]\nreviewer = \"claude\"\n", "runner.roles.reviewer"},
-		"unknown kind":         {"[runner]\nkind = \"codex\"\n", "runner.kind"},
-		"unknown role kind":    {"[runner.roles]\nverifier = \"codex\"\n", "runner.roles.verifier"},
+		"unknown kind":         {"[runner]\nkind = \"bogus\"\n", "runner.kind"},
+		"unknown role kind":    {"[runner.roles]\nverifier = \"bogus\"\n", "runner.roles.verifier"},
 		"role without model":   {"[runner.roles]\nverifier = \"opencode\"\n", "runner.opencode.models.verifier"},
 		"kind without model":   {"[runner]\nkind = \"opencode\"\n", "runner.opencode.models.resolver"},
 		"model without slash":  {"[runner.opencode.models]\nplanner = \"glm-5.3\"\n", "runner.opencode.models.planner"},
