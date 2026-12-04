@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -23,6 +24,10 @@ func codexCfg(impl, ver string) config.Config {
 // codexOpts fakes codex: outputs maps the arguments to stdout, errs to a failure.
 func codexOpts(missing bool, outputs map[string]string, errs map[string]error) Options {
 	return Options{
+		CombinedOutput: func(name string, args ...string) (string, error) {
+			key := strings.Join(args, " ")
+			return outputs[key], errs[key]
+		},
 		LookPath: func(name string) (string, error) {
 			if missing {
 				return "", errors.New("not found")
@@ -105,12 +110,20 @@ func TestCodexAuthNotLoggedIn(t *testing.T) {
 	t.Parallel()
 	out := codexGood()
 	out["login status"] = "Not logged in\n"
-	got := checkCodex(codexOpts(false, out, nil), codexCfg("gpt-6", "gpt-6"))
-	codexWant(t, got, "codex_auth", Fail, "codex login")
+	errs := map[string]error{"login status": &exec.ExitError{}}
+	got := checkCodex(codexOpts(false, out, errs), codexCfg("gpt-6", "gpt-6"))
+	codexWant(t, got, "codex_auth", Fail, "Not logged in", "codex login")
 
-	errs := map[string]error{"login status": errors.New("exit status 1")}
+	errs = map[string]error{"login status": &exec.ExitError{}}
 	got = checkCodex(codexOpts(false, codexGood(), errs), codexCfg("gpt-6", "gpt-6"))
 	codexWant(t, got, "codex_auth", Fail, "codex login")
+}
+
+func TestCodexAuthCommandThatCannotStartFails(t *testing.T) {
+	t.Parallel()
+	errs := map[string]error{"login status": errors.New("fork/exec: permission denied")}
+	got := checkCodex(codexOpts(false, codexGood(), errs), codexCfg("gpt-6", "gpt-6"))
+	codexWant(t, got, "codex_auth", Fail, "`codex login status` failed", "permission denied", "run `codex login`")
 }
 
 func TestCodexModelNotListedOrHidden(t *testing.T) {
