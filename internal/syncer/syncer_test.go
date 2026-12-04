@@ -394,7 +394,8 @@ func TestSyncRestackBlocksWhenNetChangeConflicts(t *testing.T) {
 	if len(res.Restacked) != 0 || len(res.Blocked) != 1 || res.Blocked[0].TaskID != "g1/b" {
 		t.Fatalf("result = %+v", res)
 	}
-	if tk, _ := o.Store.GetTask(ctx, "g1/b"); tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "a2.txt") {
+	if tk, _ := o.Store.GetTask(ctx, "g1/b"); tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "conflicts in a2.txt; the branch is unchanged. Run `mill keep` or `mill run --retry-blocked` to resolve it") ||
+		strings.Contains(tk.Reason, "by hand") {
 		t.Fatalf("task = %s %q", tk.Status, tk.Reason)
 	}
 	after, _ := o.Store.GetBranch(ctx, "g1/b")

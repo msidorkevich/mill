@@ -249,27 +249,115 @@ func TestSyncRestacksChildOntoParentsNewHead(t *testing.T) {
 	}
 }
 
-func TestSyncConflictingRestackBlocksChildAndKeepsBranch(t *testing.T) {
+// syncResolveScript sets the resolver steps of g2/b in root's fake script.
+func syncResolveScript(t *testing.T, root string, steps ...string) {
+	t.Helper()
+	path := filepath.Join(root, "script.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var script map[string]map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(data, &script); err != nil {
+		t.Fatal(err)
+	}
+	script["tasks"]["g2/b"]["resolver"] = json.RawMessage("[" + strings.Join(steps, ",") + "]")
+	if data, err = json.Marshal(script); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// syncResolveFailStep is a resolver run that fails.
+const syncResolveFailStep = `{"error": "cannot reconcile b.txt"}`
+
+// syncResolveConflict lands g2/a on the remote main together with a commit that writes b.txt
+// differently from g2/b, and returns main's new tip.
+func syncResolveConflict(t *testing.T, bare string) (forgeDir, tip string) {
+	t.Helper()
+	f := forge(t, bare)
+	forgeCommit(t, f, "b.txt", "someone else's b\n", "main: b.txt")
+	gitC(t, f, "fetch", "-q", "origin")
+	gitC(t, f, "merge", "-q", "--no-ff", "-m", "Merge review/g2/a", "origin/review/g2/a")
+	gitC(t, f, "push", "-q", "origin", "main")
+	return f, gitC(t, f, "rev-parse", "HEAD")
+}
+
+// syncResolveOrigins returns the origins of g2/b's attempts after the first n, by role.
+func syncResolveOrigins(t *testing.T, s *store.Store, n int) map[string][]string {
+	t.Helper()
+	atts, err := s.Attempts(context.Background(), "g2/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, a := range atts {
+		if a.N > n {
+			got[a.Role] = append(got[a.Role], a.Origin)
+		}
+	}
+	return got
+}
+
+func TestSyncResolvesPublishedTaskBaseConflictAndRepublishesIt(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	ctx := context.Background()
+	s := openStore(t, root)
+	pubBefore := remoteRefs(t, bare)["refs/heads/review/g2/b"]
+	attempts, _ := s.MaxAttemptN(ctx, "g2/b")
+	syncResolveScript(t, root, `{"output": {"summary": "kept both", "resolved": ["b.txt"]}, "files": {"b.txt": "someone else's b\nb\n"}}`)
+	_, tip := syncResolveConflict(t, bare)
+
+	r := run(t, root, nil, "sync")
+	if r.code != ExitOK || strings.Contains(r.stdout, "Blocked:") || !strings.Contains(r.stdout, "Restacked:") || !strings.Contains(r.stdout, "Republished:") {
+		t.Fatalf("sync: %+v", r)
+	}
+	tk, _ := s.GetTask(ctx, "g2/b")
+	if tk.Status != store.TaskPublished || tk.Reason != "" || tk.RestackBlockedFrom != "" {
+		t.Fatalf("g2/b = %s %q from %q", tk.Status, tk.Reason, tk.RestackBlockedFrom)
+	}
+	br, _ := s.GetBranch(ctx, "g2/b")
+	if br.Base != "main" || br.BaseSHA != tip || br.StartSHA != tip || br.GateSHA != br.HeadSHA {
+		t.Errorf("branch = %+v, want based and started on %s", br, tip)
+	}
+	if got := gitC(t, root, "show", "mill/g2/b:b.txt"); got != "someone else's b\nb" {
+		t.Errorf("b.txt = %q, want the resolution", got)
+	}
+	if got := remoteRefs(t, bare)["refs/heads/review/g2/b"]; got == pubBefore || got != br.PublishedSHA {
+		t.Errorf("review/g2/b = %s (was %s), recorded %s", got, pubBefore, br.PublishedSHA)
+	}
+	got := syncResolveOrigins(t, s, attempts)
+	if len(got) != 2 || len(got["resolver"]) != 1 || got["resolver"][0] != store.OriginResolve ||
+		len(got["verifier"]) != 1 || got["verifier"][0] != store.OriginResolve {
+		t.Errorf("sync's attempt origins = %v, want one resolver and one verifier, both %s", got, store.OriginResolve)
+	}
+}
+
+func TestSyncResolverFailureBlocksChildAndKeepsBranch(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
 	s := openStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	pubBefore := remoteRefs(t, bare)["refs/heads/review/g2/b"]
-
-	f := forge(t, bare)
-	forgeCommit(t, f, "b.txt", "someone else's b\n", "main: b.txt")
-	gitC(t, f, "fetch", "-q", "origin")
-	gitC(t, f, "merge", "-q", "--no-ff", "-m", "Merge review/g2/a", "origin/review/g2/a")
-	gitC(t, f, "push", "-q", "origin", "main")
+	attempts, _ := s.MaxAttemptN(ctx, "g2/b")
+	syncResolveScript(t, root, syncResolveFailStep)
+	syncResolveConflict(t, bare)
 
 	r := run(t, root, nil, "sync")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "Blocked:") || !strings.Contains(r.stdout, "conflicts in b.txt") {
 		t.Fatalf("sync: %+v", r)
 	}
 	tk, _ := s.GetTask(ctx, "g2/b")
-	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "b.txt") {
-		t.Errorf("g2/b = %s %q", tk.Status, tk.Reason)
+	if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskPublished ||
+		!strings.Contains(tk.Reason, "b.txt") || !strings.Contains(tk.Reason, "cannot reconcile b.txt") || strings.Contains(tk.Reason, "by hand") {
+		t.Errorf("g2/b = %s from %q: %q", tk.Status, tk.RestackBlockedFrom, tk.Reason)
+	}
+	if got := syncResolveOrigins(t, s, attempts); len(got) != 1 || len(got["resolver"]) != 1 || got["resolver"][0] != store.OriginResolve {
+		t.Errorf("sync's attempt origins = %v, want one resolver attempt with origin %s", got, store.OriginResolve)
 	}
 	after, _ := s.GetBranch(ctx, "g2/b")
 	if after.HeadSHA != before.HeadSHA || after.Base != before.Base || after.BaseSHA != before.BaseSHA {
@@ -283,6 +371,29 @@ func TestSyncConflictingRestackBlocksChildAndKeepsBranch(t *testing.T) {
 	}
 	if got := remoteRefs(t, bare)["refs/heads/review/g2/b"]; got != pubBefore {
 		t.Error("blocked task was re-published")
+	}
+}
+
+func TestSyncResolverRunErrorBlocksChildAndKeepsBranch(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	ctx := context.Background()
+	s := openStore(t, root)
+	before, _ := s.GetBranch(ctx, "g2/b")
+	syncResolveScript(t, root) // no resolver step: the resolver run itself errors
+	syncResolveConflict(t, bare)
+
+	r := run(t, root, nil, "sync")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "Blocked:") {
+		t.Fatalf("sync: %+v", r)
+	}
+	tk, _ := s.GetTask(ctx, "g2/b")
+	if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskPublished ||
+		!strings.Contains(tk.Reason, "the branch is unchanged") || !strings.Contains(tk.Reason, "mill keep") || strings.Contains(tk.Reason, "by hand") {
+		t.Errorf("g2/b = %s from %q: %q", tk.Status, tk.RestackBlockedFrom, tk.Reason)
+	}
+	if got := gitC(t, root, "rev-parse", "mill/g2/b"); got != before.HeadSHA {
+		t.Errorf("branch moved to %s, want %s", got, before.HeadSHA)
 	}
 }
 
@@ -396,7 +507,8 @@ func TestSyncBlocksFanInTaskOnRestackConflict(t *testing.T) {
 		t.Fatalf("sync: %+v", r)
 	}
 	tk, _ := s.GetTask(ctx, "g1/c")
-	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "c.txt") || !strings.Contains(tk.Reason, "branch is unchanged") {
+	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "c.txt") || !strings.Contains(tk.Reason, "branch is unchanged. Run `mill keep` or `mill run --retry-blocked` to resolve it") ||
+		strings.Contains(tk.Reason, "by hand") {
 		t.Errorf("g1/c = %s %q", tk.Status, tk.Reason)
 	}
 	after, _ := s.GetBranch(ctx, "g1/c")
@@ -672,12 +784,9 @@ func TestSyncRetriesRestackBlockedPublishedTaskAndRepublishesItOnceConflictIsGon
 	ctx := context.Background()
 	s := openStore(t, root)
 	pubBefore := remoteRefs(t, bare)["refs/heads/review/g2/b"]
-
-	f := forge(t, bare)
-	forgeCommit(t, f, "b.txt", "someone else's b\n", "main: b.txt")
-	gitC(t, f, "fetch", "-q", "origin")
-	gitC(t, f, "merge", "-q", "--no-ff", "-m", "Merge review/g2/a", "origin/review/g2/a")
-	gitC(t, f, "push", "-q", "origin", "main")
+	// Each sync starts the fake runner afresh: both conflicting syncs get a failing resolver.
+	syncResolveScript(t, root, syncResolveFailStep)
+	f, _ := syncResolveConflict(t, bare)
 	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "conflicts in b.txt") {
 		t.Fatalf("first sync: %+v", r)
 	}
@@ -755,7 +864,7 @@ func TestSyncRetriesTaskBlockedByOlderRestackConflictAndRestoresIt(t *testing.T)
 	commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
 	// Blocked the way sync did before it recorded the former status: no restack_from.
 	if err := s.SetTaskStatus(ctx, "g2/b", store.TaskBlocked, "",
-		"sync: restacking fan-in task onto origin/main (1234abcd) conflicts at replaying 5678 in b.txt; the branch is unchanged. Restack it by hand in x, then run `mill run --retry-blocked`"); err != nil {
+		"sync: restacking fan-in task onto origin/main (1234abcd) conflicts at replaying 5678 in b.txt; the branch is unchanged. Run `mill keep` or `mill run --retry-blocked` to resolve it"); err != nil {
 		t.Fatal(err)
 	}
 	attempts, _ := s.MaxAttemptN(ctx, "g2/b")
