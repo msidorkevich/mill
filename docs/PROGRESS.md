@@ -2134,3 +2134,27 @@ only tests needed are gone (87). The only one kept is `verified` to `failed`, wh
       files set statuses straight from where `CreateTask` leaves a task; without them 380 tests
       failed. Fixed in `g47`.
 
+## Consolidation C4, keeper cost per goal: done (goal `g48` landed 2026-12-04, $2.57)
+
+Five tasks, each verified on its first attempt; planning cost $0.58. Every attempt records what
+started it (`attempts.origin`: `run`, `keep-ci-fix`, `keep-fix`, `keep-resolve`, `resolve`);
+migration 19 backfills older rows where the data allows (resolver attempts, and CI-fix
+attempts after a `ci-fix-started` event). `mill stats goals [--json]` (`mill/stats-goals@1`)
+shows per goal the implementer, verifier and keeper tokens and USD, the keeper's share, and
+the number of restacks, combined checks and CI fixes. Older keeper fixes after a red restack
+gate are not marked in the data and still count as `run`, so keeper cost before `g48` is
+understated (the backfill finds $0.63, 0.2% of all goal spend).
+
+### Found while publishing `g48`
+
+- [ ] **88. `TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt` flakes on
+      Linux.** Its helper `rgStartOrphanedSleeper` (`internal/cli/recover_group_test.go`) checks
+      the group right after `sh -c "sleep 300 & exit 0"` exits, but the background child can
+      still be named `sh` before it execs `sleep` (CI on #442: `group 68069 = [{68087 sh }]`).
+      It should poll until the group holds only `sleep`, with a deadline that only guards
+      against a hang.
+
+- [ ] **89. `mill stats goals` totals are not deterministic.** `store.GoalStats` adds each goal to
+      the totals row while ranging over a map, so the float sums come out in a different order
+      each run (six runs gave four values, from 220.5356821599999 to 220.53568216). Sum the
+      sorted rows instead.
