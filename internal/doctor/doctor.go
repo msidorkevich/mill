@@ -214,6 +214,7 @@ func Run(ctx context.Context, opts Options) Report {
 			}
 		}
 		r.Checks = append(r.Checks, checkOpencode(opts, cfg)...)
+		r.Checks = append(r.Checks, checkCodex(opts, cfg)...)
 	}
 
 	// host
