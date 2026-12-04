@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -449,4 +450,86 @@ func TestRunReportsQueuedSingleTaskStatus(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "task hello: verified") {
 		t.Fatalf("run: %+v", r)
 	}
+}
+
+func TestRunGoalWhileGoalScopedSchedulerRunningNamesItsGoal(t *testing.T) {
+	t.Parallel()
+	root := goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), "")
+	l, err := runlock.AcquireScoped(project.PathsAt(root).RunLock, runlock.Scope{Goal: "g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	pid := os.Getpid()
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"run", "g2"}, fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d) for goal g1 only; goal g2 runs after it ends (or start `mill run` without a goal then, which runs every approved goal); follow it with `mill watch`", pid)},
+		{[]string{"run"}, fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d) for goal g1 only; this run starts after it ends; follow it with `mill watch`", pid)},
+		{[]string{"run", "g1"}, fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d) for goal g1; it is already running this goal and picks up its new tasks, follow it with `mill watch`", pid)},
+	}
+	for _, c := range cases {
+		r := run(t, root, nil, c.args...)
+		if r.code != ExitError || !strings.Contains(r.stderr, c.want) {
+			t.Fatalf("%v while g1 scheduler runs: %+v\nwant %s", c.args, r, c.want)
+		}
+		if strings.Contains(r.stdout, "started") {
+			t.Errorf("%v started work while locked:\n%s", c.args, r.stdout)
+		}
+	}
+}
+
+func TestRunWhileTaskScopedSchedulerRunningNamesItsTask(t *testing.T) {
+	t.Parallel()
+	root := goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), "")
+	l, err := runlock.AcquireScoped(project.PathsAt(root).RunLock, runlock.Scope{Task: "adhoc/t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	want := fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d) for task adhoc/t only; other work runs after it ends; follow it with `mill watch`", os.Getpid())
+	if r := run(t, root, nil, "run", "g1"); r.code != ExitError || !strings.Contains(r.stderr, want) {
+		t.Fatalf("run g1 while task scheduler runs: %+v", r)
+	}
+}
+
+func TestRunLockRecordsSchedulerScope(t *testing.T) {
+	t.Parallel()
+	root := goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), "")
+	ctx := context.Background()
+	paths := project.PathsAt(root)
+	s, err := store.Open(ctx, paths.DB, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var out, errb bytes.Buffer
+	env := Env{Stdout: &out, Stderr: &errb, Dir: root}
+
+	release, code := acquireScheduler(ctx, env, "g1", paths, s, nil, "", 0)
+	if release == nil {
+		t.Fatalf("acquireScheduler: code %d, stderr %s", code, errb.String())
+	}
+	data, err := os.ReadFile(paths.RunLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%d\ngoal=g1\n", os.Getpid()); string(data) != want {
+		t.Errorf("lock file for mill run g1 = %q, want %q", data, want)
+	}
+	release()
+
+	release, err = lockAndRecover(ctx, env, "task run", "adhoc/t", paths, s, nil, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(paths.RunLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%d\ntask=adhoc/t\n", os.Getpid()); string(data) != want {
+		t.Errorf("lock file for mill task run = %q, want %q", data, want)
+	}
+	release()
 }

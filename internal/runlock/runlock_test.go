@@ -43,7 +43,8 @@ func TestHelperHoldLock(t *testing.T) {
 	if path == "" {
 		t.Skip("helper process only")
 	}
-	if _, err := Acquire(path); err != nil {
+	sc := Scope{Goal: os.Getenv("RUNLOCK_TEST_GOAL"), Task: os.Getenv("RUNLOCK_TEST_TASK")}
+	if _, err := AcquireScoped(path, sc); err != nil {
 		fmt.Println("ERR", err)
 		os.Exit(1)
 	}
@@ -229,5 +230,98 @@ func TestHeldErrorsOnUnreadablePath(t *testing.T) {
 	// A path below a regular file cannot be opened; that is not "missing".
 	if pid, held, err := Held(filepath.Join(file, "run.lock")); err == nil || held || pid != 0 {
 		t.Fatalf("Held(unreadable) = %d, %v, %v; want an error", pid, held, err)
+	}
+}
+
+func TestHolderReturnsOwnScopeAndKeepsLock(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.lock")
+	l, err := AcquireScoped(path, Scope{Goal: "g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	pid, sc, held, err := Holder(path)
+	if err != nil || !held || pid != os.Getpid() || sc != (Scope{Goal: "g1"}) {
+		t.Fatalf("Holder = %d, %+v, %v, %v; want %d, goal g1, true, nil", pid, sc, held, err, os.Getpid())
+	}
+	// A different process must still see the lock held: Holder did not close it.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
+	out, err := cmd.Output()
+	if err == nil || !strings.Contains(string(out), "ERR") {
+		t.Fatalf("child Acquire after Holder = %q, %v; want failure, the lock was dropped", out, err)
+	}
+}
+
+// startHolder runs TestHelperHoldLock in a child holding path with the given scope.
+func startHolder(t *testing.T, path string, sc Scope) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path, "RUNLOCK_TEST_GOAL="+sc.Goal, "RUNLOCK_TEST_TASK="+sc.Task)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != "LOCKED" {
+		t.Fatalf("child did not lock: %q %v", line, err)
+	}
+	return cmd
+}
+
+func TestHolderReadsOtherProcessScope(t *testing.T) {
+	t.Parallel()
+	for _, want := range []Scope{{Goal: "g1"}, {Task: "adhoc/t"}, {}} {
+		path := filepath.Join(t.TempDir(), "run.lock")
+		cmd := startHolder(t, path, want)
+		pid, sc, held, err := Holder(path)
+		if err != nil || !held || pid != cmd.Process.Pid || sc != want {
+			t.Fatalf("Holder = %d, %+v, %v, %v; want %d, %+v, true, nil", pid, sc, held, err, cmd.Process.Pid, want)
+		}
+	}
+}
+
+func TestAcquireContentionNamesPidOfScopedHolder(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.lock")
+	cmd := startHolder(t, path, Scope{Goal: "g1"})
+	_, err := Acquire(path)
+	want := fmt.Sprintf("another mill run is active (pid %d, lock ", cmd.Process.Pid)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Acquire while scoped child holds = %v, want error containing %q", err, want)
+	}
+}
+
+func TestHolderFalseForMissingOrUnlockedFileAndErrorsOnUnreadable(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if pid, sc, held, err := Holder(filepath.Join(dir, "missing.lock")); err != nil || held || pid != 0 || sc != (Scope{}) {
+		t.Fatalf("Holder(missing) = %d, %+v, %v, %v; want not held", pid, sc, held, err)
+	}
+	path := filepath.Join(dir, "run.lock")
+	l, err := AcquireScoped(path, Scope{Goal: "g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if pid, sc, held, err := Holder(path); err != nil || held || pid != 0 || sc != (Scope{}) {
+		t.Fatalf("Holder(unlocked) = %d, %+v, %v, %v; want not held", pid, sc, held, err)
+	}
+	file := filepath.Join(dir, "plain")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, held, err := Holder(filepath.Join(file, "run.lock")); err == nil || held {
+		t.Fatalf("Holder(unreadable) = %v, %v; want an error", held, err)
 	}
 }
