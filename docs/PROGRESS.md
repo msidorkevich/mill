@@ -2154,3 +2154,7 @@ understated (the backfill finds $0.63, 0.2% of all goal spend).
       It should poll until the group holds only `sleep`, with a deadline that only guards
       against a hang.
 
+- [ ] **89. `mill stats goals` totals are not deterministic.** `store.GoalStats` adds each goal to
+      the totals row while ranging over a map, so the float sums come out in a different order
+      each run (six runs gave four values, from 220.5356821599999 to 220.53568216). Sum the
+      sorted rows instead.
