@@ -109,17 +109,20 @@ func TestExecDoesNotInheritEnvironment(t *testing.T) {
 	if !strings.Contains(got, "PATH=") {
 		t.Fatalf("PATH missing from WorkerEnv: %q", got)
 	}
-	for _, kv := range []string{"JAVA_HOME=/opt/test-jdk\n", "GRADLE_USER_HOME=/opt/test-gradle-home\n"} {
-		if !strings.Contains(got, kv) {
-			t.Fatalf("%s missing from the default allowlisted env: %q", strings.TrimSpace(kv), got)
+	for _, k := range []string{"JAVA_HOME=", "GRADLE_USER_HOME="} {
+		if strings.Contains(got, k) {
+			t.Fatalf("%s passed without env_allow naming it: %q", strings.TrimSuffix(k, "="), got)
 		}
 	}
 
-	// An explicit extra key is passed through.
+	// Explicit extra keys, as env_allow names them, are passed through.
 	out = filepath.Join(dir, "extra-env")
-	run(t, context.Background(), ProcSpec{Argv: []string{"/usr/bin/env"}, Env: AllowEnv(environ, append(append([]string{}, DefaultEnvAllow...), "MILL_TEST_SECRET")), StdoutPath: out})
-	if !strings.Contains(read(t, out), "MILL_TEST_SECRET=s3cret") {
-		t.Fatal("extra allowlisted key not passed")
+	run(t, context.Background(), ProcSpec{Argv: []string{"/usr/bin/env"}, Env: AllowEnv(environ, append(append([]string{}, DefaultEnvAllow...), "MILL_TEST_SECRET", "JAVA_HOME")), StdoutPath: out})
+	got = read(t, out)
+	for _, kv := range []string{"MILL_TEST_SECRET=s3cret\n", "JAVA_HOME=/opt/test-jdk\n"} {
+		if !strings.Contains(got, kv) {
+			t.Fatalf("extra allowlisted %s not passed: %q", strings.TrimSpace(kv), got)
+		}
 	}
 }
 
@@ -135,12 +138,16 @@ func withoutKeys(environ []string, keys ...string) []string {
 	return out
 }
 
-func TestDefaultEnvAllowKeepsJavaAndGradleHome(t *testing.T) {
+func TestDefaultEnvAllowDropsToolchainVariables(t *testing.T) {
 	t.Parallel()
-	got := AllowEnv([]string{"JAVA_HOME=/jdk", "GRADLE_USER_HOME=/gh", "SECRET=x"}, DefaultEnvAllow)
-	want := []string{"JAVA_HOME=/jdk", "GRADLE_USER_HOME=/gh"}
-	if !slices.Equal(got, want) {
+	environ := []string{"PATH=/bin", "JAVA_HOME=/jdk", "GRADLE_USER_HOME=/gh", "SECRET=x"}
+	if got, want := AllowEnv(environ, DefaultEnvAllow), []string{"PATH=/bin"}; !slices.Equal(got, want) {
 		t.Fatalf("AllowEnv with DefaultEnvAllow = %v, want %v", got, want)
+	}
+	// env_allow adds variables on top of the defaults.
+	allow := append(append([]string{}, DefaultEnvAllow...), "JAVA_HOME", "GRADLE_USER_HOME")
+	if got, want := AllowEnv(environ, allow), []string{"PATH=/bin", "JAVA_HOME=/jdk", "GRADLE_USER_HOME=/gh"}; !slices.Equal(got, want) {
+		t.Fatalf("AllowEnv with DefaultEnvAllow and JAVA_HOME, GRADLE_USER_HOME = %v, want %v", got, want)
 	}
 }
 
