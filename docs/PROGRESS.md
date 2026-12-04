@@ -2214,13 +2214,66 @@ Gradle alike.
 
 - [x] **90. No test covers `go test -json` build failures** (`build-output`, `build-fail` and
       `FailedBuild` events, `internal/gate/report.go`). Fixed in `g51`.
-- [ ] **91. `mill doctor` reports codex as not logged in.** `codex login status` prints "Logged
-      in using ChatGPT" to stderr, and `internal/doctor/codex.go` reads only stdout.
-- [ ] **92. Two tests fail under load.** `TestStartFailureIsRetriedThenRunsOnExecWithNote`
+- [x] **91. `mill doctor` reports codex as not logged in.** `codex login status` prints "Logged
+      in using ChatGPT" to stderr, and `internal/doctor/codex.go` reads only stdout. Fixed in `g53`.
+- [x] **92. Two tests fail under load.** `TestStartFailureIsRetriedThenRunsOnExecWithNote`
       (`internal/gate`) and `TestHerdrWaitReportsClosedPane` (`internal/host`) failed in the
-      smoke test's gate while `g51` ran its gates at the same time (13m42s instead of about 4).
-- [ ] **93. Every Gradle gate kills its own daemon.** The daemon inherits the gate's
+      smoke test's gate while `g51` ran its gates at the same time (13m42s instead of about 4). Fixed in `g53`.
+- [x] **93. Every Gradle gate kills its own daemon.** The daemon inherits the gate's
       `MILL_ATTEMPT` marker, so the leftover reaper stops it when the gate ends and logs it as a
       leftover; each gate starts a cold daemon. Sparing Gradle daemons (the idle timeout already
-      ends them) would keep them warm between gates.
+      ends them) would keep them warm between gates. Fixed in `g52` (`spare_processes`).
+
+## Toolchain profiles as data: done (goal `g52` landed 2026-12-04, $10.61)
+
+The operator rejected how `g51` wired Gradle in (`planner.Options.Gradle bool`, Gradle and Go
+rules in the planner, plan warnings, gate and doctor code). mill's core now reads only generic
+config keys: `test_reports`, `narrow_check`, `verify_hint`, `broad_checks`, `covering_checks`,
+`rerun`, `skip_patterns`, `gate_env`, `env_allow`, `doctor_cmds`, `ignored_paths` and
+`spare_processes`. Built-in profiles (`internal/profile/go.toml`, `gradle.toml`) are data;
+`mill init` alone detects the project and writes a profile's keys into the new config. Go's
+rules moved the same way, and mill's own `.mill/config.toml` carries the Go profile (#485);
+plan warnings on past goals `g40`–`g52` came out the same apart from neutral wording. Ten tasks
+planned, eight run first, one dropped and two added later with `mill goal add-task`: the
+docs task conflicted with `g51`'s docs (#467) after its dependency landed and mill could not
+carry it over (95), so it was dropped (#474 closed) and redone, and `spare_processes` (93) was
+added. Planning cost $1.37.
+
+## Findings 91, 92: done (goal `g53` landed 2026-12-04, $1.79)
+
+Three tasks. `mill doctor` decides the codex login from the exit code and reads stdout and stderr
+together (91; confirmed against the real codex). The two load-sensitive tests wait on processes
+and panes with deadlines that only guard against a hang (92): the gate test's 10 s command
+timeout spanned two herdr start attempts plus the exec fallback, and the herdr test bounded a
+closed-pane wait by 5 s.
+
+## Adding a task to an approved goal: done (goal `g54` landed 2026-12-04, $4.07, plus $1.41)
+
+`mill goal add-task <goal> --file task.json` adds a validated task to an approved, running, done
+or blocked goal in one transaction, records `task-added` and puts a done goal back to approved;
+draft and landed goals are refused. The run lock records the goal or task a scheduler is limited
+to, and `mill run` names it when the lock is taken (94). Cross-goal dependencies were considered
+and not built: the wait they would remove is the operator's merge. The CLI task conflicted with
+the build fix (#486) after both changed `AddGoalTask`'s call into `plan.WarningsFor`; mill could
+not resolve it (95), so it and its docs task were dropped (#483 closed) and redone as a single
+task (#487), the command's first real use being the two tasks added to `g52`.
+
+### Found while running `g52`–`g55`
+
+- [x] **94. `mill run <goal>` claims the running scheduler picks up new goals.** A scheduler
+      started for one goal runs only that goal, so `g53` waited for `g52`'s run. Fixed in `g54`.
+- [ ] **95. mill cannot resolve a task's conflict with its base.** Sync blocks a restack conflict
+      ("rebase it by hand"), `mill keep` resolves only a dependent's conflict with its parent,
+      prepare refuses to move a task's own commits onto a changed dependency, and `review
+      changes` refuses blocked tasks. Hit twice (`g52/docs-and-mill-config`,
+      `g54/cli-goal-add-task`); both were dropped and redone. Goal `g55` adds one restack-and-
+      resolve path for sync, keep, prepare and `task rebase`.
+- [x] **96. Two separately green PRs broke master's build.** #472 changed `plan.WarningsFor`'s
+      signature, #480 (planned before it) called the old one; both were merged within minutes,
+      each green on its own base, and nothing re-checked #480 against the new master (the keeper
+      trusts CI under `restack_gate = "ci"`, and the combined check covers only unmerged
+      branches). Fixed by a single task (#486); the gap itself remains: build before syncing.
+- [ ] **97. The planner writes broad task checks more often since `g52`.** The built-in rule
+      "task checks must be narrow" became a single `narrow_check` example line; `g55`'s plan got
+      three broad-check warnings where earlier plans rarely had one.
 
