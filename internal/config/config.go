@@ -70,6 +70,24 @@ type Config struct {
 	// TestReports lists the report files mill reads after each gate command: globs relative
 	// to the worktree, where ** matches any number of directories. Empty means none.
 	TestReports []string `toml:"test_reports"`
+	// NarrowCheck is the command agents run to check only what they changed. Empty means none.
+	NarrowCheck string `toml:"narrow_check"`
+	// VerifyHint tells the verifier how to verify the project's changes. Empty means none.
+	VerifyHint string `toml:"verify_hint"`
+	// BroadChecks match commands that check the whole project. Empty means none.
+	BroadChecks []CheckRule `toml:"broad_checks"`
+	// CoveringChecks match commands that cover the task's checks. Empty means none.
+	CoveringChecks []CheckRule `toml:"covering_checks"`
+	// Rerun says how to re-run only the failed tests of a gate command. Nil means off.
+	Rerun *RerunRule `toml:"rerun"`
+	// SkipPatterns find tests that are skipped in the changed files. Empty means none.
+	SkipPatterns []SkipPattern `toml:"skip_patterns"`
+	// GateEnv lists NAME=VALUE entries set for gate commands. Empty means none.
+	GateEnv []string `toml:"gate_env"`
+	// DoctorCmds lists commands `mill doctor` runs to check the toolchain. Empty means none.
+	DoctorCmds []string `toml:"doctor_cmds"`
+	// IgnoredPaths lists worktree paths mill ignores. Empty means none.
+	IgnoredPaths []string `toml:"ignored_paths"`
 	// BuildOutputs lists worktree paths that the owns check, gate reuse and the
 	// unchanged-worktree check ignore. Empty means none.
 	BuildOutputs []string `toml:"build_outputs"`
@@ -110,6 +128,99 @@ type Config struct {
 	// Prices overrides the built-in token prices (USD per million tokens), keyed by model
 	// alias or id. Used to estimate the cost of runs that end without a result.
 	Prices map[string]price.Rates `toml:"prices"`
+}
+
+// CheckRule matches a command by regexp: Pattern must match and Except, when set, must not.
+type CheckRule struct {
+	Pattern string `toml:"pattern"`
+	Except  string `toml:"except"`
+
+	pattern, except *regexp.Regexp // compiled at load
+}
+
+// Matches reports whether cmd matches Pattern and Except is empty or does not match it. A rule
+// whose regexps do not compile matches nothing.
+func (r CheckRule) Matches(cmd string) bool {
+	p := compiled(r.pattern, r.Pattern)
+	if p == nil || !p.MatchString(cmd) {
+		return false
+	}
+	if r.Except == "" {
+		return true
+	}
+	e := compiled(r.except, r.Except)
+	return e != nil && !e.MatchString(cmd)
+}
+
+// RerunRule says how to re-run only the failed tests of a gate command.
+type RerunRule struct {
+	// Match is a regexp with a named group "args" matched against the gate command.
+	Match string `toml:"match"`
+	// Except, when set, is a regexp of commands not to re-run this way.
+	Except string `toml:"except"`
+	// Cmd is the re-run command, a template with the placeholders {tests} and {args}.
+	Cmd string `toml:"cmd"`
+
+	match, except *regexp.Regexp // compiled at load
+}
+
+// MatchRegexp returns the compiled Match, or nil when it does not compile.
+func (r RerunRule) MatchRegexp() *regexp.Regexp { return compiled(r.match, r.Match) }
+
+// ExceptRegexp returns the compiled Except, or nil when Except is empty or does not compile.
+func (r RerunRule) ExceptRegexp() *regexp.Regexp {
+	if r.Except == "" {
+		return nil
+	}
+	return compiled(r.except, r.Except)
+}
+
+// SkipPattern finds skipped tests in files.
+type SkipPattern struct {
+	// Files are git pathspec globs such as "*_test.go" or "*/src/test/*.java".
+	Files []string `toml:"files"`
+	// Pattern is a regexp marking a skip; the reason is the string literal right after the match.
+	Pattern string `toml:"pattern"`
+	// Comments are line prefixes that mark comment lines to ignore.
+	Comments []string `toml:"comments"`
+	// Declarations are regexps with named groups class and/or method.
+	Declarations []string `toml:"declarations"`
+	// NotMethods are names a declaration's method group may capture that are not test methods.
+	NotMethods []string `toml:"not_methods"`
+	// NextDeclaration attributes a skip on a line without a declaration to the next
+	// declaration, as for annotations.
+	NextDeclaration bool `toml:"next_declaration"`
+
+	pattern      *regexp.Regexp   // compiled at load
+	declarations []*regexp.Regexp // compiled at load
+}
+
+// PatternRegexp returns the compiled Pattern, or nil when it does not compile.
+func (s SkipPattern) PatternRegexp() *regexp.Regexp { return compiled(s.pattern, s.Pattern) }
+
+// DeclarationRegexps returns the compiled Declarations; an entry that does not compile is nil.
+func (s SkipPattern) DeclarationRegexps() []*regexp.Regexp {
+	if len(s.declarations) == len(s.Declarations) {
+		return s.declarations
+	}
+	out := make([]*regexp.Regexp, len(s.Declarations))
+	for i, d := range s.Declarations {
+		out[i] = compiled(nil, d)
+	}
+	return out
+}
+
+// compiled returns re, or src compiled when re is nil (a value built in code rather than
+// loaded), or nil when src does not compile.
+func compiled(re *regexp.Regexp, src string) *regexp.Regexp {
+	if re != nil {
+		return re
+	}
+	re, err := regexp.Compile(src)
+	if err != nil {
+		return nil
+	}
+	return re
 }
 
 // Duration is a time.Duration written as a string such as "20m" in TOML.
@@ -421,7 +532,17 @@ gate_check_base = true    # run still-failing commands on the task's starting po
 implementer_runs_check = false   # true: implementer, fixer and resolver agents run check_cmd themselves; false: only the gate runs it
 env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY", "NPM_TOKEN"]
 # test_reports = []       # report files mill reads after each gate command, relative globs, ** allowed, e.g. ["**/build/test-results/**/TEST-*.xml"]
-# build_outputs = []      # paths the owns check, gate reuse and the unchanged-worktree check ignore, e.g. ["build/", ".gradle/"]
+# build_outputs = []      # paths the owns check, gate reuse and the unchanged-worktree check ignore, e.g. ["out/"]
+# narrow_check = ""       # command agents run to check only what they changed, e.g. "go test ./internal/..."
+# verify_hint = ""        # how the verifier should verify changes, e.g. "run the tests of the changed packages"
+# broad_checks = []       # commands that check the whole project, e.g. [{ pattern = "^make check", except = "-run" }]
+# covering_checks = []    # commands that cover the task's checks, e.g. [{ pattern = "^go test \\./\\.\\.\\." }]
+# rerun = { match = '^go test (?P<args>.*)', except = "-run", cmd = "go test -run '{tests}' {args}" }   # re-run only failed tests; match needs an args group
+# skip_patterns = []      # find skipped tests in changed files, e.g.
+#   [{ files = ["*_test.go"], pattern = '\bt\.Skip(f|Now)?\(', comments = ["//"], declarations = ['^func (?P<method>Test\w*)\('], not_methods = ["TestMain"], next_declaration = false }]
+# gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
+# doctor_cmds = []        # commands that check the toolchain, e.g. ["go version"]
+# ignored_paths = []      # worktree paths mill ignores, e.g. ["out/"]
 # on_publish = ""         # shell command run with "sh -c" when a task's branch is published; empty = no hook
 # on_update = ""          # shell command run with "sh -c" when a task's review is updated; empty = no hook
 # hook_env = []           # extra env vars for hook commands, e.g. ["SLACK_WEBHOOK"]
@@ -559,7 +680,110 @@ func Parse(text string) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.compileToolchain(); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+// compileToolchain compiles the regexps of the toolchain keys once and stores them, so callers
+// never recompile. Validate has already reported regexps that do not compile.
+func (c *Config) compileToolchain() error {
+	var errs []error
+	re := func(key, src string) *regexp.Regexp {
+		r, err := regexp.Compile(src)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %q is not a valid regexp: %w", key, src, err))
+		}
+		return r
+	}
+	for _, rules := range []struct {
+		key   string
+		rules []CheckRule
+	}{{"broad_checks", c.BroadChecks}, {"covering_checks", c.CoveringChecks}} {
+		for i := range rules.rules {
+			r := &rules.rules[i]
+			r.pattern = re(fmt.Sprintf("%s[%d].pattern", rules.key, i), r.Pattern)
+			if r.Except != "" {
+				r.except = re(fmt.Sprintf("%s[%d].except", rules.key, i), r.Except)
+			}
+		}
+	}
+	if r := c.Rerun; r != nil {
+		rr := *r
+		rr.match = re("rerun.match", r.Match)
+		if r.Except != "" {
+			rr.except = re("rerun.except", r.Except)
+		}
+		c.Rerun = &rr
+	}
+	for i := range c.SkipPatterns {
+		s := &c.SkipPatterns[i]
+		s.pattern = re(fmt.Sprintf("skip_patterns[%d].pattern", i), s.Pattern)
+		s.declarations = make([]*regexp.Regexp, len(s.Declarations))
+		for j, d := range s.Declarations {
+			s.declarations[j] = re(fmt.Sprintf("skip_patterns[%d].declarations[%d]", i, j), d)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// validateToolchain reports every problem of the toolchain keys through add.
+func (c Config) validateToolchain(add func(format string, a ...any)) {
+	compile := func(key, src string) *regexp.Regexp {
+		r, err := regexp.Compile(src)
+		if err != nil {
+			add("%s: %q is not a valid regexp (%v); fix it using Go RE2 syntax", key, src, err)
+		}
+		return r
+	}
+	for _, rules := range []struct {
+		key   string
+		rules []CheckRule
+	}{{"broad_checks", c.BroadChecks}, {"covering_checks", c.CoveringChecks}} {
+		for i, r := range rules.rules {
+			if r.Pattern == "" {
+				add("%s[%d].pattern must not be empty; set a regexp of the commands to match or remove the entry", rules.key, i)
+			} else {
+				compile(fmt.Sprintf("%s[%d].pattern", rules.key, i), r.Pattern)
+			}
+			if r.Except != "" {
+				compile(fmt.Sprintf("%s[%d].except", rules.key, i), r.Except)
+			}
+		}
+	}
+	if r := c.Rerun; r != nil {
+		if m := compile("rerun.match", r.Match); m != nil && !slices.Contains(m.SubexpNames(), "args") {
+			add("rerun.match: %q has no named group \"args\"; add one, e.g. '^go test (?P<args>.*)'", r.Match)
+		}
+		if r.Except != "" {
+			compile("rerun.except", r.Except)
+		}
+		if strings.TrimSpace(r.Cmd) == "" {
+			add("rerun.cmd must not be empty when rerun is set; set a command using {tests} and {args}, or remove rerun")
+		}
+	}
+	for i, s := range c.SkipPatterns {
+		if s.Pattern == "" {
+			add("skip_patterns[%d].pattern must not be empty; set a regexp that marks a skip or remove the entry", i)
+		} else {
+			compile(fmt.Sprintf("skip_patterns[%d].pattern", i), s.Pattern)
+		}
+		for j, d := range s.Declarations {
+			key := fmt.Sprintf("skip_patterns[%d].declarations[%d]", i, j)
+			if m := compile(key, d); m != nil && !slices.Contains(m.SubexpNames(), "class") && !slices.Contains(m.SubexpNames(), "method") {
+				add("%s: %q has no named group \"class\" or \"method\"; add one, e.g. '^func (?P<method>Test\\w*)\\('", key, d)
+			}
+		}
+	}
+	for _, e := range c.GateEnv {
+		name, _, ok := strings.Cut(e, "=")
+		if !ok {
+			add("gate_env: %q is not NAME=VALUE; write it as e.g. \"%s=value\"", e, e)
+		} else if !envKeyRe.MatchString(name) {
+			add("gate_env: %q has an invalid variable name %q; use letters, digits and underscores, not starting with a digit", e, name)
+		}
+	}
 }
 
 // checkKeepFailed reports a host.keep_failed that is not a duration string. The TOML decoder's
@@ -650,6 +874,7 @@ func (c Config) Validate() error {
 	}
 	checkRelPaths(add, "test_reports", c.TestReports)
 	checkRelPaths(add, "build_outputs", c.BuildOutputs)
+	c.validateToolchain(add)
 	if c.HookTimeout.Duration <= 0 {
 		add("hook_timeout must be > 0, got %s", c.HookTimeout)
 	}
