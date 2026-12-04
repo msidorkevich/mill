@@ -305,6 +305,8 @@ func TestRunTimeoutKillsHookChildren(t *testing.T) {
 func TestRunPassesOnlyAllowedEnv(t *testing.T) {
 	t.Setenv("MILL_TEST_HOOK_ALLOWED", "yes")
 	t.Setenv("MILL_TEST_HOOK_SECRET", "leak")
+	t.Setenv("JAVA_HOME", "/opt/test-jdk")
+	t.Setenv("GRADLE_USER_HOME", "/opt/test-gradle-home")
 	f := newFixture(t)
 	cfg := hookConfig()
 	cfg.HookEnv = []string{"MILL_TEST_HOOK_ALLOWED"}
@@ -323,10 +325,16 @@ func TestRunPassesOnlyAllowedEnv(t *testing.T) {
 	if !strings.Contains(env, "MILL_HOOK_EVENT=publish\n") {
 		t.Errorf("MILL_HOOK_EVENT missing:\n%s", env)
 	}
+	for _, kv := range []string{"JAVA_HOME=/opt/test-jdk\n", "GRADLE_USER_HOME=/opt/test-gradle-home\n"} {
+		if !strings.Contains(env, kv) {
+			t.Errorf("default allowlisted %q missing from hook env:\n%s", strings.TrimSpace(kv), env)
+		}
+	}
 	for _, line := range strings.Split(strings.TrimSpace(env), "\n") {
 		k, _, _ := strings.Cut(line, "=")
 		switch k {
 		case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
+			"JAVA_HOME", "GRADLE_USER_HOME",
 			"MILL_TEST_HOOK_ALLOWED", "MILL_HOOK_EVENT",
 			"PWD", "SHLVL", "_", "OLDPWD": // set by sh itself
 		default:

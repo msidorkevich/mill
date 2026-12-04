@@ -48,7 +48,10 @@ type Host interface {
 
 // DefaultEnvAllow lists the variables workers inherit by default (SE3). Everything else,
 // such as API keys in the operator's shell, stays out unless the allowlist names it.
-var DefaultEnvAllow = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE"}
+var DefaultEnvAllow = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
+	// Gradle builds need the JDK, and share one Gradle user home so worktrees do not each
+	// download every dependency (TC3).
+	"JAVA_HOME", "GRADLE_USER_HOME"}
 
 // AllowEnv returns the entries of environ ("KEY=value") whose key is in allow, in the order
 // they appear in environ.
