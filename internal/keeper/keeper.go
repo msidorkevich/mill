@@ -627,7 +627,8 @@ func (k *keeper) baseCommits(ctx context.Context, from string, tips ...string) (
 // resolve asks the resolver agent to resolve the conflicted files in wt and checks no
 // conflict markers are left. The returned step and detail say what failed.
 func (k *keeper) resolve(ctx context.Context, t store.Task, wt, onto string, baseCommits []prompt.BaseCommit, files []string) (step string, marked []string, detail string) {
-	in := prompt.ResolverInput{Task: t.Spec, BaseCommits: baseCommits, Onto: onto}
+	in := prompt.ResolverInput{Task: t.Spec, BaseCommits: baseCommits, Onto: onto,
+		NarrowCheck: k.Pipeline.Cfg.NarrowCheck, VerifyHint: k.Pipeline.Cfg.VerifyHint}
 	for _, f := range files {
 		h, err := gitx.ConflictHunks(ctx, wt, f)
 		if err != nil {

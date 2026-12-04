@@ -353,7 +353,8 @@ func restackDepsPreflight(ctx context.Context, br store.Branch) (string, error) 
 // restackDepsResolve runs the resolver on the conflicts of stop in worktree wt of task t. It
 // returns why they are not resolved, or "".
 func (p *Pipeline) restackDepsResolve(ctx context.Context, t store.Task, wt string, stop fanin.Stop, baseCommits []prompt.BaseCommit) string {
-	in := prompt.ResolverInput{Task: t.Spec, BaseCommits: baseCommits, Onto: stop.Onto}
+	in := prompt.ResolverInput{Task: t.Spec, BaseCommits: baseCommits, Onto: stop.Onto,
+		NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint}
 	for _, f := range stop.Files {
 		h, err := gitx.ConflictHunks(ctx, wt, f)
 		if err != nil {

@@ -124,7 +124,12 @@ type ImplementerInput struct {
 	Task     taskspec.Spec
 	CheckCmd string // the project gate (config check_cmd); the task's checks are in Task.Checks
 	// RunsCheck (config implementer_runs_check) asks the agent to run check_cmd itself.
-	RunsCheck   bool
+	RunsCheck bool
+	// NarrowCheck (config narrow_check) is an example of running only the changed code's
+	// tests; empty means none.
+	NarrowCheck string
+	// VerifyHint (config verify_hint) says how to verify the changes; empty means none.
+	VerifyHint  string
 	Attempt     int
 	MaxAttempts int
 	Findings    []Finding // from the previous attempt; empty on the first
@@ -159,7 +164,7 @@ func Implementer(in ImplementerInput) string {
 	if len(in.Requests) > 0 {
 		writeRequests(&b, in.Requests, "Keep the changes made for these requests and never revert them.")
 	}
-	writeChecks(&b, in.CheckCmd, t.Checks, in.RunsCheck)
+	writeChecks(&b, in.CheckCmd, t.Checks, in.RunsCheck, in.NarrowCheck, in.VerifyHint)
 	// A finding that is also a request is already listed above.
 	var findings []Finding
 	for _, f := range in.Findings {
@@ -201,9 +206,10 @@ const processRules = `- Wait only on processes you started yourself (your own ba
 
 // writeChecks writes the commands the agent runs before it finishes. With runsCheck it
 // lists check_cmd and the task's checks as the gate the agent must pass itself. Without it
-// the agent runs the task's checks and the tests of the packages it changed, and is told
-// that mill runs check_cmd in the gate, so it must not run it.
-func writeChecks(b *strings.Builder, checkCmd string, checks []string, runsCheck bool) {
+// the agent runs the task's checks and the tests of the code it changed (with narrowCheck as
+// an example and verifyHint as a further line when set), and is told that mill runs
+// check_cmd in the gate, so it must not run it.
+func writeChecks(b *strings.Builder, checkCmd string, checks []string, runsCheck bool, narrowCheck, verifyHint string) {
 	checkCmd = strings.TrimSpace(checkCmd)
 	if runsCheck {
 		var cmds []string
@@ -227,7 +233,15 @@ func writeChecks(b *strings.Builder, checkCmd string, checks []string, runsCheck
 			fmt.Fprintf(b, "- `%s`\n", c)
 		}
 	}
-	b.WriteString("- The tests of the packages you changed. For Go: `go build ./... && go vet ./...`, plus `go test` of those packages (with `-run` when the change is narrow enough).\n\n")
+	b.WriteString("- The tests of the code you changed")
+	if n := strings.TrimSpace(narrowCheck); n != "" {
+		fmt.Fprintf(b, ", e.g. `%s`", n)
+	}
+	b.WriteString("\n")
+	if h := strings.TrimSpace(verifyHint); h != "" {
+		fmt.Fprintf(b, "- %s\n", h)
+	}
+	b.WriteString("\n")
 	if checkCmd != "" {
 		b.WriteString("## check_cmd (mill runs it; do not run it yourself)\n")
 		fmt.Fprintf(b, "mill runs check_cmd (`%s`) in the gate after you finish and returns its failures to you as findings. Do not run check_cmd yourself.\n\n", checkCmd)

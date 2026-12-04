@@ -42,7 +42,7 @@ func TestDefaultPromptsListChecksAndLeaveCheckCmdToTheGate(t *testing.T) {
 		if run == "" {
 			t.Fatalf("%s prompt has no 'Run these before you finish' section:\n%s", role, p)
 		}
-		for _, want := range []string{"`go test ./greet/ -run 'Greet'`", "`go build ./... && go vet ./...`", "`go test` of those packages", "-run"} {
+		for _, want := range []string{"- `go test ./greet/ -run 'Greet'`\n", "- The tests of the code you changed\n"} {
 			if !strings.Contains(run, want) {
 				t.Errorf("%s 'Run these' section lacks %q:\n%s", role, want, run)
 			}
@@ -90,6 +90,53 @@ func TestAgentPromptsConfineScratchFilesAndProcessWaits(t *testing.T) {
 				if !strings.Contains(p, want) {
 					t.Errorf("%s prompt (implementer_runs_check=%v) lacks %q:\n%s", role, runsCheck, want, p)
 				}
+			}
+		}
+	}
+}
+
+// hintPrompts builds the implementer, fixer and resolver prompts with narrow_check and
+// verify_hint set as given and check_cmd run by the gate.
+func hintPrompts(narrowCheck, verifyHint string) map[string]string {
+	t := taskspec.Spec{ID: "g/greet", Title: "Greet", Kind: "implement", Spec: "make greet say hello",
+		Checks: []string{"true"}}
+	return map[string]string{
+		"implementer": Implementer(ImplementerInput{Task: t, CheckCmd: "make check", NarrowCheck: narrowCheck, VerifyHint: verifyHint,
+			Attempt: 1, MaxAttempts: 3}),
+		"fixer": Implementer(ImplementerInput{Task: t, CheckCmd: "make check", NarrowCheck: narrowCheck, VerifyHint: verifyHint,
+			Attempt: 2, MaxAttempts: 3, Findings: []Finding{{Source: "gate", Issue: "`make check` failed"}}}),
+		"resolver": Resolver(ResolverInput{Task: t, CheckCmd: "make check", NarrowCheck: narrowCheck, VerifyHint: verifyHint,
+			Conflicts: []ConflictFile{{Path: "greet.go", Hunks: "<<<<<<< HEAD\n=======\n>>>>>>> x\n"}}}),
+	}
+}
+
+func TestImplementerPromptShowsVerifyHint(t *testing.T) {
+	t.Parallel()
+	for role, p := range hintPrompts("./gradlew :app:test --tests 'demo.CalcTest'", "Run ./gradlew :app:compileJava first.") {
+		run := section(p, "## Run these before you finish")
+		want := "- `true`\n- The tests of the code you changed, e.g. `./gradlew :app:test --tests 'demo.CalcTest'`\n- Run ./gradlew :app:compileJava first.\n"
+		if !strings.Contains(run, want) {
+			t.Errorf("%s 'Run these' section lacks %q:\n%s", role, want, run)
+		}
+	}
+	for role, p := range hintPrompts("", "Run the changed tests.") {
+		run := section(p, "## Run these before you finish")
+		if want := "- The tests of the code you changed\n- Run the changed tests.\n"; !strings.Contains(run, want) {
+			t.Errorf("%s (verify_hint only) 'Run these' section lacks %q:\n%s", role, want, run)
+		}
+	}
+}
+
+func TestImplementerPromptNamesNoToolWithoutHints(t *testing.T) {
+	t.Parallel()
+	for role, p := range hintPrompts("", "") {
+		run := section(p, "## Run these before you finish")
+		if !strings.Contains(run, "- The tests of the code you changed\n") {
+			t.Errorf("%s 'Run these' section lacks the bare tests line:\n%s", role, run)
+		}
+		for _, tool := range []string{"go test", "go build", "go vet", "gradlew", "For Go", "-run", "e.g."} {
+			if strings.Contains(p, tool) {
+				t.Errorf("%s prompt without hints mentions %q:\n%s", role, tool, p)
 			}
 		}
 	}

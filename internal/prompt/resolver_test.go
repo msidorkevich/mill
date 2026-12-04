@@ -118,7 +118,7 @@ make greet say hello
 
 ## Run these before you finish
 - ~go test ./greet~
-- The tests of the packages you changed. For Go: ~go build ./... && go vet ./...~, plus ~go test~ of those packages (with ~-run~ when the change is narrow enough).
+- The tests of the code you changed
 
 ## check_cmd (mill runs it; do not run it yourself)
 mill runs check_cmd (~make check~) in the gate after you finish and returns its failures to you as findings. Do not run check_cmd yourself.
@@ -147,6 +147,27 @@ func TestResolverPromptForRestackUnchanged(t *testing.T) {
 	want := strings.ReplaceAll(restackGolden, "~", "`")
 	if p != want {
 		t.Fatalf("restack prompt changed.\n--- got ---\n%s\n--- want ---\n%s", p, want)
+	}
+}
+
+func TestResolverPromptShowsNarrowCheckAndVerifyHint(t *testing.T) {
+	t.Parallel()
+	in := ResolverInput{
+		Task:      taskspec.Spec{ID: "g/greet", Title: "Greet", Kind: "implement", Spec: "make greet say hello"},
+		Conflicts: []ConflictFile{{Path: "greet.go", Hunks: "<<<<<<< HEAD\nb\n=======\na\n>>>>>>> x\n"}},
+		CheckCmd:  "make check", NarrowCheck: "go test -run 'TestName' ./pkg/", VerifyHint: "Also run go vet on the packages you changed.",
+	}
+	for _, merging := range []string{"", "g/polite (branch mill/g/polite)"} {
+		in.Merging = merging
+		run := section(Resolver(in), "## Run these before you finish")
+		for _, want := range []string{
+			"- The tests of the code you changed, e.g. `go test -run 'TestName' ./pkg/`\n",
+			"- Also run go vet on the packages you changed.\n",
+		} {
+			if !strings.Contains(run, want) {
+				t.Errorf("merging %q: 'Run these' section lacks %q:\n%s", merging, want, run)
+			}
+		}
 	}
 }
 
