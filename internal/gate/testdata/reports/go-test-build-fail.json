@@ -1,0 +1,6 @@
+{"ImportPath":"example.com/bf [example.com/bf.test]","Action":"build-output","Output":"# example.com/bf [example.com/bf.test]\n"}
+{"ImportPath":"example.com/bf [example.com/bf.test]","Action":"build-output","Output":"./bf.go:3:23: undefined: x\n"}
+{"ImportPath":"example.com/bf [example.com/bf.test]","Action":"build-fail"}
+{"Time":"2026-12-04T09:35:39.753879+01:00","Action":"start","Package":"example.com/bf"}
+{"Time":"2026-12-04T09:35:39.753951+01:00","Action":"output","Package":"example.com/bf","Output":"FAIL\texample.com/bf [build failed]\n"}
+{"Time":"2026-12-04T09:35:39.753966+01:00","Action":"fail","Package":"example.com/bf","Elapsed":0,"FailedBuild":"example.com/bf [example.com/bf.test]"}

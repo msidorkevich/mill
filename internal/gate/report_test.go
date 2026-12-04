@@ -263,12 +263,13 @@ func TestReadReportsCombinesFilesAndNotesBadOnes(t *testing.T) {
 	if rep == nil {
 		t.Fatalf("report is nil, notes: %v", notes)
 	}
-	wantFiles := []string{"TEST-com.example.FooTest.xml", "go-test.json", "junit.xml"}
+	wantFiles := []string{"TEST-com.example.FooTest.xml", "go-test-build-fail.json", "go-test.json", "junit.xml"}
 	if !slices.Equal(rep.Files, wantFiles) {
 		t.Errorf("Files = %q, want %q", rep.Files, wantFiles)
 	}
-	if len(rep.Failed) != 2+5+1 || len(rep.Skipped) != 3 {
-		t.Errorf("got %d failed and %d skipped, want 8 and 3", len(rep.Failed), len(rep.Skipped))
+	// The last +1 is the package build failure in go-test-build-fail.json.
+	if len(rep.Failed) != 2+5+1+1 || len(rep.Skipped) != 3 {
+		t.Errorf("got %d failed and %d skipped, want 9 and 3", len(rep.Failed), len(rep.Skipped))
 	}
 	if len(notes) != 3 {
 		t.Errorf("notes = %q, want one each for empty.json, malformed.json and malformed.xml", notes)
