@@ -2147,14 +2147,32 @@ understated (the backfill finds $0.63, 0.2% of all goal spend).
 
 ### Found while publishing `g48`
 
-- [ ] **88. `TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt` flakes on
+- [x] **88. `TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt` flakes on
       Linux.** Its helper `rgStartOrphanedSleeper` (`internal/cli/recover_group_test.go`) checks
       the group right after `sh -c "sleep 300 & exit 0"` exits, but the background child can
       still be named `sh` before it execs `sleep` (CI on #442: `group 68069 = [{68087 sh }]`).
       It should poll until the group holds only `sleep`, with a deadline that only guards
-      against a hang.
+      against a hang. Fixed in `g49`.
 
 - [ ] **89. `mill stats goals` totals are not deterministic.** `store.GoalStats` adds each goal to
       the totals row while ranging over a map, so the float sums come out in a different order
       each run (six runs gave four values, from 220.5356821599999 to 220.53568216). Sum the
       sorted rows instead.
+
+## Consolidation C4, versioned JSON: done (goal `g49` landed 2026-12-04, $1.99)
+
+Five tasks, each verified on its first attempt; planning cost $0.55. The twelve `--json`
+documents of `internal/cli` are defined with their schema constants in
+`internal/cli/documents.go`. `internal/jsondoc` lists every key path of a document with its
+JSON type, following `encoding/json`'s field rules, and golden files in `internal/cli/testdata`
+and `internal/hook/testdata` pin the field sets of all fourteen documents; a changed field set
+fails the test, which says to bump the schema to `@2` or to update the golden file on purpose
+with `-update`. Another test runs every `--json` command and checks its `schema` field. Output
+stayed byte-identical: master and `g49` builds gave the same bytes for ten documents on a copy
+of the store, and the eleventh differed only by finding 89. The recovery test helper now polls
+until its group holds only `sleep` (88).
+
+With `g49`, the consolidation milestone (C1–C4) is complete: one gate engine, one integration
+check, shared syncer and keeper helpers, a task status transition table that refuses other
+changes, and `mill stats goals` showing the keeper's cost per goal.
+
