@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -238,7 +239,19 @@ func runInit(ctx context.Context, env Env, args []string) int {
 	if !detected {
 		branch = "main"
 	}
-	cfgState, err := writeIfMissing(p.Config, config.RenderDefaultTOML(branch))
+	cfgText := config.RenderDefaultTOML(branch)
+	gradle, err := project.IsGradle(root)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
+		return ExitError
+	}
+	if gradle {
+		if cfgText, err = withGradleDefaults(cfgText); err != nil {
+			fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
+			return ExitError
+		}
+	}
+	cfgState, err := writeIfMissing(p.Config, cfgText)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 		return ExitError
@@ -269,6 +282,9 @@ func runInit(ctx context.Context, env Env, args []string) int {
 	fmt.Fprintf(env.Stdout, "Initialized mill in %s\n", p.MillDir)
 	fmt.Fprintf(env.Stdout, "  config.toml  %s\n", cfgState)
 	fmt.Fprintf(env.Stdout, "  base branch  %s\n", cfg.BaseBranch)
+	if gradle && cfgState == "created" {
+		fmt.Fprintf(env.Stdout, "  gradle       detected; suggested check_cmd = %q and test_reports = [%q]\n", gradleCheckCmd, gradleTestReport)
+	}
 	if !detected && cfgState == "created" {
 		fmt.Fprintf(env.Stdout, "  could not read the current branch (%v); wrote base_branch = \"main\". Check base_branch in .mill/config.toml.\n", branchErr)
 	}
@@ -278,6 +294,22 @@ func runInit(ctx context.Context, env Env, args []string) int {
 	fmt.Fprintln(env.Stdout)
 	fmt.Fprintln(env.Stdout, "Next: set check_cmd in .mill/config.toml, commit .mill/config.toml and .mill/.gitignore, then run `mill doctor`.")
 	return ExitOK
+}
+
+const (
+	gradleCheckCmd   = "./gradlew check"
+	gradleTestReport = "**/build/test-results/**/TEST-*.xml"
+)
+
+// withGradleDefaults sets the Gradle check_cmd and test_reports in the rendered default
+// config, keeping its comments.
+func withGradleDefaults(text string) (string, error) {
+	const checkOld, reportsOld = `check_cmd = ""`, "# test_reports = []"
+	if !strings.Contains(text, checkOld) || !strings.Contains(text, reportsOld) {
+		return "", errors.New("the default config no longer has the check_cmd and test_reports lines mill init edits; this is a mill bug, set them by hand in .mill/config.toml")
+	}
+	text = strings.Replace(text, checkOld, "check_cmd = "+strconv.Quote(gradleCheckCmd), 1)
+	return strings.Replace(text, reportsOld, "test_reports = ["+strconv.Quote(gradleTestReport)+"]", 1), nil
 }
 
 // currentBranch returns the branch HEAD points to; it works before the first commit.
