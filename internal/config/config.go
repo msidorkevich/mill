@@ -123,7 +123,7 @@ func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil
 
 // RunnerConfig selects the agent runner.
 type RunnerConfig struct {
-	Kind           string   `toml:"kind"`            // "claude", "opencode" or "fake"
+	Kind           string   `toml:"kind"`            // "claude", "opencode", "codex" or "fake"
 	FakeScript     string   `toml:"fake_script"`     // path to a fake-runner script, relative to the repo root
 	ClaudeBin      string   `toml:"claude_bin"`      // claude executable, looked up on PATH
 	AttemptTimeout Duration `toml:"attempt_timeout"` // bounds one agent run
@@ -131,7 +131,32 @@ type RunnerConfig struct {
 	// Roles overrides Kind per role (see RunnerRoles).
 	Roles    map[string]string `toml:"roles"`
 	Opencode OpencodeConfig    `toml:"opencode"`
+	Codex    CodexConfig       `toml:"codex"`
 }
+
+// CodexConfig configures the codex runner.
+type CodexConfig struct {
+	Bin string `toml:"codex_bin"` // codex executable, looked up on PATH
+	// Sandbox is codex's sandbox mode: "workspace-write" or "danger-full-access".
+	Sandbox string `toml:"sandbox"`
+	// AddDirs lists extra writable directories. nil (unset) means the machine default,
+	// resolved by the CLI; an explicit empty list means none.
+	AddDirs *[]string `toml:"add_dirs"`
+	// Models maps a role to its model slug, as listed by `codex debug models`.
+	Models map[string]string `toml:"models"`
+}
+
+// AddDirsSet returns the add_dirs list and whether it was set explicitly. An explicit
+// empty list returns (empty, true); unset returns (nil, false).
+func (c CodexConfig) AddDirsSet() ([]string, bool) {
+	if c.AddDirs == nil {
+		return nil, false
+	}
+	return append([]string{}, *c.AddDirs...), true
+}
+
+// Codex sandbox modes.
+var codexSandboxes = []string{"workspace-write", "danger-full-access"}
 
 // OpencodeConfig configures the opencode runner.
 type OpencodeConfig struct {
@@ -212,6 +237,40 @@ func (r RunnerConfig) validate(add func(format string, a ...any)) {
 	if r.Opencode.DataDir != "" && !filepath.IsAbs(r.Opencode.DataDir) {
 		add("runner.opencode.data_dir must be an absolute path, got %q", r.Opencode.DataDir)
 	}
+	r.validateCodex(add)
+}
+
+// validateCodex reports every problem of [runner.codex].
+func (r RunnerConfig) validateCodex(add func(format string, a ...any)) {
+	for _, role := range sortedKeys(r.Codex.Models) {
+		m := r.Codex.Models[role]
+		if role == fixerRole {
+			continue
+		}
+		if !oneOf(role, RunnerRoles) {
+			add("runner.codex.models.%s: unknown role, rename it to one of %v or remove it", role, RunnerRoles)
+		} else if m == "" || strings.ContainsAny(m, " \t\r\n") || strings.TrimSpace(m) == "" {
+			add("runner.codex.models.%s: %q is not a model slug, set it to a non-empty model listed by `codex debug models` without whitespace", role, m)
+		}
+	}
+	for _, role := range RunnerRoles {
+		if _, ok := r.Codex.Models[role]; !ok && r.KindFor(role) == "codex" {
+			add("runner.codex.models.%s is required because the %s runs on codex; set it to a model listed by `codex debug models`", role, role)
+		}
+	}
+	if r.uses("codex") && r.Codex.Bin == "" {
+		add("runner.codex.codex_bin must not be empty; set it to the codex executable")
+	}
+	if !oneOf(r.Codex.Sandbox, codexSandboxes) {
+		add("runner.codex.sandbox must be one of %v, got %q", codexSandboxes, r.Codex.Sandbox)
+	}
+	if r.Codex.AddDirs != nil {
+		for i, d := range *r.Codex.AddDirs {
+			if !filepath.IsAbs(d) {
+				add("runner.codex.add_dirs[%d] must be an absolute path, got %q", i, d)
+			}
+		}
+	}
 }
 
 // HostConfig selects where worker processes run.
@@ -256,7 +315,7 @@ type SizeBudget struct {
 
 // Known values.
 var (
-	RunnerKinds      = []string{"claude", "opencode", "fake"}
+	RunnerKinds      = []string{"claude", "opencode", "codex", "fake"}
 	RunnerRoles      = []string{"planner", "implementer", "verifier", "resolver"}
 	HostKinds        = []string{"auto", "exec", "herdr", "tmux"}
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
@@ -296,6 +355,7 @@ func Default() Config {
 			AttemptTimeout: Duration{30 * time.Minute},
 			APITimeout:     Duration{15 * time.Minute},
 			Opencode:       OpencodeConfig{Bin: "opencode"},
+			Codex:          CodexConfig{Bin: "codex", Sandbox: "workspace-write"},
 		},
 		Host: HostConfig{Kind: "auto", TmuxBin: "tmux", KeepFailed: Duration{0}},
 		Models: map[string]map[string]string{
@@ -367,7 +427,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 model_tiers = ["haiku", "sonnet", "opus"]
 
 [runner]
-kind = "claude"           # or "opencode" (set runner.opencode.models), or "fake" (scripted, zero tokens; set fake_script)
+kind = "claude"           # or "opencode" (set runner.opencode.models), or "codex" (set runner.codex.models), or "fake" (scripted, zero tokens; set fake_script)
 claude_bin = "claude"
 attempt_timeout = "30m"   # per agent run
 api_timeout = "15m"       # per API request of a claude run, passed as API_TIMEOUT_MS
@@ -381,6 +441,13 @@ api_timeout = "15m"       # per API request of a claude run, passed as API_TIMEO
 # bin = "opencode"        # opencode executable, looked up on PATH
 # [runner.opencode.models]  # required for every role that runs on opencode, as provider/model
 # planner = "opencode/glm-5.3"
+
+# [runner.codex]
+# codex_bin = "codex"       # codex executable, looked up on PATH
+# sandbox = "workspace-write"  # or "danger-full-access"
+# add_dirs = ["/abs/path"]  # extra writable directories; unset uses the machine default, [] adds none
+# [runner.codex.models]     # required for every role that runs on codex, a model listed by "codex debug models"
+# planner = "gpt-5.5"
 
 [host]
 kind = "auto"             # "auto": herdr inside a herdr pane (HERDR_ENV=1, herdr on PATH), else tmux inside tmux with tmux on PATH, else exec; "exec": plain processes; "herdr": always herdr, fails outside a herdr pane; "tmux": always tmux, fails outside tmux
