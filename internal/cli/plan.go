@@ -401,13 +401,7 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(struct {
-			Schema       string     `json:"schema"`
-			Goal         store.Goal `json:"goal"`
-			Order        []planTask `json:"order"`
-			LongestChain planChain  `json:"longest_chain"`
-			Warnings     []string   `json:"warnings"`
-		}{"mill/plan@1", g, tasks, chain, warnings}); err != nil {
+		if err := enc.Encode(planDoc{schemaPlan, g, tasks, chain, warnings}); err != nil {
 			return fail(err)
 		}
 		return ExitOK
@@ -861,10 +855,7 @@ func runGoalList(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(struct {
-			Schema string        `json:"schema"`
-			Goals  []goalSummary `json:"goals"`
-		}{"mill/goal-list@1", rows}); err != nil {
+		if err := enc.Encode(goalListDoc{schemaGoalList, rows}); err != nil {
 			return fail(err)
 		}
 		return ExitOK
@@ -913,12 +904,7 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(struct {
-			Schema string       `json:"schema"`
-			Goal   store.Goal   `json:"goal"`
-			Usage  budget.Usage `json:"usage"`
-			Tasks  []goalTask   `json:"tasks"`
-		}{"mill/goal@1", v.Goal, v.Usage, v.Tasks}); err != nil {
+		if err := enc.Encode(goalDoc{schemaGoal, v.Goal, v.Usage, v.Tasks}); err != nil {
 			return fail(err)
 		}
 		return ExitOK

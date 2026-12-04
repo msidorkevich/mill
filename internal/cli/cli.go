@@ -358,10 +358,7 @@ func runDoctor(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(struct {
-			Schema string `json:"schema"`
-			doctor.Report
-		}{"mill/doctor@1", r}); err != nil {
+		if err := enc.Encode(doctorDoc{schemaDoctor, r}); err != nil {
 			fmt.Fprintf(env.Stderr, "mill doctor: %v\n", err)
 			return ExitError
 		}

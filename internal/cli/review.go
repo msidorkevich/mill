@@ -12,13 +12,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
-	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -86,10 +84,7 @@ func runReviewList(ctx context.Context, env Env, args []string) int {
 		rows = append(rows, r)
 	}
 	if *asJSON {
-		doc := struct {
-			Schema string      `json:"schema"`
-			Tasks  []reviewRow `json:"tasks"`
-		}{"mill/review-list@1", rows}
+		doc := reviewListDoc{schemaReviewList, rows}
 		return encodeJSON(env, "mill review", doc)
 	}
 	if len(rows) == 0 {
@@ -177,32 +172,6 @@ func outOfScopeLines(findings []prompt.Finding, owners map[string][]string) []st
 	return lines
 }
 
-type reviewView struct {
-	Schema   string                 `json:"schema"`
-	Task     store.Task             `json:"task"`
-	Branch   store.Branch           `json:"branch"`
-	Attempts int                    `json:"attempts"`
-	Usage    budget.Usage           `json:"usage"`
-	Verdict  *prompt.VerifierOutput `json:"verdict,omitempty"`
-	Gate     *gate.Result           `json:"gate,omitempty"`
-	Approval string                 `json:"approval,omitempty"` // "approved <timestamp> at attempt <n>" while an approval stands
-	Waiting  string                 `json:"waiting,omitempty"`  // what a queued approval waits for
-	Events   []reviewEvent          `json:"events"`             // gate-flaky, owns-outside, gate-base-failing, verifier-out-of-scope of the last attempt
-	From     string                 `json:"from"`               // start of the diff
-	DiffStat string                 `json:"diff_stat"`
-	Diff     string                 `json:"diff,omitempty"`
-	// BaseChanged are the files changed on the base since the task started that the task
-	// owns or changed.
-	BaseChanged []string `json:"base_changed,omitempty"`
-	// CI is the task's latest recorded CI status, nil when none is recorded.
-	CI *ciView `json:"ci"`
-	// skipped are the test skips the latest skipped-tests event recorded; text only, so
-	// --json keeps its fields as they are.
-	skipped []skiptest.Skip
-	// hooks are the latest hook run of each hook event; text only, like skipped.
-	hooks map[string]hookRun
-}
-
 // reviewable loads a task and refuses one that is not verified or published.
 func reviewable(ctx context.Context, s *store.Store, id, verb string) (store.Task, error) {
 	t, err := s.GetTask(ctx, id)
@@ -232,7 +201,7 @@ func runReviewShow(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
-	v := reviewView{Schema: "mill/review@1", Events: []reviewEvent{}}
+	v := reviewView{Schema: schemaReview, Events: []reviewEvent{}}
 	if v.Task, err = reviewable(ctx, s, id, "reviewed"); err != nil {
 		return fail(err)
 	}
