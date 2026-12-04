@@ -479,8 +479,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	cmds := []string{c.Cfg.CheckCmd}
 	for _, b := range branches {
 		ids = append(ids, b.task.ID)
-		merges = append(merges, integrate.Branch{Ref: b.br.HeadSHA,
-			Message: fmt.Sprintf("mill: combined check merges %s (%s)", b.br.Name, b.task.ID)})
+		merges = append(merges, combinedMerge(b))
 		cmds = append(cmds, b.task.Checks...)
 	}
 	conflict, err := c.wt.MergeAll(ctx, merges)

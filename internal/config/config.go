@@ -114,6 +114,9 @@ type Config struct {
 	Status string `toml:"status"`
 	// StatusInterval is how often the status hook runs for a published task.
 	StatusInterval Duration `toml:"status_interval"`
+	// CIProbeTimeout bounds how long `review approve --ci-probe` waits for CI on the probe
+	// branch to report success or failure.
+	CIProbeTimeout Duration `toml:"ci_probe_timeout"`
 	// CIFix lets mill act on failing review checks reported by the status hook.
 	CIFix bool `toml:"ci_fix"`
 	// RestackGate says what gates a restacked task before it is pushed: "local" (mill runs
@@ -490,6 +493,7 @@ func Default() Config {
 		EnvAllow:             []string{},
 		HookTimeout:          Duration{60 * time.Second},
 		StatusInterval:       Duration{2 * time.Minute},
+		CIProbeTimeout:       Duration{30 * time.Minute},
 		RestackGate:          "local",
 		Runner: RunnerConfig{
 			Kind:           "claude",
@@ -575,6 +579,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # hook_timeout = "60s"    # per hook command
 # status = ""             # shell command run with "sh -c" that prints a published task's mill/status@1 JSON; empty = no status hook
 # status_interval = "2m"  # how often the status hook runs
+# ci_probe_timeout = "30m" # how long "mill review approve --ci-probe" waits for CI on the probe branch
 # ci_fix = false          # act on failing checks the status hook reports
 # restack_gate = "local"  # what gates a restacked task: "local" (mill runs the gate) or "ci" (the review's checks via the status hook; without a status hook, falls back to "local")
 
@@ -671,6 +676,9 @@ func Parse(text string) (Config, error) {
 	cfg.ModelTiers = nil
 	cfg.Budget.Size = nil
 	if err := checkKeepFailed(text); err != nil {
+		return Config{}, err
+	}
+	if err := checkCIProbeTimeout(text); err != nil {
 		return Config{}, err
 	}
 	md, err := toml.Decode(text, &cfg)
@@ -844,6 +852,21 @@ func checkKeepFailed(text string) error {
 	return nil
 }
 
+// checkCIProbeTimeout reports a ci_probe_timeout that is not a duration string, naming the
+// key, as checkKeepFailed does for host.keep_failed.
+func checkCIProbeTimeout(text string) error {
+	var probe struct {
+		CIProbeTimeout *string `toml:"ci_probe_timeout"`
+	}
+	if _, err := toml.Decode(text, &probe); err != nil || probe.CIProbeTimeout == nil {
+		return nil
+	}
+	if _, err := time.ParseDuration(*probe.CIProbeTimeout); err != nil {
+		return fmt.Errorf("ci_probe_timeout: %q is not a duration such as \"30m\" or \"1h\": %w", *probe.CIProbeTimeout, err)
+	}
+	return nil
+}
+
 // checkRelPaths reports every entry of the list key that is empty, absolute or has a ".."
 // segment: entries are paths relative to the worktree.
 func checkRelPaths(add func(format string, a ...any), key string, entries []string) {
@@ -920,6 +943,9 @@ func (c Config) Validate() error {
 	}
 	if c.StatusInterval.Duration <= 0 {
 		add("status_interval must be > 0, got %s", c.StatusInterval)
+	}
+	if c.CIProbeTimeout.Duration <= 0 {
+		add("ci_probe_timeout must be > 0, got %s", c.CIProbeTimeout)
 	}
 	for _, k := range c.HookEnv {
 		if !envKeyRe.MatchString(k) {
