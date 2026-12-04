@@ -130,9 +130,19 @@ commits (the non-merge commits after its recorded start) are replayed on top; th
 the merges becomes its new starting point. It prints the old and new starting points and the next
 step (`mill task run --file <file> --retry`, or `mill run <goal> --retry-blocked`). It refuses
 running and verified tasks, tasks without a branch, a worktree with uncommitted changes, and
-dependencies that are not verified, published or landed. On a conflict it aborts, leaves the
-branch unchanged, lists the conflicting files and exits 1. A branch that already contains the new
-tip (or every dependency) is reported as up to date and left alone.
+dependencies that are not verified, published or landed. On a conflict it runs the resolver once,
+as described under Conflicts with the base below. A branch that already contains the new tip (or
+every dependency) is reported as up to date and left alone.
+
+**Conflicts with the base.** `mill sync`, `mill keep`, `mill run <goal> --retry-blocked` and
+`mill task rebase` all move a task's own commits onto its new base the same way. On a conflict
+each runs the resolver agent once: role `resolve`, or `keep-resolve` under `mill keep`. Then the
+gate and the verifier check the result, and the task gets its former status back: verified, or
+published again with a re-publish. Only a resolver or verification failure blocks the task, with
+the resolver's summary as the reason. A resolver run counts against the task's budget, and a
+second conflict in the same move blocks the task. `mill task rebase --no-resolve <id>` does not
+run the resolver: a conflict aborts, leaves the branch unchanged and lists the conflicting files,
+as it always did.
 
 **Dropping a task.** `mill task drop <id> -m "<why>"` gives up a task for good. `-m` is required
 and says why; without it the command is a usage error (exit 2). It accepts two kinds of task:
@@ -493,11 +503,11 @@ after a squash or rebase), or a commit there carries its `Mill-Task: <id>` trail
 A verified or published single-dependency task whose parent landed is rebased onto
 `<remote>/<base_branch>`; one whose parent got new commits is rebased onto the parent's new
 head. The gate is re-run (not the verifier) and published tasks are re-published with the lease.
-A conflict or a red gate blocks the task with the files or commands, leaving its branch as it
-was. A fan-in task whose dependencies moved or landed is restacked like `mill task rebase` does
+A conflict runs the resolver once (see Conflicts with the base). A failed resolution or a red gate
+blocks the task with the summary or the failing commands, leaving its branch as it was. A fan-in task whose dependencies moved or landed is restacked like `mill task rebase` does
 (onto its deepest dependency, or the remote base branch once that landed, with the other
-dependencies that have not landed merged again); a conflict blocks it and leaves its branch
-unchanged. A goal whose tasks have all landed becomes `landed`.
+dependencies that have not landed merged again); a conflict runs the resolver once, as described
+under Conflicts with the base. A goal whose tasks have all landed becomes `landed`.
 
 `mill run` with no argument runs every approved goal and every queued single task under one
 scheduler per repository; `mill run <goal>` does the same for one goal only. The scope matters
