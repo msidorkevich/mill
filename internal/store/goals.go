@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -254,35 +256,223 @@ func (s *Store) ApproveGoal(ctx context.Context, id string, p plan.Plan) error {
 		return err
 	}
 	for _, t := range p.Tasks {
-		full := TaskID(id, t.ID)
-		acc, _ := json.Marshal(t.Acceptance)
-		chk, _ := json.Marshal(t.Checks)
-		own, _ := json.Marshal(t.Owns)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
-			(id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
-			model, status, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			full, id, t.Title, t.Kind, t.Spec, string(acc), string(chk), string(own), t.Size,
-			t.Complexity, t.ComplexityReason, t.Model, TaskPending, now, now); err != nil {
-			return fmt.Errorf("create task %s: %w", full, err)
-		}
-		if err := s.appendEventTx(ctx, tx, "task-created", id, full, map[string]string{"title": t.Title}); err != nil {
+		if err := s.insertGoalTaskTx(ctx, tx, id, t, now); err != nil {
 			return err
 		}
 	}
 	// Dependencies after all tasks exist, so plan order does not matter for foreign keys.
 	for _, t := range p.Tasks {
-		for _, d := range t.DependsOn {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO deps (task_id, depends_on) VALUES (?, ?)`,
-				TaskID(id, t.ID), TaskID(id, d)); err != nil {
-				return fmt.Errorf("add dependency %s -> %s: %w", t.ID, d, err)
-			}
+		if err := insertDepsTx(ctx, tx, id, t); err != nil {
+			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("approve goal %s: %w", id, err)
 	}
 	return nil
+}
+
+// insertGoalTaskTx inserts a pending task of goalID from t and records task-created.
+func (s *Store) insertGoalTaskTx(ctx context.Context, tx *sql.Tx, goalID string, t taskspec.Spec, now string) error {
+	full := TaskID(goalID, t.ID)
+	acc, _ := json.Marshal(t.Acceptance)
+	chk, _ := json.Marshal(t.Checks)
+	own, _ := json.Marshal(t.Owns)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
+		(id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
+		model, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		full, goalID, t.Title, t.Kind, t.Spec, string(acc), string(chk), string(own), t.Size,
+		t.Complexity, t.ComplexityReason, t.Model, TaskPending, now, now); err != nil {
+		return fmt.Errorf("create task %s: %w", full, err)
+	}
+	return s.appendEventTx(ctx, tx, "task-created", goalID, full, map[string]string{"title": t.Title})
+}
+
+// insertDepsTx inserts the deps rows of goal task t.
+func insertDepsTx(ctx context.Context, tx *sql.Tx, goalID string, t taskspec.Spec) error {
+	for _, d := range t.DependsOn {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO deps (task_id, depends_on) VALUES (?, ?)`,
+			TaskID(goalID, t.ID), TaskID(goalID, d)); err != nil {
+			return fmt.Errorf("add dependency %s -> %s: %w", t.ID, d, err)
+		}
+	}
+	return nil
+}
+
+// AddedTask is the result of AddGoalTask.
+type AddedTask struct {
+	Task      Task
+	DependsOn []string // full ids
+	// Warnings are plan warnings about the new task; they never stop the add.
+	Warnings []string
+}
+
+// ownsWarningRe matches the owns-overlap warning of plan.Plan.Warnings.
+var ownsWarningRe = regexp.MustCompile(`^tasks "([^"]*)" and "([^"]*)" own overlapping paths`)
+
+// AddGoalTask adds spec as a new pending task of an approved, running, done or blocked goal, in
+// one transaction: it validates the extended plan, inserts the task, its dependencies and
+// events, stores the extended plan and puts a done goal back to approved. checkCmd is the
+// project's check command, used only for warnings.
+func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Spec, checkCmd string) (AddedTask, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AddedTask{}, err
+	}
+	defer tx.Rollback()
+
+	var status, raw string
+	err = tx.QueryRowContext(ctx, `SELECT status, plan FROM goals WHERE id = ?`, goalID).Scan(&status, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AddedTask{}, fmt.Errorf("goal %s: %w", goalID, ErrNotFound)
+	}
+	if err != nil {
+		return AddedTask{}, err
+	}
+	switch status {
+	case GoalApproved, GoalRunning, GoalDone, GoalBlocked:
+	case GoalDraft:
+		return AddedTask{}, fmt.Errorf("goal %s is a draft: edit the draft with `mill plan edit %s` instead of adding a task", goalID, goalID)
+	case GoalLanded:
+		return AddedTask{}, fmt.Errorf("goal %s has landed: plan a new goal for more work", goalID)
+	default:
+		return AddedTask{}, fmt.Errorf("goal %s has status %q: tasks can only be added to an approved, running, done or blocked goal", goalID, status)
+	}
+
+	p, err := plan.Parse([]byte(raw))
+	if err != nil {
+		return AddedTask{}, fmt.Errorf("stored plan of %s is unreadable: %w", goalID, err)
+	}
+	spec.ApplyDefaults()
+	p.Tasks = append(p.Tasks, spec)
+	if err := p.Validate(plan.Options{MaxTasks: max(len(p.Tasks), 12)}); err != nil {
+		return AddedTask{}, fmt.Errorf("cannot add task %q to goal %s:\n%w", spec.ID, goalID, err)
+	}
+	full := TaskID(goalID, spec.ID)
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id = ?`, full).Scan(&n); err != nil {
+		return AddedTask{}, err
+	}
+	if n > 0 {
+		return AddedTask{}, fmt.Errorf("task %q: id is already used by task %s of goal %s, ids must be unique", spec.ID, full, goalID)
+	}
+
+	statuses := map[string]string{} // local id -> status of the goal's task rows
+	rows, err := tx.QueryContext(ctx, `SELECT id, status FROM tasks WHERE goal_id = ?`, goalID)
+	if err != nil {
+		return AddedTask{}, err
+	}
+	for rows.Next() {
+		var id, st string
+		if err := rows.Scan(&id, &st); err != nil {
+			rows.Close()
+			return AddedTask{}, err
+		}
+		_, local := SplitTaskID(id)
+		statuses[local] = st
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return AddedTask{}, err
+	}
+	rows.Close()
+
+	var deps []string
+	for _, d := range spec.DependsOn {
+		st, ok := statuses[d]
+		if !ok {
+			return AddedTask{}, fmt.Errorf("task %q: depends_on %q is in the plan of %s but has no task row: %w", spec.ID, d, goalID, ErrNotFound)
+		}
+		if st == TaskDropped {
+			return AddedTask{}, fmt.Errorf("task %q: depends_on %q, which is dropped and will never run: remove %q from depends_on", spec.ID, d, d)
+		}
+		deps = append(deps, TaskID(goalID, d))
+	}
+
+	now := s.ts()
+	if err := s.insertGoalTaskTx(ctx, tx, goalID, spec, now); err != nil {
+		return AddedTask{}, err
+	}
+	if err := insertDepsTx(ctx, tx, goalID, spec); err != nil {
+		return AddedTask{}, err
+	}
+	if err := s.appendEventTx(ctx, tx, "task-added", goalID, full, map[string]string{"title": spec.Title}); err != nil {
+		return AddedTask{}, err
+	}
+	planJSON, err := json.Marshal(p)
+	if err != nil {
+		return AddedTask{}, fmt.Errorf("marshal plan: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE goals SET plan = ?, updated_at = ? WHERE id = ?`,
+		string(planJSON), now, goalID); err != nil {
+		return AddedTask{}, fmt.Errorf("store the plan of %s: %w", goalID, err)
+	}
+	if status == GoalDone {
+		if _, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, reason = '', updated_at = ? WHERE id = ?`,
+			GoalApproved, now, goalID); err != nil {
+			return AddedTask{}, fmt.Errorf("set goal %s approved: %w", goalID, err)
+		}
+		if err := s.appendEventTx(ctx, tx, "goal-status", goalID, "",
+			map[string]string{"status": GoalApproved, "reason": ""}); err != nil {
+			return AddedTask{}, err
+		}
+	}
+
+	settled := func(local string) bool {
+		st, ok := statuses[local]
+		return ok && (Done(st) || st == TaskDropped)
+	}
+	var warnings []string
+	for _, w := range p.WarningsFor(checkCmd) {
+		if !mentionsID(w, spec.ID) {
+			continue
+		}
+		if m := ownsWarningRe.FindStringSubmatch(w); m != nil && (settled(m[1]) || settled(m[2])) {
+			continue
+		}
+		warnings = append(warnings, w)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return AddedTask{}, fmt.Errorf("add task %s: %w", full, err)
+	}
+	t, err := s.GetTask(ctx, full)
+	if err != nil {
+		return AddedTask{}, err
+	}
+	return AddedTask{Task: t, DependsOn: deps, Warnings: warnings}, nil
+}
+
+// The other warning formats of plan.Plan.WarningsFor, matched on the parts that name tasks.
+var (
+	testOverlapWarningRe = regexp.MustCompile(`^(\S+) depends on (\S+) but they share only test files`)
+	checkWarningRe       = regexp.MustCompile(`^task "([^"]*)" check `)
+	acceptanceWarningRe  = regexp.MustCompile(`^task (\S+): acceptance .*, owned by (.+) and not by (\S+)$`)
+)
+
+// warningTaskIDs returns the ids of the tasks a plan warning names, read only from the parts
+// of the warning that name tasks (never from paths or acceptance text). A warning of an
+// unknown format names no task.
+func warningTaskIDs(w string) []string {
+	if m := ownsWarningRe.FindStringSubmatch(w); m != nil {
+		return []string{m[1], m[2]}
+	}
+	if m := testOverlapWarningRe.FindStringSubmatch(w); m != nil {
+		return []string{m[1], m[2]}
+	}
+	if m := checkWarningRe.FindStringSubmatch(w); m != nil {
+		return []string{m[1]}
+	}
+	if m := acceptanceWarningRe.FindStringSubmatch(w); m != nil {
+		return append([]string{m[1]}, strings.Split(m[2], ", ")...)
+	}
+	return nil
+}
+
+// mentionsID reports whether the warning w names task id as one of its tasks.
+func mentionsID(w, id string) bool {
+	return slices.Contains(warningTaskIDs(w), id)
 }
 
 // GoalTasks returns a goal's tasks in plan (insertion) order.
