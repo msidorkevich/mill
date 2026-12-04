@@ -173,42 +173,27 @@ agent, and delivers each task as its own branch for a human to review and merge 
 
 ### Project toolchains (TC)
 
-- **TC1.** Language-specific behaviour lives in toolchain adapters in code: `go` (today's
-  behaviour) and `gradle` (Java/Kotlin with Gradle). The toolchain is detected from build files
-  (`go.mod`; `settings.gradle(.kts)`, `build.gradle(.kts)`, `gradlew`) and can be set with
-  `toolchain = "go" | "gradle" | "none"` in `.mill/config.toml`. An adapter supplies:
-  - the suggested `check_cmd` for `mill init`;
-  - the planner's guidance for narrow task checks, and the plan validation that warns about a
-    task check repeating the whole gate (PL3);
-  - failing-test parsing for gate triage (TP8);
-  - detection of skipped tests added by a task;
-  - `mill doctor` checks.
-  With `none`, or a command the adapter cannot parse, mill keeps the whole-command behaviour.
-- **TC2.** Gradle gate and checks:
-  - `check_cmd` defaults to `./gradlew check` (the wrapper is required; doctor checks that
-    `./gradlew --version` runs and shows the Java it uses).
-  - Narrow task checks are `./gradlew :<module>:test --tests '<pkg.Class>'`; a Gradle test task
-    without `--tests` is warned about when `check_cmd` already runs every test.
-  - Triage reads the JUnit XML reports (`**/build/test-results/**/TEST-*.xml`, every module),
-    taking failed and errored test cases as `Class.method`. Reports older than the gate run are
-    ignored. A failure with no reports (e.g. `:app:compileJava`) is a build failure named by the
-    failing Gradle task, from the `FAILURE: Build failed` block.
-  - Added skipped tests are `@Disabled` and `@Ignore` annotations and `Assumptions.assume*` /
-    `Assume.assume*` calls added under `src/test/`.
-- **TC3.** Gradle in worktrees:
-  - build outputs (`build/`, `.gradle/`) stay in each worktree and are ignored by the owns check,
-    gate fingerprints and the unchanged-worktree check;
-  - the Gradle user home (`~/.gradle`, or `GRADLE_USER_HOME`) is shared, so dependencies are not
-    downloaded per worktree; the worker environment allowlist (SE3) passes `JAVA_HOME` and
-    `GRADLE_USER_HOME`;
-  - daemons are allowed but gates set a short daemon idle timeout, so daemons started for
-    worktrees exit on their own; mill never runs `./gradlew --stop`, which would also stop the
-    operator's daemons;
-  - role settings allow `./gradlew` for the implementer and verifier.
-- **TC4.** Tests cost nothing here too (P8): adapters are tested with recorded Gradle output and
-  XML reports, no Gradle and no network. One end-to-end test on a tiny Gradle project runs only
-  when Gradle and its dependencies are available offline, and is skipped with the reason
-  otherwise.
+- **TC1.** Toolchain behaviour is data, not code: a toolchain profile is a set of generic
+  top-level keys in `.mill/config.toml`: `narrow_check`, `verify_hint`, `broad_checks`,
+  `covering_checks`, `rerun`, `skip_patterns`, `gate_env`, `env_allow`, `doctor_cmds`,
+  `ignored_paths` and `test_reports`. Core reads only these keys and knows no tool by name. Without
+  them mill gives no tool-specific advice, warnings, narrowing or skip detection, and a command is
+  treated as a whole.
+- **TC2.** Built-in profiles are config text shipped with mill: `go` and `gradle`
+  (`internal/profile/go.toml`, `gradle.toml`). The `gradle` profile sets `check_cmd` to
+  `./gradlew check`, narrow checks of the form `./gradlew :<module>:test --tests '<pkg.Class>'`,
+  `@Disabled`, `@Ignore` and `Assumptions.assume*` skip patterns, JUnit XML `test_reports`, a short
+  Gradle daemon idle timeout in `gate_env`, `JAVA_HOME` and `GRADLE_USER_HOME` in `env_allow`,
+  `./gradlew --version` in `doctor_cmds`, and `build/` and `.gradle/` in `ignored_paths`. mill
+  never runs `./gradlew --stop`, which would also stop the operator's daemons.
+- **TC3.** Detection happens only in `mill init`: `go.mod` selects `go`; `gradlew` plus a Gradle
+  build file selects `gradle`; otherwise none. `mill init` prints its choice and writes the
+  profile's keys into the new config. It never changes an existing config. An operator writes the
+  keys for any other tool by hand.
+- **TC4.** Format parsers stay in code: `go test -json`, `go test` text output and JUnit XML,
+  used for triage (TP8) and skip naming. Tests cost nothing here too (P8): profiles are tested as
+  config (they must load and validate) and through recorded output and reports, with no Gradle,
+  no other toolchain and no network.
 
 ### Git and branches (GT)
 

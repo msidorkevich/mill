@@ -20,6 +20,14 @@ merge_check_cmd = "go vet ./..."   # merge a newly verified task with its verifi
 restack_gate = "ci"   # after a restack, trust the PR's CI (status hook) instead of re-running the gate here
 ci_fix = true        # a CI failure on a published task's head starts the fixer
 
+# Toolchain profile: go
+narrow_check = "go test -run 'TestName' ./pkg/"
+verify_hint = "Run `go build ./... && go vet ./...`, plus `go test` of the changed packages (with -run when the change is narrow enough)."
+broad_checks = [{ pattern = '(?:^|\s)go\s+test(?:\s|$)', except = '(?:^|\s)go\s+test\s(?:[^;&|]*\s)?(?:-run(?:=|\s|$)|--run)' }]
+covering_checks = [{ pattern = 'go\s+test\s+\./\.\.\.' }, { pattern = '^\s*make\s+check(?:\s|$)' }]
+rerun = { match = '''^[ \t]*go[ \t]+test(?:[ \t]+(?P<args>[^;&|<>`$()'"\\\n]*))?$''', except = '(?:^|\s)--?(?:run(?:=|\s|$)|args(?:\s|$))', cmd = "go test -run {tests} {args}" }
+skip_patterns = [{ files = ["*_test.go"], pattern = '\b[A-Za-z_][A-Za-z0-9_]*\.(SkipNow|Skipf|Skip)\s*\(', comments = ["//"] }]
+
 [runner]
 kind = "claude"           # or "fake" (scripted, zero tokens; set fake_script)
 claude_bin = "claude"

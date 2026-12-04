@@ -54,7 +54,8 @@ mill init      # creates .mill/ (config.toml, .gitignore, mill.db, runs/)
 mill doctor    # checks git, repo, config, database, runner, host; --json for scripts
 ```
 
-`mill doctor` warns (`sizes`) when a legacy `[sizes]` block is ignored because `[models]` is set;
+`mill doctor` also runs each command in `doctor_cmds` (see [Toolchain profiles](#toolchain-profiles)).
+It warns (`sizes`) when a legacy `[sizes]` block is ignored because `[models]` is set;
 delete the blocks it names (see [Models](#models)).
 
 The database is migrated forward when mill opens it. Each migration is either additive (a new
@@ -223,6 +224,70 @@ check_cmd = "gradle test; s=$?; cp build/test-results/test/TEST-*.xml \"$MILL_TE
 mill's own `make check` already does this, with or without gotestsum (see
 [Build and test](#build-and-test)).
 
+### Toolchain profiles
+
+mill knows nothing about a build tool itself. Everything tool-specific is a set of top-level keys in
+`.mill/config.toml` (before the first table header), called a toolchain profile. Without these
+keys mill gives no tool-specific advice, warnings, narrowing or skip detection: gate commands run
+whole, and nothing is re-run narrowly. The only parsers in mill's code are for report formats:
+`go test -json`, `go test` text output and JUnit XML (see [Test reports](#test-reports)).
+
+| Key | Shape | Effect |
+| --- | --- | --- |
+| `narrow_check` | string | An example command that checks only what a task changed. The planner and implementers are told to write task `checks` like it. |
+| `verify_hint` | string | A sentence telling the verifier how to verify the project's changes. |
+| `broad_checks` | list of `{ pattern, except }` regexps | A task check that matches `pattern` (and not `except`) checks the whole project. |
+| `covering_checks` | list of `{ pattern, except }` regexps | A `check_cmd` command that matches already runs every test. `mill plan` warns when a task check is a broad check and a covering check is in the gate, because the gate runs those tests anyway. |
+| `rerun` | `{ match, except, cmd }` | How to re-run only the failed tests of a gate command (the gate re-run, triage and the combined check). `match` selects the command and captures `args`; `except` excludes commands; `cmd` is the re-run command with `{tests}` (the failed tests) and `{args}`. Without it a failed command is re-run whole. |
+| `skip_patterns` | list of `{ files, pattern, comments, declarations, not_methods, next_declaration }` | Finds test skips a task adds. `files` are git pathspec globs, `pattern` marks a skip, `comments` are line prefixes to ignore, `declarations` are regexps with named groups `class` and `method` that name the skipped test, `not_methods` are names that are not tests, `next_declaration` attributes a skip to the declaration after it (annotations). |
+| `gate_env` | list of `NAME=VALUE` | Environment set for gate commands. |
+| `env_allow` | list of names | Extra environment variables passed to workers and gates. |
+| `doctor_cmds` | list of commands | Run by `mill doctor`, one `doctor_cmds` check each; a command that fails is a failed check. |
+| `ignored_paths` | list of paths | Worktree paths (build outputs) that the owns check, gate reuse and the unchanged-worktree check ignore. |
+| `test_reports` | list of globs | Report files, relative to the worktree (`**` matches directories), that mill reads after each gate command, as if the command had written them to `$MILL_TEST_REPORT_DIR`. |
+
+**Built-in profiles.** mill ships two, as the files `internal/profile/go.toml` and `gradle.toml`:
+
+- `go`: `narrow_check = "go test -run 'TestName' ./pkg/"`; `broad_checks` and `covering_checks`
+  for `go test` (a `-run` makes it narrow; `go test ./...` and `make check` cover everything);
+  `rerun` as `go test -run {tests} {args}`; `skip_patterns` for `t.Skip`, `t.Skipf` and
+  `t.SkipNow` in `*_test.go` files.
+- `gradle`: `check_cmd = "./gradlew check"`; `narrow_check` as
+  `./gradlew :<module>:test --tests '<pkg.Class>'`; broad and covering checks for Gradle `test` and
+  `check` tasks without `--tests`; `skip_patterns` for `@Disabled`, `@Ignore` and
+  `Assumptions.assume*` under `src/test/` in Java and Kotlin; `test_reports` of
+  `**/build/test-results/**/TEST-*.xml`; `gate_env` that sets a short Gradle daemon idle timeout so
+  daemons started for worktrees exit on their own; `env_allow` of `JAVA_HOME` and
+  `GRADLE_USER_HOME`; `doctor_cmds` of `./gradlew --version`; `ignored_paths` of `build/` and
+  `.gradle/`.
+
+**How `mill init` chooses.** `mill init` picks a profile from the project's files: `go.mod` means
+`go`; `gradlew` plus a Gradle build file (`build.gradle`, `build.gradle.kts`, `settings.gradle` or
+`settings.gradle.kts`) means `gradle`; anything else means none. It prints its choice and writes
+the profile's keys, under a `# Toolchain profile: <name>` comment, into the new config. An existing
+config is never changed: to adopt a profile later, copy its keys from the files above into
+`config.toml` yourself. mill's own `.mill/config.toml` carries the `go` profile.
+
+**Another tool: Python with pytest.** Write the keys yourself; each one is optional:
+
+```toml
+# Toolchain profile: pytest
+check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
+narrow_check = "pytest tests/test_module.py -k test_name"
+verify_hint = "Run `pytest` on the changed test files, narrowed with `-k` when the change is small."
+broad_checks = [{ pattern = '(?:^|\s)pytest(?:\s|$)', except = '(?:^|\s)(?:-k|::)' }]
+covering_checks = [{ pattern = '^\s*pytest\s*$' }]
+skip_patterns = [{ files = ["tests/*.py", "*/tests/*.py", "test_*.py"], pattern = '@pytest\.mark\.skip(?:if)?\s*\(|\bpytest\.skip\s*\(', comments = ["#"] }]
+gate_env = ["PYTHONDONTWRITEBYTECODE=1"]
+env_allow = ["VIRTUAL_ENV"]
+doctor_cmds = ["pytest --version"]
+ignored_paths = [".pytest_cache/", "__pycache__/", ".venv/"]
+```
+
+The JUnit XML that pytest writes is read by the built-in XML parser, so triage names failing tests
+without a `rerun` key. Add `rerun` only for a tool whose failed tests you can name on its command
+line.
+
 ### Plans and goals
 
 A goal is a request broken into tasks with dependencies. Let the planner agent write the plan
@@ -278,10 +343,10 @@ the newest gate log's last line. Gates that `mill sync` and `mill keep` re-run a
 are not listed there. They run on the configured host (`host.kind`), as `mill keep`'s do, rather
 than as plain hidden processes; so do the gates of `mill task rebase`'s restore.
 
-`mill plan` and `mill plan show` warn when a task's `checks` contain a whole-package `go test`
-without `-run` while `check_cmd` already runs `go test ./...` (or `make check`): the gate runs
-those tests anyway, so the task check should be narrow, for example
-`go test -run 'TestName' ./pkg/`. The warning does not stop the plan from being created.
+`mill plan` and `mill plan show` warn when a task's `checks` match a `broad_checks` rule while
+`check_cmd` matches a `covering_checks` rule: the gate runs those tests anyway, so the task check
+should be narrow, as `narrow_check` shows. Without those keys there is no warning (see
+[Toolchain profiles](#toolchain-profiles)). The warning does not stop the plan from being created.
 
 `mill plan` and `mill plan show` also warn when a task depends on another task and their `owns`
 overlap only on test files (`*_test.go`), for example `b depends on a but they share only test
@@ -602,8 +667,10 @@ the wall time from start to end. `mill task show --json` carries both: `agent_ms
 agent-reported duration in milliseconds, `null` when unknown) and `started_at` and `ended_at`, so
 the wall time is `ended_at` minus `started_at`.
 
-**Skipped tests.** mill lists the test skips a task adds: lines added to a `*_test.go` file between
-the task's start and its head that call `t.Skip`, `t.Skipf` or `t.SkipNow`. `mill review show` and
+**Skipped tests.** mill lists the test skips a task adds: lines added between
+the task's start and its head that match a `skip_patterns` rule (see
+[Toolchain profiles](#toolchain-profiles); the go profile finds `t.Skip`, `t.Skipf` and `t.SkipNow`
+in `*_test.go` files). Without `skip_patterns` none are listed. `mill review show` and
 `mill task show` print a `Skipped tests added (N):` section with one line per skip:
 `file:line  TestName  reason` when the test's name is known (from [test reports](#test-reports)),
 otherwise `file:line  reason`. A task that silences a test is on record. mill stores them as a `skipped-tests` event.
@@ -1559,8 +1626,8 @@ Combined check, or prints `Nothing to do.`. A pass that completes exits 0, even 
 
 **Combined check: one re-run before bisecting.** A combined gate run that fails is re-run once
 before its failure counts, and before mill bisects a red merge order for the culprit. The re-run
-covers only the failing commands: for a Go test command it runs just the tests that failed
-(`go test -run`), and a command whose failures cannot be read is re-run whole. If the re-run passes,
+covers only the failing commands: for a command that matches the `rerun` key it runs just the tests
+that failed (the go profile's `go test -run`), and a command whose failures cannot be read is re-run whole. If the re-run passes,
 the failure is not a clash: mill records a `combined-flaky` event that names the commands and tests
 that failed once, reports them, and does not hold the branches back. If the re-run still fails, or
 cannot decide, the failure counts as before.
