@@ -1,0 +1,75 @@
+package cli
+
+import (
+	"encoding/json"
+	"flag"
+	"path/filepath"
+	"testing"
+
+	"github.com/msidorkevich/mill/internal/doctor"
+	"github.com/msidorkevich/mill/internal/jsondoc"
+)
+
+var update = flag.Bool("update", false, "rewrite golden files")
+
+// jdGolden is the golden file pinning the field sets of the --json documents.
+var jdGolden = filepath.Join("testdata", "json-documents.golden")
+
+func TestJSONDocumentFields(t *testing.T) {
+	var lines []string
+	for _, d := range jsonDocuments() {
+		lines = append(lines, jsondoc.Fields(d.Schema, d.Doc)...)
+	}
+	jsondoc.CompareGolden(t, jdGolden, lines, *update)
+}
+
+// jdSchema decodes the top-level "schema" field of a --json document.
+func jdSchema(t *testing.T, args []string, r result) string {
+	t.Helper()
+	if r.code != ExitOK {
+		t.Fatalf("%v: %+v", args, r)
+	}
+	var doc struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
+		t.Fatalf("%v: stdout is not one JSON document: %v\n%s", args, err, r.stdout)
+	}
+	return doc.Schema
+}
+
+func TestEveryJSONCommandPrintsItsSchema(t *testing.T) {
+	t.Parallel()
+	// Goal g1 is planned, goal g2's tasks a and b are verified, and the repo has a remote.
+	root := keepRepo(t, "true")
+	cases := []struct {
+		args   []string
+		schema string
+	}{
+		{[]string{"task", "show", "g2/a", "--json"}, schemaTask},
+		{[]string{"task", "list", "--json"}, schemaTaskList},
+		{[]string{"plan", "show", "g1", "--json"}, schemaPlan},
+		{[]string{"goal", "list", "--json"}, schemaGoalList},
+		{[]string{"goal", "show", "g1", "--json"}, schemaGoal},
+		{[]string{"sync", "--json"}, schemaSync},
+		{[]string{"review", "--json"}, schemaReviewList},
+		{[]string{"review", "show", "g2/a", "--json"}, schemaReview},
+		{[]string{"doctor", "--json"}, schemaDoctor},
+		{[]string{"stats", "models", "--json"}, schemaStatsModels},
+		{[]string{"stats", "goals", "--json"}, schemaStatsGoals},
+		{[]string{"keep", "--json"}, schemaKeep}, // last: it may change the tasks' state
+	}
+	if len(cases) != len(jsonDocuments()) {
+		t.Fatalf("%d commands checked, %d documents declared: add the new document's command here", len(cases), len(jsonDocuments()))
+	}
+	for _, c := range cases {
+		var d *doctor.Options
+		if c.args[0] == "doctor" {
+			d = tools(machine) // simulated git and agent CLIs, as TestDoctorJSON does
+		}
+		r := run(t, root, d, c.args...)
+		if got := jdSchema(t, c.args, r); got != c.schema {
+			t.Errorf("%v: schema = %q, want %q", c.args, got, c.schema)
+		}
+	}
+}
