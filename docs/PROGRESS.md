@@ -2052,7 +2052,7 @@ use gotestsum (`dots-v2`, live progress) when it is installed, and CI installs g
       attempt reverted its first, and keep published an empty PR (#382).
 - [x] **82. `mill review show` does not print the names of skipped tests** that `g40` now
       records.
-- [ ] **83. Leftover-process tests are load-sensitive.** `TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded`
+- [x] **83. Leftover-process tests are load-sensitive.** `TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded`
       (a gate failed under load and a fixer ran that the test had not scripted) and
       `TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain` ("timed out waiting for RunGoal")
       failed in gates under a load average of 70–110. Fixed in `g44`.
@@ -2273,9 +2273,9 @@ task (#487), the command's first real use being the two tasks added to `g52`.
       each green on its own base, and nothing re-checked #480 against the new master (the keeper
       trusts CI under `restack_gate = "ci"`, and the combined check covers only unmerged
       branches). Fixed by a single task (#486); the gap itself remains: build before syncing.
-- [ ] **97. The planner writes broad task checks more often since `g52`.** The built-in rule
+- [x] **97. The planner writes broad task checks more often since `g52`.** The built-in rule
       "task checks must be narrow" became a single `narrow_check` example line; `g55`'s plan got
-      three broad-check warnings where earlier plans rarely had one.
+      three broad-check warnings where earlier plans rarely had one. Fixed in `g56`.
 
 ## One restack-and-resolve path: done (goal `g55` landed 2026-12-04, $12.83)
 
@@ -2296,8 +2296,20 @@ point too" and retried after the fix.
 
 ### Found while running `g55`
 
-- [ ] **98. Sibling tasks verified separately can break each other's tests.** Each task's gate
+- [x] **98. Sibling tasks verified separately can break each other's tests.** Each task's gate
       runs on its own branch; the first gate that sees two siblings together is a later fan-in
       task's starting point, which then blocks that innocent task. The combined check would see
-      it, but only at publish time.
+      it, but only at publish time. Fixed in `g56` (`merge_check_task_checks`).
+
+## Findings 97, 98: done (goal `g56` landed 2026-12-04, $2.07)
+
+Five tasks, each verified on its first attempt; planning cost $0.81, and the plan had no
+broad-check warnings. The planner prompt states the narrow-check rule through config keys only
+(the gate already runs `check_cmd`; a task check exercises only its own tests, shaped like
+`narrow_check`). When a plan still has broad-check warnings, mill sends them back to the planner
+once to narrow those checks; an invalid revision keeps the first plan, and `mill plan` says
+which happened (97). With `merge_check_task_checks = true`, now set in mill's own config, the
+merge check also runs the task checks of the newly verified task and its merged siblings,
+de-duplicated, after `merge_check_cmd`; a failure reopens the task as a merge check failure does
+(98). Finding 83's box was left unticked when `g44` fixed it; ticked now.
 
