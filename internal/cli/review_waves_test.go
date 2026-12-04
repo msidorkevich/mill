@@ -110,6 +110,31 @@ func TestReviewWavesListsQueuedFanInAfterRounds(t *testing.T) {
 	}
 }
 
+func TestReviewWavesQueuedLineSaysLandsForOneTask(t *testing.T) {
+	t.Parallel()
+	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
+	if r := run(t, root, nil, "plan", "--file", writePlan(t, wavesTPlan)); r.code != ExitOK {
+		t.Fatalf("plan: %+v", r)
+	}
+	if r := run(t, root, nil, "plan", "approve", "g2"); r.code != ExitOK {
+		t.Fatalf("approve plan: %+v", r)
+	}
+	setStatus(t, root, "g2/x", store.TaskLanded)
+	setStatus(t, root, "g2/d", store.TaskLanded)
+	wavesTPublish(t, root, "g2/a", "main", "https://example.test/pr/1")
+	setStatus(t, root, "g2/e", store.TaskVerified)
+	if err := openStore(t, root).ApproveTask(context.Background(), "g2/e", 1); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, root, nil, "review", "waves")
+	if r.code != ExitOK {
+		t.Fatalf("waves: %+v", r)
+	}
+	if !strings.HasSuffix(r.stdout, "g2/e: publishes after g2/a lands\n") {
+		t.Fatalf("waves line for one task:\n%s", r.stdout)
+	}
+}
+
 func TestReviewWavesJSONDocument(t *testing.T) {
 	t.Parallel()
 	root := wavesTRepo(t)
