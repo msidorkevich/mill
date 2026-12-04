@@ -134,14 +134,16 @@ func (s *Store) GoalStats(ctx context.Context) (rows []GoalStat, total GoalStat,
 	}
 
 	rows = make([]GoalStat, 0, len(byGoal))
-	total = GoalStat{Goal: "total"}
 	for _, g := range byGoal {
 		g.finish()
 		rows = append(rows, *g)
-		total.add(*g)
+	}
+	sort.Slice(rows, func(i, j int) bool { return goalIDLess(rows[i].Goal, rows[j].Goal) })
+	total = GoalStat{Goal: "total"}
+	for _, row := range rows {
+		total.add(row)
 	}
 	total.finish()
-	sort.Slice(rows, func(i, j int) bool { return goalIDLess(rows[i].Goal, rows[j].Goal) })
 	return rows, total, nil
 }
 
