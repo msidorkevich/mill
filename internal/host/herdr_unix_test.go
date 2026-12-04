@@ -63,7 +63,7 @@ func fakeHerdrShell(t *testing.T, create, shell string) (h *Herdr, log, dir stri
 		"esac\n"
 	bin := filepath.Join(dir, "herdr")
 	testenv.WriteExecutable(t, bin, []byte(script))
-	return &Herdr{Bin: bin, Workspace: "w8", Poll: 10 * time.Millisecond, StartTimeout: 10 * time.Second, Grace: 500 * time.Millisecond, Pgrun: testenv.PgrunArgv()}, log, dir
+	return &Herdr{Bin: bin, Workspace: "w8", Poll: 10 * time.Millisecond, StartTimeout: hangGuard, Grace: 500 * time.Millisecond, Pgrun: testenv.PgrunArgv()}, log, dir
 }
 
 func herdrLog(t *testing.T, log string) []string {
@@ -85,7 +85,7 @@ func waitHerdr(t *testing.T, h Handle) Exit {
 			t.Fatalf("Wait: %v", r.err)
 		}
 		return r.ex
-	case <-time.After(20 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("Wait did not return")
 	}
 	return Exit{}
@@ -351,7 +351,7 @@ func waitHerdrResult(t *testing.T, h Handle) (Exit, error, time.Duration) {
 	select {
 	case r := <-c:
 		return r.ex, r.err, time.Since(start)
-	case <-time.After(20 * time.Second):
+	case <-time.After(hangGuard):
 		t.Fatal("Wait did not return")
 	}
 	return Exit{}, nil, 0
@@ -423,6 +423,8 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 	if err := KillGroup(waitForPID(t, filepath.Join(fake, "wrapper.pid"))); err != nil {
 		t.Fatal(err)
 	}
+	// The closed pane error is only returned once Wait has seen the wrapper gone and waited
+	// Grace for the exit file; Wait has no other way to end here (no cancel, no exit file).
 	ex, err, took := waitHerdrResult(t, h)
 	if err == nil || !strings.Contains(err.Error(), "herdr pane running the worker") || !strings.Contains(err.Error(), "was closed or killed") {
 		t.Fatalf("Wait err = %v, want the closed pane error", err)
@@ -430,8 +432,16 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 	if ex.Code != -1 || !ex.Signaled {
 		t.Fatalf("exit = %+v, want code -1 signaled", ex)
 	}
-	if took > 5*time.Second {
-		t.Fatalf("Wait took %s after the pane closed", took)
+	// Wait notices the closed pane by itself and waits out Grace, no more: it returns at
+	// least Grace after it started, and well before the hang guard. The margin over Grace
+	// is generous because process checks, the kill of the worker's group and the tab close
+	// run under the load of the whole test run; a Wait that missed the closed pane would
+	// never return on its own.
+	if took < hh.Grace {
+		t.Fatalf("Wait took %s, less than Grace %s: it did not wait for the exit file", took, hh.Grace)
+	}
+	if took > hh.Grace+time.Minute {
+		t.Fatalf("Wait took %s after the pane closed, want about Grace %s", took, hh.Grace)
 	}
 	waitGone(t, childPID)
 	waitFakeGone(t, fake)
@@ -687,12 +697,12 @@ func dashHerdr(t *testing.T) (h *Herdr, log, dir string) {
 // waitFileContains polls path until it contains want.
 func waitFileContains(t *testing.T, path, want string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for time.Now().Before(deadline) {
 		if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), want) {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	b, _ := os.ReadFile(path)
 	t.Fatalf("%s never contained %q; it holds %q", path, want, b)
@@ -820,7 +830,7 @@ func (fakeWindow) String() string { return "fake window w1" }
 
 func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	t.Parallel()
-	cfg := wrapperConfig{poll: 10 * time.Millisecond, startTimeout: 10 * time.Second, grace: 300 * time.Millisecond, pgrun: testenv.PgrunArgv()}
+	cfg := wrapperConfig{poll: 10 * time.Millisecond, startTimeout: hangGuard, grace: 300 * time.Millisecond, pgrun: testenv.PgrunArgv()}
 	dir := t.TempDir()
 	term := &fakeTerminal{}
 	h, err := startWrapped(context.Background(), term, cfg, ProcSpec{

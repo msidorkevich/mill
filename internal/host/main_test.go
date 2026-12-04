@@ -3,6 +3,7 @@ package host
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -23,3 +24,8 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(m.Run())
 }
+
+// hangGuard is the deadline for test waits on processes, panes, files and Wait. It only
+// stops a genuinely stuck test; a slow run under -race on few CPUs must never reach it.
+// Waits poll every millisecond, so they still return as soon as the state is reached.
+const hangGuard = 5 * time.Minute
