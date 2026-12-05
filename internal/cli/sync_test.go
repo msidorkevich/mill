@@ -41,18 +41,11 @@ func chainPublished(t *testing.T, publish bool) (root, bare string) {
 	return root, bare
 }
 
-// manualPublish sets publish = "manual" in root's config, so that sync's queue drain leaves
-// verified tasks the test approves itself unpublished.
+// manualPublish sets publish = "manual" in root's config unless it already sets publish, so
+// that sync's queue drain leaves verified tasks the test approves itself unpublished.
 func manualPublish(t *testing.T, root string) {
 	t.Helper()
-	cfgPath := project.PathsAt(root).Config
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, append([]byte("publish = \"manual\"\n"), raw...), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tuiManualPublish(t, root)
 }
 
 // forge is a clone of the bare remote on main where tests play the forge's merge button.

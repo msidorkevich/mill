@@ -52,9 +52,13 @@ func taskSteps(files string) string {
 }
 
 // goalRepo makes an initialized repo with a commit on main, the given fake script and extra
-// config, and the fan-in plan approved as g1.
+// config, and the fan-in plan approved as g1. Unless extraCfg sets publish, it is "manual":
+// verified tasks stay verified and unapproved.
 func goalRepo(t *testing.T, script, extraCfg string) string {
 	t.Helper()
+	if !strings.Contains(extraCfg, "publish =") {
+		extraCfg = "publish = \"manual\"\n" + extraCfg
+	}
 	root := gitRepo(t)
 	ctx := context.Background()
 	if _, err := gitx.Run(ctx, root, "checkout", "-q", "-b", "main"); err != nil {

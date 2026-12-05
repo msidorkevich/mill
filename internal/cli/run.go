@@ -9,7 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/approvalq"
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -79,7 +82,17 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	// Agents run up to max_parallel at once; their gates take turns in max_parallel_gates slots
 	// and hold no agent slot. At most max_in_flight tasks are started and unfinished.
 	p.MaxParallelGates = cfg.MaxParallelGates
-	sch := &scheduler.Scheduler{Store: s, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: p.Run, Out: out}
+	// The scheduler holds each task's claim while RunTask runs; the auto-publish works under
+	// the same claimer, so it takes the claim the pipeline has just finished with instead of
+	// racing the scheduler for it.
+	claimer := store.NewClaimer("run")
+	runTask := p.Run
+	if cfg.AutoPublish() {
+		ap := &runPublisher{run: p.Run, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
+			Host: p.Host, MaxParallelGates: cfg.MaxParallelGates, Who: "run", Verb: "rebased"}}
+		runTask = ap.runTask
+	}
+	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out}
 	res, err := sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: *retry, WaitOnLimit: *waitLimit,
 			// A retried task whose dependencies moved is first moved onto them, as
@@ -118,6 +131,14 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintln(env.Stdout)
 		printGoalView(env.Stdout, v)
 		fmt.Fprintln(env.Stdout)
+		pq, err := publishedOrQueued(bg, s, g.GoalID)
+		if err != nil {
+			return fail(err)
+		}
+		if g.Status == store.GoalDone && pq {
+			fmt.Fprintf(env.Stdout, "Done: all tasks are published or queued to publish (review branches review/%s/*).\n", g.GoalID)
+			continue
+		}
 		if g.Status == store.GoalDone {
 			fmt.Fprintf(env.Stdout, "Done: all tasks are verified, on branches mill/%s/*.\n", g.GoalID)
 			continue
@@ -153,6 +174,114 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return ExitNotVerified
 	}
 	return code
+}
+
+// runPublisher runs a task with the pipeline and, when it ends verified, drains the approval
+// queue for it (publish = "auto"): the task publishes at once when its dependencies allow it
+// and otherwise stays approved and queued. Its approved dependents queued behind it are
+// drained too, so a republished parent lets them follow.
+type runPublisher struct {
+	run    func(ctx context.Context, taskID string) (pipeline.Outcome, error)
+	worker claimwork.Worker // under the scheduler's claimer, which holds the task's claim
+	// mu lets one drain run at a time: drains share the claimer, so claims do not keep two
+	// drains of one dependent apart.
+	mu sync.Mutex
+}
+
+func (r *runPublisher) runTask(ctx context.Context, id string) (pipeline.Outcome, error) {
+	out, err := r.run(ctx, id)
+	if err != nil || out.Status != store.TaskVerified || ctx.Err() != nil {
+		return out, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	w := r.worker
+	w.OnBlocked = func(bid, reason string) {
+		if bid == id {
+			out.Status, out.Reason = store.TaskBlocked, reason
+		}
+	}
+	logf := w.Logf
+	ids, err := queuedDependents(ctx, w.Store, id)
+	if err != nil {
+		logf("%s: verified, but auto-publish could not list its dependents: %v; run `mill sync` to publish it", id, err)
+		return out, nil
+	}
+	goal, _ := store.SplitTaskID(id)
+	res, err := approvalq.Drain(ctx, approvalq.Options{Store: w.Store, Cfg: w.Cfg, Worker: &w, Goal: goal,
+		TaskIDs: append([]string{id}, ids...), Out: w.Out})
+	for _, p := range res.Published {
+		logf("published %s as %s (draft PR)", p.TaskID, p.Ref)
+	}
+	for _, q := range res.Waiting {
+		logf("queued %s; %s", q.TaskID, q.Reason)
+	}
+	if err != nil {
+		logf("%s: auto-publish failed: %v; run `mill sync` to publish it", id, err)
+	}
+	return out, nil
+}
+
+// queuedDependents returns the approved verified tasks of id's goal that depend on id,
+// directly or through other tasks.
+func queuedDependents(ctx context.Context, s *store.Store, id string) ([]string, error) {
+	goal, _ := store.SplitTaskID(id)
+	if goal == "" {
+		return nil, nil
+	}
+	tasks, err := s.GoalTasks(ctx, goal)
+	if err != nil {
+		return nil, err
+	}
+	deps := map[string][]string{}
+	for _, t := range tasks {
+		if deps[t.ID], err = s.TaskDeps(ctx, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	reach := map[string]bool{id: true}
+	for changed := true; changed; {
+		changed = false
+		for _, t := range tasks {
+			if reach[t.ID] {
+				continue
+			}
+			for _, d := range deps[t.ID] {
+				if reach[d] {
+					reach[t.ID], changed = true, true
+					break
+				}
+			}
+		}
+	}
+	var out []string
+	for _, t := range tasks {
+		if t.ID != id && reach[t.ID] && t.Approved && t.Status == store.TaskVerified {
+			out = append(out, t.ID)
+		}
+	}
+	return out, nil
+}
+
+// publishedOrQueued reports whether every task of goal is published (or past it) or verified
+// and approved, waiting in the approval queue, and at least one is.
+func publishedOrQueued(ctx context.Context, s *store.Store, goal string) (bool, error) {
+	tasks, err := s.GoalTasks(ctx, goal)
+	if err != nil {
+		return false, err
+	}
+	some := false
+	for _, t := range tasks {
+		switch {
+		case t.Status == store.TaskPublished || t.Status == store.TaskLanded ||
+			(t.Status == store.TaskVerified && t.Approved):
+			some = true
+		case t.Status == store.TaskDropped:
+		default:
+			return false, nil
+		}
+	}
+	return some, nil
 }
 
 // reprepareTask moves task t, put back to pending by --retry-blocked, onto its current base

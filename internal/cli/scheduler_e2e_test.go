@@ -118,6 +118,7 @@ func schedRepoCfg(t *testing.T, script, parallel string) string {
 	}
 	cfg := `check_cmd = "true"
 max_attempts = 1
+publish = "manual"
 ` + parallel + `worktree_root = "` + t.TempDir() + `"
 [runner]
 kind = "fake"

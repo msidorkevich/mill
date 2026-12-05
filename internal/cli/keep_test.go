@@ -38,10 +38,11 @@ func keepRepo(t *testing.T, checkCmd string) string {
 		t.Fatal(err)
 	}
 	// keep tests approve tasks themselves; publish = auto has its own tests.
-	raw = bytes.Replace(raw, []byte(`check_cmd = "true"`), []byte("check_cmd = '"+checkCmd+"'\npublish = \"manual\""), 1)
+	raw = bytes.Replace(raw, []byte(`check_cmd = "true"`), []byte("check_cmd = '"+checkCmd+"'"), 1)
 	if err := os.WriteFile(cfgPath, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	tuiManualPublish(t, root)
 	// goalRepo already created g1 (fan-in plan); a second goal holds the independent tasks.
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, independentPlan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
