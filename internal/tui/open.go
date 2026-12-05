@@ -35,6 +35,10 @@ func (m *Model) openWorktree(taskID string) tea.Cmd {
 		m.cmds.note("open worktree: select a task first")
 		return nil
 	}
+	root := m.taskRoot(taskID)
+	if _, ok := m.actDir("open worktree", taskID, root); !ok {
+		return nil
+	}
 	ctx := context.Background()
 	b, err := m.opts.Store.GetBranch(ctx, taskID)
 	switch {
@@ -48,6 +52,7 @@ func (m *Model) openWorktree(taskID string) tea.Cmd {
 		m.cmds.note("open worktree: %s has no worktree (cleaned?); nothing opened", taskID)
 		return nil
 	}
+	b.Worktree = inRepo(m.repoPaths(root), b.Worktree)
 	if host.InHerdr(m.opts.Getenv, m.opts.LookPath) {
 		args := []string{"pane", "split", "--current", "--direction", "right", "--cwd", b.Worktree}
 		_, stderr, code, err := m.opts.Herdr(ctx, args)

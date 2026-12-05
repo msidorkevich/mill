@@ -13,18 +13,21 @@ import (
 // goalsView is the Goals pane: every goal, newest first, with its progress, spend and a
 // mark when it has Needs-you items.
 type goalsView struct {
-	cmds     *commands
+	cmds *commands
+	// dir returns the directory a command on the goal runs in; ok is false when its repository
+	// is gone (the status line then says why).
+	dir      func(verb string, g store.Goal) (dir string, ok bool)
 	snap     snapshot
 	cursor   int
 	input    textinput.Model
 	inputing bool
 }
 
-func newGoalsView(cmds *commands) *goalsView {
+func newGoalsView(cmds *commands, dir func(string, store.Goal) (string, bool)) *goalsView {
 	in := textinput.New()
 	in.Placeholder = "describe the goal"
 	in.Prompt = "new goal: "
-	return &goalsView{cmds: cmds, input: in}
+	return &goalsView{cmds: cmds, dir: dir, input: in}
 }
 
 func (v *goalsView) CapturingInput() bool { return v.inputing }
@@ -79,7 +82,7 @@ func (v *goalsView) updateInput(msg tea.KeyMsg) tea.Cmd {
 		v.inputing = false
 		v.input.Blur()
 		v.input.Reset()
-		return v.cmds.start("plan", text)
+		return v.cmds.start("", "plan", text) // a new goal belongs to the start repository
 	}
 	var cmd tea.Cmd
 	v.input, cmd = v.input.Update(msg)
@@ -105,7 +108,11 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 			v.cmds.note("run: no goal selected")
 			return nil
 		}
-		return v.cmds.start("run", g.ID)
+		dir, ok := v.dir("run", g)
+		if !ok {
+			return nil
+		}
+		return v.cmds.start(dir, "run", g.ID)
 	case "k":
 		g, ok := v.selected()
 		if !ok {
@@ -117,7 +124,11 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 			v.cmds.interrupt(e, "keep "+g.ID)
 			return nil
 		}
-		return v.cmds.start(args...)
+		dir, ok := v.dir("keep", g)
+		if !ok {
+			return nil
+		}
+		return v.cmds.start(dir, args...)
 	}
 	return nil
 }
@@ -138,6 +149,14 @@ func (v *goalsView) View(width, height int) string {
 	for _, it := range v.snap.Needs {
 		waiting[it.GoalID] = true
 	}
+	// The repository column shows once a goal has a recorded repository; until then every goal
+	// belongs to the start repository.
+	repoW := 0
+	for _, g := range v.snap.Goals {
+		if g.Repo.Root != "" {
+			repoW = max(repoW, len(repoName(g.Repo.Root)))
+		}
+	}
 	var rows []string
 	for i, g := range v.snap.Goals {
 		mark := "  "
@@ -149,7 +168,11 @@ func (v *goalsView) View(width, height int) string {
 			need = needsMark
 		}
 		done, total := goalProgress(v.snap.Tasks[g.ID])
-		rows = append(rows, fmt.Sprintf("%s%-5s %-9s %s %d/%d $%.2f %s %s", mark, g.ID, g.Status,
+		repo := ""
+		if repoW > 0 {
+			repo = fmt.Sprintf("%-*s ", repoW, repoName(g.Repo.Root))
+		}
+		rows = append(rows, fmt.Sprintf("%s%-5s %s%-9s %s %d/%d $%.2f %s %s", mark, g.ID, repo, g.Status,
 			progressBar(done, total), done, total, v.snap.Spend[g.ID], need, g.Title))
 	}
 	b.WriteString(window(rows, v.cursor, height-strings.Count(b.String(), "\n")-1))

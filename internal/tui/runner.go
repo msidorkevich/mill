@@ -12,11 +12,11 @@ import (
 
 // CommandRunner runs mill commands on behalf of the TUI.
 type CommandRunner interface {
-	// Capture runs a short read command and returns its output and exit code. err is set only
-	// when the command could not be run or waited on; a non-zero exit is reported in code.
-	Capture(ctx context.Context, args []string) (stdout, stderr string, code int, err error)
-	// Start starts a long command whose stdout and stderr stream to out.
-	Start(args []string, out io.Writer) (Proc, error)
+	// Capture runs a short read command in dir and returns its output and exit code. err is set
+	// only when the command could not be run or waited on; a non-zero exit is reported in code.
+	Capture(ctx context.Context, dir string, args []string) (stdout, stderr string, code int, err error)
+	// Start starts a long command in dir whose stdout and stderr stream to out.
+	Start(dir string, args []string, out io.Writer) (Proc, error)
 }
 
 // Proc is a command started by CommandRunner.Start.
@@ -30,10 +30,11 @@ type Proc interface {
 	Args() []string
 }
 
-// ExecRunner runs the mill executable in the project directory.
+// ExecRunner runs the mill executable in the directory of each call: the repository of the
+// goal or task the command acts on.
 type ExecRunner struct {
 	Exe string // path of the mill executable
-	Dir string // project root the commands run in
+	Dir string // the start repository's root: commands with an empty dir run here
 }
 
 // NewExecRunner returns a runner for the running mill binary (os.Executable) in dir.
@@ -46,9 +47,9 @@ func NewExecRunner(dir string) (*ExecRunner, error) {
 }
 
 // Capture implements CommandRunner.
-func (r *ExecRunner) Capture(ctx context.Context, args []string) (string, string, int, error) {
+func (r *ExecRunner) Capture(ctx context.Context, dir string, args []string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, r.Exe, args...)
-	cmd.Dir = r.Dir
+	cmd.Dir = r.dir(dir)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	code, err := exitCode(cmd.Run())
@@ -56,14 +57,22 @@ func (r *ExecRunner) Capture(ctx context.Context, args []string) (string, string
 }
 
 // Start implements CommandRunner.
-func (r *ExecRunner) Start(args []string, out io.Writer) (Proc, error) {
+func (r *ExecRunner) Start(dir string, args []string, out io.Writer) (Proc, error) {
 	cmd := exec.Command(r.Exe, args...)
-	cmd.Dir = r.Dir
+	cmd.Dir = r.dir(dir)
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mill %v: %w", args, err)
 	}
 	return &execProc{cmd: cmd, args: append([]string(nil), args...)}, nil
+}
+
+// dir returns the directory a command runs in: dir, or the start repository when it is "".
+func (r *ExecRunner) dir(dir string) string {
+	if dir == "" {
+		return r.Dir
+	}
+	return dir
 }
 
 type execProc struct {

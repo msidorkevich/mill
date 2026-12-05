@@ -31,7 +31,7 @@ type activity struct {
 func activities(paths project.Paths, running []store.Attempt, stages []store.RunningStage) map[string]activity {
 	out := map[string]activity{}
 	for _, a := range running {
-		out[a.TaskID] = activity{N: a.N, Step: a.Role, Since: a.StartedAt, Detail: latestAction(a)}
+		out[a.TaskID] = activity{N: a.N, Step: a.Role, Since: a.StartedAt, Detail: latestAction(paths, a)}
 	}
 	for _, r := range stages {
 		if _, ok := out[r.TaskID]; ok {
@@ -85,11 +85,13 @@ func stageDetail(paths project.Paths, r store.RunningStage) string {
 	return last + " (" + newest + ")"
 }
 
-func latestAction(a store.Attempt) string {
+// latestAction is the latest action in the attempt's agent log; a log path recorded relative
+// to the repository is read from the repository of paths.
+func latestAction(paths project.Paths, a store.Attempt) string {
 	if a.LogPath == "" {
 		return "-"
 	}
-	act, err := runner.LastAction(a.LogPath)
+	act, err := runner.LastAction(inRepo(paths, a.LogPath))
 	switch {
 	case err != nil:
 		return "(stream unreadable: " + err.Error() + ")"

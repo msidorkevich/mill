@@ -27,7 +27,10 @@ type retryReadyMsg struct {
 
 // taskActions are the a/c/x/r keys on a task, shared by the Review and Task detail views.
 type taskActions struct {
-	cmds      *commands
+	cmds *commands
+	// dir returns the directory the action verb on a task runs in; ok is false when the task's
+	// repository is gone (the status line then says why).
+	dir       func(verb, task string) (dir string, ok bool)
 	getenv    func(string) string
 	edit      EditFunc
 	tempDir   string // where comment and spec files go; "" = os.TempDir()
@@ -35,11 +38,11 @@ type taskActions struct {
 	rejecting string // the task whose reject reason is being typed
 }
 
-func newTaskActions(cmds *commands, getenv func(string) string, edit EditFunc, tempDir string) *taskActions {
+func newTaskActions(cmds *commands, dir func(verb, task string) (string, bool), getenv func(string) string, edit EditFunc, tempDir string) *taskActions {
 	in := textinput.New()
 	in.Placeholder = "why is it rejected?"
 	in.Prompt = "reject reason: "
-	return &taskActions{cmds: cmds, getenv: getenv, edit: edit, tempDir: tempDir, input: in}
+	return &taskActions{cmds: cmds, dir: dir, getenv: getenv, edit: edit, tempDir: tempDir, input: in}
 }
 
 func (a *taskActions) capturing() bool { return a.rejecting != "" }
@@ -54,9 +57,12 @@ func (a *taskActions) key(id string, msg tea.KeyMsg) (cmd tea.Cmd, ok bool) {
 		a.cmds.note("%s: no task selected", verb)
 		return nil, true
 	}
+	if _, ok := a.dir(verb, id); !ok {
+		return nil, true
+	}
 	switch verb {
 	case "approve":
-		return a.cmds.start("review", "approve", id), true
+		return a.start(id, verb, "review", "approve", id), true
 	case "changes":
 		return a.changes(id), true
 	case "reject":
@@ -65,6 +71,16 @@ func (a *taskActions) key(id string, msg tea.KeyMsg) (cmd tea.Cmd, ok bool) {
 	default:
 		return a.retry(id), true
 	}
+}
+
+// start starts `mill args...` in the repository of task id; when the repository is gone it
+// runs nothing.
+func (a *taskActions) start(id, verb string, args ...string) tea.Cmd {
+	dir, ok := a.dir(verb, id)
+	if !ok {
+		return nil
+	}
+	return a.cmds.start(dir, args...)
 }
 
 // changes writes the comment template and opens $EDITOR on it.
@@ -92,12 +108,16 @@ func (a *taskActions) changes(id string) tea.Cmd {
 // retry starts the retry of a goal task, or prepares the spec of a standalone task.
 func (a *taskActions) retry(id string) tea.Cmd {
 	if goal, _ := store.SplitTaskID(id); goal != "" {
-		return a.cmds.start("run", goal, "--retry-blocked")
+		return a.start(id, "retry", "run", goal, "--retry-blocked")
+	}
+	dir, ok := a.dir("retry", id)
+	if !ok {
+		return nil
 	}
 	runner := a.cmds.runner
 	return func() tea.Msg {
 		args := []string{"task", "show", id, "--json"}
-		stdout, stderr, code, err := runner.Capture(context.Background(), args)
+		stdout, stderr, code, err := runner.Capture(context.Background(), dir, args)
 		if msg := captureFailure(args, stderr, code, err); msg != "" {
 			return retryReadyMsg{task: id, err: msg}
 		}
@@ -156,7 +176,7 @@ func (a *taskActions) updateInput(msg tea.KeyMsg) tea.Cmd {
 		}
 		id := a.rejecting
 		a.closeInput()
-		return a.cmds.start("review", "reject", id, "-m", reason)
+		return a.start(id, "reject", "review", "reject", id, "-m", reason)
 	}
 	var cmd tea.Cmd
 	a.input, cmd = a.input.Update(msg)
@@ -186,13 +206,13 @@ func (a *taskActions) handle(msg tea.Msg) (cmd tea.Cmd, ok bool) {
 			a.cmds.note("changes: no comments written; nothing was run")
 			return nil, true
 		}
-		return a.cmds.start("review", "changes", msg.task, "--file", msg.path), true
+		return a.start(msg.task, "changes", "review", "changes", msg.task, "--file", msg.path), true
 	case retryReadyMsg:
 		if msg.err != "" {
 			a.cmds.note("✗ retry %s: %s", msg.task, msg.err)
 			return nil, true
 		}
-		return a.cmds.start("task", "run", "--file", msg.path, "--retry"), true
+		return a.start(msg.task, "retry", "task", "run", "--file", msg.path, "--retry"), true
 	}
 	if a.capturing() {
 		var cmd tea.Cmd

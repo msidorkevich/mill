@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/graph"
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -50,8 +51,10 @@ type detailMsg struct {
 
 // detailView shows one task: spec, review state, diff and optionally its agent's log.
 type detailView struct {
-	acts   *taskActions
-	store  Store
+	acts  *taskActions
+	store Store
+	// repo returns the paths of the task's repository, and why it cannot be used when it is gone.
+	repo   func(task string) (project.Paths, error)
 	task   string
 	seq    int
 	data   *detailMsg // nil until the first refresh of task arrives
@@ -61,8 +64,8 @@ type detailView struct {
 	logErr string
 }
 
-func newDetailView(acts *taskActions, s Store) *detailView {
-	return &detailView{acts: acts, store: s, vp: viewport.New(80, 10)}
+func newDetailView(acts *taskActions, s Store, repo func(string) (project.Paths, error)) *detailView {
+	return &detailView{acts: acts, store: s, repo: repo, vp: viewport.New(80, 10)}
 }
 
 func (v *detailView) CapturingInput() bool { return v.acts.capturing() }
@@ -133,11 +136,16 @@ func (v *detailView) refresh() tea.Cmd {
 	}
 	v.seq++
 	seq, id, r := v.seq, v.task, v.acts.cmds.runner
+	paths, gone := v.repo(id)
 	return func() tea.Msg {
 		ctx := context.Background()
 		m := detailMsg{seq: seq, task: id}
+		if gone != nil {
+			m.showErr, m.reviewErr, m.diffErr = gone.Error(), gone.Error(), gone.Error()
+			return m
+		}
 		capture := func(dst any, args ...string) (string, string) {
-			stdout, stderr, code, err := r.Capture(ctx, args)
+			stdout, stderr, code, err := r.Capture(ctx, paths.Root, args)
 			if msg := captureFailure(args, stderr, code, err); msg != "" {
 				return "", msg
 			}
@@ -175,7 +183,12 @@ func (v *detailView) readLog() {
 		v.logErr = fmt.Sprintf("attempt %d of %s has no log yet", last.N, v.task)
 		return
 	}
-	if v.logs, err = runner.Actions(last.LogPath); err != nil {
+	paths, gone := v.repo(v.task)
+	if gone != nil {
+		v.logErr = gone.Error()
+		return
+	}
+	if v.logs, err = runner.Actions(inRepo(paths, last.LogPath)); err != nil {
 		v.logErr = err.Error()
 	}
 }
@@ -191,8 +204,10 @@ func (v *detailView) View(width, height int) string {
 		fmt.Fprintf(&b, "%s: loading…\n", v.task)
 		return clip(b.String(), width, height)
 	}
+	paths, _ := v.repo(v.task)
+	repoLine := "repository: " + paths.Root + "\n"
 	if d.showErr != "" {
-		fmt.Fprintf(&b, "%s\n✗ %s\n", v.task, d.showErr)
+		fmt.Fprintf(&b, "%s\n%s✗ %s\n", v.task, repoLine, d.showErr)
 	} else {
 		t := d.show.Task
 		fmt.Fprintf(&b, "%s  %s  %s\n", t.ID, t.Status, t.Title)
@@ -203,6 +218,7 @@ func (v *detailView) View(width, height int) string {
 			}
 			fmt.Fprintf(&b, "%s dropped: %s (it never runs again)\n", graph.Mark(t.Status), oneLine(reason))
 		}
+		b.WriteString(repoLine)
 		fmt.Fprintf(&b, "attempts: %d  cost: $%.2f\n", len(d.show.Attempts), d.show.Usage.CostUSD)
 		b.WriteString("\nSpec:\n")
 		for _, l := range strings.Split(strings.TrimRight(t.Spec.Spec, "\n"), "\n") {
