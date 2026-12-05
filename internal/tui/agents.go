@@ -6,12 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -20,96 +16,42 @@ import (
 // maxActionWidth truncates the latest action, like `mill watch`.
 const maxActionWidth = 80
 
-// agentsView lists the running attempts and the running stages mill runs itself.
-type agentsView struct {
-	now     func() time.Time
-	paths   project.Paths
-	running []store.Attempt
-	stages  []store.RunningStage
-	at      time.Time
-	cursor  int
+// activity is what a running task is doing, as the old Agents view and `mill watch` read it:
+// the step (the running attempt's role, or the stage mill runs itself), when the step
+// started, the attempt number and the latest action.
+type activity struct {
+	N      int
+	Step   string
+	Since  time.Time
+	Detail string
 }
 
-// newAgentsView returns the Agents tab. now is the clock used for elapsed times when no
-// snapshot has arrived yet.
-func newAgentsView(now func() time.Time, paths project.Paths) view {
-	return &agentsView{now: now, paths: paths}
-}
-
-// rows is the number of listed rows: attempts first, then stages.
-func (v *agentsView) rows() int { return len(v.running) + len(v.stages) }
-
-func (v *agentsView) SelectedTask() string {
-	switch {
-	case v.cursor < 0 || v.cursor >= v.rows():
-		return ""
-	case v.cursor < len(v.running):
-		return v.running[v.cursor].TaskID
+// activities maps each running task to its activity: running attempts first, then the
+// stages mill runs itself (gate, prepare, ...).
+func activities(paths project.Paths, running []store.Attempt, stages []store.RunningStage) map[string]activity {
+	out := map[string]activity{}
+	for _, a := range running {
+		out[a.TaskID] = activity{N: a.N, Step: a.Role, Since: a.StartedAt, Detail: latestAction(a)}
 	}
-	return v.stages[v.cursor-len(v.running)].TaskID
-}
-
-func (v *agentsView) Update(msg tea.Msg) tea.Cmd {
-	switch msg := msg.(type) {
-	case snapshot:
-		v.running, v.stages, v.at = msg.Running, msg.Stages, msg.At
-		v.cursor = min(v.cursor, max(0, v.rows()-1))
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "up":
-			v.cursor = max(0, v.cursor-1)
-		case "down":
-			v.cursor = min(max(0, v.rows()-1), v.cursor+1)
+	for _, r := range stages {
+		if _, ok := out[r.TaskID]; ok {
+			continue
 		}
-	}
-	return nil
-}
-
-func (v *agentsView) View(width, height int) string {
-	if v.rows() == 0 {
-		return "nothing running"
-	}
-	now := v.at
-	if now.IsZero() {
-		now = v.now()
-	}
-	var b strings.Builder
-	tw := tabwriter.NewWriter(&b, 2, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "  TASK\tATTEMPT\tROLE\tELAPSED\tTOKENS\tCOST\tLATEST ACTION")
-	for i, a := range v.running {
-		cost := fmt.Sprintf("$%.2f", a.Usage.CostUSD)
-		if a.CostEstimated {
-			cost = "~" + cost
+		step := r.Phase
+		if step == "" {
+			step = "running"
 		}
-		mark := "  "
-		if i == v.cursor {
-			mark = "> "
-		}
-		fmt.Fprintf(tw, "%s%s\t#%d\t%s\t%s\t%s\t%s\t%s\n", mark, a.TaskID, a.N, a.Role,
-			fmtElapsed(now.Sub(a.StartedAt)), fmtCount(a.Usage.Tokens(budget.CountBillable)), cost, latestAction(a))
+		out[r.TaskID] = activity{N: r.N, Step: step, Since: r.Since, Detail: stageDetail(paths, r)}
 	}
-	for j, r := range v.stages {
-		mark := "  "
-		if len(v.running)+j == v.cursor {
-			mark = "> "
-		}
-		stage := r.Phase
-		if stage == "" {
-			stage = "running"
-		}
-		fmt.Fprintf(tw, "%s%s\t#%d\t%s\t%s\t-\t-\t%s\n", mark, r.TaskID, r.N, stage,
-			fmtElapsed(now.Sub(r.Since)), v.stageDetail(r))
-	}
-	tw.Flush()
-	return clip(b.String(), width, height)
+	return out
 }
 
 // stageDetail describes a stage mill runs itself. For a gate it is the newest gate log's last non-empty line and its path.
-func (v *agentsView) stageDetail(r store.RunningStage) string {
+func stageDetail(paths project.Paths, r store.RunningStage) string {
 	if r.Phase != store.PhaseGate {
 		return "-"
 	}
-	dir := filepath.Join(v.paths.Runs, r.TaskID, fmt.Sprintf("a%d", r.N))
+	dir := filepath.Join(paths.Runs, r.TaskID, fmt.Sprintf("a%d", r.N))
 	logs, _ := filepath.Glob(filepath.Join(dir, "gate-*.log"))
 	if len(logs) == 0 {
 		return "(no gate log yet)"
@@ -169,17 +111,4 @@ func fmtElapsed(d time.Duration) string {
 		return fmt.Sprintf("%dh%02dm%02ds", h, int(d.Minutes())%60, int(d.Seconds())%60)
 	}
 	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
-}
-
-// fmtCount formats n with thousands separators.
-func fmtCount(n int64) string {
-	s := fmt.Sprint(n)
-	var b strings.Builder
-	for i, c := range s {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			b.WriteByte(',')
-		}
-		b.WriteRune(c)
-	}
-	return b.String()
 }

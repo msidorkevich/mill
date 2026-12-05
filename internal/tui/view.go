@@ -5,10 +5,11 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// view is one tab of the TUI.
+// view is a part of the TUI that takes keys: a pane or an overlay.
 type view interface {
 	// Update handles a key or a snapshot message and may return a command.
 	Update(msg tea.Msg) tea.Cmd
@@ -32,13 +33,20 @@ type snapshot struct {
 	Review  []store.ReviewTask
 	Running []store.Attempt
 	Stages  []store.RunningStage // running tasks without a running attempt (gate, prepare, ...)
+	Spend   map[string]float64   // USD spent by goal id
 	Err     error                // the poll failed; the other fields keep the previous values
+	// Needs are the Needs-you items; NeedsErr is why the last read of them failed (Needs then
+	// keeps the previous items).
+	Needs    []needs.Item
+	NeedsErr error
 }
 
 // goalTask is a goal's task with its dependencies (full task ids).
 type goalTask struct {
 	store.Task
-	Deps []string
+	Deps    []string
+	Attempt int     // highest attempt number used (0 if none)
+	Cost    float64 // USD spent by all attempts
 }
 
 // placeholder is a view that later tasks replace.

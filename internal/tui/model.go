@@ -1,4 +1,5 @@
-// Package tui implements `mill tui`, an interactive terminal UI over the store. It only reads
+// Package tui implements `mill tui`, a one-screen dashboard over the store (Goals, Tasks and
+// Needs you panes) with the task detail and review queue as overlays. It only reads
 // the store; every change goes through a mill command started by a CommandRunner.
 package tui
 
@@ -7,12 +8,15 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -20,8 +24,11 @@ import (
 // Store is the read-only part of the store the TUI polls. *store.Store satisfies it.
 type Store interface {
 	ListGoals(ctx context.Context) ([]store.Goal, error)
+	GoalUsage(ctx context.Context, goalID string) (budget.Usage, error)
 	GoalTasks(ctx context.Context, goalID string) ([]store.Task, error)
 	TaskDeps(ctx context.Context, taskID string) ([]string, error)
+	TaskUsage(ctx context.Context, taskID string) (budget.Usage, error)
+	MaxAttemptN(ctx context.Context, taskID string) (int, error)
 	ReviewTasks(ctx context.Context) ([]store.ReviewTask, error)
 	RunningAttempts(ctx context.Context) ([]store.Attempt, error)
 	RunningStages(ctx context.Context) ([]store.RunningStage, error)
@@ -54,34 +61,45 @@ type Options struct {
 	ShellCmd func(shell, dir string) *exec.Cmd
 	// TempDir holds the comment and spec files the review actions write; "" = os.TempDir().
 	TempDir string
+	// Needs lists the Needs-you items; nil shows none. It must only read.
+	Needs func(ctx context.Context) ([]needs.Item, error)
+	// PollInterval is how often the dashboard re-reads the store and Needs; 0 = 1s.
+	PollInterval time.Duration
 }
 
-// Indexes of the views the model switches to itself.
+// Overlays drawn over the dashboard.
 const (
-	viewReview = 1
-	viewDetail = 2
+	overlayNone = iota
+	overlayReview
+	overlayDetail
 )
 
-// pollInterval is how often the model re-reads the store.
-const pollInterval = time.Second
+// defaultPollInterval is Options.PollInterval when it is 0.
+const defaultPollInterval = time.Second
 
 // tickMsg triggers a store poll.
 type tickMsg time.Time
 
 // Model is the Bubble Tea model of `mill tui`.
 type Model struct {
-	opts     Options
-	cmds     *commands
-	acts     *taskActions
-	detail   *detailView
-	views    []view
-	names    []string
-	active   int
-	help     bool
-	width    int
-	height   int
-	snap     snapshot
-	quitting bool
+	opts   Options
+	cmds   *commands
+	acts   *taskActions
+	goals  *goalsView
+	tasks  *tasksPane
+	needs  *needsPane
+	review *reviewView
+	detail *detailView
+	focus  int // the focused pane: paneGoals, paneTasks or paneNeeds
+	// overlay is drawn instead of the dashboard; detailFrom is the overlay esc in the
+	// detail returns to.
+	overlay    int
+	detailFrom int
+	help       bool
+	width      int
+	height     int
+	snap       snapshot
+	quitting   bool
 }
 
 // New returns a Model. Call Init (tea.NewProgram does) to start polling.
@@ -100,6 +118,9 @@ func New(opts Options) *Model {
 	}
 	if opts.Herdr == nil {
 		opts.Herdr = execHerdr
+	}
+	if opts.PollInterval <= 0 {
+		opts.PollInterval = defaultPollInterval
 	}
 	if opts.TmuxBin == "" {
 		opts.TmuxBin = "tmux"
@@ -131,24 +152,27 @@ func New(opts Options) *Model {
 		opts:   opts,
 		cmds:   cmds,
 		acts:   acts,
+		goals:  newGoalsView(cmds),
+		tasks:  newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
+		needs:  &needsPane{},
+		review: newReviewView(acts),
 		detail: detail,
-		views:  []view{newGoalsView(cmds), newReviewView(acts), detail, newAgentsView(opts.Now, opts.Paths)},
-		names:  []string{"Goals", "Review", "Task detail", "Agents"},
 		width:  100,
 		height: 30,
 	}
 }
 
-func tick() tea.Cmd {
-	return tea.Tick(pollInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
+func (m *Model) tick() tea.Cmd {
+	return tea.Tick(m.opts.PollInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
 // Init polls at once and starts the tick.
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(func() tea.Msg { return tickMsg(m.opts.Now()) }, tick())
+	return tea.Batch(func() tea.Msg { return tickMsg(m.opts.Now()) }, m.tick())
 }
 
-// poll reads the store (read methods only) and hands the snapshot to every view.
+// poll reads the store (read methods only) and Options.Needs, and hands the snapshot to every
+// pane and overlay. It never takes the run lock or a task claim.
 func (m *Model) poll() tea.Cmd {
 	ctx := context.Background()
 	next := m.snap
@@ -156,14 +180,27 @@ func (m *Model) poll() tea.Cmd {
 	next.Err = nil
 	if err := m.read(ctx, &next); err != nil {
 		next = m.snap
+		next.At = m.opts.Now()
 		next.Err = err
 	}
-	m.snap = next
-	var batch []tea.Cmd
-	for _, v := range m.views {
-		batch = append(batch, v.Update(next))
+	if m.opts.Needs != nil {
+		items, err := m.opts.Needs(ctx)
+		next.NeedsErr = err
+		if err == nil {
+			next.Needs = items
+		}
 	}
-	return tea.Batch(batch...)
+	m.snap = next
+	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
+	m.needs.set(next)
+	m.syncGoal()
+	return tea.Batch(cmds...)
+}
+
+// syncGoal shows the selected goal's tasks in the Tasks pane.
+func (m *Model) syncGoal() {
+	g, _ := m.goals.selected()
+	m.tasks.set(m.snap, g.ID)
 }
 
 func (m *Model) read(ctx context.Context, s *snapshot) error {
@@ -171,8 +208,15 @@ func (m *Model) read(ctx context.Context, s *snapshot) error {
 	if err != nil {
 		return err
 	}
+	slices.Reverse(goals) // newest first
 	tasks := map[string][]goalTask{}
+	spend := map[string]float64{}
 	for _, g := range goals {
+		u, err := m.opts.Store.GoalUsage(ctx, g.ID)
+		if err != nil {
+			return err
+		}
+		spend[g.ID] = u.CostUSD
 		ts, err := m.opts.Store.GoalTasks(ctx, g.ID)
 		if err != nil {
 			return err
@@ -182,7 +226,15 @@ func (m *Model) read(ctx context.Context, s *snapshot) error {
 			if err != nil {
 				return err
 			}
-			tasks[g.ID] = append(tasks[g.ID], goalTask{Task: t, Deps: deps})
+			n, err := m.opts.Store.MaxAttemptN(ctx, t.ID)
+			if err != nil {
+				return err
+			}
+			tu, err := m.opts.Store.TaskUsage(ctx, t.ID)
+			if err != nil {
+				return err
+			}
+			tasks[g.ID] = append(tasks[g.ID], goalTask{Task: t, Deps: deps, Attempt: n, Cost: tu.CostUSD})
 		}
 	}
 	review, err := m.opts.Store.ReviewTasks(ctx)
@@ -197,7 +249,7 @@ func (m *Model) read(ctx context.Context, s *snapshot) error {
 	if err != nil {
 		return err
 	}
-	s.Goals, s.Tasks, s.Review, s.Running, s.Stages = goals, tasks, review, running, stages
+	s.Goals, s.Tasks, s.Review, s.Running, s.Stages, s.Spend = goals, tasks, review, running, stages, spend
 	return nil
 }
 
@@ -205,7 +257,7 @@ func (m *Model) read(ctx context.Context, s *snapshot) error {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tickMsg:
-		return m, tea.Batch(m.poll(), tick())
+		return m, tea.Batch(m.poll(), m.tick())
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
@@ -218,10 +270,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cmds.finish(msg)
 		return m, tea.Batch(m.poll(), m.detail.Update(msg))
 	case openDetailMsg:
-		m.active = viewDetail
+		if m.overlay != overlayDetail {
+			m.detailFrom = m.overlay
+		}
+		m.overlay = overlayDetail
 		return m, m.detail.Update(msg)
 	case backToReviewMsg:
-		m.active = viewReview
+		m.overlay = m.detailFrom
 		return m, nil
 	case detailMsg:
 		return m, m.detail.Update(msg)
@@ -231,7 +286,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return m, m.key(msg)
 	}
-	return m, m.views[m.active].Update(msg)
+	if m.goals.CapturingInput() {
+		return m, m.goals.Update(msg)
+	}
+	cmd, _ := m.acts.handle(msg)
+	return m, cmd
 }
 
 func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
@@ -239,9 +298,13 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 		m.quitting = true
 		return tea.Quit
 	}
-	v := m.views[m.active]
-	if c, ok := v.(inputCapturer); ok && c.CapturingInput() {
-		return v.Update(msg)
+	if m.goals.CapturingInput() {
+		cmd := m.goals.Update(msg)
+		m.syncGoal()
+		return cmd
+	}
+	if m.acts.capturing() {
+		return m.acts.updateInput(msg)
 	}
 	switch msg.String() {
 	case "q":
@@ -250,19 +313,86 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 	case "?":
 		m.help = !m.help
 		return nil
-	case "tab":
-		m.active = (m.active + 1) % len(m.views)
-		return nil
-	case "shift+tab":
-		m.active = (m.active + len(m.views) - 1) % len(m.views)
-		return nil
 	case "p":
 		m.pause()
 		return nil
 	case "o":
-		return m.openWorktree(v.SelectedTask())
+		return m.openWorktree(m.selectedTask())
 	}
-	return v.Update(msg)
+	switch m.overlay {
+	case overlayDetail:
+		return m.detail.Update(msg)
+	case overlayReview:
+		if msg.String() == "esc" {
+			m.overlay = overlayNone
+			return nil
+		}
+		return m.review.Update(msg)
+	}
+	switch msg.String() {
+	case "tab", "right":
+		m.focus = (m.focus + 1) % paneCount
+		return nil
+	case "shift+tab", "left":
+		m.focus = (m.focus + paneCount - 1) % paneCount
+		return nil
+	case "v":
+		m.overlay = overlayReview
+		return nil
+	}
+	switch m.focus {
+	case paneTasks:
+		return m.paneKey(m.tasks.SelectedTask(), m.tasks.move, msg)
+	case paneNeeds:
+		id, it := m.needs.selected()
+		if id == "" && it.GoalID != "" && msg.String() == "enter" {
+			m.cmds.note("%s: %s (%s)", it.GoalID, it.What, it.Command)
+			return nil
+		}
+		return m.paneKey(id, m.needs.move, msg)
+	}
+	cmd := m.goals.Update(msg)
+	m.syncGoal()
+	return cmd
+}
+
+// paneKey handles a key in a pane that lists tasks: up/down move, enter opens the task
+// detail and a/c/x/r act on task id through the shared task actions.
+func (m *Model) paneKey(id string, move func(int), msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "up":
+		move(-1)
+		return nil
+	case "down":
+		move(1)
+		return nil
+	case "enter":
+		if id == "" {
+			m.cmds.note("detail: no task selected")
+			return nil
+		}
+		return func() tea.Msg { return openDetailMsg{task: id} }
+	}
+	cmd, _ := m.acts.key(id, msg)
+	return cmd
+}
+
+// selectedTask returns the full id of the task the operator points at: the overlay's task,
+// or the focused pane's selection.
+func (m *Model) selectedTask() string {
+	switch m.overlay {
+	case overlayDetail:
+		return m.detail.SelectedTask()
+	case overlayReview:
+		return m.review.SelectedTask()
+	}
+	switch m.focus {
+	case paneTasks:
+		return m.tasks.SelectedTask()
+	case paneNeeds:
+		return m.needs.SelectedTask()
+	}
+	return ""
 }
 
 // pause interrupts the most recent still-running run or keep process this TUI started.
@@ -284,52 +414,79 @@ var (
 )
 
 const helpText = `Keys
-  tab / shift-tab  switch tabs
-  ↑ / ↓            move the selection
-  enter / esc      open or confirm / cancel
+  tab / shift-tab  move focus between the Goals, Tasks and Needs you panes (also → / ←)
+  ↑ / ↓            move the selection in the focused pane
+  enter / esc      open the task detail (Tasks, Needs you) or confirm / go back
+  v                open the review queue (esc returns)
   n                plan a new goal (Goals)
   A                approve the selected plan (Goals)
   R                run the selected goal (Goals)
   k                keep the goal mergeable; press again to stop (Goals)
-  a                approve
-  c                request changes
-  x                reject
-  r                retry
-  l                log
+  a                approve the selected task
+  c                request changes on the selected task
+  x                reject the selected task
+  r                retry the selected task
+  l                log (task detail)
   p                pause: interrupt the latest run or keep started here
   o                open worktree
   s                skip (not available: mill has no skip)
   ?                toggle this help
   q                quit`
 
-// View renders the TUI.
+// View renders the TUI: the dashboard (or an overlay), the output panel and the status line.
 func (m *Model) View() string {
 	if m.quitting {
 		return ""
 	}
-	var tabs []string
-	for i, n := range m.names {
-		if i == m.active {
-			tabs = append(tabs, activeTab.Render(n))
-		} else {
-			tabs = append(tabs, otherTab.Render(n))
-		}
-	}
 	panelH := max(3, m.height/4)
 	bodyH := max(1, m.height-panelH-4)
-	body := helpText
-	if !m.help {
-		body = m.views[m.active].View(m.width, bodyH)
+	var header, body string
+	switch {
+	case m.help:
+		header, body = activeTab.Render("Help"), helpText
+	case m.overlay == overlayDetail:
+		header, body = activeTab.Render("Task detail")+dim.Render("  esc back"), m.detail.View(m.width, bodyH)
+	case m.overlay == overlayReview:
+		header, body = activeTab.Render("Review")+dim.Render("  esc back"), m.review.View(m.width, bodyH)
+	default:
+		header = dim.Render("mill  tab/←→ focus  ↑↓ select  enter detail  v review queue")
+		top := ""
+		if in := m.acts.inputView(); in != "" {
+			top = strings.TrimRight(in, "\n") + "\n"
+		}
+		h := max(1, bodyH-strings.Count(top, "\n"))
+		body = top + m.dashboard(m.width, h)
 	}
 	body = clip(body, m.width, bodyH)
 	if n := strings.Count(body, "\n") + 1; n < bodyH {
 		body += strings.Repeat("\n", bodyH-n)
 	}
 	var b strings.Builder
-	b.WriteString(strings.Join(tabs, " ") + "\n")
+	b.WriteString(truncate(header, m.width) + "\n")
 	b.WriteString(body + "\n")
 	b.WriteString(dim.Render(truncate("── output "+strings.Repeat("─", max(0, m.width-10)), m.width)) + "\n")
 	b.WriteString(m.cmds.render(m.width, panelH) + "\n")
 	b.WriteString(dim.Render("? help  q quit"))
 	return b.String()
+}
+
+// dashboard lays out the Goals, Tasks and Needs you panes into width x height.
+func (m *Model) dashboard(width, height int) string {
+	tasksTitle := "Tasks"
+	if m.tasks.goal != "" {
+		tasksTitle += " · " + m.tasks.goal
+	}
+	needsTitle := "Needs you"
+	if n := len(m.needs.items); n > 0 {
+		needsTitle += fmt.Sprintf(" (%d)", n)
+	}
+	now := m.snap.At
+	if now.IsZero() {
+		now = m.opts.Now()
+	}
+	return layout([]pane{
+		{title: "Goals", body: m.goals.View},
+		{title: tasksTitle, body: func(w, h int) string { return m.tasks.View(w, h, now) }},
+		{title: needsTitle, body: m.needs.View},
+	}, m.focus, width, height)
 }
