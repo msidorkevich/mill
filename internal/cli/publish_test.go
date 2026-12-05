@@ -493,11 +493,10 @@ func TestApproveChildOfLandedParentNeedsSyncFirst(t *testing.T) {
 		t.Fatal("refused approve pushed a branch")
 	}
 
-	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "g2/b  onto main ("+squash[:8]) {
+	// The sync that restacks the child onto main publishes it from the approval queue.
+	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "g2/b  onto main ("+squash[:8]) ||
+		!strings.Contains(r.stdout, "Published from the queue: g2/b as review/g2/b at ") {
 		t.Fatalf("sync: %+v", r)
-	}
-	if r := run(t, root, nil, "review", "approve", "g2/b"); r.code != ExitOK {
-		t.Fatalf("approve after sync: %+v", r)
 	}
 	pub := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	if got := gitC(t, bare, "rev-list", "--parents", "-n1", pub); got != pub+" "+squash {
@@ -527,15 +526,13 @@ func TestApproveChildRefusedWhileParentHasUnpublishedChanges(t *testing.T) {
 		t.Errorf("g2/b status = %s", tk.Status)
 	}
 
-	// Once the parent is published again and sync restacked the child, it publishes on top.
+	// Once the parent is published again, the sync that restacks the child publishes it on top.
 	if r := run(t, root, nil, "review", "approve", "g2/a"); r.code != ExitOK {
 		t.Fatalf("republish parent: %+v", r)
 	}
-	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "g2/b  onto mill/g2/a") {
+	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "g2/b  onto mill/g2/a") ||
+		!strings.Contains(r.stdout, "Published from the queue: g2/b as review/g2/b at ") {
 		t.Fatalf("sync: %+v", r)
-	}
-	if r := run(t, root, nil, "review", "approve", "g2/b"); r.code != ExitOK {
-		t.Fatalf("approve child after parent: %+v", r)
 	}
 	refs := remoteRefs(t, bare)
 	parentPub, childPub := refs["refs/heads/review/g2/a"], refs["refs/heads/review/g2/b"]

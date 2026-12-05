@@ -47,7 +47,7 @@ func runSync(ctx context.Context, env Env, args []string) int {
 	}
 	p.MaxParallelGates = cfg.MaxParallelGates
 	res, err := syncer.Sync(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: out, Stderr: env.Stderr, Home: env.Home, MaxParallelGates: cfg.MaxParallelGates,
-		Pipeline: p, ResolveOrigin: store.OriginResolve})
+		Pipeline: p, ResolveOrigin: store.OriginResolve, DrainQueue: true})
 	if err != nil {
 		return fail(err)
 	}
@@ -66,7 +66,7 @@ func runSync(ctx context.Context, env Env, args []string) int {
 
 func printSync(w io.Writer, r syncer.Result) {
 	fmt.Fprintf(w, "\nSynced with %s/%s at %s.\n", r.Remote, r.BaseBranch, short(r.BaseSHA))
-	if len(r.Landed)+len(r.Restacked)+len(r.Republished)+len(r.NeedsRepublish)+len(r.Blocked)+len(r.GoalsLanded)+len(r.Cleaned)+len(r.NotCleaned)+len(r.Busy)+len(r.CI) == 0 {
+	if len(r.Landed)+len(r.Restacked)+len(r.Republished)+len(r.NeedsRepublish)+len(r.Blocked)+len(r.GoalsLanded)+len(r.Cleaned)+len(r.NotCleaned)+len(r.Busy)+len(r.CI)+len(r.Queue.Published)+len(r.Queue.Waiting) == 0 {
 		fmt.Fprintln(w, "Nothing changed.")
 		return
 	}
@@ -97,6 +97,12 @@ func printSync(w io.Writer, r syncer.Result) {
 			}
 			fmt.Fprintf(w, "  %s  after %s: run `mill review approve %s`, then `mill sync`\n", n.TaskID, after, after)
 		}
+	}
+	for _, p := range r.Queue.Published {
+		fmt.Fprintf(w, "Published from the queue: %s as %s at %s\n", p.TaskID, p.Ref, short(p.SHA))
+	}
+	for _, q := range r.Queue.Waiting {
+		fmt.Fprintf(w, "Queued: %s — %s\n", q.TaskID, q.Reason)
 	}
 	if len(r.Blocked) > 0 {
 		fmt.Fprintln(w, "Blocked:")
