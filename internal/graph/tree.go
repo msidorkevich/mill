@@ -15,7 +15,7 @@ type Row struct {
 	Prefix    string   // continuation art of the ancestors: "│  " or three spaces per level
 	Connector string   // "" for roots, "├─ "/"└─ " for children, "├─▶ "/"└─▶ " for joins
 	Joins     []string // labels of the siblings a join gathers, in plan order; nil otherwise
-	WaitsFor  []string // labels of extra unfinished dependencies, in plan order; nil otherwise
+	WaitsFor  []string // labels of extra dependencies not yet verified, in plan order; nil otherwise
 }
 
 // Finished reports whether a task with status is done for good: landed or dropped.
@@ -23,11 +23,17 @@ func Finished(status string) bool {
 	return status == "landed" || status == "dropped"
 }
 
+// waitDone reports whether a task with status needs no waiting for: verified, published,
+// landed or dropped. A task waiting on one of these is not listed in WaitsFor.
+func waitDone(status string) bool {
+	return status == "verified" || status == "published" || Finished(status)
+}
+
 // Tree returns the rows of g's task tree in display order. Edges implied by a longer path
 // are dropped; each task hangs under its primary parent, the reduced dependency with the
 // longest chain from a root (ties: plan order). A task whose reduced dependencies are all
 // children of one task is a join, drawn under that task right after those siblings. Any
-// other reduced dependency that is unfinished is listed in the row's WaitsFor.
+// other reduced dependency not yet verified (see waitDone) is listed in the row's WaitsFor.
 func Tree(g Graph) ([]Row, error) {
 	order, _, err := g.order()
 	if err != nil {
@@ -154,7 +160,7 @@ func Tree(g Graph) ([]Row, error) {
 		} else {
 			var waits []int
 			for _, d := range reduced[i] {
-				if d != parent[i] && !Finished(g.Nodes[d].Status) {
+				if d != parent[i] && !waitDone(g.Nodes[d].Status) {
 					waits = append(waits, d)
 				}
 			}
