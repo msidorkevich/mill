@@ -7,11 +7,11 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// goalsView lists goals and draws the selected goal's task graph.
+// goalsView is the Goals pane: every goal, newest first, with its progress, spend and a
+// mark when it has Needs-you items.
 type goalsView struct {
 	cmds     *commands
 	snap     snapshot
@@ -141,47 +141,68 @@ func (v *goalsView) View(width, height int) string {
 		b.WriteString("no goals yet: press n to plan one\n")
 		return clip(b.String(), width, height)
 	}
+	waiting := map[string]bool{}
+	for _, it := range v.snap.Needs {
+		waiting[it.GoalID] = true
+	}
+	var rows []string
 	for i, g := range v.snap.Goals {
 		mark := "  "
 		if i == v.cursor {
 			mark = "> "
 		}
-		fmt.Fprintf(&b, "%s%-5s %-9s %s\n", mark, g.ID, g.Status, g.Title)
+		need := " "
+		if waiting[g.ID] {
+			need = needsMark
+		}
+		done, total := goalProgress(v.snap.Tasks[g.ID])
+		rows = append(rows, fmt.Sprintf("%s%-5s %-9s %s %d/%d $%.2f %s %s", mark, g.ID, g.Status,
+			progressBar(done, total), done, total, v.snap.Spend[g.ID], need, g.Title))
 	}
-	b.WriteString("\n")
-	g, _ := v.selected()
-	b.WriteString(goalGraph(g, v.snap.Tasks[g.ID]))
+	b.WriteString(window(rows, v.cursor, height-strings.Count(b.String(), "\n")-1))
 	b.WriteString("\nn new plan  A/enter approve  R run  k keep (again: stop)\n")
 	return clip(b.String(), width, height)
 }
 
-// goalGraph renders a goal's task tree (graph.Tree, uncoloured) and the counts by status.
-func goalGraph(g store.Goal, tasks []goalTask) string {
-	if len(tasks) == 0 {
-		return fmt.Sprintf("%s has no tasks yet (the plan is %s): press A to approve it\n", g.ID, g.Status)
-	}
-	var gr graph.Graph
+// needsMark flags a goal that has Needs-you items.
+const needsMark = "!"
+
+// progressWidth is the number of cells of a goal's progress bar.
+const progressWidth = 8
+
+// goalProgress counts a goal's landed and verified tasks (done) and its tasks that are not
+// dropped (total).
+func goalProgress(tasks []goalTask) (done, total int) {
 	for _, t := range tasks {
-		_, l := store.SplitTaskID(t.ID)
-		gr.Nodes = append(gr.Nodes, graph.Node{ID: l, Label: l, Status: t.Status})
-		for _, d := range t.Deps {
-			_, dl := store.SplitTaskID(d)
-			gr.Edges = append(gr.Edges, graph.Edge{From: l, To: dl})
+		switch t.Status {
+		case store.TaskDropped:
+			continue
+		case store.TaskLanded, store.TaskVerified:
+			done++
 		}
+		total++
 	}
-	fail := func(err error) string {
-		return fmt.Sprintf("✗ drawing the graph of %s failed: %v\n", g.ID, err)
+	return done, total
+}
+
+// progressBar draws done of total as a bar of progressWidth cells.
+func progressBar(done, total int) string {
+	filled := 0
+	if total > 0 {
+		filled = done * progressWidth / total
 	}
-	rows, err := graph.Tree(gr)
-	if err != nil {
-		return fail(err)
+	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", progressWidth-filled) + "]"
+}
+
+// window keeps at most height of rows, scrolled so that row cursor is visible.
+func window(rows []string, cursor, height int) string {
+	height = max(1, height)
+	start := 0
+	if cursor >= height {
+		start = cursor - height + 1
 	}
-	var b strings.Builder
-	if err := graph.RenderTree(&b, rows, false); err != nil {
-		return fail(err)
-	}
-	b.WriteString(graph.Counts(gr) + "\n")
-	return b.String()
+	end := min(len(rows), start+height)
+	return strings.Join(rows[start:end], "\n")
 }
 
 // clip keeps the first height lines of s, each cut to width; zero means no limit.

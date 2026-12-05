@@ -66,8 +66,9 @@ func newModel(t *testing.T, s Store) (*Model, *FakeRunner) {
 		Getenv:   func(string) string { return "" },
 		LookPath: func(string) (string, error) { return "", errors.New("not found") },
 	})
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
 	m.Update(tickMsg(clock))
+	press(m, "down") // goals are newest first: select g1, the approved goal with tasks
 	return m, f
 }
 
@@ -142,10 +143,10 @@ func TestGoalsViewListsGoalsAndSelectedGoalGraph(t *testing.T) {
 		}
 	}
 
-	press(m, "down")
+	press(m, "up")
 	v = screen(m)
 	if !strings.Contains(v, "g2 has no tasks yet (the plan is draft)") {
-		t.Errorf("after down, view lacks g2's empty graph:\n%s", v)
+		t.Errorf("after up, view lacks g2's empty graph:\n%s", v)
 	}
 }
 
@@ -195,7 +196,7 @@ func TestApproveStartsPlanApprove(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"A", "enter"} {
 		m, f := newModel(t, seed(t))
-		press(m, "down", key)
+		press(m, "up", key)
 		if got, want := lastStart(t, f), []string{"plan", "approve", "g2"}; !slices.Equal(got, want) {
 			t.Errorf("%s: args = %q, want %q", key, got, want)
 		}
@@ -344,23 +345,6 @@ func TestQuitReturnsTeaQuit(t *testing.T) {
 	}
 	if _, ok := cmd().(tea.QuitMsg); !ok {
 		t.Errorf("q returned %T, want tea.QuitMsg", cmd())
-	}
-}
-
-func TestTabsSwitchViews(t *testing.T) {
-	t.Parallel()
-	m, _ := newModel(t, seed(t))
-	press(m, "tab")
-	if v := screen(m); !strings.Contains(v, "no tasks await review") || strings.Contains(v, "Build the widget") {
-		t.Errorf("tab did not switch to Review:\n%s", v)
-	}
-	press(m, "shift+tab")
-	if v := screen(m); !strings.Contains(v, "Build the widget") {
-		t.Errorf("shift+tab did not return to Goals:\n%s", v)
-	}
-	press(m, "shift+tab")
-	if v := screen(m); !strings.Contains(v, "nothing running") {
-		t.Errorf("shift+tab did not wrap to Agents:\n%s", v)
 	}
 }
 

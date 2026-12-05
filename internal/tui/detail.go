@@ -17,7 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// backToReviewMsg asks the model to show the Review view again.
+// backToReviewMsg asks the model to close the detail and show what it was opened from.
 type backToReviewMsg struct{}
 
 // taskShow is the part of `mill task show --json` the detail view shows.
@@ -182,7 +182,7 @@ func (v *detailView) readLog() {
 
 func (v *detailView) View(width, height int) string {
 	if v.task == "" {
-		return "no task selected: pick one in the Review tab and press enter"
+		return "no task selected: pick one in the Tasks pane and press enter"
 	}
 	var b strings.Builder
 	b.WriteString(v.acts.inputView())

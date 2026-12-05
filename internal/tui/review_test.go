@@ -60,7 +60,7 @@ func newModelWith(t *testing.T, s Store, env map[string]string, edit EditFunc) (
 		Edit:     edit,
 		TempDir:  t.TempDir(),
 	})
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
 	m.Update(tickMsg(clock))
 	return m, f
 }
@@ -82,8 +82,8 @@ func drain(m *Model, cmd tea.Cmd) {
 	}
 }
 
-// toReview switches from Goals to the Review tab.
-func toReview(m *Model) { press(m, "tab") }
+// toReview opens the review queue overlay over the dashboard.
+func toReview(m *Model) { press(m, "v") }
 
 // lastStarted returns the args of the last Start, ignoring the captures that refresh the
 // detail view after a command finishes.
@@ -157,8 +157,8 @@ func TestReviewEnterOpensTaskDetail(t *testing.T) {
 	toReview(m)
 	press(m, "down")
 	drain(m, press(m, "enter"))
-	if m.active != viewDetail {
-		t.Fatalf("enter did not switch to Task detail (active = %d)", m.active)
+	if m.overlay != overlayDetail {
+		t.Fatalf("enter did not switch to Task detail (overlay = %d)", m.overlay)
 	}
 	var captured []string
 	for _, c := range f.Calls() {
@@ -169,8 +169,8 @@ func TestReviewEnterOpensTaskDetail(t *testing.T) {
 		t.Errorf("captures = %q, want %q", captured, want)
 	}
 	drain(m, press(m, "esc"))
-	if m.active != viewReview {
-		t.Errorf("esc did not return to Review (active = %d)", m.active)
+	if m.overlay != overlayReview {
+		t.Errorf("esc did not return to Review (overlay = %d)", m.overlay)
 	}
 }
 
@@ -186,7 +186,7 @@ func inBothViews(t *testing.T, row int, newM func(t *testing.T) (*Model, *FakeRu
 			}
 			if name == "detail" {
 				drain(m, press(m, "enter"))
-				if m.active != viewDetail {
+				if m.overlay != overlayDetail {
 					t.Fatal("enter did not open Task detail")
 				}
 			}
@@ -303,7 +303,7 @@ func TestChangesWritesCommentFileInTempDir(t *testing.T) {
 		TempDir:  tmp,
 	})
 	f := m.opts.Runner.(*FakeRunner)
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 50})
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
 	m.Update(tickMsg(clock))
 	toReview(m)
 	drain(m, press(m, "c"))

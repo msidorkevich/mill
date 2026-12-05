@@ -16,6 +16,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -140,6 +141,9 @@ func newTUIDriver(t *testing.T, env Env) *tuiDriver {
 	d.m = tui.New(tui.Options{
 		Store: s, Paths: project.PathsAt(root), Runner: r,
 		Getenv: env.getenv, LookPath: env.lookPath,
+		PollInterval: 10 * time.Millisecond,
+		// As runTUI wires it, against the test repo's base branch.
+		Needs: func(ctx context.Context) ([]needs.Item, error) { return needs.Compute(ctx, s, "main") },
 	})
 	// Tall enough that the output panel (a quarter of the height) keeps every line.
 	d.send(tea.WindowSizeMsg{Width: 400, Height: 800})
@@ -332,8 +336,16 @@ func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	planAndApproveViaTUI(t, d)
 	runGoalViaTUI(t, d, root)
 
-	// Review lists dependencies first: lib before app, though app comes first in the plan.
-	d.press(tea.KeyTab)
+	// The dashboard shows the three panes on one screen: the goal's tree in Tasks and the
+	// verified tasks to approve (from needs.Compute) in Needs you.
+	d.waitFor("the Goals, Tasks and Needs you panes", func(s string) bool {
+		return strings.Contains(s, " Goals ") && strings.Contains(s, " Tasks · g1 ") && strings.Contains(s, " Needs you (2)") &&
+			strings.Contains(s, "lib  verified")
+	})
+
+	// The review queue (v) lists dependencies first: lib before app, though app comes first
+	// in the plan.
+	d.keys("v")
 	screen := d.waitFor("both tasks in Review", func(s string) bool {
 		return strings.Contains(s, "> g1/lib") && strings.Contains(s, "g1/app")
 	})
