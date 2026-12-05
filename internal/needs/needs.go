@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -57,6 +58,7 @@ type Item struct {
 	PRURL   string `json:"pr_url,omitempty"`
 	CI      string `json:"ci,omitempty"`
 	Round   int    `json:"round,omitempty"`
+	Repo    string `json:"repo,omitempty"` // the repository root; set by ComputeAll only
 }
 
 // Options configures Compute.
@@ -79,6 +81,58 @@ func Compute(ctx context.Context, s *store.Store, opts Options) ([]Item, error) 
 	if err != nil {
 		return nil, fmt.Errorf("list goals: %w", err)
 	}
+	return compute(ctx, s, opts, goals)
+}
+
+// ErrSkipRepo, returned (or wrapped) by the optsFor function of ComputeAll, skips that
+// repository; the caller reports why.
+var ErrSkipRepo = errors.New("repository skipped")
+
+// ComputeAll lists the items of every repository recorded in s, ordered by repository root and
+// within a repository as Compute orders them. Each repository's items are computed from its
+// own goals with the Options optsFor returns for it, and carry its root in Item.Repo. When
+// optsFor returns an error wrapping ErrSkipRepo the repository is left out; any other error
+// fails ComputeAll. Goals without a recorded repository are not listed. Pass a store that is
+// not scoped to a repository.
+func ComputeAll(ctx context.Context, s *store.Store, optsFor func(store.Repo) (Options, error)) ([]Item, error) {
+	repos, err := s.Repos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	goals, err := s.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list goals: %w", err)
+	}
+	out := []Item{}
+	for _, r := range repos {
+		opts, err := optsFor(r)
+		if errors.Is(err, ErrSkipRepo) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var own []store.Goal
+		for _, g := range goals {
+			if g.Repo.Root == r.Root {
+				own = append(own, g)
+			}
+		}
+		items, err := compute(ctx, s, opts, own)
+		if err != nil {
+			return nil, fmt.Errorf("repository %s: %w", r.Root, err)
+		}
+		for _, it := range items {
+			it.Repo = r.Root
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+// compute lists the items of goals (in creation order); merge items of other goals are left
+// out.
+func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Goal) ([]Item, error) {
 	doc, err := waves.Compute(ctx, s, opts.Base, "")
 	if err != nil {
 		return nil, fmt.Errorf("compute the merge rounds: %w", err)
