@@ -10,7 +10,7 @@ import (
 
 // mkMergeItems are the Needs-you items of actStore plus a merge item for g1/v.
 func mkMergeItems() []needs.Item {
-	return append(actItems(), needs.Item{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/v", What: "merge #514 first"})
+	return append(actItems(), needs.Item{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/v", What: "review and merge PR #514 first"})
 }
 
 // mkSelectMerge focuses the Needs you pane and selects its merge item.

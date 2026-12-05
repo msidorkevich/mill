@@ -236,6 +236,7 @@ func (p *needsPane) View(width, height int) string {
 		return clip(b.String(), width, height)
 	}
 	var rows []string
+	cursorRow := 0 // the row of the selected item; PR URL lines make rows outnumber items
 	for i, it := range p.items {
 		mark := "  "
 		if i == p.cursor {
@@ -249,9 +250,15 @@ func (p *needsPane) View(width, height int) string {
 		if it.Key != "" {
 			row += " [" + it.Key + "]"
 		}
+		if i == p.cursor {
+			cursorRow = len(rows)
+		}
 		rows = append(rows, row)
+		if it.Kind == needs.KindMerge && it.PRURL != "" {
+			rows = append(rows, "    "+it.PRURL)
+		}
 	}
-	b.WriteString(window(rows, p.cursor, height-strings.Count(b.String(), "\n")))
+	b.WriteString(window(rows, cursorRow, height-strings.Count(b.String(), "\n")))
 	return clip(b.String(), width, height)
 }
 

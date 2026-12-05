@@ -419,7 +419,7 @@ func TestDashboardActionFinishedPollsAndRefreshesPanes(t *testing.T) {
 			}
 			// What the finished command changed: the task is published and Needs has a merge item.
 			storetest.SetStatus(t, s, "g1/v", store.TaskPublished)
-			items := append(actItems(), needs.Item{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/v", What: "merge #514 first"})
+			items := append(actItems(), needs.Item{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/v", What: "review and merge PR #514 first"})
 			r.items.Store(&items)
 			before := r.needs.Load()
 			drain(r.m, cmd) // the command's procDoneMsg, without any tick
@@ -427,7 +427,7 @@ func TestDashboardActionFinishedPollsAndRefreshesPanes(t *testing.T) {
 				t.Error("Needs was not read again after the command finished")
 			}
 			v := screen(r.m)
-			if !strings.Contains(v, "merge #514 first") {
+			if !strings.Contains(v, "review and merge PR #514") {
 				t.Errorf("the Needs you pane did not refresh:\n%s", v)
 			}
 			if !strings.Contains(v, "✓ mill review approve g1/v: exit code 0") {

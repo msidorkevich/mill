@@ -454,6 +454,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     enter            open the task detail
     a c x r o l      act on the item's task, as in Tasks
     A                approve the plan of an "approve the plan" item
+    R                run the goal of a "run the goal" item
     m                run mill sync (merge items in Needs you)
   Task detail and review queue
     a c x r o l      act on the shown task; esc goes back
