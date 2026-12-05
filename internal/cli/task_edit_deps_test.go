@@ -52,7 +52,7 @@ func TestTaskEditAddsDependencyToTaskWithoutBranch(t *testing.T) {
 				!strings.Contains(r.stdout, "mill run g1 --retry-blocked") {
 				t.Fatalf("edit: %+v", r)
 			}
-			s := openStore(t, root)
+			s := openTestStore(t, root)
 			deps, err := s.TaskDeps(context.Background(), "g1/b")
 			if err != nil || !reflect.DeepEqual(deps, []string{"g1/a"}) {
 				t.Errorf("deps = %v, %v", deps, err)
@@ -74,7 +74,7 @@ func TestTaskEditAddedDependencyMovesBranchOntoIt(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g1/b")
 	a, _ := s.GetBranch(ctx, "g1/a")
 	aHead := gitC(t, root, "rev-parse", a.Name)
@@ -118,7 +118,7 @@ func TestTaskEditAddedDependencyConflictBlocksTask(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	a, _ := s.GetBranch(ctx, "g1/a")
 	if err := os.WriteFile(filepath.Join(a.Worktree, "b.txt"), []byte("from a\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestTaskEditRefusesDroppedOrReorderedDependencies(t *testing.T) {
 			t.Errorf("%s: %+v", name, r)
 		}
 	}
-	if deps, _ := openStore(t, root).TaskDeps(context.Background(), "g1/c"); !reflect.DeepEqual(deps, []string{"g1/a", "g1/b"}) {
+	if deps, _ := openTestStore(t, root).TaskDeps(context.Background(), "g1/c"); !reflect.DeepEqual(deps, []string{"g1/a", "g1/b"}) {
 		t.Errorf("deps = %v", deps)
 	}
 }
@@ -166,7 +166,7 @@ func TestTaskEditRefusesDependencyOnStandaloneTask(t *testing.T) {
 	t.Parallel()
 	root := planRepo(t)
 	one := `{"id": "solo", "title": "Solo", "kind": "docs", "spec": "write docs", "acceptance": [], "checks": [], "owns": ["d.md"], "size": "S"}`
-	if err := openStore(t, root).CreateTask(context.Background(), mustSpec(t, one)); err != nil {
+	if err := openTestStore(t, root).CreateTask(context.Background(), mustSpec(t, one)); err != nil {
 		t.Fatal(err)
 	}
 	f := writeFile(t, strings.Replace(one, `"size"`, `"depends_on": ["other"], "size"`, 1))
@@ -193,7 +193,7 @@ func TestTaskEditRefusesCycleAndKeepsEditFile(t *testing.T) {
 	if data, err := os.ReadFile(kept); err != nil || !strings.Contains(string(data), `"c"`) {
 		t.Errorf("kept file = %q, %v", data, err)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if deps, _ := s.TaskDeps(context.Background(), "g1/a"); len(deps) != 0 {
 		t.Errorf("deps = %v", deps)
 	}
@@ -210,7 +210,7 @@ func TestTaskEditRefusesUnknownDependency(t *testing.T) {
 	if r.code != ExitError || !strings.Contains(r.stderr, "not valid") || !strings.Contains(r.stderr, "g1/nope") {
 		t.Fatalf("edit: %+v", r)
 	}
-	if deps, _ := openStore(t, root).TaskDeps(context.Background(), "g1/b"); len(deps) != 0 {
+	if deps, _ := openTestStore(t, root).TaskDeps(context.Background(), "g1/b"); len(deps) != 0 {
 		t.Errorf("deps = %v", deps)
 	}
 }
@@ -223,7 +223,7 @@ func TestTaskEditRefusesRunningTask(t *testing.T) {
 	if r.code != ExitError || !strings.Contains(r.stderr, "running") {
 		t.Errorf("running: %+v", r)
 	}
-	if deps, _ := openStore(t, root).TaskDeps(context.Background(), "g1/b"); len(deps) != 0 {
+	if deps, _ := openTestStore(t, root).TaskDeps(context.Background(), "g1/b"); len(deps) != 0 {
 		t.Errorf("deps = %v", deps)
 	}
 }
@@ -258,7 +258,7 @@ func TestTaskEditHoldsClaimWhileEditing(t *testing.T) {
 	if c, ok := claims["g1/b"]; !ok || c.Command != "task edit" {
 		t.Errorf("claims during the edit = %+v; want g1/b claimed by task edit", claims)
 	}
-	after, err := openStore(t, root).ClaimedTasks(ctx)
+	after, err := openTestStore(t, root).ClaimedTasks(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

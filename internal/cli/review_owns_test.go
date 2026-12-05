@@ -10,7 +10,7 @@ import (
 func TestReviewShowNamesOwningTaskOfOutsideFile(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ev := map[string]any{"attempt": 1, "files": []string{"a.go", "stray.txt"}, "owners": map[string][]string{"a.go": {"g1/b"}}}
 	if _, err := s.AppendEvent(context.Background(), "owns-outside", "", "g1/a", ev); err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestReviewShowNamesOwningTaskOfOutsideFile(t *testing.T) {
 func TestReviewShowRendersOldOwnsOutsideEventAsUnowned(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ev := map[string]any{"attempt": 1, "files": []string{"stray.txt"}}
 	if _, err := s.AppendEvent(context.Background(), "owns-outside", "", "g1/a", ev); err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestReviewShowRendersOldOwnsOutsideEventAsUnowned(t *testing.T) {
 func TestReviewShowJSONKeepsOwnersInEventData(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ev := map[string]any{"attempt": 1, "files": []string{"a.go"}, "owners": map[string][]string{"a.go": {"g1/b"}}}
 	if _, err := s.AppendEvent(context.Background(), "owns-outside", "", "g1/a", ev); err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestReviewShowJSONKeepsOwnersInEventData(t *testing.T) {
 func TestReviewOutOfScopeFindingsShownAsNotes(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ev := map[string]any{"attempt": 1,
 		"findings": []map[string]any{{"source": "verifier", "file": "b.txt", "line": 3, "issue": "b.txt lacks a header"}},
 		"owners":   map[string][]string{"b.txt": {"g1/b"}}}

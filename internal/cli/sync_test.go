@@ -89,7 +89,7 @@ func TestSyncMergeCommitLandsTaskAndRestacksChildOntoBase(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	oldChildPub := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	oldChild, _ := s.GetBranch(ctx, "g2/b")
 
@@ -203,7 +203,7 @@ func TestSyncSquashMergeLandsTaskByPatchAndPrintsJSON(t *testing.T) {
 		doc.Landed[0].Commit != squash || len(doc.Restacked) != 1 || len(doc.Republished) != 1 || doc.Blocked == nil || len(doc.Blocked) != 0 {
 		t.Errorf("doc = %+v", doc)
 	}
-	if ev := lastEvent(t, openStore(t, root), "g2/a", "task-landed"); ev["method"] != "patch" || ev["commit"] != squash {
+	if ev := lastEvent(t, openTestStore(t, root), "g2/a", "task-landed"); ev["method"] != "patch" || ev["commit"] != squash {
 		t.Errorf("task-landed = %v", ev)
 	}
 }
@@ -220,7 +220,7 @@ func TestSyncChangedPatchWithTrailerLandsTaskByTrailer(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "g2/a  trailer in "+edited[:8]) {
 		t.Fatalf("sync: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if ev := lastEvent(t, s, "g2/a", "task-landed"); ev["method"] != "trailer" || ev["commit"] != edited {
 		t.Errorf("task-landed = %v", ev)
 	}
@@ -233,7 +233,7 @@ func TestSyncRestacksChildOntoParentsNewHead(t *testing.T) {
 	t.Parallel()
 	root, _ := chainPublished(t, false)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	old, _ := s.GetBranch(ctx, "g2/b")
 	parent := commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
 
@@ -313,7 +313,7 @@ func TestSyncResolvesPublishedTaskBaseConflictAndRepublishesIt(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	pubBefore := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	attempts, _ := s.MaxAttemptN(ctx, "g2/b")
 	syncResolveScript(t, root, `{"output": {"summary": "kept both", "resolved": ["b.txt"]}, "files": {"b.txt": "someone else's b\nb\n"}}`)
@@ -348,7 +348,7 @@ func TestSyncResolverFailureBlocksChildAndKeepsBranch(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	pubBefore := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	attempts, _ := s.MaxAttemptN(ctx, "g2/b")
@@ -386,7 +386,7 @@ func TestSyncResolverRunErrorBlocksChildAndKeepsBranch(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	syncResolveScript(t, root) // no resolver step: the resolver run itself errors
 	syncResolveConflict(t, bare)
@@ -427,7 +427,7 @@ func TestSyncRedGateAfterRestackBlocksChild(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "Restacked:") || !strings.Contains(r.stdout, "gate failed after restacking") {
 		t.Fatalf("sync: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	tk, _ := s.GetTask(context.Background(), "g2/b")
 	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "exit 7") || strings.Contains(tk.Reason, "test -f b.txt") {
 		t.Errorf("g2/b = %s %q", tk.Status, tk.Reason)
@@ -451,7 +451,7 @@ func TestSyncRestacksFanInTaskWhenDependencyLanded(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g1/c")
 	b, _ := s.GetBranch(ctx, "g1/b")
 	f := forge(t, bare)
@@ -497,7 +497,7 @@ func TestSyncBlocksFanInTaskOnRestackConflict(t *testing.T) {
 	t.Parallel()
 	root, _ := publishedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	b, _ := s.GetBranch(ctx, "g1/b")
 	before, _ := s.GetBranch(ctx, "g1/c")
 	// b moves with a commit that writes c.txt differently from c's own commit.
@@ -548,7 +548,7 @@ func TestSyncLeavesChildPublishedWhenParentHasUnpublishedChanges(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	pubBefore := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	parent := commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
 
@@ -632,7 +632,7 @@ func TestSyncLandsVerifiedTaskWhoseBranchWasMergedDirectly(t *testing.T) {
 		!strings.Contains(r.stdout, "g2/b  onto main ("+merge[:8]) {
 		t.Fatalf("sync: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if tk, _ := s.GetTask(ctx, "g2/a"); tk.Status != store.TaskLanded {
 		t.Errorf("g2/a status = %s", tk.Status)
 	}
@@ -658,7 +658,7 @@ type busyWorker struct {
 func startBusyAttempt(t *testing.T, root, id string) *busyWorker {
 	t.Helper()
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	n, err := s.MaxAttemptN(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -703,7 +703,7 @@ func (w *busyWorker) assertUntouched(t *testing.T) {
 
 func assertNoClaims(t *testing.T, root string) {
 	t.Helper()
-	claims, err := openStore(t, root).ClaimedTasks(context.Background())
+	claims, err := openTestStore(t, root).ClaimedTasks(context.Background())
 	if err != nil || len(claims) != 0 {
 		t.Errorf("claims left = %+v, %v", claims, err)
 	}
@@ -724,7 +724,7 @@ func TestSyncLandsMergedTaskWhileRunLockIsHeld(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "Landed:") {
 		t.Fatalf("sync with held lock: %+v", r)
 	}
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g2/a"); tk.Status != store.TaskLanded {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g2/a"); tk.Status != store.TaskLanded {
 		t.Errorf("g2/a status = %s, want landed", tk.Status)
 	}
 	assertNoClaims(t, root)
@@ -734,7 +734,7 @@ func TestSyncLeavesBusyTaskUnchangedAndExitsOne(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	oldChild, _ := s.GetBranch(ctx, "g2/b")
 	oldPub := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	w := startBusyAttempt(t, root, "g2/b")
@@ -791,7 +791,7 @@ func TestSyncRetriesRestackBlockedPublishedTaskAndRepublishesItOnceConflictIsGon
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	pubBefore := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	// Each sync starts the fake runner afresh: both conflicting syncs get a failing resolver.
 	syncResolveScript(t, root, syncResolveFailStep)
@@ -845,7 +845,7 @@ func TestSyncLeavesTaskBlockedForOtherReasonUntouched(t *testing.T) {
 	t.Parallel()
 	root, _ := chainPublished(t, false)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
 	if err := s.SetTaskStatus(ctx, "g2/b", store.TaskBlocked, "", "usage limit reached"); err != nil {
@@ -868,7 +868,7 @@ func TestSyncRetriesTaskBlockedByOlderRestackConflictAndRestoresIt(t *testing.T)
 	t.Parallel()
 	root, _ := chainPublished(t, false)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
 	// Blocked the way sync did before it recorded the former status: no restack_from.

@@ -70,7 +70,7 @@ func TestDashboardHoldsNeitherRunLockNorClaimWhileIdle(t *testing.T) {
 		t.Fatalf("the idle dashboard holds the run lock: %v", err)
 	}
 	// With the lock held and the dashboard still ticking, a claim can be taken.
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ctx := context.Background()
 	c := store.NewClaimer("dashboard idle test")
 	if err := s.ClaimTasks(ctx, c, []string{"g1/lib"}); err != nil {
@@ -140,7 +140,7 @@ func TestDashboardApproveFromNeedsYouRunsReviewApproveAndDropsItem(t *testing.T)
 	d.keys("a")
 	d.waitSuccess("review approve g1/lib")
 
-	tk, err := openStore(t, root).GetTask(context.Background(), "g1/lib")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "g1/lib")
 	if err != nil {
 		t.Fatal(err)
 	}

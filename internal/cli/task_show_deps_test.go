@@ -46,7 +46,7 @@ func TestTaskShowPrintsAddedDependenciesLine(t *testing.T) {
 	root := goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), "")
 	addDepToB(t, root)
 
-	evs, err := openStore(t, root).TaskEvents(context.Background(), "g1/b")
+	evs, err := openTestStore(t, root).TaskEvents(context.Background(), "g1/b")
 	if err != nil {
 		t.Fatal(err)
 	}

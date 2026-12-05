@@ -61,7 +61,7 @@ type hookRunEvent struct {
 
 func hookRunEvents(t *testing.T, root, id string) []hookRunEvent {
 	t.Helper()
-	evs, err := openStore(t, root).TaskEvents(context.Background(), id)
+	evs, err := openTestStore(t, root).TaskEvents(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestHookRunSendsFreshDocumentAndRecordsEvent(t *testing.T) {
 	if !strings.Contains(r.stdout, "hook said publish") || !strings.Contains(r.stdout, "on_publish") {
 		t.Errorf("stdout lacks the hook's output tail:\n%s", r.stdout)
 	}
-	br, err := openStore(t, root).GetBranch(context.Background(), "g1/a")
+	br, err := openTestStore(t, root).GetBranch(context.Background(), "g1/a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestHookRunDefaultSwitchesToUpdateAfterSuccessfulPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	ar := run(t, root, nil, "review", "approve", "g1/a")
-	if tk, err := openStore(t, root).GetTask(context.Background(), "g1/a"); err != nil || tk.Status != store.TaskPublished {
+	if tk, err := openTestStore(t, root).GetTask(context.Background(), "g1/a"); err != nil || tk.Status != store.TaskPublished {
 		t.Fatalf("approve did not publish g1/a (status %q, err %v): %+v", tk.Status, err, ar)
 	}
 	before := len(hookRunEvents(t, root, "g1/a"))
@@ -171,7 +171,7 @@ func TestHookRunRefusesUnpublishedTask(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "publish.json")); err == nil {
 		t.Error("the hook ran for an unpublished task")
 	}
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskVerified {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskVerified {
 		t.Errorf("status = %s, want verified", tk.Status)
 	}
 }

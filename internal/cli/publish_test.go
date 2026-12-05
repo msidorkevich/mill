@@ -68,7 +68,7 @@ func TestApproveTaskWithoutDependenciesPushesOneSquashedCommit(t *testing.T) {
 	root, bare := publishedGoal(t)
 	before := remoteRefs(t, bare)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "g1/a")
 
 	r := run(t, root, nil, "review", "approve", "g1/a")
@@ -170,7 +170,7 @@ func TestApproveStackedTaskNeedsPublishedParent(t *testing.T) {
 		t.Errorf("child parents = %q, want %s", got, parentPub)
 	}
 	ctx := context.Background()
-	b, _ := openStore(t, root).GetBranch(ctx, "g2/b")
+	b, _ := openTestStore(t, root).GetBranch(ctx, "g2/b")
 	if got, want := gitC(t, bare, "rev-parse", childPub+"^{tree}"), gitC(t, root, "rev-parse", b.HeadSHA+"^{tree}"); got != want {
 		t.Errorf("child tree = %s, want %s", got, want)
 	}
@@ -224,7 +224,7 @@ func TestApproveRerunsGateWhenHeadIsNotGated(t *testing.T) {
 	root, bare := publishedGoal(t)
 	before := remoteRefs(t, bare)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "g1/a")
 	br.GateSHA = ""
 	if err := s.SaveBranch(ctx, br); err != nil {
@@ -247,7 +247,7 @@ func TestApproveRefusesWhenGateRerunFails(t *testing.T) {
 	root, bare := publishedGoal(t)
 	before := remoteRefs(t, bare)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "g1/a")
 	br.GateSHA = ""
 	if err := s.SaveBranch(ctx, br); err != nil {
@@ -294,7 +294,7 @@ func TestApproveRefusesConflictWithBase(t *testing.T) {
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g1/a"]; ok {
 		t.Error("conflicting task pushed a branch")
 	}
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskVerified {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskVerified {
 		t.Errorf("status = %s", tk.Status)
 	}
 	assertOnlyReviewRefsMoved(t, bare, before)
@@ -327,7 +327,7 @@ func TestRepublishForcePushesWithLease(t *testing.T) {
 	root, bare := publishedGoal(t)
 	before := remoteRefs(t, bare)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if r := run(t, root, nil, "review", "approve", "g1/a"); r.code != ExitOK {
 		t.Fatalf("approve: %+v", r)
 	}
@@ -386,7 +386,7 @@ func TestApproveRefusesWithoutConfiguredRemote(t *testing.T) {
 		!strings.Contains(r.stderr, "git remote add origin <url>") {
 		t.Fatalf("approve: %+v", r)
 	}
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskVerified {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskVerified {
 		t.Errorf("status = %s", tk.Status)
 	}
 }
@@ -414,7 +414,7 @@ func TestApproveRefusesUnverifiedTask(t *testing.T) {
 func TestApprovePublishesWhileUnrelatedRunHoldsLock(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	holdRunLock(t, root)
 	otherID, _ := runningAttempt(t, s, "g1/b")
 	w := startWorker(t, s, otherID)
@@ -436,7 +436,7 @@ func TestApprovePublishesWhileUnrelatedRunHoldsLock(t *testing.T) {
 func TestApprovePublishesFreeTasksAndReportsBusyOnes(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	bID, n := runningAttempt(t, s, "g1/b")
 	w := startWorker(t, s, bID)
 	before := snapshotTask(t, s, "g1/b")
@@ -513,7 +513,7 @@ func TestApproveChildRefusedWhileParentHasUnpublishedChanges(t *testing.T) {
 	if r := run(t, root, nil, "review", "approve", "g2/a"); r.code != ExitOK {
 		t.Fatalf("approve parent: %+v", r)
 	}
-	commitInWorktree(t, openStore(t, root), "g2/a", "more.txt", "m\n")
+	commitInWorktree(t, openTestStore(t, root), "g2/a", "more.txt", "m\n")
 
 	r := run(t, root, nil, "review", "approve", "g2/b")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "approved g2/b: queued; publishes when g2/a publishes its new changes") {
@@ -522,7 +522,7 @@ func TestApproveChildRefusedWhileParentHasUnpublishedChanges(t *testing.T) {
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g2/b"]; ok {
 		t.Fatal("refused approve pushed a branch")
 	}
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g2/b"); tk.Status != store.TaskVerified {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g2/b"); tk.Status != store.TaskVerified {
 		t.Errorf("g2/b status = %s", tk.Status)
 	}
 

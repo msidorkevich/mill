@@ -20,7 +20,7 @@ import (
 // approvedEvents counts the task-approved events of a task.
 func approvedEvents(t *testing.T, root, id string) int {
 	t.Helper()
-	evs, err := openStore(t, root).TaskEvents(context.Background(), id)
+	evs, err := openTestStore(t, root).TaskEvents(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestApproveQueuesChildOfUnpublishedParent(t *testing.T) {
 		t.Fatalf("queued approve pushed: %v", refs)
 	}
 	assertOnlyReviewRefsMoved(t, bare, before)
-	tk, err := openStore(t, root).GetTask(context.Background(), "g2/b")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "g2/b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestReviewListAndShowQueuedApproval(t *testing.T) {
 	if r := run(t, root, nil, "review", "approve", "g2/b"); r.code != ExitOK {
 		t.Fatalf("approve child: %+v", r)
 	}
-	tk, err := openStore(t, root).GetTask(context.Background(), "g2/b")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "g2/b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestApproveGoalPublishesParentsFirstAndQueuesBlockedChild(t *testing.T) {
 		t.Fatalf("remote refs = %v", refs)
 	}
 	assertOnlyReviewRefsMoved(t, bare, before)
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g1/c"); !tk.Approved || tk.Status != store.TaskVerified {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/c"); !tk.Approved || tk.Status != store.TaskVerified {
 		t.Errorf("g1/c = %s approved=%v", tk.Status, tk.Approved)
 	}
 }
@@ -204,7 +204,7 @@ func TestApproveRefusalByGateRecordsNoApproval(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "g1/a")
 	br.GateSHA = ""
 	if err := s.SaveBranch(ctx, br); err != nil {
@@ -268,7 +268,7 @@ func TestApproveNeedsExactlyIdsOrGoal(t *testing.T) {
 
 func assertNotApproved(t *testing.T, root, id string) {
 	t.Helper()
-	tk, err := openStore(t, root).GetTask(context.Background(), id)
+	tk, err := openTestStore(t, root).GetTask(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestReviewApproveClaimActivityShowsGateWhileTheGateRuns(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "g1/a")
 	br.GateSHA = ""
 	if err := s.SaveBranch(ctx, br); err != nil {
@@ -401,7 +401,7 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 	approveGateSlotPoll = time.Millisecond
 	root, bare := publishedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "g1/a")
 	br.GateSHA = ""
 	if err := s.SaveBranch(ctx, br); err != nil {

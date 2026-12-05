@@ -74,7 +74,7 @@ func TestReviewShowListsBaseChangesWithRebaseHint(t *testing.T) {
 func TestReviewShowListsBaseChangesFailsWhenBaseIsGone(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ctx := context.Background()
 	br, err := s.GetBranch(ctx, "g1/a")
 	if err != nil {

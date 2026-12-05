@@ -152,6 +152,9 @@ func TestInitCreatesLayoutFromSubdirectory(t *testing.T) {
 		t.Fatalf("init: %+v", r)
 	}
 	p := project.PathsAt(root)
+	if want := "  store        " + p.DB + " (schema v"; !strings.Contains(r.stdout, want) || strings.Contains(r.stdout, "mill.db      schema") {
+		t.Errorf("init output lacks %q (MILL_DB=.mill/mill.db):\n%s", want, r.stdout)
+	}
 	for _, f := range []string{p.Config, p.GitIgnore, p.DB} {
 		if _, err := os.Stat(f); err != nil {
 			t.Errorf("%s not created: %v", f, err)

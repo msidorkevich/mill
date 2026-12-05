@@ -19,7 +19,7 @@ import (
 func planEstimateSeed(t *testing.T, root string, costs ...float64) {
 	t.Helper()
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	for i, cost := range costs {
 		id := fmt.Sprintf("past%d", i)
 		if err := s.CreateTask(ctx, taskspec.Spec{ID: id, Title: id, Kind: "implement", Size: "S", Complexity: "low"}); err != nil {

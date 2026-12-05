@@ -15,7 +15,7 @@ func emptyPubChain(t *testing.T) (root, bare string) {
 	t.Helper()
 	ctx := context.Background()
 	root, bare = chainPublished(t, false)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, err := s.GetBranch(ctx, "g2/a")
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +51,7 @@ func TestEmptyPubApproveLandsWithoutPullRequest(t *testing.T) {
 	if ref, ok := remoteRefs(t, bare)["refs/heads/review/g2/a"]; ok {
 		t.Errorf("review/g2/a was pushed at %s", ref)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if tk, _ := s.GetTask(ctx, "g2/a"); tk.Status != store.TaskLanded {
 		t.Errorf("g2/a status = %s, want landed", tk.Status)
 	}

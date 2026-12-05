@@ -136,7 +136,7 @@ func newTUIDriver(t *testing.T, env Env) *tuiDriver {
 		env.TaskRunPoll = groupBPoll
 	}
 	d := &tuiDriver{t: t, msgs: make(chan tea.Msg, 64), done: make(chan struct{})}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	paths := project.PathsAt(root)
 	cfg, err := config.Load(paths.Config)
 	if err != nil {
@@ -321,7 +321,7 @@ func runGoalViaTUI(t *testing.T, d *tuiDriver, root string) {
 	t.Helper()
 	tuiManualPublish(t, root) // verified tasks stay verified instead of publishing
 	d.keys("R")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	d.waitFor("every task of g1 to be verified", func(string) bool {
 		for _, id := range tuiTasks {
 			tk, err := s.GetTask(context.Background(), id)
@@ -339,7 +339,7 @@ func runGoalViaTUI(t *testing.T, d *tuiDriver, root string) {
 func goalResults(t *testing.T, root string) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	res := map[string]string{}
 	for _, id := range tuiTasks {
 		tk, err := s.GetTask(ctx, id)
@@ -399,7 +399,7 @@ func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	// a approves lib, which publishes it.
 	d.keys("a")
 	d.waitSuccess("review approve g1/lib")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	lib, err := s.GetTask(ctx, "g1/lib")
 	if err != nil {
 		t.Fatal(err)
@@ -511,7 +511,7 @@ func TestTUIRunWithHerdrHostOutsideHerdrShowsError(t *testing.T) {
 			t.Errorf("output panel lacks %q:\n%s", want, screen)
 		}
 	}
-	tk, err := openStore(t, root).GetTask(context.Background(), "g1/lib")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "g1/lib")
 	if err != nil {
 		t.Fatal(err)
 	}

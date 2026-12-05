@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/plan"
-	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
@@ -18,19 +17,9 @@ import (
 const editedSpec = `{"id": "a", "title": "A better", "kind": "implement", "spec": "write a.txt carefully",
   "acceptance": ["a.txt exists"], "checks": ["test -f a.txt"], "owns": ["a.txt"], "depends_on": [], "size": "S"}`
 
-func openStore(t *testing.T, root string) *store.Store {
-	t.Helper()
-	s, err := store.Open(context.Background(), project.PathsAt(root).DB, store.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
-}
-
 func setStatus(t *testing.T, root, id, status string) {
 	t.Helper()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	storetest.SetStatus(t, s, id, status)
 	if err := s.SetTaskStatus(context.Background(), id, status, "", "test"); err != nil {
 		t.Fatal(err)
@@ -55,7 +44,7 @@ func TestTaskEditUpdatesGoalTaskRowAndPlanTogether(t *testing.T) {
 		t.Fatalf("edit: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	tk, _ := s.GetTask(ctx, "g1/a")
 	if tk.Title != "A better" || tk.Spec.Spec != "write a.txt carefully" {
 		t.Errorf("task = %+v", tk)
@@ -100,7 +89,7 @@ func TestTaskEditRunsEditorAndAppliesResult(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("edit: %+v", r)
 	}
-	tk, _ := openStore(t, root).GetTask(context.Background(), "g1/a")
+	tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a")
 	if tk.Title != "Edited by editor" {
 		t.Errorf("title = %q", tk.Title)
 	}
@@ -123,7 +112,7 @@ func TestTaskEditInvalidEditorResultKeepsFileAndChangesNothing(t *testing.T) {
 	if _, err := os.Stat(kept); err != nil {
 		t.Errorf("kept file missing: %v", err)
 	}
-	tk, _ := openStore(t, root).GetTask(context.Background(), "g1/a")
+	tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a")
 	if tk.Kind != "implement" {
 		t.Errorf("task changed: %+v", tk)
 	}
@@ -167,7 +156,7 @@ func TestTaskEditSingleTask(t *testing.T) {
 	t.Parallel()
 	root := planRepo(t)
 	one := `{"id": "solo", "title": "Solo", "kind": "docs", "spec": "write docs", "acceptance": [], "checks": [], "owns": ["d.md"], "size": "S"}`
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if err := s.CreateTask(context.Background(), mustSpec(t, one)); err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ func baseTipAdvanceRemote(t *testing.T, root string, files map[string]string) st
 // main, with only want as its own change.
 func baseTipCheckOnto(t *testing.T, root, id, tip, want string) {
 	t.Helper()
-	br, err := openStore(t, root).GetBranch(context.Background(), id)
+	br, err := openTestStore(t, root).GetBranch(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestTaskRebaseOntoBaseTipConflictLeavesBranchUnchanged(t *testing.T) {
 	setStatus(t, root, "g2/a", store.TaskLanded)
 	setStatus(t, root, "g2/b", store.TaskPending)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, err := s.GetBranch(ctx, "g2/b")
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestTaskRebaseMovesFanInTaskWithLandedDependenciesOntoBaseTip(t *testing.T)
 		t.Fatalf("rebase: %+v", r)
 	}
 	baseTipCheckOnto(t, root, "g1/c", tip, "c.txt")
-	br, _ := openStore(t, root).GetBranch(context.Background(), "g1/c")
+	br, _ := openTestStore(t, root).GetBranch(context.Background(), "g1/c")
 	if parent := gitC(t, root, "rev-parse", br.HeadSHA+"^"); parent != tip {
 		t.Errorf("own commit's parent = %s, want base tip %s", parent, tip)
 	}
@@ -142,7 +142,7 @@ func TestTaskRebaseReportsFailedFetch(t *testing.T) {
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
 	addRemote(t, root)
 	gitC(t, root, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing.git"))
-	before, err := openStore(t, root).GetBranch(context.Background(), "solo")
+	before, err := openTestStore(t, root).GetBranch(context.Background(), "solo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestTaskRebaseReportsFailedFetch(t *testing.T) {
 	if r.code != ExitError || !strings.Contains(r.stderr, "fetch origin") || !strings.Contains(r.stderr, "rebase again") {
 		t.Fatalf("rebase: %+v", r)
 	}
-	if after, _ := openStore(t, root).GetBranch(context.Background(), "solo"); after != before {
+	if after, _ := openTestStore(t, root).GetBranch(context.Background(), "solo"); after != before {
 		t.Errorf("row changed: %+v -> %+v", before, after)
 	}
 }

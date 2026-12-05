@@ -143,7 +143,7 @@ func TestPublishHooksRunInStackOrderAndUpdateCarriesNewBase(t *testing.T) {
 	if got := hookLogLines(t, dir); !slices.Equal(got, want) {
 		t.Errorf("hook runs after sync = %q, want %q", got, want)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	for id, st := range map[string]string{"g1/a": store.TaskLanded, "g1/b": store.TaskPublished} {
 		if tk, err := s.GetTask(context.Background(), id); err != nil || tk.Status != st {
 			t.Errorf("%s = %+v, %v; want %s", id, tk, err, st)
@@ -198,7 +198,7 @@ func TestPublishHooksFailingUpdateExitsZeroWithRerunHint(t *testing.T) {
 	if got := hookLogLines(t, dir); len(got) != 3 || got[2] != "update g1/b main review/g1/a" {
 		t.Errorf("hook runs after sync = %q, want the update of g1/b last", got)
 	}
-	if tk, err := openStore(t, root).GetTask(context.Background(), "g1/b"); err != nil || tk.Status != store.TaskPublished {
+	if tk, err := openTestStore(t, root).GetTask(context.Background(), "g1/b"); err != nil || tk.Status != store.TaskPublished {
 		t.Errorf("g1/b = %+v, %v; want published", tk, err)
 	}
 

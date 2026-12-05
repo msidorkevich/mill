@@ -46,7 +46,7 @@ func TestRunAutoPublishPublishesRootAndQueuesOrStacksDependent(t *testing.T) {
 	if !strings.Contains(r.stdout, "published g2/a as review/g2/a (draft PR)") {
 		t.Errorf("output does not report a's publish:\n%s", r.stdout)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ctx := context.Background()
 	a, _ := s.GetTask(ctx, "g2/a")
 	if a.Status != store.TaskPublished {
@@ -87,7 +87,7 @@ func TestRunAutoPublishManualLeavesTasksVerified(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("run: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	for _, id := range []string{"g2/a", "g2/b"} {
 		tk, _ := s.GetTask(context.Background(), id)
 		if tk.Status != store.TaskVerified || tk.Approved {
@@ -111,7 +111,7 @@ func TestRunAutoPublishWithoutRemoteKeepsTasksApprovedAndNotes(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("run: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	for _, id := range []string{"g2/a", "g2/b"} {
 		tk, _ := s.GetTask(context.Background(), id)
 		if tk.Status != store.TaskVerified || !tk.Approved {
@@ -147,7 +147,7 @@ func TestRunAutoPublishRepublishesTaskSentBack(t *testing.T) {
 	if !strings.Contains(r.stdout, "published g2/a as review/g2/a (draft PR)") {
 		t.Errorf("rerun does not report a's republish:\n%s", r.stdout)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	a, _ := s.GetTask(context.Background(), "g2/a")
 	if a.Status != store.TaskPublished {
 		t.Fatalf("g2/a = %s (%s), want published", a.Status, a.Reason)
@@ -198,7 +198,7 @@ func TestRunAutoPublishRunsNoCombinedCheck(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	refs := remoteRefs(t, bare)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	for _, id := range []string{"g2/a", "g2/b"} {
 		tk, _ := s.GetTask(context.Background(), id)
 		if tk.Status != store.TaskPublished {

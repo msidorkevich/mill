@@ -41,7 +41,7 @@ func blockedDependentRepoScript(t *testing.T, script, file, body string) (root, 
 		t.Fatalf("run: %+v", r)
 	}
 	setStatus(t, root, "g2/b", store.TaskBlocked)
-	a, err := openStore(t, root).GetBranch(context.Background(), "g2/a")
+	a, err := openTestStore(t, root).GetBranch(context.Background(), "g2/a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestRetryBlockedReprepareRebasesDependentOntoMovedDependency(t *testing.T) 
 	if !strings.Contains(r.stdout, "g2/b: dependencies changed since preparation; rebased") {
 		t.Errorf("stdout lacks the rebase line:\n%s", r.stdout)
 	}
-	b, err := openStore(t, root).GetBranch(context.Background(), "g2/b")
+	b, err := openTestStore(t, root).GetBranch(context.Background(), "g2/b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestRetryBlockedReprepareRebasesDependentOntoMovedDependency(t *testing.T) 
 	if _, err := os.Stat(filepath.Join(b.Worktree, "extra.txt")); err != nil {
 		t.Errorf("g2/b's worktree lacks the dependency's new commit: %v", err)
 	}
-	if got, _ := statusOf(t, openStore(t, root), "g2/b"); got != store.TaskVerified {
+	if got, _ := statusOf(t, openTestStore(t, root), "g2/b"); got != store.TaskVerified {
 		t.Errorf("g2/b = %s, want verified", got)
 	}
 }
@@ -92,7 +92,7 @@ func TestRetryBlockedReprepareResolverFailureLeavesTaskBlocked(t *testing.T) {
 	// the resolver gives up, leaving the conflict markers.
 	script := rebaseResolveRetryScript(`{"output": {"summary": "cannot merge the two b.txt", "resolved": []}}`)
 	root, _ := blockedDependentRepoScript(t, script, "b.txt", "from a\n")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, err := s.GetBranch(context.Background(), "g2/b")
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestRetryBlockedReprepareResolvesConflictBeforeRunning(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("retry run: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	b, err := s.GetBranch(context.Background(), "g2/b")
 	if err != nil {
 		t.Fatal(err)

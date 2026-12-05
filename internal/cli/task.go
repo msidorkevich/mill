@@ -75,7 +75,7 @@ func openProject(ctx context.Context, env Env) (project.Paths, config.Config, *s
 	if err != nil {
 		return paths, cfg, nil, err
 	}
-	s, err := store.Open(ctx, paths.DB, store.Options{Log: env.Stderr})
+	s, err := openStore(ctx, env, paths, cfg)
 	if err != nil {
 		return paths, cfg, nil, err
 	}

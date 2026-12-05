@@ -55,7 +55,7 @@ func TestDroppingReplacedTaskAndSyncingLandsGoal(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t) // g1: a and b, and c depending on both, all verified
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 
 	for _, args := range [][]string{
 		{"review", "approve", "g1/a", "g1/b"},

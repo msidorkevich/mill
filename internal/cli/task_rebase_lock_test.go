@@ -44,7 +44,7 @@ func TestTaskRebaseWaitsForHeldWorktreeAndFailsWhenContextEnds(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, err := s.GetBranch(ctx, "solo")
 	if err != nil {
 		t.Fatal(err)

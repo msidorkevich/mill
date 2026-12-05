@@ -126,10 +126,10 @@ func TestApproveGoalHoldsBackClashingSiblings(t *testing.T) {
 			t.Errorf("output reports g1/%s published:\n%s", id, r.stdout)
 		}
 	}
-	if _, ok, err := openStore(t, root).LatestEvent(context.Background(), "combined-checked"); err != nil || !ok {
+	if _, ok, err := openTestStore(t, root).LatestEvent(context.Background(), "combined-checked"); err != nil || !ok {
 		t.Errorf("no combined-checked event recorded (err %v)", err)
 	}
-	if claims, err := openStore(t, root).ClaimedTasks(context.Background()); err != nil || len(claims) != 0 {
+	if claims, err := openTestStore(t, root).ClaimedTasks(context.Background()); err != nil || len(claims) != 0 {
 		t.Errorf("claims left after approve: %v (err %v)", claims, err)
 	}
 }
@@ -152,7 +152,7 @@ func TestApproveGoalNoCombinedPublishesAll(t *testing.T) {
 			t.Errorf("review/g1/%s not on the remote: %v", id, refs)
 		}
 	}
-	if _, ok, err := openStore(t, root).LatestEvent(context.Background(), "combined-checked"); err != nil || ok {
+	if _, ok, err := openTestStore(t, root).LatestEvent(context.Background(), "combined-checked"); err != nil || ok {
 		t.Errorf("combined-checked event recorded with --no-combined (ok %v, err %v)", ok, err)
 	}
 }

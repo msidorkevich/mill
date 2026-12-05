@@ -74,7 +74,7 @@ func TestKeepPublishesQueuedChildAfterParentLands(t *testing.T) {
 	t.Parallel()
 	root, bare := queueChild(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 
 	// The child is queued; approving the parent publishes it. (`review approve --goal g2`
 	// would publish the child on the published parent in the same run, so the parent is
@@ -166,7 +166,7 @@ func TestKeepListsQueuedTaskWaitingForUnpublishedParent(t *testing.T) {
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g2/b"]; ok {
 		t.Error("waiting child was pushed")
 	}
-	tk, err := openStore(t, root).GetTask(context.Background(), "g2/b")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "g2/b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestKeepBlocksQueuedTaskWhosePublishIsRefused(t *testing.T) {
 		t.Fatalf("approve parent: %+v", r)
 	}
 	// The child's gate must be re-run at publish, and now it fails.
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, err := s.GetBranch(ctx, "g2/b")
 	if err != nil {
 		t.Fatal(err)
@@ -221,14 +221,14 @@ func TestReviewChangesRemovesTaskFromQueue(t *testing.T) {
 	if r := run(t, root, nil, "review", "changes", "g2/b", "-m", "rename the file"); r.code != ExitOK {
 		t.Fatalf("review changes: %+v", r)
 	}
-	tk, err := openStore(t, root).GetTask(ctx, "g2/b")
+	tk, err := openTestStore(t, root).GetTask(ctx, "g2/b")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if tk.Approved {
 		t.Error("g2/b still approved after review changes")
 	}
-	if ev := lastEvent(t, openStore(t, root), "g2/b", "task-approval-cleared"); !strings.Contains(ev["reason"].(string), "changes requested") {
+	if ev := lastEvent(t, openTestStore(t, root), "g2/b", "task-approval-cleared"); !strings.Contains(ev["reason"].(string), "changes requested") {
 		t.Errorf("task-approval-cleared = %v", ev)
 	}
 
@@ -325,7 +325,7 @@ func TestSyncPublishesQueuedChildInTheSyncThatLandsItsParent(t *testing.T) {
 		t.Errorf("waiting = %+v, blocked = %+v", q.Waiting, doc.Blocked)
 	}
 
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	child, err := s.GetBranch(ctx, "g2/b")
 	if err != nil {
 		t.Fatal(err)

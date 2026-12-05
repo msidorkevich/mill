@@ -19,7 +19,7 @@ func TestPlanDiscardDeletesDraftGoal(t *testing.T) {
 	if r.code != ExitOK || strings.TrimSpace(r.stdout) != "discarded draft goal g1" {
 		t.Fatalf("discard: %+v", r)
 	}
-	if _, err := openStore(t, root).GetGoal(context.Background(), "g1"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := openTestStore(t, root).GetGoal(context.Background(), "g1"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("goal g1 after discard: err = %v, want not found", err)
 	}
 	if l := run(t, root, nil, "goal", "list"); !strings.Contains(l.stdout, "no goals") {
@@ -51,7 +51,7 @@ func TestPlanDiscardRefusesApprovedGoal(t *testing.T) {
 	if strings.Contains(r.stdout, "discarded") {
 		t.Errorf("stdout claims a discard:\n%s", r.stdout)
 	}
-	g, err := openStore(t, root).GetGoal(context.Background(), "g1")
+	g, err := openTestStore(t, root).GetGoal(context.Background(), "g1")
 	if err != nil || g.Status != store.GoalApproved {
 		t.Errorf("goal g1 after refused discard: %+v, %v", g, err)
 	}
@@ -71,7 +71,7 @@ func TestGoalListCountsDroppedTaskAsFinished(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		setStatus(t, root, fmt.Sprintf("g1/t%d", i), store.TaskLanded)
 	}
-	if err := openStore(t, root).DropTask(context.Background(), "g1/t11", "not needed"); err != nil {
+	if err := openTestStore(t, root).DropTask(context.Background(), "g1/t11", "not needed"); err != nil {
 		t.Fatal(err)
 	}
 	if h := run(t, root, nil, "goal", "list"); h.code != ExitOK || !strings.Contains(h.stdout, "11/11") {

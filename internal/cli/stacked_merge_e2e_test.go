@@ -87,7 +87,7 @@ func TestStackedMergeRecoversThroughSyncRebaseAndPublish(t *testing.T) {
 	smeRun(t, root, "plan", "--file", writePlan(t, smePlan))
 	smeRun(t, root, "plan", "approve", "g2")
 	r := runEnv(t, root, Env{SchedulerPoll: time.Millisecond, TaskRunPoll: time.Millisecond}, "run", "g2")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	for id, want := range map[string]string{"g2/p": store.TaskVerified, "g2/c1": store.TaskVerified,
 		"g2/c2": store.TaskVerified, "g2/d": store.TaskBlocked} {
 		if got := smeTask(t, s, id).Status; got != want {

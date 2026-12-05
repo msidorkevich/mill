@@ -28,7 +28,7 @@ func ciDisplaySetup(t *testing.T) (string, map[string]string) {
 	if r := run(t, root, nil, "review", "approve", "g1/a", "g1/b"); r.code != ExitOK {
 		t.Fatalf("approve: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	shas := map[string]string{}
 	for _, id := range []string{"g1/a", "g1/b"} {
 		br, err := s.GetBranch(context.Background(), id)
@@ -50,7 +50,7 @@ func ciDisplaySeed(t *testing.T, root, taskID, sha, state, url string, checks ..
 		checks = []hook.StatusCheck{}
 	}
 	data := map[string]any{"sha": sha, "state": state, "url": url, "checks": checks}
-	if _, err := openStore(t, root).AppendEvent(context.Background(), cistatus.Event, "", taskID, data); err != nil {
+	if _, err := openTestStore(t, root).AppendEvent(context.Background(), cistatus.Event, "", taskID, data); err != nil {
 		t.Fatal(err)
 	}
 }

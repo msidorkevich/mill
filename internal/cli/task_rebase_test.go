@@ -71,7 +71,7 @@ func TestTaskRebaseMovesOwnCommitsOntoMovedBase(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "solo")
 	tip := commitOnMain(t, root, "m.txt", "m\n")
 
@@ -119,7 +119,7 @@ func TestTaskRebaseConflictLeavesBranchUnchanged(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"clash.txt": "task\n"}`)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "solo")
 	commitOnMain(t, root, "clash.txt", "main\n")
 
@@ -144,7 +144,7 @@ func TestTaskRebaseRefusals(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "solo")
 	commitOnMain(t, root, "m.txt", "m\n")
 
@@ -185,7 +185,7 @@ func TestTaskRebaseGoalTaskOntoDependencyHead(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	b, _ := s.GetBranch(ctx, "g2/b")
 	a, _ := s.GetBranch(ctx, "g2/a")
 	if b.StartSHA != a.HeadSHA {
@@ -220,7 +220,7 @@ func TestTaskRebaseRestacksFanInTaskOntoMovedDependencies(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	a, _ := s.GetBranch(ctx, "g1/a")
 	b, _ := s.GetBranch(ctx, "g1/b")
 	before, _ := s.GetBranch(ctx, "g1/c")
@@ -273,7 +273,7 @@ func TestTaskRebaseFanInConflictLeavesBranchUnchanged(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	b, _ := s.GetBranch(ctx, "g1/b")
 	before, _ := s.GetBranch(ctx, "g1/c")
 	// b's new commit writes c.txt differently, so replaying c's own commit conflicts.
@@ -329,7 +329,7 @@ func TestTaskRebaseRefusesTaskWithRunningAttempt(t *testing.T) {
 	if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
 		t.Fatalf("run: %+v", r)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	setStatus(t, root, "g1/a", store.TaskBlocked)
 	commitOnMain(t, root, "m.txt", "m\n")
 	_, n := runningAttempt(t, s, "g1/a")
@@ -397,7 +397,7 @@ func TestTaskRebaseReplaysNetChangeOfAttemptsThatRevertEachOther(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	addRevertingAttempts(t, s, "solo", "clash.txt")
 	tip := commitOnMain(t, root, "clash.txt", "main\n")
 
@@ -427,7 +427,7 @@ func TestTaskRebaseFanInReplaysNetChangeOfAttemptsThatRevertEachOther(t *testing
 		t.Fatalf("run: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	a, _ := s.GetBranch(ctx, "g1/a")
 	b, _ := s.GetBranch(ctx, "g1/b")
 	addRevertingAttempts(t, s, "g1/c", "extra.txt")
@@ -460,7 +460,7 @@ func TestTaskRebaseRestoresStatusOfRestackBlockedTask(t *testing.T) {
 	t.Parallel()
 	root, _ := chainPublished(t, false)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	// a moves with its own b.txt, so restacking b onto it conflicts.
 	commitInWorktree(t, s, "g2/a", "b.txt", "a's b\n")
 	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "conflicts in b.txt") {

@@ -30,7 +30,7 @@ const wavesTPlan = `{
 func wavesTPublish(t *testing.T, root, id, onto, prURL string) {
 	t.Helper()
 	setStatus(t, root, id, store.TaskPublished)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ctx := context.Background()
 	if err := s.SaveBranch(ctx, store.Branch{TaskID: id, Name: "mill/" + id, Base: "main", PublishedRef: "review/" + id, PublishedSHA: "abc"}); err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func wavesTRepo(t *testing.T) string {
 	wavesTPublish(t, root, "g2/c", "review/g2/b", "")
 	wavesTPublish(t, root, "g2/d", "main", "https://example.test/pr/4")
 	setStatus(t, root, "g2/e", store.TaskVerified)
-	if err := openStore(t, root).ApproveTask(context.Background(), "g2/e", 1); err != nil {
+	if err := openTestStore(t, root).ApproveTask(context.Background(), "g2/e", 1); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -123,7 +123,7 @@ func TestReviewWavesQueuedLineSaysLandsForOneTask(t *testing.T) {
 	setStatus(t, root, "g2/d", store.TaskLanded)
 	wavesTPublish(t, root, "g2/a", "main", "https://example.test/pr/1")
 	setStatus(t, root, "g2/e", store.TaskVerified)
-	if err := openStore(t, root).ApproveTask(context.Background(), "g2/e", 1); err != nil {
+	if err := openTestStore(t, root).ApproveTask(context.Background(), "g2/e", 1); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, root, nil, "review", "waves")

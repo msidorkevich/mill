@@ -31,7 +31,7 @@ func TestReviewListShowsVerifiedAndPublishedTasks(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, _ := s.GetBranch(ctx, "g1/a")
 	br.PublishedRef = "refs/mill/review/g1/a"
 	if err := s.SaveBranch(ctx, br); err != nil {
@@ -124,7 +124,7 @@ func TestReviewShowIncludesGateEventsOfLastAttempt(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if _, err := s.AppendEvent(ctx, "gate-flaky", "", "g1/a", map[string]any{"attempt": 1, "commands": []string{"flaky-cmd"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestReviewRefusesTasksNotVerifiedOrPublished(t *testing.T) {
 			t.Errorf("%v: %+v", args, r)
 		}
 	}
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskBlocked || tk.Reason != "test" {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskBlocked || tk.Reason != "test" {
 		t.Errorf("refused command changed the task: %+v", tk)
 	}
 }
@@ -164,7 +164,7 @@ func TestReviewChangesRecordsOneOperatorFindingPerParagraph(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if r := run(t, root, nil, "review", "changes", "g1/a", "-m", "Rename the file.\n\nAdd a comment\nover two lines.\n\n\n"); r.code != ExitOK ||
 		!strings.Contains(r.stdout, "mill run g1") {
 		t.Fatalf("changes: %+v", r)
@@ -227,7 +227,7 @@ func TestReviewRejectBlocksTaskAndHoldsNonLandedDescendants(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	r := run(t, root, nil, "review", "reject", "g1/a", "-m", "wrong approach")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "g1/c") || strings.Contains(r.stdout, "g1/b") {
 		t.Fatalf("reject: %+v", r)
@@ -252,7 +252,7 @@ func TestReviewRejectLeavesLandedDescendantsAlone(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "No other task depends on it") {
 		t.Fatalf("reject: %+v", r)
 	}
-	if c, _ := openStore(t, root).GetTask(context.Background(), "g1/c"); c.Status != store.TaskLanded {
+	if c, _ := openTestStore(t, root).GetTask(context.Background(), "g1/c"); c.Status != store.TaskLanded {
 		t.Errorf("landed task changed: %+v", c)
 	}
 }
@@ -261,7 +261,7 @@ func TestReviewChangesReopensDoneGoalAndRunRerunsTask(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if g, _ := s.GetGoal(ctx, "g1"); g.Status != store.GoalDone {
 		t.Fatalf("goal before = %+v", g)
 	}
@@ -288,7 +288,7 @@ func TestReviewRejectReopensDoneGoal(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	r := run(t, root, nil, "review", "reject", "g1/c", "-m", "wrong approach")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "Goal g1 was done and is reopened") {
 		t.Fatalf("reject: %+v", r)
@@ -429,7 +429,7 @@ func TestReviewCommandsRefuseTaskWithRunningAttempt(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
 	addRemote(t, root)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	_, n := runningAttempt(t, s, "g1/a")
 	otherID, _ := runningAttempt(t, s, "g1/b")
 	w := startWorker(t, s, otherID)
@@ -460,7 +460,7 @@ func TestReviewCommandsRefuseTaskWithRunningAttempt(t *testing.T) {
 func TestReviewChangesAndRejectWorkWhileUnrelatedRunHoldsLock(t *testing.T) {
 	t.Parallel()
 	root := verifiedGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	holdRunLock(t, root)
 	otherID, _ := runningAttempt(t, s, "g1/a")
 	w := startWorker(t, s, otherID)
