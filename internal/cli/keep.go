@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
+	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
@@ -90,6 +91,9 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 
 	if o.goal != "" {
 		if _, err := s.GetGoal(ctx, o.goal); err != nil {
+			if other := (*store.OtherRepoError)(nil); errors.As(err, &other) {
+				return fail(err)
+			}
 			goals, lerr := s.ListGoals(ctx)
 			if lerr != nil {
 				return fail(lerr)
