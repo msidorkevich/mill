@@ -50,11 +50,46 @@ detector and expose flaky tests; it is not part of `make check`.
 
 ```sh
 cd your-repo
-mill init      # creates .mill/ (config.toml, .gitignore, mill.db, runs/)
+mill init      # creates .mill/ (config.toml, .gitignore, runs/) and opens the shared store
 mill doctor    # checks git, repo, config, database, runner, host; --json for scripts
 ```
 
-`mill doctor` warns (`sizes`) when a legacy `[sizes]` block is ignored because `[models]` is set;
+`mill init` prints these lines:
+
+```
+Initialized mill in <repo>/.mill
+  config.toml  created|kept
+  base branch  <branch>
+  profile      go|gradle|none (...)     only when config.toml is created
+  .gitignore   <state>
+  store        <path> (schema vN)
+  runs/        ready
+```
+
+then a `Next:` line. The `store` line shows the shared store file (see `MILL_DB` below) and its
+schema version. If the current branch cannot be read, a note follows the `profile` line. `mill init`
+never creates a database inside the repository: the database is the shared store described next.
+
+**The shared store.** mill keeps one database per user, shared by every repository on the machine:
+`$XDG_DATA_HOME/mill/mill.db`, or `~/.local/share/mill/mill.db` when `XDG_DATA_HOME` is unset. Set
+`MILL_DB` to another path to use that file instead (an absolute path; a relative one is resolved
+against the repository root). Each goal records the repository it belongs to, and goal and task IDs
+are unique across the store, so `mill needs --all` and `mill tui` see every repository in it. Run
+files stay in each repository's `.mill/runs/`. The run lock is per repository; claims and gate
+slots are machine-wide, held in the shared store.
+
+**First use and the legacy store.** Earlier mill versions kept a database in each repository,
+`.mill/mill.db`. When a command opens the shared store for the first time and the repository has a
+legacy `.mill/mill.db`, mill copies the legacy file to `.mill/backups/` (as a backup of the legacy
+store), then copies it to the shared store and assigns its goals and tasks to this repository. It
+prints `Moved <legacy> to the shared store <path> (backup <copy>)` on stderr. If the shared store
+already exists and a legacy `.mill/mill.db` is still there, mill prints one notice that the legacy
+store is not in the shared store and suggests `mill import`. `mill doctor` shows the same as a
+`legacy store` warning. Nothing is merged until you run `mill import`.
+
+`mill doctor` shows the shared store in a `database` line (its path, schema version and journal
+mode; a missing store fails with `run mill init`) and a `legacy store` line (`none`, or the warning
+above). It warns (`sizes`) when a legacy `[sizes]` block is ignored because `[models]` is set;
 delete the blocks it names (see [Models](#models)).
 
 The database is migrated forward when mill opens it. Each migration is either additive (a new
@@ -62,15 +97,16 @@ table or column that older versions ignore) or not, and the database records the
 non-additive one. An older mill opens a newer database when its own schema reaches that
 migration; otherwise it refuses with `upgrade mill`.
 
-**Backups.** Backups of `.mill/mill.db` are written to `.mill/backups/`, by two commands:
+**Backups.** Backups of the shared store are written to a `backups/` directory next to it
+(`$XDG_DATA_HOME/mill/backups/`, or the directory of `MILL_DB`), by these commands:
 
 - **Before a migration**, when a command opens a database whose schema is older than this mill's,
-  mill copies the database to `.mill/backups/mill-v<old>-to-v<new>-<ts>.db` (`<ts>` is the UTC
+  mill copies the database to `backups/mill-v<old>-to-v<new>-<ts>.db` (`<ts>` is the UTC
   time, for example `20260104T120000Z`) and then migrates. It prints one line on stderr,
   `Backed up <database> to <copy> before migrating v<old> to v<new>`. A failed backup stops the
   migration: nothing is migrated, the database stays at its old version, and the command fails
   with the cause. Fix the backups directory or free disk space, then run the command again.
-- **`mill backup`** copies the database to `.mill/backups/mill-manual-<ts>.db` and prints the
+- **`mill backup`** copies the shared store to `backups/mill-manual-<ts>.db` and prints the
   copy's path on stdout.
 - **`mill import`** backs up the shared store to `backups/mill-import-<ts>.db` next to it, then
   copies the current repository's legacy `.mill/mill.db` into it. Goals keep free IDs; a taken
@@ -78,17 +114,17 @@ migration; otherwise it refuses with `upgrade mill`.
   a taken ID is still in flight, nothing is imported: land, finish or drop it first. On success
   the legacy file is renamed to `.mill/mill.db.imported`.
 
-Mill keeps the newest 5 `mill-*.db` backups in `.mill/backups`, both kinds together, by the
-timestamp in their names. Each new backup removes the older ones. Files in that directory whose
-names carry no timestamp are left alone.
+Mill keeps the newest 5 `mill-*.db` backups in the shared store's `backups/` directory, all kinds
+together, by the timestamp in their names. Each new backup removes the older ones. Files in that
+directory whose names carry no timestamp are left alone.
 
 **Restore a backup.** Stop every mill process first (`mill run`, `mill keep`, `mill watch`,
-`mill sync` and any other), so none has the database open. Then copy the backup over the database
-and remove the WAL files left beside it:
+`mill sync` and any other, in every repository), so none has the shared store open. Then copy the
+backup over the store and remove the WAL files left beside it. With the default location:
 
 ```sh
-cp .mill/backups/<backup>.db .mill/mill.db
-rm -f .mill/mill.db-wal .mill/mill.db-shm
+cp ~/.local/share/mill/backups/<backup>.db ~/.local/share/mill/mill.db
+rm -f ~/.local/share/mill/mill.db-wal ~/.local/share/mill/mill.db-shm
 ```
 
 A backup holds the database as it was when it was taken, so tasks and events recorded after that
@@ -393,14 +429,14 @@ mill review reject g1/a -m "why"     # block the task; its non-landed descendant
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
 mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
 mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
-mill needs [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked or failed tasks, merges); read-only (--json: mill/needs@1)
+mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked or failed tasks, merges); read-only (--all: every repository in the shared store; --json: mill/needs@1)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
 mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks and CI fixes (--json)
-mill backup                     # copy .mill/mill.db to .mill/backups/mill-manual-<ts>.db and print its path (keeps the newest 5)
-mill import                     # back up the shared store, merge this repository's legacy .mill/mill.db into it, print each goal's ID (g3 -> g64), rename the legacy file to .mill/mill.db.imported
+mill backup                     # copy the shared store to backups/mill-manual-<ts>.db next to it and print its path (keeps the newest 5)
+mill import                     # back up the shared store, merge this repository's legacy .mill/mill.db into it, print each goal's ID (g3 -> g64), rename the legacy file to .mill/mill.db.imported (see below)
 ```
 
 A command that has to migrate the database first backs it up; see **Backups** under Use for the
@@ -741,8 +777,10 @@ instead, and the gate's note says so (for example
 and reports both errors. On the exec host there is no fallback: the command fails after the retry.
 A failed start never ran the command.
 
-**Gate slots.** `max_parallel_gates` in `.mill/config.toml` (default `1`, at least `1`) sets how
-many gates run at the same time across all mill processes. It is separate from `max_parallel`:
+**Gate slots.** `max_parallel_gates` in `.mill/config.toml` (default `1`, at least `1`) sets the
+size of a machine-wide pool of gate slots: at most that many gates run at the same time across all
+mill processes on the machine, in every repository, because the slots are held in the shared store.
+It is separate from `max_parallel`:
 agents still run in parallel (up to `max_parallel`), while their gates take turns in the gate
 slots. A task being run (`mill run`, `mill task run`) that is waiting for a slot is shown as
 `waiting for gate` by `mill watch`. The same slots bound the gates that `mill keep` and
@@ -2050,7 +2088,9 @@ mill tui
 ```
 
 `mill tui` is a terminal UI for the whole workflow: one dashboard that you can watch without
-switching screens. Run it in the repository. Starting the dashboard with `mill` and no arguments
+switching screens. It lists the goals of every repository in the shared store. Start it in a
+repository: that repository is used for items with no recorded repository, and each action runs in
+the repository of the goal or task it acts on. Starting the dashboard with `mill` and no arguments
 is **not wired yet**: bare `mill` prints the usage text and exits with code 2, so use `mill tui`.
 It has three panes:
 
@@ -2110,8 +2150,11 @@ takes the locks it needs, as it does on the command line.
 ### Needs you: `mill needs`
 
 ```
-mill needs [--goal g1] [--json]
+mill needs [--all] [--goal g1] [--json]
 ```
+
+`--all` lists the items of every repository in the shared store, not only the current one. It
+reads the store only, like the rest of `mill needs`.
 
 `mill needs` lists what waits for you, one line per item, in the form
 `<goal> <task> — <what>  ->  <command>`: the goal, the task (the goal id for a goal-level item), a
