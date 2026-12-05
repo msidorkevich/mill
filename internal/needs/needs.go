@@ -1,0 +1,239 @@
+// Package needs lists the items that wait for an operator decision ("Needs you"): draft plans
+// to approve, verified tasks to approve, sent-back, blocked or failed tasks to retry or drop,
+// and published tasks to merge in stack order. It only reads the store.
+package needs
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waves"
+)
+
+// Item kinds, in the order Compute lists them within a goal.
+const (
+	KindApprovePlan = "approve-plan"
+	KindDecide      = "decide"
+	KindApproveTask = "approve-task"
+	KindMerge       = "merge"
+)
+
+var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindApproveTask: 2, KindMerge: 3}
+
+// sentBackReason is the reason `mill review changes` leaves on a task it sends back.
+const sentBackReason = "changes requested"
+
+// Block reasons of informational states: a run paused at a usage limit, and a task held
+// because a dependency was rejected (the decision is on that dependency).
+const (
+	rateLimitedPrefix = "rate limited:"
+	onHoldPrefix      = "on hold:"
+)
+
+// CINone is the CI state of a merge item without a recorded status.
+const CINone = "unknown"
+
+// Item is one thing that waits for the operator.
+type Item struct {
+	Kind    string `json:"kind"`
+	GoalID  string `json:"goal_id"`
+	TaskID  string `json:"task_id,omitempty"` // empty for goal-level items
+	What    string `json:"what"`              // one line: what to do
+	Reason  string `json:"reason,omitempty"`  // why, for sent-back, blocked and failed tasks
+	Command string `json:"command"`           // the CLI command that does it
+	Key     string `json:"key"`               // the TUI key that does it
+	PRURL   string `json:"pr_url,omitempty"`
+	CI      string `json:"ci,omitempty"`
+	Round   int    `json:"round,omitempty"`
+}
+
+// Compute lists the items that wait for an operator decision: goals newest first, then by
+// kind (approve-plan, decide, approve-task, merge), then by round and task id. base is the
+// branch a PR without a recorded target and without an open parent targets. Informational
+// states (running, queued behind a dependency, paused at a usage limit, approved and
+// queued, landed, dropped) are not listed. Compute only reads the store.
+func Compute(ctx context.Context, s *store.Store, base string) ([]Item, error) {
+	goals, err := s.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list goals: %w", err)
+	}
+	doc, err := waves.Compute(ctx, s, base, "")
+	if err != nil {
+		return nil, fmt.Errorf("compute the merge rounds: %w", err)
+	}
+	merges := map[string][]Item{}
+	labels := map[string]string{}
+	for _, r := range doc.Rounds {
+		for _, t := range r.Tasks {
+			labels[t.TaskID] = prLabel(t.TaskID, t.PRURL)
+		}
+	}
+	for _, r := range doc.Rounds {
+		for _, t := range r.Tasks {
+			it, err := mergeItem(ctx, s, r.Round, t, labels)
+			if err != nil {
+				return nil, err
+			}
+			merges[t.GoalID] = append(merges[t.GoalID], it)
+		}
+	}
+
+	var out []Item
+	for i := len(goals) - 1; i >= 0; i-- {
+		g := goals[i]
+		var items []Item
+		if g.Status == store.GoalDraft {
+			ok, err := hasPlan(g)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				items = append(items, Item{Kind: KindApprovePlan, GoalID: g.ID,
+					What:    fmt.Sprintf("approve the plan of %s %q", g.ID, g.Title),
+					Command: "mill plan approve " + g.ID, Key: "A"})
+			}
+		}
+		tasks, err := s.GoalTasks(ctx, g.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the tasks of %s: %w", g.ID, err)
+		}
+		for _, t := range tasks {
+			it, ok, err := taskItem(ctx, s, g.ID, t)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				items = append(items, it)
+			}
+		}
+		items = append(items, merges[g.ID]...)
+		slices.SortStableFunc(items, func(a, b Item) int {
+			return cmp.Or(cmp.Compare(kindOrder[a.Kind], kindOrder[b.Kind]),
+				cmp.Compare(a.Round, b.Round), cmp.Compare(a.TaskID, b.TaskID))
+		})
+		out = append(out, items...)
+	}
+	return out, nil
+}
+
+// hasPlan reports whether a draft goal has a plan with tasks to approve; a goal still being
+// planned has none.
+func hasPlan(g store.Goal) (bool, error) {
+	if len(g.Plan) == 0 {
+		return false, nil
+	}
+	var p struct {
+		Tasks []json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal(g.Plan, &p); err != nil {
+		return false, fmt.Errorf("goal %s has a corrupt plan: %w; run `mill plan show %s`", g.ID, err, g.ID)
+	}
+	return len(p.Tasks) > 0, nil
+}
+
+// taskItem is the approve-task or decide item of t; ok is false when t needs nothing.
+func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task) (Item, bool, error) {
+	switch t.Status {
+	case store.TaskVerified:
+		if t.Approved {
+			return Item{}, false, nil // approved and queued to publish
+		}
+		return Item{Kind: KindApproveTask, GoalID: goalID, TaskID: t.ID,
+			What:    fmt.Sprintf("review %s %q and approve it for publishing", t.ID, t.Title),
+			Command: "mill review approve " + t.ID, Key: "a"}, true, nil
+	case store.TaskPending:
+		if t.Reason != sentBackReason {
+			return Item{}, false, nil // ready or queued behind a dependency
+		}
+		reason, err := statusReason(ctx, s, t)
+		if err != nil {
+			return Item{}, false, err
+		}
+		return Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason,
+			What:    fmt.Sprintf("%s was sent back: run it again with the findings or drop it", t.ID),
+			Command: "mill run " + goalID, Key: "r"}, true, nil
+	case store.TaskBlocked, store.TaskFailed:
+		if strings.HasPrefix(t.Reason, rateLimitedPrefix) || strings.HasPrefix(t.Reason, onHoldPrefix) {
+			return Item{}, false, nil
+		}
+		reason, err := statusReason(ctx, s, t)
+		if err != nil {
+			return Item{}, false, err
+		}
+		return Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason,
+			What:    fmt.Sprintf("%s is %s: fix the cause and retry it, or drop it", t.ID, t.Status),
+			Command: "mill run " + goalID + " --retry-blocked", Key: "r"}, true, nil
+	}
+	return Item{}, false, nil
+}
+
+// statusReason is the reason of t's latest task-status event for its current status, else
+// the reason stored on the task.
+func statusReason(ctx context.Context, s *store.Store, t store.Task) (string, error) {
+	evs, err := s.TaskEvents(ctx, t.ID)
+	if err != nil {
+		return "", fmt.Errorf("read the events of %s: %w", t.ID, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != "task-status" {
+			continue
+		}
+		var d struct {
+			Status string `json:"status"`
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return "", fmt.Errorf("corrupt task-status event %d of %s: %w; check the mill database", evs[i].Seq, t.ID, err)
+		}
+		if d.Status == t.Status && d.Reason != "" {
+			return d.Reason, nil
+		}
+		break
+	}
+	return t.Reason, nil
+}
+
+// mergeItem is the merge item of an open review branch in merge round round.
+func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, labels map[string]string) (Item, error) {
+	ci := CINone
+	rec, found, err := cistatus.Latest(ctx, s, t.TaskID)
+	if err != nil {
+		return Item{}, err
+	}
+	if found && rec.State != "" {
+		ci = rec.State
+	}
+	what := "merge " + labels[t.TaskID] + " first"
+	var after []string
+	for _, p := range t.WaitFor {
+		if l, ok := labels[p]; ok {
+			after = append(after, l)
+		}
+	}
+	if round > 1 && len(after) > 0 {
+		what = "merge " + labels[t.TaskID] + " after " + strings.Join(after, ", ")
+	}
+	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
+		Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round}, nil
+}
+
+var prNumberRe = regexp.MustCompile(`/(?:pull|pulls|merge_requests|pullrequests|pr)/(\d+)`)
+
+// prLabel names a PR in merge advice: "#514" when the URL carries a number, else the URL,
+// else the task id.
+func prLabel(taskID, url string) string {
+	if m := prNumberRe.FindStringSubmatch(url); m != nil {
+		return "#" + m[1]
+	}
+	if url != "" {
+		return url
+	}
+	return taskID
+}
