@@ -15,7 +15,7 @@ const sentBackReason = "changes requested"
 // actionVerbs names the dashboard's action keys in refusals and the help.
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
-	"A": "approve plan", "m": "sync",
+	"A": "approve plan", "m": "sync", "R": "run",
 }
 
 // selection is what the focused pane points at.
@@ -103,6 +103,15 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 	if key == "m" {
 		return true, "", ""
 	}
+	if key == "R" {
+		if sel.item != nil && sel.item.Kind != needs.KindRunGoal {
+			return false, sel.item.GoalID, "the selected item is not a goal to run; select a \"run the goal\" item or the goal in Goals"
+		}
+		if !sel.goalOK {
+			return false, "", "no goal selected"
+		}
+		return true, sel.goal.ID, ""
+	}
 	if sel.task == "" {
 		switch {
 		case sel.item != nil && sel.item.Kind == needs.KindApprovePlan:
@@ -185,6 +194,8 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 	switch key {
 	case "A":
 		return m.cmds.start("plan", "approve", sel.goal.ID), true
+	case "R":
+		return m.cmds.start("run", sel.goal.ID), true
 	case "m":
 		return m.cmds.start("sync"), true
 	case "o":
