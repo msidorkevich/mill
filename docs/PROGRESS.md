@@ -2346,3 +2346,15 @@ data in `internal/graph`, rendered separately, so the dashboard can reuse it; `-
 the JSON documents are unchanged. On `g55`, whose lane graph had a dozen crossing lanes, the tree
 is six readable lines.
 
+## M7 part 2, operator dashboard: in progress (goal `g59`)
+
+Part 1 (the three panes, `g59/dashboard-panes`, and the action keys with refusals,
+`g59/dashboard-actions`) is on this branch. Part 2 adds `mill needs` (`g59/needs-command`, the
+Needs you items as `mill/needs@1`) and the README for the dashboard and `mill needs`.
+
+- [x] Needs you: `internal/needs` items (approve-plan, approve-task, decide, merge) and
+      `mill needs [--goal] [--json]` (`mill/needs@1`), read-only
+- [x] README: `mill tui` (panes, layout, navigation, action keys, refusals, refresh and locks)
+      and `mill needs`, replacing the four-tab TUI description
+- [ ] Bare `mill` opens the dashboard (not wired: `mill` with no arguments prints usage)
+- [ ] Merge items show key `m`, which the dashboard does not handle (run `mill sync`)
