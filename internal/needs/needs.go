@@ -1,6 +1,9 @@
 // Package needs lists the items that wait for an operator decision ("Needs you"): draft plans
-// to approve, verified tasks to approve, sent-back, blocked or failed tasks to retry or drop,
-// and published tasks to merge in stack order. It only reads the store.
+// to approve, sent-back, blocked or failed tasks to retry or drop, approved goals with pending
+// work and no live `mill run` to start, verified tasks to approve (only with manual
+// publishing; with auto-publish a verified task is queued or being published), and published
+// PRs to review and merge in stack order. It only reads the store; the caller reports which
+// goals a live `mill run` works on.
 package needs
 
 import (
@@ -21,11 +24,12 @@ import (
 const (
 	KindApprovePlan = "approve-plan"
 	KindDecide      = "decide"
+	KindRunGoal     = "run-goal"
 	KindApproveTask = "approve-task"
 	KindMerge       = "merge"
 )
 
-var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindApproveTask: 2, KindMerge: 3}
+var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindRunGoal: 2, KindApproveTask: 3, KindMerge: 4}
 
 // sentBackReason is the reason `mill review changes` leaves on a task it sends back.
 const sentBackReason = "changes requested"
@@ -55,17 +59,27 @@ type Item struct {
 	Round   int    `json:"round,omitempty"`
 }
 
+// Options configures Compute.
+type Options struct {
+	// Base is the branch a PR without a recorded target and without an open parent targets.
+	Base string
+	// AutoPublish is true when verified tasks are published without an approval; then no
+	// approve-task items are listed.
+	AutoPublish bool
+	// RunGoals reports whether a live `mill run` works on the goal; nil means none does.
+	RunGoals func(goalID string) bool
+}
+
 // Compute lists the items that wait for an operator decision: goals newest first, then by
-// kind (approve-plan, decide, approve-task, merge), then by round and task id. base is the
-// branch a PR without a recorded target and without an open parent targets. Informational
-// states (running, queued behind a dependency, paused at a usage limit, approved and
-// queued, landed, dropped) are not listed. Compute only reads the store.
-func Compute(ctx context.Context, s *store.Store, base string) ([]Item, error) {
+// kind (approve-plan, decide, run-goal, approve-task, merge), then by round and task id.
+// Informational states (running, queued behind a dependency, paused at a usage limit,
+// approved and queued, landed, dropped) are not listed. Compute only reads the store.
+func Compute(ctx context.Context, s *store.Store, opts Options) ([]Item, error) {
 	goals, err := s.ListGoals(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list goals: %w", err)
 	}
-	doc, err := waves.Compute(ctx, s, base, "")
+	doc, err := waves.Compute(ctx, s, opts.Base, "")
 	if err != nil {
 		return nil, fmt.Errorf("compute the merge rounds: %w", err)
 	}
@@ -106,15 +120,23 @@ func Compute(ctx context.Context, s *store.Store, base string) ([]Item, error) {
 			return nil, fmt.Errorf("list the tasks of %s: %w", g.ID, err)
 		}
 		titles := map[string]string{}
+		pending := false
 		for _, t := range tasks {
 			titles[t.ID] = t.Title
-			it, ok, err := taskItem(ctx, s, g.ID, t)
+			if t.Status == store.TaskPending && t.Reason != sentBackReason {
+				pending = true
+			}
+			it, ok, err := taskItem(ctx, s, g.ID, t, opts.AutoPublish)
 			if err != nil {
 				return nil, err
 			}
 			if ok {
 				items = append(items, it)
 			}
+		}
+		if pending && runnable(g.Status) && (opts.RunGoals == nil || !opts.RunGoals(g.ID)) {
+			items = append(items, Item{Kind: KindRunGoal, GoalID: g.ID, Title: g.Title,
+				What: "run the goal", Command: "mill run " + g.ID, Key: "R"})
 		}
 		for _, it := range merges[g.ID] {
 			it.Title = titles[it.TaskID]
@@ -127,6 +149,12 @@ func Compute(ctx context.Context, s *store.Store, base string) ([]Item, error) {
 		out = append(out, items...)
 	}
 	return out, nil
+}
+
+// runnable reports whether a goal in status st is approved for running: not a draft, not done
+// and not landed.
+func runnable(st string) bool {
+	return st != store.GoalDraft && st != store.GoalDone && st != store.GoalLanded
 }
 
 // hasPlan reports whether a draft goal has a plan with tasks to approve; a goal still being
@@ -144,11 +172,12 @@ func hasPlan(g store.Goal) (bool, error) {
 	return len(p.Tasks) > 0, nil
 }
 
-// taskItem is the approve-task or decide item of t; ok is false when t needs nothing.
-func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task) (Item, bool, error) {
+// taskItem is the approve-task or decide item of t; ok is false when t needs nothing. With
+// autoPublish a verified task needs nothing: it is queued or being published.
+func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, autoPublish bool) (Item, bool, error) {
 	switch t.Status {
 	case store.TaskVerified:
-		if t.Approved {
+		if t.Approved || autoPublish {
 			return Item{}, false, nil // approved and queued to publish
 		}
 		return Item{Kind: KindApproveTask, GoalID: goalID, TaskID: t.ID, Title: t.Title,
@@ -216,7 +245,7 @@ func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, lab
 	if found && rec.State != "" {
 		ci = rec.State
 	}
-	what := "merge " + labels[t.TaskID] + " first"
+	what := "review and merge " + labels[t.TaskID] + " first"
 	var after []string
 	for _, p := range t.WaitFor {
 		if l, ok := labels[p]; ok {
@@ -224,7 +253,7 @@ func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, lab
 		}
 	}
 	if round > 1 && len(after) > 0 {
-		what = "merge " + labels[t.TaskID] + " after " + strings.Join(after, ", ")
+		what = "review and merge " + labels[t.TaskID] + " after " + strings.Join(after, ", ")
 	}
 	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
 		Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round}, nil
@@ -232,11 +261,11 @@ func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, lab
 
 var prNumberRe = regexp.MustCompile(`/(?:pull|pulls|merge_requests|pullrequests|pr)/(\d+)`)
 
-// prLabel names a PR in merge advice: "#514" when the URL carries a number, else the URL,
+// prLabel names a PR in merge advice: "PR #514" when the URL carries a number, else the URL,
 // else the task id.
 func prLabel(taskID, url string) string {
 	if m := prNumberRe.FindStringSubmatch(url); m != nil {
-		return "#" + m[1]
+		return "PR #" + m[1]
 	}
 	if url != "" {
 		return url

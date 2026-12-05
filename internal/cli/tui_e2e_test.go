@@ -15,6 +15,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
@@ -136,14 +137,25 @@ func newTUIDriver(t *testing.T, env Env) *tuiDriver {
 	}
 	d := &tuiDriver{t: t, msgs: make(chan tea.Msg, 64), done: make(chan struct{})}
 	s := openStore(t, root)
+	paths := project.PathsAt(root)
+	cfg, err := config.Load(paths.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := newInProcRunner(t, env)
 	t.Cleanup(func() { close(d.done) })
 	d.m = tui.New(tui.Options{
 		Store: s, Paths: project.PathsAt(root), Runner: r,
 		Getenv: env.getenv, LookPath: env.lookPath,
 		PollInterval: 10 * time.Millisecond,
-		// As runTUI wires it, against the test repo's base branch.
-		Needs: func(ctx context.Context) ([]needs.Item, error) { return needs.Compute(ctx, s, "main") },
+		// As runTUI wires it: the project's config, the run lock probed on every refresh.
+		Needs: func(ctx context.Context) ([]needs.Item, error) {
+			nopts, err := needsOptions(paths, cfg)
+			if err != nil {
+				return nil, err
+			}
+			return needs.Compute(ctx, s, nopts)
+		},
 	})
 	// Tall enough that the output panel (a quarter of the height) keeps every line.
 	d.send(tea.WindowSizeMsg{Width: 400, Height: 800})
@@ -330,6 +342,7 @@ func goalResults(t *testing.T, root string) map[string]string {
 func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	t.Parallel()
 	root := tuiRepo(t, "exec")
+	dashE2EManualPublish(t, root) // the verified tasks wait for an approval in Needs you
 	d := newTUIDriver(t, Env{Dir: root, Getenv: fakeGetenv(nil)})
 	ctx := context.Background()
 

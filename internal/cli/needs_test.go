@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -19,16 +21,20 @@ const needsDraftPlan = `{
   ]
 }`
 
-// needsRepo is goalRepo (the fan-in plan approved as g1) with a draft g2, g1/a verified and g1/b
-// published with PR #7 onto the base. Needing you: approve g2's plan, approve g1/a, merge #7.
+// needsPR is the PR URL of g1/b in needsRepo.
+const needsPR = "https://github.com/o/r/pull/514"
+
+// needsRepo is goalRepo (the fan-in plan approved as g1, publishing manually) with a draft g2,
+// g1/a verified, g1/b published with PR #514 onto the base and g1/c pending. Needing you:
+// approve g2's plan, run g1, approve g1/a, review and merge PR #514.
 func needsRepo(t *testing.T) string {
 	t.Helper()
-	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
+	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `publish = "manual"`)
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, needsDraftPlan)); r.code != ExitOK {
 		t.Fatalf("plan g2: %+v", r)
 	}
 	setStatus(t, root, "g1/a", store.TaskVerified)
-	wavesTPublish(t, root, "g1/b", "main", "https://example.test/pr/7")
+	wavesTPublish(t, root, "g1/b", "main", needsPR)
 	return root
 }
 
@@ -48,8 +54,10 @@ func TestNeedsTextListsEachItemOnItsLine(t *testing.T) {
 	lines := strings.Split(strings.TrimRight(r.stdout, "\n"), "\n")
 	want := [][]string{
 		{"g2", "g2 — approve the plan", "mill plan approve g2"},
+		{"g1", "g1 — run the goal", "mill run g1"},
 		{"g1", "g1/a — approve for publishing", "mill review approve g1/a"},
-		{"g1", "g1/b — merge #7 first", "mill sync"},
+		{"g1", "g1/b — review and merge PR #514 first", "mill sync"},
+		{needsPR},
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(want), r.stdout)
@@ -83,10 +91,12 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 	want := []needs.Item{
 		{Kind: needs.KindApprovePlan, GoalID: "g2", Title: "Draft", What: "approve the plan",
 			Command: "mill plan approve g2", Key: "A"},
+		{Kind: needs.KindRunGoal, GoalID: "g1", Title: "Fan in", What: "run the goal",
+			Command: "mill run g1", Key: "R"},
 		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "A", What: "approve for publishing",
 			Command: "mill review approve g1/a", Key: "a"},
-		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "merge #7 first", Command: "mill sync", Key: "m",
-			PRURL: "https://example.test/pr/7", CI: needs.CINone, Round: 1},
+		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "review and merge PR #514 first", Command: "mill sync", Key: "m",
+			PRURL: needsPR, CI: needs.CINone, Round: 1},
 	}
 	if !reflect.DeepEqual(doc.Items, want) {
 		t.Fatalf("items:\n got %+v\nwant %+v", doc.Items, want)
@@ -99,7 +109,7 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, k := range []string{"kind", "goal_id", "task_id", "title", "what", "command", "key", "pr_url", "ci", "round"} {
-		if _, ok := raw.Items[2][k]; !ok {
+		if _, ok := raw.Items[3][k]; !ok {
 			t.Errorf("merge item lacks key %q: %s", k, r.stdout)
 		}
 	}
@@ -130,8 +140,10 @@ func TestNeedsTextShowsTaskDashWhat(t *testing.T) {
 
 func TestNeedsEmptyPrintsNothingNeedsYou(t *testing.T) {
 	t.Parallel()
-	// Goal g1 is approved with nothing run: its tasks are queued, so nothing needs the operator.
+	// Goal g1 is approved and a run for all goals holds the run lock: its tasks are queued, so
+	// nothing needs the operator.
 	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
+	holdScopedRunLock(t, root, runlock.Scope{})
 	r := run(t, root, nil, "needs")
 	if r.code != ExitOK || r.stdout != "Nothing needs you.\n" {
 		t.Fatalf("needs: %+v", r)
@@ -191,5 +203,84 @@ func TestNeedsUnexpectedArgsExitUsage(t *testing.T) {
 	}
 	if !strings.Contains(r.stderr, "unexpected arguments: extra") {
 		t.Errorf("stderr = %q, want the unexpected argument", r.stderr)
+	}
+}
+
+// holdScopedRunLock takes the run lock of root with scope sc until the test ends, as a live
+// `mill run` would.
+func holdScopedRunLock(t *testing.T, root string, sc runlock.Scope) {
+	t.Helper()
+	lock, err := runlock.AcquireScoped(project.PathsAt(root).RunLock, sc)
+	if err != nil {
+		t.Fatalf("take the run lock: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := lock.Release(); err != nil {
+			t.Errorf("release the run lock: %v", err)
+		}
+	})
+}
+
+// needsKinds runs mill needs --json in root and returns the kinds of goal goalID's items.
+func needsKinds(t *testing.T, root, goalID string) []string {
+	t.Helper()
+	r := run(t, root, nil, "needs", "--json", "--goal", goalID)
+	if r.code != ExitOK {
+		t.Fatalf("needs --json: %+v", r)
+	}
+	var doc needsDocument
+	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON document: %v\n%s", err, r.stdout)
+	}
+	kinds := []string{}
+	for _, it := range doc.Items {
+		kinds = append(kinds, it.Kind)
+	}
+	return kinds
+}
+
+func TestNeedsRunGoalOnlyWithoutALiveRunOnTheGoal(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		scope *runlock.Scope // nil: no run lock held
+		want  []string
+	}{
+		{name: "no run lock", want: []string{needs.KindRunGoal}},
+		{name: "run lock for all goals", scope: &runlock.Scope{}, want: []string{}},
+		{name: "run lock for the goal", scope: &runlock.Scope{Goal: "g1"}, want: []string{}},
+		{name: "run lock for another goal", scope: &runlock.Scope{Goal: "g7"}, want: []string{needs.KindRunGoal}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
+			if tc.scope != nil {
+				holdScopedRunLock(t, root, *tc.scope)
+			}
+			if got := needsKinds(t, root, "g1"); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("kinds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNeedsAutoPublishListsNoApproveTaskItems(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"auto", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `publish = "`+mode+`"`)
+			for _, id := range []string{"g1/a", "g1/b", "g1/c"} {
+				setStatus(t, root, id, store.TaskVerified)
+			}
+			want := []string{}
+			if mode == "manual" {
+				want = []string{needs.KindApproveTask, needs.KindApproveTask, needs.KindApproveTask}
+			}
+			if got := needsKinds(t, root, "g1"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("publish = %s: kinds = %v, want %v", mode, got, want)
+			}
+		})
 	}
 }
