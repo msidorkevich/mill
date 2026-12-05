@@ -501,9 +501,9 @@ The tree is built from the dependencies as follows:
 - **Joins.** When all remaining dependencies of a task hang under the same task, the task is a
   join: it is drawn as a child of that task with `▶` in its connector (`├─▶`, `└─▶`), after its
   siblings, and `⇐ joins` names the dependencies it gathers.
-- **Waits for.** Any other remaining dependency that is not landed or dropped is listed after
-  `+ waits for`. The entry is shown only while that dependency is unfinished; a landed or dropped
-  dependency is never listed.
+- **Waits for.** Any other remaining dependency is listed after `+ waits for`, but only while it is
+  not yet verified, published or landed. A dependency that is verified, published, landed or dropped
+  is never listed, so a dropped task stays hidden too.
 
 The mark and status are coloured by status, and the marks are:
 
@@ -1899,6 +1899,15 @@ the failure is not a clash: mill records a `combined-flaky` event that names the
 that failed once, reports them, and does not hold the branches back. If the re-run still fails, or
 cannot decide, the failure counts as before.
 
+**Combined check: a branch merged during the check.** Before each probe after the first, mill
+fetches the remote (at most once per merge-recheck interval, a minute by default) and checks whether
+a ready branch has merged into the base meanwhile. If one has, the check stops without a verdict,
+nothing is reported as red and no branch is blocked. Its log line is
+`combined check: stopped, <ids> merged during the check; the next pass rechecks`, and the keep
+summary reads `Combined check: stopped (<ids> merged during the check; the next pass rechecks).`
+The check then releases the claims it holds on the ready branches. The next pass lands the merged
+branches (as `mill sync` does) and rechecks the branches that are still ready.
+
 **Combined check: how a failure is reported.** The branches are merged in order, and each branch
 is probed with the ready branches it stacks on (its dependencies that are also ready, directly or
 through other tasks), so a stacked branch is never judged without its ready parents. A red probe
@@ -1983,8 +1992,8 @@ It has three panes:
   cost and the task's status colour. A running task also shows its current step and how long
   it has run, as `▸ <step> <duration>`. The footer counts the tasks by status.
 - **Needs you** (right): the items across all goals that wait for you, and nothing else. Each
-  row names the goal and task, what to do, and in brackets the key that does it. The pane says
-  `nothing needs you` when it is empty. See [`mill needs`](#needs-you-mill-needs).
+  row reads `<task> — <what>` (the goal id for a goal-level item) and in brackets the key that does
+  it; the task's title is in its detail view. The pane says `nothing needs you` when it is empty. See [`mill needs`](#needs-you-mill-needs).
 
 **Dependency highlighting.** The selected task in Tasks is marked `>`. Every task it waits on,
 directly or through others, is marked `↑` (the dependency path), and every task that waits on
@@ -2033,15 +2042,21 @@ takes the locks it needs, as it does on the command line.
 mill needs [--goal g1] [--json]
 ```
 
-`mill needs` lists what waits for you, one line per item: goal, task (or `-` for a goal-level
-item), what to do, the reason when there is one, and the command that does it:
+`mill needs` lists what waits for you, one line per item, in the form
+`<goal> <task> — <what>  ->  <command>`: the goal, the task (the goal id for a goal-level item), a
+short imperative for what to do, the reason in brackets when there is one, and the command that
+does it:
 
 ```
-g3     g3/parse   review g3/parse "parse the header" and approve it for publishing  ->  mill review approve g3/parse
+g3     g3/parse — approve for publishing  ->  mill review approve g3/parse
 ```
+
+The title of the task is left out of the line; the task's detail view shows it.
 
 `--goal g1` lists only that goal's items; an unknown goal is an error. The same items show in the
-dashboard's Needs you pane, with their keys. The item kinds are:
+dashboard's Needs you pane, with their keys. A Needs you row reads `<task> — <what>` followed by the
+key in brackets, such as `g3/parse — approve for publishing [a]`; a goal-level row names the goal
+in place of the task. The title of the task is shown in its detail view. The item kinds are:
 
 | Kind | Waits for | Command | Key |
 | --- | --- | --- | --- |
@@ -2070,7 +2085,8 @@ a landed or dropped task; and a goal that is still being planned, which has no t
       "kind": "approve-task",
       "goal_id": "g3",
       "task_id": "g3/parse",
-      "what": "review g3/parse \"parse the header\" and approve it for publishing",
+      "title": "parse the header",
+      "what": "approve for publishing",
       "command": "mill review approve g3/parse",
       "key": "a"
     }
@@ -2078,8 +2094,10 @@ a landed or dropped task; and a goal that is still being planned, which has no t
 }
 ```
 
-Each item has `kind`, `goal_id`, `what`, `command` and `key`. `task_id` is omitted for goal-level
-items, `reason` when empty, and `pr_url`, `ci` and `round` appear only for merge items (`ci` is
+Each item has `kind`, `goal_id`, `what`, `command` and `key`. `what` is the short imperative without
+the task id or title. `task_id` is omitted for goal-level items, `title` (the task's title, or the
+goal's for an `approve-plan` item) and `reason` when empty, and `pr_url`, `ci` and `round` appear only
+for merge items (`ci` is
 `unknown` when no CI status is recorded). With nothing to do, `items` is an empty array and the
 text output says `Nothing needs you.`. `mill needs` only reads the store: it takes no run lock
 and claims no task.

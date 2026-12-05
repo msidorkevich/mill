@@ -198,7 +198,8 @@ Built after M6 and the consolidation milestone. The TUI becomes one screen an op
 - The task tree replaces today's lane graph (`git log --graph` style, unreadable with fan-in):
   redundant edges are dropped, each task hangs under the dependency it waits on longest, a task
   that gathers several sibling branches is drawn as a join below them, and a task's other
-  dependencies are listed only while they are unfinished ("+ waits for X").
+  dependencies are listed only while they are not yet verified, published or landed ("+ waits for
+  X"); a dropped one is never listed.
 - Colours carry status everywhere (done, running, blocked or failed, published, pending), and
   the selected task's dependency path is highlighted.
 - The same tree is used by `mill goal graph` and `mill plan show`.

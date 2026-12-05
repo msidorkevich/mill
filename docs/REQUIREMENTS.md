@@ -458,8 +458,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     a root (ties: plan order), so the critical path runs down the spine;
   - a task whose reduced dependencies are all children of one task is drawn as a join below
     those siblings (`└─▶ readme ⇐ joins a, b, c`);
-  - any other reduced dependency is listed after the task, and only while it is unfinished
-    (`+ waits for X`, red when X is blocked or failed);
+  - any other reduced dependency is listed after the task (`+ waits for X`, red when X is blocked
+    or failed), and only while it is not yet verified, published or landed: a verified, published,
+    landed or dropped dependency is never listed;
   - roots with no dependents are grouped at the bottom;
   - selecting a task highlights its dependency path and the tasks that wait on it.
   The same renderer serves `mill goal graph` and `mill plan show` (with `--color` / `NO_COLOR`
