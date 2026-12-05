@@ -42,6 +42,9 @@ type Config struct {
 	// CleanOnLand says what sync removes when a task lands: "all" (worktree, local branch
 	// and remote review branch), "local" (worktree and local branch) or "off".
 	CleanOnLand string `toml:"clean_on_land"`
+	// Publish says whether verified tasks are published as draft PRs at once ("auto") or
+	// wait for `mill review approve` ("manual").
+	Publish string `toml:"publish"`
 	// WorktreeRoot holds task worktrees, outside the repository so that workers never
 	// write inside it. "" means ~/.cache/mill/worktrees.
 	WorktreeRoot string `toml:"worktree_root"`
@@ -466,6 +469,7 @@ var (
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
 	ChildrenOnModes  = []string{"verified"}
 	CleanOnLandModes = []string{"all", "local", "off"}
+	PublishModes     = []string{"auto", "manual"}
 	RestackGateModes = []string{"local", "ci"}
 	SizeNames        = []string{"S", "M", "L"}
 	Complexities     = []string{"low", "medium", "high"}
@@ -484,6 +488,7 @@ func Default() Config {
 		OwnsPolicy:           "warn",
 		StartChildrenOn:      "verified",
 		CleanOnLand:          "all",
+		Publish:              "auto",
 		WorktreeRoot:         "",
 		GateTimeout:          Duration{20 * time.Minute},
 		GateRerun:            true,
@@ -550,6 +555,7 @@ start_children_on = "verified"   # when a dependent task may start; only "verifi
 owns_policy = "warn"      # changes outside a task's owns: "warn" (verifier must justify them), "enforce" (finding, no gate) or "off"
 
 clean_on_land = "all"     # when sync finds a task landed, remove: "all" (worktree, local branch, remote review branch), "local" (worktree and local branch) or "off"
+# publish = "auto"  # auto: verified tasks are published as draft PRs at once; manual: they wait for ` + "`mill review approve`" + `
 
 worktree_root = ""        # where task worktrees live; "" = ~/.cache/mill/worktrees
 gate_timeout = "20m"      # per gate command
@@ -911,6 +917,9 @@ func (c Config) Validate() error {
 	if !oneOf(c.CleanOnLand, CleanOnLandModes) {
 		add("clean_on_land must be one of %v, got %q", CleanOnLandModes, c.CleanOnLand)
 	}
+	if !oneOf(c.Publish, PublishModes) {
+		add("publish must be auto|manual, got %q", c.Publish)
+	}
 	if !oneOf(c.RestackGate, RestackGateModes) {
 		add("restack_gate must be one of %v, got %q", RestackGateModes, c.RestackGate)
 	}
@@ -1026,6 +1035,12 @@ func (c Config) Validate() error {
 		check("size."+name+".attempt", sb.Attempt)
 	}
 	return errors.Join(errs...)
+}
+
+// AutoPublish reports whether verified tasks are published as draft PRs at once: true only
+// when publish is "auto".
+func (c Config) AutoPublish() bool {
+	return c.Publish == "auto"
 }
 
 // RestackGateCI reports whether restacked tasks are gated by the review's checks: true only
