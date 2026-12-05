@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gate"
@@ -20,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/syncer"
 )
 
 // CombinedResult is what one combined check found.
@@ -40,7 +42,15 @@ type CombinedResult struct {
 	// Probes are the gate runs on merged states, in the order they ran.
 	Probes []ProbeSummary `json:"probes"`
 	Cached bool           `json:"cached"` // nothing changed since the last check; this is its result
+	// Stopped lists the ready tasks, in merge order, that merged into the base during the
+	// check, which then stopped without a verdict; the next pass checks again. It stays out
+	// of the mill/keep@1 JSON document (whose schema is pinned elsewhere); the text output
+	// and the stopped log line report it.
+	Stopped []string `json:"-"`
 }
+
+// errCombinedStopped stops the search when a ready branch merged during the check.
+var errCombinedStopped = errors.New("combined check stopped: a ready branch merged during the check")
 
 // ProbeSummary is one probe of a combined check.
 type ProbeSummary struct {
@@ -74,6 +84,9 @@ type combined struct {
 	env    []string
 	res    *CombinedResult
 	n      int // the number of the current probe, counting from 1
+	ready  []readyBranch
+
+	lastFetch time.Time // when the remote was last fetched; the caller fetched before the check
 
 	baseRan   bool
 	baseRes   probeResult
@@ -165,7 +178,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 	}
 	defer func() {
-		if err != nil {
+		if err != nil || len(res.Stopped) > 0 {
 			return
 		}
 		result := "green"
@@ -205,7 +218,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		h = host.NewExec()
 	}
 	c := &combined{
-		Options: o, wt: wt, dir: dir, base: base, host: h, res: &res,
+		Options: o, wt: wt, dir: dir, base: base, host: h, res: &res, ready: ready, lastFetch: combinedNow(o),
 		logDir: filepath.Join(o.Paths.Runs, "combined", filepath.Base(dir)),
 		env:    host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 	}
@@ -233,6 +246,10 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		},
 		Failures: func(p probeResult) ([]string, bool) { return p.tests, p.known },
 	})
+	if errors.Is(err, errCombinedStopped) {
+		c.logf("combined check: stopped, %s merged during the check; the next pass rechecks", strings.Join(res.Stopped, " "))
+		return res, nil
+	}
 	if err != nil {
 		return res, err
 	}
@@ -303,6 +320,9 @@ func readyDeps(ctx context.Context, o Options, ready []readyBranch) ([][]int, er
 // probe it runs the base first, so that the probe's line can say whether the base explains
 // it. The base is probed at most once per check.
 func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResult, error) {
+	if err := c.stopIfMerged(ctx); err != nil {
+		return probeResult{}, err
+	}
 	p, err := c.probe(ctx, branches)
 	if err != nil {
 		return p, err
@@ -314,6 +334,9 @@ func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResul
 		note = noteRerunGreen
 	case p.red:
 		if err := c.runBase(ctx); err != nil {
+			if errors.Is(err, errCombinedStopped) {
+				c.record(n, branchIDs(branches), true, "")
+			}
 			return p, err
 		}
 		if c.onBase(p) {
@@ -328,6 +351,9 @@ func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResul
 func (c *combined) runBase(ctx context.Context) error {
 	if c.baseRan {
 		return c.baseErr
+	}
+	if err := c.stopIfMerged(ctx); err != nil {
+		return err
 	}
 	c.baseRan = true
 	p, err := c.probe(ctx, nil)
@@ -345,6 +371,56 @@ func (c *combined) runBase(ctx context.Context) error {
 	}
 	c.record(c.n, []string{}, p.red || p.rerunGreen, note)
 	return nil
+}
+
+// stopIfMerged runs before every probe after the first: it fetches the remote (at most once
+// per MergeRecheckInterval) and returns errCombinedStopped, with res.Stopped set, when any
+// ready branch merged into the base meanwhile. The merged tasks are not landed here: the check
+// holds their claims, and the next sync lands them. A failed fetch is an error.
+func (c *combined) stopIfMerged(ctx context.Context) error {
+	if c.n == 0 {
+		return nil
+	}
+	interval := c.MergeRecheckInterval
+	if interval == 0 {
+		interval = DefaultMergeRecheckInterval
+	}
+	now := combinedNow(c.Options)
+	if interval > 0 && !c.lastFetch.IsZero() && now.Sub(c.lastFetch) < interval {
+		return nil
+	}
+	fetch := c.Fetch
+	if fetch == nil {
+		fetch = gitx.Fetch
+	}
+	if err := fetch(ctx, c.Paths.Root, c.Cfg.Remote); err != nil {
+		return fmt.Errorf("combined check: fetch %s to check whether a ready branch merged during the check: %w; check the remote and run keep again", c.Cfg.Remote, err)
+	}
+	c.lastFetch = now
+	so := syncer.Options{Store: c.Store, Cfg: c.Cfg, Paths: c.Paths, Host: c.Host, Now: c.Now}
+	var merged []string
+	for _, r := range c.ready {
+		method, err := syncer.Merged(ctx, so, r.task.ID)
+		if err != nil {
+			return fmt.Errorf("combined check: check whether %s merged during the check: %w", r.task.ID, err)
+		}
+		if method != "" {
+			merged = append(merged, r.task.ID)
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	c.res.Stopped = merged
+	return errCombinedStopped
+}
+
+// combinedNow is the check's clock: o.Now, or time.Now.
+func combinedNow(o Options) time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
 }
 
 // onBase reports whether p is red with known failing tests that all fail on the base too.
