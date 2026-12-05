@@ -25,7 +25,7 @@ type Paths struct {
 	Root      string // repository root (git top level), symlinks resolved
 	MillDir   string // <root>/.mill
 	Config    string // <root>/.mill/config.toml
-	DB        string // <root>/.mill/mill.db
+	DB        string // <root>/.mill/mill.db: legacy per-repository store; StorePath is the shared one
 	Runs      string // <root>/.mill/runs (ST3: logs, diffs, agent results)
 	GitIgnore string // <root>/.mill/.gitignore
 	RunLock   string // <root>/.mill/run.lock (held while a run is active)
