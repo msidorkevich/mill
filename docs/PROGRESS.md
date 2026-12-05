@@ -2358,3 +2358,28 @@ Needs you items as `mill/needs@1`) and the README for the dashboard and `mill ne
       and `mill needs`, replacing the four-tab TUI description
 - [ ] Bare `mill` opens the dashboard (not wired: `mill` with no arguments prints usage)
 - [ ] Merge items show key `m`, which the dashboard does not handle (run `mill sync`)
+
+## Operator dashboard, part 2: one screen (goal `g59` landed 2026-12-05, $7.47)
+
+Seven tasks; planning cost $0.73 in two planner calls (the first real broad-check revision from
+`g56`, which left no warnings). `internal/needs` lists only what waits for the operator: draft
+plans, verified tasks to approve, sent-back, blocked or failed tasks with their reason and fix,
+and PRs to merge in `internal/waves` order with their CI state; running, queued and limit-paused
+work is left out. `mill needs [--json]` (`mill/needs@1`) prints it. `mill tui` shows Goals (with
+progress bars, spend and a mark for items that need the operator), the selected goal's task tree
+from `g58` (selecting a task highlights its dependency path and dependents) and Needs you; three
+columns when wide, stacked when narrow, refreshed without holding the run lock or a claim; the
+UI3 keys act on the selected task or item through the CLI's code paths. Tried on a copy of the
+store at 160×40 and 100×30 before publishing.
+
+### Found while running and publishing `g59`
+
+- [ ] **100. Needs-you items are wordy.** An item repeats the task id (`g59/dashboard-actions
+      review g59/dashboard-actions "…"`) and is cut off in a narrow pane; `approve
+      dashboard-actions` would do. The tree also shows `+ waits for` for dependencies that are
+      verified but not landed.
+- [ ] **101. A running combined check does not notice merges.** `mill keep` kept its claims and
+      finished a combined check on two branches the operator merged while it ran, so the
+      following sync skipped them until keep ended (the re-check between steps from `g41` does
+      not cover a check already running).
+
