@@ -705,5 +705,6 @@ mill/needs@1 .items[].pr_url string,omitempty
 mill/needs@1 .items[].reason string,omitempty
 mill/needs@1 .items[].round number,omitempty
 mill/needs@1 .items[].task_id string,omitempty
+mill/needs@1 .items[].title string,omitempty
 mill/needs@1 .items[].what string
 mill/needs@1 .schema string

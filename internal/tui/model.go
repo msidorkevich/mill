@@ -361,7 +361,7 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 	case paneNeeds:
 		id, it := m.needs.selected()
 		if id == "" && it.GoalID != "" && msg.String() == "enter" {
-			m.cmds.note("%s: %s (%s)", it.GoalID, it.What, it.Command)
+			m.cmds.note("%s — %s (%s)", it.GoalID, it.What, it.Command)
 			return nil
 		}
 		return m.paneKey(id, m.needs.move, msg)

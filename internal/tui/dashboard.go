@@ -245,7 +245,7 @@ func (p *needsPane) View(width, height int) string {
 		if id == "" {
 			id = it.GoalID
 		}
-		row := fmt.Sprintf("%s%-12s %s", mark, id, it.What)
+		row := mark + id + " — " + it.What
 		if it.Key != "" {
 			row += " [" + it.Key + "]"
 		}

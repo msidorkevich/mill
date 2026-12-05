@@ -47,8 +47,9 @@ func runNeeds(ctx context.Context, env Env, args []string) int {
 	return ExitOK
 }
 
-// printNeeds prints one line per item: goal, task (or "-"), what to do, the reason when there is
-// one, and the command that does it.
+// printNeeds prints one line per item: the goal, then "<task> — <what>" (the goal id stands in for
+// the task of goal-level items), the reason when there is one, and the command that does it. The
+// title is left out.
 func printNeeds(w io.Writer, items []needs.Item) {
 	if len(items) == 0 {
 		fmt.Fprintln(w, "Nothing needs you.")
@@ -57,12 +58,12 @@ func printNeeds(w io.Writer, items []needs.Item) {
 	for _, it := range items {
 		task := it.TaskID
 		if task == "" {
-			task = "-"
+			task = it.GoalID
 		}
-		what := it.What
+		line := task + " — " + it.What
 		if it.Reason != "" {
-			what += " (reason: " + it.Reason + ")"
+			line += " (reason: " + it.Reason + ")"
 		}
-		fmt.Fprintf(w, "%-6s %-8s %s  ->  %s\n", it.GoalID, task, what, it.Command)
+		fmt.Fprintf(w, "%-6s %s  ->  %s\n", it.GoalID, line, it.Command)
 	}
 }
