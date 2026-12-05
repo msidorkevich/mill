@@ -15,7 +15,7 @@ const sentBackReason = "changes requested"
 // actionVerbs names the dashboard's action keys in refusals and the help.
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
-	"A": "approve plan",
+	"A": "approve plan", "m": "sync",
 }
 
 // selection is what the focused pane points at.
@@ -100,6 +100,9 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		}
 		return true, sel.goal.ID, ""
 	}
+	if key == "m" {
+		return true, "", ""
+	}
 	if sel.task == "" {
 		switch {
 		case sel.item != nil && sel.item.Kind == needs.KindApprovePlan:
@@ -182,6 +185,8 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 	switch key {
 	case "A":
 		return m.cmds.start("plan", "approve", sel.goal.ID), true
+	case "m":
+		return m.cmds.start("sync"), true
 	case "o":
 		return tea.Batch(m.openWorktree(sel.task), m.poll()), true
 	case "l":
