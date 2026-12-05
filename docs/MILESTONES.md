@@ -4,8 +4,8 @@ Requirement IDs refer to [REQUIREMENTS.md](REQUIREMENTS.md).
 
 **The MVP is M0–M3**: planning, execution, review, publishing and merge detection, all from the
 CLI. M4 makes parallel work safe at scale, M5 makes it pleasant to use, M6 connects forges, more
-agent runners and Java + Gradle projects, and M7 turns the TUI into a one-screen operator
-dashboard.
+agent runners and Java + Gradle projects, M7 turns the TUI into a one-screen operator
+dashboard, and M8 opens mill to other tools.
 
 ## Dogfood gate
 
@@ -209,3 +209,46 @@ Built after M6 and the consolidation milestone. The TUI becomes one screen an op
 every decision mill needs appears in "Needs you" with the key or command that resolves it, and
 the tree shows at a glance what runs, what waits and on what.
 
+
+## M8. Integration surface
+
+Built after M7. Other tools can already attach to mill in five places: work goes in as files
+(`mill task run --file`, `mill plan create`), hooks go out (`on_publish`, `on_update`, `status`),
+state is readable as versioned `--json` documents, the gate runs any command, and git carries
+`review/<task>` branches and `Mill-*` trailers. M8 closes the four gaps that still force a tool
+to poll, to read the database, or to change Go code:
+
+- **Hook events beyond publishing.** One `on_event` hook that receives a `mill/hook@1` document
+  for the events an operator or a tool reacts to: a task was blocked, failed, verified or landed,
+  and an item entered "Needs you". One key for all events, not one key per event. A notifier no
+  longer polls `mill needs --json`.
+- **Review comments in.** A `comments` hook event: the hook returns the unresolved review
+  comments of a published task. mill shows them in "Needs you", and
+  `mill review changes <id> --comments` sends the task back with them as findings. Comment text
+  is untrusted, so no agent starts without that step. A human reviews in the forge; mill picks
+  it up. The GitHub and Bitbucket example scripts implement it.
+- **A command runner.** A runner kind defined only in config: an executable that gets the
+  prompt, the role and the working directory and prints the answer and its usage as JSON. Any
+  agent CLI becomes usable without a Go change. The runner declares whether it enforces the
+  role's tool limits; mill refuses to run the verifier or the planner on one that does not,
+  unless the config accepts that (see AUDIT.md §5.1).
+- **An event stream.** `mill events [--follow] [--since <seq>] --json` prints the event log as
+  versioned documents, so a dashboard or a bot mirrors task state without reading SQLite.
+- **An operator guide.** `docs/WORKFLOW.md`, short: invest in a fast, deterministic gate first;
+  write small tasks with precise `owns`; run `mill keep --watch` beside `mill run`; approve whole
+  goals with `--ci-probe`; use `--wait-on-limit` with budgets for unattended runs; pick models
+  from `mill stats`. It also shows one worked example for each seam above (an issue turned into a
+  task file, a chat notifier, a comment round trip, a wrapped agent CLI).
+
+**Requirements:** HK5–HK6, RN6, CL3, UI6 (review comments item). The operator guide is
+documentation and has no requirement.
+**Exit criteria:**
+
+- a notifier configured as `on_event` posts once for each new "Needs you" item, with no polling;
+- a comment left on a pull request appears in "Needs you", one command sends it to the
+  implementer as a finding, and the fix is republished, without the operator typing the comment
+  into mill;
+- a goal runs to verified with a runner that exists only in `.mill/config.toml` (a script around
+  an agent CLI), with zero changes to mill's Go code;
+- an external script rebuilds the status of every task of a goal from `mill events --json` alone,
+  and the result equals `mill goal show --json`.

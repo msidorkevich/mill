@@ -143,6 +143,32 @@ agent, and delivers each task as its own branch for a human to review and merge 
   - Provider usage limits are reported as `rate_limited` when the events identify them,
     otherwise as errors. `mill doctor` checks the opencode version (the event format changes
     between versions) and that the configured models exist (`opencode models`).
+- **RN6. A `command` runner (M8),** so an agent CLI that mill does not know is a script outside
+  the core, as a forge is a hook (P5):
+  - **Request.** `[runner.command]` names an executable. For each run mill starts it in the
+    task's worktree through the host (HO1) with one `mill/runner-request@1` document on stdin:
+    role, prompt, working directory, the JSON schema of the answer, the role's allowed tools and
+    protected paths (SE1), model, budget and the attempt's run directory.
+  - **Answer.** Stdout is JSON lines: any number of usage records while it works (tokens by kind,
+    cost when known) and one final `mill/runner-result@1` record with the status (`ok`, `error`,
+    `transient`, `auth`, or `rate_limited` with the reset time when known), the answer and the
+    final usage. The status comes only from this record: mill never guesses it from text. A run
+    that ends without a valid final record is an error. mill validates the answer against the
+    schema, as for opencode (RN5).
+  - **Budgets.** mill enforces the USD and token limits itself from the usage records and kills
+    the worker (BG1). Cost comes from the records, else from `[prices]`, else it is 0 with a
+    warning, as for codex (RN4). Crash recovery reads the usage of an abandoned attempt from the
+    stored records (GR8).
+  - **Capabilities.** Run with `MILL_RUNNER_CHECK=1` and no stdin, the executable checks its own
+    prerequisites (CLI installed, logged in) and prints a `mill/runner-info@1` document: its name,
+    and whether it enforces the role's tool list and the protected paths. `mill doctor` runs this
+    check. mill refuses to give the verifier or the planner to a command runner that does not
+    enforce the tool list, unless the config says the operator accepts it
+    (`runner.command.allow_unenforced = true`); the refusal names that key.
+  - **Selection and models.** It is chosen per role like any runner (RN5). Model names are per
+    role (`runner.command.models`) and passed through unchanged.
+  - **Tests.** A script stands in for the executable, so the tests spend no tokens (P8).
+  - It is the last built-in runner kind: with it, a new agent CLI needs no change to mill (§4).
 
 ### Hosts (HO)
 
@@ -264,7 +290,8 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 - **RV3.** Operator actions:
   - **approve** → publish; needed only with `publish = "manual"`. With `publish = "auto"` the
     operator reviews the draft PR and merges it on the forge instead;
-  - **request changes** → the operator's comments become findings for a new attempt;
+  - **request changes** → the operator's comments become findings for a new attempt (with
+    `--comments`, also the unresolved review comments from the forge, HK6);
   - **reject** → the task is `blocked` and its children are put on hold.
 - **RV4.** Publish means squash (GT4), then push to `<remote> review/<task>`.
 - **RV5.** Publishing is allowed only if:
@@ -304,7 +331,8 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 ### Hooks (HK)
 
 - **HK1.** Optional scripts configured in `.mill/config.toml`: `on_publish`, `on_update`,
-  `status`. `on_publish` is the natural place to open a draft PR in the forge.
+  `status` (and, from M8, `on_event` and `comments`: HK5, HK6). `on_publish` is the natural
+  place to open a draft PR in the forge.
   - `on_publish` runs after a task's first publish.
   - `on_update` runs after every later push of a published task (restack, fixer, requested
     changes) and when its base changes, e.g. its parent landed and it now targets `main`.
@@ -361,6 +389,40 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     Enterprise and for tests: the scripts are tested by running them against a fake HTTP server
     in Go tests, so the suite stays offline (P8). The scripts pass `shellcheck` when it is
     installed.
+- **HK5. Event hook (M8).** One optional script, `on_event`, for the state changes a person or a
+  tool reacts to, so that nothing has to poll `mill needs --json`:
+  - **Events.** `blocked`, `failed`, `verified` and `landed` (a task reached that status), and
+    `needs_you` (an item of UI6 appeared).
+  - **Input.** The HK2 document with `event` set to one of these, plus the task's status and
+    reason. For `needs_you` it also carries the item's kind, its text and the command that
+    resolves it; the task id is empty for an item that belongs to a goal (a plan to approve).
+  - **When.** The command that made the change runs the hook after the change is stored. Each
+    status change and each "Needs you" item is reported once; an item that clears and comes back
+    is a new item. After a crash mill may repeat an event, so the script must be idempotent (HK3).
+  - **Rules.** HK3 applies: a failing hook never changes state, every run is recorded and shown,
+    `mill hook run <id> --event <event>` runs it again, and `mill doctor` checks the script with
+    `MILL_HOOK_CHECK=1`.
+  - **One key.** `on_event` is one key for all these events, not one key per event. `on_publish`
+    and `on_update` keep their own keys: the forge scripts depend on their order (HK1) and their
+    inputs.
+- **HK6. Review comments (M8).** An optional script, `comments`, brings review comments from the
+  forge to mill, so a human can review in the forge:
+  - **Query.** The script gets the HK2 document with `event: comments` for a published task and
+    prints one `mill/comments@1` document: the unresolved review comments, each with a stable id,
+    author, text, URL, and file and line when the comment has them.
+  - **When.** mill queries it where and as often as it queries `status` (KP9,
+    `status_interval`). It stores each comment once, by id. A stored comment that the script no
+    longer returns is resolved.
+  - **Untrusted input.** Whoever can comment on the PR wrote the text. mill never starts an
+    agent because of a comment. New comments are a "Needs you" item (UI6) and part of the review
+    material (RV2).
+  - **Sending back.** `mill review changes <id> --comments` sends the task back with its
+    unresolved comments as findings (RV3), each naming its file, line and author. It can be
+    combined with `-m` or `--file`.
+  - **Rules.** HK3 applies. The example GitHub and Bitbucket scripts (HK4) implement the event;
+    the README names any token permission it adds.
+  - **A key of its own.** `comments` is not a new meaning of `status`: a status script that does
+    not know the event must never be called with it.
 
 ### Budgets (BG)
 
@@ -431,6 +493,18 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 - **CL1.** Commands: `init`, `doctor`, `plan`, `plan show|edit|approve`, `run`, `status`,
   `task show|retry|skip|cancel`, `review approve|changes|reject`, `keeper`.
 - **CL2.** A `--json` flag on read commands, and stable exit codes.
+- **CL3. Event stream (M8).** `mill events [--follow] [--since <seq>] [--goal <g>] [--task <id>]`
+  prints the event log (ST2) as JSON lines, one `mill/event@1` document per event: sequence
+  number, time, kind, goal id, task id and the kind's data. A dashboard or a bot follows mill
+  without reading SQLite.
+  - **Complete.** Every status change of a goal or a task is an event that names the goal, the
+    task and the new status, so a tool can rebuild the status of every task from the stream alone.
+  - **Stable.** Event kinds and their data fields are declared in one place and pinned by tests,
+    like the other `mill/<cmd>@1` documents. Within a schema version a field is added, never
+    renamed or removed.
+  - **Resumable.** `--follow` keeps printing new events until interrupted. `--since` continues
+    after a sequence number, so a tool that restarts misses nothing.
+  - **Read-only.** It takes no lock and no claim, and works while `mill run` and `mill keep` run.
 
 ### TUI (UI)
 
@@ -478,6 +552,8 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     retry decision;
   - published tasks with an open PR to merge, in stack order ("merge #246 first"), with the CI
     state from the status hook;
+  - published tasks with new review comments from the forge (HK6), with the command that sends
+    them back (`review changes --comments`);
   - blocked or failed tasks, with the reason and the suggested fix (`task rebase`, `task edit`,
     `run --retry-blocked`);
   - failed hooks to re-run (`mill hook run`).
@@ -515,7 +591,8 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 - Per-language toolchain adapters (npm, Python, Cargo, ...). Any language works through the
   test-report contract (TC1); a language-specific helper needs the same justification as a new
   config key.
-- Runners other than `claude`, `opencode` and `codex`.
+- Built-in runners other than `claude`, `opencode`, `codex` and `command`. Another agent CLI is
+  a script behind the `command` runner (RN6), not a feature of mill.
 
 A proposal to add a forge, host, toolchain, runner or config key says which existing one it
 replaces, or why the list has to grow; a config key ships only when every value it accepts
