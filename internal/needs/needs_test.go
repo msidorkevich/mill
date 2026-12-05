@@ -1,0 +1,344 @@
+package needs
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/plan"
+	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/taskspec"
+)
+
+// fixture builds a temporary store for Compute.
+type fixture struct {
+	t   *testing.T
+	ctx context.Context
+	s   *store.Store
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	fixed := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "mill.db"), store.Options{Now: func() time.Time { return fixed }})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return &fixture{t: t, ctx: ctx, s: s}
+}
+
+func specs(tasks ...[]string) []taskspec.Spec {
+	var out []taskspec.Spec
+	for _, tk := range tasks {
+		out = append(out, taskspec.Spec{ID: tk[0], Title: "Task " + tk[0], Kind: "implement", Spec: tk[0],
+			Acceptance: []string{tk[0]}, Checks: []string{}, Owns: []string{tk[0] + ".txt"},
+			DependsOn: append([]string{}, tk[1:]...), Size: "S"})
+	}
+	return out
+}
+
+// goal creates and approves a goal whose tasks are given as "id", "dep", ... (deps optional).
+func (f *fixture) goal(tasks ...[]string) string {
+	f.t.Helper()
+	g, err := f.s.CreateGoal(f.ctx, "goal", nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.s.ApproveGoal(f.ctx, g.ID, plan.Plan{Goal: "goal", Assumptions: []string{}, Tasks: specs(tasks...)}); err != nil {
+		f.t.Fatal(err)
+	}
+	return g.ID
+}
+
+// draft creates a draft goal titled title; with tasks it carries a plan awaiting approval.
+func (f *fixture) draft(title string, tasks ...[]string) string {
+	f.t.Helper()
+	var raw json.RawMessage
+	if len(tasks) > 0 {
+		var err error
+		raw, err = json.Marshal(plan.Plan{Goal: title, Assumptions: []string{}, Tasks: specs(tasks...)})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	g, err := f.s.CreateGoal(f.ctx, title, raw)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return g.ID
+}
+
+func (f *fixture) status(id, status string) {
+	f.t.Helper()
+	storetest.SetStatus(f.t, f.s, id, status)
+}
+
+// stop runs id and ends the run as status (blocked or failed) with reason.
+func (f *fixture) stop(id, status, reason string) {
+	f.t.Helper()
+	f.status(id, store.TaskRunning)
+	if err := f.s.SetTaskStatus(f.ctx, id, status, store.PhaseGate, reason); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) approve(id string) {
+	f.t.Helper()
+	f.status(id, store.TaskVerified)
+	if err := f.s.ApproveTask(f.ctx, id, 1); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) sendBack(id string) {
+	f.t.Helper()
+	f.status(id, store.TaskVerified)
+	if err := f.s.RequestChanges(f.ctx, id, 1, []string{"rename it"}, "changes requested"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// publish marks id published onto the given branch with a publish hook run that printed
+// prURL ("" for none).
+func (f *fixture) publish(id, onto, prURL string) {
+	f.t.Helper()
+	f.status(id, store.TaskPublished)
+	if err := f.s.SaveBranch(f.ctx, store.Branch{TaskID: id, Name: "mill/" + id, Base: "main", PublishedRef: "review/" + id, PublishedSHA: "abc"}); err != nil {
+		f.t.Fatal(err)
+	}
+	g, _ := store.SplitTaskID(id)
+	if _, err := f.s.AppendEvent(f.ctx, "task-published", g, id, map[string]string{"ref": "review/" + id, "onto": onto}); err != nil {
+		f.t.Fatal(err)
+	}
+	tail := "pushed\n"
+	if prURL != "" {
+		tail = "opened pull request " + prURL + ".\n"
+	}
+	if _, err := f.s.AppendEvent(f.ctx, "hook-run", g, id, map[string]any{"event": "publish", "exit_code": 0, "output_tail": tail}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) ci(id, state string) {
+	f.t.Helper()
+	g, _ := store.SplitTaskID(id)
+	if _, err := f.s.AppendEvent(f.ctx, cistatus.Event, g, id, map[string]any{"sha": "abc", "state": state}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestComputeNeedsItems(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(f *fixture)
+		want  []Item
+	}{
+		{
+			name:  "Approve: a draft plan awaits approval",
+			setup: func(f *fixture) { f.draft("add login", []string{"a"}) },
+			want: []Item{{Kind: KindApprovePlan, GoalID: "g1", What: `approve the plan of g1 "add login"`,
+				Command: "mill plan approve g1", Key: "A"}},
+		},
+		{
+			name:  "Excluded: a draft goal still being planned",
+			setup: func(f *fixture) { f.draft("add login") },
+		},
+		{
+			name: "Approve: a verified task awaits review",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.status("g1/a", store.TaskVerified)
+			},
+			want: []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", What: `review g1/a "Task a" and approve it for publishing`,
+				Command: "mill review approve g1/a", Key: "a"}},
+		},
+		{
+			name: "Decide: a sent-back task",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.sendBack("g1/a")
+			},
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "changes requested",
+				What:    "g1/a was sent back: run it again with the findings or drop it",
+				Command: "mill run g1", Key: "r"}},
+		},
+		{
+			name: "Decide: a blocked task with its reason",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.stop("g1/a", store.TaskBlocked, "check failed: go vet reported 2 issues")
+			},
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "check failed: go vet reported 2 issues",
+				What:    "g1/a is blocked: fix the cause and retry it, or drop it",
+				Command: "mill run g1 --retry-blocked", Key: "r"}},
+		},
+		{
+			name: "Decide: a failed task with its reason",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.stop("g1/a", store.TaskFailed, "attempts exhausted: verifier rejected 3 times")
+			},
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "attempts exhausted: verifier rejected 3 times",
+				What:    "g1/a is failed: fix the cause and retry it, or drop it",
+				Command: "mill run g1 --retry-blocked", Key: "r"}},
+		},
+		{
+			name: "Excluded: a running task",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.status("g1/a", store.TaskRunning)
+			},
+		},
+		{
+			name: "Excluded: a task queued behind a dependency",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"}, []string{"b", "a"})
+				f.status("g1/a", store.TaskRunning)
+			},
+		},
+		{
+			name: "Excluded: a task paused at a usage limit",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.stop("g1/a", store.TaskBlocked, "rate limited: the five_hour usage limit was reached; resets at 12:50; run again after that")
+			},
+		},
+		{
+			name: "Excluded: an approved task queued to publish",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.approve("g1/a")
+			},
+		},
+		{
+			name: "Excluded: landed and dropped tasks",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"}, []string{"b"})
+				f.status("g1/a", store.TaskLanded)
+				f.status("g1/b", store.TaskDropped)
+			},
+		},
+		{
+			name: "Merge: two rounds in stack order with CI state passthrough",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"}, []string{"b", "a"})
+				f.publish("g1/a", "main", "https://github.com/o/r/pull/514")
+				f.publish("g1/b", "review/g1/a", "https://github.com/o/r/pull/515")
+				f.ci("g1/a", "pending")
+				f.ci("g1/a", "success")
+			},
+			want: []Item{
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", What: "merge #514 first", Command: "mill sync", Key: "m",
+					PRURL: "https://github.com/o/r/pull/514", CI: "success", Round: 1},
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", What: "merge #515 after #514", Command: "mill sync", Key: "m",
+					PRURL: "https://github.com/o/r/pull/515", CI: CINone, Round: 2},
+			},
+		},
+		{
+			name: "Merge: a published task without a PR URL and a failing CI",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.publish("g1/a", "main", "")
+				f.ci("g1/a", "failure")
+			},
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", What: "merge g1/a first", Command: "mill sync", Key: "m",
+				CI: "failure", Round: 1}},
+		},
+		{
+			name: "Needs ordered by goal newest first, then kind, then task id",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"}, []string{"b"}, []string{"c"}, []string{"d"})
+				f.publish("g1/a", "main", "https://github.com/o/r/pull/7")
+				f.status("g1/c", store.TaskVerified)
+				f.status("g1/b", store.TaskVerified)
+				f.stop("g1/d", store.TaskBlocked, "conflict")
+				f.draft("next", []string{"x"})
+			},
+			want: []Item{
+				{Kind: KindApprovePlan, GoalID: "g2", What: `approve the plan of g2 "next"`, Command: "mill plan approve g2", Key: "A"},
+				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/d", Reason: "conflict",
+					What: "g1/d is blocked: fix the cause and retry it, or drop it", Command: "mill run g1 --retry-blocked", Key: "r"},
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/b", What: `review g1/b "Task b" and approve it for publishing`,
+					Command: "mill review approve g1/b", Key: "a"},
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", What: `review g1/c "Task c" and approve it for publishing`,
+					Command: "mill review approve g1/c", Key: "a"},
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", What: "merge #7 first", Command: "mill sync", Key: "m",
+					PRURL: "https://github.com/o/r/pull/7", CI: CINone, Round: 1},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.setup(f)
+			got, err := Compute(f.ctx, f.s, "main")
+			if err != nil {
+				t.Fatalf("Compute: %v", err)
+			}
+			if len(got) == 0 && len(tc.want) == 0 {
+				return
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Compute:\n got %+v\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestComputeNeedsOnlyReadsTheStore(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"}, []string{"b"}, []string{"c"})
+	f.status("g1/a", store.TaskVerified)
+	f.stop("g1/b", store.TaskBlocked, "conflict")
+	f.publish("g1/c", "main", "https://github.com/o/r/pull/9")
+	f.draft("next", []string{"x"})
+
+	snapshot := func() (any, []store.Event) {
+		var tasks []store.Task
+		for _, g := range []string{"g1", "g2"} {
+			ts, err := f.s.GoalTasks(f.ctx, g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tasks = append(tasks, ts...)
+		}
+		goals, err := f.s.ListGoals(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, err := f.s.ClaimedTasks(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := f.s.Events(f.ctx, 0, 100000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []any{tasks, goals, claims}, evs
+	}
+	beforeState, beforeEvents := snapshot()
+	items, err := Compute(f.ctx, f.s, "main")
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	if len(items) != 4 {
+		t.Fatalf("Compute returned %d items, want 4: %+v", len(items), items)
+	}
+	afterState, afterEvents := snapshot()
+	if !reflect.DeepEqual(beforeState, afterState) {
+		t.Fatalf("Compute changed the store:\nbefore %+v\nafter  %+v", beforeState, afterState)
+	}
+	if len(afterEvents) != len(beforeEvents) {
+		t.Fatalf("Compute appended %d events", len(afterEvents)-len(beforeEvents))
+	}
+}
