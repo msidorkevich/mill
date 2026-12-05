@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -246,6 +247,33 @@ func TestBisectRefusesRedBaseWithUnknownFailures(t *testing.T) {
 	base := func(ctx context.Context) (scripted, bool, error) { return scripted{set: "base"}, true, nil }
 	if _, err := Bisect(context.Background(), 2, probe, BisectOptions[scripted]{Base: base}); err == nil {
 		t.Errorf("Bisect on a red base reported a result; probes = %q", calls)
+	}
+}
+
+func TestBisectBaseRedWithUnknownFailuresEndsWithDetail(t *testing.T) {
+	const plain = "bisect: the base with no branches is red and its failing tests are unknown; fix the base or report its failing tests"
+	var calls []string
+	probe := scriptProbe(&calls, func(idx []int) (bool, []string) { return true, nil })
+	base := func(ctx context.Context) (scripted, bool, error) { return scripted{set: "base"}, true, nil }
+	run := func(detail func(scripted) string) string {
+		_, err := Bisect(context.Background(), 2, probe, BisectOptions[scripted]{Base: base, Detail: detail})
+		if err == nil {
+			t.Fatal("Bisect on a red base reported a result")
+		}
+		return err.Error()
+	}
+	if got := run(nil); got != plain {
+		t.Errorf("error without Detail = %q, want %q", got, plain)
+	}
+	if got := run(func(scripted) string { return "" }); got != plain {
+		t.Errorf("error with empty detail = %q, want %q", got, plain)
+	}
+	got := run(func(scripted) string { return "line1\nUnable to locate a Java Runtime\n\n" })
+	if want := plain + ":\nline1\nUnable to locate a Java Runtime"; got != want {
+		t.Errorf("error with Detail = %q, want %q", got, want)
+	}
+	if !strings.HasSuffix(got, "Unable to locate a Java Runtime") {
+		t.Errorf("error %q does not end with the detail", got)
 	}
 }
 

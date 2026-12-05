@@ -103,7 +103,12 @@ type probeResult struct {
 	// command named none (or the state did not merge).
 	tests []string
 	known bool
+	// tail is the last combinedTailLines lines of the output of the first failing command.
+	tail string
 }
+
+// combinedTailLines is how many output lines of a red base the combined check's error shows.
+const combinedTailLines = 20
 
 // Combined merges every ready branch onto the remote base branch in a throwaway worktree and
 // runs the gate there. When it is red it bisects the merge order for the culprit and looks for
@@ -245,6 +250,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 			return c.baseRes, c.baseRes.red, nil
 		},
 		Failures: func(p probeResult) ([]string, bool) { return p.tests, p.known },
+		Detail:   func(p probeResult) string { return p.tail },
 	})
 	if errors.Is(err, errCombinedStopped) {
 		c.logf("combined check: stopped, %s merged during the check; the next pass rechecks", strings.Join(res.Stopped, " "))
@@ -614,7 +620,23 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		c.logf("combined check: probe %d: the re-run could not decide, the failure counts: %s", c.n, rr.Undecided)
 	}
 	tests, known := failingTests(g, rr)
-	return probeResult{red: true, failed: failed, tests: tests, known: known}, nil
+	return probeResult{red: true, failed: failed, tests: tests, known: known, tail: firstFailingTail(g)}, nil
+}
+
+// firstFailingTail returns the last combinedTailLines lines of the output of g's first failing
+// command.
+func firstFailingTail(g gate.Result) string {
+	for _, cr := range g.Commands {
+		if cr.Passed() {
+			continue
+		}
+		lines := strings.Split(strings.TrimRight(cr.Tail, "\n"), "\n")
+		if len(lines) > combinedTailLines {
+			lines = lines[len(lines)-combinedTailLines:]
+		}
+		return strings.TrimRight(strings.Join(lines, "\n"), "\n")
+	}
+	return ""
 }
 
 // failingTests returns the failing tests of g, as "<command>: <test>": from each failing
