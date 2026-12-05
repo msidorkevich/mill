@@ -363,14 +363,14 @@ from a goal text, or write it by hand (see `docs/examples/plan-todos.json`: a `g
 ```sh
 mill plan "add a --json flag to list"   # the planner writes a plan; creates draft goal g1, prints the planning cost
 mill plan --file plan.json      # validate, create draft goal g1; prints every problem and creates nothing if invalid
-mill plan show g1               # tasks in dependency order with complexity, model and estimated cost; checks are untrusted until approved (--json)
+mill plan show g1               # a Graph: task tree, then tasks in dependency order with complexity, model and estimated cost; checks are untrusted until approved (--json, --color)
 mill plan edit g1               # edit in $EDITOR (default vi); or: mill plan edit g1 --file plan.json
 mill plan approve g1            # create the goal's tasks; the plan can no longer be edited
 mill goal add-task g1 --file task.json   # add one task to an approved goal; depends_on may name the goal's tasks
 mill plan discard g1            # delete a draft goal you no longer want (only a draft without tasks)
 mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json)
 mill goal show g1               # tasks in plan order with status, dependencies, attempts, spend (--json)
-mill goal graph g1              # the task graph as lanes, dependencies above dependents (--mermaid for a Mermaid flowchart)
+mill goal graph g1              # the task graph as a tree, each task under the dependency it continues (--mermaid for a Mermaid flowchart, --color)
 mill run                        # one scheduler: run every approved goal and queued single task
 mill run g1                     # same scheduler, only goal g1's tasks, in dependency order
 mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tasks go back to pending
@@ -483,22 +483,71 @@ median gate duration. When every task has an estimate, the chain with the longes
 duration is shown. When some task has none, the chain with the most tasks is shown, with an unknown
 duration. `--json` carries it as `longest_chain` (`ids`, `estimate_ms`, `null` when unknown).
 
-`mill goal graph g1` draws one row per task in dependency order, with ASCII lines from each
-task to its dependencies, the status mark (landed ✓, published ↑, verified ●, running ▶,
-pending ○, blocked/failed ✗, dropped –), the task id, its status and its direct dependencies after
-`←`, then the counts by status. The statuses are `pending`, `running`, `verified`, `published`,
-`landed`, `blocked`, `failed` and `dropped`; a dropped task is one `mill task drop` gave up for good. Unrelated tasks never share a lane on consecutive rows (a blank line
-separates them):
+`mill goal graph g1` draws the task graph as a tree, one row per task: tree art, the status mark,
+the task id and its status, then any `⇐ joins` or `+ waits for` note, and the counts by status
+after the tree. The statuses are `pending`, `running`, `verified`, `published`, `landed`, `blocked`,
+`failed` and `dropped`; a dropped task is one `mill task drop` gave up for good.
+
+The tree is built from the dependencies as follows:
+
+- **Transitive reduction.** A dependency that another dependency of the same task already implies
+  is left out. If `c` depends on `a` and on `b`, and `b` depends on `a`, the edge from `c` to `a`
+  is not drawn: `b` already implies it.
+- **Primary parent.** Each task hangs under one of its remaining dependencies, its primary parent:
+  the one with the longest chain of dependencies behind it (ties go to the earlier task in the
+  plan). Following primary parents from a root down to the deepest task gives the goal's longest
+  chain, the critical path, so the critical path runs straight down the tree.
+- **Joins.** When all remaining dependencies of a task hang under the same task, the task is a
+  join: it is drawn as a child of that task with `▶` in its connector (`├─▶`, `└─▶`), after its
+  siblings, and `⇐ joins` names the dependencies it gathers.
+- **Waits for.** Any other remaining dependency that is not landed or dropped is listed after
+  `+ waits for`. The entry is shown only while that dependency is unfinished; a landed or dropped
+  dependency is never listed.
+
+The mark and status are coloured by status, and the marks are:
+
+| Mark | Status | Colour |
+|------|--------|--------|
+| `✔` | `landed` | green |
+| `◆` | `published`, `verified` | blue |
+| `●` | `running` | yellow |
+| `○` | `pending` | grey |
+| `✖` | `blocked`, `failed` | red |
+| `–` | `dropped` | dim |
+
+A `+ waits for` name that is blocked or failed is red as well.
+
+Colour is used when stdout is a terminal. `--color` forces it when stdout is not a terminal (a pipe
+or a file). `NO_COLOR` set to any non-empty value turns colour off, even with `--color`, and the
+output is then plain text.
+
+A diamond, where `d` depends on `b` and `c`, and both depend on `a` (`d` is a join under `a`):
 
 ```
-*   ✓ a  landed
-|\
-* | ● b  verified  ← a
-| * ▶ c  running   ← a
-|/
-*   ○ d  pending   ← b, c
+✔ a      landed
+├─ ◆ b   verified
+├─ ● c   running
+└─▶ ○ d  pending  ⇐ joins b, c
 4 tasks: 1 landed, 1 verified, 1 running, 1 pending
 ```
+
+A fan-in, where `restack-resolve-e2e` depends on `keep-uses-engine`, `rebase-reprepare-resolve` and
+`restack-engine`. Its edge to `restack-engine` is implied by `keep-uses-engine`, so it is left out,
+and its primary parent is `keep-uses-engine`. It waits for `rebase-reprepare-resolve`, which is still
+pending. `restack-engine` has landed, so no task waits for it:
+
+```
+✔ restack-engine                landed
+├─ ○ sync-uses-engine           pending
+│  └─ ○ keep-uses-engine        pending
+│     ├─ ○ restack-resolve-e2e  pending  + waits for rebase-reprepare-resolve
+│     └─ ○ readme-resolve-path  pending  + waits for rebase-reprepare-resolve
+└─ ○ rebase-reprepare-resolve   pending
+6 tasks: 1 landed, 5 pending
+```
+
+`mill plan show g1` prints the same tree under a `Graph:` heading, indented by two spaces, before
+the task list. It follows the same colour rules: `--color` forces colour, and `NO_COLOR` turns it off.
 
 A task moves between statuses only along the allowed transitions below. Writing a task's current
 status again is always allowed. Any other change is refused with an error that names the task and
