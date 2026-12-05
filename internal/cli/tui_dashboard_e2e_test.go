@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,20 @@ func dashE2EEnv(t *testing.T, root string) Env {
 	t.Helper()
 	return Env{Dir: root, Home: t.TempDir(), Getenv: fakeGetenv(nil),
 		SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}
+}
+
+// dashE2EManualPublish sets publish = "manual" in root's config, so verified tasks wait for an
+// approval in Needs you.
+func dashE2EManualPublish(t *testing.T, root string) {
+	t.Helper()
+	path := project.PathsAt(root).Config
+	cfg, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append([]byte("publish = \"manual\"\n"), cfg...), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // dashE2EVerify plans, approves and runs g1 outside the dashboard (as another process
@@ -89,6 +104,7 @@ func TestDashboardHoldsNeitherRunLockNorClaimWhileIdle(t *testing.T) {
 func TestDashboardShowsTaskVerifiedThroughStoreInNeedsYou(t *testing.T) {
 	t.Parallel()
 	root := tuiRepo(t, "exec")
+	dashE2EManualPublish(t, root)
 	env := dashE2EEnv(t, root)
 	d := newTUIDriver(t, env)
 	d.waitFor("the empty Needs you pane", func(s string) bool { return strings.Contains(s, "nothing needs you") })
@@ -118,6 +134,7 @@ func dashE2EGoalMarked(screen string) bool {
 func TestDashboardApproveFromNeedsYouRunsReviewApproveAndDropsItem(t *testing.T) {
 	t.Parallel()
 	root := tuiRepo(t, "exec")
+	dashE2EManualPublish(t, root)
 	env := dashE2EEnv(t, root)
 	d := newTUIDriver(t, env)
 	dashE2EVerify(t, env)
@@ -141,7 +158,7 @@ func TestDashboardApproveFromNeedsYouRunsReviewApproveAndDropsItem(t *testing.T)
 	// Once published the "review and approve" item is gone; the pane now asks to merge it.
 	const approveItem = "g1/lib — approve for publishing"
 	screen := d.waitFor("the approve item of g1/lib to leave Needs you", func(s string) bool {
-		return !strings.Contains(s, approveItem) && strings.Contains(s, "merge g1/lib first")
+		return !strings.Contains(s, approveItem) && strings.Contains(s, "review and merge g1/lib first")
 	})
 	if !strings.Contains(screen, "g1/app — approve for publishing") {
 		t.Fatalf("the approve item of g1/app left Needs you too:\n%s", screen)

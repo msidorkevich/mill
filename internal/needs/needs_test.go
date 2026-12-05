@@ -140,6 +140,7 @@ func TestComputeNeedsItems(t *testing.T) {
 	cases := []struct {
 		name  string
 		setup func(f *fixture)
+		opts  Options // Base defaults to main
 		want  []Item
 	}{
 		{
@@ -204,6 +205,76 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"a"}, []string{"b", "a"})
 				f.status("g1/a", store.TaskRunning)
 			},
+			opts: Options{RunGoals: func(string) bool { return true }},
+		},
+		{
+			name:  "RunGoal: an approved goal with pending tasks and no live run",
+			setup: func(f *fixture) { f.goal([]string{"a"}, []string{"b", "a"}) },
+			want: []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal",
+				Command: "mill run g1", Key: "R"}},
+		},
+		{
+			name:  "RunGoal: excluded while a run works on the goal",
+			setup: func(f *fixture) { f.goal([]string{"a"}) },
+			opts:  Options{RunGoals: func(g string) bool { return g == "g1" }},
+		},
+		{
+			name: "RunGoal: only the goals no run works on",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.goal([]string{"b"})
+			},
+			opts: Options{RunGoals: func(g string) bool { return g == "g2" }},
+			want: []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal",
+				Command: "mill run g1", Key: "R"}},
+		},
+		{
+			name: "RunGoal: excluded when the only pending task was sent back",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.sendBack("g1/a")
+			},
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "changes requested",
+				Title: "Task a", What: "retry with the findings, or drop",
+				Command: "mill run g1", Key: "r"}},
+		},
+		{
+			name: "RunGoal: excluded for draft, done and landed goals",
+			setup: func(f *fixture) {
+				f.draft("planning")
+				g := f.goal([]string{"a"})
+				if err := f.s.SetGoalStatus(f.ctx, g, store.GoalDone, ""); err != nil {
+					f.t.Fatal(err)
+				}
+				g = f.goal([]string{"b"})
+				if err := f.s.SetGoalStatus(f.ctx, g, store.GoalLanded, ""); err != nil {
+					f.t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "RunGoal: listed after decide and before approve-task",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"}, []string{"b"}, []string{"c"})
+				f.status("g1/a", store.TaskVerified)
+				f.stop("g1/b", store.TaskBlocked, "conflict")
+			},
+			want: []Item{
+				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/b", Reason: "conflict",
+					Title: "Task b", What: "fix the cause and retry, or drop", Command: "mill run g1 --retry-blocked", Key: "r"},
+				{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal", Command: "mill run g1", Key: "R"},
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "approve for publishing",
+					Command: "mill review approve g1/a", Key: "a"},
+			},
+		},
+		{
+			name: "AutoPublish: a verified task is not an approve item",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"}, []string{"b"})
+				f.status("g1/a", store.TaskVerified)
+				f.status("g1/b", store.TaskVerified)
+			},
+			opts: Options{AutoPublish: true},
 		},
 		{
 			name: "Excluded: a task paused at a usage limit",
@@ -237,9 +308,9 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.ci("g1/a", "success")
 			},
 			want: []Item{
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "merge #514 first", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge PR #514 first", Command: "mill sync", Key: "m",
 					PRURL: "https://github.com/o/r/pull/514", CI: "success", Round: 1},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "merge #515 after #514", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "review and merge PR #515 after PR #514", Command: "mill sync", Key: "m",
 					PRURL: "https://github.com/o/r/pull/515", CI: CINone, Round: 2},
 			},
 		},
@@ -250,7 +321,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.publish("g1/a", "main", "")
 				f.ci("g1/a", "failure")
 			},
-			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "merge g1/a first", Command: "mill sync", Key: "m",
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge g1/a first", Command: "mill sync", Key: "m",
 				CI: "failure", Round: 1}},
 		},
 		{
@@ -271,7 +342,7 @@ func TestComputeNeedsItems(t *testing.T) {
 					Command: "mill review approve g1/b", Key: "a"},
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", Title: "Task c", What: "approve for publishing",
 					Command: "mill review approve g1/c", Key: "a"},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "merge #7 first", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge PR #7 first", Command: "mill sync", Key: "m",
 					PRURL: "https://github.com/o/r/pull/7", CI: CINone, Round: 1},
 			},
 		},
@@ -281,7 +352,9 @@ func TestComputeNeedsItems(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			tc.setup(f)
-			got, err := Compute(f.ctx, f.s, "main")
+			opts := tc.opts
+			opts.Base = "main"
+			got, err := Compute(f.ctx, f.s, opts)
 			if err != nil {
 				t.Fatalf("Compute: %v", err)
 			}
@@ -306,7 +379,7 @@ func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
 	f.publish("g1/e", "main", "https://github.com/o/r/pull/514")
 	f.publish("g1/f", "review/g1/e", "https://github.com/o/r/pull/515")
 	f.draft("add login", []string{"x"})
-	got, err := Compute(f.ctx, f.s, "main")
+	got, err := Compute(f.ctx, f.s, Options{Base: "main"})
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
 	}
@@ -316,8 +389,8 @@ func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
 		"g1/b": "retry with the findings, or drop",
 		"g1/c": "fix the cause and retry, or drop",
 		"g1/d": "fix the cause and retry, or drop",
-		"g1/e": "merge #514 first",
-		"g1/f": "merge #515 after #514",
+		"g1/e": "review and merge PR #514 first",
+		"g1/f": "review and merge PR #515 after PR #514",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Compute returned %d items, want %d: %+v", len(got), len(want), got)
@@ -372,7 +445,7 @@ func TestComputeNeedsOnlyReadsTheStore(t *testing.T) {
 		return []any{tasks, goals, claims}, evs
 	}
 	beforeState, beforeEvents := snapshot()
-	items, err := Compute(f.ctx, f.s, "main")
+	items, err := Compute(f.ctx, f.s, Options{Base: "main"})
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
 	}
@@ -385,5 +458,66 @@ func TestComputeNeedsOnlyReadsTheStore(t *testing.T) {
 	}
 	if len(afterEvents) != len(beforeEvents) {
 		t.Fatalf("Compute appended %d events", len(afterEvents)-len(beforeEvents))
+	}
+}
+
+func TestComputeAutoPublishListsNoApproveTaskButManualDoes(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"})
+	f.status("g1/a", store.TaskVerified)
+	auto, err := Compute(f.ctx, f.s, Options{Base: "main", AutoPublish: true})
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	if len(auto) != 0 {
+		t.Fatalf("with AutoPublish Compute = %+v, want no items", auto)
+	}
+	manual, err := Compute(f.ctx, f.s, Options{Base: "main"})
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	want := []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "approve for publishing",
+		Command: "mill review approve g1/a", Key: "a"}}
+	if !reflect.DeepEqual(manual, want) {
+		t.Fatalf("manual Compute:\n got %+v\nwant %+v", manual, want)
+	}
+}
+
+func TestComputeMergeItemNamesThePRAndCarriesItsURL(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"})
+	f.publish("g1/a", "main", "https://github.com/o/r/pull/514")
+	got, err := Compute(f.ctx, f.s, Options{Base: "main", AutoPublish: true})
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	if len(got) != 1 || got[0].What != "review and merge PR #514 first" || got[0].PRURL != "https://github.com/o/r/pull/514" {
+		t.Fatalf("Compute = %+v, want one merge item \"review and merge PR #514 first\" with its PR URL", got)
+	}
+}
+
+func TestComputeRunGoalUnlessARunWorksOnTheGoal(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"})
+	want := []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal", Command: "mill run g1", Key: "R"}}
+	for _, opts := range []Options{{}, {RunGoals: func(string) bool { return false }}} {
+		opts.Base = "main"
+		got, err := Compute(f.ctx, f.s, opts)
+		if err != nil {
+			t.Fatalf("Compute: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Compute:\n got %+v\nwant %+v", got, want)
+		}
+	}
+	got, err := Compute(f.ctx, f.s, Options{Base: "main", RunGoals: func(g string) bool { return g == "g1" }})
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("with a run on g1 Compute = %+v, want no items", got)
 	}
 }

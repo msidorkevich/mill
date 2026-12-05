@@ -12,7 +12,8 @@ import (
 )
 
 // runTUI opens the interactive terminal UI over the project's store: the Goals, Tasks and
-// Needs you dashboard. Needs you comes from needs.Compute against the configured base branch.
+// Needs you dashboard. Needs you comes from needs.Compute with the options of needsOptions,
+// probed again on every refresh.
 func runTUI(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "tui")
 	if code, ok := parse(fs, args); !ok {
@@ -33,7 +34,13 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	}
 	opts := tuiHostOptions(env, cfg.Host.Kind, cfg.Host.TmuxBin, paths.Root)
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
-	opts.Needs = func(ctx context.Context) ([]needs.Item, error) { return needs.Compute(ctx, s, cfg.BaseBranch) }
+	opts.Needs = func(ctx context.Context) ([]needs.Item, error) {
+		nopts, err := needsOptions(paths, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return needs.Compute(ctx, s, nopts)
+	}
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
 	if _, err := p.Run(); err != nil {
