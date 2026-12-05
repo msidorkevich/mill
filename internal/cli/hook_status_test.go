@@ -51,7 +51,7 @@ type hookStatusRecord struct {
 // hookStatusRecords returns the ci-status events of id, oldest first.
 func hookStatusRecords(t *testing.T, root, id string) []hookStatusRecord {
 	t.Helper()
-	evs, err := openStore(t, root).TaskEvents(context.Background(), id)
+	evs, err := openTestStore(t, root).TaskEvents(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestHookRunStatusPrintsDocumentAndRecordsFirstEvent(t *testing.T) {
 		t.Errorf("stdout is not indented:\n%s", r.stdout)
 	}
 
-	br, err := openStore(t, root).GetBranch(context.Background(), "g1/a")
+	br, err := openTestStore(t, root).GetBranch(context.Background(), "g1/a")
 	if err != nil {
 		t.Fatal(err)
 	}

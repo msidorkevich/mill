@@ -35,7 +35,7 @@ func tdropEvent(t *testing.T, s *store.Store, id, kind string) map[string]string
 // tdropStatus returns id's status and reason.
 func tdropStatus(t *testing.T, root, id string) (string, string) {
 	t.Helper()
-	tk, err := openStore(t, root).GetTask(context.Background(), id)
+	tk, err := openTestStore(t, root).GetTask(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestTaskDropBlockedTaskRemovesWorktreeAndBranch(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	br, err := s.GetBranch(ctx, "solo")
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestTaskDropNeverRunPendingGoalTask(t *testing.T) {
 	if st, _ := tdropStatus(t, root, "g1/c"); st != store.TaskDropped {
 		t.Errorf("status = %s, want dropped", st)
 	}
-	tdropEvent(t, openStore(t, root), "g1/c", "task-dropped")
+	tdropEvent(t, openTestStore(t, root), "g1/c", "task-dropped")
 
 	// With its only dependent dropped, a dependency can be dropped too.
 	if r := run(t, root, nil, "task", "drop", "g1/a", "-m", "c is gone"); r.code != ExitOK {
@@ -132,7 +132,7 @@ func TestTaskDropRefusesTaskWithUnfinishedDependents(t *testing.T) {
 func TestTaskDropRefusesOtherStatusesWithGuidance(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
-	br, err := openStore(t, root).GetBranch(context.Background(), "solo")
+	br, err := openTestStore(t, root).GetBranch(context.Background(), "solo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestTaskDropReportsFailedWorktreeRemovalWithFinishCommand(t *testing.T) {
 	}
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
 	ctx := context.Background()
-	br, err := openStore(t, root).GetBranch(ctx, "solo")
+	br, err := openTestStore(t, root).GetBranch(ctx, "solo")
 	if err != nil {
 		t.Fatal(err)
 	}

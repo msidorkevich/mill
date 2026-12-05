@@ -174,7 +174,7 @@ func TestGoalGraphDraftGoalHasNoTasks(t *testing.T) {
 func phaseGoal(t *testing.T) string {
 	t.Helper()
 	root := diamondGoal(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ctx := context.Background()
 	if err := s.SetTaskStatus(ctx, "g1/b", store.TaskRunning, store.PhaseGate, "test"); err != nil {
 		t.Fatal(err)

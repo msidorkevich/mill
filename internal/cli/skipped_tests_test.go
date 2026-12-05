@@ -22,7 +22,7 @@ func appendSkippedTestsKind(t *testing.T, root, kind string, skips ...skiptest.S
 		skips = []skiptest.Skip{}
 	}
 	ev := map[string]any{"attempt": 1, "head": "deadbeef", "skips": skips}
-	if _, err := openStore(t, root).AppendEvent(context.Background(), kind, "", "g1/a", ev); err != nil {
+	if _, err := openTestStore(t, root).AppendEvent(context.Background(), kind, "", "g1/a", ev); err != nil {
 		t.Fatal(err)
 	}
 }

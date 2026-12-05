@@ -670,7 +670,7 @@ func TestRunningPublishedOrLandedTaskIsRefused(t *testing.T) {
 		if r := groupBRun(t, root, "task", "run", "--file", tf); r.code != ExitError || !strings.Contains(r.stderr, "status "+st) {
 			t.Errorf("re-run of %s: %+v", st, r)
 		}
-		if got, _ := openStore(t, root).GetTask(context.Background(), "hello"); got.Status != st {
+		if got, _ := openTestStore(t, root).GetTask(context.Background(), "hello"); got.Status != st {
 			t.Errorf("status after refusal = %s, want %s", got.Status, st)
 		}
 	}

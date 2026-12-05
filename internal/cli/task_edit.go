@@ -215,8 +215,9 @@ func parseEditedSpec(data []byte) (spec taskspec.Spec, ignored []string, wrapped
 			return bad(err)
 		}
 	}
-	// The direct fields of store.Task are the ones outside the embedded, editable spec.
-	for _, name := range jsonNames(reflect.TypeFor[store.Task]()) {
+	// The direct fields of store.Task and its repository are the ones outside the embedded,
+	// editable spec.
+	for _, name := range append(jsonNames(reflect.TypeFor[store.Task]()), jsonNames(reflect.TypeFor[store.Repo]())...) {
 		if _, ok := fields[name]; ok {
 			ignored = append(ignored, name)
 			delete(fields, name)

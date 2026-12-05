@@ -21,7 +21,7 @@ func appendHookRun(t *testing.T, root, taskID, event string, exitCode int, durat
 		"output_tail": tail,
 		"timed_out":   timedOut,
 	}
-	if _, err := openStore(t, root).AppendEvent(context.Background(), hook.RunEvent, "", taskID, data); err != nil {
+	if _, err := openTestStore(t, root).AppendEvent(context.Background(), hook.RunEvent, "", taskID, data); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -29,7 +29,7 @@ func appendHookRun(t *testing.T, root, taskID, event string, exitCode int, durat
 // lastHookRunAt is the time of the newest hook-run event of taskID.
 func lastHookRunAt(t *testing.T, root, taskID string) time.Time {
 	t.Helper()
-	evs, err := openStore(t, root).TaskEvents(context.Background(), taskID)
+	evs, err := openTestStore(t, root).TaskEvents(context.Background(), taskID)
 	if err != nil {
 		t.Fatal(err)
 	}

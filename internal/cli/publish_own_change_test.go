@@ -46,7 +46,7 @@ func TestApproveRefusesPublishOutsideOwnChangeAndPushesNothing(t *testing.T) {
 	if after := remoteRefs(t, bare); len(after) != len(before) || after["refs/heads/review/g1/a"] != "" {
 		t.Errorf("remote refs changed: %v -> %v", before, after)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	tk, _ := s.GetTask(context.Background(), "g1/a")
 	br, _ := s.GetBranch(context.Background(), "g1/a")
 	if tk.Status != store.TaskVerified || br.PublishedSHA != "" {

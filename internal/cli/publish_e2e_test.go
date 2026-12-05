@@ -100,7 +100,7 @@ func TestE2EPublishReviewAndMergeDetectionAgainstBareRemote(t *testing.T) {
 	t.Parallel()
 	root, bare := e2eRepo(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	mainTip := remoteRefs(t, bare)["refs/heads/main"]
 
 	// assertMain checks that main only moved through the forge helper, and that mill pushed

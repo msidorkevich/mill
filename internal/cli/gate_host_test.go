@@ -28,7 +28,7 @@ func TestSyncRunsRestackGateOnConfiguredTmuxHost(t *testing.T) {
 	t.Parallel()
 	root, _ := chainPublished(t, false)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
 	gateHostUseTmux(t, root)
 	lookPath, log := fakeTmuxPath(t, "tmux", nil)
@@ -52,7 +52,7 @@ func TestTaskRebaseRestoreRunsGateOnConfiguredTmuxHost(t *testing.T) {
 	t.Parallel()
 	root, _ := chainPublished(t, false)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	// a moves with its own b.txt, so restacking b onto it conflicts.
 	commitInWorktree(t, s, "g2/a", "b.txt", "a's b\n")
 	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "conflicts in b.txt") {
@@ -93,7 +93,7 @@ func TestSyncFailsWhenConfiguredTmuxHostIsMissing(t *testing.T) {
 	t.Parallel()
 	root, _ := chainPublished(t, false)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
 	gateHostUseTmux(t, root)

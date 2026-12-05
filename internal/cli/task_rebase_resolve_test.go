@@ -50,7 +50,7 @@ func TestTaskRebaseResolvesConflictAndChecksResolution(t *testing.T) {
 	t.Parallel()
 	root, tip := rebaseResolveSoloRepo(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "solo")
 
 	r := run(t, root, nil, "task", "rebase", "solo")
@@ -79,7 +79,7 @@ func TestTaskRebaseNoResolveConflictRunsNoAgent(t *testing.T) {
 	t.Parallel()
 	root, _ := rebaseResolveSoloRepo(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "solo")
 	roles := rebaseResolveRoles(t, s, "solo")
 
@@ -113,7 +113,7 @@ func TestTaskRebaseResolverFailureBlocksWithItsSummary(t *testing.T) {
 	setStatus(t, root, "solo", store.TaskFailed)
 	commitOnMain(t, root, "clash.txt", "main\n")
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "solo")
 
 	r := run(t, root, nil, "task", "rebase", "solo")
@@ -153,7 +153,7 @@ func rebaseResolvePublishedChain(t *testing.T) (root, bare string) {
 			t.Fatalf("approve %s: %+v", id, r)
 		}
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ctx := context.Background()
 	commitInWorktree(t, s, "g2/a", "b.txt", "a's b\n")
 	// Block g2/b as a restack conflict would, independent of how sync handles one.
@@ -175,7 +175,7 @@ func rebaseResolvePublishedChain(t *testing.T) (root, bare string) {
 func rebaseResolveCheckRepublished(t *testing.T, root, bare, oldPub string) {
 	t.Helper()
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	tk, _ := s.GetTask(ctx, "g2/b")
 	if tk.Status != store.TaskPublished || tk.RestackBlockedFrom != "" {
 		t.Fatalf("g2/b = %s %q from %q", tk.Status, tk.Reason, tk.RestackBlockedFrom)

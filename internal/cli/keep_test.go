@@ -131,7 +131,7 @@ func TestKeepReportsBusyTaskAndLeavesItUnchanged(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	oldChild, _ := s.GetBranch(ctx, "g2/b")
 	w := startBusyAttempt(t, root, "g2/b")
 	f := forge(t, bare)

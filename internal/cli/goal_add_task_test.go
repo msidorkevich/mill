@@ -38,7 +38,7 @@ func addTaskCLIRepo(t *testing.T) string {
 
 func addTaskCLIGoalStatus(t *testing.T, root, id string) string {
 	t.Helper()
-	g, err := openStore(t, root).GetGoal(context.Background(), id)
+	g, err := openTestStore(t, root).GetGoal(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestGoalAddTaskToApprovedGoalPrintsTaskDepsWarningsAndNext(t *testing.T) {
 	if strings.Contains(r.stdout, "back to approved") {
 		t.Errorf("an approved goal did not move:\n%s", r.stdout)
 	}
-	tk, err := openStore(t, root).GetTask(context.Background(), "g1/d")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "g1/d")
 	if err != nil || tk.Status != store.TaskPending {
 		t.Fatalf("g1/d = %+v, %v", tk, err)
 	}
@@ -116,7 +116,7 @@ func TestGoalAddTaskToDoneGoalReopensItAndRunVerifiesTheTask(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "g1/d: verified") {
 		t.Fatalf("second run: %+v", r)
 	}
-	tk, err := openStore(t, root).GetTask(context.Background(), "g1/d")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "g1/d")
 	if err != nil || tk.Status != store.TaskVerified {
 		t.Errorf("g1/d = %+v, %v", tk, err)
 	}
@@ -139,7 +139,7 @@ func TestGoalAddTaskRefusals(t *testing.T) {
 	if r := run(t, root, nil, "plan", "approve", "g3"); r.code != ExitOK {
 		t.Fatalf("approve g3: %+v", r)
 	}
-	if err := openStore(t, root).SetGoalStatus(context.Background(), "g3", store.GoalLanded, ""); err != nil {
+	if err := openTestStore(t, root).SetGoalStatus(context.Background(), "g3", store.GoalLanded, ""); err != nil {
 		t.Fatal(err)
 	}
 	if r := run(t, root, nil, "task", "drop", "g1/c", "-m", "not needed"); r.code != ExitOK {
@@ -163,7 +163,7 @@ func TestGoalAddTaskRefusals(t *testing.T) {
 		})
 	}
 	// Nothing was added by the refusals.
-	if _, err := openStore(t, root).GetTask(context.Background(), "g1/d"); err == nil {
+	if _, err := openTestStore(t, root).GetTask(context.Background(), "g1/d"); err == nil {
 		t.Errorf("g1/d exists after refused adds")
 	}
 }

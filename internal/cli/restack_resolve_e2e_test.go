@@ -122,7 +122,7 @@ func e2eResolveSyncBlocked(t *testing.T) (root, bare, tip string) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "Blocked:") {
 		t.Fatalf("sync: %+v", r)
 	}
-	tk, _ := openStore(t, root).GetTask(context.Background(), "g2/b")
+	tk, _ := openTestStore(t, root).GetTask(context.Background(), "g2/b")
 	if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskPublished || !strings.Contains(tk.Reason, "README.md") {
 		t.Fatalf("g2/b = %s from %q: %q", tk.Status, tk.RestackBlockedFrom, tk.Reason)
 	}
@@ -165,7 +165,7 @@ func e2eResolveResolvers(t *testing.T, s *store.Store, id string, n int) []strin
 func e2eResolveAssertRepublished(t *testing.T, root, bare, id, tip, oldPub, body string) {
 	t.Helper()
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	tk, _ := s.GetTask(ctx, id)
 	if tk.Status != store.TaskPublished || tk.Reason != "" || tk.RestackBlockedFrom != "" {
 		t.Fatalf("%s = %s %q from %q", id, tk.Status, tk.Reason, tk.RestackBlockedFrom)
@@ -196,7 +196,7 @@ func e2eResolveAssertRepublished(t *testing.T, root, bare, id, tip, oldPub, body
 func TestKeepResolvesSyncBlockedPublishedTask(t *testing.T) {
 	shortApproveGateSlotPoll(t)
 	root, bare, tip := e2eResolveSyncBlocked(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	oldPub := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	n, _ := s.MaxAttemptN(context.Background(), "g2/b")
 	e2eResolveSetResolver(t, root, "g2/b", e2eResolveStep("main's readme\nb\n"))
@@ -216,7 +216,7 @@ func TestKeepResolvesSyncBlockedPublishedTask(t *testing.T) {
 func TestRetryBlockedResolvesSyncBlockedPublishedTask(t *testing.T) {
 	shortApproveGateSlotPoll(t)
 	root, bare, tip := e2eResolveSyncBlocked(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	oldPub := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	n, _ := s.MaxAttemptN(context.Background(), "g2/b")
 	e2eResolveSetResolver(t, root, "g2/b", e2eResolveStep("main's readme\nb\n"))
@@ -236,7 +236,7 @@ func TestRetryBlockedResolvesSyncBlockedPublishedTask(t *testing.T) {
 func TestKeepRestacksResolvesAndRepublishesTaskConflictingWithMergedSibling(t *testing.T) {
 	shortApproveGateSlotPoll(t)
 	root, bare := e2eResolveRepo(t, e2eResolveIndependentPlan, `{"README.md": "a\n"}`)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	oldPub := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	n, _ := s.MaxAttemptN(context.Background(), "g2/b")
 	e2eResolveSetResolver(t, root, "g2/b", e2eResolveStep("a\nb\n"))
@@ -267,7 +267,7 @@ func TestKeepResolverFailureKeepsTaskBlockedWithItsSummaryAndBranchUnchanged(t *
 	shortApproveGateSlotPoll(t)
 	root, bare, _ := e2eResolveSyncBlocked(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	oldPub := remoteRefs(t, bare)["refs/heads/review/g2/b"]
 	// The resolver gives up: it reports why and leaves the conflict markers.
@@ -302,7 +302,7 @@ func TestTaskRebaseNoResolveAbortsConflictWithoutAttempt(t *testing.T) {
 	shortApproveGateSlotPoll(t)
 	root, _, _ := e2eResolveSyncBlocked(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	n, _ := s.MaxAttemptN(ctx, "g2/b")
 	e2eResolveSetResolver(t, root, "g2/b", e2eResolveStep("main's readme\nb\n"))

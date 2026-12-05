@@ -23,7 +23,7 @@ func moveTask(t *testing.T, root, id string) (moveResult, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	task, err := s.GetTask(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -34,14 +34,14 @@ func moveTask(t *testing.T, root, id string) (moveResult, error) {
 func TestMoveTaskOntoBaseReportsMovedCommits(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"solo.txt": "s\n"}`)
-	before, _ := openStore(t, root).GetBranch(context.Background(), "solo")
+	before, _ := openTestStore(t, root).GetBranch(context.Background(), "solo")
 	tip := commitOnMain(t, root, "m.txt", "m\n")
 
 	mr, err := moveTask(t, root, "solo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	after, _ := openStore(t, root).GetBranch(context.Background(), "solo")
+	after, _ := openTestStore(t, root).GetBranch(context.Background(), "solo")
 	cfg, err := config.Load(project.PathsAt(root).Config)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestMoveTaskOntoBaseConflictIsTypedAndLeavesBranchUnchanged(t *testing.T) {
 	t.Parallel()
 	root := soloRepo(t, `{"clash.txt": "task\n"}`)
 	ctx := context.Background()
-	before, _ := openStore(t, root).GetBranch(ctx, "solo")
+	before, _ := openTestStore(t, root).GetBranch(ctx, "solo")
 	commitOnMain(t, root, "clash.txt", "main\n")
 
 	mr, err := moveTask(t, root, "solo")
@@ -68,7 +68,7 @@ func TestMoveTaskOntoBaseConflictIsTypedAndLeavesBranchUnchanged(t *testing.T) {
 	if !errors.As(err, &ce) || !reflect.DeepEqual(ce.Files, []string{"clash.txt"}) || !reflect.DeepEqual(mr.ConflictFiles, ce.Files) {
 		t.Fatalf("move = %+v, %v; want a conflict in clash.txt", mr, err)
 	}
-	after, _ := openStore(t, root).GetBranch(ctx, "solo")
+	after, _ := openTestStore(t, root).GetBranch(ctx, "solo")
 	if after != before {
 		t.Errorf("row changed: %+v -> %+v", before, after)
 	}
@@ -84,7 +84,7 @@ func TestMoveTaskOntoBaseFanInConflictCarriesStep(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	b, _ := s.GetBranch(ctx, "g1/b")
 	before, _ := s.GetBranch(ctx, "g1/c")
 	if err := os.WriteFile(filepath.Join(b.Worktree, "c.txt"), []byte("from b\n"), 0o644); err != nil {

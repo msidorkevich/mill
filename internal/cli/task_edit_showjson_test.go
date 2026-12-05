@@ -24,7 +24,7 @@ func showJSON(t *testing.T, root, id string) string {
 // replaceSpecText changes only the task's spec text in show's output.
 func replaceSpecText(t *testing.T, root, id, doc, text string) string {
 	t.Helper()
-	tk, err := openStore(t, root).GetTask(context.Background(), id)
+	tk, err := openTestStore(t, root).GetTask(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestTaskEditAcceptsShowJSONOutput(t *testing.T) {
 	root := goalRepo(t, fanInScript(`{"a.txt": "x\n"}`), "")
 	setStatus(t, root, "g1/c", store.TaskBlocked)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	before, err := s.GetTask(ctx, "g1/c")
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestTaskEditIDFormsAndOmittedDependencies(t *testing.T) {
 	root := goalRepo(t, fanInScript(`{"a.txt": "x\n"}`), "")
 	setStatus(t, root, "g1/c", store.TaskBlocked)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	deps, err := s.TaskDeps(ctx, "g1/c")
 	if err != nil || len(deps) == 0 {
 		t.Fatalf("deps = %v, %v", deps, err)
@@ -126,7 +126,7 @@ func TestTaskEditRefusesFieldsShowDoesNotPrint(t *testing.T) {
 func TestTaskEditSingleTaskFromShowJSONSuggestsRunnableFile(t *testing.T) {
 	t.Parallel()
 	root := planRepo(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	one := `{"id": "solo", "title": "Solo", "kind": "docs", "spec": "write docs", "owns": ["d.md"]}`
 	if err := s.CreateTask(context.Background(), mustSpec(t, one)); err != nil {
 		t.Fatal(err)

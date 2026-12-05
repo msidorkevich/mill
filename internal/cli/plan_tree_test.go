@@ -107,7 +107,7 @@ func TestPlanTreeShowsRunningPhase(t *testing.T) {
 	t.Parallel()
 	root := planTreeGoal(t, true)
 	setStatus(t, root, "g1/a", "landed")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	ctx := context.Background()
 	if err := s.SetTaskStatus(ctx, "g1/b", store.TaskRunning, store.PhaseGate, "test"); err != nil {
 		t.Fatal(err)

@@ -104,7 +104,7 @@ func ciE2EShows(t *testing.T, root, state, sha string) {
 func TestCIEndToEndKeepWatchShowsAndFixesAFailure(t *testing.T) {
 	t.Parallel()
 	root, bare, h := ciE2ESetup(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	old := ciPollPublishedSHA(t, s, ciE2ETask)
 	ciE2EStatus(t, h, "pending")
 	h.ciPollCalls(t)

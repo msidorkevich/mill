@@ -21,7 +21,6 @@ import (
 	"github.com/msidorkevich/mill/internal/pgrun"
 	"github.com/msidorkevich/mill/internal/profile"
 	"github.com/msidorkevich/mill/internal/project"
-	"github.com/msidorkevich/mill/internal/store"
 )
 
 // Version is set at build time: -ldflags "-X github.com/msidorkevich/mill/internal/cli.Version=v0.1.0".
@@ -42,6 +41,8 @@ type Env struct {
 	Stderr io.Writer
 	Dir    string // working directory
 	Home   string // user home; "" = os.UserHomeDir()
+	// StorePath is the shared store's path; "" = project.StorePath(os.Getenv, Home, root).
+	StorePath string
 	// Doctor overrides doctor options (tool lookup) in tests; nil uses the real machine.
 	Doctor *doctor.Options
 	// Getenv reads the process environment (EDITOR, HERDR_*); nil = os.Getenv.
@@ -271,17 +272,26 @@ func runInit(ctx context.Context, env Env, args []string) int {
 		return ExitError
 	}
 
-	s, err := store.Open(ctx, p.DB, store.Options{Log: env.Stderr})
+	s, err := openStore(ctx, env, p, cfg)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 		return ExitError
 	}
 	defer s.Close()
+	dbPath, err := storePath(env, root)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
+		return ExitError
+	}
 	if _, err := s.AppendEvent(ctx, "init", "", "", map[string]string{"version": Version}); err != nil {
 		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 		return ExitError
 	}
-	v, _ := s.SchemaVersion(ctx)
+	v, err := s.SchemaVersion(ctx)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill init: read the schema version of %s: %v\n", dbPath, err)
+		return ExitError
+	}
 
 	fmt.Fprintf(env.Stdout, "Initialized mill in %s\n", p.MillDir)
 	fmt.Fprintf(env.Stdout, "  config.toml  %s\n", cfgState)
@@ -300,7 +310,7 @@ func runInit(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stdout, "  could not read the current branch (%v); wrote base_branch = \"main\". Check base_branch in .mill/config.toml.\n", branchErr)
 	}
 	fmt.Fprintf(env.Stdout, "  .gitignore   %s\n", ignState)
-	fmt.Fprintf(env.Stdout, "  mill.db      schema v%d\n", v)
+	fmt.Fprintf(env.Stdout, "  store        %s (schema v%d)\n", dbPath, v)
 	fmt.Fprintf(env.Stdout, "  runs/        ready\n")
 	fmt.Fprintln(env.Stdout)
 	if strings.TrimSpace(cfg.CheckCmd) != "" {

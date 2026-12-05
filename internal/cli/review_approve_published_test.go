@@ -51,7 +51,7 @@ func TestApproveGoalSkipsAlreadyPublishedTask(t *testing.T) {
 func TestApproveGoalExitsOneWhenAnotherTaskFailsBesideSkippedOne(t *testing.T) {
 	t.Parallel()
 	root, bare, sha := pubSkipRepo(t)
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	bID, _ := runningAttempt(t, s, "g2/b")
 	startWorker(t, s, bID)
 

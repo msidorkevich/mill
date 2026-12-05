@@ -28,7 +28,7 @@ func trlChain(t *testing.T) (root string) {
 // trlDeleteBranch removes task id's worktree and local branch.
 func trlDeleteBranch(t *testing.T, root, id string) {
 	t.Helper()
-	br, err := openStore(t, root).GetBranch(context.Background(), id)
+	br, err := openTestStore(t, root).GetBranch(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func trlDeleteBranch(t *testing.T, root, id string) {
 // trlCheckMoved checks that b's branch contains tip and that its record is based on main.
 func trlCheckMoved(t *testing.T, root, tip string) {
 	t.Helper()
-	br, err := openStore(t, root).GetBranch(context.Background(), "g2/b")
+	br, err := openTestStore(t, root).GetBranch(context.Background(), "g2/b")
 	if err != nil {
 		t.Fatal(err)
 	}

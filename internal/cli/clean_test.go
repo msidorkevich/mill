@@ -16,7 +16,7 @@ import (
 
 func branchRow(t *testing.T, root, id string) store.Branch {
 	t.Helper()
-	b, err := openStore(t, root).GetBranch(context.Background(), id)
+	b, err := openTestStore(t, root).GetBranch(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestCleanRemovesLandedWorktreeAndBranchOnly(t *testing.T) {
 	if got.Worktree != "" || got.Name != a.Name || got.PublishedSHA != a.PublishedSHA {
 		t.Errorf("branch row after clean = %+v", got)
 	}
-	lastEvent(t, openStore(t, root), "g2/a", "task-cleaned")
+	lastEvent(t, openTestStore(t, root), "g2/a", "task-cleaned")
 	if !strings.Contains(r.stdout, "1 worktree(s), 1 branch(es), 0 remote") {
 		t.Errorf("summary missing counts:\n%s", r.stdout)
 	}
@@ -79,12 +79,12 @@ func TestCleanTwiceIsHarmless(t *testing.T) {
 	if r := run(t, root, nil, "clean"); r.code != ExitOK {
 		t.Fatalf("clean: %+v", r)
 	}
-	evs, _ := openStore(t, root).TaskEvents(context.Background(), "g2/a")
+	evs, _ := openTestStore(t, root).TaskEvents(context.Background(), "g2/a")
 	r := run(t, root, nil, "clean")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "0 worktree(s), 0 branch(es)") {
 		t.Fatalf("second clean: %+v", r)
 	}
-	after, _ := openStore(t, root).TaskEvents(context.Background(), "g2/a")
+	after, _ := openTestStore(t, root).TaskEvents(context.Background(), "g2/a")
 	if len(after) != len(evs) {
 		t.Errorf("second clean recorded %d new event(s)", len(after)-len(evs))
 	}
@@ -118,7 +118,7 @@ func TestCleanDryRunChangesNothing(t *testing.T) {
 			t.Errorf("dry run changed remote %s", ref)
 		}
 	}
-	evs, _ := openStore(t, root).TaskEvents(ctx, "g2/a")
+	evs, _ := openTestStore(t, root).TaskEvents(ctx, "g2/a")
 	for _, e := range evs {
 		if e.Kind == "task-cleaned" {
 			t.Errorf("dry run recorded task-cleaned")
@@ -328,7 +328,7 @@ func TestSyncCleansUpLandedTaskByDefaultAfterRestackingItsChild(t *testing.T) {
 	if sha, ok := remoteRefs(t, bare)["refs/heads/review/g2/a"]; ok {
 		t.Errorf("review/g2/a still on the remote at %s", sha)
 	}
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if ev := lastEvent(t, s, "g2/a", "task-cleaned"); ev["branch"] != a.Name || ev["worktree"] != a.Worktree {
 		t.Errorf("task-cleaned = %v", ev)
 	}
@@ -445,7 +445,7 @@ func TestSyncCleanOnLandOffCleansNothing(t *testing.T) {
 	if got := remoteRefs(t, bare)["refs/heads/review/g2/a"]; got != a.PublishedSHA {
 		t.Errorf("review/g2/a = %q", got)
 	}
-	evs, _ := openStore(t, root).TaskEvents(context.Background(), "g2/a")
+	evs, _ := openTestStore(t, root).TaskEvents(context.Background(), "g2/a")
 	for _, e := range evs {
 		if e.Kind == "task-cleaned" {
 			t.Error("task-cleaned recorded")
@@ -484,7 +484,7 @@ func TestSyncKeepsDirtyWorktreeOfLandedTask(t *testing.T) {
 	if strings.Contains(r.stdout, "Cleaned up:") {
 		t.Errorf("dirty task listed as cleaned:\n%s", r.stdout)
 	}
-	if tk, _ := openStore(t, root).GetTask(context.Background(), "g2/a"); tk.Status != store.TaskLanded {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g2/a"); tk.Status != store.TaskLanded {
 		t.Errorf("g2/a status = %s", tk.Status)
 	}
 }

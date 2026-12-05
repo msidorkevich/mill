@@ -19,7 +19,7 @@ func taskModelsRepo(t *testing.T) string {
 	t.Helper()
 	root := planRepo(t)
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	if err := s.CreateTask(ctx, mustSpec(t, taskModelsSpec)); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func taskModelsRepo(t *testing.T) string {
 func finishTaskModelsAttempts(t *testing.T, root string) {
 	t.Helper()
 	ctx := context.Background()
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	as, err := s.Attempts(ctx, "solo")
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestTaskShowModelShowsOverrideAndComplexityReason(t *testing.T) {
 	t.Parallel()
 	root := planRepo(t)
 	spec := strings.Replace(taskModelsSpec, `"size": "S"`, `"size": "S", "complexity": "high", "complexity_reason": "touches the store", "model": "opus"`, 1)
-	if err := openStore(t, root).CreateTask(context.Background(), mustSpec(t, spec)); err != nil {
+	if err := openTestStore(t, root).CreateTask(context.Background(), mustSpec(t, spec)); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, root, nil, "task", "show", "solo")
@@ -149,7 +149,7 @@ func TestTaskEditModelSetsModelAndComplexity(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("edit: %+v", r)
 	}
-	tk, err := openStore(t, root).GetTask(context.Background(), "solo")
+	tk, err := openTestStore(t, root).GetTask(context.Background(), "solo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestTaskEditModelRefusesInvalidComplexityAndKeepsFile(t *testing.T) {
 	if data, err := os.ReadFile(f); err != nil || string(data) != body {
 		t.Errorf("file changed or missing: %v %q", err, data)
 	}
-	tk, _ := openStore(t, root).GetTask(context.Background(), "solo")
+	tk, _ := openTestStore(t, root).GetTask(context.Background(), "solo")
 	if tk.Complexity != "medium" {
 		t.Errorf("complexity = %q, want unchanged", tk.Complexity)
 	}
@@ -189,7 +189,7 @@ func TestTaskShowModelNamesNextAttemptModelAndWhy(t *testing.T) {
 			t.Parallel()
 			root := planRepo(t)
 			spec := strings.Replace(taskModelsSpec, `"size": "S"`, tc.extra, 1)
-			if err := openStore(t, root).CreateTask(context.Background(), mustSpec(t, spec)); err != nil {
+			if err := openTestStore(t, root).CreateTask(context.Background(), mustSpec(t, spec)); err != nil {
 				t.Fatal(err)
 			}
 			r := run(t, root, nil, "task", "show", "solo")
@@ -213,7 +213,7 @@ func TestTaskShowModelEscalatesAfterFailedAttempt(t *testing.T) {
 	t.Parallel()
 	root := taskModelsRepo(t)
 	finishTaskModelsAttempts(t, root)
-	if err := openStore(t, root).RequestChanges(context.Background(), "solo", 2, []map[string]string{}, "fix it"); err != nil {
+	if err := openTestStore(t, root).RequestChanges(context.Background(), "solo", 2, []map[string]string{}, "fix it"); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, root, nil, "task", "show", "solo")

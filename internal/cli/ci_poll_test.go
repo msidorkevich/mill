@@ -114,7 +114,7 @@ func ciPollPublishedSHA(t *testing.T, s *store.Store, taskID string) string {
 func TestCIPollSyncPrintsEachChangeOnceAndRecordsIt(t *testing.T) {
 	t.Parallel()
 	root, h := ciPollPublished(t, "1h")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	a, b := ciPollPublishedSHA(t, s, "g2/a"), ciPollPublishedSHA(t, s, "g2/b")
 	h.ciPollScript(t, "g2/a", "pending", "https://example.test/pr/1")
 	h.ciPollScript(t, "g2/b", "success", "")
@@ -163,7 +163,7 @@ func TestCIPollSyncPrintsEachChangeOnceAndRecordsIt(t *testing.T) {
 func TestCIPollSyncJSONIncludesCIChanges(t *testing.T) {
 	t.Parallel()
 	root, h := ciPollPublished(t, "1h")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	h.ciPollScript(t, "g2/a", "failure", "https://example.test/pr/1")
 	h.ciPollScript(t, "g2/b", "pending", "")
 	r := run(t, root, nil, "sync", "--json")
@@ -188,7 +188,7 @@ func TestCIPollSyncJSONIncludesCIChanges(t *testing.T) {
 func TestCIPollSyncHookFailureIsReportedAndChangesNoTaskState(t *testing.T) {
 	t.Parallel()
 	root, h := ciPollPublished(t, "1h")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	h.ciPollScript(t, "g2/b", "success", "")
 	r := run(t, root, nil, "sync")
 	if r.code != ExitOK {
@@ -214,7 +214,7 @@ func TestCIPollKeepQueriesRepublishedTaskAtItsNewHead(t *testing.T) {
 	t.Parallel()
 	root, bare := chainPublished(t, true)
 	h := ciPollConfigure(t, root, "1h")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	old := ciPollPublishedSHA(t, s, "g2/b")
 	h.ciPollScript(t, "g2/b", "pending", "")
 	mergeReview(t, forge(t, bare), "g2/a")
@@ -263,7 +263,7 @@ func TestCIPollKeepQueriesRepublishedTaskAtItsNewHead(t *testing.T) {
 func TestCIPollKeepWatchQueriesOnEveryPass(t *testing.T) {
 	t.Parallel()
 	root, h := ciPollPublished(t, "1h")
-	s := openStore(t, root)
+	s := openTestStore(t, root)
 	a, b := ciPollPublishedSHA(t, s, "g2/a"), ciPollPublishedSHA(t, s, "g2/b")
 	h.ciPollScript(t, "g2/a", "success", "")
 	h.ciPollScript(t, "g2/b", "pending", "")
