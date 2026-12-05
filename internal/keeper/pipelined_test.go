@@ -223,6 +223,7 @@ func pipelinedRestackKeep(t *testing.T, maxGates int, script runner.Script) *pip
 
 	cfg := config.Default()
 	cfg.CheckCmd = "true"
+	cfg.Publish = "manual" // the tests approve tasks themselves; auto mode has its own tests
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"

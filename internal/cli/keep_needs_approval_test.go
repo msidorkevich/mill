@@ -51,3 +51,26 @@ func TestKeepJSONHasEmptyNeedsApprovalList(t *testing.T) {
 		t.Errorf("keeper.needs_approval = %s, want []\n%s", doc.Keeper.NeedsApproval, r.stdout)
 	}
 }
+
+func TestKeepJSONHasQueuePublishedAndWaitingLists(t *testing.T) {
+	t.Parallel()
+	root := keepRepo(t, "true")
+	r := run(t, root, nil, "keep", "--json")
+	if r.code != ExitOK {
+		t.Fatalf("keep --json: %+v", r)
+	}
+	var doc struct {
+		Keeper struct {
+			Queue struct {
+				Published []json.RawMessage `json:"published"`
+				Waiting   []json.RawMessage `json:"waiting"`
+			} `json:"queue"`
+		} `json:"keeper"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, r.stdout)
+	}
+	if doc.Keeper.Queue.Published == nil || doc.Keeper.Queue.Waiting == nil {
+		t.Errorf("keeper.queue lacks the published or waiting list:\n%s", r.stdout)
+	}
+}

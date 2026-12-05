@@ -132,6 +132,7 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 
 	cfg := config.Default()
 	cfg.CheckCmd = checkCmd
+	cfg.Publish = "manual" // the tests approve tasks themselves; auto mode has its own tests
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"

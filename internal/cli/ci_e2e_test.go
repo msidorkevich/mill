@@ -55,7 +55,7 @@ func ciE2ESetup(t *testing.T) (root, bare string, h *ciPollHook) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, append([]byte("ci_fix = true\n"), raw...), 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, append([]byte("ci_fix = true\npublish = \"manual\"\n"), raw...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Every keep pass loads the script afresh, so these are the fixer's first steps.
