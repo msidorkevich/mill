@@ -2411,16 +2411,95 @@ attempts; the other tasks passed on the first.
 
 ### Found while checking M6
 
-- [ ] **102. A red base hides its error.** When the combined check finds the base red with no
+- [x] **102. A red base hides its error.** When the combined check finds the base red with no
       failing tests in reports, it says "the base … is red and its failing tests are unknown"
       without the command's output; here the cause, `Unable to locate a Java Runtime`, was only
       in the gate log. The message should end with the output's last lines.
-- [ ] **103. `mill init` asks for a check command the profile already set.** With the Gradle
+- [x] **103. `mill init` asks for a check command the profile already set.** With the Gradle
       profile, `check_cmd = "./gradlew check"` is written, yet the closing line still says
       "Next: set check_cmd in .mill/config.toml".
-- [ ] **104. "Next: open a pull request" after the hook opened one.** `mill review approve`
+- [x] **104. "Next: open a pull request" after the hook opened one.** `mill review approve`
       prints it after every publish, even when `on_publish` succeeded and printed the PR link.
-- [ ] **105. A replaced PR goes unmentioned.** When a stacked review was merged into a landed
+- [x] **105. A replaced PR goes unmentioned.** When a stacked review was merged into a landed
       parent and the hook opened a new PR for the task, the sync summary says only
       "Republished"; the new PR shows up only in `mill needs`. The summary should say the old PR
-      was merged into a landed branch and name the new one.
+      was merged into a landed branch and name the new one. 102–105 fixed in `g61`.
+
+## Findings 102–105 and the dashboard merge key: done (goal `g61` landed 2026-12-05, $1.67)
+
+Six tasks, each verified on its first attempt; planning cost $1.04. A red base with no failing
+tests in reports now ends the combined check's message with the last 20 lines of the failing
+command's output. `mill init` says "review check_cmd" when the profile set one. `mill review
+approve` prints "Next: open a pull request" only when no hook reported a PR link. When a
+republish hook returns a different PR URL, sync and keep name the new PR and the old one
+(`pr_url`/`prev_pr_url` in the JSON). The dashboard handles `m` (runs `mill sync`). `g61` was
+also the M7 trial: the operator approved its plan in `mill tui` and watched the run there,
+which produced findings 106, 107 and 109.
+
+## Java + Gradle with claude on Bitbucket (2026-12-05, $0.18)
+
+The Bitbucket test repository got a Gradle 9.9 Java library (`Inventory`); `mill init` picked
+the Gradle profile. A two-task stacked goal ran on claude (sonnet implementers, real Gradle
+gates of 15–23s, verifier passes), both tasks on the first attempt, and published two stacked
+draft PRs. The second was again merged into the first's branch after it had landed; sync
+rebased the task, the hook opened a replacement PR, and merging it landed the goal.
+
+## Gate speed (2026-12-05)
+
+Gates of `make check GOTESTFLAGS=-count=1` took 3m46s–4m54s on the dev Mac (M2, 8 cores, under
+`nice` beside running agents). The same command takes 48s warm on a homelab VM (8 cores, 15 GB,
+Linux), where process start-up is cheaper. The gate now uses Go's test cache (#539: CI keeps
+`-count=1`) and builds with `-trimpath` (#540): without it, cached results never carry across
+task worktrees because their paths differ (measured on two worktrees of one commit). First
+gates after the change: 2m–3m, the `cli` package still rerunning whenever a task touches it.
+
+## Auto-publish to draft PRs: done (goal `g62` landed with #551, $14.85)
+
+Operator decision: code review happens in the draft PR and the human decision is the merge, so
+a verified task no longer waits for `mill review approve`. New key `publish = "auto"` (default)
+or `"manual"`. `internal/approvalq` is the one approval-queue drain, used by `mill run` right
+after verification, by `mill sync` after landing and restacking, and by `mill keep`; with
+`auto` it approves verified tasks first. Waiting reasons name what a queued task waits for.
+Needs you drops "approve for publishing", reads "review and merge PR #N" with the link, and
+lists an approved goal no run works on ("run the goal", `R`). The task tree labels a running
+task's phase. Sync and `mill clean` remove a landed parent's review branch that was moved only by
+merged child reviews. REQUIREMENTS P4, RV1, RV3 and UI4 and the README describe the new flow,
+including merging Bitbucket stacks one PR at a time.
+
+Eleven tasks; planning cost $1.75. Two tasks looped (8 and 4 attempts): `run-auto-publish` and
+`needs-items` were planned as independent siblings but edit the same CLI code, so attempts
+alternated between an ownership finding on a sibling's file, a failing gate after reverting it,
+and a merge-check clash. The run was stopped, the nine verified tasks published and merged,
+and the two left were rebased onto master with the cause written into the spec; each then
+passed in one attempt.
+
+### Found while running `g61` and `g62`
+
+- [x] **106. Starting a run is not in Needs you.** After the operator approved a plan in the
+      dashboard, it said "Nothing needs you" while no run worked on the goal. Fixed in `g62`.
+- [x] **107. Implement and gate look the same in the dashboard.** The tree knew only
+      "running" (found by the operator). Fixed in `g62`: phase labels and marks.
+- [x] **108. Branches moved by early merges stay forever.** A parent review branch that a child
+      PR was merged into after the parent landed was "left alone", and `mill clean` removed
+      nothing. Fixed in `g62`.
+- [x] **109. "Approve for publishing" did not say it was a code review.** Moot with
+      auto-publish; merge items now say "review and merge PR #N". Fixed in `g62`.
+- [x] **111. Only `mill keep` drained the approval queue.** `mill sync` never published a queued
+      task, though the approval message said it would, and Needs you showed nothing. Fixed in
+      `g62` (this also covers 110, the misleading message).
+- [ ] **112. Retries do not notice a loop.** When a task must change a file a sibling owns,
+      attempts alternate between the ownership finding and a failing gate; each retry burns an
+      attempt. mill should stop at the second repeat and name the fix (widen owns with
+      `mill task edit`, or order the tasks), and the planner should not make tasks that edit the
+      same code independent.
+- [ ] **113. A reopened task's started dependents keep its old base.** When the merge check sent
+      `run-auto-publish` back, `docs-auto-publish` kept running on the old head and blocked as
+      "fails on the starting point too".
+- [ ] **114. "publishes when g62/x land".** The waiting reason uses "land" for one task.
+
+### Decisions (2026-12-05)
+
+- Verified tasks publish as draft PRs without operator approval (implemented in `g62`).
+- One store for all repositories and one dashboard for all: a store per user, goals numbered
+  globally and recording their repository, mill's own store imported, test stores dropped;
+  config, run lock and hooks stay per repository. Planned next.
