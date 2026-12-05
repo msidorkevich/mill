@@ -2,8 +2,10 @@ package integrate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Probe checks the base merged with the branches at idx, in that order. red reports that the
@@ -122,6 +124,9 @@ type BisectOptions[T any] struct {
 	// Rerun re-runs a red probe of idx that the base does not explain. green reports that the
 	// re-run passed; such a probe counts as green.
 	Rerun func(ctx context.Context, idx []int) (green bool, err error)
+	// Detail returns text appended to errors about res, e.g. the failing command's last output
+	// lines.
+	Detail func(res T) string
 }
 
 // Bisection is what Bisect found. Its Verdict follows from Probes.
@@ -269,7 +274,13 @@ func (s *search[T]) runBase() error {
 			}
 		}
 		if !rec.BaseFailure {
-			return fmt.Errorf("bisect: the base with no branches is red and its failing tests are unknown; fix the base or report its failing tests")
+			msg := "bisect: the base with no branches is red and its failing tests are unknown; fix the base or report its failing tests"
+			if s.opt.Detail != nil {
+				if d := strings.TrimRight(s.opt.Detail(res), "\n"); d != "" {
+					msg += ":\n" + d
+				}
+			}
+			return errors.New(msg)
 		}
 	}
 	s.probes = append(s.probes, rec)
