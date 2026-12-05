@@ -37,7 +37,8 @@ func keepRepo(t *testing.T, checkCmd string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw = bytes.Replace(raw, []byte(`check_cmd = "true"`), []byte("check_cmd = '"+checkCmd+"'"), 1)
+	// keep tests approve tasks themselves; publish = auto has its own tests.
+	raw = bytes.Replace(raw, []byte(`check_cmd = "true"`), []byte("check_cmd = '"+checkCmd+"'\npublish = \"manual\""), 1)
 	if err := os.WriteFile(cfgPath, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}

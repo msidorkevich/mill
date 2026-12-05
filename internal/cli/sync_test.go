@@ -19,7 +19,8 @@ import (
 // publish is set, publishes both tasks.
 func chainPublished(t *testing.T, publish bool) (root, bare string) {
 	t.Helper()
-	root = goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
+	// The tests approve tasks themselves; publish = auto has its own tests.
+	root = goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `publish = "manual"`)
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, chainPlan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
 	}

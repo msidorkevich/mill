@@ -88,3 +88,48 @@ func TestPassClearsApprovalOfOlderAttempt(t *testing.T) {
 		t.Error("no task-approval-cleared event naming the old attempt")
 	}
 }
+
+func TestPassWithAutoPublishPublishesVerifiedUnapprovedTask(t *testing.T) {
+	t.Parallel()
+	e := setup(t, "true", runner.Script{})
+	e.o.Cfg.Publish = "auto"
+	ctx := context.Background()
+	res := e.pass(t)
+	if len(res.Queue.Published) != 1 || res.Queue.Published[0].TaskID != taskID || res.Queue.Published[0].Ref != "review/"+taskID {
+		t.Fatalf("queue = %+v\nlog:\n%s", res.Queue, e.out)
+	}
+	if got := git(t, e.bare, "rev-parse", "refs/heads/review/"+taskID); got != res.Queue.Published[0].SHA {
+		t.Errorf("remote review branch at %s, queue says %s", got, res.Queue.Published[0].SHA)
+	}
+	tk, err := e.o.Store.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Status != store.TaskPublished || !tk.Approved || tk.ApprovedAttempt != 1 {
+		t.Errorf("task = %s approved=%v attempt %d, want published, approved at attempt 1", tk.Status, tk.Approved, tk.ApprovedAttempt)
+	}
+	if !strings.Contains(e.out.String(), taskID+": published from the queue as review/"+taskID) {
+		t.Errorf("log does not report the publish:\n%s", e.out)
+	}
+}
+
+func TestPassWithManualPublishLeavesUnapprovedVerifiedTask(t *testing.T) {
+	t.Parallel()
+	e := setup(t, "true", runner.Script{})
+	e.o.Cfg.Publish = "manual"
+	ctx := context.Background()
+	res := e.pass(t)
+	if len(res.Queue.Published) != 0 || len(res.Queue.Waiting) != 0 {
+		t.Fatalf("queue = %+v, want nothing done\nlog:\n%s", res.Queue, e.out)
+	}
+	tk, err := e.o.Store.GetTask(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Status != store.TaskVerified || tk.Approved {
+		t.Errorf("task = %s approved=%v, want verified without approval", tk.Status, tk.Approved)
+	}
+	if _, err := gitx.Run(ctx, e.bare, "rev-parse", "--verify", "-q", "refs/heads/review/"+taskID); err == nil {
+		t.Error("an unapproved task was published under publish = manual")
+	}
+}
