@@ -192,15 +192,34 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		return nil, true
 	}
 	switch key {
-	case "A":
-		return m.cmds.start("plan", "approve", sel.goal.ID), true
-	case "R":
-		return m.cmds.start("run", sel.goal.ID), true
+	case "A", "R":
+		dir, ok := m.goalDir(actionVerbs[key], sel.goal)
+		if !ok {
+			return nil, true
+		}
+		if key == "A" {
+			return m.cmds.start(dir, "plan", "approve", sel.goal.ID), true
+		}
+		return m.cmds.start(dir, "run", sel.goal.ID), true
 	case "m":
-		return m.cmds.start("sync"), true
+		root := ""
+		switch {
+		case sel.item != nil && sel.item.Repo != "":
+			root = sel.item.Repo
+		case sel.goalOK:
+			root = sel.goal.Repo.Root
+		}
+		dir, ok := m.actDir(actionVerbs[key], "", root)
+		if !ok {
+			return nil, true
+		}
+		return m.cmds.start(dir, "sync"), true
 	case "o":
 		return tea.Batch(m.openWorktree(sel.task), m.poll()), true
 	case "l":
+		if _, ok := m.taskDir(actionVerbs[key], sel.task); !ok {
+			return nil, true
+		}
 		m.detail.logOn = true
 		id := sel.task
 		return tea.Batch(m.poll(), func() tea.Msg { return openDetailMsg{task: id} }), true

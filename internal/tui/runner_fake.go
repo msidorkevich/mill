@@ -22,6 +22,7 @@ type FakeResult struct {
 // FakeCall is one recorded call to the FakeRunner.
 type FakeCall struct {
 	Method string // "Capture" or "Start"
+	Dir    string // the directory the command would run in
 	Args   []string
 }
 
@@ -58,22 +59,22 @@ func (f *FakeRunner) Procs() []*FakeProc {
 	return append([]*FakeProc(nil), f.procs...)
 }
 
-func (f *FakeRunner) record(method string, args []string) FakeResult {
+func (f *FakeRunner) record(method, dir string, args []string) FakeResult {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, FakeCall{Method: method, Args: append([]string(nil), args...)})
+	f.calls = append(f.calls, FakeCall{Method: method, Dir: dir, Args: append([]string(nil), args...)})
 	return f.results[strings.Join(args, " ")]
 }
 
 // Capture implements CommandRunner.
-func (f *FakeRunner) Capture(_ context.Context, args []string) (string, string, int, error) {
-	r := f.record("Capture", args)
+func (f *FakeRunner) Capture(_ context.Context, dir string, args []string) (string, string, int, error) {
+	r := f.record("Capture", dir, args)
 	return r.Stdout, r.Stderr, r.Code, r.Err
 }
 
 // Start implements CommandRunner. It writes the scripted stdout and stderr to out.
-func (f *FakeRunner) Start(args []string, out io.Writer) (Proc, error) {
-	r := f.record("Start", args)
+func (f *FakeRunner) Start(dir string, args []string, out io.Writer) (Proc, error) {
+	r := f.record("Start", dir, args)
 	if r.StartErr != nil {
 		return nil, r.StartErr
 	}

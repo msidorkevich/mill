@@ -15,9 +15,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
-	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -66,7 +64,17 @@ func (r *inProcRunner) begin(args []string) error {
 	return nil
 }
 
-func (r *inProcRunner) Capture(ctx context.Context, args []string) (string, string, int, error) {
+// envIn returns the runner's Env with the command's working directory: dir, or the start
+// repository when it is "".
+func (r *inProcRunner) envIn(dir string) Env {
+	env := r.env
+	if dir != "" {
+		env.Dir = dir
+	}
+	return env
+}
+
+func (r *inProcRunner) Capture(ctx context.Context, dir string, args []string) (string, string, int, error) {
 	if err := r.begin(args); err != nil {
 		return "", "", -1, err
 	}
@@ -74,19 +82,19 @@ func (r *inProcRunner) Capture(ctx context.Context, args []string) (string, stri
 	ctx, cancel := context.WithCancel(ctx)
 	defer context.AfterFunc(r.ctx, cancel)()
 	var out, errb bytes.Buffer
-	env := r.env
+	env := r.envIn(dir)
 	env.Stdout, env.Stderr = &out, &errb
 	code := Run(ctx, env, args)
 	return out.String(), errb.String(), code, nil
 }
 
-func (r *inProcRunner) Start(args []string, out io.Writer) (tui.Proc, error) {
+func (r *inProcRunner) Start(dir string, args []string, out io.Writer) (tui.Proc, error) {
 	if err := r.begin(args); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	p := &inProcProc{args: append([]string(nil), args...), cancel: cancel, done: make(chan struct{})}
-	env := r.env
+	env := r.envIn(dir)
 	env.Stdout, env.Stderr = out, out
 	go func() {
 		defer r.wg.Done()
@@ -117,6 +125,7 @@ func (p *inProcProc) Args() []string { return p.args }
 type tuiDriver struct {
 	t    *testing.T
 	m    *tui.Model
+	root string // the start repository
 	msgs chan tea.Msg
 	done chan struct{}
 }
@@ -135,27 +144,16 @@ func newTUIDriver(t *testing.T, env Env) *tuiDriver {
 	if env.TaskRunPoll == 0 {
 		env.TaskRunPoll = groupBPoll
 	}
-	d := &tuiDriver{t: t, msgs: make(chan tea.Msg, 64), done: make(chan struct{})}
+	d := &tuiDriver{t: t, root: root, msgs: make(chan tea.Msg, 64), done: make(chan struct{})}
 	s := openTestStore(t, root)
-	paths := project.PathsAt(root)
-	cfg, err := config.Load(paths.Config)
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := newInProcRunner(t, env)
 	t.Cleanup(func() { close(d.done) })
 	d.m = tui.New(tui.Options{
 		Store: s, Paths: project.PathsAt(root), Runner: r,
 		Getenv: env.getenv, LookPath: env.lookPath,
 		PollInterval: 10 * time.Millisecond,
-		// As runTUI wires it: the project's config, the run lock probed on every refresh.
-		Needs: func(ctx context.Context) ([]needs.Item, error) {
-			nopts, err := needsOptions(paths, cfg)
-			if err != nil {
-				return nil, err
-			}
-			return needs.Compute(ctx, s, nopts)
-		},
+		// As runTUI wires it: every repository's config, the run locks probed on every refresh.
+		Needs: tuiNeeds(s),
 	})
 	// Tall enough that the output panel (a quarter of the height) keeps every line.
 	d.send(tea.WindowSizeMsg{Width: 400, Height: 800})
@@ -311,8 +309,9 @@ func planAndApproveViaTUI(t *testing.T, d *tuiDriver) {
 	d.waitFor("goal g1 in the Goals view", func(s string) bool { return strings.Contains(s, "> g1") })
 	d.keys("A")
 	d.waitSuccess("plan approve g1")
+	// The goal row names its repository (the base name of the repository root).
 	d.waitFor("the approved goal's tasks", func(s string) bool {
-		return strings.Contains(s, "> g1    approved")
+		return strings.Contains(s, "> g1    "+filepath.Base(d.root)+" approved")
 	})
 }
 

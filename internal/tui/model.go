@@ -149,20 +149,22 @@ func New(opts Options) *Model {
 			cmds.note("%s", strings.TrimRight(l, " "))
 		}
 	}
-	acts := newTaskActions(cmds, opts.Getenv, opts.Edit, opts.TempDir)
-	detail := newDetailView(acts, opts.Store)
-	return &Model{
+	m := &Model{
 		opts:   opts,
 		cmds:   cmds,
-		acts:   acts,
-		goals:  newGoalsView(cmds),
 		tasks:  newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
 		needs:  &needsPane{},
-		review: newReviewView(acts),
-		detail: detail,
 		width:  100,
 		height: 30,
 	}
+	m.acts = newTaskActions(cmds, m.taskDir, opts.Getenv, opts.Edit, opts.TempDir)
+	m.goals = newGoalsView(cmds, m.goalDir)
+	m.review = newReviewView(m.acts)
+	m.detail = newDetailView(m.acts, opts.Store, func(task string) (project.Paths, error) {
+		root := m.taskRoot(task)
+		return m.repoPaths(root), repoGone(root)
+	})
+	return m
 }
 
 func (m *Model) tick() tea.Cmd {
@@ -203,6 +205,7 @@ func (m *Model) poll() tea.Cmd {
 // syncGoal shows the selected goal's tasks in the Tasks pane.
 func (m *Model) syncGoal() {
 	g, _ := m.goals.selected()
+	m.tasks.paths = m.repoPaths(g.Repo.Root)
 	m.tasks.set(m.snap, g.ID)
 }
 

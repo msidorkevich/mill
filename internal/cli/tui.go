@@ -2,18 +2,24 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/tui"
 )
 
-// runTUI opens the interactive terminal UI over the project's store: the Goals, Tasks and
-// Needs you dashboard. Needs you comes from needs.Compute with the options of needsOptions,
-// probed again on every refresh.
+// runTUI opens the interactive terminal UI over the shared store, unscoped: the Goals, Tasks
+// and Needs you dashboard of every repository. It starts in the repository of env.Dir, whose
+// paths and host config it uses for items without a recorded repository. Needs you comes from
+// needs.ComputeAll (tuiNeeds), probed again on every refresh.
 func runTUI(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "tui")
 	if code, ok := parse(fs, args); !ok {
@@ -23,7 +29,19 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill tui: %v\n", err)
 		return ExitError
 	}
-	paths, cfg, s, err := openProject(ctx, env)
+	paths, cfg, scoped, err := openProject(ctx, env)
+	if err != nil {
+		return fail(err)
+	}
+	// openProject moved a legacy store into the shared one if needed; reopen it unscoped.
+	if err := scoped.Close(); err != nil {
+		return fail(fmt.Errorf("close the shared store: %w", err))
+	}
+	path, err := storePath(env, paths.Root)
+	if err != nil {
+		return fail(err)
+	}
+	s, err := store.Open(ctx, path, store.Options{Log: env.Stderr})
 	if err != nil {
 		return fail(err)
 	}
@@ -34,19 +52,37 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	}
 	opts := tuiHostOptions(env, cfg.Host.Kind, cfg.Host.TmuxBin, paths.Root)
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
-	opts.Needs = func(ctx context.Context) ([]needs.Item, error) {
-		nopts, err := needsOptions(paths, cfg)
-		if err != nil {
-			return nil, err
-		}
-		return needs.Compute(ctx, s, nopts)
-	}
+	opts.Needs = tuiNeeds(s)
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
 	if _, err := p.Run(); err != nil {
 		return fail(fmt.Errorf("the terminal UI stopped: %w", err))
 	}
 	return ExitOK
+}
+
+// tuiNeeds lists the Needs-you items of every repository in s (an unscoped store), each with
+// its own config and run lock. A repository whose root is gone is left out: the Goals pane
+// still lists its goals and an action on them says the root is gone. A repository whose config
+// cannot be read fails the listing, naming it.
+func tuiNeeds(s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
+	return func(ctx context.Context) ([]needs.Item, error) {
+		return needs.ComputeAll(ctx, s, func(r store.Repo) (needs.Options, error) {
+			if _, err := os.Stat(r.Root); errors.Is(err, os.ErrNotExist) {
+				return needs.Options{}, needs.ErrSkipRepo
+			}
+			paths := project.PathsAt(r.Root)
+			cfg, err := config.Load(paths.Config)
+			if err != nil {
+				return needs.Options{}, fmt.Errorf("repository %s: read %s: %w; run `mill init` there or fix the config", r.Root, paths.Config, err)
+			}
+			opts, err := needsOptions(paths, cfg)
+			if err != nil {
+				return opts, fmt.Errorf("repository %s: %w", r.Root, err)
+			}
+			return opts, nil
+		})
+	}
 }
 
 // tuiHostOptions returns the tui.Options that depend on the environment and the host config.

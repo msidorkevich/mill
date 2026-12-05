@@ -63,10 +63,11 @@ func (c *commands) note(format string, a ...any) {
 	c.entries = append(c.entries, &entry{id: c.nextID, note: fmt.Sprintf(format, a...)})
 }
 
-// start starts `mill args...` and returns the command that waits for it.
-func (c *commands) start(args ...string) tea.Cmd {
+// start starts `mill args...` in dir and returns the command that waits for it. dir is the
+// repository the command acts on; "" runs it in the start repository.
+func (c *commands) start(dir string, args ...string) tea.Cmd {
 	out := &lockedBuffer{}
-	p, err := c.runner.Start(args, out)
+	p, err := c.runner.Start(dir, args, out)
 	if err != nil {
 		c.note("✗ mill %s: could not start: %v", strings.Join(args, " "), err)
 		return nil
