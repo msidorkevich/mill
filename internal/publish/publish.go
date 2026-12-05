@@ -71,6 +71,8 @@ type Result struct {
 	// HookReport is what the on_publish/on_update hook run reports. Publish writes none of
 	// it: the caller prints it with PrintHookReport after its own line for the task.
 	HookReport []HookLine `json:"hook_report,omitempty"`
+	// PRURL is the PR link that the on_publish/on_update hook printed when it succeeded.
+	PRURL string `json:"pr_url,omitempty"`
 }
 
 // HookLine is one line of a hook report, without its trailing newline.
@@ -365,7 +367,7 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 			previousBase = prevOnto
 		}
 	}
-	res.HookReport = runHook(ctx, o, t.GoalID, event, previousBase)
+	res.HookReport, res.PRURL = runHook(ctx, o, t.GoalID, event, previousBase)
 	return res, nil
 }
 
@@ -412,9 +414,9 @@ func lastPublishedOnto(ctx context.Context, s *store.Store, id string) (string, 
 // runHook runs the on_<event> hook for the published task and returns its report. A
 // failure is reported and never changes the publish: the task is already pushed and
 // recorded. A successful hook whose output is not empty reports its last non-empty line.
-func runHook(ctx context.Context, o Options, goalID, event, previousBase string) []HookLine {
+func runHook(ctx context.Context, o Options, goalID, event, previousBase string) ([]HookLine, string) {
 	if (event == hook.EventPublish && o.Cfg.OnPublish == "") || (event == hook.EventUpdate && o.Cfg.OnUpdate == "") {
-		return nil
+		return nil, ""
 	}
 	id := o.TaskID
 	var stderr bytes.Buffer
@@ -429,15 +431,15 @@ func runHook(ctx context.Context, o Options, goalID, event, previousBase string)
 		report = append(report, HookLine{Line: strings.TrimSuffix(stderr.String(), "\n"), Failed: true})
 	}
 	if err != nil {
-		return append(report, HookLine{Line: fmt.Sprintf("hook on_%s for %s failed (%v); re-run it with `mill hook run %s`", event, id, err, id), Failed: true})
+		return append(report, HookLine{Line: fmt.Sprintf("hook on_%s for %s failed (%v); re-run it with `mill hook run %s`", event, id, err, id), Failed: true}), ""
 	}
 	if res.ExitCode != 0 || res.TimedOut {
-		return report
+		return report, ""
 	}
 	if line := lastLine(res.Tail); line != "" {
 		report = append(report, HookLine{Line: fmt.Sprintf("hook on_%s for %s: %s", event, id, line)})
 	}
-	return report
+	return report, hook.PRURL(res.Tail)
 }
 
 // lastLine is the last non-empty line of s, trimmed; "" when s has none.
