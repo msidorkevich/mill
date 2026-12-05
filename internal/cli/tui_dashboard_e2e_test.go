@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -21,18 +20,11 @@ func dashE2EEnv(t *testing.T, root string) Env {
 		SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}
 }
 
-// dashE2EManualPublish sets publish = "manual" in root's config, so verified tasks wait for an
-// approval in Needs you.
+// dashE2EManualPublish sets publish = "manual" in root's config unless it already sets
+// publish, so verified tasks wait for an approval in Needs you.
 func dashE2EManualPublish(t *testing.T, root string) {
 	t.Helper()
-	path := project.PathsAt(root).Config
-	cfg, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, append([]byte("publish = \"manual\"\n"), cfg...), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	tuiManualPublish(t, root)
 }
 
 // dashE2EVerify plans, approves and runs g1 outside the dashboard (as another process

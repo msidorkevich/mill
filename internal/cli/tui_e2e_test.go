@@ -234,6 +234,25 @@ func (d *tuiDriver) waitSuccess(cmd string) string {
 	return s
 }
 
+// tuiManualPublish sets publish = "manual" in the repo's config unless the config already
+// sets publish, so `mill run` leaves verified tasks unapproved.
+func tuiManualPublish(t *testing.T, root string) {
+	t.Helper()
+	path := project.PathsAt(root).Config
+	cfg, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(cfg), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "publish") {
+			return
+		}
+	}
+	if err := os.WriteFile(path, append([]byte("publish = \"manual\"\n"), cfg...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // tuiRepo makes an initialized repo on main with a bare origin, the fake runner (planner and
 // workers scripted for testdata/tui/plan.json) and host.kind set to hostKind ("" leaves it unset).
 func tuiRepo(t *testing.T, hostKind string) string {
@@ -300,6 +319,7 @@ func planAndApproveViaTUI(t *testing.T, d *tuiDriver) {
 // runGoalViaTUI runs g1 with R and polls until every task is verified.
 func runGoalViaTUI(t *testing.T, d *tuiDriver, root string) {
 	t.Helper()
+	tuiManualPublish(t, root) // verified tasks stay verified instead of publishing
 	d.keys("R")
 	s := openStore(t, root)
 	d.waitFor("every task of g1 to be verified", func(string) bool {

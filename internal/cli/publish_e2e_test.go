@@ -51,6 +51,7 @@ func e2eRepo(t *testing.T) (root, bare string) {
 	cfg := `check_cmd = "true"
 max_attempts = 1
 max_parallel = 2
+publish = "manual"
 worktree_root = "` + t.TempDir() + `"
 
 [runner]
