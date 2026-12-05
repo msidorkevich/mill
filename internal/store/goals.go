@@ -32,10 +32,12 @@ var GoalStatuses = []string{GoalDraft, GoalApproved, GoalRunning, GoalDone, Goal
 
 // Goal is a request broken into a plan.
 type Goal struct {
-	ID        string          `json:"id"`
-	Title     string          `json:"title"`
-	Status    string          `json:"status"`
-	Reason    string          `json:"reason,omitempty"`
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+	// Repo is the repository the goal belongs to (JSON repo_root and repo_remote).
+	Repo
 	Plan      json.RawMessage `json:"plan"`
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
@@ -111,8 +113,8 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 
 	id := "g" + strconv.Itoa(max+1)
 	now := s.ts()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO goals (id, title, status, plan, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, id, title, GoalDraft, planOrEmpty(p), now, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO goals (id, title, status, plan, repo_root, repo_remote, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, title, GoalDraft, planOrEmpty(p), s.repo.Root, s.repo.Remote, now, now); err != nil {
 		return Goal{}, fmt.Errorf("create goal %s: %w", id, err)
 	}
 	if err := s.appendEventTx(ctx, tx, "goal-created", id, "", map[string]string{"title": title}); err != nil {
@@ -124,14 +126,14 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 	return s.GetGoal(ctx, id)
 }
 
-const goalCols = `id, title, status, reason, plan, created_at, updated_at`
+const goalCols = `id, title, status, reason, plan, repo_root, repo_remote, created_at, updated_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanGoal(r rowScanner) (Goal, error) {
 	var g Goal
 	var p, created, updated string
-	if err := r.Scan(&g.ID, &g.Title, &g.Status, &g.Reason, &p, &created, &updated); err != nil {
+	if err := r.Scan(&g.ID, &g.Title, &g.Status, &g.Reason, &p, &g.Root, &g.Remote, &created, &updated); err != nil {
 		return Goal{}, err
 	}
 	g.Plan = json.RawMessage(p)
@@ -145,18 +147,32 @@ func scanGoal(r rowScanner) (Goal, error) {
 	return g, nil
 }
 
-// GetGoal loads a goal.
+// GetGoal loads a goal. A store scoped to a repository returns *OtherRepoError for a goal of
+// another repository.
 func (s *Store) GetGoal(ctx context.Context, id string) (Goal, error) {
 	g, err := scanGoal(s.db.QueryRowContext(ctx, `SELECT `+goalCols+` FROM goals WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Goal{}, fmt.Errorf("goal %s: %w", id, ErrNotFound)
 	}
-	return g, err
+	if err != nil {
+		return Goal{}, err
+	}
+	if err := s.otherRepo("goal", id, g.Repo); err != nil {
+		return Goal{}, err
+	}
+	return g, nil
 }
 
-// ListGoals returns all goals, oldest first.
+// ListGoals returns all goals, oldest first; a store scoped to a repository returns only that
+// repository's goals.
 func (s *Store) ListGoals(ctx context.Context) ([]Goal, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+goalCols+` FROM goals ORDER BY rowid`)
+	q := `SELECT ` + goalCols + ` FROM goals`
+	var args []any
+	if s.repo.Root != "" {
+		q += ` WHERE repo_root = ?`
+		args = append(args, s.repo.Root)
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY rowid`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,10 +296,11 @@ func (s *Store) insertGoalTaskTx(ctx context.Context, tx *sql.Tx, goalID string,
 	own, _ := json.Marshal(t.Owns)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
 		(id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
-		model, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		model, status, repo_root, repo_remote, created_at, updated_at)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, g.repo_root, g.repo_remote, ?, ?
+		FROM goals g WHERE g.id = ?`,
 		full, goalID, t.Title, t.Kind, t.Spec, string(acc), string(chk), string(own), t.Size,
-		t.Complexity, t.ComplexityReason, t.Model, TaskPending, now, now); err != nil {
+		t.Complexity, t.ComplexityReason, t.Model, TaskPending, now, now, goalID); err != nil {
 		return fmt.Errorf("create task %s: %w", full, err)
 	}
 	return s.appendEventTx(ctx, tx, "task-created", goalID, full, map[string]string{"title": t.Title})

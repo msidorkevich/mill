@@ -100,8 +100,8 @@ func TestStartAttemptOriginRefusesUnknownOrigin(t *testing.T) {
 
 func TestOriginMigrationIsAdditiveAndLatest(t *testing.T) {
 	t.Parallel()
-	if LatestVersion != 19 {
-		t.Fatalf("LatestVersion = %d, want 19", LatestVersion)
+	if LatestVersion < 19 {
+		t.Fatalf("LatestVersion = %d, want at least 19", LatestVersion)
 	}
 	if !migrations[18].Additive {
 		t.Fatal("migration 19 is not marked Additive")
@@ -139,8 +139,8 @@ func TestMigrationBackfillsCIFixOrigin(t *testing.T) {
 	}
 
 	s := open(t, path)
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 19 {
-		t.Fatalf("SchemaVersion = %d, %v; want 19", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != LatestVersion {
+		t.Fatalf("SchemaVersion = %d, %v; want %d", v, err, LatestVersion)
 	}
 	want := map[string]map[string]string{
 		"t1": {

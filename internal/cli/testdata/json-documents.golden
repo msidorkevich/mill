@@ -96,6 +96,8 @@ mill/task@1 .task.owns array
 mill/task@1 .task.owns[] string
 mill/task@1 .task.phase string,omitempty
 mill/task@1 .task.reason string,omitempty
+mill/task@1 .task.repo_remote string,omitempty
+mill/task@1 .task.repo_root string,omitempty
 mill/task@1 .task.restack_blocked_from string,omitempty
 mill/task@1 .task.size string
 mill/task@1 .task.spec string
@@ -137,6 +139,8 @@ mill/plan@1 .goal.created_at string
 mill/plan@1 .goal.id string
 mill/plan@1 .goal.plan raw
 mill/plan@1 .goal.reason string,omitempty
+mill/plan@1 .goal.repo_remote string,omitempty
+mill/plan@1 .goal.repo_root string,omitempty
 mill/plan@1 .goal.status string
 mill/plan@1 .goal.title string
 mill/plan@1 .goal.updated_at string
@@ -191,6 +195,8 @@ mill/goal@1 .goal.created_at string
 mill/goal@1 .goal.id string
 mill/goal@1 .goal.plan raw
 mill/goal@1 .goal.reason string,omitempty
+mill/goal@1 .goal.repo_remote string,omitempty
+mill/goal@1 .goal.repo_root string,omitempty
 mill/goal@1 .goal.status string
 mill/goal@1 .goal.title string
 mill/goal@1 .goal.updated_at string
@@ -438,6 +444,8 @@ mill/review@1 .task.owns array
 mill/review@1 .task.owns[] string
 mill/review@1 .task.phase string,omitempty
 mill/review@1 .task.reason string,omitempty
+mill/review@1 .task.repo_remote string,omitempty
+mill/review@1 .task.repo_root string,omitempty
 mill/review@1 .task.restack_blocked_from string,omitempty
 mill/review@1 .task.size string
 mill/review@1 .task.spec string

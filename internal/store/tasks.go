@@ -57,7 +57,9 @@ var ErrNotFound = errors.New("not found")
 // Task is a stored task.
 type Task struct {
 	taskspec.Spec
-	GoalID    string    `json:"goal_id,omitempty"`
+	GoalID string `json:"goal_id,omitempty"`
+	// Repo is the repository the task belongs to (JSON repo_root and repo_remote).
+	Repo
 	Status    string    `json:"status"`
 	Phase     string    `json:"phase,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
@@ -81,12 +83,17 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 	chk, _ := json.Marshal(spec.Checks)
 	own, _ := json.Marshal(spec.Owns)
 	now := s.ts()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks
-		(id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason, model,
-		status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		spec.ID, spec.Title, spec.Kind, spec.Spec, string(acc), string(chk), string(own), spec.Size,
-		spec.Complexity, spec.ComplexityReason, spec.Model, TaskPending, now, now)
+	cols := `id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason, model,
+		status, created_at, updated_at`
+	args := []any{spec.ID, spec.Title, spec.Kind, spec.Spec, string(acc), string(chk), string(own), spec.Size,
+		spec.Complexity, spec.ComplexityReason, spec.Model, TaskPending, now, now}
+	if s.repo.Root != "" {
+		// An unscoped store leaves the repository columns at their default ''.
+		cols += `, repo_root, repo_remote`
+		args = append(args, s.repo.Root, s.repo.Remote)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks (`+cols+`)
+		VALUES (?`+strings.Repeat(", ?", len(args)-1)+`)`, args...)
 	if err != nil {
 		return fmt.Errorf("create task %s: %w", spec.ID, err)
 	}
@@ -94,7 +101,8 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 	return err
 }
 
-// GetTask loads a task.
+// GetTask loads a task. A store scoped to a repository returns *OtherRepoError for a task of
+// another repository.
 func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	var t Task
 	var goal, approvedAt sql.NullString
@@ -102,14 +110,17 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	var acc, chk, own, created, updated string
 	err := s.db.QueryRowContext(ctx, `SELECT id, goal_id, title, kind, spec, acceptance, checks, owns,
 		size, complexity, complexity_reason, model, status, phase, reason, created_at, updated_at, approved_at,
-		approved_attempt FROM tasks WHERE id = ?`, id).
+		approved_attempt, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
 		Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 			&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
-			&approvedAttempt)
+			&approvedAttempt, &t.Root, &t.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
 	if err != nil {
+		return Task{}, err
+	}
+	if err := s.otherRepo("task", id, t.Repo); err != nil {
 		return Task{}, err
 	}
 	t.GoalID = goal.String
@@ -298,7 +309,7 @@ func (s *Store) clearApprovalTx(ctx context.Context, tx *sql.Tx, goalID, id, rea
 // dependents (ties by created_at, then id).
 func (s *Store) ApprovedTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE approved_at IS NOT NULL AND status = ?
-		ORDER BY created_at, id`, TaskVerified)
+		AND (? = '' OR repo_root IN ('', ?)) ORDER BY created_at, id`, TaskVerified, s.repo.Root, s.repo.Root)
 	if err != nil {
 		return nil, fmt.Errorf("list approved tasks: %w", err)
 	}

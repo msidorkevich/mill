@@ -26,6 +26,8 @@ type Store struct {
 	// alive is the injected per-claim liveness check; nil means the default batched check.
 	alive    func(TaskClaim) (bool, error)
 	commands func(pids []int) (map[int]string, error)
+	// repo is the repository the store is scoped to; an empty Root means all repositories.
+	repo Repo
 }
 
 // Options configure Open.
@@ -39,6 +41,10 @@ type Options struct {
 	// missing from the map is not running. The default liveness check calls it once per
 	// pass over claims or gate slots. Defaults to one ps call. Ignored when ClaimAlive is set.
 	ProcessCommands func(pids []int) (map[int]string, error)
+	// Repo is the repository the store works in. New goals and tasks record it, and when
+	// Root is set the store lists and loads only that repository's goals and tasks. When Open
+	// adds the repository columns it assigns Repo to the existing goals and tasks.
+	Repo Repo
 	// Log receives one line per backup Open takes before migrating. nil means no output.
 	Log io.Writer
 	// migrations replaces the schema migrations. Defaults to the first LatestVersion
@@ -68,7 +74,7 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	// One writer at a time; SQLite serializes writes anyway and this avoids SQLITE_BUSY churn.
 	db.SetMaxOpenConns(1)
 
-	s := &Store{db: db, now: opts.Now, alive: opts.ClaimAlive, commands: opts.ProcessCommands}
+	s := &Store{db: db, now: opts.Now, alive: opts.ClaimAlive, commands: opts.ProcessCommands, repo: opts.Repo}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -91,9 +97,20 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		}
 		return nil
 	}
+	before, err := s.SchemaVersion(ctx)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("read schema version of %s: %w", path, err)
+	}
 	if err := s.migrate(ctx, list, backup); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if opts.Repo.Root != "" && before < repoColumnsVersion && len(list) >= repoColumnsVersion {
+		if _, err := s.AssignRepo(ctx, opts.Repo); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("record the repository of existing goals and tasks in %s: %w", path, err)
+		}
 	}
 	return s, nil
 }
