@@ -24,11 +24,11 @@ func check(t *testing.T, got, want string) {
 func TestMermaidRejectsCycleAndUnknownDependency(t *testing.T) {
 	t.Parallel()
 	var b strings.Builder
-	cycle := Graph{Nodes: []Node{{"a", "a", "pending"}, {"b", "b", "pending"}}, Edges: []Edge{{"a", "b"}, {"b", "a"}}}
+	cycle := Graph{Nodes: []Node{{ID: "a", Label: "a", Status: "pending"}, {ID: "b", Label: "b", Status: "pending"}}, Edges: []Edge{{"a", "b"}, {"b", "a"}}}
 	if err := Mermaid(&b, cycle); err == nil || !strings.Contains(err.Error(), "cycle") {
 		t.Errorf("cycle: err = %v", err)
 	}
-	unknown := Graph{Nodes: []Node{{"a", "a", "pending"}}, Edges: []Edge{{"a", "zzz"}}}
+	unknown := Graph{Nodes: []Node{{ID: "a", Label: "a", Status: "pending"}}, Edges: []Edge{{"a", "zzz"}}}
 	if err := Mermaid(&b, unknown); err == nil || !strings.Contains(err.Error(), "zzz") {
 		t.Errorf("unknown: err = %v", err)
 	}
@@ -40,8 +40,8 @@ func TestMermaidRejectsCycleAndUnknownDependency(t *testing.T) {
 func TestMermaidFanIn(t *testing.T) {
 	t.Parallel()
 	g := Graph{
-		Nodes: []Node{{"merge-all", "merge-all", "pending"}, {"api.v2", "api.v2", "landed"},
-			{"end", "end", "failed"}, {"cli", "cli", "landed"}},
+		Nodes: []Node{{ID: "merge-all", Label: "merge-all", Status: "pending"}, {ID: "api.v2", Label: "api.v2", Status: "landed"},
+			{ID: "end", Label: "end", Status: "failed"}, {ID: "cli", Label: "cli", Status: "landed"}},
 		Edges: []Edge{{"merge-all", "api.v2"}, {"merge-all", "end"}, {"merge-all", "cli"}},
 	}
 	check(t, mermaid(t, g), `flowchart TD
@@ -64,7 +64,7 @@ func TestMermaidFanIn(t *testing.T) {
 func TestMermaidRendersDroppedStatus(t *testing.T) {
 	t.Parallel()
 	g := Graph{
-		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "dropped"}, {"c", "c", "failed"}},
+		Nodes: []Node{{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "dropped"}, {ID: "c", Label: "c", Status: "failed"}},
 		Edges: []Edge{{"b", "a"}},
 	}
 	check(t, mermaid(t, g), `flowchart TD
@@ -93,9 +93,9 @@ func TestMarkGivesDroppedItsOwnMark(t *testing.T) {
 
 func TestCountsListsStatusesInOrder(t *testing.T) {
 	t.Parallel()
-	g := Graph{Nodes: []Node{{"a", "a", "pending"}, {"b", "b", "zzz"}, {"c", "c", "landed"},
-		{"d", "d", "dropped"}, {"e", "e", "pending"}}}
+	g := Graph{Nodes: []Node{{ID: "a", Label: "a", Status: "pending"}, {ID: "b", Label: "b", Status: "zzz"}, {ID: "c", Label: "c", Status: "landed"},
+		{ID: "d", Label: "d", Status: "dropped"}, {ID: "e", Label: "e", Status: "pending"}}}
 	check(t, Counts(g), "5 tasks: 1 landed, 2 pending, 1 dropped, 1 zzz")
-	check(t, Counts(Graph{Nodes: []Node{{"a", "a", "running"}}}), "1 task: 1 running")
+	check(t, Counts(Graph{Nodes: []Node{{ID: "a", Label: "a", Status: "running"}}}), "1 task: 1 running")
 	check(t, Counts(Graph{}), "0 tasks")
 }

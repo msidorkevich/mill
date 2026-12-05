@@ -444,7 +444,7 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 		if status == "" {
 			status = store.TaskPending
 		}
-		tg.Nodes = append(tg.Nodes, graph.Node{ID: t.ID, Label: t.ID, Status: status})
+		tg.Nodes = append(tg.Nodes, graph.Node{ID: t.ID, Label: t.ID, Status: status, Phase: t.Phase})
 		for _, d := range t.DependsOn {
 			tg.Edges = append(tg.Edges, graph.Edge{From: t.ID, To: d})
 		}

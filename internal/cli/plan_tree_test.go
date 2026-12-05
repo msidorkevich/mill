@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // planTreeDiamond is a diamond: a is the root, b and c depend on a, d depends on b and c.
@@ -97,5 +100,31 @@ func TestPlanShowNoColorEnvDisablesColour(t *testing.T) {
 	}
 	if !strings.Contains(planTreeBlock(t, r.stdout), "landed") {
 		t.Errorf("status missing:\n%s", r.stdout)
+	}
+}
+
+func TestPlanTreeShowsRunningPhase(t *testing.T) {
+	t.Parallel()
+	root := planTreeGoal(t, true)
+	setStatus(t, root, "g1/a", "landed")
+	s := openStore(t, root)
+	ctx := context.Background()
+	if err := s.SetTaskStatus(ctx, "g1/b", store.TaskRunning, store.PhaseGate, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskStatus(ctx, "g1/c", store.TaskRunning, store.PhaseImplement, "test"); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, root, nil, "plan", "show", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("plan show: %+v", r)
+	}
+	want := `  ✔ a      landed
+  ├─ ◐ b   running (gate)
+  ├─ ● c   running (implement)
+  └─▶ ○ d  pending  ⇐ joins b, c
+`
+	if got := planTreeBlock(t, r.stdout); got != want {
+		t.Errorf("Graph block:\n%s\nwant:\n%s", got, want)
 	}
 }

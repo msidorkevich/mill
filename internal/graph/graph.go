@@ -17,6 +17,7 @@ type Node struct {
 	ID     string // unique within the graph; edges refer to it
 	Label  string // what is shown for the node (for tasks: the local id)
 	Status string // task status: landed, published, verified, running, pending, blocked, failed, dropped
+	Phase  string // what a running task is doing (implement, gate, verify, …); "" when not known
 }
 
 // Edge says that task From depends on task To.

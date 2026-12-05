@@ -80,7 +80,7 @@ func (p *tasksPane) set(snap snapshot, goal string) {
 	for _, t := range snap.Tasks[goal] {
 		p.tasks[t.ID] = t
 		_, l := store.SplitTaskID(t.ID)
-		gr.Nodes = append(gr.Nodes, graph.Node{ID: t.ID, Label: l, Status: t.Status})
+		gr.Nodes = append(gr.Nodes, graph.Node{ID: t.ID, Label: l, Status: t.Status, Phase: t.Phase})
 		for _, d := range t.Deps {
 			gr.Edges = append(gr.Edges, graph.Edge{From: t.ID, To: d})
 		}

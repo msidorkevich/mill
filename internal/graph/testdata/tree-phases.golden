@@ -1,0 +1,9 @@
+✔ root          landed
+├─ ● impl       running (implement)
+├─ ◐ gate       running (gate)
+├─ ◑ verify-it  running (verify)
+├─ ✎ fix        running (fixing)
+├─ ↻ restack    running (restacking)
+├─ ● prep       running (prepare)
+├─ ● bare       running
+└─ ○ wait       pending

@@ -57,7 +57,7 @@ func TestTreeDropsEdgeImpliedByLongerPath(t *testing.T) {
 func TestTreeChain(t *testing.T) {
 	t.Parallel()
 	g := Graph{
-		Nodes: []Node{{"c", "c", "pending"}, {"b", "b", "running"}, {"a", "a", "landed"}},
+		Nodes: []Node{{ID: "c", Label: "c", Status: "pending"}, {ID: "b", Label: "b", Status: "running"}, {ID: "a", Label: "a", Status: "landed"}},
 		Edges: []Edge{{"c", "b"}, {"b", "a"}},
 	}
 	treeCheck(t, g, `0|a landed
@@ -158,7 +158,7 @@ func TestTreeWaitsForOnlyUnfinishedDependencies(t *testing.T) {
 		{"dropped", ""},
 	} {
 		g := Graph{
-			Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "landed"}, {"x", "x", tc.status}, {"c", "c", "pending"}},
+			Nodes: []Node{{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "landed"}, {ID: "x", Label: "x", Status: tc.status}, {ID: "c", Label: "c", Status: "pending"}},
 			Edges: []Edge{{"b", "a"}, {"c", "b"}, {"c", "x"}},
 		}
 		treeCheck(t, g, `0|a landed
@@ -174,9 +174,9 @@ func TestTreeWaitsForHidesVerifiedPublishedAndLandedDependencies(t *testing.T) {
 	// c hangs under b; the other dependencies are roots, so each is an extra wait of c.
 	g := Graph{
 		Nodes: []Node{
-			{"a", "a", "landed"}, {"b", "b", "landed"}, {"c", "c", "pending"},
-			{"vf", "vf", "verified"}, {"pb", "pb", "published"}, {"ld", "ld", "landed"}, {"dr", "dr", "dropped"},
-			{"pe", "pe", "pending"}, {"ru", "ru", "running"}, {"bl", "bl", "blocked"}, {"fa", "fa", "failed"},
+			{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "landed"}, {ID: "c", Label: "c", Status: "pending"},
+			{ID: "vf", Label: "vf", Status: "verified"}, {ID: "pb", Label: "pb", Status: "published"}, {ID: "ld", Label: "ld", Status: "landed"}, {ID: "dr", Label: "dr", Status: "dropped"},
+			{ID: "pe", Label: "pe", Status: "pending"}, {ID: "ru", Label: "ru", Status: "running"}, {ID: "bl", Label: "bl", Status: "blocked"}, {ID: "fa", Label: "fa", Status: "failed"},
 		},
 		Edges: []Edge{
 			{"b", "a"}, {"c", "b"},
@@ -202,12 +202,12 @@ func TestTreeG55Shape(t *testing.T) {
 	t.Parallel()
 	nodes := func(rebase string) []Node {
 		return []Node{
-			{"restack-engine", "restack-engine", "landed"},
-			{"sync-uses-engine", "sync-uses-engine", "landed"},
-			{"keep-uses-engine", "keep-uses-engine", "landed"},
-			{"rebase-reprepare-resolve", "rebase-reprepare-resolve", rebase},
-			{"restack-resolve-e2e", "restack-resolve-e2e", "pending"},
-			{"readme-resolve-path", "readme-resolve-path", "pending"},
+			{ID: "restack-engine", Label: "restack-engine", Status: "landed"},
+			{ID: "sync-uses-engine", Label: "sync-uses-engine", Status: "landed"},
+			{ID: "keep-uses-engine", Label: "keep-uses-engine", Status: "landed"},
+			{ID: "rebase-reprepare-resolve", Label: "rebase-reprepare-resolve", Status: rebase},
+			{ID: "restack-resolve-e2e", Label: "restack-resolve-e2e", Status: "pending"},
+			{ID: "readme-resolve-path", Label: "readme-resolve-path", Status: "pending"},
 		}
 	}
 	edges := []Edge{
@@ -258,5 +258,20 @@ func TestTreeFinishedMeansLandedOrDropped(t *testing.T) {
 		if got, want := Finished(s), s == "landed" || s == "dropped"; got != want {
 			t.Errorf("Finished(%q) = %v, want %v", s, got, want)
 		}
+	}
+}
+
+func TestTreeCopiesPhase(t *testing.T) {
+	t.Parallel()
+	g := Graph{
+		Nodes: []Node{{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "running", Phase: "gate"}},
+		Edges: []Edge{{"b", "a"}},
+	}
+	rows, err := Tree(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Phase != "" || rows[1].Phase != "gate" {
+		t.Errorf("rows = %+v, want phase gate on b only", rows)
 	}
 }
