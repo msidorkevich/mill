@@ -737,6 +737,7 @@ mill/needs@1 .items[].key string
 mill/needs@1 .items[].kind string
 mill/needs@1 .items[].pr_url string,omitempty
 mill/needs@1 .items[].reason string,omitempty
+mill/needs@1 .items[].repo string,omitempty
 mill/needs@1 .items[].round number,omitempty
 mill/needs@1 .items[].task_id string,omitempty
 mill/needs@1 .items[].title string,omitempty
