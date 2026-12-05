@@ -30,8 +30,9 @@ func paint(s, status string, color bool) string {
 
 // RenderTree writes rows (from Tree) one per line: tree art, status mark, label and a
 // status column aligned across rows, then "⇐ joins …" for a join and "+ waits for …" for
-// a task with extra unfinished dependencies. With color, the mark and status are drawn in
-// the status colour and a waits-for entry that is blocked or failed is red. It writes no
+// a task with extra dependencies not yet verified (verified, published, landed and dropped
+// ones are left out). With color, the mark and status are drawn in the status colour and a
+// waits-for entry that is blocked or failed is red. It writes no
 // counts line; callers add Counts.
 func RenderTree(w io.Writer, rows []Row, color bool) error {
 	status := map[string]string{}

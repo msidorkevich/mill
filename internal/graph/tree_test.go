@@ -169,6 +169,35 @@ func TestTreeWaitsForOnlyUnfinishedDependencies(t *testing.T) {
 	}
 }
 
+func TestTreeWaitsForHidesVerifiedPublishedAndLandedDependencies(t *testing.T) {
+	t.Parallel()
+	// c hangs under b; the other dependencies are roots, so each is an extra wait of c.
+	g := Graph{
+		Nodes: []Node{
+			{"a", "a", "landed"}, {"b", "b", "landed"}, {"c", "c", "pending"},
+			{"vf", "vf", "verified"}, {"pb", "pb", "published"}, {"ld", "ld", "landed"}, {"dr", "dr", "dropped"},
+			{"pe", "pe", "pending"}, {"ru", "ru", "running"}, {"bl", "bl", "blocked"}, {"fa", "fa", "failed"},
+		},
+		Edges: []Edge{
+			{"b", "a"}, {"c", "b"},
+			{"c", "vf"}, {"c", "pb"}, {"c", "ld"}, {"c", "dr"},
+			{"c", "pe"}, {"c", "ru"}, {"c", "bl"}, {"c", "fa"},
+		},
+	}
+	treeCheck(t, g, `0|a landed
+1|└─ b landed
+2|   └─ c pending waits pe,ru,bl,fa
+0|vf verified
+0|pb published
+0|ld landed
+0|dr dropped
+0|pe pending
+0|ru running
+0|bl blocked
+0|fa failed
+`)
+}
+
 func TestTreeG55Shape(t *testing.T) {
 	t.Parallel()
 	nodes := func(rebase string) []Node {
