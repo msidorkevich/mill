@@ -17,9 +17,9 @@ agent, and delivers each task as its own branch for a human to review and merge 
   implementer's transcript.
 - **P3. Evidence over claims.** A task passes only on a real gate run and a verifier verdict.
   A check that couldn't run counts as a failure.
-- **P4. A human decides.** Nothing is published without operator approval. mill never writes to
-  `main`. Changes reach `main` only when a human merges the PR in GitHub, Bitbucket or another
-  forge.
+- **P4. A human decides.** Verified tasks are published as draft PRs (with `publish = "manual"`,
+  only after operator approval). mill never writes to `main`. Changes reach `main` only when a
+  human merges the PR in GitHub, Bitbucket or another forge: the merge is the human decision.
 - **P5. No forge dependency.** The core uses only plain `git`. Forges are reached only through
   optional hooks.
 - **P6. No herdr dependency.** herdr is an optional way to display workers. Plain subprocesses
@@ -256,11 +256,14 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 
 ### Review and publishing (RV)
 
-- **RV1.** A verified task becomes a **draft**: a local, unpushed branch.
+- **RV1.** A verified task becomes a **draft**. With `publish = "auto"` (the default) mill
+  publishes it at once as a draft PR, and the review happens in that PR. With `publish = "manual"`
+  the draft stays a local, unpushed branch until the operator approves it.
 - **RV2.** The operator sees the review material: the diff against `base_sha`, the verifier
   report, gate output, spec and acceptance criteria, cost and attempts.
 - **RV3.** Operator actions:
-  - **approve** → publish;
+  - **approve** → publish; needed only with `publish = "manual"`. With `publish = "auto"` the
+    operator reviews the draft PR and merges it on the forge instead;
   - **request changes** → the operator's comments become findings for a new attempt;
   - **reject** → the task is `blocked` and its children are put on hold.
 - **RV4.** Publish means squash (GT4), then push to `<remote> review/<task>`.
@@ -445,7 +448,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     out of all), spend, and a mark when it has items in "Needs you";
   - **Tasks:** the selected goal's tasks as a tree (UI5), each with status, attempt, cost and,
     for running tasks, the current step and its duration;
-  - **Needs you:** the items of UI6 across all goals;
+  - **Needs you:** the items of UI6 across all goals. With `publish = "auto"` there are no
+    approve items: a published task shows "review and merge PR #N" with its link, and an
+    approved goal with pending work and no live run shows "run the goal" [R];
   - **Detail:** the selected task or item (reason, findings, fix command), shown in place of
     the tree or below it, as the terminal size allows.
   The layout adapts to the terminal: three columns when wide, stacked panes when narrow; it

@@ -494,6 +494,11 @@ the task id and its status, then any `⇐ joins` or `+ waits for` note, and the 
 after the tree. The statuses are `pending`, `running`, `verified`, `published`, `landed`, `blocked`,
 `failed` and `dropped`; a dropped task is one `mill task drop` gave up for good.
 
+A running task shows its phase: `running (prepare)`, `running (implement)`, `running (gate)`,
+`running (waiting for gate)` or `running (verify)`. The implement, gate and verify phases have
+their own mark and colour (`●` implement, `◐` gate, `◑` verify), so phases differ without colour.
+`mill plan show`, `mill goal graph` and the dashboard's task tree show the same labels; `--json` carries the phase as `phase`.
+
 The tree is built from the dependencies as follows:
 
 - **Transitive reduction.** A dependency that another dependency of the same task already implies
@@ -1333,7 +1338,21 @@ recovery then clears the stale state.
 
 ### Reviewing, publishing and syncing
 
-Once a goal's tasks are verified, you review them in mill and publish them for your forge.
+Once a goal's tasks are verified, mill publishes them for your forge, and you review and merge
+them there.
+
+**Publish mode (`publish`).** `publish` in `.mill/config.toml` is `"auto"` or `"manual"`; any
+other value fails at load. The default is `"auto"`.
+
+- `publish = "auto"`: `mill run` publishes each task as a draft PR as soon as it is verified
+  (one squashed commit on `review/<task>`, and your `on_publish` hook opens the PR). Review
+  happens in the draft PR, and the merge on the forge is your decision. No
+  `mill review approve` is needed. A child whose parent is not published or landed yet is queued
+  and published when its parent is: as the parent publishes during the run, and after you merge
+  a parent and run `mill sync`. A failed auto-publish is logged with `run `mill sync` to publish
+  it`; the task stays verified and queued.
+- `publish = "manual"`: verified tasks wait as local drafts until you run
+  `mill review approve`, as described below.
 
 - `mill review` lists verified and published tasks. `mill review show g1/a` prints the spec,
   acceptance, last verdict and gate, attempts, cost, branch and diff stat (`--diff` for the full
@@ -1341,7 +1360,8 @@ Once a goal's tasks are verified, you review them in mill and publish them for y
   changed, under `Changed on the base since this task started:`, with the hint
   `mill task rebase <id>` (or `mill keep` for a published task). When there are no such files, the
   list and hint are omitted, even if the base has moved.
-- `mill review approve g1/a` publishes the task. `mill review changes g1/a -m "text"` records
+- `mill review approve g1/a` publishes the task (it is needed only with `publish = "manual"`;
+  with `"auto"` it also works, to publish a task by hand). `mill review changes g1/a -m "text"` records
   your comments (a blank line separates findings) and sends the task back for another attempt.
   `mill review reject g1/a -m "why"` blocks the task and puts its non-landed descendants on hold.
   When the task's branch conflicts with its base, `approve` refuses and suggests the remedy, three
@@ -1368,11 +1388,15 @@ the reviewed code. A dependent that conflicts with the new head goes to the reso
 
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
-`approved g1/b: queued, will publish when parent g1/a is published or landed` (exit 0). Other
+`approved g1/b: queued; publishes when g1/a is published or lands` (exit 0). The text names what
+the task waits for: `publishes when g1/a lands; run `mill sync` after merging it`, `publishes
+when g1/a and g1/c land; run `mill sync` after merging them` (a fan-in task), or `publishes when
+`mill sync` moves it onto <base>`. With `publish = "auto"`, `mill run` queues verified tasks the
+same way. Other
 refusals (red gate, conflict, wrong status) still fail and record nothing. `mill review` shows
 a queued task with status `approved` and what it waits for (WAITING FOR, `waiting` in JSON);
 `mill review show` prints when and at which attempt it was approved. Each `mill keep` pass
-publishes queued tasks whose dependencies now allow it. An approval covers the code it was given
+publishes queued tasks whose dependencies now allow it, and so does `mill sync` (see Syncing). An approval covers the code it was given
 for, so it is cleared when the task changes: `mill review changes`, `mill review reject`, a task
 put back to pending (`--retry-blocked`, crash recovery) or a new implementer or fixer attempt
 (except a `mill keep` fixer that changed no file, see below). `mill keep` also clears an approval
@@ -1483,6 +1507,18 @@ a fan-in task waits for its other dependencies to land. Approving again force-pu
 `ancestor` (merge commit), `patch` (squash or rebase merge with the same patch) or `trailer`
 (the `Mill-Task` trailer survived an edited merge). Children of a landed task are restacked
 onto `<remote>/<base_branch>`, re-gated and re-published, so their review branches track main.
+`mill sync` then drains the approval queue, as `mill keep` does: each queued task whose
+dependencies now allow it is published, parents first, and the summary says so:
+
+```
+Published from the queue: g1/b as review/g1/b at 3f9a1c2d
+Queued: g1/c — publishes when g1/b lands; run `mill sync` after merging it
+```
+
+`Published from the queue:` names a task that went out, and `Queued:` a task that still waits,
+with the reason. `mill sync --json` carries them under `queue.published[]` (`task_id`, `ref`, `sha`)
+and `queue.waiting[]` (`task_id`, `reason`). So with `publish = "auto"` the loop is: `mill run` publishes what it can,
+you merge a PR on the forge, `mill sync` lands it and publishes the children that waited for it.
 In a goal, `mill sync` pipelines these restacks: a child is restacked while its parent's gate is
 still running, and the gates take turns in `max_parallel_gates` slots.
 When every task of a goal has landed, the goal becomes `landed`.
@@ -1499,7 +1535,11 @@ of newly landed tasks were restacked, sync cleans up the tasks that landed in th
 
 It does what `mill clean` (with `--remote` for `"all"`) does for that task: a remote branch is
 deleted only while it still points at the published commit. A worktree with uncommitted changes
-is kept, together with its branch, and reported. The sync summary lists what was cleaned up
+is kept, together with its branch, and reported. A remote review branch that moved because the
+reviews of other tasks of the same goal were merged into it (a child PR merged into its parent's
+review branch) is also removed, once the task has landed: mill checks that every commit added
+to the branch is a merge of a landed or re-published review branch of that goal, and leaves the
+branch alone, naming the offending commit, otherwise. The sync summary lists what was cleaned up
 ("Cleaned up:") and what was not ("Not cleaned up"); `mill sync --json` and `mill keep --json`
 carry them as `cleaned` and `not_cleaned`. Cleanup problems never fail the sync.
 
@@ -1705,6 +1745,12 @@ exists, the hook cannot open that child's PR. So first let every PR of the stack
 open child PR to the base branch. A merge clicked while that switch is still running fails with
 `Validation failed`. Refresh the child PR page, check that its base is now the base branch, and
 then merge it.
+
+**Bitbucket does not retarget a stacked PR.** When a parent PR is merged, Bitbucket leaves its
+child PR aimed at the parent's review branch (GitHub retargets it). Merge one PR at a time, bottom
+of the stack first, and run `mill sync` in between: it lands the merged task, restacks and
+re-publishes the child onto the base branch (and, with `publish = "auto"`, publishes children that
+waited), and the hook retargets the child's PR. Merge the next PR only after that.
 
 **Merge a child only after its PR targets the base branch.** A child PR is opened against its
 parent's review branch. Merge it only once its PR targets the base branch. Mill retargets the
@@ -2067,22 +2113,35 @@ short imperative for what to do, the reason in brackets when there is one, and t
 does it:
 
 ```
-g3     g3/parse — approve for publishing  ->  mill review approve g3/parse
+g3     g3/parse — review and merge PR #514 first  ->  mill sync
+       https://github.com/acme/app/pull/514
+g3     g3/lex — review and merge PR #515 after PR #514  ->  mill sync
+       https://github.com/acme/app/pull/515
+g4     g4 — run the goal  ->  mill run g4
 ```
 
-The title of the task is left out of the line; the task's detail view shows it.
+With `publish = "auto"` (the default) there is no approve item: a verified task is published at
+once or queued. The example shows merge items (the PR to review and merge, in stack order) and a
+goal with pending work and no live `mill run`, for which it says `run the goal`. With
+`publish = "manual"` a verified task that is not approved yet also lists
+`g3     g3/parse — approve for publishing  ->  mill review approve g3/parse`.
+
+A merge item's PR link goes on its own line, indented, right under the item, so you can open the
+PR to review and merge it. The title of the task is left out of the line; the task's detail view
+shows it.
 
 `--goal g1` lists only that goal's items; an unknown goal is an error. The same items show in the
 dashboard's Needs you pane, with their keys. A Needs you row reads `<task> — <what>` followed by the
-key in brackets, such as `g3/parse — approve for publishing [a]`; a goal-level row names the goal
+key in brackets, such as `g4 — run the goal [R]`; a goal-level row names the goal
 in place of the task. The title of the task is shown in its detail view. The item kinds are:
 
 | Kind | Waits for | Command | Key |
 | --- | --- | --- | --- |
 | `approve-plan` | a draft goal with a plan of tasks to approve | `mill plan approve <goal>` | `A` |
-| `approve-task` | a verified task that is not approved yet | `mill review approve <task>` | `a` |
+| `run-goal` | an approved goal with pending work and no live `mill run` for it | `mill run <goal>` | `R` |
+| `approve-task` | a verified task that is not approved yet; only with `publish = "manual"` | `mill review approve <task>` | `a` |
 | `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks | `r` |
-| `merge` | an open review branch in a merge round (its PR, CI status and the PRs it waits for) | `mill sync` | none |
+| `merge` | an open review branch in a merge round: `review and merge PR #N first`, or `... after PR #M` (its PR link, CI status and the PRs it waits for) | `mill sync` | none |
 
 Items are listed by goal, newest first; within a goal by kind (in the order of the table), then
 by merge round and task id. A merge item names `mill sync` as its command. The dashboard has no
@@ -2091,7 +2150,7 @@ key for it, so the `m` shown in its brackets does nothing; run the command.
 **Exclusions.** These states need nothing from you and are not listed: a running task; a pending
 task that is ready or queued behind a dependency; a blocked or failed task whose reason is
 `rate limited:` (the run paused at a usage limit) or `on hold:` (a dependency was rejected; the
-decision is on that dependency); a verified task that is already approved and queued to publish;
+decision is on that dependency); a verified task that is already approved and queued to publish, or any verified task with `publish = "auto"`;
 a landed or dropped task; and a goal that is still being planned, which has no tasks to approve.
 
 **`--json`** prints one document, schema `mill/needs@1`:
@@ -2101,13 +2160,24 @@ a landed or dropped task; and a goal that is still being planned, which has no t
   "schema": "mill/needs@1",
   "items": [
     {
-      "kind": "approve-task",
+      "kind": "merge",
       "goal_id": "g3",
       "task_id": "g3/parse",
       "title": "parse the header",
-      "what": "approve for publishing",
-      "command": "mill review approve g3/parse",
-      "key": "a"
+      "what": "review and merge PR #514 first",
+      "command": "mill sync",
+      "key": "m",
+      "pr_url": "https://github.com/acme/app/pull/514",
+      "ci": "success",
+      "round": 1
+    },
+    {
+      "kind": "run-goal",
+      "goal_id": "g4",
+      "title": "add the exporter",
+      "what": "run the goal",
+      "command": "mill run g4",
+      "key": "R"
     }
   ]
 }
