@@ -34,13 +34,13 @@ type Graph struct {
 var statusOrder = []string{"landed", "published", "verified", "running", "pending", "blocked", "failed", "dropped"}
 
 var marks = map[string]string{
-	"landed":    "✓",
-	"published": "↑",
-	"verified":  "●",
-	"running":   "▶",
+	"landed":    "✔",
+	"published": "◆",
+	"verified":  "◆",
+	"running":   "●",
 	"pending":   "○",
-	"blocked":   "✗",
-	"failed":    "✗",
+	"blocked":   "✖",
+	"failed":    "✖",
 	"dropped":   "–",
 }
 

@@ -36,8 +36,8 @@ func TestGraphDrawsChainInDependencyOrder(t *testing.T) {
 		Nodes: []Node{{"c", "c", "pending"}, {"b", "b", "running"}, {"a", "a", "landed"}},
 		Edges: []Edge{{"c", "b"}, {"b", "a"}},
 	}
-	check(t, terminal(t, g), `* ✓ a  landed
-* ▶ b  running  ← a
+	check(t, terminal(t, g), `* ✔ a  landed
+* ● b  running  ← a
 * ○ c  pending  ← b
 3 tasks: 1 landed, 1 running, 1 pending
 `)
@@ -49,10 +49,10 @@ func TestGraphDrawsFanOutAndFanIn(t *testing.T) {
 		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "verified"}, {"c", "c", "published"}, {"d", "d", "pending"}},
 		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"d", "b"}, {"d", "c"}},
 	}
-	check(t, terminal(t, g), `*   ✓ a  landed
+	check(t, terminal(t, g), `*   ✔ a  landed
 |\
-* | ● b  verified   ← a
-| * ↑ c  published  ← a
+* | ◆ b  verified   ← a
+| * ◆ c  published  ← a
 |/
 *   ○ d  pending    ← b, c
 4 tasks: 1 landed, 1 published, 1 verified, 1 pending
@@ -66,13 +66,13 @@ func TestGraphDrawsWideFanOutAndEndingLane(t *testing.T) {
 			{"d", "d", "failed"}, {"long", "long", "pending"}},
 		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"d", "a"}, {"long", "b"}, {"long", "d"}},
 	}
-	check(t, terminal(t, g), `*     ✓ a     landed
+	check(t, terminal(t, g), `*     ✔ a     landed
 |\
 | |\
-* | | ▶ b     running  ← a
-| * | ✗ c     blocked  ← a
+* | | ● b     running  ← a
+| * | ✖ c     blocked  ← a
 |  /
-| *   ✗ d     failed   ← a
+| *   ✖ d     failed   ← a
 |/
 *     ○ long  pending  ← b, d
 5 tasks: 1 landed, 1 running, 1 pending, 1 blocked, 1 failed
@@ -83,7 +83,7 @@ func TestGraphKeepsIndependentTasksApart(t *testing.T) {
 	t.Parallel()
 	// Two unrelated tasks must not be drawn as consecutive * in one lane (a chain).
 	g := Graph{Nodes: []Node{{"x", "x", "landed"}, {"y", "y", "pending"}}}
-	check(t, terminal(t, g), `* ✓ x  landed
+	check(t, terminal(t, g), `* ✔ x  landed
 
 * ○ y  pending
 2 tasks: 1 landed, 1 pending
@@ -93,7 +93,7 @@ func TestGraphKeepsIndependentTasksApart(t *testing.T) {
 		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "pending"}, {"c", "c", "pending"}},
 		Edges: []Edge{{"c", "a"}},
 	}
-	check(t, terminal(t, g), `*   ✓ a  landed
+	check(t, terminal(t, g), `*   ✔ a  landed
 | * ○ b  pending
 *   ○ c  pending  ← a
 3 tasks: 1 landed, 2 pending
@@ -158,10 +158,10 @@ func TestGraphRendersDroppedStatus(t *testing.T) {
 		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "dropped"}, {"c", "c", "failed"}},
 		Edges: []Edge{{"b", "a"}},
 	}
-	check(t, terminal(t, g), `* ✓ a  landed
+	check(t, terminal(t, g), `* ✔ a  landed
 * – b  dropped  ← a
 
-* ✗ c  failed
+* ✖ c  failed
 3 tasks: 1 landed, 1 failed, 1 dropped
 `)
 	check(t, mermaid(t, g), `flowchart TD

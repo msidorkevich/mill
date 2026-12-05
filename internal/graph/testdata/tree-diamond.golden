@@ -1,0 +1,4 @@
+✔ a      landed
+├─ ◆ b   verified
+├─ ● c   running
+└─▶ ○ d  pending  ⇐ joins b, c
