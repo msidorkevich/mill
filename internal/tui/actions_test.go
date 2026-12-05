@@ -71,13 +71,13 @@ func actStore(t *testing.T) *store.Store {
 // actItems are the Needs-you items of actStore, in pane order.
 func actItems() []needs.Item {
 	return []needs.Item{
-		{Kind: needs.KindApprovePlan, GoalID: "g2", What: "approve the plan of g2", Key: "A"},
-		{Kind: needs.KindDecide, GoalID: "g1", TaskID: "g1/b", What: "g1/b is blocked", Key: "r"},
-		{Kind: needs.KindDecide, GoalID: "g1", TaskID: "g1/s", What: "g1/s was sent back", Key: "r"},
-		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/v", What: "review g1/v", Key: "a"},
-		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/run", What: "review g1/run", Key: "a"},
-		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/p", What: "review g1/p", Key: "a"},
-		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/l", What: "review g1/l", Key: "a"},
+		{Kind: needs.KindApprovePlan, GoalID: "g2", Title: "Draft", What: "approve the plan", Key: "A"},
+		{Kind: needs.KindDecide, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "fix the cause and retry, or drop", Key: "r"},
+		{Kind: needs.KindDecide, GoalID: "g1", TaskID: "g1/s", Title: "S", What: "retry with the findings, or drop", Key: "r"},
+		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/v", Title: "V", What: "approve for publishing", Key: "a"},
+		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/run", Title: "RUN", What: "approve for publishing", Key: "a"},
+		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/p", Title: "P", What: "approve for publishing", Key: "a"},
+		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/l", Title: "L", What: "approve for publishing", Key: "a"},
 	}
 }
 

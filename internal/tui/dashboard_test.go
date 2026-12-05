@@ -173,7 +173,7 @@ func TestProgressBarSpendAndNeedsMark(t *testing.T) {
 	storetest.SetStatus(t, s, "g1/c", store.TaskDropped) // not counted
 	opts := dashOptions(t, s)
 	opts.Needs = func(context.Context) ([]needs.Item, error) {
-		return []needs.Item{{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/b", What: "approve the task", Key: "a"}}, nil
+		return []needs.Item{{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/b", Title: "Needs title zz", What: "approve for publishing", Key: "a"}}, nil
 	}
 	m := dashModel(t, opts, 160)
 	lines := dashLines(m)
@@ -191,7 +191,7 @@ func TestProgressBarSpendAndNeedsMark(t *testing.T) {
 	if g2 > g1 {
 		t.Errorf("goals are not newest first:\n%s", screen(m))
 	}
-	if dashLineWith(lines, "Needs you (1)") < 0 || dashLineWith(lines, "> g1/b", "approve the task [a]") < 0 {
+	if dashLineWith(lines, "Needs you (1)") < 0 || dashLineWith(lines, "> g1/b — approve for publishing [a]") < 0 || dashLineWith(lines, "Needs title zz") >= 0 {
 		t.Errorf("the Needs you pane lacks the item:\n%s", screen(m))
 	}
 }

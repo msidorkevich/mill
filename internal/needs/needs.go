@@ -45,7 +45,8 @@ type Item struct {
 	Kind    string `json:"kind"`
 	GoalID  string `json:"goal_id"`
 	TaskID  string `json:"task_id,omitempty"` // empty for goal-level items
-	What    string `json:"what"`              // one line: what to do
+	Title   string `json:"title,omitempty"`   // the task title, or the goal title for approve-plan items
+	What    string `json:"what"`              // short imperative, without the task id or title
 	Reason  string `json:"reason,omitempty"`  // why, for sent-back, blocked and failed tasks
 	Command string `json:"command"`           // the CLI command that does it
 	Key     string `json:"key"`               // the TUI key that does it
@@ -95,8 +96,8 @@ func Compute(ctx context.Context, s *store.Store, base string) ([]Item, error) {
 				return nil, err
 			}
 			if ok {
-				items = append(items, Item{Kind: KindApprovePlan, GoalID: g.ID,
-					What:    fmt.Sprintf("approve the plan of %s %q", g.ID, g.Title),
+				items = append(items, Item{Kind: KindApprovePlan, GoalID: g.ID, Title: g.Title,
+					What:    "approve the plan",
 					Command: "mill plan approve " + g.ID, Key: "A"})
 			}
 		}
@@ -104,7 +105,9 @@ func Compute(ctx context.Context, s *store.Store, base string) ([]Item, error) {
 		if err != nil {
 			return nil, fmt.Errorf("list the tasks of %s: %w", g.ID, err)
 		}
+		titles := map[string]string{}
 		for _, t := range tasks {
+			titles[t.ID] = t.Title
 			it, ok, err := taskItem(ctx, s, g.ID, t)
 			if err != nil {
 				return nil, err
@@ -113,7 +116,10 @@ func Compute(ctx context.Context, s *store.Store, base string) ([]Item, error) {
 				items = append(items, it)
 			}
 		}
-		items = append(items, merges[g.ID]...)
+		for _, it := range merges[g.ID] {
+			it.Title = titles[it.TaskID]
+			items = append(items, it)
+		}
 		slices.SortStableFunc(items, func(a, b Item) int {
 			return cmp.Or(cmp.Compare(kindOrder[a.Kind], kindOrder[b.Kind]),
 				cmp.Compare(a.Round, b.Round), cmp.Compare(a.TaskID, b.TaskID))
@@ -145,8 +151,8 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task) 
 		if t.Approved {
 			return Item{}, false, nil // approved and queued to publish
 		}
-		return Item{Kind: KindApproveTask, GoalID: goalID, TaskID: t.ID,
-			What:    fmt.Sprintf("review %s %q and approve it for publishing", t.ID, t.Title),
+		return Item{Kind: KindApproveTask, GoalID: goalID, TaskID: t.ID, Title: t.Title,
+			What:    "approve for publishing",
 			Command: "mill review approve " + t.ID, Key: "a"}, true, nil
 	case store.TaskPending:
 		if t.Reason != sentBackReason {
@@ -157,7 +163,7 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task) 
 			return Item{}, false, err
 		}
 		return Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason,
-			What:    fmt.Sprintf("%s was sent back: run it again with the findings or drop it", t.ID),
+			Title: t.Title, What: "retry with the findings, or drop",
 			Command: "mill run " + goalID, Key: "r"}, true, nil
 	case store.TaskBlocked, store.TaskFailed:
 		if strings.HasPrefix(t.Reason, rateLimitedPrefix) || strings.HasPrefix(t.Reason, onHoldPrefix) {
@@ -168,7 +174,7 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task) 
 			return Item{}, false, err
 		}
 		return Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason,
-			What:    fmt.Sprintf("%s is %s: fix the cause and retry it, or drop it", t.ID, t.Status),
+			Title: t.Title, What: "fix the cause and retry, or drop",
 			Command: "mill run " + goalID + " --retry-blocked", Key: "r"}, true, nil
 	}
 	return Item{}, false, nil

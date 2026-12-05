@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,7 +145,7 @@ func TestComputeNeedsItems(t *testing.T) {
 		{
 			name:  "Approve: a draft plan awaits approval",
 			setup: func(f *fixture) { f.draft("add login", []string{"a"}) },
-			want: []Item{{Kind: KindApprovePlan, GoalID: "g1", What: `approve the plan of g1 "add login"`,
+			want: []Item{{Kind: KindApprovePlan, GoalID: "g1", Title: "add login", What: "approve the plan",
 				Command: "mill plan approve g1", Key: "A"}},
 		},
 		{
@@ -157,7 +158,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"a"})
 				f.status("g1/a", store.TaskVerified)
 			},
-			want: []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", What: `review g1/a "Task a" and approve it for publishing`,
+			want: []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "approve for publishing",
 				Command: "mill review approve g1/a", Key: "a"}},
 		},
 		{
@@ -167,7 +168,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.sendBack("g1/a")
 			},
 			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "changes requested",
-				What:    "g1/a was sent back: run it again with the findings or drop it",
+				Title: "Task a", What: "retry with the findings, or drop",
 				Command: "mill run g1", Key: "r"}},
 		},
 		{
@@ -177,7 +178,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.stop("g1/a", store.TaskBlocked, "check failed: go vet reported 2 issues")
 			},
 			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "check failed: go vet reported 2 issues",
-				What:    "g1/a is blocked: fix the cause and retry it, or drop it",
+				Title: "Task a", What: "fix the cause and retry, or drop",
 				Command: "mill run g1 --retry-blocked", Key: "r"}},
 		},
 		{
@@ -187,7 +188,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.stop("g1/a", store.TaskFailed, "attempts exhausted: verifier rejected 3 times")
 			},
 			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "attempts exhausted: verifier rejected 3 times",
-				What:    "g1/a is failed: fix the cause and retry it, or drop it",
+				Title: "Task a", What: "fix the cause and retry, or drop",
 				Command: "mill run g1 --retry-blocked", Key: "r"}},
 		},
 		{
@@ -236,9 +237,9 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.ci("g1/a", "success")
 			},
 			want: []Item{
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", What: "merge #514 first", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "merge #514 first", Command: "mill sync", Key: "m",
 					PRURL: "https://github.com/o/r/pull/514", CI: "success", Round: 1},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", What: "merge #515 after #514", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "merge #515 after #514", Command: "mill sync", Key: "m",
 					PRURL: "https://github.com/o/r/pull/515", CI: CINone, Round: 2},
 			},
 		},
@@ -249,7 +250,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.publish("g1/a", "main", "")
 				f.ci("g1/a", "failure")
 			},
-			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", What: "merge g1/a first", Command: "mill sync", Key: "m",
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "merge g1/a first", Command: "mill sync", Key: "m",
 				CI: "failure", Round: 1}},
 		},
 		{
@@ -263,14 +264,14 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.draft("next", []string{"x"})
 			},
 			want: []Item{
-				{Kind: KindApprovePlan, GoalID: "g2", What: `approve the plan of g2 "next"`, Command: "mill plan approve g2", Key: "A"},
+				{Kind: KindApprovePlan, GoalID: "g2", Title: "next", What: "approve the plan", Command: "mill plan approve g2", Key: "A"},
 				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/d", Reason: "conflict",
-					What: "g1/d is blocked: fix the cause and retry it, or drop it", Command: "mill run g1 --retry-blocked", Key: "r"},
-				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/b", What: `review g1/b "Task b" and approve it for publishing`,
+					Title: "Task d", What: "fix the cause and retry, or drop", Command: "mill run g1 --retry-blocked", Key: "r"},
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "approve for publishing",
 					Command: "mill review approve g1/b", Key: "a"},
-				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", What: `review g1/c "Task c" and approve it for publishing`,
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", Title: "Task c", What: "approve for publishing",
 					Command: "mill review approve g1/c", Key: "a"},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", What: "merge #7 first", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "merge #7 first", Command: "mill sync", Key: "m",
 					PRURL: "https://github.com/o/r/pull/7", CI: CINone, Round: 1},
 			},
 		},
@@ -291,6 +292,50 @@ func TestComputeNeedsItems(t *testing.T) {
 				t.Fatalf("Compute:\n got %+v\nwant %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"}, []string{"b"}, []string{"c"}, []string{"d"}, []string{"e"}, []string{"f", "e"})
+	f.status("g1/a", store.TaskVerified)
+	f.sendBack("g1/b")
+	f.stop("g1/c", store.TaskBlocked, "conflict")
+	f.stop("g1/d", store.TaskFailed, "attempts exhausted")
+	f.publish("g1/e", "main", "https://github.com/o/r/pull/514")
+	f.publish("g1/f", "review/g1/e", "https://github.com/o/r/pull/515")
+	f.draft("add login", []string{"x"})
+	got, err := Compute(f.ctx, f.s, "main")
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	want := map[string]string{
+		"g2":   "approve the plan",
+		"g1/a": "approve for publishing",
+		"g1/b": "retry with the findings, or drop",
+		"g1/c": "fix the cause and retry, or drop",
+		"g1/d": "fix the cause and retry, or drop",
+		"g1/e": "merge #514 first",
+		"g1/f": "merge #515 after #514",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("Compute returned %d items, want %d: %+v", len(got), len(want), got)
+	}
+	for _, it := range got {
+		id := it.TaskID
+		if id == "" {
+			id = it.GoalID
+		}
+		if it.Title == "" {
+			t.Errorf("%s (%s): Title is empty", id, it.Kind)
+		}
+		if strings.Contains(it.What, id) || strings.Contains(it.What, it.Title) {
+			t.Errorf("%s (%s): What %q contains the id or the title %q", id, it.Kind, it.What, it.Title)
+		}
+		if it.What != want[id] {
+			t.Errorf("%s (%s): What = %q, want %q", id, it.Kind, it.What, want[id])
+		}
 	}
 }
 

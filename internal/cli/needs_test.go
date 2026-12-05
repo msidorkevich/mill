@@ -47,9 +47,9 @@ func TestNeedsTextListsEachItemOnItsLine(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimRight(r.stdout, "\n"), "\n")
 	want := [][]string{
-		{"g2", "-", "approve the plan of g2", "mill plan approve g2"},
-		{"g1", "g1/a", `review g1/a "A" and approve it for publishing`, "mill review approve g1/a"},
-		{"g1", "g1/b", "merge #7 first", "mill sync"},
+		{"g2", "g2 — approve the plan", "mill plan approve g2"},
+		{"g1", "g1/a — approve for publishing", "mill review approve g1/a"},
+		{"g1", "g1/b — merge #7 first", "mill sync"},
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(want), r.stdout)
@@ -81,11 +81,11 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 		t.Errorf("schema = %q, want mill/needs@1", doc.Schema)
 	}
 	want := []needs.Item{
-		{Kind: needs.KindApprovePlan, GoalID: "g2", What: `approve the plan of g2 "Draft"`,
+		{Kind: needs.KindApprovePlan, GoalID: "g2", Title: "Draft", What: "approve the plan",
 			Command: "mill plan approve g2", Key: "A"},
-		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/a", What: `review g1/a "A" and approve it for publishing`,
+		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "A", What: "approve for publishing",
 			Command: "mill review approve g1/a", Key: "a"},
-		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", What: "merge #7 first", Command: "mill sync", Key: "m",
+		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "merge #7 first", Command: "mill sync", Key: "m",
 			PRURL: "https://example.test/pr/7", CI: needs.CINone, Round: 1},
 	}
 	if !reflect.DeepEqual(doc.Items, want) {
@@ -98,9 +98,32 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &raw); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"kind", "goal_id", "task_id", "what", "command", "key", "pr_url", "ci", "round"} {
+	for _, k := range []string{"kind", "goal_id", "task_id", "title", "what", "command", "key", "pr_url", "ci", "round"} {
 		if _, ok := raw.Items[2][k]; !ok {
 			t.Errorf("merge item lacks key %q: %s", k, r.stdout)
+		}
+	}
+}
+
+func TestNeedsTextShowsTaskDashWhat(t *testing.T) {
+	t.Parallel()
+	root := needsRepo(t)
+	r := run(t, root, nil, "needs")
+	if r.code != ExitOK {
+		t.Fatalf("needs: %+v", r)
+	}
+	for _, want := range []string{
+		"g1     g1/a — approve for publishing  ->  mill review approve g1/a\n",
+		"g2     g2 — approve the plan  ->  mill plan approve g2\n",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	// The titles stay in the JSON document only.
+	for _, title := range []string{`"A"`, "Draft"} {
+		if strings.Contains(r.stdout, title) {
+			t.Errorf("stdout shows the title %s:\n%s", title, r.stdout)
 		}
 	}
 }
