@@ -2097,11 +2097,11 @@ It has three panes:
 - **Goals** (left): every goal, newest first, as `id`, status, a progress bar, `done/total`
   tasks, spend and title. The bar fills with tasks that are landed or verified; dropped tasks
   are not counted. A `!` after the spend means the goal has items in Needs you.
-- **Tasks** (middle): the task tree of the goal selected in Goals (the same tree as
+- **Tasks** (top right): the task tree of the goal selected in Goals (the same tree as
   `mill goal graph`). Each row shows the attempt (`#2`, or `-` before the first attempt), the
   cost and the task's status colour. A running task also shows its current step and how long
   it has run, as `▸ <step> <duration>`. The footer counts the tasks by status.
-- **Needs you** (right): the items across all goals that wait for you, and nothing else. Each
+- **Needs you** (bottom right, beside the output panel): the items across all goals that wait for you, and nothing else. Each
   row reads `<task> — <what>` (the goal id for a goal-level item) and in brackets the key that does
   it; the task's title is in its detail view. The pane says `nothing needs you` when it is empty. See [`mill needs`](#needs-you-mill-needs).
 
@@ -2109,9 +2109,10 @@ It has three panes:
 directly or through others, is marked `↑` (the dependency path), and every task that waits on
 it, directly or through others, is marked `↓` (its dependents). The footer explains the marks.
 
-**Layout.** From 120 columns the panes sit side by side: Goals 38% of the width, Tasks the rest,
-Needs you 24%. Narrower terminals stack them: Goals and Needs you get a quarter of the height
-each, Tasks gets the rest.
+**Layout.** From 120 columns the top row shows Goals (40% of the width) and Tasks (60%). The
+bottom row, a third of the height and at least 6 lines, shows the output panel on the left (60%)
+and Needs you on the right (40%). Narrower terminals stack Goals, Tasks, Needs you and then the
+output panel: Goals and Needs you get a quarter of the height each, Tasks gets the rest.
 
 **Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between the panes.
 `↑` and `↓` move the selection in the focused pane. `enter` opens the detail of the selected task

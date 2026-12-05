@@ -106,27 +106,6 @@ func TestDashboardLayoutStackedAtWidth80(t *testing.T) {
 	}
 }
 
-func TestDashboardLayoutSideBySideAtWidth160(t *testing.T) {
-	t.Parallel()
-	m := dashModel(t, dashOptions(t, seed(t)), 160)
-	lines := dashLines(m)
-	row := dashLineWith(lines, " Goals ", " Tasks · g2 ", " Needs you ")
-	if row < 0 {
-		t.Fatalf("the pane titles are not on one line:\n%s", screen(m))
-	}
-	l := lines[row]
-	if g, ts, n := strings.Index(l, "Goals"), strings.Index(l, "Tasks"), strings.Index(l, "Needs you"); !(g < ts && ts < n) {
-		t.Errorf("titles are not in the order Goals, Tasks, Needs you: %q", l)
-	}
-	both := dashLineWith(lines, "> g2", "g2 has no tasks yet")
-	if both < 0 {
-		t.Errorf("the goal list and the tasks are not side by side:\n%s", screen(m))
-	}
-	if out := dashLineWith(lines, "── output"); out <= row {
-		t.Errorf("the output panel is not below the panes:\n%s", screen(m))
-	}
-}
-
 func TestPaneFocusMovesWithTabAndArrows(t *testing.T) {
 	t.Parallel()
 	m, _ := newModel(t, seed(t))
