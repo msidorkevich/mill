@@ -2496,6 +2496,15 @@ passed in one attempt.
       `run-auto-publish` back, `docs-auto-publish` kept running on the old head and blocked as
       "fails on the starting point too".
 - [ ] **114. "publishes when g62/x land".** The waiting reason uses "land" for one task.
+- [ ] **115. A failed gate runs the whole suite three times.** Gate triage reruns the whole
+      failed command to tell flaky from real failures, then runs it again on the task's starting
+      point (`internal/gate/triage.go`), so a failed `make check` costs three full suites (11–12
+      minutes on the dev Mac). Rerun and base-check only the failing tests, e.g.
+      `go test -run 'TestA|TestB' ./pkg/`, taken from the test report even when the gate command
+      is `make check`: one suite plus seconds.
+- [ ] **116. Narrow task checks run after the full suite.** Run each task's own checks before
+      `check_cmd` and skip the full suite when they fail: they target exactly what the task
+      changed and take seconds.
 
 ### Decisions (2026-12-05)
 
