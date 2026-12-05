@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/approvalq"
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/cleanup"
@@ -83,6 +84,10 @@ type Options struct {
 	// ResolveOrigin is recorded on the attempts the resolver and the verifier make; ""
 	// means store.OriginResolve.
 	ResolveOrigin string
+	// DrainQueue drains the approval queue (approvalq.Drain) after the landings and
+	// restacks, so a queued child publishes in the sync that lands its parent. Off (the
+	// keeper, which drains the queue in its own step), the queue is left alone.
+	DrainQueue bool
 }
 
 // Busy is a task the sync would have changed but left alone because it is being worked on.
@@ -186,6 +191,8 @@ type Result struct {
 	Busy []Busy `json:"busy"`
 	// CI lists the CI status changes the status hook reported at the end of the sync.
 	CI []cistatus.Change `json:"ci"`
+	// Queue is what the sync did with the approval queue; empty unless DrainQueue is set.
+	Queue approvalq.Result `json:"queue"`
 }
 
 type syncer struct {
@@ -389,7 +396,8 @@ func (st *Stack[R]) Drain(wait bool, emit func(*Step[R])) error {
 func newResult(o Options) Result {
 	return Result{Remote: o.Cfg.Remote, BaseBranch: o.Cfg.BaseBranch,
 		Landed: []Landed{}, Restacked: []Restacked{}, Republished: []Republished{}, NeedsRepublish: []NeedsRepublish{}, Blocked: []Blocked{}, Restored: []Restored{},
-		GoalsLanded: []string{}, Cleaned: []Cleaned{}, NotCleaned: []NotCleaned{}, Busy: []Busy{}, CI: []cistatus.Change{}}
+		GoalsLanded: []string{}, Cleaned: []Cleaned{}, NotCleaned: []NotCleaned{}, Busy: []Busy{}, CI: []cistatus.Change{},
+		Queue: approvalq.Result{Published: []approvalq.Published{}, Waiting: []approvalq.Waiting{}}}
 }
 
 // Sync fetches the remote, marks merged tasks landed, restacks and re-publishes their
@@ -434,6 +442,16 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	for _, g := range goals {
 		if err := s.landGoal(ctx, g); err != nil {
 			return res, err
+		}
+	}
+	if o.DrainQueue {
+		// After the landings and restacks, so a child whose parent landed in this sync
+		// publishes now.
+		q, err := approvalq.Drain(ctx, approvalq.Options{Store: o.Store, Cfg: o.Cfg, Worker: s.w, Out: o.Out})
+		res.Queue.Published = append(res.Queue.Published, q.Published...)
+		res.Queue.Waiting = append(res.Queue.Waiting, q.Waiting...)
+		if err != nil {
+			return res, fmt.Errorf("drain the approval queue: %w", err)
 		}
 	}
 	// Last, so that children of landed tasks were restacked off their branches first.

@@ -41,6 +41,20 @@ func chainPublished(t *testing.T, publish bool) (root, bare string) {
 	return root, bare
 }
 
+// manualPublish sets publish = "manual" in root's config, so that sync's queue drain leaves
+// verified tasks the test approves itself unpublished.
+func manualPublish(t *testing.T, root string) {
+	t.Helper()
+	cfgPath := project.PathsAt(root).Config
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, append([]byte("publish = \"manual\"\n"), raw...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // forge is a clone of the bare remote on main where tests play the forge's merge button.
 func forge(t *testing.T, bare string) string {
 	t.Helper()
@@ -437,6 +451,7 @@ func TestSyncRedGateAfterRestackBlocksChild(t *testing.T) {
 func TestSyncRestacksFanInTaskWhenDependencyLanded(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t)
+	manualPublish(t, root)
 	for _, id := range []string{"g1/a", "g1/b"} {
 		if r := run(t, root, nil, "review", "approve", id); r.code != ExitOK {
 			t.Fatalf("approve %s: %+v", id, r)
