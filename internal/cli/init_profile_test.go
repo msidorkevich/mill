@@ -129,6 +129,33 @@ func TestInitWritesProfileNoneWithoutToolchain(t *testing.T) {
 	}
 }
 
+func TestInitWithProfileCheckCmdSaysReviewCheckCmd(t *testing.T) {
+	t.Parallel()
+	// The gradle profile is the one built-in profile that writes check_cmd; go.mod does not.
+	r, _, cfg := initProfile(t, "gradlew", "build.gradle.kts")
+	if cfg.CheckCmd == "" {
+		t.Fatalf("gradle profile wrote no check_cmd; the next-step text cannot be tested")
+	}
+	if !strings.Contains(r.stdout, "Next: review check_cmd") {
+		t.Errorf("output does not say to review check_cmd:\n%s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "set check_cmd") {
+		t.Errorf("output says to set check_cmd although check_cmd is set:\n%s", r.stdout)
+	}
+}
+
+func TestInitWithoutCheckCmdSaysSetCheckCmd(t *testing.T) {
+	t.Parallel()
+	root := gitRepo(t)
+	r := run(t, root, nil, "init")
+	if r.code != ExitOK {
+		t.Fatalf("init: %+v", r)
+	}
+	if !strings.Contains(r.stdout, "Next: set check_cmd") {
+		t.Errorf("output does not say to set check_cmd:\n%s", r.stdout)
+	}
+}
+
 func TestInitWritesProfileNeverIntoExistingConfig(t *testing.T) {
 	t.Parallel()
 	for _, files := range [][]string{{"go.mod"}, {"gradlew", "build.gradle"}} {

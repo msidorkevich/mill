@@ -303,7 +303,11 @@ func runInit(ctx context.Context, env Env, args []string) int {
 	fmt.Fprintf(env.Stdout, "  mill.db      schema v%d\n", v)
 	fmt.Fprintf(env.Stdout, "  runs/        ready\n")
 	fmt.Fprintln(env.Stdout)
-	fmt.Fprintln(env.Stdout, "Next: set check_cmd in .mill/config.toml, commit .mill/config.toml and .mill/.gitignore, then run `mill doctor`.")
+	if strings.TrimSpace(cfg.CheckCmd) != "" {
+		fmt.Fprintln(env.Stdout, "Next: review check_cmd in .mill/config.toml, commit .mill/config.toml and .mill/.gitignore, then run `mill doctor`.")
+	} else {
+		fmt.Fprintln(env.Stdout, "Next: set check_cmd in .mill/config.toml, commit .mill/config.toml and .mill/.gitignore, then run `mill doctor`.")
+	}
 	return ExitOK
 }
 
