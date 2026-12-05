@@ -67,7 +67,9 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - **GR6.** Crash recovery: after a restart, interrupted attempts are re-queued, and nothing is
   pushed twice.
 - **GR7.** Crash recovery runs under the run lock (one mill run per repository, held with a
-  process-owned `fcntl` lock). Before tasks are re-queued, it kills workers a killed mill left
+  process-owned `fcntl` lock). The run lock stays per repository. Claims and gate slots are
+  machine-wide: they live in the shared store (ST1), so every repository's mill processes
+  compete for the same slots. Before tasks are re-queued, it kills workers a killed mill left
   running: a recorded worker whose live leader matches its recorded command, and leaderless
   members of its process group only when their working directory is inside the task's worktree.
 - **GR8.** Recovery records the usage of abandoned attempts from their raw output files,
@@ -469,11 +471,14 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 
 ### State and storage (ST)
 
-- **ST1.** SQLite in WAL mode. Tables: `goals`, `tasks`, `deps`, `attempts`, `branches`,
-  `events`.
+- **ST1.** One shared store per user: SQLite in WAL mode at `$XDG_DATA_HOME/mill/mill.db`
+  (`~/.local/share/mill/mill.db` when `XDG_DATA_HOME` is unset). `MILL_DB` overrides the path.
+  Tables: `goals`, `tasks`, `deps`, `attempts`, `branches`, `events`. Each goal records the
+  repository it belongs to. IDs (goals, tasks, attempts) are global across the store, so one
+  store serves every repository on the machine.
 - **ST2.** `events` is append-only, with an ordering sequence number for each event.
-- **ST3.** Large outputs (logs, diffs, agent results) are files under `.mill/runs/`, referenced
-  from the DB.
+- **ST3.** Large outputs (logs, diffs, agent results) are files under the repository's own
+  `.mill/runs/`, referenced from the DB. Run files never go into the shared store's directory.
 
 ### Security and permissions (SE)
 
