@@ -123,15 +123,21 @@ type statusOpts struct {
 
 // setTaskStatusTx changes task id's status, phase and reason inside tx, after checking that
 // the change is an allowed transition. It returns the status the task had. A refused change
-// leaves the row unchanged; the caller records its own event only after this succeeds.
+// leaves the row unchanged; the caller records its own event only after this succeeds. A store
+// scoped to a repository refuses a task of another repository with *OtherRepoError.
 func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, reason string, opts statusOpts) (string, error) {
 	var from string
-	err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, id).Scan(&from)
+	var repo Repo
+	err := tx.QueryRowContext(ctx, `SELECT status, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&from, &repo.Root, &repo.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return "", fmt.Errorf("task %s: read its status: %w", id, err)
+	}
+	if err := s.otherRepo("task", id, repo); err != nil {
+		return from, err
 	}
 	if !LegalTaskTransition(from, to) {
 		return from, fmt.Errorf("task %s: cannot change status from %s to %s: not an allowed transition; nothing was changed", id, from, to)

@@ -42,8 +42,9 @@ func (s *Store) ModelStats(ctx context.Context) ([]ModelStat, error) {
 		(SELECT MIN(a.n) FROM attempts a WHERE a.task_id = t.id AND a.role = ?),
 		(SELECT COALESCE(SUM(a.cost_usd), 0) FROM attempts a WHERE a.task_id = t.id)
 		FROM tasks t
-		WHERE EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id AND a.role = ?)`,
-		RoleImplementer, RoleImplementer, RoleImplementer, RoleImplementer)
+		WHERE EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id AND a.role = ?)
+		AND `+s.repoCond("t.repo_root"),
+		s.withRepo(RoleImplementer, RoleImplementer, RoleImplementer, RoleImplementer)...)
 	if err != nil {
 		return nil, fmt.Errorf("read model stats: %w", err)
 	}
@@ -146,9 +147,10 @@ func (s *Store) GroupTaskCosts(ctx context.Context, size, complexity, model stri
 		(SELECT COALESCE(SUM(a.cost_usd), 0) FROM attempts a WHERE a.task_id = t.id)
 		FROM tasks t
 		WHERE t.size = ? AND t.status IN (?, ?, ?, ?, ?)
-		AND EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id AND a.role = ?)`,
-		RoleImplementer, size, TaskVerified, TaskPublished, TaskLanded, TaskFailed, TaskBlocked,
-		RoleImplementer)
+		AND EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id AND a.role = ?)
+		AND `+s.repoCond("t.repo_root"),
+		s.withRepo(RoleImplementer, size, TaskVerified, TaskPublished, TaskLanded, TaskFailed, TaskBlocked,
+			RoleImplementer)...)
 	if err != nil {
 		return nil, fmt.Errorf("read task costs of %s/%s/%s: %w", size, complexity, model, err)
 	}
@@ -186,8 +188,8 @@ func (s *Store) AttemptDurations(ctx context.Context, size, complexity, model st
 	rows, err := s.db.QueryContext(ctx, `SELECT t.complexity, a.started_at, a.ended_at, a.agent_ms
 		FROM attempts a JOIN tasks t ON t.id = a.task_id
 		WHERE a.role = ? AND a.model = ? AND t.size = ? AND a.ended_at IS NOT NULL
-		AND a.status NOT IN (?, ?)`,
-		RoleImplementer, model, size, AttemptRunning, AttemptAbandoned)
+		AND a.status NOT IN (?, ?) AND `+s.repoCond("t.repo_root"),
+		s.withRepo(RoleImplementer, model, size, AttemptRunning, AttemptAbandoned)...)
 	if err != nil {
 		return nil, fmt.Errorf("read attempt durations of %s/%s/%s: %w", size, complexity, model, err)
 	}
@@ -232,7 +234,8 @@ func (s *Store) AttemptDurations(ctx context.Context, size, complexity, model st
 // Durations are in ascending order. It changes nothing.
 func (s *Store) GateDurations(ctx context.Context) ([]int64, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT task_id, at, kind, data FROM events
-		WHERE task_id IS NOT NULL AND kind IN ('task-status', 'task-gate') ORDER BY seq`)
+		WHERE task_id IS NOT NULL AND kind IN ('task-status', 'task-gate') AND `+s.repoTaskCond("task_id")+`
+		ORDER BY seq`, s.repoArgs()...)
 	if err != nil {
 		return nil, fmt.Errorf("read gate durations: %w", err)
 	}

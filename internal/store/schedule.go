@@ -51,7 +51,7 @@ func (s *Store) ScheduleCandidates(ctx context.Context) (Schedule, error) {
 	}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE (goal_id IS NULL OR goal_id = '') AND status = ?
-		ORDER BY rowid`, TaskPending)
+		AND `+s.repoCond("repo_root")+` ORDER BY rowid`, s.withRepo(TaskPending)...)
 	if err != nil {
 		return Schedule{}, fmt.Errorf("list pending single tasks: %w", err)
 	}
