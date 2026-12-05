@@ -39,7 +39,7 @@ func TestApproveQueuesChildOfUnpublishedParent(t *testing.T) {
 	before := remoteRefs(t, bare)
 
 	r := run(t, root, nil, "review", "approve", "g2/b")
-	want := "approved g2/b: queued, will publish when parent g2/a is published or landed\n"
+	want := "approved g2/b: queued; publishes when g2/a is published\n"
 	if r.code != ExitOK || r.stdout != want {
 		t.Fatalf("approve child: %+v", r)
 	}
@@ -81,7 +81,7 @@ func TestReviewListAndShowQueuedApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reason := "parent g2/a is published or landed"
+	reason := "publishes when g2/a is published"
 
 	r := run(t, root, nil, "review")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "WAITING FOR") {
@@ -164,7 +164,7 @@ func TestApproveGoalPublishesParentsFirstAndQueuesBlockedChild(t *testing.T) {
 		t.Fatalf("approve --goal: %+v", r)
 	}
 	ia, ib := strings.Index(r.stdout, "Published g1/a "), strings.Index(r.stdout, "Published g1/b ")
-	ic := strings.Index(r.stdout, "approved g1/c: queued, will publish when the other dependencies land")
+	ic := strings.Index(r.stdout, "approved g1/c: queued; publishes when g1/a land; run `mill sync` after merging them")
 	if ia < 0 || ib < 0 || ic < 0 || ic < ia || ic < ib {
 		t.Fatalf("output order wrong:\n%s", r.stdout)
 	}

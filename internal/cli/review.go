@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/approvalq"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
@@ -328,7 +329,7 @@ func printReview(env Env, v reviewView) {
 	if v.Approval != "" {
 		fmt.Fprintf(w, "  approval  %s\n", v.Approval)
 		if v.Waiting != "" {
-			fmt.Fprintf(w, "  waiting   will publish when %s\n", v.Waiting)
+			fmt.Fprintf(w, "  waiting   %s\n", v.Waiting)
 		}
 	}
 	printHookRuns(w, v.hooks)
@@ -718,7 +719,7 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 		if nerr != nil {
 			return publish.Result{}, fmt.Errorf("%v; and its latest attempt cannot be read to queue its approval: %w", err, nerr)
 		}
-		reason := waitingReason(err)
+		reason := approvalq.WaitingReason(err)
 		if err := s.ApproveTask(ctx, id, n); err != nil {
 			return publish.Result{}, err
 		}
@@ -726,7 +727,7 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 		if _, err := s.AppendEvent(ctx, approvalWaitingEvent, goalID, id, approvalWaiting{Attempt: n, Reason: reason}); err != nil {
 			return publish.Result{}, fmt.Errorf("approved %s but could not record why it waits: %w; approve it again", id, err)
 		}
-		fmt.Fprintf(env.Stdout, "approved %s: queued, will publish when %s\n", id, reason)
+		fmt.Fprintf(env.Stdout, "approved %s: queued; %s\n", id, reason)
 		return publish.Result{}, nil
 	}
 	if res.Empty {
@@ -752,27 +753,6 @@ const approvalWaitingEvent = "task-approval-waiting"
 type approvalWaiting struct {
 	Attempt int    `json:"attempt"`
 	Reason  string `json:"reason"`
-}
-
-// waitingReason turns a dependency refusal into what the queued approval waits for.
-func waitingReason(err error) string {
-	var re *publish.RefusedError
-	if !errors.As(err, &re) {
-		return "its dependencies are published or landed"
-	}
-	switch {
-	case strings.Contains(re.Msg, "every other dependency must have landed"):
-		return "the other dependencies land"
-	case strings.Contains(re.Msg, "its branch is still based on"):
-		return "`mill sync` moves it onto the base branch"
-	case strings.Contains(re.Msg, "does not hold the parent's head") && re.Parent != "":
-		return fmt.Sprintf("`mill sync` or `mill keep` restacks it onto the new head of %s", re.Parent)
-	case strings.Contains(re.Msg, "that are not published") && re.Parent != "":
-		return fmt.Sprintf("parent %s publishes its new changes", re.Parent)
-	case re.Parent != "":
-		return fmt.Sprintf("parent %s is published or landed", re.Parent)
-	}
-	return "its dependencies are published or landed"
 }
 
 // queuedReason returns the reason recorded with the task's current approval, "" if none.
