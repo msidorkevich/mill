@@ -1,6 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
-# The mill gate passes GOTESTFLAGS=-count=1 so a cached test pass never stands in for a run.
+# CI passes GOTESTFLAGS=-count=1 so master is always tested uncached. The mill gate uses the test
+# cache: a task reruns the packages its change affects; CI and the combined check catch the rest.
 GOTESTFLAGS ?=
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
