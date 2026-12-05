@@ -26,8 +26,8 @@ func (s *Store) ReviewTasks(ctx context.Context) ([]ReviewTask, error) {
 		COALESCE((SELECT b.published_ref FROM branches b WHERE b.task_id = t.id), ''),
 		t.approved_at, t.approved_attempt
 		FROM tasks t LEFT JOIN attempts a ON a.task_id = t.id
-		WHERE t.status IN (?, ?)
-		GROUP BY t.id ORDER BY t.created_at, t.id`, TaskVerified, TaskPublished)
+		WHERE t.status IN (?, ?) AND `+s.repoCond("t.repo_root")+`
+		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(TaskVerified, TaskPublished)...)
 	if err != nil {
 		return nil, err
 	}
@@ -176,12 +176,17 @@ func (s *Store) KeepApproval(ctx context.Context, id string, attempt int, reason
 	}
 	defer tx.Rollback()
 	var status, g string
-	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(goal_id, '') FROM tasks WHERE id = ?`, id).Scan(&status, &g)
+	var repo Repo
+	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(goal_id, ''), repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&status, &g, &repo.Root, &repo.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return fmt.Errorf("keep the approval of %s: %w", id, err)
+	}
+	if err := s.otherRepo("task", id, repo); err != nil {
+		return err
 	}
 	if status != TaskVerified {
 		return fmt.Errorf("keep the approval of %s: it is %s, not verified: only a verified task keeps an approval", id, status)

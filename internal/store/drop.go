@@ -18,12 +18,17 @@ func (s *Store) DropTask(ctx context.Context, id, reason string) error {
 	}
 	defer tx.Rollback()
 	var status, g string
-	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(goal_id, '') FROM tasks WHERE id = ?`, id).Scan(&status, &g)
+	var repo Repo
+	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(goal_id, ''), repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&status, &g, &repo.Root, &repo.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
 	if err != nil {
 		return fmt.Errorf("drop task %s: %w", id, err)
+	}
+	if err := s.otherRepo("task", id, repo); err != nil {
+		return err
 	}
 	switch status {
 	case TaskBlocked:

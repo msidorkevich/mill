@@ -66,8 +66,8 @@ func (s *Store) GoalStats(ctx context.Context) (rows []GoalStat, total GoalStat,
 		COALESCE(SUM(a.input_tokens + a.output_tokens + a.cache_write_tokens + a.cache_read_tokens), 0),
 		COALESCE(SUM(a.cost_usd), 0)
 		FROM attempts a JOIN tasks t ON t.id = a.task_id
-		WHERE t.goal_id IS NOT NULL AND t.goal_id <> ''
-		GROUP BY 1, 2`, OriginRun, RoleImplementer, RoleFixer)
+		WHERE t.goal_id IS NOT NULL AND t.goal_id <> '' AND `+s.repoCond("t.repo_root")+`
+		GROUP BY 1, 2`, s.withRepo(OriginRun, RoleImplementer, RoleFixer)...)
 	if err != nil {
 		return nil, GoalStat{}, fmt.Errorf("read goal stats: %w", err)
 	}
@@ -153,7 +153,8 @@ func (s *Store) GoalStats(ctx context.Context) (rows []GoalStat, total GoalStat,
 func (s *Store) countCombinedChecks(ctx context.Context, byGoal map[string]*GoalStat) error {
 	goalOf := map[string]string{}
 	br, err := s.db.QueryContext(ctx, `SELECT b.task_id, b.name, t.goal_id FROM branches b
-		JOIN tasks t ON t.id = b.task_id WHERE t.goal_id IS NOT NULL AND t.goal_id <> ''`)
+		JOIN tasks t ON t.id = b.task_id WHERE t.goal_id IS NOT NULL AND t.goal_id <> ''
+		AND `+s.repoCond("t.repo_root"), s.repoArgs()...)
 	if err != nil {
 		return fmt.Errorf("read goal stats: read branches: %w", err)
 	}

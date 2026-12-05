@@ -714,9 +714,10 @@ func (s *Store) SetAttemptModel(ctx context.Context, attemptID int64, model, rea
 	return nil
 }
 
-// RunningAttempts lists attempts whose status is running.
+// RunningAttempts lists attempts whose status is running; a store scoped to a repository
+// lists only the attempts of its tasks.
 func (s *Store) RunningAttempts(ctx context.Context) ([]Attempt, error) {
-	return s.queryAttempts(ctx, `WHERE status = ?`, AttemptRunning)
+	return s.queryAttempts(ctx, `WHERE status = ? AND `+s.repoTaskCond("task_id"), s.withRepo(AttemptRunning)...)
 }
 
 // RunningStage is a running task that has no running agent attempt: it is in a stage mill
@@ -728,13 +729,15 @@ type RunningStage struct {
 	Since  time.Time `json:"since"` // when the task entered the phase
 }
 
-// RunningStages lists tasks whose status is running and that have no running attempt.
+// RunningStages lists tasks whose status is running and that have no running attempt; a store
+// scoped to a repository lists only its tasks.
 func (s *Store) RunningStages(ctx context.Context) ([]RunningStage, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.phase, t.updated_at,
 		COALESCE((SELECT MAX(a.n) FROM attempts a WHERE a.task_id = t.id), 0)
 		FROM tasks t WHERE t.status = ?
 		AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id AND a.status = ?)
-		ORDER BY t.updated_at, t.id`, TaskRunning, AttemptRunning)
+		AND `+s.repoCond("t.repo_root")+`
+		ORDER BY t.updated_at, t.id`, s.withRepo(TaskRunning, AttemptRunning)...)
 	if err != nil {
 		return nil, err
 	}
@@ -757,10 +760,10 @@ func (s *Store) Attempts(ctx context.Context, taskID string) ([]Attempt, error) 
 	return s.queryAttempts(ctx, `WHERE task_id = ?`, taskID)
 }
 
-func (s *Store) queryAttempts(ctx context.Context, where string, arg any) ([]Attempt, error) {
+func (s *Store) queryAttempts(ctx context.Context, where string, args ...any) ([]Attempt, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, n, role, status, started_at, ended_at,
 		input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, output_path, log_path,
-		pid, command, cost_estimated, model, model_reason, agent_ms, marker, origin FROM attempts `+where+` ORDER BY id`, arg)
+		pid, command, cost_estimated, model, model_reason, agent_ms, marker, origin FROM attempts `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -823,14 +826,14 @@ type TaskSummary struct {
 }
 
 // TaskSummaries lists tasks oldest first (created_at, then id) in one query. A non-empty
-// status keeps only tasks with that status.
+// status keeps only tasks with that status. A store scoped to a repository lists only its tasks.
 func (s *Store) TaskSummaries(ctx context.Context, status string) ([]TaskSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.status, t.phase,
 		COALESCE(MAX(a.n), 0), COALESCE(SUM(a.input_tokens), 0), COALESCE(SUM(a.output_tokens), 0),
 		COALESCE(SUM(a.cache_write_tokens), 0), COALESCE(SUM(a.cache_read_tokens), 0), COALESCE(SUM(a.cost_usd), 0)
 		FROM tasks t LEFT JOIN attempts a ON a.task_id = t.id
-		WHERE ? = '' OR t.status = ?
-		GROUP BY t.id ORDER BY t.created_at, t.id`, status, status)
+		WHERE (? = '' OR t.status = ?) AND `+s.repoCond("t.repo_root")+`
+		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(status, status)...)
 	if err != nil {
 		return nil, err
 	}
@@ -943,7 +946,9 @@ type AbandonedUsage struct {
 // processes are deleted. It records a task-recovered event
 // per task. A task whose claim is held by a live process (say `mill keep` fixing it) is
 // not interrupted: it and its running attempts are left alone, as RecoverableAttempts
-// leaves them out. Only call it while holding the run lock.
+// leaves them out. A store scoped to a repository recovers only its own tasks, attempts and
+// claims; another repository's are left alone even when their holder is dead. Only call it
+// while holding the run lock.
 func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]AbandonedUsage) (tasks int, attempts int, err error) {
 	// Judge claim liveness (ps) before the write transaction, never while holding its lock.
 	_, dead, err := s.liveClaimSplit(ctx)
@@ -961,7 +966,8 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE status = ? ORDER BY id`, TaskRunning)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE status = ? AND `+s.repoCond("repo_root")+` ORDER BY id`,
+		s.withRepo(TaskRunning)...)
 	if err != nil {
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
@@ -998,7 +1004,8 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 			return 0, 0, err
 		}
 	}
-	arows, err := tx.QueryContext(ctx, `SELECT id, task_id FROM attempts WHERE status = ? ORDER BY id`, AttemptRunning)
+	arows, err := tx.QueryContext(ctx, `SELECT id, task_id FROM attempts WHERE status = ? AND `+s.repoTaskCond("task_id")+`
+		ORDER BY id`, s.withRepo(AttemptRunning)...)
 	if err != nil {
 		return 0, 0, fmt.Errorf("recover attempts: %w", err)
 	}

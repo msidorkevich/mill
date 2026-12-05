@@ -208,16 +208,21 @@ type rowQueryer interface {
 
 // claimTaskState reads what task id is doing through q. busy is set when the task is
 // missing (wrapping ErrNotFound) or has a running attempt. Otherwise doing describes a
-// running task ("running (phase)"), or is "" when the task is not running. err is a failed
-// query.
+// running task ("running (phase)"), or is "" when the task is not running. busy is an
+// *OtherRepoError for a task of another repository than the store's. err is a failed query.
 func (s *Store) claimTaskState(ctx context.Context, q rowQueryer, id string) (busy error, doing string, err error) {
 	var status, phase string
-	err = q.QueryRowContext(ctx, `SELECT status, phase FROM tasks WHERE id = ?`, id).Scan(&status, &phase)
+	var repo Repo
+	err = q.QueryRowContext(ctx, `SELECT status, phase, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&status, &phase, &repo.Root, &repo.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("claim task %s: %w", id, ErrNotFound), "", nil
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("claim task %s: %w", id, err)
+	}
+	if err := s.otherRepo("task", id, repo); err != nil {
+		return err, "", nil
 	}
 	var n int
 	var role string
@@ -274,7 +279,8 @@ func (s *Store) SetClaimActivity(ctx context.Context, c Claimer, id, activity st
 	return nil
 }
 
-// ClaimedTasks lists the claims whose process is still alive, by task id.
+// ClaimedTasks lists the claims whose process is still alive, by task id; a store scoped to a
+// repository lists only the claims on its tasks.
 func (s *Store) ClaimedTasks(ctx context.Context) (map[string]TaskClaim, error) {
 	claims, err := s.allClaims(ctx, s.db)
 	if err != nil {
@@ -299,7 +305,7 @@ type queryer interface {
 
 func (s *Store) allClaims(ctx context.Context, q queryer) ([]TaskClaim, error) {
 	rows, err := q.QueryContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
-		FROM task_claims ORDER BY task_id`)
+		FROM task_claims WHERE `+s.repoTaskCond("task_id")+` ORDER BY task_id`, s.repoArgs()...)
 	if err != nil {
 		return nil, err
 	}
