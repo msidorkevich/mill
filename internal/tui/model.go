@@ -98,8 +98,11 @@ type Model struct {
 	help       bool
 	width      int
 	height     int
-	snap       snapshot
-	quitting   bool
+	// status is the status line's message: why the last action key did not run. Cleared by
+	// the next key.
+	status   string
+	snap     snapshot
+	quitting bool
 }
 
 // New returns a Model. Call Init (tea.NewProgram does) to start polling.
@@ -306,6 +309,7 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 	if m.acts.capturing() {
 		return m.acts.updateInput(msg)
 	}
+	m.status = ""
 	switch msg.String() {
 	case "q":
 		m.quitting = true
@@ -316,13 +320,17 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 	case "p":
 		m.pause()
 		return nil
-	case "o":
-		return m.openWorktree(m.selectedTask())
 	}
 	switch m.overlay {
 	case overlayDetail:
+		if msg.String() == "o" {
+			return m.openWorktree(m.detail.SelectedTask())
+		}
 		return m.detail.Update(msg)
 	case overlayReview:
+		if msg.String() == "o" {
+			return m.openWorktree(m.review.SelectedTask())
+		}
 		if msg.String() == "esc" {
 			m.overlay = overlayNone
 			return nil
@@ -340,6 +348,13 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 		m.overlay = overlayReview
 		return nil
 	}
+	key := msg.String()
+	if key == "enter" && m.focus == paneGoals {
+		key = "A" // enter on a goal approves its plan
+	}
+	if cmd, ok := m.action(key); ok {
+		return cmd
+	}
 	switch m.focus {
 	case paneTasks:
 		return m.paneKey(m.tasks.SelectedTask(), m.tasks.move, msg)
@@ -356,8 +371,8 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 	return cmd
 }
 
-// paneKey handles a key in a pane that lists tasks: up/down move, enter opens the task
-// detail and a/c/x/r act on task id through the shared task actions.
+// paneKey handles a key in a pane that lists tasks: up/down move and enter opens the task
+// detail. Action keys never get here: Model.action handles them.
 func (m *Model) paneKey(id string, move func(int), msg tea.KeyMsg) tea.Cmd {
 	switch msg.String() {
 	case "up":
@@ -373,8 +388,7 @@ func (m *Model) paneKey(id string, move func(int), msg tea.KeyMsg) tea.Cmd {
 		}
 		return func() tea.Msg { return openDetailMsg{task: id} }
 	}
-	cmd, _ := m.acts.key(id, msg)
-	return cmd
+	return nil
 }
 
 // selectedTask returns the full id of the task the operator points at: the overlay's task,
@@ -413,25 +427,36 @@ var (
 	dim       = lipgloss.NewStyle().Faint(true)
 )
 
-const helpText = `Keys
-  tab / shift-tab  move focus between the Goals, Tasks and Needs you panes (also → / ←)
-  ↑ / ↓            move the selection in the focused pane
-  enter / esc      open the task detail (Tasks, Needs you) or confirm / go back
-  v                open the review queue (esc returns)
-  n                plan a new goal (Goals)
-  A                approve the selected plan (Goals)
-  R                run the selected goal (Goals)
-  k                keep the goal mergeable; press again to stop (Goals)
-  a                approve the selected task
-  c                request changes on the selected task
-  x                reject the selected task
-  r                retry the selected task
-  l                log (task detail)
-  p                pause: interrupt the latest run or keep started here
-  o                open worktree
-  s                skip (not available: mill has no skip)
-  ?                toggle this help
-  q                quit`
+const helpText = `Keys (actions act on the selection of the focused pane)
+  Everywhere
+    tab / shift-tab  move focus between the Goals, Tasks and Needs you panes (also → / ←)
+    ↑ / ↓            move the selection in the focused pane
+    v                open the review queue (esc returns)
+    p                pause: interrupt the latest run or keep started here
+    s                skip (not available: mill has no skip)
+    ?                toggle this help
+    q                quit
+  Goals
+    n                plan a new goal
+    A / enter        approve the selected draft plan
+    R                run the selected goal
+    k                keep the goal mergeable; press again to stop
+  Tasks
+    enter            open the task detail (esc returns)
+    a                approve the selected task (verified or published)
+    c                request changes on the selected task ($EDITOR)
+    x                reject the selected task
+    r                retry the selected task (blocked, failed or sent back)
+    o                open worktree
+    l                show the log of its latest attempt (task detail)
+    A                approve the plan of the shown goal (draft)
+  Needs you
+    enter            open the task detail
+    a c x r o l      act on the item's task, as in Tasks
+    A                approve the plan of an "approve the plan" item
+  Task detail and review queue
+    a c x r o l      act on the shown task; esc goes back
+  An action the selection does not allow is refused on the status line with the reason.`
 
 // View renders the TUI: the dashboard (or an overlay), the output panel and the status line.
 func (m *Model) View() string {
@@ -466,6 +491,9 @@ func (m *Model) View() string {
 	b.WriteString(body + "\n")
 	b.WriteString(dim.Render(truncate("── output "+strings.Repeat("─", max(0, m.width-10)), m.width)) + "\n")
 	b.WriteString(m.cmds.render(m.width, panelH) + "\n")
+	if m.status != "" {
+		b.WriteString(truncate("✗ "+m.status, m.width) + "\n")
+	}
 	b.WriteString(dim.Render("? help  q quit"))
 	return b.String()
 }
