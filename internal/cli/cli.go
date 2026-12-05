@@ -115,6 +115,7 @@ func init() {
 		{"goal", "list or show goals (list, show)", runGoal},
 		{"run", "run every approved goal and queued task as the repository's scheduler, or one goal (--retry-blocked)", runRun},
 		{"review", "list tasks awaiting review; show, changes, reject, approve (--goal)", runReview},
+		{"needs", "list what waits for you: plans and tasks to approve, sent-back, blocked or failed tasks, merges (--goal, --json)", runNeeds},
 		{"sync", "detect merged reviews, mark them landed, restack and re-publish children (--json)", runSync},
 		{"keep", "keep branches mergeable: sync, rebase, fix, re-publish, combined check (--watch, --interval, --combined, --json)", runKeep},
 		{"hook", "re-run a publish hook for a published task (run --event)", runHook},

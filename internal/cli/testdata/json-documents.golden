@@ -694,3 +694,16 @@ mill/review-waves@1 .rounds[].tasks[].task_id string
 mill/review-waves@1 .rounds[].tasks[].wait_for array
 mill/review-waves@1 .rounds[].tasks[].wait_for[] string
 mill/review-waves@1 .schema string
+mill/needs@1 .items array
+mill/needs@1 .items[] object
+mill/needs@1 .items[].ci string,omitempty
+mill/needs@1 .items[].command string
+mill/needs@1 .items[].goal_id string
+mill/needs@1 .items[].key string
+mill/needs@1 .items[].kind string
+mill/needs@1 .items[].pr_url string,omitempty
+mill/needs@1 .items[].reason string,omitempty
+mill/needs@1 .items[].round number,omitempty
+mill/needs@1 .items[].task_id string,omitempty
+mill/needs@1 .items[].what string
+mill/needs@1 .schema string
