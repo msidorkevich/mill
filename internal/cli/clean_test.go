@@ -516,3 +516,125 @@ func TestCleanWorksWhileRunLockIsHeldAndSkipsBusyTask(t *testing.T) {
 	w.assertUntouched(t)
 	assertNoClaims(t, root)
 }
+
+// mergeChildIntoParentReview merges the review branch of child into the review branch of
+// parent on the forge, the way a forge merges a stacked pull request into its base, and
+// returns the new head of the parent's review branch.
+func mergeChildIntoParentReview(t *testing.T, f, parent, child string) string {
+	t.Helper()
+	gitC(t, f, "fetch", "-q", "origin")
+	gitC(t, f, "checkout", "-q", "-B", "parent", "origin/review/"+parent)
+	gitC(t, f, "merge", "-q", "--no-ff", "-m", "Merge review/"+child, "origin/review/"+child)
+	gitC(t, f, "push", "-q", "origin", "parent:review/"+parent)
+	return gitC(t, f, "rev-parse", "HEAD")
+}
+
+func TestCleanRemoteDeletesParentReviewBranchMovedOnlyByMergedChild(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	a, b := branchRow(t, root, "g2/a"), branchRow(t, root, "g2/b")
+	mergeChildIntoParentReview(t, forge(t, bare), "g2/a", "g2/b")
+	setStatus(t, root, "g2/a", store.TaskLanded)
+	setStatus(t, root, "g2/b", store.TaskLanded)
+
+	r := run(t, root, nil, "clean", "--remote")
+	if r.code != ExitOK {
+		t.Fatalf("clean --remote: %+v", r)
+	}
+	refs := remoteRefs(t, bare)
+	for _, ref := range []string{a.PublishedRef, b.PublishedRef} {
+		if _, ok := refs["refs/heads/"+ref]; ok {
+			t.Errorf("%s still on the remote:\n%s", ref, r.stdout)
+		}
+	}
+	if !strings.Contains(r.stdout, "deleted origin/"+a.PublishedRef) || !strings.Contains(r.stdout, "2 remote branch(es)") {
+		t.Errorf("output:\n%s", r.stdout)
+	}
+}
+
+func TestCleanRemoteDryRunReportsMergedChildParentDeleteAndKeepsIt(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	a := branchRow(t, root, "g2/a")
+	moved := mergeChildIntoParentReview(t, forge(t, bare), "g2/a", "g2/b")
+	setStatus(t, root, "g2/a", store.TaskLanded)
+	setStatus(t, root, "g2/b", store.TaskLanded)
+
+	r := run(t, root, nil, "clean", "--remote", "--dry-run")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "would delete origin/"+a.PublishedRef) {
+		t.Fatalf("clean --remote --dry-run: %+v", r)
+	}
+	if got := remoteRefs(t, bare)["refs/heads/"+a.PublishedRef]; got != moved {
+		t.Errorf("%s = %q after a dry run, want %s", a.PublishedRef, got, moved)
+	}
+}
+
+func TestCleanRemoteLeavesParentWhenMergedChildIsStillPublishedThere(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	a := branchRow(t, root, "g2/a")
+	moved := mergeChildIntoParentReview(t, forge(t, bare), "g2/a", "g2/b")
+	setStatus(t, root, "g2/a", store.TaskLanded)
+
+	r := run(t, root, nil, "clean", "--remote")
+	if r.code != ExitOK {
+		t.Fatalf("clean --remote: %+v", r)
+	}
+	if got := remoteRefs(t, bare)["refs/heads/"+a.PublishedRef]; got != moved {
+		t.Errorf("%s = %q, want it left at %s", a.PublishedRef, got, moved)
+	}
+	want := "commit " + moved[:8] + " is not a merge of a landed or republished review branch of goal g2"
+	if !strings.Contains(r.stdout, want) {
+		t.Errorf("output lacks %q:\n%s", want, r.stdout)
+	}
+}
+
+func TestCleanRemoteLeavesParentWithMergeOfForeignBranch(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	a := branchRow(t, root, "g2/a")
+	setStatus(t, root, "g2/a", store.TaskLanded)
+	f := forge(t, bare)
+	gitC(t, f, "checkout", "-q", "-B", "side", "origin/review/g2/a")
+	forgeCommit(t, f, "side.txt", "s\n", "side")
+	gitC(t, f, "checkout", "-q", "-B", "parent", "origin/review/g2/a")
+	gitC(t, f, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
+	gitC(t, f, "push", "-q", "origin", "parent:review/g2/a")
+	moved := gitC(t, f, "rev-parse", "HEAD")
+
+	r := run(t, root, nil, "clean", "--remote")
+	if r.code != ExitOK {
+		t.Fatalf("clean --remote: %+v", r)
+	}
+	if got := remoteRefs(t, bare)["refs/heads/"+a.PublishedRef]; got != moved {
+		t.Errorf("%s = %q, want it left at %s", a.PublishedRef, got, moved)
+	}
+	if want := "left alone: commit " + moved[:8] + " is not a merge"; !strings.Contains(r.stdout, want) {
+		t.Errorf("output lacks %q:\n%s", want, r.stdout)
+	}
+}
+
+func TestSyncDeletesLandedParentReviewBranchMovedOnlyByMergedChild(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	a, b := branchRow(t, root, "g2/a"), branchRow(t, root, "g2/b")
+	f := forge(t, bare)
+	mergeChildIntoParentReview(t, f, "g2/a", "g2/b")
+	gitC(t, f, "checkout", "-q", "main")
+	mergeReview(t, f, "g2/a")
+
+	r := run(t, root, nil, "sync")
+	if r.code != ExitOK {
+		t.Fatalf("sync: %+v", r)
+	}
+	refs := remoteRefs(t, bare)
+	if _, ok := refs["refs/heads/"+a.PublishedRef]; ok {
+		t.Errorf("%s still on the remote:\n%s", a.PublishedRef, r.stdout)
+	}
+	if _, ok := refs["refs/heads/"+b.PublishedRef]; ok {
+		t.Errorf("%s still on the remote:\n%s", b.PublishedRef, r.stdout)
+	}
+	if !strings.Contains(r.stdout, "g2/a  worktree") || !strings.Contains(r.stdout, "origin/"+a.PublishedRef) || strings.Contains(r.stdout, "moved on origin") {
+		t.Errorf("sync did not report the review branch of g2/a as cleaned up:\n%s", r.stdout)
+	}
+}

@@ -208,7 +208,9 @@ func removeTaskTmp(o Options, id string, b store.Branch, say func(string, ...any
 	return true
 }
 
-// remote deletes a landed task's review branch when it is still at the published sha.
+// remote deletes a landed task's review branch when it is still at the published sha, or when
+// it moved only by merges of landed or republished review branches of the same goal
+// (mergedChildrenOnly). The delete is conditional on the sha it saw, so a concurrent push wins.
 func remote(ctx context.Context, o Options, b store.Branch, r *Result, say func(string, ...any), step func(error, string) bool) {
 	ref := b.PublishedRef
 	if ref == "" || b.PublishedSHA == "" {
@@ -223,16 +225,102 @@ func remote(ctx context.Context, o Options, b store.Branch, r *Result, say func(
 	case !exists:
 		r.Skipped = append(r.Skipped, Skip{Why: ref + " already deleted on " + o.Remote, Expected: true})
 	case sha != b.PublishedSHA:
-		r.Skipped = append(r.Skipped, Skip{Why: ref + " moved on " + o.Remote + " (now " + short(sha) + ", published " + short(b.PublishedSHA) + "); left alone"})
+		why, err := mergedChildrenOnly(ctx, o, b, sha)
+		if !step(err, "inspect the commits "+ref+" gained on "+o.Remote) {
+			return
+		}
+		if why != "" {
+			r.Skipped = append(r.Skipped, Skip{Why: ref + " moved on " + o.Remote + " (now " + short(sha) + ", published " + short(b.PublishedSHA) + "); left alone: " + why})
+			return
+		}
+		deleteRemote(ctx, o, ref, sha, r, say, step)
+	default:
+		deleteRemote(ctx, o, ref, sha, r, say, step)
+	}
+}
+
+// deleteRemote deletes ref on the remote while it is still at expected; with DryRun it only
+// reports it.
+func deleteRemote(ctx context.Context, o Options, ref, expected string, r *Result, say func(string, ...any), step func(error, string) bool) {
+	switch {
 	case o.DryRun:
 		say("%s  would delete %s/%s\n", r.TaskID, o.Remote, ref)
 		r.RemoteBranch = ref
 	default:
-		if step(gitx.DeleteReview(ctx, o.Root, o.Remote, ref, b.PublishedSHA), "delete "+ref+" on "+o.Remote) {
+		if step(gitx.DeleteReview(ctx, o.Root, o.Remote, ref, expected), "delete "+ref+" on "+o.Remote) {
 			say("%s  deleted %s/%s\n", r.TaskID, o.Remote, ref)
 			r.RemoteBranch = ref
 		}
 	}
+}
+
+// mergedChildrenOnly tells whether the review branch of b, now at sha on the remote, gained
+// only merges of other review branches of the same goal that are landed or republished
+// elsewhere: every commit in PublishedSHA..sha must be a merge whose first parent is the
+// commit before it and whose other parents are each a recorded review head of such a task.
+// It returns "" when so, and otherwise why not, naming the offending commit. An error means
+// it could not tell.
+func mergedChildrenOnly(ctx context.Context, o Options, b store.Branch, sha string) (string, error) {
+	t, err := o.Store.GetTask(ctx, b.TaskID)
+	if err != nil {
+		return "", fmt.Errorf("read task %s: %w", b.TaskID, err)
+	}
+	goal := t.GoalID
+	if err := gitx.FetchRemoteCommit(ctx, o.Root, o.Remote, b.PublishedRef, sha); err != nil {
+		return "", err
+	}
+	anc, err := gitx.IsAncestor(ctx, o.Root, b.PublishedSHA, sha)
+	if err != nil {
+		return "", err
+	}
+	if !anc {
+		return "the published commit " + short(b.PublishedSHA) + " is not an ancestor of " + short(sha) + " (the branch was rewritten)", nil
+	}
+	commits, err := gitx.FirstParentCommits(ctx, o.Root, b.PublishedSHA, sha)
+	if err != nil {
+		return "", err
+	}
+	if len(commits) == 0 {
+		return "", fmt.Errorf("found no commits between %s and %s", short(b.PublishedSHA), short(sha))
+	}
+	// heads maps a recorded review head of a landed or republished task of the goal to the task.
+	heads := map[string]string{}
+	if goal != "" {
+		rh, err := o.Store.GoalReviewHeads(ctx, goal)
+		if err != nil {
+			return "", err
+		}
+		for _, h := range rh {
+			if h.TaskID == b.TaskID {
+				continue
+			}
+			for _, s := range h.SHAs {
+				if h.Status == store.TaskLanded || (h.Status == store.TaskPublished && h.PublishedSHA != s) {
+					heads[s] = h.TaskID
+				}
+			}
+		}
+	}
+	of := "goal " + goal
+	if goal == "" {
+		of = "its goal (" + b.TaskID + " has none)"
+	}
+	prev := b.PublishedSHA
+	for _, c := range commits {
+		switch {
+		case len(c.Parents) < 2:
+			return "commit " + short(c.SHA) + " is not a merge of a landed or republished review branch of " + of, nil
+		case c.Parents[0] != prev:
+			return "commit " + short(c.SHA) + " does not have " + short(prev) + " as its first parent", nil
+		}
+		for _, p := range c.Parents[1:] {
+			if _, ok := heads[p]; !ok {
+				return "commit " + short(c.SHA) + " is not a merge of a landed or republished review branch of " + of + " (" + short(p) + " is not one)", nil
+			}
+		}
+		prev = c.SHA
+	}
+	return "", nil
 }
 
 // PruneEmptyDirs removes (or with dry, reports on out) every empty directory under top,
