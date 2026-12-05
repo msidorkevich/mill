@@ -238,6 +238,10 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 		cachedNote = " (cached: nothing changed since the last check)"
 	}
 	switch {
+	case c.Ran && len(c.Stopped) > 0:
+		// No verdict: a ready branch merged during the check, so nothing is red.
+		empty = false
+		fmt.Fprintf(w, "Combined check: stopped (%s merged during the check; the next pass rechecks).\n", strings.Join(c.Stopped, ", "))
 	case c.Ran && c.Passed:
 		empty = false
 		fmt.Fprintf(w, "Combined check: passed (%d branches merged: %s)%s.\n", len(c.Branches), strings.Join(c.Branches, ", "), cachedNote)
