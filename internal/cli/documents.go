@@ -7,6 +7,7 @@ import (
 	"github.com/msidorkevich/mill/internal/doctor"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/keeper"
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
@@ -28,6 +29,7 @@ const (
 	schemaStatsGoals  = "mill/stats-goals@1"
 	schemaKeep        = "mill/keep@1"
 	schemaReviewWaves = "mill/review-waves@1"
+	schemaNeeds       = "mill/needs@1"
 )
 
 // jsonDocument pairs a --json document type with its schema.
@@ -52,6 +54,7 @@ func jsonDocuments() []jsonDocument {
 		{schemaStatsGoals, statsGoalsDoc{}},
 		{schemaKeep, keepDoc{}},
 		{schemaReviewWaves, reviewWavesDoc{}},
+		{schemaNeeds, needsDoc{}},
 	}
 }
 
@@ -166,6 +169,12 @@ type statsGoalsDoc struct {
 	Schema string           `json:"schema"`
 	Goals  []store.GoalStat `json:"goals"`
 	Total  store.GoalStat   `json:"total"`
+}
+
+// needsDoc is the document of mill needs --json.
+type needsDoc struct {
+	Schema string       `json:"schema"`
+	Items  []needs.Item `json:"items"`
 }
 
 // keepDoc is the --json document of one pass. Keeper is null when only the combined check ran.

@@ -383,6 +383,7 @@ mill review reject g1/a -m "why"     # block the task; its non-landed descendant
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
 mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
 mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
+mill needs [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked or failed tasks, merges); read-only (--json: mill/needs@1)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
@@ -1837,6 +1838,7 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/review-list@1` | `mill review --json` |
 | `mill/review@1` | `mill review show <task> --json` |
 | `mill/review-waves@1` | `mill review waves --json` |
+| `mill/needs@1` | `mill needs --json` |
 | `mill/doctor@1` | `mill doctor --json` |
 | `mill/stats-models@1` | `mill stats models --json` |
 | `mill/stats-goals@1` | `mill stats goals --json` |
