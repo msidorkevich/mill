@@ -246,6 +246,9 @@ func (p *needsPane) View(width, height int) string {
 		if id == "" {
 			id = it.GoalID
 		}
+		if it.Kind == needs.KindMerge && it.Round > 0 {
+			id += fmt.Sprintf(" (round %d)", it.Round) // first: the narrow pane truncates the end
+		}
 		row := mark + id + " — " + it.What
 		if it.Key != "" {
 			row += " [" + it.Key + "]"
