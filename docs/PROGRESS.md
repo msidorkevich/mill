@@ -2374,12 +2374,53 @@ store at 160×40 and 100×30 before publishing.
 
 ### Found while running and publishing `g59`
 
-- [ ] **100. Needs-you items are wordy.** An item repeats the task id (`g59/dashboard-actions
+- [x] **100. Needs-you items are wordy.** An item repeats the task id (`g59/dashboard-actions
       review g59/dashboard-actions "…"`) and is cut off in a narrow pane; `approve
       dashboard-actions` would do. The tree also shows `+ waits for` for dependencies that are
       verified but not landed.
-- [ ] **101. A running combined check does not notice merges.** `mill keep` kept its claims and
+- [x] **101. A running combined check does not notice merges.** `mill keep` kept its claims and
       finished a combined check on two branches the operator merged while it ran, so the
       following sync skipped them until keep ended (the re-check between steps from `g41` does
-      not cover a check already running).
+      not cover a check already running). Both fixed in `g60`.
 
+## Findings 100, 101: done (goal `g60` landed 2026-12-05, $3.07)
+
+Four tasks. A Needs-you item now reads `<task> — <what>` with a short imperative What
+(`approve`, `merge`, `decide`), the task title moving to a separate `title` field of
+`mill/needs@1`. The task tree lists `+ waits for X` only for dependencies not yet verified,
+published or landed. A combined check that is running stops without a verdict when one of its
+ready branches merges, so the next sync lands it at once. `combined-stop-on-merge` took three
+attempts; the other tasks passed on the first.
+
+## M6 exit criteria: met (2026-12-05)
+
+- **tmux.** Fake-runner goals ran to verified with `--host tmux` from a plain terminal (gates in
+  a new tmux session) and inside tmux; after `kill -9` of mill, the next run's recovery closed the
+  dead run's window ("closed tmux window @6 … (mill 91866 is gone)").
+- **Java + Gradle.** On a sample Gradle repo (Temurin 25, Gradle 9.9), `mill init` picked the
+  Gradle profile, the claude planner wrote two tasks with narrow `--tests` checks ($0.11), the
+  opencode `glm-5.3` implementer and the claude verifier passed both on the first attempt
+  ($0.06), and the combined check was green before both branches were published.
+- **Bitbucket.** A three-task chain on a Bitbucket Cloud repo got three draft PRs from
+  `hooks/bitbucket/pr.sh`, each targeting its parent's review branch and showing only its own
+  commit. Bitbucket squash-merges and does not retarget; after each merge, `mill sync` found the
+  task landed by patch, retargeted the next PR onto `master` and rebased the one above it. The
+  third PR was merged into the second's branch after that branch had landed: sync rebased the
+  task onto `master`, the hook opened a new PR for it, and `mill needs` named that PR. Merging it
+  landed the goal. The GitHub half has held since `g23`: every goal since is reviewed through the stacked PRs its hook opens.
+
+### Found while checking M6
+
+- [ ] **102. A red base hides its error.** When the combined check finds the base red with no
+      failing tests in reports, it says "the base … is red and its failing tests are unknown"
+      without the command's output; here the cause, `Unable to locate a Java Runtime`, was only
+      in the gate log. The message should end with the output's last lines.
+- [ ] **103. `mill init` asks for a check command the profile already set.** With the Gradle
+      profile, `check_cmd = "./gradlew check"` is written, yet the closing line still says
+      "Next: set check_cmd in .mill/config.toml".
+- [ ] **104. "Next: open a pull request" after the hook opened one.** `mill review approve`
+      prints it after every publish, even when `on_publish` succeeded and printed the PR link.
+- [ ] **105. A replaced PR goes unmentioned.** When a stacked review was merged into a landed
+      parent and the hook opened a new PR for the task, the sync summary says only
+      "Republished"; the new PR shows up only in `mill needs`. The summary should say the old PR
+      was merged into a landed branch and name the new one.
