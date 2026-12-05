@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/tui"
+	"github.com/msidorkevich/mill/internal/waves"
 )
 
 // runTUI opens the interactive terminal UI over the shared store, unscoped: the Goals, Tasks
@@ -53,6 +54,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts := tuiHostOptions(env, cfg.Host.Kind, cfg.Host.TmuxBin, paths.Root)
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
 	opts.Needs = tuiNeeds(s)
+	opts.Waves = tuiWaves(s, cfg.BaseBranch)
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
 	if _, err := p.Run(); err != nil {
@@ -97,4 +99,24 @@ func tuiHostOptions(env Env, kind, tmuxBin, root string) tui.Options {
 	}
 	opts.HostKind = h.Name()
 	return opts
+}
+
+// tuiWaves computes the merge order of a goal against the base branch of its repository (the
+// current one for a goal without a recorded repository).
+func tuiWaves(s *store.Store, defaultBase string) func(ctx context.Context, goalID string) (waves.Doc, error) {
+	return func(ctx context.Context, goalID string) (waves.Doc, error) {
+		base := defaultBase
+		g, err := s.GetGoal(ctx, goalID)
+		if err != nil {
+			return waves.Doc{}, fmt.Errorf("read goal %s: %w", goalID, err)
+		}
+		if g.Repo.Root != "" {
+			cfg, err := config.Load(project.PathsAt(g.Repo.Root).Config)
+			if err != nil {
+				return waves.Doc{}, fmt.Errorf("repository %s: read its config: %w; run `mill init` there or fix the config", g.Repo.Root, err)
+			}
+			base = cfg.BaseBranch
+		}
+		return waves.Compute(ctx, s, base, goalID)
+	}
 }

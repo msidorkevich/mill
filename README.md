@@ -2116,7 +2116,12 @@ each, Tasks gets the rest.
 **Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between the panes.
 `↑` and `↓` move the selection in the focused pane. `enter` opens the detail of the selected task
 (spec, verdict, gate results, diff and log tail) and `esc` goes back. `v` opens the review queue
-(verified and published tasks) and `esc` goes back. `?` shows the key help and `q` quits.
+(verified and published tasks) and `esc` goes back. `w` opens the merge order of the selected goal
+(the goal of the selected task or Needs you item in those panes) and `esc` goes back: the same
+rounds as `mill review waves --goal <goal>`, each PR with its task, link, target branch, the
+tasks it merges after and its CI state when known, then the queued approvals; a goal with
+nothing published says `nothing to merge`. Merge items in Needs you show their round, such as
+`(round 2)`. The view refreshes with the dashboard. `?` shows the key help and `q` quits.
 
 **Action keys.** Actions act on the selection of the focused pane. The TUI never changes state
 itself: each action runs the matching `mill` command as a subprocess, and its output appears in

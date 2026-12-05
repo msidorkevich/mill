@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waves"
 )
 
 // Store is the read-only part of the store the TUI polls. *store.Store satisfies it.
@@ -63,6 +64,9 @@ type Options struct {
 	TempDir string
 	// Needs lists the Needs-you items; nil shows none. It must only read.
 	Needs func(ctx context.Context) ([]needs.Item, error)
+	// Waves computes the merge order of a goal (waves.Compute); nil shows it as unavailable.
+	// It must only read.
+	Waves func(ctx context.Context, goalID string) (waves.Doc, error)
 	// PollInterval is how often the dashboard re-reads the store and Needs; 0 = 1s.
 	PollInterval time.Duration
 }
@@ -72,6 +76,7 @@ const (
 	overlayNone = iota
 	overlayReview
 	overlayDetail
+	overlayMerge
 )
 
 // defaultPollInterval is Options.PollInterval when it is 0.
@@ -90,6 +95,7 @@ type Model struct {
 	needs  *needsPane
 	review *reviewView
 	detail *detailView
+	merge  *mergeOrderView
 	focus  int // the focused pane: paneGoals, paneTasks or paneNeeds
 	// overlay is drawn instead of the dashboard; detailFrom is the overlay esc in the
 	// detail returns to.
@@ -154,6 +160,7 @@ func New(opts Options) *Model {
 		cmds:   cmds,
 		tasks:  newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
 		needs:  &needsPane{},
+		merge:  &mergeOrderView{},
 		width:  100,
 		height: 30,
 	}
@@ -198,6 +205,9 @@ func (m *Model) poll() tea.Cmd {
 	m.snap = next
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
+	if m.overlay == overlayMerge {
+		m.merge.refresh(ctx, m.opts.Waves, next.Needs)
+	}
 	m.syncGoal()
 	return tea.Batch(cmds...)
 }
@@ -330,6 +340,11 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 			return m.openWorktree(m.detail.SelectedTask())
 		}
 		return m.detail.Update(msg)
+	case overlayMerge:
+		if msg.String() == "esc" {
+			m.overlay = overlayNone
+		}
+		return nil
 	case overlayReview:
 		if msg.String() == "o" {
 			return m.openWorktree(m.review.SelectedTask())
@@ -349,6 +364,9 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case "v":
 		m.overlay = overlayReview
+		return nil
+	case "w":
+		m.openMergeOrder()
 		return nil
 	}
 	key := msg.String()
@@ -435,6 +453,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     tab / shift-tab  move focus between the Goals, Tasks and Needs you panes (also → / ←)
     ↑ / ↓            move the selection in the focused pane
     v                open the review queue (esc returns)
+    w                open the merge order of the selected goal's PRs (esc returns)
     p                pause: interrupt the latest run or keep started here
     s                skip (not available: mill has no skip)
     ?                toggle this help
@@ -476,10 +495,12 @@ func (m *Model) View() string {
 		header, body = activeTab.Render("Help"), helpText
 	case m.overlay == overlayDetail:
 		header, body = activeTab.Render("Task detail")+dim.Render("  esc back"), m.detail.View(m.width, bodyH)
+	case m.overlay == overlayMerge:
+		header, body = activeTab.Render("Merge order")+dim.Render("  esc back"), m.merge.View(m.width, bodyH)
 	case m.overlay == overlayReview:
 		header, body = activeTab.Render("Review")+dim.Render("  esc back"), m.review.View(m.width, bodyH)
 	default:
-		header = dim.Render("mill  tab/←→ focus  ↑↓ select  enter detail  v review queue")
+		header = dim.Render("mill  tab/←→ focus  ↑↓ select  enter detail  v review queue  w merge order")
 		top := ""
 		if in := m.acts.inputView(); in != "" {
 			top = strings.TrimRight(in, "\n") + "\n"
