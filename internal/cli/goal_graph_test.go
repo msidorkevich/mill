@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -166,5 +167,53 @@ func TestGoalGraphDraftGoalHasNoTasks(t *testing.T) {
 	r := run(t, root, nil, "goal", "graph", "g1")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "no tasks yet") || !strings.Contains(r.stdout, "mill plan approve g1") {
 		t.Errorf("draft: %+v", r)
+	}
+}
+
+// phaseGoal is the diamond goal with b running in phase gate and c in phase implement.
+func phaseGoal(t *testing.T) string {
+	t.Helper()
+	root := diamondGoal(t)
+	s := openStore(t, root)
+	ctx := context.Background()
+	if err := s.SetTaskStatus(ctx, "g1/b", store.TaskRunning, store.PhaseGate, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskStatus(ctx, "g1/c", store.TaskRunning, store.PhaseImplement, "test"); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestGoalGraphShowsRunningPhase(t *testing.T) {
+	t.Parallel()
+	root := phaseGoal(t)
+	r := run(t, root, nil, "goal", "graph", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("graph: %+v", r)
+	}
+	want := `✔ a      landed
+├─ ◐ b   running (gate)
+├─ ● c   running (implement)
+└─▶ ○ d  pending  ⇐ joins b, c
+4 tasks: 1 landed, 2 running, 1 pending
+`
+	if r.stdout != want {
+		t.Errorf("got:\n%s\nwant:\n%s", r.stdout, want)
+	}
+}
+
+func TestGoalGraphColorForcedColoursPhasesApart(t *testing.T) {
+	t.Parallel()
+	root := phaseGoal(t)
+	r := runEnv(t, root, Env{Getenv: fakeGetenv(nil)}, "goal", "graph", "--color", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("graph: %+v", r)
+	}
+	for _, want := range []string{"\x1b[36m◐\x1b[0m", "\x1b[36mrunning (gate)\x1b[0m",
+		"\x1b[33m●\x1b[0m", "\x1b[33mrunning (implement)\x1b[0m"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("output lacks %q:\n%q", want, r.stdout)
+		}
 	}
 }

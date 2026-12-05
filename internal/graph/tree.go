@@ -11,6 +11,7 @@ type Row struct {
 	ID        string
 	Label     string
 	Status    string
+	Phase     string   // what a running task is doing; "" when not known
 	Depth     int      // 0 for roots
 	Prefix    string   // continuation art of the ancestors: "│  " or three spaces per level
 	Connector string   // "" for roots, "├─ "/"└─ " for children, "├─▶ "/"└─▶ " for joins
@@ -154,7 +155,7 @@ func Tree(g Graph) ([]Row, error) {
 	var walk func(i, depth int, prefix, connector string)
 	walk = func(i, depth int, prefix, connector string) {
 		n := g.Nodes[i]
-		row := Row{ID: n.ID, Label: n.Label, Status: n.Status, Depth: depth, Prefix: prefix, Connector: connector}
+		row := Row{ID: n.ID, Label: n.Label, Status: n.Status, Phase: n.Phase, Depth: depth, Prefix: prefix, Connector: connector}
 		if join[i] {
 			row.Joins = labels(reduced[i])
 		} else {

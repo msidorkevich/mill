@@ -12,12 +12,12 @@ import (
 func renderG55() Graph {
 	return Graph{
 		Nodes: []Node{
-			{"restack-engine", "restack-engine", "landed"},
-			{"sync-uses-engine", "sync-uses-engine", "pending"},
-			{"keep-uses-engine", "keep-uses-engine", "pending"},
-			{"rebase-reprepare-resolve", "rebase-reprepare-resolve", "pending"},
-			{"restack-resolve-e2e", "restack-resolve-e2e", "pending"},
-			{"readme-resolve-path", "readme-resolve-path", "pending"},
+			{ID: "restack-engine", Label: "restack-engine", Status: "landed"},
+			{ID: "sync-uses-engine", Label: "sync-uses-engine", Status: "pending"},
+			{ID: "keep-uses-engine", Label: "keep-uses-engine", Status: "pending"},
+			{ID: "rebase-reprepare-resolve", Label: "rebase-reprepare-resolve", Status: "pending"},
+			{ID: "restack-resolve-e2e", Label: "restack-resolve-e2e", Status: "pending"},
+			{ID: "readme-resolve-path", Label: "readme-resolve-path", Status: "pending"},
 		},
 		Edges: []Edge{
 			{"sync-uses-engine", "restack-engine"},
@@ -35,7 +35,7 @@ func renderG55() Graph {
 // renderDiamond is a fan-out from a to b and c, joined again by d.
 func renderDiamond() Graph {
 	return Graph{
-		Nodes: []Node{{"a", "a", "landed"}, {"b", "b", "verified"}, {"c", "c", "running"}, {"d", "d", "pending"}},
+		Nodes: []Node{{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "verified"}, {ID: "c", Label: "c", Status: "running"}, {ID: "d", Label: "d", Status: "pending"}},
 		Edges: []Edge{{"b", "a"}, {"c", "a"}, {"d", "b"}, {"d", "c"}},
 	}
 }
@@ -179,5 +179,97 @@ func TestUseColorOnWithForce(t *testing.T) {
 	t.Parallel()
 	if !UseColor(&bytes.Buffer{}, "", true) {
 		t.Error("UseColor with force = false, want true")
+	}
+}
+
+// renderPhases is a landed root with running children in each phase, one without a phase,
+// and a pending one with a stale phase, to show phases beside other statuses.
+func renderPhases() Graph {
+	g := Graph{Nodes: []Node{{ID: "root", Label: "root", Status: "landed"}}}
+	for _, n := range []Node{
+		{ID: "impl", Label: "impl", Status: "running", Phase: "implement"},
+		{ID: "gate", Label: "gate", Status: "running", Phase: "gate"},
+		{ID: "verify-it", Label: "verify-it", Status: "running", Phase: "verify"},
+		{ID: "fix", Label: "fix", Status: "running", Phase: "fixing"},
+		{ID: "restack", Label: "restack", Status: "running", Phase: "restacking"},
+		{ID: "prep", Label: "prep", Status: "running", Phase: "prepare"},
+		{ID: "bare", Label: "bare", Status: "running"},
+		{ID: "wait", Label: "wait", Status: "pending", Phase: "gate"},
+	} {
+		g.Nodes = append(g.Nodes, n)
+		g.Edges = append(g.Edges, Edge{n.ID, "root"})
+	}
+	return g
+}
+
+func TestRenderTreePhasesGolden(t *testing.T) {
+	t.Parallel()
+	renderGolden(t, "tree-phases.golden", renderString(t, renderPhases(), false))
+}
+
+// phaseLines maps each row's label to its rendered line.
+func phaseLines(t *testing.T, color bool) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(renderString(t, renderPhases(), color), "\n"), "\n") {
+		f := strings.Fields(strings.TrimPrefix(strings.TrimPrefix(line, "├─ "), "└─ "))
+		out[f[1]] = line
+	}
+	return out
+}
+
+func TestRenderTreeRunningPhaseShowsInStatusColumn(t *testing.T) {
+	t.Parallel()
+	lines := phaseLines(t, false)
+	for label, want := range map[string]string{
+		"impl": "running (implement)", "gate": "running (gate)", "verify-it": "running (verify)",
+		"fix": "running (fixing)", "restack": "running (restacking)", "prep": "running (prepare)",
+	} {
+		if !strings.HasSuffix(lines[label], "  "+want) {
+			t.Errorf("%s line %q: want status %q", label, lines[label], want)
+		}
+	}
+	if !strings.HasSuffix(lines["bare"], "  running") {
+		t.Errorf("running without phase: %q, want plain running", lines["bare"])
+	}
+	if !strings.HasSuffix(lines["wait"], "  pending") || !strings.Contains(lines["wait"], Mark("pending")) {
+		t.Errorf("pending with a phase: %q, want it drawn as plain pending", lines["wait"])
+	}
+}
+
+func TestRenderTreePhaseMarksDifferWithoutColour(t *testing.T) {
+	t.Parallel()
+	g := Graph{Nodes: []Node{
+		{ID: "i", Label: "i", Status: "running", Phase: "implement"},
+		{ID: "g", Label: "g", Status: "running", Phase: "gate"},
+		{ID: "v", Label: "v", Status: "running", Phase: "verify"},
+		{ID: "f", Label: "f", Status: "running", Phase: "fixing"},
+		{ID: "r", Label: "r", Status: "running", Phase: "restacking"},
+	}}
+	out := renderString(t, g, false)
+	if strings.Contains(out, "\x1b") {
+		t.Fatalf("escape in uncoloured output: %q", out)
+	}
+	seen := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		mark := strings.Fields(line)[0]
+		if prev, dup := seen[mark]; dup {
+			t.Errorf("mark %q used by %q and %q", mark, prev, line)
+		}
+		seen[mark] = line
+	}
+}
+
+func TestRenderTreePhaseColoursDiffer(t *testing.T) {
+	t.Parallel()
+	lines := phaseLines(t, true)
+	for label, want := range map[string]struct{ sgr, mark string }{
+		"impl": {"33", "●"}, "gate": {"36", "◐"}, "verify-it": {"35", "◑"}, "fix": {"33;1", "✎"},
+		"restack": {"34", "↻"}, "prep": {"33", "●"}, "bare": {"33", "●"},
+	} {
+		sgr := "\x1b[" + want.sgr + "m"
+		if !strings.Contains(lines[label], sgr+want.mark+"\x1b[0m") || !strings.Contains(lines[label], sgr+"running") {
+			t.Errorf("%s line %q: want mark %q and status in SGR %s", label, lines[label], want.mark, want.sgr)
+		}
 	}
 }

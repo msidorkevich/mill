@@ -364,3 +364,24 @@ func TestPaneTasksApproveKeyActsOnSelectedTask(t *testing.T) {
 		t.Errorf("args = %q, want %q", got, want)
 	}
 }
+
+func TestDashboardTreeShowsRunningPhase(t *testing.T) {
+	t.Parallel()
+	s := seed(t)
+	ctx := context.Background()
+	if err := s.SetTaskStatus(ctx, "g1/b", store.TaskRunning, store.PhaseGate, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskStatus(ctx, "g1/c", store.TaskRunning, store.PhaseImplement, ""); err != nil {
+		t.Fatal(err)
+	}
+	m := dashModel(t, dashOptions(t, s), 240)
+	press(m, "down") // g1
+	lines := dashLines(m)
+	if row := dashLineWith(lines, "◐ b ", "running (gate)"); row < 0 {
+		t.Errorf("no gate phase on g1/b:\n%s", screen(m))
+	}
+	if row := dashLineWith(lines, "● c ", "running (implement)"); row < 0 {
+		t.Errorf("no implement phase on g1/c:\n%s", screen(m))
+	}
+}

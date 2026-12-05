@@ -38,7 +38,7 @@ func runGoalGraph(ctx context.Context, env Env, args []string) int {
 	}
 	var g graph.Graph
 	for _, t := range v.Tasks {
-		g.Nodes = append(g.Nodes, graph.Node{ID: t.LocalID, Label: t.LocalID, Status: t.Status})
+		g.Nodes = append(g.Nodes, graph.Node{ID: t.LocalID, Label: t.LocalID, Status: t.Status, Phase: t.Phase})
 		for _, d := range t.DependsOn {
 			g.Edges = append(g.Edges, graph.Edge{From: t.LocalID, To: d})
 		}
