@@ -327,6 +327,11 @@ was chosen and no toolchain keys were written). A key that the default config al
 by the profile. `mill init` never rewrites an existing config: it keeps the file and claims no
 profile. To switch tools, edit or delete the keys by hand.
 
+After it writes, `mill init` ends with a `Next:` line. When the profile, or an existing config, sets
+`check_cmd`, the line reads ``Next: review check_cmd in .mill/config.toml, commit .mill/config.toml and
+.mill/.gitignore, then run `mill doctor`.``; otherwise it reads ``Next: set check_cmd in .mill/config.toml,
+commit .mill/config.toml and .mill/.gitignore, then run `mill doctor`.``
+
 **Another tool.** Keys for pytest with JUnit XML:
 
 ```toml
@@ -1587,6 +1592,10 @@ report line always follows the command's own `Published` (or `Republished`) line
 output is read after the push it describes: `mill review approve` prints the `Published` line,
 then the hook line, then `Next:`.
 
+The `Next:` hint is `Next: open a pull request from <ref> into <onto>.` It is printed only when no
+`on_publish` or `on_update` hook reported a pull request link. When a hook did report one, the
+hint is left out.
+
 **Seeing hook runs.** Each run is recorded. `mill task show` and `mill review show` print the
 latest run of each event after the other details, one line per event:
 
@@ -1890,6 +1899,14 @@ Published from queue, Waiting (with the reason), Needs approval (approved tasks 
 files, see Reviewing above), Blocked (with the reason; inspect with `mill task show <id>`) and
 Combined check, or prints `Nothing to do.`. A pass that completes exits 0, even with blocked tasks.
 
+A `Republished` line (in the `mill sync` and `mill keep` summaries alike) is `<task>  <ref> at <sha>`.
+When the republish hook opened a new pull request, the line ends with `  new pull request <url> (was <old>)`:
+`<url>` is the pull request the hook printed and `<old>` the one recorded before. The suffix is
+left out when the hook printed no URL or the same URL as before. In `--json` output the same entry
+carries `pr_url` (the new pull request) and `prev_pr_url` (the previous one), both omitted when
+not set. They appear in `mill sync --json` under `republished[]`, and in `mill keep --json` under
+`keeper.republished[]` and `keeper.sync.republished[]`.
+
 **Combined check: one re-run before bisecting.** A combined gate run that fails is re-run once
 before its failure counts, and before mill bisects a red merge order for the culprit. The re-run
 covers only the failing commands: for a command that matches the `rerun` key it runs just the tests that failed
@@ -1915,7 +1932,8 @@ does not steer the search when its re-run passes (`green on re-run`) or when eve
 reports also fails on the base alone (`fails on base too`); it counts as green. The base is probed
 once, at the first red probe, and is listed as `[base]`. If the base itself is red and its failing
 tests are unknown, the check fails with `mill keep: bisect: the base with no branches is red and its
-failing tests are unknown; fix the base or report its failing tests`.
+failing tests are unknown; fix the base or report its failing tests`. That message ends with the last 20
+lines of the output of the base's first failing command, so you can see why the base is red.
 
 A red check prints `Combined check: failed.`, then `culprit: <task>` and one verdict line:
 
@@ -2025,6 +2043,7 @@ the panel at the bottom, so locking and recovery behave exactly as on the comman
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
 | `p` | pause: interrupt the latest `mill run` or `mill keep` started from the TUI |
+| `m` | run `mill sync` (any pane). A refusal, for example a held lock, is printed by `mill sync` in the output panel at the bottom, not on the status line |
 
 **Refused actions.** An action the selection does not allow is refused: nothing runs, and the
 status line says why and what to do instead. For example, `a` on a running task reads
