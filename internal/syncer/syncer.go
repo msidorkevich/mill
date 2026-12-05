@@ -33,6 +33,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/waves"
 )
 
 // Merge detection methods, in the order they are tried.
@@ -112,6 +113,10 @@ type Republished struct {
 	Ref    string `json:"ref"`
 	SHA    string `json:"sha"`
 	Parent string `json:"parent"`
+	// PRURL is the pull request the republish hook printed, and PrevPRURL the one recorded
+	// before; both are set only when the hook printed a different URL.
+	PRURL     string `json:"pr_url,omitempty"`
+	PrevPRURL string `json:"prev_pr_url,omitempty"`
 }
 
 // NeedsRepublish is a published task that was restacked but could not be re-published because
@@ -1365,6 +1370,14 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	if err := s.w.Activity(ctx, t.ID, "push"); err != nil {
 		return err
 	}
+	evs, err := s.Store.TaskEvents(ctx, t.ID)
+	if err != nil {
+		return fmt.Errorf("read the events of %s to find its pull request: %w", t.ID, err)
+	}
+	prevURL, err := waves.HookPRURL(evs)
+	if err != nil {
+		return fmt.Errorf("find the pull request of %s: %w", t.ID, err)
+	}
 	po := s.w.PublishOptions(t.ID)
 	po.Out = nil // the result reports the publish itself
 	var step func(func())
@@ -1393,8 +1406,16 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	if r.Outcome != publish.Published {
 		return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", err))
 	}
-	s.res.Republished = append(s.res.Republished, Republished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent})
-	s.w.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, claimwork.Short(pr.SHA), claimwork.Short(pr.Parent))
+	rp := Republished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent}
+	if prevURL != "" && pr.PRURL != "" && pr.PRURL != prevURL {
+		rp.PRURL, rp.PrevPRURL = pr.PRURL, prevURL
+	}
+	s.res.Republished = append(s.res.Republished, rp)
+	if rp.PRURL != "" {
+		s.w.Logf("%s: republished %s at %s (parent %s); the hook opened a new pull request %s (was %s)", t.ID, pr.Ref, claimwork.Short(pr.SHA), claimwork.Short(pr.Parent), rp.PRURL, rp.PrevPRURL)
+	} else {
+		s.w.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, claimwork.Short(pr.SHA), claimwork.Short(pr.Parent))
+	}
 	publish.PrintHookReport(s.Out, os.Stderr, pr)
 	return nil
 }

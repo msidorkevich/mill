@@ -198,7 +198,7 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 			rebased = append(rebased, fmt.Sprintf("%s  onto %s (%s)", x.TaskID, x.Onto, short(x.OntoSHA)))
 		}
 		for _, p := range r.Republished {
-			republished = append(republished, fmt.Sprintf("%s  %s at %s", p.TaskID, p.Ref, short(p.SHA)))
+			republished = append(republished, fmt.Sprintf("%s  %s at %s%s", p.TaskID, p.Ref, short(p.SHA), newPRNote(p)))
 		}
 		for _, b := range r.Blocked {
 			blockedL = append(blockedL, fmt.Sprintf("%s  %s", b.TaskID, strings.ReplaceAll(b.Reason, "\n", "\n    ")))
