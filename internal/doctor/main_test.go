@@ -17,6 +17,10 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Existing tests keep a per-repository store; store_test.go passes Options.StorePath.
+	if err := os.Setenv("MILL_DB", ".mill/mill.db"); err != nil {
+		panic(err)
+	}
 	if err := testenv.DisableGitMaintenance(); err != nil {
 		panic(err)
 	}

@@ -69,6 +69,9 @@ type Options struct {
 	OutputEnv func(env []string, name string, args ...string) (string, error)
 	// CmdTimeout bounds each doctor_cmds command; zero means DefaultCmdTimeout.
 	CmdTimeout time.Duration
+	// StorePath overrides the shared store path; "" resolves it with project.StorePath from
+	// os.Getenv and the home directory.
+	StorePath string
 }
 
 // DefaultCmdTimeout bounds each doctor_cmds command, which may first download a toolchain.
@@ -188,11 +191,21 @@ func Run(ctx context.Context, opts Options) Report {
 	}
 
 	// database
+	storePath := ""
+	var storeErr error
+	if initOK {
+		storePath = opts.StorePath
+		if storePath == "" {
+			storePath, storeErr = project.StorePath(os.Getenv, "", paths.Root)
+		}
+	}
 	if !initOK {
 		add("database", Skip, "needs mill init")
-	} else if _, err := os.Stat(paths.DB); err != nil {
-		add("database", Fail, "%s missing (run `mill init`)", paths.DB)
-	} else if s, err := store.Open(ctx, paths.DB, store.Options{}); err != nil {
+	} else if storeErr != nil {
+		add("database", Fail, "%v", storeErr)
+	} else if _, err := os.Stat(storePath); err != nil {
+		add("database", Fail, "%s missing (run mill init)", storePath)
+	} else if s, err := store.Open(ctx, storePath, store.Options{}); err != nil {
 		add("database", Fail, "%v", err)
 	} else {
 		v, verr := s.SchemaVersion(ctx)
@@ -202,9 +215,18 @@ func Run(ctx context.Context, opts Options) Report {
 		case verr != nil || merr != nil:
 			add("database", Fail, "read database state: %v", errors.Join(verr, merr))
 		case mode != "wal":
-			add("database", Fail, "journal mode is %q, want wal", mode)
+			add("database", Fail, "%s: journal mode is %q, want wal", storePath, mode)
 		default:
-			add("database", OK, "schema v%d, %s mode", v, mode)
+			add("database", OK, "%s (schema v%d, %s mode)", storePath, v, mode)
+		}
+	}
+
+	// legacy store
+	if initOK && storeErr == nil {
+		if legacy, ok := project.LegacyStore(paths, storePath); ok {
+			add("legacy store", Warn, "%s is not in the shared store; run mill import", legacy)
+		} else {
+			add("legacy store", OK, "none")
 		}
 	}
 
