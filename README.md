@@ -72,6 +72,11 @@ migration; otherwise it refuses with `upgrade mill`.
   with the cause. Fix the backups directory or free disk space, then run the command again.
 - **`mill backup`** copies the database to `.mill/backups/mill-manual-<ts>.db` and prints the
   copy's path on stdout.
+- **`mill import`** backs up the shared store to `backups/mill-import-<ts>.db` next to it, then
+  copies the current repository's legacy `.mill/mill.db` into it. Goals keep free IDs; a taken
+  ID gets the next goal number, with its task IDs rewritten (branch names stay). If a goal under
+  a taken ID is still in flight, nothing is imported: land, finish or drop it first. On success
+  the legacy file is renamed to `.mill/mill.db.imported`.
 
 Mill keeps the newest 5 `mill-*.db` backups in `.mill/backups`, both kinds together, by the
 timestamp in their names. Each new backup removes the older ones. Files in that directory whose
@@ -395,6 +400,7 @@ mill clean                      # remove worktrees and local branches of landed 
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
 mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks and CI fixes (--json)
 mill backup                     # copy .mill/mill.db to .mill/backups/mill-manual-<ts>.db and print its path (keeps the newest 5)
+mill import                     # back up the shared store, merge this repository's legacy .mill/mill.db into it, print each goal's ID (g3 -> g64), rename the legacy file to .mill/mill.db.imported
 ```
 
 A command that has to migrate the database first backs it up; see **Backups** under Use for the
