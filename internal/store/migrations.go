@@ -231,6 +231,16 @@ UPDATE attempts SET origin = 'keep-ci-fix' WHERE role = 'verifier' AND EXISTS (
 	SELECT 1 FROM attempts f WHERE f.task_id = attempts.task_id AND f.n = attempts.n
 	AND f.role IN ('implementer', 'fixer') AND f.origin = 'keep-ci-fix');
 `},
+	// 20 (repoColumnsVersion): the repository each goal and task belongs to. Open fills the
+	// older rows with its repository through AssignRepo.
+	{Additive: true, SQL: `
+ALTER TABLE goals ADD COLUMN repo_root TEXT NOT NULL DEFAULT '';
+ALTER TABLE goals ADD COLUMN repo_remote TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN repo_root TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN repo_remote TEXT NOT NULL DEFAULT '';
+CREATE INDEX goals_repo_root ON goals(repo_root);
+CREATE INDEX tasks_repo_root ON tasks(repo_root);
+`},
 }
 
 // LatestVersion is the schema version this build writes.
