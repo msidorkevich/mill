@@ -1970,37 +1970,119 @@ Exit codes: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not ver
 mill tui
 ```
 
-`mill tui` is a terminal UI for the whole workflow. It has four tabs, switched with `tab` and
-`shift+tab`:
+`mill tui` is a terminal UI for the whole workflow: one dashboard that you can watch without
+switching screens. Run it in the repository. Starting the dashboard with `mill` and no arguments
+is **not wired yet**: bare `mill` prints the usage text and exits with code 2, so use `mill tui`.
+It has three panes:
 
-- **Goals**: goals with their task graph; plan, approve, run and keep from here.
-- **Review**: the review queue (verified and published tasks).
-- **Task detail**: spec, verdict, gate results, diff and log tail of the selected task.
-- **Agents**: the agent processes that are running now.
+- **Goals** (left): every goal, newest first, as `id`, status, a progress bar, `done/total`
+  tasks, spend and title. The bar fills with tasks that are landed or verified; dropped tasks
+  are not counted. A `!` after the spend means the goal has items in Needs you.
+- **Tasks** (middle): the task tree of the goal selected in Goals (the same tree as
+  `mill goal graph`). Each row shows the attempt (`#2`, or `-` before the first attempt), the
+  cost and the task's status colour. A running task also shows its current step and how long
+  it has run, as `▸ <step> <duration>`. The footer counts the tasks by status.
+- **Needs you** (right): the items across all goals that wait for you, and nothing else. Each
+  row names the goal and task, what to do, and in brackets the key that does it. The pane says
+  `nothing needs you` when it is empty. See [`mill needs`](#needs-you-mill-needs).
 
-| Key | Action |
+**Dependency highlighting.** The selected task in Tasks is marked `>`. Every task it waits on,
+directly or through others, is marked `↑` (the dependency path), and every task that waits on
+it, directly or through others, is marked `↓` (its dependents). The footer explains the marks.
+
+**Layout.** From 120 columns the panes sit side by side: Goals 38% of the width, Tasks the rest,
+Needs you 24%. Narrower terminals stack them: Goals and Needs you get a quarter of the height
+each, Tasks gets the rest.
+
+**Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between the panes.
+`↑` and `↓` move the selection in the focused pane. `enter` opens the detail of the selected task
+(spec, verdict, gate results, diff and log tail) and `esc` goes back. `v` opens the review queue
+(verified and published tasks) and `esc` goes back. `?` shows the key help and `q` quits.
+
+**Action keys.** Actions act on the selection of the focused pane. The TUI never changes state
+itself: each action runs the matching `mill` command as a subprocess, and its output appears in
+the panel at the bottom, so locking and recovery behave exactly as on the command line.
+
+| Key | Action (pane) |
 | --- | --- |
-| `a` | approve the selected task (`mill review approve`) |
-| `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
-| `x` | reject, with a reason (`mill review reject -m`) |
-| `r` | retry the selected task |
-| `l` | show the task's log |
-| `p` | pause: interrupt the latest `mill run` or `mill keep` started from the TUI |
-| `o` | open the task's worktree (a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell) |
-| `n` | plan a new goal (Goals) |
+| `A` or `enter` | approve the selected draft plan (Goals); `A` also approves the plan of the goal shown in Tasks or the selected "approve the plan" item in Needs you |
+| `n` | plan a new goal, from a typed description (Goals) |
 | `R` | run the selected goal (Goals) |
 | `k` | keep the goal mergeable (`mill keep --watch`); press again to stop (Goals) |
-| `tab` / `shift+tab`, `↑` / `↓`, `enter`, `esc` | switch tabs, move the selection, open or confirm, cancel |
-| `q` | quit |
-| `?` | toggle the key help |
+| `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
+| `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
+| `x` | reject the task, with a reason (`mill review reject`) |
+| `r` | retry the task: blocked, failed or sent back (`mill run`) |
+| `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
+| `l` | show the log of the task's latest attempt |
+| `p` | pause: interrupt the latest `mill run` or `mill keep` started from the TUI |
 
-`A` approves the selected plan on the Goals tab. `s` (skip) is **not available**: mill has no
-skip operation, so the key does nothing useful and the help says so.
+**Refused actions.** An action the selection does not allow is refused: nothing runs, and the
+status line says why and what to do instead. For example, `a` on a running task reads
+`approve t1: task is running; wait for it to be verified`, and `r` on a pending task that has
+not been sent back reads that it runs with the next run of its goal (`R` in Goals). `s` (skip)
+is **not available**: mill has no skip operation, and the help says so.
 
-The TUI is a thin client. It never changes state itself: every action runs the matching `mill`
-command as a subprocess (its output appears in the panel at the bottom), so locking and
-recovery behave exactly as on the command line. It polls the store every second to refresh
-what it shows.
+**Refresh and locks.** The dashboard re-reads the store every second. Those reads take no run
+lock and claim no task, so an idle dashboard holds no locks. A mill command started by an action
+takes the locks it needs, as it does on the command line.
+
+### Needs you: `mill needs`
+
+```
+mill needs [--goal g1] [--json]
+```
+
+`mill needs` lists what waits for you, one line per item: goal, task (or `-` for a goal-level
+item), what to do, the reason when there is one, and the command that does it:
+
+```
+g3     g3/parse   review g3/parse "parse the header" and approve it for publishing  ->  mill review approve g3/parse
+```
+
+`--goal g1` lists only that goal's items; an unknown goal is an error. The same items show in the
+dashboard's Needs you pane, with their keys. The item kinds are:
+
+| Kind | Waits for | Command | Key |
+| --- | --- | --- | --- |
+| `approve-plan` | a draft goal with a plan of tasks to approve | `mill plan approve <goal>` | `A` |
+| `approve-task` | a verified task that is not approved yet | `mill review approve <task>` | `a` |
+| `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks | `r` |
+| `merge` | an open review branch in a merge round (its PR, CI status and the PRs it waits for) | `mill sync` | none |
+
+Items are listed by goal, newest first; within a goal by kind (in the order of the table), then
+by merge round and task id. A merge item names `mill sync` as its command. The dashboard has no
+key for it, so the `m` shown in its brackets does nothing; run the command.
+
+**Exclusions.** These states need nothing from you and are not listed: a running task; a pending
+task that is ready or queued behind a dependency; a blocked or failed task whose reason is
+`rate limited:` (the run paused at a usage limit) or `on hold:` (a dependency was rejected; the
+decision is on that dependency); a verified task that is already approved and queued to publish;
+a landed or dropped task; and a goal that is still being planned, which has no tasks to approve.
+
+**`--json`** prints one document, schema `mill/needs@1`:
+
+```json
+{
+  "schema": "mill/needs@1",
+  "items": [
+    {
+      "kind": "approve-task",
+      "goal_id": "g3",
+      "task_id": "g3/parse",
+      "what": "review g3/parse \"parse the header\" and approve it for publishing",
+      "command": "mill review approve g3/parse",
+      "key": "a"
+    }
+  ]
+}
+```
+
+Each item has `kind`, `goal_id`, `what`, `command` and `key`. `task_id` is omitted for goal-level
+items, `reason` when empty, and `pr_url`, `ci` and `round` appear only for merge items (`ci` is
+`unknown` when no CI status is recorded). With nothing to do, `items` is an empty array and the
+text output says `Nothing needs you.`. `mill needs` only reads the store: it takes no run lock
+and claims no task.
 
 ### Hosts
 
