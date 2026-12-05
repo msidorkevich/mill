@@ -85,7 +85,7 @@ func printSync(w io.Writer, r syncer.Result) {
 	if len(r.Republished) > 0 {
 		fmt.Fprintln(w, "Republished:")
 		for _, p := range r.Republished {
-			fmt.Fprintf(w, "  %s  %s at %s\n", p.TaskID, p.Ref, short(p.SHA))
+			fmt.Fprintf(w, "  %s  %s at %s%s\n", p.TaskID, p.Ref, short(p.SHA), newPRNote(p))
 		}
 	}
 	if len(r.NeedsRepublish) > 0 {
@@ -164,4 +164,13 @@ func printBusy(w io.Writer, busy []syncer.Busy, command string) {
 	for _, b := range busy {
 		fmt.Fprintf(w, "  %s  %s\n", b.TaskID, b.Doing)
 	}
+}
+
+// newPRNote is the text appended to a republished task's line when its hook opened a new
+// pull request; "" otherwise.
+func newPRNote(p syncer.Republished) string {
+	if p.PRURL == "" {
+		return ""
+	}
+	return fmt.Sprintf("  new pull request %s (was %s)", p.PRURL, p.PrevPRURL)
 }

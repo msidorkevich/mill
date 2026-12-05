@@ -297,6 +297,8 @@ mill/sync@1 .remote string
 mill/sync@1 .republished array
 mill/sync@1 .republished[] object
 mill/sync@1 .republished[].parent string
+mill/sync@1 .republished[].pr_url string,omitempty
+mill/sync@1 .republished[].prev_pr_url string,omitempty
 mill/sync@1 .republished[].ref string
 mill/sync@1 .republished[].sha string
 mill/sync@1 .republished[].task_id string
@@ -567,6 +569,8 @@ mill/keep@1 .keeper.rebased[].task_id string
 mill/keep@1 .keeper.republished array
 mill/keep@1 .keeper.republished[] object
 mill/keep@1 .keeper.republished[].parent string
+mill/keep@1 .keeper.republished[].pr_url string,omitempty
+mill/keep@1 .keeper.republished[].prev_pr_url string,omitempty
 mill/keep@1 .keeper.republished[].ref string
 mill/keep@1 .keeper.republished[].sha string
 mill/keep@1 .keeper.republished[].task_id string
@@ -659,6 +663,8 @@ mill/keep@1 .keeper.sync.remote string
 mill/keep@1 .keeper.sync.republished array
 mill/keep@1 .keeper.sync.republished[] object
 mill/keep@1 .keeper.sync.republished[].parent string
+mill/keep@1 .keeper.sync.republished[].pr_url string,omitempty
+mill/keep@1 .keeper.sync.republished[].prev_pr_url string,omitempty
 mill/keep@1 .keeper.sync.republished[].ref string
 mill/keep@1 .keeper.sync.republished[].sha string
 mill/keep@1 .keeper.sync.republished[].task_id string
