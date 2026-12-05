@@ -155,7 +155,7 @@ func (v *goalsView) View(width, height int) string {
 	return clip(b.String(), width, height)
 }
 
-// goalGraph renders a goal's task graph with graph.Terminal.
+// goalGraph renders a goal's task tree (graph.Tree, uncoloured) and the counts by status.
 func goalGraph(g store.Goal, tasks []goalTask) string {
 	if len(tasks) == 0 {
 		return fmt.Sprintf("%s has no tasks yet (the plan is %s): press A to approve it\n", g.ID, g.Status)
@@ -169,10 +169,18 @@ func goalGraph(g store.Goal, tasks []goalTask) string {
 			gr.Edges = append(gr.Edges, graph.Edge{From: l, To: dl})
 		}
 	}
-	var b strings.Builder
-	if err := graph.Terminal(&b, gr); err != nil {
+	fail := func(err error) string {
 		return fmt.Sprintf("✗ drawing the graph of %s failed: %v\n", g.ID, err)
 	}
+	rows, err := graph.Tree(gr)
+	if err != nil {
+		return fail(err)
+	}
+	var b strings.Builder
+	if err := graph.RenderTree(&b, rows, false); err != nil {
+		return fail(err)
+	}
+	b.WriteString(graph.Counts(gr) + "\n")
 	return b.String()
 }
 
