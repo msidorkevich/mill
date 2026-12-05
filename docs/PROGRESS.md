@@ -2329,8 +2329,20 @@ copies it on demand. This replaces GT7, which stays deferred.
 
 ### Found after `g57`
 
-- [ ] **99. `.mill/backups/` is not git-ignored.** `mill init` writes `.mill/.gitignore` and
+- [x] **99. `.mill/backups/` is not git-ignored.** `mill init` writes `.mill/.gitignore` and
       `mill doctor` checks its required lines, but neither knows the new directory, so
       `git add -A` would commit full copies of the store. Also, `mill review waves` says "publishes
-      after <one task> land" instead of "lands".
+      after <one task> land" instead of "lands". Fixed by a single task (#513).
+
+## Operator dashboard, part 1: the task tree (goal `g58` landed 2026-12-05, $2.36)
+
+Five tasks, each verified on its first attempt; planning cost $0.92. `mill goal graph` and
+`mill plan show` draw a goal as the UI5 tree instead of the `git log --graph` lanes: edges implied
+by a longer path are dropped, each task hangs under its dependency with the longest chain (the
+critical path runs down the spine), a task gathering several siblings is drawn as a join
+(`└─▶ x ⇐ joins a, b, c`), and other dependencies show as `+ waits for y` only while unfinished.
+Status colours follow UI7 (marks kept, `NO_COLOR` and non-terminal output plain). The tree is
+data in `internal/graph`, rendered separately, so the dashboard can reuse it; `--mermaid` and
+the JSON documents are unchanged. On `g55`, whose lane graph had a dozen crossing lanes, the tree
+is six readable lines.
 
