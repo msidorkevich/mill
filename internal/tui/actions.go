@@ -1,0 +1,194 @@
+package tui
+
+import (
+	"fmt"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// sentBackReason is the reason `mill review changes` leaves on a task it puts back to pending.
+const sentBackReason = "changes requested"
+
+// actionVerbs names the dashboard's action keys in refusals and the help.
+var actionVerbs = map[string]string{
+	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
+	"A": "approve plan",
+}
+
+// selection is what the focused pane points at.
+type selection struct {
+	pane int
+	// task is the full id of the selected task, "" when no task is selected.
+	task string
+	// known is false when the task's status could not be read from the last poll.
+	known   bool
+	status  string
+	reason  string
+	attempt int // highest attempt number used (0 if none)
+	// goal is the goal plan actions act on; ok is false when there is none.
+	goal   store.Goal
+	goalOK bool
+	// item is the selected Needs-you item, nil outside that pane or when it is empty.
+	item *needs.Item
+}
+
+// selection returns what the focused pane points at, with the task's state from the last poll.
+func (m *Model) selection() selection {
+	sel := selection{pane: m.focus}
+	switch m.focus {
+	case paneGoals:
+		sel.goal, sel.goalOK = m.goals.selected()
+	case paneTasks:
+		sel.task = m.tasks.SelectedTask()
+		sel.goal, sel.goalOK = m.findGoal(m.tasks.goal)
+	case paneNeeds:
+		id, it := m.needs.selected()
+		if it.GoalID != "" || id != "" {
+			sel.item = &it
+			sel.task = id
+			sel.goal, sel.goalOK = m.findGoal(it.GoalID)
+		}
+	}
+	if sel.task != "" {
+		sel.known, sel.status, sel.reason, sel.attempt = m.taskState(sel.task)
+	}
+	return sel
+}
+
+func (m *Model) findGoal(id string) (store.Goal, bool) {
+	for _, g := range m.snap.Goals {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return store.Goal{}, false
+}
+
+// taskState looks the task up in the last poll: the goals' tasks, then the review queue (which
+// also lists standalone tasks).
+func (m *Model) taskState(id string) (known bool, status, reason string, attempt int) {
+	for _, ts := range m.snap.Tasks {
+		for _, t := range ts {
+			if t.ID == id {
+				return true, t.Status, t.Reason, t.Attempt
+			}
+		}
+	}
+	for _, t := range m.snap.Review {
+		if t.ID == id {
+			return true, t.Status, "", t.Attempts
+		}
+	}
+	return false, "", "", 0
+}
+
+// allowed reports whether the action key may act on sel; when not, why says why and what to do
+// instead. target names what was selected ("" when nothing is).
+func allowed(key string, sel selection) (ok bool, target, why string) {
+	if key == "A" {
+		if sel.item != nil && sel.item.Kind != needs.KindApprovePlan {
+			return false, sel.item.GoalID, "the selected item is not a plan to approve; select an \"approve the plan\" item or the goal in Goals"
+		}
+		if !sel.goalOK {
+			return false, "", "no goal selected; select a goal in the Goals pane"
+		}
+		if sel.goal.Status != store.GoalDraft {
+			return false, sel.goal.ID, fmt.Sprintf("goal is %s; only a draft plan can be approved", sel.goal.Status)
+		}
+		return true, sel.goal.ID, ""
+	}
+	if sel.task == "" {
+		switch {
+		case sel.item != nil && sel.item.Kind == needs.KindApprovePlan:
+			return false, sel.item.GoalID, "the item is a plan, not a task; press A to approve the plan"
+		case sel.pane == paneGoals:
+			return false, "", "no task selected; select a task in the Tasks or Needs you pane (A approves a plan)"
+		}
+		return false, "", "no task selected; select a task in the Tasks or Needs you pane"
+	}
+	if !sel.known {
+		return false, sel.task, "its status is not known yet; wait for the next refresh"
+	}
+	state := "task is " + sel.status
+	switch key {
+	case "a", "c", "x":
+		switch sel.status {
+		case store.TaskVerified, store.TaskPublished:
+			return true, sel.task, ""
+		case store.TaskRunning:
+			return false, sel.task, state + "; wait for it to be verified"
+		case store.TaskPending:
+			return false, sel.task, state + "; it has to run and be verified first"
+		case store.TaskBlocked, store.TaskFailed:
+			return false, sel.task, state + "; retry it (r) or drop it first"
+		case store.TaskLanded:
+			return false, sel.task, state + "; it is already on the base branch"
+		case store.TaskDropped:
+			return false, sel.task, state + "; it never runs again"
+		}
+		return false, sel.task, state + "; only a verified or published task can be reviewed"
+	case "r":
+		switch {
+		case sel.status == store.TaskBlocked, sel.status == store.TaskFailed:
+			return true, sel.task, ""
+		case sel.status == store.TaskPending && sel.reason == sentBackReason:
+			return true, sel.task, ""
+		case sel.status == store.TaskPending:
+			return false, sel.task, state + "; it runs with the next run of its goal (R in Goals)"
+		case sel.status == store.TaskRunning:
+			return false, sel.task, state + "; wait for it to finish"
+		case sel.status == store.TaskVerified, sel.status == store.TaskPublished:
+			return false, sel.task, state + "; review it instead (a approve, c changes, x reject)"
+		}
+		return false, sel.task, state + "; only a blocked, failed or sent-back task can be retried"
+	case "o":
+		if sel.status == store.TaskPending && sel.attempt == 0 {
+			return false, sel.task, "task has not run yet, so it has no worktree"
+		}
+		return true, sel.task, ""
+	case "l":
+		if sel.attempt == 0 {
+			return false, sel.task, "task has no attempts yet, so there is no log"
+		}
+		return true, sel.task, ""
+	}
+	return false, sel.task, "unknown action"
+}
+
+// refuse puts the reason an action does not run on the status line.
+func (m *Model) refuse(key, target, why string) {
+	if target == "" {
+		m.status = fmt.Sprintf("%s: %s", actionVerbs[key], why)
+		return
+	}
+	m.status = fmt.Sprintf("%s %s: %s", actionVerbs[key], target, why)
+}
+
+// action runs the dashboard action key on the focused pane's selection, or refuses it on the
+// status line. ok is false for keys that are not actions.
+func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
+	if _, isAction := actionVerbs[key]; !isAction {
+		return nil, false
+	}
+	sel := m.selection()
+	can, target, why := allowed(key, sel)
+	if !can {
+		m.refuse(key, target, why)
+		return nil, true
+	}
+	switch key {
+	case "A":
+		return m.cmds.start("plan", "approve", sel.goal.ID), true
+	case "o":
+		return tea.Batch(m.openWorktree(sel.task), m.poll()), true
+	case "l":
+		m.detail.logOn = true
+		id := sel.task
+		return tea.Batch(m.poll(), func() tea.Msg { return openDetailMsg{task: id} }), true
+	}
+	cmd, _ = m.acts.key(sel.task, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+	return cmd, true
+}

@@ -99,13 +99,6 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 	case "n":
 		v.inputing = true
 		return v.input.Focus()
-	case "A", "enter":
-		g, ok := v.selected()
-		if !ok {
-			v.cmds.note("approve: no goal selected")
-			return nil
-		}
-		return v.cmds.start("plan", "approve", g.ID)
 	case "R":
 		g, ok := v.selected()
 		if !ok {
