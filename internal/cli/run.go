@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
@@ -69,6 +70,9 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
+	if hookEnvPreflight(env, "run", cfg) {
+		return ExitError
+	}
 
 	release, code := acquireScheduler(ctx, env, id, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if release == nil {
@@ -430,4 +434,14 @@ func acquireScheduler(ctx context.Context, env Env, goal string, paths project.P
 		fmt.Fprintf(env.Stdout, "recovered %d interrupted task(s) and %d running attempt(s) from a previous run\n", tasks, attempts)
 	}
 	return release, ExitOK
+}
+
+// hookEnvPreflight refuses a command when a hook_env variable is unset in this shell, one
+// line per name, and reports whether the command must stop.
+func hookEnvPreflight(env Env, cmd string, cfg config.Config) bool {
+	missing := hook.MissingEnv(cfg, env.getenv)
+	for _, n := range missing {
+		fmt.Fprintf(env.Stderr, "mill %s: hook_env names %s, which is not set in this shell; export %s=... before running mill, or remove it from hook_env in .mill/config.toml\n", cmd, n, n)
+	}
+	return len(missing) > 0
 }
