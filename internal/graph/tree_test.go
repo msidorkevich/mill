@@ -158,11 +158,11 @@ func TestTreeWaitsForOnlyUnfinishedDependencies(t *testing.T) {
 		{"dropped", ""},
 	} {
 		g := Graph{
-			Nodes: []Node{{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "landed"}, {ID: "x", Label: "x", Status: tc.status}, {ID: "c", Label: "c", Status: "pending"}},
+			Nodes: []Node{{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "running"}, {ID: "x", Label: "x", Status: tc.status}, {ID: "c", Label: "c", Status: "pending"}},
 			Edges: []Edge{{"b", "a"}, {"c", "b"}, {"c", "x"}},
 		}
 		treeCheck(t, g, `0|a landed
-1|└─ b landed
+1|└─ b running
 2|   └─ c pending`+tc.want+`
 0|x `+tc.status+`
 `)
@@ -174,7 +174,7 @@ func TestTreeWaitsForHidesVerifiedPublishedAndLandedDependencies(t *testing.T) {
 	// c hangs under b; the other dependencies are roots, so each is an extra wait of c.
 	g := Graph{
 		Nodes: []Node{
-			{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "landed"}, {ID: "c", Label: "c", Status: "pending"},
+			{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: "running"}, {ID: "c", Label: "c", Status: "pending"},
 			{ID: "vf", Label: "vf", Status: "verified"}, {ID: "pb", Label: "pb", Status: "published"}, {ID: "ld", Label: "ld", Status: "landed"}, {ID: "dr", Label: "dr", Status: "dropped"},
 			{ID: "pe", Label: "pe", Status: "pending"}, {ID: "ru", Label: "ru", Status: "running"}, {ID: "bl", Label: "bl", Status: "blocked"}, {ID: "fa", Label: "fa", Status: "failed"},
 		},
@@ -185,7 +185,7 @@ func TestTreeWaitsForHidesVerifiedPublishedAndLandedDependencies(t *testing.T) {
 		},
 	}
 	treeCheck(t, g, `0|a landed
-1|└─ b landed
+1|└─ b running
 2|   └─ c pending waits pe,ru,bl,fa
 0|vf verified
 0|pb published
@@ -223,9 +223,9 @@ func TestTreeG55Shape(t *testing.T) {
 	treeCheck(t, Graph{Nodes: nodes("blocked"), Edges: edges}, `0|restack-engine landed
 1|├─ sync-uses-engine landed
 2|│  └─ keep-uses-engine landed
-3|│     ├─ restack-resolve-e2e pending waits rebase-reprepare-resolve
-3|│     └─ readme-resolve-path pending waits rebase-reprepare-resolve
 1|└─ rebase-reprepare-resolve blocked
+2|   ├─ restack-resolve-e2e pending
+2|   └─ readme-resolve-path pending
 `)
 	treeCheck(t, Graph{Nodes: nodes("landed"), Edges: edges}, `0|restack-engine landed
 1|├─ sync-uses-engine landed
@@ -233,6 +233,53 @@ func TestTreeG55Shape(t *testing.T) {
 3|│     ├─ restack-resolve-e2e pending
 3|│     └─ readme-resolve-path pending
 1|└─ rebase-reprepare-resolve landed
+`)
+}
+
+func TestTreePlacesPendingUnderUnfinishedDependency(t *testing.T) {
+	t.Parallel()
+	// c's static parent is b (the longest chain); x and y are its other dependencies.
+	g := func(b, x, y string) Graph {
+		return Graph{
+			Nodes: []Node{
+				{ID: "a", Label: "a", Status: "landed"}, {ID: "b", Label: "b", Status: b},
+				{ID: "x", Label: "x", Status: x}, {ID: "w", Label: "w", Status: "landed"}, {ID: "y", Label: "y", Status: y},
+				{ID: "c", Label: "c", Status: "pending"},
+			},
+			Edges: []Edge{{"b", "a"}, {"y", "w"}, {"c", "b"}, {"c", "x"}, {"c", "y"}},
+		}
+	}
+	// b landed, x running: c moves under x.
+	treeCheck(t, g("landed", "running", "landed"), `0|a landed
+1|└─ b landed
+0|x running
+1|└─ c pending
+0|w landed
+1|└─ y landed
+`)
+	// b landed, x and y unfinished: c goes under the deeper y and still waits for x.
+	treeCheck(t, g("landed", "running", "pending"), `0|a landed
+1|└─ b landed
+0|x running
+0|w landed
+1|└─ y pending
+2|   └─ c pending waits x
+`)
+	// All dependencies unfinished (a fresh plan): static placement.
+	treeCheck(t, g("pending", "pending", "pending"), `0|a landed
+1|└─ b pending
+2|   └─ c pending waits x,y
+0|x pending
+0|w landed
+1|└─ y pending
+`)
+	// All dependencies finished: static placement.
+	treeCheck(t, g("landed", "landed", "landed"), `0|a landed
+1|└─ b landed
+2|   └─ c pending
+0|x landed
+0|w landed
+1|└─ y landed
 `)
 }
 

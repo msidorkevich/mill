@@ -132,12 +132,8 @@ func TestGoalsViewListsGoalsAndSelectedGoalGraph(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var want strings.Builder
-	if err := graph.RenderTree(&want, rows, false); err != nil {
-		t.Fatal(err)
-	}
-	want.WriteString(graph.Counts(gr) + "\n")
-	for _, line := range strings.Split(strings.TrimRight(want.String(), "\n"), "\n") {
+	// The dashboard draws pending rows without their status word.
+	for _, line := range append(graph.DashboardTreeLines(rows, false), graph.Counts(gr)) {
 		if !strings.Contains(v, line) {
 			t.Errorf("view lacks graph line %q:\n%s", line, v)
 		}

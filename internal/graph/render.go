@@ -68,21 +68,47 @@ func paint(s, status string, color bool) string {
 // waits-for entry that is blocked or failed is red. It writes no
 // counts line; callers add Counts.
 func RenderTree(w io.Writer, rows []Row, color bool) error {
+	var b strings.Builder
+	for _, l := range lwTreeLines(rows, color, false) {
+		b.WriteString(l + "\n")
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// DashboardTreeLines returns the lines of rows as RenderTree draws them, without newlines,
+// for the dashboard: a pending (○) row shows no status word, and no row carries its
+// "+ waits for …" list, which the dashboard wraps to its pane width itself (see PaintStatus).
+func DashboardTreeLines(rows []Row, color bool) []string {
+	return lwTreeLines(rows, color, true)
+}
+
+// PaintStatus wraps s in the colour of status when color is set and the status has one.
+func PaintStatus(s, status string, color bool) string {
+	return paint(s, status, color)
+}
+
+// lwTreeLines draws rows one line each (see RenderTree). With dashboard, pending rows drop
+// their status word and waits-for lists are left out (see DashboardTreeLines).
+func lwTreeLines(rows []Row, color, dashboard bool) []string {
 	status := map[string]string{}
 	width := 0
 	for _, r := range rows {
 		status[r.Label] = r.Status
 		width = max(width, utf8.RuneCountInString(r.Prefix+r.Connector+r.Label))
 	}
-	var b strings.Builder
+	var out []string
 	for _, r := range rows {
 		pad := strings.Repeat(" ", width-utf8.RuneCountInString(r.Prefix+r.Connector+r.Label))
 		mark, text, c := rowStyle(r)
-		line := r.Prefix + r.Connector + sgr(mark, c, color) + " " + r.Label + pad + "  " + sgr(text, c, color)
+		line := r.Prefix + r.Connector + sgr(mark, c, color) + " " + r.Label + pad + "  "
+		if !dashboard || r.Status != "pending" {
+			line += sgr(text, c, color)
+		}
 		if len(r.Joins) > 0 {
 			line += "  ⇐ joins " + strings.Join(r.Joins, ", ")
 		}
-		if len(r.WaitsFor) > 0 {
+		if len(r.WaitsFor) > 0 && !dashboard {
 			names := make([]string, len(r.WaitsFor))
 			for i, n := range r.WaitsFor {
 				names[i] = n
@@ -92,10 +118,9 @@ func RenderTree(w io.Writer, rows []Row, color bool) error {
 			}
 			line += "  + waits for " + strings.Join(names, ", ")
 		}
-		b.WriteString(strings.TrimRight(line, " ") + "\n")
+		out = append(out, strings.TrimRight(line, " "))
 	}
-	_, err := io.WriteString(w, b.String())
-	return err
+	return out
 }
 
 // UseColor reports whether output to w should be coloured: never when noColor (the

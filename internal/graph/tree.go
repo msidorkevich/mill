@@ -35,6 +35,8 @@ func waitDone(status string) bool {
 // longest chain from a root (ties: plan order). A task whose reduced dependencies are all
 // children of one task is a join, drawn under that task right after those siblings. Any
 // other reduced dependency not yet verified (see waitDone) is listed in the row's WaitsFor.
+// A pending task whose primary parent is finished while another reduced dependency is not
+// hangs under that live blocker instead (see lwLiveParent).
 func Tree(g Graph) ([]Row, error) {
 	order, _, err := g.order()
 	if err != nil {
@@ -100,6 +102,10 @@ func Tree(g Graph) ([]Row, error) {
 	join := make([]bool, len(g.Nodes))
 	for _, i := range order {
 		parent[i] = primary[i]
+		if live := lwLiveParent(g, i, primary[i], reduced[i], depth); live >= 0 {
+			parent[i] = live
+			continue
+		}
 		if len(reduced[i]) < 2 {
 			continue
 		}
@@ -191,4 +197,24 @@ func Tree(g Graph) ([]Row, error) {
 		walk(r, 0, "", "")
 	}
 	return rows, nil
+}
+
+// lwLiveParent returns the node pending task i is drawn under when its primary parent is
+// finished but another of its reduced dependencies is not: the deepest unfinished one
+// (ties: plan order). It returns -1 when i is not pending, has no primary parent, or its
+// dependencies are all finished or all unfinished; i then keeps its static placement.
+func lwLiveParent(g Graph, i, primary int, reduced []int, depth []int) int {
+	if g.Nodes[i].Status != "pending" || primary < 0 || !Finished(g.Nodes[primary].Status) {
+		return -1
+	}
+	live := -1
+	for _, d := range reduced {
+		if Finished(g.Nodes[d].Status) {
+			continue
+		}
+		if live < 0 || depth[d] > depth[live] {
+			live = d
+		}
+	}
+	return live
 }
