@@ -26,7 +26,7 @@ func BuildStatusProbe(ctx context.Context, cfg config.Config, root, goalID, bran
 		Schema: Schema, Event: EventStatus, GoalID: goalID,
 		ReviewBranch: branch, BaseBranch: cfg.BaseBranch, HeadSHA: headSHA,
 		Remote: cfg.Remote, RemoteURL: remoteURL, StackPosition: 1,
-		SkippedTests: []skiptest.Skip{}, CIProbe: true,
+		SkippedTests: []skiptest.Skip{}, MergeFirst: []MergeFirst{}, CIProbe: true,
 	}, nil
 }
 

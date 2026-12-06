@@ -30,12 +30,16 @@ const (
 
 // Document is the JSON a hook reads on stdin.
 type Document struct {
-	Schema      string `json:"schema"`
-	Event       string `json:"event"`
-	GoalID      string `json:"goal_id"`
-	TaskID      string `json:"task_id"`
-	Title       string `json:"title"`
-	Description string `json:"description"` // the published commit message body
+	Schema string `json:"schema"`
+	Event  string `json:"event"`
+	GoalID string `json:"goal_id"`
+	// MergeFirst lists the task's published or landed dependencies, in plan order: their
+	// PRs merge before this one. Never null. It precedes task_id so the task's own task_id
+	// stays the last one in the JSON, which hooks that grab the last match rely on.
+	MergeFirst  []MergeFirst `json:"merge_first"`
+	TaskID      string       `json:"task_id"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"` // the published commit message body
 	// ReviewBranch is the branch the task is published to; BaseBranch is the branch its PR
 	// targets: the parent's review branch for a stacked task, otherwise the base branch.
 	ReviewBranch string `json:"review_branch"`
@@ -59,6 +63,15 @@ type Document struct {
 	// review_branch names the probe branch, head_sha is its head, and the hook must not
 	// look up a PR.
 	CIProbe bool `json:"ci_probe"`
+}
+
+// MergeFirst is a dependency whose PR merges before the task's.
+type MergeFirst struct {
+	TaskID       string `json:"task_id"`
+	ReviewBranch string `json:"review_branch"`
+	PRURL        string `json:"pr_url"`    // "" when no publish or update hook printed one
+	PRNumber     int    `json:"pr_number"` // 0 when the URL has none
+	Landed       bool   `json:"landed"`
 }
 
 // Verifier is the task's latest verdict.
@@ -102,7 +115,7 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 		Schema: Schema, Event: event, GoalID: t.GoalID, TaskID: t.ID, Title: t.Title,
 		ReviewBranch: br.PublishedRef, HeadSHA: br.PublishedSHA, PreviousBase: previousBase,
 		Remote: cfg.Remote, BaseBranch: cfg.BaseBranch, StackPosition: 1,
-		SkippedTests: []skiptest.Skip{},
+		SkippedTests: []skiptest.Skip{}, MergeFirst: []MergeFirst{},
 	}
 
 	d.Description, err = gitx.Run(ctx, root, "log", "-1", "--format=%b", br.PublishedSHA)
@@ -148,6 +161,10 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 		cur = p
 	}
 
+	if d.MergeFirst, err = mergeFirst(ctx, s, taskID); err != nil {
+		return Document{}, err
+	}
+
 	evs, err := s.TaskEvents(ctx, taskID)
 	if err != nil {
 		return Document{}, fmt.Errorf("read the events of %s: %w", taskID, err)
@@ -161,6 +178,46 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 	}
 	d.CostUSD = usage.CostUSD
 	return d, nil
+}
+
+// mergeFirst lists the task's dependencies that are published or landed and have a
+// recorded branch, in plan order, with the PR URL their publish or update hook printed.
+func mergeFirst(ctx context.Context, s *store.Store, taskID string) ([]MergeFirst, error) {
+	deps, err := s.TaskDeps(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("read the dependencies of %s: %w", taskID, err)
+	}
+	out := []MergeFirst{}
+	for _, dep := range deps {
+		dt, err := s.GetTask(ctx, dep)
+		if err != nil {
+			return nil, fmt.Errorf("load %s, a dependency of %s: %w", dep, taskID, err)
+		}
+		if dt.Status != store.TaskPublished && dt.Status != store.TaskLanded {
+			continue
+		}
+		db, err := s.GetBranch(ctx, dep)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("dependency %s of %s is %s but its branch cannot be loaded: %w", dep, taskID, dt.Status, err)
+		}
+		ref := db.PublishedRef
+		if ref == "" {
+			ref = gitx.ReviewPrefix + dep
+		}
+		evs, err := s.TaskEvents(ctx, dep)
+		if err != nil {
+			return nil, fmt.Errorf("read the events of %s, a dependency of %s: %w", dep, taskID, err)
+		}
+		url, err := eventsPRURL(evs)
+		if err != nil {
+			return nil, fmt.Errorf("dependency %s of %s: %w", dep, taskID, err)
+		}
+		out = append(out, MergeFirst{TaskID: dep, ReviewBranch: ref, PRURL: url, PRNumber: PRNumber(url), Landed: dt.Status == store.TaskLanded})
+	}
+	return out, nil
 }
 
 // directParent is the dependency a task is stacked on: its only dependency, or for a fan-in

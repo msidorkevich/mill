@@ -167,6 +167,7 @@ func TestBuildDocumentForBottomTaskHasEveryField(t *testing.T) {
 		StackPosition: 1, Verifier: hook.Verifier{Verdict: "pass", Summary: "fine g1/a"},
 		Gate: hook.Gate{Passed: true, SHA: aBr.HeadSHA}, CostUSD: 1.25,
 		SkippedTests: []skiptest.Skip{{File: "a_test.go", Line: 3, Reason: "flaky"}},
+		MergeFirst:   []hook.MergeFirst{},
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Errorf("document =\n%+v\nwant\n%+v", d, want)
@@ -234,5 +235,131 @@ func TestStatusBuildDocumentHasStatusEventAndPublishedCommit(t *testing.T) {
 	}
 	if d.HeadSHA != res.SHA || m["head_sha"] != res.SHA {
 		t.Errorf("head_sha = %q, want the published commit %q", d.HeadSHA, res.SHA)
+	}
+}
+
+// mfFanIn adds goal g2 to e's store: published tasks p1 and p2, pending p3, and q, which
+// depends on all three (in that plan order) and is published at the base commit. p1 has a
+// published ref and a GitHub PR URL from its publish hook (a later failed update hook
+// printed another URL); p2 has no published ref and a Bitbucket PR URL from its update hook.
+func mfFanIn(t *testing.T, e env) {
+	t.Helper()
+	ctx := context.Background()
+	s := e.opts.Store
+	pl := plan.Plan{Goal: "fan-in", Tasks: []taskspec.Spec{
+		{ID: "p1", Title: "P1", Kind: "implement", Spec: "write", Acceptance: []string{"ok"}, Owns: []string{}, Size: "S"},
+		{ID: "p2", Title: "P2", Kind: "implement", Spec: "write", Acceptance: []string{"ok"}, Owns: []string{}, Size: "S"},
+		{ID: "p3", Title: "P3", Kind: "implement", Spec: "write", Acceptance: []string{"ok"}, Owns: []string{}, Size: "S"},
+		{ID: "q", Title: "Q", Kind: "implement", Spec: "write", Acceptance: []string{"ok"}, Owns: []string{}, Size: "S", DependsOn: []string{"p1", "p2", "p3"}},
+	}}
+	raw, _ := json.Marshal(pl)
+	g, err := s.CreateGoal(ctx, "fan-in", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.ID != "g2" {
+		t.Fatalf("goal id = %q, want g2", g.ID)
+	}
+	if err := s.ApproveGoal(ctx, g.ID, pl); err != nil {
+		t.Fatal(err)
+	}
+	base := git(t, e.opts.Paths.Root, "rev-parse", "main")
+	for _, br := range []store.Branch{
+		{TaskID: "g2/p1", Name: "mill/g2/p1", Base: "main", BaseSHA: base, StartSHA: base, HeadSHA: base, PublishedRef: "review/custom/p1", PublishedSHA: base},
+		{TaskID: "g2/p2", Name: "mill/g2/p2", Base: "main", BaseSHA: base, StartSHA: base, HeadSHA: base},
+		{TaskID: "g2/p3", Name: "mill/g2/p3", Base: "main", BaseSHA: base, StartSHA: base, HeadSHA: base},
+		{TaskID: "g2/q", Name: "mill/g2/q", Base: "main", BaseSHA: base, StartSHA: base, HeadSHA: base, PublishedRef: "review/g2/q", PublishedSHA: base},
+	} {
+		if err := s.SaveBranch(ctx, br); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ev := range []struct {
+		task  string
+		event string
+		exit  int
+		tail  string
+	}{
+		{"g2/p1", hook.EventPublish, 0, "created https://github.com/o/r/pull/41."},
+		{"g2/p1", hook.EventUpdate, 1, "failed: https://github.com/o/r/pull/99"},
+		{"g2/p2", hook.EventUpdate, 0, "see https://bitbucket.org/o/r/pull-requests/7/overview"},
+		{"g2/p3", hook.EventPublish, 0, "https://github.com/o/r/pull/3"},
+	} {
+		if _, err := s.AppendEvent(ctx, hook.RunEvent, "g2", ev.task, map[string]any{"event": ev.event, "exit_code": ev.exit, "output_tail": ev.tail, "timed_out": false}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.AppendEvent(ctx, "task-verdict", "", "g2/q", map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"g2/p1", "g2/p2", "g2/q"} {
+		storetest.SetStatus(t, s, id, store.TaskPublished)
+	}
+}
+
+func TestBuildMergeFirstListsPublishedParentsWithPRNumbers(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	mfFanIn(t, e)
+	d, m := e.build(t, "g2/q", hook.EventUpdate, "")
+
+	want := []hook.MergeFirst{
+		{TaskID: "g2/p1", ReviewBranch: "review/custom/p1", PRURL: "https://github.com/o/r/pull/41", PRNumber: 41},
+		{TaskID: "g2/p2", ReviewBranch: "review/g2/p2", PRURL: "https://bitbucket.org/o/r/pull-requests/7/overview", PRNumber: 7},
+	}
+	if !reflect.DeepEqual(d.MergeFirst, want) {
+		t.Errorf("merge_first =\n%+v\nwant\n%+v", d.MergeFirst, want)
+	}
+	items, ok := m["merge_first"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("JSON merge_first = %#v", m["merge_first"])
+	}
+	first := items[0].(map[string]any)
+	wantJSON := map[string]any{"task_id": "g2/p1", "review_branch": "review/custom/p1",
+		"pr_url": "https://github.com/o/r/pull/41", "pr_number": float64(41), "landed": false}
+	if !reflect.DeepEqual(first, wantJSON) {
+		t.Errorf("JSON merge_first[0] = %v, want %v", first, wantJSON)
+	}
+}
+
+func TestBuildMergeFirstMarksLandedParent(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	mfFanIn(t, e)
+	storetest.SetStatus(t, e.opts.Store, "g2/p1", store.TaskLanded)
+	d, m := e.build(t, "g2/q", hook.EventUpdate, "")
+
+	if len(d.MergeFirst) != 2 {
+		t.Fatalf("merge_first = %+v, want p1 and p2", d.MergeFirst)
+	}
+	want := hook.MergeFirst{TaskID: "g2/p1", ReviewBranch: "review/custom/p1", PRURL: "https://github.com/o/r/pull/41", PRNumber: 41, Landed: true}
+	if d.MergeFirst[0] != want {
+		t.Errorf("merge_first[0] = %+v, want %+v", d.MergeFirst[0], want)
+	}
+	if d.MergeFirst[1].TaskID != "g2/p2" || d.MergeFirst[1].Landed {
+		t.Errorf("merge_first[1] = %+v, want unlanded g2/p2", d.MergeFirst[1])
+	}
+	if got := m["merge_first"].([]any)[0].(map[string]any)["landed"]; got != true {
+		t.Errorf("JSON merge_first[0].landed = %v, want true", got)
+	}
+}
+
+func TestBuildMergeFirstEmptyWithoutParents(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	e.publish(t, "g1/a")
+	d, m := e.build(t, "g1/a", hook.EventPublish, "")
+	if d.MergeFirst == nil || len(d.MergeFirst) != 0 {
+		t.Errorf("merge_first = %#v, want an empty non-nil list", d.MergeFirst)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"merge_first":[]`) {
+		t.Errorf("JSON lacks \"merge_first\":[]: %s", raw)
+	}
+	if items, ok := m["merge_first"].([]any); !ok || len(items) != 0 {
+		t.Errorf("JSON merge_first = %#v, want []", m["merge_first"])
 	}
 }
