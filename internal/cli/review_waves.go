@@ -98,7 +98,9 @@ func printReviewWaves(w io.Writer, doc reviewWavesDoc, base string) {
 		}
 		for _, t := range r.Tasks {
 			line := fmt.Sprintf("  %s  %s  into %s", t.TaskID, pr[t.TaskID], t.TargetBranch)
-			if r.Round > 1 {
+			if !t.Mergeable {
+				line += "  " + mfgWaitsFor(t, pr)
+			} else if r.Round > 1 {
 				var after []string
 				for _, p := range t.WaitFor {
 					if pr[p] == "" { // a parent outside the listed rounds
@@ -125,6 +127,26 @@ func printReviewWaves(w io.Writer, doc reviewWavesDoc, base string) {
 			fmt.Fprintf(w, "  %s: publishes after %s %s\n", q.TaskID, strings.Join(q.After, ", "), verb)
 		}
 	}
+}
+
+// mfgWaitsFor says what a stacked PR (one not targeting the base branch) waits for: "waits
+// for #N (<parent>)" per unlanded parent, the parent alone when its PR number is unknown. pr
+// is the PR URL (else review branch) of each listed task.
+func mfgWaitsFor(t waves.Task, pr map[string]string) string {
+	if len(t.WaitFor) == 0 {
+		return "waits for " + t.TargetBranch
+	}
+	var refs []string
+	for _, p := range t.WaitFor {
+		ref := waves.MfgPRRef(p, pr[p])
+		if strings.HasPrefix(ref, "#") {
+			ref += " (" + p + ")"
+		} else if ref != p {
+			ref = p + " (" + ref + ")"
+		}
+		refs = append(refs, ref)
+	}
+	return "waits for " + strings.Join(refs, ", ")
 }
 
 // stackedPRHint is the line that ends approve's and keep's text output when they published a

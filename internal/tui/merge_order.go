@@ -16,14 +16,19 @@ type mergeOrderView struct {
 	doc  waves.Doc
 	err  error
 	ci   map[string]string // CI state by task id, from the merge items of Needs you
+	wait map[string]string // "waits for ..." by task id, from the stacked merge items of Needs you
 }
 
 // refresh re-reads the merge order of the shown goal.
 func (v *mergeOrderView) refresh(ctx context.Context, fn func(ctx context.Context, goalID string) (waves.Doc, error), items []needs.Item) {
 	v.ci = map[string]string{}
+	v.wait = map[string]string{}
 	for _, it := range items {
 		if it.Kind == needs.KindMerge && it.CI != "" && it.CI != needs.CINone {
 			v.ci[it.TaskID] = it.CI
+		}
+		if it.Kind == needs.KindMerge && !it.Mergeable && len(it.WaitsFor) > 0 {
+			v.wait[it.TaskID] = it.What
 		}
 	}
 	if fn == nil {
@@ -64,7 +69,10 @@ func (v *mergeOrderView) View(width, height int) string {
 		}
 		for _, t := range r.Tasks {
 			fmt.Fprintf(&b, "  %s  %s  into %s", t.TaskID, link[t.TaskID], t.TargetBranch)
-			if len(t.WaitFor) > 0 {
+			switch {
+			case !t.Mergeable:
+				fmt.Fprintf(&b, "  %s", v.mfgWaits(t))
+			case len(t.WaitFor) > 0:
 				fmt.Fprintf(&b, "  after %s", strings.Join(t.WaitFor, ", "))
 			}
 			if ci := v.ci[t.TaskID]; ci != "" {
@@ -83,6 +91,18 @@ func (v *mergeOrderView) View(width, height int) string {
 		}
 	}
 	return clip(b.String(), width, height)
+}
+
+// mfgWaits says what a stacked PR (one not targeting the base branch) waits for: the What of
+// its Needs-you item ("waits for #N (<parent>)"), else its unlanded parents.
+func (v *mergeOrderView) mfgWaits(t waves.Task) string {
+	if w := v.wait[t.TaskID]; w != "" {
+		return w
+	}
+	if len(t.WaitFor) == 0 {
+		return "waits for " + t.TargetBranch
+	}
+	return "waits for " + strings.Join(t.WaitFor, ", ")
 }
 
 // mergeGoal is the goal the operator points at: the selected goal in Goals, the goal shown in

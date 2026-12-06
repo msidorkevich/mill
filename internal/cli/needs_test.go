@@ -96,7 +96,7 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "A", What: "approve for publishing",
 			Command: "mill review approve g1/a", Key: "a"},
 		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "review and merge PR #514 first", Command: "mill sync", Key: "m",
-			PRURL: needsPR, CI: needs.CINone, Round: 1},
+			PRURL: needsPR, CI: needs.CINone, Round: 1, Mergeable: true},
 	}
 	if !reflect.DeepEqual(doc.Items, want) {
 		t.Fatalf("items:\n got %+v\nwant %+v", doc.Items, want)
@@ -108,10 +108,44 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &raw); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"kind", "goal_id", "task_id", "title", "what", "command", "key", "pr_url", "ci", "round"} {
+	for _, k := range []string{"kind", "goal_id", "task_id", "title", "what", "command", "key", "pr_url", "ci", "round", "mergeable"} {
 		if _, ok := raw.Items[3][k]; !ok {
 			t.Errorf("merge item lacks key %q: %s", k, r.stdout)
 		}
+	}
+}
+
+func TestNeedsStackedPRListedAsWaiting(t *testing.T) {
+	t.Parallel()
+	root := needsRepo(t)
+	// g1/c fans in on g1/a (verified, no PR yet) and g1/b (PR #514), stacked on g1/b.
+	wavesTPublish(t, root, "g1/c", "review/g1/b", "https://github.com/o/r/pull/515")
+	r := run(t, root, nil, "needs")
+	if r.code != ExitOK {
+		t.Fatalf("needs: %+v", r)
+	}
+	if !strings.Contains(r.stdout, "g1/b — review and merge PR #514 first") {
+		t.Errorf("stdout lacks the mergeable PR #514:\n%s", r.stdout)
+	}
+	if !strings.Contains(r.stdout, "g1/c — waits for g1/a, #514  ->  mill sync") || strings.Contains(r.stdout, "review and merge PR #515") {
+		t.Errorf("stdout does not list PR #515 as waiting for #514:\n%s", r.stdout)
+	}
+	j := run(t, root, nil, "needs", "--json")
+	var doc needsDocument
+	if err := json.Unmarshal([]byte(j.stdout), &doc); err != nil || j.code != ExitOK {
+		t.Fatalf("needs --json: %v %+v", err, j)
+	}
+	found := false
+	for _, it := range doc.Items {
+		if it.TaskID == "g1/c" {
+			found = true
+			if it.Mergeable || !reflect.DeepEqual(it.WaitsFor, []string{"g1/a", "g1/b"}) {
+				t.Errorf("g1/c item = %+v, want not mergeable, waits_for [g1/a g1/b]", it)
+			}
+		}
+	}
+	if !found || !strings.Contains(j.stdout, `"waits_for": [`) {
+		t.Errorf("needs --json lacks the waiting g1/c item:\n%s", j.stdout)
 	}
 }
 
