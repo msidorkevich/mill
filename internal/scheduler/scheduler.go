@@ -357,6 +357,10 @@ type runState struct {
 	rebase map[string]bool
 	// stackedOn names, for a rebase task whose run stacked it on a sibling, that sibling.
 	stackedOn map[string]string
+	// deferred are tasks --retry-blocked put back to pending while a dependency of theirs was
+	// not finished, with the RestackBlockedFrom they had: they are re-prepared right before
+	// they start, once every dependency is verified again.
+	deferred map[string]string
 	// stuck are tasks that ran in this run and were still pending right after their run
 	// ended; none starts again. A task that left pending and was reopened later runs again.
 	stuck map[string]bool
@@ -407,7 +411,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
-		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, stackedOn: map[string]string{},
+		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel)}
 	if st.claimer.Owner == "" {
@@ -455,8 +459,30 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			if err != nil {
 				return RunResult{}, err
 			}
+			// Parents before children: a child whose dependency went back to pending too (or is
+			// otherwise not finished) is re-prepared only once that dependency is verified again,
+			// right before it starts (see poll).
+			order, deps, err := s.depOrder(bg, tasks)
+			if err != nil {
+				return RunResult{}, err
+			}
+			reset := map[string]bool{}
 			for _, id := range ids {
+				reset[id] = true
+			}
+			for _, id := range order {
+				if !reset[id] {
+					continue
+				}
 				s.logf("%s: back to pending (%s)", id, ReasonRetry)
+				ready, err := s.depsDone(bg, deps[id])
+				if err != nil {
+					return RunResult{}, err
+				}
+				if !ready {
+					st.deferred[id] = restackFrom[id]
+					continue
+				}
 				if err := s.reprepare(bg, st, id, restackFrom[id]); err != nil {
 					return RunResult{}, err
 				}
@@ -775,6 +801,25 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			delete(st.stackedOn, t.ID)
 			continue
 		}
+		if from, ok := st.deferred[t.ID]; ok {
+			// Retried while a dependency was not finished: re-prepare it now that every
+			// dependency is verified again, once, right before it starts.
+			delete(st.deferred, t.ID)
+			if err := s.reprepare(bg, st, t.ID, from); err != nil {
+				st.slots.untake()
+				return waiting, err
+			}
+			now, err := s.Store.GetTask(bg, t.ID)
+			if err != nil {
+				st.slots.untake()
+				return waiting, err
+			}
+			if now.Status != store.TaskPending {
+				st.slots.untake()
+				delete(st.rebase, t.ID)
+				continue
+			}
+		}
 		if st.rebase[t.ID] {
 			// Requeued for a reopened dependency: move it onto the dependency's new head first.
 			// The mark stays until the task starts, so a dependency reopened again is caught too.
@@ -1048,6 +1093,60 @@ func landedTip(ctx context.Context, o Options) (string, error) {
 		return "", fmt.Errorf("base branch %q: %w", ref, err)
 	}
 	return tip, nil
+}
+
+// depOrder returns the ids of tasks in dependency order, parents before children, ties by id,
+// and each task's dependencies. Dependencies outside tasks do not constrain the order; tasks
+// caught in a dependency cycle come last, by id.
+func (s *Scheduler) depOrder(bg context.Context, tasks []store.Task) ([]string, map[string][]string, error) {
+	deps := map[string][]string{}
+	in := map[string]bool{}
+	for _, t := range tasks {
+		in[t.ID] = true
+	}
+	indeg := map[string]int{}
+	children := map[string][]string{}
+	for _, t := range tasks {
+		d, err := s.Store.TaskDeps(bg, t.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		deps[t.ID] = d
+		indeg[t.ID] += 0
+		for _, p := range d {
+			if in[p] {
+				indeg[t.ID]++
+				children[p] = append(children[p], t.ID)
+			}
+		}
+	}
+	var ready, order []string
+	for id, n := range indeg {
+		if n == 0 {
+			ready = append(ready, id)
+		}
+	}
+	done := map[string]bool{}
+	for len(ready) > 0 {
+		slices.Sort(ready)
+		id := ready[0]
+		ready = ready[1:]
+		order = append(order, id)
+		done[id] = true
+		for _, c := range children[id] {
+			if indeg[c]--; indeg[c] == 0 {
+				ready = append(ready, c)
+			}
+		}
+	}
+	var rest []string
+	for id := range indeg {
+		if !done[id] {
+			rest = append(rest, id)
+		}
+	}
+	slices.Sort(rest)
+	return append(order, rest...), deps, nil
 }
 
 // depsDone reads each dependency's status from the store now and reports whether every one
