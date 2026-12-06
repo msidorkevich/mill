@@ -191,7 +191,7 @@ func TestApproveFanInTaskNeedsOtherDependenciesLanded(t *testing.T) {
 	before := remoteRefs(t, bare)
 	// c depends on a and b; its deepest parent is b (the last listed on a tie).
 	r := run(t, root, nil, "review", "approve", "g1/c")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "approved g1/c: queued; publishes when g1/a land; run `mill sync` after merging them") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "approved g1/c: queued; publishes when g1/a lands; run `mill sync` after merging it") {
 		t.Fatalf("approve with nothing landed: %+v", r)
 	}
 	if r := run(t, root, nil, "review", "approve", "g1/b"); r.code != ExitOK {
@@ -201,7 +201,7 @@ func TestApproveFanInTaskNeedsOtherDependenciesLanded(t *testing.T) {
 		t.Fatalf("approve a: %+v", r)
 	}
 	r = run(t, root, nil, "review", "approve", "g1/c")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "approved g1/c: queued; publishes when g1/a land; run `mill sync` after merging them") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "approved g1/c: queued; publishes when g1/a lands; run `mill sync` after merging it") {
 		t.Fatalf("approve with a published, not landed: %+v", r)
 	}
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g1/c"]; ok {
