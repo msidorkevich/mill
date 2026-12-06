@@ -2518,21 +2518,24 @@ passed in one attempt.
       in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
 - [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
-      into a parent branch that already landed). Keep publishing stacked PRs early, as drafts.
-      mill never changes the draft flag: draft → ready for review is the operator's step. The
-      merge order is enforced by a commit status that mill sets through the hooks on each PR's
-      head, `mill/merge-order`: pending ("waits for #N") while the PR targets a parent's review
-      branch, success once its parent landed and it targets the base branch. With that status
-      required in branch protection, GitHub refuses a wrong-order merge. It must work on
-      Bitbucket too: Bitbucket Cloud posts build statuses on every plan but enforces required
-      builds only on Premium ("they'll still be able to merge" otherwise). On every plan, a
-      branch permission on `review/**` that allows no one "merge access via pull requests"
-      (write access unchanged, so mill still pushes) makes a PR that targets a parent's review
-      branch unmergeable; mill retargets it to the base branch when the parent lands, and only
-      then can it be merged. To verify on the test repository: whether merge access can be set
-      to nobody, and whether admins bypass it. `mill doctor` should check that the forge's
-      guard is configured. Needs you lists only PRs whose order status is green. Update RV5 /
-      the M6 wording and the README (setup steps for both forges).
+      into a parent branch that already landed). It must work on GitHub and Bitbucket without
+      repository admin rights (the operator may not be able to change branch protection or
+      permissions):
+      - Stacked PRs are published as drafts; forges refuse to merge drafts. mill never changes
+        the draft flag: draft → ready for review is the operator's step.
+      - Each stacked PR says what must be merged first, and mill ticks it off when that landed:
+        on Bitbucket a PR task "Merge #N (<task>) first", created by the hook at publish and
+        resolved by the update hook when the parent lands (unresolved tasks show in the merge
+        dialog; Premium can enforce them); on GitHub a checklist item in the PR description
+        (`- [ ] Merge #N first`) that the hook ticks.
+      - mill also posts a `mill/merge-order` commit status (pending while the PR targets a
+        parent's review branch, success once it targets the base branch); with admin rights it
+        can be required (GitHub branch protection, Bitbucket Premium required builds), and on
+        Bitbucket a branch permission on `review/**` allowing no one to merge via pull request
+        blocks wrong-order merges on every plan. These are optional, documented for teams that
+        can set them.
+      Needs you lists only PRs whose merge-first items are all done. Update RV5 / the M6 wording
+      and the README.
 - [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
       `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
       "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
