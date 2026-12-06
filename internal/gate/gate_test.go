@@ -19,7 +19,7 @@ func opts(t *testing.T, cmds ...string) Options {
 		Cmds:    cmds,
 		LogDir:  t.TempDir(),
 		Env:     host.WorkerEnv(),
-		Timeout: 10 * time.Second,
+		Timeout: hostWaitDeadline,
 	}
 }
 

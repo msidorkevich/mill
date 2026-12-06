@@ -60,7 +60,7 @@ func gateTmux(t *testing.T, startFails bool) (tm *host.Tmux, log string) {
 // no background command still writes into the temporary directory being removed.
 func gateTmuxDrainWindows(t *testing.T, windows string) {
 	t.Cleanup(func() {
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(hostWaitDeadline)
 		for {
 			entries, err := os.ReadDir(windows)
 			if err != nil {
@@ -71,10 +71,10 @@ func gateTmuxDrainWindows(t *testing.T, windows string) {
 				return
 			}
 			if time.Now().After(deadline) {
-				t.Errorf("fake tmux windows still open after the test: %d", len(entries))
+				t.Errorf("timed out after %s waiting for fake tmux windows to close: %d still open", hostWaitDeadline, len(entries))
 				return
 			}
-			time.Sleep(time.Millisecond)
+			time.Sleep(hostWaitPoll)
 		}
 	})
 }
