@@ -242,7 +242,7 @@ func TestVerifierFailThenPass(t *testing.T) {
 
 func TestMaxAttemptsBlocks(t *testing.T) {
 	t.Parallel()
-	e := setup(t, `false`, runner.Script{
+	e := setup(t, loopVaryingGate, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"a": "1"}), impl(map[string]string{"a": "2"})},
 	}, func(c *config.Config) { c.MaxAttempts = 2 })
 	e.task(t, "stuck")
