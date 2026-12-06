@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // CmdResult is the outcome of one gate command.
@@ -87,6 +88,10 @@ type Options struct {
 	// SpareProcesses (spare_processes) match the command lines of leftover processes the gate
 	// leaves running: they are neither killed nor reported as leftovers. Empty means none.
 	SpareProcesses []*regexp.Regexp
+	// Probe, when set, is read just before each command starts: the 1-minute load and the
+	// swap used / RAM go in the first line of the command's log (see LoadLinePrefix). Tail
+	// leaves that line out.
+	Probe sysload.Probe
 	// reap replaces the reaping of leftovers, rules or not; nil means host.ReapMarkedExcept.
 	reap func(marker string, grace, poll time.Duration) ([]host.Leftover, error)
 }
@@ -100,6 +105,10 @@ const (
 	TailLines = 40
 	TailBytes = 4000
 )
+
+// LoadLinePrefix starts the line a gate with Options.Probe writes at the top of each
+// command's log.
+const LoadLinePrefix = "mill: at start: "
 
 // SkippedReason is the Error of a command skipped because a task check failed.
 const SkippedReason = "skipped: a task check failed"
@@ -254,7 +263,11 @@ func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr Cm
 	cctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	// Merge stderr into stdout so the log reads in order.
-	argv := []string{"/bin/sh", "-c", "exec 2>&1\n" + cmd}
+	script := "exec 2>&1\n"
+	if o.Probe != nil {
+		script += "printf '%s\\n' " + shQuote(loadLine(o.Probe)) + "\n"
+	}
+	argv := []string{"/bin/sh", "-c", script + cmd}
 	if o.Nice > 0 {
 		argv = append([]string{"nice", "-n", strconv.Itoa(o.Nice)}, argv...)
 	}
@@ -471,12 +484,39 @@ func exists(path string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// loadLine reads p and returns the log line recording the 1-minute load and the swap used
+// against the RAM; a reading that fails is named with its error.
+func loadLine(p sysload.Probe) string {
+	load := "load (1 min) unknown"
+	if l, err := p.Load1(); err != nil {
+		load += fmt.Sprintf(" (%v)", err)
+	} else {
+		load = fmt.Sprintf("load (1 min) %.2f on %d CPUs", l, p.CPUs())
+	}
+	mem := "swap used unknown"
+	if m, err := p.Memory(); err != nil {
+		mem += fmt.Sprintf(" (%v)", err)
+	} else {
+		mem = fmt.Sprintf("swap used %s / RAM %s (%s available)", sysload.FormatBytes(m.SwapUsed), sysload.FormatBytes(m.TotalRAM), sysload.FormatBytes(m.Available))
+	}
+	return LoadLinePrefix + load + ", " + mem
+}
+
+// shQuote quotes s for /bin/sh as one word.
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// tail returns the last lines of the log at path, without the load line at its top.
 func tail(path string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
 	s := string(b)
+	if strings.HasPrefix(s, LoadLinePrefix) {
+		_, s, _ = strings.Cut(s, "\n")
+	}
 	if len(s) > TailBytes {
 		s = s[len(s)-TailBytes:]
 	}

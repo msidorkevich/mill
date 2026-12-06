@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // LeftoverRecorder records the processes the commands of a gate left running, which the
@@ -38,6 +39,21 @@ type Slot struct {
 	OnWait func() // called once when every slot is held and Check starts to wait
 }
 
+// LoadWait asks Check to wait, once it holds its slot, until the machine's 1-minute load is
+// at most Max before it runs the commands.
+type LoadWait struct {
+	Probe sysload.Probe
+	Max   float64       // gate_max_load; 0 never probes
+	Wait  time.Duration // the longest wait; after it the gate starts anyway
+	Poll  time.Duration // how often the load is read while waiting; 0 means a second
+	Now   func() time.Time
+	// OnWait is called once, with the load, when the gate starts to wait.
+	OnWait func(load float64)
+	// Logf records a gate that started without the load dropping: the wait timed out or
+	// the load could not be read.
+	Logf func(format string, args ...any)
+}
+
 // Request describes one gate check. Every step but the run is optional and runs only when
 // its field is set.
 type Request struct {
@@ -46,6 +62,8 @@ type Request struct {
 
 	Reuse *Reuse // step 1: reuse a stored pass of the same tree and commands
 	Slot  *Slot  // step 2: run inside a gate slot
+	// Load waits, inside the slot and before OnAcquired, for the load to drop to its Max.
+	Load *LoadWait
 	// OnAcquired runs right after the slot is taken (or before the run when there is no
 	// slot); an error ends Check.
 	OnAcquired func() error
@@ -71,15 +89,15 @@ type Outcome struct {
 	Result  Result
 	Reused  bool      // the result is a stored pass; no command ran and no slot was taken
 	Started time.Time // when the run began; zero when the gate did not run
-	// Interrupted is set when ctx was done while waiting for a slot: no slot was taken and
-	// nothing ran. The returned error wraps ctx.Err().
+	// Interrupted is set when ctx was done while waiting for a slot or for the load to drop:
+	// nothing ran, and a slot taken was released. The returned error wraps ctx.Err().
 	Interrupted bool
 	// Triage is what triage found; nil when it did not run.
 	Triage *TriageOutcome
 }
 
 // Check runs a gate with its surrounding steps, in this order, each only when r asks for
-// it: reuse of a stored pass, a gate slot, OnAcquired, the run, leftovers, Record, the pass
+// it: reuse of a stored pass, a gate slot, the load wait, OnAcquired, the run, leftovers, Record, the pass
 // record, triage, Then. The slot, once taken, is released on every path; a release error is
 // joined to the returned error.
 func Check(ctx context.Context, r Request) (out Outcome, err error) {
@@ -122,6 +140,12 @@ func Check(ctx context.Context, r Request) (out Outcome, err error) {
 				err = errors.Join(err, fmt.Errorf("release the gate slot of %s: %w", s.Holder.TaskID, rerr))
 			}
 		}()
+	}
+	if r.Load != nil {
+		if err := waitLoad(ctx, r.Load); err != nil {
+			out.Interrupted = true
+			return out, err
+		}
 	}
 	if r.OnAcquired != nil {
 		if err := r.OnAcquired(); err != nil {
@@ -170,6 +194,59 @@ func Check(ctx context.Context, r Request) (out Outcome, err error) {
 		}
 	}
 	return out, nil
+}
+
+// waitLoad waits until the load of l.Probe is at most l.Max, l.Wait passes or ctx is done;
+// only the last returns an error, which wraps ctx.Err(). A load that cannot be read is
+// logged and ends the wait.
+func waitLoad(ctx context.Context, l *LoadWait) error {
+	if l.Max <= 0 {
+		return nil
+	}
+	now := l.Now
+	if now == nil {
+		now = time.Now
+	}
+	logf := l.Logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	load, err := l.Probe.Load1()
+	if err != nil {
+		logf("gate: could not read the load average, starting without waiting for it: %v", err)
+		return nil
+	}
+	if load <= l.Max {
+		return nil
+	}
+	if l.OnWait != nil {
+		l.OnWait(load)
+	}
+	poll := l.Poll
+	if poll <= 0 {
+		poll = time.Second
+	}
+	start := now()
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("interrupted while waiting for the load (%.2f) to drop to gate_max_load %g: %w", load, l.Max, ctx.Err())
+		case <-t.C:
+		}
+		if load, err = l.Probe.Load1(); err != nil {
+			logf("gate: could not read the load average after waiting %s, starting: %v", now().Sub(start).Round(time.Millisecond), err)
+			return nil
+		}
+		if load <= l.Max {
+			return nil
+		}
+		if waited := now().Sub(start); waited >= l.Wait {
+			logf("gate: load %.2f is still above gate_max_load %g after waiting %s; starting anyway", load, l.Max, waited.Round(time.Millisecond))
+			return nil
+		}
+	}
 }
 
 // reused returns the stored passing gate for the tree and fingerprint of u and the task
