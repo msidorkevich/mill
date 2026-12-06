@@ -2496,13 +2496,13 @@ passed in one attempt.
       `run-auto-publish` back, `docs-auto-publish` kept running on the old head and blocked as
       "fails on the starting point too".
 - [x] **114. "publishes when g62/x land".** The waiting reason uses "land" for one task.
-- [ ] **115. A failed gate runs the whole suite three times.** Gate triage reruns the whole
+- [x] **115. A failed gate runs the whole suite three times.** Gate triage reruns the whole
       failed command to tell flaky from real failures, then runs it again on the task's starting
       point (`internal/gate/triage.go`), so a failed `make check` costs three full suites (11–12
       minutes on the dev Mac). Rerun and base-check only the failing tests, e.g.
       `go test -run 'TestA|TestB' ./pkg/`, taken from the test report even when the gate command
       is `make check`: one suite plus seconds.
-- [ ] **116. Narrow task checks run after the full suite.** Run each task's own checks before
+- [x] **116. Narrow task checks run after the full suite.** Run each task's own checks before
       `check_cmd` and skip the full suite when they fail: they target exactly what the task
       changed and take seconds.
 - [x] **117. The dashboard tree hides what a task waits for.** Tasks are placed by the plan's
@@ -2510,7 +2510,7 @@ passed in one attempt.
       and the dashboard clips each line to the pane width, cutting off `+ waits for …`. Place a
       pending task under the unfinished dependency it waits on, use less width per line (the `○`
       mark already says pending), and wrap the waits-for list instead of clipping it.
-- [ ] **118. Host tests in `internal/gate` are flaky under load.** Three tmux, herdr and
+- [x] **118. Host tests in `internal/gate` are flaky under load.** Three tmux, herdr and
       spare-process tests failed in gates on 2026-12-05 (fixed 10s waits) and passed alone. Sync's
       gate after a restack blocks on the first failure, without the rerun the task gate does.
 - [x] **119. The legacy store stays after the first-use move.** After copying `.mill/mill.db`
@@ -2538,6 +2538,16 @@ passed in one attempt.
       merged that PR on GitHub; the hook got HTTP 422 for both. The next sync recovered (landed the
       parent, re-published the children into master). Check that a stacked PR's target branch
       still exists and is unmerged right before the hook runs, and target the base branch if not.
+- [ ] **126. A failed publish hook still counts as published.** On 2026-12-06 the operator
+      started `g65` from a dashboard whose shell predated `GITHUB_TOKEN` in `~/.zshenv`; the hook
+      refused four times ("set GITHUB_TOKEN and list it in hook_env"), the review branches were
+      pushed, and Needs you said "review and merge" for PRs that did not exist. `mill run` (and the
+      dashboard's run key) should check the `hook_env` variables before starting, and a failed
+      publish hook should show in Needs you as a failure with `mill hook run <task>` as the fix.
+- [ ] **127. `mill run` on a published goal refuses instead of watching.** "goal g65 is already
+      done: all its tasks are verified". With watch-after-run, running it again on a goal whose
+      tasks are all published could watch it until it lands; today that takes `mill keep <goal>
+      --watch`, which also keeps running after the goal landed.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
@@ -2618,3 +2628,24 @@ of the run, and flaky host tests (finding 118, on a swapping machine, finding 12
 retry attempt cost $0.12 for `narrow-checks-first`). Forwarding each PR as it appeared, instead
 of once at the end of the run, turned merging into eight rounds; the operator now gets a goal's PRs
 once its run ends, until findings 120 and 121 make merging as they appear safe.
+
+## Safe, hands-off merging: done (goal `g65` landed 2026-12-06, $10.47)
+
+Eleven tasks, nine on their first attempt; planning cost $1.52. Stacked PRs stay drafts (the
+operator marks them ready) and say what must be merged first: the hook input carries each PR's
+merge-first list, the GitHub hook writes a "Merge first" checklist into the description and ticks
+it when a parent lands, the Bitbucket hook creates a PR task per item and resolves it, and both set
+a `mill/merge-order` commit status (required only where someone with admin rights enables it).
+Needs you and the merge-order view list a PR as mergeable only when its items are done. Sync never
+publishes into a merged or deleted parent branch (125). `mill run` keeps watching a goal it
+published until it lands (`--no-watch` exits as before), so merges are noticed without `mill sync`
+(121). Also fixed: `--retry-blocked` retries parents first (123), "lands"/"land" wording (114), the
+dashboard tree places a pending task under its live blocker and wraps waits-for (117), and the
+legacy store moves to `.mill/backups/` after the first-use move (119). Findings 115, 116 and 118
+were fixed by g64.
+
+The run was started from the dashboard in a shell without `GITHUB_TOKEN`, so the first four PRs
+were not opened (finding 126); they were opened with `mill hook run` and the run continued from a
+shell with the token. Sync's restack gate reran a flaky failure instead of blocking (g64 at work).
+The last PR was merged while `mill keep g65 --watch` ran: mill landed the goal 18 seconds later,
+without a manual sync.
