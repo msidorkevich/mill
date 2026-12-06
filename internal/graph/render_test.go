@@ -189,6 +189,7 @@ func renderPhases() Graph {
 	for _, n := range []Node{
 		{ID: "impl", Label: "impl", Status: "running", Phase: "implement"},
 		{ID: "gate", Label: "gate", Status: "running", Phase: "gate"},
+		{ID: "loadwait", Label: "loadwait", Status: "running", Phase: "waiting for load"},
 		{ID: "verify-it", Label: "verify-it", Status: "running", Phase: "verify"},
 		{ID: "fix", Label: "fix", Status: "running", Phase: "fixing"},
 		{ID: "restack", Label: "restack", Status: "running", Phase: "restacking"},
@@ -222,7 +223,8 @@ func TestRenderTreeRunningPhaseShowsInStatusColumn(t *testing.T) {
 	t.Parallel()
 	lines := phaseLines(t, false)
 	for label, want := range map[string]string{
-		"impl": "running (implement)", "gate": "running (gate)", "verify-it": "running (verify)",
+		"impl": "running (implement)", "gate": "running (gate)",
+		"loadwait": "running (waiting for load)", "verify-it": "running (verify)",
 		"fix": "running (fixing)", "restack": "running (restacking)", "prep": "running (prepare)",
 	} {
 		if !strings.HasSuffix(lines[label], "  "+want) {
@@ -242,6 +244,7 @@ func TestRenderTreePhaseMarksDifferWithoutColour(t *testing.T) {
 	g := Graph{Nodes: []Node{
 		{ID: "i", Label: "i", Status: "running", Phase: "implement"},
 		{ID: "g", Label: "g", Status: "running", Phase: "gate"},
+		{ID: "l", Label: "l", Status: "running", Phase: "waiting for load"},
 		{ID: "v", Label: "v", Status: "running", Phase: "verify"},
 		{ID: "f", Label: "f", Status: "running", Phase: "fixing"},
 		{ID: "r", Label: "r", Status: "running", Phase: "restacking"},
@@ -264,7 +267,7 @@ func TestRenderTreePhaseColoursDiffer(t *testing.T) {
 	t.Parallel()
 	lines := phaseLines(t, true)
 	for label, want := range map[string]struct{ sgr, mark string }{
-		"impl": {"33", "●"}, "gate": {"36", "◐"}, "verify-it": {"35", "◑"}, "fix": {"33;1", "✎"},
+		"impl": {"33", "●"}, "gate": {"36", "◐"}, "loadwait": {"36", "◔"}, "verify-it": {"35", "◑"}, "fix": {"33;1", "✎"},
 		"restack": {"34", "↻"}, "prep": {"33", "●"}, "bare": {"33", "●"},
 	} {
 		sgr := "\x1b[" + want.sgr + "m"

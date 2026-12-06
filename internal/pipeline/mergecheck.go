@@ -84,6 +84,9 @@ func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch
 		Slot: p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
 			p.logf("%s a%d merge check waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
 		}),
+		Load: p.gateLoad(func(load, maxLoad float64) {
+			p.logf("%s a%d merge check waiting for load (1m load %.2f > gate_max_load %g)", t.ID, n, load, maxLoad)
+		}),
 		OnAcquired: func() error {
 			acquired = true
 			reopened, reason, workErr = p.mergeCheckInSlot(ctx, t, br.HeadSHA, n, sibs)
@@ -247,7 +250,7 @@ func (p *Pipeline) mergeAndCheck(ctx context.Context, t store.Task, wt *integrat
 			Env: p.env(nil), ExtraEnv: p.Cfg.GateEnv, SpareProcesses: p.Cfg.SpareProcessRegexps(), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
 			Label:     fmt.Sprintf("%s a%d merge check", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
-			TestReports: p.Cfg.TestReports,
+			TestReports: p.Cfg.TestReports, Probe: p.loadProbe(),
 		},
 		Now:       p.now,
 		Leftovers: mergeLeftovers{p: p, taskID: t.ID},

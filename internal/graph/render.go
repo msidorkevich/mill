@@ -26,6 +26,7 @@ var phaseStyles = map[string]struct{ mark, color string }{
 	"implementing":     {"●", "33"},
 	"gate":             {"◐", "36"},
 	"waiting for gate": {"◐", "36"},
+	"waiting for load": {"◔", "36"},
 	"verify":           {"◑", "35"},
 	"verifying":        {"◑", "35"},
 	"fixing":           {"✎", "33;1"},

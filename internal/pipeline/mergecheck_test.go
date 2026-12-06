@@ -117,6 +117,7 @@ func mergeCheckSetup(t *testing.T, mergeCheckCmd string, script runner.FakeScrip
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
 	cfg.Budget.Task = budget.Limits{}
+	cfg.GateMaxLoad = new(float64) // gate_max_load 0: the gates never wait on the real machine's load
 	out := &mergeCheckBuf{}
 	p := &pipeline.Pipeline{Store: s, Runner: runner.NewFake(script), Host: host.NewExec(), Cfg: cfg,
 		Paths: paths, Home: t.TempDir(), Out: out, GateSlotPoll: mergeCheckPoll}
