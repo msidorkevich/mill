@@ -2110,8 +2110,8 @@ directly or through others, is marked `↑` (the dependency path), and every tas
 it, directly or through others, is marked `↓` (its dependents). The footer explains the marks.
 
 **Layout.** From 120 columns the top row shows Goals (40% of the width) and Tasks (60%). The
-bottom row, a third of the height and at least 6 lines, shows the output panel on the left (60%)
-and Needs you on the right (40%). Narrower terminals stack Goals, Tasks, Needs you and then the
+bottom row, a third of the height and at least 6 lines, shows the output panel on the left (40%)
+and Needs you on the right (60%). Narrower terminals stack Goals, Tasks, Needs you and then the
 output panel: Goals and Needs you get a quarter of the height each, Tasks gets the rest.
 
 **Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between the panes.

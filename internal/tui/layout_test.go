@@ -44,8 +44,10 @@ func TestDashboardLayoutWideNeedsBesideOutput(t *testing.T) {
 	if g, ts := lytCol(lines[goals], "Goals"), lytCol(lines[goals], "Tasks"); ts <= g || ts < 160*35/100 || ts > 160*45/100 {
 		t.Errorf("Tasks starts at column %d, want about 40%% of the width", ts)
 	}
-	if n := lytCol(lines[needs], "Needs you"); n < 160*55/100 || n > 160*65/100 {
-		t.Errorf("Needs you starts at column %d, want about 60%% of the width", n)
+	// Output takes the first 40% of the bottom row, so Needs you starts near column 40% and
+	// spans the remaining 60%.
+	if n := lytCol(lines[needs], "Needs you"); n < 160*35/100 || n > 160*45/100 {
+		t.Errorf("Needs you starts at column %d, want about 40%% of the width (Needs you about 60%% wide)", n)
 	}
 	if bottom := len(lines) - 1 - out; bottom < 6 {
 		t.Errorf("bottom row is %d lines, want at least 6", bottom)
