@@ -471,6 +471,15 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
 					return out, err
 				}
+				var refused []string
+				for _, f := range refusable {
+					if _, owned := owners[f]; owned || p.Cfg.OwnsPolicy == "enforce" {
+						refused = append(refused, f)
+					}
+				}
+				if reason, err := p.loopFailed(ctx, t.ID, ownsSignature(n, refused)); err != nil || reason != "" {
+					return p.block(ctx, t.ID, store.PhaseImplement, reason, out, err)
+				}
 				continue
 			}
 		}
@@ -529,6 +538,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				findings = tr.findings
 				if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
 					return out, err
+				}
+				if reason, err := p.loopFailed(ctx, t.ID, gateSignature(ctx, br.Worktree, n, tr)); err != nil || reason != "" {
+					return p.block(ctx, t.ID, store.PhaseGate, reason, out, err)
 				}
 				continue
 			}

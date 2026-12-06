@@ -109,7 +109,7 @@ func TestEscalatesOneTierAfterFailedVerification(t *testing.T) {
 
 func TestEscalationStopsAtOpus(t *testing.T) {
 	t.Parallel()
-	e := setup(t, `false`, runner.Script{
+	e := setup(t, loopVaryingGate, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"a": "1"}), impl(map[string]string{"a": "2"}),
 			impl(map[string]string{"a": "3"}), impl(map[string]string{"a": "4"})},
 	}, func(c *config.Config) { c.MaxAttempts = 4 })
@@ -181,7 +181,7 @@ func TestRoleModelMissingMappingBlocksInImplement(t *testing.T) {
 
 func TestEscalatedAttemptsExhaustTaskBudgetAndBlock(t *testing.T) {
 	t.Parallel()
-	e := setup(t, "false", runner.Script{
+	e := setup(t, loopVaryingGate, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"a": "1"}, budget.Usage{CostUSD: 0.4}),
 			impl(map[string]string{"a": "2"}, budget.Usage{CostUSD: 0.4})},
 	}, func(c *config.Config) {
