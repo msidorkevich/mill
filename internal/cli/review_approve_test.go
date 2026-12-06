@@ -164,7 +164,7 @@ func TestApproveGoalPublishesParentsFirstAndQueuesBlockedChild(t *testing.T) {
 		t.Fatalf("approve --goal: %+v", r)
 	}
 	ia, ib := strings.Index(r.stdout, "Published g1/a "), strings.Index(r.stdout, "Published g1/b ")
-	ic := strings.Index(r.stdout, "approved g1/c: queued; publishes when g1/a land; run `mill sync` after merging them")
+	ic := strings.Index(r.stdout, "approved g1/c: queued; publishes when g1/a lands; run `mill sync` after merging it")
 	if ia < 0 || ib < 0 || ic < 0 || ic < ia || ic < ib {
 		t.Fatalf("output order wrong:\n%s", r.stdout)
 	}

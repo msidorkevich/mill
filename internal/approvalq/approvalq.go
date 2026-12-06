@@ -243,8 +243,12 @@ func WaitingReason(err error) string {
 	msg := re.Msg
 	switch {
 	case re.Parent == "" && strings.Contains(msg, "every other dependency must have landed"):
-		if deps := notLandedDeps(msg); deps != "" {
-			return fmt.Sprintf("publishes when %s land; run `mill sync` after merging them", deps)
+		switch deps := notLandedDeps(msg); len(deps) {
+		case 0:
+		case 1:
+			return fmt.Sprintf("publishes when %s lands; run `mill sync` after merging it", deps[0])
+		default:
+			return fmt.Sprintf("publishes when %s land; run `mill sync` after merging them", strings.Join(deps, ", "))
 		}
 		return "publishes when its other dependencies land; run `mill sync` after merging them"
 	case re.Parent == "":
@@ -268,11 +272,11 @@ func WaitingReason(err error) string {
 }
 
 // notLandedDeps reads the dependencies a fan-in refusal lists as not landed ("..., but g/b is
-// verified, g/c is published") and returns them joined, "" if there are none.
-func notLandedDeps(msg string) string {
+// verified, g/c is published") and returns them, nil if there are none.
+func notLandedDeps(msg string) []string {
 	i := strings.LastIndex(msg, ", but ")
 	if i < 0 {
-		return ""
+		return nil
 	}
 	var deps []string
 	for _, part := range strings.Split(msg[i+len(", but "):], ", ") {
@@ -280,7 +284,7 @@ func notLandedDeps(msg string) string {
 			deps = append(deps, id)
 		}
 	}
-	return strings.Join(deps, ", ")
+	return deps
 }
 
 // between returns the text of s between the first before and the next after, "" if absent.
