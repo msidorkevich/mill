@@ -845,6 +845,7 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 			OnFlaky: func(flaky []string, flakyTests map[string][]string) error {
 				return p.recordFlaky(ctx, t, n, flaky, flakyTests)
 			},
+			Narrow: p.Cfg.Rerun,
 		},
 	}
 	co, err := gate.Check(ctx, req)

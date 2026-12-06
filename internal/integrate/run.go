@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
@@ -108,48 +106,22 @@ func rerunFailing(ctx context.Context, req gate.Request, g gate.Result, rule *co
 	return r, nil
 }
 
-// narrowed returns cmd re-running only tests, through rule: when rule is set, cmd matches
-// its Match and not its Except, and every failure is a named test (no "pkg:" entry), it is
-// rule.Cmd with {tests} replaced by the shell-quoted ^(A|B)$ alternation of the top-level
-// test names and {args} by the match's args group. Otherwise it is cmd unchanged.
+// narrowed returns cmd re-running only tests (GoTestFailures keys), through rule (see
+// gate.NarrowCommand); cmd unchanged when rule cannot narrow it, as when a package failed
+// without a failing test ("pkg:" entry).
 func narrowed(rule *config.RerunRule, cmd string, tests []string) string {
-	if rule == nil || len(tests) == 0 {
-		return cmd
-	}
-	match := rule.MatchRegexp()
-	if match == nil {
-		return cmd
-	}
-	m := match.FindStringSubmatch(cmd)
-	args := match.SubexpIndex("args")
-	if m == nil || args < 0 {
-		return cmd
-	}
-	if rule.Except != "" {
-		except := rule.ExceptRegexp()
-		if except == nil || except.MatchString(cmd) {
-			return cmd
-		}
-	}
-	var top []string
+	var cases []gate.TestCase
 	for _, t := range tests {
-		if strings.HasPrefix(t, "pkg:") {
-			return cmd // a package failed without a failing test: nothing narrower to run
+		if pkg, isPkg := strings.CutPrefix(t, "pkg:"); isPkg {
+			cases = append(cases, gate.TestCase{Package: pkg})
+		} else {
+			cases = append(cases, gate.TestCase{Name: t})
 		}
-		name, _, _ := strings.Cut(t, "/")
-		top = append(top, regexp.QuoteMeta(name))
 	}
-	slices.Sort(top)
-	top = slices.Compact(top)
-	pattern := "^(" + strings.Join(top, "|") + ")$"
-	// A template that quotes the placeholder itself ('{tests}') gets the same single quoting.
-	q := shellQuote(pattern)
-	return strings.NewReplacer("'{tests}'", q, "{tests}", q, "{args}", m[args]).Replace(rule.Cmd)
-}
-
-// shellQuote quotes s as one /bin/sh word.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	if n, ok := gate.NarrowCommand(rule, cmd, cases); ok {
+		return n
+	}
+	return cmd
 }
 
 // CannotRun reports why a gate result is not a verdict on the code: no commands, or a command

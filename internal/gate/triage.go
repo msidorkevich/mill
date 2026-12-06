@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/msidorkevich/mill/internal/config"
 )
 
 // Triage asks Check to triage a failed gate: a flaky command passes on a re-run (Rerun); a
@@ -25,6 +27,10 @@ type Triage struct {
 	// then passed), with the flaky tests of the commands found flaky by their Go tests. An
 	// error ends Check.
 	OnFlaky func(flaky []string, flakyTests map[string][]string) error
+	// Narrow (rerun) says how to run only a failed command's failing tests: the re-runs and
+	// the run on the starting point run them alone when they are known (see NarrowCommand),
+	// and the whole command otherwise. Nil means whole commands.
+	Narrow *config.RerunRule
 }
 
 // TriageOutcome is what triage found. When ctx was done during triage the outcome is
@@ -84,9 +90,9 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 
 	if tr.Rerun {
 		ro := opts
-		ro.Cmds = triageCmdsAt(g, failed)
+		ro.Cmds = narrowCmds(tr.Narrow, g, failed, nil)
 		ro.LogDir = filepath.Join(opts.LogDir, "rerun")
-		rr := Run(ctx, ro)
+		rr := restoreCmds(Run(ctx, ro), triageCmdsAt(g, failed))
 		if err := triageLeftovers(ctx, leftovers, "triage rerun", rr); err != nil {
 			return out, err
 		}
@@ -96,6 +102,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 		var still []int
 		var disjoint []int                  // commands whose two runs failed on different Go tests
 		seen := map[int][]string{}          // failing tests of the earlier runs, per disjoint command
+		second := map[int]CmdResult{}       // the re-run, per disjoint command
 		flakyTests := map[string][]string{} // flaky tests, per command found flaky by its tests
 		out.Gate.Commands = append([]CmdResult(nil), g.Commands...)
 		for k, i := range failed {
@@ -108,6 +115,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 				if tests, ok := disjointGoTests(g.Commands[i], rr.Commands[k]); ok {
 					disjoint = append(disjoint, i)
 					seen[i] = tests
+					second[i] = rr.Commands[k]
 					continue
 				}
 			}
@@ -115,9 +123,9 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 		}
 		if len(disjoint) > 0 {
 			// Two runs failing on different tests say nothing yet: a third run decides.
-			ro.Cmds = triageCmdsAt(g, disjoint)
+			ro.Cmds = narrowCmds(tr.Narrow, g, disjoint, second)
 			ro.LogDir = filepath.Join(opts.LogDir, "rerun2")
-			r3 := Run(ctx, ro)
+			r3 := restoreCmds(Run(ctx, ro), triageCmdsAt(g, disjoint))
 			if err := triageLeftovers(ctx, leftovers, "triage rerun 2", r3); err != nil {
 				return out, err
 			}
@@ -187,7 +195,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 	if !tr.CheckBase {
 		return out, nil
 	}
-	base, err := triageRunOnBase(ctx, tr, opts, leftovers, triageCmdsAt(out.Gate, failed))
+	base, err := triageRunOnBase(ctx, tr, opts, leftovers, narrowCmds(tr.Narrow, out.Gate, failed, nil), triageCmdsAt(out.Gate, failed))
 	if ctx.Err() != nil {
 		return out, nil
 	}
@@ -237,9 +245,10 @@ func triageLeftovers(ctx context.Context, leftovers LeftoverRecorder, step strin
 
 // triageRunOnBase runs cmds in the temporary worktree at the starting point that
 // tr.BaseDir creates, with the gate's environment and timeout, logging under
-// <LogDir>/base. The worktree's cleanup always runs. An error means the commands could not
-// be run there, so their results say nothing.
-func triageRunOnBase(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRecorder, cmds []string) (res Result, err error) {
+// <LogDir>/base. orig holds the gate commands cmds stand for (narrowed or not); the result's
+// commands carry them. The worktree's cleanup always runs. An error means the commands could
+// not be run there, so their results say nothing.
+func triageRunOnBase(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRecorder, cmds, orig []string) (res Result, err error) {
 	dir, cleanup, err := tr.BaseDir(ctx)
 	if cleanup != nil {
 		defer cleanup()
@@ -251,7 +260,7 @@ func triageRunOnBase(ctx context.Context, tr *Triage, opts Options, leftovers Le
 	bo.Dir = dir
 	bo.Cmds = cmds
 	bo.LogDir = filepath.Join(opts.LogDir, "base")
-	res = Run(ctx, bo)
+	res = restoreCmds(Run(ctx, bo), orig)
 	if err := triageLeftovers(ctx, leftovers, "triage base", res); err != nil {
 		return res, triageLeftoverError{err}
 	}
@@ -320,6 +329,47 @@ func restrictHead(cmp GoTestComparison, real []string) GoTestComparison {
 		}
 	}
 	return out
+}
+
+// narrowCmds returns, for each index into g.Commands, the command that runs only its failing
+// tests (see NarrowCommand), or the whole command when they are not known or rule cannot
+// narrow it. The failing tests are those of g's run, plus those of more[i] when set; when
+// either cannot be read, the command runs whole.
+func narrowCmds(rule *config.RerunRule, g Result, idx []int, more map[int]CmdResult) []string {
+	out := make([]string, len(idx))
+	for k, i := range idx {
+		c := g.Commands[i]
+		out[k] = c.Cmd
+		if rule == nil {
+			continue
+		}
+		cases, ok := failedCases(c)
+		if !ok {
+			continue
+		}
+		if m, has := more[i]; has {
+			mc, ok := failedCases(m)
+			if !ok {
+				continue
+			}
+			cases = append(cases, mc...)
+		}
+		if cmd, ok := NarrowCommand(rule, c.Cmd, cases); ok {
+			out[k] = cmd
+		}
+	}
+	return out
+}
+
+// restoreCmds gives the commands of a run of narrowed commands the gate commands they stand
+// for, so results map back to the gate by command string too.
+func restoreCmds(r Result, orig []string) Result {
+	for k := range r.Commands {
+		if k < len(orig) {
+			r.Commands[k].Cmd = orig[k]
+		}
+	}
+	return r
 }
 
 func triageCmdsAt(g Result, idx []int) []string {
