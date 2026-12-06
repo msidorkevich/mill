@@ -227,6 +227,43 @@ func TestProfileFilesGoRerun(t *testing.T) {
 	}
 }
 
+func TestProfileFilesGradleRerun(t *testing.T) {
+	t.Parallel()
+	r := load(t, "gradle").Rerun
+	if r == nil || r.Cmd != "./gradlew {args} {tests}" || r.Test != "--tests '{test}'" || r.Module != ":{module}:test" {
+		t.Fatalf("rerun = %+v", r)
+	}
+	tests := []struct {
+		cmd      string
+		want     bool
+		wantArgs string
+	}{
+		{"./gradlew check", true, "check"},
+		{"./gradlew :app:test", true, ":app:test"},
+		{"./gradlew --offline :lib:check", true, "--offline :lib:check"},
+		{"gradle test", true, "test"},
+		{"tools/gradlew test", true, "test"},
+		{"./gradlew :app:test --tests 'a.B'", false, ""},
+		{"./gradlew :app:test --tests='a.B'", false, ""},
+		{"./gradlew build", false, ""},
+		{"./gradlew checkstyle", false, ""},
+		{"./gradlew test && echo", false, ""},
+		{"go test ./...", false, ""},
+	}
+	match := r.MatchRegexp()
+	for _, tt := range tests {
+		m := match.FindStringSubmatch(tt.cmd)
+		got := m != nil && (r.ExceptRegexp() == nil || !r.ExceptRegexp().MatchString(tt.cmd))
+		if got != tt.want {
+			t.Errorf("gradle rerun on %q = %v, want %v", tt.cmd, got, tt.want)
+			continue
+		}
+		if got && m[match.SubexpIndex("args")] != tt.wantArgs {
+			t.Errorf("gradle rerun args of %q = %q, want %q", tt.cmd, m[match.SubexpIndex("args")], tt.wantArgs)
+		}
+	}
+}
+
 func TestProfileFilesSkipPatterns(t *testing.T) {
 	t.Parallel()
 	goSkip := load(t, "go").SkipPatterns

@@ -190,6 +190,11 @@ type RerunRule struct {
 	Except string `toml:"except"`
 	// Cmd is the re-run command, a template with the placeholders {tests} and {args}.
 	Cmd string `toml:"cmd"`
+	// Test, when set, is a per-test template with the placeholder {test}, e.g. "--tests '{test}'".
+	// It lets a narrowed rerun be built for commands Match does not cover, such as make check.
+	Test string `toml:"test"`
+	// Module, when set, is a per-module template with the placeholder {module}, e.g. ":{module}:test".
+	Module string `toml:"module"`
 
 	match, except *regexp.Regexp // compiled at load
 }
@@ -573,6 +578,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # broad_checks = []       # commands that check the whole project, e.g. [{ pattern = "^make check", except = "-run" }]
 # covering_checks = []    # commands that cover the task's checks, e.g. [{ pattern = "^go test \\./\\.\\.\\." }]
 # rerun = { match = '^go test (?P<args>.*)', except = "-run", cmd = "go test -run '{tests}' {args}" }   # re-run only failed tests; match needs an args group
+#   optional: test = "--tests '{test}'" (per-test template, {test} required) and module = ":{module}:test" (per-module template, {module} required), so a narrowed rerun also works for commands match does not cover, e.g. make check
 # skip_patterns = []      # find skipped tests in changed files, e.g.
 #   [{ files = ["*_test.go"], pattern = '\bt\.Skip(f|Now)?\(', comments = ["//"], declarations = ['^func (?P<method>Test\w*)\('], not_methods = ["TestMain"], next_declaration = false }]
 # gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
@@ -808,6 +814,12 @@ func (c Config) validateToolchain(add func(format string, a ...any)) {
 		}
 		if strings.TrimSpace(r.Cmd) == "" {
 			add("rerun.cmd must not be empty when rerun is set; set a command using {tests} and {args}, or remove rerun")
+		}
+		if r.Test != "" && !strings.Contains(r.Test, "{test}") {
+			add("rerun.test: %q has no {test} placeholder; add it, e.g. \"--tests '{test}'\", or remove rerun.test", r.Test)
+		}
+		if r.Module != "" && !strings.Contains(r.Module, "{module}") {
+			add("rerun.module: %q has no {module} placeholder; add it, e.g. \":{module}:test\", or remove rerun.module", r.Module)
 		}
 	}
 	for i, s := range c.SkipPatterns {
