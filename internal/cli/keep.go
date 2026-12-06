@@ -182,6 +182,14 @@ func combinedVerdictLine(c keeper.CombinedResult) string {
 	return ""
 }
 
+// keepHookRetryLine is the line that reports a publish hook the pass ran again.
+func keepHookRetryLine(h keeper.HookRetry) string {
+	if h.OK {
+		return fmt.Sprintf("retried publish hook for %s: PR opened", h.TaskID)
+	}
+	return fmt.Sprintf("retried publish hook for %s: still failing: %s; run mill hook run %s", h.TaskID, h.Reason, h.TaskID)
+}
+
 func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 	fmt.Fprintln(w)
 	empty := true
@@ -231,6 +239,10 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 		section("Published from queue", queued)
 		section("Waiting", waiting)
 		section("Blocked", blockedL)
+		for _, h := range r.HookRetries {
+			empty = false
+			fmt.Fprintln(w, keepHookRetryLine(h))
+		}
 		if ci := append(append([]cistatus.Change{}, r.Sync.CI...), r.CI...); len(ci) > 0 {
 			empty = false
 			printCI(w, ci)

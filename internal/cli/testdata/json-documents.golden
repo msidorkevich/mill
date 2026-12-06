@@ -561,6 +561,12 @@ mill/keep@1 .keeper.ci[].task_id string
 mill/keep@1 .keeper.ci[].url string,omitempty
 mill/keep@1 .keeper.fixed array
 mill/keep@1 .keeper.fixed[] string
+mill/keep@1 .keeper.hook_retries array
+mill/keep@1 .keeper.hook_retries[] object
+mill/keep@1 .keeper.hook_retries[].ok bool
+mill/keep@1 .keeper.hook_retries[].pr_url string,omitempty
+mill/keep@1 .keeper.hook_retries[].reason string,omitempty
+mill/keep@1 .keeper.hook_retries[].task_id string
 mill/keep@1 .keeper.needs_approval array
 mill/keep@1 .keeper.needs_approval[] string
 mill/keep@1 .keeper.needs_republish array
