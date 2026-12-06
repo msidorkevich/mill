@@ -26,6 +26,9 @@ func runSync(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
+	if hookEnvPreflight(env, "sync", cfg) {
+		return ExitError
+	}
 	h, err := selectGateHost(env, paths, cfg)
 	if err != nil {
 		return fail(err)

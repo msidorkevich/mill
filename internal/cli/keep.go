@@ -88,6 +88,9 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 		return fail(err)
 	}
 	defer s.Close()
+	if hookEnvPreflight(env, "keep", cfg) {
+		return ExitError, false
+	}
 
 	if o.goal != "" {
 		if _, err := s.GetGoal(ctx, o.goal); err != nil {
