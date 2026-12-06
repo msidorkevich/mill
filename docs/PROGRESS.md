@@ -2495,7 +2495,7 @@ passed in one attempt.
 - [ ] **113. A reopened task's started dependents keep its old base.** When the merge check sent
       `run-auto-publish` back, `docs-auto-publish` kept running on the old head and blocked as
       "fails on the starting point too".
-- [ ] **114. "publishes when g62/x land".** The waiting reason uses "land" for one task.
+- [x] **114. "publishes when g62/x land".** The waiting reason uses "land" for one task.
 - [ ] **115. A failed gate runs the whole suite three times.** Gate triage reruns the whole
       failed command to tell flaky from real failures, then runs it again on the task's starting
       point (`internal/gate/triage.go`), so a failed `make check` costs three full suites (11–12
@@ -2505,7 +2505,7 @@ passed in one attempt.
 - [ ] **116. Narrow task checks run after the full suite.** Run each task's own checks before
       `check_cmd` and skip the full suite when they fail: they target exactly what the task
       changed and take seconds.
-- [ ] **117. The dashboard tree hides what a task waits for.** Tasks are placed by the plan's
+- [x] **117. The dashboard tree hides what a task waits for.** Tasks are placed by the plan's
       longest chain, so `mill-import` hung under a landed task while it waited for a running one,
       and the dashboard clips each line to the pane width, cutting off `+ waits for …`. Place a
       pending task under the unfinished dependency it waits on, use less width per line (the `○`
@@ -2513,7 +2513,7 @@ passed in one attempt.
 - [ ] **118. Host tests in `internal/gate` are flaky under load.** Three tmux, herdr and
       spare-process tests failed in gates on 2026-12-05 (fixed 10s waits) and passed alone. Sync's
       gate after a restack blocks on the first failure, without the rerun the task gate does.
-- [ ] **119. The legacy store stays after the first-use move.** After copying `.mill/mill.db`
+- [x] **119. The legacy store stays after the first-use move.** After copying `.mill/mill.db`
       into the shared store, mill leaves the file and then prints on every command that it "is not
       in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
 - [ ] **122. Agents' own test runs overload the machine and time gates out.** `max_parallel_gates`
@@ -2523,7 +2523,7 @@ passed in one attempt.
       flaky rerun passed, and the gate took 15m30s instead of about 3 minutes. Bound agent test
       runs too (count them against the gate slots, or give agents a narrower test command), or
       let a gate wait for the load to drop before it starts.
-- [ ] **123. `--retry-blocked` re-blocks a child together with its parent.** It put both
+- [x] **123. `--retry-blocked` re-blocks a child together with its parent.** It put both
       `g64/narrow-checks-first` and its blocked child back to pending, then blocked the child at
       once ("rebasing onto its current base failed: dependency … is pending"). Retry parents first
       and leave a child pending until its parent is verified again.
@@ -2533,12 +2533,12 @@ passed in one attempt.
       the profile bound test parallelism (`-p`), and say in `mill doctor` when the machine is
       swapping. Separately, a `mill tui` left open for four hours used about 28% CPU while idle:
       it should not poll faster than it needs to.
-- [ ] **125. Sync publishes into a parent branch the operator just merged.** A sync restacked two
+- [x] **125. Sync publishes into a parent branch the operator just merged.** A sync restacked two
       children onto `review/g64/stack-on-sibling` and opened their PRs into it while the operator
       merged that PR on GitHub; the hook got HTTP 422 for both. The next sync recovered (landed the
       parent, re-published the children into master). Check that a stacked PR's target branch
       still exists and is unmerged right before the hook runs, and target the base branch if not.
-- [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
+- [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
       repository admin rights (the operator may not be able to change branch protection or
@@ -2558,7 +2558,7 @@ passed in one attempt.
         can set them.
       Needs you lists only PRs whose merge-first items are all done. Update RV5 / the M6 wording
       and the README.
-- [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
+- [x] **121. mill notices merges by itself (operator request).** Merge detection runs only on
       `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
       "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
       `keep --watch`, or the dashboard keeps it running), and land, restack and publish the next

@@ -300,8 +300,14 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   - the gate is green at the current head;
   - the verifier passed;
   - there's no conflict with the base;
-  - for a stacked task, the parent is already published;
+  - for a stacked task, the parent is already published. Right before the hook runs, the parent's
+    review branch must still exist and be unmerged on the remote: if the parent landed, the task
+    is restacked onto the base branch and published from there; if its review was merged without
+    landing, the task is blocked, and `mill sync` says what to do (finding 125);
   - for a fan-in task, all parents other than the base parent have landed.
+
+  A stacked PR is created as a draft and mill never changes its draft flag. Marking it ready for
+  review is the operator's step, taken once its merge-first items are done (HK4).
 - **RV6.** A generated description for each task branch: task, goal, position in the stack,
   acceptance checklist, gate result with sha, verifier summary, cost. It's used in the commit
   body and passed to hooks.
@@ -344,6 +350,8 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   - the review branch, its base branch (the parent's review branch for a stacked task, otherwise
     `main`), the previous base on `update`, head sha, remote name and URL;
   - the parent task and its review branch, and the task's position in its stack;
+  - `merge_first`: the task's published or landed dependencies, in plan order, each with its task
+    id, review branch, PR URL and number, and whether it has landed (the merge-first items, HK4);
   - the verifier report, the gate result with its sha, cost, and the skipped tests the task
     added.
 - **HK3.** A missing hook is skipped. A failing hook is reported but never changes task state.
@@ -367,6 +375,18 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   - All PRs of a stack exist before any of them can be merged: mill publishes a stack's tasks in
     one pass (HK1). A fan-in task publishes only after its other dependencies land, so its base
     is the one parent left or `main`.
+  - Merge-first items: a PR whose task has unlanded dependencies (`merge_first`, HK2) says what
+    must merge first. On GitHub the body has a "Merge first" checklist, `- [ ] Merge #N (<task>)
+    first`, which an update ticks once that dependency landed. On Bitbucket each such dependency is
+    a PR task, `Merge #N (<task>) first`, created on publish and resolved on update once it landed.
+    Both forges get a `mill/merge-order` commit status on the head: pending ("waits for #N") while
+    the PR targets a dependency's review branch, success once it targets the base branch.
+  - Drafts: a stacked PR is created as a draft, and the hook never changes the draft flag after
+    that. Marking it ready for review is the operator's step; mill does not do it.
+  - Watching after run: when `mill run` finishes a goal with every task published or queued, it
+    keeps keeper passes running every `watch_interval` until the goal lands (`watch_after_run`;
+    `--no-watch` exits instead). So a merge is noticed and the queued PRs publish without another
+    command (RV7, KP2).
   - The README recommends the forge setting that deletes a branch when its PR merges (GitHub:
     "Automatically delete head branches"; Bitbucket: "Delete source branch after merging"), so
     the forge retargets open child PRs to `main`, and warns that a PR cannot be opened against
