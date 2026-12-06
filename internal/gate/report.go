@@ -24,6 +24,8 @@ type TestCase struct {
 	Package string `json:"package,omitempty"`
 	Name    string `json:"name"`
 	Output  string `json:"output,omitempty"`
+	// File is the report file the test was read from, as TestReport.Files names it.
+	File string `json:"-"`
 }
 
 // TestReport is the structured result of the test reports in a directory.
@@ -107,6 +109,12 @@ func readReportFiles(files []reportFile) (rep *TestReport, notes []string) {
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("report %s: %v; ignored", f.Name, err))
 			continue
+		}
+		for i := range failed {
+			failed[i].File = f.Name
+		}
+		for i := range skipped {
+			skipped[i].File = f.Name
 		}
 		r.Failed = append(r.Failed, failed...)
 		r.Skipped = append(r.Skipped, skipped...)
