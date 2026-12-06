@@ -306,7 +306,7 @@ func joinCols(cols [][]string, widths []int, height int) []string {
 }
 
 // layoutWide draws panes (Goals, Tasks, Needs you) and the output panel into width x height:
-// Goals | Tasks (40/60) on top, the output panel and Needs you (60/40) below. The bottom
+// Goals | Tasks (40/60) on top, the output panel and Needs you (40/60) below. The bottom
 // row gets a third of the height, at least 6 lines.
 func layoutWide(panes []pane, output func(w, h int) string, focus, width, height int) string {
 	sep := lipgloss.Width(paneSep)
@@ -315,7 +315,7 @@ func layoutWide(panes []pane, output func(w, h int) string, focus, width, height
 	inner := width - sep
 	gw := inner * 40 / 100
 	top := joinCols([][]string{paneBlock(panes, focus, 0, gw, topH), paneBlock(panes, focus, 1, inner-gw, topH)}, []int{gw, inner - gw}, topH)
-	ow := inner * 60 / 100
+	ow := inner * 40 / 100
 	outBlock := func(w, h int) []string {
 		lines := []string{truncate(dim.Render("── output "+strings.Repeat("─", max(0, w-10))), w)}
 		if h > 1 {
