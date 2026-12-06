@@ -8,6 +8,13 @@ mill/hook@1 .gate.passed bool
 mill/hook@1 .gate.sha string
 mill/hook@1 .goal_id string
 mill/hook@1 .head_sha string
+mill/hook@1 .merge_first array
+mill/hook@1 .merge_first[] object
+mill/hook@1 .merge_first[].landed bool
+mill/hook@1 .merge_first[].pr_number number
+mill/hook@1 .merge_first[].pr_url string
+mill/hook@1 .merge_first[].review_branch string
+mill/hook@1 .merge_first[].task_id string
 mill/hook@1 .parent_review_branch string,omitempty
 mill/hook@1 .parent_task_id string,omitempty
 mill/hook@1 .previous_base string,omitempty
