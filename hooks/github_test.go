@@ -40,6 +40,7 @@ type ghServer struct {
 
 	mu       sync.Mutex
 	open     map[string]int // review branch -> open PR number
+	bodies   map[int]string // PR number -> body
 	noRepo   bool           // GET /repos/{o}/{r} answers 404
 	requests []ghRequest
 
@@ -51,7 +52,7 @@ type ghServer struct {
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
 	t.Helper()
-	s := &ghServer{t: t, owner: owner, repo: repo, open: map[string]int{}}
+	s := &ghServer{t: t, owner: owner, repo: repo, open: map[string]int{}, bodies: map[int]string{}}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
 	return s
@@ -135,6 +136,9 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		n := 100 + len(s.open)
 		s.open[head] = n
+		if body, ok := req.Body["body"].(string); ok {
+			s.bodies[n] = body
+		}
 		reply(http.StatusCreated, map[string]any{"number": n, "html_url": html(n)})
 	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, pullsPath+"/"):
 		var n int
@@ -142,7 +146,19 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 			reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
 			return
 		}
+		if body, ok := req.Body["body"].(string); ok {
+			s.bodies[n] = body
+		}
 		reply(http.StatusOK, map[string]any{"number": n, "html_url": html(n)})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, pullsPath+"/"):
+		var n int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(r.URL.Path, pullsPath+"/"), "%d", &n); err != nil {
+			reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		reply(http.StatusOK, map[string]any{"number": n, "html_url": html(n), "body": s.bodies[n], "draft": true})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/statuses/"):
+		reply(http.StatusCreated, map[string]any{"state": req.Body["state"], "context": req.Body["context"]})
 	default:
 		reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
 	}
@@ -886,4 +902,170 @@ func TestGitHubStatusForCIProbeSkipsPRLookup(t *testing.T) {
 	if strings.Join(paths, " ") != strings.Join(want, " ") {
 		t.Fatalf("requests = %v, want %v", paths, want)
 	}
+}
+
+// ghExpectNoDraftChange fails when a PATCH of a pull request carries the draft flag.
+func ghExpectNoDraftChange(t *testing.T, s *ghServer) {
+	t.Helper()
+	for _, p := range s.ghOnly(http.MethodPatch) {
+		if _, ok := p.Body["draft"]; ok {
+			t.Errorf("PATCH %s sets draft: %v; the hook must never change the draft flag", p.Path, p.Body)
+		}
+	}
+}
+
+// ghStatusPosts returns the commit statuses the hook posted.
+func ghStatusPosts(s *ghServer) []ghRequest {
+	var out []ghRequest
+	for _, r := range s.ghOnly(http.MethodPost) {
+		if strings.HasPrefix(r.Path, "/repos/acme/widgets/statuses/") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestGitHubMergeFirstChecklistOnPublish(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.open["mill/g1/parent"] = 41 })
+	in := ghInput(t, map[string]any{
+		"review_branch":        "mill/g1/child",
+		"base_branch":          "mill/g1/parent",
+		"parent_task_id":       "g1/parent",
+		"parent_review_branch": "mill/g1/parent",
+		"merge_first": []map[string]any{
+			{"task_id": "g1/base", "review_branch": "mill/g1/base", "pr_url": "https://github.example/acme/widgets/pull/40", "pr_number": 40, "landed": true},
+			{"task_id": "g1/parent", "review_branch": "mill/g1/parent", "pr_url": "https://github.example/acme/widgets/pull/41", "pr_number": 41, "landed": false},
+			{"task_id": "g1/other", "review_branch": "mill/g1/other", "pr_url": "", "pr_number": 0, "landed": false},
+		},
+	})
+	ghExpectSuccess(t, ghRunHook(t, t.TempDir(), in, ghEnv(s)...), "https://github.example/acme/widgets/pull/101")
+	var creates []ghRequest
+	for _, p := range s.ghOnly(http.MethodPost) {
+		if p.Path == "/repos/acme/widgets/pulls" {
+			creates = append(creates, p)
+		}
+	}
+	if len(creates) != 1 {
+		t.Fatalf("PR creates = %+v, want one", creates)
+	}
+	want := "Stacked on #41: merge that first\n\nImplements the feature.\n\n## Merge first\n\n" +
+		"- [x] Merge #40 (g1/base) first\n" +
+		"- [ ] Merge #41 (g1/parent) first\n" +
+		"- [ ] Merge mill/g1/other (g1/other) first"
+	if b := creates[0].Body; b["body"] != want || b["draft"] != true {
+		t.Fatalf("create body = %q (draft %v), want body\n%q\nand a draft", b["body"], b["draft"], want)
+	}
+	ghExpectNoDraftChange(t, s)
+}
+
+func TestGitHubMergeFirstTicksLandedParentOnUpdate(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	old := "Edited by the operator.\r\n\r\n## Merge first\r\n\r\n" +
+		"- [ ] Merge #41 (g1/parent) first\r\n" +
+		"- [ ] Merge #42 (g1/sibling) first\r\n" +
+		"- [x] Merge #43 (g1/done) first\r\n" +
+		"Trailing note: - [ ] Merge #41 (g1/parent) first"
+	s.ghLocked(func() {
+		s.open["mill/g1/child"] = 12
+		s.bodies[12] = old
+	})
+	in := ghInput(t, map[string]any{
+		"event":         "update",
+		"review_branch": "mill/g1/child",
+		"base_branch":   "main",
+		"previous_base": "mill/g1/parent",
+		"merge_first": []map[string]any{
+			{"task_id": "g1/parent", "review_branch": "mill/g1/parent", "pr_url": "", "pr_number": 41, "landed": true},
+			{"task_id": "g1/sibling", "review_branch": "mill/g1/sibling", "pr_url": "", "pr_number": 42, "landed": false},
+			// Reported unlanded, but the line is ticked already: the hook never unticks it.
+			{"task_id": "g1/done", "review_branch": "mill/g1/done", "pr_url": "", "pr_number": 43, "landed": false},
+		},
+	})
+	ghExpectSuccess(t, ghRunHook(t, t.TempDir(), in, ghEnv(s)...), "https://github.example/acme/widgets/pull/12")
+
+	gotRead := false
+	for _, g := range s.ghOnly(http.MethodGet) {
+		gotRead = gotRead || g.Path == "/repos/acme/widgets/pulls/12"
+	}
+	if !gotRead {
+		t.Errorf("the hook did not read the PR body with GET /repos/acme/widgets/pulls/12")
+	}
+	patches := s.ghOnly(http.MethodPatch)
+	if len(patches) != 1 || patches[0].Path != "/repos/acme/widgets/pulls/12" {
+		t.Fatalf("PATCHes = %+v, want one to /repos/acme/widgets/pulls/12", patches)
+	}
+	want := "Edited by the operator.\r\n\r\n## Merge first\r\n\r\n" +
+		"- [x] Merge #41 (g1/parent) first\r\n" +
+		"- [ ] Merge #42 (g1/sibling) first\r\n" +
+		"- [x] Merge #43 (g1/done) first\r\n" +
+		"Trailing note: - [ ] Merge #41 (g1/parent) first"
+	if b := patches[0].Body; b["body"] != want || b["base"] != "main" {
+		t.Fatalf("PATCH body = %q (base %v), want\n%q\nand base main", b["body"], b["base"], want)
+	}
+	ghExpectNoDraftChange(t, s)
+
+	// A second update finds nothing left to tick and leaves the body alone.
+	ghExpectSuccess(t, ghRunHook(t, t.TempDir(), in, ghEnv(s)...), "https://github.example/acme/widgets/pull/12")
+	patches = s.ghOnly(http.MethodPatch)
+	if len(patches) != 2 {
+		t.Fatalf("PATCHes = %+v, want a second one for base and title", patches)
+	}
+	if b, ok := patches[1].Body["body"]; ok {
+		t.Fatalf("second PATCH sends body %q, want no body when nothing changed", b)
+	}
+	if got := s.bodies[12]; got != want {
+		t.Fatalf("PR body = %q, want %q", got, want)
+	}
+	ghExpectNoDraftChange(t, s)
+}
+
+func TestGitHubMergeOrderStatusPendingThenSuccess(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.open["mill/g1/parent"] = 41
+		s.open["mill/g1/sibling"] = 42
+	})
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	items := func(parentLanded bool) []map[string]any {
+		return []map[string]any{
+			{"task_id": "g1/parent", "review_branch": "mill/g1/parent", "pr_url": "", "pr_number": 41, "landed": parentLanded},
+			{"task_id": "g1/sibling", "review_branch": "mill/g1/sibling", "pr_url": "", "pr_number": 42, "landed": false},
+		}
+	}
+	stacked := ghInput(t, map[string]any{
+		"review_branch":        "mill/g1/child",
+		"base_branch":          "mill/g1/parent",
+		"parent_task_id":       "g1/parent",
+		"parent_review_branch": "mill/g1/parent",
+		"merge_first":          items(false),
+	})
+	ghExpectSuccess(t, ghRunHook(t, t.TempDir(), stacked, ghEnv(s)...), "https://github.example/acme/widgets/pull/102")
+	posts := ghStatusPosts(s)
+	if len(posts) != 1 || posts[0].Path != "/repos/acme/widgets/statuses/"+sha {
+		t.Fatalf("status POSTs = %+v, want one to /repos/acme/widgets/statuses/%s", posts, sha)
+	}
+	if b := posts[0].Body; b["context"] != "mill/merge-order" || b["state"] != "pending" || b["description"] != "waits for #41, #42" {
+		t.Fatalf("stacked status = %v, want mill/merge-order pending \"waits for #41, #42\"", b)
+	}
+
+	retargeted := ghInput(t, map[string]any{
+		"event":         "update",
+		"review_branch": "mill/g1/child",
+		"base_branch":   "main",
+		"previous_base": "mill/g1/parent",
+		"merge_first":   items(true),
+	})
+	ghExpectSuccess(t, ghRunHook(t, t.TempDir(), retargeted, ghEnv(s)...), "https://github.example/acme/widgets/pull/102")
+	posts = ghStatusPosts(s)
+	if len(posts) != 2 {
+		t.Fatalf("status POSTs = %+v, want a second one after the update", posts)
+	}
+	if b := posts[1].Body; b["context"] != "mill/merge-order" || b["state"] != "success" {
+		t.Fatalf("retargeted status = %v, want mill/merge-order success", b)
+	}
+	ghExpectNoDraftChange(t, s)
 }
