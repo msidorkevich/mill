@@ -182,3 +182,51 @@ func TestRunWatchStopsOnCancelAndReleasesLock(t *testing.T) {
 		t.Fatal("the run lock is still held after the watch stopped")
 	}
 }
+
+func TestWatchPublishedGoalRunWatchesUntilLanded(t *testing.T) {
+	t.Parallel()
+	root, bare := rwRepo(t, "")
+	if r := rwRun(t, context.Background(), root, nil, "run", "g2", "--no-watch"); r.code != ExitOK {
+		t.Fatalf("first run: %+v", r)
+	}
+	waits := 0
+	wait := func(ctx context.Context, d time.Duration) bool {
+		waits++
+		if waits == 1 {
+			mergeReview(t, forge(t, bare), "g2/a")
+		}
+		if waits > 50 {
+			t.Error("the run kept watching after the review branch was merged")
+			return false
+		}
+		return rwSleep(ctx)
+	}
+	r := rwRun(t, context.Background(), root, wait, "run", "g2")
+	if r.code != ExitOK {
+		t.Fatalf("run of published goal: %+v", r)
+	}
+	for _, s := range []string{"Goal g2 is published; watching it until it lands.", "Landed: g2"} {
+		if !strings.Contains(r.stdout, s) {
+			t.Errorf("output lacks %q:\n%s", s, r.stdout)
+		}
+	}
+	if waits < 1 {
+		t.Errorf("keep waits = %d, want at least 1", waits)
+	}
+}
+
+func TestWatchPublishedGoalNoWatchKeepsAlreadyDoneRefusal(t *testing.T) {
+	t.Parallel()
+	root, _ := rwRepo(t, "")
+	if r := rwRun(t, context.Background(), root, nil, "run", "g2", "--no-watch"); r.code != ExitOK {
+		t.Fatalf("first run: %+v", r)
+	}
+	wait := func(ctx context.Context, d time.Duration) bool {
+		t.Error("mill run waited to watch the goal")
+		return false
+	}
+	r := rwRun(t, context.Background(), root, wait, "run", "g2", "--no-watch")
+	if r.code != ExitError || !strings.Contains(r.stderr, "already done") {
+		t.Errorf("run --no-watch of published goal: %+v", r)
+	}
+}

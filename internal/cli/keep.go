@@ -69,10 +69,38 @@ func runKeep(ctx context.Context, env Env, args []string) int {
 			}
 			return ExitOK
 		}
+		if goal != "" {
+			landed, err := watchPublishedLanded(ctx, env, goal)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ExitOK
+				}
+				fmt.Fprintf(env.Stderr, "mill keep: read goal %s: %v; run `mill keep %s --watch` again\n", goal, err, goal)
+				return ExitError
+			}
+			if landed {
+				fmt.Fprintf(env.Stdout, "Landed: %s\n", goal)
+				return ExitOK
+			}
+		}
 		if !env.keepWait(ctx, *interval) || ctx.Err() != nil {
 			return ExitOK
 		}
 	}
+}
+
+// watchPublishedLanded reports whether goal has landed, reading it after a keeper pass.
+func watchPublishedLanded(ctx context.Context, env Env, goal string) (bool, error) {
+	_, _, s, err := openProject(ctx, env)
+	if err != nil {
+		return false, err
+	}
+	defer s.Close()
+	g, err := s.GetGoal(ctx, goal)
+	if err != nil {
+		return false, err
+	}
+	return g.Status == store.GoalLanded, nil
 }
 
 // keepOnce runs one pass and prints its result; busy reports whether it left tasks alone
