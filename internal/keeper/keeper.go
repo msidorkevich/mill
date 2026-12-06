@@ -129,6 +129,8 @@ type Result struct {
 	Busy []syncer.Busy `json:"busy"`
 	// CI lists the CI status changes the status hook reported at the end of the pass.
 	CI []cistatus.Change `json:"ci"`
+	// HookRetries lists the failed publish hooks the pass ran again, once each.
+	HookRetries []HookRetry `json:"hook_retries"`
 }
 
 type keeper struct {
@@ -299,7 +301,8 @@ func (k *keeper) clearStaleIndexLock(ctx context.Context, id, wt string) error {
 func Pass(ctx context.Context, o Options) (Result, error) {
 	res := Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
 		Blocked: []Blocked{}, Republished: []syncer.Republished{}, NeedsRepublish: []syncer.NeedsRepublish{}, Skipped: []Skipped{},
-		Queue: Queue{Published: []QueuePublished{}, Waiting: []QueueWaiting{}}, Busy: []syncer.Busy{}, CI: []cistatus.Change{}}
+		Queue: Queue{Published: []QueuePublished{}, Waiting: []QueueWaiting{}}, Busy: []syncer.Busy{}, CI: []cistatus.Change{},
+		HookRetries: []HookRetry{}}
 	if o.Claimer.Owner == "" {
 		o.Claimer = store.NewClaimer("keep")
 	}
@@ -360,6 +363,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	}
 	// Approved tasks publish last, once their parents are synced, restacked and fixed.
 	if err := k.queue(ctx); err != nil {
+		return res, err
+	}
+	// A publish hook that failed and opened no PR runs again once per pass.
+	if err := k.hookRetryFailed(ctx); err != nil {
 		return res, err
 	}
 	// Last, so that restacked and re-published tasks are queried at their new head.
