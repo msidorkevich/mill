@@ -342,6 +342,7 @@ means off.
 | `doctor_cmds` | commands | `mill doctor` runs each and shows the output; a failing command fails the check |
 | `ignored_paths` | paths such as `build/` | `mill doctor` warns when git does not ignore them |
 | `spare_processes` | regexps of process command lines | the leftover-process reaper after a gate command: a matching process (such as a build daemon) is neither killed nor reported |
+| `agent_env` | `NAME=VALUE` entries, e.g. `["GOFLAGS=-p=2"]` | set for the implementer, verifier and fixer processes (not for gates; use `gate_env` for those). Empty means none |
 
 `build_outputs` (not part of a profile, not written by `mill init`) lists git-ignored build output
 paths that the owns check, gate reuse and the dirty and unchanged-worktree checks ignore.
@@ -352,7 +353,8 @@ a plain list of top-level config keys:
 - `go` sets `narrow_check` (`go test -run 'TestName' ./pkg/`), `verify_hint`, `broad_checks` and
   `covering_checks` (a whole `go test`, `go test ./...` or `make check`), `rerun` (re-run a
   `go test` command with `-run` over the failed tests) and `skip_patterns` (`t.Skip`, `t.Skipf`,
-  `t.SkipNow` in `*_test.go`).
+  `t.SkipNow` in `*_test.go`), and `agent_env` (`GOFLAGS=-p=2`, which caps how many packages
+  `go` builds and tests at once in each agent process).
 - `gradle` sets `check_cmd = "./gradlew check"`, `test_reports =
   ["**/build/test-results/**/TEST-*.xml"]`, `narrow_check` (`./gradlew :<module>:test --tests
   '<pkg.Class>'`), `verify_hint`, `broad_checks` and `covering_checks` (a `test` or `check` task
@@ -362,7 +364,8 @@ a plain list of top-level config keys:
   `Assume.assume*` in Java and Kotlin under `src/test/`), `gate_env`
   (`GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000`), `spare_processes` (the Gradle daemon),
   `env_allow` (`JAVA_HOME`, `GRADLE_USER_HOME`), `doctor_cmds` (`./gradlew --version`) and
-  `ignored_paths` (`build/`, `.gradle/`).
+  `ignored_paths` (`build/`, `.gradle/`). It also sets `agent_env` (`GRADLE_OPTS=-Dorg.gradle.workers.max=2`,
+  which caps Gradle's worker processes in each agent process).
 
 **What `mill init` does.** For a new `.mill/config.toml`, `mill init` chooses a profile: `go` when
 the repository has a `go.mod`, else `gradle` when it has a `gradlew` wrapper and
@@ -372,6 +375,17 @@ keys)`, and prints a `profile` line naming the profile and what it was detected 
 was chosen and no toolchain keys were written). A key that the default config also sets is set once,
 by the profile. `mill init` never rewrites an existing config: it keeps the file and claims no
 profile. To switch tools, edit or delete the keys by hand.
+
+**`agent_env` profile defaults.** Both profiles set `agent_env` to cap test parallelism in the
+agent processes (not in gates): `GOFLAGS=-p=2` for `go`, `GRADLE_OPTS=-Dorg.gradle.workers.max=2`
+for `gradle`. Only `mill init` writes them, into a new config. To add one to a config that already
+exists, put the line before its first table header, or add the entry to the existing
+`agent_env` list if the key is already there (a key may be set only once):
+
+```toml
+agent_env = ["GOFLAGS=-p=2"]                          # go
+agent_env = ["GRADLE_OPTS=-Dorg.gradle.workers.max=2"] # gradle
+```
 
 After it writes, `mill init` ends with a `Next:` line. When the profile, or an existing config, sets
 `check_cmd`, the line reads ``Next: review check_cmd in .mill/config.toml, commit .mill/config.toml and
@@ -426,7 +440,7 @@ mill run                        # one scheduler: run every approved goal and que
 mill run g1                     # same scheduler, only goal g1's tasks, in dependency order
 mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tasks go back to pending
 mill run g1 --wait-on-limit     # on a usage limit, wait for the reset (wall clock, polled every 30s) and continue instead of stopping
-mill run g1 --no-watch          # exit after the summary; by default a goal whose tasks are all published or queued is watched until it lands (watch_after_run)
+mill run g1 --no-watch          # exit after the summary; by default a goal whose tasks are all published or queued is watched until it lands, and so is an already published goal (watch_after_run)
 mill watch [g1|g1/a]            # running attempts: task, attempt, role, elapsed, tokens, cost, latest action; tasks a command holds a claim on; redraws every 2s (--once, --interval 5s)
 mill review                     # verified and published tasks, oldest first: ID, STATUS, ATTEMPTS, COST, TITLE, BRANCH, CI (--json)
 mill review show g1/a           # spec, acceptance, last verdict and gate, attempts, cost, branch, CI, diff stat, skipped tests added (--diff, --json)
@@ -500,7 +514,9 @@ has held the claim, for example `g1/a  claimed by review approve (pid 4242): app
 `mill watch` shows each running attempt's stage. A task being run (`mill run`, `mill task run`)
 that is waiting for a gate slot (see `max_parallel_gates` below) shows the stage
 `waiting for gate` with no detail; once its gate starts, the stage is `gate` and the detail is
-the newest gate log's last line. Gates that `mill sync` and `mill keep` re-run after restacks
+the newest gate log's last line. A task whose gate is holding back for the machine load shows the
+stage `waiting for load` the same way (see **Machine load and memory** below).
+Gates that `mill sync` and `mill keep` re-run after restacks
 are not listed there. They run on the configured host (`host.kind`), as `mill keep`'s do, rather
 than as plain hidden processes; so do the gates of `mill task rebase`'s restore.
 
@@ -852,6 +868,32 @@ slots. A task being run (`mill run`, `mill task run`) that is waiting for a slot
 `mill sync` re-run after restacks; there a wait is not shown by `mill watch`, and the command
 prints `<task>: waiting for a free gate slot (max_parallel_gates = N)` instead. Those gates, like
 `mill keep`'s, run on the configured host (`host.kind`) rather than as plain hidden processes.
+
+**Machine load and memory.** Gates and agents' test runs can overload a busy machine, so before a
+gate command starts, mill checks the 1-minute load average against `gate_max_load` in
+`.mill/config.toml`. Above it, the gate holds its slot and waits, polling the load every second, for
+at most `gate_load_wait`. Then it starts anyway and logs that the load was still high. The defaults are:
+
+```toml
+gate_max_load  = 4     # example; the default is 2 x the CPU count, and 0 disables the load check
+gate_load_wait = "5m"  # the default; 0 never waits
+```
+
+While a gate waits, `mill watch` and the dashboard show the task's stage as `waiting for load`
+(the task tree and `mill goal graph` use the same label). The merge check and `mill keep`'s combined
+check wait for the load the same way and print
+`waiting for load (1m load <x> > gate_max_load <y>)`.
+
+Each gate log starts with a line recording the load and memory at the start, for example
+`mill: at start: load (1 min) <x> on <n> CPUs, swap used <bytes> / RAM <bytes> (<bytes> available)`.
+
+`mill doctor` has a `memory` check that warns on heavy memory pressure: swap used above half the
+RAM, or less than 5% of the RAM available. Parallel test runs cause this when each one starts as many
+test binaries as there are CPUs. Its advice names the fix: limit test parallelism with
+`gate_env = ["GOFLAGS=-p=N"]` and `agent_env = ["GOFLAGS=-p=N"]` (N is a quarter of the CPUs, at
+least 1; `GOFLAGS` is the Go setting, and the Gradle equivalent is `GRADLE_OPTS=-Dorg.gradle.workers.max=N`),
+or run fewer tasks at once. A probe that cannot read the memory state also warns, so the check never
+passes undecided.
 
 **Gate reuse.** Before the task gate or a publish, sync or keeper restack gate runs, mill checks
 whether the same tree already passed the same `check_cmd` and the same task checks. If it did, the gate is not run
@@ -1579,7 +1621,14 @@ queued (`review/<goal>/*` branches, not only verified), it does not exit: it kee
 passes, as `mill keep <goal> --watch` does, every `watch_interval` until the goal lands. Then it
 prints `Landed: <goal>` and exits 0, so a merge on the forge is noticed, and the next queued PRs
 are published, without another command. Ctrl-C stops it and prints how to watch the goal again.
-`--no-watch` exits after the summary instead. The keys in `.mill/config.toml`:
+`--no-watch` exits after the summary instead.
+
+**Running a published goal.** `mill run <goal>` on a goal that is already published (every task
+is published, landed, queued or dropped, and at least one is published, landed or queued) does not run anything:
+it prints `Goal <goal> is published; watching it until it lands.` and watches the goal as above.
+With `--no-watch`, or with `watch_after_run = false`, nothing is watched and nothing runs: the
+command prints `Nothing to run: no approved goal or queued task is ready.` and exits. The keys in
+`.mill/config.toml`:
 
 ```toml
 watch_after_run = true    # default true: keep watching after mill run publishes the goal
@@ -1758,6 +1807,12 @@ allowlist as workers (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TER
 `LC_ALL`, `LC_CTYPE`) plus the names in `hook_env`. A token in your shell is invisible to a hook
 until you list its name there.
 
+**Preflight.** `mill run`, `mill sync` and `mill keep` check `hook_env` before they start any work.
+A name that is unset or empty in your shell stops the command with one line per name, for example
+`mill run: hook_env names GITHUB_TOKEN, which is not set in this shell; export GITHUB_TOKEN=... before
+running mill, or remove it from hook_env in .mill/config.toml`. Export the variable, or remove the
+name from `hook_env`, then run the command again.
+
 **Assignments in hook commands.** A hook command may start with `NAME=value` assignments, or with
 `env NAME=value ...`, for example `on_publish = "MILL_GITHUB_DRAFT=0 hooks/github/pr.sh"` or
 `on_publish = "env MILL_GITHUB_DRAFT=0 hooks/github/pr.sh"`. `mill doctor` finds the program
@@ -1828,6 +1883,14 @@ fresh document for a published task and prints the output tail when it succeeds 
 `--event` it runs `publish` until a publish hook has succeeded, then `update`. `--event status`
 runs the status hook once and prints what it reported (see [CI status](#ci-status)). The hook must
 be configured, and the task must be published.
+
+**Retrying a failed publish hook.** When a publish hook fails and opens no PR, the task shows as
+`PR not opened: <reason>` in [Needs you](#needs-you-mill-needs), with `mill hook run <task>` as its
+command (key `H` in the dashboard). Each `mill keep` pass, including `mill keep --watch`, runs such a
+hook again once, for each published task whose latest publish hook failed, and prints
+`retried publish hook for <task>: PR opened`, or `... still failing: <reason>` with the same
+`mill hook run` advice. A retry that fails again does not fail the pass. A task that this pass
+published or re-published is not retried, because its hook has just run.
 
 **Checking hooks.** `mill doctor` checks `on_publish`, `on_update` and `status`. Each program must be on
 `PATH` or an executable file (a relative path counts from the repository root). Then the command
@@ -2201,8 +2264,9 @@ culprit, verdict and probe lines, and `Combined check: passed (<n> branches merg
 Flags:
 
 - `<goal>`: only keep this goal's tasks. An unknown goal fails and lists the existing goals.
-- `--watch`: repeat the pass every `--interval` until interrupted (Ctrl-C), then exit 0. The
-  lock is released between passes.
+- `--watch`: repeat the pass every `--interval` until interrupted (Ctrl-C), then exit 0. With a
+  `<goal>`, it also exits 0 once the goal lands, after printing `Landed: <goal>`. The lock is
+  released between passes.
 - `--interval <duration>`: time between passes with `--watch` (default `5m`, at least `10s`).
 - `--combined`: only fetch and run the combined check; nothing is rebased.
 - `--json`: print one document per pass with `"schema": "mill/keep@1"`, holding the keeper
@@ -2292,6 +2356,7 @@ the panel at the bottom, so locking and recovery behave exactly as on the comman
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
 | `x` | reject the task, with a reason (`mill review reject`) |
 | `r` | retry the task: blocked, failed or sent back (`mill run`) |
+| `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
 | `p` | pause: interrupt the latest `mill run` or `mill keep` started from the TUI |
@@ -2303,8 +2368,11 @@ status line says why and what to do instead. For example, `a` on a running task 
 not been sent back reads that it runs with the next run of its goal (`R` in Goals). `s` (skip)
 is **not available**: mill has no skip operation, and the help says so.
 
-**Refresh and locks.** The dashboard re-reads the store every second. Those reads take no run
-lock and claim no task, so an idle dashboard holds no locks. A mill command started by an action
+**Refresh and locks.** The dashboard checks the store every second with one cheap read of the
+store's change token. It re-reads the whole store only when that token moved (or a mill process
+finished), so an idle dashboard does almost no work; it recomputes Needs when the store changed and
+at least every 30 seconds otherwise. Those reads take no run lock and claim no task, so an idle
+dashboard holds no locks. A mill command started by an action
 takes the locks it needs, as it does on the command line.
 
 ### Needs you: `mill needs`
@@ -2351,6 +2419,7 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `approve-task` | a verified task that is not approved yet; only with `publish = "manual"` | `mill review approve <task>` | `a` |
 | `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks | `r` |
 | `merge` | an open review branch in a merge round: `review and merge PR #N first`, or `... after PR #M` (its PR link, CI status and the PRs it waits for) | `mill sync` | none |
+| `hook-failed` | a published task whose latest publish hook failed and opened no PR: `PR not opened: <reason>` (the reason is from the failed hook run, see [Publish hooks](#publish-hooks)) | `mill hook run <task>` | `H` |
 
 Items are listed by goal, newest first; within a goal by kind (in the order of the table), then
 by merge round and task id. A merge item names `mill sync` as its command. The dashboard has no
