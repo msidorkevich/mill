@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // Status of one check.
@@ -72,6 +73,9 @@ type Options struct {
 	// StorePath overrides the shared store path; "" resolves it with project.StorePath from
 	// os.Getenv and the home directory.
 	StorePath string
+	// Memory reads the machine's RAM and swap for the memory check; nil means
+	// sysload.System().
+	Memory sysload.Probe
 }
 
 // DefaultCmdTimeout bounds each doctor_cmds command, which may first download a toolchain.
@@ -98,6 +102,9 @@ func (o *Options) defaults() {
 	}
 	if o.Getenv == nil {
 		o.Getenv = os.Getenv
+	}
+	if o.Memory == nil {
+		o.Memory = sysload.System()
 	}
 	if o.CmdTimeout <= 0 {
 		o.CmdTimeout = DefaultCmdTimeout
@@ -275,6 +282,9 @@ func Run(ctx context.Context, opts Options) Report {
 	} else {
 		add("gate_nice", OK, "gate_nice = %d: gate commands run under %s -n %d", cfg.GateNice, p, cfg.GateNice)
 	}
+
+	// memory
+	r.Checks = append(r.Checks, checkMemory(opts.Memory))
 
 	// gitignore
 	if !initOK {

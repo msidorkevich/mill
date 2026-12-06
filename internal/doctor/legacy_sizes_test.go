@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/doctor"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 func TestLegacySizesWarnsOnlyBesideModels(t *testing.T) {
@@ -42,6 +43,7 @@ func TestLegacySizesWarnsOnlyBesideModels(t *testing.T) {
 				LookPath: func(name string) (string, error) { return "/fake/" + name, nil },
 				Output:   func(string, ...string) (string, error) { return "git version 2.50.1", nil },
 				Getenv:   func(string) string { return "" },
+				Memory:   sysload.NewFake(0.5, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 8),
 			}
 			mill := func(args ...string) (int, string) {
 				var out bytes.Buffer
