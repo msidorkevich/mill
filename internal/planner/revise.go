@@ -8,7 +8,7 @@ import (
 
 // Revision outcomes reported in Result.Revision.
 const (
-	// RevisionNone means the plan had no broad task checks and was not revised.
+	// RevisionNone means the plan had no warnings that trigger a revision and was not revised.
 	RevisionNone = ""
 	// RevisionKept means the plan was revised and the revised plan was kept.
 	RevisionKept = "kept"
@@ -16,19 +16,20 @@ const (
 	RevisionRejected = "rejected"
 )
 
-// revisePrompt returns the instructions that send a plan with broad task checks back to the
-// planner once: the planner prompt for goal, the first plan raw and its broad-check warnings,
-// with the request to narrow only those checks.
+// revisePrompt returns the instructions that send a plan with warnings (broad task checks,
+// parallel tasks sharing a test package) back to the planner once: the planner prompt for
+// goal, the first plan raw and its warnings, with the request to fix only those.
 func revisePrompt(goal, survey string, raw json.RawMessage, warnings []string, narrowCheck string) string {
 	var b strings.Builder
 	b.WriteString(PromptFor(goal, survey, nil, Toolchain{NarrowCheck: narrowCheck}))
-	b.WriteString("\n# Broad task checks in your plan\n")
-	b.WriteString("Your plan is below. Some of its task checks are broad test runs that the gate already covers:\n")
+	b.WriteString("\n# Warnings about your plan\n")
+	b.WriteString("Your plan is below. It has these problems:\n")
 	for _, w := range warnings {
 		fmt.Fprintf(&b, "- %s\n", w)
 	}
-	b.WriteString("\nNarrow only those checks so that each runs only its own task's tests. Change nothing else in\n")
-	b.WriteString("the plan, and return the whole plan as JSON matching the schema.\n\n## Your plan\n")
+	b.WriteString("\nFix only those problems: narrow a broad check so that it runs only its own task's tests, and\n")
+	b.WriteString("make one of two parallel tasks sharing a test package depend on the other.\n")
+	b.WriteString("Change nothing else in the plan, and return the whole plan as JSON matching the schema.\n\n## Your plan\n")
 	b.WriteString(strings.TrimSpace(string(raw)))
 	b.WriteString("\n")
 	return b.String()

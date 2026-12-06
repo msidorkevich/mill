@@ -55,10 +55,11 @@ func TestBroadCheckPlanIsRevisedOnceAndRevisedPlanKept(t *testing.T) {
 	}
 	p := calls[1].Prompt
 	for _, want := range []string{
-		"# Broad task checks in your plan",
+		"# Warnings about your plan",
 		strings.TrimSpace(broad),
 		`task "a" check "go test ./a/" is a broad test run (matches broad_checks)`,
-		"Narrow only those checks so that each runs only its own task's tests. Change nothing else",
+		"narrow a broad check so that it runs only its own task's tests",
+		"Change nothing else",
 		"return the whole plan",
 		"Example of a narrow check: `go test -run 'TestName' ./pkg/`",
 		"add a greeting",
@@ -67,7 +68,7 @@ func TestBroadCheckPlanIsRevisedOnceAndRevisedPlanKept(t *testing.T) {
 			t.Errorf("revision prompt missing %q:\n%s", want, p)
 		}
 	}
-	if strings.Contains(calls[0].Prompt, "# Broad task checks in your plan") {
+	if strings.Contains(calls[0].Prompt, "# Warnings about your plan") {
 		t.Error("first prompt contains the revision section")
 	}
 	if calls[1].LogDir == "" || !strings.HasSuffix(calls[1].LogDir, "/revise") {
@@ -111,7 +112,7 @@ func TestBroadCheckFailedRevisionCallKeepsFirstPlan(t *testing.T) {
 		len(res.RevisionProblems) != 1 || !strings.Contains(res.RevisionProblems[0], "boom") {
 		t.Errorf("result = %+v", res)
 	}
-	if !strings.Contains(log.String(), "revising broad task checks failed") || !strings.Contains(log.String(), "keeping the first plan") {
+	if !strings.Contains(log.String(), "revising the plan's warnings failed") || !strings.Contains(log.String(), "keeping the first plan") {
 		t.Errorf("log = %q", log.String())
 	}
 }

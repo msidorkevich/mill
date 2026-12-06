@@ -189,6 +189,10 @@ Rules for the plan:
 - Also, whatever the two rules above say: when a task's tests exercise a command or behaviour
   that another task in the plan changes, make it depend on that task, even if they share no
   files.
+- Tasks that change a shared contract (how something is opened, published or reported) come
+  before the tasks that rely on that behaviour, and those tasks depend on them.
+- Tasks that can run in parallel must not own test files of the same Go package or Gradle
+  module: make one depend on the other instead.
 - When a task changes an output format (a log line, a printed message, an error text, JSON
   fields), search the repository's tests for that output (the format string or a distinctive
   part of it). Add the matching test files to the task's owns, or make the task depend on the
@@ -240,7 +244,7 @@ type Options struct {
 	Log            io.Writer     // progress messages, e.g. a retry; nil means os.Stderr
 	// PlanRules are the project's covering_checks, broad_checks and narrow_check. A valid
 	// plan with broad task checks under them goes back to the planner once to be narrowed;
-	// the zero value never triggers a revision.
+	// the zero value never triggers a broad-check revision.
 	PlanRules plan.Toolchain
 	// ReapGrace and ReapPoll control how processes a run left behind are stopped; zero means
 	// host.ReapGrace and host.ReapPoll.
@@ -367,10 +371,10 @@ func Generate(ctx context.Context, o Options) (Result, error) {
 }
 
 // revise sends res.Plan back to the planner once when it has broad task checks under
-// o.PlanRules. A valid revised plan replaces it; an invalid or failed revision keeps it.
+// o.PlanRules or parallel tasks owning test files of the same package. A valid revised plan replaces it; an invalid or failed revision keeps it.
 // Only a cancelled ctx is an error.
 func revise(ctx context.Context, o Options, survey string, res Result) (Result, error) {
-	warnings := res.Plan.BroadCheckWarnings(o.CheckCmd, o.PlanRules)
+	warnings := append(res.Plan.BroadCheckWarnings(o.CheckCmd, o.PlanRules), res.Plan.ParallelTestPackageWarnings()...)
 	if len(warnings) == 0 {
 		return res, nil
 	}
@@ -391,7 +395,7 @@ func revise(ctx context.Context, o Options, survey string, res Result) (Result, 
 		}
 		res.Revision = RevisionRejected
 		res.RevisionProblems = []string{err.Error()}
-		fmt.Fprintf(o.logWriter(), "planner: revising broad task checks failed: %v; keeping the first plan\n", err)
+		fmt.Fprintf(o.logWriter(), "planner: revising the plan's warnings failed: %v; keeping the first plan\n", err)
 		return res, nil
 	}
 	p, perr := plan.Parse(out)
