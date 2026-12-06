@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 type result struct {
@@ -90,6 +91,8 @@ func tools(have map[string]string) *doctor.Options {
 			return "", errors.New("missing")
 		},
 		Getenv: func(string) string { return "" },
+		// A calm memory probe, so the memory line never depends on the host.
+		Memory: sysload.NewFake(0.5, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 8),
 	}
 }
 

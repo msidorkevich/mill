@@ -75,6 +75,7 @@ func (f fakeEnv) opts(dir string) Options {
 			return out, nil
 		},
 		Getenv: func(k string) string { return f.getenv[k] },
+		Memory: calmMemory(),
 	}
 }
 
