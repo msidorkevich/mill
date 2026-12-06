@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -110,15 +111,12 @@ func TestSharedStoreFirstUseMovesLegacyStore(t *testing.T) {
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "Moved "+p.DB+" to the shared store "+shared+" (backup ") {
 		t.Fatalf("stderr is not the one move line: %q", r.stderr)
 	}
-	backup := strings.TrimSuffix(strings.TrimPrefix(lines[0], "Moved "+p.DB+" to the shared store "+shared+" (backup "), ")")
+	backup, _, _ := strings.Cut(strings.TrimPrefix(lines[0], "Moved "+p.DB+" to the shared store "+shared+" (backup "), ";")
 	if filepath.Dir(backup) != filepath.Join(p.MillDir, "backups") || !strings.HasPrefix(filepath.Base(backup), "mill-manual-") {
 		t.Errorf("backup %q is not .mill/backups/mill-manual-<ts>.db", backup)
 	}
 	if _, err := os.Stat(backup); err != nil {
 		t.Errorf("backup missing: %v", err)
-	}
-	if _, err := os.Stat(p.DB); err != nil {
-		t.Errorf("legacy store removed: %v", err)
 	}
 
 	s := sharedStoreOpen(t, shared, store.Repo{})
@@ -136,6 +134,40 @@ func TestSharedStoreFirstUseMovesLegacyStore(t *testing.T) {
 	}
 }
 
+func TestLegacyStoreMovedToBackupsAfterFirstUse(t *testing.T) {
+	t.Parallel()
+	root, ids := sharedStoreLegacyRepo(t)
+	p := project.PathsAt(root)
+	shared := sharedStorePath(t)
+	r := runEnv(t, root, Env{StorePath: shared}, "goal", "show", ids[0])
+	if r.code != ExitOK {
+		t.Fatalf("goal show: %+v", r)
+	}
+	if !strings.Contains(r.stderr, "legacy store moved to "+filepath.Join(p.MillDir, "backups", "legacy-")) {
+		t.Errorf("notice does not say where the legacy store went: %q", r.stderr)
+	}
+	for _, suf := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(p.DB + suf); !os.IsNotExist(err) {
+			t.Errorf(".mill/mill.db%s still exists (err %v)", suf, err)
+		}
+	}
+	matches, err := filepath.Glob(filepath.Join(p.MillDir, "backups", "legacy-*-mill.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 {
+		t.Errorf("backups holds %d legacy-*-mill.db files, want 1", len(matches))
+	}
+
+	r = runEnv(t, root, Env{StorePath: shared}, "goal", "show", ids[1])
+	if r.code != ExitOK {
+		t.Fatalf("second goal show: %+v", r)
+	}
+	if strings.Contains(r.stderr, "is not in the shared store") || r.stderr != "" {
+		t.Errorf("second command printed a notice: %q", r.stderr)
+	}
+}
+
 func TestSharedStoreNoticesRemainingLegacyStore(t *testing.T) {
 	t.Parallel()
 	root, ids := sharedStoreLegacyRepo(t)
@@ -143,6 +175,10 @@ func TestSharedStoreNoticesRemainingLegacyStore(t *testing.T) {
 	shared := sharedStorePath(t)
 	if r := runEnv(t, root, Env{StorePath: shared}, "goal", "show", ids[0]); r.code != ExitOK {
 		t.Fatalf("first goal show: %+v", r)
+	}
+	// The first use moved the legacy store away; put one back to see the notice.
+	if err := os.WriteFile(p.DB, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	r := runEnv(t, root, Env{StorePath: shared}, "goal", "show", ids[1])
@@ -197,5 +233,93 @@ func TestSharedStoreRefusesOtherRepositoryGoal(t *testing.T) {
 	want := (&store.OtherRepoError{Kind: "goal", ID: g.ID, Root: rootA}).Error()
 	if !strings.Contains(r.stderr, want) {
 		t.Errorf("stderr = %q, want it to contain %q", r.stderr, want)
+	}
+}
+
+func TestLegacyStoreSideFilesMovedWithoutClobbering(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "mill.db")
+	backups := filepath.Join(dir, "backups")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for round := 0; round < 2; round++ {
+		for _, suf := range []string{"", "-wal", "-shm"} {
+			if err := os.WriteFile(legacy+suf, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := moveLegacyFilesToBackups(legacy, backups, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, suf := range []string{"", "-wal", "-shm"} {
+		if _, err := os.Stat(legacy + suf); !os.IsNotExist(err) {
+			t.Errorf("mill.db%s still exists (err %v)", suf, err)
+		}
+		matches, err := filepath.Glob(filepath.Join(backups, "legacy-*-mill.db"+suf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matches) != 2 {
+			t.Errorf("backups holds %d mill.db%s files, want 2", len(matches), suf)
+		}
+	}
+}
+
+func TestLegacyStoreMoveFailsWhenBackupsIsAFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "mill.db")
+	backups := filepath.Join(dir, "backups")
+	if err := os.WriteFile(legacy, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(backups, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := moveLegacyFilesToBackups(legacy, backups, time.Now())
+	if err == nil {
+		t.Fatal("move succeeded with a file where the backups directory should be")
+	}
+	for _, want := range []string{legacy, "move " + legacy, "into " + backups + " by hand"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Errorf("legacy store gone after the failed move: %v", err)
+	}
+}
+
+func TestLegacyStoreMoveFailsWhenRenameFails(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "mill.db")
+	backups := filepath.Join(dir, "backups")
+	if err := os.WriteFile(legacy, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(backups, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(backups, 0o755); err != nil {
+			t.Errorf("restore permissions on %s: %v", backups, err)
+		}
+	})
+	_, err := moveLegacyFilesToBackups(legacy, backups, time.Now())
+	if err == nil {
+		t.Fatal("move succeeded into a read-only backups directory")
+	}
+	for _, want := range []string{"move the legacy file " + legacy, "move " + legacy + " into " + backups + " by hand"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Errorf("legacy store gone after the failed move: %v", err)
 	}
 }

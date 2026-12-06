@@ -89,8 +89,56 @@ func migrateLegacyStore(ctx context.Context, env Env, paths project.Paths, legac
 	if _, err := s.AssignRepo(ctx, repo); err != nil {
 		return fail(errors.Join(err, s.Close()))
 	}
-	fmt.Fprintf(env.Stderr, "Moved %s to the shared store %s (backup %s)\n", legacy, path, backup)
+	moved, err := moveLegacyFilesToBackups(legacy, filepath.Join(paths.MillDir, "backups"), time.Now())
+	if err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	fmt.Fprintf(env.Stderr, "Moved %s to the shared store %s (backup %s; legacy store moved to %s)\n", legacy, path, backup, moved)
 	return s, nil
+}
+
+// moveLegacyFilesToBackups renames the legacy database and its -wal and -shm files into dir as
+// legacy-<timestamp>-<name>, picking a timestamp for which no target exists. It returns the new
+// path of the database.
+func moveLegacyFilesToBackups(legacy, dir string, now time.Time) (string, error) {
+	suffixes := []string{"", "-wal", "-shm"}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create %s to move the legacy store %s into: %w (the data is already in the shared store; move %s and its -wal and -shm files into %s by hand)", dir, legacy, err, legacy, dir)
+	}
+	var prefix string
+	for n := 0; ; n++ {
+		prefix = "legacy-" + now.UTC().Format("20060102T150405Z")
+		if n > 0 {
+			prefix = fmt.Sprintf("%s-%d", prefix, n)
+		}
+		taken := false
+		for _, suf := range suffixes {
+			target := filepath.Join(dir, prefix+"-"+filepath.Base(legacy)+suf)
+			if _, err := os.Lstat(target); err == nil {
+				taken = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", fmt.Errorf("check %s: %w (the data is already in the shared store; move %s into %s by hand)", target, err, legacy, dir)
+			}
+		}
+		if !taken {
+			break
+		}
+	}
+	var moved string
+	for _, suf := range suffixes {
+		src := legacy + suf
+		if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		dst := filepath.Join(dir, prefix+"-"+filepath.Base(legacy)+suf)
+		if err := os.Rename(src, dst); err != nil {
+			return "", fmt.Errorf("move the legacy file %s to %s: %w (the data is already in the shared store; move %s into %s by hand, or `mill import` will keep reporting it)", src, dst, err, src, dir)
+		}
+		if suf == "" {
+			moved = dst
+		}
+	}
+	return moved, nil
 }
 
 // copyFileAtomic copies src to dst through a temporary file in dst's directory, so dst either
