@@ -5,14 +5,20 @@
 #
 # Input: the mill/hook@1 JSON document on stdin.
 # Environment:
-#   GITHUB_TOKEN      token with pull requests read/write, and for status commit statuses and
-#                     checks read (list it in hook_env)
+#   GITHUB_TOKEN      token with pull requests read/write, for status commit statuses and
+#                     checks read, and for tasks with dependencies commit statuses write
+#                     (list it in hook_env)
 #   MILL_GITHUB_API   API base URL (default https://api.github.com; GitHub Enterprise, tests)
 #   MILL_GITHUB_DRAFT when 0, new PRs are created ready for review instead of as drafts
 #   MILL_HOOK_EVENT   the event (publish, update, status); overrides the document's event
 #   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor)
 #
-# On publish/update it prints the PR's html_url. On status it prints one mill/status@1 object:
+# On publish/update it prints the PR's html_url. When merge_first is non-empty, the PR body gets a
+# "Merge first" checklist ("- [ ] Merge #N (<task_id>) first"); an update of an open PR ticks the
+# items that landed and leaves the rest of the body alone. Such a PR also gets a mill/merge-order
+# commit status on head_sha: pending ("waits for #N") while it targets a dependency's review
+# branch, success once it targets the base branch. The draft flag is only ever set on create.
+# On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
 #    "checks": [{"name", "url", "state", "summary" (failures only)}]}
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
@@ -228,12 +234,20 @@ base=$(field base_branch)
 title=$(field title)
 description=$(field description)
 parent_branch=$(field parent_review_branch)
+head_sha=$(field head_sha)
 
 [ -n "$remote_url" ] || die "remote_url missing from the hook input"
 [ -n "$branch" ] || die "review_branch missing from the hook input"
 [ -n "$base" ] || die "base_branch missing from the hook input"
 repo=$(repo_from_url "$remote_url") || die "cannot parse owner/repo from remote URL $remote_url"
 owner=${repo%%/*}
+
+# merge_first: the task's published or landed dependencies, one JSON object per line, each
+# with "label" (#N, or the review branch when the PR number is unknown).
+merge_first=$(printf '%s' "$input" | jq -c '(.merge_first // [])[]
+	| {label: (if (.pr_number // 0) > 0 then "#\(.pr_number)" else .review_branch end),
+	   task_id: (.task_id // ""), review_branch: (.review_branch // ""), landed: (.landed == true)}') ||
+	die "merge_first in the hook input is not a list of objects"
 
 body=$description
 if [ -n "$parent_branch" ]; then
@@ -245,6 +259,12 @@ if [ -n "$parent_branch" ]; then
 	fi
 	body=$(printf '%s\n\n%s' "$stacked" "$description")
 fi
+if [ -n "$merge_first" ]; then
+	checklist=$(printf '%s\n' "$merge_first" | jq -rs '"## Merge first\n\n"
+		+ (map("- [\(if .landed then "x" else " " end)] Merge \(.label) (\(.task_id)) first") | join("\n"))') ||
+		die "cannot build the Merge first checklist"
+	body=$(printf '%s\n\n%s' "$body" "$checklist")
+fi
 
 draft=true
 if [ "${MILL_GITHUB_DRAFT:-}" = 0 ]; then
@@ -252,7 +272,25 @@ if [ "${MILL_GITHUB_DRAFT:-}" = 0 ]; then
 fi
 
 number=$(find_pr "$branch")
-if [ -n "$number" ]; then
+if [ -n "$number" ] && [ -n "$merge_first" ] && [ "$event" = update ]; then
+	# Keep the PR body as it is (the operator may have edited it) and only tick the Merge
+	# first items that landed; never untick one.
+	pr=$(api_call GET "/repos/$repo/pulls/$number")
+	old_body=$(printf '%s' "$pr" | jq -r '.body // ""') || die "unexpected response reading pull request #$number"
+	new_body=$(printf '%s\n' "$merge_first" | jq -rs --arg body "$old_body" '
+		[.[] | select(.landed) | "- [ ] Merge \(.label) (\(.task_id)) first"] as $landed
+		| $body | split("\n")
+		| map((rtrimstr("\r")) as $line
+			| if ($landed | index([$line])) != null then "- [x] " + ltrimstr("- [ ] ") else . end)
+		| join("\n")') || die "cannot tick the Merge first checklist of pull request #$number"
+	if [ "$new_body" != "$old_body" ]; then
+		payload=$(jq -n --arg base "$base" --arg title "$title" --arg body "$new_body" \
+			'{base: $base, title: $title, body: $body}')
+	else
+		payload=$(jq -n --arg base "$base" --arg title "$title" '{base: $base, title: $title}')
+	fi
+	resp=$(api_call PATCH "/repos/$repo/pulls/$number" "$payload")
+elif [ -n "$number" ]; then
 	payload=$(jq -n --arg base "$base" --arg title "$title" --arg body "$body" \
 		'{base: $base, title: $title, body: $body}')
 	resp=$(api_call PATCH "/repos/$repo/pulls/$number" "$payload")
@@ -261,5 +299,19 @@ else
 		--argjson draft "$draft" \
 		'{head: $head, base: $base, title: $title, body: $body, draft: $draft}')
 	resp=$(api_call POST "/repos/$repo/pulls" "$payload")
+fi
+
+if [ -n "$merge_first" ]; then
+	# mill/merge-order: pending while the PR targets a dependency's review branch, success once
+	# it targets the base branch.
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	payload=$(printf '%s\n' "$merge_first" | jq -s --arg base "$base" --arg parent "$parent_branch" '
+		(map(select(.landed | not))) as $waiting
+		| if $base == $parent or any(.[]; .review_branch == $base) then
+			{state: "pending",
+			 description: ("waits for " + (if ($waiting | length) > 0 then ($waiting | map(.label) | join(", ")) else $base end))}
+		  else {state: "success", description: "targets the base branch"} end
+		| . + {context: "mill/merge-order"}') || die "cannot build the mill/merge-order status"
+	api_call POST "/repos/$repo/statuses/$head_sha" "$payload" >/dev/null
 fi
 printf '%s' "$resp" | jq -r '.html_url // empty'
