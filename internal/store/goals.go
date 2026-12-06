@@ -466,6 +466,7 @@ var (
 	testOverlapWarningRe = regexp.MustCompile(`^(\S+) depends on (\S+) but they share only test files`)
 	checkWarningRe       = regexp.MustCompile(`^task "([^"]*)" check `)
 	acceptanceWarningRe  = regexp.MustCompile(`^task (\S+): acceptance .*, owned by (.+) and not by (\S+)$`)
+	testPackageWarningRe = regexp.MustCompile(`^tasks "([^"]*)" and "([^"]*)" can run in parallel and both own test files of package `)
 )
 
 // warningTaskIDs returns the ids of the tasks a plan warning names, read only from the parts
@@ -473,6 +474,9 @@ var (
 // unknown format names no task.
 func warningTaskIDs(w string) []string {
 	if m := ownsWarningRe.FindStringSubmatch(w); m != nil {
+		return []string{m[1], m[2]}
+	}
+	if m := testPackageWarningRe.FindStringSubmatch(w); m != nil {
 		return []string{m[1], m[2]}
 	}
 	if m := testOverlapWarningRe.FindStringSubmatch(w); m != nil {

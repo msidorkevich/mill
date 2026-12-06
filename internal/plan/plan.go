@@ -350,10 +350,64 @@ type Toolchain struct {
 }
 
 // WarningsFor is Warnings plus a warning for every task check that matches a broad rule of
-// tc while checkCmd matches a covering rule of tc: the gate already runs it.
+// tc while checkCmd matches a covering rule of tc (the gate already runs it), the acceptance
+// warnings and the ParallelTestPackageWarnings.
 func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
 	out := append(p.Warnings(), p.BroadCheckWarnings(checkCmd, tc)...)
-	return append(out, p.acceptanceWarnings()...)
+	out = append(out, p.acceptanceWarnings()...)
+	return append(out, p.ParallelTestPackageWarnings()...)
+}
+
+// ParallelTestPackageWarnings warns about every pair of tasks with no dependency path between
+// them that both own test files of the same Go package or Gradle module: their tests would be
+// changed side by side and can break each other. It is part of WarningsFor.
+func (p Plan) ParallelTestPackageWarnings() []string {
+	var out []string
+	for i, a := range p.Tasks {
+		for _, b := range p.Tasks[i+1:] {
+			if a.ID == b.ID || p.DependsOn(a.ID, b.ID) || p.DependsOn(b.ID, a.ID) {
+				continue
+			}
+			bPkgs := testPackages(b.Owns)
+			for _, pkg := range testPackages(a.Owns) {
+				if slices.Contains(bPkgs, pkg) {
+					out = append(out, fmt.Sprintf("tasks %q and %q can run in parallel and both own test files of package %s; make one depend on the other",
+						a.ID, b.ID, pkg))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// testPackages returns the distinct packages of the test globs in owns, in owns order.
+func testPackages(owns []string) []string {
+	var out []string
+	for _, o := range owns {
+		if pkg, ok := testPackage(o); ok && !slices.Contains(out, pkg) {
+			out = append(out, pkg)
+		}
+	}
+	return out
+}
+
+// testPackage returns the package of a test glob: the directory of a glob ending in
+// `_test.go`, or the path before `/src/test/` of a Gradle test glob. It reports false for
+// other globs and when that part has a wildcard.
+func testPackage(glob string) (string, bool) {
+	var pkg string
+	switch {
+	case strings.Contains(glob, "/src/test/"):
+		pkg = glob[:strings.Index(glob, "/src/test/")]
+	case strings.HasSuffix(glob, "_test.go"):
+		pkg = path.Dir(glob)
+	default:
+		return "", false
+	}
+	if pkg == "" || isWild(pkg) {
+		return "", false
+	}
+	return pkg, true
 }
 
 // acceptanceWarnings warns about every acceptance criterion that asks to change a path owned
