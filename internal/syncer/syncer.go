@@ -200,7 +200,9 @@ type syncer struct {
 	upstream string // <remote>/<base_branch>
 	res      *Result
 	step     *Step[*Result] // the task being restacked in a pipelined goal; nil runs inline
-	w        *claimwork.Worker
+	// serial serializes the publishes of an inline syncer run from a pipelined step's work.
+	serial func(func())
+	w      *claimwork.Worker
 }
 
 // add appends the lists of o to r.
@@ -1388,6 +1390,10 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	if err := s.w.Activity(ctx, t.ID, "push"); err != nil {
 		return err
 	}
+	// Never publish into a parent branch merged or deleted since the sync fetched.
+	if handled, err := s.guardParents(ctx, t); err != nil || handled {
+		return err
+	}
 	evs, err := s.Store.TaskEvents(ctx, t.ID)
 	if err != nil {
 		return fmt.Errorf("read the events of %s to find its pull request: %w", t.ID, err)
@@ -1398,11 +1404,7 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	}
 	po := s.w.PublishOptions(t.ID)
 	po.Out = nil // the result reports the publish itself
-	var step func(func())
-	if s.step != nil {
-		step = s.step.Serialize
-	}
-	r := publish.Republish(ctx, po, step)
+	r := publish.Republish(ctx, po, s.serialize())
 	pr, err := r.Result, r.Err
 	if r.Outcome == publish.WaitingForParent {
 		parent := r.Parent
