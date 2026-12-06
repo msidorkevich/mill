@@ -1343,3 +1343,36 @@ func TestToolchainKeysDefaultTextParses(t *testing.T) {
 		t.Errorf("examples = %+v", cfg)
 	}
 }
+
+func TestWatchAfterRunDefaults(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.WatchAfterRun || cfg.WatchInterval.Duration != time.Minute {
+		t.Fatalf("watch_after_run, watch_interval = %v, %v; want true, 1m", cfg.WatchAfterRun, cfg.WatchInterval)
+	}
+	cfg, err = Parse("watch_after_run = false\nwatch_interval = \"10s\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WatchAfterRun || cfg.WatchInterval.Duration != 10*time.Second {
+		t.Fatalf("watch_after_run, watch_interval = %v, %v; want false, 10s", cfg.WatchAfterRun, cfg.WatchInterval)
+	}
+	for _, s := range []string{"# watch_after_run = true", `# watch_interval = "1m"`} {
+		if !strings.Contains(DefaultTOML, s) {
+			t.Errorf("DefaultTOML lacks %q", s)
+		}
+	}
+}
+
+func TestWatchIntervalTooShortRejected(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"9s", "0s", "-1m"} {
+		_, err := Parse(`watch_interval = "` + v + `"`)
+		if err == nil || !strings.Contains(err.Error(), "watch_interval must be at least 10s") {
+			t.Errorf("watch_interval = %s: err = %v, want a watch_interval at least 10s error", v, err)
+		}
+	}
+}

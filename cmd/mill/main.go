@@ -18,7 +18,7 @@ func main() {
 		os.Exit(cli.ExitError)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := cli.Run(ctx, cli.Env{Stdout: os.Stdout, Stderr: os.Stderr, Dir: dir}, os.Args[1:])
+	code := cli.Run(ctx, cli.Env{Stdout: os.Stdout, Stderr: os.Stderr, Dir: dir, RunWatch: true}, os.Args[1:])
 	stop()
 	os.Exit(code)
 }

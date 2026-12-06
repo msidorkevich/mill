@@ -58,6 +58,10 @@ type Env struct {
 	// KeepWait blocks for d or until ctx is done and reports whether the wait completed
 	// (keep --watch between passes); nil = a real timer.
 	KeepWait func(ctx context.Context, d time.Duration) bool
+	// RunWatch lets `mill run` keep watching a goal it published until the goal lands
+	// (watch_after_run). cmd/mill sets it; tests leave it false so their runs exit after the
+	// summary, unless they test the watch.
+	RunWatch bool
 }
 
 // getenv returns the value of the environment variable key through env.Getenv.
