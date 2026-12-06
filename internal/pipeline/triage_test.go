@@ -163,11 +163,12 @@ func TestGateFailingOnlyWithTaskChangesIsAFinding(t *testing.T) {
 
 func TestGateFailuresSplitIntoCausedAndPreexisting(t *testing.T) {
 	t.Parallel()
-	e := setup(t, "test ! -f broken", runner.Script{
+	// Both are task checks: a failing task check skips check_cmd, so it could not fail too.
+	e := setup(t, "true", runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "bad\n"})},
 	}, func(c *config.Config) { checkBase(c); c.MaxAttempts = 1 })
 	e.breakBase(t)
-	e.task(t, "mixed", "! grep -q bad hello.txt 2>/dev/null")
+	e.task(t, "mixed", "test ! -f broken", "! grep -q bad hello.txt 2>/dev/null")
 	out := e.run(t, "mixed")
 	if out.Status != store.TaskBlocked || !strings.Contains(out.Reason, "not verified after 1 attempt(s)") {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)

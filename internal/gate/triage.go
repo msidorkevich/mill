@@ -14,7 +14,10 @@ import (
 // Triage asks Check to triage a failed gate: a flaky command passes on a re-run (Rerun); a
 // command that also fails on the task's starting point is not the task's fault (CheckBase).
 // A command no host could start never ran: it is neither re-run nor checked on the starting
-// point, and never counted as flaky.
+// point, and never counted as flaky. A command skipped because a task check failed (see
+// Options.NarrowFirst) is neither re-run nor run on the starting point either: it runs, in the
+// same slot, only when every failing task check passes on a re-run, and is then triaged like
+// any other command.
 type Triage struct {
 	Rerun     bool // gate_rerun: re-run the failed commands
 	CheckBase bool // gate_check_base: run the still failing commands on the starting point
@@ -74,8 +77,11 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 	out := TriageOutcome{Gate: g}
 	var failed []int    // indexes into out.Gate.Commands of commands that ran and failed
 	var unstarted []int // indexes of commands no host could start
+	var skipped []int   // indexes of commands skipped because a task check failed
 	for i, c := range g.Commands {
 		switch {
+		case c.Skipped:
+			skipped = append(skipped, i)
 		case c.Passed():
 		case c.StartFailed:
 			unstarted = append(unstarted, i)
@@ -90,6 +96,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 
 	if tr.Rerun {
 		ro := opts
+		ro.NarrowFirst = 0
 		ro.Cmds = narrowCmds(tr.Narrow, g, failed, nil)
 		ro.LogDir = filepath.Join(opts.LogDir, "rerun")
 		rr := restoreCmds(Run(ctx, ro), triageCmdsAt(g, failed))
@@ -183,10 +190,14 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 		failed = still
 		out.Failed = failed
 		if len(still) == 0 && len(unstarted) == 0 {
+			if len(skipped) > 0 {
+				// Every failing task check was flaky: the commands they kept from running run now.
+				return triageSkipped(ctx, tr, opts, leftovers, out, skipped)
+			}
 			out.Gate.Passed, out.Gate.Reason = true, ""
 			return out, nil
 		}
-		out.Gate.Reason = "failed: " + strings.Join(triageCmdsAt(out.Gate, slices.Sorted(slices.Values(append(slices.Clone(failed), unstarted...)))), "; ")
+		out.Gate.Reason = failReason(out.Gate.Commands)
 		if len(failed) == 0 {
 			return out, nil
 		}
@@ -229,6 +240,49 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 	return out, nil
 }
 
+// triageSkipped runs the skipped commands of out.Gate (skipped holds their indexes), each
+// logging as gate-<i>.log by its position in the gate, and folds their results into the gate.
+// When one of them fails, the folded gate is triaged like any failed gate; the commands found
+// flaky so far stay in the outcome.
+func triageSkipped(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRecorder, out TriageOutcome, skipped []int) (TriageOutcome, error) {
+	cmds := make([]gateCmd, len(skipped))
+	for k, i := range skipped {
+		cmds[k] = gateCmd{pos: i + 1, cmd: out.Gate.Commands[i].Cmd}
+	}
+	so := opts
+	so.NarrowFirst = 0
+	sr := runCmds(ctx, so, cmds)
+	if err := triageLeftovers(ctx, leftovers, "triage skipped", sr); err != nil {
+		return out, err
+	}
+	if ctx.Err() != nil {
+		return out, nil
+	}
+	g := out.Gate
+	g.Commands = slices.Clone(g.Commands)
+	for k, i := range skipped {
+		if k < len(sr.Commands) {
+			g.Commands[i] = sr.Commands[k]
+		}
+	}
+	g.Passed = !slices.ContainsFunc(g.Commands, func(c CmdResult) bool { return !c.Passed() })
+	g.Reason = ""
+	if g.Passed {
+		out.Gate = g
+		return out, nil
+	}
+	g.Reason = failReason(g.Commands)
+	next, err := triage(ctx, tr, opts, leftovers, g)
+	next.Flaky = append(slices.Clone(out.Flaky), next.Flaky...)
+	for c, tests := range out.FlakyTests {
+		if next.FlakyTests == nil {
+			next.FlakyTests = map[string][]string{}
+		}
+		next.FlakyTests[c] = tests
+	}
+	return next, err
+}
+
 // triageLeftoverError marks a failure to record leftovers of the base run, which ends
 // Check, unlike a failure to run the commands there.
 type triageLeftoverError struct{ err error }
@@ -258,6 +312,7 @@ func triageRunOnBase(ctx context.Context, tr *Triage, opts Options, leftovers Le
 	}
 	bo := opts
 	bo.Dir = dir
+	bo.NarrowFirst = 0
 	bo.Cmds = cmds
 	bo.LogDir = filepath.Join(opts.LogDir, "base")
 	res = restoreCmds(Run(ctx, bo), orig)

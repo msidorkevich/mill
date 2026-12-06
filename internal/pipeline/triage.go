@@ -176,7 +176,7 @@ func (tr triageResult) gateFindings() []prompt.Finding {
 	}
 	var f []prompt.Finding
 	for i, c := range tr.gate.Commands {
-		if c.Passed() {
+		if c.Passed() || c.Skipped {
 			continue
 		}
 		if real, ok := tr.realTests[i]; ok {

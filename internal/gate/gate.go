@@ -40,10 +40,13 @@ type CmdResult struct {
 	// StartFailed is true when no host could start the command, so it never ran: a re-run
 	// or a run on the task's starting point says nothing about it.
 	StartFailed bool `json:"start_failed,omitempty"`
+	// Skipped is true when the command did not run because a task check failed first (see
+	// Options.NarrowFirst). A skipped command never counts as passed.
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 // Passed reports whether the command ran and exited 0.
-func (c CmdResult) Passed() bool { return c.Error == "" && c.Exit == 0 }
+func (c CmdResult) Passed() bool { return !c.Skipped && c.Error == "" && c.Exit == 0 }
 
 // Result is the outcome of a gate run.
 type Result struct {
@@ -60,8 +63,12 @@ type Options struct {
 	Fallback host.Host
 	Dir      string   // the worktree
 	Cmds     []string // check_cmd first, then the task's checks; empty entries are skipped
-	LogDir   string   // gate-<i>.log files are written here; never overwritten
-	Env      []string // complete environment for the commands
+	// NarrowFirst is how many of the last entries of Cmds (the task's checks) run first. When
+	// one of them fails, the other commands do not run: they are recorded as Skipped. Zero
+	// runs every command in order.
+	NarrowFirst int
+	LogDir      string   // gate-<i>.log files are written here; never overwritten
+	Env         []string // complete environment for the commands
 	// ExtraEnv lists NAME=VALUE entries (gate_env) added to Env for the commands: a VALUE is
 	// appended after a single space to a NAME Env already has, otherwise NAME=VALUE is added.
 	ExtraEnv []string
@@ -94,40 +101,112 @@ const (
 	TailBytes = 4000
 )
 
-// Run executes every command, even after a failure, so findings show the full picture.
-func Run(ctx context.Context, o Options) Result {
-	var cmds []string
-	for _, c := range o.Cmds {
+// SkippedReason is the Error of a command skipped because a task check failed.
+const SkippedReason = "skipped: a task check failed"
+
+// gateCmd is one non-empty entry of Options.Cmds: pos is its 1-based position among them,
+// which numbers its log (gate-<pos>.log).
+type gateCmd struct {
+	pos    int
+	cmd    string
+	narrow bool // one of the last Options.NarrowFirst entries of Cmds
+}
+
+// gateCmds returns the non-empty entries of o.Cmds in order.
+func gateCmds(o Options) []gateCmd {
+	var out []gateCmd
+	for k, c := range o.Cmds {
 		if strings.TrimSpace(c) != "" {
-			cmds = append(cmds, c)
+			out = append(out, gateCmd{pos: len(out) + 1, cmd: c, narrow: k >= len(o.Cmds)-o.NarrowFirst})
 		}
 	}
+	return out
+}
+
+// Run executes every command, even after a failure, so findings show the full picture. With
+// o.NarrowFirst set, the task's checks run first, and when one of them fails the other
+// commands are skipped. Result.Commands keeps the order of o.Cmds either way.
+func Run(ctx context.Context, o Options) Result {
+	cmds := gateCmds(o)
 	if len(cmds) == 0 {
 		return Result{Passed: false, Reason: "no checks configured: set check_cmd in .mill/config.toml or add checks to the task", Commands: []CmdResult{}}
 	}
-	res := Result{Passed: true}
-	for i, c := range cmds {
-		cr := runOne(ctx, o, i+1, c)
-		if !cr.Passed() {
-			res.Passed = false
+	return runCmds(ctx, o, cmds)
+}
+
+// runCmds runs cmds, the narrow ones first when o.NarrowFirst is set; see Run.
+func runCmds(ctx context.Context, o Options, cmds []gateCmd) Result {
+	order := make([]int, 0, len(cmds)) // indexes into cmds in run order
+	if o.NarrowFirst > 0 {
+		for k, c := range cmds {
+			if c.narrow {
+				order = append(order, k)
+			}
 		}
-		res.Commands = append(res.Commands, cr)
+		for k, c := range cmds {
+			if !c.narrow {
+				order = append(order, k)
+			}
+		}
+	} else {
+		for k := range cmds {
+			order = append(order, k)
+		}
+	}
+	results := make([]*CmdResult, len(cmds))
+	interrupted, narrowFailed := false, false
+	for _, k := range order {
+		c := cmds[k]
+		if narrowFailed && !c.narrow {
+			results[k] = &CmdResult{Cmd: c.cmd, Exit: -1, Error: SkippedReason, Skipped: true}
+			continue
+		}
+		cr := runOne(ctx, o, c.pos, c.cmd)
+		results[k] = &cr
+		if c.narrow && !cr.Passed() {
+			narrowFailed = true
+		}
 		if ctx.Err() != nil {
-			res.Passed = false
-			res.Reason = "gate interrupted"
+			interrupted = true
 			break
 		}
 	}
-	if !res.Passed && res.Reason == "" {
-		var failed []string
-		for _, c := range res.Commands {
-			if !c.Passed() {
-				failed = append(failed, c.Cmd)
-			}
+	res := Result{Passed: true}
+	for _, cr := range results {
+		if cr == nil {
+			continue
 		}
-		res.Reason = "failed: " + strings.Join(failed, "; ")
+		if !cr.Passed() {
+			res.Passed = false
+		}
+		res.Commands = append(res.Commands, *cr)
+	}
+	switch {
+	case interrupted:
+		res.Passed = false
+		res.Reason = "gate interrupted"
+	case !res.Passed:
+		res.Reason = failReason(res.Commands)
 	}
 	return res
+}
+
+// failReason names the failed commands of cmds, then the skipped ones.
+func failReason(cmds []CmdResult) string {
+	var failed, skipped []string
+	for _, c := range cmds {
+		switch {
+		case c.Skipped:
+			skipped = append(skipped, c.Cmd)
+		case !c.Passed():
+			failed = append(failed, c.Cmd)
+		}
+	}
+	reason := "failed: " + strings.Join(failed, "; ")
+	if len(skipped) > 0 {
+		reason += "; skipped: " + strings.Join(skipped, "; ")
+	}
+	return reason
 }
 
 // runOne runs command i and then, however it ended, kills the processes it left behind.

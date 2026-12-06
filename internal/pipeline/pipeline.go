@@ -437,6 +437,8 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			Label:     fmt.Sprintf("%s a%d gate", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
 			TestReports: p.Cfg.TestReports,
+			// The task's checks run first: when one fails, check_cmd is skipped.
+			NarrowFirst: len(t.Checks),
 		}
 		// The gate runs no agent: its agent slot is free for another task meanwhile.
 		slot.Release()
@@ -1473,14 +1475,15 @@ func gateFindings(g gate.Result) []prompt.Finding {
 	}
 	var f []prompt.Finding
 	for _, c := range g.Commands {
-		if !c.Passed() {
+		if !c.Passed() && !c.Skipped {
 			f = append(f, cmdFinding(c))
 		}
 	}
 	return f
 }
 
-// cmdFinding describes one failed gate command.
+// cmdFinding describes one failed gate command. A skipped command is no finding: the task
+// check that failed before it is; callers leave skipped commands out.
 func cmdFinding(c gate.CmdResult) prompt.Finding {
 	what := fmt.Sprintf("exit %d", c.Exit)
 	if c.Error != "" {
