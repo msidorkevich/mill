@@ -2516,6 +2516,17 @@ passed in one attempt.
 - [ ] **119. The legacy store stays after the first-use move.** After copying `.mill/mill.db`
       into the shared store, mill leaves the file and then prints on every command that it "is not
       in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
+- [ ] **120. Publish only what can be merged now (operator request).** A stacked task publishes
+      at once as a PR into its parent's review branch, so the operator sees PRs that cannot be
+      merged yet. Publish a task only when its PR would target the base branch (every dependency
+      landed); until then it stays verified and queued, and Needs you does not list it. Stacked
+      publishing into a parent's branch stays available as an option (it is how RV5 and the M6
+      stacked-PR criterion work today); requirements to be updated with the change.
+- [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
+      `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
+      "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
+      `keep --watch`, or the dashboard keeps it running), and land, restack and publish the next
+      PRs without being asked. Forge webhooks would need a reachable server; polling is enough.
 
 ### Decisions (2026-12-05)
 
