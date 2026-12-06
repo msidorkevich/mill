@@ -26,6 +26,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // Options configure one publish.
@@ -46,6 +47,12 @@ type Options struct {
 	// before it waits for a gate slot, "gate" once it holds one. A reused gate tells it
 	// nothing. An error stops the gate and is returned as it is.
 	GateActivity func(step string) error
+	// LoadProbe reads the machine load the gate waits on (gate_max_load, gate_load_wait) and
+	// records in its log; nil means sysload.System().
+	LoadProbe sysload.Probe
+	// LoadPoll is how often a gate waiting for the load to drop reads it again; zero means
+	// DefaultLoadPoll.
+	LoadPoll time.Duration
 	// SkipGate publishes a head the gate did not pass at without re-running it: the review's
 	// CI checks it instead (restack_gate = "ci"). gate_sha is left unchanged.
 	SkipGate bool
@@ -54,6 +61,15 @@ type Options struct {
 // DefaultGateSlotPoll is how often a gate waiting for a slot checks again when
 // Options.GateSlotPoll is zero.
 const DefaultGateSlotPoll = 100 * time.Millisecond
+
+// DefaultLoadPoll is how often a gate waiting for the load to drop reads it again when
+// Options.LoadPoll is zero.
+const DefaultLoadPoll = 15 * time.Second
+
+// LoadWaitSystem is the probe of a gate whose Options.LoadProbe (or keeper.Options.LoadProbe)
+// is nil: the machine's load, sysload.System(). Tests replace it with an idle
+// sysload.Fake so that no gate waits on the load of the machine running them.
+var LoadWaitSystem = sysload.System
 
 // Result is what was published.
 type Result struct {
@@ -669,6 +685,33 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		}
 		return nil
 	}
+	probe := o.LoadProbe
+	if probe == nil {
+		probe = LoadWaitSystem()
+	}
+	loadPoll := o.LoadPoll
+	if loadPoll <= 0 {
+		loadPoll = DefaultLoadPoll
+	}
+	load := &gate.LoadWait{
+		Probe: probe, Max: o.Cfg.MaxLoad(probe.CPUs()), Wait: o.Cfg.GateLoadWait.Duration, Poll: loadPoll,
+		Logf: func(format string, a ...any) {
+			if o.Out != nil {
+				fmt.Fprintf(o.Out, t.ID+": "+format+"\n", a...)
+			}
+		},
+	}
+	if load.Wait <= 0 {
+		load.Max = 0
+	}
+	load.OnWait = func(l float64) {
+		if err := gateActivity(o, store.PhaseLoadWait); err != nil && waitErr == nil {
+			waitErr = err
+		}
+		if o.Out != nil {
+			fmt.Fprintf(o.Out, "%s: waiting for load (1m load %.2f > gate_max_load %g)\n", t.ID, l, load.Max)
+		}
+	}
 	var triage *gate.Triage
 	if o.Cfg.GateRerun {
 		triage = &gate.Triage{
@@ -700,8 +743,10 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 			Nice:           o.Cfg.GateNice,
 			Label:          t.ID + " " + phase + " gate",
 			TestReports:    o.Cfg.TestReports,
+			Probe:          probe,
 		},
 		Reuse: gateReuse(ctx, o, t, br, phase, tree),
+		Load:  load,
 		Slot: &gate.Slot{
 			Store: o.Store, Holder: store.GateHolder{TaskID: t.ID, PID: os.Getpid()}, Max: max, Poll: poll,
 			OnWait: func() {

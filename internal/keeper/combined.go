@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // CombinedResult is what one combined check found.
@@ -580,6 +581,8 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	}
 	req := c.gateRequest(opts)
 	req.Slot = c.gateSlot()
+	req.Load, opts.Probe = c.gateLoad()
+	req.Options = opts
 	// A failure counts only when it repeats: integrate.Run re-runs the failing commands once,
 	// in the same slot and the same worktree, after this.
 	req.Then = func(ctx context.Context, g gate.Result) error {
@@ -683,6 +686,30 @@ func (c *combined) gateSlot() *gate.Slot {
 		return c.Pipeline.GateSlot(h, onWait)
 	}
 	return &gate.Slot{Store: c.Store, Holder: h, Max: max(c.Cfg.MaxParallelGates, 1), Poll: pipeline.DefaultGateSlotPoll, OnWait: onWait}
+}
+
+// gateLoad is the load wait of the current probe (gate_max_load, gate_load_wait) and the
+// probe whose reading starts the gate log.
+func (c *combined) gateLoad() (*gate.LoadWait, sysload.Probe) {
+	probe := c.LoadProbe
+	if probe == nil {
+		probe = publish.LoadWaitSystem()
+	}
+	poll := c.LoadPoll
+	if poll <= 0 {
+		poll = pipeline.DefaultLoadPoll
+	}
+	lw := &gate.LoadWait{
+		Probe: probe, Max: c.Cfg.MaxLoad(probe.CPUs()), Wait: c.Cfg.GateLoadWait.Duration, Poll: poll,
+		Logf: func(format string, a ...any) { c.logf("combined check: "+format, a...) },
+	}
+	if lw.Wait <= 0 {
+		lw.Max = 0
+	}
+	lw.OnWait = func(load float64) {
+		c.logf("combined check: waiting for load (1m load %.2f > gate_max_load %g)", load, lw.Max)
+	}
+	return lw, probe
 }
 
 func (c *combined) notes(g gate.Result) {

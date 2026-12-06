@@ -34,6 +34,7 @@ import (
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // How a rebase's conflicts were resolved (the resolved_by of a task-restacked event).
@@ -67,6 +68,12 @@ type Options struct {
 	// GateSlotPoll is how often a gate waiting for a slot checks again; zero means
 	// publish.DefaultGateSlotPoll.
 	GateSlotPoll time.Duration
+	// LoadProbe reads the machine load the combined check waits on (gate_max_load,
+	// gate_load_wait) and records in its log; nil means sysload.System().
+	LoadProbe sysload.Probe
+	// LoadPoll is how often a combined check waiting for the load to drop reads it again; zero
+	// means pipeline.DefaultLoadPoll.
+	LoadPoll time.Duration
 	// MergeRecheckInterval is how long the base fetched for the check whether a task merged
 	// meanwhile (before its fixer, resolver or re-publish) stays fresh; zero means
 	// DefaultMergeRecheckInterval, a negative value fetches before every check.
