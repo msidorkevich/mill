@@ -62,6 +62,17 @@ func dashLineWith(lines []string, subs ...string) int {
 	return -1
 }
 
+// dashRowFor returns the index of the first line with label as a whole word (a pending row
+// ends at its label), or -1.
+func dashRowFor(lines []string, label string) int {
+	for i, l := range lines {
+		if strings.Contains(l+" ", " "+label+" ") {
+			return i
+		}
+	}
+	return -1
+}
+
 // dashChainStore opens a store with g1 (approved: a, b <- a, c <- b, d <- a), a landed.
 func dashChainStore(t *testing.T) *store.Store {
 	t.Helper()
@@ -203,7 +214,7 @@ func TestRunningTaskShowsStepAndDuration(t *testing.T) {
 			t.Errorf("g1/b row %q lacks %q", lines[row], want)
 		}
 	}
-	if c := dashLineWith(lines, " c ", "pending"); c < 0 || strings.Contains(lines[c], "▸") {
+	if c := dashLineWith(lines, "○ c"); c < 0 || strings.Contains(lines[c], "▸") {
 		t.Errorf("the pending task shows a step:\n%s", screen(m))
 	}
 }
@@ -255,7 +266,7 @@ func TestHighlightMarksDependencyPathAndDependents(t *testing.T) {
 	lines := strings.Split(ansiRE.ReplaceAllString(raw, ""), "\n")
 	want := map[string]string{"a": markDependency, "b": markSelected, "c": markDependent, "d": " "}
 	for label, mark := range want {
-		i := dashLineWith(lines, " "+label+"  ")
+		i := dashRowFor(lines, label)
 		if i < 0 {
 			t.Fatalf("no row for %s:\n%s", label, strings.Join(lines, "\n"))
 		}
@@ -270,7 +281,7 @@ func TestHighlightMarksDependencyPathAndDependents(t *testing.T) {
 	press(m, "up")
 	lines = strings.Split(ansiRE.ReplaceAllString(m.tasks.View(100, 20, clock), ""), "\n")
 	for _, label := range []string{"b", "c", "d"} {
-		if i := dashLineWith(lines, " "+label+"  "); i < 0 || !strings.HasPrefix(lines[i], markDependent) {
+		if i := dashRowFor(lines, label); i < 0 || !strings.HasPrefix(lines[i], markDependent) {
 			t.Errorf("with a selected, %s is not marked as a dependent:\n%s", label, strings.Join(lines, "\n"))
 		}
 	}
@@ -362,5 +373,56 @@ func TestDashboardTreeShowsRunningPhase(t *testing.T) {
 	}
 	if row := dashLineWith(lines, "● c ", "running (implement)"); row < 0 {
 		t.Errorf("no implement phase on g1/c:\n%s", screen(m))
+	}
+}
+
+func TestDashboardWrapsWaitsForList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "mill.db"), store.Options{Now: func() time.Time { return clock }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	g, err := s.CreateGoal(ctx, "Waits", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := []string{"first-long-dependency", "second-long-dependency", "third-long-dependency", "fourth-long-dependency", "fifth-long-dependency"}
+	tasks := []taskspec.Spec{spec("base")}
+	for _, w := range waits {
+		tasks = append(tasks, spec(w))
+	}
+	tasks = append(tasks, spec("joiner", append([]string{"base"}, waits...)...))
+	if err := s.ApproveGoal(ctx, g.ID, plan.Plan{Goal: "Waits", Tasks: tasks}); err != nil {
+		t.Fatal(err)
+	}
+	m := dashModel(t, dashOptions(t, s), 80)
+	press(m, "down") // g1
+	lines := dashLines(m)
+	row := dashLineWith(lines, "○ joiner", "+ waits for")
+	if row < 0 {
+		t.Fatalf("no waits-for on joiner:\n%s", screen(m))
+	}
+	if strings.Contains(lines[row], "pending") {
+		t.Errorf("pending row shows its status word: %q", lines[row])
+	}
+	end := row
+	for end+1 < len(lines) && strings.HasPrefix(lines[end+1], "      ") && !strings.Contains(lines[end+1], "○") {
+		end++
+	}
+	if end == row {
+		t.Fatalf("waits-for list not wrapped:\n%s", screen(m))
+	}
+	block := strings.Join(lines[row:end+1], "\n")
+	for _, w := range waits {
+		if !strings.Contains(block, w) {
+			t.Errorf("%s cut off from the waits-for list:\n%s", w, block)
+		}
+	}
+	for _, l := range lines[row : end+1] {
+		if n := len([]rune(l)); n > 80 {
+			t.Errorf("line wider than the pane (%d): %q", n, l)
+		}
 	}
 }

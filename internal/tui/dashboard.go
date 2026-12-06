@@ -145,14 +145,15 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 	if p.err != nil {
 		return clip(fmt.Sprintf("✗ drawing the tree of %s failed: %v", p.goal, p.err), width, height)
 	}
-	var tree strings.Builder
-	if err := graph.RenderTree(&tree, p.rows, p.color); err != nil {
-		return clip(fmt.Sprintf("✗ drawing the tree of %s failed: %v", p.goal, err), width, height)
+	lines := graph.DashboardTreeLines(p.rows, p.color)
+	status := map[string]string{}
+	for _, r := range p.rows {
+		status[r.Label] = r.Status
 	}
-	lines := strings.Split(strings.TrimRight(tree.String(), "\n"), "\n")
 	acts := activities(p.paths, p.snap.Running, p.snap.Stages)
 	anc, desc := p.related()
 	var rows []string
+	cursorRow := 0 // the last line of the selected task; waits-for lists may wrap
 	var counts graph.Graph
 	for i, r := range p.rows {
 		counts.Nodes = append(counts.Nodes, graph.Node{ID: r.ID, Status: r.Status})
@@ -174,17 +175,29 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 		if i < len(lines) {
 			line = lines[i]
 		}
-		row := fmt.Sprintf("%s %-3s %6s  %s", mark, attempt, fmt.Sprintf("$%.2f", t.Cost), line)
+		lead := fmt.Sprintf("%s %-3s %6s  ", mark, attempt, fmt.Sprintf("$%.2f", t.Cost))
+		row := lead + line
 		if a, ok := acts[r.ID]; ok {
 			row += fmt.Sprintf("  ▸ %s %s", a.Step, fmtElapsed(now.Sub(a.Since)))
 			if a.Detail != "" && a.Detail != "-" {
 				row += " · " + a.Detail
 			}
 		}
-		rows = append(rows, row)
+		names := make([]string, len(r.WaitsFor))
+		for k, n := range r.WaitsFor {
+			names[k] = n
+			if s := status[n]; s == "blocked" || s == "failed" {
+				names[k] = graph.PaintStatus(n, s, p.color)
+			}
+		}
+		indent := lipgloss.Width(lead) + lipgloss.Width(r.Prefix+r.Connector) + 4
+		rows = append(rows, lwWrapWaits(row, names, indent, width)...)
+		if i == p.cursor {
+			cursorRow = len(rows) - 1
+		}
 	}
 	footer := graph.Counts(counts) + "\n" + markDependency + " dependency path  " + markDependent + " dependents"
-	body := window(rows, p.cursor, height-2)
+	body := window(rows, cursorRow, height-2)
 	return clip(body+"\n"+footer, width, height)
 }
 
@@ -351,4 +364,35 @@ func layout(panes []pane, focus, width, height int) string {
 		out = append(out, paneBlock(panes, focus, i, width, heights[i])...)
 	}
 	return strings.Join(out, "\n")
+}
+
+// lwWrapWaits appends "+ waits for" and names (comma separated) to row, starting
+// continuation lines indented by indent columns whenever the next word would pass width.
+// A width of zero or less means no limit; without names it returns just row.
+func lwWrapWaits(row string, names []string, indent, width int) []string {
+	if len(names) == 0 {
+		return []string{row}
+	}
+	if width > 0 && indent > width/2 {
+		indent = min(4, width/2)
+	}
+	pad := strings.Repeat(" ", indent)
+	words := []string{"+ waits for"}
+	for k, n := range names {
+		if k < len(names)-1 {
+			n += ","
+		}
+		words = append(words, n)
+	}
+	var out []string
+	cur, sep := row, "  "
+	for _, w := range words {
+		if width > 0 && lipgloss.Width(cur)+lipgloss.Width(sep+w) > width {
+			out = append(out, cur)
+			cur, sep = pad, ""
+		}
+		cur += sep + w
+		sep = " "
+	}
+	return append(out, cur)
 }
