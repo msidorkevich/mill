@@ -80,9 +80,12 @@ slots are machine-wide, held in the shared store.
 
 **First use and the legacy store.** Earlier mill versions kept a database in each repository,
 `.mill/mill.db`. When a command opens the shared store for the first time and the repository has a
-legacy `.mill/mill.db`, mill copies the legacy file to `.mill/backups/` (as a backup of the legacy
-store), then copies it to the shared store and assigns its goals and tasks to this repository. It
-prints `Moved <legacy> to the shared store <path> (backup <copy>)` on stderr. If the shared store
+legacy `.mill/mill.db`, mill backs the legacy file up into `.mill/backups/`, copies the backup to the
+shared store and assigns its goals and tasks to this repository. Then it moves the legacy file
+(with its `-wal` and `-shm` files, if any) into `.mill/backups/` as `legacy-<timestamp>-mill.db`,
+so the legacy store no longer sits in the repository. It prints
+`Moved <legacy> to the shared store <path> (backup <copy>; legacy store moved to <path>)` on stderr.
+If the shared store
 already exists and a legacy `.mill/mill.db` is still there, mill prints one notice that the legacy
 store is not in the shared store and suggests `mill import`. `mill doctor` shows the same as a
 `legacy store` warning. Nothing is merged until you run `mill import`.
@@ -423,6 +426,7 @@ mill run                        # one scheduler: run every approved goal and que
 mill run g1                     # same scheduler, only goal g1's tasks, in dependency order
 mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tasks go back to pending
 mill run g1 --wait-on-limit     # on a usage limit, wait for the reset (wall clock, polled every 30s) and continue instead of stopping
+mill run g1 --no-watch          # exit after the summary; by default a goal whose tasks are all published or queued is watched until it lands (watch_after_run)
 mill watch [g1|g1/a]            # running attempts: task, attempt, role, elapsed, tokens, cost, latest action; tasks a command holds a claim on; redraws every 2s (--once, --interval 5s)
 mill review                     # verified and published tasks, oldest first: ID, STATUS, ATTEMPTS, COST, TITLE, BRANCH, CI (--json)
 mill review show g1/a           # spec, acceptance, last verdict and gate, attempts, cost, branch, CI, diff stat, skipped tests added (--diff, --json)
@@ -1343,6 +1347,11 @@ Verified tasks are not run again. A task blocked for a loop (its attempts repeat
 see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block
 survives `--retry-blocked`.
 
+**Retry order.** `--retry-blocked` retries parents first. A child that it puts back to pending while
+a dependency of its own is not finished stays pending, and is re-prepared only once that dependency
+is verified again, right before the child starts. It is not blocked at once with `dependency … is
+pending`.
+
 **Re-preparation.** When `--retry-blocked` puts a task back to pending and its dependencies changed
 since it was prepared, mill re-prepares the task before it runs: it rebases the task onto its
 dependencies' current branch heads (or, for a task without dependencies, onto the base branch) and
@@ -1565,6 +1574,22 @@ The recommended loop for a stack: `mill review approve --goal g1` publishes what
 queues the rest, then `mill keep --watch` publishes each queued child as soon as you merge its
 parent on the forge.
 
+**Watch after run.** When `mill run <goal>` finishes a single goal with every task published or
+queued (`review/<goal>/*` branches, not only verified), it does not exit: it keeps running keeper
+passes, as `mill keep <goal> --watch` does, every `watch_interval` until the goal lands. Then it
+prints `Landed: <goal>` and exits 0, so a merge on the forge is noticed, and the next queued PRs
+are published, without another command. Ctrl-C stops it and prints how to watch the goal again.
+`--no-watch` exits after the summary instead. The keys in `.mill/config.toml`:
+
+```toml
+watch_after_run = true    # default true: keep watching after mill run publishes the goal
+watch_interval  = "1m"    # default 1m, at least 10s: the time between keeper passes
+```
+
+Watching stops early, with a non-zero exit, when a keeper pass fails (`mill run: watching <goal>
+stopped: a keeper pass failed`); fix the cause and run `mill keep <goal> --watch`. A run that
+spans several goals, or a goal with unverified tasks, does not watch.
+
 **Merge order: `mill review waves`.** It lists the open review branches (published, not yet
 landed) in merge rounds, with each PR and the branch it merges into:
 
@@ -1573,9 +1598,9 @@ Round 1 (merge now, any order):
   g1/a  https://example.test/pr/1  into main
   g1/c  https://example.test/pr/3  into main
 Round 2 (after round 1; GitHub retargets to main):
-  g1/b  https://example.test/pr/2  into review/g1/a  after g1/a (https://example.test/pr/1)
+  g1/b  https://example.test/pr/2  into review/g1/a  waits for #1 (g1/a)
 Queued approvals:
-  g1/d: publishes after g1/b land
+  g1/d: publishes after g1/b lands
 ```
 
 - **Round 1** holds the tasks that do not wait for another open review branch. They can be merged
@@ -1602,6 +1627,38 @@ review branch), the text output ends with a hint, for example
 published for more than one goal, the hint reads ``see `mill review waves` for the merge order.``
 Nothing is printed when no stacked PR was published, and `mill keep --json` never prints it.
 
+**Merge-first items and draft PRs.** A stacked PR has to merge after its parent, so mill tells the
+forge and the reviewer about it (the example hooks in `hooks/github` and `hooks/bitbucket`):
+
+- The hook document (`mill/hook@1`) carries `merge_first`: the task's dependencies that are
+  published or landed, in plan order (see the table under [Publish hooks](#publish-hooks)).
+- On GitHub the PR body gets a **Merge first** checklist, one item per dependency
+  (`- [ ] Merge #1 (g1/a) first`). An update of an open PR ticks the items whose dependency
+  landed and leaves the rest of the body alone.
+- On Bitbucket the PR gets one task per dependency that has not landed, `Merge #1 (g1/a) first`.
+  An update creates the missing ones and resolves the tasks of dependencies that landed, so the
+  merge dialog shows what is still open.
+- Both forges get a `mill/merge-order` commit status on the PR's head commit: GitHub `pending`
+  with the description `waits for #1` while the PR targets a dependency's review branch, then
+  `success` once it targets the base branch. Bitbucket shows the same as `INPROGRESS`, then
+  `SUCCESSFUL`. The status turns to success when mill runs the update hook after the parent
+  lands (`mill sync` or `mill keep`), not when the forge retargets the PR by itself.
+
+A stacked PR is opened as a **draft**, and mill never changes the draft flag afterwards: the
+hook sets it only when it creates the PR (`MILL_GITHUB_DRAFT=0` or `MILL_BITBUCKET_DRAFT=0` creates
+ready-for-review PRs instead). Forges refuse to merge drafts, so **marking a stacked PR ready for
+review is your step**, taken once its merge-first items are ticked. Until then `mill sync` and
+`mill keep` leave the draft alone.
+
+**`waits for #N`.** A stacked PR that still waits for its parent is shown as waiting, not as a
+merge:
+
+- `mill needs` lists it as `g1/b — waits for #1 (g1/a)` with the PR link under it; a PR that
+  targets the base branch is `review and merge #1 first` (see [Needs you](#needs-you-mill-needs)).
+- `mill review waves` puts it in a later round, as `into review/g1/a  waits for #1 (g1/a)`.
+- The dashboard's task tree shows `+ waits for g1/a` under the pending task, and the merge order
+  (`w`) shows the same waits. A long list wraps onto the next line instead of being cut off.
+
 **What a published branch contains.** `review/g1/a` on the remote is one squashed commit with
 the task's whole change, not its attempt history. The message holds a description (title,
 spec, acceptance) and trailers: `Mill-Task: g1/a`, `Mill-Goal`, and for a stacked task
@@ -1626,6 +1683,15 @@ Queued: g1/c — publishes when g1/b lands; run `mill sync` after merging it
 with the reason. `mill sync --json` carries them under `queue.published[]` (`task_id`, `ref`, `sha`)
 and `queue.waiting[]` (`task_id`, `reason`). So with `publish = "auto"` the loop is: `mill run` publishes what it can,
 you merge a PR on the forge, `mill sync` lands it and publishes the children that waited for it.
+**Merged-parent guard.** Before `mill sync` re-publishes a child, it asks the remote
+whether the review branch of each published parent is still open. This matters when someone merges
+the parent's PR after the sync fetched. If the parent landed, the child is restacked onto the base
+branch and published from there, and its hook sees the parent's branch as `previous_base`. If the
+parent's branch was merged or deleted but its changes are not in the base branch, the child is
+blocked, with the fix: open a pull request from the parent's review branch into the base branch,
+merge it, then run `mill sync`. If the remote cannot be queried, nothing is published and the
+command says to run `mill sync` again.
+
 In a goal, `mill sync` pipelines these restacks: a child is restacked while its parent's gate is
 still running, and the gates take turns in `max_parallel_gates` slots. With `gate_rerun` (the default), a restack gate that fails
 re-runs only its failing tests once (see Triage above): a command that passes on the re-run counts
@@ -1711,6 +1777,7 @@ after the assignments, so the check runs the same program the hook runs.
 | `remote`, `remote_url` | the git remote mill pushes to and its URL |
 | `parent_task_id`, `parent_review_branch` | the published parent of a stacked task; absent for a bottom task |
 | `stack_position` | 1 for the bottom of a stack, 2 for the task stacked on it, and so on |
+| `merge_first` | the task's dependencies that are published or landed, in plan order, as `{"task_id", "review_branch", "pr_url", "pr_number", "landed"}` objects (an empty list when none). `pr_url` is empty when no hook reported a URL, `pr_number` is 0 when it has none, and `landed` is true once the dependency landed. The GitHub and Bitbucket hooks use it for the merge-first items below |
 | `verifier` | `{"verdict", "summary"}`: the task's latest verifier verdict |
 | `gate` | `{"passed", "sha"}`: the task's latest gate result and the commit it ran at |
 | `cost_usd` | what the task has cost so far |
@@ -1878,6 +1945,28 @@ branch was deleted (probably because its review was merged) and does not re-publ
 
 **Recover a blocked child.** Open a pull request from `review/<parent>` into the base branch, and
 merge it. Then run `mill sync`. Mill marks the child landed, and its dependents proceed.
+
+### Optional admin guards
+
+The merge-first items and the `mill/merge-order` status only inform. The forge still lets anyone
+merge a stacked PR before its parent unless a rule stops it. mill works without these rules. They
+are for teams whose admins can set them, and they need no change in mill:
+
+- **GitHub: required status check.** In a branch protection rule (or ruleset) for `review/**`, the
+  branches stacked PRs target, require the status check `mill/merge-order`. A PR whose parent is
+  still open stays pending, so it cannot be merged. Do not require the check on `main`: mill posts
+  it only on PRs that have merge-first items, so an unstacked PR into `main` would wait for a status
+  that never comes.
+- **Bitbucket Premium: required builds.** In the branch restrictions for `review/**`, require the
+  build `mill/merge-order` to pass. Same caveat: it covers only the stacked PRs.
+- **Bitbucket, any plan: branch permission.** Add a branch permission on `review/**` that allows no
+  one to merge via pull request. No PR can then merge into a parent's review branch, so a stacked PR
+  merges only after the parent has landed and it targets `main`. This blocks wrong-order merges on
+  every plan.
+
+The status turns to success only after mill's update hook runs for the PR, which happens on
+`mill sync` or `mill keep` once the parent has landed. So after a parent merges, run `mill sync`
+before merging its child.
 
 ### CI status
 
@@ -2235,7 +2324,7 @@ does it:
 ```
 g3     g3/parse — review and merge PR #514 first  ->  mill sync
        https://github.com/acme/app/pull/514
-g3     g3/lex — review and merge PR #515 after PR #514  ->  mill sync
+g3     g3/lex — waits for #514 (g3/parse)  ->  mill sync
        https://github.com/acme/app/pull/515
 g4     g4 — run the goal  ->  mill run g4
 ```
