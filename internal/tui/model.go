@@ -517,6 +517,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     A                approve the plan of an "approve the plan" item
     R                run the goal of a "run the goal" item
     m                run mill sync (merge items in Needs you)
+    H                re-run the publish hook of a "PR not opened" item (mill hook run)
   Task detail and review queue
     a c x r o l      act on the shown task; esc goes back
   An action the selection does not allow is refused on the status line with the reason.`
