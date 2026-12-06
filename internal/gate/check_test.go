@@ -45,7 +45,7 @@ func checkCmd(t *testing.T, cmd string) Options {
 		Cmds:    []string{cmd},
 		LogDir:  t.TempDir(),
 		Env:     host.WorkerEnv(),
-		Timeout: 10 * time.Second,
+		Timeout: hostWaitDeadline,
 	}
 }
 
@@ -91,7 +91,7 @@ func checkPassed(t *testing.T, s *store.Store) bool {
 
 // checkWaitFile polls until path exists; it reports false when the deadline passes first.
 func checkWaitFile(path string) bool {
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hostWaitDeadline)
 	for {
 		if _, err := os.Stat(path); err == nil {
 			return true
@@ -99,7 +99,7 @@ func checkWaitFile(path string) bool {
 		if time.Now().After(deadline) {
 			return false
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(hostWaitPoll)
 	}
 }
 

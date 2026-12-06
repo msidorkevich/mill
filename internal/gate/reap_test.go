@@ -115,13 +115,7 @@ func grAlive(pid int) bool { return !errors.Is(syscall.Kill(pid, 0), syscall.ESR
 // grWaitGone waits for an orphaned process to be collected after it was killed.
 func grWaitGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for grAlive(pid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("leftover process %d is still alive", pid)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	hostWaitFor(t, "leftover process "+strconv.Itoa(pid)+" to exit", func() bool { return !grAlive(pid) })
 }
 
 func grOpts(t *testing.T, cmds ...string) Options {
