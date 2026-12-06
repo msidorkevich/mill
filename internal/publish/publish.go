@@ -669,6 +669,26 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		}
 		return nil
 	}
+	var triage *gate.Triage
+	if o.Cfg.GateRerun {
+		triage = &gate.Triage{
+			Rerun:  true,
+			Narrow: o.Cfg.Rerun,
+			OnFlaky: func(flaky []string, flakyTests map[string][]string) error {
+				data := map[string]any{"phase": phase, "commands": flaky}
+				if len(flakyTests) > 0 {
+					data["tests"] = flakyTests
+				}
+				if _, err := o.Store.AppendEvent(context.WithoutCancel(ctx), "gate-flaky", "", t.ID, data); err != nil {
+					return err
+				}
+				if o.Out != nil {
+					fmt.Fprintf(o.Out, "%s %s gate flaky (passed on a re-run): %s\n", t.ID, phase, strings.Join(flaky, "; "))
+				}
+				return nil
+			},
+		}
+	}
 	out, err := gate.Check(ctx, gate.Request{
 		Options: gate.Options{
 			Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: nonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
@@ -714,11 +734,16 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 			return recordGate(ctx, o, t, br, g, phase, map[string]any{"tree": tree})
 		},
 		RecordPass: true,
+		Triage:     triage,
 	})
 	if !acquired && err != nil {
 		// The wait ended without a slot (interrupted, or a failed acquire): give the phase
 		// back here.
 		err = errors.Join(err, waitErr, phaseBack())
+	}
+	if err == nil && out.Triage != nil {
+		// A pass on the re-run counts as passed; it was never recorded for reuse.
+		return out.Triage.Gate, nil
 	}
 	return out.Result, err
 }

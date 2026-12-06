@@ -239,6 +239,7 @@ func TestSyncGateNameCarriesTaskAndCommand(t *testing.T) {
 	o := stackedGoal(t, false)
 	h := &nameHost{}
 	o.Host = h
+	o.Cfg.GateRerun = false // the failing gate must run once, not be re-run
 	if _, err := Sync(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}

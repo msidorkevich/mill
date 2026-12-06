@@ -173,6 +173,7 @@ func TestGateReuseFailedGateIsNotReused(t *testing.T) {
 	ctx := context.Background()
 	o, tk, br, counter, out := gateReuseFixture(t)
 	o.Cfg.CheckCmd += " && false"
+	o.Cfg.GateRerun = false // a failing gate is not re-run, so each gate runs the command once
 	for i := 1; i <= 2; i++ {
 		g, err := GateAtHead(ctx, o, tk, br, "sync")
 		if err != nil || g.Passed {
