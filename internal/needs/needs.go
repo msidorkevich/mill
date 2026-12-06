@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -58,7 +57,11 @@ type Item struct {
 	PRURL   string `json:"pr_url,omitempty"`
 	CI      string `json:"ci,omitempty"`
 	Round   int    `json:"round,omitempty"`
-	Repo    string `json:"repo,omitempty"` // the repository root; set by ComputeAll only
+	// Mergeable is true for a merge item whose PR targets the base branch: every merge-first
+	// parent landed. A stacked merge item instead lists the parent tasks it waits for.
+	Mergeable bool     `json:"mergeable,omitempty"`
+	WaitsFor  []string `json:"waits_for,omitempty"`
+	Repo      string   `json:"repo,omitempty"` // the repository root; set by ComputeAll only
 }
 
 // Options configures Compute.
@@ -299,6 +302,15 @@ func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, lab
 	if found && rec.State != "" {
 		ci = rec.State
 	}
+	if !t.Mergeable {
+		what, err := mfgWaitsFor(ctx, s, t, labels)
+		if err != nil {
+			return Item{}, err
+		}
+		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
+			Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
+			WaitsFor: append([]string{}, t.WaitFor...)}, nil
+	}
 	what := "review and merge " + labels[t.TaskID] + " first"
 	var after []string
 	for _, p := range t.WaitFor {
@@ -310,19 +322,43 @@ func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, lab
 		what = "review and merge " + labels[t.TaskID] + " after " + strings.Join(after, ", ")
 	}
 	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
-		Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round}, nil
+		Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round, Mergeable: true}, nil
 }
 
-var prNumberRe = regexp.MustCompile(`/(?:pull|pulls|merge_requests|pullrequests|pr)/(\d+)`)
+// mfgWaitsFor is the What of a stacked PR: "waits for #N (<parent task>)" for one parent,
+// "waits for #N, #M" for several. A parent without a known PR number is named by its label.
+func mfgWaitsFor(ctx context.Context, s *store.Store, t waves.Task, labels map[string]string) (string, error) {
+	var refs []string
+	for _, p := range t.WaitFor {
+		l, ok := labels[p]
+		if !ok {
+			evs, err := s.TaskEvents(ctx, p)
+			if err != nil {
+				return "", fmt.Errorf("read the events of %s: %w", p, err)
+			}
+			url, err := waves.HookPRURL(evs)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", p, err)
+			}
+			l = prLabel(p, url)
+		}
+		refs = append(refs, strings.TrimPrefix(l, "PR "))
+	}
+	switch {
+	case len(refs) == 0:
+		return "waits for " + t.TargetBranch + " to merge", nil
+	case len(refs) == 1 && refs[0] != t.WaitFor[0]:
+		return "waits for " + refs[0] + " (" + t.WaitFor[0] + ")", nil
+	}
+	return "waits for " + strings.Join(refs, ", "), nil
+}
 
 // prLabel names a PR in merge advice: "PR #514" when the URL carries a number, else the URL,
 // else the task id.
 func prLabel(taskID, url string) string {
-	if m := prNumberRe.FindStringSubmatch(url); m != nil {
-		return "PR #" + m[1]
+	ref := waves.MfgPRRef(taskID, url)
+	if strings.HasPrefix(ref, "#") {
+		return "PR " + ref
 	}
-	if url != "" {
-		return url
-	}
-	return taskID
+	return ref
 }

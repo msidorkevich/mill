@@ -309,9 +309,9 @@ func TestComputeNeedsItems(t *testing.T) {
 			},
 			want: []Item{
 				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge PR #514 first", Command: "mill sync", Key: "m",
-					PRURL: "https://github.com/o/r/pull/514", CI: "success", Round: 1},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "review and merge PR #515 after PR #514", Command: "mill sync", Key: "m",
-					PRURL: "https://github.com/o/r/pull/515", CI: CINone, Round: 2},
+					PRURL: "https://github.com/o/r/pull/514", CI: "success", Round: 1, Mergeable: true},
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "waits for #514 (g1/a)", Command: "mill sync", Key: "m",
+					PRURL: "https://github.com/o/r/pull/515", CI: CINone, Round: 2, WaitsFor: []string{"g1/a"}},
 			},
 		},
 		{
@@ -322,7 +322,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.ci("g1/a", "failure")
 			},
 			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge g1/a first", Command: "mill sync", Key: "m",
-				CI: "failure", Round: 1}},
+				CI: "failure", Round: 1, Mergeable: true}},
 		},
 		{
 			name: "Needs ordered by goal newest first, then kind, then task id",
@@ -343,7 +343,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", Title: "Task c", What: "approve for publishing",
 					Command: "mill review approve g1/c", Key: "a"},
 				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge PR #7 first", Command: "mill sync", Key: "m",
-					PRURL: "https://github.com/o/r/pull/7", CI: CINone, Round: 1},
+					PRURL: "https://github.com/o/r/pull/7", CI: CINone, Round: 1, Mergeable: true},
 			},
 		},
 	}
@@ -390,7 +390,7 @@ func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
 		"g1/c": "fix the cause and retry, or drop",
 		"g1/d": "fix the cause and retry, or drop",
 		"g1/e": "review and merge PR #514 first",
-		"g1/f": "review and merge PR #515 after PR #514",
+		"g1/f": "waits for #514 (g1/e)",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Compute returned %d items, want %d: %+v", len(got), len(want), got)
@@ -495,6 +495,54 @@ func TestComputeMergeItemNamesThePRAndCarriesItsURL(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].What != "review and merge PR #514 first" || got[0].PRURL != "https://github.com/o/r/pull/514" {
 		t.Fatalf("Compute = %+v, want one merge item \"review and merge PR #514 first\" with its PR URL", got)
+	}
+}
+
+func TestNeedsStackedPRWaitsForParent(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"}, []string{"b"}, []string{"c", "a"}, []string{"d", "a", "b"}, []string{"e"}, []string{"f", "e"})
+	f.publish("g1/a", "main", "https://github.com/o/r/pull/514")
+	f.publish("g1/b", "main", "https://github.com/o/r/pull/515")
+	f.publish("g1/c", "review/g1/a", "https://github.com/o/r/pull/516")
+	f.publish("g1/d", "review/g1/a", "https://github.com/o/r/pull/517")
+	f.publish("g1/e", "main", "")
+	f.publish("g1/f", "review/g1/e", "")
+	got, err := Compute(f.ctx, f.s, Options{Base: "main", AutoPublish: true})
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	type view struct {
+		What      string
+		Mergeable bool
+		WaitsFor  []string
+	}
+	want := map[string]view{
+		"g1/a": {What: "review and merge PR #514 first", Mergeable: true},
+		"g1/b": {What: "review and merge PR #515 first", Mergeable: true},
+		"g1/c": {What: "waits for #514 (g1/a)", WaitsFor: []string{"g1/a"}},
+		"g1/d": {What: "waits for #514, #515", WaitsFor: []string{"g1/a", "g1/b"}},
+		"g1/e": {What: "review and merge g1/e first", Mergeable: true},
+		"g1/f": {What: "waits for g1/e", WaitsFor: []string{"g1/e"}},
+	}
+	gotView := map[string]view{}
+	for _, it := range got {
+		gotView[it.TaskID] = view{What: it.What, Mergeable: it.Mergeable, WaitsFor: it.WaitsFor}
+		if strings.HasPrefix(it.What, "review and merge") != it.Mergeable {
+			t.Errorf("%s: What %q with Mergeable %v", it.TaskID, it.What, it.Mergeable)
+		}
+	}
+	if !reflect.DeepEqual(gotView, want) {
+		t.Fatalf("merge items:\n got %+v\nwant %+v", gotView, want)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{`"task_id":"g1/a"`, `"mergeable":true`, `"waits_for":["g1/a","g1/b"]`} {
+		if !strings.Contains(string(raw), s) {
+			t.Errorf("JSON %s lacks %s", raw, s)
+		}
 	}
 }
 

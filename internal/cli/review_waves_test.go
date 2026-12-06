@@ -83,10 +83,10 @@ func TestReviewWavesGroupsStackedPRsIntoRounds(t *testing.T) {
   g2/d  https://example.test/pr/4  into main
 
 Round 2 (after round 1; GitHub retargets to main):
-  g2/b  https://example.test/pr/2  into review/g2/a  after g2/a (https://example.test/pr/1)
+  g2/b  https://example.test/pr/2  into review/g2/a  waits for #1 (g2/a)
 
 Round 3 (after round 2; GitHub retargets to main):
-  g2/c  review/g2/c  into review/g2/b  after g2/b (https://example.test/pr/2)
+  g2/c  review/g2/c  into review/g2/b  waits for #2 (g2/b)
 `
 	if !strings.HasPrefix(r.stdout, want) {
 		t.Fatalf("waves stdout:\n%s\nwant prefix:\n%s", r.stdout, want)
@@ -150,8 +150,8 @@ func TestReviewWavesJSONDocument(t *testing.T) {
 		Schema: "mill/review-waves@1",
 		Rounds: []waveRound{
 			{Round: 1, Tasks: []waveTask{
-				{TaskID: "g2/a", GoalID: "g2", PRURL: "https://example.test/pr/1", ReviewBranch: "review/g2/a", TargetBranch: "main", WaitFor: []string{}},
-				{TaskID: "g2/d", GoalID: "g2", PRURL: "https://example.test/pr/4", ReviewBranch: "review/g2/d", TargetBranch: "main", WaitFor: []string{}},
+				{TaskID: "g2/a", GoalID: "g2", PRURL: "https://example.test/pr/1", ReviewBranch: "review/g2/a", TargetBranch: "main", WaitFor: []string{}, Mergeable: true},
+				{TaskID: "g2/d", GoalID: "g2", PRURL: "https://example.test/pr/4", ReviewBranch: "review/g2/d", TargetBranch: "main", WaitFor: []string{}, Mergeable: true},
 			}},
 			{Round: 2, Tasks: []waveTask{
 				{TaskID: "g2/b", GoalID: "g2", PRURL: "https://example.test/pr/2", ReviewBranch: "review/g2/b", TargetBranch: "review/g2/a", WaitFor: []string{"g2/a"}},
@@ -164,6 +164,9 @@ func TestReviewWavesJSONDocument(t *testing.T) {
 	}
 	if !reflect.DeepEqual(doc, want) {
 		t.Fatalf("doc = %+v\nwant %+v", doc, want)
+	}
+	if !strings.Contains(r.stdout, `"mergeable": false`) || !strings.Contains(r.stdout, `"mergeable": true`) {
+		t.Fatalf("waves --json lacks the mergeable field:\n%s", r.stdout)
 	}
 }
 

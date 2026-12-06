@@ -2,8 +2,10 @@ package waves
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,9 +87,11 @@ func (f *fixture) approve(id string) {
 	}
 }
 
+// task is an open review branch onto onto; it is mergeable unless onto is a review branch.
 func task(id, pr, onto string, waitFor ...string) Task {
 	g, _ := store.SplitTaskID(id)
-	return Task{TaskID: id, GoalID: g, PRURL: pr, ReviewBranch: "review/" + id, TargetBranch: onto, WaitFor: append([]string{}, waitFor...)}
+	return Task{TaskID: id, GoalID: g, PRURL: pr, ReviewBranch: "review/" + id, TargetBranch: onto,
+		WaitFor: append([]string{}, waitFor...), Mergeable: !strings.HasPrefix(onto, "review/")}
 }
 
 func TestComputeRoundsAndQueued(t *testing.T) {
@@ -208,6 +212,36 @@ func TestComputeTargetsFirstOpenParentWithoutRecordedOnto(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Rounds, want) {
 		t.Fatalf("rounds:\n got %+v\nwant %+v", got.Rounds, want)
+	}
+}
+
+func TestWavesStackedTaskNotMergeable(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"}, []string{"b", "a"}, []string{"c"})
+	f.publish("g1/a", "main", "https://example.test/pull/1")
+	f.publish("g1/b", "review/g1/a", "https://example.test/pull/2")
+	f.publish("g1/c", "main", "")
+	got, err := Compute(f.ctx, f.s, "main", "")
+	if err != nil {
+		t.Fatalf("Compute: %v", err)
+	}
+	mergeable := map[string]bool{}
+	for _, r := range got.Rounds {
+		for _, tk := range r.Tasks {
+			mergeable[tk.TaskID] = tk.Mergeable
+		}
+	}
+	want := map[string]bool{"g1/a": true, "g1/b": false, "g1/c": true}
+	if !reflect.DeepEqual(mergeable, want) {
+		t.Fatalf("mergeable by task = %v, want %v", mergeable, want)
+	}
+	raw, err := json.Marshal(got.Rounds[1].Tasks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"mergeable":false`) {
+		t.Fatalf("stacked task JSON %s lacks \"mergeable\":false", raw)
 	}
 }
 

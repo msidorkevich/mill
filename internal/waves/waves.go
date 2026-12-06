@@ -34,6 +34,9 @@ type Task struct {
 	ReviewBranch string   `json:"review_branch"`
 	TargetBranch string   `json:"target_branch"`
 	WaitFor      []string `json:"wait_for"`
+	// Mergeable is true when the PR targets the base branch: every merge-first parent landed.
+	// A PR that targets a parent's review branch waits for that parent.
+	Mergeable bool `json:"mergeable"`
 }
 
 // Queued is an approved task that publishes once its parents land.
@@ -113,16 +116,16 @@ func Compute(ctx context.Context, s *store.Store, base, goalID string) (Doc, err
 	// else the base branch.
 	for _, id := range order {
 		w := open[id]
-		if w.TargetBranch != "" {
-			continue
-		}
-		w.TargetBranch = base
-		for _, p := range w.WaitFor {
-			if pw, ok := open[p]; ok && pw.ReviewBranch != "" {
-				w.TargetBranch = pw.ReviewBranch
-				break
+		if w.TargetBranch == "" {
+			w.TargetBranch = base
+			for _, p := range w.WaitFor {
+				if pw, ok := open[p]; ok && pw.ReviewBranch != "" {
+					w.TargetBranch = pw.ReviewBranch
+					break
+				}
 			}
 		}
+		w.Mergeable = mfgMergeable(w.TargetBranch, base)
 	}
 
 	// round(t) = 1 + max round of t's unlanded open parents; dependencies form a DAG, and
@@ -180,6 +183,26 @@ func Compute(ctx context.Context, s *store.Store, base, goalID string) (Doc, err
 		doc.Queued = append(doc.Queued, Queued{TaskID: t.ID, GoalID: g, After: after})
 	}
 	return doc, nil
+}
+
+// mfgMergeable reports whether a PR targeting target can merge now: only a PR onto the base
+// branch can, since a PR onto a parent's review branch waits for that parent to land.
+func mfgMergeable(target, base string) bool {
+	return target == base
+}
+
+var mfgPRNumberRe = regexp.MustCompile(`/(?:pull|pulls|merge_requests|pullrequests|pr)/(\d+)`)
+
+// MfgPRRef names a PR in merge advice: "#514" when url carries a PR number, else url, else
+// taskID.
+func MfgPRRef(taskID, url string) string {
+	if m := mfgPRNumberRe.FindStringSubmatch(url); m != nil {
+		return "#" + m[1]
+	}
+	if url != "" {
+		return url
+	}
+	return taskID
 }
 
 // prHookEvents are the hook events whose output can carry a task's PR URL.
