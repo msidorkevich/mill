@@ -355,6 +355,8 @@ type runState struct {
 	// rebase are tasks requeued for a reopened dependency: before they start again they are
 	// re-prepared onto the dependency's new head.
 	rebase map[string]bool
+	// stackedOn names, for a rebase task whose run stacked it on a sibling, that sibling.
+	stackedOn map[string]string
 	// stuck are tasks that ran in this run and were still pending right after their run
 	// ended; none starts again. A task that left pending and was reopened later runs again.
 	stuck map[string]bool
@@ -405,7 +407,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
-		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{},
+		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, stackedOn: map[string]string{},
 		done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel)}
 	if st.claimer.Owner == "" {
@@ -684,7 +686,20 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	// A run that reported a status left pending; if the task is pending now it was reopened
 	// (e.g. by `mill review changes`) and may run again. A run that reported none and left
 	// the task pending is stuck.
-	if terr == nil && t.Status == store.TaskPending && (f.out.Status == "" || f.out.Status == store.TaskPending) {
+	if terr == nil && f.out.Stacked != "" && t.Status == store.TaskPending {
+		// Stacked on a sibling: it starts again, rebased onto the sibling, once that is done.
+		st.rebase[f.id] = true
+		st.stackedOn[f.id] = f.out.Stacked
+		sib, serr := s.Store.GetTask(bg, f.out.Stacked)
+		switch {
+		case serr != nil:
+			err = errors.Join(err, serr)
+		case store.Done(sib.Status):
+			s.logf("%s: stacked on %s; rebasing onto it", f.id, f.out.Stacked)
+		default:
+			s.logf("%s: stacked on %s; it starts again once %s is verified", f.id, f.out.Stacked, f.out.Stacked)
+		}
+	} else if terr == nil && t.Status == store.TaskPending && (f.out.Status == "" || f.out.Status == store.TaskPending) {
 		st.stuck[f.id] = true
 	}
 	if terr != nil {
@@ -749,6 +764,17 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			waiting = true
 			continue
 		}
+		if sib := st.stackedOn[t.ID]; sib != "" && st.o.Reprepare == nil {
+			st.slots.untake()
+			reason := fmt.Sprintf("stacked on %s but it could not be rebased onto %s: no rebase is available in this run; run `mill task rebase %s`", sib, sib, t.ID)
+			if err := s.Store.SetTaskStatus(bg, t.ID, store.TaskBlocked, store.PhasePrepare, reason); err != nil {
+				return waiting, err
+			}
+			s.logf("%s: %s: %s", t.ID, store.TaskBlocked, reason)
+			delete(st.rebase, t.ID)
+			delete(st.stackedOn, t.ID)
+			continue
+		}
 		if st.rebase[t.ID] {
 			// Requeued for a reopened dependency: move it onto the dependency's new head first.
 			// The mark stays until the task starts, so a dependency reopened again is caught too.
@@ -808,6 +834,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}
 		st.running[t.ID] = t
 		delete(st.rebase, t.ID)
+		delete(st.stackedOn, t.ID)
 		tctx, cancel := context.WithCancel(ctx)
 		st.cancels[t.ID] = cancel
 		s.logf("%s: started", t.ID)
