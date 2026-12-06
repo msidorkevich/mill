@@ -2505,6 +2505,30 @@ passed in one attempt.
 - [ ] **116. Narrow task checks run after the full suite.** Run each task's own checks before
       `check_cmd` and skip the full suite when they fail: they target exactly what the task
       changed and take seconds.
+- [ ] **117. The dashboard tree hides what a task waits for.** Tasks are placed by the plan's
+      longest chain, so `mill-import` hung under a landed task while it waited for a running one,
+      and the dashboard clips each line to the pane width, cutting off `+ waits for …`. Place a
+      pending task under the unfinished dependency it waits on, use less width per line (the `○`
+      mark already says pending), and wrap the waits-for list instead of clipping it.
+- [ ] **118. Host tests in `internal/gate` are flaky under load.** Three tmux, herdr and
+      spare-process tests failed in gates on 2026-12-05 (fixed 10s waits) and passed alone. Sync's
+      gate after a restack blocks on the first failure, without the rerun the task gate does.
+- [ ] **119. The legacy store stays after the first-use move.** After copying `.mill/mill.db`
+      into the shared store, mill leaves the file and then prints on every command that it "is not
+      in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
+- [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
+      are published early, so the operator can merge a child before its parent (on Bitbucket
+      into a parent branch that already landed). Keep publishing stacked PRs early for review,
+      but use the draft flag as the merge gate: a PR whose target is not the base branch stays a
+      draft; when its parent lands and mill retargets it to the base branch, mill marks it ready
+      for review (GitHub GraphQL `markPullRequestReadyForReview`, Bitbucket `draft: false`, via
+      the hooks). Forges refuse to merge drafts, so only PRs that are mergeable now can be merged,
+      in any order. Needs you lists only ready PRs. Update RV5 / the M6 wording and the README.
+- [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
+      `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
+      "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
+      `keep --watch`, or the dashboard keeps it running), and land, restack and publish the next
+      PRs without being asked. Forge webhooks would need a reachable server; polling is enough.
 
 ### Decisions (2026-12-05)
 
@@ -2512,3 +2536,27 @@ passed in one attempt.
 - One store for all repositories and one dashboard for all: a store per user, goals numbered
   globally and recording their repository, mill's own store imported, test stores dropped;
   config, run lock and hooks stay per repository. Planned next.
+
+
+## One store for all repositories: done (goal `g63` landed 2026-12-06, $14.85)
+
+Twelve tasks (two added during the run at the operator's request); planning cost $0.99. The store
+is one per user, `$XDG_DATA_HOME/mill/mill.db` (default `~/.local/share/mill/mill.db`, `MILL_DB`
+overrides it). Goals are numbered globally and record their repository (root and remote URL);
+commands run in a repository act on its goals and refuse others with a message naming them, while
+`mill tui` and `mill needs --all` show every repository and run actions in the goal's repository.
+Config, run lock, hooks, `.mill/runs/` and worktrees stay per repository, and gate slots are
+machine-wide. On first use mill backs up and copies a repository's legacy `.mill/mill.db` into
+the shared store; `mill import` merges another one, renumbering finished goals whose IDs are
+taken and refusing in-flight ones. `mill doctor` reports the store and any legacy store. The
+dashboard gained a merge-order view (`w`: rounds, PRs, targets, queued approvals; merge items show
+their round) and a new layout: Goals | Tasks on top (the tree about 60% wide), the output panel
+and Needs you side by side below. mill's own store moved on 2026-12-06 with every goal, task and
+event intact (verified against a backup).
+
+Ten tasks passed on their first attempt. `cli-shared-store` took four: its gate failed `doctor`
+tests because the sibling task that updated `doctor` was not in its base, and fixing them meant
+editing that sibling's files (finding 112 again); it passed once rebased onto master after the
+sibling merged. Its early attempts' tests also wrote into the real shared store; the stray store
+was deleted before the move, and the spec now requires `MILL_DB` in such tests. `cross-repo-e2e`
+was blocked once by finding 118.
