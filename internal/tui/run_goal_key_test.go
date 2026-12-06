@@ -19,7 +19,7 @@ func runGoalSelect(t *testing.T, r *actRig, kind string) {
 	t.Helper()
 	items := runGoalItems()
 	r.items.Store(&items)
-	r.m.Update(tickMsg(clock))
+	r.m.poll() // Needs changed without a store write: a tick would not recompute it
 	press(r.m, "tab", "tab")
 	for range len(r.m.needs.items) {
 		if _, it := r.m.needs.selected(); it.Kind == kind {

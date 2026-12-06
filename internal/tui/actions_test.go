@@ -378,7 +378,7 @@ func TestRefusedActionWithEmptyPanes(t *testing.T) {
 			r := actModel(t, s)
 			empty := []needs.Item{}
 			r.items.Store(&empty)
-			r.m.Update(tickMsg(clock))
+			r.m.poll() // Needs changed without a store write: a tick would not recompute it
 			if tc.tabs != "" {
 				press(r.m, strings.Fields(tc.tabs)...)
 			}

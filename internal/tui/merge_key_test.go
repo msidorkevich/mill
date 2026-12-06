@@ -37,7 +37,7 @@ func TestMergeKeyStartsSync(t *testing.T) {
 			r := actModel(t, actStore(t))
 			items := mkMergeItems()
 			r.items.Store(&items)
-			r.m.Update(tickMsg(clock))
+			r.m.poll() // Needs changed without a store write: a tick would not recompute it
 			sel(t, r)
 			drain(r.m, press(r.m, "m"))
 			if got := starts(r.f); len(got) != 1 || !slices.Equal(got[0], []string{"sync"}) {
@@ -52,7 +52,7 @@ func TestMergeKeyShowsSyncRefusal(t *testing.T) {
 	r := actModel(t, actStore(t))
 	items := mkMergeItems()
 	r.items.Store(&items)
-	r.m.Update(tickMsg(clock))
+	r.m.poll() // Needs changed without a store write: a tick would not recompute it
 	r.f.Script(FakeResult{Code: 1, Stderr: "mill sync: the lock is held by pid 42; wait for it to finish\n"}, "sync")
 	mkSelectMerge(t, r)
 	drain(r.m, press(r.m, "m"))
