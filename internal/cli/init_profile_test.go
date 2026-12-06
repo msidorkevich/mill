@@ -90,7 +90,7 @@ func TestInitWritesProfileGradleForGradlewAndBuildFile(t *testing.T) {
 	t.Parallel()
 	r, text, cfg := initProfile(t, "gradlew", "build.gradle.kts")
 	section := profileSection(t, text, "gradle")
-	for _, key := range []string{"check_cmd", "test_reports", "env_allow", "gate_env", "doctor_cmds", "ignored_paths", "skip_patterns"} {
+	for _, key := range []string{"check_cmd", "test_reports", "env_allow", "gate_env", "agent_env", "doctor_cmds", "ignored_paths", "skip_patterns"} {
 		if keyLines(section, key) != 1 || keyLines(text, key) != 1 {
 			t.Errorf("key %s not set exactly once under the profile comment:\n%s", key, text)
 		}
@@ -103,6 +103,9 @@ func TestInitWritesProfileGradleForGradlewAndBuildFile(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg.EnvAllow, []string{"JAVA_HOME", "GRADLE_USER_HOME"}) {
 		t.Errorf("env_allow = %q", cfg.EnvAllow)
+	}
+	if !reflect.DeepEqual(cfg.AgentEnv, []string{"GRADLE_OPTS=-Dorg.gradle.workers.max=2"}) {
+		t.Errorf("agent_env = %q", cfg.AgentEnv)
 	}
 	if !strings.Contains(r.stdout, "  profile      gradle (detected from gradlew and a Gradle build file)\n") {
 		t.Errorf("output does not name the profile:\n%s", r.stdout)
