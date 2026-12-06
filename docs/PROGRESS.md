@@ -2518,12 +2518,24 @@ passed in one attempt.
       in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
 - [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
-      into a parent branch that already landed). Keep publishing stacked PRs early for review,
-      but use the draft flag as the merge gate: a PR whose target is not the base branch stays a
-      draft; when its parent lands and mill retargets it to the base branch, mill marks it ready
-      for review (GitHub GraphQL `markPullRequestReadyForReview`, Bitbucket `draft: false`, via
-      the hooks). Forges refuse to merge drafts, so only PRs that are mergeable now can be merged,
-      in any order. Needs you lists only ready PRs. Update RV5 / the M6 wording and the README.
+      into a parent branch that already landed). It must work on GitHub and Bitbucket without
+      repository admin rights (the operator may not be able to change branch protection or
+      permissions):
+      - Stacked PRs are published as drafts; forges refuse to merge drafts. mill never changes
+        the draft flag: draft → ready for review is the operator's step.
+      - Each stacked PR says what must be merged first, and mill ticks it off when that landed:
+        on Bitbucket a PR task "Merge #N (<task>) first", created by the hook at publish and
+        resolved by the update hook when the parent lands (unresolved tasks show in the merge
+        dialog; Premium can enforce them); on GitHub a checklist item in the PR description
+        (`- [ ] Merge #N first`) that the hook ticks.
+      - mill also posts a `mill/merge-order` commit status (pending while the PR targets a
+        parent's review branch, success once it targets the base branch); with admin rights it
+        can be required (GitHub branch protection, Bitbucket Premium required builds), and on
+        Bitbucket a branch permission on `review/**` allowing no one to merge via pull request
+        blocks wrong-order merges on every plan. These are optional, documented for teams that
+        can set them.
+      Needs you lists only PRs whose merge-first items are all done. Update RV5 / the M6 wording
+      and the README.
 - [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
       `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
       "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
