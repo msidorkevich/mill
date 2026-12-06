@@ -2516,12 +2516,14 @@ passed in one attempt.
 - [ ] **119. The legacy store stays after the first-use move.** After copying `.mill/mill.db`
       into the shared store, mill leaves the file and then prints on every command that it "is not
       in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
-- [ ] **120. Publish only what can be merged now (operator request).** A stacked task publishes
-      at once as a PR into its parent's review branch, so the operator sees PRs that cannot be
-      merged yet. Publish a task only when its PR would target the base branch (every dependency
-      landed); until then it stays verified and queued, and Needs you does not list it. Stacked
-      publishing into a parent's branch stays available as an option (it is how RV5 and the M6
-      stacked-PR criterion work today); requirements to be updated with the change.
+- [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
+      are published early, so the operator can merge a child before its parent (on Bitbucket
+      into a parent branch that already landed). Keep publishing stacked PRs early for review,
+      but use the draft flag as the merge gate: a PR whose target is not the base branch stays a
+      draft; when its parent lands and mill retargets it to the base branch, mill marks it ready
+      for review (GitHub GraphQL `markPullRequestReadyForReview`, Bitbucket `draft: false`, via
+      the hooks). Forges refuse to merge drafts, so only PRs that are mergeable now can be merged,
+      in any order. Needs you lists only ready PRs. Update RV5 / the M6 wording and the README.
 - [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
       `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
       "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
