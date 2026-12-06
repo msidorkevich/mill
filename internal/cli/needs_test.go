@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -316,5 +317,29 @@ func TestNeedsAutoPublishListsNoApproveTaskItems(t *testing.T) {
 				t.Fatalf("publish = %s: kinds = %v, want %v", mode, got, want)
 			}
 		})
+	}
+}
+
+func TestNeedsShowsPRNotOpenedForFailedPublishHook(t *testing.T) {
+	t.Parallel()
+	root := needsRepo(t)
+	appendHookRun(t, root, "g1/b", hook.EventPublish, 1, 10, false, "pushing\nerror: gh auth required\n")
+	r := run(t, root, nil, "needs")
+	if r.code != ExitOK {
+		t.Fatalf("needs: %+v", r)
+	}
+	if !strings.Contains(r.stdout, "g1/b — PR not opened: exit 1: error: gh auth required  ->  mill hook run g1/b") {
+		t.Errorf("needs lacks the PR not opened item of g1/b:\n%s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "review and merge") {
+		t.Errorf("needs still lists g1/b to review and merge:\n%s", r.stdout)
+	}
+	if st := taskStatuses(t, root, "g1/b")["g1/b"]; st != store.TaskPublished {
+		t.Errorf("g1/b status = %s, want published", st)
+	}
+	appendHookRun(t, root, "g1/b", hook.EventPublish, 0, 10, false, "opened "+needsPR+"\n")
+	r = run(t, root, nil, "needs")
+	if !strings.Contains(r.stdout, "g1/b — review and merge PR #514 first") || strings.Contains(r.stdout, "PR not opened") {
+		t.Errorf("after a successful re-run needs = \n%s\nwant g1/b back to review and merge", r.stdout)
 	}
 }

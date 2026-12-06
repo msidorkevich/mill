@@ -2,7 +2,8 @@
 // to approve, sent-back, blocked or failed tasks to retry or drop, approved goals with pending
 // work and no live `mill run` to start, verified tasks to approve (only with manual
 // publishing; with auto-publish a verified task is queued or being published), and published
-// PRs to review and merge in stack order. It only reads the store; the caller reports which
+// PRs to review and merge in stack order (or, when a task's publish hook failed, the hook to
+// re-run because no PR was opened). It only reads the store; the caller reports which
 // goals a live `mill run` works on.
 package needs
 
@@ -16,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/waves"
 )
@@ -27,9 +29,15 @@ const (
 	KindRunGoal     = "run-goal"
 	KindApproveTask = "approve-task"
 	KindMerge       = "merge"
+	// KindHookFailed stands in for the merge item of a published task whose publish hook
+	// failed: no PR was opened, so there is nothing to review yet.
+	KindHookFailed = "hook-failed"
 )
 
-var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindRunGoal: 2, KindApproveTask: 3, KindMerge: 4}
+// HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
+const HookRunKey = "H"
+
+var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindRunGoal: 2, KindApproveTask: 3, KindMerge: 4, KindHookFailed: 4}
 
 // sentBackReason is the reason `mill review changes` leaves on a task it sends back.
 const sentBackReason = "changes requested"
@@ -76,7 +84,8 @@ type Options struct {
 }
 
 // Compute lists the items that wait for an operator decision: goals newest first, then by
-// kind (approve-plan, decide, run-goal, approve-task, merge), then by round and task id.
+// kind (approve-plan, decide, run-goal, approve-task, merge or hook-failed), then by round
+// and task id.
 // Informational states (running, queued behind a dependency, paused at a usage limit,
 // approved and queued, landed, dropped) are not listed. Compute only reads the store.
 func Compute(ctx context.Context, s *store.Store, opts Options) ([]Item, error) {
@@ -292,8 +301,22 @@ func statusReason(ctx context.Context, s *store.Store, t store.Task) (string, er
 	return t.Reason, nil
 }
 
-// mergeItem is the merge item of an open review branch in merge round round.
+// mergeItem is the merge item of an open review branch in merge round round, or its
+// hook-failed item when its latest publish hook failed and opened no PR.
 func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, labels map[string]string) (Item, error) {
+	evs, err := s.TaskEvents(ctx, t.TaskID)
+	if err != nil {
+		return Item{}, fmt.Errorf("read the events of %s: %w", t.TaskID, err)
+	}
+	reason, failed, err := hook.PublishFailure(evs)
+	if err != nil {
+		return Item{}, fmt.Errorf("%s: %w; check the mill database", t.TaskID, err)
+	}
+	if failed {
+		return Item{Kind: KindHookFailed, GoalID: t.GoalID, TaskID: t.TaskID,
+			What: "PR not opened: " + reason, Command: "mill hook run " + t.TaskID,
+			Key: HookRunKey, Round: round}, nil
+	}
 	ci := CINone
 	rec, found, err := cistatus.Latest(ctx, s, t.TaskID)
 	if err != nil {

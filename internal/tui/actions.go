@@ -15,7 +15,7 @@ const sentBackReason = "changes requested"
 // actionVerbs names the dashboard's action keys in refusals and the help.
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
-	"A": "approve plan", "m": "sync", "R": "run",
+	"A": "approve plan", "m": "sync", "R": "run", needs.HookRunKey: "hook run",
 }
 
 // selection is what the focused pane points at.
@@ -102,6 +102,12 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 	}
 	if key == "m" {
 		return true, "", ""
+	}
+	if key == needs.HookRunKey {
+		if sel.item == nil || sel.item.Kind != needs.KindHookFailed {
+			return false, sel.task, "select a \"PR not opened\" item in Needs you"
+		}
+		return true, sel.item.TaskID, ""
 	}
 	if key == "R" {
 		if sel.item != nil && sel.item.Kind != needs.KindRunGoal {
@@ -214,6 +220,16 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 			return nil, true
 		}
 		return m.cmds.start(dir, "sync"), true
+	case needs.HookRunKey:
+		root := sel.item.Repo
+		if root == "" {
+			root = m.taskRoot(sel.item.TaskID)
+		}
+		dir, ok := m.actDir(actionVerbs[key], sel.item.TaskID, root)
+		if !ok {
+			return nil, true
+		}
+		return m.cmds.start(dir, "hook", "run", sel.item.TaskID), true
 	case "o":
 		return tea.Batch(m.openWorktree(sel.task), m.poll()), true
 	case "l":
