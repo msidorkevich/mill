@@ -332,7 +332,7 @@ means off.
 | `verify_hint` | how the verifier should verify the project's changes | the verifier prompt |
 | `broad_checks` | rules (`pattern`, optional `except` regexps) matching commands that check the whole project | `mill plan` and `mill plan show` warn about a task check that matches while `check_cmd` already covers it |
 | `covering_checks` | rules (`pattern`, optional `except`) matching commands that cover a task's checks | the same plan warning: a `check_cmd` that matches covers the task checks |
-| `rerun` | one table: `match` (a regexp with a named group `args`), optional `except`, and `cmd`, a template with `{tests}` and `{args}` | the gate and `mill keep`, to re-run only the failed tests of a command |
+| `rerun` | one table: `match` (a regexp with a named group `args`), optional `except`, and `cmd`, a template with `{tests}` and `{args}`; optional `test`, a per-test template with `{test}`, and `module`, a per-module template with `{module}` | the task gate's triage (re-run and base check), the publish, sync and keeper restack gates' re-run, and `mill keep`, to re-run only the failed tests of a command |
 | `skip_patterns` | tables with `files` (git pathspec globs), `pattern`, `comments`, and optionally `declarations`, `not_methods`, `next_declaration` | the skipped-test check on the task's added lines |
 | `gate_env` | `NAME=VALUE` entries | set for every gate command |
 | `env_allow` | extra environment variable names | kept for workers and gate commands, on top of the built-in allowlist |
@@ -353,7 +353,9 @@ a plain list of top-level config keys:
 - `gradle` sets `check_cmd = "./gradlew check"`, `test_reports =
   ["**/build/test-results/**/TEST-*.xml"]`, `narrow_check` (`./gradlew :<module>:test --tests
   '<pkg.Class>'`), `verify_hint`, `broad_checks` and `covering_checks` (a `test` or `check` task
-  without `--tests`), `skip_patterns` (`@Disabled`, `@Ignore`, `Assumptions.assume*` and
+  without `--tests`), `rerun` (`./gradlew {args} {tests}`: one `--tests '<Class.method>'` per failed
+  test, and `{args}` becomes one `:<module>:test` per module when every failure's report is under a
+  module, so a `check` task reruns only its failing tests), `skip_patterns` (`@Disabled`, `@Ignore`, `Assumptions.assume*` and
   `Assume.assume*` in Java and Kotlin under `src/test/`), `gate_env`
   (`GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000`), `spare_processes` (the Gradle daemon),
   `env_allow` (`JAVA_HOME`, `GRADLE_USER_HOME`), `doctor_cmds` (`./gradlew --version`) and
@@ -504,6 +506,14 @@ gate runs those tests anyway, so the task check should be narrow, as `narrow_che
 `go` profile that is a whole-package `go test` without `-run` while `check_cmd` runs
 `go test ./...` or `make check`. Without these keys there is no warning. The warning does not stop
 the plan from being created.
+
+`mill plan` and `mill plan show` also warn about parallel tasks that share a test package: for each
+pair of tasks with no dependency path between them, when both own test files of the same Go package
+(a `_test.go` glob) or the same Gradle module (a `src/test` glob), the warning reads
+`tasks "<a>" and "<b>" can run in parallel and both own test files of package <pkg>; make one
+depend on the other`. Their tests would be changed side by side and can break each other, so add
+the dependency, or narrow `owns` so one task does not own the other's test files. This warning is
+built in and needs no profile key.
 
 When a plan has such broad-check warnings, `mill plan` sends them back to the planner once, asking
 it to narrow only those checks. The revised plan is kept if it validates; otherwise the first plan
@@ -673,7 +683,12 @@ is `done` (exit 0). When a task blocks or fails, the others continue; the goal t
 lets running tasks stop, returns them to pending and leaves the goal blocked; run `mill run g1`
 again to continue. A task reopened during a run (by the merge check, or by `mill review changes`
 on a verified task) goes back to pending and runs again in the same run; its dependents wait for
-it and start from its re-verified head. `start_children_on` in `.mill/config.toml` accepts only
+it and start from its re-verified head. A dependent that is already running on the reopened task's
+old head is interrupted: its agent is stopped and mill logs `<task>: interrupted: dependency <dep>
+was reopened; restarting it on its new head`. It is then requeued, not blocked: it goes back to
+pending with the reason `requeued: dependency <dep> was reopened`, a `task-requeued` event is
+recorded, and it logs `<task>: pending: requeued: dependency <dep> was reopened`. It starts again
+on its new head once its dependency is verified. `start_children_on` in `.mill/config.toml` accepts only
 `"verified"`; any other value fails at load with `start_children_on = "published" is not supported
 yet; use "verified"`.
 
@@ -719,23 +734,39 @@ leftovers (stop the processes the gate left behind), result (record the gate's r
 to it:
 
 - The task gate uses all of them.
-- The publish, sync and keeper restack gates do not triage.
+- The publish, sync and keeper restack gates re-run their failing commands once, narrowed by the
+  `rerun` rule as in task triage, and record a `gate-flaky` event when a command passes on the
+  re-run (`mill sync` also prints `<task> sync gate flaky (passed on a re-run): ...`). They do not
+  check the starting point, so a failure that repeats counts against the restacked branch.
 - The merge check only takes a slot, runs and handles leftovers, and acts on the outcome itself
   (see Merge check below): it never reuses a pass, records none and does not triage.
 - The combined check never reuses or records a pass and does not triage; it has its own single
   re-run (see Combined check below).
 
-**Triage** applies to the task gate (`mill run`, `mill task run`) only. When its commands fail,
+**Gate order.** The task gate (`mill run`, `mill task run`) runs the task's own `checks` first and
+`check_cmd` after them. When one of the task's checks fails, `check_cmd` does not run: the gate
+result records it as skipped (its reason is `skipped: a task check failed`), and a skipped command
+never counts as passed, so it is never reused (see gate reuse). Triage gives a skipped command its
+run only when every failing task check passes on its re-run; then it runs in the same slot and is
+triaged like any other command. A task with no `checks` runs `check_cmd` alone.
+
+**Triage** applies to the task gate (`mill run`, `mill task run`) in full. When its commands fail,
 mill triages them before handing them to the implementer (not when no checks are configured, and
 not when the run was interrupted):
 
 1. Re-run (`gate_rerun = true`, the default): only the failed commands run once more (logs under
    `.mill/runs/<task>/a<n>/rerun/`). If they all pass, the gate passes, mill records a
    `gate-flaky` event and the verifier is told which commands were flaky, so it fails the task if
-   the change itself could make them nondeterministic.
+   the change itself could make them nondeterministic. When the command matches the profile's
+   `rerun` rule (see [Toolchain profiles](#toolchain-profiles)), only its failing tests run again.
+   The rule is the `go` profile's for `go test` commands, the `gradle` profile's for Gradle test
+   and check tasks, or any rule of your own, with the optional `test` and `module` templates for
+   per-test and per-module runs. When the failures are not named tests (a package failed), or no
+   rule matches, the whole command runs again.
 2. Base check (`gate_check_base = true`, the default): the commands still failing run in a
    temporary detached worktree at the task's starting point, with the same environment and
-   timeout (logs under `a<n>/base/`); the worktree is removed afterwards.
+   timeout (logs under `a<n>/base/`); the worktree is removed afterwards. The same `rerun` rule
+   narrows that run to the failing tests, and falls back to the whole command as step 1 does.
    - Mill then compares each command's head and starting-point results. When each side has
      failing tests, taken from its [test reports](#test-reports) (any language: `go test -json`
      or JUnit XML) or, for a command that wrote no report, from `go test` failure lines in its
@@ -757,6 +788,36 @@ not when the run was interrupted):
      and uses the plain gate findings.
 
 Set either setting to `false` to skip that step.
+
+**Stacking on a sibling.** A task whose failure is caused by a sibling's work is stacked on that
+sibling instead of failing. Two cases qualify: its gate fails only in tests that a single sibling
+owns (every failing test is in a file that sibling owns), or its attempt is refused only for files
+that a single sibling owns (see Files owned by a sibling above). The sibling becomes a dependency
+of the task, the attempt is not counted, and mill records a `task-stacked` event (with the sibling,
+the cause `gate` or `owns`, the tests or files, and the reason). The log line reads
+`<task> a<n> stack     onto <sibling>: <reason>`, for example
+`g1/b a2 stack     onto g1/a: the failing test(s) TestParse are in parse_test.go, which task g1/a owns`.
+For an owns refusal, mill first restores the sibling's files on the task's branch to the starting
+point and commits that, so the branch leaves them alone. The task then goes back to pending with
+the status `stacked on g1/a: waiting for it to be verified` (or `stacked on g1/a: rebasing onto it`
+when the sibling is already done). Once the sibling is verified, the scheduler logs
+`g1/b: stacked on g1/a; rebasing onto it` and the task starts again on its rebased branch, with its
+gate run again. If that rebase cannot happen in the run, the task is blocked with the reason
+`stacked on g1/a but it could not be rebased onto g1/a: no rebase is available in this run; run mill task rebase g1/b`.
+A task is never stacked on a sibling that depends on it, on a dropped task, on a task it already
+depends on, or when another task of the goal (the task itself included) also owns the file.
+
+**Loop blocks.** A task whose attempts repeat is blocked at once, instead of spending its remaining attempts. Each
+failed attempt is recorded with its signature: the failing tests of a gate failure, or the refused
+files of an owns refusal. The last two attempts are a repeat when their signatures are the same.
+They are an alternation when one is an owns refusal on a file F and the other is a gate failure
+whose failing tests all live in F's test file. Mill records a `task-loop` event and the log line
+`<task> a<n> loop      <reason>`, and the task is blocked with that reason. For a repeat the reason
+points to `mill task edit <id>` to widen `owns`, or to ordering the tasks so the sibling that owns
+the tests runs first; for an alternation it points to `mill task edit <id>` to widen `owns` to
+include the file and its tests, or to making the task depend on the owner. Signatures are kept
+across all of a task's runs, so `mill run <goal> --retry-blocked` does not clear a loop block on
+its own: after a retry, the next failed attempt that repeats the last one blocks the task again.
 
 **Gate niceness.** `gate_nice` in `.mill/config.toml` runs every gate command under
 `nice -n <value>`, so gates yield the CPU to your editor and running agents. The default is `10`
@@ -1278,7 +1339,9 @@ example a budget or `check_cmd` in `.mill/config.toml`), then `mill run g1 --ret
 blocked and failed tasks back to pending and continues. To change a stopped goal task's spec, run
 `mill task edit g1/<task>` (it updates the task and the stored plan; dependencies can be added
 but not removed or reordered, see `mill task edit` above), then `mill run g1 --retry-blocked`.
-Verified tasks are not run again.
+Verified tasks are not run again. A task blocked for a loop (its attempts repeated or alternated,
+see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block
+survives `--retry-blocked`.
 
 **Re-preparation.** When `--retry-blocked` puts a task back to pending and its dependencies changed
 since it was prepared, mill re-prepares the task before it runs: it rebases the task onto its
@@ -1564,7 +1627,9 @@ with the reason. `mill sync --json` carries them under `queue.published[]` (`tas
 and `queue.waiting[]` (`task_id`, `reason`). So with `publish = "auto"` the loop is: `mill run` publishes what it can,
 you merge a PR on the forge, `mill sync` lands it and publishes the children that waited for it.
 In a goal, `mill sync` pipelines these restacks: a child is restacked while its parent's gate is
-still running, and the gates take turns in `max_parallel_gates` slots.
+still running, and the gates take turns in `max_parallel_gates` slots. With `gate_rerun` (the default), a restack gate that fails
+re-runs only its failing tests once (see Triage above): a command that passes on the re-run counts
+as flaky, is recorded as `gate-flaky` and the restack goes on; a command that fails again is red.
 When every task of a goal has landed, the goal becomes `landed`.
 
 **Cleaning on land.** At the end of each sync (so also during `mill keep`), after the children
