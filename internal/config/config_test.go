@@ -1318,7 +1318,7 @@ func TestToolchainKeysDefaultTextParses(t *testing.T) {
 	}
 	// Every commented example is valid when uncommented.
 	var lines []string
-	for _, key := range []string{"narrow_check", "verify_hint", "broad_checks", "covering_checks", "rerun", "skip_patterns", "gate_env", "doctor_cmds", "ignored_paths"} {
+	for _, key := range []string{"narrow_check", "verify_hint", "broad_checks", "covering_checks", "rerun", "skip_patterns", "gate_env", "agent_env", "gate_max_load", "gate_load_wait", "doctor_cmds", "ignored_paths"} {
 		prefix := "# " + key + " = "
 		i := strings.Index(text, prefix)
 		if i < 0 {
@@ -1374,5 +1374,113 @@ func TestWatchIntervalTooShortRejected(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "watch_interval must be at least 10s") {
 			t.Errorf("watch_interval = %s: err = %v, want a watch_interval at least 10s error", v, err)
 		}
+	}
+}
+
+func TestAgentEnvLoadsAndDefaultsToNone(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.AgentEnv) != 0 {
+		t.Fatalf("agent_env by default = %q, want none", cfg.AgentEnv)
+	}
+	cfg, err = Parse(`agent_env = ["GOFLAGS=-p=2", "EMPTY="]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(cfg.AgentEnv, []string{"GOFLAGS=-p=2", "EMPTY="}) {
+		t.Fatalf("agent_env = %q", cfg.AgentEnv)
+	}
+}
+
+func TestAgentEnvRejectsBadEntries(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, toml, want string }{
+		{"no equals", `agent_env = ["GOFLAGS"]`, `agent_env: "GOFLAGS" is not NAME=VALUE; write it as e.g. "GOFLAGS=value"`},
+		{"bad name", `agent_env = ["1X=2"]`, `agent_env: "1X=2" has an invalid variable name "1X"`},
+		{"empty name", `agent_env = ["=v"]`, `agent_env: "=v" has an invalid variable name ""`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Parse(tt.toml); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestGateMaxLoadUnsetResolvesToTwiceTheCPUs(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GateMaxLoad != nil {
+		t.Fatalf("gate_max_load by default = %v, want unset", *cfg.GateMaxLoad)
+	}
+	if got := cfg.MaxLoad(4); got != 8 {
+		t.Fatalf("MaxLoad(4) unset = %v, want 8", got)
+	}
+}
+
+func TestGateMaxLoadExplicitValues(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse("gate_max_load = 0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MaxLoad(4); got != 0 {
+		t.Fatalf("MaxLoad(4) with gate_max_load = 0 = %v, want 0 (disabled)", got)
+	}
+	cfg, err = Parse("gate_max_load = 3.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MaxLoad(4); got != 3.5 {
+		t.Fatalf("MaxLoad(4) with gate_max_load = 3.5 = %v, want 3.5", got)
+	}
+	cfg, err = Parse("gate_max_load = 6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MaxLoad(4); got != 6 {
+		t.Fatalf("MaxLoad(4) with gate_max_load = 6 = %v, want 6", got)
+	}
+}
+
+func TestGateMaxLoadNegativeIsRejected(t *testing.T) {
+	t.Parallel()
+	_, err := Parse("gate_max_load = -1")
+	if err == nil || !strings.Contains(err.Error(), "gate_max_load must be >= 0") {
+		t.Fatalf("err = %v, want a gate_max_load must be >= 0 error", err)
+	}
+}
+
+func TestGateLoadWaitDefaultsToFiveMinutesAndLoads(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GateLoadWait.Duration != 5*time.Minute {
+		t.Fatalf("gate_load_wait by default = %v, want 5m", cfg.GateLoadWait)
+	}
+	cfg, err = Parse(`gate_load_wait = "90s"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GateLoadWait.Duration != 90*time.Second {
+		t.Fatalf("gate_load_wait = %v, want 90s", cfg.GateLoadWait)
+	}
+}
+
+func TestGateLoadWaitNegativeIsRejected(t *testing.T) {
+	t.Parallel()
+	_, err := Parse(`gate_load_wait = "-1s"`)
+	if err == nil || !strings.Contains(err.Error(), "gate_load_wait must be >= 0") {
+		t.Fatalf("err = %v, want a gate_load_wait must be >= 0 error", err)
 	}
 }

@@ -91,6 +91,14 @@ type Config struct {
 	SkipPatterns []SkipPattern `toml:"skip_patterns"`
 	// GateEnv lists NAME=VALUE entries set for gate commands. Empty means none.
 	GateEnv []string `toml:"gate_env"`
+	// AgentEnv lists NAME=VALUE entries set for implementer, verifier and fixer processes.
+	// Empty means none.
+	AgentEnv []string `toml:"agent_env"`
+	// GateMaxLoad is the load average above which mill holds back a new gate command. Nil
+	// means unset (2 x CPU count, see MaxLoad); 0 disables the check.
+	GateMaxLoad *float64 `toml:"gate_max_load"`
+	// GateLoadWait bounds how long a gate waits for the load to drop below GateMaxLoad.
+	GateLoadWait Duration `toml:"gate_load_wait"`
 	// SpareProcesses lists regexps of the command lines of processes a gate command may leave
 	// running, such as a build daemon: the gate neither kills nor reports them. Empty means none.
 	SpareProcesses []string `toml:"spare_processes"`
@@ -504,6 +512,7 @@ func Default() Config {
 		Publish:              "auto",
 		WorktreeRoot:         "",
 		GateTimeout:          Duration{20 * time.Minute},
+		GateLoadWait:         Duration{5 * time.Minute},
 		GateRerun:            true,
 		GateCheckBase:        true,
 		GateNice:             DefaultGateNice(),
@@ -542,6 +551,15 @@ func Default() Config {
 			Goal: budget.Limits{Tokens: 6_000_000},
 		},
 	}
+}
+
+// MaxLoad is the effective gate_max_load on a machine with cpus CPUs: 2 x cpus when unset,
+// the configured value otherwise. 0 means the load check is disabled.
+func (c Config) MaxLoad(cpus int) float64 {
+	if c.GateMaxLoad == nil {
+		return float64(2 * cpus)
+	}
+	return *c.GateMaxLoad
 }
 
 // DefaultGateNice is the default gate_nice: 10 on darwin and linux, where nice is standard,
@@ -592,6 +610,9 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # skip_patterns = []      # find skipped tests in changed files, e.g.
 #   [{ files = ["*_test.go"], pattern = '\bt\.Skip(f|Now)?\(', comments = ["//"], declarations = ['^func (?P<method>Test\w*)\('], not_methods = ["TestMain"], next_declaration = false }]
 # gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
+# agent_env = []          # NAME=VALUE entries set for implementer, verifier and fixer processes, e.g. ["GOFLAGS=-p=2"]
+# gate_max_load = 4       # hold back a new gate command while the load average is above this; 0 disables. Default: 2 x CPU count
+# gate_load_wait = "5m"   # how long a gate waits for the load to drop below gate_max_load
 # spare_processes = []    # regexps of command lines of processes gate commands may leave running, e.g. a build daemon
 # doctor_cmds = []        # commands that check the toolchain, e.g. ["go version"]
 # ignored_paths = []      # worktree paths mill ignores, e.g. ["out/"]
@@ -854,12 +875,18 @@ func (c Config) validateToolchain(add func(format string, a ...any)) {
 			compile(fmt.Sprintf("spare_processes[%d]", i), p)
 		}
 	}
-	for _, e := range c.GateEnv {
+	checkEnvEntries(add, "gate_env", c.GateEnv)
+	checkEnvEntries(add, "agent_env", c.AgentEnv)
+}
+
+// checkEnvEntries reports each entry of the NAME=VALUE list key that is not a valid pair.
+func checkEnvEntries(add func(format string, a ...any), key string, entries []string) {
+	for _, e := range entries {
 		name, _, ok := strings.Cut(e, "=")
 		if !ok {
-			add("gate_env: %q is not NAME=VALUE; write it as e.g. \"%s=value\"", e, e)
+			add("%s: %q is not NAME=VALUE; write it as e.g. \"%s=value\"", key, e, e)
 		} else if !envKeyRe.MatchString(name) {
-			add("gate_env: %q has an invalid variable name %q; use letters, digits and underscores, not starting with a digit", e, name)
+			add("%s: %q has an invalid variable name %q; use letters, digits and underscores, not starting with a digit", key, e, name)
 		}
 	}
 }
@@ -962,6 +989,12 @@ func (c Config) Validate() error {
 	}
 	if c.GateNice < 0 {
 		add("gate_nice must be >= 0 (0 disables nice), got %d", c.GateNice)
+	}
+	if c.GateMaxLoad != nil && (*c.GateMaxLoad < 0 || math.IsNaN(*c.GateMaxLoad)) {
+		add("gate_max_load must be >= 0 (0 disables the load check), got %v", *c.GateMaxLoad)
+	}
+	if c.GateLoadWait.Duration < 0 {
+		add("gate_load_wait must be >= 0, got %s", c.GateLoadWait)
 	}
 	for _, k := range c.EnvAllow {
 		if !envKeyRe.MatchString(k) {

@@ -4,3 +4,4 @@ broad_checks = [{ pattern = '(?:^|\s)go\s+test(?:\s|$)', except = '(?:^|\s)go\s+
 covering_checks = [{ pattern = 'go\s+test\s+\./\.\.\.' }, { pattern = '^\s*make\s+check(?:\s|$)' }]
 rerun = { match = '''^[ \t]*go[ \t]+test(?:[ \t]+(?P<args>[^;&|<>`$()'"\\\n]*))?$''', except = '(?:^|\s)--?(?:run(?:=|\s|$)|args(?:\s|$))', cmd = "go test -run {tests} {args}" }
 skip_patterns = [{ files = ["*_test.go"], pattern = '\b[A-Za-z_][A-Za-z0-9_]*\.(SkipNow|Skipf|Skip)\s*\(', comments = ["//"] }]
+agent_env = ["GOFLAGS=-p=2"]

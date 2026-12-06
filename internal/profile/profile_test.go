@@ -66,6 +66,7 @@ func TestProfileFilesParse(t *testing.T) {
 	g := load(t, "gradle")
 	if g.CheckCmd != "./gradlew check" || !reflect.DeepEqual(g.TestReports, []string{"**/build/test-results/**/TEST-*.xml"}) ||
 		!reflect.DeepEqual(g.GateEnv, []string{"GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000"}) ||
+		!reflect.DeepEqual(g.AgentEnv, []string{"GRADLE_OPTS=-Dorg.gradle.workers.max=2"}) ||
 		!reflect.DeepEqual(g.EnvAllow, []string{"JAVA_HOME", "GRADLE_USER_HOME"}) ||
 		!reflect.DeepEqual(g.DoctorCmds, []string{"./gradlew --version"}) ||
 		!reflect.DeepEqual(g.IgnoredPaths, []string{"build/", ".gradle/"}) {
@@ -73,6 +74,16 @@ func TestProfileFilesParse(t *testing.T) {
 	}
 	if !strings.Contains(g.VerifyHint, "<pkg.Class.method>") {
 		t.Errorf("gradle verify_hint does not mention the method form: %q", g.VerifyHint)
+	}
+}
+
+func TestProfileFilesCarryAgentEnv(t *testing.T) {
+	t.Parallel()
+	if got := load(t, "go").AgentEnv; !reflect.DeepEqual(got, []string{"GOFLAGS=-p=2"}) {
+		t.Errorf("go profile agent_env = %q, want GOFLAGS=-p=2", got)
+	}
+	if got := load(t, "gradle").AgentEnv; !reflect.DeepEqual(got, []string{"GRADLE_OPTS=-Dorg.gradle.workers.max=2"}) {
+		t.Errorf("gradle profile agent_env = %q, want GRADLE_OPTS=-Dorg.gradle.workers.max=2", got)
 	}
 }
 
