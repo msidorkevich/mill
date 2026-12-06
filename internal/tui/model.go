@@ -35,6 +35,9 @@ type Store interface {
 	RunningStages(ctx context.Context) ([]store.RunningStage, error)
 	Attempts(ctx context.Context, taskID string) ([]store.Attempt, error)
 	GetBranch(ctx context.Context, taskID string) (store.Branch, error)
+	// ChangeToken is a cheap token that moves whenever the store changes; each tick reads only
+	// it and does the full read when it moved.
+	ChangeToken(ctx context.Context) (int64, error)
 }
 
 // Options build a Model.
@@ -67,8 +70,12 @@ type Options struct {
 	// Waves computes the merge order of a goal (waves.Compute); nil shows it as unavailable.
 	// It must only read.
 	Waves func(ctx context.Context, goalID string) (waves.Doc, error)
-	// PollInterval is how often the dashboard re-reads the store and Needs; 0 = 1s.
+	// PollInterval is how often the dashboard checks the store's change token; 0 = 1s. The
+	// store and Needs are read again only when the token moved.
 	PollInterval time.Duration
+	// NeedsRefresh is how often Needs is computed again although the store did not change (it
+	// also depends on git and the forge); 0 = 30s.
+	NeedsRefresh time.Duration
 }
 
 // Overlays drawn over the dashboard.
@@ -81,6 +88,9 @@ const (
 
 // defaultPollInterval is Options.PollInterval when it is 0.
 const defaultPollInterval = time.Second
+
+// defaultNeedsRefresh is Options.NeedsRefresh when it is 0.
+const defaultNeedsRefresh = 30 * time.Second
 
 // tickMsg triggers a store poll.
 type tickMsg time.Time
@@ -109,6 +119,11 @@ type Model struct {
 	status   string
 	snap     snapshot
 	quitting bool
+	// token is the store's change token at the last full read; read says one succeeded.
+	// needsAt is when Needs was last computed.
+	token   int64
+	read    bool
+	needsAt time.Time
 }
 
 // New returns a Model. Call Init (tea.NewProgram does) to start polling.
@@ -130,6 +145,9 @@ func New(opts Options) *Model {
 	}
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = defaultPollInterval
+	}
+	if opts.NeedsRefresh <= 0 {
+		opts.NeedsRefresh = defaultNeedsRefresh
 	}
 	if opts.TmuxBin == "" {
 		opts.TmuxBin = "tmux"
@@ -178,34 +196,55 @@ func (m *Model) tick() tea.Cmd {
 	return tea.Tick(m.opts.PollInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
-// Init polls at once and starts the tick.
+// Init polls at once; handling that tick starts the next one, so only one tick chain runs.
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(func() tea.Msg { return tickMsg(m.opts.Now()) }, m.tick())
+	return func() tea.Msg { return tickMsg(m.opts.Now()) }
 }
 
-// poll reads the store (read methods only) and Options.Needs, and hands the snapshot to every
-// pane and overlay. It never takes the run lock or a task claim.
-func (m *Model) poll() tea.Cmd {
+// poll does a full refresh: the store and Needs are read again whatever the change token says.
+func (m *Model) poll() tea.Cmd { return m.refresh(true) }
+
+// refresh refreshes the snapshot and hands it to every pane and overlay. It reads the store's
+// change token and does the full read (read methods only) and Options.Needs only when the
+// token moved, when force is set (a process finished) or before the first successful read;
+// Needs also when Options.NeedsRefresh passed. Otherwise only the snapshot's time advances, so
+// elapsed times keep moving. It never takes the run lock or a task claim.
+func (m *Model) refresh(force bool) tea.Cmd {
 	ctx := context.Background()
-	next := m.snap
-	next.At = m.opts.Now()
-	next.Err = nil
-	if err := m.read(ctx, &next); err != nil {
-		next = m.snap
-		next.At = m.opts.Now()
-		next.Err = err
+	now := m.opts.Now()
+	full := force || !m.read
+	tok, err := m.opts.Store.ChangeToken(ctx)
+	if err != nil || tok != m.token {
+		full = true // a token that cannot be read decides nothing: read everything
 	}
-	if m.opts.Needs != nil {
+	next := m.snap
+	next.At = now
+	if full {
+		next.Err = nil
+		readErr := m.readStore(ctx, &next)
+		if readErr != nil {
+			next = m.snap
+			next.At = now
+			next.Err = readErr
+		}
+		// Remember the token only when it and the read are good; otherwise read again next tick.
+		m.token, m.read = tok, readErr == nil && err == nil
+	}
+	needsDue := full || now.Sub(m.needsAt) >= m.opts.NeedsRefresh
+	if needsDue && m.opts.Needs != nil {
 		items, err := m.opts.Needs(ctx)
 		next.NeedsErr = err
 		if err == nil {
 			next.Needs = items
 		}
 	}
+	if needsDue {
+		m.needsAt = now
+	}
 	m.snap = next
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
-	if m.overlay == overlayMerge {
+	if m.overlay == overlayMerge && (full || needsDue) {
 		m.merge.refresh(ctx, m.opts.Waves, next.Needs)
 	}
 	m.syncGoal()
@@ -219,7 +258,7 @@ func (m *Model) syncGoal() {
 	m.tasks.set(m.snap, g.ID)
 }
 
-func (m *Model) read(ctx context.Context, s *snapshot) error {
+func (m *Model) readStore(ctx context.Context, s *snapshot) error {
 	goals, err := m.opts.Store.ListGoals(ctx)
 	if err != nil {
 		return err
@@ -273,7 +312,7 @@ func (m *Model) read(ctx context.Context, s *snapshot) error {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tickMsg:
-		return m, tea.Batch(m.poll(), m.tick())
+		return m, tea.Batch(m.refresh(false), m.tick())
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
