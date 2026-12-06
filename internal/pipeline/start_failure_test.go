@@ -122,12 +122,13 @@ func TestStartFailureIsNeverFlakyRerunOrBaseChecked(t *testing.T) {
 func TestStartFailureBesideFlakyCommandTriagesOnlyTheCommandThatRan(t *testing.T) {
 	t.Parallel()
 	flaky := failsFirstRun(filepath.Join(t.TempDir(), "count"))
-	e := setup(t, flaky, runner.Script{
+	// The flaky task check runs first; check_cmd, skipped at first, runs once it passes.
+	e := setup(t, "echo UNSTARTABLE", runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
 	}, func(c *config.Config) { c.GateRerun, c.GateCheckBase, c.MaxAttempts = true, true, 1 })
 	h := &unstartableHost{name: "exec", marker: "UNSTARTABLE"}
 	e.p.Host = h
-	e.task(t, "mixed", "echo UNSTARTABLE")
+	e.task(t, "mixed", flaky)
 	out := e.run(t, "mixed")
 	if out.Status == store.TaskVerified {
 		t.Fatalf("outcome = %+v, want a failed attempt", out)

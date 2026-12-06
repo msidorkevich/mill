@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
@@ -143,7 +144,8 @@ func Check(ctx context.Context, r Request) (out Outcome, err error) {
 			return out, err
 		}
 	}
-	if r.RecordPass && ctx.Err() == nil && out.Result.Passed {
+	// A result with skipped commands is never a pass to reuse.
+	if r.RecordPass && ctx.Err() == nil && out.Result.Passed && !slices.ContainsFunc(out.Result.Commands, func(c CmdResult) bool { return c.Skipped }) {
 		res, err := json.Marshal(out.Result)
 		if err != nil {
 			return out, fmt.Errorf("encode the gate result of %s: %w", r.Slot.Holder.TaskID, err)

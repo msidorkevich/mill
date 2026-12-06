@@ -265,6 +265,7 @@ mill/sync@1 .gate_red[].gate.commands[].leftover[] string
 mill/sync@1 .gate_red[].gate.commands[].log_path string
 mill/sync@1 .gate_red[].gate.commands[].note string,omitempty
 mill/sync@1 .gate_red[].gate.commands[].report_dir string,omitempty
+mill/sync@1 .gate_red[].gate.commands[].skipped bool,omitempty
 mill/sync@1 .gate_red[].gate.commands[].start_failed bool,omitempty
 mill/sync@1 .gate_red[].gate.commands[].tail string
 mill/sync@1 .gate_red[].gate.commands[].tests object,omitempty
@@ -405,6 +406,7 @@ mill/review@1 .gate.commands[].leftover[] string
 mill/review@1 .gate.commands[].log_path string
 mill/review@1 .gate.commands[].note string,omitempty
 mill/review@1 .gate.commands[].report_dir string,omitempty
+mill/review@1 .gate.commands[].skipped bool,omitempty
 mill/review@1 .gate.commands[].start_failed bool,omitempty
 mill/review@1 .gate.commands[].tail string
 mill/review@1 .gate.commands[].tests object,omitempty
@@ -643,6 +645,7 @@ mill/keep@1 .keeper.sync.gate_red[].gate.commands[].leftover[] string
 mill/keep@1 .keeper.sync.gate_red[].gate.commands[].log_path string
 mill/keep@1 .keeper.sync.gate_red[].gate.commands[].note string,omitempty
 mill/keep@1 .keeper.sync.gate_red[].gate.commands[].report_dir string,omitempty
+mill/keep@1 .keeper.sync.gate_red[].gate.commands[].skipped bool,omitempty
 mill/keep@1 .keeper.sync.gate_red[].gate.commands[].start_failed bool,omitempty
 mill/keep@1 .keeper.sync.gate_red[].gate.commands[].tail string
 mill/keep@1 .keeper.sync.gate_red[].gate.commands[].tests object,omitempty

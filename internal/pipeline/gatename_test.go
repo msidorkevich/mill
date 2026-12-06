@@ -66,7 +66,8 @@ func TestGateNameCarriesTaskAttemptAndCommand(t *testing.T) {
 	if out.Status != store.TaskVerified || out.Attempts != 2 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	want := []string{"mill named a1 gate 1", "mill named a1 gate 2", "mill named a2 gate 1", "mill named a2 gate 2"}
+	// The task's check (command 2) runs before check_cmd (command 1); each keeps its number.
+	want := []string{"mill named a1 gate 2", "mill named a1 gate 1", "mill named a2 gate 2", "mill named a2 gate 1"}
 	if got := distinctLabels(t, log); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("herdr tab names = %q, want %q", got, want)
 	}
