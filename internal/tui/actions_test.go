@@ -117,7 +117,7 @@ func actModel(t *testing.T, s Store) *actRig {
 		},
 		PollInterval: time.Hour, // polls come from the actions under test, not the ticker
 	})
-	r.m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
+	r.m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
 	r.m.Update(tickMsg(clock))
 	return r
 }

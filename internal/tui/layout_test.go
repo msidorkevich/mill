@@ -19,41 +19,68 @@ func lytCol(line, sub string) int {
 // lytRow is the first line containing sub, or -1.
 func lytRow(lines []string, sub string) int { return dashLineWith(lines, sub) }
 
-func TestDashboardLayoutWideNeedsBesideOutput(t *testing.T) {
+// lytStatusRow is the line of the status line ("? help ..."), or -1.
+func lytStatusRow(lines []string) int {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "? help") {
+			return i
+		}
+	}
+	return -1
+}
+
+// lytTitles returns the line and column where each pane title starts.
+func lytTitles(t *testing.T, m *Model) (lines []string, rows, cols map[string]int) {
+	t.Helper()
+	lines = dashLines(m)
+	rows, cols = map[string]int{}, map[string]int{}
+	for name, sub := range map[string]string{"Goals": " Goals ", "Tasks": " Tasks · g2 ", "Needs you": " Needs you ", "output": "── output"} {
+		r := lytRow(lines, sub)
+		if r < 0 {
+			t.Fatalf("pane title %q is missing:\n%s", name, screen(m))
+		}
+		rows[name], cols[name] = r, lytCol(lines[r], sub)
+	}
+	return lines, rows, cols
+}
+
+func TestDashboardLayoutWideTasksFullWidthBelowTopRow(t *testing.T) {
 	t.Parallel()
 	m := dashModel(t, dashOptions(t, seed(t)), 160)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	lines := dashLines(m)
-	goals, tasks := lytRow(lines, " Goals "), lytRow(lines, " Tasks · g2 ")
-	needs, out := lytRow(lines, " Needs you "), lytRow(lines, "── output")
-	if goals < 0 || tasks < 0 || needs < 0 || out < 0 {
-		t.Fatalf("a pane title is missing:\n%s", screen(m))
+	lines, rows, cols := lytTitles(t, m)
+	// Line 0 is the header; the panes get 37 lines (the terminal height minus 3).
+	// The top row is 40% of that (14 lines), so Tasks starts on line 1+14.
+	wantRows := map[string]int{"Goals": 1, "output": 1, "Needs you": 1, "Tasks": 15}
+	// Goals 25% of the width at the left edge, output 30% next, Needs you the rest;
+	// Tasks spans the full width from the left edge.
+	wantCols := map[string]int{"Goals": 0, "output": 41, "Needs you": 90, "Tasks": 0}
+	for name := range wantRows {
+		if rows[name] != wantRows[name] || cols[name] != wantCols[name] {
+			t.Errorf("%s title starts at line %d column %d, want line %d column %d:\n%s",
+				name, rows[name], cols[name], wantRows[name], wantCols[name], screen(m))
+		}
 	}
-	if goals != tasks {
-		t.Errorf("Goals and Tasks are not on one row:\n%s", screen(m))
+	if o := cols["output"]; o < 160*20/100 || o > 160*30/100 {
+		t.Errorf("output starts at column %d, want about 25%% of the width", o)
 	}
-	if needs != out || needs <= goals {
-		t.Errorf("Needs you is not beside the output panel below the top row:\n%s", screen(m))
+	if n := cols["Needs you"]; n < 160*50/100 || n > 160*60/100 {
+		t.Errorf("Needs you starts at column %d, want about 55%% of the width", n)
 	}
-	if strings.Contains(lines[goals], "Needs you") {
-		t.Errorf("Needs you is still in the top row: %q", lines[goals])
+	tasks := rows["Tasks"]
+	if strings.Contains(lines[tasks], "Needs you") || strings.Contains(lines[tasks], "Goals") || strings.Contains(lines[tasks], "output") {
+		t.Errorf("Tasks row shares its line with another pane: %q", lines[tasks])
 	}
-	if lytCol(lines[out], "── output") >= lytCol(lines[needs], "Needs you") {
-		t.Errorf("output is not left of Needs you: %q", lines[out])
+	status := lytStatusRow(lines)
+	if status < 0 {
+		t.Fatalf("status line is missing:\n%s", screen(m))
 	}
-	if g, ts := lytCol(lines[goals], "Goals"), lytCol(lines[goals], "Tasks"); ts <= g || ts < 160*35/100 || ts > 160*45/100 {
-		t.Errorf("Tasks starts at column %d, want about 40%% of the width", ts)
+	// The Tasks pane runs from its title line up to (not including) the status line.
+	if h := status - tasks; h < 6 {
+		t.Errorf("Tasks pane is %d lines including its title, want at least 6", h)
 	}
-	// Output takes the first 40% of the bottom row, so Needs you starts near column 40% and
-	// spans the remaining 60%.
-	if n := lytCol(lines[needs], "Needs you"); n < 160*35/100 || n > 160*45/100 {
-		t.Errorf("Needs you starts at column %d, want about 40%% of the width (Needs you about 60%% wide)", n)
-	}
-	if bottom := len(lines) - 1 - out; bottom < 6 {
-		t.Errorf("bottom row is %d lines, want at least 6", bottom)
-	}
-	if !strings.HasPrefix(lines[len(lines)-1], "? help") {
-		t.Errorf("status line is not at the bottom:\n%s", screen(m))
+	if status != len(lines)-1 {
+		t.Errorf("status line is on line %d, want the last line %d:\n%s", status, len(lines)-1, screen(m))
 	}
 }
 
@@ -61,13 +88,17 @@ func TestDashboardLayoutStackedAtWidth100(t *testing.T) {
 	t.Parallel()
 	m := dashModel(t, dashOptions(t, seed(t)), 100)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	lines := dashLines(m)
-	goals, tasks := lytRow(lines, " Goals "), lytRow(lines, " Tasks · g2 ")
-	needs, out := lytRow(lines, " Needs you "), lytRow(lines, "── output")
-	if goals < 0 || tasks < 0 || needs < 0 || out < 0 {
-		t.Fatalf("a pane title is missing:\n%s", screen(m))
+	_, rows, cols := lytTitles(t, m)
+	// Stacked: every title starts at the left edge, each on its own line, in the order
+	// Goals, Tasks, Needs you, output.
+	wantRows := map[string]int{"Goals": 1, "Tasks": 5, "Needs you": 16, "output": 20}
+	for name, want := range wantRows {
+		if rows[name] != want || cols[name] != 0 {
+			t.Errorf("%s title starts at line %d column %d, want line %d column 0:\n%s",
+				name, rows[name], cols[name], want, screen(m))
+		}
 	}
-	if !(goals < tasks && tasks < needs && needs < out) {
-		t.Errorf("panes are not stacked Goals, Tasks, Needs you, output (%d, %d, %d, %d):\n%s", goals, tasks, needs, out, screen(m))
+	if !(rows["Goals"] < rows["Tasks"] && rows["Tasks"] < rows["Needs you"] && rows["Needs you"] < rows["output"]) {
+		t.Errorf("panes are not stacked Goals, Tasks, Needs you, output (%v):\n%s", rows, screen(m))
 	}
 }

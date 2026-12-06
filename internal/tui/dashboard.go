@@ -319,16 +319,17 @@ func joinCols(cols [][]string, widths []int, height int) []string {
 }
 
 // layoutWide draws panes (Goals, Tasks, Needs you) and the output panel into width x height:
-// Goals | Tasks (40/60) on top, the output panel and Needs you (40/60) below. The bottom
-// row gets a third of the height, at least 6 lines.
+// Goals (25% of the width), the output panel (30%) and Needs you (45%) on top, Tasks at the
+// full width below. The top row gets 40% of the height, at least 8 lines, but leaves Tasks at
+// least 6 lines.
 func layoutWide(panes []pane, output func(w, h int) string, focus, width, height int) string {
 	sep := lipgloss.Width(paneSep)
-	bottomH := min(max(6, height/3), max(1, height-2))
-	topH := max(1, height-bottomH)
-	inner := width - sep
-	gw := inner * 40 / 100
-	top := joinCols([][]string{paneBlock(panes, focus, 0, gw, topH), paneBlock(panes, focus, 1, inner-gw, topH)}, []int{gw, inner - gw}, topH)
-	ow := inner * 40 / 100
+	topH := min(max(8, height*40/100), max(1, height-6))
+	tasksH := max(1, height-topH)
+	inner := width - 2*sep
+	gw := inner * 25 / 100
+	ow := inner * 30 / 100
+	nw := inner - gw - ow
 	outBlock := func(w, h int) []string {
 		lines := []string{truncate(dim.Render("── output "+strings.Repeat("─", max(0, w-10))), w)}
 		if h > 1 {
@@ -339,8 +340,8 @@ func layoutWide(panes []pane, output func(w, h int) string, focus, width, height
 		}
 		return lines[:h]
 	}
-	bottom := joinCols([][]string{outBlock(ow, bottomH), paneBlock(panes, focus, 2, inner-ow, bottomH)}, []int{ow, inner - ow}, bottomH)
-	return strings.Join(append(top, bottom...), "\n")
+	top := joinCols([][]string{paneBlock(panes, focus, 0, gw, topH), outBlock(ow, topH), paneBlock(panes, focus, 2, nw, topH)}, []int{gw, ow, nw}, topH)
+	return strings.Join(append(top, paneBlock(panes, focus, 1, width, tasksH)...), "\n")
 }
 
 // layout draws the panes stacked (Goals, Tasks, Needs you) into width x height, or side by
