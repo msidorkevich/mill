@@ -2523,9 +2523,16 @@ passed in one attempt.
       merge order is enforced by a commit status that mill sets through the hooks on each PR's
       head, `mill/merge-order`: pending ("waits for #N") while the PR targets a parent's review
       branch, success once its parent landed and it targets the base branch. With that status
-      required in branch protection (GitHub; Bitbucket's minimum successful builds, plan
-      permitting), the forge refuses a wrong-order merge. Needs you lists only PRs whose order
-      status is green. Update RV5 / the M6 wording and the README.
+      required in branch protection, GitHub refuses a wrong-order merge. It must work on
+      Bitbucket too: Bitbucket Cloud posts build statuses on every plan but enforces required
+      builds only on Premium ("they'll still be able to merge" otherwise). On every plan, a
+      branch permission on `review/**` that allows no one "merge access via pull requests"
+      (write access unchanged, so mill still pushes) makes a PR that targets a parent's review
+      branch unmergeable; mill retargets it to the base branch when the parent lands, and only
+      then can it be merged. To verify on the test repository: whether merge access can be set
+      to nobody, and whether admins bypass it. `mill doctor` should check that the forge's
+      guard is configured. Needs you lists only PRs whose order status is green. Update RV5 /
+      the M6 wording and the README (setup steps for both forges).
 - [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
       `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
       "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
