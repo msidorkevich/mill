@@ -52,15 +52,20 @@ type bbServer struct {
 	probeStatus int
 	// statusesStatus, when set, answers every GET of commit statuses with this error status.
 	statusesStatus int
+	// tasks holds the tasks of each pull request, served pageSize at a time.
+	tasks    map[int][]map[string]any
+	nextTask int
 }
 
 func bbNewServer(t *testing.T, workspace, repo string) *bbServer {
 	t.Helper()
-	s := &bbServer{t: t, workspace: workspace, repo: repo, open: map[string]int{}, statuses: map[string][]map[string]any{}, wantAuth: "Bearer test-token"}
+	s := &bbServer{t: t, workspace: workspace, repo: repo, open: map[string]int{}, statuses: map[string][]map[string]any{}, tasks: map[int][]map[string]any{}, wantAuth: "Bearer test-token"}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
 	return s
 }
+
+var bbTasksPattern = regexp.MustCompile(`^(.*)/(\d+)/tasks(?:/(\d+))?$`)
 
 var bbQueryPattern = regexp.MustCompile(`^source\.branch\.name="([^"]+)" AND state="OPEN"$`)
 
@@ -107,7 +112,63 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 			"links": map[string]any{"html": map[string]string{"href": s.html(id)}},
 		}
 	}
+	// page serves all pageSize values at a time, with a next link while more remain.
+	page := func(all []map[string]any) {
+		n := 1
+		if p := r.URL.Query().Get("page"); p != "" {
+			if _, err := fmt.Sscanf(p, "%d", &n); err != nil {
+				fail(http.StatusBadRequest, "bad page "+p)
+				return
+			}
+		}
+		size := s.pageSize
+		if size == 0 {
+			size = len(all) + 1
+		}
+		lo, hi := min((n-1)*size, len(all)), min(n*size, len(all))
+		body := map[string]any{"values": append([]map[string]any{}, all[lo:hi]...), "page": n, "pagelen": size}
+		if hi < len(all) {
+			body["next"] = fmt.Sprintf("%s%s?page=%d", s.srv.URL, r.URL.Path, n+1)
+		}
+		reply(http.StatusOK, body)
+	}
+	// prID and taskID name a pull request's tasks (…/pullrequests/{id}/tasks[/{task}]).
+	var prID, taskID int
+	isTasks := false
+	if m := bbTasksPattern.FindStringSubmatch(r.URL.Path); m != nil && m[1] == pullsPath {
+		isTasks = true
+		fmt.Sscanf(m[2], "%d", &prID)
+		if m[3] != "" {
+			fmt.Sscanf(m[3], "%d", &taskID)
+		}
+	}
 	switch {
+	case isTasks:
+		switch {
+		case r.Method == http.MethodGet && taskID == 0:
+			page(s.tasks[prID])
+		case r.Method == http.MethodPost && taskID == 0:
+			s.nextTask++
+			task := map[string]any{"id": s.nextTask, "content": req.Body["content"], "state": "UNRESOLVED"}
+			s.tasks[prID] = append(s.tasks[prID], task)
+			reply(http.StatusCreated, task)
+		case r.Method == http.MethodPut && taskID != 0:
+			for _, task := range s.tasks[prID] {
+				if task["id"] == taskID {
+					if st, ok := req.Body["state"].(string); ok {
+						task["state"] = st
+					}
+					reply(http.StatusOK, task)
+					return
+				}
+			}
+			fail(http.StatusNotFound, "task not found")
+		default:
+			fail(http.StatusNotFound, "Not Found")
+		}
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/commit/") &&
+		strings.HasSuffix(r.URL.Path, "/statuses/build"):
+		reply(http.StatusCreated, req.Body)
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.noRepo {
 			fail(http.StatusNotFound, "Repository not found")
@@ -124,24 +185,7 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, repoPath+"/commit/"), "/statuses")
-		all := s.statuses[ref]
-		page := 1
-		if p := r.URL.Query().Get("page"); p != "" {
-			if _, err := fmt.Sscanf(p, "%d", &page); err != nil {
-				fail(http.StatusBadRequest, "bad page "+p)
-				return
-			}
-		}
-		size := s.pageSize
-		if size == 0 {
-			size = len(all) + 1
-		}
-		lo, hi := min((page-1)*size, len(all)), min(page*size, len(all))
-		body := map[string]any{"values": append([]map[string]any{}, all[lo:hi]...), "page": page, "pagelen": size}
-		if hi < len(all) {
-			body["next"] = fmt.Sprintf("%s%s?page=%d", s.srv.URL, r.URL.Path, page+1)
-		}
-		reply(http.StatusOK, body)
+		page(s.statuses[ref])
 	case r.Method == http.MethodGet && r.URL.Path == pullsPath:
 		m := bbQueryPattern.FindStringSubmatch(req.Q)
 		if m == nil {
@@ -1015,4 +1059,160 @@ func TestBitbucketStatusForCIProbeSkipsPRLookup(t *testing.T) {
 	if strings.Join(paths, " ") != strings.Join(want, " ") {
 		t.Fatalf("requests = %v, want %v", paths, want)
 	}
+}
+
+// bbMergeFirst builds one merge_first item of the hook document.
+func bbMergeFirst(taskID, branch string, pr int, landed bool) map[string]any {
+	return map[string]any{"task_id": taskID, "review_branch": branch, "pr_number": pr,
+		"pr_url": "", "landed": landed}
+}
+
+// bbTasks returns a copy of the tasks of pull request id as content -> state.
+func (s *bbServer) bbTasks(id int) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]string{}
+	for _, task := range s.tasks[id] {
+		raw, _ := bbDig(task, "content", "raw").(string)
+		if _, dup := out[raw]; dup {
+			s.t.Errorf("pull request %d holds the task %q twice", id, raw)
+		}
+		out[raw], _ = task["state"].(string)
+	}
+	return out
+}
+
+// bbExpectNoDraftChange fails when any request after the create carries the draft flag.
+func bbExpectNoDraftChange(t *testing.T, s *bbServer) {
+	t.Helper()
+	for _, r := range s.recorded() {
+		create := r.Method == http.MethodPost && r.Path == "/repositories/acme/widgets/pullrequests"
+		if _, ok := r.Body["draft"]; ok && !create {
+			t.Errorf("%s %s changes the draft flag: %v", r.Method, r.Path, r.Body)
+		}
+	}
+}
+
+// bbBuildStatuses returns the bodies of the build statuses posted for head.
+func (s *bbServer) bbBuildStatuses(head string) []map[string]any {
+	var out []map[string]any
+	for _, r := range s.bbOnly(http.MethodPost) {
+		if r.Path == "/repositories/acme/widgets/commit/"+head+"/statuses/build" {
+			out = append(out, r.Body)
+		}
+	}
+	return out
+}
+
+func TestBitbucketMergeFirstCreatesTasksOnPublish(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	in := bbInput(t, map[string]any{
+		"base_branch":          "mill/g1/parent",
+		"parent_review_branch": "mill/g1/parent",
+		"merge_first": []any{
+			bbMergeFirst("g1/parent", "mill/g1/parent", 42, false),
+			bbMergeFirst("g1/other", "mill/g1/other", 0, false),
+			bbMergeFirst("g1/done", "mill/g1/done", 40, true),
+		},
+	})
+	bbExpectSuccess(t, bbRunHook(t, t.TempDir(), in, bbEnv(s)...), s.html(100))
+
+	want := map[string]string{
+		"Merge #42 (g1/parent) first":          "UNRESOLVED",
+		"Merge mill/g1/other (g1/other) first": "UNRESOLVED",
+	}
+	if got := s.bbTasks(100); !maps.Equal(got, want) {
+		t.Fatalf("tasks = %v, want %v", got, want)
+	}
+	var taskPosts int
+	for _, r := range s.bbOnly(http.MethodPost) {
+		if r.Path == "/repositories/acme/widgets/pullrequests/100/tasks" {
+			taskPosts++
+		}
+	}
+	if taskPosts != 2 {
+		t.Fatalf("%d task POSTs, want one per unlanded item (2)", taskPosts)
+	}
+	bbExpectNoDraftChange(t, s)
+}
+
+func TestBitbucketMergeFirstResolvesTaskOnUpdate(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() { s.pageSize = 1 }) // the task list spans pages
+	items := func(parentLanded bool) []any {
+		return []any{
+			bbMergeFirst("g1/parent", "mill/g1/parent", 42, parentLanded),
+			bbMergeFirst("g1/other", "mill/g1/other", 43, false),
+		}
+	}
+	publish := bbInput(t, map[string]any{"base_branch": "mill/g1/parent", "merge_first": items(false)})
+	bbExpectSuccess(t, bbRunHook(t, t.TempDir(), publish, bbEnv(s)...), s.html(100))
+	// Someone deleted the other item's task: the update creates it again.
+	s.bbLocked(func() { s.tasks[100] = s.tasks[100][:1] })
+
+	update := bbInput(t, map[string]any{"event": "update", "base_branch": "mill/g1/parent", "merge_first": items(true)})
+	bbExpectSuccess(t, bbRunHook(t, t.TempDir(), update, bbEnv(s)...), s.html(100))
+	want := map[string]string{
+		"Merge #42 (g1/parent) first": "RESOLVED",
+		"Merge #43 (g1/other) first":  "UNRESOLVED",
+	}
+	if got := s.bbTasks(100); !maps.Equal(got, want) {
+		t.Fatalf("tasks after update = %v, want %v", got, want)
+	}
+
+	// A second update changes nothing: no duplicates, no repeated resolve.
+	before := len(s.recorded())
+	bbExpectSuccess(t, bbRunHook(t, t.TempDir(), update, bbEnv(s)...), s.html(100))
+	if got := s.bbTasks(100); !maps.Equal(got, want) {
+		t.Fatalf("tasks after a second update = %v, want %v", got, want)
+	}
+	for _, r := range s.recorded()[before:] {
+		if strings.Contains(r.Path, "/tasks") && r.Method != http.MethodGet {
+			t.Errorf("second update sent %s %s, want only task reads", r.Method, r.Path)
+		}
+	}
+	bbExpectNoDraftChange(t, s)
+}
+
+func TestBitbucketMergeOrderStatusInProgressThenSuccessful(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	stacked := bbInput(t, map[string]any{
+		"base_branch":          "mill/g1/parent",
+		"parent_review_branch": "mill/g1/parent",
+		"merge_first": []any{
+			bbMergeFirst("g1/parent", "mill/g1/parent", 42, false),
+			bbMergeFirst("g1/other", "mill/g1/other", 43, false),
+		},
+	})
+	bbExpectSuccess(t, bbRunHook(t, t.TempDir(), stacked, bbEnv(s)...), s.html(100))
+	retargeted := bbInput(t, map[string]any{
+		"event":                "update",
+		"base_branch":          "main",
+		"previous_base_branch": "mill/g1/parent",
+		"merge_first": []any{
+			bbMergeFirst("g1/parent", "mill/g1/parent", 42, true),
+			bbMergeFirst("g1/other", "mill/g1/other", 43, true),
+		},
+	})
+	bbExpectSuccess(t, bbRunHook(t, t.TempDir(), retargeted, bbEnv(s)...), s.html(100))
+
+	got := s.bbBuildStatuses(bbHeadSHA)
+	if len(got) != 2 {
+		t.Fatalf("build statuses = %v, want one per run", got)
+	}
+	want := []map[string]any{
+		{"key": "mill-merge-order", "name": "mill/merge-order", "url": s.html(100), "state": "INPROGRESS", "description": "waits for #42, #43"},
+		{"key": "mill-merge-order", "name": "mill/merge-order", "url": s.html(100), "state": "SUCCESSFUL"},
+	}
+	for i, w := range want {
+		for k, v := range w {
+			if got[i][k] != v {
+				t.Errorf("status %d %s = %v, want %v (body %v)", i, k, got[i][k], v, got[i])
+			}
+		}
+	}
+	bbExpectNoDraftChange(t, s)
 }

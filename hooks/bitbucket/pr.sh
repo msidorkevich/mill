@@ -5,9 +5,10 @@
 #
 # Input: the mill/hook@1 JSON document on stdin.
 # Environment:
-#   BITBUCKET_TOKEN     API or repository access token with pull request read/write (and for
-#                       status repository and pipelines read), sent as a Bearer token (list it
-#                       in hook_env)
+#   BITBUCKET_TOKEN     API or repository access token with pull request read/write (for
+#                       status repository and pipelines read; for tasks with dependencies
+#                       repository write, to post build statuses), sent as a Bearer token
+#                       (list it in hook_env)
 #   BITBUCKET_USER      when set, BITBUCKET_USER:BITBUCKET_TOKEN is sent as basic auth instead
 #                       (Atlassian account email or username with an API token / app password)
 #   MILL_BITBUCKET_API  API base URL (default https://api.bitbucket.org/2.0; tests)
@@ -15,8 +16,12 @@
 #   MILL_HOOK_EVENT     the event (publish, update, status); overrides the document's event
 #   MILL_HOOK_CHECK     when 1, check the prerequisites and exit (mill doctor)
 #
-# On publish/update it prints the PR's links.html.href. On status it prints one mill/status@1
-# object:
+# On publish/update it prints the PR's links.html.href. When merge_first is non-empty, the PR gets
+# one task "Merge #N (<task_id>) first" per dependency that has not landed (an update creates the
+# missing ones and resolves those of landed dependencies), and head_sha gets the build status
+# mill/merge-order: INPROGRESS ("waits for #N") while the PR targets a dependency's review branch,
+# SUCCESSFUL once it targets the base branch. The draft flag is only ever set on create.
+# On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html link,
 #    "checks": [{"name", "url", "state", "summary" (failures only)}]}
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
@@ -265,11 +270,23 @@ base=$(field base_branch)
 title=$(field title)
 description=$(field description)
 parent_branch=$(field parent_review_branch)
+head_sha=$(field head_sha)
 
 [ -n "$remote_url" ] || die "remote_url missing from the hook input"
 [ -n "$branch" ] || die "review_branch missing from the hook input"
 [ -n "$base" ] || die "base_branch missing from the hook input"
 repo=$(repo_from_url "$remote_url") || die "cannot parse workspace/repo from remote URL $remote_url"
+
+# merge_first: the task's published or landed dependencies, one JSON object per line, each
+# with "task" (the PR task text; #N, or the review branch when the PR number is unknown).
+merge_first=$(printf '%s' "$input" | jq -c '(.merge_first // [])[]
+	| (if (.pr_number // 0) > 0 then "#\(.pr_number)" else .review_branch end) as $label
+	| {label: $label, task: "Merge \($label) (\(.task_id // "")) first",
+	   review_branch: (.review_branch // ""), landed: (.landed == true)}') ||
+	die "merge_first in the hook input is not a list of objects"
+if [ -n "$merge_first" ]; then
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+fi
 
 body=$description
 if [ -n "$parent_branch" ]; then
@@ -298,4 +315,49 @@ else
 		'{title: $title, description: $body, source: {branch: {name: $head}}, destination: {branch: {name: $base}}, draft: $draft}')
 	resp=$(api_call POST "/repositories/$repo/pullrequests" "$payload")
 fi
-printf '%s' "$resp" | jq -r '.links.html.href // empty'
+pr_url=$(printf '%s' "$resp" | jq -r '.links.html.href // empty') ||
+	die "unexpected response writing the pull request from $branch"
+
+if [ -n "$merge_first" ]; then
+	pr_id=$(printf '%s' "$resp" | jq -r '.id // empty') ||
+		die "unexpected response writing the pull request from $branch"
+	[ -n "$pr_id" ] || die "the pull request response from $branch carries no id"
+	tasks_path="/repositories/$repo/pullrequests/$pr_id/tasks"
+	# A new PR has no tasks; an existing one may hold them from an earlier run.
+	tasks='[]'
+	if [ -n "$id" ]; then
+		tasks=$(all_values "$tasks_path")
+	fi
+	# Resolve the open task of each landed dependency (matched by exact content).
+	resolve=$(printf '%s\n' "$merge_first" | jq -rs --argjson tasks "$tasks" '
+		[.[] | select(.landed) | .task] as $landed
+		| $tasks[] | select(.state != "RESOLVED" and ((.content.raw // "") as $c | $landed | index([$c]) != null))
+		| .id') || die "cannot match the tasks of pull request #$pr_id"
+	for task_id in $resolve; do
+		api_call PUT "$tasks_path/$task_id" '{"state": "RESOLVED"}' >/dev/null
+	done
+	# Create the task of each dependency that has not landed and has none yet.
+	printf '%s\n' "$merge_first" | jq -c --argjson tasks "$tasks" '
+		[$tasks[] | .content.raw // ""] as $have
+		| .task as $task
+		| select((.landed | not) and ($have | index([$task]) == null))
+		| {content: {raw: .task}}' >"$tmp/new-tasks" ||
+		die "cannot build the tasks of pull request #$pr_id"
+	while IFS= read -r task; do
+		api_call POST "$tasks_path" "$task" >/dev/null
+	done <"$tmp/new-tasks"
+
+	# mill/merge-order: INPROGRESS while the PR targets a dependency's review branch, SUCCESSFUL
+	# once it targets the base branch.
+	payload=$(printf '%s\n' "$merge_first" | jq -s --arg base "$base" --arg parent "$parent_branch" --arg url "$pr_url" '
+		(map(select(.landed | not))) as $waiting
+		| if $base == $parent or any(.[]; .review_branch == $base) then
+			{state: "INPROGRESS",
+			 description: ("waits for " + (if ($waiting | length) > 0 then ($waiting | map(.label) | join(", ")) else $base end))}
+		  else {state: "SUCCESSFUL", description: "targets the base branch"} end
+		| . + {key: "mill-merge-order", name: "mill/merge-order", url: $url}') ||
+		die "cannot build the mill/merge-order status"
+	sha_path=$(urlencode "$head_sha")
+	api_call POST "/repositories/$repo/commit/$sha_path/statuses/build" "$payload" >/dev/null
+fi
+[ -z "$pr_url" ] || printf '%s\n' "$pr_url"
