@@ -2516,6 +2516,13 @@ passed in one attempt.
 - [ ] **119. The legacy store stays after the first-use move.** After copying `.mill/mill.db`
       into the shared store, mill leaves the file and then prints on every command that it "is not
       in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
+- [ ] **122. Agents' own test runs overload the machine and time gates out.** `max_parallel_gates`
+      bounds mill's gates but not the tests implementers run themselves. On 2026-12-06 two opus
+      implementers ran tests while `g64/rerun-template-config` was in its gate (load average 58 on
+      8 cores): 95 `internal/cli` tests hung in git calls until the 10-minute test timeout, the
+      flaky rerun passed, and the gate took 15m30s instead of about 3 minutes. Bound agent test
+      runs too (count them against the gate slots, or give agents a narrower test command), or
+      let a gate wait for the load to drop before it starts.
 - [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
