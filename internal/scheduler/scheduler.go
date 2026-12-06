@@ -26,6 +26,10 @@ const (
 	ReasonLimitReset  = "usage limit reset"
 )
 
+// EventTaskRequeued is the event appended when a running task is interrupted because a
+// dependency was reopened and put back to pending. Its data is {"dependency": <id>}.
+const EventTaskRequeued = "task-requeued"
+
 // Waits for a usage limit to reset (--wait-on-limit).
 const (
 	// LimitResetSlack is added to a known reset time before resuming.
@@ -343,6 +347,14 @@ type runState struct {
 	o       RunOptions
 	claimer store.Claimer
 	running map[string]store.Task
+	// cancels cancels each running task's own context, so one task can be interrupted alone.
+	cancels map[string]context.CancelFunc
+	// requeue names, for a running task cancelled because a dependency was reopened, that
+	// dependency; when the task's run ends it goes back to pending instead of blocked.
+	requeue map[string]string
+	// rebase are tasks requeued for a reopened dependency: before they start again they are
+	// re-prepared onto the dependency's new head.
+	rebase map[string]bool
 	// stuck are tasks that ran in this run and were still pending right after their run
 	// ended; none starts again. A task that left pending and was reopened later runs again.
 	stuck map[string]bool
@@ -393,6 +405,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
+		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{},
 		done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel)}
 	if st.claimer.Owner == "" {
@@ -628,7 +641,12 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <
 
 // finish records a task that ended and releases its claim.
 func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
+	goalID := st.running[f.id].GoalID
 	delete(st.running, f.id)
+	if cancel, ok := st.cancels[f.id]; ok {
+		cancel()
+		delete(st.cancels, f.id)
+	}
 	err := s.Store.ReleaseClaims(bg, st.claimer, []string{f.id})
 	if f.err != nil {
 		s.logf("%s: mill error: %v", f.id, f.err)
@@ -646,6 +664,21 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		if f.out.ResetsAt.After(st.limit.resetsAt) {
 			st.limit.resetsAt = f.out.ResetsAt
 		}
+	}
+	if dep, ok := st.requeue[f.id]; ok {
+		// Cancelled because a dependency was reopened: the run's end (an 'interrupted' block)
+		// does not count; the task waits for the dependency and restarts on its new head.
+		delete(st.requeue, f.id)
+		reason := "requeued: dependency " + dep + " was reopened"
+		if serr := s.Store.SetTaskStatus(bg, f.id, store.TaskPending, "", reason); serr != nil {
+			return errors.Join(err, serr)
+		}
+		if _, eerr := s.Store.AppendEvent(bg, EventTaskRequeued, goalID, f.id, map[string]string{"dependency": dep}); eerr != nil {
+			return errors.Join(err, eerr)
+		}
+		st.rebase[f.id] = true
+		s.logf("%s: %s: %s", f.id, store.TaskPending, reason)
+		return err
 	}
 	t, terr := s.Store.GetTask(bg, f.id)
 	// A run that reported a status left pending; if the task is pending now it was reopened
@@ -684,6 +717,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	for _, g := range sch.Goals {
 		goalStatus[g.ID] = g.Status
 	}
+	if err := s.interruptReopened(bg, st, sch, status); err != nil {
+		return false, err
+	}
 	for _, t := range sch.Tasks {
 		if !st.selected(t) || t.Status != store.TaskPending {
 			continue
@@ -712,6 +748,24 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if len(st.running) >= s.maxInFlight() || overlapsRunning(t, st.running) || !st.slots.tryTake() {
 			waiting = true
 			continue
+		}
+		if st.rebase[t.ID] {
+			// Requeued for a reopened dependency: move it onto the dependency's new head first.
+			// The mark stays until the task starts, so a dependency reopened again is caught too.
+			if err := s.reprepare(bg, st, t.ID, ""); err != nil {
+				st.slots.untake()
+				return waiting, err
+			}
+			now, err := s.Store.GetTask(bg, t.ID)
+			if err != nil {
+				st.slots.untake()
+				return waiting, err
+			}
+			if now.Status != store.TaskPending {
+				st.slots.untake()
+				delete(st.rebase, t.ID)
+				continue
+			}
 		}
 		slot := &taskSlot{slots: st.slots, held: true}
 		if err := s.Store.ClaimTasks(bg, st.claimer, []string{t.ID}); err != nil {
@@ -753,9 +807,12 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			st.singles = append(st.singles, t.ID)
 		}
 		st.running[t.ID] = t
+		delete(st.rebase, t.ID)
+		tctx, cancel := context.WithCancel(ctx)
+		st.cancels[t.ID] = cancel
 		s.logf("%s: started", t.ID)
 		go func(id string) {
-			out, err := s.RunTask(pipeline.WithAgentSlot(ctx, slot), id)
+			out, err := s.RunTask(pipeline.WithAgentSlot(tctx, slot), id)
 			if out.AuthExpired {
 				// Before the slot is released, so no waiting task takes it for an agent.
 				st.slots.pause()
@@ -765,6 +822,47 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}(t.ID)
 	}
 	return waiting, nil
+}
+
+// interruptReopened cancels each running task one of whose dependencies is no longer
+// verified, published or landed in status (read by this poll; dependencies outside it are read
+// from the store), and records the dependency so finish requeues the task.
+func (s *Scheduler) interruptReopened(bg context.Context, st *runState, sch store.Schedule, status map[string]string) error {
+	listed := map[string]bool{}
+	for _, t := range sch.Tasks {
+		listed[t.ID] = true
+	}
+	for id := range st.running {
+		if _, ok := st.requeue[id]; ok {
+			continue
+		}
+		deps := sch.Deps[id]
+		if !listed[id] {
+			var err error
+			if deps, err = s.Store.TaskDeps(bg, id); err != nil {
+				return err
+			}
+		}
+		for _, d := range deps {
+			ds, ok := status[d]
+			if !ok {
+				dt, err := s.Store.GetTask(bg, d)
+				if err != nil {
+					return err
+				}
+				ds = dt.Status
+				status[d] = ds
+			}
+			if store.Done(ds) {
+				continue
+			}
+			st.requeue[id] = d
+			st.cancels[id]()
+			s.logf("%s: interrupted: dependency %s was reopened; restarting it on its new head", id, d)
+			break
+		}
+	}
+	return nil
 }
 
 // reprepare re-prepares task id, just put back to pending by --retry-blocked, when its
