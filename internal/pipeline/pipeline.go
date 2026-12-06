@@ -98,6 +98,9 @@ type Outcome struct {
 	AuthExpired bool `json:"auth_expired,omitempty"`
 	// AuthRunner names the runner whose login expired, when AuthExpired.
 	AuthRunner string `json:"auth_runner,omitempty"`
+	// Stacked is the id of the sibling the task was stacked on: it became a dependency of the
+	// task, which is back to pending, instead of the attempt counting as failed.
+	Stacked string `json:"stacked,omitempty"`
 }
 
 // ErrAgentsPaused is returned by an AgentSlot's Acquire once the run starts no more agents
@@ -256,13 +259,27 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		findings = verFindings
 	}
 
+	// A task stacked on a sibling starts with a gate-only attempt at its current head, which
+	// does not use up one of the run's implement attempts.
+	stacked, err := p.stackPending(ctx, t.ID)
+	if err != nil {
+		return out, err
+	}
+	extra := 0
+	if stacked {
+		extra = 1
+	}
+
 	slot := AgentSlotFrom(ctx)
 	// transient is set when the latest attempt ended on a transient agent error; reverify
 	// holds the step whose verifier hit one, so the next attempt retries just the verifier.
 	var transient bool
 	var reverify *verifyStep
-	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts; n++ {
-		out.Attempts++
+	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra; n++ {
+		gateOnly := stacked && n == prev+1
+		if !gateOnly {
+			out.Attempts++
+		}
 		logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
 		transient = false
 		// A request recorded while the run was going joins the scope of the next attempt.
@@ -279,7 +296,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			}
 			if errors.Is(err, ErrAgentsPaused) {
 				// No agent ran for this attempt: it is not counted.
-				out.Attempts--
+				if !gateOnly {
+					out.Attempts--
+				}
 				return p.pauseAuth(ctx, t, &br, n, false, out)
 			}
 			return out, fmt.Errorf("wait for an agent slot for attempt %d: %w", n, err)
@@ -302,77 +321,91 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			continue
 		}
 
-		// implement
-		if blocked, reason, err := p.checkBudgets(ctx, t, stepImplement); err != nil || blocked {
-			return p.block(ctx, t.ID, store.PhaseImplement, reason, out, err)
-		}
-		implModel, implWhy, err := p.implementerModel(ctx, t, n)
-		if err != nil {
-			return out, err
-		}
-		if implModel == "" {
-			return p.block(ctx, t.ID, store.PhaseImplement, implWhy, out, nil)
-		}
-		if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseImplement, ""); err != nil {
-			return out, err
-		}
-		notes, err := p.previousNotes(ctx, t.ID)
-		if err != nil {
-			return out, err
-		}
-		implPrompt := prompt.Implementer(prompt.ImplementerInput{
-			Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
-			PreviousNotes: notes, NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
-		})
-		ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
-		if err != nil {
-			return out, err
-		}
-		if ar.authExpired {
-			return p.pauseAuth(ctx, t, &br, n, true, out)
-		}
-		if ar.stop != "" {
-			out.RateLimited, out.ResetsAt = ar.rateLimited, ar.res.ResetsAt
-			return p.block(ctx, t.ID, store.PhaseImplement, ar.stop, out, nil)
-		}
-
-		var summary string
-		switch impl, perr := prompt.ParseImplementer(ar.res.Output); {
-		case ar.res.Status == runner.StatusTransient:
-			// Not the task's fault: no finding, and the next attempt keeps the findings
-			// this one started with. Whatever changed is committed below.
-			transient = true
-		case ar.res.Status != runner.StatusOK:
-			findings = []prompt.Finding{{Source: "mill", Issue: "the implementer run failed: " + ar.res.Error}}
-		case perr != nil:
-			findings = []prompt.Finding{{Source: "mill", Issue: perr.Error()}}
-		default:
-			findings, summary = nil, impl.Summary
-		}
-
-		// commit whatever changed, even after a failed run, so the next attempt builds on it
-		msg := fmt.Sprintf("mill: %s attempt %d\n\n%s\n\nMill-Task: %s\nMill-Attempt: %d\n", t.ID, n, strings.TrimSpace(summary), t.ID, n)
-		head, changed, err := commitWorktree(ctx, br.Worktree, msg)
-		if err != nil {
-			return out, fmt.Errorf("commit attempt %d: %w", n, err)
-		}
-		if changed {
-			br.HeadSHA = head
-			if err := p.Store.SaveBranch(ctx, br); err != nil {
+		var implModel string
+		if gateOnly {
+			p.logf("%s a%d stack     checking the head %s without the implementer after stacking", t.ID, n, short(br.HeadSHA))
+			var why string
+			if implModel, why, err = p.implementerModel(ctx, t, n); err != nil {
 				return out, err
 			}
-		}
-		if transient {
-			continue
-		}
-		if br.HeadSHA == "" || br.HeadSHA == startSHA {
-			findings = append(findings, prompt.Finding{Source: "mill", Issue: "no changes were made: the worktree is identical to its starting point"})
-		}
-		if len(findings) > 0 {
-			if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
+			if implModel == "" {
+				return p.block(ctx, t.ID, store.PhaseGate, why, out, nil)
+			}
+		} else {
+			// implement
+			if blocked, reason, err := p.checkBudgets(ctx, t, stepImplement); err != nil || blocked {
+				return p.block(ctx, t.ID, store.PhaseImplement, reason, out, err)
+			}
+			var implWhy string
+			implModel, implWhy, err = p.implementerModel(ctx, t, n)
+			if err != nil {
 				return out, err
 			}
-			continue
+			if implModel == "" {
+				return p.block(ctx, t.ID, store.PhaseImplement, implWhy, out, nil)
+			}
+			if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseImplement, ""); err != nil {
+				return out, err
+			}
+			notes, err := p.previousNotes(ctx, t.ID)
+			if err != nil {
+				return out, err
+			}
+			implPrompt := prompt.Implementer(prompt.ImplementerInput{
+				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
+				PreviousNotes: notes, NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
+			})
+			ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
+			if err != nil {
+				return out, err
+			}
+			if ar.authExpired {
+				return p.pauseAuth(ctx, t, &br, n, true, out)
+			}
+			if ar.stop != "" {
+				out.RateLimited, out.ResetsAt = ar.rateLimited, ar.res.ResetsAt
+				return p.block(ctx, t.ID, store.PhaseImplement, ar.stop, out, nil)
+			}
+
+			var summary string
+			switch impl, perr := prompt.ParseImplementer(ar.res.Output); {
+			case ar.res.Status == runner.StatusTransient:
+				// Not the task's fault: no finding, and the next attempt keeps the findings
+				// this one started with. Whatever changed is committed below.
+				transient = true
+			case ar.res.Status != runner.StatusOK:
+				findings = []prompt.Finding{{Source: "mill", Issue: "the implementer run failed: " + ar.res.Error}}
+			case perr != nil:
+				findings = []prompt.Finding{{Source: "mill", Issue: perr.Error()}}
+			default:
+				findings, summary = nil, impl.Summary
+			}
+
+			// commit whatever changed, even after a failed run, so the next attempt builds on it
+			msg := fmt.Sprintf("mill: %s attempt %d\n\n%s\n\nMill-Task: %s\nMill-Attempt: %d\n", t.ID, n, strings.TrimSpace(summary), t.ID, n)
+			head, changed, err := commitWorktree(ctx, br.Worktree, msg)
+			if err != nil {
+				return out, fmt.Errorf("commit attempt %d: %w", n, err)
+			}
+			if changed {
+				br.HeadSHA = head
+				if err := p.Store.SaveBranch(ctx, br); err != nil {
+					return out, err
+				}
+			}
+			if transient {
+				continue
+			}
+			if br.HeadSHA == "" || br.HeadSHA == startSHA {
+				findings = append(findings, prompt.Finding{Source: "mill", Issue: "no changes were made: the worktree is identical to its starting point"})
+			}
+			if len(findings) > 0 {
+				if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
+					return out, err
+				}
+				continue
+			}
+
 		}
 
 		// owns
@@ -402,6 +435,18 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return out, err
 			}
 			if len(owners) > 0 || (p.Cfg.OwnsPolicy == "enforce" && len(refusable) > 0) {
+				// Refused only for files one sibling owns: stack on it instead of failing.
+				sib, files, ok, err := p.stackOwns(ctx, t, refusable, owners)
+				if err != nil {
+					return out, err
+				}
+				if ok {
+					if err := p.stackRestore(ctx, t, &br, startSHA, n, sib.ID, files); err != nil {
+						return out, err
+					}
+					reason := fmt.Sprintf("changed %s, which task %s owns", strings.Join(files, ", "), sib.ID)
+					return p.stack(ctx, t, n, sib, "owns", files, reason, out)
+				}
 				var ownerIDs []string
 				seen := map[string]bool{}
 				for _, f := range refusable {
@@ -472,6 +517,15 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			}
 			if !tr.gate.Passed {
 				p.logf("%s a%d gate      FAIL %s (%s)", t.ID, n, tr.gate.Reason, p.since(started))
+				// Every failing test is in a file one sibling owns: stack on it instead of failing.
+				sib, tests, files, ok, err := p.stackGate(ctx, t, br.Worktree, tr)
+				if err != nil {
+					return out, err
+				}
+				if ok {
+					reason := fmt.Sprintf("the failing test(s) %s are in %s, which task %s owns", strings.Join(tests, ", "), strings.Join(files, ", "), sib.ID)
+					return p.stack(ctx, t, n, sib, "gate", tests, reason, out)
+				}
 				findings = tr.findings
 				if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
 					return out, err

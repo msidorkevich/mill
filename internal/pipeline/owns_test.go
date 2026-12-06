@@ -70,6 +70,8 @@ func TestOwnsWarnSiblingOwnedFileFailsAttemptWithoutGate(t *testing.T) {
 		runner.RoleImplementer: {impl(map[string]string{"a.txt": "a", "b.txt": "x"})},
 	}, func(c *config.Config) { c.OwnsPolicy = "warn"; c.MaxAttempts = 1 })
 	e.ownsGoal(t)
+	// A dropped sibling is never stacked on: its files are refused as before.
+	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskDropped)
 	if out := e.run(t, "g1/a"); out.Status != store.TaskBlocked {
 		t.Fatalf("outcome = %+v", out)
 	}
@@ -272,6 +274,8 @@ func TestOwnsNonDependentSiblingStillOwnsAlongsideDependent(t *testing.T) {
 		goalTask{id: "b", owns: []string{"README.md"}},
 		goalTask{id: "c", owns: []string{"README.md"}, deps: []string{"a"}},
 	)
+	// A dropped sibling is never stacked on: its files are refused as before.
+	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskDropped)
 	if out := e.run(t, "g1/a"); out.Status != store.TaskBlocked {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}

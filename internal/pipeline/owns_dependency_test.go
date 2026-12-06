@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // owndSetup builds an env under the warn owns policy and a single attempt, whose fake
@@ -100,6 +101,8 @@ func TestOwnsUnrelatedSiblingFileIsRefusedAlongsideDependency(t *testing.T) {
 		goalTask{id: "s", owns: []string{"s.txt"}},
 	)
 	e.runAll(t, "g1/a")
+	// A dropped sibling is never stacked on: its files are refused as before.
+	storetest.SetStatus(t, e.p.Store, "g1/s", store.TaskDropped)
 	if out := e.run(t, "g1/b"); out.Status != store.TaskBlocked {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
