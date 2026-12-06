@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/hook"
@@ -192,6 +193,19 @@ func mfgMergeable(target, base string) bool {
 }
 
 var mfgPRNumberRe = regexp.MustCompile(`/(?:pull|pulls|merge_requests|pullrequests|pr)/(\d+)`)
+
+// PRNumber is the PR number url carries; 0 when it carries none.
+func PRNumber(url string) int {
+	m := mfgPRNumberRe.FindStringSubmatch(url)
+	if m == nil {
+		return 0
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0 // out of range: not a PR number
+	}
+	return n
+}
 
 // MfgPRRef names a PR in merge advice: "#514" when url carries a PR number, else url, else
 // taskID.

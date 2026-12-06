@@ -147,10 +147,10 @@ func TestMergeOrderShowsWaitsFor(t *testing.T) {
 	}
 	m := movModel(t, s, items)
 	v := screen(m)
-	if !strings.Contains(v, "g1/a (round 1) — review and merge PR #1 first") {
+	if !strings.Contains(v, "g1/a #1 (round 1) — review and merge") {
 		t.Errorf("Needs you lacks the mergeable PR #1:\n%s", v)
 	}
-	if !strings.Contains(v, "g1/b (round 2) — waits for #1 (g1/a)") || strings.Contains(v, "review and merge PR #2") {
+	if !strings.Contains(v, "g1/b #2 (round 2) — waits for #1 (g1/a)") || strings.Contains(v, "g1/b #2 (round 2) — review") {
 		t.Errorf("Needs you does not list the stacked PR #2 as waiting for #1:\n%s", v)
 	}
 	movSelectGoal(t, m, "g1")

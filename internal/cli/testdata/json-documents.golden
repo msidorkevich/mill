@@ -746,6 +746,7 @@ mill/needs@1 .items[].goal_id string
 mill/needs@1 .items[].key string
 mill/needs@1 .items[].kind string
 mill/needs@1 .items[].mergeable bool,omitempty
+mill/needs@1 .items[].pr_number number,omitempty
 mill/needs@1 .items[].pr_url string,omitempty
 mill/needs@1 .items[].reason string,omitempty
 mill/needs@1 .items[].repo string,omitempty

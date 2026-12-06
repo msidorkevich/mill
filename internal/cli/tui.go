@@ -78,7 +78,7 @@ func tuiNeeds(s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
 			if err != nil {
 				return needs.Options{}, fmt.Errorf("repository %s: read %s: %w; run `mill init` there or fix the config", r.Root, paths.Config, err)
 			}
-			opts, err := needsOptions(paths, cfg)
+			opts, err := needsOptions(s, paths, cfg)
 			if err != nil {
 				return opts, fmt.Errorf("repository %s: %w", r.Root, err)
 			}

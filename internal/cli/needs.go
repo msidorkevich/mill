@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/syncer"
 )
 
 // runNeeds lists what waits for the operator. It reads the store and probes the run lock; it
@@ -40,7 +41,7 @@ func runNeeds(ctx context.Context, env Env, args []string) int {
 			return fail(fmt.Errorf("goal %s: %w; list the goals with `mill goal list`", *goalID, err))
 		}
 	}
-	opts, err := needsOptions(paths, cfg)
+	opts, err := needsOptions(s, paths, cfg)
 	if err != nil {
 		return fail(err)
 	}
@@ -104,7 +105,7 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 			fmt.Fprintf(env.Stderr, "mill needs: skipped repository %s: read %s: %v; run `mill init` there or fix the config\n", r.Root, paths.Config, err)
 			return needs.Options{}, needs.ErrSkipRepo
 		}
-		opts, err := needsOptions(paths, cfg)
+		opts, err := needsOptions(s, paths, cfg)
 		if err != nil {
 			return opts, fmt.Errorf("repository %s: %w", r.Root, err)
 		}
@@ -130,11 +131,16 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 	return ExitOK
 }
 
-// needsOptions returns the needs.Options of the project: the base branch, the publish mode, and
+// needsOptions returns the needs.Options of the project: the base branch, the publish mode,
+// the merge detection of a sync (on what was last fetched), and
 // the goals a live `mill run` works on, from a probe of the run lock (a lock held with an empty
 // goal scope covers every goal).
-func needsOptions(paths project.Paths, cfg config.Config) (needs.Options, error) {
+func needsOptions(s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
 	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish()}
+	opts.Merged = func(ctx context.Context, id string) (bool, error) {
+		method, err := syncer.Merged(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths}, id)
+		return method != "", err
+	}
 	_, sc, held, err := runlock.Holder(paths.RunLock)
 	if err != nil {
 		return opts, fmt.Errorf("%w; retry, or check who holds %s", err, paths.RunLock)
@@ -166,8 +172,7 @@ func printNeedsAll(w io.Writer, items []needs.Item) {
 	}
 }
 
-// printNeeds prints one line per item: the goal, then "<task> — <what>" (the goal id stands in for
-// the task of goal-level items), the reason when there is one, and the command that does it. The
+// printNeeds prints one line per item: the goal, then "<task> #<PR> — <what>" (needs.Item.Subject), the reason when there is one, and the command that does it. The
 // PR URL of a merge item goes on the line under it. The title is left out.
 func printNeeds(w io.Writer, items []needs.Item) {
 	if len(items) == 0 {
@@ -175,11 +180,7 @@ func printNeeds(w io.Writer, items []needs.Item) {
 		return
 	}
 	for _, it := range items {
-		task := it.TaskID
-		if task == "" {
-			task = it.GoalID
-		}
-		line := task + " — " + it.What
+		line := it.Subject() + " — " + it.What
 		if it.Reason != "" {
 			line += " (reason: " + it.Reason + ")"
 		}
