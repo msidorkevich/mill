@@ -43,6 +43,7 @@ func TestFixerThatChangedNothingKeepsApprovalAndTaskIsPublishedFromQueue(t *test
 		runner.RoleImplementer: {implStep(nil)},
 		runner.RoleVerifier:    {verdictStep("pass")},
 	})
+	e.o.Cfg.GateRerun = false // the restack gate fails once and is not re-run
 
 	res := e.pass(t)
 	if len(res.Fixed) != 1 || res.Fixed[0] != taskID || len(res.Blocked) != 0 || len(res.NeedsApproval) != 0 {
