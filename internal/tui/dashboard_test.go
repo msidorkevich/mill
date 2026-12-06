@@ -165,7 +165,7 @@ func TestProgressBarSpendAndNeedsMark(t *testing.T) {
 	opts.Needs = func(context.Context) ([]needs.Item, error) {
 		return []needs.Item{{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/b", Title: "Needs title zz", What: "approve for publishing", Key: "a"}}, nil
 	}
-	m := dashModel(t, opts, 160)
+	m := dashModel(t, opts, 240)
 	lines := dashLines(m)
 	g1 := dashLineWith(lines, "g1    approved")
 	if g1 < 0 {
@@ -296,7 +296,7 @@ func TestRefreshShowsStoreChangeAfterNextTick(t *testing.T) {
 		needsCalls.Add(1)
 		return nil, nil
 	}
-	m := dashModel(t, opts, 160)
+	m := dashModel(t, opts, 240)
 	if _, err := s.CreateGoal(context.Background(), "Third thing", nil); err != nil {
 		t.Fatal(err)
 	}
