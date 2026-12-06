@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/approvalq"
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
@@ -32,13 +33,14 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-const runUsage = "mill run [<goal>] [--retry-blocked] [--wait-on-limit] [--host auto|exec|herdr|tmux]"
+const runUsage = "mill run [<goal>] [--retry-blocked] [--wait-on-limit] [--host auto|exec|herdr|tmux] [--no-watch]"
 
 func runRun(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "run")
 	retry := fs.Bool("retry-blocked", false, "put blocked and failed tasks back to pending first")
 	waitLimit := fs.Bool("wait-on-limit", false, "when a usage limit is reached, wait for it to reset and continue")
 	hostFlag := hostFlagVar(fs)
+	noWatch := fs.Bool("no-watch", false, "exit after the summary instead of watching a published goal until it lands")
 	var id string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, args = args[0], args[1:]
@@ -123,6 +125,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	// The run may have been interrupted: the summary must still be read.
 	bg := context.WithoutCancel(ctx)
 	code = ExitOK
+	watchGoal := ""
 	for _, g := range res.Goals {
 		v, err := loadGoalView(bg, s, g.GoalID)
 		if err != nil {
@@ -137,6 +140,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		}
 		if g.Status == store.GoalDone && pq {
 			fmt.Fprintf(env.Stdout, "Done: all tasks are published or queued to publish (review branches review/%s/*).\n", g.GoalID)
+			watchGoal = g.GoalID
 			continue
 		}
 		if g.Status == store.GoalDone {
@@ -173,7 +177,48 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stdout, "%v\n", authErr)
 		return ExitNotVerified
 	}
+	if code == ExitOK && len(res.Goals) == 1 && watchGoal != "" && env.RunWatch && cfg.WatchAfterRun && !*noWatch && ctx.Err() == nil {
+		return watchUntilLanded(ctx, env, s, watchGoal, cfg.WatchInterval.Duration)
+	}
 	return code
+}
+
+// watchUntilLanded runs keeper passes for goal every interval, as `mill keep <goal> --watch`
+// does, until the goal lands or ctx is cancelled. The caller keeps holding the run lock.
+func watchUntilLanded(ctx context.Context, env Env, s *store.Store, goal string, interval time.Duration) int {
+	fmt.Fprintln(env.Stdout)
+	fmt.Fprintf(env.Stdout, "Watching %s until it lands (every %s); Ctrl-C to stop.\n", goal, interval)
+	stopped := func() int {
+		fmt.Fprintf(env.Stdout, "Stopped watching %s; it has not landed yet. Run `mill run %s` or `mill keep %s --watch` to watch it again.\n", goal, goal, goal)
+		return ExitOK
+	}
+	o := keepOpts{goal: goal}
+	for {
+		// Each pass looks git up afresh: remotes and identities may change between passes.
+		code, _ := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
+		if ctx.Err() != nil {
+			return stopped()
+		}
+		if code != ExitOK {
+			fmt.Fprintf(env.Stderr, "mill run: watching %s stopped: a keeper pass failed; fix the cause, then run `mill keep %s --watch`\n", goal, goal)
+			return code
+		}
+		g, err := s.GetGoal(ctx, goal)
+		if err != nil {
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			fmt.Fprintf(env.Stderr, "mill run: watching %s: read the goal: %v; run `mill keep %s --watch` to keep watching it\n", goal, err, goal)
+			return ExitError
+		}
+		if g.Status == store.GoalLanded {
+			fmt.Fprintf(env.Stdout, "Landed: %s\n", goal)
+			return ExitOK
+		}
+		if !env.keepWait(ctx, interval) || ctx.Err() != nil {
+			return stopped()
+		}
+	}
 }
 
 // runPublisher runs a task with the pipeline and, when it ends verified, drains the approval

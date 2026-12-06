@@ -122,6 +122,11 @@ type Config struct {
 	CIProbeTimeout Duration `toml:"ci_probe_timeout"`
 	// CIFix lets mill act on failing review checks reported by the status hook.
 	CIFix bool `toml:"ci_fix"`
+	// WatchAfterRun keeps `mill run <goal>` running as a keeper after every task is
+	// published or queued, until the goal lands.
+	WatchAfterRun bool `toml:"watch_after_run"`
+	// WatchInterval is the time between keeper passes while `mill run` watches a goal.
+	WatchInterval Duration `toml:"watch_interval"`
 	// RestackGate says what gates a restacked task before it is pushed: "local" (mill runs
 	// the gate) or "ci" (the review's checks, read through the status hook). "ci" without a
 	// status hook falls back to "local"; see RestackGateCI.
@@ -480,6 +485,9 @@ var (
 	Complexities     = []string{"low", "medium", "high"}
 )
 
+// MinWatchInterval is the shortest watch_interval: each pass fetches the remote.
+const MinWatchInterval = 10 * time.Second
+
 // Default returns the built-in defaults. DefaultTOML documents the same values.
 func Default() Config {
 	return Config{
@@ -504,6 +512,8 @@ func Default() Config {
 		HookTimeout:          Duration{60 * time.Second},
 		StatusInterval:       Duration{2 * time.Minute},
 		CIProbeTimeout:       Duration{30 * time.Minute},
+		WatchAfterRun:        true,
+		WatchInterval:        Duration{time.Minute},
 		RestackGate:          "local",
 		Runner: RunnerConfig{
 			Kind:           "claude",
@@ -593,6 +603,8 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # status_interval = "2m"  # how often the status hook runs
 # ci_probe_timeout = "30m" # how long "mill review approve --ci-probe" waits for CI on the probe branch
 # ci_fix = false          # act on failing checks the status hook reports
+# watch_after_run = true  # after "mill run <goal>" publishes every task, keep it running as a keeper until the goal lands
+# watch_interval = "1m"   # time between keeper passes while "mill run" watches a goal; at least 10s
 # restack_gate = "local"  # what gates a restacked task: "local" (mill runs the gate) or "ci" (the review's checks via the status hook; without a status hook, falls back to "local")
 
 # Model families from cheapest to strongest. A model belongs to the first tier whose name it
@@ -961,6 +973,9 @@ func (c Config) Validate() error {
 	c.validateToolchain(add)
 	if c.HookTimeout.Duration <= 0 {
 		add("hook_timeout must be > 0, got %s", c.HookTimeout)
+	}
+	if c.WatchInterval.Duration < MinWatchInterval {
+		add("watch_interval must be at least %s, got %s; raise it or remove it to use the default 1m", MinWatchInterval, c.WatchInterval)
 	}
 	if c.StatusInterval.Duration <= 0 {
 		add("status_interval must be > 0, got %s", c.StatusInterval)
