@@ -80,6 +80,17 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	}
 	defer release()
 
+	if id != "" && env.RunWatch && cfg.WatchAfterRun && !*noWatch {
+		watching, err := watchPublishedGoal(ctx, s, id)
+		if err != nil {
+			return fail(err)
+		}
+		if watching {
+			fmt.Fprintf(env.Stdout, "Goal %s is published; watching it until it lands.\n", id)
+			return watchUntilLanded(ctx, env, s, id, cfg.WatchInterval.Duration)
+		}
+	}
+
 	out := &lockedWriter{w: env.Stdout}
 	p, err := newPipeline(env, "run", paths, cfg, *hostFlag, s, out)
 	if err != nil {
@@ -185,6 +196,24 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return watchUntilLanded(ctx, env, s, watchGoal, cfg.WatchInterval.Duration)
 	}
 	return code
+}
+
+// watchPublishedGoal reports whether goal is done, published or queued to publish, and not
+// landed yet: the state in which `mill run <goal>` watches it instead of running it. An
+// unknown goal is not an error here; the scheduler reports it.
+func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool, error) {
+	g, err := s.GetGoal(ctx, goal)
+	if err != nil {
+		var other *store.OtherRepoError
+		if errors.As(err, &other) {
+			return false, err
+		}
+		return false, nil
+	}
+	if g.Status != store.GoalDone {
+		return false, nil
+	}
+	return publishedOrQueued(ctx, s, goal)
 }
 
 // watchUntilLanded runs keeper passes for goal every interval, as `mill keep <goal> --watch`
