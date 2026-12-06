@@ -94,6 +94,7 @@ func restackDepsSetup(t *testing.T, order []string, deps map[string][]string, sc
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
 	cfg.Budget.Task = budget.Limits{}
+	cfg.GateMaxLoad = new(float64) // gate_max_load 0: the gates never wait on the real machine's load
 	fake := runner.NewFake(runner.FakeScript{Tasks: tasks})
 	out := &mergeCheckBuf{}
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

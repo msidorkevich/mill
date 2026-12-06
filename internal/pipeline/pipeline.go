@@ -30,6 +30,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/sysload"
 )
 
 // Tools each role may use.
@@ -61,6 +62,12 @@ type Pipeline struct {
 	// GateSlotPoll is how often a gate waiting for a slot checks again; zero means
 	// DefaultGateSlotPoll.
 	GateSlotPoll time.Duration
+	// LoadProbe reads the machine's load for the gate load wait (gate_max_load) and the
+	// load line of gate logs; nil means sysload.System().
+	LoadProbe sysload.Probe
+	// LoadPoll is how often a gate waiting for the load to drop reads it again; zero means
+	// DefaultLoadPoll.
+	LoadPoll time.Duration
 	// ReapGrace and ReapPoll time the killing of the processes an agent attempt left
 	// running; zero means host.ReapGrace and host.ReapPoll.
 	ReapGrace time.Duration
@@ -490,7 +497,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			Env: p.env(nil), ExtraEnv: p.Cfg.GateEnv, SpareProcesses: p.Cfg.SpareProcessRegexps(), Timeout: p.Cfg.GateTimeout.Duration, Nice: p.Cfg.GateNice,
 			Label:     fmt.Sprintf("%s a%d gate", t.ID, n),
 			ReapGrace: p.ReapGrace, ReapPoll: p.ReapPoll,
-			TestReports: p.Cfg.TestReports,
+			TestReports: p.Cfg.TestReports, Probe: p.loadProbe(),
 			// The task's checks run first: when one fails, check_cmd is skipped.
 			NarrowFirst: len(t.Checks),
 		}
@@ -842,6 +849,39 @@ func (p *Pipeline) gateSlotPoll() time.Duration {
 	return DefaultGateSlotPoll
 }
 
+// DefaultLoadPoll is how often a gate waiting for the load to drop reads it again when
+// Pipeline.LoadPoll is zero.
+const DefaultLoadPoll = 15 * time.Second
+
+func (p *Pipeline) loadProbe() sysload.Probe {
+	if p.LoadProbe != nil {
+		return p.LoadProbe
+	}
+	return sysload.System()
+}
+
+// gateLoad is the load wait of a gate (gate_max_load, gate_load_wait); onWait (if not nil)
+// is called once, with the load and gate_max_load, when the gate starts to wait.
+// A zero gate_load_wait never waits.
+func (p *Pipeline) gateLoad(onWait func(load, maxLoad float64)) *gate.LoadWait {
+	probe := p.loadProbe()
+	poll := p.LoadPoll
+	if poll <= 0 {
+		poll = DefaultLoadPoll
+	}
+	lw := &gate.LoadWait{
+		Probe: probe, Max: p.Cfg.MaxLoad(probe.CPUs()), Wait: p.Cfg.GateLoadWait.Duration, Poll: poll,
+		Now: p.now, Logf: p.logf,
+	}
+	if onWait != nil {
+		lw.OnWait = func(load float64) { onWait(load, lw.Max) }
+	}
+	if lw.Wait <= 0 {
+		lw.Max = 0
+	}
+	return lw
+}
+
 // GateSlot is the gate slot request for h: one of the max_parallel_gates slots, polled
 // every gateSlotPoll; onWait (if not nil) is called once when every slot is held.
 func (p *Pipeline) GateSlot(h store.GateHolder, onWait func()) *gate.Slot {
@@ -860,7 +900,8 @@ type gateRun struct {
 
 // taskGate runs the task's gate through gate.Check: a stored pass of the same tree is
 // reused, else the gate and the triage of a failure run inside one gate slot. While it waits
-// for the slot the task is in phase PhaseGateWait, then PhaseGate. The caller checks ctx
+// for the slot the task is in phase PhaseGateWait, while it waits for the load to drop
+// PhaseLoadWait, then PhaseGate. The caller checks ctx
 // afterwards: an interrupted gate (or wait for a slot) is meaningless.
 func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, head string, gopts gate.Options) (gr gateRun, err error) {
 	tree, err := gitx.HeadTree(ctx, gopts.Dir)
@@ -887,6 +928,12 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 		Slot: p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
 			waitErr = p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGateWait, "")
 			p.logf("%s a%d gate      waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
+		}),
+		Load: p.gateLoad(func(load, maxLoad float64) {
+			if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseLoadWait, ""); err != nil && waitErr == nil {
+				waitErr = err
+			}
+			p.logf("%s a%d gate      waiting for load (1m load %.2f > gate_max_load %g)", t.ID, n, load, maxLoad)
 		}),
 		OnAcquired: func() error {
 			if waitErr != nil {
@@ -918,8 +965,9 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 	}
 	co, err := gate.Check(ctx, req)
 	if err != nil {
-		if co.Interrupted && waitErr == nil {
-			// Interrupted while waiting for a slot: no slot was taken.
+		// Interrupted while waiting for a slot or for the load: no command ran. A slot taken
+		// was released; a failed release is joined to the error and reported.
+		if _, joined := err.(interface{ Unwrap() []error }); co.Interrupted && waitErr == nil && !joined {
 			return gr, nil
 		}
 		return gr, errors.Join(err, waitErr)
@@ -1154,7 +1202,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 		Role: role, TaskID: t.ID, Prompt: promptText, Dir: dir, Schema: schema, Tools: tools,
 		Model: model, Budget: limits, Count: p.Cfg.Budget.Count,
 		Name:   fmt.Sprintf("%s a%d %s", t.ID, n, role),
-		LogDir: logDir, ProtectedPaths: []string{p.Paths.MillDir}, Env: host.WithMarker(p.env(p.AgentEnvAllow), marker),
+		LogDir: logDir, ProtectedPaths: []string{p.Paths.MillDir}, Env: host.WithMarker(p.agentEnv(), marker),
 		TmpDir: filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".tmp", t.ID, fmt.Sprintf("a%d-%s", n, role)),
 		OnStart: func(st runner.Started) {
 			if err := p.Store.SetAttemptProcess(context.WithoutCancel(ctx), id, st.PID, st.Command, st.RawPath); err != nil {
@@ -1529,6 +1577,27 @@ func LastFindings(ctx context.Context, s *store.Store, taskID string) ([]prompt.
 func (p *Pipeline) env(extra []string) []string {
 	allow := append(append(append([]string{}, host.DefaultEnvAllow...), p.Cfg.EnvAllow...), extra...)
 	return host.AllowEnv(os.Environ(), allow)
+}
+
+// agentEnv is the environment of an implementer, verifier or fixer: the allowed variables,
+// then the agent_env entries, each replacing an inherited variable of the same name.
+func (p *Pipeline) agentEnv() []string {
+	env := p.env(p.AgentEnvAllow)
+	if len(p.Cfg.AgentEnv) == 0 {
+		return env
+	}
+	set := make(map[string]bool, len(p.Cfg.AgentEnv))
+	for _, e := range p.Cfg.AgentEnv {
+		name, _, _ := strings.Cut(e, "=")
+		set[name] = true
+	}
+	out := make([]string, 0, len(env)+len(p.Cfg.AgentEnv))
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); !set[name] {
+			out = append(out, kv)
+		}
+	}
+	return append(out, p.Cfg.AgentEnv...)
 }
 
 func (p *Pipeline) since(t time.Time) string {

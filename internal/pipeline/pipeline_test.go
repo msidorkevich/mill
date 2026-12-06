@@ -25,6 +25,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/sysload"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -85,10 +86,12 @@ func setup(t *testing.T, checkCmd string, script runner.Script, tweak func(*conf
 	}
 	fake := runner.NewFake(script)
 	out := &bytes.Buffer{}
-	return &env{
-		p:    &Pipeline{Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out},
-		fake: fake, out: out, root: root,
-	}
+	p := &Pipeline{Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out}
+	// An idle fake machine: the gates never wait on the real machine's load, which other
+	// test runs or agents can push above any limit. The load-wait tests set their own probe.
+	p.LoadProbe = sysload.NewFake(0, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4)
+	p.LoadPoll = time.Millisecond
+	return &env{p: p, fake: fake, out: out, root: root}
 }
 
 func (e *env) task(t *testing.T, id string, checks ...string) {

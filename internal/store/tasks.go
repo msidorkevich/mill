@@ -48,6 +48,7 @@ const (
 	PhaseImplement = "implement"
 	PhaseGate      = "gate"
 	PhaseGateWait  = "waiting for gate"
+	PhaseLoadWait  = "waiting for load"
 	PhaseVerify    = "verify"
 )
 

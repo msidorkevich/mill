@@ -242,8 +242,8 @@ func renderRunning(w io.Writer, paths project.Paths, running []store.Attempt, st
 }
 
 // stageDetail describes a stage mill runs itself. For a gate it is the newest gate log's last
-// non-empty line and its path; a task waiting for a gate slot (stage "waiting for gate") has
-// no detail.
+// non-empty line and its path; a task waiting for a gate slot (stage "waiting for gate") or
+// for the load to drop (stage "waiting for load") has no detail.
 func stageDetail(paths project.Paths, r store.RunningStage) string {
 	if r.Phase != store.PhaseGate {
 		return "-"
