@@ -271,54 +271,84 @@ type pane struct {
 	body  func(width, height int) string
 }
 
-// layout draws the panes into width x height: side by side from sideBySideWidth columns,
-// stacked otherwise. Each pane has a title line; focus is the index of the focused pane.
-func layout(panes []pane, focus, width, height int) string {
-	title := func(i int) string {
-		if i == focus {
-			return activeTab.Render(panes[i].title)
-		}
-		return otherTab.Render(panes[i].title)
+// paneBlock renders pane i as a title line plus its body, exactly w x h.
+func paneBlock(panes []pane, focus, i, w, h int) []string {
+	title := otherTab.Render(panes[i].title)
+	if i == focus {
+		title = activeTab.Render(panes[i].title)
 	}
-	block := func(i, w, h int) []string {
-		lines := []string{truncate(title(i), w)}
+	lines := []string{truncate(title, w)}
+	if h > 1 {
+		body := clip(panes[i].body(w, h-1), w, h-1)
+		lines = append(lines, strings.Split(body, "\n")...)
+	}
+	for len(lines) < h {
+		lines = append(lines, "")
+	}
+	return lines[:h]
+}
+
+// joinCols puts equally tall cells of the given widths side by side, separated by paneSep.
+func joinCols(cols [][]string, widths []int, height int) []string {
+	out := make([]string, height)
+	for r := range height {
+		var b strings.Builder
+		for i := range cols {
+			cell := cols[i][r]
+			if i < len(cols)-1 {
+				cell += strings.Repeat(" ", max(0, widths[i]-lipgloss.Width(cell))) + dim.Render(paneSep)
+			}
+			b.WriteString(cell)
+		}
+		out[r] = b.String()
+	}
+	return out
+}
+
+// layoutWide draws panes (Goals, Tasks, Needs you) and the output panel into width x height:
+// Goals | Tasks (40/60) on top, the output panel and Needs you (60/40) below. The bottom
+// row gets a third of the height, at least 6 lines.
+func layoutWide(panes []pane, output func(w, h int) string, focus, width, height int) string {
+	sep := lipgloss.Width(paneSep)
+	bottomH := min(max(6, height/3), max(1, height-2))
+	topH := max(1, height-bottomH)
+	inner := width - sep
+	gw := inner * 40 / 100
+	top := joinCols([][]string{paneBlock(panes, focus, 0, gw, topH), paneBlock(panes, focus, 1, inner-gw, topH)}, []int{gw, inner - gw}, topH)
+	ow := inner * 60 / 100
+	outBlock := func(w, h int) []string {
+		lines := []string{truncate(dim.Render("── output "+strings.Repeat("─", max(0, w-10))), w)}
 		if h > 1 {
-			body := clip(panes[i].body(w, h-1), w, h-1)
-			lines = append(lines, strings.Split(body, "\n")...)
+			lines = append(lines, strings.Split(clip(output(w, h-1), w, h-1), "\n")...)
 		}
 		for len(lines) < h {
 			lines = append(lines, "")
 		}
 		return lines[:h]
 	}
+	bottom := joinCols([][]string{outBlock(ow, bottomH), paneBlock(panes, focus, 2, inner-ow, bottomH)}, []int{ow, inner - ow}, bottomH)
+	return strings.Join(append(top, bottom...), "\n")
+}
+
+// layout draws the panes stacked (Goals, Tasks, Needs you) into width x height, or side by
+// side from sideBySideWidth columns. Each pane has a title line; focus is the focused pane.
+func layout(panes []pane, focus, width, height int) string {
 	if width >= sideBySideWidth {
 		inner := width - (len(panes)-1)*lipgloss.Width(paneSep)
 		widths := []int{inner * 38 / 100, 0, inner * 24 / 100}
 		widths[1] = inner - widths[0] - widths[2]
 		cols := make([][]string, len(panes))
 		for i := range panes {
-			cols[i] = block(i, widths[i], height)
+			cols[i] = paneBlock(panes, focus, i, widths[i], height)
 		}
-		out := make([]string, height)
-		for r := range height {
-			var b strings.Builder
-			for i := range panes {
-				cell := cols[i][r]
-				if i < len(panes)-1 {
-					cell += strings.Repeat(" ", max(0, widths[i]-lipgloss.Width(cell))) + dim.Render(paneSep)
-				}
-				b.WriteString(cell)
-			}
-			out[r] = b.String()
-		}
-		return strings.Join(out, "\n")
+		return strings.Join(joinCols(cols, widths, height), "\n")
 	}
 	// Stacked: Goals and Needs you get a quarter of the height each, Tasks the rest.
 	heights := []int{max(2, height/4), 0, max(2, height/4)}
 	heights[1] = max(2, height-heights[0]-heights[2])
 	var out []string
 	for i := range panes {
-		out = append(out, block(i, width, heights[i])...)
+		out = append(out, paneBlock(panes, focus, i, width, heights[i])...)
 	}
 	return strings.Join(out, "\n")
 }

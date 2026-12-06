@@ -489,6 +489,11 @@ func (m *Model) View() string {
 	}
 	panelH := max(3, m.height/4)
 	bodyH := max(1, m.height-panelH-4)
+	// Wide dashboard: the output panel sits beside Needs you inside the body.
+	wide := m.width >= sideBySideWidth && !m.help && m.overlay == overlayNone
+	if wide {
+		bodyH = max(1, m.height-3)
+	}
 	var header, body string
 	switch {
 	case m.help:
@@ -515,8 +520,10 @@ func (m *Model) View() string {
 	var b strings.Builder
 	b.WriteString(truncate(header, m.width) + "\n")
 	b.WriteString(body + "\n")
-	b.WriteString(dim.Render(truncate("── output "+strings.Repeat("─", max(0, m.width-10)), m.width)) + "\n")
-	b.WriteString(m.cmds.render(m.width, panelH) + "\n")
+	if !wide {
+		b.WriteString(dim.Render(truncate("── output "+strings.Repeat("─", max(0, m.width-10)), m.width)) + "\n")
+		b.WriteString(m.cmds.render(m.width, panelH) + "\n")
+	}
 	if m.status != "" {
 		b.WriteString(truncate("✗ "+m.status, m.width) + "\n")
 	}
@@ -538,9 +545,13 @@ func (m *Model) dashboard(width, height int) string {
 	if now.IsZero() {
 		now = m.opts.Now()
 	}
-	return layout([]pane{
+	panes := []pane{
 		{title: "Goals", body: m.goals.View},
 		{title: tasksTitle, body: func(w, h int) string { return m.tasks.View(w, h, now) }},
 		{title: needsTitle, body: m.needs.View},
-	}, m.focus, width, height)
+	}
+	if width >= sideBySideWidth {
+		return layoutWide(panes, m.cmds.render, m.focus, width, height)
+	}
+	return layout(panes, m.focus, width, height)
 }
