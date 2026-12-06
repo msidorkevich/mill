@@ -2518,12 +2518,14 @@ passed in one attempt.
       in the shared store; run `mill import`". Move it to `.mill/backups/` after the copy.
 - [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
-      into a parent branch that already landed). Keep publishing stacked PRs early for review,
-      but use the draft flag as the merge gate: a PR whose target is not the base branch stays a
-      draft; when its parent lands and mill retargets it to the base branch, mill marks it ready
-      for review (GitHub GraphQL `markPullRequestReadyForReview`, Bitbucket `draft: false`, via
-      the hooks). Forges refuse to merge drafts, so only PRs that are mergeable now can be merged,
-      in any order. Needs you lists only ready PRs. Update RV5 / the M6 wording and the README.
+      into a parent branch that already landed). Keep publishing stacked PRs early, as drafts.
+      mill never changes the draft flag: draft → ready for review is the operator's step. The
+      merge order is enforced by a commit status that mill sets through the hooks on each PR's
+      head, `mill/merge-order`: pending ("waits for #N") while the PR targets a parent's review
+      branch, success once its parent landed and it targets the base branch. With that status
+      required in branch protection (GitHub; Bitbucket's minimum successful builds, plan
+      permitting), the forge refuses a wrong-order merge. Needs you lists only PRs whose order
+      status is green. Update RV5 / the M6 wording and the README.
 - [ ] **121. mill notices merges by itself (operator request).** Merge detection runs only on
       `mill sync` or while `mill keep --watch` (dashboard `k`) runs, so the operator has to say
       "merged". After `mill run` publishes, keep polling until the goal lands (a run continues as
