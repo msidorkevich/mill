@@ -2523,6 +2523,21 @@ passed in one attempt.
       flaky rerun passed, and the gate took 15m30s instead of about 3 minutes. Bound agent test
       runs too (count them against the gate slots, or give agents a narrower test command), or
       let a gate wait for the load to drop before it starts.
+- [ ] **123. `--retry-blocked` re-blocks a child together with its parent.** It put both
+      `g64/narrow-checks-first` and its blocked child back to pending, then blocked the child at
+      once ("rebasing onto its current base failed: dependency … is pending"). Retry parents first
+      and leave a child pending until its parent is verified again.
+- [ ] **124. Gates under memory pressure; a busy dashboard.** On 2026-12-06 the operator's Mac
+      (16 GB) was swapping 17.5 GB; `make check` (8 packages at once, each starting many `git`
+      processes) slowed to over 10 minutes and timing-sensitive tests failed. Let `gate_env` or
+      the profile bound test parallelism (`-p`), and say in `mill doctor` when the machine is
+      swapping. Separately, a `mill tui` left open for four hours used about 28% CPU while idle:
+      it should not poll faster than it needs to.
+- [ ] **125. Sync publishes into a parent branch the operator just merged.** A sync restacked two
+      children onto `review/g64/stack-on-sibling` and opened their PRs into it while the operator
+      merged that PR on GitHub; the hook got HTTP 422 for both. The next sync recovered (landed the
+      parent, re-published the children into master). Check that a stacked PR's target branch
+      still exists and is unmerged right before the hook runs, and target the base branch if not.
 - [ ] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
@@ -2579,3 +2594,27 @@ editing that sibling's files (finding 112 again); it passed once rebased onto ma
 sibling merged. Its early attempts' tests also wrote into the real shared store; the stray store
 was deleted before the move, and the spec now requires `MILL_DB` in such tests. `cross-repo-e2e`
 was blocked once by finding 118.
+
+
+## Efficient execution: done (goal `g64` landed 2026-12-06, $11.92)
+
+Twelve tasks (one, `tui-needs-wider`, added during the run at the operator's request); planning
+cost $1.94. A failed gate now reruns and base-checks only the failing tests when the test reports
+name them (rerun templates per test and per module, also for Gradle), instead of running the whole
+command three times. A task's own checks run before `check_cmd`, and `check_cmd` is skipped
+(recorded as skipped, not passed) when one fails. A failure in a verified sibling's tests or files
+stacks the task on that sibling instead of retrying it; two attempts that repeat or alternate the
+same failure block the task at once with the fix named. The scheduler rebases a stacked task onto
+its sibling before restarting it, and dependents running on a reopened task's old head are
+interrupted and restart on the new head. Sync's restack gate reruns failing tests once and marks
+them flaky. The `internal/gate` host tests wait on their condition with a longer deadline. The
+planner orders shared contracts first and warns when parallel tasks own test files of the same
+package. The dashboard's bottom row gives Needs you 60% of the width.
+
+Ten tasks passed on their first attempt. The run itself still used the old gate, so the problems
+g64 fixes showed up during it: two of the operator's syncs re-gated restacked tasks in the middle
+of the run, and flaky host tests (finding 118, on a swapping machine, finding 124) blocked
+`narrow-checks-first` and `stack-on-sibling`. Each was retried with a spec note and passed (the
+retry attempt cost $0.12 for `narrow-checks-first`). Forwarding each PR as it appeared, instead
+of once at the end of the run, turned merging into eight rounds; the operator now gets a goal's PRs
+once its run ends, until findings 120 and 121 make merging as they appear safe.
