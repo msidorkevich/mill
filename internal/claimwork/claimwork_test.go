@@ -21,6 +21,9 @@ func TestMain(m *testing.M) {
 	if err := testenv.DisableGitMaintenance(); err != nil {
 		panic(err)
 	}
+	if err := testenv.DisableLoadWait(); err != nil {
+		panic(err)
+	}
 	os.Exit(m.Run())
 }
 

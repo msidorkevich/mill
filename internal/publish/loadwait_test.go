@@ -27,6 +27,7 @@ func init() { LoadWaitSystem = loadWaitIdle }
 // gate_max_load maxLoad. It returns the activities told, the progress lines and the gate logs.
 func loadWaitRun(t *testing.T, maxLoad float64, loads ...float64) (steps []string, out string, logs []string) {
 	t.Helper()
+	t.Setenv(config.MaxLoadEnv, "") // the explicit limit applies, not TestMain's override
 	ctx := context.Background()
 	o, _, br := fixture(t)
 	o.Cfg.GateMaxLoad = &maxLoad
@@ -53,7 +54,6 @@ func loadWaitRun(t *testing.T, maxLoad float64, loads ...float64) (steps []strin
 }
 
 func TestLoadWaitPublishGateWaitsForTheLoadThenRuns(t *testing.T) {
-	t.Parallel()
 	steps, out, logs := loadWaitRun(t, 2, 9.5, 9.5, 1)
 	if got := strings.Join(steps, ","); got != "waiting for gate,waiting for load,gate" {
 		t.Fatalf("gate activity = %q, want the slot wait, waiting for load, then gate", got)
@@ -74,7 +74,6 @@ func TestLoadWaitPublishGateWaitsForTheLoadThenRuns(t *testing.T) {
 }
 
 func TestLoadWaitPublishGateZeroMaxLoadNeverWaits(t *testing.T) {
-	t.Parallel()
 	steps, out, _ := loadWaitRun(t, 0, 1000)
 	if got := strings.Join(steps, ","); got != "waiting for gate,gate" {
 		t.Fatalf("gate activity = %q, want no load wait", got)
