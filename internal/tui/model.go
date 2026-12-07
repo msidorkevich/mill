@@ -491,7 +491,6 @@ func (m *Model) pause() {
 
 var (
 	activeTab = lipgloss.NewStyle().Bold(true).Reverse(true).Padding(0, 1)
-	otherTab  = lipgloss.NewStyle().Padding(0, 1)
 	dim       = lipgloss.NewStyle().Faint(true)
 )
 
@@ -530,16 +529,17 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     a c x r o l      act on the shown task; esc goes back
   An action the selection does not allow is refused on the status line with the reason.`
 
-// View renders the TUI: the dashboard (or an overlay), the output panel and the status line.
+// View renders the TUI: the dashboard (which holds the output panel), or an overlay or help
+// followed by the output panel; then the status line.
 func (m *Model) View() string {
 	if m.quitting {
 		return ""
 	}
 	panelH := max(3, m.height/4)
 	bodyH := max(1, m.height-panelH-4)
-	// Wide dashboard: the output panel sits beside Needs you inside the body.
-	wide := m.width >= sideBySideWidth && !m.help && m.overlay == overlayNone
-	if wide {
+	// The dashboard draws the output panel inside its body.
+	dashboard := !m.help && m.overlay == overlayNone
+	if dashboard {
 		bodyH = max(1, m.height-3)
 	}
 	var header, body string
@@ -568,7 +568,7 @@ func (m *Model) View() string {
 	var b strings.Builder
 	b.WriteString(truncate(header, m.width) + "\n")
 	b.WriteString(body + "\n")
-	if !wide {
+	if !dashboard {
 		b.WriteString(dim.Render(truncate("── output "+strings.Repeat("─", max(0, m.width-10)), m.width)) + "\n")
 		b.WriteString(m.cmds.render(m.width, panelH) + "\n")
 	}
@@ -579,7 +579,7 @@ func (m *Model) View() string {
 	return b.String()
 }
 
-// dashboard lays out the Goals, Tasks and Needs you panes into width x height.
+// dashboard lays out the Goals, Tasks, Needs you and output panes into width x height.
 func (m *Model) dashboard(width, height int) string {
 	tasksTitle := "Tasks"
 	if m.tasks.goal != "" {
@@ -613,5 +613,5 @@ func (m *Model) dashboard(width, height int) string {
 		}
 		return layoutWide(panes, m.cmds.render, goalsWidth, m.needs.rowCount(), m.focus, width, height, m.frames)
 	}
-	return layout(panes, m.focus, width, height)
+	return layout(panes, m.cmds.render, m.focus, width, height, m.frames)
 }

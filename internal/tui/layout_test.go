@@ -30,28 +30,18 @@ func lytStatusRow(lines []string) int {
 	return -1
 }
 
-// lytTitles returns the line and column where each pane starts: a framed pane's top border
-// (its title in " title "), or a stacked pane's title line.
+// lytTitles returns the line and column where each pane's frame starts: its top border, with
+// the title in " title ".
 func lytTitles(t *testing.T, m *Model) (lines []string, rows, cols map[string]int) {
 	t.Helper()
 	lines = dashLines(m)
 	rows, cols = map[string]int{}, map[string]int{}
 	for name, sub := range map[string]string{"Goals": " Goals ", "Tasks": " Tasks · g2 ", "Needs you": " Needs you ", "output": " output "} {
-		r, c := -1, -1
-		if r = lytRow(lines, "┌"+sub); r >= 0 {
-			c = lytCol(lines[r], "┌"+sub)
-		} else if name == "output" {
-			// Stacked, the output panel has a "── output ──" title line.
-			if r = lytRow(lines, "──"+sub); r >= 0 {
-				c = lytCol(lines[r], "──"+sub)
-			}
-		} else if r = lytRow(lines, sub); r >= 0 {
-			c = lytCol(lines[r], sub)
-		}
+		r := lytRow(lines, "┌"+sub)
 		if r < 0 {
 			t.Fatalf("pane title %q is missing:\n%s", name, screen(m))
 		}
-		rows[name], cols[name] = r, c
+		rows[name], cols[name] = r, lytCol(lines[r], "┌"+sub)
 	}
 	return lines, rows, cols
 }
@@ -180,19 +170,43 @@ func TestDashboardLayoutWideFrameFocusStyles(t *testing.T) {
 
 func TestDashboardLayoutStackedAtWidth100(t *testing.T) {
 	t.Parallel()
-	m := dashModel(t, dashOptions(t, seed(t)), 100)
-	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	_, rows, cols := lytTitles(t, m)
-	// Stacked: every title starts at the left edge, each on its own line, in the order
-	// Goals, Tasks, Needs you, output.
-	wantRows := map[string]int{"Goals": 1, "Tasks": 5, "Needs you": 16, "output": 20}
+	m := lytWideModel(t, 100, 30)
+	lines, rows, cols := lytTitles(t, m)
+	// Line 0 is the header; the panes get 27 lines. Output takes a quarter (6), Goals and
+	// Needs you a quarter of the other 21 each (5), Tasks the remaining 11.
+	wantRows := map[string]int{"Goals": 1, "Tasks": 6, "Needs you": 17, "output": 22}
 	for name, want := range wantRows {
 		if rows[name] != want || cols[name] != 0 {
-			t.Errorf("%s title starts at line %d column %d, want line %d column 0:\n%s",
+			t.Errorf("%s frame starts at line %d column %d, want line %d column 0:\n%s",
 				name, rows[name], cols[name], want, screen(m))
 		}
+		if l := []rune(lines[rows[name]]); len(l) != 100 || l[99] != '┐' {
+			t.Errorf("%s frame is not 100 columns wide: %q", name, string(l))
+		}
 	}
-	if !(rows["Goals"] < rows["Tasks"] && rows["Tasks"] < rows["Needs you"] && rows["Needs you"] < rows["output"]) {
-		t.Errorf("panes are not stacked Goals, Tasks, Needs you, output (%v):\n%s", rows, screen(m))
+	if status := lytStatusRow(lines); status != len(lines)-1 || status != 28 {
+		t.Errorf("status line is on line %d of %d, want the last line right below output:\n%s",
+			status, len(lines), screen(m))
+	}
+	if strings.Contains(screen(m), "── output") {
+		t.Errorf("the dashboard has an output title line:\n%s", screen(m))
+	}
+}
+
+func TestDashboardLayoutStackedHelpAndOverlayKeepOutput(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"?", "w"} {
+		m := lytWideModel(t, 100, 30)
+		press(m, key)
+		lines := dashLines(m)
+		out, status := lytRow(lines, "── output"), lytStatusRow(lines)
+		// The output panel is its title line and a quarter of the height (7 lines), above
+		// the status line.
+		if out < 1 || status != len(lines)-1 || status < out+2 {
+			t.Errorf("after %s the output panel and status line are not at the bottom:\n%s", key, screen(m))
+		}
+		if strings.Contains(screen(m), "┌ Goals ") {
+			t.Errorf("after %s the dashboard panes are still shown:\n%s", key, screen(m))
+		}
 	}
 }

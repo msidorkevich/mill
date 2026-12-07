@@ -297,23 +297,6 @@ type pane struct {
 	body  func(width, height int) string
 }
 
-// paneBlock renders pane i as a title line plus its body, exactly w x h.
-func paneBlock(panes []pane, focus, i, w, h int) []string {
-	title := otherTab.Render(panes[i].title)
-	if i == focus {
-		title = activeTab.Render(panes[i].title)
-	}
-	lines := []string{truncate(title, w)}
-	if h > 1 {
-		body := clip(panes[i].body(w, h-1), w, h-1)
-		lines = append(lines, strings.Split(body, "\n")...)
-	}
-	for len(lines) < h {
-		lines = append(lines, "")
-	}
-	return lines[:h]
-}
-
 // joinCols puts equally tall cells of the given widths side by side, each padded to its width.
 func joinCols(cols [][]string, widths []int, height int) []string {
 	out := make([]string, height)
@@ -376,17 +359,27 @@ func layoutWide(panes []pane, output func(w, h int) string, goalsWidth func(titl
 	return strings.Join(lines, "\n")
 }
 
-// layout draws the panes stacked (Goals, Tasks, Needs you) into width x height, for terminals
-// narrower than sideBySideWidth. Each pane has a title line; focus is the focused pane.
-func layout(panes []pane, focus, width, height int) string {
-	// Stacked: Goals and Needs you get a quarter of the height each, Tasks the rest.
-	heights := []int{max(2, height/4), 0, max(2, height/4)}
-	heights[1] = max(2, height-heights[0]-heights[2])
-	var out []string
-	for i := range panes {
-		out = append(out, paneBlock(panes, focus, i, width, heights[i])...)
+// stackedHeights splits height into Goals, Tasks, Needs you and output: output a quarter (at
+// least 3), Goals and Needs you a quarter each of what is left (at least 3), Tasks the rest (at
+// least 2, its border).
+func stackedHeights(height int) (goalsH, tasksH, needsH, outputH int) {
+	outputH = max(3, height/4)
+	goalsH = max(3, (height-outputH)/4)
+	needsH = goalsH
+	return goalsH, max(2, height-outputH-goalsH-needsH), needsH, outputH
+}
+
+// layout draws panes (Goals, Tasks, Needs you) and the output panel into width x height,
+// stacked in that order and each in a full-width frame, for terminals narrower than
+// sideBySideWidth. The focused pane's frame uses the focus style; output is never focused.
+func layout(panes []pane, output func(w, h int) string, focus, width, height int, st frameStyles) string {
+	goalsH, tasksH, needsH, outputH := stackedHeights(height)
+	var lines []string
+	for i, h := range []int{goalsH, tasksH, needsH} {
+		lines = append(lines, frameBox(panes[i].title, panes[i].body, width, h, i == focus, st)...)
 	}
-	return strings.Join(out, "\n")
+	lines = append(lines, frameBox("output", output, width, outputH, false, st)...)
+	return strings.Join(lines, "\n")
 }
 
 // lwWrapWaits appends "+ waits for" and names (comma separated) to row, starting
