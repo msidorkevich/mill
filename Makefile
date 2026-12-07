@@ -50,7 +50,7 @@ test:
 
 # Repeats every test three times under the race detector to expose flaky tests. Not part of check.
 flaky:
-	$(call run_tests,-count=3 -race)
+	$(call run_tests,-count=3 -race -timeout 30m)
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/mill ./cmd/mill
