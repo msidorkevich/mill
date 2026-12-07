@@ -9,6 +9,8 @@ import (
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/claimwork"
+	"github.com/msidorkevich/mill/internal/fanin"
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -16,6 +18,11 @@ import (
 // CIFixStartedEvent records that the keeper started the fixer for a CI failure; its seq is the
 // ci-status event acted on, so each failure record is fixed once.
 const CIFixStartedEvent = "ci-fix-started"
+
+// CIStaleBaseEvent records that a CI failure ran on a base behind the task's restack target:
+// the keeper restacked and re-published the task instead of running the fixer. Its seq is the
+// ci-status event acted on.
+const CIStaleBaseEvent = "ci-stale-base"
 
 // fixCI runs the fixer (KP7) for every published task whose latest CI status is a failure of
 // its current published head that no earlier pass acted on. It does nothing unless ci_fix is
@@ -63,7 +70,8 @@ func (k *keeper) fixCI(ctx context.Context) error {
 }
 
 // ciFailure returns the latest ci-status record of task id and whether the fixer is due for
-// it: it is a failure of the task's current published head and no ci-fix-started event names it.
+// it: it is a failure of the task's current published head and no ci-fix-started or
+// ci-stale-base event names it.
 func (k *keeper) ciFailure(ctx context.Context, id string) (cistatus.Record, bool, error) {
 	br, err := k.Store.GetBranch(ctx, id)
 	if err != nil {
@@ -81,14 +89,14 @@ func (k *keeper) ciFailure(ctx context.Context, id string) (cistatus.Record, boo
 		return rec, false, fmt.Errorf("read the events of %s to see whether its CI failure was acted on: %w", id, err)
 	}
 	for _, e := range evs {
-		if e.Kind != CIFixStartedEvent {
+		if e.Kind != CIFixStartedEvent && e.Kind != CIStaleBaseEvent {
 			continue
 		}
 		var d struct {
 			Seq int64 `json:"seq"`
 		}
 		if err := json.Unmarshal(e.Data, &d); err != nil {
-			return rec, false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", CIFixStartedEvent, e.Seq, id, err)
+			return rec, false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
 		}
 		if d.Seq == rec.Seq {
 			return rec, false, nil
@@ -102,6 +110,9 @@ func (k *keeper) ciFailure(ctx context.Context, id string) (cistatus.Record, boo
 // the new head and its verifier passed) the task is re-published, so the next poll queries CI
 // at the new head. A task the fixer does not get verified is blocked.
 func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) error {
+	if stale, err := k.ciStaleBase(ctx, id, rec); err != nil || stale {
+		return err
+	}
 	failing := cistatus.FailingChecks(rec)
 	names := make([]string, len(failing))
 	checks := make([]pipeline.CICheck, len(failing))
@@ -141,4 +152,96 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 		return fmt.Errorf("record %s as published again after the CI fix: %w", id, err)
 	}
 	return k.republish(ctx, id)
+}
+
+// ciStaleBase restacks the claimed published task id instead of fixing the CI failure rec when
+// the failing run's base is behind the task's restack target (the remote base tip when its
+// dependencies landed or it has none, otherwise its parent's head): the failure may come from
+// the old base. It reports whether it did; the next poll queries CI at the new head.
+func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record) (bool, error) {
+	t, err := k.Store.GetTask(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("load %s to compare its CI failure with its base: %w", id, err)
+	}
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("task %s is published but its branch cannot be loaded: %w", id, err)
+	}
+	deps, err := k.Store.TaskDeps(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read the dependencies of %s to find its restack target: %w", id, err)
+	}
+	root := k.Paths.Root
+	var (
+		tg            fanin.Target
+		onto, tip     string
+		landed, fanIn bool
+	)
+	switch {
+	case len(deps) > 1:
+		if tg, err = fanin.Plan(ctx, k.Store, k.Cfg, root, t); err != nil {
+			return false, fmt.Errorf("fan-in task %s: %w", id, err)
+		}
+		if tg.Wait != "" {
+			return false, nil
+		}
+		onto, tip, fanIn = tg.Onto, tg.BaseSHA, true
+	case len(deps) == 1:
+		dt, err := k.Store.GetTask(ctx, deps[0])
+		if err != nil {
+			return false, err
+		}
+		db, err := k.Store.GetBranch(ctx, deps[0])
+		if err != nil {
+			return false, fmt.Errorf("dependency %s of %s has no branch: %w", deps[0], id, err)
+		}
+		switch {
+		case dt.Status == store.TaskLanded:
+			landed = br.Base == db.Name
+		case store.Done(dt.Status) && db.HeadSHA != "":
+			onto, tip = db.Name, db.HeadSHA
+		default:
+			return false, nil
+		}
+	}
+	if tip == "" {
+		onto = k.upstream
+		if tip, err = gitx.RevParse(ctx, root, "refs/remotes/"+k.upstream); err != nil {
+			return false, fmt.Errorf("remote %s has no branch %s: %w", k.Cfg.Remote, k.Cfg.BaseBranch, err)
+		}
+	}
+	in, err := gitx.IsAncestor(ctx, root, tip, rec.SHA)
+	if err != nil {
+		return false, fmt.Errorf("compare the CI run of %s at %s with %s: %w", id, claimwork.Short(rec.SHA), onto, err)
+	}
+	if in {
+		return false, nil
+	}
+
+	goalID, _ := store.SplitTaskID(id)
+	if _, err := k.Store.AppendEvent(ctx, CIStaleBaseEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA, "target": tip}); err != nil {
+		return true, fmt.Errorf("record that the CI failure of %s ran on a stale base: %w", id, err)
+	}
+	k.claims().Logf("%s: CI failed at %s on a stale base; restacking onto %s and waiting for the new CI result", id, claimwork.Short(rec.SHA), claimwork.Short(tip))
+	if fanIn {
+		err = k.restack(ctx, t, br, tg)
+	} else {
+		err = k.rebase(ctx, t, br, onto, tip, landed)
+	}
+	if err != nil {
+		return true, err
+	}
+	// The restack re-publishes a head it gated; a branch that already held the target (only
+	// its review lagged) is re-published here.
+	published := br.PublishedSHA
+	if t, err = k.Store.GetTask(ctx, id); err != nil {
+		return true, err
+	}
+	if br, err = k.Store.GetBranch(ctx, id); err != nil {
+		return true, fmt.Errorf("task %s was restacked but its branch cannot be loaded: %w", id, err)
+	}
+	if t.Status != store.TaskPublished || br.PublishedSHA != published {
+		return true, nil
+	}
+	return true, k.republish(ctx, id)
 }
