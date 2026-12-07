@@ -28,7 +28,7 @@ exit "$FAKE_EXIT"
 // targets maps each make target to the go test arguments it must pass.
 var targets = map[string][]string{
 	"test":  {"-count=1", "./..."},
-	"flaky": {"-count=3", "-race", "./..."},
+	"flaky": {"-count=3", "-race", "-timeout", "30m", "./..."},
 }
 
 type run struct {
