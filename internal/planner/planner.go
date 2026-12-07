@@ -201,8 +201,8 @@ Rules for the plan:
   avoid clashing declarations; say so in the spec of each such task.
 - Put tests that span several tasks' features in their own test task that depends on those
   tasks, so the feature tasks stay independent.
-- When two tasks need the same file, split the work by file where possible instead of
-  chaining the tasks.
+- When two tasks need the same file, split the work by file where possible. Two tasks that
+  both edit the same file must never be independent: one must depend on the other.
 - Tasks that do not depend on each other own disjoint files where possible, so they can run
   in parallel.
 - assumptions lists what you assumed where the goal is ambiguous.
