@@ -44,6 +44,9 @@ type Check struct {
 	// what `tmux -V` printed and the session worker windows open in.
 	TmuxVersion string `json:"tmux_version,omitempty"`
 	TmuxSession string `json:"tmux_session,omitempty"`
+	// HerdrWorkspace is set by the host check when the host is herdr and its workspace
+	// resolves: the id worker tabs open in.
+	HerdrWorkspace string `json:"herdr_workspace,omitempty"`
 }
 
 // Report is the result of all checks.
@@ -371,9 +374,23 @@ func checkHost(opts Options, cfg config.Config, root string) Check {
 	}
 	h, desc, err := host.Select(cfg.Host.Kind, host.Settings{
 		TmuxBin: cfg.Host.TmuxBin, KeepFailed: cfg.Host.KeepFailed.Duration, RepoRoot: root,
+		Workspace: cfg.Host.Workspace,
 	}, opts.Getenv, opts.LookPath)
 	if err != nil {
 		c.Detail = err.Error()
+		return c
+	}
+	if hd, ok := h.(*host.Herdr); ok {
+		id, source, err := hd.ResolveWorkspace()
+		switch {
+		case err != nil:
+			c.Status, c.Detail = Warn, fmt.Sprintf("%s: %v", desc, err)
+		case id == "":
+			c.Status, c.Detail = OK, desc+" (herdr's default workspace)"
+		default:
+			c.Status, c.Detail = OK, fmt.Sprintf("%s (workspace %s, from %s)", desc, id, source)
+			c.HerdrWorkspace = id
+		}
 		return c
 	}
 	tm, ok := h.(*host.Tmux)

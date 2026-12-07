@@ -473,6 +473,7 @@ mill/review@1 .waiting string,omitempty
 mill/doctor@1 .checks array
 mill/doctor@1 .checks[] object
 mill/doctor@1 .checks[].detail string
+mill/doctor@1 .checks[].herdr_workspace string,omitempty
 mill/doctor@1 .checks[].name string
 mill/doctor@1 .checks[].status string
 mill/doctor@1 .checks[].tmux_session string,omitempty
