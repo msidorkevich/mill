@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,11 +21,14 @@ import (
 // tab only shows the worker: stdout, stderr, the pid and the exit code all go through files
 // written by a wrapper script, so results never depend on the tab.
 type Herdr struct {
-	Bin          string        // herdr binary; "herdr" resolves on PATH
-	Workspace    string        // herdr workspace for worker tabs (HERDR_WORKSPACE_ID); "" = herdr's default
-	Poll         time.Duration // how often pid and exit files are polled
-	StartTimeout time.Duration // how long Start waits for the pid file
-	Grace        time.Duration // how long Wait waits for the exit file once the wrapper is gone
+	Bin       string // herdr binary; "herdr" resolves on PATH
+	Workspace string // herdr workspace id for worker tabs (HERDR_WORKSPACE_ID); "" = herdr's default
+	// WorkspaceName is the configured workspace (host.workspace), a label or an id; "" =
+	// Workspace. ResolveWorkspace turns it into the id worker tabs open in.
+	WorkspaceName string
+	Poll          time.Duration // how often pid and exit files are polled
+	StartTimeout  time.Duration // how long Start waits for the pid file
+	Grace         time.Duration // how long Wait waits for the exit file once the wrapper is gone
 	// Pgrun is the argv prefix that runs a command as the leader of a new process group, in
 	// place; empty = the running mill binary with `__pgrun --`.
 	Pgrun []string
@@ -37,6 +41,14 @@ type Herdr struct {
 	// Errors receives errors of delayed closes; nil = os.Stderr. It must be safe for
 	// concurrent use.
 	Errors io.Writer
+	// Out receives the warning when WorkspaceName cannot be resolved; nil = os.Stderr.
+	Out io.Writer
+
+	resolveOnce sync.Once // guards the resolved* fields: tabs start concurrently
+	resolvedID  string
+	resolvedSrc string
+	resolvedErr error
+	warnOnce    sync.Once
 }
 
 // NewHerdr returns the herdr host using the herdr binary on PATH and the workspace in
@@ -68,6 +80,108 @@ func (h *Herdr) herdr(args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
+// ResolveWorkspace returns the id of the herdr workspace worker tabs open in and where it
+// came from. With WorkspaceName unset it is Workspace (HERDR_WORKSPACE_ID). Otherwise it is
+// the workspace whose label, else whose id, equals WorkspaceName in `herdr workspace list`.
+// When that fails, it returns Workspace with an error saying so. The list runs at most once
+// per Herdr; later calls return the first result.
+func (h *Herdr) ResolveWorkspace() (id, source string, err error) {
+	if h.WorkspaceName == "" {
+		return h.Workspace, "HERDR_WORKSPACE_ID", nil
+	}
+	h.resolveOnce.Do(func() {
+		h.resolvedID, h.resolvedSrc, h.resolvedErr = h.resolveWorkspace()
+	})
+	return h.resolvedID, h.resolvedSrc, h.resolvedErr
+}
+
+func (h *Herdr) resolveWorkspace() (id, source string, err error) {
+	name := h.WorkspaceName
+	source = fmt.Sprintf("host.workspace %q", name)
+	fallback := "herdr's default workspace"
+	if h.Workspace != "" {
+		fallback = fmt.Sprintf("the HERDR_WORKSPACE_ID workspace %s", h.Workspace)
+	}
+	fail := func(what string) (string, string, error) {
+		return h.Workspace, "HERDR_WORKSPACE_ID", fmt.Errorf("herdr host: %s; worker tabs open in %s instead: set host.workspace to the label or id of a workspace in `herdr workspace list`", what, fallback)
+	}
+	out, err := h.herdr("workspace", "list")
+	if err != nil {
+		return fail(fmt.Sprintf("resolve %s: %v", source, err))
+	}
+	list, err := parseWorkspaceList(out)
+	if err != nil {
+		return fail(fmt.Sprintf("resolve %s: %v", source, err))
+	}
+	for _, w := range list {
+		if w.Label == name && w.ID != "" {
+			return w.ID, source, nil
+		}
+	}
+	for _, w := range list {
+		if w.ID == name {
+			return w.ID, source, nil
+		}
+	}
+	labels := make([]string, 0, len(list))
+	for _, w := range list {
+		labels = append(labels, fmt.Sprintf("%q (%s)", w.Label, w.ID))
+	}
+	return fail(fmt.Sprintf("%s matches no workspace label or id (herdr has %s)", source, strings.Join(labels, ", ")))
+}
+
+// herdrWorkspace is one workspace in herdr's workspace list response.
+type herdrWorkspace struct {
+	ID    string `json:"workspace_id"`
+	Label string `json:"label"`
+}
+
+// parseWorkspaceList returns the workspaces in herdr's workspace list response. It accepts
+// the list under .result.workspaces, .workspaces or as a top-level array.
+func parseWorkspaceList(out []byte) ([]herdrWorkspace, error) {
+	var resp struct {
+		Result struct {
+			Workspaces []herdrWorkspace `json:"workspaces"`
+		} `json:"result"`
+		Workspaces []herdrWorkspace `json:"workspaces"`
+	}
+	bad := fmt.Errorf("workspace list returned %q, not JSON with .result.workspaces[].workspace_id: check the herdr version", strings.TrimSpace(string(out)))
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var list []herdrWorkspace
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, bad
+		}
+		return list, nil
+	}
+	if err := json.Unmarshal(trimmed, &resp); err != nil {
+		return nil, bad
+	}
+	switch {
+	case resp.Result.Workspaces != nil:
+		return resp.Result.Workspaces, nil
+	case resp.Workspaces != nil:
+		return resp.Workspaces, nil
+	}
+	return nil, bad
+}
+
+// workspace returns the resolved workspace id for a tab and writes the fallback warning to
+// Out once.
+func (h *Herdr) workspace() string {
+	id, _, err := h.ResolveWorkspace()
+	if err != nil {
+		h.warnOnce.Do(func() {
+			var out io.Writer = os.Stderr
+			if h.Out != nil {
+				out = h.Out
+			}
+			fmt.Fprintf(out, "warning: %v\n", err)
+		})
+	}
+	return id
+}
+
 // herdrHandle is a worker running in a herdr tab.
 type herdrHandle struct{ *wrapperHandle }
 
@@ -90,9 +204,10 @@ func (herdrTerminal) kind() string { return "herdr" }
 // open creates a tab, records it in the tab file and runs argv in the tab's root pane.
 func (t herdrTerminal) open(label, dir string, argv []string, record string) (window, error) {
 	// Each worker gets its own tab, never --focus: the operator's focus stays where it is.
+	ws := t.h.workspace()
 	args := []string{"tab", "create"}
-	if t.h.Workspace != "" {
-		args = append(args, "--workspace", t.h.Workspace)
+	if ws != "" {
+		args = append(args, "--workspace", ws)
 	}
 	args = append(args, "--label", label, "--cwd", dir)
 	out, err := t.h.herdr(args...)
@@ -106,7 +221,7 @@ func (t herdrTerminal) open(label, dir string, argv []string, record string) (wi
 	w := &herdrWindow{host: t.h, tab: tab, file: record}
 	// The tab file lets crash recovery close a tab a killed mill left open; the mill pid
 	// tells recovery whether the mill that started the worker is still running.
-	if err := writeTabFile(record, HerdrTab{Tab: tab, Workspace: t.h.Workspace, MillPID: os.Getpid()}); err != nil {
+	if err := writeTabFile(record, HerdrTab{Tab: tab, Workspace: ws, MillPID: os.Getpid()}); err != nil {
 		return nil, errors.Join(err, w.close())
 	}
 	if _, err := t.h.herdr(append([]string{"pane", "run", pane}, argv...)...); err != nil {
