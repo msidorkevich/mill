@@ -2310,29 +2310,42 @@ switching screens. It lists the goals of every repository in the shared store. S
 repository: that repository is used for items with no recorded repository, and each action runs in
 the repository of the goal or task it acts on. Starting the dashboard with `mill` and no arguments
 is **not wired yet**: bare `mill` prints the usage text and exits with code 2, so use `mill tui`.
-It has three panes:
+It has three panes, and the output panel that shows the result of actions:
 
-- **Goals** (left): every goal, newest first, as `id`, status, a progress bar, `done/total`
+- **Goals**: every goal, newest first, as `id`, status, a progress bar, `done/total`
   tasks, spend and title. The bar fills with tasks that are landed or verified; dropped tasks
   are not counted. A `!` after the spend means the goal has items in Needs you.
-- **Tasks** (top right): the task tree of the goal selected in Goals (the same tree as
+- **Tasks**: the task tree of the goal selected in Goals (the same tree as
   `mill goal graph`). Each row shows the attempt (`#2`, or `-` before the first attempt), the
   cost and the task's status colour. A running task also shows its current step and how long
   it has run, as `▸ <step> <duration>`. The footer counts the tasks by status.
-- **Needs you** (bottom right, beside the output panel): the items across all goals that wait for you, and nothing else. Each
-  row reads `<task> — <what>` (the goal id for a goal-level item) and in brackets the key that does
-  it; the task's title is in its detail view. The pane says `nothing needs you` when it is empty. See [`mill needs`](#needs-you-mill-needs).
+- **Needs you**: the items across all goals that wait for you, and nothing else. Each
+  row reads `<task> #<PR> — <what>` (the goal id for a goal-level item) and in brackets the
+  key that does it; the task's title is in its detail view. The pane says `nothing needs you`
+  when it is empty. It scrolls when its items do not fit. See
+  [`mill needs`](#needs-you-mill-needs).
+- **Output**: the output of the last action (`mill sync`, `mill run` and the others), to the
+  right of Goals in wide layouts and at the bottom of the window in narrow ones.
+
+**Frames.** Every pane is framed with box-drawing borders, and its title sits in the top border.
+The focused pane's border is highlighted, so you can see which pane the keys act on.
 
 **Dependency highlighting.** The selected task in Tasks is marked `>`. Every task it waits on,
 directly or through others, is marked `↑` (the dependency path), and every task that waits on
 it, directly or through others, is marked `↓` (its dependents). The footer explains the marks.
 
-**Layout.** From 120 columns the top row, 40% of the height and at least 8 lines, shows Goals
-(25% of the width), the output panel (30%) and Needs you (45%). Tasks takes the full width below
-it and the remaining height, at least 6 lines. Narrower terminals stack Goals, Tasks, Needs you and then the
-output panel: Goals and Needs you get a quarter of the height each, Tasks gets the rest.
+**Layout.** From 120 columns (wide terminals):
 
-**Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between the panes.
+- the top row shows Goals at a width fitted to its columns (titles are capped at 40 characters,
+  with `…` when cut), and the output panel to its right;
+- Tasks spans the full width below the top row;
+- Needs you spans the full width at the bottom, sized to its items: up to 30% of the height, and
+  it scrolls beyond that.
+
+Narrower terminals stack the panes in one column: Goals, Tasks, Needs you and then the output panel.
+
+**Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between Goals, Tasks and
+Needs you, and the focused pane's border is highlighted.
 `↑` and `↓` move the selection in the focused pane. `enter` opens the detail of the selected task
 (spec, verdict, gate results, diff and log tail) and `esc` goes back. `v` opens the review queue
 (verified and published tasks) and `esc` goes back. `w` opens the merge order of the selected goal
@@ -2344,7 +2357,7 @@ nothing published says `nothing to merge`. Merge items in Needs you show their r
 
 **Action keys.** Actions act on the selection of the focused pane. The TUI never changes state
 itself: each action runs the matching `mill` command as a subprocess, and its output appears in
-the panel at the bottom, so locking and recovery behave exactly as on the command line.
+the output panel, so locking and recovery behave exactly as on the command line.
 
 | Key | Action (pane) |
 | --- | --- |
@@ -2360,7 +2373,7 @@ the panel at the bottom, so locking and recovery behave exactly as on the comman
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
 | `p` | pause: interrupt the latest `mill run` or `mill keep` started from the TUI |
-| `m` | run `mill sync` (any pane). A refusal, for example a held lock, is printed by `mill sync` in the output panel at the bottom, not on the status line |
+| `m` | run `mill sync` (any pane). A refusal, for example a held lock, is printed by `mill sync` in the output panel, not on the status line |
 
 **Refused actions.** An action the selection does not allow is refused: nothing runs, and the
 status line says why and what to do instead. For example, `a` on a running task reads
