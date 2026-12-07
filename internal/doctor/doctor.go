@@ -339,6 +339,8 @@ func Run(ctx context.Context, opts Options) Report {
 			add(h.name, Fail, "hook %s: program %s not found; fix the command in .mill/config.toml", h.name, program)
 		} else if tail, err := hook.CheckEvent(ctx, cfg, paths.Root, h.command, h.event); err != nil {
 			add(h.name, Fail, "hook %s: %v; fix the command in .mill/config.toml; output: %s", h.name, err, tail)
+		} else if warnings := hookWarnings(tail); len(warnings) > 0 {
+			add(h.name, Warn, "%q passed in check mode with warnings: %s", h.command, strings.Join(warnings, "; "))
 		} else {
 			add(h.name, OK, "%q passed in check mode", h.command)
 		}
@@ -502,6 +504,18 @@ func hookProgram(command string) string {
 		return ""
 	}
 	return words[i]
+}
+
+// hookWarnings returns the lines of a hook check's output tail that contain "warning:",
+// trimmed, in output order.
+func hookWarnings(tail string) []string {
+	var warnings []string
+	for _, l := range strings.Split(tail, "\n") {
+		if l = strings.TrimSpace(l); strings.Contains(l, "warning:") {
+			warnings = append(warnings, l)
+		}
+	}
+	return warnings
 }
 
 // programFound reports whether program is on PATH or is an executable file, with a
