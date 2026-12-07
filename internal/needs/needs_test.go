@@ -159,7 +159,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"a"})
 				f.status("g1/a", store.TaskVerified)
 			},
-			want: []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "approve for publishing",
+			want: []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", NoPR: true, Title: "Task a", What: "approve for publishing",
 				Command: "mill review approve g1/a", Key: "a"}},
 		},
 		{
@@ -168,7 +168,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"a"})
 				f.sendBack("g1/a")
 			},
-			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "changes requested",
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", NoPR: true, Reason: "changes requested",
 				Title: "Task a", What: "retry with the findings, or drop",
 				Command: "mill run g1", Key: "r"}},
 		},
@@ -178,7 +178,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"a"})
 				f.stop("g1/a", store.TaskBlocked, "check failed: go vet reported 2 issues")
 			},
-			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "check failed: go vet reported 2 issues",
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", NoPR: true, Reason: "check failed: go vet reported 2 issues",
 				Title: "Task a", What: "fix the cause and retry, or drop",
 				Command: "mill run g1 --retry-blocked", Key: "r"}},
 		},
@@ -188,7 +188,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"a"})
 				f.stop("g1/a", store.TaskFailed, "attempts exhausted: verifier rejected 3 times")
 			},
-			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "attempts exhausted: verifier rejected 3 times",
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", NoPR: true, Reason: "attempts exhausted: verifier rejected 3 times",
 				Title: "Task a", What: "fix the cause and retry, or drop",
 				Command: "mill run g1 --retry-blocked", Key: "r"}},
 		},
@@ -234,7 +234,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"a"})
 				f.sendBack("g1/a")
 			},
-			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", Reason: "changes requested",
+			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", NoPR: true, Reason: "changes requested",
 				Title: "Task a", What: "retry with the findings, or drop",
 				Command: "mill run g1", Key: "r"}},
 		},
@@ -260,10 +260,10 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.stop("g1/b", store.TaskBlocked, "conflict")
 			},
 			want: []Item{
-				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/b", Reason: "conflict",
+				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/b", NoPR: true, Reason: "conflict",
 					Title: "Task b", What: "fix the cause and retry, or drop", Command: "mill run g1 --retry-blocked", Key: "r"},
 				{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal", Command: "mill run g1", Key: "R"},
-				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "approve for publishing",
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", NoPR: true, Title: "Task a", What: "approve for publishing",
 					Command: "mill review approve g1/a", Key: "a"},
 			},
 		},
@@ -308,10 +308,10 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.ci("g1/a", "success")
 			},
 			want: []Item{
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge PR #514 first", Command: "mill sync", Key: "m",
-					PRURL: "https://github.com/o/r/pull/514", CI: "success", Round: 1, Mergeable: true},
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "mill sync", Key: "m",
+					PRURL: "https://github.com/o/r/pull/514", PRNumber: 514, CI: "success", Round: 1, Mergeable: true},
 				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "waits for #514 (g1/a)", Command: "mill sync", Key: "m",
-					PRURL: "https://github.com/o/r/pull/515", CI: CINone, Round: 2, WaitsFor: []string{"g1/a"}},
+					PRURL: "https://github.com/o/r/pull/515", PRNumber: 515, CI: CINone, Round: 2, WaitsFor: []string{"g1/a"}},
 			},
 		},
 		{
@@ -321,8 +321,8 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.publish("g1/a", "main", "")
 				f.ci("g1/a", "failure")
 			},
-			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge g1/a first", Command: "mill sync", Key: "m",
-				CI: "failure", Round: 1, Mergeable: true}},
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "mill sync", Key: "m",
+				CI: "failure", Round: 1, Mergeable: true, NoPR: true}},
 		},
 		{
 			name: "Needs ordered by goal newest first, then kind, then task id",
@@ -336,14 +336,14 @@ func TestComputeNeedsItems(t *testing.T) {
 			},
 			want: []Item{
 				{Kind: KindApprovePlan, GoalID: "g2", Title: "next", What: "approve the plan", Command: "mill plan approve g2", Key: "A"},
-				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/d", Reason: "conflict",
+				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/d", NoPR: true, Reason: "conflict",
 					Title: "Task d", What: "fix the cause and retry, or drop", Command: "mill run g1 --retry-blocked", Key: "r"},
-				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "approve for publishing",
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/b", NoPR: true, Title: "Task b", What: "approve for publishing",
 					Command: "mill review approve g1/b", Key: "a"},
-				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", Title: "Task c", What: "approve for publishing",
+				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", NoPR: true, Title: "Task c", What: "approve for publishing",
 					Command: "mill review approve g1/c", Key: "a"},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge PR #7 first", Command: "mill sync", Key: "m",
-					PRURL: "https://github.com/o/r/pull/7", CI: CINone, Round: 1, Mergeable: true},
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "mill sync", Key: "m",
+					PRURL: "https://github.com/o/r/pull/7", PRNumber: 7, CI: CINone, Round: 1, Mergeable: true},
 			},
 		},
 	}
@@ -389,7 +389,7 @@ func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
 		"g1/b": "retry with the findings, or drop",
 		"g1/c": "fix the cause and retry, or drop",
 		"g1/d": "fix the cause and retry, or drop",
-		"g1/e": "review and merge PR #514 first",
+		"g1/e": "review and merge",
 		"g1/f": "waits for #514 (g1/e)",
 	}
 	if len(got) != len(want) {
@@ -477,7 +477,7 @@ func TestComputeAutoPublishListsNoApproveTaskButManualDoes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
 	}
-	want := []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "approve for publishing",
+	want := []Item{{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", NoPR: true, Title: "Task a", What: "approve for publishing",
 		Command: "mill review approve g1/a", Key: "a"}}
 	if !reflect.DeepEqual(manual, want) {
 		t.Fatalf("manual Compute:\n got %+v\nwant %+v", manual, want)
@@ -493,8 +493,8 @@ func TestComputeMergeItemNamesThePRAndCarriesItsURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
 	}
-	if len(got) != 1 || got[0].What != "review and merge PR #514 first" || got[0].PRURL != "https://github.com/o/r/pull/514" {
-		t.Fatalf("Compute = %+v, want one merge item \"review and merge PR #514 first\" with its PR URL", got)
+	if len(got) != 1 || got[0].What != "review and merge" || got[0].PRURL != "https://github.com/o/r/pull/514" {
+		t.Fatalf("Compute = %+v, want one merge item \"review and merge\" with its PR URL", got)
 	}
 }
 
@@ -518,11 +518,11 @@ func TestNeedsStackedPRWaitsForParent(t *testing.T) {
 		WaitsFor  []string
 	}
 	want := map[string]view{
-		"g1/a": {What: "review and merge PR #514 first", Mergeable: true},
-		"g1/b": {What: "review and merge PR #515 first", Mergeable: true},
+		"g1/a": {What: "review and merge", Mergeable: true},
+		"g1/b": {What: "review and merge", Mergeable: true},
 		"g1/c": {What: "waits for #514 (g1/a)", WaitsFor: []string{"g1/a"}},
 		"g1/d": {What: "waits for #514, #515", WaitsFor: []string{"g1/a", "g1/b"}},
-		"g1/e": {What: "review and merge g1/e first", Mergeable: true},
+		"g1/e": {What: "review and merge", Mergeable: true},
 		"g1/f": {What: "waits for g1/e", WaitsFor: []string{"g1/e"}},
 	}
 	gotView := map[string]view{}

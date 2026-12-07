@@ -4,7 +4,7 @@
 // publishing; with auto-publish a verified task is queued or being published), and published
 // PRs to review and merge in stack order (or, when a task's publish hook failed, the hook to
 // re-run because no PR was opened). It only reads the store; the caller reports which
-// goals a live `mill run` works on.
+// goals a live `mill run` works on and which published tasks are already merged.
 package needs
 
 import (
@@ -69,7 +69,24 @@ type Item struct {
 	// parent landed. A stacked merge item instead lists the parent tasks it waits for.
 	Mergeable bool     `json:"mergeable,omitempty"`
 	WaitsFor  []string `json:"waits_for,omitempty"`
-	Repo      string   `json:"repo,omitempty"` // the repository root; set by ComputeAll only
+	Repo      string   `json:"repo,omitempty"`      // the repository root; set by ComputeAll only
+	PRNumber  int      `json:"pr_number,omitempty"` // the task's own PR; 0 when none is known
+	// NoPR is true for a task item whose task has no PR; a hook-failed item says so itself.
+	NoPR bool `json:"-"`
+}
+
+// Subject names what the item is about, as listings print it before What: the task id with
+// its PR number or "no PR yet", or the goal id of a goal-level item.
+func (it Item) Subject() string {
+	switch {
+	case it.TaskID == "":
+		return it.GoalID
+	case it.PRNumber > 0:
+		return fmt.Sprintf("%s #%d", it.TaskID, it.PRNumber)
+	case it.NoPR:
+		return it.TaskID + " no PR yet"
+	}
+	return it.TaskID
 }
 
 // Options configures Compute.
@@ -81,6 +98,9 @@ type Options struct {
 	AutoPublish bool
 	// RunGoals reports whether a live `mill run` works on the goal; nil means none does.
 	RunGoals func(goalID string) bool
+	// Merged reports whether the PR of a published task is already merged although mill has
+	// not landed the task; nil means that is not checked.
+	Merged func(ctx context.Context, taskID string) (bool, error)
 }
 
 // Compute lists the items that wait for an operator decision: goals newest first, then by
@@ -158,7 +178,7 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 	}
 	for _, r := range doc.Rounds {
 		for _, t := range r.Tasks {
-			it, err := mergeItem(ctx, s, r.Round, t, labels)
+			it, err := mergeItem(ctx, s, opts, r.Round, t, labels)
 			if err != nil {
 				return nil, err
 			}
@@ -212,9 +232,41 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			return cmp.Or(cmp.Compare(kindOrder[a.Kind], kindOrder[b.Kind]),
 				cmp.Compare(a.Round, b.Round), cmp.Compare(a.TaskID, b.TaskID))
 		})
+		for i := range items {
+			if err := setPR(ctx, s, &items[i]); err != nil {
+				return nil, err
+			}
+		}
 		out = append(out, items...)
 	}
 	return out, nil
+}
+
+// setPR records on a task item the number of the task's PR, or that it has none.
+func setPR(ctx context.Context, s *store.Store, it *Item) error {
+	if it.TaskID == "" || it.Kind == KindHookFailed {
+		return nil // a hook-failed item says itself that no PR was opened
+	}
+	url, err := taskPRURL(ctx, s, it.TaskID)
+	if err != nil {
+		return err
+	}
+	it.PRNumber = waves.PRNumber(url)
+	it.NoPR = url == ""
+	return nil
+}
+
+// taskPRURL is the PR URL the hooks of task id printed; "" when none did.
+func taskPRURL(ctx context.Context, s *store.Store, id string) (string, error) {
+	evs, err := s.TaskEvents(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read the events of %s: %w", id, err)
+	}
+	url, err := waves.HookPRURL(evs)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w; check the mill database", id, err)
+	}
+	return url, nil
 }
 
 // runnable reports whether a goal in status st is approved for running: not a draft, not done
@@ -303,7 +355,7 @@ func statusReason(ctx context.Context, s *store.Store, t store.Task) (string, er
 
 // mergeItem is the merge item of an open review branch in merge round round, or its
 // hook-failed item when its latest publish hook failed and opened no PR.
-func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, labels map[string]string) (Item, error) {
+func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t waves.Task, labels map[string]string) (Item, error) {
 	evs, err := s.TaskEvents(ctx, t.TaskID)
 	if err != nil {
 		return Item{}, fmt.Errorf("read the events of %s: %w", t.TaskID, err)
@@ -326,7 +378,7 @@ func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, lab
 		ci = rec.State
 	}
 	if !t.Mergeable {
-		what, err := mfgWaitsFor(ctx, s, t, labels)
+		what, err := mfgWaitsFor(ctx, s, opts, t)
 		if err != nil {
 			return Item{}, err
 		}
@@ -334,46 +386,87 @@ func mergeItem(ctx context.Context, s *store.Store, round int, t waves.Task, lab
 			Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
 			WaitsFor: append([]string{}, t.WaitFor...)}, nil
 	}
-	what := "review and merge " + labels[t.TaskID] + " first"
+	what := "review and merge"
 	var after []string
 	for _, p := range t.WaitFor {
 		if l, ok := labels[p]; ok {
-			after = append(after, l)
+			after = append(after, strings.TrimPrefix(l, "PR "))
 		}
 	}
 	if round > 1 && len(after) > 0 {
-		what = "review and merge " + labels[t.TaskID] + " after " + strings.Join(after, ", ")
+		what += " after " + strings.Join(after, ", ")
 	}
 	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
 		Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round, Mergeable: true}, nil
 }
 
 // mfgWaitsFor is the What of a stacked PR: "waits for #N (<parent task>)" for one parent,
-// "waits for #N, #M" for several. A parent without a known PR number is named by its label.
-func mfgWaitsFor(ctx context.Context, s *store.Store, t waves.Task, labels map[string]string) (string, error) {
+// "waits for #N, #M" for several. The parents are the unlanded ones and the owner of the
+// target branch, landed or not. A published parent whose PR is merged reads "#N (merged; mill
+// sync will land it)". A parent without a known PR number is named by its PR URL or task id.
+func mfgWaitsFor(ctx context.Context, s *store.Store, opts Options, t waves.Task) (string, error) {
+	parents := t.WaitFor
+	owner, err := branchOwner(ctx, s, t.TaskID, t.TargetBranch)
+	if err != nil {
+		return "", err
+	}
+	if owner != "" && !slices.Contains(parents, owner) {
+		parents = append([]string{owner}, parents...)
+	}
 	var refs []string
-	for _, p := range t.WaitFor {
-		l, ok := labels[p]
-		if !ok {
-			evs, err := s.TaskEvents(ctx, p)
-			if err != nil {
-				return "", fmt.Errorf("read the events of %s: %w", p, err)
-			}
-			url, err := waves.HookPRURL(evs)
-			if err != nil {
-				return "", fmt.Errorf("%s: %w", p, err)
-			}
-			l = prLabel(p, url)
+	merged := false
+	for _, p := range parents {
+		url, err := taskPRURL(ctx, s, p)
+		if err != nil {
+			return "", err
 		}
-		refs = append(refs, strings.TrimPrefix(l, "PR "))
+		ref := waves.MfgPRRef(p, url)
+		if opts.Merged != nil && url != "" {
+			pt, err := s.GetTask(ctx, p)
+			if err != nil {
+				return "", fmt.Errorf("read dependency %s: %w", p, err)
+			}
+			if pt.Status == store.TaskPublished {
+				ok, err := opts.Merged(ctx, p)
+				if err != nil {
+					return "", fmt.Errorf("check whether %s merged: %w; run `mill sync`", p, err)
+				}
+				if ok {
+					ref += " (merged; mill sync will land it)"
+					merged = true
+				}
+			}
+		}
+		refs = append(refs, ref)
 	}
 	switch {
 	case len(refs) == 0:
 		return "waits for " + t.TargetBranch + " to merge", nil
-	case len(refs) == 1 && refs[0] != t.WaitFor[0]:
-		return "waits for " + refs[0] + " (" + t.WaitFor[0] + ")", nil
+	case len(refs) == 1 && !merged && refs[0] != parents[0]:
+		return "waits for " + refs[0] + " (" + parents[0] + ")", nil
 	}
 	return "waits for " + strings.Join(refs, ", "), nil
+}
+
+// branchOwner is the dependency of task id whose review branch is ref; "" when none is.
+func branchOwner(ctx context.Context, s *store.Store, id, ref string) (string, error) {
+	deps, err := s.TaskDeps(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read the dependencies of %s: %w", id, err)
+	}
+	for _, d := range deps {
+		br, err := s.GetBranch(ctx, d)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // never branched, so it owns no review branch
+		}
+		if err != nil {
+			return "", fmt.Errorf("read the branch of %s: %w", d, err)
+		}
+		if br.PublishedRef == ref {
+			return d, nil
+		}
+	}
+	return "", nil
 }
 
 // prLabel names a PR in merge advice: "PR #514" when the URL carries a number, else the URL,

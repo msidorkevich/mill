@@ -1702,8 +1702,8 @@ review is your step**, taken once its merge-first items are ticked. Until then `
 **`waits for #N`.** A stacked PR that still waits for its parent is shown as waiting, not as a
 merge:
 
-- `mill needs` lists it as `g1/b — waits for #1 (g1/a)` with the PR link under it; a PR that
-  targets the base branch is `review and merge #1 first` (see [Needs you](#needs-you-mill-needs)).
+- `mill needs` lists it as `g1/b #2 — waits for #1 (g1/a)` with the PR link under it; a PR that
+  targets the base branch is `g1/a #1 — review and merge` (see [Needs you](#needs-you-mill-needs)).
 - `mill review waves` puts it in a later round, as `into review/g1/a  waits for #1 (g1/a)`.
 - The dashboard's task tree shows `+ waits for g1/a` under the pending task, and the merge order
   (`w`) shows the same waits. A long list wraps onto the next line instead of being cut off.
@@ -2382,17 +2382,18 @@ mill needs [--all] [--goal g1] [--json]
 ```
 
 `--all` lists the items of every repository in the shared store, not only the current one. It
-reads the store only, like the rest of `mill needs`.
+changes nothing, like the rest of `mill needs`.
 
 `mill needs` lists what waits for you, one line per item, in the form
-`<goal> <task> — <what>  ->  <command>`: the goal, the task (the goal id for a goal-level item), a
+`<goal> <task> #<PR> — <what>  ->  <command>`: the goal, the task (the goal id for a goal-level item),
+its PR number (`no PR yet` without one; a `PR not opened` item has neither), a
 short imperative for what to do, the reason in brackets when there is one, and the command that
 does it:
 
 ```
-g3     g3/parse — review and merge PR #514 first  ->  mill sync
+g3     g3/parse #514 — review and merge  ->  mill sync
        https://github.com/acme/app/pull/514
-g3     g3/lex — waits for #514 (g3/parse)  ->  mill sync
+g3     g3/lex #515 — waits for #514 (g3/parse)  ->  mill sync
        https://github.com/acme/app/pull/515
 g4     g4 — run the goal  ->  mill run g4
 ```
@@ -2401,14 +2402,19 @@ With `publish = "auto"` (the default) there is no approve item: a verified task 
 once or queued. The example shows merge items (the PR to review and merge, in stack order) and a
 goal with pending work and no live `mill run`, for which it says `run the goal`. With
 `publish = "manual"` a verified task that is not approved yet also lists
-`g3     g3/parse — approve for publishing  ->  mill review approve g3/parse`.
+`g3     g3/parse no PR yet — approve for publishing  ->  mill review approve g3/parse`.
 
 A merge item's PR link goes on its own line, indented, right under the item, so you can open the
 PR to review and merge it. The title of the task is left out of the line; the task's detail view
 shows it.
 
+A stacked item names the PRs it waits for. When one of them is already merged but mill has not
+landed its task, it reads `waits for #514 (merged; mill sync will land it)`. This is checked in
+the local repository, so a merge shows once the base branch has been fetched. `mill needs --json`
+items carry the task's PR number as `pr_number` when known.
+
 `--goal g1` lists only that goal's items; an unknown goal is an error. The same items show in the
-dashboard's Needs you pane, with their keys. A Needs you row reads `<task> — <what>` followed by the
+dashboard's Needs you pane, with their keys. A Needs you row reads `<task> #<PR> — <what>` followed by the
 key in brackets, such as `g4 — run the goal [R]`; a goal-level row names the goal
 in place of the task. The title of the task is shown in its detail view. The item kinds are:
 
@@ -2418,7 +2424,7 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `run-goal` | an approved goal with pending work and no live `mill run` for it | `mill run <goal>` | `R` |
 | `approve-task` | a verified task that is not approved yet; only with `publish = "manual"` | `mill review approve <task>` | `a` |
 | `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks | `r` |
-| `merge` | an open review branch in a merge round: `review and merge PR #N first`, or `... after PR #M` (its PR link, CI status and the PRs it waits for) | `mill sync` | none |
+| `merge` | an open review branch in a merge round: `review and merge`, or `review and merge after #M` (its PR link, CI status and the PRs it waits for) | `mill sync` | none |
 | `hook-failed` | a published task whose latest publish hook failed and opened no PR: `PR not opened: <reason>` (the reason is from the failed hook run, see [Publish hooks](#publish-hooks)) | `mill hook run <task>` | `H` |
 
 Items are listed by goal, newest first; within a goal by kind (in the order of the table), then
