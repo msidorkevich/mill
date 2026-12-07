@@ -879,6 +879,10 @@ gate_max_load  = 4     # example; the default is 2 x the CPU count, and 0 disabl
 gate_load_wait = "5m"  # the default; 0 never waits
 ```
 
+The environment variable `MILL_GATE_MAX_LOAD` overrides `gate_max_load` for the `mill` process
+that has it set: a number >= 0, where 0 disables the load wait (`MILL_GATE_MAX_LOAD=0 mill run`).
+Empty means unset, and any other value is a configuration error.
+
 While a gate waits, `mill watch` and the dashboard show the task's stage as `waiting for load`
 (the task tree and `mill goal graph` use the same label). The merge check and `mill keep`'s combined
 check wait for the load the same way and print

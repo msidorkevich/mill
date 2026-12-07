@@ -46,6 +46,16 @@ func DisableGitMaintenance() error {
 	return nil
 }
 
+// DisableLoadWait sets MILL_GATE_MAX_LOAD=0 for the process and everything it starts, so no
+// gate of a test waits for the real machine's load. Call it from TestMain before m.Run.
+// Tests of the load wait itself clear the variable with t.Setenv.
+func DisableLoadWait() error {
+	if err := os.Setenv("MILL_GATE_MAX_LOAD", "0"); err != nil {
+		return fmt.Errorf("set MILL_GATE_MAX_LOAD: %w", err)
+	}
+	return nil
+}
+
 // WaitLimitSeconds is how long a WaitForFileScript loop waits before it gives up.
 const WaitLimitSeconds = 60
 

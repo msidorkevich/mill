@@ -20,6 +20,7 @@ import (
 // repeats), with gate_max_load maxLoad, gate_load_wait wait and millisecond load polls.
 func loadWaitSetup(t *testing.T, maxLoad float64, wait time.Duration, loads ...float64) *env {
 	t.Helper()
+	t.Setenv(config.MaxLoadEnv, "") // the explicit limit applies, not TestMain's override
 	e := setup(t, `grep -q hello hello.txt`, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
 		runner.RoleVerifier:    {verdict("pass")},
@@ -67,7 +68,6 @@ func loadWaitIndex(phases []string, want string) int {
 }
 
 func TestLoadWaitHoldsTheGateUntilTheLoadDrops(t *testing.T) {
-	t.Parallel()
 	e := loadWaitSetup(t, 2, time.Minute, 9.5, 9.5, 1)
 	out := e.run(t, "hello")
 	if out.Status != store.TaskVerified {
@@ -104,7 +104,6 @@ func TestLoadWaitHoldsTheGateUntilTheLoadDrops(t *testing.T) {
 }
 
 func TestLoadWaitTimesOutAndRunsTheGate(t *testing.T) {
-	t.Parallel()
 	e := loadWaitSetup(t, 2, 5*time.Millisecond, 50)
 	out := e.run(t, "hello")
 	if out.Status != store.TaskVerified {
@@ -118,7 +117,6 @@ func TestLoadWaitTimesOutAndRunsTheGate(t *testing.T) {
 }
 
 func TestLoadWaitZeroMaxLoadNeverWaits(t *testing.T) {
-	t.Parallel()
 	e := loadWaitSetup(t, 0, time.Minute, 1000)
 	out := e.run(t, "hello")
 	if out.Status != store.TaskVerified {
@@ -129,5 +127,21 @@ func TestLoadWaitZeroMaxLoadNeverWaits(t *testing.T) {
 	}
 	if strings.Contains(e.out.String(), "waiting for load") {
 		t.Fatalf("gate_max_load = 0 waited for the load:\n%s", e.out)
+	}
+}
+
+func TestLoadWaitOverrideZeroRunsTheGateUnderHighLoad(t *testing.T) {
+	e := loadWaitSetup(t, 2, time.Minute, 1000)
+	e.p.Cfg.GateMaxLoad = nil // unset: 2 x CPUs, far below the fake load
+	t.Setenv(config.MaxLoadEnv, "0")
+
+	if out := e.run(t, "hello"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v, want verified\n%s", out, e.out)
+	}
+	if phases := loadWaitPhases(t, e, "hello"); loadWaitIndex(phases, store.PhaseLoadWait) >= 0 {
+		t.Fatalf("task phases = %q, want no %q with %s=0", phases, store.PhaseLoadWait, config.MaxLoadEnv)
+	}
+	if strings.Contains(e.out.String(), "waiting for load") {
+		t.Fatalf("%s=0 waited for the load:\n%s", config.MaxLoadEnv, e.out)
 	}
 }

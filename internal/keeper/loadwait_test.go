@@ -27,6 +27,7 @@ func init() { publish.LoadWaitSystem = loadWaitIdle }
 // last repeats) and gate_max_load maxLoad.
 func loadWaitCombined(t *testing.T, maxLoad float64, loads ...float64) (*combinedEnv, CombinedResult) {
 	t.Helper()
+	t.Setenv(config.MaxLoadEnv, "") // the explicit limit applies, not TestMain's override
 	e := combinedSetup(t, "true", []string{"a", "b"}, nil)
 	e.o.Cfg.GateMaxLoad = &maxLoad
 	e.o.Cfg.GateLoadWait = config.Duration{Duration: time.Minute}
@@ -41,7 +42,6 @@ func loadWaitCombined(t *testing.T, maxLoad float64, loads ...float64) (*combine
 }
 
 func TestLoadWaitCombinedCheckWaitsForTheLoadThenRuns(t *testing.T) {
-	t.Parallel()
 	e, _ := loadWaitCombined(t, 2, 9.5, 9.5, 1)
 	if want := "combined check: waiting for load (1m load 9.50 > gate_max_load 2)"; !strings.Contains(e.out.String(), want) {
 		t.Fatalf("output lacks %q:\n%s", want, e.out)
@@ -63,7 +63,6 @@ func TestLoadWaitCombinedCheckWaitsForTheLoadThenRuns(t *testing.T) {
 }
 
 func TestLoadWaitCombinedCheckZeroMaxLoadNeverWaits(t *testing.T) {
-	t.Parallel()
 	e, _ := loadWaitCombined(t, 0, 1000)
 	if strings.Contains(e.out.String(), "waiting for load") {
 		t.Fatalf("gate_max_load = 0 waited:\n%s", e.out)
