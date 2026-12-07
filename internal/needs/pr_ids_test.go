@@ -44,8 +44,8 @@ func TestNeedsNamesOwnAndParentPRs(t *testing.T) {
 	}{
 		"open parents": {c: "g1/c #602 — waits for #599 (g1/a)", d: "g1/d #603 — waits for #599, #600"},
 		"merged parent": {merged: []string{"g1/a"},
-			c: "g1/c #602 — waits for #599 (merged; mill sync will land it)",
-			d: "g1/d #603 — waits for #599 (merged; mill sync will land it), #600"},
+			c: "g1/c #602 — waits for #599 (merged; mill lands it)",
+			d: "g1/d #603 — waits for #599 (merged; mill lands it), #600"},
 	} {
 		got := lines(t, f, Options{Merged: mergedTasks(tc.merged...)})
 		if got["g1/c"] != tc.c || got["g1/d"] != tc.d || got["g1/a"] != "g1/a #599 — review and merge" {
