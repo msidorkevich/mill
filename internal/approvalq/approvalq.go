@@ -253,6 +253,8 @@ func WaitingReason(err error) string {
 		return "publishes when its other dependencies land; run `mill sync` after merging them"
 	case re.Parent == "":
 		return unknown
+	case re.RestackParent:
+		return fmt.Sprintf("publishes after %s is restacked onto the base branch and published again (`mill sync` or `mill keep` restack it): %s lacks a landed dependency", re.Parent, re.Parent)
 	case strings.Contains(msg, "its branch is still based on"):
 		base := between(msg, "to move it onto ", " first")
 		if base == "" {

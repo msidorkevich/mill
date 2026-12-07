@@ -136,6 +136,10 @@ type RefusedError struct {
 	// Restack is set for the dependency rule when the parent is published but the task's
 	// branch does not hold its head: the task must be restacked onto the parent first.
 	Restack bool
+	// RestackParent is set for the dependency rule when the parent is published on a review
+	// branch that lacks the landed commit of another dependency of the task: the parent must
+	// be restacked onto the base branch and published again before the task publishes.
+	RestackParent bool
 	// PublishedSHA is set when the task is refused only because it is already published, at
 	// this commit, with no new changes.
 	PublishedSHA string
@@ -175,6 +179,17 @@ func RestackRefusal(err error) bool {
 	return errors.As(err, &re) && re.Rule == ruleParent && re.Restack
 }
 
+// RestackParentRefusal reports whether err is a refusal by the dependency rule because the
+// task's published parent lacks the landed commit of another dependency: parent must be
+// restacked onto the base branch and published again, then the task publishes.
+func RestackParentRefusal(err error) (parent string, ok bool) {
+	var re *RefusedError
+	if errors.As(err, &re) && re.Rule == ruleParent && re.RestackParent {
+		return re.Parent, true
+	}
+	return "", false
+}
+
 // AlreadyPublished reports whether err is a refusal because the task is already published
 // with no new changes. sha is the published commit.
 func AlreadyPublished(err error) (sha string, ok bool) {
@@ -211,6 +226,7 @@ type stack struct {
 	onto       string // review/<parent> or the base branch
 	conflictTo string // the ref the task must merge cleanly into
 	desc       string // "on review/<parent>" or "on <base> @<short>"
+	parentTask string // the unlanded parent whose review branch it is published on, if one
 }
 
 // Publish checks the RV5 rules for the task and, if they all hold, pushes one squashed commit
@@ -308,25 +324,8 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 
-	// The published commit carries the task's own net change (start..head) applied onto its
-	// parent, never the head's whole tree: a branch that lacks something the parent has would
-	// revert it.
-	start := br.StartSHA
-	if start == "" {
-		start = br.BaseSHA
-	}
-	if start == "" {
-		return res, fmt.Errorf("task %s has no recorded starting point, so its own change cannot be told apart; rebase it with `mill task rebase %s`", id, id)
-	}
-	tree, conflicts, err := buildTree(ctx, root, start, br.HeadSHA, st.parentSHA)
+	tree, err := ownTree(ctx, root, cfg, id, br, st)
 	if err != nil {
-		return res, fmt.Errorf("apply the own change of %s (%s..%s) onto %s: %w", id, short(start), short(br.HeadSHA), short(st.parentSHA), err)
-	}
-	if len(conflicts) > 0 {
-		return res, refuse(ruleConflict, "the own change of %s (%s..%s) conflicts with %s (%s) in %s; run `mill sync` or `mill keep` so it is restacked",
-			id, short(start), short(br.HeadSHA), st.onto, short(st.parentSHA), strings.Join(conflicts, ", "))
-	}
-	if err := checkOwnPaths(ctx, root, id, start, br.HeadSHA, st.parentSHA, tree); err != nil {
 		return res, err
 	}
 	if !res.Republish {
@@ -489,6 +488,100 @@ func lastLine(s string) string {
 	return ""
 }
 
+// PublishTree returns the tree Publish would build now for the task in o: its own change
+// applied onto the parent its stack has now, after the same dependency and path checks. It
+// fetches, pushes and records nothing, so it reads the remote's base branch as last fetched.
+func PublishTree(ctx context.Context, o Options) (string, error) {
+	s, id := o.Store, o.TaskID
+	t, err := s.GetTask(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	br, err := s.GetBranch(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
+	}
+	if br.HeadSHA == "" {
+		return "", fmt.Errorf("task %s has no recorded head commit; run `mill task show %s`", id, id)
+	}
+	st, err := stackOf(ctx, s, o.Cfg, o.Paths.Root, t, br, o.baseTip)
+	if err != nil {
+		return "", err
+	}
+	return ownTree(ctx, o.Paths.Root, o.Cfg, id, br, st)
+}
+
+// ownTree builds the published tree of task id: its own net change (start..head) applied onto
+// st's parent, never the head's whole tree, since a branch that lacks something the parent
+// has would revert it. It refuses a tree that conflicts, changes other paths than the task's
+// own, or differs from the gated head's tree outside the parent's own change.
+func ownTree(ctx context.Context, root string, cfg config.Config, id string, br store.Branch, st stack) (string, error) {
+	start := br.StartSHA
+	if start == "" {
+		start = br.BaseSHA
+	}
+	if start == "" {
+		return "", fmt.Errorf("task %s has no recorded starting point, so its own change cannot be told apart; rebase it with `mill task rebase %s`", id, id)
+	}
+	tree, conflicts, err := buildTree(ctx, root, start, br.HeadSHA, st.parentSHA)
+	if err != nil {
+		return "", fmt.Errorf("apply the own change of %s (%s..%s) onto %s: %w", id, short(start), short(br.HeadSHA), short(st.parentSHA), err)
+	}
+	if len(conflicts) > 0 {
+		return "", refuse(ruleConflict, "the own change of %s (%s..%s) conflicts with %s (%s) in %s; run `mill sync` or `mill keep` so it is restacked",
+			id, short(start), short(br.HeadSHA), st.onto, short(st.parentSHA), strings.Join(conflicts, ", "))
+	}
+	if err := checkOwnPaths(ctx, root, id, start, br.HeadSHA, st.parentSHA, tree); err != nil {
+		return "", err
+	}
+	if st.parentTask != "" {
+		if err := checkGatedTree(ctx, root, cfg, id, br.HeadSHA, st, tree); err != nil {
+			return "", err
+		}
+	}
+	return tree, nil
+}
+
+// checkGatedTree refuses a tree published on an unlanded parent's review branch that differs
+// from the gated head's tree in a path the parent's own unlanded change (its review head
+// against the base branch) does not touch: that tree was never gated.
+func checkGatedTree(ctx context.Context, root string, cfg config.Config, id, head string, st stack, tree string) error {
+	diff, err := gitx.ChangedPaths(ctx, root, head, tree)
+	if err != nil {
+		return fmt.Errorf("compare the published tree of %s with its gated head %s: %w", id, short(head), err)
+	}
+	if len(diff) == 0 {
+		return nil
+	}
+	baseRef := "refs/remotes/" + cfg.Remote + "/" + cfg.BaseBranch
+	if _, err := gitx.RevParse(ctx, root, baseRef); cfg.Remote == "" || err != nil {
+		baseRef = "refs/heads/" + cfg.BaseBranch
+	}
+	mb, err := gitx.Run(ctx, root, "merge-base", baseRef, st.parentSHA)
+	if err != nil {
+		return fmt.Errorf("find where %s (%s) leaves %s to check the published tree of %s: %w", st.onto, short(st.parentSHA), cfg.BaseBranch, id, err)
+	}
+	parentPaths, err := gitx.ChangedPaths(ctx, root, mb, st.parentSHA)
+	if err != nil {
+		return fmt.Errorf("list the paths the unlanded change of %s (%s..%s) touches: %w", st.parentTask, short(mb), short(st.parentSHA), err)
+	}
+	own := map[string]bool{}
+	for _, p := range parentPaths {
+		own[p] = true
+	}
+	var extra []string
+	for _, p := range diff {
+		if !own[p] {
+			extra = append(extra, p)
+		}
+	}
+	if len(extra) == 0 {
+		return nil
+	}
+	return refuse(ruleOwnPaths, "the published tree of %s on %s would differ from its gated head %s in %s, which the unlanded change of its parent %s does not touch, so that tree was never gated; nothing was pushed. Run `mill sync` or `mill keep` so %s and %s are restacked onto %s, then publish again",
+		id, st.onto, short(head), strings.Join(extra, ", "), st.parentTask, st.parentTask, id, cfg.BaseBranch)
+}
+
 // buildTree builds the published tree: the change from start to head applied onto parent.
 // It returns the conflicted paths when the change does not apply. Tests replace it through
 // SetTreeBuilder to prove the path check stops a wrong tree.
@@ -637,7 +730,10 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 				"task %s is stacked on %s, but its branch %s does not hold the parent's head %s (the parent moved since); run `mill sync` or `mill keep` so it is restacked",
 				t.ID, parent, br.Name, short(pb.HeadSHA))}
 		}
-		return stack{parentSHA: pb.PublishedSHA, onto: pb.PublishedRef, conflictTo: pb.Name, desc: "on " + pb.PublishedRef}, nil
+		if err := checkLandedDeps(ctx, s, cfg, root, t.ID, deps, parent, pb); err != nil {
+			return stack{}, err
+		}
+		return stack{parentSHA: pb.PublishedSHA, onto: pb.PublishedRef, conflictTo: pb.Name, desc: "on " + pb.PublishedRef, parentTask: parent}, nil
 	case store.TaskLanded:
 		if br.Base != cfg.BaseBranch && baseTip != "" {
 			return stack{parentSHA: baseTip, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, short(baseTip))}, nil
@@ -656,6 +752,71 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 	}
 	return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
 		"task %s is stacked on %s, which is %s; publish it first with `mill review approve %s`", t.ID, parent, pt.Status, parent)}
+}
+
+// checkLandedDeps refuses task id, stacked on the published parent pb, when the review commit
+// of its parent does not contain the landed commit of one of its landed dependencies: the
+// task's own change does not carry what that dependency brought (its branch already held
+// it), so the published commit would lack it. The parent must be restacked onto the base
+// branch first.
+func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, root, id string, deps []string, parent string, pb store.Branch) error {
+	var missing []string
+	for _, d := range deps {
+		if d == parent {
+			continue
+		}
+		dt, err := s.GetTask(ctx, d)
+		if err != nil {
+			return err
+		}
+		if dt.Status != store.TaskLanded {
+			continue
+		}
+		commit, err := landedCommit(ctx, s, d)
+		if err != nil {
+			return err
+		}
+		if commit == "" {
+			// No landing commit is recorded (a status set by hand or an old event): the
+			// gated-tree check (checkGatedTree) still refuses a published tree lacking it.
+			continue
+		}
+		in, err := gitx.IsAncestor(ctx, root, commit, pb.PublishedSHA)
+		if err != nil {
+			return fmt.Errorf("check that %s (%s) holds %s, which landed in %s: %w", pb.PublishedRef, short(pb.PublishedSHA), d, short(commit), err)
+		}
+		if !in {
+			missing = append(missing, fmt.Sprintf("%s (landed in %s)", d, short(commit)))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return &RefusedError{Rule: ruleParent, Parent: parent, RestackParent: true, Msg: fmt.Sprintf(
+		"task %s depends on %s, but its parent %s is published on %s at %s, which does not contain it, so the published commit would lack it; the parent %s must be restacked onto %s first (`mill sync` or `mill keep` restack it), then %s publishes",
+		id, strings.Join(missing, ", "), parent, pb.PublishedRef, short(pb.PublishedSHA), parent, cfg.BaseBranch, id)}
+}
+
+// landedCommit is the commit recorded by the latest task-landed event of task id (for an
+// ancestor landing, the base-branch commit); "" when no event records one.
+func landedCommit(ctx context.Context, s *store.Store, id string) (string, error) {
+	evs, err := s.TaskEvents(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read the events of %s to find the commit it landed in: %w", id, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != "task-landed" {
+			continue
+		}
+		var d struct {
+			Commit string `json:"commit"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return "", fmt.Errorf("corrupt task-landed event %d of %s: %w", evs[i].Seq, id, err)
+		}
+		return d.Commit, nil
+	}
+	return "", nil
 }
 
 // GateAtHead re-runs the task's gate (check_cmd and its checks) at the branch head in its

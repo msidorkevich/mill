@@ -208,13 +208,15 @@ func TestApproveFanInTaskNeedsOtherDependenciesLanded(t *testing.T) {
 		t.Fatal("refused approve pushed a branch")
 	}
 
+	// a is marked landed but its change never reached main, so review/g1/b lacks a.txt: c
+	// published on it would lack a.txt, which its gated head has. It is refused.
 	setStatus(t, root, "g1/a", store.TaskLanded)
-	if r := run(t, root, nil, "review", "approve", "g1/c"); r.code != ExitOK {
-		t.Fatalf("approve c after a landed: %+v", r)
+	r = run(t, root, nil, "review", "approve", "g1/c")
+	if r.code == ExitOK || !strings.Contains(r.stderr, "a.txt") || !strings.Contains(r.stderr, "never gated") {
+		t.Fatalf("approve c after a landed outside main: %+v, want a refusal naming a.txt", r)
 	}
-	refs := remoteRefs(t, bare)
-	if got := gitC(t, bare, "rev-list", "--parents", "-n1", refs["refs/heads/review/g1/c"]); got != refs["refs/heads/review/g1/c"]+" "+refs["refs/heads/review/g1/b"] {
-		t.Errorf("c parents = %q, want b's published commit", got)
+	if _, ok := remoteRefs(t, bare)["refs/heads/review/g1/c"]; ok {
+		t.Fatal("refused approve pushed review/g1/c")
 	}
 	assertOnlyReviewRefsMoved(t, bare, before)
 }
