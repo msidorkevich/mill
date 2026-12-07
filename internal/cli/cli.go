@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/doctor"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pgrun"
 	"github.com/msidorkevich/mill/internal/profile"
 	"github.com/msidorkevich/mill/internal/project"
@@ -58,6 +59,9 @@ type Env struct {
 	// KeepWait blocks for d or until ctx is done and reports whether the wait completed
 	// (keep --watch between passes); nil = a real timer.
 	KeepWait func(ctx context.Context, d time.Duration) bool
+	// MergeWait blocks for d or until ctx is done and reports whether the wait completed
+	// (between the merge checks `mill run` makes on a timer); nil = a real timer.
+	MergeWait func(ctx context.Context, d time.Duration) bool
 	// RunWatch lets `mill run` keep watching a goal it published until the goal lands
 	// (watch_after_run). cmd/mill sets it; tests leave it false so their runs exit after the
 	// summary, unless they test the watch.
@@ -101,6 +105,14 @@ func (env Env) keepWait(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// mergeWait waits through env.MergeWait or, when nil, a real timer.
+func (env Env) mergeWait(ctx context.Context, d time.Duration) bool {
+	if env.MergeWait != nil {
+		return env.MergeWait(ctx, d)
+	}
+	return mergewatch.Wait(ctx, d)
 }
 
 type command struct {

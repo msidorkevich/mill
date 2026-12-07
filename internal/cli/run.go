@@ -14,12 +14,14 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/syncer"
 )
 
 // lockedWriter makes whole-line writes from several goroutines safe.
@@ -74,55 +76,38 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return ExitError
 	}
 
+	// Agents, auto-publish, keeper passes and the merge timer print from several goroutines.
+	out := &lockedWriter{w: env.Stdout}
+	env.Stdout = out
+
 	release, code := acquireScheduler(ctx, env, id, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if release == nil {
 		return code
 	}
 	defer release()
 
-	if id != "" && env.RunWatch && cfg.WatchAfterRun && !*noWatch {
+	watch := env.RunWatch && cfg.WatchAfterRun && !*noWatch
+	if watch {
+		// Merges on the forge are landed from the start of the run, while tasks still run.
+		stop := startMergeTimer(ctx, env, s, cfg, paths, id)
+		defer stop()
+	}
+	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit}
+
+	if id != "" && watch {
 		watching, err := watchPublishedGoal(ctx, s, id)
 		if err != nil {
 			return fail(err)
 		}
 		if watching {
 			fmt.Fprintf(env.Stdout, "Goal %s is published; watching it until it lands.\n", id)
-			return watchUntilLanded(ctx, env, s, id, cfg.WatchInterval.Duration)
+			return watchUntilLanded(ctx, rs, id, cfg.WatchInterval.Duration)
 		}
 	}
 
-	out := &lockedWriter{w: env.Stdout}
-	p, err := newPipeline(env, "run", paths, cfg, *hostFlag, s, out)
-	if err != nil {
-		return fail(err)
-	}
-	// Agents run up to max_parallel at once; their gates take turns in max_parallel_gates slots
-	// and hold no agent slot. At most max_in_flight tasks are started and unfinished.
-	p.MaxParallelGates = cfg.MaxParallelGates
-	// The scheduler holds each task's claim while RunTask runs; the auto-publish works under
-	// the same claimer, so it takes the claim the pipeline has just finished with instead of
-	// racing the scheduler for it.
-	claimer := store.NewClaimer("run")
-	runTask := p.Run
-	if cfg.AutoPublish() {
-		ap := &runPublisher{run: p.Run, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
-			Host: p.Host, MaxParallelGates: cfg.MaxParallelGates, Who: "run", Verb: "rebased"}}
-		runTask = ap.runTask
-	}
-	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out}
-	res, err := sch.Run(ctx, scheduler.RunOptions{
-		Options: scheduler.Options{RetryBlocked: *retry, WaitOnLimit: *waitLimit,
-			// A retried task whose dependencies moved is first moved onto them, as
-			// `mill task rebase` does, resolving a conflict.
-			Reprepare: func(ctx context.Context, t store.Task) error {
-				renv := env
-				renv.Stdout = out
-				return reprepareTask(ctx, renv, s, cfg, paths, &moveResolver{Pipeline: p, Out: out, Who: "run"}, t)
-			},
-			RepoDir: paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
-		Goal:         id,
-		PollInterval: env.SchedulerPoll,
-	})
+	rs.retry = *retry
+	res, err := rs.run(ctx, id)
+	rs.retry = false
 	// An expired login stops the run with every task it reached pending: print the summary,
 	// then the one line saying how to log in and continue.
 	var authErr *scheduler.AuthError
@@ -192,10 +177,74 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stdout, "%v\n", authErr)
 		return ExitNotVerified
 	}
-	if code == ExitOK && len(res.Goals) == 1 && watchGoal != "" && env.RunWatch && cfg.WatchAfterRun && !*noWatch && ctx.Err() == nil {
-		return watchUntilLanded(ctx, env, s, watchGoal, cfg.WatchInterval.Duration)
+	if code == ExitOK && len(res.Goals) == 1 && watchGoal != "" && watch && ctx.Err() == nil {
+		return watchUntilLanded(ctx, rs, watchGoal, cfg.WatchInterval.Duration)
 	}
 	return code
+}
+
+// startMergeTimer runs merge checks (mergewatch.Loop) for goal, "" for every goal, every
+// merge_check_interval in a goroutine until stop is called; stop waits for it to end.
+func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, goal string) (stop func()) {
+	tctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout},
+			cfg.MergeCheckInterval.Duration, env.mergeWait)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// runScheduler is the scheduler setup of `mill run`: agents, gates and, with publish =
+// "auto", the auto-publish of each verified task. env.Stdout must be safe for concurrent
+// writes.
+type runScheduler struct {
+	env              Env
+	paths            project.Paths
+	cfg              config.Config
+	s                *store.Store
+	host             string
+	retry, waitLimit bool
+}
+
+// run runs goal, "" for every approved goal and queued task, as the repository's scheduler.
+func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult, error) {
+	env, paths, cfg, s, out := r.env, r.paths, r.cfg, r.s, r.env.Stdout
+	p, err := newPipeline(env, "run", paths, cfg, r.host, s, out)
+	if err != nil {
+		return scheduler.RunResult{}, err
+	}
+	// Agents run up to max_parallel at once; their gates take turns in max_parallel_gates slots
+	// and hold no agent slot. At most max_in_flight tasks are started and unfinished.
+	p.MaxParallelGates = cfg.MaxParallelGates
+	// The scheduler holds each task's claim while RunTask runs; the auto-publish works under
+	// the same claimer, so it takes the claim the pipeline has just finished with instead of
+	// racing the scheduler for it.
+	claimer := store.NewClaimer("run")
+	runTask := p.Run
+	if cfg.AutoPublish() {
+		ap := &runPublisher{run: p.Run, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
+			Host: p.Host, MaxParallelGates: cfg.MaxParallelGates, Who: "run", Verb: "rebased",
+			LandParent: syncer.LandParent(syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: out,
+				Stderr: env.Stderr, Claimer: claimer})}}
+		runTask = ap.runTask
+	}
+	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out}
+	return sch.Run(ctx, scheduler.RunOptions{
+		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
+			// A retried task whose dependencies moved is first moved onto them, as
+			// `mill task rebase` does, resolving a conflict.
+			Reprepare: func(ctx context.Context, t store.Task) error {
+				return reprepareTask(ctx, env, s, cfg, paths, &moveResolver{Pipeline: p, Out: out, Who: "run"}, t)
+			},
+			RepoDir: paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
+		Goal:         goal,
+		PollInterval: env.SchedulerPoll,
+	})
 }
 
 // watchPublishedGoal reports whether goal is done, published or queued to publish, and not
@@ -217,8 +266,10 @@ func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool,
 }
 
 // watchUntilLanded runs keeper passes for goal every interval, as `mill keep <goal> --watch`
-// does, until the goal lands or ctx is cancelled. The caller keeps holding the run lock.
-func watchUntilLanded(ctx context.Context, env Env, s *store.Store, goal string, interval time.Duration) int {
+// does, until the goal lands or ctx is cancelled. Tasks added to the goal meanwhile are run
+// with rs once their dependencies are met. The caller keeps holding the run lock.
+func watchUntilLanded(ctx context.Context, rs runScheduler, goal string, interval time.Duration) int {
+	env, s := rs.env, rs.s
 	fmt.Fprintln(env.Stdout)
 	fmt.Fprintf(env.Stdout, "Watching %s until it lands (every %s); Ctrl-C to stop.\n", goal, interval)
 	stopped := func() int {
@@ -236,6 +287,25 @@ func watchUntilLanded(ctx context.Context, env Env, s *store.Store, goal string,
 			fmt.Fprintf(env.Stderr, "mill run: watching %s stopped: a keeper pass failed; fix the cause, then run `mill keep %s --watch`\n", goal, goal)
 			return code
 		}
+		ready, err := readyPendingTasks(ctx, s, goal)
+		if err != nil {
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			fmt.Fprintf(env.Stderr, "mill run: watching %s: list its tasks: %v; run `mill run %s` to run and watch it again\n", goal, err, goal)
+			return ExitError
+		}
+		if ready {
+			fmt.Fprintf(env.Stdout, "Goal %s has new tasks; running them.\n", goal)
+			if code, again := runAddedTasks(ctx, rs, goal); !again {
+				return code
+			}
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			fmt.Fprintf(env.Stdout, "Watching %s until it lands (every %s); Ctrl-C to stop.\n", goal, interval)
+			continue
+		}
 		g, err := s.GetGoal(ctx, goal)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -252,6 +322,63 @@ func watchUntilLanded(ctx context.Context, env Env, s *store.Store, goal string,
 			return stopped()
 		}
 	}
+}
+
+// runAddedTasks runs the tasks added to goal while it was watched. It reports whether
+// watching goes on; when not, code is the exit code of the run.
+func runAddedTasks(ctx context.Context, rs runScheduler, goal string) (code int, again bool) {
+	env := rs.env
+	res, err := rs.run(ctx, goal)
+	var authErr *scheduler.AuthError
+	if errors.As(err, &authErr) {
+		fmt.Fprintf(env.Stdout, "%v\n", authErr)
+		return ExitNotVerified, false
+	}
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: running the new tasks of %s failed: %v; fix the cause, then run `mill run %s`\n", goal, err, goal)
+		return ExitError, false
+	}
+	for _, g := range res.Goals {
+		if g.GoalID != goal || g.Status == store.GoalDone || ctx.Err() != nil {
+			continue
+		}
+		fmt.Fprintf(env.Stdout, "Blocked: %s\n", g.Reason)
+		fmt.Fprintf(env.Stdout, "Next: inspect with `mill task show <id>`, fix the cause, then run `mill run %s --retry-blocked`.\n", goal)
+		return ExitNotVerified, false
+	}
+	return ExitOK, true
+}
+
+// readyPendingTasks reports whether goal has a pending task whose dependencies are all done:
+// one the scheduler would start.
+func readyPendingTasks(ctx context.Context, s *store.Store, goal string) (bool, error) {
+	tasks, err := s.GoalTasks(ctx, goal)
+	if err != nil {
+		return false, err
+	}
+	status := map[string]string{}
+	for _, t := range tasks {
+		status[t.ID] = t.Status
+	}
+	for _, t := range tasks {
+		if t.Status != store.TaskPending {
+			continue
+		}
+		deps, err := s.TaskDeps(ctx, t.ID)
+		if err != nil {
+			return false, err
+		}
+		ready := true
+		for _, d := range deps {
+			if !store.Done(status[d]) {
+				ready = false
+			}
+		}
+		if ready {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // runPublisher runs a task with the pipeline and, when it ends verified, drains the approval
