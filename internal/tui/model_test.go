@@ -118,6 +118,7 @@ func lastStart(t *testing.T, f *FakeRunner) []string {
 func TestGoalsViewListsGoalsAndSelectedGoalGraph(t *testing.T) {
 	t.Parallel()
 	m, _ := newModel(t, seed(t))
+	m.Update(tea.WindowSizeMsg{Width: 300, Height: 50}) // wide enough for whole goal titles
 	v := screen(m)
 	for _, want := range []string{"g1", "Build the widget", "approved", "g2", "Polish the docs", "draft"} {
 		if !strings.Contains(v, want) {

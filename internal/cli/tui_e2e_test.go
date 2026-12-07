@@ -309,9 +309,10 @@ func planAndApproveViaTUI(t *testing.T, d *tuiDriver) {
 	d.waitFor("goal g1 in the Goals view", func(s string) bool { return strings.Contains(s, "> g1") })
 	d.keys("A")
 	d.waitSuccess("plan approve g1")
-	// The goal row names its repository (the base name of the repository root).
+	// The goal row names its repository (the base name of the repository root) and shows the
+	// grey pending mark and status, coloured as in the Tasks pane.
 	d.waitFor("the approved goal's tasks", func(s string) bool {
-		return strings.Contains(s, "> g1    "+filepath.Base(d.root)+" approved")
+		return strings.Contains(s, "> g1    "+filepath.Base(d.root)+" \x1b[90m○ approved\x1b[0m")
 	})
 }
 

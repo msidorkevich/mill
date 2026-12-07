@@ -184,6 +184,7 @@ func New(opts Options) *Model {
 	}
 	m.acts = newTaskActions(cmds, m.taskDir, opts.Getenv, opts.Edit, opts.TempDir)
 	m.goals = newGoalsView(cmds, m.goalDir)
+	m.goals.color = m.tasks.color
 	m.review = newReviewView(m.acts)
 	m.detail = newDetailView(m.acts, opts.Store, func(task string) (project.Paths, error) {
 		root := m.taskRoot(task)

@@ -165,17 +165,17 @@ func TestProgressBarSpendAndNeedsMark(t *testing.T) {
 	opts.Needs = func(context.Context) ([]needs.Item, error) {
 		return []needs.Item{{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/b", Title: "Needs title zz", What: "approve for publishing", Key: "a"}}, nil
 	}
-	m := dashModel(t, opts, 240)
+	m := dashModel(t, opts, 300) // wide enough for whole goal titles
 	lines := dashLines(m)
-	g1 := dashLineWith(lines, "g1    approved")
+	g1 := dashLineWith(lines, "g1    ○ approved")
 	if g1 < 0 {
 		t.Fatalf("no g1 row:\n%s", screen(m))
 	}
-	if want := "[████░░░░] 1/2 $1.50 ! Build the widget"; !strings.Contains(lines[g1], want) {
+	if want := "[████░░░░] 1/2    $1.50 ! Build the widget"; !strings.Contains(lines[g1], want) {
 		t.Errorf("g1 row = %q, want it to contain %q", lines[g1], want)
 	}
-	g2 := dashLineWith(lines, "g2    draft")
-	if g2 < 0 || !strings.Contains(lines[g2], "[░░░░░░░░] 0/0 $0.00   Polish the docs") {
+	g2 := dashLineWith(lines, "g2    ○ draft")
+	if g2 < 0 || !strings.Contains(lines[g2], "[░░░░░░░░] 0/0    $0.00   Polish the docs") {
 		t.Errorf("g2 row lacks an empty bar and no needs mark:\n%s", screen(m))
 	}
 	if g2 > g1 {
