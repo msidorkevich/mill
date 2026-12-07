@@ -366,6 +366,10 @@ type runState struct {
 	// rebase are tasks requeued for a reopened dependency: before they start again they are
 	// re-prepared onto the dependency's new head.
 	rebase map[string]bool
+	// depHeads are, for each task started in this run, its dependencies' branch heads (from
+	// the store) when it started; finish requeues a task that ends blocked or failed after one
+	// of them was reopened or moved.
+	depHeads map[string][]depHead
 	// stackedOn names, for a rebase task whose run stacked it on a sibling, that sibling.
 	stackedOn map[string]string
 	// deferred are tasks --retry-blocked put back to pending while a dependency of theirs was
@@ -391,6 +395,11 @@ type runState struct {
 	singles []string        // single tasks started, in start order
 	busy    map[string]bool // busy tasks already logged
 	slots   *agentSlots
+}
+
+// depHead is a dependency's branch head as the store recorded it ("" when it had no branch).
+type depHead struct {
+	id, sha string
 }
 
 func (st *runState) take(goalID string) {
@@ -425,7 +434,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
-		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, stackedOn: map[string]string{}, deferred: map[string]string{},
+		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel)}
 	if st.claimer.Owner == "" {
@@ -716,22 +725,26 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 			st.limit.resetsAt = f.out.ResetsAt
 		}
 	}
+	heads := st.depHeads[f.id]
+	delete(st.depHeads, f.id)
 	if dep, ok := st.requeue[f.id]; ok {
 		// Cancelled because a dependency was reopened: the run's end (an 'interrupted' block)
 		// does not count; the task waits for the dependency and restarts on its new head.
 		delete(st.requeue, f.id)
-		reason := "requeued: dependency " + dep + " was reopened"
-		if serr := s.Store.SetTaskStatus(bg, f.id, store.TaskPending, "", reason); serr != nil {
-			return errors.Join(err, serr)
-		}
-		if _, eerr := s.Store.AppendEvent(bg, EventTaskRequeued, goalID, f.id, map[string]string{"dependency": dep}); eerr != nil {
-			return errors.Join(err, eerr)
-		}
-		st.rebase[f.id] = true
-		s.logf("%s: %s: %s", f.id, store.TaskPending, reason)
-		return err
+		return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, dep))
 	}
 	t, terr := s.Store.GetTask(bg, f.id)
+	if terr == nil && (t.Status == store.TaskBlocked || t.Status == store.TaskFailed) && !f.out.RateLimited && !f.out.AuthExpired {
+		// It may have ended on a dependency's old head (e.g. 'fails on the starting point too')
+		// after that dependency was reopened: it restarts on the new head instead.
+		dep, derr := s.movedDep(bg, heads)
+		if derr != nil {
+			return errors.Join(err, derr)
+		}
+		if dep != "" {
+			return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, dep))
+		}
+	}
 	// A run that reported a status left pending; if the task is pending now it was reopened
 	// (e.g. by `mill review changes`) and may run again. A run that reported none and left
 	// the task pending is stuck.
@@ -782,6 +795,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		goalStatus[g.ID] = g.Status
 	}
 	if err := s.interruptReopened(bg, st, sch, status); err != nil {
+		return false, err
+	}
+	if err := s.resetReopenedVerified(bg, st, sch, status); err != nil {
 		return false, err
 	}
 	for _, t := range sch.Tasks {
@@ -902,6 +918,11 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			}
 			continue
 		}
+		heads, err := s.depHeadsOf(bg, sch.Deps[t.ID])
+		if err != nil {
+			st.slots.untake()
+			return waiting, errors.Join(err, s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}))
+		}
 		if t.GoalID != "" {
 			st.take(t.GoalID)
 			if !st.marked[t.GoalID] {
@@ -917,6 +938,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			st.singles = append(st.singles, t.ID)
 		}
 		st.running[t.ID] = t
+		st.depHeads[t.ID] = heads
 		delete(st.rebase, t.ID)
 		delete(st.stackedOn, t.ID)
 		tctx, cancel := context.WithCancel(ctx)
@@ -974,6 +996,134 @@ func (s *Scheduler) interruptReopened(bg context.Context, st *runState, sch stor
 		}
 	}
 	return nil
+}
+
+// requeueReopened puts task id back to pending because its dependency dep was reopened,
+// records the task-requeued event and marks it to be re-prepared onto dep's new head before
+// it starts again.
+func (s *Scheduler) requeueReopened(bg context.Context, st *runState, goalID, id, dep string) error {
+	reason := "requeued: dependency " + dep + " was reopened"
+	if err := s.Store.SetTaskStatus(bg, id, store.TaskPending, "", reason); err != nil {
+		return err
+	}
+	if _, err := s.Store.AppendEvent(bg, EventTaskRequeued, goalID, id, map[string]string{"dependency": dep}); err != nil {
+		return err
+	}
+	st.rebase[id] = true
+	s.logf("%s: %s: %s", id, store.TaskPending, reason)
+	return nil
+}
+
+// depHeadsOf reads, from the store, the branch head of each of deps.
+func (s *Scheduler) depHeadsOf(bg context.Context, deps []string) ([]depHead, error) {
+	var out []depHead
+	for _, d := range deps {
+		br, err := s.Store.GetBranch(bg, d)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("dependency %s: read its branch: %w", d, err)
+		}
+		out = append(out, depHead{id: d, sha: br.HeadSHA})
+	}
+	return out, nil
+}
+
+// movedDep returns the first dependency in heads that is no longer verified, published or
+// landed, or whose branch head in the store differs from the recorded one; "" when none.
+// A landed dependency is not compared: its branch may have been cleaned up.
+func (s *Scheduler) movedDep(bg context.Context, heads []depHead) (string, error) {
+	for _, h := range heads {
+		dt, err := s.Store.GetTask(bg, h.id)
+		if err != nil {
+			return "", err
+		}
+		if !store.Done(dt.Status) {
+			return h.id, nil
+		}
+		if dt.Status == store.TaskLanded {
+			continue
+		}
+		br, err := s.Store.GetBranch(bg, h.id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("dependency %s: read its branch: %w", h.id, err)
+		}
+		if br.HeadSHA != h.sha {
+			return h.id, nil
+		}
+	}
+	return "", nil
+}
+
+// resetReopenedVerified puts back to pending each verified task selected in this run one of
+// whose dependencies is no longer verified, published or landed in status while the task's
+// branch does not contain that dependency's current branch head, and marks it to be
+// re-prepared before it starts again. Published and landed tasks are left alone.
+func (s *Scheduler) resetReopenedVerified(bg context.Context, st *runState, sch store.Schedule, status map[string]string) error {
+	for _, t := range sch.Tasks {
+		if !st.selected(t) || t.Status != store.TaskVerified {
+			continue
+		}
+		if _, ok := st.running[t.ID]; ok {
+			continue
+		}
+		for _, d := range sch.Deps[t.ID] {
+			ds, ok := status[d]
+			if !ok {
+				dt, err := s.Store.GetTask(bg, d)
+				if err != nil {
+					return err
+				}
+				ds = dt.Status
+				status[d] = ds
+			}
+			if store.Done(ds) {
+				continue
+			}
+			has, err := s.hasDepHead(bg, st.o.Options, t.ID, d)
+			if err != nil {
+				return err
+			}
+			if has {
+				continue
+			}
+			s.logf("%s: dependency %s was reopened and its new head is not in %s's branch", t.ID, d, t.ID)
+			if err := s.requeueReopened(bg, st, t.GoalID, t.ID, d); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	return nil
+}
+
+// hasDepHead reports whether task id's branch contains dependency dep's current branch head.
+// Without a branch for either there is nothing to compare, and it reports true.
+func (s *Scheduler) hasDepHead(bg context.Context, o Options, id, dep string) (bool, error) {
+	br, err := s.Store.GetBranch(bg, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	db, err := s.Store.GetBranch(bg, dep)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	head, err := gitx.RevParse(bg, o.RepoDir, br.Name)
+	if err != nil {
+		return false, fmt.Errorf("task %s: branch %q: %w; restore the branch or drop the task", id, br.Name, err)
+	}
+	tip, err := gitx.RevParse(bg, o.RepoDir, db.Name)
+	if err != nil {
+		return false, fmt.Errorf("dependency %s: branch %q: %w; restore the branch or drop the task", dep, db.Name, err)
+	}
+	return gitx.IsAncestor(bg, o.RepoDir, tip, head)
 }
 
 // reprepare re-prepares task id, just put back to pending by --retry-blocked, when its
