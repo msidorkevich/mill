@@ -1932,7 +1932,8 @@ is landed and its hook is not retried. `mill hook run <task>` runs the hook at o
 runs once with `MILL_HOOK_CHECK=1` and no stdin, and must exit 0. A hook script should use that
 variable to check its prerequisites and exit: the example scripts check that `curl`, `jq` and the
 token are present, and that the forge API answers for this repository. Doctor reports `skip` for a
-hook that is not configured.
+hook that is not configured. A hook check that finds a warning, such as the status-permission probe
+in the GitHub and Bitbucket setup below, reports `warn`.
 
 **GitHub.** The example `hooks/github/pr.sh` opens or updates a draft pull request for each review
 branch. It needs `curl` and `jq`. To set it up:
@@ -1963,7 +1964,13 @@ pull requests are not changed.
 GitHub to create a pull request from a branch that does not exist. GitHub answers 422 only when
 the token may create pull requests, so nothing is created. Any other answer fails the check: 403
 or 404 names the missing permission (Pull requests: Read and write), and other answers fail with
-the HTTP status. The `status` event is checked for commit status read access too.
+the HTTP status. The `status` event is checked for commit status read access too. `mill doctor` also
+probes the token's status permission, without creating a status, and shows `warn` when the probe
+is refused.
+
+The `mill/merge-order` status needs **Commit statuses: Read and write**. When GitHub refuses it,
+the hook prints a warning that names that permission, the PR is still recorded, and the hook exits
+0.
 
 For GitHub Enterprise, set `MILL_GITHUB_API` (for example `https://ghe.example.com/api/v3`) in
 your shell and add it to `hook_env`: `hook_env = ["GITHUB_TOKEN", "MILL_GITHUB_API"]`. The
@@ -1999,6 +2006,13 @@ New pull requests are opened as drafts. To open them ready for review instead, s
 asks Bitbucket to create an empty pull request, which Bitbucket rejects with 400 (missing fields) only when
 the token may create pull requests, so nothing is created. 401 or 403 fails the check and names
 the permission to add.
+
+`mill doctor` also probes the token's status permission, without creating a build status, and shows
+`warn` when the probe is refused.
+
+When Bitbucket refuses the `mill/merge-order` build status, the hook prints a warning that names
+**Repositories: Write**. When it refuses a PR task (the `Merge #1 (g1/a) first` items), the warning
+names **Pull requests: Write** instead. In both cases the PR is still recorded and the hook exits 0.
 
 To point at another API base, set `MILL_BITBUCKET_API` in your shell and add it to `hook_env`
 as for GitHub. The default is `https://api.bitbucket.org/2.0`.
@@ -2650,13 +2664,13 @@ mill run <goal> --host tmux
 ```
 
 `--host auto|exec|herdr|tmux` is accepted by `mill task run` and `mill run`. With the herdr host
-each worker runs in its own new herdr tab in your workspace (`HERDR_WORKSPACE_ID`), labelled
-`mill <task> <role>` (for example `mill g12/docs a1 implementer`), so you can watch agents work.
-Each gate command gets a tab too. It is labelled `mill <task> a<n> gate <i>` for a task gate,
-`mill <task> <phase> gate <i>` for a gate re-run by publishing or restacking, and
-`mill combined check <i>` for the `mill keep` combined check, where `<i>` counts the gate's
-commands from 1. The tab is never focused, so your focus stays where it is, and it closes when the
-worker ends.
+each worker runs in its own new herdr tab in your workspace (`host.workspace`, or
+`HERDR_WORKSPACE_ID` when that is unset), labelled `mill <task> <role>` (for example
+`mill g12/docs a1 implementer`), so you can watch agents work. Each gate command gets a tab too. It
+is labelled `mill <task> a<n> gate <i>` for a task gate, `mill <task> <phase> gate <i>` for a gate
+re-run by publishing or restacking, and `mill combined check <i>` for the `mill keep` combined
+check, where `<i>` counts the gate's commands from 1. The tab is never focused, so your focus stays
+where it is, and it closes when the worker ends.
 When mill is killed, its workers' tabs are left open. The next `mill run` or `mill task run` (the
 one that runs crash recovery) closes the recorded tab of each killed worker and prints
 `closed herdr tab <tab> of <task> attempt <n> <role>` for each tab it closed. A tab that is
@@ -2668,6 +2682,25 @@ was closed or killed and the attempt is lost, and a retry continues. mill still 
 from files, never from the pane. `mill doctor` reports a `host` line with the choice
 (`auto → exec`, `auto → herdr`, `exec`, `herdr`) or the error when `host.kind = herdr` cannot
 be satisfied.
+
+**`host.workspace`.** `host.workspace` names the herdr workspace, by label or by id, where every
+agent and gate tab opens, whoever starts mill. Set it when mill is started from outside that
+workspace, or from another one, and the tabs still land where you watch:
+
+```toml
+[host]
+workspace = "mill"
+```
+
+When it is unset, tabs open in the workspace of the process that starts mill (`HERDR_WORKSPACE_ID`),
+or in herdr's default workspace when that is not set either. A value is matched against the labels
+in `herdr workspace list` first, then against the workspace ids. When no workspace matches, mill
+warns and opens the tabs in the fallback workspace instead. mill does not create a workspace; the
+warning names the value that matched nothing, so set `host.workspace` to a workspace listed by
+`herdr workspace list`.
+`mill doctor`'s `host` line shows the workspace id that tabs use and where it came from, for
+example `workspace w8, from host.workspace "mill"` or `workspace w8, from HERDR_WORKSPACE_ID`. When
+the name matches nothing, the line is a `warn` that names the fallback.
 
 **The tmux host.** With `--host tmux` (or `host.kind = "tmux"`, or `auto` outside herdr inside
 tmux) each worker runs in its own new detached tmux window, and each gate command gets one too.
