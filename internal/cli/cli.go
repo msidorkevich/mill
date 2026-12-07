@@ -66,6 +66,9 @@ type Env struct {
 	// (watch_after_run). cmd/mill sets it; tests leave it false so their runs exit after the
 	// summary, unless they test the watch.
 	RunWatch bool
+	// Now is the clock ages are measured with (the last merge check in `mill needs`); nil =
+	// time.Now.
+	Now func() time.Time
 }
 
 // getenv returns the value of the environment variable key through env.Getenv.
@@ -82,6 +85,14 @@ func (env Env) lookPath(file string) (string, error) {
 		return exec.LookPath(file)
 	}
 	return env.LookPath(file)
+}
+
+// now returns the time through env.Now.
+func (env Env) now() time.Time {
+	if env.Now == nil {
+		return time.Now()
+	}
+	return env.Now()
 }
 
 // taskRunPoll is env.TaskRunPoll or its default.

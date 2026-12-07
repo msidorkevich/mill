@@ -10,6 +10,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -66,8 +67,11 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 // tuiNeeds lists the Needs-you items of every repository in s (an unscoped store), each with
 // its own config and run lock. A repository whose root is gone is left out: the Goals pane
 // still lists its goals and an action on them says the root is gone. A repository whose config
-// cannot be read fails the listing, naming it.
+// cannot be read fails the listing, naming it. The notes PRs of a repository are refreshed
+// through its status hook first when the stored list is older than its merge_check_interval
+// (or was never stored); a refresh that fails fails the listing, naming the repository.
 func tuiNeeds(s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
+	env := Env{}
 	return func(ctx context.Context) ([]needs.Item, error) {
 		return needs.ComputeAll(ctx, s, func(r store.Repo) (needs.Options, error) {
 			if _, err := os.Stat(r.Root); errors.Is(err, os.ErrNotExist) {
@@ -78,13 +82,29 @@ func tuiNeeds(s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
 			if err != nil {
 				return needs.Options{}, fmt.Errorf("repository %s: read %s: %w; run `mill init` there or fix the config", r.Root, paths.Config, err)
 			}
-			opts, err := needsOptions(s, paths, cfg)
+			if err := tuiRefreshNotes(ctx, env, s, paths, cfg); err != nil {
+				return needs.Options{}, fmt.Errorf("repository %s: %w; fix the status hook in %s (or its needs_branches) and the listing retries on the next refresh", r.Root, err, paths.Config)
+			}
+			opts, err := needsOptions(ctx, env, s, paths, cfg)
 			if err != nil {
 				return opts, fmt.Errorf("repository %s: %w", r.Root, err)
 			}
 			return opts, nil
 		})
 	}
+}
+
+// tuiRefreshNotes refreshes the notes PRs of the repository at paths when the stored list is
+// older than cfg.MergeCheckInterval or was never stored.
+func tuiRefreshNotes(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) error {
+	_, at, ok, err := s.NotesPRs(ctx, paths.Root)
+	if err != nil {
+		return err
+	}
+	if ok && env.now().Sub(at) < cfg.MergeCheckInterval.Duration {
+		return nil
+	}
+	return mergewatch.RefreshNotes(ctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Now: env.now})
 }
 
 // tuiHostOptions returns the tui.Options that depend on the environment and the host config.

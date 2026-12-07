@@ -449,7 +449,7 @@ mill review reject g1/a -m "why"     # block the task; its non-landed descendant
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
 mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
 mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
-mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked or failed tasks, merges); read-only (--all: every repository in the shared store; --json: mill/needs@1)
+mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked, failed or stuck tasks, merges to make on the forge, stale merge checks, notes PRs); read-only (--all: every repository in the shared store; --json: mill/needs@1)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
@@ -1627,6 +1627,13 @@ prints `Landed: <goal>` and exits 0, so a merge on the forge is noticed, and the
 are published, without another command. Ctrl-C stops it and prints how to watch the goal again.
 `--no-watch` exits after the summary instead.
 
+**Tasks added while watching.** A task added to the watched goal (for example with
+`mill goal add-task`) is started: after each keeper pass, when a pending task's dependencies are
+all done, the run prints `Goal <goal> has new tasks; running them.`, runs and publishes them as a
+run does, prints the `Watching ... until it lands` line again and goes back to watching. A goal
+that ends blocked this way, or an expired login, stops the watch with the usual `Blocked:` and
+`Next:` lines and a non-zero exit.
+
 **Running a published goal.** `mill run <goal>` on a goal that is already published (every task
 is published, landed, queued or dropped, and at least one is published, landed or queued) does not run anything:
 it prints `Goal <goal> is published; watching it until it lands.` and watches the goal as above.
@@ -1637,6 +1644,22 @@ command prints `Nothing to run: no approved goal or queued task is ready.` and e
 ```toml
 watch_after_run = true    # default true: keep watching after mill run publishes the goal
 watch_interval  = "1m"    # default 1m, at least 10s: the time between keeper passes
+```
+
+<a id="merge-detection-on-its-own-timer"></a>
+**Merge detection on its own timer.** A watching `mill run` (unless `--no-watch` or
+`watch_after_run = false`) checks for merges on its own timer from the moment it starts, not only
+once the goal is published: every `merge_check_interval` it fetches the remote once and lands each
+published task of the run's goal (every goal for a run without one) whose review reached the base
+branch, printing `<task>: merged on the forge; landed`. A PR you merge while other tasks are still
+running or in their gates is landed at once, and its children are published, without
+`mill sync`. A check that fails prints `merge check failed: <reason>; checking again in 1m` and
+does not stop the run. Each check also refreshes the [notes PRs](#needs-you-mill-needs) listed in
+Needs you, and records its time, which Needs you uses to flag merges not checked for more than
+5 minutes. Each `mill keep` pass checks for merges the same way before it retries publish hooks.
+
+```toml
+merge_check_interval = "1m"   # default 1m, at least 10s: the time between merge checks; unrelated to merge_check_cmd
 ```
 
 Watching stops early, with a non-zero exit, when a keeper pass fails (`mill run: watching <goal>
@@ -1896,6 +1919,14 @@ hook again once, for each published task whose latest publish hook failed, and p
 `mill hook run` advice. A retry that fails again does not fail the pass. A task that this pass
 published or re-published is not retried, because its hook has just run.
 
+**Retry backoff.** A hook that keeps failing the same way is retried less often: after the 2nd
+failure in a row with the same reason the next retry waits 1m, after the 3rd 5m, and after the 4th
+and each later one 15m, counted from the last failure. A retry that is not due yet does not run;
+the pass prints `<task>: publish hook failed N times with the same error; next retry after
+HH:MM:SS`. A success or a failure with a different reason starts the count again. Hook retries
+never block landing: each pass checks for merges first, so a task whose PR was merged on the forge
+is landed and its hook is not retried. `mill hook run <task>` runs the hook at once regardless.
+
 **Checking hooks.** `mill doctor` checks `on_publish`, `on_update` and `status`. Each program must be on
 `PATH` or an executable file (a relative path counts from the repository root). Then the command
 runs once with `MILL_HOOK_CHECK=1` and no stdin, and must exit 0. A hook script should use that
@@ -1999,6 +2030,26 @@ waited), and the hook retargets the child's PR. Merge the next PR only after tha
 parent's review branch. Merge it only once its PR targets the base branch. Mill retargets the
 child on the next `mill sync` or `mill keep`, so wait for that retarget before you merge the child.
 
+<a id="the-forge-parent-check-on-publish"></a>
+**The forge parent check on publish.** With a status hook that answers
+[`pr-state`](#forge-queries-pr-state-and-pr-list), a publish by `mill run` (auto-publish) or by a
+`mill keep` pass (including the watch after `mill run`) of a task stacked on `review/<parent>`
+first asks the forge for the state of the parent's PR:
+
+- Merged: mill lands the parent the way `mill sync` does (it fetches the remote and lands the
+  parent under its claim) and publishes the child into the base branch instead, reporting
+  `retargeted to <base>: review/<parent> was merged`. A parent another live process claims is not
+  landed, and the child is not published into it. When the forge says merged but the fetched base
+  branch does not contain the parent, the publish fails and names `mill sync`.
+- Open: the child is published into `review/<parent>` as before.
+- When the publish into `review/<parent>` ran a hook that failed, and the forge reports the parent
+  merged or closed, or its branch is gone from the remote, mill lands the parent and publishes the
+  child again into the base branch in the same call, so the child's latest hook run is the one
+  on the base branch.
+
+A `pr-state` query that fails stops the publish: nothing is pushed; publish again once the hook
+answers. Without a status hook the publish works as before.
+
 **A child merged into a landed parent's review branch is blocked.** If you merged a child into
 `review/<parent>` after the parent had already landed, its changes are not in the base branch.
 Mill does not re-publish such a child. It blocks the child with the reason:
@@ -2080,6 +2131,39 @@ older head, its state is not final (`pending` or `none`), or the last query is a
 the interval has passed. Due tasks are queried one at a time, in publish order (the order in
 which they were first published), so the CI lines and `CI:` entries from one query round follow
 that order. `mill hook run <task> --event status` runs the hook once, on demand.
+
+<a id="forge-queries-pr-state-and-pr-list"></a>
+**Forge queries: `pr-state` and `pr-list`.** The status hook also answers two questions about pull
+requests, with the event in `MILL_HOOK_EVENT` and a `mill/forge-query@1` document on stdin:
+`schema`, `event`, `remote`, `remote_url`, `base_branch`, and `branch` (pr-state) or
+`branch_pattern` (pr-list). As for `status`, mill reads the last JSON object that starts a line on
+stdout; a non-zero exit or a wrong document is a failed query.
+
+- `pr-state` asks for the newest PR, in any state, from `branch`. The hook prints one
+  `mill/pr-state@1` object, `state` being `open`, `merged`, `closed` or `none` (no PR, number 0):
+
+  ```json
+  {"schema": "mill/pr-state@1", "number": 514, "state": "merged", "target": "main", "url": "https://github.com/acme/app/pull/514"}
+  ```
+
+  Mill asks it before publishing a stacked task (see
+  [the forge parent check](#the-forge-parent-check-on-publish)).
+- `pr-list` asks for the open PRs whose source branch matches `branch_pattern`, a glob such as
+  `progress/*`. The hook prints one `mill/pr-list@1` object:
+
+  ```json
+  {"schema": "mill/pr-list@1", "prs": [{"number": 520, "branch": "progress/g66", "target": "main", "url": "https://github.com/acme/app/pull/520", "title": "Progress notes"}]}
+  ```
+
+  Mill asks it for each `needs_branches` pattern to list the notes PRs in
+  [Needs you](#needs-you-mill-needs).
+
+The example hooks `hooks/github/pr.sh` and `hooks/bitbucket/pr.sh` answer both. On GitHub a PR is
+`merged` when `merged_at` is set, `closed` when it was closed unmerged, else `open`; on Bitbucket
+`MERGED` is `merged`, `DECLINED` and `SUPERSEDED` are `closed`, and `OPEN` is `open`. Their
+`pr-list` prints only open PRs whose source branch matches the pattern (`progress/*` matches
+`progress/g66`, not `review/g1/a`). An API error makes either exit non-zero with a
+`github hook: ...` or `bitbucket hook: ...` message on stderr.
 
 **The CI line.** When a query changes a task's CI state or published head, `mill sync` and
 `mill keep` print one line for the change as it happens:
@@ -2368,7 +2452,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | --- | --- |
 | `A` or `enter` | approve the selected draft plan (Goals); `A` also approves the plan of the goal shown in Tasks or the selected "approve the plan" item in Needs you |
 | `n` | plan a new goal, from a typed description (Goals) |
-| `R` | run the selected goal (Goals, or a "run the goal" or stuck item in Needs you) in the background: `mill run <goal>` runs in its own session with its output in `.mill/runs/<goal>-run.log`, and quitting or restarting the TUI never interrupts it |
+| `R` | run the selected goal (Goals, or a "run the goal" or stuck item in Needs you) in the background: `mill run <goal>` runs detached, in its own session, with its output appended to `.mill/runs/<goal>-run.log` (`tail -f` it, or watch the Tasks pane), and quitting or restarting the TUI never interrupts it |
 | `k` | keep the goal mergeable (`mill keep --watch`); press again to stop (Goals) |
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
@@ -2409,16 +2493,50 @@ short imperative for what to do, the reason in brackets when there is one, and t
 does it:
 
 ```
-g3     g3/parse #514 — review and merge  ->  mill sync
+g3     g3 — merges last checked 12 minutes ago  ->  mill run g3
+g3     g3/parse #514 — review and merge  ->  merge #514 on GitHub
        https://github.com/acme/app/pull/514
-g3     g3/lex #515 — waits for #514 (g3/parse)  ->  mill sync
+g3     g3/lex #515 — waits for #514 (g3/parse)  ->  merge #514 on GitHub first
        https://github.com/acme/app/pull/515
-g4     g4 — run the goal  ->  mill run g4
+g4     g4/cli no PR yet — stuck: no run is working on it  ->  mill run g4
+g4     g4 — 2 tasks wait for a run  ->  mill run g4
+       notes PR #520 — merge when ready  ->  merge #520 on GitHub
+       https://github.com/acme/app/pull/520
 ```
 
 With `publish = "auto"` (the default) there is no approve item: a verified task is published at
-once or queued. The example shows merge items (the PR to review and merge, in stack order) and a
-goal with pending work and no live `mill run`, for which it says `run the goal`. With
+once or queued. The example shows merge items (the PR to review and merge, in stack order), a goal
+whose merges were not checked recently, a running task that no live run works on (`stuck`), a goal
+with pending work and no live `mill run`, and an open notes PR.
+
+**Where merges happen.** A merge item's command names the forge it merges on, from the host of the
+remote's URL (`remote`): `github.com` is GitHub, `bitbucket.org` or any host containing
+`bitbucket` is Bitbucket, and any other host (or a remote that is not set) says `on the forge`.
+No `mill needs` item points at `mill sync`: `mill run` lands what you merged on its own (see
+[merge detection](#merge-detection-on-its-own-timer)).
+
+**Stuck tasks.** A task that is `running` while no live process claims it (the run that worked on
+it died or was stopped) is listed as `stuck: no run is working on it`, with `mill run <goal>`,
+which recovers the interrupted task.
+
+**Stale merge checks.** Mill records when it last checked the forge for merges in the repository
+(each check of `mill run`'s merge timer and of each `mill keep` pass). A goal with open PRs whose
+merges were checked more than 5 minutes ago, or never, is listed as
+`merges last checked N minutes ago` (or `merges never checked`), with `mill run <goal>`, which
+checks again at once and then on its timer.
+
+**Notes PRs.** Open PRs from branches that match `needs_branches` (default `["progress/*"]`, glob
+patterns such as `progress/*`) that belong to no task, such as progress notes, are listed after
+the goal items as `notes PR #N — merge when ready`, with the PR link under them. Mill reads them
+with the status hook's [`pr-list` query](#forge-queries-pr-state-and-pr-list): on each merge check
+of `mill run`, and in the dashboard when the stored list is older than `merge_check_interval`.
+`mill needs` itself shows the stored list and asks the forge nothing. Without a status hook, or
+with `needs_branches = []`, no notes PRs are listed.
+
+```toml
+needs_branches = ["progress/*"]   # the default; glob patterns (path.Match) of notes PR branches; [] lists none
+```
+ With
 `publish = "manual"` a verified task that is not approved yet also lists
 `g3     g3/parse no PR yet — approve for publishing  ->  mill review approve g3/parse`.
 
@@ -2427,7 +2545,7 @@ PR to review and merge it. The title of the task is left out of the line; the ta
 shows it.
 
 A stacked item names the PRs it waits for. When one of them is already merged but mill has not
-landed its task, it reads `waits for #514 (merged; mill sync will land it)`. This is checked in
+landed its task, it reads `waits for #514 (merged; mill lands it)`. This is checked in
 the local repository, so a merge shows once the base branch has been fetched. `mill needs --json`
 items carry the task's PR number as `pr_number` when known.
 
@@ -2441,13 +2559,18 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `approve-plan` | a draft goal with a plan of tasks to approve | `mill plan approve <goal>` | `A` |
 | `run-goal` | an approved goal with pending work and no live `mill run` for it | `mill run <goal>` | `R` |
 | `approve-task` | a verified task that is not approved yet; only with `publish = "manual"` | `mill review approve <task>` | `a` |
+| `stuck` | a running task that no live process claims: `stuck: no run is working on it` | `mill run <goal>` | `R` |
 | `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks | `r` |
-| `merge` | an open review branch in a merge round: `review and merge`, or `review and merge after #M` (its PR link, CI status and the PRs it waits for) | `mill sync` | none |
+| `stale-merges` | a goal with open PRs whose merges were last checked more than 5 minutes ago, or never: `merges last checked N minutes ago` | `mill run <goal>` | `R` |
+| `merge` | an open review branch in a merge round: `review and merge`, or `waits for #M` (its PR link, CI status and the PRs it waits for) | `merge #N on GitHub` (or Bitbucket, or `the forge`); `merge #M on GitHub first` for a PR that waits for #M | none |
 | `hook-failed` | a published task whose latest publish hook failed and opened no PR: `PR not opened: <reason>` (the reason is from the failed hook run, see [Publish hooks](#publish-hooks)) | `mill hook run <task>` | `H` |
+| `notes-pr` | an open PR from a `needs_branches` branch: `notes PR #N — merge when ready`; listed after every goal's items, with no goal | `merge #N on GitHub` | none |
 
-Items are listed by goal, newest first; within a goal by kind (in the order of the table), then
-by merge round and task id. A merge item names `mill sync` as its command. The dashboard has no
-key for it, so the `m` shown in its brackets does nothing; run the command.
+Items are listed by goal,
+newest first; within a goal by kind (`approve-plan`, `decide`, `stuck`, `run-goal`,
+`approve-task`, `stale-merges`, then `merge` and `hook-failed`), then by merge round and task id;
+notes PRs come last. A merge or notes PR item is done on the forge: its command says where. The
+dashboard has no key for it, so the `m` shown in a merge item's brackets does nothing.
 
 **Exclusions.** These states need nothing from you and are not listed: a running task; a pending
 task that is ready or queued behind a dependency; a blocked or failed task whose reason is
@@ -2466,20 +2589,32 @@ a landed or dropped task; and a goal that is still being planned, which has no t
       "goal_id": "g3",
       "task_id": "g3/parse",
       "title": "parse the header",
-      "what": "review and merge PR #514 first",
-      "command": "mill sync",
+      "what": "review and merge",
+      "command": "merge #514 on GitHub",
       "key": "m",
       "pr_url": "https://github.com/acme/app/pull/514",
+      "pr_number": 514,
       "ci": "success",
-      "round": 1
+      "round": 1,
+      "mergeable": true
     },
     {
       "kind": "run-goal",
       "goal_id": "g4",
       "title": "add the exporter",
-      "what": "run the goal",
+      "what": "2 tasks wait for a run",
       "command": "mill run g4",
       "key": "R"
+    },
+    {
+      "kind": "notes-pr",
+      "goal_id": "",
+      "title": "Progress notes",
+      "what": "merge when ready",
+      "command": "merge #520 on GitHub",
+      "key": "",
+      "pr_url": "https://github.com/acme/app/pull/520",
+      "pr_number": 520
     }
   ]
 }
@@ -2489,9 +2624,10 @@ Each item has `kind`, `goal_id`, `what`, `command` and `key`. `what` is the shor
 the task id or title. `task_id` is omitted for goal-level items, `title` (the task's title, or the
 goal's for an `approve-plan` item) and `reason` when empty, and `pr_url`, `ci` and `round` appear only
 for merge items (`ci` is
-`unknown` when no CI status is recorded). With nothing to do, `items` is an empty array and the
-text output says `Nothing needs you.`. `mill needs` only reads the store: it takes no run lock
-and claims no task.
+`unknown` when no CI status is recorded); a `notes-pr` item has an empty `goal_id` and `key`, and
+carries `pr_url` and `pr_number`. With nothing to do, `items` is an empty array and the
+text output says `Nothing needs you.`. `mill needs` only reads the store (and the remote's URL from
+git): it takes no run lock and claims no task.
 
 ### Hosts
 

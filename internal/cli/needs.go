@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -41,7 +44,7 @@ func runNeeds(ctx context.Context, env Env, args []string) int {
 			return fail(fmt.Errorf("goal %s: %w; list the goals with `mill goal list`", *goalID, err))
 		}
 	}
-	opts, err := needsOptions(s, paths, cfg)
+	opts, err := needsOptions(ctx, env, s, paths, cfg)
 	if err != nil {
 		return fail(err)
 	}
@@ -105,7 +108,7 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 			fmt.Fprintf(env.Stderr, "mill needs: skipped repository %s: read %s: %v; run `mill init` there or fix the config\n", r.Root, paths.Config, err)
 			return needs.Options{}, needs.ErrSkipRepo
 		}
-		opts, err := needsOptions(s, paths, cfg)
+		opts, err := needsOptions(ctx, env, s, paths, cfg)
 		if err != nil {
 			return opts, fmt.Errorf("repository %s: %w", r.Root, err)
 		}
@@ -132,11 +135,12 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 }
 
 // needsOptions returns the needs.Options of the project: the base branch, the publish mode,
-// the merge detection of a sync (on what was last fetched), and
-// the goals a live `mill run` works on, from a probe of the run lock (a lock held with an empty
-// goal scope covers every goal).
-func needsOptions(s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
-	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish()}
+// the merge detection of a sync (on what was last fetched), the goals a live `mill run` works
+// on, from a probe of the run lock (a lock held with an empty goal scope covers every goal),
+// the tasks a live process claims, the last merge check with env's clock to age it, the forge
+// of the remote and the stored notes PRs.
+func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
+	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now}
 	opts.Merged = func(ctx context.Context, id string) (bool, error) {
 		method, err := syncer.Merged(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths}, id)
 		return method != "", err
@@ -148,7 +152,65 @@ func needsOptions(s *store.Store, paths project.Paths, cfg config.Config) (needs
 	if held {
 		opts.RunGoals = func(goalID string) bool { return sc.Goal == "" || sc.Goal == goalID }
 	}
+	// ClaimedTasks keeps only the claims whose process is alive.
+	claims, err := s.ClaimedTasks(ctx)
+	if err != nil {
+		return opts, fmt.Errorf("%w; check that the mill database is readable and retry", err)
+	}
+	opts.LiveClaim = func(id string) bool {
+		_, ok := claims[id]
+		return ok
+	}
+	if opts.MergeCheckedAt, opts.MergeChecked, err = s.LastMergeCheck(ctx, paths.Root); err != nil {
+		return opts, err
+	}
+	opts.Forge = remoteForge(ctx, paths.Root, cfg.Remote)
+	prs, _, _, err := s.NotesPRs(ctx, paths.Root)
+	if err != nil {
+		return opts, err
+	}
+	for _, pr := range prs {
+		opts.NotesPRs = append(opts.NotesPRs, needs.NotesPR{Number: pr.Number, Branch: pr.Branch, URL: pr.URL, Title: pr.Title})
+	}
 	return opts, nil
+}
+
+// remoteForge names the forge of remote in root by the host of its URL: "GitHub" for
+// github.com, "Bitbucket" for bitbucket.org or a host containing "bitbucket", and "" when the
+// forge is unknown. A remote that is not set or cannot be read leaves the forge unknown: it only
+// names where to merge, and the items then say "on the forge".
+func remoteForge(ctx context.Context, root, remote string) string {
+	if remote == "" {
+		return ""
+	}
+	u, err := gitx.RemoteURL(ctx, root, remote)
+	if err != nil {
+		return ""
+	}
+	return forgeOfURL(u)
+}
+
+// forgeOfURL names the forge of a remote URL (https://host/..., ssh://user@host:port/... or
+// user@host:path) by its host; "" when unknown.
+func forgeOfURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	host := ""
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		host = u.Hostname()
+	} else if i := strings.Index(raw, ":"); i > 0 && !strings.Contains(raw[:i], "/") {
+		host = raw[:i]
+		if at := strings.LastIndex(host, "@"); at >= 0 {
+			host = host[at+1:]
+		}
+	}
+	host = strings.ToLower(host)
+	switch {
+	case host == "github.com":
+		return "GitHub"
+	case host == "bitbucket.org" || strings.Contains(host, "bitbucket"):
+		return "Bitbucket"
+	}
+	return ""
 }
 
 // printNeedsAll prints the items grouped by repository: a header line with the repository root,
@@ -173,7 +235,8 @@ func printNeedsAll(w io.Writer, items []needs.Item) {
 }
 
 // printNeeds prints one line per item: the goal, then "<task> #<PR> — <what>" (needs.Item.Subject), the reason when there is one, and the command that does it. The
-// PR URL of a merge item goes on the line under it. The title is left out.
+// PR URL of a merge item goes on the line under it. The title is left out. A notes PR item has
+// no goal: "       notes PR #N — merge when ready  ->  merge #N on GitHub".
 func printNeeds(w io.Writer, items []needs.Item) {
 	if len(items) == 0 {
 		fmt.Fprintln(w, "Nothing needs you.")
