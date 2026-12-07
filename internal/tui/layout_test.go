@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // lytCol is the display column where sub first appears in line, or -1.
@@ -29,58 +30,151 @@ func lytStatusRow(lines []string) int {
 	return -1
 }
 
-// lytTitles returns the line and column where each pane title starts.
+// lytTitles returns the line and column where each pane starts: a framed pane's top border
+// (its title in " title "), or a stacked pane's title line.
 func lytTitles(t *testing.T, m *Model) (lines []string, rows, cols map[string]int) {
 	t.Helper()
 	lines = dashLines(m)
 	rows, cols = map[string]int{}, map[string]int{}
-	for name, sub := range map[string]string{"Goals": " Goals ", "Tasks": " Tasks · g2 ", "Needs you": " Needs you ", "output": "── output"} {
-		r := lytRow(lines, sub)
+	for name, sub := range map[string]string{"Goals": " Goals ", "Tasks": " Tasks · g2 ", "Needs you": " Needs you ", "output": " output "} {
+		r, c := -1, -1
+		if r = lytRow(lines, "┌"+sub); r >= 0 {
+			c = lytCol(lines[r], "┌"+sub)
+		} else if name == "output" {
+			// Stacked, the output panel has a "── output ──" title line.
+			if r = lytRow(lines, "──"+sub); r >= 0 {
+				c = lytCol(lines[r], "──"+sub)
+			}
+		} else if r = lytRow(lines, sub); r >= 0 {
+			c = lytCol(lines[r], sub)
+		}
 		if r < 0 {
 			t.Fatalf("pane title %q is missing:\n%s", name, screen(m))
 		}
-		rows[name], cols[name] = r, lytCol(lines[r], sub)
+		rows[name], cols[name] = r, c
 	}
 	return lines, rows, cols
 }
 
+// lytWideModel is the seeded dashboard at width x height.
+func lytWideModel(t *testing.T, width, height int) *Model {
+	t.Helper()
+	m := dashModel(t, dashOptions(t, seed(t)), width)
+	m.Update(tea.WindowSizeMsg{Width: width, Height: height})
+	return m
+}
+
 func TestDashboardLayoutWideTasksFullWidthBelowTopRow(t *testing.T) {
 	t.Parallel()
-	m := dashModel(t, dashOptions(t, seed(t)), 160)
-	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	m := lytWideModel(t, 160, 40)
 	lines, rows, cols := lytTitles(t, m)
-	// Line 0 is the header; the panes get 37 lines (the terminal height minus 3).
-	// The top row is 40% of that (14 lines), so Tasks starts on line 1+14.
-	wantRows := map[string]int{"Goals": 1, "output": 1, "Needs you": 1, "Tasks": 15}
-	// Goals 25% of the width at the left edge, output 30% next, Needs you the rest;
-	// Tasks spans the full width from the left edge.
-	wantCols := map[string]int{"Goals": 0, "output": 41, "Needs you": 90, "Tasks": 0}
+	// Line 0 is the header; the panes get 37 lines (the terminal height minus 3). The top row
+	// is 30% of that (11 lines), so Tasks starts on line 1+11. Needs you holds one row
+	// ("nothing needs you"), so it gets its 4-line minimum and ends just above the status line.
+	gw := m.goals.rowWidth(goalTitleMax) + 2
+	wantRows := map[string]int{"Goals": 1, "output": 1, "Tasks": 12, "Needs you": 34}
+	wantCols := map[string]int{"Goals": 0, "output": gw, "Tasks": 0, "Needs you": 0}
 	for name := range wantRows {
 		if rows[name] != wantRows[name] || cols[name] != wantCols[name] {
-			t.Errorf("%s title starts at line %d column %d, want line %d column %d:\n%s",
+			t.Errorf("%s frame starts at line %d column %d, want line %d column %d:\n%s",
 				name, rows[name], cols[name], wantRows[name], wantCols[name], screen(m))
 		}
 	}
-	if o := cols["output"]; o < 160*20/100 || o > 160*30/100 {
-		t.Errorf("output starts at column %d, want about 25%% of the width", o)
+	// The frames sit side by side: Goals' right corner, then output's left one.
+	if !strings.HasPrefix(string([]rune(lines[1])[gw-1:]), "┐┌ output ") {
+		t.Errorf("output does not start right after the Goals frame (width %d):\n%s", gw, screen(m))
 	}
-	if n := cols["Needs you"]; n < 160*50/100 || n > 160*60/100 {
-		t.Errorf("Needs you starts at column %d, want about 55%% of the width", n)
-	}
-	tasks := rows["Tasks"]
-	if strings.Contains(lines[tasks], "Needs you") || strings.Contains(lines[tasks], "Goals") || strings.Contains(lines[tasks], "output") {
-		t.Errorf("Tasks row shares its line with another pane: %q", lines[tasks])
+	// Tasks and Needs you span the full width: their top borders end in the last column.
+	for _, name := range []string{"Tasks", "Needs you"} {
+		l := []rune(lines[rows[name]])
+		if len(l) != 160 || l[159] != '┐' {
+			t.Errorf("%s frame is not 160 columns wide: %q", name, string(l))
+		}
 	}
 	status := lytStatusRow(lines)
-	if status < 0 {
-		t.Fatalf("status line is missing:\n%s", screen(m))
+	if status != len(lines)-1 || status != rows["Needs you"]+4 {
+		t.Errorf("status line is on line %d, want the last line %d right below Needs you:\n%s",
+			status, len(lines)-1, screen(m))
 	}
-	// The Tasks pane runs from its title line up to (not including) the status line.
-	if h := status - tasks; h < 6 {
-		t.Errorf("Tasks pane is %d lines including its title, want at least 6", h)
+	if h := rows["Needs you"] - rows["Tasks"]; h < 6 {
+		t.Errorf("Tasks frame is %d lines, want at least 6", h)
 	}
-	if status != len(lines)-1 {
-		t.Errorf("status line is on line %d, want the last line %d:\n%s", status, len(lines)-1, screen(m))
+	for i, l := range lines {
+		if strings.Contains(l, paneSepText) || strings.Contains(l, "── output") {
+			t.Errorf("line %d has a pane separator or an output title line: %q", i, l)
+		}
+	}
+}
+
+// paneSepText is the separator side-by-side panes had before they were framed.
+const paneSepText = " │ "
+
+func TestDashboardLayoutWideGoalsShrinksTitleForOutput(t *testing.T) {
+	t.Parallel()
+	// Goal rows are 60 columns plus their title, capped at titleMax.
+	var caps []int
+	rowWidth := func(titleMax int) int { caps = append(caps, titleMax); return 60 + titleMax }
+	body := func(w, h int) string { return "" }
+	panes := []pane{{title: "Goals", body: body}, {title: "Tasks", body: body}, {title: "Needs you", body: body}}
+	for _, c := range []struct{ width, goals, titleMax int }{
+		{160, 60 + goalTitleMax + 2, goalTitleMax}, // output keeps 58 columns: Goals at full width
+		{132, 102, goalTitleMax},                   // output keeps exactly 30 columns
+		{120, 90, goalTitleMax - 12},               // output would get 18: titles give 12 columns
+	} {
+		caps = nil
+		lines := strings.Split(layoutWide(panes, body, rowWidth, 1, paneGoals, c.width, 37, frameStyles{}), "\n")
+		if got := lytCol(lines[0], "┌ output "); got != c.goals {
+			t.Errorf("width %d: output starts at column %d, want %d after the Goals frame:\n%s", c.width, got, c.goals, lines[0])
+		}
+		if last := caps[len(caps)-1]; last != c.titleMax {
+			t.Errorf("width %d: Goals titles capped at %d, want %d", c.width, last, c.titleMax)
+		}
+		if w := len([]rune(lines[0])); w != c.width {
+			t.Errorf("width %d: the top row is %d columns wide", c.width, w)
+		}
+	}
+}
+
+func TestDashboardLayoutWideHeights(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		needsRows, height, top, tasks, needs int
+	}{
+		{1, 37, 11, 22, 4},   // 30% top row, Needs you at its minimum
+		{20, 37, 11, 15, 11}, // a long Needs you list stops at 30% and scrolls
+		{1, 20, 8, 8, 4},     // the top row keeps 8 lines
+		{1, 16, 6, 6, 4},     // too short: the top row gives way first
+		{5, 10, 1, 6, 3},     // then Needs you
+		{5, 4, 1, 2, 1},      // never below 1 line
+	} {
+		top, tasks, need := wideHeights(c.needsRows, c.height)
+		if top != c.top || tasks != c.tasks || need != c.needs {
+			t.Errorf("wideHeights(%d, %d) = %d, %d, %d, want %d, %d, %d",
+				c.needsRows, c.height, top, tasks, need, c.top, c.tasks, c.needs)
+		}
+	}
+}
+
+func TestDashboardLayoutWideFrameFocusStyles(t *testing.T) {
+	t.Parallel()
+	st := frameStyles{
+		focus: lipgloss.NewStyle().SetString("F:"),
+		blur:  lipgloss.NewStyle().SetString("B:"),
+	}
+	body := func(w, h int) string { return "x" }
+	panes := []pane{{title: "Goals", body: body}, {title: "Tasks", body: body}, {title: "Needs you", body: body}}
+	for focus, name := range []string{"Goals", "Tasks", "Needs you"} {
+		out := layoutWide(panes, body, func(int) int { return 20 }, 1, focus, 120, 37, st)
+		for _, want := range []string{"F: ┌ " + name + " ", "B: ┌ output "} {
+			if !strings.Contains(out, want) {
+				t.Errorf("focus %s: no %q in\n%s", name, want, out)
+			}
+		}
+		for _, other := range []string{"Goals", "Tasks", "Needs you"} {
+			if other != name && !strings.Contains(out, "B: ┌ "+other+" ") {
+				t.Errorf("focus %s: %s is not blurred in\n%s", name, other, out)
+			}
+		}
 	}
 }
 

@@ -25,9 +25,6 @@ const (
 // terminals stack them vertically.
 const sideBySideWidth = 120
 
-// paneSep separates side-by-side panes.
-const paneSep = " │ "
-
 // Marks in front of a task row: the selection, its dependency path (ancestors) and its
 // dependents (descendants).
 const (
@@ -275,6 +272,25 @@ func (p *needsPane) View(width, height int) string {
 	return clip(b.String(), width, height)
 }
 
+// rowCount is the number of lines the pane shows without scrolling: its items (merge items with
+// a PR URL take two), the error line, or the "nothing needs you" line.
+func (p *needsPane) rowCount() int {
+	n := 0
+	if p.err != nil {
+		n++
+	}
+	if len(p.items) == 0 {
+		return max(n, 1)
+	}
+	for _, it := range p.items {
+		n++
+		if it.Kind == needs.KindMerge && it.PRURL != "" {
+			n++
+		}
+	}
+	return n
+}
+
 // pane is one rendered pane of the layout.
 type pane struct {
 	title string
@@ -298,7 +314,7 @@ func paneBlock(panes []pane, focus, i, w, h int) []string {
 	return lines[:h]
 }
 
-// joinCols puts equally tall cells of the given widths side by side, separated by paneSep.
+// joinCols puts equally tall cells of the given widths side by side, each padded to its width.
 func joinCols(cols [][]string, widths []int, height int) []string {
 	out := make([]string, height)
 	for r := range height {
@@ -306,7 +322,7 @@ func joinCols(cols [][]string, widths []int, height int) []string {
 		for i := range cols {
 			cell := cols[i][r]
 			if i < len(cols)-1 {
-				cell += strings.Repeat(" ", max(0, widths[i]-lipgloss.Width(cell))) + dim.Render(paneSep)
+				cell += strings.Repeat(" ", max(0, widths[i]-lipgloss.Width(cell)))
 			}
 			b.WriteString(cell)
 		}
@@ -315,45 +331,54 @@ func joinCols(cols [][]string, widths []int, height int) []string {
 	return out
 }
 
-// layoutWide draws panes (Goals, Tasks, Needs you) and the output panel into width x height:
-// Goals (25% of the width), the output panel (30%) and Needs you (45%) on top, Tasks at the
-// full width below. The top row gets 40% of the height, at least 8 lines, but leaves Tasks at
-// least 6 lines.
-func layoutWide(panes []pane, output func(w, h int) string, focus, width, height int) string {
-	sep := lipgloss.Width(paneSep)
-	topH := min(max(8, height*40/100), max(1, height-6))
-	tasksH := max(1, height-topH)
-	inner := width - 2*sep
-	gw := inner * 25 / 100
-	ow := inner * 30 / 100
-	nw := inner - gw - ow
-	outBlock := func(w, h int) []string {
-		lines := []string{truncate(dim.Render("── output "+strings.Repeat("─", max(0, w-10))), w)}
-		if h > 1 {
-			lines = append(lines, strings.Split(clip(output(w, h-1), w, h-1), "\n")...)
-		}
-		for len(lines) < h {
-			lines = append(lines, "")
-		}
-		return lines[:h]
+// outputMinWidth is the least width of the output panel beside Goals; Goals' title column
+// gives way to keep it.
+const outputMinWidth = 30
+
+// wideGoalsWidth is the width of the Goals frame in a width-wide top row: the widest goal row
+// (goalsWidth of the title cap) plus its border, with the title column shrunk so that the
+// output panel keeps outputMinWidth columns.
+func wideGoalsWidth(goalsWidth func(titleMax int) int, width int) int {
+	gw := goalsWidth(goalTitleMax) + 2
+	if over := gw - (width - outputMinWidth); over > 0 {
+		gw = goalsWidth(max(0, goalTitleMax-over)) + 2
 	}
-	top := joinCols([][]string{paneBlock(panes, focus, 0, gw, topH), outBlock(ow, topH), paneBlock(panes, focus, 2, nw, topH)}, []int{gw, ow, nw}, topH)
-	return strings.Join(append(top, paneBlock(panes, focus, 1, width, tasksH)...), "\n")
+	return max(4, min(gw, width-outputMinWidth))
 }
 
-// layout draws the panes stacked (Goals, Tasks, Needs you) into width x height, or side by
-// side from sideBySideWidth columns. Each pane has a title line; focus is the focused pane.
-func layout(panes []pane, focus, width, height int) string {
-	if width >= sideBySideWidth {
-		inner := width - (len(panes)-1)*lipgloss.Width(paneSep)
-		widths := []int{inner * 38 / 100, 0, inner * 24 / 100}
-		widths[1] = inner - widths[0] - widths[2]
-		cols := make([][]string, len(panes))
-		for i := range panes {
-			cols[i] = paneBlock(panes, focus, i, widths[i], height)
-		}
-		return strings.Join(joinCols(cols, widths, height), "\n")
+// wideHeights splits height into the top row (Goals and output), Tasks and Needs you: the top
+// row 30% (at least 8), Needs you its needsRows plus borders (between 4 and 30%), Tasks the
+// rest (at least 6). Short heights shrink the top row and then Needs you, to 1 line at least.
+func wideHeights(needsRows, height int) (topH, tasksH, needsH int) {
+	topH = max(8, height*30/100)
+	needsH = max(4, min(needsRows+2, height*30/100))
+	if short := 6 - (height - topH - needsH); short > 0 {
+		cut := min(short, topH-1)
+		topH -= cut
+		short -= cut
+		needsH -= min(short, needsH-1)
 	}
+	return topH, max(1, height-topH-needsH), needsH
+}
+
+// layoutWide draws panes (Goals, Tasks, Needs you) and the output panel into width x height,
+// each in a frame: Goals and output side by side on top, Tasks at the full width below and
+// Needs you at the full width at the bottom. goalsWidth is the width of the goal rows with
+// titles capped at titleMax; needsRows is the number of Needs you rows. The focused pane's
+// frame uses the focus style; output is never focused.
+func layoutWide(panes []pane, output func(w, h int) string, goalsWidth func(titleMax int) int, needsRows, focus, width, height int, st frameStyles) string {
+	topH, tasksH, needsH := wideHeights(needsRows, height)
+	gw := wideGoalsWidth(goalsWidth, width)
+	box := func(i, w, h int) []string { return frameBox(panes[i].title, panes[i].body, w, h, i == focus, st) }
+	top := joinCols([][]string{box(paneGoals, gw, topH), frameBox("output", output, width-gw, topH, false, st)}, []int{gw, width - gw}, topH)
+	lines := append(top, box(paneTasks, width, tasksH)...)
+	lines = append(lines, box(paneNeeds, width, needsH)...)
+	return strings.Join(lines, "\n")
+}
+
+// layout draws the panes stacked (Goals, Tasks, Needs you) into width x height, for terminals
+// narrower than sideBySideWidth. Each pane has a title line; focus is the focused pane.
+func layout(panes []pane, focus, width, height int) string {
 	// Stacked: Goals and Needs you get a quarter of the height each, Tasks the rest.
 	heights := []int{max(2, height/4), 0, max(2, height/4)}
 	heights[1] = max(2, height-heights[0]-heights[2])

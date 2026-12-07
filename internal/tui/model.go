@@ -76,6 +76,8 @@ type Options struct {
 	// NeedsRefresh is how often Needs is computed again although the store did not change (it
 	// also depends on git and the forge); 0 = 30s.
 	NeedsRefresh time.Duration
+	// Renderer draws the pane frames; nil = lipgloss.DefaultRenderer().
+	Renderer *lipgloss.Renderer
 }
 
 // Overlays drawn over the dashboard.
@@ -107,6 +109,7 @@ type Model struct {
 	detail *detailView
 	merge  *mergeOrderView
 	focus  int // the focused pane: paneGoals, paneTasks or paneNeeds
+	frames frameStyles
 	// overlay is drawn instead of the dashboard; detailFrom is the overlay esc in the
 	// detail returns to.
 	overlay    int
@@ -165,6 +168,9 @@ func New(opts Options) *Model {
 			return c
 		}
 	}
+	if opts.Renderer == nil {
+		opts.Renderer = lipgloss.DefaultRenderer()
+	}
 	cmds := &commands{runner: opts.Runner}
 	if opts.HostErr != nil {
 		// Wrapped: the panel truncates long lines, which would cut off what to do next.
@@ -176,6 +182,7 @@ func New(opts Options) *Model {
 	m := &Model{
 		opts:   opts,
 		cmds:   cmds,
+		frames: newFrameStyles(opts.Renderer),
 		tasks:  newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
 		needs:  &needsPane{},
 		merge:  &mergeOrderView{},
@@ -592,7 +599,19 @@ func (m *Model) dashboard(width, height int) string {
 		{title: needsTitle, body: m.needs.View},
 	}
 	if width >= sideBySideWidth {
-		return layoutWide(panes, m.cmds.render, m.focus, width, height)
+		// The widest line of goalsView.View: its goal rows, the line shown without goals, and
+		// a store error.
+		goalsWidth := func(titleMax int) int {
+			w := m.goals.rowWidth(titleMax)
+			if len(m.goals.snap.Goals) == 0 {
+				w = lipgloss.Width("no goals yet: press n to plan one")
+			}
+			if err := m.goals.snap.Err; err != nil {
+				w = max(w, lipgloss.Width(fmt.Sprintf("✗ reading the store failed: %v", err)))
+			}
+			return w
+		}
+		return layoutWide(panes, m.cmds.render, goalsWidth, m.needs.rowCount(), m.focus, width, height, m.frames)
 	}
 	return layout(panes, m.focus, width, height)
 }
