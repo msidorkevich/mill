@@ -53,6 +53,13 @@ type bbServer struct {
 	probeStatus int
 	// statusesStatus, when set, answers every GET of commit statuses with this error status.
 	statusesStatus int
+	// buildStatusStatus, when set, answers every build status POST with this error status.
+	buildStatusStatus int
+	// statusProbeStatus answers the empty {} build status POST permission probe (default 400).
+	statusProbeStatus int
+	// tasksStatus, when set for a method, answers every task call with that method with this
+	// error status.
+	tasksStatus map[string]int
 	// tasks holds the tasks of each pull request, served pageSize at a time.
 	tasks    map[int][]map[string]any
 	nextTask int
@@ -62,7 +69,7 @@ type bbServer struct {
 
 func bbNewServer(t *testing.T, workspace, repo string) *bbServer {
 	t.Helper()
-	s := &bbServer{t: t, workspace: workspace, repo: repo, open: map[string]int{}, statuses: map[string][]map[string]any{}, tasks: map[int][]map[string]any{}, wantAuth: "Bearer test-token"}
+	s := &bbServer{t: t, workspace: workspace, repo: repo, open: map[string]int{}, statuses: map[string][]map[string]any{}, tasks: map[int][]map[string]any{}, tasksStatus: map[string]int{}, wantAuth: "Bearer test-token"}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.srv.Close)
 	return s
@@ -152,6 +159,10 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case isTasks:
+		if code := s.tasksStatus[r.Method]; code != 0 {
+			fail(code, "Your credentials lack one or more required privilege scopes.")
+			return
+		}
 		switch {
 		case r.Method == http.MethodGet && taskID == 0:
 			page(s.tasks[prID])
@@ -176,6 +187,19 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/commit/") &&
 		strings.HasSuffix(r.URL.Path, "/statuses/build"):
+		if len(req.Body) == 0 {
+			// Like Bitbucket: an empty status lacks its required fields.
+			status := s.statusProbeStatus
+			if status == 0 {
+				status = http.StatusBadRequest
+			}
+			fail(status, "state: This field is required.")
+			return
+		}
+		if s.buildStatusStatus != 0 {
+			fail(s.buildStatusStatus, "Your credentials lack one or more required privilege scopes.")
+			return
+		}
 		reply(http.StatusCreated, req.Body)
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.noRepo {
@@ -702,8 +726,8 @@ func TestBitbucketCheckModeSucceedsWithRepositoryAccess(t *testing.T) {
 		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
 	}
 	reqs := s.recorded()
-	if len(reqs) != 2 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/repositories/acme/widgets" {
-		t.Fatalf("requests = %+v, want GET /repositories/acme/widgets then the probe", reqs)
+	if len(reqs) != 3 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/repositories/acme/widgets" {
+		t.Fatalf("requests = %+v, want GET /repositories/acme/widgets then the two probes", reqs)
 	}
 }
 
@@ -957,8 +981,8 @@ func TestBbCheckPassesOnProbeAnswered400(t *testing.T) {
 		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
 	}
 	posts := s.bbOnly(http.MethodPost)
-	if len(posts) != 1 || posts[0].Path != "/repositories/acme/widgets/pullrequests" || len(posts[0].Body) != 0 {
-		t.Fatalf("POSTs = %+v, want one empty {} to pullrequests", posts)
+	if len(posts) != 2 || posts[0].Path != "/repositories/acme/widgets/pullrequests" || len(posts[0].Body) != 0 {
+		t.Fatalf("POSTs = %+v, want an empty {} to pullrequests then the status probe", posts)
 	}
 	if open := s.bbOpen(); len(open) != 0 {
 		t.Fatalf("check mode opened PRs %v, want none", open)
@@ -1373,5 +1397,134 @@ func TestBitbucketPRStateAndPRListFailOnHTTPError(t *testing.T) {
 		if res.Stdout != "" {
 			t.Fatalf("stdout = %q after an HTTP error, want nothing", res.Stdout)
 		}
+	}
+}
+
+// bbStackedInput is a publish document of a PR stacked on mill/g1/parent, with one dependency
+// that has not landed and one that has.
+func bbStackedInput(t *testing.T, event string) string {
+	t.Helper()
+	return bbInput(t, map[string]any{
+		"event":                event,
+		"base_branch":          "mill/g1/parent",
+		"parent_review_branch": "mill/g1/parent",
+		"merge_first": []any{
+			bbMergeFirst("g1/parent", "mill/g1/parent", 42, false),
+			bbMergeFirst("g1/done", "mill/g1/done", 40, true),
+		},
+	})
+}
+
+func TestBitbucketHookPublishesWhenMergeOrderStatusRefused(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() { s.buildStatusStatus = http.StatusForbidden })
+	res := bbRunHook(t, t.TempDir(), bbStackedInput(t, "publish"), bbEnv(s)...)
+	bbExpectSuccess(t, res, s.html(100))
+	for _, want := range []string{
+		"bitbucket hook: warning: setting the mill/merge-order status on " + bbHeadSHA + " failed (HTTP 403: Your credentials lack one or more required privilege scopes.)",
+		"give the token Repositories: Write on acme/widgets",
+	} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want %q", res.Stderr, want)
+		}
+	}
+	if got := s.bbTasks(100); got["Merge #42 (g1/parent) first"] != "UNRESOLVED" {
+		t.Errorf("tasks = %v, want the task of #42 created despite the refused status", got)
+	}
+}
+
+func TestBitbucketHookPublishesWhenPRTasksRefused(t *testing.T) {
+	bbRequireTools(t)
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut} {
+		t.Run(method, func(t *testing.T) {
+			s := bbNewServer(t, "acme", "widgets")
+			// An existing PR holding the open task of the landed dependency: an update lists,
+			// resolves (PUT) and creates (POST) tasks.
+			s.bbLocked(func() {
+				s.open["mill/g1/feature"] = 100
+				s.nextTask = 1
+				s.tasks[100] = []map[string]any{{"id": 1, "content": map[string]any{"raw": "Merge #40 (g1/done) first"}, "state": "UNRESOLVED"}}
+				s.tasksStatus[method] = http.StatusForbidden
+			})
+			res := bbRunHook(t, t.TempDir(), bbStackedInput(t, "update"), bbEnv(s)...)
+			bbExpectSuccess(t, res, s.html(100))
+			if !strings.Contains(res.Stderr, "bitbucket hook: warning: ") ||
+				!strings.Contains(res.Stderr, "failed (HTTP 403: Your credentials lack one or more required privilege scopes.)") ||
+				!strings.Contains(res.Stderr, "give the token Pull requests: Write on acme/widgets") {
+				t.Fatalf("stderr = %q, want a warning naming 403 and Pull requests: Write", res.Stderr)
+			}
+			if method == http.MethodGet {
+				if !strings.Contains(res.Stderr, "listing the tasks of pull request #100 failed") ||
+					!strings.Contains(res.Stderr, "skipped resolving and creating the tasks of pull request #100") {
+					t.Errorf("stderr = %q, want the refused listing and the skipped steps named", res.Stderr)
+				}
+				for _, r := range s.recorded() {
+					if strings.Contains(r.Path, "/tasks") && r.Method != http.MethodGet {
+						t.Errorf("sent %s %s after the task listing was refused, want none", r.Method, r.Path)
+					}
+				}
+			}
+			// The mill/merge-order status is still set.
+			if got := s.bbBuildStatuses(bbHeadSHA); len(got) != 1 {
+				t.Errorf("build statuses = %v, want one", got)
+			}
+		})
+	}
+}
+
+func TestBitbucketHookCheckWarnsWhenTokenCannotSetStatuses(t *testing.T) {
+	bbRequireTools(t, "git")
+	for _, tc := range []struct {
+		code int
+		want string
+	}{
+		{http.StatusUnauthorized, "bitbucket hook: warning: the token cannot set build statuses (HTTP 401): give it Repositories: Write on acme/widgets; stacked PRs will get no mill/merge-order status"},
+		{http.StatusForbidden, "bitbucket hook: warning: the token cannot set build statuses (HTTP 403): give it Repositories: Write on acme/widgets; stacked PRs will get no mill/merge-order status"},
+		{http.StatusInternalServerError, "bitbucket hook: warning: could not confirm the token can set build statuses (HTTP 500)"},
+		{http.StatusCreated, "bitbucket hook: warning: could not confirm the token can set build statuses (HTTP 201)"},
+	} {
+		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+			s := bbNewServer(t, "acme", "widgets")
+			s.bbLocked(func() { s.statusProbeStatus = tc.code })
+			res := bbRunCheck(t, s)
+			if res.Code != 0 {
+				t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+			}
+			if !strings.Contains(res.Stderr, tc.want) {
+				t.Errorf("stderr = %q, want %q", res.Stderr, tc.want)
+			}
+			if strings.Contains(res.Stdout, "build statuses") {
+				t.Errorf("stdout = %q, want no claim of status write", res.Stdout)
+			}
+			if !strings.Contains(res.Stdout, "bitbucket hook: ok (acme/widgets; token may create pull requests)") {
+				t.Errorf("stdout = %q, want the ok line", res.Stdout)
+			}
+		})
+	}
+}
+
+func TestBitbucketHookCheckConfirmsStatusWrite(t *testing.T) {
+	bbRequireTools(t, "git")
+	s := bbNewServer(t, "acme", "widgets")
+	res := bbRunCheck(t, s)
+	if res.Code != 0 || res.Stderr != "" {
+		t.Fatalf("exit %d, stderr %q; want 0 and no warning", res.Code, res.Stderr)
+	}
+	want := "bitbucket hook: ok (acme/widgets; token may create pull requests; token may set build statuses)"
+	if got := strings.TrimSpace(res.Stdout); got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+	var probes []bbRequest
+	for _, r := range s.bbOnly(http.MethodPost) {
+		if strings.HasSuffix(r.Path, "/statuses/build") {
+			probes = append(probes, r)
+		}
+	}
+	if len(probes) != 1 || probes[0].Path != "/repositories/acme/widgets/commit/main/statuses/build" || len(probes[0].Body) != 0 {
+		t.Fatalf("status POSTs = %+v, want one empty {} to the main branch", probes)
+	}
+	if open := s.bbOpen(); len(open) != 0 {
+		t.Fatalf("check mode opened PRs %v, want none", open)
 	}
 }
