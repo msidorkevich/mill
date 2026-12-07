@@ -54,73 +54,28 @@ func lytWideModel(t *testing.T, width, height int) *Model {
 	return m
 }
 
-func TestDashboardLayoutWideTasksFullWidthBelowTopRow(t *testing.T) {
+func TestDashboardLayoutWidePanesStackedAtFullWidth(t *testing.T) {
 	t.Parallel()
-	m := lytWideModel(t, 160, 40)
-	lines, rows, cols := lytTitles(t, m)
-	// Line 0 is the header; the panes get 37 lines (the terminal height minus 3). The top row
-	// is 30% of that (11 lines), so Tasks starts on line 1+11. Needs you holds one row
-	// ("nothing needs you"), so it gets its 4-line minimum and ends just above the status line.
-	gw := m.goals.rowWidth(goalTitleMax) + 2
-	wantRows := map[string]int{"Goals": 1, "output": 1, "Tasks": 12, "Needs you": 34}
-	wantCols := map[string]int{"Goals": 0, "output": gw, "Tasks": 0, "Needs you": 0}
-	for name := range wantRows {
-		if rows[name] != wantRows[name] || cols[name] != wantCols[name] {
-			t.Errorf("%s frame starts at line %d column %d, want line %d column %d:\n%s",
-				name, rows[name], cols[name], wantRows[name], wantCols[name], screen(m))
+	for _, width := range []int{sideBySideWidth, 160} {
+		m := lytWideModel(t, width, 40)
+		lines, rows, cols := lytTitles(t, m)
+		// Line 0 is the header; the panes get 37 lines. Goals holds two goals and the key
+		// hints (5 lines), Needs you one row (its 4-line minimum), output 8, Tasks the rest.
+		for name, want := range map[string]int{"Goals": 1, "Tasks": 6, "Needs you": 26, "output": 30} {
+			if rows[name] != want || cols[name] != 0 {
+				t.Errorf("%s frame starts at line %d column %d, want line %d column 0:\n%s",
+					name, rows[name], cols[name], want, screen(m))
+			}
+			if l := []rune(lines[rows[name]]); len(l) != width || l[width-1] != '┐' {
+				t.Errorf("%s frame is not %d columns wide: %q", name, width, string(l))
+			}
 		}
-	}
-	// The frames sit side by side: Goals' right corner, then output's left one.
-	if !strings.HasPrefix(string([]rune(lines[1])[gw-1:]), "┐┌ output ") {
-		t.Errorf("output does not start right after the Goals frame (width %d):\n%s", gw, screen(m))
-	}
-	// Tasks and Needs you span the full width: their top borders end in the last column.
-	for _, name := range []string{"Tasks", "Needs you"} {
-		l := []rune(lines[rows[name]])
-		if len(l) != 160 || l[159] != '┐' {
-			t.Errorf("%s frame is not 160 columns wide: %q", name, string(l))
+		if status := lytStatusRow(lines); status != len(lines)-1 || status != rows["output"]+8 {
+			t.Errorf("status line is on line %d, want the last line %d right below output:\n%s",
+				status, len(lines)-1, screen(m))
 		}
-	}
-	status := lytStatusRow(lines)
-	if status != len(lines)-1 || status != rows["Needs you"]+4 {
-		t.Errorf("status line is on line %d, want the last line %d right below Needs you:\n%s",
-			status, len(lines)-1, screen(m))
-	}
-	if h := rows["Needs you"] - rows["Tasks"]; h < 6 {
-		t.Errorf("Tasks frame is %d lines, want at least 6", h)
-	}
-	for i, l := range lines {
-		if strings.Contains(l, paneSepText) || strings.Contains(l, "── output") {
-			t.Errorf("line %d has a pane separator or an output title line: %q", i, l)
-		}
-	}
-}
-
-// paneSepText is the separator side-by-side panes had before they were framed.
-const paneSepText = " │ "
-
-func TestDashboardLayoutWideGoalsShrinksTitleForOutput(t *testing.T) {
-	t.Parallel()
-	// Goal rows are 60 columns plus their title, capped at titleMax.
-	var caps []int
-	rowWidth := func(titleMax int) int { caps = append(caps, titleMax); return 60 + titleMax }
-	body := func(w, h int) string { return "" }
-	panes := []pane{{title: "Goals", body: body}, {title: "Tasks", body: body}, {title: "Needs you", body: body}}
-	for _, c := range []struct{ width, goals, titleMax int }{
-		{160, 60 + goalTitleMax + 2, goalTitleMax}, // output keeps 58 columns: Goals at full width
-		{132, 102, goalTitleMax},                   // output keeps exactly 30 columns
-		{120, 90, goalTitleMax - 12},               // output would get 18: titles give 12 columns
-	} {
-		caps = nil
-		lines := strings.Split(layoutWide(panes, body, rowWidth, 1, paneGoals, c.width, 37, frameStyles{}), "\n")
-		if got := lytCol(lines[0], "┌ output "); got != c.goals {
-			t.Errorf("width %d: output starts at column %d, want %d after the Goals frame:\n%s", c.width, got, c.goals, lines[0])
-		}
-		if last := caps[len(caps)-1]; last != c.titleMax {
-			t.Errorf("width %d: Goals titles capped at %d, want %d", c.width, last, c.titleMax)
-		}
-		if w := len([]rune(lines[0])); w != c.width {
-			t.Errorf("width %d: the top row is %d columns wide", c.width, w)
+		if strings.Contains(screen(m), "── output") {
+			t.Errorf("the dashboard has an output title line:\n%s", screen(m))
 		}
 	}
 }
@@ -128,19 +83,23 @@ func TestDashboardLayoutWideGoalsShrinksTitleForOutput(t *testing.T) {
 func TestDashboardLayoutWideHeights(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		needsRows, height, top, tasks, needs int
+		goalsRows, needsRows, height, goals, tasks, needs, output int
 	}{
-		{1, 37, 11, 22, 4},   // 30% top row, Needs you at its minimum
-		{20, 37, 11, 15, 11}, // a long Needs you list stops at 30% and scrolls
-		{1, 20, 8, 8, 4},     // the top row keeps 8 lines
-		{1, 16, 6, 6, 4},     // too short: the top row gives way first
-		{5, 10, 1, 6, 3},     // then Needs you
-		{5, 4, 1, 2, 1},      // never below 1 line
+		{3, 1, 37, 5, 20, 4, 8},   // Goals fits its rows, Needs you at its minimum
+		{1, 1, 37, 4, 21, 4, 8},   // Goals keeps 4 lines
+		{30, 20, 37, 9, 9, 11, 8}, // long lists stop at 25% and 30% and scroll
+		{30, 20, 30, 7, 6, 9, 8},  // Tasks just keeps 6 lines
+		{30, 20, 27, 6, 6, 8, 7},  // too short: output gives way first
+		{30, 20, 20, 5, 6, 5, 4},  // output at 4 lines, then Needs you gives way
+		{30, 20, 18, 4, 6, 4, 4},  // every pane at its minimum
+		{30, 20, 15, 4, 6, 4, 1},  // below the minimums: output first again
+		{30, 20, 11, 3, 6, 1, 1},  // then Needs you, then Goals
+		{5, 5, 4, 1, 1, 1, 1},     // never below 1 line
 	} {
-		top, tasks, need := wideHeights(c.needsRows, c.height)
-		if top != c.top || tasks != c.tasks || need != c.needs {
-			t.Errorf("wideHeights(%d, %d) = %d, %d, %d, want %d, %d, %d",
-				c.needsRows, c.height, top, tasks, need, c.top, c.tasks, c.needs)
+		goals, tasks, need, output := wideHeights(c.goalsRows, c.needsRows, c.height)
+		if goals != c.goals || tasks != c.tasks || need != c.needs || output != c.output {
+			t.Errorf("wideHeights(%d, %d, %d) = %d, %d, %d, %d, want %d, %d, %d, %d",
+				c.goalsRows, c.needsRows, c.height, goals, tasks, need, output, c.goals, c.tasks, c.needs, c.output)
 		}
 	}
 }
@@ -154,7 +113,7 @@ func TestDashboardLayoutWideFrameFocusStyles(t *testing.T) {
 	body := func(w, h int) string { return "x" }
 	panes := []pane{{title: "Goals", body: body}, {title: "Tasks", body: body}, {title: "Needs you", body: body}}
 	for focus, name := range []string{"Goals", "Tasks", "Needs you"} {
-		out := layoutWide(panes, body, func(int) int { return 20 }, 1, focus, 120, 37, st)
+		out := layoutWide(panes, body, nil, 1, focus, 120, 37, st)
 		for _, want := range []string{"F: ┌ " + name + " ", "B: ┌ output "} {
 			if !strings.Contains(out, want) {
 				t.Errorf("focus %s: no %q in\n%s", name, want, out)
