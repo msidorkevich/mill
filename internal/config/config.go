@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -67,6 +68,14 @@ type Config struct {
 	// verified task and of the siblings merged with it, after MergeCheckCmd. With it, the
 	// merge check runs even when MergeCheckCmd is empty.
 	MergeCheckTaskChecks bool `toml:"merge_check_task_checks"`
+	// MergeCheckInterval is the time between checks for merged tasks (merge detection, as
+	// `mill sync` does: has a published PR or branch been merged?). It is at least
+	// MinMergeCheckInterval. It is unrelated to merge_check_cmd.
+	MergeCheckInterval Duration `toml:"merge_check_interval"`
+	// NeedsBranches lists glob patterns (path.Match syntax) of branch names. Open PRs whose
+	// branch matches one of them (PRs opened outside a goal, such as progress/*) are listed
+	// in Needs you as notes PRs to merge. An explicit empty list turns that listing off.
+	NeedsBranches []string `toml:"needs_branches"`
 	// ImplementerRunsCheck tells implementer, fixer and resolver agents to run check_cmd
 	// themselves before they finish. When false, mill runs check_cmd only in the gate and
 	// the agents run the task's checks and the tests of the packages they changed.
@@ -496,6 +505,10 @@ var (
 // MinWatchInterval is the shortest watch_interval: each pass fetches the remote.
 const MinWatchInterval = 10 * time.Second
 
+// MinMergeCheckInterval is the shortest merge_check_interval: each check for merged tasks
+// fetches the remote and/or asks the forge, so checking more often only adds network load.
+const MinMergeCheckInterval = 10 * time.Second
+
 // Default returns the built-in defaults. DefaultTOML documents the same values.
 func Default() Config {
 	return Config{
@@ -523,6 +536,8 @@ func Default() Config {
 		CIProbeTimeout:       Duration{30 * time.Minute},
 		WatchAfterRun:        true,
 		WatchInterval:        Duration{time.Minute},
+		MergeCheckInterval:   Duration{time.Minute},
+		NeedsBranches:        []string{"progress/*"},
 		RestackGate:          "local",
 		Runner: RunnerConfig{
 			Kind:           "claude",
@@ -646,6 +661,8 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # ci_fix = false          # act on failing checks the status hook reports
 # watch_after_run = true  # after "mill run <goal>" publishes every task, keep it running as a keeper until the goal lands
 # watch_interval = "1m"   # time between keeper passes while "mill run" watches a goal; at least 10s
+# merge_check_interval = "1m"  # time between checks for merged PRs; at least 10s
+# needs_branches = ["progress/*"]  # open PRs from matching branches are listed in Needs you as notes PRs; [] lists none
 # restack_gate = "local"  # what gates a restacked task: "local" (mill runs the gate) or "ci" (the review's checks via the status hook; without a status hook, falls back to "local")
 
 # Model families from cheapest to strongest. A model belongs to the first tier whose name it
@@ -775,6 +792,10 @@ func Parse(text string) (Config, error) {
 	}
 	if !md.IsDefined("max_in_flight") {
 		cfg.MaxInFlight = cfg.MaxParallel + cfg.MaxParallelGates
+	}
+	// An explicit needs_branches = [] stays empty; only an absent key gets the default.
+	if !md.IsDefined("needs_branches") {
+		cfg.NeedsBranches = def.NeedsBranches
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -1032,6 +1053,14 @@ func (c Config) Validate() error {
 	}
 	if c.WatchInterval.Duration < MinWatchInterval {
 		add("watch_interval must be at least %s, got %s; raise it or remove it to use the default 1m", MinWatchInterval, c.WatchInterval)
+	}
+	if c.MergeCheckInterval.Duration < MinMergeCheckInterval {
+		add("merge_check_interval must be at least %s, got %s; raise it or remove it to use the default 1m", MinMergeCheckInterval, c.MergeCheckInterval)
+	}
+	for _, p := range c.NeedsBranches {
+		if _, err := path.Match(p, ""); err != nil {
+			add("needs_branches entry %q is not a valid glob: %v; fix it in .mill/config.toml", p, err)
+		}
 	}
 	if c.StatusInterval.Duration <= 0 {
 		add("status_interval must be > 0, got %s", c.StatusInterval)
