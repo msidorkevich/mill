@@ -1,10 +1,13 @@
 // Package needs lists the items that wait for an operator decision ("Needs you"): draft plans
-// to approve, sent-back, blocked or failed tasks to retry or drop, approved goals with pending
-// work and no live `mill run` to start, verified tasks to approve (only with manual
-// publishing; with auto-publish a verified task is queued or being published), and published
-// PRs to review and merge in stack order (or, when a task's publish hook failed, the hook to
-// re-run because no PR was opened). It only reads the store; the caller reports which
-// goals a live `mill run` works on and which published tasks are already merged.
+// to approve, sent-back, blocked or failed tasks to retry or drop, running tasks no run works
+// on (stuck), approved goals with pending work and no live `mill run` to start, verified tasks
+// to approve (only with manual publishing; with auto-publish a verified task is queued or
+// being published), goals with open PRs whose merges were not checked recently, published PRs
+// to review and merge on the forge in stack order (or, when a task's publish hook failed, the
+// hook to re-run because no PR was opened), and open notes PRs to merge. It only reads the
+// store; the caller reports which goals a live `mill run` works on, which tasks a live run
+// claims, which published tasks are already merged, when merges were last checked, the forge
+// and the open notes PRs.
 package needs
 
 import (
@@ -15,6 +18,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
@@ -26,18 +30,28 @@ import (
 const (
 	KindApprovePlan = "approve-plan"
 	KindDecide      = "decide"
+	// KindStuck is a running task that no live run works on.
+	KindStuck       = "stuck"
 	KindRunGoal     = "run-goal"
 	KindApproveTask = "approve-task"
+	// KindStaleMerges is a goal with open PRs whose merges were not checked recently.
+	KindStaleMerges = "stale-merges"
 	KindMerge       = "merge"
 	// KindHookFailed stands in for the merge item of a published task whose publish hook
 	// failed: no PR was opened, so there is nothing to review yet.
 	KindHookFailed = "hook-failed"
+	// KindNotesPR is an open notes PR; notes PR items follow the goal items.
+	KindNotesPR = "notes-pr"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
 const HookRunKey = "H"
 
-var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindRunGoal: 2, KindApproveTask: 3, KindMerge: 4, KindHookFailed: 4}
+var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4,
+	KindStaleMerges: 5, KindMerge: 6, KindHookFailed: 6, KindNotesPR: 7}
+
+// staleMergesAfter is the age past which a merge check is stale.
+const staleMergesAfter = 5 * time.Minute
 
 // sentBackReason is the reason `mill review changes` leaves on a task it sends back.
 const sentBackReason = "changes requested"
@@ -76,9 +90,11 @@ type Item struct {
 }
 
 // Subject names what the item is about, as listings print it before What: the task id with
-// its PR number or "no PR yet", or the goal id of a goal-level item.
+// its PR number or "no PR yet", the goal id of a goal-level item, or "notes PR #N".
 func (it Item) Subject() string {
 	switch {
+	case it.Kind == KindNotesPR:
+		return fmt.Sprintf("notes PR #%d", it.PRNumber)
 	case it.TaskID == "":
 		return it.GoalID
 	case it.PRNumber > 0:
@@ -101,11 +117,33 @@ type Options struct {
 	// Merged reports whether the PR of a published task is already merged although mill has
 	// not landed the task; nil means that is not checked.
 	Merged func(ctx context.Context, taskID string) (bool, error)
+	// LiveClaim reports whether a live run claims the task; nil means that is not checked and
+	// no stuck items are listed.
+	LiveClaim func(taskID string) bool
+	// MergeCheckedAt is when merges were last checked; MergeChecked is false when they never
+	// were.
+	MergeCheckedAt time.Time
+	MergeChecked   bool
+	// Now is the clock the age of the merge check is measured with; nil means the age is not
+	// checked and no stale-merges items are listed.
+	Now func() time.Time
+	// Forge names where PRs are merged: "GitHub", "Bitbucket", or "" when unknown.
+	Forge string
+	// NotesPRs are the open notes PRs, listed after the goal items.
+	NotesPRs []NotesPR
+}
+
+// NotesPR is an open notes PR.
+type NotesPR struct {
+	Number int
+	Branch string
+	URL    string
+	Title  string
 }
 
 // Compute lists the items that wait for an operator decision: goals newest first, then by
-// kind (approve-plan, decide, run-goal, approve-task, merge or hook-failed), then by round
-// and task id.
+// kind (approve-plan, decide, stuck, run-goal, approve-task, stale-merges, merge or
+// hook-failed), then by round and task id; notes PR items come last.
 // Informational states (running, queued behind a dependency, paused at a usage limit,
 // approved and queued, landed, dropped) are not listed. Compute only reads the store.
 func Compute(ctx context.Context, s *store.Store, opts Options) ([]Item, error) {
@@ -206,11 +244,15 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			return nil, fmt.Errorf("list the tasks of %s: %w", g.ID, err)
 		}
 		titles := map[string]string{}
-		pending := false
+		pending := 0
 		for _, t := range tasks {
 			titles[t.ID] = t.Title
 			if t.Status == store.TaskPending && t.Reason != sentBackReason {
-				pending = true
+				pending++
+			}
+			if t.Status == store.TaskRunning && opts.LiveClaim != nil && !opts.LiveClaim(t.ID) {
+				items = append(items, Item{Kind: KindStuck, GoalID: g.ID, TaskID: t.ID, Title: t.Title,
+					What: "stuck: no run is working on it", Command: "mill run " + g.ID, Key: "R"})
 			}
 			it, ok, err := taskItem(ctx, s, g.ID, t, opts.AutoPublish)
 			if err != nil {
@@ -220,9 +262,17 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 				items = append(items, it)
 			}
 		}
-		if pending && runnable(g.Status) && (opts.RunGoals == nil || !opts.RunGoals(g.ID)) {
+		if pending > 0 && runnable(g.Status) && (opts.RunGoals == nil || !opts.RunGoals(g.ID)) {
+			what := fmt.Sprintf("%d tasks wait for a run", pending)
+			if pending == 1 {
+				what = "1 task waits for a run"
+			}
 			items = append(items, Item{Kind: KindRunGoal, GoalID: g.ID, Title: g.Title,
-				What: "run the goal", Command: "mill run " + g.ID, Key: "R"})
+				What: what, Command: "mill run " + g.ID, Key: "R"})
+		}
+		if what, ok := staleMerges(opts); ok && len(merges[g.ID]) > 0 {
+			items = append(items, Item{Kind: KindStaleMerges, GoalID: g.ID, Title: g.Title,
+				What: what, Command: "mill run " + g.ID, Key: "R"})
 		}
 		for _, it := range merges[g.ID] {
 			it.Title = titles[it.TaskID]
@@ -239,7 +289,40 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 		}
 		out = append(out, items...)
 	}
+	for _, n := range opts.NotesPRs {
+		out = append(out, Item{Kind: KindNotesPR, Title: n.Title, What: "merge when ready",
+			Command: forgeMerge(opts.Forge, n.Number), PRURL: n.URL, PRNumber: n.Number})
+	}
 	return out, nil
+}
+
+// staleMerges is the What of a stale-merges item when the merge check is more than
+// staleMergesAfter old or was never made; ok is false when it is recent or opts.Now is nil.
+func staleMerges(opts Options) (what string, ok bool) {
+	if opts.Now == nil {
+		return "", false
+	}
+	if !opts.MergeChecked {
+		return "merges never checked", true
+	}
+	age := opts.Now().Sub(opts.MergeCheckedAt)
+	if age <= staleMergesAfter {
+		return "", false
+	}
+	return fmt.Sprintf("merges last checked %d minutes ago", int(age/time.Minute)), true
+}
+
+// forgeMerge is the command that merges PR number n on forge: "merge #N on GitHub", with
+// "the PR" when n is 0 and "the forge" when forge is unknown.
+func forgeMerge(forge string, n int) string {
+	pr := "the PR"
+	if n > 0 {
+		pr = fmt.Sprintf("#%d", n)
+	}
+	if forge == "" {
+		forge = "the forge"
+	}
+	return "merge " + pr + " on " + forge
 }
 
 // setPR records on a task item the number of the task's PR, or that it has none.
@@ -378,12 +461,12 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 		ci = rec.State
 	}
 	if !t.Mergeable {
-		what, err := mfgWaitsFor(ctx, s, opts, t)
+		what, first, err := mfgWaitsFor(ctx, s, opts, t)
 		if err != nil {
 			return Item{}, err
 		}
 		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
-			Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
+			Command: forgeMerge(opts.Forge, first) + " first", Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
 			WaitsFor: append([]string{}, t.WaitFor...)}, nil
 	}
 	what := "review and merge"
@@ -397,55 +480,66 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 		what += " after " + strings.Join(after, ", ")
 	}
 	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
-		Command: "mill sync", Key: "m", PRURL: t.PRURL, CI: ci, Round: round, Mergeable: true}, nil
+		Command: forgeMerge(opts.Forge, waves.PRNumber(t.PRURL)), Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
+		Mergeable: true}, nil
 }
 
 // mfgWaitsFor is the What of a stacked PR: "waits for #N (<parent task>)" for one parent,
 // "waits for #N, #M" for several. The parents are the unlanded ones and the owner of the
 // target branch, landed or not. A published parent whose PR is merged reads "#N (merged; mill
-// sync will land it)". A parent without a known PR number is named by its PR URL or task id.
-func mfgWaitsFor(ctx context.Context, s *store.Store, opts Options, t waves.Task) (string, error) {
+// lands it)". A parent without a known PR number is named by its PR URL or task id. first is
+// the PR number of the first parent still to merge (the first parent when all merged); 0 when
+// there is none or its number is unknown.
+func mfgWaitsFor(ctx context.Context, s *store.Store, opts Options, t waves.Task) (what string, first int, err error) {
 	parents := t.WaitFor
 	owner, err := branchOwner(ctx, s, t.TaskID, t.TargetBranch)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if owner != "" && !slices.Contains(parents, owner) {
 		parents = append([]string{owner}, parents...)
 	}
 	var refs []string
 	merged := false
-	for _, p := range parents {
+	firstFound := false
+	for i, p := range parents {
 		url, err := taskPRURL(ctx, s, p)
 		if err != nil {
-			return "", err
+			return "", 0, err
+		}
+		if i == 0 {
+			first = waves.PRNumber(url)
 		}
 		ref := waves.MfgPRRef(p, url)
+		isMerged := false
 		if opts.Merged != nil && url != "" {
 			pt, err := s.GetTask(ctx, p)
 			if err != nil {
-				return "", fmt.Errorf("read dependency %s: %w", p, err)
+				return "", 0, fmt.Errorf("read dependency %s: %w", p, err)
 			}
 			if pt.Status == store.TaskPublished {
 				ok, err := opts.Merged(ctx, p)
 				if err != nil {
-					return "", fmt.Errorf("check whether %s merged: %w; run `mill sync`", p, err)
+					return "", 0, fmt.Errorf("check whether %s merged: %w; run `mill sync`", p, err)
 				}
 				if ok {
-					ref += " (merged; mill sync will land it)"
-					merged = true
+					ref += " (merged; mill lands it)"
+					merged, isMerged = true, true
 				}
 			}
+		}
+		if !isMerged && !firstFound {
+			first, firstFound = waves.PRNumber(url), true
 		}
 		refs = append(refs, ref)
 	}
 	switch {
 	case len(refs) == 0:
-		return "waits for " + t.TargetBranch + " to merge", nil
+		return "waits for " + t.TargetBranch + " to merge", 0, nil
 	case len(refs) == 1 && !merged && refs[0] != parents[0]:
-		return "waits for " + refs[0] + " (" + parents[0] + ")", nil
+		return "waits for " + refs[0] + " (" + parents[0] + ")", first, nil
 	}
-	return "waits for " + strings.Join(refs, ", "), nil
+	return "waits for " + strings.Join(refs, ", "), first, nil
 }
 
 // branchOwner is the dependency of task id whose review branch is ref; "" when none is.

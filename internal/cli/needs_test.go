@@ -56,9 +56,9 @@ func TestNeedsTextListsEachItemOnItsLine(t *testing.T) {
 	lines := strings.Split(strings.TrimRight(r.stdout, "\n"), "\n")
 	want := [][]string{
 		{"g2", "g2 — approve the plan", "mill plan approve g2"},
-		{"g1", "g1 — run the goal", "mill run g1"},
+		{"g1", "g1 — 1 task waits for a run", "mill run g1"},
 		{"g1", "g1/a no PR yet — approve for publishing", "mill review approve g1/a"},
-		{"g1", "g1/b #514 — review and merge", "mill sync"},
+		{"g1", "g1/b #514 — review and merge", "merge #514 on the forge"},
 		{needsPR},
 	}
 	if len(lines) != len(want) {
@@ -93,11 +93,11 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 	want := []needs.Item{
 		{Kind: needs.KindApprovePlan, GoalID: "g2", Title: "Draft", What: "approve the plan",
 			Command: "mill plan approve g2", Key: "A"},
-		{Kind: needs.KindRunGoal, GoalID: "g1", Title: "Fan in", What: "run the goal",
+		{Kind: needs.KindRunGoal, GoalID: "g1", Title: "Fan in", What: "1 task waits for a run",
 			Command: "mill run g1", Key: "R"},
 		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "A", What: "approve for publishing",
 			Command: "mill review approve g1/a", Key: "a"},
-		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "review and merge", PRNumber: 514, Command: "mill sync", Key: "m",
+		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "review and merge", PRNumber: 514, Command: "merge #514 on the forge", Key: "m",
 			PRURL: needsPR, CI: needs.CINone, Round: 1, Mergeable: true},
 	}
 	if !reflect.DeepEqual(doc.Items, want) {
@@ -136,7 +136,7 @@ func TestNeedsStackedPRListedAsWaiting(t *testing.T) {
 	if !strings.Contains(r.stdout, "g1/b #514 — review and merge") {
 		t.Errorf("stdout lacks the mergeable PR #514:\n%s", r.stdout)
 	}
-	if !strings.Contains(r.stdout, "g1/c #515 — waits for g1/a, #514  ->  mill sync") || strings.Contains(r.stdout, "g1/c #515 — review") {
+	if !strings.Contains(r.stdout, "g1/c #515 — waits for g1/a, #514  ->  merge the PR on the forge first") || strings.Contains(r.stdout, "g1/c #515 — review") {
 		t.Errorf("stdout does not list PR #515 as waiting for #514:\n%s", r.stdout)
 	}
 	j := run(t, root, nil, "needs", "--json")
@@ -159,7 +159,7 @@ func TestNeedsStackedPRListedAsWaiting(t *testing.T) {
 	// Merged on the forge (its commit is in the fetched base) but not landed by mill.
 	gitC(t, root, "update-ref", "refs/remotes/origin/main", sha)
 	r = run(t, root, nil, "needs")
-	if !strings.Contains(r.stdout, "g1/c #515 — waits for g1/a, #514 (merged; mill sync will land it)  ->  mill sync") {
+	if !strings.Contains(r.stdout, "g1/c #515 — waits for g1/a, #514 (merged; mill lands it)  ->  merge the PR on the forge first") {
 		t.Errorf("stdout does not show #514 as merged:\n%+v", r)
 	}
 }
@@ -223,7 +223,7 @@ func TestNeedsGoalFlagListsOnlyThatGoal(t *testing.T) {
 	if strings.Contains(r.stdout, "g2") {
 		t.Errorf("needs --goal g1 lists g2:\n%s", r.stdout)
 	}
-	if !strings.Contains(r.stdout, "mill review approve g1/a") || !strings.Contains(r.stdout, "mill sync") {
+	if !strings.Contains(r.stdout, "mill review approve g1/a") || !strings.Contains(r.stdout, "merge #514 on the forge") {
 		t.Errorf("needs --goal g1 lacks g1's items:\n%s", r.stdout)
 	}
 }

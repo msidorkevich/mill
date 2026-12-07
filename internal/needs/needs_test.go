@@ -210,7 +210,7 @@ func TestComputeNeedsItems(t *testing.T) {
 		{
 			name:  "RunGoal: an approved goal with pending tasks and no live run",
 			setup: func(f *fixture) { f.goal([]string{"a"}, []string{"b", "a"}) },
-			want: []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal",
+			want: []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "2 tasks wait for a run",
 				Command: "mill run g1", Key: "R"}},
 		},
 		{
@@ -225,7 +225,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"b"})
 			},
 			opts: Options{RunGoals: func(g string) bool { return g == "g2" }},
-			want: []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal",
+			want: []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "1 task waits for a run",
 				Command: "mill run g1", Key: "R"}},
 		},
 		{
@@ -262,7 +262,7 @@ func TestComputeNeedsItems(t *testing.T) {
 			want: []Item{
 				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/b", NoPR: true, Reason: "conflict",
 					Title: "Task b", What: "fix the cause and retry, or drop", Command: "mill run g1 --retry-blocked", Key: "r"},
-				{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal", Command: "mill run g1", Key: "R"},
+				{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "1 task waits for a run", Command: "mill run g1", Key: "R"},
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", NoPR: true, Title: "Task a", What: "approve for publishing",
 					Command: "mill review approve g1/a", Key: "a"},
 			},
@@ -308,9 +308,9 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.ci("g1/a", "success")
 			},
 			want: []Item{
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge #514 on the forge", Key: "m",
 					PRURL: "https://github.com/o/r/pull/514", PRNumber: 514, CI: "success", Round: 1, Mergeable: true},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "waits for #514 (g1/a)", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "waits for #514 (g1/a)", Command: "merge #514 on the forge first", Key: "m",
 					PRURL: "https://github.com/o/r/pull/515", PRNumber: 515, CI: CINone, Round: 2, WaitsFor: []string{"g1/a"}},
 			},
 		},
@@ -321,7 +321,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.publish("g1/a", "main", "")
 				f.ci("g1/a", "failure")
 			},
-			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "mill sync", Key: "m",
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge the PR on the forge", Key: "m",
 				CI: "failure", Round: 1, Mergeable: true, NoPR: true}},
 		},
 		{
@@ -342,7 +342,7 @@ func TestComputeNeedsItems(t *testing.T) {
 					Command: "mill review approve g1/b", Key: "a"},
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", NoPR: true, Title: "Task c", What: "approve for publishing",
 					Command: "mill review approve g1/c", Key: "a"},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "mill sync", Key: "m",
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge #7 on the forge", Key: "m",
 					PRURL: "https://github.com/o/r/pull/7", PRNumber: 7, CI: CINone, Round: 1, Mergeable: true},
 			},
 		},
@@ -550,7 +550,7 @@ func TestComputeRunGoalUnlessARunWorksOnTheGoal(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.goal([]string{"a"})
-	want := []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "run the goal", Command: "mill run g1", Key: "R"}}
+	want := []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "1 task waits for a run", Command: "mill run g1", Key: "R"}}
 	for _, opts := range []Options{{}, {RunGoals: func(string) bool { return false }}} {
 		opts.Base = "main"
 		got, err := Compute(f.ctx, f.s, opts)
