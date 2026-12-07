@@ -49,6 +49,10 @@ type ghServer struct {
 	checkRuns     []map[string]any // check runs of every commit
 	probeStatus   int              // answer to the permission probe POST (default 422)
 	defaultStatus int              // when set, GET commits/main/status answers this code
+	// statusPostStatus, when set, answers a status POST to a real SHA with this code.
+	statusPostStatus int
+	// statusProbeStatus answers the status POST to the all-zero SHA (default 422).
+	statusProbeStatus int
 	// prs are full pull request objects (any state) served to state=all lookups by head and
 	// to the state=open listing without head.
 	prs []map[string]any
@@ -178,7 +182,17 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(http.StatusOK, map[string]any{"number": n, "html_url": html(n), "body": s.bodies[n], "draft": true})
+	case r.Method == http.MethodPost && r.URL.Path == repoPath+"/statuses/"+ghZeroSHA:
+		code := s.statusProbeStatus
+		if code == 0 {
+			code = http.StatusUnprocessableEntity
+		}
+		reply(code, map[string]string{"message": "No commit found for SHA: " + ghZeroSHA})
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/statuses/"):
+		if s.statusPostStatus != 0 {
+			reply(s.statusPostStatus, map[string]string{"message": "Resource not accessible by personal access token"})
+			return
+		}
 		reply(http.StatusCreated, map[string]any{"state": req.Body["state"], "context": req.Body["context"]})
 	default:
 		reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
@@ -515,9 +529,10 @@ func TestGitHubCheckModeSucceedsWithRepositoryAccess(t *testing.T) {
 		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
 	}
 	reqs := s.recorded()
-	if len(reqs) != 2 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/repos/acme/widgets" ||
-		reqs[1].Method != http.MethodPost {
-		t.Fatalf("requests = %+v, want GET /repos/acme/widgets and the permission probe", reqs)
+	if len(reqs) != 3 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/repos/acme/widgets" ||
+		reqs[1].Method != http.MethodPost || reqs[2].Method != http.MethodPost ||
+		reqs[2].Path != "/repos/acme/widgets/statuses/"+ghZeroSHA {
+		t.Fatalf("requests = %+v, want GET /repos/acme/widgets and the two permission probes", reqs)
 	}
 }
 
@@ -661,6 +676,9 @@ func ghRunStatus(t *testing.T, s *ghServer, env ...string) ghStatusDoc {
 
 const ghSHA = "0123456789abcdef0123456789abcdef01234567"
 
+// ghZeroSHA is the commit the check mode's status-write probe posts to: no repository holds it.
+const ghZeroSHA = "0000000000000000000000000000000000000000"
+
 func TestGhStatusFailedCheckRunReportsFailureWithSummaryAndPR(t *testing.T) {
 	ghRequireTools(t)
 	s := ghNewServer(t, "acme", "widgets")
@@ -799,8 +817,8 @@ func TestGhCheckPassesWhenProbeGets422(t *testing.T) {
 		t.Fatalf("stdout = %q, want the write check reported", res.Stdout)
 	}
 	posts := s.ghOnly(http.MethodPost)
-	if len(posts) != 1 || posts[0].Path != "/repos/acme/widgets/pulls" {
-		t.Fatalf("POSTs = %+v, want one probe to /repos/acme/widgets/pulls", posts)
+	if len(posts) != 2 || posts[0].Path != "/repos/acme/widgets/pulls" {
+		t.Fatalf("POSTs = %+v, want one probe to /repos/acme/widgets/pulls and the status probe", posts)
 	}
 	head, _ := posts[0].Body["head"].(string)
 	if !strings.HasPrefix(head, "mill-permission-probe-") || len(head) <= len("mill-permission-probe-") || posts[0].Body["base"] != "main" {
@@ -1282,5 +1300,95 @@ func TestGitHubPRStateAndPRListFailOnHTTPError(t *testing.T) {
 		if res.Stdout != "" {
 			t.Fatalf("stdout = %q after an HTTP error, want nothing", res.Stdout)
 		}
+	}
+}
+
+func TestGitHubHookPublishesWhenMergeOrderStatusRefused(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.open["mill/g1/parent"] = 41
+		s.statusPostStatus = http.StatusForbidden
+	})
+	in := ghInput(t, map[string]any{
+		"review_branch":        "mill/g1/child",
+		"base_branch":          "mill/g1/parent",
+		"parent_task_id":       "g1/parent",
+		"parent_review_branch": "mill/g1/parent",
+		"merge_first": []map[string]any{
+			{"task_id": "g1/parent", "review_branch": "mill/g1/parent", "pr_url": "", "pr_number": 41, "landed": false},
+		},
+	})
+	res := ghRunHook(t, t.TempDir(), in, ghEnv(s)...)
+	ghExpectSuccess(t, res, "https://github.example/acme/widgets/pull/101")
+	if posts := ghStatusPosts(s); len(posts) != 1 || posts[0].Path != "/repos/acme/widgets/statuses/"+ghSHA {
+		t.Fatalf("status POSTs = %+v, want one to /repos/acme/widgets/statuses/%s", posts, ghSHA)
+	}
+	for _, want := range []string{"github hook: warning:", "mill/merge-order", ghSHA, "403",
+		"Resource not accessible by personal access token", "Commit statuses: Read and write", "acme/widgets"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
+	}
+}
+
+func TestGitHubHookCheckWarnsWhenTokenCannotSetStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want string
+	}{
+		{http.StatusForbidden, "the token cannot set commit statuses (HTTP 403)"},
+		{http.StatusNotFound, "the token cannot set commit statuses (HTTP 404)"},
+		{http.StatusInternalServerError, "could not confirm the token can set commit statuses (HTTP 500)"},
+	} {
+		t.Run(fmt.Sprint(tc.code), func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() { s.statusProbeStatus = tc.code })
+			res := ghRunCheck(t, s)
+			if res.Code != 0 {
+				t.Fatalf("exit %d, want 0 (a warning only)\nstderr: %s", res.Code, res.Stderr)
+			}
+			for _, want := range []string{"github hook: warning: " + tc.want, "Commit statuses: Read and write", "acme/widgets"} {
+				if !strings.Contains(res.Stderr, want) {
+					t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+				}
+			}
+			if !strings.Contains(res.Stdout, "github hook: ok (acme/widgets; token may create pull requests)") {
+				t.Errorf("stdout = %q, want the ok line", res.Stdout)
+			}
+			if strings.Contains(res.Stdout, "commit statuses") {
+				t.Errorf("stdout = %q claims statuses may be set after HTTP %d", res.Stdout, tc.code)
+			}
+			ghExpectOnlyZeroSHAStatusPost(t, s)
+		})
+	}
+}
+
+func TestGitHubHookCheckConfirmsStatusWrite(t *testing.T) {
+	s := ghNewServer(t, "acme", "widgets")
+	res := ghRunCheck(t, s)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	if strings.Contains(res.Stderr, "warning") {
+		t.Fatalf("stderr = %q, want no warning when the probe answers 422", res.Stderr)
+	}
+	want := "github hook: ok (acme/widgets; token may create pull requests; token may set commit statuses)"
+	if !strings.Contains(res.Stdout, want) {
+		t.Fatalf("stdout = %q, want %q", res.Stdout, want)
+	}
+	ghExpectOnlyZeroSHAStatusPost(t, s)
+}
+
+// ghExpectOnlyZeroSHAStatusPost fails unless the check posted exactly one status, the probe to the
+// all-zero SHA with the probe context.
+func ghExpectOnlyZeroSHAStatusPost(t *testing.T, s *ghServer) {
+	t.Helper()
+	posts := ghStatusPosts(s)
+	if len(posts) != 1 || posts[0].Path != "/repos/acme/widgets/statuses/"+ghZeroSHA {
+		t.Fatalf("status POSTs = %+v, want one to the all-zero SHA", posts)
+	}
+	if b := posts[0].Body; b["state"] != "pending" || b["context"] != "mill/permission-probe" {
+		t.Fatalf("probe body = %v, want state pending and context mill/permission-probe", b)
 	}
 }
