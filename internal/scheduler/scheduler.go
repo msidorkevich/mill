@@ -4,6 +4,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -84,7 +85,17 @@ type Options struct {
 	RepoDir    string
 	BaseBranch string
 	Remote     string
+	// BaseCheck, when set, is called once right before a task retried by RetryBlocked starts,
+	// only for a task whose last block came from its gate failing on its starting point (see
+	// blockedOnBase). A non-empty reason (the base is still failing) blocks the task again in
+	// phase gate with that reason instead of starting it, so no implementer attempt is spent; an
+	// error blocks it too. An empty reason starts it as usual.
+	BaseCheck func(ctx context.Context, t store.Task) (reason string, err error)
 }
+
+// EventGateBaseFailing is the event the pipeline's gate appends when every failing gate
+// command fails on the task's starting point too.
+const EventGateBaseFailing = "gate-base-failing"
 
 // Result is how the goal ended.
 type Result struct {
@@ -361,6 +372,9 @@ type runState struct {
 	// not finished, with the RestackBlockedFrom they had: they are re-prepared right before
 	// they start, once every dependency is verified again.
 	deferred map[string]string
+	// baseCheck are tasks --retry-blocked put back to pending whose last block came from the
+	// gate failing on their starting point: Options.BaseCheck is called once before they start.
+	baseCheck map[string]bool
 	// stuck are tasks that ran in this run and were still pending right after their run
 	// ended; none starts again. A task that left pending and was reopened later runs again.
 	stuck map[string]bool
@@ -412,7 +426,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, stackedOn: map[string]string{}, deferred: map[string]string{},
-		done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
+		baseCheck: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel)}
 	if st.claimer.Owner == "" {
 		st.claimer = store.NewClaimer("run")
@@ -475,6 +489,15 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 					continue
 				}
 				s.logf("%s: back to pending (%s)", id, ReasonRetry)
+				if o.BaseCheck != nil {
+					onBase, err := s.blockedOnBase(bg, id)
+					if err != nil {
+						return RunResult{}, err
+					}
+					if onBase {
+						st.baseCheck[id] = true
+					}
+				}
 				ready, err := s.depsDone(bg, deps[id])
 				if err != nil {
 					return RunResult{}, err
@@ -838,6 +861,22 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				continue
 			}
 		}
+		if st.baseCheck[t.ID] {
+			// Its last block was the gate failing on its starting point: start it only if the
+			// base is no longer failing, so no implementer attempt is spent on a red base.
+			delete(st.baseCheck, t.ID)
+			started, err := s.checkBase(bg, st, t.ID)
+			if err != nil {
+				st.slots.untake()
+				return waiting, err
+			}
+			if !started {
+				st.slots.untake()
+				delete(st.rebase, t.ID)
+				delete(st.stackedOn, t.ID)
+				continue
+			}
+		}
 		slot := &taskSlot{slots: st.slots, held: true}
 		if err := s.Store.ClaimTasks(bg, st.claimer, []string{t.ID}); err != nil {
 			st.slots.untake()
@@ -998,6 +1037,58 @@ func (s *Scheduler) reprepare(bg context.Context, st *runState, id, restackFrom 
 	}
 	s.logf("%s: dependencies changed since preparation; rebased", id)
 	return nil
+}
+
+// blockedOnBase reports whether task id's last block came from its gate failing on its
+// starting point. It reads the task's events: the latest gate-base-failing event must be newer
+// (by sequence number) than the latest task-status event setting the task running, i.e. no
+// attempt has started since the gate found the base failing. The pipeline blocks the task in
+// the same attempt right after appending that event.
+func (s *Scheduler) blockedOnBase(bg context.Context, id string) (bool, error) {
+	evs, err := s.Store.TaskEvents(bg, id)
+	if err != nil {
+		return false, fmt.Errorf("task %s: read its events: %w", id, err)
+	}
+	var baseSeq, runSeq int64
+	for _, e := range evs {
+		switch e.Kind {
+		case EventGateBaseFailing:
+			baseSeq = e.Seq
+		case "task-status":
+			var d struct {
+				Status string `json:"status"`
+			}
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return false, fmt.Errorf("task %s: corrupt status event %d: %w; check the mill database", id, e.Seq, err)
+			}
+			if d.Status == store.TaskRunning {
+				runSeq = e.Seq
+			}
+		}
+	}
+	return baseSeq > 0 && baseSeq > runSeq, nil
+}
+
+// checkBase calls Options.BaseCheck for task id, retried after its gate failed on its
+// starting point, and reports whether it may start. A reason or an error from BaseCheck blocks
+// the task in phase gate, which is logged. A returned error means mill itself failed.
+func (s *Scheduler) checkBase(bg context.Context, st *runState, id string) (bool, error) {
+	t, err := s.Store.GetTask(bg, id)
+	if err != nil {
+		return false, err
+	}
+	reason, cerr := st.o.BaseCheck(bg, t)
+	if cerr != nil {
+		reason = fmt.Sprintf("checking the base before the retry failed: %v", cerr)
+	}
+	if reason == "" {
+		return true, nil
+	}
+	if err := s.Store.SetTaskStatus(bg, id, store.TaskBlocked, store.PhaseGate, reason); err != nil {
+		return false, err
+	}
+	s.logf("%s: %s: %s", id, store.TaskBlocked, reason)
+	return false, nil
 }
 
 // stale reports whether task t's branch no longer contains its starting point: a dependency's
