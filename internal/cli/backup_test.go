@@ -118,17 +118,14 @@ func TestBackupCommandFailureExitsNonZero(t *testing.T) {
 func TestOpeningOldDatabasePrintsBackupLine(t *testing.T) {
 	t.Parallel()
 	root, p := backupTRepo(t)
-	// Rewind the database one version: drop the indexes and columns the latest migration added
-	// (repo_root and repo_remote on goals and tasks) and set user_version back, so the next open
-	// migrates it.
+	// Rewind the database one version: drop the table the latest migration added (repo_state)
+	// and set user_version back, so the next open migrates it.
 	raw, err := sql.Open("sqlite", p.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		"DROP INDEX goals_repo_root", "DROP INDEX tasks_repo_root",
-		"ALTER TABLE goals DROP COLUMN repo_root", "ALTER TABLE goals DROP COLUMN repo_remote",
-		"ALTER TABLE tasks DROP COLUMN repo_root", "ALTER TABLE tasks DROP COLUMN repo_remote",
+		"DROP TABLE repo_state",
 		"PRAGMA user_version = " + strconv.Itoa(store.LatestVersion-1),
 	} {
 		if _, err := raw.Exec(q); err != nil {

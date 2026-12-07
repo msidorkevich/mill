@@ -241,6 +241,16 @@ ALTER TABLE tasks ADD COLUMN repo_remote TEXT NOT NULL DEFAULT '';
 CREATE INDEX goals_repo_root ON goals(repo_root);
 CREATE INDEX tasks_repo_root ON tasks(repo_root);
 `},
+	// 21: state kept per repository: the last merge check and the notes PRs last read; NULL
+	// until first recorded.
+	{Additive: true, SQL: `
+CREATE TABLE repo_state (
+	repo_root        TEXT PRIMARY KEY,
+	merge_checked_at TEXT NULL,
+	notes_prs        TEXT NULL,              -- JSON array of NotesPR
+	notes_prs_at     TEXT NULL               -- when notes_prs was read
+);
+`},
 }
 
 // LatestVersion is the schema version this build writes.
