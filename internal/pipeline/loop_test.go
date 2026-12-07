@@ -103,7 +103,7 @@ func TestLoopAlternatingOwnsAndTestsBlock(t *testing.T) {
 	if out.Status != store.TaskBlocked || out.Attempts != 2 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	want := "attempts alternate between changing internal/x/a.go outside owns and failing its tests; widen owns with `mill task edit g1/a` to include internal/x/a.go and its tests"
+	want := "attempts alternate between changing internal/x/a.go outside owns and failing its tests; fix the cause instead of retrying: widen owns with `mill task edit g1/a` to include internal/x/a.go, or order the tasks by making g1/a depend on the task that owns them"
 	if !strings.Contains(out.Reason, want) {
 		t.Fatalf("reason = %q, want it to contain %q", out.Reason, want)
 	}
@@ -113,6 +113,73 @@ func TestLoopAlternatingOwnsAndTestsBlock(t *testing.T) {
 		t.Fatalf("signatures = %+v", sigs)
 	}
 	if loops := loopEvents(t, e, "g1/a", LoopEvent); len(loops) != 1 || loops[0]["kind"] != "alternate" {
+		t.Fatalf("task-loop events = %+v", loops)
+	}
+}
+
+func TestLoopBlocksOnRepeatedOwnsGateAlternation(t *testing.T) {
+	t.Parallel()
+	change := map[string]string{"a.txt": "a\n", "internal/x/a.go": "package x\n\nvar V = 1\n"}
+	revert := map[string]string{"a.txt": "aa\n", "internal/x/a.go": loopBase["internal/x/a.go"]}
+	for _, tc := range []struct {
+		name   string
+		extra  []goalTask
+		depend string
+	}{
+		{name: "no known owner", depend: "depend on the task that owns them"},
+		// Two owners, so that mill does not stack the task on either.
+		{name: "known owners", depend: "depend on their owner g1/b, g1/c", extra: []goalTask{
+			{id: "b", owns: []string{"internal/x/a.go"}}, {id: "c", owns: []string{"internal/x/a.go"}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The failing test is in internal/y, unrelated to the refused internal/x/a.go.
+			check := stackGate(filepath.Join(t.TempDir(), "pass"), "internal/y", "TestZ")
+			e := setup(t, check, runner.Script{runner.RoleImplementer: {impl(change), impl(revert), impl(change), impl(revert)}},
+				func(c *config.Config) { c.OwnsPolicy = "enforce"; c.MaxAttempts = 5 })
+			stackWriteFiles(t, e.root, loopBase)
+			if _, err := gitx.CommitAll(context.Background(), e.root, "go module"); err != nil {
+				t.Fatal(err)
+			}
+			e.ownsDepsGoal(t, append([]goalTask{{id: "a", owns: []string{"a.txt"}}}, tc.extra...)...)
+			out := e.run(t, "g1/a")
+			if out.Status != store.TaskBlocked || out.Attempts != 3 {
+				t.Fatalf("outcome = %+v\n%s", out, e.out)
+			}
+			for _, want := range []string{
+				"attempts alternate between changing internal/x/a.go outside owns and failing TestZ",
+				"widen owns with `mill task edit g1/a` to include internal/x/a.go",
+				"order the tasks by making g1/a " + tc.depend,
+			} {
+				if !strings.Contains(out.Reason, want) {
+					t.Fatalf("reason = %q, want it to contain %q", out.Reason, want)
+				}
+			}
+			loops := loopEvents(t, e, "g1/a", LoopEvent)
+			if len(loops) != 1 || loops[0]["kind"] != "alternate" || len(loops[0]["signatures"].([]any)) != 3 {
+				t.Fatalf("task-loop events = %+v", loops)
+			}
+		})
+	}
+}
+
+func TestLoopIgnoresSingleAlternationWithUnrelatedTests(t *testing.T) {
+	t.Parallel()
+	check := stackGate(filepath.Join(t.TempDir(), "pass"), "internal/y", "TestZ")
+	e := loopSetup(t, check, "enforce", 2,
+		impl(map[string]string{"a.txt": "a\n", "internal/x/a.go": "package x\n\nvar V = 1\n"}),
+		impl(map[string]string{"a.txt": "aa\n", "internal/x/a.go": loopBase["internal/x/a.go"]}),
+	)
+	out := e.run(t, "g1/a")
+	if out.Status != store.TaskBlocked || out.Attempts != 2 || !strings.Contains(out.Reason, "not verified after 2 attempt(s)") {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	sigs := loopEvents(t, e, "g1/a", SignatureEvent)
+	if len(sigs) != 2 || sigs[0]["kind"] != "owns" || sigs[1]["kind"] != "gate" {
+		t.Fatalf("signatures = %+v", sigs)
+	}
+	if loops := loopEvents(t, e, "g1/a", LoopEvent); len(loops) != 0 {
 		t.Fatalf("task-loop events = %+v", loops)
 	}
 }
