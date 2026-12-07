@@ -455,6 +455,9 @@ type HostConfig struct {
 	TmuxBin string `toml:"tmux_bin"`
 	// KeepFailed is how long a failed worker's pane stays open for inspection; 0 closes it at once.
 	KeepFailed Duration `toml:"keep_failed"`
+	// Workspace is the herdr workspace (label or id) where every agent and gate tab opens.
+	// "" means the workspace of the process that starts mill (HERDR_WORKSPACE_ID).
+	Workspace string `toml:"workspace"`
 }
 
 // Size maps a task size to a model (PL6).
@@ -696,6 +699,7 @@ api_timeout = "15m"       # per API request of a claude run, passed as API_TIMEO
 kind = "auto"             # "auto": herdr inside a herdr pane (HERDR_ENV=1, herdr on PATH), else tmux inside tmux with tmux on PATH, else exec; "exec": plain processes; "herdr": always herdr, fails outside a herdr pane; "tmux": always tmux, fails outside tmux
 # tmux_bin = "tmux"       # tmux executable, looked up on PATH
 # keep_failed = "0s"      # how long a failed worker's pane stays open for inspection; "0s" closes it at once
+# workspace = "mill"     # herdr only: open every agent and gate tab in this workspace (label or id), whoever starts mill; unset uses HERDR_WORKSPACE_ID
 
 # Model per task size and complexity. A file with [models] uses only its entries; a file
 # without [models] but with legacy [sizes.X] model = "..." blocks maps every complexity of a
@@ -1078,6 +1082,9 @@ func (c Config) Validate() error {
 	}
 	if c.Host.KeepFailed.Duration < 0 {
 		add("host.keep_failed must be >= 0, got %s", c.Host.KeepFailed)
+	}
+	if c.Host.Workspace != "" && strings.TrimSpace(c.Host.Workspace) == "" {
+		add("host.workspace is blank; set it to a herdr workspace label or id, or remove the key")
 	}
 	for name, s := range c.Sizes {
 		if !oneOf(name, SizeNames) {
