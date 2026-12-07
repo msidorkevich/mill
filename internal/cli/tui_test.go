@@ -53,7 +53,7 @@ func TestTUIHostOptionsFollowTheConfiguredHost(t *testing.T) {
 				}
 				return "/bin/" + bin, nil
 			}}
-			opts := tuiHostOptions(env, tc.kind, "my-tmux", t.TempDir())
+			opts := tuiHostOptions(env, tc.kind, "my-tmux", "", t.TempDir())
 			if opts.HostKind != tc.want || opts.TmuxBin != "my-tmux" {
 				t.Errorf("HostKind = %q, TmuxBin = %q; want %q, my-tmux", opts.HostKind, opts.TmuxBin, tc.want)
 			}
