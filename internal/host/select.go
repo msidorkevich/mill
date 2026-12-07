@@ -14,7 +14,8 @@ type Settings struct {
 	TmuxBin    string        // tmux executable (host.tmux_bin), looked up on PATH; "" = "tmux"
 	KeepFailed time.Duration // how long a failed worker's tab or window stays open (host.keep_failed)
 	RepoRoot   string        // the repository root; names and roots the tmux session outside tmux
-	Out        io.Writer     // receives the tmux attach hint; nil = os.Stderr
+	Out        io.Writer     // receives the tmux attach hint and herdr warnings; nil = os.Stderr
+	Workspace  string        // herdr workspace label or id for worker tabs (host.workspace); "" = HERDR_WORKSPACE_ID
 }
 
 // InHerdr reports whether mill runs inside a herdr pane (HERDR_ENV=1) with herdr on PATH.
@@ -44,7 +45,9 @@ func Select(kind string, s Settings, getenv func(string) string, lookPath func(s
 	}
 	herdr := func() Host {
 		h := NewHerdr()
+		h.WorkspaceName = s.Workspace
 		h.Workspace = getenv("HERDR_WORKSPACE_ID")
+		h.Out = s.Out
 		if p, err := lookPath("herdr"); err == nil {
 			h.Bin = p
 		}
