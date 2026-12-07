@@ -17,5 +17,8 @@ func TestJSONDocumentFields(t *testing.T) {
 	var lines []string
 	lines = append(lines, jsondoc.Fields(hook.Schema, hook.Document{})...)
 	lines = append(lines, jsondoc.Fields(hook.StatusSchema, hook.Status{})...)
+	lines = append(lines, jsondoc.Fields(hook.ForgeQuerySchema, hook.ForgeQuery{})...)
+	lines = append(lines, jsondoc.Fields(hook.PRStateSchema, hook.PRStateDocument{})...)
+	lines = append(lines, jsondoc.Fields(hook.PRListSchema, hook.PRListDocument{})...)
 	jsondoc.CompareGolden(t, filepath.Join("testdata", "json-documents.golden"), lines, *update)
 }
