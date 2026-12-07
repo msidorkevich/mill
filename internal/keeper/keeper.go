@@ -26,6 +26,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
@@ -189,10 +190,17 @@ func (k *keeper) landedMeanwhile(ctx context.Context, id, action string) (bool, 
 	if !landed {
 		return false, nil
 	}
+	_, err = k.recordLanded(ctx, id, method)
+	return true, err
+}
+
+// recordLanded adds task id, which landed by method, to Result.Sync.Landed with the commit
+// its task-landed event names, and returns that entry.
+func (k *keeper) recordLanded(ctx context.Context, id, method string) (syncer.Landed, error) {
 	l := syncer.Landed{TaskID: id, Method: method}
 	evs, err := k.Store.TaskEvents(ctx, id)
 	if err != nil {
-		return true, fmt.Errorf("%s landed; read its events to report the commit: %w", id, err)
+		return l, fmt.Errorf("%s landed; read its events to report the commit: %w", id, err)
 	}
 	for _, e := range evs {
 		var d struct {
@@ -203,13 +211,34 @@ func (k *keeper) landedMeanwhile(ctx context.Context, id, action string) (bool, 
 		}
 	}
 	k.res.Sync.Landed = append(k.res.Sync.Landed, l)
-	return true, nil
+	return l, nil
+}
+
+// watchMerges lands every published task in the pass's scope whose review merged since the
+// sync (mergewatch.Check), so that the hook retries that follow skip it: a failing retry never
+// stands in for merge detection.
+func (k *keeper) watchMerges(ctx context.Context) error {
+	mr, err := mergewatch.Check(ctx, mergewatch.Options{Store: k.Store, Cfg: k.Cfg, Paths: k.Paths, Goal: k.Goal,
+		Claimer: k.Claimer, Now: k.Now})
+	for _, l := range mr.Landed {
+		rl, lerr := k.recordLanded(ctx, l.TaskID, l.Method)
+		if lerr != nil {
+			return lerr
+		}
+		k.claims().Logf("%s: landed in %s (%s)", l.TaskID, claimwork.Short(rl.Commit), l.Method)
+	}
+	if err != nil {
+		return fmt.Errorf("check for merged reviews before retrying failed publish hooks: %w", err)
+	}
+	return nil
 }
 
 // claims are the helpers shared with sync, reporting into the pass's current result.
 func (k *keeper) claims() *claimwork.Worker {
 	w := &claimwork.Worker{Store: k.Store, Claimer: k.Claimer, Out: k.Out,
 		Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, MaxParallelGates: k.MaxParallelGates, GateSlotPoll: k.GateSlotPoll,
+		LandParent: syncer.LandParent(syncer.Options{Store: k.Store, Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, Out: k.Out,
+			Stderr: k.Stderr, Now: k.Now, Claimer: k.Claimer}),
 		Who: "keeper", Verb: "rebased",
 		OnBusy: func(id, doing string) {
 			k.res.Busy = append(k.res.Busy, syncer.Busy{TaskID: id, Doing: doing})
@@ -365,7 +394,12 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	if err := k.queue(ctx); err != nil {
 		return res, err
 	}
-	// A publish hook that failed and opened no PR runs again once per pass.
+	// Merges are detected before the hook retries, which skip the tasks that landed.
+	if err := k.watchMerges(ctx); err != nil {
+		return res, err
+	}
+	// A publish hook that failed and opened no PR runs again, at most once per pass and
+	// backing off while it keeps failing the same way.
 	if err := k.hookRetryFailed(ctx); err != nil {
 		return res, err
 	}

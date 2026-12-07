@@ -2,8 +2,10 @@ package keeper
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
@@ -23,7 +25,9 @@ type HookRetry struct {
 // latest publish hook failed and opened no PR (hook.PublishFailure), under the task's claim. A
 // task claimed elsewhere is reported as busy. The outcome of each retry is recorded in
 // Result.HookRetries; a hook that fails again does not fail the pass. A task this pass
-// published or re-published is left alone: its hook has just run.
+// published or re-published is left alone: its hook has just run. A hook that keeps failing
+// with the same reason backs off (hookRetryBackoff): a retry that is not due yet is not run,
+// only reported in Out. The pass detects merges first, so a landed task is no longer listed.
 func (k *keeper) hookRetryFailed(ctx context.Context) error {
 	ran := k.hookRetryRanThisPass()
 	tasks, err := k.Store.TaskSummaries(ctx, store.TaskPublished)
@@ -37,14 +41,21 @@ func (k *keeper) hookRetryFailed(ctx context.Context) error {
 		if (len(k.Tasks) > 0 && !slices.Contains(k.Tasks, ts.ID)) || ran[ts.ID] {
 			continue
 		}
-		if _, failed, err := k.hookRetryDue(ctx, ts.ID); err != nil {
+		b, err := k.hookRetryPending(ctx, ts.ID)
+		if err != nil {
 			return err
-		} else if !failed {
+		}
+		if !b.failed {
+			continue
+		}
+		if !b.due(k.now()) {
+			k.claims().Logf("%s: publish hook failed %d times with the same error; next retry after %s",
+				ts.ID, b.failures, b.next().Local().Format("15:04:05"))
 			continue
 		}
 		if err := k.claims().WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
 			// Read again under the claim: another process may have re-run it meanwhile.
-			if _, failed, err := k.hookRetryDue(ctx, ts.ID); err != nil || !failed {
+			if b, err := k.hookRetryPending(ctx, ts.ID); err != nil || !b.failed || !b.due(k.now()) {
 				return err
 			}
 			return k.hookRetryRun(ctx, ts.ID)
@@ -53,6 +64,77 @@ func (k *keeper) hookRetryFailed(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// hookRetryBackoff is the state of a task's failing publish hook: failures is the number of
+// its latest consecutive publish hook runs that failed with the same reason, the latest at
+// last.
+type hookRetryBackoff struct {
+	failed   bool
+	reason   string
+	failures int
+	last     time.Time
+}
+
+// next is when the hook may run again: right away after one failure, 1m after the 2nd
+// identical failure, 5m after the 3rd and 15m after the 4th and each later one.
+func (b hookRetryBackoff) next() time.Time {
+	switch {
+	case b.failures <= 1:
+		return b.last
+	case b.failures == 2:
+		return b.last.Add(time.Minute)
+	case b.failures == 3:
+		return b.last.Add(5 * time.Minute)
+	default:
+		return b.last.Add(15 * time.Minute)
+	}
+}
+
+// due reports whether the hook may run again at now.
+func (b hookRetryBackoff) due(now time.Time) bool { return !now.Before(b.next()) }
+
+// hookRetryPending reads the publish hook runs of task id: whether the latest failed and opened
+// no PR, and how many runs before it failed the same way in a row. A success or a different
+// reason ends the run of failures.
+func (k *keeper) hookRetryPending(ctx context.Context, id string) (hookRetryBackoff, error) {
+	evs, err := k.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return hookRetryBackoff{}, fmt.Errorf("read the events of %s to see whether its publish hook failed: %w", id, err)
+	}
+	var b hookRetryBackoff
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != hook.RunEvent {
+			continue
+		}
+		var d struct {
+			Event string `json:"event"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return hookRetryBackoff{}, fmt.Errorf("%s: corrupt %s event %d: %w; check the mill database", id, hook.RunEvent, evs[i].Seq, err)
+		}
+		if d.Event != hook.EventPublish {
+			continue
+		}
+		// The events up to this run: whether it failed, and why, as if it were the latest. For
+		// the latest run the later events count too: a PR URL there means it is not failed.
+		upto := evs[:i+1]
+		if b.failures == 0 {
+			upto = evs
+		}
+		reason, failed, err := hook.PublishFailure(upto)
+		if err != nil {
+			return hookRetryBackoff{}, fmt.Errorf("%s: %w; check the mill database", id, err)
+		}
+		if !failed || (b.failures > 0 && reason != b.reason) {
+			break
+		}
+		if b.failures == 0 {
+			b = hookRetryBackoff{failed: true, reason: reason, last: evs[i].At}
+		}
+		b.failures++
+	}
+	return b, nil
 }
 
 // hookRetryRanThisPass is the set of tasks the pass published or re-published so far.
