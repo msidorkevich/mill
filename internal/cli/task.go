@@ -415,6 +415,7 @@ func newPipelineAllow(env Env, name string, paths project.Paths, cfg config.Conf
 	}
 	h, _, err := host.Select(hostKind, host.Settings{
 		TmuxBin: cfg.Host.TmuxBin, KeepFailed: cfg.Host.KeepFailed.Duration, RepoRoot: paths.Root, Out: env.Stderr,
+		Workspace: cfg.Host.Workspace,
 	}, env.getenv, env.lookPath)
 	if err != nil {
 		return nil, nil, err

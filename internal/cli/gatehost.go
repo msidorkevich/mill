@@ -12,6 +12,7 @@ import (
 func selectGateHost(env Env, paths project.Paths, cfg config.Config) (host.Host, error) {
 	h, _, err := host.Select(cfg.Host.Kind, host.Settings{
 		TmuxBin: cfg.Host.TmuxBin, KeepFailed: cfg.Host.KeepFailed.Duration, RepoRoot: paths.Root, Out: env.Stderr,
+		Workspace: cfg.Host.Workspace,
 	}, env.getenv, env.lookPath)
 	return h, err
 }

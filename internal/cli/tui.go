@@ -52,7 +52,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	opts := tuiHostOptions(env, cfg.Host.Kind, cfg.Host.TmuxBin, paths.Root)
+	opts := tuiHostOptions(env, cfg.Host.Kind, cfg.Host.TmuxBin, cfg.Host.Workspace, paths.Root)
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
 	opts.Needs = tuiNeeds(s)
 	opts.Waves = tuiWaves(s, cfg.BaseBranch)
@@ -110,9 +110,9 @@ func tuiRefreshNotes(ctx context.Context, env Env, s *store.Store, paths project
 // tuiHostOptions returns the tui.Options that depend on the environment and the host config.
 // The TUI starts no agents itself, so a host that cannot be selected does not stop it: the
 // error goes to HostErr and HostKind stays empty.
-func tuiHostOptions(env Env, kind, tmuxBin, root string) tui.Options {
+func tuiHostOptions(env Env, kind, tmuxBin, workspace, root string) tui.Options {
 	opts := tui.Options{Getenv: env.getenv, LookPath: env.lookPath, TmuxBin: tmuxBin}
-	h, _, err := host.Select(kind, host.Settings{TmuxBin: tmuxBin, RepoRoot: root}, env.getenv, env.lookPath)
+	h, _, err := host.Select(kind, host.Settings{TmuxBin: tmuxBin, RepoRoot: root, Workspace: workspace}, env.getenv, env.lookPath)
 	if err != nil {
 		opts.HostErr = err
 		return opts
