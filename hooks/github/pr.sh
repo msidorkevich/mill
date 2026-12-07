@@ -7,18 +7,24 @@
 # Environment:
 #   GITHUB_TOKEN      token with pull requests read/write, for status commit statuses and
 #                     checks read, and for tasks with dependencies commit statuses write
-#                     (list it in hook_env)
+#                     (list it in hook_env); without statuses write the hook still publishes
+#                     and only warns
 #   MILL_GITHUB_API   API base URL (default https://api.github.com; GitHub Enterprise, tests)
 #   MILL_GITHUB_DRAFT when 0, new PRs are created ready for review instead of as drafts
 #   MILL_HOOK_EVENT   the event (publish, update, status, pr-state, pr-list); overrides the
 #                     document's event
-#   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor)
+#   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor); it also probes
+#                     commit status write by posting to the all-zero SHA, which creates no status
+#                     (422 means allowed), and only warns on stderr when that is refused
 #
 # On publish/update it prints the PR's html_url. When merge_first is non-empty, the PR body gets a
 # "Merge first" checklist ("- [ ] Merge #N (<task_id>) first"); an update of an open PR ticks the
 # items that landed and leaves the rest of the body alone. Such a PR also gets a mill/merge-order
 # commit status on head_sha: pending ("waits for #N") while it targets a dependency's review
-# branch, success once it targets the base branch. The draft flag is only ever set on create.
+# branch, success once it targets the base branch. When GitHub refuses that status (for example a
+# token without Commit statuses: Read and write), the hook prints a "github hook: warning: ..."
+# line on stderr, still prints the PR's html_url and exits 0. The draft flag is only ever set on
+# create.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
 #    "checks": [{"name", "url", "state", "summary" (failures only)}]}
@@ -168,13 +174,29 @@ if [ "${MILL_HOOK_CHECK:-}" = 1 ]; then
 	*) die "POST /repos/$repo/pulls (permission probe) answered HTTP $status, want 422: check the token and MILL_GITHUB_API" ;;
 	esac
 
+	# A status on the all-zero SHA, which no repository holds: GitHub answers 422 only when the
+	# token may set commit statuses, so nothing is ever created. A refusal only warns: the hook
+	# still publishes PRs, they just get no mill/merge-order status.
+	statuses_ok=""
+	api_request POST "/repos/$repo/statuses/0000000000000000000000000000000000000000" \
+		'{"state":"pending","context":"mill/permission-probe"}'
+	case $status in
+	422) statuses_ok="; token may set commit statuses" ;;
+	403 | 404)
+		echo "github hook: warning: the token cannot set commit statuses (HTTP $status): give it Commit statuses: Read and write on $repo; stacked PRs will get no mill/merge-order status" >&2
+		;;
+	*)
+		echo "github hook: warning: could not confirm the token can set commit statuses (HTTP $status): check the token and MILL_GITHUB_API; it needs Commit statuses: Read and write on $repo for the mill/merge-order status of stacked PRs" >&2
+		;;
+	esac
+
 	if [ "${MILL_HOOK_EVENT:-}" = status ]; then
 		branch_path=$(urlencode "$default")
 		api_request GET "/repos/$repo/commits/$branch_path/status"
 		[ "$status" = 200 ] ||
 			die "the token cannot read commit statuses (HTTP $status): give it Commit statuses: Read and Checks: Read on $repo"
 	fi
-	echo "github hook: ok ($repo; token may create pull requests)"
+	echo "github hook: ok ($repo; token may create pull requests$statuses_ok)"
 	exit 0
 fi
 
@@ -373,6 +395,15 @@ if [ -n "$merge_first" ]; then
 			 description: ("waits for " + (if ($waiting | length) > 0 then ($waiting | map(.label) | join(", ")) else $base end))}
 		  else {state: "success", description: "targets the base branch"} end
 		| . + {context: "mill/merge-order"}') || die "cannot build the mill/merge-order status"
-	api_call POST "/repos/$repo/statuses/$head_sha" "$payload" >/dev/null
+	# A refused status only warns: the PR itself is published.
+	api_request POST "/repos/$repo/statuses/$head_sha" "$payload"
+	case $status in
+	2??) ;;
+	*)
+		msg=$(jq -r '.message // empty' "$out" 2>/dev/null) || msg=""
+		[ -n "$msg" ] || msg=$(cat "$out")
+		echo "github hook: warning: could not set the mill/merge-order status on $head_sha (HTTP $status: $msg): give the token Commit statuses: Read and write on $repo" >&2
+		;;
+	esac
 fi
 printf '%s' "$resp" | jq -r '.html_url // empty'
