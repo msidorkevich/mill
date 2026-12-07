@@ -81,6 +81,9 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	if mr.UpToDate {
+		if err := checkBaseNotMoved(ctx, s, cfg, paths, t, mr); err != nil {
+			return fail(err)
+		}
 		fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains %s (%s). Nothing changed.\n", id, mr.Branch, mr.Onto, short(mr.OntoSHA))
 		if t.RestackBlockedFrom != "" {
 			return restoreAfterRebase(ctx, env, s, cfg, paths, t, mr.Onto)
@@ -122,6 +125,10 @@ func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config
 		return ExitError
 	}
 	if mr.UpToDate {
+		if err := checkBaseNotMoved(ctx, s, cfg, paths, t, mr); err != nil {
+			fmt.Fprintf(env.Stderr, "mill task rebase: %v\n", err)
+			return ExitError
+		}
 		fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains its dependencies. Nothing changed.\n", id, mr.Branch)
 		if t.RestackBlockedFrom != "" {
 			return restoreAfterRebase(ctx, env, s, cfg, paths, t, mr.Onto)
@@ -142,6 +149,44 @@ func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config
 		fmt.Fprintf(env.Stdout, "Next: mill run %s --retry-blocked\n", goalID)
 	}
 	return ExitOK
+}
+
+// checkBaseNotMoved returns an error when task t, whose branch already contains what it is
+// stacked on, has dependencies that have not landed and the base branch has a tip (fetched
+// when a remote is configured) that its head does not contain. A task without unlanded
+// dependencies passes: moveTaskOntoBase moves it onto the base branch itself.
+func checkBaseNotMoved(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, mr moveResult) error {
+	deps, err := s.TaskDeps(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	var unlanded []string
+	for _, d := range deps {
+		dt, err := s.GetTask(ctx, d)
+		if err != nil {
+			return err
+		}
+		if dt.Status != store.TaskLanded {
+			unlanded = append(unlanded, d)
+		}
+	}
+	if len(unlanded) == 0 {
+		return nil
+	}
+	tip, err := currentBaseTip(ctx, cfg, paths.Root)
+	if err != nil {
+		return err
+	}
+	contained, err := gitx.IsAncestor(ctx, paths.Root, tip, mr.NewHead)
+	if err != nil {
+		return err
+	}
+	if contained {
+		return nil
+	}
+	goalID, _ := store.SplitTaskID(t.ID)
+	return fmt.Errorf("%s contains its dependencies, but %s moved to %s and its unlanded dependencies %s are not on it yet; run `mill run %s --retry-blocked` to restack them onto %s and retry",
+		t.ID, cfg.BaseBranch, short(tip), strings.Join(unlanded, ", "), goalID, cfg.BaseBranch)
 }
 
 // moveResult describes what moveTaskOntoBase did to a task's branch.
