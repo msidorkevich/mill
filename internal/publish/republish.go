@@ -33,13 +33,15 @@ type RepublishResult struct {
 	Empty bool
 }
 
-// Republish calls Publish and classifies how it ended. A non-nil step runs the publish, so
-// that the caller serializes it. Republish logs and records nothing and prints no hook
+// Republish calls Publish and classifies how it ended. With Options.LandParent set and a
+// status hook configured, it first asks the forge whether a stacked parent was merged, and
+// retargets a task whose publish hook failed on a merged parent (see publishForgeParent). A
+// non-nil step runs the publish, so that the caller serializes it. Republish logs and records nothing and prints no hook
 // report: that is the caller's.
 func Republish(ctx context.Context, po Options, step func(func())) RepublishResult {
 	var pr Result
 	var err error
-	publishIt := func() { pr, err = Publish(ctx, po) }
+	publishIt := func() { pr, err = publishForgeParent(ctx, po) }
 	if step != nil {
 		step(publishIt)
 	} else {
