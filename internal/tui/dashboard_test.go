@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/needs"
@@ -111,9 +112,17 @@ func TestDashboardLayoutStackedAtWidth80(t *testing.T) {
 	if n := dashLineWith(lines, "nothing needs you"); n <= need {
 		t.Errorf("the Needs you pane is not under its title:\n%s", screen(m))
 	}
-	out := dashLineWith(lines, "── output")
+	out := dashLineWith(lines, "┌ output ")
 	if out <= need || !strings.HasPrefix(lines[len(lines)-1], "? help") {
 		t.Errorf("the output panel and status line are not at the bottom:\n%s", screen(m))
+	}
+	for _, i := range []int{goals, tasks, need, out} {
+		if i >= 0 && (!strings.HasPrefix(lines[i], "┌ ") || lipgloss.Width(lines[i]) != 80) {
+			t.Errorf("line %d is not the top border of an 80-column frame: %q", i, lines[i])
+		}
+	}
+	if dashLineWith(lines, "── output") >= 0 {
+		t.Errorf("the dashboard has an output title line:\n%s", screen(m))
 	}
 }
 
@@ -408,7 +417,7 @@ func TestDashboardWrapsWaitsForList(t *testing.T) {
 		t.Errorf("pending row shows its status word: %q", lines[row])
 	}
 	end := row
-	for end+1 < len(lines) && strings.HasPrefix(lines[end+1], "      ") && !strings.Contains(lines[end+1], "○") {
+	for end+1 < len(lines) && strings.HasPrefix(lines[end+1], "│      ") && !strings.Contains(lines[end+1], "○") {
 		end++
 	}
 	if end == row {
