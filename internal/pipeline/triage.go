@@ -112,8 +112,12 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 		if _, err := p.Store.AppendEvent(ctx, "gate-base-failing", "", t.ID, data); err != nil {
 			return tr, err
 		}
-		tr.blocked = fmt.Sprintf("gate command(s) %s fail on the task's starting point %s too, so this task did not cause them; fix them on the base branch, run `mill task rebase %s`, then retry",
-			quoteCmds(alsoOnBase), short(startSHA), t.ID)
+		next := "mill task run --file <file> --retry"
+		if t.GoalID != "" {
+			next = fmt.Sprintf("mill run %s --retry-blocked", t.GoalID)
+		}
+		tr.blocked = fmt.Sprintf("gate command(s) %s fail on the task's starting point %s too, so this task did not cause them; fix it on %s, then %s",
+			quoteCmds(alsoOnBase), short(startSHA), p.Cfg.BaseBranch, next)
 	} else if len(tests) > 0 {
 		if _, err := p.Store.AppendEvent(ctx, "gate-base-compared", "", t.ID, map[string]any{"attempt": n, "start": startSHA, "tests": tests}); err != nil {
 			return tr, err
