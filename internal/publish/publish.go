@@ -56,6 +56,19 @@ type Options struct {
 	// SkipGate publishes a head the gate did not pass at without re-running it: the review's
 	// CI checks it instead (restack_gate = "ci"). gate_sha is left unchanged.
 	SkipGate bool
+	// LandParent, when set, lands the stacked parent parentID in mill (after the forge reported
+	// its review merged) and reports whether it did. Republish then asks the forge, through
+	// the status hook's pr-state query, whether the parent of a task stacked on
+	// review/<parent> was merged, and publishes into the base branch when it was. nil turns
+	// the forge checks off.
+	LandParent func(ctx context.Context, parentID string) (landed bool, err error)
+
+	// baseTip, when set, is the commit of the base branch a task whose parent landed is
+	// published onto while its branch is still based on the parent's branch.
+	baseTip string
+	// hookEvent, when set, is the hook event run after the push instead of the one the
+	// task's status decides.
+	hookEvent string
 }
 
 // DefaultGateSlotPoll is how often a gate waiting for a slot checks again when
@@ -89,6 +102,10 @@ type Result struct {
 	HookReport []HookLine `json:"hook_report,omitempty"`
 	// PRURL is the PR link that the on_publish/on_update hook printed when it succeeded.
 	PRURL string `json:"pr_url,omitempty"`
+	// Retarget is set when the task was published into the base branch instead of
+	// review/<parent> because the forge reported the parent merged: "retargeted to <base>:
+	// <parent branch> was merged".
+	Retarget string `json:"retarget,omitempty"`
 }
 
 // HookLine is one line of a hook report, without its trailing newline.
@@ -221,7 +238,7 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("task %s has no recorded head commit; run `mill task show %s`", id, id)
 	}
 
-	st, err := stackOf(ctx, s, cfg, root, t, br)
+	st, err := stackOf(ctx, s, cfg, root, t, br, o.baseTip)
 	if err != nil {
 		return res, err
 	}
@@ -383,6 +400,9 @@ func Publish(ctx context.Context, o Options) (Result, error) {
 			previousBase = prevOnto
 		}
 	}
+	if o.hookEvent != "" && o.hookEvent != event {
+		event, previousBase = o.hookEvent, ""
+	}
 	res.HookReport, res.PRURL = runHook(ctx, o, t.GoalID, event, previousBase)
 	return res, nil
 }
@@ -525,8 +545,10 @@ func checkOwnPaths(ctx context.Context, root, id, start, head, parent, tree stri
 		id, short(parent), short(start), short(head), strings.Join(what, " and "))
 }
 
-// stackOf checks the dependency rule and decides the published commit's parent.
-func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch) (stack, error) {
+// stackOf checks the dependency rule and decides the published commit's parent. A non-empty
+// baseTip is the base branch commit a task whose parent landed is stacked on while its
+// branch is still based on the parent's branch.
+func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch, baseTip string) (stack, error) {
 	deps, err := s.TaskDeps(ctx, t.ID)
 	if err != nil {
 		return stack{}, err
@@ -617,6 +639,9 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		}
 		return stack{parentSHA: pb.PublishedSHA, onto: pb.PublishedRef, conflictTo: pb.Name, desc: "on " + pb.PublishedRef}, nil
 	case store.TaskLanded:
+		if br.Base != cfg.BaseBranch && baseTip != "" {
+			return stack{parentSHA: baseTip, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, short(baseTip))}, nil
+		}
 		if br.Base != cfg.BaseBranch {
 			// Still based on the parent's branch, whose commits the base branch may not
 			// contain (after a squash merge); sync moves it onto the base branch first.
