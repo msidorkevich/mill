@@ -2621,6 +2621,22 @@ passed in one attempt.
       and the task was blocked ("already published … nothing to publish"). When the base branch
       moved since the failing run, restack and re-run CI first; a fix with no changes should
       leave the task published.
+- [ ] **141. mill publishes a stacked commit it never gated (operator request).** On 2026-12-07
+      `g69/cli-host-workspace-wiring` depended on `config-host-workspace` (landed as #634) and
+      `host-herdr-workspace` (open as #636, branched before #634 merged). The gate passed on
+      `e61703f`, which had both; to publish into #636's branch mill rebuilt the change on that
+      branch as `59d43e1`, which lacked the landed config field, so CI could not compile #637. The
+      CI fixer then worked on the local `e61703f`, which compiles, changed nothing, and the task
+      was blocked after three attempts ($1.43). Fix:
+      - Before publishing a child stacked on an unlanded parent, make sure the parent's review
+        branch contains every landed dependency of the child (restack and re-publish the parent
+        onto the base branch first, or publish the child onto the base branch).
+      - Never push a tree that differs from the gated tree: compare the published commit's tree
+        with the gated head's tree and re-gate (at least build and vet) when they differ.
+      - The CI fixer starts from the published SHA, the commit CI actually tested, not the local
+        branch head; if the failure does not reproduce there or the fix changes nothing, report
+        that instead of blocking (see 140).
+      Include a test with a landed dependency and an unlanded parent branched before it landed.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
