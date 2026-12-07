@@ -2571,6 +2571,21 @@ passed in one attempt.
       (finding 129) and never ran merge detection; a manual `mill sync` landed the goal at once.
       A hook retry must not replace the merge check, and repeated identical hook failures should
       back off.
+- [ ] **133. A run started from the dashboard dies with it.** On 2026-12-07 g67's run, started
+      with the dashboard's run key, ended when the dashboard was restarted 17 seconds later; its
+      two agents finished in herdr panes, but nothing collected their work and both tasks showed
+      "running (implement)" with no process. Start the run detached so it outlives the dashboard,
+      and show a task claimed by no live run in Needs you as stuck, with `mill run <goal>`.
+- [ ] **134. Never publish a stacked PR into a parent the operator already merged (operator
+      request).** It happened four times in g66 and g67 (HTTP 422 each time): mill publishes a
+      child into its parent's review branch based on its own record, which lags the forge by
+      minutes (finding 128). Before publishing or re-publishing a stacked PR, ask the forge for
+      the parent's PR state (a hook event that returns the PR's state for a branch). If it is
+      merged, land the parent first (the same steps as `mill sync` for that task) and publish the
+      child into the base branch. If the hook still fails because the target branch is merged or
+      deleted, retarget to the base branch at once instead of recording a failed publish.
+      Include a test with a fake forge where the parent is merged on the forge but not landed in
+      mill.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
