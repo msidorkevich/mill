@@ -2637,6 +2637,16 @@ passed in one attempt.
         branch head; if the failure does not reproduce there or the fix changes nothing, report
         that instead of blocking (see 140).
       Include a test with a landed dependency and an unlanded parent branched before it landed.
+- [ ] **142. A CI request outlives the commit it was about (operator request).** After the CI
+      fixer gave up on `g69/cli-host-workspace-wiring` (finding 141), `--retry-blocked` restacked
+      the task onto master, where that failure cannot happen. The CI failure of the old published
+      commit stayed among the task's requests, though: attempt 5 passed the gate, the verifier
+      failed it because "the CI failure was never investigated or fixed" (no commit after the
+      failing one, no log evidence), and attempt 6 started on the same request. Clear (or mark
+      as superseded) a CI request when the task is restacked, rebased or re-published, since it
+      names a commit that no longer exists. The verifier prompt should say which commit a CI request
+      refers to, and that a later restack may have resolved it. When a CI request remains, give
+      the implementer the failing log lines, not only the job URL.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
