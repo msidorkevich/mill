@@ -62,10 +62,12 @@ type Runner struct {
 	Now    func() time.Time
 }
 
-// Run runs the hook configured for event ("publish", "update" or "status") with doc as JSON
-// on stdin. A status hook's stdout is parsed as a mill/status@1 document into Result.Status.
-// The hook's own failure is reported on Stderr and in the Result; the returned error only
-// covers failing to prepare the run or to record the event.
+// Run runs the hook configured for event ("publish", "update", "status", "pr-state" or
+// "pr-list") with doc as JSON on stdin. A status hook's stdout is parsed as a mill/status@1
+// document into Result.Status. The hook's own failure is reported on Stderr and in the
+// Result; the returned error only covers failing to prepare the run or to record the event.
+// Forge queries (pr-state and pr-list) belong to no task: they are neither recorded nor
+// reported on Stderr, and their stdout is kept in Result.Stdout for the caller to parse.
 func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) (Result, error) {
 	var command string
 	switch event {
@@ -73,20 +75,27 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		command = r.Cfg.OnPublish
 	case "update":
 		command = r.Cfg.OnUpdate
-	case EventStatus:
+	case EventStatus, EventPRState, EventPRList:
 		command = r.Cfg.Status
 	default:
-		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update or status", event)
+		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s or %s", event, EventPRState, EventPRList)
 	}
 	if command == "" {
 		return Result{Skipped: true}, nil
 	}
+	query := event == EventPRState || event == EventPRList
 	name := "hook on_" + event
-	if event == EventStatus {
+	switch {
+	case event == EventStatus:
 		name = "status hook"
+	case query:
+		name = "status hook (" + event + ")"
 	}
 	stdin, err := json.Marshal(doc)
 	if err != nil {
+		if query {
+			return Result{}, fmt.Errorf("%s: encode stdin document: %w", name, err)
+		}
 		return Result{}, fmt.Errorf("%s for %s: encode stdin document: %w", name, taskID, err)
 	}
 	now := r.Now
@@ -96,7 +105,7 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 
 	env := append(host.WorkerEnv(r.Cfg.HookEnv...), "MILL_HOOK_EVENT="+event)
 	start := now()
-	out := run(ctx, r.Root, command, env, stdin, r.Cfg.HookTimeout.Duration, event == EventStatus)
+	out := run(ctx, r.Root, command, env, stdin, r.Cfg.HookTimeout.Duration, event == EventStatus || query)
 	res := Result{
 		ExitCode: out.exitCode,
 		TimedOut: out.timedOut,
@@ -111,6 +120,10 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		} else {
 			res.Status = &st
 		}
+	}
+
+	if query {
+		return res, nil
 	}
 
 	data := map[string]any{
