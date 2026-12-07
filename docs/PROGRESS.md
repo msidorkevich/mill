@@ -2586,6 +2586,12 @@ passed in one attempt.
       deleted, retarget to the base branch at once instead of recording a failed publish.
       Include a test with a fake forge where the parent is merged on the forge but not landed in
       mill.
+- [ ] **135. Needs you lists notes PRs too (operator request).** PRs opened outside a goal, such
+      as the `progress/*` PRs that record goals and findings, are invisible in Needs you, so the
+      operator learns about them only from chat. Add a config key (e.g. `needs_branches =
+      ["progress/*"]`) whose open PRs Needs you lists as "notes PR #N — merge when ready", found
+      through a hook event that lists open PRs by branch pattern (GitHub and Bitbucket hooks), and
+      refreshed by the watch and the dashboard.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
