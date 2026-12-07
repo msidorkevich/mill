@@ -460,12 +460,22 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 	if found && rec.State != "" {
 		ci = rec.State
 	}
+	note := ""
+	if found {
+		nothing, err := ciFixFoundNothing(evs, t.TaskID, rec.Seq)
+		if err != nil {
+			return Item{}, err
+		}
+		if nothing {
+			note = "; CI fixer found nothing to change"
+		}
+	}
 	if !t.Mergeable {
 		what, first, err := mfgWaitsFor(ctx, s, opts, t)
 		if err != nil {
 			return Item{}, err
 		}
-		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
+		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what + note,
 			Command: forgeMerge(opts.Forge, first) + " first", Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
 			WaitsFor: append([]string{}, t.WaitFor...)}, nil
 	}
@@ -479,9 +489,30 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 	if round > 1 && len(after) > 0 {
 		what += " after " + strings.Join(after, ", ")
 	}
-	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what,
+	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what + note,
 		Command: forgeMerge(opts.Forge, waves.PRNumber(t.PRURL)), Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
 		Mergeable: true}, nil
+}
+
+// ciFixFoundNothing reports whether the latest CI fix of task id acted on the ci-status event
+// seq (the task's latest) and committed nothing. The event kinds are the keeper's
+// CIFixStartedEvent and CIFixNothingEvent.
+func ciFixFoundNothing(evs []store.Event, id string, seq int64) (bool, error) {
+	for i := len(evs) - 1; i >= 0; i-- {
+		e := evs[i]
+		if e.Kind != "ci-fix-started" && e.Kind != "ci-fix-nothing" {
+			continue
+		}
+		var d struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
+		}
+		// Newest first: a started fix without a later nothing event is still open or changed something.
+		return e.Kind == "ci-fix-nothing" && d.Seq == seq, nil
+	}
+	return false, nil
 }
 
 // mfgWaitsFor is the What of a stacked PR: "waits for #N (<parent task>)" for one parent,

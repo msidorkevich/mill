@@ -24,6 +24,10 @@ const CIFixStartedEvent = "ci-fix-started"
 // ci-status event acted on.
 const CIStaleBaseEvent = "ci-stale-base"
 
+// CIFixNothingEvent records that the fixer committed nothing for a CI failure: the task stays
+// published. Its seq is the ci-status event acted on.
+const CIFixNothingEvent = "ci-fix-nothing"
+
 // fixCI runs the fixer (KP7) for every published task whose latest CI status is a failure of
 // its current published head that no earlier pass acted on. It does nothing unless ci_fix is
 // set. A failure of an older head is ignored: the next poll queries the current one.
@@ -108,7 +112,8 @@ func (k *keeper) ciFailure(ctx context.Context, id string) (cistatus.Record, boo
 // ciFix runs the fixer on the claimed published task id for the CI failure rec: the failing
 // checks become the findings of an implement attempt; once verified (the pipeline's gate at
 // the new head and its verifier passed) the task is re-published, so the next poll queries CI
-// at the new head. A task the fixer does not get verified is blocked.
+// at the new head. A task the fixer does not get verified is blocked. A fixer that committed
+// nothing leaves the task published, whatever the outcome.
 func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) error {
 	if stale, err := k.ciStaleBase(ctx, id, rec); err != nil || stale {
 		return err
@@ -132,14 +137,42 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 		return err
 	}
 	k.claims().Logf("%s: CI failed at %s (%s); running the fixer", id, claimwork.Short(rec.SHA), strings.Join(names, ", "))
+	// The published commit is a squash, so whether the fixer committed anything shows in the
+	// task branch's head before and after its run.
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return fmt.Errorf("load the branch of %s before the CI fixer: %w", id, err)
+	}
 	var out pipeline.Outcome
+	var before, after string
 	if err := k.lockTask(ctx, id, func(lctx context.Context) (err error) {
+		head := func() (string, error) {
+			sha, err := gitx.RevParse(lctx, k.Paths.Root, "refs/heads/"+br.Name)
+			if err != nil {
+				return "", fmt.Errorf("read the head of %s to see whether the CI fixer changed %s; restore the branch and retry: %w", br.Name, id, err)
+			}
+			return sha, nil
+		}
+		if before, err = head(); err != nil {
+			return err
+		}
 		if out, err = k.Pipeline.Run(pipeline.WithAttemptOrigin(lctx, store.OriginKeepCIFix), id); err != nil {
 			return fmt.Errorf("fixer for %s: %w", id, err)
 		}
-		return nil
+		after, err = head()
+		return err
 	}); err != nil {
 		return err
+	}
+	if after == before {
+		if err := k.Store.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
+			return fmt.Errorf("record %s as published again after the CI fixer changed nothing: %w", id, err)
+		}
+		if _, err := k.Store.AppendEvent(ctx, CIFixNothingEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA}); err != nil {
+			return fmt.Errorf("record that the CI fixer found nothing to change in %s: %w", id, err)
+		}
+		k.claims().Logf("%s: CI fixer found nothing to change; left published", id)
+		return nil
 	}
 	if out.Status != store.TaskVerified {
 		return k.claims().Block(ctx, id, fmt.Sprintf("%s; the fixer did not get it verified: %s", what, out.Reason))
