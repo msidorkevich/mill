@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -30,13 +31,18 @@ func runGoalSelect(t *testing.T, r *actRig, kind string) {
 	t.Fatalf("no %s item in the Needs you pane", kind)
 }
 
-func TestRunGoalKeyStartsRunFromNeedsItem(t *testing.T) {
+func TestRunGoalKeyStartsDetachedRunFromNeedsItem(t *testing.T) {
 	t.Parallel()
 	r := actModel(t, actStore(t))
 	runGoalSelect(t, r, needs.KindRunGoal)
 	drain(r.m, press(r.m, "R"))
-	if got := starts(r.f); len(got) != 1 || !slices.Equal(got[0], []string{"run", "g1"}) {
-		t.Errorf("starts = %q, want [[run g1]]", got)
+	got := detachedStarts(r.f)
+	want := filepath.Join(r.m.opts.Paths.Root, ".mill", "runs", "g1-run.log")
+	if len(got) != 1 || !slices.Equal(got[0].Args, []string{"run", "g1"}) || got[0].LogPath != want {
+		t.Errorf("detached starts = %+v, want one of run g1 logging to %s", got, want)
+	}
+	if s := starts(r.f); len(s) != 0 {
+		t.Errorf("starts = %q, want none", s)
 	}
 }
 
@@ -47,6 +53,9 @@ func TestRunGoalKeyRefusesOtherNeedsItem(t *testing.T) {
 	drain(r.m, press(r.m, "R"))
 	if got := starts(r.f); len(got) != 0 {
 		t.Errorf("starts = %q, want none", got)
+	}
+	if got := detachedStarts(r.f); len(got) != 0 {
+		t.Errorf("detached starts = %+v, want none", got)
 	}
 	if got := actStatus(r.m); !strings.HasPrefix(got, "✗ run g1: ") {
 		t.Errorf("status line = %q, want a refusal starting \"✗ run g1: \"", got)

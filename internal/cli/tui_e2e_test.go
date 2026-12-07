@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -37,11 +38,13 @@ type inProcRunner struct {
 	mu     sync.Mutex
 	closed bool
 	wg     sync.WaitGroup // every Capture and Start still running
+	// detached holds the exit of each StartDetached command, by its space-joined args.
+	detached map[string]chan int
 }
 
 func newInProcRunner(t *testing.T, env Env) *inProcRunner {
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &inProcRunner{env: env, ctx: ctx, cancel: cancel}
+	r := &inProcRunner{env: env, ctx: ctx, cancel: cancel, detached: map[string]chan int{}}
 	// Stop and wait for started commands before the temp dirs are removed.
 	t.Cleanup(func() {
 		r.mu.Lock()
@@ -105,6 +108,55 @@ func (r *inProcRunner) Start(dir string, args []string, out io.Writer) (tui.Proc
 	return p, nil
 }
 
+// StartDetached runs the command in-process like Start, appending its output to logPath. Only
+// the test's cleanup stops it; waitDetached waits for its exit.
+func (r *inProcRunner) StartDetached(dir string, args []string, logPath string) (int, error) {
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return 0, err
+	}
+	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	if err := r.begin(args); err != nil {
+		log.Close()
+		return 0, err
+	}
+	done := make(chan int, 1)
+	r.mu.Lock()
+	r.detached[strings.Join(args, " ")] = done
+	r.mu.Unlock()
+	env := r.envIn(dir)
+	env.Stdout, env.Stderr = log, log
+	go func() {
+		defer r.wg.Done()
+		code := Run(r.ctx, env, args)
+		if err := log.Close(); err != nil {
+			code = -1
+		}
+		done <- code
+	}()
+	return os.Getpid(), nil
+}
+
+// waitDetached waits for the detached command with args to exit and returns its exit code.
+func (r *inProcRunner) waitDetached(t *testing.T, args ...string) int {
+	t.Helper()
+	r.mu.Lock()
+	done, ok := r.detached[strings.Join(args, " ")]
+	r.mu.Unlock()
+	if !ok {
+		t.Fatalf("mill %s was never started detached", strings.Join(args, " "))
+	}
+	select {
+	case code := <-done:
+		return code
+	case <-time.After(tuiDeadline):
+		t.Fatalf("mill %s did not exit within %s", strings.Join(args, " "), tuiDeadline)
+	}
+	return -1
+}
+
 // inProcProc is a command started by inProcRunner; Interrupt cancels its context.
 type inProcProc struct {
 	args   []string
@@ -125,6 +177,7 @@ func (p *inProcProc) Args() []string { return p.args }
 type tuiDriver struct {
 	t    *testing.T
 	m    *tui.Model
+	r    *inProcRunner
 	root string // the start repository
 	msgs chan tea.Msg
 	done chan struct{}
@@ -147,6 +200,7 @@ func newTUIDriver(t *testing.T, env Env) *tuiDriver {
 	d := &tuiDriver{t: t, root: root, msgs: make(chan tea.Msg, 64), done: make(chan struct{})}
 	s := openTestStore(t, root)
 	r := newInProcRunner(t, env)
+	d.r = r
 	t.Cleanup(func() { close(d.done) })
 	d.m = tui.New(tui.Options{
 		Store: s, Paths: project.PathsAt(root), Runner: r,
@@ -331,7 +385,10 @@ func runGoalViaTUI(t *testing.T, d *tuiDriver, root string) {
 		}
 		return true
 	})
-	d.waitSuccess("run g1")
+	if code := d.r.waitDetached(t, "run", "g1"); code != 0 {
+		b, _ := os.ReadFile(filepath.Join(root, ".mill", "runs", "g1-run.log"))
+		t.Fatalf("mill run g1 exited %d; its log:\n%s", code, b)
+	}
 }
 
 // goalResults describes what the run of g1 produced: each task's status, attempts and the
@@ -359,6 +416,10 @@ func goalResults(t *testing.T, root string) map[string]string {
 	return res
 }
 
+// tuiTaskRowVerified matches lib's row in the Tasks pane once it is verified; the status may be
+// coloured.
+var tuiTaskRowVerified = regexp.MustCompile(`lib +(\x1b\[[0-9;]*m)?verified`)
+
 func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	t.Parallel()
 	root := tuiRepo(t, "exec")
@@ -373,7 +434,7 @@ func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	// verified tasks to approve (from needs.Compute) in Needs you.
 	d.waitFor("the Goals, Tasks and Needs you panes", func(s string) bool {
 		return strings.Contains(s, " Goals ") && strings.Contains(s, " Tasks · g1 ") && strings.Contains(s, " Needs you (2)") &&
-			strings.Contains(s, "lib  verified")
+			tuiTaskRowVerified.MatchString(s)
 	})
 
 	// The review queue (v) lists dependencies first: lib before app, though app comes first
@@ -504,12 +565,18 @@ func TestTUIRunWithHerdrHostOutsideHerdrShowsError(t *testing.T) {
 	useHostKind(t, root, "herdr")
 
 	d.keys("R")
-	screen := d.waitCommand("run g1")
-	for _, want := range []string{"✗ mill run g1: failed with exit code 1",
-		"mill run: host.kind = herdr needs mill to run inside a herdr pane (HERDR_ENV=1) with herdr on PATH"} {
-		if !strings.Contains(screen, want) {
-			t.Errorf("output panel lacks %q:\n%s", want, screen)
-		}
+	d.waitFor("the background start of mill run g1", func(s string) bool {
+		return strings.Contains(s, "started mill run g1 in the background; log .mill/runs/g1-run.log")
+	})
+	if code := d.r.waitDetached(t, "run", "g1"); code != 1 {
+		t.Errorf("mill run g1 exited %d, want 1", code)
+	}
+	b, err := os.ReadFile(filepath.Join(root, ".mill", "runs", "g1-run.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "mill run: host.kind = herdr needs mill to run inside a herdr pane (HERDR_ENV=1) with herdr on PATH"; !strings.Contains(string(b), want) {
+		t.Errorf("the run log lacks %q:\n%s", want, b)
 	}
 	tk, err := openTestStore(t, root).GetTask(context.Background(), "g1/lib")
 	if err != nil {

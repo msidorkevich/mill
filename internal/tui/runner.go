@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 )
 
 // CommandRunner runs mill commands on behalf of the TUI.
@@ -17,6 +18,10 @@ type CommandRunner interface {
 	Capture(ctx context.Context, dir string, args []string) (stdout, stderr string, code int, err error)
 	// Start starts a long command in dir whose stdout and stderr stream to out.
 	Start(dir string, args []string, out io.Writer) (Proc, error)
+	// StartDetached starts a command in dir that outlives the dashboard: it runs in its own
+	// session, its output is appended to logPath, and the dashboard neither waits for it nor
+	// signals it. pid is the started process's id.
+	StartDetached(dir string, args []string, logPath string) (pid int, err error)
 }
 
 // Proc is a command started by CommandRunner.Start.
@@ -65,6 +70,35 @@ func (r *ExecRunner) Start(dir string, args []string, out io.Writer) (Proc, erro
 		return nil, fmt.Errorf("start mill %v: %w", args, err)
 	}
 	return &execProc{cmd: cmd, args: append([]string(nil), args...)}, nil
+}
+
+// StartDetached implements CommandRunner.
+func (r *ExecRunner) StartDetached(dir string, args []string, logPath string) (int, error) {
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		return 0, fmt.Errorf("create the log directory of %s: %w", logPath, err)
+	}
+	log, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return 0, fmt.Errorf("open the log %s: %w", logPath, err)
+	}
+	defer log.Close() // the child holds its own descriptor
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		return 0, fmt.Errorf("open %s for stdin: %w", os.DevNull, err)
+	}
+	defer null.Close()
+	cmd := exec.Command(r.Exe, args...)
+	cmd.Dir = r.dir(dir)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, log, log
+	cmd.SysProcAttr = detachAttr()
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("start mill %v: %w", args, err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Process.Release(); err != nil {
+		return pid, fmt.Errorf("release mill %v (pid %d): %w", args, pid, err)
+	}
+	return pid, nil
 }
 
 // dir returns the directory a command runs in: dir, or the start repository when it is "".

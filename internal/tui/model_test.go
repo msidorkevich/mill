@@ -200,12 +200,17 @@ func TestApproveStartsPlanApprove(t *testing.T) {
 	}
 }
 
-func TestRunStartsRunForGoal(t *testing.T) {
+func TestRunStartsDetachedRunForGoal(t *testing.T) {
 	t.Parallel()
 	m, f := newModel(t, seed(t))
 	press(m, "R")
-	if got, want := lastStart(t, f), []string{"run", "g1"}; !slices.Equal(got, want) {
-		t.Errorf("args = %q, want %q", got, want)
+	got := detachedStarts(f)
+	want := filepath.Join(m.opts.Paths.Root, ".mill", "runs", "g1-run.log")
+	if len(got) != 1 || !slices.Equal(got[0].Args, []string{"run", "g1"}) || got[0].LogPath != want {
+		t.Errorf("detached starts = %+v, want one of run g1 logging to %s", got, want)
+	}
+	if len(starts(f)) != 0 {
+		t.Errorf("R also streamed a command: %v", f.Calls())
 	}
 }
 
@@ -244,13 +249,13 @@ func TestPauseWithNothingRunning(t *testing.T) {
 func TestPauseInterruptsLatestRunningRun(t *testing.T) {
 	t.Parallel()
 	m, f := newModel(t, seed(t))
-	f.Script(FakeResult{Running: true}, "run", "g1")
-	press(m, "R")
+	f.Script(FakeResult{Running: true}, "keep", "g1", "--watch")
+	press(m, "k")
 	press(m, "p")
 	if n := f.Procs()[0].Interrupts(); n != 1 {
 		t.Errorf("interrupts = %d, want 1", n)
 	}
-	if v := screen(m); !strings.Contains(v, "pause: sent interrupt to mill run g1") {
+	if v := screen(m); !strings.Contains(v, "pause: sent interrupt to mill keep g1 --watch") {
 		t.Errorf("output panel does not report the pause:\n%s", v)
 	}
 }
@@ -258,7 +263,7 @@ func TestPauseInterruptsLatestRunningRun(t *testing.T) {
 func TestPauseSkipsFinishedCommands(t *testing.T) {
 	t.Parallel()
 	m, f := newModel(t, seed(t))
-	cmd := press(m, "R") // unscripted: exits 0 at once
+	cmd := press(m, "k") // unscripted: exits 0 at once
 	m.Update(cmd())
 	press(m, "p")
 	if v := screen(m); !strings.Contains(v, "nothing to pause") {
@@ -272,20 +277,20 @@ func TestPauseSkipsFinishedCommands(t *testing.T) {
 func TestFailedCommandShowsExitCodeAndStderr(t *testing.T) {
 	t.Parallel()
 	m, f := newModel(t, seed(t))
-	f.Script(FakeResult{Stderr: "mill run: goal g1 is blocked\n", Code: 1}, "run", "g1")
-	cmd := press(m, "R")
+	f.Script(FakeResult{Stderr: "mill keep: goal g1 is blocked\n", Code: 1}, "keep", "g1", "--watch")
+	cmd := press(m, "k")
 	if cmd == nil {
 		t.Fatal("no wait command returned")
 	}
 	m.Update(cmd())
 	v := screen(m)
-	if !strings.Contains(v, "mill run g1: failed with exit code 1") {
+	if !strings.Contains(v, "mill keep g1 --watch: failed with exit code 1") {
 		t.Errorf("view lacks the exit code:\n%s", v)
 	}
-	if !strings.Contains(v, "mill run: goal g1 is blocked") {
+	if !strings.Contains(v, "mill keep: goal g1 is blocked") {
 		t.Errorf("view lacks stderr:\n%s", v)
 	}
-	if strings.Contains(v, "✓ mill run g1") {
+	if strings.Contains(v, "✓ mill keep g1") {
 		t.Errorf("failed command reported as success:\n%s", v)
 	}
 }
@@ -293,10 +298,10 @@ func TestFailedCommandShowsExitCodeAndStderr(t *testing.T) {
 func TestSucceededCommandShowsExitZero(t *testing.T) {
 	t.Parallel()
 	m, f := newModel(t, seed(t))
-	f.Script(FakeResult{Stdout: "g1 started\n"}, "run", "g1")
-	m.Update(press(m, "R")())
+	f.Script(FakeResult{Stdout: "g1 kept\n"}, "keep", "g1", "--watch")
+	m.Update(press(m, "k")())
 	v := screen(m)
-	if !strings.Contains(v, "✓ mill run g1: exit code 0") || !strings.Contains(v, "g1 started") {
+	if !strings.Contains(v, "✓ mill keep g1 --watch: exit code 0") || !strings.Contains(v, "g1 kept") {
 		t.Errorf("view lacks success and output:\n%s", v)
 	}
 }
@@ -304,11 +309,11 @@ func TestSucceededCommandShowsExitZero(t *testing.T) {
 func TestCommandThatCannotStartIsReported(t *testing.T) {
 	t.Parallel()
 	m, f := newModel(t, seed(t))
-	f.Script(FakeResult{StartErr: errors.New("no such file")}, "run", "g1")
-	if cmd := press(m, "R"); cmd != nil {
+	f.Script(FakeResult{StartErr: errors.New("no such file")}, "keep", "g1", "--watch")
+	if cmd := press(m, "k"); cmd != nil {
 		t.Error("a command that did not start returned a wait command")
 	}
-	if v := screen(m); !strings.Contains(v, "✗ mill run g1: could not start: no such file") {
+	if v := screen(m); !strings.Contains(v, "✗ mill keep g1 --watch: could not start: no such file") {
 		t.Errorf("view lacks the start failure:\n%s", v)
 	}
 }
