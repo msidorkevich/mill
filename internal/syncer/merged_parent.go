@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -18,50 +19,61 @@ type parentState struct {
 // guardParents runs right before the published task t is re-published: it asks the remote
 // (git ls-remote) whether the review branch of each published dependency is still open, so
 // that t is never published into a parent branch that was merged or deleted after the sync
-// fetched. When a parent landed it is recorded landed, t is restacked onto the base branch and
-// published from there (its hook names the parent's branch as previous_base), and handled is
-// true. When the parent's branch was merged or deleted but its review is not in the base
-// branch, t is blocked and handled is true. An error means the remote could not be queried;
-// nothing was published. The caller holds t's claim and must not hold the stack's publish
-// serialization.
-func (s *syncer) guardParents(ctx context.Context, t store.Task) (handled bool, err error) {
+// fetched. With forge queries configured it first asks the forge (forgeGuard). When a parent
+// landed it is recorded landed, t is restacked onto the base branch and published from there
+// (its hook names the parent's branch as previous_base), and handled is true. When the
+// parent's branch was merged or deleted but its review is not in the base branch, t is
+// blocked and handled is true. An error means the remote could not be queried or a merge the
+// forge reported could not be landed; nothing was published. forge is false when the status
+// hook did not answer a forge query, so the publish must not ask it again. The caller holds
+// t's claim and must not hold the stack's publish serialization.
+func (s *syncer) guardParents(ctx context.Context, t store.Task) (handled, forge bool, err error) {
+	forge = true
 	deps, err := s.Store.TaskDeps(ctx, t.ID)
 	if err != nil {
-		return false, err
+		return false, forge, err
 	}
 	for _, dep := range deps {
 		dt, err := s.Store.GetTask(ctx, dep)
 		if err != nil {
-			return false, err
+			return false, forge, err
 		}
 		if dt.Status != store.TaskPublished {
 			continue // a landed parent puts t on the base branch; any other is refused by publish
 		}
 		db, err := s.Store.GetBranch(ctx, dep)
 		if err != nil {
-			return false, fmt.Errorf("dependency %s of %s has no branch: %w", dep, t.ID, err)
+			return false, forge, fmt.Errorf("dependency %s of %s has no branch: %w", dep, t.ID, err)
 		}
 		if db.PublishedRef == "" || db.PublishedSHA == "" {
 			continue // publish refuses it with the reason
 		}
+		if hook.ForgeQueries(s.Cfg) && forge {
+			// The forge knows of a merge before git can tell it reached the base branch.
+			handled, unanswered, err := s.forgeGuard(ctx, t, dt, db)
+			if err != nil || handled {
+				return handled, forge, err
+			}
+			forge = !unanswered
+		}
 		var ps parentState
 		s.serialized(func() { ps, err = s.parentState(ctx, t.ID, dt.ID, db) })
 		if err != nil {
-			return false, err
+			return false, forge, err
 		}
 		switch {
 		case ps.method != "":
-			return true, s.landParentFirst(ctx, t, dt, db, ps)
+			return true, forge, s.landParentFirst(ctx, t, dt, db, ps)
 		case ps.gone || ps.merged:
 			what := "deleted"
 			if ps.merged {
 				what = "merged into " + s.Cfg.BaseBranch
 			}
-			return true, s.w.Block(ctx, t.ID, fmt.Sprintf("sync: not re-published: %s, the review branch of its parent %s, was %s on %s, but the review of %s is not in %s, so there is no branch for the pull request of %s to target; find out what happened to the review of %s, then run `mill sync`",
+			return true, forge, s.w.Block(ctx, t.ID, fmt.Sprintf("sync: not re-published: %s, the review branch of its parent %s, was %s on %s, but the review of %s is not in %s, so there is no branch for the pull request of %s to target; find out what happened to the review of %s, then run `mill sync`",
 				db.PublishedRef, dt.ID, what, s.Cfg.Remote, dt.ID, s.Cfg.BaseBranch, t.ID, dt.ID))
 		}
 	}
-	return false, nil
+	return false, forge, nil
 }
 
 // parentState queries the remote for the review branch of the published parent (branch db)
@@ -126,6 +138,14 @@ func (s *syncer) landParentFirst(ctx context.Context, t store.Task, dt store.Tas
 	if err != nil {
 		return err
 	}
+	return s.restackOntoLandedParent(ctx, t, dt, db)
+}
+
+// restackOntoLandedParent restacks the published task t onto the base branch, re-runs its gate
+// and publishes it targeting the base branch, once its parent dt (branch db) was to be landed.
+// When dt is not landed (it was busy), t is left published and listed in
+// Result.NeedsRepublish.
+func (s *syncer) restackOntoLandedParent(ctx context.Context, t store.Task, dt store.Task, db store.Branch) error {
 	pt, err := s.Store.GetTask(ctx, dt.ID)
 	if err != nil {
 		return err

@@ -1391,7 +1391,8 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 		return err
 	}
 	// Never publish into a parent branch merged or deleted since the sync fetched.
-	if handled, err := s.guardParents(ctx, t); err != nil || handled {
+	handled, forge, err := s.guardParents(ctx, t)
+	if err != nil || handled {
 		return err
 	}
 	evs, err := s.Store.TaskEvents(ctx, t.ID)
@@ -1404,6 +1405,9 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	}
 	po := s.w.PublishOptions(t.ID)
 	po.Out = nil // the result reports the publish itself
+	if !forge {
+		po.LandParent = nil // the status hook does not answer forge queries: the git check decided
+	}
 	r := publish.Republish(ctx, po, s.serialize())
 	pr, err := r.Result, r.Err
 	if r.Outcome == publish.WaitingForParent {
@@ -1511,6 +1515,8 @@ func newSyncer(o Options, res *Result, step *Step[*Result]) *syncer {
 	if step != nil {
 		s.w.Step = step // not a nil *Step in a non-nil interface
 	}
+	// The queue drain and re-publishes land a parent the forge reports merged.
+	s.w.LandParent = s.landParent
 	return s
 }
 
