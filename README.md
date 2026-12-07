@@ -2367,7 +2367,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | --- | --- |
 | `A` or `enter` | approve the selected draft plan (Goals); `A` also approves the plan of the goal shown in Tasks or the selected "approve the plan" item in Needs you |
 | `n` | plan a new goal, from a typed description (Goals) |
-| `R` | run the selected goal (Goals) |
+| `R` | run the selected goal (Goals, or a "run the goal" or stuck item in Needs you) in the background: `mill run <goal>` runs in its own session with its output in `.mill/runs/<goal>-run.log`, and quitting or restarting the TUI never interrupts it |
 | `k` | keep the goal mergeable (`mill keep --watch`); press again to stop (Goals) |
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
@@ -2376,7 +2376,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
-| `p` | pause: interrupt the latest `mill run` or `mill keep` started from the TUI |
+| `p` | pause: interrupt the latest `mill run --retry-blocked` (`r`) or `mill keep` started from the TUI (not a run started with `R`, which runs in the background) |
 | `m` | run `mill sync` (any pane). A refusal, for example a held lock, is printed by `mill sync` in the output panel, not on the status line |
 
 **Refused actions.** An action the selection does not allow is refused: nothing runs, and the

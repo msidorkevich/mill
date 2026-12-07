@@ -115,7 +115,8 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return v.cmds.start(dir, "run", g.ID)
+		v.cmds.runDetached(dir, g.ID)
+		return nil
 	case "k":
 		g, ok := v.selected()
 		if !ok {

@@ -21,9 +21,11 @@ type FakeResult struct {
 
 // FakeCall is one recorded call to the FakeRunner.
 type FakeCall struct {
-	Method string // "Capture" or "Start"
+	Method string // "Capture", "Start" or "StartDetached"
 	Dir    string // the directory the command would run in
 	Args   []string
+	// LogPath is the log a detached start appends to ("" for the other methods).
+	LogPath string
 }
 
 // FakeRunner is a CommandRunner that records every call and returns scripted results. It runs
@@ -89,6 +91,21 @@ func (f *FakeRunner) Start(dir string, args []string, out io.Writer) (Proc, erro
 	f.procs = append(f.procs, p)
 	f.mu.Unlock()
 	return p, nil
+}
+
+// FakeDetachedPID is the pid StartDetached returns.
+const FakeDetachedPID = 4242
+
+// StartDetached implements CommandRunner. It records the start with its log path and fails
+// with the scripted StartErr; nothing is written to the log.
+func (f *FakeRunner) StartDetached(dir string, args []string, logPath string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, FakeCall{Method: "StartDetached", Dir: dir, Args: append([]string(nil), args...), LogPath: logPath})
+	if r := f.results[strings.Join(args, " ")]; r.StartErr != nil {
+		return 0, r.StartErr
+	}
+	return FakeDetachedPID, nil
 }
 
 // InterruptCode is the exit code of a fake process ended by Interrupt.

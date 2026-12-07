@@ -3,12 +3,15 @@ package tui
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/msidorkevich/mill/internal/project"
 )
 
 // procDoneMsg reports that a started command exited.
@@ -79,6 +82,23 @@ func (c *commands) start(dir string, args ...string) tea.Cmd {
 		code, err := p.Wait()
 		return procDoneMsg{id: e.id, code: code, err: err}
 	}
+}
+
+// runDetached starts `mill run goal` in dir detached from the dashboard: it outlives quitting
+// and restarting it, so it is never waited on, listed as running or interrupted. Its output is
+// appended to <repo>/.mill/runs/<goal>-run.log, where dir is the repository root.
+func (c *commands) runDetached(dir, goal string) {
+	paths := project.PathsAt(dir)
+	logPath := filepath.Join(paths.Runs, goal+"-run.log")
+	shown := logPath
+	if rel, err := filepath.Rel(dir, logPath); err == nil {
+		shown = rel
+	}
+	if _, err := c.runner.StartDetached(dir, []string{"run", goal}, logPath); err != nil {
+		c.note("✗ mill run %s: could not start in the background: %v", goal, err)
+		return
+	}
+	c.note("started mill run %s in the background; log %s", goal, shown)
 }
 
 // finish records a command's exit.

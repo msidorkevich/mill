@@ -213,11 +213,11 @@ func tuiReposSelectTask(t *testing.T, r *tuiReposRig, id string) {
 	t.Fatalf("task %s is not in the Tasks pane", id)
 }
 
-// tuiReposLastStart returns the last call, which must be a Start.
+// tuiReposLastStart returns the last call, which must be a Start or a StartDetached.
 func tuiReposLastStart(t *testing.T, f *FakeRunner) FakeCall {
 	t.Helper()
 	calls := f.Calls()
-	if len(calls) == 0 || calls[len(calls)-1].Method != "Start" {
+	if len(calls) == 0 || (calls[len(calls)-1].Method != "Start" && calls[len(calls)-1].Method != "StartDetached") {
 		t.Fatalf("the last call is not a Start: %+v", calls)
 	}
 	return calls[len(calls)-1]
@@ -273,6 +273,9 @@ func TestTUIReposActionKeysRunInSelectedGoalsRepository(t *testing.T) {
 		c := tuiReposLastStart(t, r.f)
 		if c.Dir != tc.dir || strings.Join(c.Args, " ") != tc.args {
 			t.Errorf("%s on %s: ran %v in %q, want %q in %s", tc.key, tc.goal, c.Args, c.Dir, tc.args, tc.dir)
+		}
+		if want := filepath.Join(tc.dir, ".mill", "runs", tc.goal+"-run.log"); tc.key == "R" && c.LogPath != want {
+			t.Errorf("R on %s logs to %q, want %s", tc.goal, c.LogPath, want)
 		}
 	}
 	tuiReposSelectTask(t, r, "g2/v")

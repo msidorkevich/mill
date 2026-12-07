@@ -110,8 +110,8 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		return true, sel.item.TaskID, ""
 	}
 	if key == "R" {
-		if sel.item != nil && sel.item.Kind != needs.KindRunGoal {
-			return false, sel.item.GoalID, "the selected item is not a goal to run; select a \"run the goal\" item or the goal in Goals"
+		if sel.item != nil && sel.item.Kind != needs.KindRunGoal && sel.item.Kind != needs.KindStuck {
+			return false, sel.item.GoalID, "the selected item is not a goal to run; select a \"run the goal\" or stuck item, or the goal in Goals"
 		}
 		if !sel.goalOK {
 			return false, "", "no goal selected"
@@ -206,7 +206,8 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		if key == "A" {
 			return m.cmds.start(dir, "plan", "approve", sel.goal.ID), true
 		}
-		return m.cmds.start(dir, "run", sel.goal.ID), true
+		m.cmds.runDetached(dir, sel.goal.ID)
+		return nil, true
 	case "m":
 		root := ""
 		switch {

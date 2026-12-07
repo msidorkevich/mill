@@ -500,14 +500,14 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     ↑ / ↓            move the selection in the focused pane
     v                open the review queue (esc returns)
     w                open the merge order of the selected goal's PRs (esc returns)
-    p                pause: interrupt the latest run or keep started here
+    p                pause: interrupt the latest retry run or keep started here
     s                skip (not available: mill has no skip)
     ?                toggle this help
     q                quit
   Goals
     n                plan a new goal
     A / enter        approve the selected draft plan
-    R                run the selected goal
+    R                run the selected goal in the background (log .mill/runs/<goal>-run.log)
     k                keep the goal mergeable; press again to stop
   Tasks
     enter            open the task detail (esc returns)
@@ -522,7 +522,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     enter            open the task detail
     a c x r o l      act on the item's task, as in Tasks
     A                approve the plan of an "approve the plan" item
-    R                run the goal of a "run the goal" item
+    R                run the goal of a "run the goal" or stuck item in the background
     m                run mill sync (merge items in Needs you)
     H                re-run the publish hook of a "PR not opened" item (mill hook run)
   Task detail and review queue
