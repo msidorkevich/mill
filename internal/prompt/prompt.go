@@ -41,7 +41,8 @@ var VerifierSchema = json.RawMessage(`{
         "properties": {
           "file": {"type": "string"},
           "line": {"type": "integer", "minimum": 0},
-          "issue": {"type": "string"}
+          "issue": {"type": "string"},
+          "gate_required": {"type": "boolean", "description": "True only when the sole problem is that a change the gate needs is outside the files the task owns."}
         },
         "required": ["file", "line", "issue"],
         "additionalProperties": false
@@ -65,6 +66,9 @@ type Finding struct {
 	File   string `json:"file,omitempty"`
 	Line   int    `json:"line,omitempty"`
 	Issue  string `json:"issue"`
+	// GateRequired marks a verifier finding about a file that is outside the task's owns
+	// but whose change the gate needs.
+	GateRequired bool `json:"gate_required,omitempty"`
 }
 
 func (f Finding) String() string {
@@ -187,7 +191,7 @@ func Implementer(in ImplementerInput) string {
 - Read the surrounding code first and match its style. Implement the spec and nothing more.
 - Add or update tests that prove each acceptance criterion.
 - Work only inside this directory. Do not run git commit, push, reset, checkout, rebase or branch: mill commits your changes.
-- Do not change files outside the task's scope to make checks pass.
+- A change outside the files the task owns is allowed only when the task's checks or check_cmd fail without it. Keep such a change minimal, never make it in a file another task of the goal owns, and explain it in your summary, which mill uses as the commit message: name the file and say why the gate needs it.
 - For long investigations, first state the cause you found and the fix you plan in a short message, before running long test runs.
 `)
 	b.WriteString(processRules)
@@ -364,6 +368,7 @@ func Verifier(in VerifierInput) string {
 			required = "the spec, the acceptance criteria or a request made after planning require each of them (files named in a request are allowed)"
 		}
 		fmt.Fprintf(&b, "\nThese files are outside the files the task owns. Pass only if %s; otherwise fail with a finding naming the file.\n\n", required)
+		fmt.Fprintf(&b, "The one exception is a change the gate needs: the task's checks or check_cmd fail without it, as the commit messages from `git log %s..HEAD` explain. Such a change is not a reason to fail: when the file's only problem is that it is outside the files the task owns, either pass, or report it with gate_required true. Report any other problem in that file as usual, with gate_required false.\n\n", short(in.BaseSHA))
 	}
 	b.WriteString(`## How to review
 - You may read any file in this directory for context. Do not modify anything.
