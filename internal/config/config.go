@@ -553,9 +553,29 @@ func Default() Config {
 	}
 }
 
-// MaxLoad is the effective gate_max_load on a machine with cpus CPUs: 2 x cpus when unset,
-// the configured value otherwise. 0 means the load check is disabled.
+// MaxLoadEnv is the environment variable that overrides gate_max_load. Empty means unset.
+const MaxLoadEnv = "MILL_GATE_MAX_LOAD"
+
+// maxLoadOverride reads MaxLoadEnv; set reports whether it holds a value.
+func maxLoadOverride() (v float64, set bool, err error) {
+	s := os.Getenv(MaxLoadEnv)
+	if s == "" {
+		return 0, false, nil
+	}
+	v, err = strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 || math.IsNaN(v) {
+		return 0, true, fmt.Errorf("environment variable %s must be a number >= 0 (0 disables the load check), got %q: fix or unset it", MaxLoadEnv, s)
+	}
+	return v, true, nil
+}
+
+// MaxLoad is the effective gate_max_load on a machine with cpus CPUs: MaxLoadEnv when it
+// holds a valid number, else the configured value, else 2 x cpus. 0 means the load check is
+// disabled. Validate rejects an invalid MaxLoadEnv.
 func (c Config) MaxLoad(cpus int) float64 {
+	if v, set, err := maxLoadOverride(); set && err == nil {
+		return v
+	}
 	if c.GateMaxLoad == nil {
 		return float64(2 * cpus)
 	}
@@ -611,7 +631,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 #   [{ files = ["*_test.go"], pattern = '\bt\.Skip(f|Now)?\(', comments = ["//"], declarations = ['^func (?P<method>Test\w*)\('], not_methods = ["TestMain"], next_declaration = false }]
 # gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
 # agent_env = []          # NAME=VALUE entries set for implementer, verifier and fixer processes, e.g. ["GOFLAGS=-p=2"]
-# gate_max_load = 4       # hold back a new gate command while the load average is above this; 0 disables. Default: 2 x CPU count
+# gate_max_load = 4       # hold back a new gate command while the load average is above this; 0 disables. Default: 2 x CPU count. MILL_GATE_MAX_LOAD overrides it
 # gate_load_wait = "5m"   # how long a gate waits for the load to drop below gate_max_load
 # spare_processes = []    # regexps of command lines of processes gate commands may leave running, e.g. a build daemon
 # doctor_cmds = []        # commands that check the toolchain, e.g. ["go version"]
@@ -992,6 +1012,9 @@ func (c Config) Validate() error {
 	}
 	if c.GateMaxLoad != nil && (*c.GateMaxLoad < 0 || math.IsNaN(*c.GateMaxLoad)) {
 		add("gate_max_load must be >= 0 (0 disables the load check), got %v", *c.GateMaxLoad)
+	}
+	if _, _, err := maxLoadOverride(); err != nil {
+		add("%w", err)
 	}
 	if c.GateLoadWait.Duration < 0 {
 		add("gate_load_wait must be >= 0, got %s", c.GateLoadWait)
