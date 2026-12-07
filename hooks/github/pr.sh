@@ -1,16 +1,17 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the GitHub pull request
-# for a task's review branch, or reports the CI state of its head commit. POSIX sh; needs only
-# git, curl and jq.
+# for a task's review branch, reports the CI state of its head commit, or answers the forge
+# queries pr-state and pr-list. POSIX sh; needs only git, curl and jq.
 #
-# Input: the mill/hook@1 JSON document on stdin.
+# Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state and pr-list).
 # Environment:
 #   GITHUB_TOKEN      token with pull requests read/write, for status commit statuses and
 #                     checks read, and for tasks with dependencies commit statuses write
 #                     (list it in hook_env)
 #   MILL_GITHUB_API   API base URL (default https://api.github.com; GitHub Enterprise, tests)
 #   MILL_GITHUB_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT   the event (publish, update, status); overrides the document's event
+#   MILL_HOOK_EVENT   the event (publish, update, status, pr-state, pr-list); overrides the
+#                     document's event
 #   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor)
 #
 # On publish/update it prints the PR's html_url. When merge_first is non-empty, the PR body gets a
@@ -23,6 +24,12 @@
 #    "checks": [{"name", "url", "state", "summary" (failures only)}]}
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
+# On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
+# object: {"schema", "number", "state": "open|merged|closed|none", "target": base.ref, "url"};
+# merged when merged_at is set, closed when closed unmerged, none with number 0 when no PR exists.
+# On pr-list it prints {"schema": "mill/pr-list@1", "prs": [{"number", "branch", "target", "url",
+# "title"}]}: the open PRs whose head branch matches branch_pattern (a shell case glob).
+# An API error exits non-zero with a "github hook: ..." message on stderr.
 
 set -eu
 
@@ -179,6 +186,60 @@ field() {
 remote_url=$(field remote_url)
 branch=$(field review_branch)
 event=${MILL_HOOK_EVENT:-$(field event)}
+
+if [ "$event" = pr-state ] || [ "$event" = pr-list ]; then
+	[ -n "$remote_url" ] || die "remote_url missing from the $event query"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse owner/repo from remote URL $remote_url"
+	owner=${repo%%/*}
+	if [ "$event" = pr-state ]; then
+		query_branch=$(field branch)
+		[ -n "$query_branch" ] || die "branch missing from the pr-state query"
+		head=$(urlencode "$owner:$query_branch")
+		list=$(api_call GET "/repos/$repo/pulls?head=$head&state=all&per_page=100")
+		# The newest PR (highest number) of the branch decides; an unknown state is an error.
+		printf '%s' "$list" | jq '
+			if type != "array" then error("not a list of pull requests") else . end
+			| max_by(.number) as $pr
+			| {schema: "mill/pr-state@1"}
+			+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
+			  else {number: $pr.number,
+				state: (if $pr.merged_at != null then "merged"
+					elif $pr.state == "closed" then "closed"
+					elif $pr.state == "open" then "open"
+					else error("unknown pull request state \($pr.state)") end),
+				target: ($pr.base.ref // ""), url: ($pr.html_url // "")} end' ||
+			die "unexpected response listing the pull requests of $query_branch"
+		exit 0
+	fi
+	pattern=$(field branch_pattern)
+	[ -n "$pattern" ] || die "branch_pattern missing from the pr-list query"
+	tab=$(printf '\t')
+	: >"$tmp/prs"
+	page=1
+	while :; do
+		list=$(api_call GET "/repos/$repo/pulls?state=open&per_page=100&page=$page")
+		# One line per open PR: its head branch, a tab, its mill/pr-list@1 entry (git refuses
+		# control characters in branch names, and tojson escapes them).
+		printf '%s' "$list" | jq -r '
+			if type != "array" then error("not a list of pull requests") else .[] end
+			| select(.state == "open")
+			| .head.ref + "\t" + ({number, branch: .head.ref, target: (.base.ref // ""),
+				url: (.html_url // ""), title: (.title // "")} | tojson)' >"$tmp/page" ||
+			die "unexpected response listing the open pull requests of $repo"
+		while IFS=$tab read -r ref entry; do
+			# The pattern is a shell glob on purpose.
+			# shellcheck disable=SC2254
+			case $ref in
+			$pattern) printf '%s\n' "$entry" >>"$tmp/prs" ;;
+			esac
+		done <"$tmp/page"
+		count=$(printf '%s' "$list" | jq 'length') || die "unexpected response listing the open pull requests of $repo"
+		[ "$count" -ge 100 ] || break
+		page=$((page + 1))
+	done
+	jq -s '{schema: "mill/pr-list@1", prs: .}' "$tmp/prs" || die "cannot build the mill/pr-list@1 answer"
+	exit 0
+fi
 
 if [ "$event" = status ]; then
 	head_sha=$(field head_sha)

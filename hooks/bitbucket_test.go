@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,8 @@ type bbServer struct {
 	// tasks holds the tasks of each pull request, served pageSize at a time.
 	tasks    map[int][]map[string]any
 	nextTask int
+	// prs are full pull request objects (any state) served to listings that name a state.
+	prs []map[string]any
 }
 
 func bbNewServer(t *testing.T, workspace, repo string) *bbServer {
@@ -68,6 +71,8 @@ func bbNewServer(t *testing.T, workspace, repo string) *bbServer {
 var bbTasksPattern = regexp.MustCompile(`^(.*)/(\d+)/tasks(?:/(\d+))?$`)
 
 var bbQueryPattern = regexp.MustCompile(`^source\.branch\.name="([^"]+)" AND state="OPEN"$`)
+
+var bbBranchQueryPattern = regexp.MustCompile(`^source\.branch\.name="([^"]+)"$`)
 
 func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -128,7 +133,10 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 		lo, hi := min((n-1)*size, len(all)), min(n*size, len(all))
 		body := map[string]any{"values": append([]map[string]any{}, all[lo:hi]...), "page": n, "pagelen": size}
 		if hi < len(all) {
-			body["next"] = fmt.Sprintf("%s%s?page=%d", s.srv.URL, r.URL.Path, n+1)
+			// Like Bitbucket, the next link keeps the request's other query parameters.
+			q := r.URL.Query()
+			q.Set("page", fmt.Sprint(n+1))
+			body["next"] = fmt.Sprintf("%s%s?%s", s.srv.URL, r.URL.Path, q.Encode())
 		}
 		reply(http.StatusOK, body)
 	}
@@ -186,6 +194,25 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, repoPath+"/commit/"), "/statuses")
 		page(s.statuses[ref])
+	case r.Method == http.MethodGet && r.URL.Path == pullsPath && r.URL.Query().Has("state"):
+		// Like Bitbucket: only the listed states, optionally of one source branch.
+		branch := ""
+		if req.Q != "" {
+			m := bbBranchQueryPattern.FindStringSubmatch(req.Q)
+			if m == nil {
+				fail(http.StatusBadRequest, "unexpected q: "+req.Q)
+				return
+			}
+			branch = m[1]
+		}
+		var values []map[string]any
+		for _, pr := range s.prs {
+			if slices.Contains(r.URL.Query()["state"], pr["state"].(string)) &&
+				(branch == "" || bbDig(pr, "source", "branch", "name") == branch) {
+				values = append(values, pr)
+			}
+		}
+		page(values)
 	case r.Method == http.MethodGet && r.URL.Path == pullsPath:
 		m := bbQueryPattern.FindStringSubmatch(req.Q)
 		if m == nil {
@@ -1215,4 +1242,136 @@ func TestBitbucketMergeOrderStatusInProgressThenSuccessful(t *testing.T) {
 		}
 	}
 	bbExpectNoDraftChange(t, s)
+}
+
+// bbPR is a full pull request object of the fake API.
+func bbPR(id int, state, source, dest string) map[string]any {
+	return map[string]any{
+		"id":          id,
+		"state":       state,
+		"title":       fmt.Sprintf("PR %d", id),
+		"source":      map[string]any{"branch": map[string]any{"name": source}},
+		"destination": map[string]any{"branch": map[string]any{"name": dest}},
+		"links":       map[string]any{"html": map[string]string{"href": fmt.Sprintf("https://bitbucket.example/acme/widgets/pull-requests/%d", id)}},
+	}
+}
+
+// bbQuery builds a mill/forge-query@1 document for event; extra fields are added.
+func bbQuery(t *testing.T, event string, extra map[string]any) string {
+	t.Helper()
+	doc := map[string]any{
+		"schema":      "mill/forge-query@1",
+		"event":       event,
+		"remote":      "origin",
+		"remote_url":  "git@bitbucket.org:acme/widgets.git",
+		"base_branch": "main",
+	}
+	maps.Copy(doc, extra)
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestBitbucketPRStateMapsEachState(t *testing.T) {
+	bbRequireTools(t)
+	url := func(id int) string { return fmt.Sprintf("https://bitbucket.example/acme/widgets/pull-requests/%d", id) }
+	cases := []struct {
+		name string
+		prs  []map[string]any
+		want prStateDoc
+	}{
+		{"MERGED", []map[string]any{bbPR(7, "MERGED", "mill/g1/a", "main")},
+			prStateDoc{"mill/pr-state@1", 7, "merged", "main", url(7)}},
+		{"DECLINED", []map[string]any{bbPR(8, "DECLINED", "mill/g1/a", "release")},
+			prStateDoc{"mill/pr-state@1", 8, "closed", "release", url(8)}},
+		{"SUPERSEDED", []map[string]any{bbPR(9, "SUPERSEDED", "mill/g1/a", "main")},
+			prStateDoc{"mill/pr-state@1", 9, "closed", "main", url(9)}},
+		{"OPEN", []map[string]any{bbPR(10, "OPEN", "mill/g1/a", "progress/g1")},
+			prStateDoc{"mill/pr-state@1", 10, "open", "progress/g1", url(10)}},
+		{"none", []map[string]any{bbPR(11, "OPEN", "mill/g1/other", "main")},
+			prStateDoc{"mill/pr-state@1", 0, "none", "", ""}},
+		{"newest wins", []map[string]any{bbPR(3, "DECLINED", "mill/g1/a", "main"), bbPR(12, "MERGED", "mill/g1/a", "main")},
+			prStateDoc{"mill/pr-state@1", 12, "merged", "main", url(12)}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := bbNewServer(t, "acme", "widgets")
+			s.bbLocked(func() { s.prs = c.prs })
+			res := bbRunHook(t, t.TempDir(), bbQuery(t, "pr-state", map[string]any{"branch": "mill/g1/a"}), bbEnv(s)...)
+			if res.Code != 0 {
+				t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+			}
+			var got prStateDoc
+			decodeOne(t, res.Stdout, &got)
+			if got != c.want {
+				t.Fatalf("pr-state = %+v, want %+v", got, c.want)
+			}
+			gets := s.bbOnly(http.MethodGet)
+			if len(gets) != 1 || gets[0].Q != `source.branch.name="mill/g1/a"` {
+				t.Fatalf("GETs = %+v, want one lookup of source branch mill/g1/a", gets)
+			}
+			for _, st := range []string{"OPEN", "MERGED", "DECLINED", "SUPERSEDED"} {
+				if !strings.Contains(gets[0].RawQuery, "state="+st) {
+					t.Fatalf("query %q does not ask for state %s", gets[0].RawQuery, st)
+				}
+			}
+		})
+	}
+}
+
+func TestBitbucketPRListKeepsOpenPRsMatchingPattern(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() {
+		s.prs = []map[string]any{
+			bbPR(1, "OPEN", "progress/g66", "main"),
+			bbPR(2, "OPEN", "review/g1/a", "main"),
+			bbPR(3, "MERGED", "progress/g65", "main"),
+			bbPR(4, "OPEN", "progress/g67", "release"),
+			bbPR(5, "DECLINED", "progress/g64", "main"),
+		}
+		s.pageSize = 2
+	})
+	res := bbRunHook(t, t.TempDir(), bbQuery(t, "pr-list", map[string]any{"branch_pattern": "progress/*"}), bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var got prListDoc
+	decodeOne(t, res.Stdout, &got)
+	if got.Schema != "mill/pr-list@1" {
+		t.Fatalf("schema = %q, want mill/pr-list@1", got.Schema)
+	}
+	if len(got.PRs) != 2 {
+		t.Fatalf("prs = %+v, want #1 and #4", got.PRs)
+	}
+	first, second := got.PRs[0], got.PRs[1]
+	if first.Number != 1 || first.Branch != "progress/g66" || first.Target != "main" ||
+		first.URL != "https://bitbucket.example/acme/widgets/pull-requests/1" || first.Title != "PR 1" {
+		t.Fatalf("prs[0] = %+v, want #1 from progress/g66 to main", first)
+	}
+	if second.Number != 4 || second.Branch != "progress/g67" || second.Target != "release" {
+		t.Fatalf("prs[1] = %+v, want #4 from progress/g67 to release", second)
+	}
+}
+
+func TestBitbucketPRStateAndPRListFailOnHTTPError(t *testing.T) {
+	bbRequireTools(t)
+	for _, in := range []string{
+		`{"schema":"mill/forge-query@1","event":"pr-state","remote_url":"git@bitbucket.org:acme/widgets.git","branch":"mill/g1/a"}`,
+		`{"schema":"mill/forge-query@1","event":"pr-list","remote_url":"git@bitbucket.org:acme/widgets.git","branch_pattern":"progress/*"}`,
+	} {
+		s := bbNewServer(t, "acme", "widgets")
+		res := bbRunHook(t, t.TempDir(), in, "MILL_BITBUCKET_API="+s.srv.URL, "BITBUCKET_TOKEN=wrong")
+		if res.Code == 0 {
+			t.Fatalf("exit 0 on HTTP 401 for %s, want non-zero; stdout: %s", in, res.Stdout)
+		}
+		if !strings.Contains(res.Stderr, "bitbucket hook: ") || !strings.Contains(res.Stderr, "401") || !strings.Contains(res.Stderr, "Token is invalid") {
+			t.Fatalf("stderr = %q, want a bitbucket hook message with the status and the message", res.Stderr)
+		}
+		if res.Stdout != "" {
+			t.Fatalf("stdout = %q after an HTTP error, want nothing", res.Stdout)
+		}
+	}
 }
