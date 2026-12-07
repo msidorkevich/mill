@@ -2548,7 +2548,7 @@ passed in one attempt.
       done: all its tasks are verified". With watch-after-run, running it again on a goal whose
       tasks are all published could watch it until it lands; today that takes `mill keep <goal>
       --watch`, which also keeps running after the goal landed.
-- [ ] **128. Merges are noticed late during a run.** The watch starts only after the run has
+- [x] **128. Merges are noticed late during a run.** The watch starts only after the run has
       published every task, and a pass checks for merges only at its start, so a merge waits
       behind gates and CI polling: #599 was merged at 19:20 and landed at 20:12 on 2026-12-06.
       Watch from the start of a run, check the forge for merges on a short timer independent of
@@ -2559,24 +2559,24 @@ passed in one attempt.
       creating the PR; mill then ignores the PR URL it printed, and Needs you shows no PR numbers.
       Treat a failed status call as a warning (record the PR), and have `mill doctor` check that
       the token can set statuses.
-- [ ] **130. Tasks added to a goal whose run is only watching never start.** `needs-pr-ids` was
+- [x] **130. Tasks added to a goal whose run is only watching never start.** `needs-pr-ids` was
       added while g66's run watched its published tasks; it stayed pending until the run was
       stopped and started again. The watch should start pending tasks whose dependencies are met.
-- [ ] **131. Needs you explains only PR actions.** It does not say when a task waits for a run,
+- [x] **131. Needs you explains only PR actions.** It does not say when a task waits for a run,
       when merge checks are out of date, or that a hook failed; every item also ends in `-> mill
       sync` although mill syncs by itself. Add those items and say what the operator does
       ("merge on GitHub").
-- [ ] **132. A failing hook retry stops the watch from landing anything.** After #607 was
+- [x] **132. A failing hook retry stops the watch from landing anything.** After #607 was
       merged, g66's run spent 134 passes retrying the failed publish hook of `needs-pr-ids`
       (finding 129) and never ran merge detection; a manual `mill sync` landed the goal at once.
       A hook retry must not replace the merge check, and repeated identical hook failures should
       back off.
-- [ ] **133. A run started from the dashboard dies with it.** On 2026-12-07 g67's run, started
+- [x] **133. A run started from the dashboard dies with it.** On 2026-12-07 g67's run, started
       with the dashboard's run key, ended when the dashboard was restarted 17 seconds later; its
       two agents finished in herdr panes, but nothing collected their work and both tasks showed
       "running (implement)" with no process. Start the run detached so it outlives the dashboard,
       and show a task claimed by no live run in Needs you as stuck, with `mill run <goal>`.
-- [ ] **134. Never publish a stacked PR into a parent the operator already merged (operator
+- [x] **134. Never publish a stacked PR into a parent the operator already merged (operator
       request).** It happened four times in g66 and g67 (HTTP 422 each time): mill publishes a
       child into its parent's review branch based on its own record, which lags the forge by
       minutes (finding 128). Before publishing or re-publishing a stacked PR, ask the forge for
@@ -2586,12 +2586,41 @@ passed in one attempt.
       deleted, retarget to the base branch at once instead of recording a failed publish.
       Include a test with a fake forge where the parent is merged on the forge but not landed in
       mill.
-- [ ] **135. Needs you lists notes PRs too (operator request).** PRs opened outside a goal, such
+- [x] **135. Needs you lists notes PRs too (operator request).** PRs opened outside a goal, such
       as the `progress/*` PRs that record goals and findings, are invisible in Needs you, so the
       operator learns about them only from chat. Add a config key (e.g. `needs_branches =
       ["progress/*"]`) whose open PRs Needs you lists as "notes PR #N — merge when ready", found
       through a hook event that lists open PRs by branch pattern (GitHub and Bitbucket hooks), and
       refreshed by the watch and the dashboard.
+- [x] **136. Tests wait for the real machine load.** g66's `gate_max_load` also applied to the
+      gates that mill's own tests start, so on a busy machine those tests waited 5 minutes each
+      and timed out (`TestReopenedTaskRunsAgainInSameRunAndEndsVerified` at 300 s); `check` on
+      master failed after most merges on 2026-12-07. Fixed in `g68`: tests set
+      `MILL_GATE_MAX_LOAD=0`.
+- [ ] **137. herdr tabs open in the workspace of whoever starts mill.** With `[host] kind =
+      "auto"`, a run or sync started from another herdr workspace (here the operator's assistant
+      session) opens its agent and gate tabs there, not in the workspace where the operator
+      watches the dashboard, so the operator sees no tabs. Let the host config name a workspace
+      (e.g. `[host] workspace = "mill"`) and open every tab there.
+- [ ] **138. The verifier rejects a fix the gate needs when it touches a file outside `owns`.**
+      `g68/tui-output-bottom` made the output pane 8 lines tall, which scrolled a command's status
+      line away and made two TUI end-to-end tests hang. Attempt 4 fixed it in `output.go`; the
+      verifier failed it as out of scope, attempt 5 removed the fix, the gate failed again and the
+      task blocked. A change needed to make the gate pass should pass with a note (or widen
+      `owns`), not be sent back.
+- [ ] **139. A base fixed on master stays broken for a blocked task.** `make check` failed on
+      master (a Makefile change missed `internal/maketest`); after the fix (#627) was merged,
+      `mill task rebase g68/needs-wiring-and-readme`, as the block message advised, said "already
+      up to date": the task's base was its unlanded parents, which mill had not yet moved onto
+      master. `--retry-blocked` then spent an implementer attempt before the gate failed on the
+      same base again. Sync (or merge the base branch) before retrying a task blocked on its
+      starting point, and do not run the implementer until the base passes.
+- [ ] **140. The CI fixer runs on a failure that only a stale base caused, then blocks the
+      task.** #626's CI failed because master was broken when it ran; master was fixed, but the
+      PR was not restacked, so the watch ran the CI fixer ($1.23), which found nothing to change,
+      and the task was blocked ("already published … nothing to publish"). When the base branch
+      moved since the failing run, restack and re-run CI first; a fix with no changes should
+      leave the task published.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
@@ -2712,3 +2741,31 @@ into a parent the operator had already merged (125 again), the token's missing c
 permission made every hook report failure (129), a task added during the watch did not start
 (130), and the watch's hook retries kept it from landing the last task (132). Needs you did not
 explain any of this (131).
+
+## Framed dashboard: done (goal `g67` landed 2026-12-07, $2.81)
+
+Six tasks, three on their first attempt. Every dashboard pane has a box-drawing frame with its
+title in the top border, and the focused pane is highlighted. Goals has fixed column widths and
+status colours like the Tasks tree. The run was started with the dashboard's run key and died
+when the dashboard was restarted 17 seconds later (finding 133); started again from a shell,
+mill collected the agents' work.
+
+## Hands-off merging that works: done (goal `g68` landed 2026-12-07, $23.05)
+
+Fourteen tasks, two added during the run (the output pane at the bottom, at the operator's
+request, and tests that ignore the machine load, finding 136); six passed on their first attempt.
+Hooks answer two new events, `pr-state` and `pr-list`. Before publishing a stacked PR, mill asks
+the forge whether the parent is merged, and lands it first if so (134). Merges are detected on a
+timer (`merge_check_interval`) from the start of `mill run`, independent of gates (128). The
+watch starts tasks added during it (130), detects merges before retrying a hook, and backs off
+identical hook failures (132). The dashboard's run key starts `mill run` detached (133). Needs
+you explains stuck tasks, stale merge checks and hook failures, says what to do on the forge,
+and lists notes PRs from `needs_branches` (131, 135). The dashboard's output pane is now at the
+bottom, under Needs you, and keeps the last command's status line visible.
+
+The run needed help: the load wait in tests (136) blocked three tasks until they depended on
+`tests-ignore-machine-load`. The operator restarted the Mac (swap at 30.6 GB, load 118). Finding
+134 recurred twice (#620, #621; the next sync reopened them into master). Two more tasks
+blocked: `tui-output-bottom` lost its needed fix to the verifier's scope check (138), and
+`needs-wiring-and-readme` on a master broken by a CI change of mine, which #627 fixed (139, 140).
+At the end, the watch noticed every merge by itself and landed the goal without a manual sync.
