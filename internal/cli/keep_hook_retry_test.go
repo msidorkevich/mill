@@ -12,12 +12,20 @@ import (
 
 func TestKeepHookRetryPrintsStillFailingThenPROpened(t *testing.T) {
 	t.Parallel()
-	root, dir := hookRepo(t, "on_publish = '''SCRIPT; echo https://example.test/pr/9'''\n")
+	// While other exists the hook fails with another reason: the publish of g1/a fails
+	// differently from its retry, so the retry is not backed off and runs again next pass.
+	other := filepath.Join(t.TempDir(), "other")
+	root, dir := hookRepo(t, "on_publish = '''if [ -f '"+other+"' ]; then echo other boom; exit 3; fi; SCRIPT; echo https://example.test/pr/9'''\n")
 	fail := filepath.Join(dir, "fail")
-	if err := os.WriteFile(fail, nil, 0o644); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{fail, other} {
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	approve(t, root, "g1/a")
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
 
 	r := run(t, root, nil, "keep", "g1")
 	want := "retried publish hook for g1/a: still failing: exit 3: boom; run mill hook run g1/a\n"
