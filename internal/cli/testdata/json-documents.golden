@@ -55,6 +55,7 @@ mill/task@1 .deps_added[].at string
 mill/task@1 .findings array,omitempty
 mill/task@1 .findings[] object
 mill/task@1 .findings[].file string,omitempty
+mill/task@1 .findings[].gate_required bool,omitempty
 mill/task@1 .findings[].issue string
 mill/task@1 .findings[].line number,omitempty
 mill/task@1 .findings[].source string
@@ -464,6 +465,7 @@ mill/review@1 .verdict object,omitempty
 mill/review@1 .verdict.findings array
 mill/review@1 .verdict.findings[] object
 mill/review@1 .verdict.findings[].file string,omitempty
+mill/review@1 .verdict.findings[].gate_required bool,omitempty
 mill/review@1 .verdict.findings[].issue string
 mill/review@1 .verdict.findings[].line number,omitempty
 mill/review@1 .verdict.findings[].source string
