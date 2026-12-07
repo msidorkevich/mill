@@ -2328,8 +2328,8 @@ It has three panes, and the output panel that shows the result of actions:
   key that does it; the task's title is in its detail view. The pane says `nothing needs you`
   when it is empty. It scrolls when its items do not fit. See
   [`mill needs`](#needs-you-mill-needs).
-- **Output**: the output of the last action (`mill sync`, `mill run` and the others), to the
-  right of Goals in wide layouts and at the bottom of the window in narrow ones.
+- **Output**: the output of the last action (`mill sync`, `mill run` and the others), at the
+  bottom of the dashboard.
 
 **Frames.** Every pane is framed with box-drawing borders, and its title sits in the top border.
 The focused pane's border is highlighted, so you can see which pane the keys act on.
@@ -2338,15 +2338,16 @@ The focused pane's border is highlighted, so you can see which pane the keys act
 directly or through others, is marked `↑` (the dependency path), and every task that waits on
 it, directly or through others, is marked `↓` (its dependents). The footer explains the marks.
 
-**Layout.** From 120 columns (wide terminals):
+**Layout.** The panes are stacked in one column, each at the full width: Goals, Tasks, Needs you
+and then the output panel. From 120 columns (wide terminals):
 
-- the top row shows Goals at a width fitted to its columns (titles are capped at 40 characters,
-  with `…` when cut), and the output panel to its right;
-- Tasks spans the full width below the top row;
-- Needs you spans the full width at the bottom, sized to its items: up to 30% of the height, and
-  it scrolls beyond that.
+- Goals is sized to its rows, up to about 25% of the height (titles are capped at 40 characters,
+  with `…` when cut);
+- Tasks gets the remaining height, at least 6 lines;
+- Needs you is sized to its items, up to 30% of the height, and it scrolls beyond that;
+- the output panel is 8 lines. On short terminals it shrinks first, then Needs you, then Goals.
 
-Narrower terminals stack the panes in one column: Goals, Tasks, Needs you and then the output panel.
+Narrower terminals keep the same order and divide the height in fixed shares.
 
 **Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between Goals, Tasks and
 Needs you, and the focused pane's border is highlighted.

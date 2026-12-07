@@ -65,7 +65,9 @@ func fltCheckFrameLines(t *testing.T, lines []string, width int) {
 	}
 }
 
-func fltCheckWide(t *testing.T, width, height int) {
+// fltCheckWide renders the wide dashboard and checks each frame's top line and height, given
+// in the order Goals, Tasks, Needs you, output.
+func fltCheckWide(t *testing.T, width, height int, tops, heights [4]int) {
 	t.Helper()
 	m, _ := fltModel(t, seed(t), width, height)
 	lines := dashLines(m)
@@ -75,50 +77,29 @@ func fltCheckWide(t *testing.T, width, height int) {
 	}
 	fltCheckFrameLines(t, lines, width)
 
-	goals, goalsCol := fltFind(t, lines, "┌ Goals ")
-	if goals != 1 || goalsCol != 0 {
-		t.Errorf("Goals frame starts at line %d column %d, want line 1 column 0:\n%s", goals, goalsCol, screen(m))
-	}
-	_, goalsRight := fltFind(t, lines[goals:goals+1], "┐")
-	output, outputCol := fltFind(t, lines, "┌ output ")
-	if output != goals || outputCol != goalsRight+1 {
-		t.Errorf("output frame starts at line %d column %d, want line %d column %d:\n%s",
-			output, outputCol, goals, goalsRight+1, screen(m))
-	}
-
-	topBottom := fltBottom(t, lines, goals)
-	tasks, tasksCol := fltFind(t, lines, "┌ Tasks ")
-	if tasks != topBottom+1 || tasksCol != 0 {
-		t.Errorf("Tasks frame starts at line %d column %d, want line %d column 0:\n%s",
-			tasks, tasksCol, topBottom+1, screen(m))
-	}
-	tasksBottom := fltBottom(t, lines, tasks)
-	needs, needsCol := fltFind(t, lines, "┌ Needs you ")
-	if needs != tasksBottom+1 || needsCol != 0 {
-		t.Errorf("Needs you frame starts at line %d column %d, want line %d column 0:\n%s",
-			needs, needsCol, tasksBottom+1, screen(m))
-	}
-	if b := fltBottom(t, lines, needs); b != len(lines)-2 {
-		t.Errorf("Needs you frame ends on line %d, want %d just above the status line:\n%s", b, len(lines)-2, screen(m))
-	}
-
-	// The header and status line take their share, so allow a little under 30% of the height.
-	if h, want := topBottom-goals+1, height*30/100; h < 8 || h < want-2 || h > want+1 {
-		t.Errorf("the top row is %d lines, want about %d and at least 8", h, want)
-	}
-	if h := tasksBottom - tasks + 1; h < 6 {
-		t.Errorf("the Tasks frame is %d lines, want at least 6", h)
+	for i, name := range []string{"Goals", "Tasks", "Needs you", "output"} {
+		row, col := fltFind(t, lines, "┌ "+name+" ")
+		if h := fltBottom(t, lines, row) - row + 1; row != tops[i] || col != 0 || h != heights[i] {
+			t.Errorf("%s frame starts at line %d column %d with %d lines, want line %d column 0 with %d:\n%s",
+				name, row, col, h, tops[i], heights[i], screen(m))
+		}
 	}
 }
 
 func TestDashboardFramesAt200x50(t *testing.T) {
 	t.Parallel()
-	fltCheckWide(t, 200, 50)
+	fltCheckWide(t, 200, 50, [4]int{1, 6, 36, 40}, [4]int{5, 30, 4, 8})
 }
 
 func TestDashboardFramesAt160x40(t *testing.T) {
 	t.Parallel()
-	fltCheckWide(t, 160, 40)
+	fltCheckWide(t, 160, 40, [4]int{1, 6, 26, 30}, [4]int{5, 20, 4, 8})
+}
+
+func TestDashboardFramesAt160x24(t *testing.T) {
+	t.Parallel()
+	// Too short for an 8-line output panel: it gives way so that Tasks keeps 6 lines.
+	fltCheckWide(t, 160, 24, [4]int{1, 6, 12, 16}, [4]int{5, 6, 4, 6})
 }
 
 func TestDashboardGoalRowsNotTruncatedAt160(t *testing.T) {
