@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/plan"
@@ -186,4 +187,49 @@ func requestedFiles(requests []prompt.Finding, files []string) []string {
 		}
 	}
 	return out
+}
+
+// splitGateRequired splits the verifier findings of t into those for t and the gate-required
+// ones: findings marked GateRequired about one of outside (the files t's attempt changed
+// outside its owns) that no other task of t's goal, not yet landed and not a dependency of
+// t, owns. Those are notes, not a send-back: the gate needs the change and no other task
+// will make it. files lists their files, each once, in finding order.
+func (p *Pipeline) splitGateRequired(ctx context.Context, t store.Task, findings []prompt.Finding, outside []string) (in, notes []prompt.Finding, files []string, err error) {
+	var tasks []store.Task
+	var dependencies map[string]bool
+	loaded := false
+	for _, f := range findings {
+		if !f.GateRequired || f.File == "" || !slices.Contains(outside, f.File) {
+			in = append(in, f)
+			continue
+		}
+		if !loaded && t.GoalID != "" {
+			if tasks, err = p.Store.GoalTasks(ctx, t.GoalID); err != nil {
+				return nil, nil, nil, fmt.Errorf("list the tasks of goal %s to scope the gate-required findings of %s: %w", t.GoalID, t.ID, err)
+			}
+			if dependencies, err = p.dependencies(ctx, t.ID); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		loaded = true
+		owned := false
+		for _, s := range tasks {
+			if s.ID == t.ID || s.Status == store.TaskLanded || dependencies[s.ID] {
+				continue
+			}
+			if ownsFile(s, f.File) {
+				owned = true
+				break
+			}
+		}
+		if owned {
+			in = append(in, f)
+			continue
+		}
+		notes = append(notes, f)
+		if !slices.Contains(files, f.File) {
+			files = append(files, f.File)
+		}
+	}
+	return in, notes, files, nil
 }

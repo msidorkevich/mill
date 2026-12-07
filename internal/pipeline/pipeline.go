@@ -713,8 +713,22 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		}
 		p.logf("%s a%d verdict   %d finding(s) in files other tasks own, left to them", t.ID, n, len(outScope))
 	}
-	if len(outScope) > 0 && len(findings) == 0 {
-		p.logf("%s a%d verdict   pass with notes: %d out-of-scope finding(s)", t.ID, n, len(outScope))
+	findings, gateReq, gateFiles, err := p.splitGateRequired(ctx, t, findings, v.outside)
+	if err != nil {
+		return out, nil, true, false, err
+	}
+	if len(gateReq) > 0 {
+		if _, err := p.Store.AppendEvent(ctx, "owns-gate-required", "", t.ID, map[string]any{"attempt": n, "files": gateFiles, "findings": gateReq}); err != nil {
+			return out, nil, true, false, err
+		}
+		p.logf("%s a%d verdict   note: %s changed outside owns; the gate needs it", t.ID, n, strings.Join(gateFiles, ", "))
+	}
+	if len(outScope)+len(gateReq) > 0 && len(findings) == 0 {
+		if len(outScope) > 0 {
+			p.logf("%s a%d verdict   pass with notes: %d out-of-scope finding(s)", t.ID, n, len(outScope))
+		} else {
+			p.logf("%s a%d verdict   pass with notes: %d gate-required finding(s)", t.ID, n, len(gateReq))
+		}
 		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA, v.gate); err != nil {
 			return out, nil, true, false, err
 		}
