@@ -1,9 +1,9 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the Bitbucket Cloud pull
-# request for a task's review branch, or reports the build statuses of its head commit. POSIX sh;
-# needs only git, curl and jq.
+# request for a task's review branch, reports the build statuses of its head commit, or answers
+# the forge queries pr-state and pr-list. POSIX sh; needs only git, curl and jq.
 #
-# Input: the mill/hook@1 JSON document on stdin.
+# Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state and pr-list).
 # Environment:
 #   BITBUCKET_TOKEN     API or repository access token with pull request read/write (for
 #                       status repository and pipelines read; for tasks with dependencies
@@ -13,7 +13,8 @@
 #                       (Atlassian account email or username with an API token / app password)
 #   MILL_BITBUCKET_API  API base URL (default https://api.bitbucket.org/2.0; tests)
 #   MILL_BITBUCKET_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT     the event (publish, update, status); overrides the document's event
+#   MILL_HOOK_EVENT     the event (publish, update, status, pr-state, pr-list); overrides the
+#                       document's event
 #   MILL_HOOK_CHECK     when 1, check the prerequisites and exit (mill doctor)
 #
 # On publish/update it prints the PR's links.html.href. When merge_first is non-empty, the PR gets
@@ -26,6 +27,12 @@
 #    "checks": [{"name", "url", "state", "summary" (failures only)}]}
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
+# On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
+# object: {"schema", "number", "state": "open|merged|closed|none", "target": destination branch,
+# "url"}; MERGED is merged, DECLINED and SUPERSEDED are closed, OPEN is open, and no PR is none
+# with number 0. On pr-list it prints {"schema": "mill/pr-list@1", "prs": [{"number", "branch",
+# "target", "url", "title"}]}: the OPEN PRs whose source branch matches branch_pattern (a shell
+# case glob). An API error exits non-zero with a "bitbucket hook: ..." message on stderr.
 
 set -eu
 
@@ -220,6 +227,53 @@ field() {
 remote_url=$(field remote_url)
 branch=$(field review_branch)
 event=${MILL_HOOK_EVENT:-$(field event)}
+
+if [ "$event" = pr-state ] || [ "$event" = pr-list ]; then
+	[ -n "$remote_url" ] || die "remote_url missing from the $event query"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse workspace/repo from remote URL $remote_url"
+	if [ "$event" = pr-state ]; then
+		query_branch=$(field branch)
+		[ -n "$query_branch" ] || die "branch missing from the pr-state query"
+		query=$(jq -rn --arg b "$query_branch" '"source.branch.name=" + ($b | tojson)')
+		q=$(urlencode "$query")
+		prs=$(all_values "/repositories/$repo/pullrequests?q=$q&state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50")
+		# The newest PR (highest id) of the branch decides; an unknown state is an error.
+		printf '%s' "$prs" | jq '
+			max_by(.id) as $pr
+			| {schema: "mill/pr-state@1"}
+			+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
+			  else {number: $pr.id,
+				state: (if $pr.state == "MERGED" then "merged"
+					elif $pr.state == "DECLINED" or $pr.state == "SUPERSEDED" then "closed"
+					elif $pr.state == "OPEN" then "open"
+					else error("unknown pull request state \($pr.state)") end),
+				target: ($pr.destination.branch.name // ""), url: ($pr.links.html.href // "")} end' ||
+			die "unexpected response listing the pull requests of $query_branch"
+		exit 0
+	fi
+	pattern=$(field branch_pattern)
+	[ -n "$pattern" ] || die "branch_pattern missing from the pr-list query"
+	prs=$(all_values "/repositories/$repo/pullrequests?state=OPEN&pagelen=50")
+	# One line per open PR: its source branch, a tab, its mill/pr-list@1 entry (git refuses
+	# control characters in branch names, and tojson escapes them).
+	printf '%s' "$prs" | jq -r '.[]
+		| select(.state == "OPEN")
+		| .source.branch.name + "\t" + ({number: .id, branch: .source.branch.name,
+			target: (.destination.branch.name // ""), url: (.links.html.href // ""),
+			title: (.title // "")} | tojson)' >"$tmp/candidates" ||
+		die "unexpected response listing the open pull requests of $repo"
+	tab=$(printf '\t')
+	: >"$tmp/prs"
+	while IFS=$tab read -r ref entry; do
+		# The pattern is a shell glob on purpose.
+		# shellcheck disable=SC2254
+		case $ref in
+		$pattern) printf '%s\n' "$entry" >>"$tmp/prs" ;;
+		esac
+	done <"$tmp/candidates"
+	jq -s '{schema: "mill/pr-list@1", prs: .}' "$tmp/prs" || die "cannot build the mill/pr-list@1 answer"
+	exit 0
+fi
 
 if [ "$event" = status ]; then
 	head_sha=$(field head_sha)

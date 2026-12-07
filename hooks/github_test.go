@@ -27,6 +27,7 @@ type ghRequest struct {
 	Method string
 	Path   string
 	Head   string // the head query parameter, for pull request lookups
+	Query  string // the raw query string
 	Auth   string
 	Body   map[string]any
 }
@@ -48,6 +49,9 @@ type ghServer struct {
 	checkRuns     []map[string]any // check runs of every commit
 	probeStatus   int              // answer to the permission probe POST (default 422)
 	defaultStatus int              // when set, GET commits/main/status answers this code
+	// prs are full pull request objects (any state) served to state=all lookups by head and
+	// to the state=open listing without head.
+	prs []map[string]any
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -61,7 +65,7 @@ func ghNewServer(t *testing.T, owner, repo string) *ghServer {
 func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	req := ghRequest{Method: r.Method, Path: r.URL.Path, Head: r.URL.Query().Get("head"), Auth: r.Header.Get("Authorization")}
+	req := ghRequest{Method: r.Method, Path: r.URL.Path, Head: r.URL.Query().Get("head"), Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization")}
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		s.t.Errorf("read request body: %v", err)
@@ -110,6 +114,23 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 			list = []map[string]any{}
 		}
 		reply(http.StatusOK, map[string]any{"total_count": len(list), "check_runs": list})
+	case r.Method == http.MethodGet && r.URL.Path == pullsPath && r.URL.Query().Get("state") == "all":
+		branch, ok := strings.CutPrefix(req.Head, s.owner+":")
+		list := []map[string]any{}
+		for _, pr := range s.prs {
+			if ok && bbDig(pr, "head", "ref") == branch {
+				list = append(list, pr)
+			}
+		}
+		reply(http.StatusOK, list)
+	case r.Method == http.MethodGet && r.URL.Path == pullsPath && req.Head == "" && r.URL.Query().Get("state") == "open":
+		list := []map[string]any{}
+		for _, pr := range s.prs {
+			if pr["state"] == "open" {
+				list = append(list, pr)
+			}
+		}
+		reply(http.StatusOK, list)
 	case r.Method == http.MethodGet && r.URL.Path == pullsPath:
 		if r.URL.Query().Get("state") != "open" {
 			reply(http.StatusUnprocessableEntity, map[string]string{"message": "state=open expected"})
@@ -1068,4 +1089,198 @@ func TestGitHubMergeOrderStatusPendingThenSuccess(t *testing.T) {
 		t.Fatalf("retargeted status = %v, want mill/merge-order success", b)
 	}
 	ghExpectNoDraftChange(t, s)
+}
+
+// ghPR is a full pull request object of the fake API.
+func ghPR(n int, state, head, base string, merged bool) map[string]any {
+	pr := map[string]any{
+		"number":    n,
+		"state":     state,
+		"title":     fmt.Sprintf("PR %d", n),
+		"html_url":  fmt.Sprintf("https://github.example/acme/widgets/pull/%d", n),
+		"head":      map[string]any{"ref": head},
+		"base":      map[string]any{"ref": base},
+		"merged_at": nil,
+	}
+	if merged {
+		pr["merged_at"] = "2026-12-01T10:00:00Z"
+	}
+	return pr
+}
+
+// ghQuery builds a mill/forge-query@1 document for event; extra fields are added.
+func ghQuery(t *testing.T, event string, extra map[string]any) string {
+	t.Helper()
+	doc := map[string]any{
+		"schema":      "mill/forge-query@1",
+		"event":       event,
+		"remote":      "origin",
+		"remote_url":  "git@github.com:acme/widgets.git",
+		"base_branch": "main",
+	}
+	maps.Copy(doc, extra)
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// prStateDoc is the mill/pr-state@1 object both hooks print.
+type prStateDoc struct {
+	Schema string `json:"schema"`
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	Target string `json:"target"`
+	URL    string `json:"url"`
+}
+
+// prListDoc is the mill/pr-list@1 object both hooks print.
+type prListDoc struct {
+	Schema string `json:"schema"`
+	PRs    []struct {
+		Number int    `json:"number"`
+		Branch string `json:"branch"`
+		Target string `json:"target"`
+		URL    string `json:"url"`
+		Title  string `json:"title"`
+	} `json:"prs"`
+}
+
+// decodeOne decodes stdout, which must hold exactly one JSON value, into v.
+func decodeOne(t *testing.T, stdout string, v any) {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(stdout))
+	if err := dec.Decode(v); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if dec.More() {
+		t.Fatalf("stdout holds more than one JSON value:\n%s", stdout)
+	}
+}
+
+func TestGitHubPRStateReportsEachState(t *testing.T) {
+	ghRequireTools(t)
+	cases := []struct {
+		name string
+		prs  []map[string]any
+		want prStateDoc
+	}{
+		{"merged", []map[string]any{ghPR(7, "closed", "mill/g1/a", "main", true)},
+			prStateDoc{"mill/pr-state@1", 7, "merged", "main", "https://github.example/acme/widgets/pull/7"}},
+		{"closed", []map[string]any{ghPR(8, "closed", "mill/g1/a", "release", false)},
+			prStateDoc{"mill/pr-state@1", 8, "closed", "release", "https://github.example/acme/widgets/pull/8"}},
+		{"open", []map[string]any{ghPR(9, "open", "mill/g1/a", "progress/g1", false)},
+			prStateDoc{"mill/pr-state@1", 9, "open", "progress/g1", "https://github.example/acme/widgets/pull/9"}},
+		{"none", []map[string]any{ghPR(10, "open", "mill/g1/other", "main", false)},
+			prStateDoc{"mill/pr-state@1", 0, "none", "", ""}},
+		{"newest wins", []map[string]any{ghPR(3, "closed", "mill/g1/a", "main", false), ghPR(12, "open", "mill/g1/a", "main", false)},
+			prStateDoc{"mill/pr-state@1", 12, "open", "main", "https://github.example/acme/widgets/pull/12"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() { s.prs = c.prs })
+			res := ghRunHook(t, t.TempDir(), ghQuery(t, "pr-state", map[string]any{"branch": "mill/g1/a"}), ghEnv(s)...)
+			if res.Code != 0 {
+				t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+			}
+			var got prStateDoc
+			decodeOne(t, res.Stdout, &got)
+			if got != c.want {
+				t.Fatalf("pr-state = %+v, want %+v", got, c.want)
+			}
+			gets := s.ghOnly(http.MethodGet)
+			if len(gets) != 1 || gets[0].Head != "acme:mill/g1/a" || !strings.Contains(gets[0].Query, "state=all") {
+				t.Fatalf("GETs = %+v, want one pulls lookup with head acme:mill/g1/a and state=all", gets)
+			}
+		})
+	}
+}
+
+func TestGitHubPRStateEventFromEnvironment(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.prs = []map[string]any{ghPR(5, "open", "mill/g1/a", "main", false)} })
+	in := ghQuery(t, "status", map[string]any{"branch": "mill/g1/a"})
+	res := ghRunHook(t, t.TempDir(), in, append(ghEnv(s), "MILL_HOOK_EVENT=pr-state")...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	var got prStateDoc
+	decodeOne(t, res.Stdout, &got)
+	if got.State != "open" || got.Number != 5 {
+		t.Fatalf("pr-state = %+v, want open #5", got)
+	}
+}
+
+func TestGitHubPRListKeepsOpenPRsMatchingPattern(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.prs = []map[string]any{
+			ghPR(1, "open", "progress/g66", "main", false),
+			ghPR(2, "open", "review/g1/a", "main", false),
+			ghPR(3, "closed", "progress/g65", "main", true),
+			ghPR(4, "open", "progress/g67", "release", false),
+			ghPR(5, "open", "other/progress/g1", "main", false),
+		}
+	})
+	res := ghRunHook(t, t.TempDir(), ghQuery(t, "pr-list", map[string]any{"branch_pattern": "progress/*"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var got prListDoc
+	decodeOne(t, res.Stdout, &got)
+	if got.Schema != "mill/pr-list@1" {
+		t.Fatalf("schema = %q, want mill/pr-list@1", got.Schema)
+	}
+	if len(got.PRs) != 2 {
+		t.Fatalf("prs = %+v, want #1 and #4", got.PRs)
+	}
+	first, second := got.PRs[0], got.PRs[1]
+	if first.Number != 1 || first.Branch != "progress/g66" || first.Target != "main" ||
+		first.URL != "https://github.example/acme/widgets/pull/1" || first.Title != "PR 1" {
+		t.Fatalf("prs[0] = %+v, want #1 from progress/g66 to main", first)
+	}
+	if second.Number != 4 || second.Branch != "progress/g67" || second.Target != "release" {
+		t.Fatalf("prs[1] = %+v, want #4 from progress/g67 to release", second)
+	}
+	gets := s.ghOnly(http.MethodGet)
+	if len(gets) != 1 || !strings.Contains(gets[0].Query, "state=open") || !strings.Contains(gets[0].Query, "per_page=100") {
+		t.Fatalf("GETs = %+v, want one open pulls listing with per_page=100", gets)
+	}
+}
+
+func TestGitHubPRListPrintsEmptyListWhenNothingMatches(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.prs = []map[string]any{ghPR(2, "open", "review/g1/a", "main", false)} })
+	res := ghRunHook(t, t.TempDir(), ghQuery(t, "pr-list", map[string]any{"branch_pattern": "progress/*"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	if got := strings.Join(strings.Fields(res.Stdout), ""); got != `{"schema":"mill/pr-list@1","prs":[]}` {
+		t.Fatalf("stdout = %q, want an empty mill/pr-list@1", res.Stdout)
+	}
+}
+
+func TestGitHubPRStateAndPRListFailOnHTTPError(t *testing.T) {
+	ghRequireTools(t)
+	for _, in := range []string{
+		`{"schema":"mill/forge-query@1","event":"pr-state","remote_url":"git@github.com:acme/widgets.git","branch":"mill/g1/a"}`,
+		`{"schema":"mill/forge-query@1","event":"pr-list","remote_url":"git@github.com:acme/widgets.git","branch_pattern":"progress/*"}`,
+	} {
+		s := ghNewServer(t, "acme", "widgets")
+		res := ghRunHook(t, t.TempDir(), in, "MILL_GITHUB_API="+s.srv.URL, "GITHUB_TOKEN=wrong")
+		if res.Code == 0 {
+			t.Fatalf("exit 0 on HTTP 401 for %s, want non-zero; stdout: %s", in, res.Stdout)
+		}
+		if !strings.Contains(res.Stderr, "github hook: ") || !strings.Contains(res.Stderr, "401") || !strings.Contains(res.Stderr, "Bad credentials") {
+			t.Fatalf("stderr = %q, want a github hook message with the status and the message", res.Stderr)
+		}
+		if res.Stdout != "" {
+			t.Fatalf("stdout = %q after an HTTP error, want nothing", res.Stdout)
+		}
+	}
 }
