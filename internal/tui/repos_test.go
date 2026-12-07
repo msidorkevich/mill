@@ -228,7 +228,7 @@ func TestTUIReposGoalsPaneShowsEachGoalsRepository(t *testing.T) {
 	fx := tuiReposStore(t)
 	r := tuiReposModel(t, fx, nil)
 	lines := dashLines(r.m)
-	for _, want := range []string{"g1    alpha approved", "g2    beta  approved", "g3    gone  approved"} {
+	for _, want := range []string{"g1    alpha ○ approved", "g2    beta  ○ approved", "g3    gone  ○ approved"} {
 		if dashLineWith(lines, want) < 0 {
 			t.Errorf("the Goals pane lacks %q:\n%s", want, screen(r.m))
 		}

@@ -6,7 +6,9 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
+	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -21,6 +23,7 @@ type goalsView struct {
 	cursor   int
 	input    textinput.Model
 	inputing bool
+	color    bool // draw the status column in its status colour
 }
 
 func newGoalsView(cmds *commands, dir func(string, store.Goal) (string, bool)) *goalsView {
@@ -145,17 +148,58 @@ func (v *goalsView) View(width, height int) string {
 		b.WriteString("no goals yet: press n to plan one\n")
 		return clip(b.String(), width, height)
 	}
+	cols := v.columns()
+	titleMax := goalTitleMax
+	if width > 0 {
+		// The title column gives way first: it gets what the other columns leave.
+		titleMax = max(0, min(titleMax, width-cols.fixedWidth()))
+	}
+	rows := v.rows(cols, titleMax)
+	b.WriteString(window(rows, v.cursor, height-strings.Count(b.String(), "\n")-1))
+	b.WriteString("\nn new plan  A/enter approve  R run  k keep (again: stop)\n")
+	return clip(b.String(), width, height)
+}
+
+// goalColumns holds the widths of the goal rows' columns that depend on the goals.
+type goalColumns struct {
+	id, repo, status, count, cost int // repo is zero when no goal has a repository
+}
+
+// columns reserves the column widths, so that they stay put while goals change.
+func (v *goalsView) columns() goalColumns {
+	c := goalColumns{id: goalIDMin, cost: goalCostMin}
+	for _, s := range store.GoalStatuses {
+		c.status = max(c.status, lipgloss.Width(goalStatusCell(s)))
+	}
+	for _, g := range v.snap.Goals {
+		c.id = max(c.id, lipgloss.Width(g.ID))
+		// The repository column shows once a goal has a recorded repository; until then every
+		// goal belongs to the start repository.
+		if g.Repo.Root != "" {
+			c.repo = max(c.repo, lipgloss.Width(repoName(g.Repo.Root)))
+		}
+		done, total := goalProgress(v.snap.Tasks[g.ID])
+		c.count = max(c.count, len(fmt.Sprintf("%d/%d", done, total)))
+		c.cost = max(c.cost, len(fmt.Sprintf("$%.2f", v.snap.Spend[g.ID])))
+	}
+	return c
+}
+
+// fixedWidth is the width of a row without its title.
+func (c goalColumns) fixedWidth() int {
+	// cursor, ID, status, progress bar and count, cost and needs mark, each followed by a space
+	w := 2 + c.id + 1 + c.status + 1 + progressWidth + 2 + 1 + c.count + 1 + c.cost + 1 + len(needsMark) + 1
+	if c.repo > 0 {
+		w += c.repo + 1
+	}
+	return w
+}
+
+// rows draws one line per goal, with titles cut to titleMax cells.
+func (v *goalsView) rows(c goalColumns, titleMax int) []string {
 	waiting := map[string]bool{}
 	for _, it := range v.snap.Needs {
 		waiting[it.GoalID] = true
-	}
-	// The repository column shows once a goal has a recorded repository; until then every goal
-	// belongs to the start repository.
-	repoW := 0
-	for _, g := range v.snap.Goals {
-		if g.Repo.Root != "" {
-			repoW = max(repoW, len(repoName(g.Repo.Root)))
-		}
 	}
 	var rows []string
 	for i, g := range v.snap.Goals {
@@ -169,16 +213,53 @@ func (v *goalsView) View(width, height int) string {
 		}
 		done, total := goalProgress(v.snap.Tasks[g.ID])
 		repo := ""
-		if repoW > 0 {
-			repo = fmt.Sprintf("%-*s ", repoW, repoName(g.Repo.Root))
+		if c.repo > 0 {
+			name := repoName(g.Repo.Root)
+			repo = name + strings.Repeat(" ", c.repo-lipgloss.Width(name)+1)
 		}
-		rows = append(rows, fmt.Sprintf("%s%-5s %s%-9s %s %d/%d $%.2f %s %s", mark, g.ID, repo, g.Status,
-			progressBar(done, total), done, total, v.snap.Spend[g.ID], need, g.Title))
+		cell := goalStatusCell(g.Status)
+		pad := strings.Repeat(" ", max(0, c.status-lipgloss.Width(cell)))
+		rows = append(rows, fmt.Sprintf("%s%-*s %s%s%s %s %-*s %*s %s %s", mark, c.id, g.ID, repo,
+			graph.PaintStatus(cell, goalTaskStatus(g.Status), v.color), pad,
+			progressBar(done, total), c.count, fmt.Sprintf("%d/%d", done, total),
+			c.cost, fmt.Sprintf("$%.2f", v.snap.Spend[g.ID]), need,
+			frameFitTitle(oneLine(g.Title), titleMax)))
 	}
-	b.WriteString(window(rows, v.cursor, height-strings.Count(b.String(), "\n")-1))
-	b.WriteString("\nn new plan  A/enter approve  R run  k keep (again: stop)\n")
-	return clip(b.String(), width, height)
+	return rows
 }
+
+// rowWidth is the display width of the widest goal row when titles are capped at titleMax
+// cells; zero without goals.
+func (v *goalsView) rowWidth(titleMax int) int {
+	w := 0
+	for _, r := range v.rows(v.columns(), titleMax) {
+		w = max(w, lipgloss.Width(r))
+	}
+	return w
+}
+
+// goalTaskStatus is the task status whose mark and colour a goal status shares: a goal not
+// started yet looks pending, and a done one (its work is in review) looks published.
+func goalTaskStatus(status string) string {
+	switch status {
+	case store.GoalDraft, store.GoalApproved:
+		return "pending"
+	case store.GoalDone:
+		return "published"
+	}
+	return status // running, blocked and landed are task statuses too
+}
+
+// goalStatusCell is the text of the status column: the mark and the status name.
+func goalStatusCell(status string) string {
+	return graph.Mark(goalTaskStatus(status)) + " " + status
+}
+
+const (
+	goalTitleMax = 40              // the most cells a title takes in a goal row
+	goalIDMin    = 5               // the least width of the ID column
+	goalCostMin  = len("$9999.99") // the least width of the cost column
+)
 
 // needsMark flags a goal that has Needs-you items.
 const needsMark = "!"
