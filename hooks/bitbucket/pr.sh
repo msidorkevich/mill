@@ -8,20 +8,28 @@
 #   BITBUCKET_TOKEN     API or repository access token with pull request read/write (for
 #                       status repository and pipelines read; for tasks with dependencies
 #                       repository write, to post build statuses), sent as a Bearer token
-#                       (list it in hook_env)
+#                       (list it in hook_env); without repository write or without pull
+#                       request write for tasks the hook still publishes and only warns
 #   BITBUCKET_USER      when set, BITBUCKET_USER:BITBUCKET_TOKEN is sent as basic auth instead
 #                       (Atlassian account email or username with an API token / app password)
 #   MILL_BITBUCKET_API  API base URL (default https://api.bitbucket.org/2.0; tests)
 #   MILL_BITBUCKET_DRAFT when 0, new PRs are created ready for review instead of as drafts
 #   MILL_HOOK_EVENT     the event (publish, update, status, pr-state, pr-list); overrides the
 #                       document's event
-#   MILL_HOOK_CHECK     when 1, check the prerequisites and exit (mill doctor)
+#   MILL_HOOK_CHECK     when 1, check the prerequisites and exit (mill doctor); it also probes
+#                       build status write by posting {} to the main branch's statuses/build,
+#                       which Bitbucket rejects with 400 when allowed, so it creates nothing; a
+#                       refusal or any other answer only warns on stderr
 #
 # On publish/update it prints the PR's links.html.href. When merge_first is non-empty, the PR gets
 # one task "Merge #N (<task_id>) first" per dependency that has not landed (an update creates the
 # missing ones and resolves those of landed dependencies), and head_sha gets the build status
 # mill/merge-order: INPROGRESS ("waits for #N") while the PR targets a dependency's review branch,
-# SUCCESSFUL once it targets the base branch. The draft flag is only ever set on create.
+# SUCCESSFUL once it targets the base branch. When Bitbucket refuses that status (the token lacks
+# Repositories: Write) or a task call (the token lacks Pull requests: Write), the hook prints a
+# "bitbucket hook: warning: ..." line on stderr, still prints the PR's links.html.href and exits 0;
+# when listing the existing tasks is refused, it skips resolving and creating tasks. Failing to
+# reach the API stays fatal. The draft flag is only ever set on create.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html link,
 #    "checks": [{"name", "url", "state", "summary" (failures only)}]}
@@ -132,6 +140,56 @@ EOF
 ) || die "$method $url failed: curl could not reach the API (check MILL_BITBUCKET_API and the network)"
 }
 
+# api_try METHOD PATH WHAT PERMISSION [JSON-BODY]: sends the request, leaving the response body in
+# $out; on a non-2xx answer prints a warning that WHAT failed and that the token needs PERMISSION,
+# and carries on. Fails only when curl cannot reach the API.
+api_try() {
+	try_method=$1
+	try_path=$2
+	try_what=$3
+	try_perm=$4
+	shift 4
+	api_request "$try_method" "$api$try_path" "$@"
+	case $status in
+	2??) return 0 ;;
+	esac
+	warn_refused "$try_what" "$try_perm"
+}
+
+# warn_refused WHAT PERMISSION: prints the warning for the refused request whose status and body
+# api_request left in $status and $out.
+warn_refused() {
+	msg=$(jq -r '.error.message // .message // empty' "$out" 2>/dev/null) || msg=""
+	[ -n "$msg" ] || msg=$(cat "$out")
+	echo "bitbucket hook: warning: $1 failed (HTTP $status: $msg): give the token $2 on $repo" >&2
+}
+
+# try_all_values PATH WHAT PERMISSION: all_values that writes the array to $tmp/values; on a
+# non-2xx answer prints a warning (see warn_refused) and returns 1. Fails only when curl cannot reach
+# the API or a page is not the expected JSON.
+try_all_values() {
+	page_url="$api$1"
+	pages="$tmp/pages"
+	: >"$pages"
+	while [ -n "$page_url" ]; do
+		case $page_url in
+		"$api"/*) ;;
+		*) die "the next page link $page_url is not under $api: refusing to send the token there" ;;
+		esac
+		api_request GET "$page_url"
+		case $status in
+		2??) ;;
+		*)
+			warn_refused "$2" "$3"
+			return 1
+			;;
+		esac
+		jq -c '.values // []' "$out" >>"$pages" || die "unexpected response from GET $page_url"
+		page_url=$(jq -r '.next // empty' "$out") || die "unexpected response from GET $page_url"
+	done
+	jq -s 'add // []' "$pages" >"$tmp/values" || die "cannot combine the pages of $1"
+}
+
 urlencode() {
 	jq -rn --arg v "$1" '$v | @uri'
 }
@@ -195,6 +253,8 @@ if [ "${MILL_HOOK_CHECK:-}" = 1 ]; then
 	fi
 	repo=$(repo_from_url "$remote_url") || die "cannot parse workspace/repo from remote URL $remote_url"
 	info=$(api_call GET "/repositories/$repo")
+	default=$(printf '%s' "$info" | jq -r '.mainbranch.name // empty') ||
+		die "unexpected response reading $repo"
 
 	# An empty pull request: Bitbucket answers 400 (missing fields) only when the token may
 	# create pull requests, so nothing is ever created.
@@ -205,9 +265,27 @@ if [ "${MILL_HOOK_CHECK:-}" = 1 ]; then
 	*) die "POST /repositories/$repo/pullrequests (permission probe) answered HTTP $status, want 400: check the token and MILL_BITBUCKET_API" ;;
 	esac
 
+	# An empty build status on the main branch: Bitbucket answers 400 (missing fields) only when
+	# the token may set build statuses, so nothing is ever created. A refusal only warns: the hook
+	# still publishes PRs, they just get no mill/merge-order status.
+	statuses_ok=""
+	if [ -n "$default" ]; then
+		main_path=$(urlencode "$default")
+		api_request POST "$api/repositories/$repo/commit/$main_path/statuses/build" '{}'
+		case $status in
+		400) statuses_ok="; token may set build statuses" ;;
+		401 | 403)
+			echo "bitbucket hook: warning: the token cannot set build statuses (HTTP $status): give it Repositories: Write on $repo; stacked PRs will get no mill/merge-order status" >&2
+			;;
+		*)
+			echo "bitbucket hook: warning: could not confirm the token can set build statuses (HTTP $status): check the token and MILL_BITBUCKET_API; it needs Repositories: Write on $repo for the mill/merge-order status of stacked PRs" >&2
+			;;
+		esac
+	else
+		echo "bitbucket hook: warning: could not confirm the token can set build statuses: GET /repositories/$repo did not name the main branch; it needs Repositories: Write on $repo for the mill/merge-order status of stacked PRs" >&2
+	fi
+
 	if [ "${MILL_HOOK_EVENT:-}" = status ]; then
-		default=$(printf '%s' "$info" | jq -r '.mainbranch.name // empty') ||
-			die "unexpected response reading $repo"
 		[ -n "$default" ] ||
 			die "GET /repositories/$repo did not name the main branch: check the token's access to $repo"
 		branch_path=$(urlencode "$default")
@@ -215,7 +293,7 @@ if [ "${MILL_HOOK_CHECK:-}" = 1 ]; then
 		[ "$status" = 200 ] ||
 			die "the token cannot read commit statuses (HTTP $status): give it Repositories: Read and Pipelines: Read on $repo"
 	fi
-	echo "bitbucket hook: ok ($repo; token may create pull requests)"
+	echo "bitbucket hook: ok ($repo; token may create pull requests$statuses_ok)"
 	exit 0
 fi
 
@@ -377,29 +455,40 @@ if [ -n "$merge_first" ]; then
 		die "unexpected response writing the pull request from $branch"
 	[ -n "$pr_id" ] || die "the pull request response from $branch carries no id"
 	tasks_path="/repositories/$repo/pullrequests/$pr_id/tasks"
-	# A new PR has no tasks; an existing one may hold them from an earlier run.
+	# A new PR has no tasks; an existing one may hold them from an earlier run. A refused task
+	# call only warns: the PR itself is published.
 	tasks='[]'
+	tasks_ok=1
 	if [ -n "$id" ]; then
-		tasks=$(all_values "$tasks_path")
+		if try_all_values "$tasks_path" "listing the tasks of pull request #$pr_id" "Pull requests: Write"; then
+			tasks=$(cat "$tmp/values")
+		else
+			tasks_ok=0
+			echo "bitbucket hook: warning: skipped resolving and creating the tasks of pull request #$pr_id" >&2
+		fi
 	fi
-	# Resolve the open task of each landed dependency (matched by exact content).
-	resolve=$(printf '%s\n' "$merge_first" | jq -rs --argjson tasks "$tasks" '
-		[.[] | select(.landed) | .task] as $landed
-		| $tasks[] | select(.state != "RESOLVED" and ((.content.raw // "") as $c | $landed | index([$c]) != null))
-		| .id') || die "cannot match the tasks of pull request #$pr_id"
-	for task_id in $resolve; do
-		api_call PUT "$tasks_path/$task_id" '{"state": "RESOLVED"}' >/dev/null
-	done
-	# Create the task of each dependency that has not landed and has none yet.
-	printf '%s\n' "$merge_first" | jq -c --argjson tasks "$tasks" '
-		[$tasks[] | .content.raw // ""] as $have
-		| .task as $task
-		| select((.landed | not) and ($have | index([$task]) == null))
-		| {content: {raw: .task}}' >"$tmp/new-tasks" ||
-		die "cannot build the tasks of pull request #$pr_id"
-	while IFS= read -r task; do
-		api_call POST "$tasks_path" "$task" >/dev/null
-	done <"$tmp/new-tasks"
+	if [ "$tasks_ok" = 1 ]; then
+		# Resolve the open task of each landed dependency (matched by exact content).
+		resolve=$(printf '%s\n' "$merge_first" | jq -rs --argjson tasks "$tasks" '
+			[.[] | select(.landed) | .task] as $landed
+			| $tasks[] | select(.state != "RESOLVED" and ((.content.raw // "") as $c | $landed | index([$c]) != null))
+			| .id') || die "cannot match the tasks of pull request #$pr_id"
+		for task_id in $resolve; do
+			api_try PUT "$tasks_path/$task_id" "resolving task $task_id of pull request #$pr_id" \
+				"Pull requests: Write" '{"state": "RESOLVED"}'
+		done
+		# Create the task of each dependency that has not landed and has none yet.
+		printf '%s\n' "$merge_first" | jq -c --argjson tasks "$tasks" '
+			[$tasks[] | .content.raw // ""] as $have
+			| .task as $task
+			| select((.landed | not) and ($have | index([$task]) == null))
+			| {content: {raw: .task}}' >"$tmp/new-tasks" ||
+			die "cannot build the tasks of pull request #$pr_id"
+		while IFS= read -r task; do
+			api_try POST "$tasks_path" "creating a task on pull request #$pr_id" \
+				"Pull requests: Write" "$task"
+		done <"$tmp/new-tasks"
+	fi
 
 	# mill/merge-order: INPROGRESS while the PR targets a dependency's review branch, SUCCESSFUL
 	# once it targets the base branch.
@@ -412,6 +501,8 @@ if [ -n "$merge_first" ]; then
 		| . + {key: "mill-merge-order", name: "mill/merge-order", url: $url}') ||
 		die "cannot build the mill/merge-order status"
 	sha_path=$(urlencode "$head_sha")
-	api_call POST "/repositories/$repo/commit/$sha_path/statuses/build" "$payload" >/dev/null
+	# A refused status only warns: the PR itself is published.
+	api_try POST "/repositories/$repo/commit/$sha_path/statuses/build" \
+		"setting the mill/merge-order status on $head_sha" "Repositories: Write" "$payload"
 fi
 [ -z "$pr_url" ] || printf '%s\n' "$pr_url"
