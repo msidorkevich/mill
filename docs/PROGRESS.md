@@ -2647,6 +2647,15 @@ passed in one attempt.
       names a commit that no longer exists. The verifier prompt should say which commit a CI request
       refers to, and that a later restack may have resolved it. When a CI request remains, give
       the implementer the failing log lines, not only the job URL.
+- [ ] **143. The dashboard does not show the combined check (operator request).** During g70's
+      run the keeper merged all 14 ready branches onto master and gated them (2026-12-07,
+      `.mill/runs/combined/.combined-2089411478`), but the Tasks pane lists only tasks, so the
+      dashboard showed nothing while it ran; the operator could find it only in the `mill run`
+      log, in a herdr tab, or in a log directory that `ls` hides (its name starts with a dot).
+      Show a running or last combined check in the Tasks pane as a row of its own: the goal, how
+      many branches it merges, the current probe and its elapsed time, then the verdict (green,
+      or the culprit and partner) and a key to open its gate log. Name its log directory without
+      a leading dot.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
