@@ -117,7 +117,13 @@ func TestWatchRecordCancelDuringWaitStopsAsInterrupted(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("keep --watch: %+v", r)
 	}
-	w := cwrOnly(t, root)
+	// The watch of every goal also records one watch per watched goal (g2); check the unscoped one.
+	ws := cwrWatches(t, root)
+	i := slices.IndexFunc(ws, func(w store.KeeperWatch) bool { return w.GoalID == "" })
+	if i < 0 {
+		t.Fatalf("keeper watches = %+v, want an unscoped one", ws)
+	}
+	w := ws[i]
 	if w.GoalID != "" || w.StopReason != "interrupted" || w.StoppedAt.IsZero() || w.PassEndedAt.IsZero() {
 		t.Errorf("watch = %+v, want an unscoped watch stopped as interrupted after its pass", w)
 	}

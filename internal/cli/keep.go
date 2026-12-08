@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
@@ -62,6 +63,9 @@ func runKeep(ctx context.Context, env Env, args []string) int {
 			return ExitError
 		}
 		return code
+	}
+	if goal == "" && !o.combined && !o.asJSON {
+		return keepWatchAll(ctx, env, *interval)
 	}
 	w, code := startKeepWatchOf(ctx, env, goal)
 	if w == nil {
@@ -141,35 +145,101 @@ func watchPublishedLanded(ctx context.Context, env Env, goal string) (bool, erro
 	return g.Status == store.GoalLanded, nil
 }
 
+// keepSession is an opened project with the keeper options of one `mill keep` pass. The
+// single-goal pass and the watch of every goal share it.
+type keepSession struct {
+	paths project.Paths
+	cfg   config.Config
+	s     *store.Store
+	ko    keeper.Options
+}
+
+// openKeepSession opens the project, checks hook_env and builds the pipeline of a keeper pass
+// of command who ("keep"), sending progress to progress. On failure it prints what failed and
+// returns the error; the caller closes the session's store otherwise.
+func openKeepSession(ctx context.Context, env Env, who string, progress io.Writer) (*keepSession, error) {
+	paths, cfg, s, err := openProject(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill %s: %v\n", who, err)
+		return nil, err
+	}
+	if hookEnvPreflight(env, who, cfg) {
+		s.Close()
+		return nil, errors.New("hook_env names variables that are not set in this shell; export them before running mill")
+	}
+	out := &lockedWriter{w: progress}
+	p, err := newPipeline(env, who, paths, cfg, "", s, out)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill %s: %v\n", who, err)
+		s.Close()
+		return nil, err
+	}
+	p.MaxParallelGates = cfg.MaxParallelGates
+	return &keepSession{paths: paths, cfg: cfg, s: s, ko: keeper.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Pipeline: p,
+		Out: out, Stderr: env.Stderr, MaxParallelGates: cfg.MaxParallelGates}}, nil
+}
+
+// keeperPassFn runs a keeper pass; tests replace it to make one goal's pass fail.
+var keeperPassFn = keeper.Pass
+
+// pass runs the keeper pass of goal ("" for every goal).
+func (k *keepSession) pass(ctx context.Context, goal string) (keeper.Result, error) {
+	ko := k.ko
+	ko.Goal = goal
+	return keeperPassFn(ctx, ko)
+}
+
+// combined runs the combined check over every ready branch; force runs it even when nothing
+// changed since the last check. It returns without running when fewer than two branches are
+// ready.
+func (k *keepSession) combined(ctx context.Context, force bool) (keeper.CombinedResult, error) {
+	ko := k.ko
+	ko.Force = force
+	return keeper.Combined(ctx, ko)
+}
+
+// prHint returns the stacked PR hint for the tasks r published ("" when none).
+func (k *keepSession) prHint(ctx context.Context, r *keeper.Result) (string, error) {
+	var published []string
+	for _, p := range append(append([]syncer.Republished{}, r.Sync.Republished...), r.Republished...) {
+		published = append(published, p.TaskID)
+	}
+	for _, p := range r.Queue.Published {
+		published = append(published, p.TaskID)
+	}
+	return stackedPRHint(ctx, k.s, k.cfg.BaseBranch, published)
+}
+
 // keepOnce runs one pass and prints its result; busy reports whether it left tasks alone
 // because they are being worked on. err is the error the pass failed with (already printed)
 // and actions what it did, for the record of a watch. It takes no run lock: the keeper claims
 // each task it changes.
 func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, actions []string, err error) {
+	// With --json, stdout holds only the document; progress goes to stderr.
+	var progress io.Writer = env.Stdout
+	if o.asJSON {
+		progress = env.Stderr
+	}
+	k, err := openKeepSession(ctx, env, "keep", progress)
+	if err != nil {
+		return ExitError, false, nil, err
+	}
+	defer k.s.Close()
 	var (
-		cfg  config.Config
 		kres *keeper.Result
 		cres *keeper.CombinedResult
 	)
 	fail := func(ferr error) (int, bool, []string, error) {
 		fmt.Fprintf(env.Stderr, "mill keep: %v\n", ferr)
-		return ExitError, false, keepActions(cfg, kres, cres), ferr
-	}
-	paths, cfg, s, err := openProject(ctx, env)
-	if err != nil {
-		return fail(err)
-	}
-	defer s.Close()
-	if hookEnvPreflight(env, "keep", cfg) {
-		return ExitError, false, nil, errors.New("hook_env names variables that are not set in this shell; export them before running mill")
+		return ExitError, false, keepActions(k.cfg, kres, cres), ferr
 	}
 
 	if o.goal != "" {
-		if _, err := s.GetGoal(ctx, o.goal); err != nil {
+		if _, err := k.s.GetGoal(ctx, o.goal); err != nil {
 			if other := (*store.OtherRepoError)(nil); errors.As(err, &other) {
 				return fail(err)
 			}
-			goals, lerr := s.ListGoals(ctx)
+			goals, lerr := k.s.ListGoals(ctx)
 			if lerr != nil {
 				return fail(lerr)
 			}
@@ -185,54 +255,32 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 		}
 	}
 
-	// With --json, stdout holds only the document; progress goes to stderr.
-	var progress io.Writer = env.Stdout
-	if o.asJSON {
-		progress = env.Stderr
-	}
-
-	out := &lockedWriter{w: progress}
-	p, err := newPipeline(env, "keep", paths, cfg, "", s, out)
-	if err != nil {
-		return fail(err)
-	}
-	p.MaxParallelGates = cfg.MaxParallelGates
-	ko := keeper.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Pipeline: p, Goal: o.goal, Out: out, Stderr: env.Stderr, Force: o.combined, MaxParallelGates: cfg.MaxParallelGates}
-
 	if o.combined {
-		if err := gitx.Fetch(ctx, paths.Root, cfg.Remote); err != nil {
-			return fail(fmt.Errorf("fetch %s: %w", cfg.Remote, err))
+		if err := gitx.Fetch(ctx, k.paths.Root, k.cfg.Remote); err != nil {
+			return fail(fmt.Errorf("fetch %s: %w", k.cfg.Remote, err))
 		}
 	} else {
-		r, err := keeper.Pass(ctx, ko)
+		r, err := k.pass(ctx, o.goal)
 		if err != nil {
 			return fail(err)
 		}
 		kres = &r
 		busy = len(r.Busy)+len(r.Sync.Busy) > 0
 	}
-	// Combined returns without running when fewer than two branches are ready.
-	c, err := keeper.Combined(ctx, ko)
+	c, err := k.combined(ctx, o.combined)
 	if err != nil {
 		return fail(err)
 	}
 	cres = &c
 	if o.asJSON {
 		if code := encodeJSON(env, "mill keep", keepDoc{Schema: schemaKeep, Keeper: kres, Combined: cres}); code != ExitOK {
-			return code, busy, keepActions(cfg, kres, cres), errors.New("encode the mill keep JSON document failed")
+			return code, busy, keepActions(k.cfg, kres, cres), errors.New("encode the mill keep JSON document failed")
 		}
-		return ExitOK, busy, keepActions(cfg, kres, cres), nil
+		return ExitOK, busy, keepActions(k.cfg, kres, cres), nil
 	}
 	printKeep(env.Stdout, kres, c)
 	if kres != nil {
-		var published []string
-		for _, p := range append(append([]syncer.Republished{}, kres.Sync.Republished...), kres.Republished...) {
-			published = append(published, p.TaskID)
-		}
-		for _, p := range kres.Queue.Published {
-			published = append(published, p.TaskID)
-		}
-		hint, err := stackedPRHint(ctx, s, cfg.BaseBranch, published)
+		hint, err := k.prHint(ctx, kres)
 		if err != nil {
 			return fail(err)
 		}
@@ -240,7 +288,7 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 			fmt.Fprintln(env.Stdout, hint)
 		}
 	}
-	return ExitOK, busy, keepActions(cfg, kres, cres), nil
+	return ExitOK, busy, keepActions(k.cfg, kres, cres), nil
 }
 
 // keepActions lists what a pass did, for the record of a watch: r is nil for a combined-only
@@ -297,7 +345,33 @@ func keepHookRetryLine(h keeper.HookRetry) string {
 
 func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 	fmt.Fprintln(w)
-	empty := true
+	empty, blocked := printKeeperSections(w, r)
+	printKeepTail(w, c, empty, blocked)
+}
+
+// printKeepTail prints the combined check's result and, after them, what to do next: "Nothing
+// to do." when neither the keeper sections (empty) nor the check printed anything, and the
+// hint for blocked tasks.
+func printKeepTail(w io.Writer, c keeper.CombinedResult, empty, blocked bool) {
+	if !printCombined(w, c) && empty {
+		fmt.Fprintln(w, "Nothing to do.")
+		return
+	}
+	if !c.Ran {
+		fmt.Fprintln(w, "Combined check: not run (fewer than two branches are ready).")
+	}
+	if blocked {
+		fmt.Fprintln(w, "\nNext: inspect blocked tasks with `mill task show <id>`.")
+	}
+}
+
+// printKeeperSections prints what keeper pass r did (nothing for a nil r); empty reports that
+// it printed nothing and blocked that tasks are blocked.
+func printKeeperSections(w io.Writer, r *keeper.Result) (empty, blocked bool) {
+	empty = true
+	if r == nil {
+		return empty, false
+	}
 	section := func(title string, lines []string) {
 		if len(lines) == 0 {
 			return
@@ -308,55 +382,58 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 			fmt.Fprintf(w, "  %s\n", l)
 		}
 	}
-	var blocked bool
-	if r != nil {
-		var landed, rebased, republished, blockedL, queued, waiting []string
-		for _, l := range r.Sync.Landed {
-			landed = append(landed, fmt.Sprintf("%s  %s in %s", l.TaskID, l.Method, short(l.Commit)))
-		}
-		for _, x := range r.Rebased {
-			rebased = append(rebased, fmt.Sprintf("%s  onto %s (%s)", x.TaskID, x.Onto, short(x.OntoSHA)))
-		}
-		for _, p := range r.Republished {
-			republished = append(republished, fmt.Sprintf("%s  %s at %s%s", p.TaskID, p.Ref, short(p.SHA), newPRNote(p)))
-		}
-		for _, b := range r.Blocked {
-			blockedL = append(blockedL, fmt.Sprintf("%s  %s", b.TaskID, strings.ReplaceAll(b.Reason, "\n", "\n    ")))
-		}
-		for _, p := range r.Queue.Published {
-			queued = append(queued, fmt.Sprintf("%s  %s at %s", p.TaskID, p.Ref, short(p.SHA)))
-		}
-		for _, q := range r.Queue.Waiting {
-			waiting = append(waiting, fmt.Sprintf("%s  %s", q.TaskID, strings.ReplaceAll(q.Reason, "\n", "\n    ")))
-		}
-		blocked = len(r.Blocked) > 0
-		section("Landed", landed)
-		section("Rebased", rebased)
-		section("Resolved by rerere", r.ResolvedRerere)
-		section("Resolved by agent", r.ResolvedAgent)
-		section("Fixed", r.Fixed)
-		var needsApproval []string
-		for _, id := range r.NeedsApproval {
-			needsApproval = append(needsApproval, fmt.Sprintf("%s  the fixer changed files; approve it again with `mill review approve %s`", id, id))
-		}
-		section("Needs approval", needsApproval)
-		section("Republished", republished)
-		section("Published from queue", queued)
-		section("Waiting", waiting)
-		section("Blocked", blockedL)
-		for _, h := range r.HookRetries {
-			empty = false
-			fmt.Fprintln(w, keepHookRetryLine(h))
-		}
-		if ci := append(append([]cistatus.Change{}, r.Sync.CI...), r.CI...); len(ci) > 0 {
-			empty = false
-			printCI(w, ci)
-		}
-		if busy := append(append([]syncer.Busy{}, r.Sync.Busy...), r.Busy...); len(busy) > 0 {
-			empty = false
-			printBusy(w, busy, "mill keep")
-		}
+	var landed, rebased, republished, blockedL, queued, waiting []string
+	for _, l := range r.Sync.Landed {
+		landed = append(landed, fmt.Sprintf("%s  %s in %s", l.TaskID, l.Method, short(l.Commit)))
 	}
+	for _, x := range r.Rebased {
+		rebased = append(rebased, fmt.Sprintf("%s  onto %s (%s)", x.TaskID, x.Onto, short(x.OntoSHA)))
+	}
+	for _, p := range r.Republished {
+		republished = append(republished, fmt.Sprintf("%s  %s at %s%s", p.TaskID, p.Ref, short(p.SHA), newPRNote(p)))
+	}
+	for _, b := range r.Blocked {
+		blockedL = append(blockedL, fmt.Sprintf("%s  %s", b.TaskID, strings.ReplaceAll(b.Reason, "\n", "\n    ")))
+	}
+	for _, p := range r.Queue.Published {
+		queued = append(queued, fmt.Sprintf("%s  %s at %s", p.TaskID, p.Ref, short(p.SHA)))
+	}
+	for _, q := range r.Queue.Waiting {
+		waiting = append(waiting, fmt.Sprintf("%s  %s", q.TaskID, strings.ReplaceAll(q.Reason, "\n", "\n    ")))
+	}
+	blocked = len(r.Blocked) > 0
+	section("Landed", landed)
+	section("Rebased", rebased)
+	section("Resolved by rerere", r.ResolvedRerere)
+	section("Resolved by agent", r.ResolvedAgent)
+	section("Fixed", r.Fixed)
+	var needsApproval []string
+	for _, id := range r.NeedsApproval {
+		needsApproval = append(needsApproval, fmt.Sprintf("%s  the fixer changed files; approve it again with `mill review approve %s`", id, id))
+	}
+	section("Needs approval", needsApproval)
+	section("Republished", republished)
+	section("Published from queue", queued)
+	section("Waiting", waiting)
+	section("Blocked", blockedL)
+	for _, h := range r.HookRetries {
+		empty = false
+		fmt.Fprintln(w, keepHookRetryLine(h))
+	}
+	if ci := append(append([]cistatus.Change{}, r.Sync.CI...), r.CI...); len(ci) > 0 {
+		empty = false
+		printCI(w, ci)
+	}
+	if busy := append(append([]syncer.Busy{}, r.Sync.Busy...), r.Busy...); len(busy) > 0 {
+		empty = false
+		printBusy(w, busy, "mill keep")
+	}
+	return empty, blocked
+}
+
+// printCombined prints the result of combined check c when it ran and reports whether it
+// printed anything.
+func printCombined(w io.Writer, c keeper.CombinedResult) bool {
 	cachedNote := ""
 	if c.Cached {
 		cachedNote = " (cached: nothing changed since the last check)"
@@ -364,13 +441,10 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 	switch {
 	case c.Ran && len(c.Stopped) > 0:
 		// No verdict: a ready branch merged during the check, so nothing is red.
-		empty = false
 		fmt.Fprintf(w, "Combined check: stopped (%s merged during the check; the next pass rechecks).\n", strings.Join(c.Stopped, ", "))
 	case c.Ran && c.Passed:
-		empty = false
 		fmt.Fprintf(w, "Combined check: passed (%d branches merged: %s)%s.\n", len(c.Branches), strings.Join(c.Branches, ", "), cachedNote)
 	case c.Ran && c.Culprit != "":
-		empty = false
 		fmt.Fprintf(w, "Combined check: failed%s.\n  culprit: %s\n", cachedNote, c.Culprit)
 		if v := combinedVerdictLine(c); v != "" {
 			fmt.Fprintf(w, "  %s\n", v)
@@ -386,17 +460,9 @@ func printKeep(w io.Writer, r *keeper.Result, c keeper.CombinedResult) {
 			fmt.Fprintf(w, "  failed: %s\n", strings.ReplaceAll(c.Failed, "\n", "\n    "))
 		}
 	case c.Ran:
-		empty = false
 		fmt.Fprintf(w, "Combined check: failed%s.\n", cachedNote)
+	default:
+		return false
 	}
-	if empty {
-		fmt.Fprintln(w, "Nothing to do.")
-		return
-	}
-	if !c.Ran {
-		fmt.Fprintln(w, "Combined check: not run (fewer than two branches are ready).")
-	}
-	if blocked {
-		fmt.Fprintln(w, "\nNext: inspect blocked tasks with `mill task show <id>`.")
-	}
+	return true
 }
