@@ -688,6 +688,13 @@ blocks the task with the summary or the failing commands, leaving its branch as 
 dependencies that have not landed merged again); a conflict runs the resolver once, as described
 under Conflicts with the base. A goal whose tasks have all landed becomes `landed`.
 
+A task that changed after the sync decided its action (it landed, moved, or a dependency changed)
+is left alone for that pass. The sync prints `<id>: skipped: <reason>` for it, and the next sync
+decides it again. `mill sync --json` lists these tasks as `skipped`, each `{"task_id", "reason"}`
+(an empty list when none). A task that lands (or is dropped) while the sync is already acting on it
+may instead print `<id>: landed during the pass; skipped` (or `dropped`); it is not listed under
+`skipped`.
+
 `mill run` with no argument runs every approved goal and every queued single task under one
 scheduler per repository; `mill run <goal>` does the same for one goal only. The scope matters
 for new work: a scheduler started with `mill run <goal>` runs only that goal, and picks up tasks
@@ -2406,7 +2413,11 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
 pass runs, the pass re-reads the task's status before it restacks, fixes, re-publishes or publishes
 it. A task that is no longer published or verified (it landed) is skipped and the pass goes on: a
 task that landed during the pass is not an error, and the pass does not fail or stop `mill run`'s
-watch because of it.
+watch because of it. A task skipped by this re-check prints `<id>: skipped: <reason>`, and
+`mill keep --json` lists it under `skipped` as `{"task_id", "reason"}`. A task that lands (or is
+dropped) while the pass is already acting on it may instead print
+`<id>: landed during the pass; skipped` (or `dropped`); it is not listed under `skipped`. A skipped
+task that merged is landed by the pass; any other is decided again on the next pass.
 
 The summary lists Landed, Rebased, Resolved by rerere, Resolved by agent, Fixed, Republished,
 Published from queue, Waiting (with the reason), Needs approval (approved tasks whose fixer changed

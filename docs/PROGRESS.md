@@ -2909,6 +2909,19 @@ live watch, backs off after a failed watch, and `auto_watch = false` turns it of
 operator no longer has to start or restart the watch, which was the last manual step found in
 the M7 runs; the next goal is the M7 exit trial.
 
+## Consolidation C5, one reconcile pass: in progress (goal `g77`)
+
+- [x] C5.1: one reconcile pass and one parent check. `mill sync` and the keeper's watch run the
+  same pass (`internal/reconcile`): it takes one snapshot of the store and the forge states, decides
+  the actions with a pure function, and re-checks each task against the snapshot right before
+  acting. A task that changed during the pass (landed, moved, or whose parent changed) is skipped
+  and the pass goes on. One caught by the re-check prints `<id>: skipped: <reason>`, is listed under
+  `skipped` and is decided again on the next pass; one that lands while an action on it is already
+  running may print `<id>: landed during the pass; skipped` and is not listed. There is one
+  parent-merged check in `internal/publish`, and every push uses it. Findings 144 and 147 are fixed: the keeper no
+  longer restacks, gates or re-publishes a task that landed during its pass, and `mill run`'s watch
+  does not stop over it.
+
 ## M8. Integration surface: in progress
 
 - [x] CL3: the event stream. `mill events [--follow] [--since <seq>] [--goal] [--task] [--all]
