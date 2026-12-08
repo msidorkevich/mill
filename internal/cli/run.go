@@ -226,13 +226,17 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 	// racing the scheduler for it.
 	claimer := store.NewClaimer("run")
 	runTask := p.Run
+	landParent := syncer.LandParent(syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: out,
+		Stderr: env.Stderr, Claimer: claimer})
 	if cfg.AutoPublish() {
 		ap := &runPublisher{run: p.Run, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
 			Host: p.Host, MaxParallelGates: cfg.MaxParallelGates, Who: "run", Verb: "rebased",
-			LandParent: syncer.LandParent(syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: out,
-				Stderr: env.Stderr, Claimer: claimer})}}
+			LandParent: landParent}}
 		runTask = ap.runTask
 	}
+	// A task retried after its gate failed on its starting point is first brought up to date
+	// with the base branch and its gate re-run there: it starts only once the base is green.
+	bc := retryBaseCheck{env: env, s: s, cfg: cfg, paths: paths, p: p, claimer: claimer, out: out, landParent: landParent}
 	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out}
 	return sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
@@ -241,7 +245,8 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 			Reprepare: func(ctx context.Context, t store.Task) error {
 				return reprepareTask(ctx, env, s, cfg, paths, &moveResolver{Pipeline: p, Out: out, Who: "run"}, t)
 			},
-			RepoDir: paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
+			BaseCheck: bc.check,
+			RepoDir:   paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
 		Goal:         goal,
 		PollInterval: env.SchedulerPoll,
 	})
