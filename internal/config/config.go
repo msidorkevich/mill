@@ -144,6 +144,9 @@ type Config struct {
 	WatchAfterRun bool `toml:"watch_after_run"`
 	// WatchInterval is the time between keeper passes while `mill run` watches the goals.
 	WatchInterval Duration `toml:"watch_interval"`
+	// AutoWatch lets `mill tui` start `mill keep --watch` in the repository when a goal has
+	// published or verified tasks and no live watch; false leaves it to the operator (k).
+	AutoWatch bool `toml:"auto_watch"`
 	// RestackGate says what gates a restacked task before it is pushed: "local" (mill runs
 	// the gate) or "ci" (the review's checks, read through the status hook). "ci" without a
 	// status hook falls back to "local"; see RestackGateCI.
@@ -539,6 +542,7 @@ func Default() Config {
 		CIProbeTimeout:       Duration{30 * time.Minute},
 		WatchAfterRun:        true,
 		WatchInterval:        Duration{time.Minute},
+		AutoWatch:            true,
 		MergeCheckInterval:   Duration{time.Minute},
 		NeedsBranches:        []string{"progress/*"},
 		RestackGate:          "local",
@@ -664,6 +668,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # ci_fix = false          # act on failing checks the status hook reports
 # watch_after_run = true  # after its work, keep "mill run" running as a keeper until every published goal has landed
 # watch_interval = "1m"   # time between keeper passes while "mill run" watches the goals; at least 10s
+# auto_watch = true       # "mill tui" starts "mill keep --watch" for a repository with published goals and no live watch
 # merge_check_interval = "1m"  # time between checks for merged PRs; at least 10s
 # needs_branches = ["progress/*"]  # open PRs from matching branches are listed in Needs you as notes PRs; [] lists none
 # restack_gate = "local"  # what gates a restacked task: "local" (mill runs the gate) or "ci" (the review's checks via the status hook; without a status hook, falls back to "local")

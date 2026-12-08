@@ -56,6 +56,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
 	opts.Needs = tuiNeeds(s)
 	opts.Waves = tuiWaves(s, cfg.BaseBranch)
+	opts.AutoWatch = tuiAutoWatch
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
 	if _, err := p.Run(); err != nil {
@@ -139,4 +140,14 @@ func tuiWaves(s *store.Store, defaultBase string) func(ctx context.Context, goal
 		}
 		return waves.Compute(ctx, s, base, goalID)
 	}
+}
+
+// tuiAutoWatch reads auto_watch from the config of the repository at root.
+func tuiAutoWatch(root string) (bool, error) {
+	paths := project.PathsAt(root)
+	cfg, err := config.Load(paths.Config)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w; fix the config", paths.Config, err)
+	}
+	return cfg.AutoWatch, nil
 }
