@@ -2673,6 +2673,15 @@ passed in one attempt.
       dashboard never reads (g19 showed claims only in `mill watch` and `task list`). Show a
       claimed task's activity in the Tasks pane (`sync: restack`, `sync: gate 3m`, `waiting
       for load`) and list claimed tasks in the Agents view, whichever process holds the claim.
+- [ ] **146. The dashboard does not show the keeper's watch itself (operator request).** With
+      145 and 143 the Tasks tree shows the keeper's work on a task and the combined check, but
+      not the watch between them: checking the forge for merges, polling CI, or sleeping until
+      the next pass. So the operator cannot tell a live watch from one that stopped; when
+      `mill run` stopped watching g70 after a failed keeper pass (144), the dashboard looked
+      the same as before. Show a goal-level keeper line in the Tasks pane (for example
+      `keeper: checked merges 40s ago, next pass in 4m`), whichever process runs the watch, and
+      a warning when the goal has published tasks but no watch is running, or the last pass
+      failed, with the error and the key to start one.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
