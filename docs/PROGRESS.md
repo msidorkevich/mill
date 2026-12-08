@@ -2686,6 +2686,8 @@ passed in one attempt.
       failed, with the error and the key to start one.
 - [x] **149. mill run watches only the goal it ran (operator request).** (Fixed in `g74`: every `mill run`, with or without a goal, watches all unlanded goals with published or approved verified tasks until none is left, and picks up goals approved later; a goal argument only limits which goals' pending tasks start. A failed keeper pass for one goal is reported and the other goals go on being watched, and merge checks and the combined check cover every watched goal.) In g72 and g73 a `mill run` watched only the goal it had run: a single-goal run watched that goal alone, and a run over several goals or without one did not watch at all, so goals published meanwhile were not checked for merges or kept mergeable until an operator ran `mill keep --watch`. A failed pass for the watched goal also ended the watch. The watch now covers every unlanded goal; `mill keep --watch` without a goal covers every unlanded goal with a published or verified task, including verified tasks still waiting for review (unlike `mill run`), and a failing goal no longer ends it.
 - [x] **150. The operator has to press k to start the keeper's watch (operator request).** (Fixed in `g75`: the dashboard starts `mill keep --watch` itself for a repository with a published or verified task and no live watch, logs it under `.mill/runs/keep-watch-*.log`, backs off after a failed watch, and `auto_watch = false` turns it off; `mill keep --watch` without a goal exits with `already watched by ...` when a live watch covers the repository.) A goal-scoped run left g72's PRs unwatched (see 149), and the no-watch warning still needed a key press.
+- [ ] **151. A goal whose last task the watch's merge check landed stays `done`.** In g77 the watch's merge check saw #699 and #700 merged and landed both tasks, but only `mill sync` (and the keeper pass built on it) marks a goal landed. With no published or verified task left, the watch dropped g77 and no later pass ran, so all eight tasks were landed and the goal stayed `done` until a manual `mill sync`. g70–g76 did not hit it because a keeper pass happened to see their last merges. Still present after C5.1: the merge check is a separate landing path from the reconcile pass.
+- [ ] **152. The dashboard shows `? help  q quit` twice.** The line above the footer holds the error or notice, and `View` only cuts it to the terminal's width. An error with a line break (git, hook or command output) makes the frame taller than the terminal: at 160x40 it draws 41 lines, the terminal scrolls and the previous frame's footer stays on screen. Being fixed in g78 (`tui-one-line-status`): the status and notice are folded onto one line.
 - [x] **147. The keeper still restacks tasks that landed during its pass (144 was incomplete).** (Fixed in `g73`: the keeper re-reads each child's status before it restacks, gates or republishes the child, and a task that landed during the pass is a skip, not an error.) In g72 one keeper pass landed a parent and its children, but still restacked them and republished two children onto already-merged PRs (#670, #671). Then it failed with "is landed", so `mill run` stopped watching. Each child's status is now checked again before any of those steps, and a child that landed during the pass is skipped with a log line.
 - [x] **148. The forge hook tests time out under load (g70 and g72 sync gates).** (Fixed in `g73`: the cause was macOS's first-exec check, not the hook runner. `writeHook` in `internal/hook/forge_test.go` now writes each hook script as a plain file and runs it as `sh <path>`, so the fresh file is never exec'd.) On macOS the first exec of a newly written file waits for a syspolicyd assessment of about 100–150ms. These assessments run one at a time across the whole machine. Each subtest wrote a fresh script and exec'd it, so under load a one-line echo hook could wait out the 10s hook_timeout and be killed with no output. The hook runner and the default hook_timeout are unchanged. Two tests cover it: one reproduces the first-exec stall with concurrent fresh scripts and checks that the `sh` path finishes in time, and one checks that a hook which exits is reported with its exit code and output even while another process holds its pipes.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
@@ -2909,7 +2911,7 @@ live watch, backs off after a failed watch, and `auto_watch = false` turns it of
 operator no longer has to start or restart the watch, which was the last manual step found in
 the M7 runs; the next goal is the M7 exit trial.
 
-## Consolidation C5, one reconcile pass: in progress (goal `g77`)
+## Consolidation C5, one reconciler: in progress (C5.1 in goal `g77` landed 2026-12-08, $14.89)
 
 - [x] C5.1: one reconcile pass and one parent check. `mill sync` and the keeper's watch run the
   same pass (`internal/reconcile`): it takes one snapshot of the store and the forge states, decides
@@ -2921,6 +2923,9 @@ the M7 runs; the next goal is the M7 exit trial.
   parent-merged check in `internal/publish`, and every push uses it. Findings 144 and 147 are fixed: the keeper no
   longer restacks, gates or re-publishes a task that landed during its pass, and `mill run`'s watch
   does not stop over it.
+
+  Eight tasks, six on their first attempt. The last two landed through the watch's merge check,
+  which left the goal `done` (151).
 
 ## M8. Integration surface: in progress
 
