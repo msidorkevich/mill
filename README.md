@@ -454,7 +454,7 @@ mill review reject g1/a -m "why"     # block the task; its non-landed descendant
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
 mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
 mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
-mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked, failed or stuck tasks, merges to make on the forge, stale merge checks, notes PRs); read-only (--all: every repository in the shared store; --json: mill/needs@1)
+mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked, failed or stuck tasks, merges to make on the forge, stale merge checks or no-watch goals, notes PRs); read-only (--all: every repository in the shared store; --json: mill/needs@1)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
@@ -2516,6 +2516,23 @@ It has three panes, and the output panel that shows the result of actions:
   (`combined check  3 branches  probe 2 4m`), or `starting` with the time since the check began,
   before the first probe. When it is done, the row shows `green`, `red:` with the culprit and its
   partner, or `stopped`. Its gate log opens with `g`. The footer counts the tasks by status.
+  Above the task tree, the **keeper line** shows the goal's keeper watch (see
+  [Keeping branches mergeable](#keeping-branches-mergeable-mill-keep)). It covers whichever process
+  runs the watch: `mill run` after publishing, `mill keep --watch`, or the dashboard's `k`. Its forms:
+  - `keeper: pass running 40s`: a keeper pass is working now, for how long;
+  - `keeper: <what the last pass did> 2m ago, next pass in 4m`: the watch is live; what its last pass
+    did, when that pass ended, and when the next one is due (or `next pass due`);
+  - `keeper: watching, first pass starting`: the watch is live and no pass has ended yet;
+  - `keeper: no watch running; press k to start one`, with `(last pass 3h ago)` when a watch ran
+    before;
+  - `⚠ keeper: last pass failed: <error>; press k to start a watch` (`press k to restart it` when a
+    watch is live): the last pass failed and the watch stopped with it.
+
+  The line is shown when a watch covers the goal or the goal has published tasks. The `⚠` warning
+  (drawn in yellow) appears when the goal has published tasks but no watch is running, or when the
+  last pass failed. The dashboard only reads the watch: the line is drawn from what the watching
+  process records. The one action that touches a watch is `k`, which runs `mill keep <goal> --watch`
+  (press `k` again to stop it).
 - **Needs you**: the items across all goals that wait for you, and nothing else. Each
   row reads `<task> #<PR> — <what>` (the goal id for a goal-level item) and in brackets the
   key that does it; the task's title is in its detail view. The pane says `nothing needs you`
@@ -2562,7 +2579,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `A` or `enter` | approve the selected draft plan (Goals); `A` also approves the plan of the goal shown in Tasks or the selected "approve the plan" item in Needs you |
 | `n` | plan a new goal, from a typed description (Goals) |
 | `R` | run the selected goal (Goals, or a "run the goal" or stuck item in Needs you) in the background: `mill run <goal>` runs detached, in its own session, with its output appended to `.mill/runs/<goal>-run.log` (`tail -f` it, or watch the Tasks pane), and quitting or restarting the TUI never interrupts it |
-| `k` | keep the goal mergeable (`mill keep --watch`); press again to stop (Goals) |
+| `k` | keep the goal mergeable (`mill keep --watch`); press again to stop (Goals, Tasks, or a no-watch item in Needs you) |
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
 | `x` | reject the task, with a reason (`mill review reject`) |
@@ -2672,13 +2689,14 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `stuck` | a running task that no live process claims: `stuck: no run is working on it` | `mill run <goal>` | `R` |
 | `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks | `r` |
 | `stale-merges` | a goal with open PRs whose merges were last checked more than 5 minutes ago, or never: `merges last checked N minutes ago` | `mill run <goal>` | `R` |
+| `no-watch` | a goal with published tasks and no live keeper watch covering it: `no keeper watch: merges and CI are not checked`, or `keeper pass failed` with the error, and the minutes since the last pass when there was one; it replaces `stale-merges` for that goal, since no watch checks the merges | `mill keep <goal> --watch` | `k` |
 | `merge` | an open review branch in a merge round: `review and merge`, or `waits for #M` (its PR link, CI status and the PRs it waits for) | `merge #N on GitHub` (or Bitbucket, or `the forge`); `merge #M on GitHub first` for a PR that waits for #M | none |
 | `hook-failed` | a published task whose latest publish hook failed and opened no PR: `PR not opened: <reason>` (the reason is from the failed hook run, see [Publish hooks](#publish-hooks)) | `mill hook run <task>` | `H` |
 | `notes-pr` | an open PR from a `needs_branches` branch: `notes PR #N — merge when ready`; listed after every goal's items, with no goal | `merge #N on GitHub` | none |
 
 Items are listed by goal,
 newest first; within a goal by kind (`approve-plan`, `decide`, `stuck`, `run-goal`,
-`approve-task`, `stale-merges`, then `merge` and `hook-failed`), then by merge round and task id;
+`approve-task`, `stale-merges` and `no-watch`, then `merge` and `hook-failed`), then by merge round and task id;
 notes PRs come last. A merge or notes PR item is done on the forge: its command says where. The
 dashboard has no key for it, so the `m` shown in a merge item's brackets does nothing.
 
