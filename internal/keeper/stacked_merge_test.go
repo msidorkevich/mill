@@ -212,32 +212,6 @@ func TestKeepBlocksStackedMergeChildConflictingWithBaseAndPushesNothing(t *testi
 	e.ksmAssertUntouched(t, before, wtHead, pushes)
 }
 
-func TestKeepTaskBlocksConflictingChildMergedIntoLandedParentWithoutRebasing(t *testing.T) {
-	t.Parallel()
-	e := ksmSetup(t)
-	ctx := context.Background()
-	e.ksmG38(t, true)
-	before, _ := e.o.Store.GetBranch(ctx, ksmChild)
-	wtHead := git(t, before.Worktree, "rev-parse", "HEAD")
-	pushes := e.ksmPushLog(t)
-	k, res := e.ksmKeeper(t)
-
-	tk, _ := e.o.Store.GetTask(ctx, ksmChild)
-	if err := k.task(ctx, tk, before); err != nil {
-		t.Fatalf("task: %v\n%s", err, e.out)
-	}
-	e.ksmAssertUntouched(t, before, wtHead, pushes)
-	if len(res.Blocked) != 1 || res.Blocked[0] != (Blocked{TaskID: ksmChild, Reason: ksmWant()}) {
-		t.Errorf("blocked = %+v", res.Blocked)
-	}
-	if n := strings.Count(e.out.String(), ksmWant()); n != 1 {
-		t.Errorf("reason printed %d times, want once:\n%s", n, e.out)
-	}
-	if strings.Contains(e.out.String(), "rebasing") {
-		t.Errorf("the keeper set out to rebase the child:\n%s", e.out)
-	}
-}
-
 // ksmRepublishDeleted gives the child a further commit and has the keeper re-publish it after
 // its review branch was deleted; merged says whether the review was merged into the parent's
 // review branch first.

@@ -87,6 +87,15 @@ type Options struct {
 	// restacks, so a queued child publishes in the sync that lands its parent. Off (the
 	// keeper, which drains the queue in its own step), the queue is left alone.
 	DrainQueue bool
+	// Executor, when set, builds the executor of the sync's reconcile pass from the sync's
+	// own (for the actions it leaves to it) and the pass's reconcile.Deps (the keeper). nil
+	// uses the sync's executor.
+	Executor func(sx *Executor, d reconcile.Deps) PassExecutor
+	// Fetch fetches remote in dir before a re-check (reconcile.Deps.Fetch); nil means gitx.Fetch.
+	Fetch func(ctx context.Context, dir, remote string) error
+	// MergeRecheckInterval is how long the sync's fetch stays fresh for the re-checks
+	// (reconcile.Deps.MergeRecheckInterval); zero means reconcile.DefaultMergeRecheckInterval.
+	MergeRecheckInterval time.Duration
 	// BeforeAct is a test seam (reconcile.Deps.BeforeAct): it runs between the decision on a
 	// task and the re-check before acting on it. nil in production.
 	BeforeAct func(reconcile.Action)
@@ -443,16 +452,25 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 
 	// One reconcile pass decides what to land, restack, gate, re-publish and block; the
 	// executor carries it out, pipelining each goal's restacks.
-	ex := newExecutor(s)
 	d := reconcile.Deps{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, DetectMerge: s.detectMerge,
-		Now: o.Now, Fetched: &reconcile.Fetched{}, BeforeAct: o.BeforeAct}
-	rep, err := reconcile.Run(ctx, d, ex)
-	if err = errors.Join(err, ex.drain()); err != nil {
-		return res, err
+		Now: o.Now, Fetch: o.Fetch, MergeRecheckInterval: o.MergeRecheckInterval, Fetched: &reconcile.Fetched{}, BeforeAct: o.BeforeAct}
+	var ex PassExecutor = newExecutor(s)
+	if o.Executor != nil {
+		ex = o.Executor(ex.(*Executor), d)
 	}
-	for _, sk := range rep.Skipped {
-		res.Skipped = append(res.Skipped, Skipped{TaskID: sk.TaskID, Reason: sk.Reason})
-		s.w.Logf("%s: skipped: %s", sk.TaskID, sk.Reason)
+	// An executor that asks for another pass (Again) gets one; each pass reads the store anew.
+	for {
+		rep, err := reconcile.Run(ctx, d, ex)
+		if err = errors.Join(err, ex.Drain()); err != nil {
+			return res, err
+		}
+		for _, sk := range rep.Skipped {
+			res.Skipped = append(res.Skipped, Skipped{TaskID: sk.TaskID, Reason: sk.Reason})
+			s.w.Logf("%s: skipped: %s", sk.TaskID, sk.Reason)
+		}
+		if !ex.Again() {
+			break
+		}
 	}
 	goals, err := o.Store.ListGoals(ctx)
 	if err != nil {

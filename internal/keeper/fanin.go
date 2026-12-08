@@ -71,10 +71,6 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 			return nil
 		}
 	}
-	// The resolver and the re-publish must not run for a task merged since the sync.
-	if landed, err := k.landedMeanwhile(ctx, t.ID, "restacking it"); err != nil || landed {
-		return err
-	}
 	return k.withClaim(ctx, t.ID, t.Status, func() error { return k.restack(ctx, t, br, tg) })
 }
 

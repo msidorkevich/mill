@@ -174,6 +174,15 @@ func TestMergeRecheckLandsTaskMergedBeforeResolverOrRepublish(t *testing.T) {
 		if tk := mergeRecheckStatus(t, e.o.Store, taskID); tk.Status != store.TaskLanded {
 			t.Fatalf("rerere %v: status = %s (%s), want landed", rerere, tk.Status, tk.Reason)
 		}
+		// The restack was decided by the pass and dropped by its re-check, which the result
+		// lists as a skip.
+		skipped := false
+		for _, sk := range res.Skipped {
+			skipped = skipped || (sk.TaskID == taskID && strings.Contains(sk.Reason, "since the snapshot"))
+		}
+		if !skipped {
+			t.Fatalf("rerere %v: skipped = %+v, want %s skipped by the pass's re-check", rerere, res.Skipped, taskID)
+		}
 	}
 }
 
