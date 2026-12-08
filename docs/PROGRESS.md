@@ -2358,7 +2358,8 @@ Needs you items as `mill/needs@1`) and the README for the dashboard and `mill ne
       and `mill needs`, replacing the four-tab TUI description
 - [x] Bare `mill` opens the dashboard (Fixed in `g73`: with no arguments, `mill` opens the
       dashboard when stdin and stdout are terminals, and prints usage otherwise)
-- [ ] Merge items show key `m`, which the dashboard does not handle (run `mill sync`)
+- [x] Merge items show key `m`, which the dashboard does not handle (run `mill sync`) (Fixed in
+      `g61`: `m` runs `mill sync`.)
 
 ## Operator dashboard, part 2: one screen (goal `g59` landed 2026-12-05, $7.47)
 
@@ -2875,3 +2876,35 @@ the failing log lines to the implementer (142).
 The run needed no help: the operator merged each wave while it watched, and it landed the
 merges, restacked and published the last two tasks by itself. Watching it raised finding 146:
 the dashboard does not show the keeper's watch between passes.
+
+## The keeper's watch on the dashboard: done (goal `g72` landed 2026-12-08, $4.78)
+
+Seven tasks, all on their first attempt. Every keeper watch pass is recorded in the store
+(`keeper_watches`) with its actions, error and next pass, whichever process runs it. The Tasks
+pane shows a keeper line per goal, a ⚠ when a goal with published tasks has no live watch or its
+last pass failed, and Needs you lists such a goal with `k` to start a watch (146). The run needed
+two manual syncs: after the operator merged the first wave, one keeper pass landed a parent and
+its children and still restacked the children (147), and the operator's `mill run g73` watched
+only g73 (149).
+
+## Keeper children, flaky hook tests and bare `mill`: done (goal `g73` landed 2026-12-08, $4.16)
+
+Four tasks, three on their first attempt. The keeper re-reads a child's status before acting on
+it (147). The forge hook tests timed out because macOS assesses the first exec of a newly written
+file; the tests now run their hook scripts with `sh <path>` (148). `mill` with no arguments opens
+the dashboard on a terminal.
+
+## Watch every unlanded goal: done (goal `g74` landed 2026-12-08, $5.32)
+
+Three tasks, two on their first attempt. Every `mill run` watches all unlanded goals of its
+repository with published or verified tasks, including goals approved later; a goal argument
+only limits which pending tasks start, and one goal's failed pass no longer ends the watch (149).
+
+## The dashboard starts the watch: done (goal `g75` landed 2026-12-08, $2.68)
+
+Two tasks, one on its first attempt; the plan was written by hand from the spec of a task that
+missed g74. The dashboard starts `mill keep --watch` for a repository with published work and no
+live watch, backs off after a failed watch, and `auto_watch = false` turns it off;
+`mill keep --watch` exits when a live watch already covers the repository (150). With g72–g75 the
+operator no longer has to start or restart the watch, which was the last manual step found in
+the M7 runs; the next goal is the M7 exit trial.
