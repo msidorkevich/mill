@@ -371,6 +371,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.poll()
 	case procDoneMsg:
 		m.cmds.finish(msg)
+		m.retryRequestNotice(msg)
 		return m, tea.Batch(m.poll(), m.detail.Update(msg))
 	case openDetailMsg:
 		if m.overlay != overlayDetail {
