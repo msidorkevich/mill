@@ -117,40 +117,40 @@ type statusOpts struct {
 	// clearApprovalOnPending clears the task's approval, recording approvalReason, when the
 	// new status is pending.
 	clearApprovalOnPending bool
-	goalID                 string
 	approvalReason         string
 }
 
 // setTaskStatusTx changes task id's status, phase and reason inside tx, after checking that
-// the change is an allowed transition. It returns the status the task had. A refused change
-// leaves the row unchanged; the caller records its own event only after this succeeds. A store
-// scoped to a repository refuses a task of another repository with *OtherRepoError.
-func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, reason string, opts statusOpts) (string, error) {
-	var from string
+// the change is an allowed transition. It returns the status the task had and the task's goal
+// id ("" for a standalone task), so the caller can name the goal in the event it records. A
+// refused change leaves the row unchanged; the caller records its own event only after this
+// succeeds. A store scoped to a repository refuses a task of another repository with
+// *OtherRepoError.
+func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, reason string, opts statusOpts) (from, goalID string, err error) {
 	var repo Repo
-	err := tx.QueryRowContext(ctx, `SELECT status, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
-		Scan(&from, &repo.Root, &repo.Remote)
+	err = tx.QueryRowContext(ctx, `SELECT status, COALESCE(goal_id, ''), repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&from, &goalID, &repo.Root, &repo.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("task %s: %w", id, ErrNotFound)
+		return "", "", fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
 	if err != nil {
-		return "", fmt.Errorf("task %s: read its status: %w", id, err)
+		return "", "", fmt.Errorf("task %s: read its status: %w", id, err)
 	}
 	if err := s.otherRepo("task", id, repo); err != nil {
-		return from, err
+		return from, goalID, err
 	}
 	if !LegalTaskTransition(from, to) {
-		return from, fmt.Errorf("task %s: cannot change status from %s to %s: not an allowed transition; nothing was changed", id, from, to)
+		return from, goalID, fmt.Errorf("task %s: cannot change status from %s to %s: not an allowed transition; nothing was changed", id, from, to)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ? WHERE id = ?`,
 		to, phase, reason, s.ts(), id); err != nil {
-		return from, fmt.Errorf("task %s: set status %s: %w", id, to, err)
+		return from, goalID, fmt.Errorf("task %s: set status %s: %w", id, to, err)
 	}
 	if opts.clearApprovalOnPending && to == TaskPending {
-		if err := s.clearApprovalTx(ctx, tx, opts.goalID, id, opts.approvalReason); err != nil {
-			return from, err
+		if err := s.clearApprovalTx(ctx, tx, goalID, id, opts.approvalReason); err != nil {
+			return from, goalID, err
 		}
 	}
-	return from, nil
+	return from, goalID, nil
 }

@@ -80,7 +80,7 @@ func (s *Store) DropTask(ctx context.Context, id, reason string) error {
 			id, strings.Join(open, ", "))
 	}
 
-	if _, err := s.setTaskStatusTx(ctx, tx, id, TaskDropped, "", reason, statusOpts{}); err != nil {
+	if _, _, err := s.setTaskStatusTx(ctx, tx, id, TaskDropped, "", reason, statusOpts{}); err != nil {
 		return fmt.Errorf("drop task %s: %w", id, err)
 	}
 	if err := s.appendEventTx(ctx, tx, "task-dropped", g, id,
