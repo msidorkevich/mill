@@ -3,9 +3,14 @@ package hook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"os/exec"
 	"reflect"
+	"runtime"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,12 +34,19 @@ func newForgeFixture(t *testing.T) *fixture {
 	return f
 }
 
-// writeHook writes an executable shell script and returns the command that runs it.
+// writeHook writes a shell script and returns the command that runs it: `sh <script>`, which
+// reads the script rather than executing the file. The script is never executed: macOS
+// holds the first exec of every newly written file (it carries com.apple.provenance) for a
+// syspolicyd assessment of about 100ms, and those assessments are queued machine-wide, so
+// with many tests running in parallel a one-line hook waited out the whole hook_timeout
+// before its shell even started.
 func (f *fixture) writeHook(t *testing.T, name, body string) string {
 	t.Helper()
 	p := f.path(name)
-	testenv.WriteExecutable(t, p, []byte("#!/bin/sh\n"+body))
-	return "'" + p + "'"
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatalf("write hook script: %v", err)
+	}
+	return "sh " + testenv.Quote(p)
 }
 
 // recordingHook saves its event and stdin, prints noise, then prints out on stdout.
@@ -56,6 +68,96 @@ func readQuery(t *testing.T, f *fixture) ForgeQuery {
 		t.Fatalf("stdin is not JSON: %v", err)
 	}
 	return q
+}
+
+// The forge tests timed out (finding 148) because every subtest wrote a fresh hook script and
+// exec'd it: on macOS the first exec of a newly written file waits for a syspolicyd assessment,
+// and those are served one at a time machine-wide, so a one-line echo hook waited out the
+// whole hook_timeout and was killed before it printed anything. This reproduces that with
+// run() alone (no git, no store, no locks, nothing else forking): fresh scripts exec'd
+// concurrently time out with no output, while the fixture's `sh <script>` hooks, whose
+// files are only read, finish well within the timeout with their exit code and output.
+func TestFreshHookScriptsRunConcurrentlyFinishWithinTheHookTimeout(t *testing.T) {
+	const hooks = 48
+	const timeout = 2 * time.Second
+	f := newFixture(t)
+	runAll := func(cmds []string) []outcome {
+		outs := make([]outcome, len(cmds))
+		var wg sync.WaitGroup
+		for i, cmd := range cmds {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				outs[i] = run(context.Background(), f.dir, cmd, nil, []byte("{}"), timeout, true)
+			}()
+		}
+		wg.Wait()
+		return outs
+	}
+	want := func(i int) string { return fmt.Sprintf("hook %d failed", i) }
+
+	var viaSh []string
+	for i := range hooks {
+		viaSh = append(viaSh, f.writeHook(t, fmt.Sprintf("sh-%d.sh", i), fmt.Sprintf("echo '%s' >&2; exit 3\n", want(i))))
+	}
+	for i, out := range runAll(viaSh) {
+		if out.timedOut || out.exitCode != 3 || out.tail != want(i) {
+			t.Errorf("fixture hook %d = timed out %v, exit %d, tail %q; want exit 3 with tail %q",
+				i, out.timedOut, out.exitCode, out.tail, want(i))
+		}
+	}
+
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	// The old fixture: write an executable, then exec it.
+	var viaExec []string
+	for i := range hooks {
+		p := f.path(fmt.Sprintf("exec-%d.sh", i))
+		testenv.WriteExecutable(t, p, []byte(fmt.Sprintf("#!/bin/sh\necho '%s' >&2; exit 3\n", want(i))))
+		viaExec = append(viaExec, testenv.Quote(p))
+	}
+	stalled := 0
+	for i, out := range runAll(viaExec) {
+		switch {
+		case out.timedOut && out.tail == "":
+			stalled++
+		case out.timedOut || out.exitCode != 3 || out.tail != want(i):
+			t.Errorf("first exec of fresh script %d = timed out %v, exit %d, tail %q; want exit 3 with tail %q, or a timeout with no output",
+				i, out.timedOut, out.exitCode, out.tail, want(i))
+		}
+	}
+	if stalled == 0 {
+		t.Errorf("no first exec of %d fresh scripts stalled past %s; the cause recorded above no longer reproduces", hooks, timeout)
+	}
+	t.Logf("first exec of %d fresh scripts: %d timed out after %s with no output", hooks, stalled, timeout)
+}
+
+// A process that outlives the hook and keeps its stdout and stderr open (here the hook's own
+// background child; a process forked concurrently elsewhere would do the same) delays Wait by
+// at most waitDelay after the hook exits. The hook is reported with its exit code and output,
+// not as a timeout.
+func TestHookThatExitsIsNotTimedOutWhileAnotherProcessHoldsItsPipes(t *testing.T) {
+	t.Parallel()
+	f := newForgeFixture(t)
+	cfg := hookConfig()
+	// The background child blocks opening a FIFO nobody writes to and holds the hook's
+	// stdout and stderr open until the runner kills the group.
+	if err := syscall.Mkfifo(f.path("fifo"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Status = f.writeHook(t, "hook.sh", "cat "+testenv.Quote(f.path("fifo"))+" &\necho 'forge is down' >&2; exit 3\n")
+	start := time.Now()
+	res, err := f.runner(cfg, 0).Run(context.Background(), EventPRState, "", "", struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TimedOut || res.ExitCode != 3 || res.Tail != "forge is down" {
+		t.Errorf("result = timed out %v, exit %d, tail %q; want exit 3 with tail %q", res.TimedOut, res.ExitCode, res.Tail, "forge is down")
+	}
+	if took := time.Since(start); took >= cfg.HookTimeout.Duration {
+		t.Errorf("hook took %s, want less than hook_timeout %s", took, cfg.HookTimeout.Duration)
+	}
 }
 
 func TestQueryPRStateReturnsWhatTheHookPrints(t *testing.T) {

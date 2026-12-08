@@ -30,6 +30,9 @@ var tempSeq atomic.Uint64
 // temporary name in the same directory, written and closed while syscall.ForkLock is held for
 // reading (os/exec takes it for writing around each fork), and only then renamed into place.
 // No descriptor open for writing on the file can leak into a child. Failures end the test.
+// On macOS the first exec of every newly written file waits for a syspolicyd assessment that
+// is served one file at a time machine-wide, so many fresh executables run in parallel can
+// stall for seconds; a test that only needs a shell script should run it as `sh <file>`.
 func WriteExecutable(t testing.TB, path string, body []byte) {
 	t.Helper()
 	placeExecutable(t, path, body, "write executable "+path)
