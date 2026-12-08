@@ -37,6 +37,7 @@ mill/task@1 .branch.worktree string
 mill/task@1 .ci object
 mill/task@1 .ci.checks array
 mill/task@1 .ci.checks[] object
+mill/task@1 .ci.checks[].log string,omitempty
 mill/task@1 .ci.checks[].name string
 mill/task@1 .ci.checks[].state string
 mill/task@1 .ci.checks[].summary string
@@ -239,6 +240,7 @@ mill/sync@1 .ci array
 mill/sync@1 .ci[] object
 mill/sync@1 .ci[].checks array
 mill/sync@1 .ci[].checks[] object
+mill/sync@1 .ci[].checks[].log string,omitempty
 mill/sync@1 .ci[].checks[].name string
 mill/sync@1 .ci[].checks[].state string
 mill/sync@1 .ci[].checks[].summary string
@@ -343,6 +345,7 @@ mill/review-list@1 .tasks[].attempts number
 mill/review-list@1 .tasks[].ci object
 mill/review-list@1 .tasks[].ci.checks array
 mill/review-list@1 .tasks[].ci.checks[] object
+mill/review-list@1 .tasks[].ci.checks[].log string,omitempty
 mill/review-list@1 .tasks[].ci.checks[].name string
 mill/review-list@1 .tasks[].ci.checks[].state string
 mill/review-list@1 .tasks[].ci.checks[].summary string
@@ -382,6 +385,7 @@ mill/review@1 .branch.worktree string
 mill/review@1 .ci object
 mill/review@1 .ci.checks array
 mill/review@1 .ci.checks[] object
+mill/review@1 .ci.checks[].log string,omitempty
 mill/review@1 .ci.checks[].name string
 mill/review@1 .ci.checks[].state string
 mill/review@1 .ci.checks[].summary string
@@ -555,6 +559,7 @@ mill/keep@1 .keeper.ci array
 mill/keep@1 .keeper.ci[] object
 mill/keep@1 .keeper.ci[].checks array
 mill/keep@1 .keeper.ci[].checks[] object
+mill/keep@1 .keeper.ci[].checks[].log string,omitempty
 mill/keep@1 .keeper.ci[].checks[].name string
 mill/keep@1 .keeper.ci[].checks[].state string
 mill/keep@1 .keeper.ci[].checks[].summary string
@@ -628,6 +633,7 @@ mill/keep@1 .keeper.sync.ci array
 mill/keep@1 .keeper.sync.ci[] object
 mill/keep@1 .keeper.sync.ci[].checks array
 mill/keep@1 .keeper.sync.ci[].checks[] object
+mill/keep@1 .keeper.sync.ci[].checks[].log string,omitempty
 mill/keep@1 .keeper.sync.ci[].checks[].name string
 mill/keep@1 .keeper.sync.ci[].checks[].state string
 mill/keep@1 .keeper.sync.ci[].checks[].summary string

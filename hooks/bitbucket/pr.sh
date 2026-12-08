@@ -32,7 +32,10 @@
 # reach the API stays fatal. The draft flag is only ever set on create.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html link,
-#    "checks": [{"name", "url", "state", "summary" (failures only)}]}
+#    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
+# For a failing Bitbucket Pipelines status (url .../results/<build number>) "log" holds the last
+# 60 lines of the logs of the pipeline's failed steps, cut to 4096 bytes on a line boundary;
+# when a log cannot be fetched the check has no "log" and the hook only warns on stderr.
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
@@ -129,6 +132,9 @@ api_request() {
 		has_body=1
 	fi
 	set -- -sS -o "$out" -w '%{http_code}' -X "$method" -H "Accept: application/json"
+	if [ "${api_follow:-}" = 1 ]; then
+		set -- "$@" -L
+	fi
 	if [ "$has_body" = 1 ]; then
 		set -- "$@" -H "Content-Type: application/json" --data-binary "@$tmp/request"
 	fi
@@ -138,6 +144,37 @@ api_request() {
 $auth
 EOF
 ) || die "$method $url failed: curl could not reach the API (check MILL_BITBUCKET_API and the network)"
+}
+
+# api_get_soft PATH: GETs PATH in a subshell, following redirects, and leaves the response body
+# in $tmp/response; returns 1 (without exiting) on a non-2xx answer or when curl fails.
+api_get_soft() {
+	(
+		api_follow=1
+		api_request GET "$api$1"
+		case $status in
+		2??) ;;
+		*) exit 1 ;;
+		esac
+	)
+}
+
+# pipeline_log BUILD: leaves the logs of the failed steps of the pipeline with build number BUILD
+# in $tmp/joblog; returns 1 when the pipeline, its steps or a step log cannot be fetched.
+pipeline_log() {
+	api_get_soft "/repositories/$repo/pipelines/$1" || return 1
+	pipeline_uuid=$(jq -r '.uuid // empty' "$tmp/response") || return 1
+	[ -n "$pipeline_uuid" ] || return 1
+	pipeline_path="/repositories/$repo/pipelines/$(urlencode "$pipeline_uuid")"
+	api_get_soft "$pipeline_path/steps/?pagelen=100" || return 1
+	jq -r '(.values // [])[] | select(.state.result.name == "FAILED" or .state.result.name == "ERROR") | .uuid // empty' \
+		"$tmp/response" >"$tmp/steps" || return 1
+	[ -s "$tmp/steps" ] || return 1
+	: >"$tmp/joblog"
+	while read -r step_uuid; do
+		api_get_soft "$pipeline_path/steps/$(urlencode "$step_uuid")/log" || return 1
+		cat "$tmp/response" >>"$tmp/joblog" || return 1
+	done <"$tmp/steps"
 }
 
 # api_try METHOD PATH WHAT PERMISSION [JSON-BODY]: sends the request, leaving the response body in
@@ -384,6 +421,11 @@ if [ "$event" = status ]; then
 			| (.state | status_state) as $s
 			| {name: (.name // .key // ""), url: (.url // ""), state: $s}
 			+ (if $s == "failure" then {summary: ((.description // "") | cut(2048))} else {} end)
+			# A failing Bitbucket Pipelines build: its build number, for the log fetch below.
+			+ (if $s == "failure" then
+				([(.url // "") | capture("/results/(?<build>[0-9]+)")][0].build // null) as $build
+				| if $build != null then {_build: $build} else {} end
+			  else {} end)
 		] as $checks
 		| {
 			schema: "mill/status@1",
@@ -393,8 +435,29 @@ if [ "$event" = status ]; then
 				else "none" end),
 			checks: $checks
 		}
-		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' ||
+		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' >"$tmp/status.json" ||
 		die "unexpected response reading the statuses of $head_sha"
+	# The failing log lines of each failing pipeline: the last 60 lines of its failed steps'
+	# logs, cut to 4096 bytes on a line boundary. A log that cannot be fetched is left out with
+	# a warning.
+	jq -r '.checks | to_entries[] | select(.value._build != null) | "\(.key) \(.value._build)"' \
+		"$tmp/status.json" >"$tmp/builds" || die "cannot list the failing pipelines of $head_sha"
+	while read -r index build; do
+		if pipeline_log "$build" && jq -Rs --argjson i "$index" --slurpfile doc "$tmp/status.json" '
+			(split("\n") | if .[-1] == "" then .[:-1] else . end | .[-60:]) as $lines
+			| (reduce range($lines | length - 1; -1; -1) as $k ({len: 0, out: [], full: false};
+				if .full then .
+				else ($lines[$k] | utf8bytelength + 1) as $w
+					| if .len + $w > 4096 then .full = true else .len += $w | .out = [$lines[$k]] + .out end
+				end) | .out | join("\n")) as $log
+			| $doc[0] | if $log != "" then .checks[$i].log = $log else . end' \
+			"$tmp/joblog" >"$tmp/status.next"; then
+			mv "$tmp/status.next" "$tmp/status.json" || die "cannot update the status document"
+		else
+			echo "bitbucket hook: warning: could not read the step logs of pipeline $build; the check is reported without its log lines" >&2
+		fi
+	done <"$tmp/builds"
+	jq 'del(.checks[]._build)' "$tmp/status.json" || die "cannot print the status document"
 	exit 0
 fi
 

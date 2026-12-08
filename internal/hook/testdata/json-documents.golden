@@ -36,6 +36,7 @@ mill/hook@1 .verifier.summary string
 mill/hook@1 .verifier.verdict string
 mill/status@1 .checks array
 mill/status@1 .checks[] object
+mill/status@1 .checks[].log string,omitempty
 mill/status@1 .checks[].name string
 mill/status@1 .checks[].state string
 mill/status@1 .checks[].summary string

@@ -15,6 +15,7 @@ type CICheck struct {
 	State   string
 	URL     string
 	Summary string
+	Log     string
 }
 
 // RecordCIFailure records the failing checks of a CI run (as reported by the status hook) as
@@ -48,6 +49,15 @@ func ciFinding(c CICheck) prompt.Finding {
 	}
 	if s := strings.TrimSpace(c.Summary); s != "" {
 		issue += ". Summary:\n" + indent(s)
+	}
+	if l := strings.TrimRight(c.Log, "\n"); strings.TrimSpace(l) != "" {
+		issue += "\nFailing log lines:\n" + indent(l)
+	} else {
+		issue += "\nThe status hook reported no log lines"
+		if c.URL != "" {
+			issue += "; read the job log at " + c.URL
+		}
+		issue += "."
 	}
 	return prompt.Finding{Source: "ci", Issue: issue}
 }

@@ -27,7 +27,10 @@
 # create.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
-#    "checks": [{"name", "url", "state", "summary" (failures only)}]}
+#    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
+# For a failing GitHub Actions job (details_url .../actions/runs/<run>/job/<job>) "log" holds the
+# last 60 lines of the job log, cut to 4096 bytes on a line boundary; when the log cannot be
+# fetched the check has no "log" and the hook only warns on stderr.
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
@@ -114,6 +117,22 @@ header = "Authorization: Bearer $GITHUB_TOKEN"
 EOF
 		) || die "$method $url failed: curl could not reach the API (check MILL_GITHUB_API and the network)"
 	fi
+}
+
+# fetch_job_log JOB: leaves the log of the Actions job JOB in $tmp/joblog, following the
+# redirect to the log download; fails (without exiting) when the log cannot be fetched.
+fetch_job_log() {
+	code=$(curl -K - -sS -L -o "$tmp/joblog" -w '%{http_code}' \
+		-H "Accept: application/vnd.github+json" \
+		-H "X-GitHub-Api-Version: 2022-11-28" \
+		"$api/repos/$repo/actions/jobs/$1/logs" <<EOF
+header = "Authorization: Bearer $GITHUB_TOKEN"
+EOF
+	) || return 1
+	case $code in
+	2??) return 0 ;;
+	*) return 1 ;;
+	esac
 }
 
 urlencode() {
@@ -298,7 +317,12 @@ if [ "$event" = status ]; then
 		 + [($runs.check_runs // [])[]
 			| run_state as $s
 			| {name: .name, url: (.html_url // ""), state: $s}
-			+ (if $s == "failure" then {summary: (((.output.title // "") + "\n" + (.output.summary // "")) | cut(2048))} else {} end)]
+			+ (if $s == "failure" then {summary: (((.output.title // "") + "\n" + (.output.summary // "")) | cut(2048))} else {} end)
+			# A failing GitHub Actions job: its job id, for the log fetch below.
+			+ (if $s == "failure" then
+				([(.details_url // "") | capture("/actions/runs/[0-9]+/job/(?<job>[0-9]+)")][0].job // null) as $job
+				| if $job != null then {_job: $job} else {} end
+			  else {} end)]
 		) as $checks
 		| {
 			schema: "mill/status@1",
@@ -308,8 +332,28 @@ if [ "$event" = status ]; then
 				else "none" end),
 			checks: $checks
 		}
-		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' ||
+		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' >"$tmp/status.json" ||
 		die "unexpected response reading the statuses and check runs of $head_sha"
+	# The failing log lines of each failing Actions job: the last 60 lines of its log, cut to
+	# 4096 bytes on a line boundary. A log that cannot be fetched is left out with a warning.
+	jq -r '.checks | to_entries[] | select(.value._job != null) | "\(.key) \(.value._job)"' \
+		"$tmp/status.json" >"$tmp/jobs" || die "cannot list the failing jobs of $head_sha"
+	while read -r index job; do
+		if fetch_job_log "$job" && jq -Rs --argjson i "$index" --slurpfile doc "$tmp/status.json" '
+			(split("\n") | if .[-1] == "" then .[:-1] else . end | .[-60:]) as $lines
+			| (reduce range($lines | length - 1; -1; -1) as $k ({len: 0, out: [], full: false};
+				if .full then .
+				else ($lines[$k] | utf8bytelength + 1) as $w
+					| if .len + $w > 4096 then .full = true else .len += $w | .out = [$lines[$k]] + .out end
+				end) | .out | join("\n")) as $log
+			| $doc[0] | if $log != "" then .checks[$i].log = $log else . end' \
+			"$tmp/joblog" >"$tmp/status.next"; then
+			mv "$tmp/status.next" "$tmp/status.json" || die "cannot update the status document"
+		else
+			echo "github hook: warning: could not read the log of job $job; the check is reported without its log lines" >&2
+		fi
+	done <"$tmp/jobs"
+	jq 'del(.checks[]._job)' "$tmp/status.json" || die "cannot print the status document"
 	exit 0
 fi
 
