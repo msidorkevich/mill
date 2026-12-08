@@ -5,7 +5,8 @@ Requirement IDs refer to [REQUIREMENTS.md](REQUIREMENTS.md).
 **The MVP is M0–M3**: planning, execution, review, publishing and merge detection, all from the
 CLI. M4 makes parallel work safe at scale, M5 makes it pleasant to use, M6 connects forges, more
 agent runners and Java + Gradle projects, M7 turns the TUI into a one-screen operator
-dashboard, and M8 opens mill to other tools.
+dashboard, C5 brings reconciliation back to one path before more surface is added, and M8
+opens mill to other tools.
 
 ## Dogfood gate
 
@@ -210,9 +211,60 @@ every decision mill needs appears in "Needs you" with the key or command that re
 the tree shows at a glance what runs, what waits and on what.
 
 
+## C5. One reconciler
+
+Built after M7 and M8's event stream (CL3, the M7 exit trial), before the rest of M8. The
+consolidation milestone closed every item of [REVIEW.md](REVIEW.md), but its two warnings are back.
+Since the review the Go code grew from 78k to 155k lines, the README from 1,171 to 2,993 lines
+and the config to 102 keys. Reconciliation is again the main source of bugs: 30 of findings
+80–150 are about the keeper, sync, publishing, merges or the watch, and the operator found most
+of them while merging. Each keeper pass runs `syncer.Sync` and then restacks and re-publishes
+from a task list read before that sync (findings 144, 147). Three places ask the forge whether
+a parent merged, and only sync's re-publish runs that check. The cost of small PRs moved from
+tokens (the keeper's token share is about 0% since `g63`) to the operator's time, which nothing
+measures. In this order:
+
+- **C5.1. One reconcile pass.** A pass reads the state once, decides per task what to do
+  (land, restack, gate, re-publish, block, wait), and right before each action checks the task
+  again: its status, its head and its parents' forge state. Sync and the keeper's watch use this
+  one pass; the keeper adds only the watch loop, the CI fixer and the combined check on top. One
+  parent-merged check, in `internal/publish`, used by every push.
+- **C5.2. A scenario harness for reconciliation.** Tests that play random orders of what the
+  operator and the forge do against a fake forge: merges mid-pass, a child before its parent,
+  several merges in one pass, CI red and green, pushes to master, restacks. After every step
+  they check invariants:
+  - no push to the branch of a landed task;
+  - no published tree that differs from a gated one;
+  - no blocked landed task;
+  - every merged PR lands;
+  - the watch never stops on a race.
+
+  Events from `mill events` (CL3) are the harness's record.
+- **C5.3. Operator interventions in `mill stats`.** Per goal: manual syncs, retries, spec
+  edits, unblocks, drops, and runs or watches started by hand, next to tokens and USD, so the
+  cost of small PRs stays visible where it now falls.
+- **C5.4. A scope budget.**
+  - A short README (what mill is, install, a quick start) with the operation guide and the
+    reference in `docs/`.
+  - An audit of every config key against the rule in REQUIREMENTS §4: a key stays only when
+    every value it accepts works and users need more than one value. Single-value keys become
+    constants; the others keep a default that covers most users.
+  - A test that fails when a key is added without a default, load-time validation and
+    documentation.
+- **C5.5. The review closed.** `docs/REVIEW.md` notes for each action the goal that did it, and
+  links this milestone for the warnings that came back.
+
+**Exit criterion:**
+- restacking and re-publishing run through one code path;
+- the scenario harness passes a few hundred random orders, seeded and repeatable, with no
+  invariant broken;
+- `mill stats` shows operator interventions per goal;
+- the README's quick start fits in a few hundred lines;
+- every config key passes the audit.
+
 ## M8. Integration surface
 
-Built after M7. Other tools can already attach to mill in five places: work goes in as files
+Built after M7 and C5; its event stream (CL3) comes first, as the M7 exit trial. Other tools can already attach to mill in five places: work goes in as files
 (`mill task run --file`, `mill plan create`), hooks go out (`on_publish`, `on_update`, `status`),
 state is readable as versioned `--json` documents, the gate runs any command, and git carries
 `review/<task>` branches and `Mill-*` trailers. M8 closes the four gaps that still force a tool
