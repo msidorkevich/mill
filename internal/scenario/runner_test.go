@@ -25,8 +25,10 @@ const scnStepCount = 24
 // run never depends on the time.
 const scnSeedBase int64 = 7_800_000
 
-// scnSeeds are the seeds TestScenarioSeeds always runs.
-var scnSeeds []int64
+// scnSeeds are the seeds TestScenarioSeeds always runs: the seeds regression tests pin, plus
+// at most two others, so the package stays within a few tens of seconds. Seeds 7800000-7800329
+// ran with no violation when the harness was first run.
+var scnSeeds = []int64{scnSeedBase, scnSeedBase + 1}
 
 // scnPublished are the tasks the world publishes when it is built: the ones with a pull
 // request to merge and a published commit for CI to judge.
@@ -282,9 +284,16 @@ func TestScenarioSeeds(t *testing.T) {
 		if err != nil || n < 0 {
 			t.Fatalf("MILL_SCENARIO_SEEDS=%q is not a number of seeds; set it to a whole number", s)
 		}
+		base := scnSeedBase
+		if b := os.Getenv("MILL_SCENARIO_SEED_BASE"); b != "" {
+			base, err = strconv.ParseInt(b, 10, 64)
+			if err != nil {
+				t.Fatalf("MILL_SCENARIO_SEED_BASE=%q is not a seed: %v; set it to an integer, the first seed MILL_SCENARIO_SEEDS=N runs", b, err)
+			}
+		}
 		seeds = slices.Clone(seeds)
 		for i := range n {
-			seeds = append(seeds, scnSeedBase+int64(i))
+			seeds = append(seeds, base+int64(i))
 		}
 	}
 	if len(seeds) == 0 {
