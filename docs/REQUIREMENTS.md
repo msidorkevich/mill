@@ -93,15 +93,31 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - **TP7. Owns check:** files changed since the task's start that match none of its `owns` globs
   are recorded. `owns_policy`: `warn` (default; the verifier is told and must judge whether the
   spec needed them), `enforce` (one finding per file, the gate is skipped), `off`.
+  A change outside `owns` that the gate needs (the checks or `check_cmd` fail without it), and that
+  is the file's only problem, passes with a note: an `owns-gate-required` event is recorded, and the
+  implementer explains the change in its commit message. A file another unlanded task owns is not
+  exempt.
 - **TP8. Gate triage:** a failing gate command is re-run once (`gate_rerun`); if it then passes it
   counts as flaky, the gate passes and the verifier is told. A command that still fails is run on
   the task's starting point in a temporary worktree (`gate_check_base`): if it fails there too, the
   task is blocked as not caused by it (no further attempts); if it passes there, the finding says
-  the task's changes cause it.
+  the task's changes cause it. A block of that kind is retried only after the base is fixed:
+  `mill run <goal> --retry-blocked` first syncs the base for the task (lands merged dependencies,
+  restacks unlanded ones, moves the task onto the new base tip) and re-runs the failed commands on
+  the new starting point, without spending an implementer attempt. If they still fail, the task
+  stays blocked and the reason says `fix it on <base>, then mill run <goal> --retry-blocked`.
 - **TP9. Editing and rebasing tasks:** `mill task edit <id>` changes a pending, blocked or failed
   task's spec, also after approval (dependencies stay fixed). `mill task rebase <id>` moves a task's
   own commits onto its base's current tip (tasks with at most one dependency; fan-in needs the
-  keeper).
+  keeper). When the base has moved past the tip the task's unlanded dependencies are on, it reports
+  that the base moved and refuses; it does not report "already up to date".
+- **TP10. Loops:** a task whose last two failed attempts repeat (same failing tests, or the same
+  refused files) or alternate (an owns refusal on a file F and a gate failure whose failing tests
+  all live in F's test file) is blocked at once with a `task-loop` event. So is a task whose last
+  three failed attempts go A, B, A, where one of A and B is an owns refusal and the other any gate
+  failure, even in unrelated tests. For every loop the reason names both fixes:
+  `mill task edit <id>` to widen `owns`, or ordering the tasks so the owning sibling runs first.
+  The block survives `--retry-blocked`.
 
 ### Runners (RN)
 
@@ -304,7 +320,11 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     review branch must still exist and be unmerged on the remote: if the parent landed, the task
     is restacked onto the base branch and published from there; if its review was merged without
     landing, the task is blocked, and `mill sync` says what to do (finding 125);
-  - for a fan-in task, all parents other than the base parent have landed.
+  - for a fan-in task, all parents other than the base parent have landed;
+  - for a stacked task on an unlanded parent, the parent's review branch holds every landed
+    dependency of the task (otherwise the publish is refused and the parent is restacked first),
+    and the tree pushed equals the gated tree outside the parent's own unlanded change (otherwise
+    nothing is pushed).
 
   A stacked PR is created as a draft and mill never changes its draft flag. Marking it ready for
   review is the operator's step, taken once its merge-first items are done (HK4).
@@ -332,6 +352,11 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   3. if that fails, the operator.
 - **KP7.** A gate that turns red after a restack starts a **fixer agent** with the failure log.
   This counts toward the task's attempt cap.
+- **KP7a. CI failures:** a CI failure on a stale base (the base is behind the task's restack target)
+  restacks and re-publishes the task and waits for the new CI result, without the fixer. A failure
+  whose tested tree differs from the tree the gated head publishes now is re-published, without the
+  fixer. Otherwise the fixer starts from the commit CI tested. A fixer that commits nothing leaves
+  the task published with the note `CI fixer found nothing to change`; it is not blocked.
 - **KP8. Combined check:** merge `main` plus all ready branches onto a throwaway worktree and
   run the gate. If it's red, bisect to find the conflicting pair and flag both tasks.
 - **KP9.** An optional external CI signal comes only through the `status` hook.
@@ -579,8 +604,8 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     state from the status hook;
   - published tasks with new review comments from the forge (HK6), with the command that sends
     them back (`review changes --comments`);
-  - blocked or failed tasks, with the reason and the suggested fix (`task rebase`, `task edit`,
-    `run --retry-blocked`);
+  - blocked or failed tasks, with the reason and the suggested fix (`task edit`,
+    `run --retry-blocked`; `task rebase` only when the task's branch must move onto its base);
   - failed hooks to re-run (`mill hook run`).
   An item disappears as soon as its condition clears. The count is shown in the dashboard's
   title so it is visible from a glance.
