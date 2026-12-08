@@ -2686,8 +2686,9 @@ passed in one attempt.
       failed, with the error and the key to start one.
 - [x] **149. mill run watches only the goal it ran (operator request).** (Fixed in `g74`: every `mill run`, with or without a goal, watches all unlanded goals with published or approved verified tasks until none is left, and picks up goals approved later; a goal argument only limits which goals' pending tasks start. A failed keeper pass for one goal is reported and the other goals go on being watched, and merge checks and the combined check cover every watched goal.) In g72 and g73 a `mill run` watched only the goal it had run: a single-goal run watched that goal alone, and a run over several goals or without one did not watch at all, so goals published meanwhile were not checked for merges or kept mergeable until an operator ran `mill keep --watch`. A failed pass for the watched goal also ended the watch. The watch now covers every unlanded goal; `mill keep --watch` without a goal covers every unlanded goal with a published or verified task, including verified tasks still waiting for review (unlike `mill run`), and a failing goal no longer ends it.
 - [x] **150. The operator has to press k to start the keeper's watch (operator request).** (Fixed in `g75`: the dashboard starts `mill keep --watch` itself for a repository with a published or verified task and no live watch, logs it under `.mill/runs/keep-watch-*.log`, backs off after a failed watch, and `auto_watch = false` turns it off; `mill keep --watch` without a goal exits with `already watched by ...` when a live watch covers the repository.) A goal-scoped run left g72's PRs unwatched (see 149), and the no-watch warning still needed a key press.
-- [ ] **151. A goal whose last task the watch's merge check landed stays `done`.** In g77 the watch's merge check saw #699 and #700 merged and landed both tasks, but only `mill sync` (and the keeper pass built on it) marks a goal landed. With no published or verified task left, the watch dropped g77 and no later pass ran, so all eight tasks were landed and the goal stayed `done` until a manual `mill sync`. g70–g76 did not hit it because a keeper pass happened to see their last merges. Still present after C5.1: the merge check is a separate landing path from the reconcile pass.
-- [ ] **152. The dashboard shows `? help  q quit` twice.** The line above the footer holds the error or notice, and `View` only cuts it to the terminal's width. An error with a line break (git, hook or command output) makes the frame taller than the terminal: at 160x40 it draws 41 lines, the terminal scrolls and the previous frame's footer stays on screen. Being fixed in g78 (`tui-one-line-status`): the status and notice are folded onto one line.
+- [x] **151. The merge check lands a goal's last task but not the goal.** (Fixed in `g78`: one goal-landing function in `internal/syncer` (`LandGoalIfFinished`) is shared by sync and the merge check (`mergewatch.Check`), so the goal is landed without a sync.) In g77 the watch's merge check saw #699 and #700 merged and landed both tasks, but only `mill sync` (and the keeper pass built on it) marked the goal landed. With no published or verified task left, the watch dropped g77 and no later pass ran, so all eight tasks were landed and the goal stayed `done` until a manual `mill sync`. g70–g76 did not hit it because a keeper pass happened to see their last merges.
+- [x] **152. The dashboard shows `? help  q quit` twice.** (Fixed in `g78`: the dashboard folds the status and notice onto one line, so a multi-line error no longer makes the frame taller than the terminal.) The line above the footer holds the error or notice, and `View` only cut it to the terminal's width. An error with a line break (git, hook or command output) made the frame taller than the terminal: at 160x40 it drew 41 lines, the terminal scrolled and the previous frame's footer stayed on screen.
+- [x] **153. Retrying a blocked task waits for the run lock, and the message lies.** (Fixed in `g78` (`retry-while-scheduler-runs`): `r` and `mill run <goal> --retry-blocked` now store a retry request when the running scheduler covers the goal; the running scheduler takes the request on its next poll while tasks run, or on its next watch pass while it only watches PRs, and puts the blocked and failed tasks back to pending, so they run without a restart. A run that does not cover the goal is refused and says to retry after it ends.) Retrying a blocked task needed the run lock, so `r` and `mill run <goal> --retry-blocked` failed while another `mill run` held it, even one only watching PRs. The message claimed the running scheduler picks the task up; it did not, and the operator had to kill the run.
 - [x] **147. The keeper still restacks tasks that landed during its pass (144 was incomplete).** (Fixed in `g73`: the keeper re-reads each child's status before it restacks, gates or republishes the child, and a task that landed during the pass is a skip, not an error.) In g72 one keeper pass landed a parent and its children, but still restacked them and republished two children onto already-merged PRs (#670, #671). Then it failed with "is landed", so `mill run` stopped watching. Each child's status is now checked again before any of those steps, and a child that landed during the pass is skipped with a log line.
 - [x] **148. The forge hook tests time out under load (g70 and g72 sync gates).** (Fixed in `g73`: the cause was macOS's first-exec check, not the hook runner. `writeHook` in `internal/hook/forge_test.go` now writes each hook script as a plain file and runs it as `sh <path>`, so the fresh file is never exec'd.) On macOS the first exec of a newly written file waits for a syspolicyd assessment of about 100–150ms. These assessments run one at a time across the whole machine. Each subtest wrote a fresh script and exec'd it, so under load a one-line echo hook could wait out the 10s hook_timeout and be killed with no output. The hook runner and the default hook_timeout are unchanged. Two tests cover it: one reproduces the first-exec stall with concurrent fresh scripts and checks that the `sh` path finishes in time, and one checks that a hook which exits is reported with its exit code and output even while another process holds its pipes.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
@@ -2911,7 +2912,7 @@ live watch, backs off after a failed watch, and `auto_watch = false` turns it of
 operator no longer has to start or restart the watch, which was the last manual step found in
 the M7 runs; the next goal is the M7 exit trial.
 
-## Consolidation C5, one reconciler: in progress (C5.1 in goal `g77` landed 2026-12-08, $14.89)
+## Consolidation C5, one reconciler: in progress (C5.1 in goal `g77` landed 2026-12-08, $14.89; C5.2 in goal `g78`)
 
 - [x] C5.1: one reconcile pass and one parent check. `mill sync` and the keeper's watch run the
   same pass (`internal/reconcile`): it takes one snapshot of the store and the forge states, decides
@@ -2926,6 +2927,38 @@ the M7 runs; the next goal is the M7 exit trial.
 
   Eight tasks, six on their first attempt. The last two landed through the watch's merge check,
   which left the goal `done` (151).
+
+- [x] C5.2: a scenario harness (`internal/scenario`, test-only). Each seed builds a world: a
+  temporary repository, a bare remote and a fake forge (a clone of the remote, plus status and
+  publish hook scripts whose pull request and CI state live in files) holding one goal of verified
+  and published tasks. A seed then runs 24 random steps, drawn from merging a pull request, merging
+  during a recheck, turning CI red or green, pushing to the base branch, `sync`, a keeper pass and
+  a merge check, and finally a keeper pass and a merge check. After every step five invariants are
+  checked from the store's event records (invariant 2 also reads the trees of pushed commits from
+  the bare remote):
+  1. no task-published, CI-republished or task-restacked push of a task's branch after its
+     task-landed event;
+  2. the tree of every published commit equals the tree of an earlier gate of that task (a tree
+     that cannot be read counts as a violation);
+  3. no task-status blocked event after a task has landed, and no task that is landed and
+     blocked at once;
+  4. every pull request the forge merged before a pass started has a task-landed event by the
+     end of that pass, and every goal whose tasks are all landed or dropped has a goal-landed
+     event by then;
+  5. no keeper pass returns an error (a race must be handled by the pass).
+
+  `go test ./...` runs a fixed seed list (7800000 and 7800001, `TestScenarioSeeds`). More seeds,
+  or one seed replayed with the steps it ran:
+
+  ```
+  MILL_SCENARIO_SEEDS=500 go test -run TestScenarioSeeds ./internal/scenario/
+  MILL_SCENARIO_SEED=<seed> go test -run TestScenarioSeeds ./internal/scenario/
+  ```
+
+  `MILL_SCENARIO_SEEDS=N` runs N seeds from 7800000 (`MILL_SCENARIO_SEED_BASE` sets another first
+  seed). A failure prints the seed, its numbered steps and the replay command.
+
+  Findings from the harness: none, so no seed is pinned.
 
 ## M8. Integration surface: in progress
 
