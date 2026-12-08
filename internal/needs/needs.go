@@ -2,12 +2,13 @@
 // to approve, sent-back, blocked or failed tasks to retry or drop, running tasks no run works
 // on (stuck), approved goals with pending work and no live `mill run` to start, verified tasks
 // to approve (only with manual publishing; with auto-publish a verified task is queued or
-// being published), goals with open PRs whose merges were not checked recently, published PRs
+// being published), goals with published tasks that no live, healthy keeper watch covers, goals
+// with open PRs whose merges were not checked recently, published PRs
 // to review and merge on the forge in stack order (or, when a task's publish hook failed, the
 // hook to re-run because no PR was opened), and open notes PRs to merge. It only reads the
 // store; the caller reports which goals a live `mill run` works on, which tasks a live run
-// claims, which published tasks are already merged, when merges were last checked, the forge
-// and the open notes PRs.
+// claims, which published tasks are already merged, when merges were last checked, the keeper
+// watches, the forge and the open notes PRs.
 package needs
 
 import (
@@ -36,7 +37,10 @@ const (
 	KindApproveTask = "approve-task"
 	// KindStaleMerges is a goal with open PRs whose merges were not checked recently.
 	KindStaleMerges = "stale-merges"
-	KindMerge       = "merge"
+	// KindNoWatch is a goal with published tasks that no keeper watch covers, or whose watch is
+	// dead or failed its last pass.
+	KindNoWatch = "no-watch"
+	KindMerge   = "merge"
 	// KindHookFailed stands in for the merge item of a published task whose publish hook
 	// failed: no PR was opened, so there is nothing to review yet.
 	KindHookFailed = "hook-failed"
@@ -48,7 +52,7 @@ const (
 const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4,
-	KindStaleMerges: 5, KindMerge: 6, KindHookFailed: 6, KindNotesPR: 7}
+	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindNotesPR: 7}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -127,6 +131,9 @@ type Options struct {
 	// Now is the clock the age of the merge check is measured with; nil means the age is not
 	// checked and no stale-merges items are listed.
 	Now func() time.Time
+	// Watch returns the keeper watch that covers the goal, false when none does; nil means
+	// watches are not checked and no no-watch items are listed.
+	Watch func(goalID string) (store.KeeperWatch, bool)
 	// Forge names where PRs are merged: "GitHub", "Bitbucket", or "" when unknown.
 	Forge string
 	// NotesPRs are the open notes PRs, listed after the goal items.
@@ -142,8 +149,8 @@ type NotesPR struct {
 }
 
 // Compute lists the items that wait for an operator decision: goals newest first, then by
-// kind (approve-plan, decide, stuck, run-goal, approve-task, stale-merges, merge or
-// hook-failed), then by round and task id; notes PR items come last.
+// kind (approve-plan, decide, stuck, run-goal, approve-task, stale-merges or
+// no-watch, merge or hook-failed), then by round and task id; notes PR items come last.
 // Informational states (running, queued behind a dependency, paused at a usage limit,
 // approved and queued, landed, dropped) are not listed. Compute only reads the store.
 func Compute(ctx context.Context, s *store.Store, opts Options) ([]Item, error) {
@@ -245,8 +252,10 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 		}
 		titles := map[string]string{}
 		pending := 0
+		published := false
 		for _, t := range tasks {
 			titles[t.ID] = t.Title
+			published = published || t.Status == store.TaskPublished
 			if t.Status == store.TaskPending && t.Reason != sentBackReason {
 				pending++
 			}
@@ -270,7 +279,15 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			items = append(items, Item{Kind: KindRunGoal, GoalID: g.ID, Title: g.Title,
 				What: what, Command: "mill run " + g.ID, Key: "R"})
 		}
-		if what, ok := staleMerges(opts); ok && len(merges[g.ID]) > 0 {
+		unwatched := false
+		if published && g.Status != store.GoalLanded {
+			var it Item
+			if it, unwatched = noWatch(opts, g); unwatched {
+				items = append(items, it)
+			}
+		}
+		// A no-watch item already says that merges are not checked.
+		if what, ok := staleMerges(opts); ok && !unwatched && len(merges[g.ID]) > 0 {
 			items = append(items, Item{Kind: KindStaleMerges, GoalID: g.ID, Title: g.Title,
 				What: what, Command: "mill run " + g.ID, Key: "R"})
 		}
@@ -310,6 +327,32 @@ func staleMerges(opts Options) (what string, ok bool) {
 		return "", false
 	}
 	return fmt.Sprintf("merges last checked %d minutes ago", int(age/time.Minute)), true
+}
+
+// noWatch is the no-watch item of goal g; ok is false when opts.Watch is nil or the watch
+// that covers g is live and its last pass did not fail.
+func noWatch(opts Options, g store.Goal) (it Item, ok bool) {
+	if opts.Watch == nil {
+		return Item{}, false
+	}
+	w, found := opts.Watch(g.ID) // w is zero when none covers the goal
+	failed := w.PassError != "" && !w.PassRunning
+	if found && w.Live && !failed {
+		return Item{}, false
+	}
+	what := "no keeper watch: merges and CI are not checked"
+	if failed {
+		what = "keeper pass failed"
+	}
+	last := w.PassEndedAt
+	if w.PassStartedAt.After(last) {
+		last = w.PassStartedAt
+	}
+	if !last.IsZero() && opts.Now != nil {
+		what += fmt.Sprintf("; last pass %d minutes ago", int(opts.Now().Sub(last)/time.Minute))
+	}
+	return Item{Kind: KindNoWatch, GoalID: g.ID, Title: g.Title, What: what, Reason: w.PassError,
+		Command: "mill keep " + g.ID + " --watch", Key: "k"}, true
 }
 
 // forgeMerge is the command that merges PR number n on forge: "merge #N on GitHub", with
