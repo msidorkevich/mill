@@ -619,9 +619,9 @@ func (m *Model) View() string {
 	}
 	switch {
 	case m.status != "":
-		b.WriteString(truncate("✗ "+m.status, m.width) + "\n")
+		b.WriteString(truncate(oneLine("✗ "+m.status), m.width) + "\n")
 	case m.notice != "":
-		b.WriteString(truncate(m.notice, m.width) + "\n")
+		b.WriteString(truncate(oneLine(m.notice), m.width) + "\n")
 	}
 	b.WriteString(dim.Render("? help  q quit"))
 	return b.String()
