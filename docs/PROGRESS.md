@@ -2857,3 +2857,16 @@ The run ran the combined check over all 14 branches, which the dashboard did not
 operator merged eleven PRs during a keeper pass; the keeper then restacked tasks that had just
 landed, and `mill run` stopped watching the goal (144), so the last three tasks were published by
 manual syncs, which the dashboard did not show either (145).
+
+## Visible keeper work: done (goal `g71` landed 2026-12-08, $8.78)
+
+Seven tasks, four on their first attempt. A keeper pass skips a task that landed during it
+instead of failing, so `mill run` keeps watching (144). The Tasks pane shows a claimed task's
+activity whichever process holds the claim (145), and the combined check as a row of its own,
+with `g` to open its gate log (143). A restack, rebase or re-publish retires an older CI
+request, the verifier is told which commit a CI request is about, and the status hooks pass
+the failing log lines to the implementer (142).
+
+The run needed no help: the operator merged each wave while it watched, and it landed the
+merges, restacked and published the last two tasks by itself. Watching it raised finding 146:
+the dashboard does not show the keeper's watch between passes.
