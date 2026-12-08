@@ -277,36 +277,66 @@ func watchUntilLanded(ctx context.Context, rs runScheduler, goal string, interva
 	env, s := rs.env, rs.s
 	fmt.Fprintln(env.Stdout)
 	fmt.Fprintf(env.Stdout, "Watching %s until it lands (every %s); Ctrl-C to stop.\n", goal, interval)
-	stopped := func() int {
+	w := startKeepWatch(ctx, env, s, "run", rs.paths.Root, goal, "mill run "+goal)
+	if w == nil {
+		return ExitError
+	}
+	stoppedLine := func() {
 		fmt.Fprintf(env.Stdout, "Stopped watching %s; it has not landed yet. Run `mill run %s` or `mill keep %s --watch` to watch it again.\n", goal, goal, goal)
+	}
+	// stopped ends a watch interrupted during a pass, which ended with actions and passErr.
+	stopped := func(actions []string, passErr error) int {
+		stoppedLine()
+		return w.finish(ctx, actions, passErr, watchInterrupted, ExitOK)
+	}
+	// interrupted ends a watch interrupted between passes.
+	interrupted := func() int {
+		stoppedLine()
+		if !w.stop(ctx, watchInterrupted) {
+			return ExitError
+		}
 		return ExitOK
 	}
 	o := keepOpts{goal: goal}
 	for {
+		if !w.passStarted(ctx) {
+			return ExitError
+		}
 		// Each pass looks git up afresh: remotes and identities may change between passes.
-		code, _ := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
+		code, _, actions, passErr := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
 		if ctx.Err() != nil {
-			return stopped()
+			return stopped(actions, passErr)
 		}
 		if code != ExitOK {
 			fmt.Fprintf(env.Stderr, "mill run: watching %s stopped: a keeper pass failed; fix the cause, then run `mill keep %s --watch`\n", goal, goal)
-			return code
+			return w.finish(ctx, actions, passErr, watchPassFailed, code)
 		}
 		ready, err := readyPendingTasks(ctx, s, goal)
 		if err != nil {
 			if ctx.Err() != nil {
-				return stopped()
+				return stopped(actions, nil)
 			}
 			fmt.Fprintf(env.Stderr, "mill run: watching %s: list its tasks: %v; run `mill run %s` to run and watch it again\n", goal, err, goal)
-			return ExitError
+			return w.finish(ctx, actions, err, watchPassFailed, ExitError)
 		}
 		if ready {
+			// The next pass follows the run of the new tasks, at a time not known yet.
+			if !w.passEnded(ctx, env.now(), actions, nil, time.Time{}) {
+				return ExitError
+			}
 			fmt.Fprintf(env.Stdout, "Goal %s has new tasks; running them.\n", goal)
 			if code, again := runAddedTasks(ctx, rs, goal); !again {
+				reason := watchPassFailed
+				if ctx.Err() != nil {
+					reason = watchInterrupted
+				}
+				if !w.stop(ctx, reason) {
+					return ExitError
+				}
 				return code
 			}
 			if ctx.Err() != nil {
-				return stopped()
+				return interrupted()
 			}
 			fmt.Fprintf(env.Stdout, "Watching %s until it lands (every %s); Ctrl-C to stop.\n", goal, interval)
 			continue
@@ -314,17 +344,21 @@ func watchUntilLanded(ctx context.Context, rs runScheduler, goal string, interva
 		g, err := s.GetGoal(ctx, goal)
 		if err != nil {
 			if ctx.Err() != nil {
-				return stopped()
+				return stopped(actions, nil)
 			}
 			fmt.Fprintf(env.Stderr, "mill run: watching %s: read the goal: %v; run `mill keep %s --watch` to keep watching it\n", goal, err, goal)
-			return ExitError
+			return w.finish(ctx, actions, err, watchPassFailed, ExitError)
 		}
 		if g.Status == store.GoalLanded {
 			fmt.Fprintf(env.Stdout, "Landed: %s\n", goal)
-			return ExitOK
+			return w.finish(ctx, actions, nil, watchLanded, ExitOK)
+		}
+		end := env.now()
+		if !w.passEnded(ctx, end, actions, nil, end.Add(interval)) {
+			return ExitError
 		}
 		if !env.keepWait(ctx, interval) || ctx.Err() != nil {
-			return stopped()
+			return interrupted()
 		}
 	}
 }

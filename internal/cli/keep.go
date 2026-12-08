@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/store"
@@ -54,39 +55,76 @@ func runKeep(ctx context.Context, env Env, args []string) int {
 		return ExitUsage
 	}
 	o := keepOpts{goal: goal, combined: *combined, asJSON: *asJSON}
-	for {
+	if !*watch {
 		// Each pass looks git up afresh: remotes and identities may change between passes.
-		code, busy := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
-		if code != ExitOK {
-			if *watch && ctx.Err() != nil {
-				return ExitOK
-			}
-			return code
+		code, busy, _, _ := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
+		if code == ExitOK && busy {
+			return ExitError
 		}
-		if !*watch {
-			if busy {
-				return ExitError
+		return code
+	}
+	w, code := startKeepWatchOf(ctx, env, goal)
+	if w == nil {
+		return code
+	}
+	defer w.s.Close()
+	for {
+		if !w.passStarted(ctx) {
+			return ExitError
+		}
+		// Each pass looks git up afresh: remotes and identities may change between passes.
+		code, _, actions, passErr := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
+		if code != ExitOK {
+			if ctx.Err() != nil {
+				return w.finish(ctx, actions, passErr, watchInterrupted, ExitOK)
 			}
-			return ExitOK
+			return w.finish(ctx, actions, passErr, watchPassFailed, code)
 		}
 		if goal != "" {
 			landed, err := watchPublishedLanded(ctx, env, goal)
 			if err != nil {
 				if ctx.Err() != nil {
-					return ExitOK
+					return w.finish(ctx, actions, nil, watchInterrupted, ExitOK)
 				}
 				fmt.Fprintf(env.Stderr, "mill keep: read goal %s: %v; run `mill keep %s --watch` again\n", goal, err, goal)
-				return ExitError
+				return w.finish(ctx, actions, err, watchPassFailed, ExitError)
 			}
 			if landed {
 				fmt.Fprintf(env.Stdout, "Landed: %s\n", goal)
-				return ExitOK
+				return w.finish(ctx, actions, nil, watchLanded, ExitOK)
 			}
 		}
+		end := env.now()
+		if !w.passEnded(ctx, end, actions, nil, end.Add(*interval)) {
+			return ExitError
+		}
 		if !env.keepWait(ctx, *interval) || ctx.Err() != nil {
+			if !w.stop(ctx, watchInterrupted) {
+				return ExitError
+			}
 			return ExitOK
 		}
 	}
+}
+
+// startKeepWatchOf opens the project's store and records the start of `mill keep --watch`
+// of goal. On failure it prints what failed and returns a nil watch and the exit code.
+func startKeepWatchOf(ctx context.Context, env Env, goal string) (*keepWatch, int) {
+	paths, _, s, err := openProject(ctx, env)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
+		return nil, ExitError
+	}
+	again := "mill keep --watch"
+	if goal != "" {
+		again = "mill keep " + goal + " --watch"
+	}
+	w := startKeepWatch(ctx, env, s, "keep", paths.Root, goal, again)
+	if w == nil {
+		s.Close()
+		return nil, ExitError
+	}
+	return w, ExitOK
 }
 
 // watchPublishedLanded reports whether goal has landed, reading it after a keeper pass.
@@ -104,12 +142,18 @@ func watchPublishedLanded(ctx context.Context, env Env, goal string) (bool, erro
 }
 
 // keepOnce runs one pass and prints its result; busy reports whether it left tasks alone
-// because they are being worked on. It takes no run lock: the keeper claims each task it
-// changes.
-func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
-	fail := func(err error) (int, bool) {
-		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
-		return ExitError, false
+// because they are being worked on. err is the error the pass failed with (already printed)
+// and actions what it did, for the record of a watch. It takes no run lock: the keeper claims
+// each task it changes.
+func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, actions []string, err error) {
+	var (
+		cfg  config.Config
+		kres *keeper.Result
+		cres *keeper.CombinedResult
+	)
+	fail := func(ferr error) (int, bool, []string, error) {
+		fmt.Fprintf(env.Stderr, "mill keep: %v\n", ferr)
+		return ExitError, false, keepActions(cfg, kres, cres), ferr
 	}
 	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
@@ -117,7 +161,7 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 	}
 	defer s.Close()
 	if hookEnvPreflight(env, "keep", cfg) {
-		return ExitError, false
+		return ExitError, false, nil, errors.New("hook_env names variables that are not set in this shell; export them before running mill")
 	}
 
 	if o.goal != "" {
@@ -155,7 +199,6 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 	p.MaxParallelGates = cfg.MaxParallelGates
 	ko := keeper.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Pipeline: p, Goal: o.goal, Out: out, Stderr: env.Stderr, Force: o.combined, MaxParallelGates: cfg.MaxParallelGates}
 
-	var kres *keeper.Result
 	if o.combined {
 		if err := gitx.Fetch(ctx, paths.Root, cfg.Remote); err != nil {
 			return fail(fmt.Errorf("fetch %s: %w", cfg.Remote, err))
@@ -169,14 +212,18 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 		busy = len(r.Busy)+len(r.Sync.Busy) > 0
 	}
 	// Combined returns without running when fewer than two branches are ready.
-	cres, err := keeper.Combined(ctx, ko)
+	c, err := keeper.Combined(ctx, ko)
 	if err != nil {
 		return fail(err)
 	}
+	cres = &c
 	if o.asJSON {
-		return encodeJSON(env, "mill keep", keepDoc{Schema: schemaKeep, Keeper: kres, Combined: &cres}), busy
+		if code := encodeJSON(env, "mill keep", keepDoc{Schema: schemaKeep, Keeper: kres, Combined: cres}); code != ExitOK {
+			return code, busy, keepActions(cfg, kres, cres), errors.New("encode the mill keep JSON document failed")
+		}
+		return ExitOK, busy, keepActions(cfg, kres, cres), nil
 	}
-	printKeep(env.Stdout, kres, cres)
+	printKeep(env.Stdout, kres, c)
 	if kres != nil {
 		var published []string
 		for _, p := range append(append([]syncer.Republished{}, kres.Sync.Republished...), kres.Republished...) {
@@ -193,7 +240,37 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool) {
 			fmt.Fprintln(env.Stdout, hint)
 		}
 	}
-	return ExitOK, busy
+	return ExitOK, busy, keepActions(cfg, kres, cres), nil
+}
+
+// keepActions lists what a pass did, for the record of a watch: r is nil for a combined-only
+// pass (or one that failed before the keeper pass ended), c nil when the combined step did
+// not end.
+func keepActions(cfg config.Config, r *keeper.Result, c *keeper.CombinedResult) []string {
+	actions := []string{}
+	if r != nil {
+		actions = append(actions, "checked merges")
+		if len(r.CI)+len(r.Sync.CI) > 0 || strings.TrimSpace(cfg.Status) != "" {
+			actions = append(actions, "polled CI")
+		}
+		if n := len(r.Rebased); n > 0 {
+			actions = append(actions, fmt.Sprintf("restacked %d", n))
+		}
+		if n := len(r.Sync.Republished) + len(r.Republished) + len(r.Queue.Published); n > 0 {
+			actions = append(actions, fmt.Sprintf("published %d", n))
+		}
+	}
+	if c != nil && c.Ran {
+		result := "failed"
+		switch {
+		case len(c.Stopped) > 0:
+			result = "stopped"
+		case c.Passed:
+			result = "passed"
+		}
+		actions = append(actions, "combined check "+result)
+	}
+	return actions
 }
 
 // combinedVerdictLine is the one line that states a red combined check's verdict; empty when
