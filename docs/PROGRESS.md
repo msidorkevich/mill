@@ -2487,12 +2487,12 @@ passed in one attempt.
 - [x] **111. Only `mill keep` drained the approval queue.** `mill sync` never published a queued
       task, though the approval message said it would, and Needs you showed nothing. Fixed in
       `g62` (this also covers 110, the misleading message).
-- [ ] **112. Retries do not notice a loop.** When a task must change a file a sibling owns,
+- [x] **112. Retries do not notice a loop.** (Fixed in `g70`.) When a task must change a file a sibling owns,
       attempts alternate between the ownership finding and a failing gate; each retry burns an
       attempt. mill should stop at the second repeat and name the fix (widen owns with
       `mill task edit`, or order the tasks), and the planner should not make tasks that edit the
       same code independent.
-- [ ] **113. A reopened task's started dependents keep its old base.** When the merge check sent
+- [x] **113. A reopened task's started dependents keep its old base.** (Fixed in `g70`.) When the merge check sent
       `run-auto-publish` back, `docs-auto-publish` kept running on the old head and blocked as
       "fails on the starting point too".
 - [x] **114. "publishes when g62/x land".** The waiting reason uses "land" for one task.
@@ -2554,7 +2554,7 @@ passed in one attempt.
       Watch from the start of a run, check the forge for merges on a short timer independent of
       gates, and check again right before publishing a stacked PR (125 recurred three times in
       g66 because mill did not yet know the parent was merged).
-- [ ] **129. A failed `mill/merge-order` status call fails the whole hook.** The operator's
+- [x] **129. A failed `mill/merge-order` status call fails the whole hook.** (Fixed in `g69`.) The operator's
       token cannot set commit statuses (HTTP 403), so every publish/update hook exits 1 after
       creating the PR; mill then ignores the PR URL it printed, and Needs you shows no PR numbers.
       Treat a failed status call as a warning (record the PR), and have `mill doctor` check that
@@ -2597,31 +2597,31 @@ passed in one attempt.
       and timed out (`TestReopenedTaskRunsAgainInSameRunAndEndsVerified` at 300 s); `check` on
       master failed after most merges on 2026-12-07. Fixed in `g68`: tests set
       `MILL_GATE_MAX_LOAD=0`.
-- [ ] **137. herdr tabs open in the workspace of whoever starts mill.** With `[host] kind =
+- [x] **137. herdr tabs open in the workspace of whoever starts mill.** (Fixed in `g69`.) With `[host] kind =
       "auto"`, a run or sync started from another herdr workspace (here the operator's assistant
       session) opens its agent and gate tabs there, not in the workspace where the operator
       watches the dashboard, so the operator sees no tabs. Let the host config name a workspace
       (e.g. `[host] workspace = "mill"`) and open every tab there.
-- [ ] **138. The verifier rejects a fix the gate needs when it touches a file outside `owns`.**
+- [x] **138. The verifier rejects a fix the gate needs when it touches a file outside `owns`.** (Fixed in `g70`.)
       `g68/tui-output-bottom` made the output pane 8 lines tall, which scrolled a command's status
       line away and made two TUI end-to-end tests hang. Attempt 4 fixed it in `output.go`; the
       verifier failed it as out of scope, attempt 5 removed the fix, the gate failed again and the
       task blocked. A change needed to make the gate pass should pass with a note (or widen
       `owns`), not be sent back.
-- [ ] **139. A base fixed on master stays broken for a blocked task.** `make check` failed on
+- [x] **139. A base fixed on master stays broken for a blocked task.** (Fixed in `g70`.) `make check` failed on
       master (a Makefile change missed `internal/maketest`); after the fix (#627) was merged,
       `mill task rebase g68/needs-wiring-and-readme`, as the block message advised, said "already
       up to date": the task's base was its unlanded parents, which mill had not yet moved onto
       master. `--retry-blocked` then spent an implementer attempt before the gate failed on the
       same base again. Sync (or merge the base branch) before retrying a task blocked on its
       starting point, and do not run the implementer until the base passes.
-- [ ] **140. The CI fixer runs on a failure that only a stale base caused, then blocks the
-      task.** #626's CI failed because master was broken when it ran; master was fixed, but the
+- [x] **140. The CI fixer runs on a failure that only a stale base caused, then blocks the
+      task.** (Fixed in `g70`.) #626's CI failed because master was broken when it ran; master was fixed, but the
       PR was not restacked, so the watch ran the CI fixer ($1.23), which found nothing to change,
       and the task was blocked ("already published … nothing to publish"). When the base branch
       moved since the failing run, restack and re-run CI first; a fix with no changes should
       leave the task published.
-- [ ] **141. mill publishes a stacked commit it never gated (operator request).** On 2026-12-07
+- [x] **141. mill publishes a stacked commit it never gated (operator request).** (Fixed in `g70`.) On 2026-12-07
       `g69/cli-host-workspace-wiring` depended on `config-host-workspace` (landed as #634) and
       `host-herdr-workspace` (open as #636, branched before #634 merged). The gate passed on
       `e61703f`, which had both; to publish into #636's branch mill rebuilt the change on that
@@ -2821,3 +2821,30 @@ The run needed help: the load wait in tests (136) blocked three tasks until they
 blocked: `tui-output-bottom` lost its needed fix to the verifier's scope check (138), and
 `needs-wiring-and-readme` on a master broken by a CI change of mine, which #627 fixed (139, 140).
 At the end, the watch noticed every merge by itself and landed the goal without a manual sync.
+
+## Hook warnings and a herdr workspace: done (goal `g69` landed 2026-12-07, $6.35)
+
+Eight tasks, five on their first attempt. A refused `mill/merge-order` status call (or Bitbucket
+PR task) is a warning, not a hook failure, and `mill doctor` warns when the forge token cannot
+set commit statuses (129). `[host] workspace` names the herdr workspace every agent and gate tab
+opens in, shown by `mill doctor` and documented (137). `cli-host-workspace-wiring` needed eight
+attempts ($3.33): mill published a stacked commit it never gated, which could not compile on CI
+(141), and after a restack a stale CI request sent the verifier back to a failure that no longer
+existed (142).
+
+## Retries that converge: done (goal `g70` landed 2026-12-08, $11.35)
+
+Fourteen tasks, twelve on their first attempt; two were added for finding 141. The verifier
+accepts a change outside `owns` that the gate needs (138). Retries stop when attempt failures
+repeat or alternate, and the planner keeps tasks that edit the same file dependent (112). A
+reopened task requeues and rebases its started dependents (113). Before retrying a task blocked
+on its starting point, mill syncs and re-checks the base (139). A CI failure that only a stale
+base caused restacks instead of running the CI fixer, and a fix that changes nothing leaves the
+task published (140). mill refuses to stack a child on an unlanded parent that lacks a landed
+dependency, compares the published tree with the gated one, and the CI fixer starts from the
+published commit (141).
+
+The run ran the combined check over all 14 branches, which the dashboard did not show (143). The
+operator merged eleven PRs during a keeper pass; the keeper then restacked tasks that had just
+landed, and `mill run` stopped watching the goal (144), so the last three tasks were published by
+manual syncs, which the dashboard did not show either (145).
