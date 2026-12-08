@@ -98,7 +98,7 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 	if err != nil {
 		return fmt.Errorf("create task %s: %w", spec.ID, err)
 	}
-	_, err = s.AppendEvent(ctx, "task-created", "", spec.ID, map[string]string{"title": spec.Title})
+	_, err = s.AppendEvent(ctx, "task-created", "", spec.ID, map[string]string{"title": spec.Title, "status": TaskPending})
 	return err
 }
 
@@ -195,10 +195,11 @@ func (s *Store) BlockRestack(ctx context.Context, id, from, reason string) error
 		return fmt.Errorf("block task %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	if _, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{}); err != nil {
+	_, g, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{})
+	if err != nil {
 		return fmt.Errorf("block task %s: %w", id, err)
 	}
-	if err := s.appendEventTx(ctx, tx, "task-status", "", id,
+	if err := s.appendEventTx(ctx, tx, "task-status", g, id,
 		map[string]string{"status": TaskBlocked, "phase": "", "reason": reason, "restack_from": from}); err != nil {
 		return err
 	}
@@ -216,11 +217,12 @@ func (s *Store) SetTaskStatus(ctx context.Context, id, status, phase, reason str
 		return fmt.Errorf("set status of task %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	if _, err := s.setTaskStatusTx(ctx, tx, id, status, phase, reason,
-		statusOpts{clearApprovalOnPending: true, approvalReason: "task set pending: " + reason}); err != nil {
+	_, g, err := s.setTaskStatusTx(ctx, tx, id, status, phase, reason,
+		statusOpts{clearApprovalOnPending: true, approvalReason: "task set pending: " + reason})
+	if err != nil {
 		return err
 	}
-	if err := s.appendEventTx(ctx, tx, "task-status", "", id,
+	if err := s.appendEventTx(ctx, tx, "task-status", g, id,
 		map[string]string{"status": status, "phase": phase, "reason": reason}); err != nil {
 		return err
 	}
@@ -992,16 +994,17 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 
 	now := s.ts()
 	for _, id := range ids {
-		if _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
+		_, g, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{})
+		if err != nil {
 			return 0, 0, fmt.Errorf("recover task %s: %w", id, err)
 		}
 		payload, _ := json.Marshal(map[string]string{"status": TaskPending, "reason": reason})
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO events (at, kind, goal_id, task_id, data) VALUES (?, ?, NULL, ?, ?)`,
-			now, "task-recovered", id, string(payload)); err != nil {
+			`INSERT INTO events (at, kind, goal_id, task_id, data) VALUES (?, ?, ?, ?, ?)`,
+			now, "task-recovered", nullable(g), id, string(payload)); err != nil {
 			return 0, 0, fmt.Errorf("record recovery of %s: %w", id, err)
 		}
-		if err := s.clearApprovalTx(ctx, tx, "", id, reason); err != nil {
+		if err := s.clearApprovalTx(ctx, tx, g, id, reason); err != nil {
 			return 0, 0, err
 		}
 	}

@@ -104,7 +104,7 @@ func (s *Store) RejectTask(ctx context.Context, id, reason string) ([]string, er
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(goal_id, '') FROM tasks WHERE id = ?`, tid).Scan(&g); err != nil {
 			return fmt.Errorf("task %s: %w", tid, err)
 		}
-		if _, err := s.setTaskStatusTx(ctx, tx, tid, TaskBlocked, "", why, statusOpts{}); err != nil {
+		if _, _, err := s.setTaskStatusTx(ctx, tx, tid, TaskBlocked, "", why, statusOpts{}); err != nil {
 			return err
 		}
 		if err := s.appendEventTx(ctx, tx, "task-status", g, tid,
@@ -152,7 +152,7 @@ func (s *Store) RequestChanges(ctx context.Context, id string, attempt int, find
 		map[string]any{"attempt": attempt, "findings": findings}); err != nil {
 		return err
 	}
-	if _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
+	if _, _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
 		return err
 	}
 	if err := s.appendEventTx(ctx, tx, "task-status", g, id,

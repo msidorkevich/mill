@@ -117,7 +117,7 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, title, GoalDraft, planOrEmpty(p), s.repo.Root, s.repo.Remote, now, now); err != nil {
 		return Goal{}, fmt.Errorf("create goal %s: %w", id, err)
 	}
-	if err := s.appendEventTx(ctx, tx, "goal-created", id, "", map[string]string{"title": title}); err != nil {
+	if err := s.appendEventTx(ctx, tx, "goal-created", id, "", map[string]string{"title": title, "status": GoalDraft}); err != nil {
 		return Goal{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -303,7 +303,7 @@ func (s *Store) insertGoalTaskTx(ctx context.Context, tx *sql.Tx, goalID string,
 		t.Complexity, t.ComplexityReason, t.Model, TaskPending, now, now, goalID); err != nil {
 		return fmt.Errorf("create task %s: %w", full, err)
 	}
-	return s.appendEventTx(ctx, tx, "task-created", goalID, full, map[string]string{"title": t.Title})
+	return s.appendEventTx(ctx, tx, "task-created", goalID, full, map[string]string{"title": t.Title, "status": TaskPending})
 }
 
 // insertDepsTx inserts the deps rows of goal task t.
@@ -414,7 +414,7 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 	if err := insertDepsTx(ctx, tx, goalID, spec); err != nil {
 		return AddedTask{}, err
 	}
-	if err := s.appendEventTx(ctx, tx, "task-added", goalID, full, map[string]string{"title": spec.Title}); err != nil {
+	if err := s.appendEventTx(ctx, tx, "task-added", goalID, full, map[string]string{"title": spec.Title, "status": TaskPending}); err != nil {
 		return AddedTask{}, err
 	}
 	planJSON, err := json.Marshal(p)
@@ -592,7 +592,7 @@ func (s *Store) ResetGoalTasks(ctx context.Context, goalID string, statuses []st
 	}
 	rows.Close()
 	for _, id := range ids {
-		if _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
+		if _, _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
 			return nil, fmt.Errorf("reset task %s: %w", id, err)
 		}
 		if err := s.appendEventTx(ctx, tx, "task-status", goalID, id,
