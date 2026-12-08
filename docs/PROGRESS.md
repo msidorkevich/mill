@@ -2656,6 +2656,23 @@ passed in one attempt.
       many branches it merges, the current probe and its elapsed time, then the verdict (green,
       or the culprit and partner) and a key to open its gate log. Name its log directory without
       a leading dot.
+- [ ] **144. The keeper restacks tasks that landed during its pass.** The operator merged 11
+      g70 PRs while `mill run` watched the goal (2026-12-07). In the same keeper pass the
+      tasks were marked landed, then `verifier-gate-required-pass` was restacked onto master
+      and its two children onto it; setting the claim activity failed ("the claim is not held
+      by mill keep"), blocking the children failed ("cannot change status from landed to
+      blocked"), and `mill run` stopped watching g70 ("a keeper pass failed"). Nothing in the
+      store changed, but the operator had to start the next sync by hand. Re-read a task's
+      status after landing merges and skip restacking a task that is no longer published or
+      verified; a task that landed during the pass is not an error.
+- [ ] **145. The dashboard does not show what `mill sync` is doing (operator request).** While
+      `mill sync` restacked and re-gated `g70/retry-base-sync` and `cifix-from-published-sha`
+      for over 10 minutes (including a flaky `make check` re-run and a wait for load), the
+      Tasks pane and the Agents view showed nothing: both list only running tasks and
+      attempts, and sync works on `verified` and `published` tasks under a claim, which the
+      dashboard never reads (g19 showed claims only in `mill watch` and `task list`). Show a
+      claimed task's activity in the Tasks pane (`sync: restack`, `sync: gate 3m`, `waiting
+      for load`) and list claimed tasks in the Agents view, whichever process holds the claim.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
