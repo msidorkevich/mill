@@ -40,7 +40,7 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 	if !moved {
 		if blocked {
 			// The dependencies are back where the task starts: nothing to restack.
-			return k.claims().WithClaim(ctx, t.ID, t.Status, func() error { return k.unblock(ctx, t) })
+			return k.withClaim(ctx, t.ID, t.Status, func() error { return k.unblock(ctx, t) })
 		}
 		return nil
 	}
@@ -75,7 +75,7 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 	if landed, err := k.landedMeanwhile(ctx, t.ID, "restacking it"); err != nil || landed {
 		return err
 	}
-	return k.claims().WithClaim(ctx, t.ID, t.Status, func() error { return k.restack(ctx, t, br, tg) })
+	return k.withClaim(ctx, t.ID, t.Status, func() error { return k.restack(ctx, t, br, tg) })
 }
 
 // restack rebuilds the fan-in task on tg with the resolver for conflicts, then settles it.
@@ -84,6 +84,10 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 func (k *keeper) restack(ctx context.Context, t store.Task, br store.Branch, tg fanin.Target) error {
 	// settle gates and publishes the result; it is set once the restack succeeded.
 	var settle func() error
+	// Another step of the pass may have landed it since it was read.
+	if err := k.claims().Gone(ctx, t.ID); err != nil {
+		return err
+	}
 	err := k.lockRestack(ctx, t, br, func(lctx context.Context) error {
 		if ok, err := k.claims().Preflight(lctx, t, br, tg.Onto); err != nil || !ok {
 			return err

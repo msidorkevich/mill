@@ -367,7 +367,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		} else if landed {
 			continue
 		}
-		if err := k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
+		if err := k.withClaim(ctx, t.ID, t.Status, func() error {
 			_, err := k.fix(ctx, t, gr.Gate, t.Status == store.TaskPublished)
 			return err
 		}); err != nil {
@@ -553,7 +553,7 @@ func (k *keeper) goalSteps(ctx context.Context, g store.Goal, locals []string, k
 		if rt != nil {
 			rt.add(id, &p.Out)
 		}
-		err = tk.task(ctx, t, br)
+		err = tk.skipGone(id, tk.task(ctx, t, br))
 		p.Finish()
 		if err != nil {
 			return err
@@ -604,7 +604,7 @@ func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error 
 				if ok {
 					// Its review sits on a branch that already landed: rebasing and pushing it
 					// would publish changes the review already carried. Wait for a human.
-					return k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
+					return k.withClaim(ctx, t.ID, t.Status, func() error {
 						return k.claims().Block(ctx, t.ID, syncer.MergedIntoLandedParentReason(t.ID, parentRef, k.Cfg.BaseBranch))
 					})
 				}
@@ -653,7 +653,7 @@ func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error 
 		// A branch stacked on a parent whose head moved (restacked or fixed earlier in this
 		// pass) is restacked even without a conflict: published from a branch that lacks the
 		// parent's head, it would be stacked on a stale parent.
-		return k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
+		return k.withClaim(ctx, t.ID, t.Status, func() error {
 			if blocked {
 				k.claims().Logf("%s: blocked by a restack; restacking onto %s (%s) again", t.ID, onto, claimwork.Short(tip))
 			} else {
@@ -666,10 +666,27 @@ func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error 
 	if landed, err := k.landedMeanwhile(ctx, t.ID, "rebasing it"); err != nil || landed {
 		return err
 	}
-	return k.claims().WithClaim(ctx, t.ID, t.Status, func() error {
+	return k.withClaim(ctx, t.ID, t.Status, func() error {
 		k.claims().Logf("%s: conflicts with %s (%s) in %s; rebasing", t.ID, onto, claimwork.Short(tip), strings.Join(files, ", "))
 		return k.rebase(ctx, t, br, onto, tip, landed)
 	})
+}
+
+// withClaim is claimwork.Worker.WithClaim for task id, except that a task that landed or was
+// dropped while the pass worked on it (a *claimwork.GoneError for id) is skipped, not an error.
+func (k *keeper) withClaim(ctx context.Context, id, status string, fn func() error) error {
+	return k.skipGone(id, k.claims().WithClaim(ctx, id, status, fn))
+}
+
+// skipGone returns err, unless it says that task id landed or was dropped during the pass
+// (claimwork.GoneError): the task is then skipped and nil returned.
+func (k *keeper) skipGone(id string, err error) error {
+	var gone *claimwork.GoneError
+	if !errors.As(err, &gone) || gone.TaskID != id {
+		return err
+	}
+	k.skip(id, gone.Status+" during the pass")
+	return nil
 }
 
 func (k *keeper) skip(id, reason string) {
@@ -734,6 +751,10 @@ func (k *keeper) resolve(ctx context.Context, t store.Task, wt, onto string, bas
 // and blocks the task as a restack block, which a later keep retries. A finished move is
 // settled: the gate (and after the resolver the verifier) run once the worktree is released.
 func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto, tip string, landed bool) error {
+	// Another step of the pass may have landed it since it was read.
+	if err := k.claims().Gone(ctx, t.ID); err != nil {
+		return err
+	}
 	if err := k.claims().Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
@@ -774,6 +795,10 @@ const retryAdvice = "run `mill keep` or `mill run --retry-blocked` to try again"
 // failed. A block during the restack itself (restack) is retried by later syncs and keeps; a
 // failed check of a finished restack waits for `mill run --retry-blocked`.
 func (k *keeper) undo(ctx context.Context, t store.Task, old store.Branch, restack bool, what, tip, step string, files []string, detail string) error {
+	// A task that landed meanwhile is neither put back nor blocked.
+	if err := k.claims().Gone(ctx, t.ID); err != nil {
+		return err
+	}
 	if err := k.restore(ctx, old); err != nil {
 		return fmt.Errorf("%s: %s failed (%s: %s) and the branch could not be restored: %w", t.ID, what, step, detail, err)
 	}
@@ -793,6 +818,9 @@ func (k *keeper) undo(ctx context.Context, t store.Task, old store.Branch, resta
 // could not run). When the branch is verifiably back at its old head, the task is blocked with
 // err as the reason, so the rest of the pass goes on; otherwise err is returned.
 func (k *keeper) moveFailed(ctx context.Context, t store.Task, br store.Branch, onto, tip string, err error) error {
+	if gerr := k.claims().Gone(ctx, t.ID); gerr != nil {
+		return gerr
+	}
 	if ctx.Err() != nil || !unchanged(ctx, br) {
 		return err
 	}
@@ -874,7 +902,16 @@ func (k *keeper) settle(ctx context.Context, t store.Task, old, br store.Branch,
 	}
 	if k.step != nil {
 		k.step.Defer(func(ctx, gctx context.Context) (bool, error) {
-			return k.gateAndPublish(ctx, gctx, t, old, br, r, by, fail)
+			ok, err := k.gateAndPublish(ctx, gctx, t, old, br, r, by, fail)
+			var gone *claimwork.GoneError
+			if errors.As(err, &gone) && gone.TaskID == t.ID {
+				// It landed while its gate or publish ran: its children were restacked onto a
+				// head that is gone. Marked stale, they are restacked again, onto the base,
+				// instead of being blocked for its sake.
+				k.step.MarkStale()
+				return true, k.skipGone(t.ID, err)
+			}
+			return ok, err
 		})
 		return nil
 	}
