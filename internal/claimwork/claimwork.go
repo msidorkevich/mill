@@ -122,7 +122,36 @@ func (w *Worker) Activity(ctx context.Context, id, step string) error {
 		return nil
 	}
 	if err := w.Store.SetClaimActivity(ctx, w.Claimer, id, w.Claimer.Command+": "+step); err != nil {
+		// A task that landed meanwhile had its claim released when it landed.
+		if gerr := w.Gone(ctx, id); gerr != nil {
+			return gerr
+		}
 		return fmt.Errorf("%s: record step %q on its claim: %w", id, step, err)
+	}
+	return nil
+}
+
+// GoneError says that a task landed or was dropped while it was being worked on, for example
+// by another step of the same pass, which released its claim when it landed it. It is not a
+// failure of the task: the caller skips it.
+type GoneError struct {
+	TaskID string
+	Status string
+}
+
+func (e *GoneError) Error() string {
+	return fmt.Sprintf("%s is %s", e.TaskID, e.Status)
+}
+
+// Gone re-reads task id and returns a *GoneError when it has landed or was dropped, nil when
+// it has not. A failed read is returned as the error.
+func (w *Worker) Gone(ctx context.Context, id string) error {
+	t, err := w.Store.GetTask(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%s: re-read its status: %w", id, err)
+	}
+	if t.Status == store.TaskLanded || t.Status == store.TaskDropped {
+		return &GoneError{TaskID: id, Status: t.Status}
 	}
 	return nil
 }
@@ -132,9 +161,16 @@ func RestackBlocked(t store.Task) bool {
 	return t.Status == store.TaskBlocked && t.RestackBlockedFrom != ""
 }
 
-// Block blocks task id with reason.
+// Block blocks task id with reason. A task that landed or was dropped meanwhile is not
+// blocked: Block returns a *GoneError.
 func (w *Worker) Block(ctx context.Context, id, reason string) error {
+	if err := w.Gone(ctx, id); err != nil {
+		return err
+	}
 	if err := w.Store.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
+		if gerr := w.Gone(ctx, id); gerr != nil {
+			return gerr
+		}
 		return fmt.Errorf("block %s (%s): %w", id, reason, err)
 	}
 	w.blocked(id, reason)
@@ -142,13 +178,20 @@ func (w *Worker) Block(ctx context.Context, id, reason string) error {
 }
 
 // BlockRestack blocks t because its restack could not be done, recording the status it had
-// (or had before an earlier restack blocked it) so that a later sync retries the restack.
+// (or had before an earlier restack blocked it) so that a later sync retries the restack. A
+// task that landed or was dropped meanwhile is not blocked: BlockRestack returns a *GoneError.
 func (w *Worker) BlockRestack(ctx context.Context, t store.Task, reason string) error {
 	from := t.Status
 	if RestackBlocked(t) {
 		from = t.RestackBlockedFrom
 	}
+	if err := w.Gone(ctx, t.ID); err != nil {
+		return err
+	}
 	if err := w.Store.BlockRestack(ctx, t.ID, from, reason); err != nil {
+		if gerr := w.Gone(ctx, t.ID); gerr != nil {
+			return gerr
+		}
 		return fmt.Errorf("block %s (%s): %w", t.ID, reason, err)
 	}
 	w.blocked(t.ID, reason)
