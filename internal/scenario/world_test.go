@@ -221,6 +221,23 @@ func (w *world) scnBranches(t *testing.T, base string) {
 			t.Fatal(err)
 		}
 		storetest.SetStatus(t, w.s, id, store.TaskVerified)
+		// Gate the head through the real publish gate path, so the task has a task-gate event
+		// with the tree it gated before anything publishes it.
+		task, err := w.s.GetTask(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		br, err := w.s.GetBranch(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := publish.GateAtHead(ctx, publish.Options{Store: w.s, Cfg: w.cfg, Paths: w.paths, Host: w.host, TaskID: id}, task, br, "publish")
+		if err != nil {
+			t.Fatalf("gate %s: %v", tk.id, err)
+		}
+		if !g.Passed {
+			t.Fatalf("gate %s failed at %s: %+v", tk.id, head, g)
+		}
 	}
 }
 
