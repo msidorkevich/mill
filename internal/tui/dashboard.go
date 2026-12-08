@@ -42,36 +42,52 @@ var (
 // graph package's status colours), each row with its attempt, cost and, while running or
 // claimed, its current step and how long it has taken.
 type tasksPane struct {
-	paths  project.Paths
-	color  bool
-	snap   snapshot
-	goal   string
-	tasks  map[string]goalTask // by full id
-	rows   []graph.Row         // Row.ID is the full task id
-	err    error
-	cursor int
+	paths project.Paths
+	color bool
+	snap  snapshot
+	goal  string
+	tasks map[string]goalTask // by full id
+	rows  []graph.Row         // Row.ID is the full task id
+	err   error
+	// combined is set when the pane shows the combined check row above the task rows; cursor
+	// 0 is then that row.
+	combined bool
+	cursor   int
 }
 
 func newTasksPane(paths project.Paths, color bool) *tasksPane {
 	return &tasksPane{paths: paths, color: color}
 }
 
-// SelectedTask returns the full id of the selected task, or "".
+// SelectedTask returns the full id of the selected task, or "" (also on the combined check row).
 func (p *tasksPane) SelectedTask() string {
-	if p.cursor < 0 || p.cursor >= len(p.rows) {
+	i := p.cursor - p.top()
+	if i < 0 || i >= len(p.rows) {
 		return ""
 	}
-	return p.rows[p.cursor].ID
+	return p.rows[i].ID
 }
+
+// top is the number of rows above the task rows: 1 with the combined check row.
+func (p *tasksPane) top() int {
+	if p.combined {
+		return 1
+	}
+	return 0
+}
+
+// combinedSelected reports whether the combined check row is selected.
+func (p *tasksPane) combinedSelected() bool { return p.combined && p.cursor == 0 }
 
 // set shows goal's tasks from snap. The selection stays on the same task while the goal
 // stays; a new goal selects its first task.
 func (p *tasksPane) set(snap snapshot, goal string) {
-	sel := p.SelectedTask()
+	sel, onCombined := p.SelectedTask(), p.combinedSelected()
 	if goal != p.goal {
-		sel, p.cursor = "", 0
+		sel, onCombined, p.cursor = "", false, 0
 	}
 	p.snap, p.goal = snap, goal
+	p.combined = snap.Combined.shownFor(goal)
 	p.tasks = map[string]goalTask{}
 	var gr graph.Graph
 	for _, t := range snap.Tasks[goal] {
@@ -86,16 +102,19 @@ func (p *tasksPane) set(snap snapshot, goal string) {
 	if len(gr.Nodes) > 0 {
 		p.rows, p.err = graph.Tree(gr)
 	}
-	p.cursor = min(max(p.cursor, 0), max(len(p.rows)-1, 0))
+	p.cursor = min(max(p.cursor, 0), max(len(p.rows)-1+p.top(), 0))
 	for i, r := range p.rows {
 		if r.ID == sel {
-			p.cursor = i
+			p.cursor = i + p.top()
 		}
+	}
+	if onCombined && p.combined {
+		p.cursor = 0
 	}
 }
 
 func (p *tasksPane) move(delta int) {
-	p.cursor = min(max(p.cursor+delta, 0), max(len(p.rows)-1, 0))
+	p.cursor = min(max(p.cursor+delta, 0), max(len(p.rows)-1+p.top(), 0))
 }
 
 // related returns the selected task's ancestors (every task it depends on, directly or not)
@@ -151,12 +170,19 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 	anc, desc := p.related()
 	var rows []string
 	cursorRow := 0 // the last line of the selected task; waits-for lists may wrap
+	if p.combined {
+		mark := " "
+		if p.cursor == 0 {
+			mark = markSelected
+		}
+		rows = append(rows, mark+" "+p.snap.Combined.row(now))
+	}
 	var counts graph.Graph
 	for i, r := range p.rows {
 		counts.Nodes = append(counts.Nodes, graph.Node{ID: r.ID, Status: r.Status})
 		mark := " "
 		switch {
-		case i == p.cursor:
+		case i+p.top() == p.cursor:
 			mark = markSelected
 		case anc[r.ID]:
 			mark = dependencyStyle.Render(markDependency)
@@ -189,7 +215,7 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 		}
 		indent := lipgloss.Width(lead) + lipgloss.Width(r.Prefix+r.Connector) + 4
 		rows = append(rows, lwWrapWaits(row, names, indent, width)...)
-		if i == p.cursor {
+		if i+p.top() == p.cursor {
 			cursorRow = len(rows) - 1
 		}
 	}

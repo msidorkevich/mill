@@ -15,7 +15,7 @@ const sentBackReason = "changes requested"
 // actionVerbs names the dashboard's action keys in refusals and the help.
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
-	"A": "approve plan", "m": "sync", "R": "run", needs.HookRunKey: "hook run",
+	"A": "approve plan", "m": "sync", "g": "gate log", "R": "run", needs.HookRunKey: "hook run",
 }
 
 // selection is what the focused pane points at.
@@ -33,6 +33,8 @@ type selection struct {
 	goalOK bool
 	// item is the selected Needs-you item, nil outside that pane or when it is empty.
 	item *needs.Item
+	// combined is set when the Tasks pane's combined check row is selected.
+	combined bool
 }
 
 // selection returns what the focused pane points at, with the task's state from the last poll.
@@ -43,6 +45,7 @@ func (m *Model) selection() selection {
 		sel.goal, sel.goalOK = m.goals.selected()
 	case paneTasks:
 		sel.task = m.tasks.SelectedTask()
+		sel.combined = m.tasks.combinedSelected()
 		sel.goal, sel.goalOK = m.findGoal(m.tasks.goal)
 	case paneNeeds:
 		id, it := m.needs.selected()
@@ -101,6 +104,12 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		return true, sel.goal.ID, ""
 	}
 	if key == "m" {
+		return true, "", ""
+	}
+	if key == "g" {
+		if !sel.combined {
+			return false, sel.task, "only the combined check row at the top of the Tasks pane has a gate log; select it"
+		}
 		return true, "", ""
 	}
 	if key == needs.HookRunKey {
@@ -231,6 +240,9 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 			return nil, true
 		}
 		return m.cmds.start(dir, "hook", "run", sel.item.TaskID), true
+	case "g":
+		m.openGateLog()
+		return nil, true
 	case "o":
 		return tea.Batch(m.openWorktree(sel.task), m.poll()), true
 	case "l":

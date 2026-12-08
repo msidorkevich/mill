@@ -35,7 +35,9 @@ type snapshot struct {
 	Stages  []store.RunningStage       // running tasks without a running attempt (gate, prepare, ...)
 	Claims  map[string]store.TaskClaim // live claims of every process, by task id
 	Spend   map[string]float64         // USD spent by goal id
-	Err     error                      // the poll failed; the other fields keep the previous values
+	// Combined is the latest combined check.
+	Combined combinedCheck
+	Err      error // the poll failed; the other fields keep the previous values
 	// Needs are the Needs-you items; NeedsErr is why the last read of them failed (Needs then
 	// keeps the previous items).
 	Needs    []needs.Item
