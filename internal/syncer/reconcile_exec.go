@@ -1,0 +1,255 @@
+package syncer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/msidorkevich/mill/internal/claimwork"
+	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/reconcile"
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// executor carries out the actions of reconcile.Run for a sync. It keeps one pipelined Stack
+// per goal: each task is restacked in order while the gate and publish of the tasks restacked
+// before it run in the background. drain hands the steps' results and progress back in stack
+// order.
+type executor struct {
+	s      *syncer
+	stacks map[string]*Stack[*Result]
+	goals  []string // the goals with a stack, in the order they got one
+}
+
+func newExecutor(s *syncer) *executor {
+	return &executor{s: s, stacks: map[string]*Stack[*Result]{}}
+}
+
+func (e *executor) emit(p *Step[*Result]) {
+	e.s.res.add(p.Res)
+	if e.s.Out != nil && p.Out.Len() > 0 {
+		e.s.Out.Write(p.Out.Bytes())
+	}
+}
+
+// drain waits for every step of every goal and hands back their results.
+func (e *executor) drain() error {
+	var errs []error
+	for _, g := range e.goals {
+		errs = append(errs, e.stacks[g].Drain(true, e.emit))
+	}
+	return errors.Join(errs...)
+}
+
+// step runs fn for task id as a step of its goal's stack, with a syncer that records into the
+// step's result and writes to the step's buffer.
+func (e *executor) step(ctx context.Context, id string, fn func(ts *syncer, t store.Task, br store.Branch) error) error {
+	goal, _ := store.SplitTaskID(id)
+	st, ok := e.stacks[goal]
+	if !ok {
+		st = NewStack[*Result]()
+		e.stacks[goal] = st
+		e.goals = append(e.goals, goal)
+	}
+	if err := st.Drain(false, e.emit); err != nil {
+		return err
+	}
+	t, err := e.s.Store.GetTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	deps, err := e.s.Store.TaskDeps(ctx, id)
+	if err != nil {
+		return err
+	}
+	br, err := e.s.Store.GetBranch(ctx, id)
+	if err != nil {
+		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
+	}
+	p := st.Add(id, deps, &Result{})
+	// The step writes its progress to its own buffer, handed back in stack order by emit; the
+	// worker must get the same writer, so set it before building the syncer.
+	so := e.s.Options
+	so.Out = &p.Out
+	ts := newSyncer(so, p.Res, p)
+	err = ts.skipGone(fn(ts, t, br))
+	p.Finish()
+	return err
+}
+
+// Land records the task landed, with the merge detection of the sync.
+func (e *executor) Land(ctx context.Context, a reconcile.Action) error {
+	s := e.s
+	method, commit, err := s.detectMerge(ctx, a.TaskID)
+	if err != nil || method == "" {
+		return err
+	}
+	br, err := s.Store.GetBranch(ctx, a.TaskID)
+	if err != nil {
+		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", a.TaskID, a.Expect.Status, err)
+	}
+	data := map[string]string{"published_sha": br.PublishedSHA}
+	if a.Expect.Status == store.TaskVerified {
+		data = map[string]string{"head_sha": br.HeadSHA}
+	}
+	return s.w.WithClaim(ctx, a.TaskID, a.Expect.Status, func() error {
+		return s.land(ctx, a.TaskID, method, commit, data)
+	})
+}
+
+// Restack rebases the task onto a.OntoSHA, re-gates and re-publishes it.
+func (e *executor) Restack(ctx context.Context, a reconcile.Action) error {
+	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
+		if a.Onto == ts.Cfg.BaseBranch && !a.Landed && !claimwork.RestackBlocked(t) {
+			// A branch that only conflicts with the moved base branch is the keeper's to
+			// rebase (with conflict resolution): a sync moves a task onto the base branch only
+			// off a landed parent or to retry a restack that blocked it.
+			return nil
+		}
+		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.rebase(ctx, t, br, a.Onto, a.OntoSHA, a.Landed) })
+	})
+}
+
+// Gate settles a restack-blocked task that already holds its target: it gets back its status,
+// is re-gated and re-published.
+func (e *executor) Gate(ctx context.Context, a reconcile.Action) error {
+	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
+		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.settle(ctx, t, br, a.Onto) })
+	})
+}
+
+// Republish pushes the published task again once its parents in the stack are done.
+func (e *executor) Republish(ctx context.Context, a reconcile.Action) error {
+	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
+		if _, err := ts.step.WaitParents(ctx); err != nil {
+			return err
+		}
+		stale, err := ts.publishedStale(ctx, t, br)
+		if err != nil || !stale {
+			return err
+		}
+		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.republish(ctx, t) })
+	})
+}
+
+// publishedStale reports whether the published commit of published task t (branch br) no
+// longer matches its branch: it is not stacked on its published parent's published commit, or
+// its tree is not the tree of the head. The published commit is rebuilt on the parent's, so it
+// differs from the head even when there is nothing new to push.
+func (s *syncer) publishedStale(ctx context.Context, t store.Task, br store.Branch) (bool, error) {
+	if t.Status != store.TaskPublished || br.PublishedSHA == "" {
+		return false, nil
+	}
+	root := s.Paths.Root
+	deps, err := s.Store.TaskDeps(ctx, t.ID)
+	if err != nil {
+		return false, err
+	}
+	if len(deps) == 1 {
+		dt, err := s.Store.GetTask(ctx, deps[0])
+		if err != nil {
+			return false, err
+		}
+		db, err := s.Store.GetBranch(ctx, deps[0])
+		if err != nil {
+			return false, fmt.Errorf("dependency %s of %s has no branch: %w", deps[0], t.ID, err)
+		}
+		if dt.Status == store.TaskPublished && db.PublishedSHA != "" {
+			parent, err := gitx.RevParse(ctx, root, br.PublishedSHA+"^")
+			if err != nil {
+				return false, fmt.Errorf("read the parent of %s's published commit %s: %w", t.ID, claimwork.Short(br.PublishedSHA), err)
+			}
+			if parent != db.PublishedSHA {
+				return true, nil
+			}
+		}
+	}
+	pubTree, err := gitx.TreeOf(ctx, root, br.PublishedSHA)
+	if err != nil {
+		return false, err
+	}
+	headTree, err := gitx.TreeOf(ctx, root, br.HeadSHA)
+	if err != nil {
+		return false, err
+	}
+	return pubTree != headTree, nil
+}
+
+// Block blocks the task with the action's reason.
+func (e *executor) Block(ctx context.Context, a reconcile.Action) error {
+	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, _ store.Branch) error {
+		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.w.Block(ctx, t.ID, a.Reason) })
+	})
+}
+
+// WaitParent leaves the task for a later sync.
+func (e *executor) WaitParent(context.Context, reconcile.Action) error { return nil }
+
+// Skip leaves the task alone, but for the cases Decide leaves to the sync: a running task on
+// the branch of its landed parent is listed as busy, a published task whose parent review state
+// could not be told is re-published (publish checks the parent again), and a fan-in task is
+// restacked from all its dependencies (unless LeaveFanIn leaves it to the caller).
+func (e *executor) Skip(ctx context.Context, a reconcile.Action) error {
+	s := e.s
+	t, err := s.Store.GetTask(ctx, a.TaskID)
+	if err != nil {
+		return err
+	}
+	if t.Status == store.TaskRunning {
+		return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return nil })
+	}
+	if t.Status == store.TaskPublished && strings.HasPrefix(a.Reason, "not re-published:") {
+		// Whether its parent's review is open could not be told: the re-publish asks again,
+		// and waits for the parent when the dependency rule refuses it.
+		return e.Republish(ctx, a)
+	}
+	deps, err := s.Store.TaskDeps(ctx, t.ID)
+	if err != nil || len(deps) < 2 {
+		return err
+	}
+	// A restack-blocked fan-in task is retried here even when the caller restacks fan-in tasks
+	// itself: the caller only looks at verified and published tasks.
+	if s.LeaveFanIn && !claimwork.RestackBlocked(t) {
+		return nil
+	}
+	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
+		return ts.restackFanIn(ctx, t, br)
+	})
+}
+
+// detectMerge is the merge detection of task id for reconcile: a published task by its
+// published commit, a verified one by its branch head, a blocked one by the commit it was once
+// published at. Both are "" when it has not merged or has another status.
+func (s *syncer) detectMerge(ctx context.Context, id string) (method, commit string, err error) {
+	t, err := s.Store.GetTask(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	switch t.Status {
+	case store.TaskPublished, store.TaskVerified, store.TaskBlocked:
+	default:
+		return "", "", nil
+	}
+	br, err := s.Store.GetBranch(ctx, id)
+	if errors.Is(err, store.ErrNotFound) && t.Status == store.TaskBlocked {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
+	}
+	switch t.Status {
+	case store.TaskPublished:
+		return s.publishedLanding(ctx, id, br)
+	case store.TaskVerified:
+		return s.mergedLanding(ctx, id, br)
+	}
+	if br.PublishedSHA == "" {
+		return "", "", nil
+	}
+	method, commit, err = s.landedBy(ctx, id, br.PublishedSHA)
+	if err != nil {
+		return "", "", fmt.Errorf("merge detection for %s: %w", id, err)
+	}
+	return method, commit, nil
+}

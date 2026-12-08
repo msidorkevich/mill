@@ -335,6 +335,10 @@ mill/sync@1 .restored[] object
 mill/sync@1 .restored[].status string
 mill/sync@1 .restored[].task_id string
 mill/sync@1 .schema string
+mill/sync@1 .skipped array
+mill/sync@1 .skipped[] object
+mill/sync@1 .skipped[].reason string
+mill/sync@1 .skipped[].task_id string
 mill/review-list@1 .schema string
 mill/review-list@1 .tasks array
 mill/review-list@1 .tasks[] object
@@ -727,6 +731,10 @@ mill/keep@1 .keeper.sync.restored array
 mill/keep@1 .keeper.sync.restored[] object
 mill/keep@1 .keeper.sync.restored[].status string
 mill/keep@1 .keeper.sync.restored[].task_id string
+mill/keep@1 .keeper.sync.skipped array
+mill/keep@1 .keeper.sync.skipped[] object
+mill/keep@1 .keeper.sync.skipped[].reason string
+mill/keep@1 .keeper.sync.skipped[].task_id string
 mill/keep@1 .schema string
 mill/review-waves@1 .goal string,omitempty
 mill/review-waves@1 .queued array
