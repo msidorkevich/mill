@@ -33,6 +33,7 @@ type Store interface {
 	ReviewTasks(ctx context.Context) ([]store.ReviewTask, error)
 	RunningAttempts(ctx context.Context) ([]store.Attempt, error)
 	RunningStages(ctx context.Context) ([]store.RunningStage, error)
+	ClaimedTasks(ctx context.Context) (map[string]store.TaskClaim, error)
 	Attempts(ctx context.Context, taskID string) ([]store.Attempt, error)
 	GetBranch(ctx context.Context, taskID string) (store.Branch, error)
 	// ChangeToken is a cheap token that moves whenever the store changes; each tick reads only
@@ -312,7 +313,12 @@ func (m *Model) readStore(ctx context.Context, s *snapshot) error {
 	if err != nil {
 		return err
 	}
+	claims, err := m.opts.Store.ClaimedTasks(ctx)
+	if err != nil {
+		return err
+	}
 	s.Goals, s.Tasks, s.Review, s.Running, s.Stages, s.Spend = goals, tasks, review, running, stages, spend
+	s.Claims = claims
 	return nil
 }
 

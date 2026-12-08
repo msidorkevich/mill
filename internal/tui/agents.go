@@ -16,9 +16,10 @@ import (
 // maxActionWidth truncates the latest action, like `mill watch`.
 const maxActionWidth = 80
 
-// activity is what a running task is doing, as the old Agents view and `mill watch` read it:
+// activity is what a running or claimed task is doing, as the old Agents view and `mill watch` read it:
 // the step (the running attempt's role, or the stage mill runs itself), when the step
-// started, the attempt number and the latest action.
+// started, the attempt number and the latest action. For a claimed task the step is what the
+// claiming command says it is doing.
 type activity struct {
 	N      int
 	Step   string
@@ -26,9 +27,9 @@ type activity struct {
 	Detail string
 }
 
-// activities maps each running task to its activity: running attempts first, then the
-// stages mill runs itself (gate, prepare, ...).
-func activities(paths project.Paths, running []store.Attempt, stages []store.RunningStage) map[string]activity {
+// activities maps each running or claimed task to its activity: running attempts first, then
+// the stages mill runs itself (gate, prepare, ...), then the claims on the other tasks.
+func activities(paths project.Paths, running []store.Attempt, stages []store.RunningStage, claims map[string]store.TaskClaim) map[string]activity {
 	out := map[string]activity{}
 	for _, a := range running {
 		out[a.TaskID] = activity{N: a.N, Step: a.Role, Since: a.StartedAt, Detail: latestAction(paths, a)}
@@ -42,6 +43,20 @@ func activities(paths project.Paths, running []store.Attempt, stages []store.Run
 			step = "running"
 		}
 		out[r.TaskID] = activity{N: r.N, Step: step, Since: r.Since, Detail: stageDetail(paths, r)}
+	}
+	for id, c := range claims {
+		if _, ok := out[id]; ok {
+			continue
+		}
+		step := c.Activity
+		if step == "" {
+			step = c.Command
+		}
+		since := c.ActivitySince
+		if since.IsZero() {
+			since = c.ClaimedAt
+		}
+		out[id] = activity{Step: step, Since: since}
 	}
 	return out
 }

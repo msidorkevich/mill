@@ -39,8 +39,8 @@ var (
 )
 
 // tasksPane is the Tasks pane: the selected goal's task tree (graph.Tree, drawn with the
-// graph package's status colours), each row with its attempt, cost and, while running, its
-// current step and how long it has run.
+// graph package's status colours), each row with its attempt, cost and, while running or
+// claimed, its current step and how long it has taken.
 type tasksPane struct {
 	paths  project.Paths
 	color  bool
@@ -147,7 +147,7 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 	for _, r := range p.rows {
 		status[r.Label] = r.Status
 	}
-	acts := activities(p.paths, p.snap.Running, p.snap.Stages)
+	acts := activities(p.paths, p.snap.Running, p.snap.Stages, p.snap.Claims)
 	anc, desc := p.related()
 	var rows []string
 	cursorRow := 0 // the last line of the selected task; waits-for lists may wrap
