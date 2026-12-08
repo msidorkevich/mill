@@ -2,6 +2,7 @@ package publish
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -9,88 +10,53 @@ import (
 	"github.com/msidorkevich/mill/internal/hook"
 )
 
-// publishForgeParent publishes the task as Publish does and, when o.LandParent is set and a
-// status hook answers forge queries, guards a task stacked on review/<parent> against a parent
-// the forge already merged:
-//
-//   - Before the publish, a parent whose review the forge reports merged is landed through
-//     LandParent and the task is published into the base branch instead. A failing query
-//     stops the publish: nothing is pushed.
-//   - After a publish into review/<parent> whose hook failed, a parent whose review the forge
-//     reports merged or closed, or whose branch is gone from the remote, is landed and the
-//     task is published again into the base branch, so that its latest hook run is the one
-//     on the base branch.
+// publishForgeParent publishes the task as Publish does, which with o.LandParent set checks a
+// task stacked on review/<parent> against a parent whose review was merged before the push
+// (ParentState). When a status hook answers forge queries, a publish into review/<parent>
+// whose hook failed is checked again: a parent whose review the forge reports merged or
+// closed, or whose branch is gone from the remote, is landed and the task is published again
+// into the base branch, so that its latest hook run is the one on the base branch.
 func publishForgeParent(ctx context.Context, o Options) (Result, error) {
-	if o.LandParent == nil || !hook.ForgeQueries(o.Cfg) {
-		return Publish(ctx, o)
-	}
-	runner := hook.Runner{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root}
-	retarget := ""
-	if parentID, ref := stackedParent(ctx, o); parentID != "" {
-		st, err := hook.QueryPRState(ctx, runner, ref)
-		if err != nil {
-			return Result{TaskID: o.TaskID, Remote: o.Cfg.Remote, Ref: ReviewRef(o.TaskID)},
-				fmt.Errorf("check whether %s (the parent of %s) was merged: %w; nothing was published, publish %s again once the status hook answers %s",
-					ref, o.TaskID, err, o.TaskID, hook.EventPRState)
-		}
-		if st.State == "merged" {
-			landed, err := landParent(ctx, o, parentID, ref)
-			if err != nil {
-				return Result{TaskID: o.TaskID, Remote: o.Cfg.Remote, Ref: ReviewRef(o.TaskID)}, err
-			}
-			if landed {
-				if o, err = ontoBase(ctx, o); err != nil {
-					return Result{TaskID: o.TaskID, Remote: o.Cfg.Remote, Ref: ReviewRef(o.TaskID)}, err
-				}
-				retarget = fmt.Sprintf("retargeted to %s: %s was merged", o.Cfg.BaseBranch, ref)
-			}
-		}
-	}
 	res, err := Publish(ctx, o)
-	if err != nil {
+	if err != nil || res.Retarget != "" || o.LandParent == nil || !hook.ForgeQueries(o.Cfg) {
 		return res, err
-	}
-	if retarget != "" {
-		return withRetarget(res, retarget), nil
 	}
 	if !strings.HasPrefix(res.Onto, gitx.ReviewPrefix) || !hookFailed(res) {
 		return res, nil
 	}
-	return retargetAfterHook(ctx, o, runner, res)
+	return retargetAfterHook(ctx, o, res)
 }
 
 // retargetAfterHook handles a publish into review/<parent> whose hook failed: when the parent's
 // review was merged or closed, or its branch is gone, the parent is landed and the task is
 // published again into the base branch. Otherwise res is returned as it is, with any failure
 // to decide added to its hook report.
-func retargetAfterHook(ctx context.Context, o Options, runner hook.Runner, res Result) (Result, error) {
+func retargetAfterHook(ctx context.Context, o Options, res Result) (Result, error) {
 	ref := res.Onto
 	parentID := strings.TrimPrefix(ref, gitx.ReviewPrefix)
+	ps, err := ParentState(ctx, o, o.TaskID)
+	if err != nil {
+		// The task is already published into ref: the cause is reported, not the check's
+		// pre-push message, which says nothing was pushed.
+		cause := err.Error()
+		var ce *ParentCheckError
+		if errors.As(err, &ce) {
+			cause = fmt.Sprintf("%s failed: %v", ce.Check, ce.Err)
+		}
+		res.HookReport = append(res.HookReport, HookLine{Failed: true, Line: fmt.Sprintf(
+			"%s: could not tell whether %s was merged: %s; run `mill sync` so mill can check whether %s landed", o.TaskID, ref, cause, parentID)})
+		return res, nil
+	}
 	why := ""
-	st, qerr := hook.QueryPRState(ctx, runner, ref)
 	switch {
-	case qerr != nil:
-	case st.State == "merged":
-		why = "was merged"
-	case st.State == "closed":
+	case ps.State == ParentNone || ps.Ref != ref:
+		return res, nil
+	case ps.Forge == "closed" && ps.State == ParentOpen:
 		why = "was closed"
+	case ps.State != ParentOpen:
+		why = "was merged"
 	}
 	if why == "" {
-		_, exists, err := gitx.RemoteBranchSHA(ctx, o.Paths.Root, o.Cfg.Remote, ref)
-		switch {
-		case err != nil:
-			res.HookReport = append(res.HookReport, HookLine{Failed: true, Line: fmt.Sprintf(
-				"%s: checking whether %s still exists on %s failed: %v; run `mill sync` so mill can check whether %s landed",
-				o.TaskID, ref, o.Cfg.Remote, err, parentID)})
-		case !exists:
-			why = "was merged"
-		}
-	}
-	if why == "" {
-		if qerr != nil {
-			res.HookReport = append(res.HookReport, HookLine{Failed: true, Line: fmt.Sprintf(
-				"%s: could not tell whether %s was merged: %v", o.TaskID, ref, qerr)})
-		}
 		return res, nil
 	}
 	landed, err := landParent(ctx, o, parentID, ref)
@@ -112,7 +78,7 @@ func retargetAfterHook(ctx context.Context, o Options, runner hook.Runner, res R
 		// The failed hook was on_publish: no review exists yet, so it is opened again.
 		o.hookEvent = hook.EventPublish
 	}
-	again, err := Publish(ctx, o)
+	again, err := publishOnce(ctx, o)
 	if err != nil {
 		return again, fmt.Errorf("%s is published into %s, which %s, but publishing it again into %s failed: %w; run `mill sync` to restack it, then publish it again",
 			o.TaskID, ref, why, o.Cfg.BaseBranch, err)
@@ -121,27 +87,7 @@ func retargetAfterHook(ctx context.Context, o Options, runner hook.Runner, res R
 	return withRetarget(again, fmt.Sprintf("retargeted to %s: %s %s", o.Cfg.BaseBranch, ref, why)), nil
 }
 
-// stackedParent is the parent of a task stacked on review/<parent> and that branch; "" when
-// the task is not stacked on a published parent. A task whose stack cannot be decided is left
-// to Publish, which reports why.
-func stackedParent(ctx context.Context, o Options) (parentID, ref string) {
-	t, err := o.Store.GetTask(ctx, o.TaskID)
-	if err != nil {
-		return "", ""
-	}
-	br, err := o.Store.GetBranch(ctx, o.TaskID)
-	if err != nil {
-		return "", ""
-	}
-	st, err := stackOf(ctx, o.Store, o.Cfg, o.Paths.Root, t, br, "")
-	if err != nil || !strings.HasPrefix(st.onto, gitx.ReviewPrefix) {
-		return "", ""
-	}
-	return strings.TrimPrefix(st.onto, gitx.ReviewPrefix), st.onto
-}
-
-// landParent calls o.LandParent for the parent whose review branch ref the forge reported
-// done.
+// landParent calls o.LandParent for the parent whose review branch ref was found merged.
 func landParent(ctx context.Context, o Options, parentID, ref string) (bool, error) {
 	landed, err := o.LandParent(ctx, parentID)
 	if err != nil {

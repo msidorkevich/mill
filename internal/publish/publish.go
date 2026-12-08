@@ -56,12 +56,16 @@ type Options struct {
 	// SkipGate publishes a head the gate did not pass at without re-running it: the review's
 	// CI checks it instead (restack_gate = "ci"). gate_sha is left unchanged.
 	SkipGate bool
-	// LandParent, when set, lands the stacked parent parentID in mill (after the forge reported
-	// its review merged) and reports whether it did. Republish then asks the forge, through
-	// the status hook's pr-state query, whether the parent of a task stacked on
-	// review/<parent> was merged, and publishes into the base branch when it was. nil turns
-	// the forge checks off.
+	// LandParent, when set, lands the stacked parent parentID in mill (after its review was
+	// merged) and reports whether it did. Publish and Republish then check the
+	// parent of a task stacked on review/<parent> before every push (ParentState) and
+	// publish into the base branch when its review was merged. nil turns the check off.
 	LandParent func(ctx context.Context, parentID string) (landed bool, err error)
+	// DetectLanding, when set, is the merge detection ParentState runs on the published
+	// commit of the stacked parent parentID: how it reached the remote base branch and the
+	// base-branch commit that brought it there, both "" when it has not. nil means the
+	// published commit must be an ancestor of the base branch.
+	DetectLanding func(ctx context.Context, parentID string) (method, commit string, err error)
 
 	// baseTip, when set, is the commit of the base branch a task whose parent landed is
 	// published onto while its branch is still based on the parent's branch.
@@ -230,8 +234,26 @@ type stack struct {
 }
 
 // Publish checks the RV5 rules for the task and, if they all hold, pushes one squashed commit
-// to review/<id> on the configured remote and records the task as published.
+// to review/<id> on the configured remote and records the task as published. With
+// o.LandParent set, the parent a task is stacked on is checked first (ParentState): a parent
+// whose review was merged is landed and the task is published into the base branch instead
+// (Result.Retarget says so); a parent merged without its review reaching the base branch, or
+// whose review branch is gone, or a check that cannot be decided, stops the publish before
+// anything is pushed.
 func Publish(ctx context.Context, o Options) (Result, error) {
+	o, retarget, err := guardParent(ctx, o)
+	if err != nil {
+		return Result{TaskID: o.TaskID, Remote: o.Cfg.Remote, Ref: ReviewRef(o.TaskID)}, err
+	}
+	res, err := publishOnce(ctx, o)
+	if err != nil || retarget == "" {
+		return res, err
+	}
+	return withRetarget(res, retarget), nil
+}
+
+// publishOnce is Publish without the check of the stacked parent.
+func publishOnce(ctx context.Context, o Options) (Result, error) {
 	s, cfg, root, id := o.Store, o.Cfg, o.Paths.Root, o.TaskID
 	res := Result{TaskID: id, Remote: cfg.Remote, Ref: ReviewRef(id)}
 
