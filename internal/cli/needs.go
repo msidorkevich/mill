@@ -137,8 +137,8 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 // needsOptions returns the needs.Options of the project: the base branch, the publish mode,
 // the merge detection of a sync (on what was last fetched), the goals a live `mill run` works
 // on, from a probe of the run lock (a lock held with an empty goal scope covers every goal),
-// the tasks a live process claims, the last merge check with env's clock to age it, the forge
-// of the remote and the stored notes PRs.
+// the tasks a live process claims, the last merge check with env's clock to age it, the keeper
+// watches, the forge of the remote and the stored notes PRs.
 func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
 	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now}
 	opts.Merged = func(ctx context.Context, id string) (bool, error) {
@@ -163,6 +163,13 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 	}
 	if opts.MergeCheckedAt, opts.MergeChecked, err = s.LastMergeCheck(ctx, paths.Root); err != nil {
 		return opts, err
+	}
+	watches, err := s.KeeperWatches(ctx)
+	if err != nil {
+		return opts, fmt.Errorf("%w; check that the mill database is readable and retry", err)
+	}
+	opts.Watch = func(goalID string) (store.KeeperWatch, bool) {
+		return store.WatchForGoal(watches, paths.Root, goalID)
 	}
 	opts.Forge = remoteForge(ctx, paths.Root, cfg.Remote)
 	prs, _, _, err := s.NotesPRs(ctx, paths.Root)
