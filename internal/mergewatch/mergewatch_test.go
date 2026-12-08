@@ -3,6 +3,7 @@ package mergewatch
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
@@ -76,25 +78,84 @@ func fixture(t *testing.T, ids ...string) (Options, string) {
 	}
 	t.Cleanup(func() { s.Close() })
 	for _, id := range ids {
-		wt := filepath.Join(t.TempDir(), id)
-		name := "mill/t/" + id
-		git(t, root, "worktree", "add", "-q", "-b", name, wt, base)
-		head := writeCommit(t, wt, id+".txt", "work on "+id)
 		spec := taskspec.Spec{ID: id, Title: "Task " + id, Kind: "implement", Spec: "write", Acceptance: []string{"ok"}, Size: "S"}
 		if err := s.CreateTask(ctx, spec); err != nil {
 			t.Fatal(err)
 		}
-		git(t, root, "push", "-q", "origin", name+":refs/heads/review/"+id)
-		br := store.Branch{TaskID: id, Name: name, Base: "main", BaseSHA: base, StartSHA: base, HeadSHA: head, GateSHA: head, Worktree: wt,
-			PublishedSHA: head, PublishedRef: "review/" + id}
-		if err := s.SaveBranch(ctx, br); err != nil {
-			t.Fatal(err)
-		}
-		storetest.SetStatus(t, s, id, store.TaskPublished)
+		publishTask(t, s, root, base, id)
 	}
 	cfg := config.Default()
 	cfg.CheckCmd = "true"
 	return Options{Store: s, Cfg: cfg, Paths: paths, Claimer: store.NewClaimer("mergewatch"), Now: func() time.Time { return checkTime }}, bare
+}
+
+// publishTask gives the stored task id its branch off base, pushed to review/<id>, and marks it
+// published.
+func publishTask(t *testing.T, s *store.Store, root, base, id string) {
+	t.Helper()
+	wt := filepath.Join(t.TempDir(), "wt")
+	name := "mill/t/" + id
+	git(t, root, "worktree", "add", "-q", "-b", name, wt, base)
+	head := writeCommit(t, wt, strings.ReplaceAll(id, "/", "-")+".txt", "work on "+id)
+	git(t, root, "push", "-q", "origin", name+":refs/heads/review/"+id)
+	br := store.Branch{TaskID: id, Name: name, Base: "main", BaseSHA: base, StartSHA: base, HeadSHA: head, GateSHA: head, Worktree: wt,
+		PublishedSHA: head, PublishedRef: "review/" + id}
+	if err := s.SaveBranch(context.Background(), br); err != nil {
+		t.Fatal(err)
+	}
+	storetest.SetStatus(t, s, id, store.TaskPublished)
+}
+
+// goalFixture is fixture with one approved goal that has a task per name, none of them started.
+// It returns the goal's id; the task ids are <goal>/<name>.
+func goalFixture(t *testing.T, names ...string) (Options, string, string) {
+	t.Helper()
+	ctx := context.Background()
+	o, bare := fixture(t)
+	g, err := o.Store.CreateGoal(ctx, "goal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan.Plan{Goal: "goal"}
+	for _, n := range names {
+		p.Tasks = append(p.Tasks, taskspec.Spec{ID: n, Title: "Task " + n, Kind: "implement", Spec: "write", Acceptance: []string{"ok"}, Size: "S"})
+	}
+	if err := o.Store.ApproveGoal(ctx, g.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	return o, bare, g.ID
+}
+
+func goalStatus(t *testing.T, o Options, id string) string {
+	t.Helper()
+	g, err := o.Store.GetGoal(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g.Status
+}
+
+// goalLandedEvents counts the goal-status events that record goal as landed.
+func goalLandedEvents(t *testing.T, o Options, goal string) int {
+	t.Helper()
+	evs, err := o.Store.Events(context.Background(), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Kind != "goal-status" || e.GoalID != goal {
+			continue
+		}
+		var d store.GoalStatusData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		if d.Status == store.GoalLanded {
+			n++
+		}
+	}
+	return n
 }
 
 // mergeOnForge merges the remote branch review/<id> into the remote main.
@@ -142,7 +203,7 @@ func TestCheckLandsPublishedTaskMergedOnTheRemoteAndRecordsTheCheck(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Result{Landed: []Landed{{TaskID: "merged", Method: syncer.MethodAncestor}}, Busy: []syncer.Busy{}}
+	want := Result{Landed: []Landed{{TaskID: "merged", Method: syncer.MethodAncestor}}, Busy: []syncer.Busy{}, GoalsLanded: []string{}}
 	if !reflect.DeepEqual(res, want) {
 		t.Errorf("result = %+v, want %+v", res, want)
 	}
@@ -158,6 +219,76 @@ func TestCheckLandsPublishedTaskMergedOnTheRemoteAndRecordsTheCheck(t *testing.T
 	// The claim was released.
 	if err := o.Store.ClaimTasks(context.Background(), store.NewClaimer("other"), []string{"merged"}); err != nil {
 		t.Errorf("claim not released: %v", err)
+	}
+}
+
+func TestMergeCheckLandsGoalWhenItLandsTheLastTask(t *testing.T) {
+	t.Parallel()
+	o, bare, g := goalFixture(t, "done", "gone", "last")
+	root := o.Paths.Root
+	storetest.SetStatus(t, o.Store, g+"/done", store.TaskLanded)
+	storetest.SetStatus(t, o.Store, g+"/gone", store.TaskDropped)
+	publishTask(t, o.Store, root, git(t, root, "rev-parse", "main"), g+"/last")
+	mergeOnForge(t, bare, g+"/last")
+
+	res, err := Check(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.GoalsLanded, []string{g}) {
+		t.Errorf("goals landed = %v, want [%s]", res.GoalsLanded, g)
+	}
+	if got := goalStatus(t, o, g); got != store.GoalLanded {
+		t.Errorf("goal status = %s, want landed", got)
+	}
+	if n := goalLandedEvents(t, o, g); n != 1 {
+		t.Errorf("goal-status landed events = %d, want 1", n)
+	}
+}
+
+func TestMergeCheckLeavesGoalOpenWhileATaskIsUnfinished(t *testing.T) {
+	t.Parallel()
+	o, bare, g := goalFixture(t, "merged", "open")
+	root := o.Paths.Root
+	base := git(t, root, "rev-parse", "main")
+	publishTask(t, o.Store, root, base, g+"/merged")
+	publishTask(t, o.Store, root, base, g+"/open")
+	mergeOnForge(t, bare, g+"/merged")
+	before := goalStatus(t, o, g)
+
+	res, err := Check(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Landed) != 1 || len(res.GoalsLanded) != 0 {
+		t.Errorf("result = %+v, want one task and no goal landed", res)
+	}
+	if got := goalStatus(t, o, g); got != before {
+		t.Errorf("goal status = %s, want %s", got, before)
+	}
+	if n := goalLandedEvents(t, o, g); n != 0 {
+		t.Errorf("goal-status landed events = %d, want none", n)
+	}
+}
+
+func TestLoopPrintsOneLinePerLandedGoal(t *testing.T) {
+	t.Parallel()
+	o, bare, g := goalFixture(t, "a", "b")
+	root := o.Paths.Root
+	base := git(t, root, "rev-parse", "main")
+	for _, id := range []string{g + "/a", g + "/b"} {
+		publishTask(t, o.Store, root, base, id)
+		mergeOnForge(t, bare, id)
+	}
+	var out bytes.Buffer
+	o.Out = &out
+
+	Loop(context.Background(), o, time.Minute, func(context.Context, time.Duration) bool { return false })
+
+	want := g + "/a: merged on the forge; landed\n" + g + "/b: merged on the forge; landed\n" +
+		g + ": every task landed; goal landed\n"
+	if got := out.String(); got != want {
+		t.Errorf("out = %q, want %q", got, want)
 	}
 }
 
@@ -353,5 +484,27 @@ func TestRefreshNotesFailingHookReturnsErrorAndLeavesLandingAlone(t *testing.T) 
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
 	if len(lines) != 2 || lines[0] != "t: merged on the forge; landed" || !strings.HasPrefix(lines[1], "notes PRs not refreshed: ") {
 		t.Errorf("out = %q", out.String())
+	}
+}
+
+func TestCheckReturnsAFailureToRecordTheLandedGoal(t *testing.T) {
+	t.Parallel()
+	o, bare, g := goalFixture(t, "last")
+	root := o.Paths.Root
+	publishTask(t, o.Store, root, git(t, root, "rev-parse", "main"), g+"/last")
+	mergeOnForge(t, bare, g+"/last")
+	if _, err := o.Store.DB().Exec(`CREATE TRIGGER refuse_goal BEFORE UPDATE ON goals BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Check(context.Background(), o)
+	if err == nil || !strings.Contains(err.Error(), "every task of goal "+g+" landed or was dropped but recording it failed") {
+		t.Fatalf("err = %v, want the goal recording failure", err)
+	}
+	if len(res.Landed) != 1 || len(res.GoalsLanded) != 0 {
+		t.Errorf("result = %+v, want the task landed and no goal", res)
+	}
+	if at, ok := lastCheck(t, o); ok {
+		t.Errorf("merge check recorded at %v", at)
 	}
 }
