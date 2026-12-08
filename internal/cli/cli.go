@@ -69,6 +69,18 @@ type Env struct {
 	// Now is the clock ages are measured with (the last merge check in `mill needs`); nil =
 	// time.Now.
 	Now func() time.Time
+	// Terminal reports whether stdin and stdout are terminals; bare `mill` opens the dashboard
+	// only then. nil = both os.Stdin and os.Stdout are character devices.
+	Terminal func() bool
+}
+
+// terminal reports through env.Terminal or, when nil, whether os.Stdin and os.Stdout are
+// both terminals.
+func (env Env) terminal() bool {
+	if env.Terminal != nil {
+		return env.Terminal()
+	}
+	return isTerminal(os.Stdin) && isTerminal(os.Stdout)
 }
 
 // getenv returns the value of the environment variable key through env.Getenv.
@@ -172,6 +184,9 @@ func Run(ctx context.Context, env Env, args []string) int {
 		ctx = gitx.WithCache(ctx, gitx.NewCache()) // no-op when ctx opted out
 	}
 	if len(args) == 0 {
+		if env.terminal() {
+			return runTUI(ctx, env, nil)
+		}
 		usage(env.Stderr)
 		return ExitUsage
 	}

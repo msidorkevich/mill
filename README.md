@@ -2497,9 +2497,9 @@ mill tui
 `mill tui` is a terminal UI for the whole workflow: one dashboard that you can watch without
 switching screens. It lists the goals of every repository in the shared store. Start it in a
 repository: that repository is used for items with no recorded repository, and each action runs in
-the repository of the goal or task it acts on. Starting the dashboard with `mill` and no arguments
-is **not wired yet**: bare `mill` prints the usage text and exits with code 2, so use `mill tui`.
-It has three panes, and the output panel that shows the result of actions:
+the repository of the goal or task it acts on. Bare `mill` with no arguments opens the same
+dashboard when stdin and stdout are both terminals; otherwise it prints the usage text to stderr
+and exits with code 2. It has three panes, and the output panel that shows the result of actions:
 
 - **Goals**: every goal, newest first, as `id`, status, a progress bar, `done/total`
   tasks, spend and title. The bar fills with tasks that are landed or verified; dropped tasks
