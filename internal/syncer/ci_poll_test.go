@@ -20,7 +20,7 @@ import (
 const ciPollInterval = 2 * time.Minute
 
 // ciPollEnv is a published stack (g1/b restacked and re-published by the next sync) with a
-// status hook that appends the task it runs for to calls and prints the task's scripted JSON
+// status hook that answers pr-state queries "open", appends the task it runs for to calls and prints the task's scripted JSON
 // from scripts/<goal>_<task>.json, failing when there is none. The CI query runs on now.
 type ciPollEnv struct {
 	o       Options
@@ -38,7 +38,10 @@ func ciPollSetup(t *testing.T) *ciPollEnv {
 	e.calls = filepath.Join(e.scripts, "calls")
 	e.o.Cfg.HookTimeout = config.Duration{Duration: 10 * time.Second}
 	e.o.Cfg.StatusInterval = config.Duration{Duration: ciPollInterval}
-	e.o.Cfg.Status = `id=$(sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p'); echo "$id" >> '` + e.calls + `'; ` +
+	// A pr-state query (the publish's parent check) is answered "open": the parent is not merged.
+	e.o.Cfg.Status = `q=$(cat); case "$q" in *'"event":"pr-state"'*) ` +
+		`echo '{"schema":"mill/pr-state@1","number":1,"state":"open","target":"main","url":""}'; exit 0 ;; esac; ` +
+		`id=$(echo "$q" | sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p'); echo "$id" >> '` + e.calls + `'; ` +
 		`f='` + e.scripts + `'/$(echo "$id" | tr / _).json; cat "$f" || { echo "no script for $id" >&2; exit 4; }`
 	e.o.Now = func() time.Time { return e.now }
 	e.o.Out, e.o.Stderr = &e.out, &e.errOut

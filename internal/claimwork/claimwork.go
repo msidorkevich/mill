@@ -48,6 +48,9 @@ type Worker struct {
 	// LandParent lands a stacked parent the forge reported merged (publish.Options.LandParent);
 	// nil turns the publish's forge checks off.
 	LandParent func(ctx context.Context, parentID string) (landed bool, err error)
+	// DetectLanding is the merge detection the publish's parent check runs on a published
+	// parent (publish.Options.DetectLanding); nil uses the publish's ancestor check.
+	DetectLanding func(ctx context.Context, parentID string) (method, commit string, err error)
 
 	// Who prefixes the reasons Preflight blocks a task with, e.g. "sync".
 	Who string
@@ -65,7 +68,8 @@ type Worker struct {
 // PublishOptions are the publish options for task id.
 func (w *Worker) PublishOptions(id string) publish.Options {
 	return publish.Options{Store: w.Store, Cfg: w.Cfg, Paths: w.Paths, Host: w.Host, TaskID: id, Out: w.Out,
-		MaxParallelGates: w.MaxParallelGates, GateSlotPoll: w.GateSlotPoll, LandParent: w.LandParent}
+		MaxParallelGates: w.MaxParallelGates, GateSlotPoll: w.GateSlotPoll, LandParent: w.LandParent,
+		DetectLanding: w.DetectLanding}
 }
 
 // Logf writes one progress line to Out.

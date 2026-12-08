@@ -234,12 +234,12 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 	// racing the scheduler for it.
 	claimer := store.NewClaimer("run")
 	runTask := p.Run
-	landParent := syncer.LandParent(syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: out,
-		Stderr: env.Stderr, Claimer: claimer})
+	so := syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: out, Stderr: env.Stderr, Claimer: claimer}
+	landParent := syncer.LandParent(so)
 	if cfg.AutoPublish() {
 		ap := &runPublisher{run: p.Run, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
 			Host: p.Host, MaxParallelGates: cfg.MaxParallelGates, Who: "run", Verb: "rebased",
-			LandParent: landParent}}
+			LandParent: landParent, DetectLanding: syncer.DetectLanding(so)}}
 		runTask = ap.runTask
 	}
 	// A task retried after its gate failed on its starting point is first brought up to date

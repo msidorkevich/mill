@@ -95,11 +95,10 @@ func parentStateOf(ctx context.Context, o Options, taskID string, st stack) (Par
 	var forgeErr error
 	if hook.ForgeQueries(o.Cfg) {
 		// The forge knows of a merge before git can tell it reached the base branch.
-		runner := hook.Runner{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root}
-		prs, err := hook.QueryPRState(ctx, runner, ref)
+		state, err := ForgeReviewState(ctx, o, ref)
 		if err == nil {
-			res.Forge = prs.State
-			if prs.State == "merged" {
+			res.Forge = state
+			if state == "merged" {
 				res.State = ParentMergedLanded
 				return res, nil
 			}
@@ -116,6 +115,18 @@ func parentStateOf(ctx context.Context, o Options, taskID string, st stack) (Par
 			ref, taskID, forgeErr, taskID, hook.EventPRState))
 	}
 	return res, nil
+}
+
+// ForgeReviewState asks the status hook of o.Cfg for the state of the pull request of the
+// review branch ref ("open", "merged", "closed" or "none"). The caller checks
+// hook.ForgeQueries first; an error means the hook did not answer, never "not merged".
+func ForgeReviewState(ctx context.Context, o Options, ref string) (string, error) {
+	runner := hook.Runner{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root}
+	prs, err := hook.QueryPRState(ctx, runner, ref)
+	if err != nil {
+		return "", err
+	}
+	return prs.State, nil
 }
 
 // gitParentState sets res.State (and Method and Commit) from what the remote says about the
@@ -234,8 +245,15 @@ func guardParent(ctx context.Context, o Options) (Options, string, error) {
 	switch ps.State {
 	case ParentMergedLanded:
 		landed, err := landParent(ctx, o, ps.ParentID, ps.Ref)
-		if err != nil || !landed {
-			return o, "", err
+		if err != nil {
+			// Undecided: the merge may not be in the base branch yet. Nothing was pushed.
+			return o, "", checkFailed("landing "+ps.ParentID, err, fmt.Sprintf("%s was not published: %v", o.TaskID, err))
+		}
+		if !landed {
+			// Never publish into the merged parent's branch: the task waits for the parent.
+			return o, "", &RefusedError{Rule: ruleParent, Parent: ps.ParentID, Msg: fmt.Sprintf(
+				"its parent %s was merged into %s on %s (%s) but could not be recorded landed yet (it is busy); nothing was pushed, run `mill sync` again",
+				ps.ParentID, o.Cfg.BaseBranch, o.Cfg.Remote, ps.Ref)}
 		}
 		if o, err = ontoBase(ctx, o); err != nil {
 			return o, "", err
