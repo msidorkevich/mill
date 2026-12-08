@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/doctor"
@@ -30,6 +31,7 @@ const (
 	schemaKeep        = "mill/keep@1"
 	schemaReviewWaves = "mill/review-waves@1"
 	schemaNeeds       = "mill/needs@1"
+	schemaEvent       = store.EventSchema
 )
 
 // jsonDocument pairs a --json document type with its schema.
@@ -55,6 +57,7 @@ func jsonDocuments() []jsonDocument {
 		{schemaKeep, keepDoc{}},
 		{schemaReviewWaves, reviewWavesDoc{}},
 		{schemaNeeds, needsDoc{}},
+		{schemaEvent, eventDoc{}},
 	}
 }
 
@@ -182,4 +185,16 @@ type keepDoc struct {
 	Schema   string                 `json:"schema"`
 	Keeper   *keeper.Result         `json:"keeper"`
 	Combined *keeper.CombinedResult `json:"combined"`
+}
+
+// eventDoc is one line of mill events: one event of the log. Data is the event's data as
+// stored.
+type eventDoc struct {
+	Schema string          `json:"schema"`
+	Seq    int64           `json:"seq"`
+	At     time.Time       `json:"at"`
+	Kind   string          `json:"kind"`
+	GoalID string          `json:"goal_id"`
+	TaskID string          `json:"task_id"`
+	Data   json.RawMessage `json:"data"`
 }
