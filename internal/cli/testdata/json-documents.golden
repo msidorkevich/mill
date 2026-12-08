@@ -768,3 +768,10 @@ mill/needs@1 .items[].waits_for array,omitempty
 mill/needs@1 .items[].waits_for[] string
 mill/needs@1 .items[].what string
 mill/needs@1 .schema string
+mill/event@1 .at string
+mill/event@1 .data raw
+mill/event@1 .goal_id string
+mill/event@1 .kind string
+mill/event@1 .schema string
+mill/event@1 .seq number
+mill/event@1 .task_id string

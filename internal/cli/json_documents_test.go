@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/doctor"
@@ -59,6 +60,7 @@ func TestEveryJSONCommandPrintsItsSchema(t *testing.T) {
 		{[]string{"stats", "goals", "--json"}, schemaStatsGoals},
 		{[]string{"review", "waves", "--json"}, schemaReviewWaves},
 		{[]string{"needs", "--json"}, schemaNeeds},
+		{[]string{"events", "--json"}, schemaEvent},
 		{[]string{"keep", "--json"}, schemaKeep}, // last: it may change the tasks' state
 	}
 	if len(cases) != len(jsonDocuments()) {
@@ -70,6 +72,10 @@ func TestEveryJSONCommandPrintsItsSchema(t *testing.T) {
 			d = tools(machine) // simulated git and agent CLIs, as TestDoctorJSON does
 		}
 		r := run(t, root, d, c.args...)
+		if c.args[0] == "events" {
+			// One document per line: check the first.
+			r.stdout, _, _ = strings.Cut(r.stdout, "\n")
+		}
 		if got := jdSchema(t, c.args, r); got != c.schema {
 			t.Errorf("%v: schema = %q, want %q", c.args, got, c.schema)
 		}

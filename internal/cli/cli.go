@@ -53,6 +53,8 @@ type Env struct {
 	// TaskRunPoll is how often task run reads the store while a running scheduler works on
 	// its task; 0 = 1s.
 	TaskRunPoll time.Duration
+	// EventsPoll is how often mill events --follow reads the store for new events; 0 = 1s.
+	EventsPoll time.Duration
 	// SchedulerPoll is how often mill run reads the store for new work; 0 =
 	// scheduler.DefaultPollInterval.
 	SchedulerPoll time.Duration
@@ -115,6 +117,14 @@ func (env Env) taskRunPoll() time.Duration {
 	return env.TaskRunPoll
 }
 
+// eventsPoll is env.EventsPoll or its default.
+func (env Env) eventsPoll() time.Duration {
+	if env.EventsPoll <= 0 {
+		return time.Second
+	}
+	return env.EventsPoll
+}
+
 // keepWait waits through env.KeepWait or, when nil, a real timer.
 func (env Env) keepWait(ctx context.Context, d time.Duration) bool {
 	if env.KeepWait != nil {
@@ -156,6 +166,7 @@ func init() {
 		{"run", "run every approved goal and queued task as the repository's scheduler, or one goal (--retry-blocked)", runRun},
 		{"review", "list tasks awaiting review; show, changes, reject, approve (--goal)", runReview},
 		{"needs", "list what waits for you: plans and tasks to approve, sent-back, blocked or failed tasks, merges (--goal, --json)", runNeeds},
+		{"events", "print the event log as mill/event@1 JSON lines (--follow, --since, --goal, --task, --all)", runEvents},
 		{"sync", "detect merged reviews, mark them landed, restack and re-publish children (--json)", runSync},
 		{"keep", "keep branches mergeable: sync, rebase, fix, re-publish, combined check (--watch, --interval, --combined, --json)", runKeep},
 		{"hook", "re-run a publish hook for a published task (run --event)", runHook},
