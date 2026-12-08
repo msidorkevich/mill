@@ -682,10 +682,11 @@ func (k *keeper) withClaim(ctx context.Context, id, status string, fn func() err
 // (claimwork.GoneError): the task is then skipped and nil returned.
 func (k *keeper) skipGone(id string, err error) error {
 	var gone *claimwork.GoneError
-	if !errors.As(err, &gone) || gone.TaskID != id {
+	if !errors.As(err, &gone) {
 		return err
 	}
-	k.skip(id, gone.Status+" during the pass")
+	// Another task (a parent, a child) that landed meanwhile is skipped the same way.
+	k.skip(gone.TaskID, gone.Status+" during the pass")
 	return nil
 }
 
@@ -941,6 +942,10 @@ func parentFailedReason(onto, parent string) string {
 func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br store.Branch, r restacked, by string, fail func(step string, files []string, detail string) error) (bool, error) {
 	newHead := br.HeadSHA
 	wasPublished := t.Status == store.TaskPublished
+	// Another step of the pass may have landed it since it was restacked.
+	if err := k.claims().Gone(ctx, t.ID); err != nil {
+		return false, err
+	}
 	po, actErr := k.gateOptions(ctx, t.ID)
 	if r.agent {
 		// The agent changed code: the gate and the verifier both check it.
@@ -1355,6 +1360,10 @@ func (k *keeper) republish(ctx context.Context, id string) error {
 // republishWith re-publishes task id; skipGate publishes a head the gate did not pass at
 // without running it (publish.Options.SkipGate), for CI to check.
 func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) error {
+	// Never push onto the review branch of a task that landed since it was read.
+	if err := k.claims().Gone(ctx, id); err != nil {
+		return err
+	}
 	if err := k.claims().Activity(ctx, id, "publish"); err != nil {
 		return err
 	}

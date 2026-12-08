@@ -925,7 +925,7 @@ func (s *syncer) restackSteps(ctx context.Context, order []string, st *Stack[*Re
 		if t.Status == store.TaskRunning {
 			err = ts.noteBusyRestack(ctx, t)
 		} else {
-			err = ts.restack(ctx, t)
+			err = ts.skipGone(ts.restack(ctx, t))
 		}
 		p.Finish()
 		if err != nil {
@@ -1140,6 +1140,10 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 // rebase replays the net change of the task's own commits onto ontoSHA, re-gates and
 // re-publishes it.
 func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, landed bool) error {
+	// Another step of the pass may have landed it since it was read.
+	if err := s.w.Gone(ctx, t.ID); err != nil {
+		return err
+	}
 	if err := s.w.Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
@@ -1285,11 +1289,31 @@ func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto
 	}
 
 	if s.step != nil {
-		s.step.Defer(func(ctx, gctx context.Context) (bool, error) { return s.gateAndPublish(ctx, gctx, t, br, onto) })
+		s.step.Defer(func(ctx, gctx context.Context) (bool, error) {
+			ok, err := s.gateAndPublish(ctx, gctx, t, br, onto)
+			var gone *claimwork.GoneError
+			if errors.As(err, &gone) && gone.TaskID == t.ID {
+				// It landed while its gate or publish ran: nothing of it is left to check.
+				return true, s.skipGone(err)
+			}
+			return ok, s.skipGone(err)
+		})
 		return nil
 	}
 	_, err := s.gateAndPublish(ctx, ctx, t, br, onto)
-	return err
+	return s.skipGone(err)
+}
+
+// skipGone returns err, unless it says that a task landed or was dropped during the sync
+// (claimwork.GoneError): that is not a failure, so the task is skipped with one line and nil
+// returned. The task keeps the status it got.
+func (s *syncer) skipGone(err error) error {
+	var gone *claimwork.GoneError
+	if !errors.As(err, &gone) {
+		return err
+	}
+	s.w.Logf("%s: %s during the pass; skipped", gone.TaskID, gone.Status)
+	return nil
 }
 
 // failedParent waits for the parents restacked in the same goal and returns the first whose
@@ -1307,6 +1331,10 @@ func (s *syncer) failedParent(ctx context.Context) (string, error) {
 // neither gated nor published: it is blocked for later syncs to retry.
 func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
 	newHead := br.HeadSHA
+	// Another step of the pass may have landed it since it was restacked.
+	if err := s.w.Gone(ctx, t.ID); err != nil {
+		return false, err
+	}
 	if err := s.w.Activity(ctx, t.ID, "waiting for gate"); err != nil {
 		return false, err
 	}
@@ -1387,6 +1415,10 @@ func (s *syncer) republishIfStale(ctx context.Context, t store.Task, br store.Br
 // republish pushes a published task again. A refusal by the dependency rule leaves it
 // published and reports it as waiting for its parent; any other failure blocks it.
 func (s *syncer) republish(ctx context.Context, t store.Task) error {
+	// Never push onto the review branch of a task that landed since it was read.
+	if err := s.w.Gone(ctx, t.ID); err != nil {
+		return err
+	}
 	if err := s.w.Activity(ctx, t.ID, "push"); err != nil {
 		return err
 	}

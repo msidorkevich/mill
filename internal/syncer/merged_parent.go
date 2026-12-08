@@ -156,6 +156,10 @@ func (s *syncer) restackOntoLandedParent(ctx context.Context, t store.Task, dt s
 		s.w.Logf("%s: not re-published yet: %s; run `mill sync` again", t.ID, reason)
 		return nil
 	}
+	// The task itself may have landed meanwhile: it is not restacked or published then.
+	if err := s.w.Gone(ctx, t.ID); err != nil {
+		return err
+	}
 	br, err := s.Store.GetBranch(ctx, t.ID)
 	if err != nil {
 		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", t.ID, t.Status, err)
