@@ -36,6 +36,7 @@ type Store interface {
 	ClaimedTasks(ctx context.Context) (map[string]store.TaskClaim, error)
 	Attempts(ctx context.Context, taskID string) ([]store.Attempt, error)
 	GetBranch(ctx context.Context, taskID string) (store.Branch, error)
+	LatestEvent(ctx context.Context, kind string) (store.Event, bool, error)
 	// ChangeToken is a cheap token that moves whenever the store changes; each tick reads only
 	// it and does the full read when it moved.
 	ChangeToken(ctx context.Context) (int64, error)
@@ -87,6 +88,7 @@ const (
 	overlayReview
 	overlayDetail
 	overlayMerge
+	overlayGateLog
 )
 
 // defaultPollInterval is Options.PollInterval when it is 0.
@@ -109,8 +111,10 @@ type Model struct {
 	review *reviewView
 	detail *detailView
 	merge  *mergeOrderView
-	focus  int // the focused pane: paneGoals, paneTasks or paneNeeds
-	frames frameStyles
+	// gateLog is the combined check's gate log shown in overlayGateLog.
+	gateLog *gateLogView
+	focus   int // the focused pane: paneGoals, paneTasks or paneNeeds
+	frames  frameStyles
 	// overlay is drawn instead of the dashboard; detailFrom is the overlay esc in the
 	// detail returns to.
 	overlay    int
@@ -256,6 +260,9 @@ func (m *Model) refresh(force bool) tea.Cmd {
 	if m.overlay == overlayMerge && (full || needsDue) {
 		m.merge.refresh(ctx, m.opts.Waves, next.Needs)
 	}
+	if m.overlay == overlayGateLog && m.gateLog != nil {
+		m.gateLog.read()
+	}
 	m.syncGoal()
 	return tea.Batch(cmds...)
 }
@@ -317,8 +324,12 @@ func (m *Model) readStore(ctx context.Context, s *snapshot) error {
 	if err != nil {
 		return err
 	}
+	combined, err := readCombined(ctx, m.opts.Store, claims)
+	if err != nil {
+		return err
+	}
 	s.Goals, s.Tasks, s.Review, s.Running, s.Stages, s.Spend = goals, tasks, review, running, stages, spend
-	s.Claims = claims
+	s.Claims, s.Combined = claims, combined
 	return nil
 }
 
@@ -393,7 +404,7 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 			return m.openWorktree(m.detail.SelectedTask())
 		}
 		return m.detail.Update(msg)
-	case overlayMerge:
+	case overlayMerge, overlayGateLog:
 		if msg.String() == "esc" {
 			m.overlay = overlayNone
 		}
@@ -523,6 +534,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     r                retry the selected task (blocked, failed or sent back)
     o                open worktree
     l                show the log of its latest attempt (task detail)
+    g                on the combined check row: show its newest gate log (esc returns)
     A                approve the plan of the shown goal (draft)
   Needs you
     enter            open the task detail
@@ -556,6 +568,8 @@ func (m *Model) View() string {
 		header, body = activeTab.Render("Task detail")+dim.Render("  esc back"), m.detail.View(m.width, bodyH)
 	case m.overlay == overlayMerge:
 		header, body = activeTab.Render("Merge order")+dim.Render("  esc back"), m.merge.View(m.width, bodyH)
+	case m.overlay == overlayGateLog && m.gateLog != nil:
+		header, body = activeTab.Render("Combined check gate log")+dim.Render("  esc back"), m.gateLog.View(m.width, bodyH)
 	case m.overlay == overlayReview:
 		header, body = activeTab.Render("Review")+dim.Render("  esc back"), m.review.View(m.width, bodyH)
 	default:
