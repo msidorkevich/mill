@@ -546,12 +546,14 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     l                show the log of its latest attempt (task detail)
     g                on the combined check row: show its newest gate log (esc returns)
     A                approve the plan of the shown goal (draft)
+    k                keep the shown goal mergeable; press again to stop
   Needs you
     enter            open the task detail
     a c x r o l      act on the item's task, as in Tasks
     A                approve the plan of an "approve the plan" item
     R                run the goal of a "run the goal" or stuck item in the background
     m                run mill sync (merge items in Needs you)
+    k                keep the goal of a no-watch item mergeable; press again to stop
     H                re-run the publish hook of a "PR not opened" item (mill hook run)
   Task detail and review queue
     a c x r o l      act on the shown task; esc goes back
