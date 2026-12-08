@@ -1585,6 +1585,11 @@ other value fails at load. The default is `"auto"`.
   implementer and verifier prompts of the next attempt, their files are exempt from the owns
   refusal the same way, and the verifier treats changes and tests that address them as in scope.
   They stop counting once an attempt passes verification.
+- A **CI request** (from `ci_fix`, see [Fixing CI failures](#ci-status)) names the commit CI tested,
+  and the verifier is told that commit. It is retired when the task is restacked, rebased or
+  re-published, because the commit it names no longer exists on the task's branch; a later restack
+  may also have resolved the failure. A CI request that remains gives the implementer the failing
+  log lines, not only the job URL.
 
 When `mill review changes` sends a verified task back and it is verified again, mill restacks its
 verified dependents (and any fan-in tasks stacked on it) onto the task's new head, so they build on
@@ -2174,8 +2179,11 @@ ci_fix          = false                  # act on failing checks the status hook
   same states.
 - `url` is optional: a link to the review.
 - `checks` lists the review's checks (such as CI jobs). Each has a `name` (required), a `state`
-  (required), and optional `url` and `summary`. A `summary` longer than 2 KB (2048 bytes) is cut
+  (required), and optional `url`, `summary` and `log`. A `summary` longer than 2 KB (2048 bytes) is cut
   at a character boundary.
+- `log` is optional: the failing log lines of the check, at most 4096 bytes. Only the last 4096
+  bytes are kept, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill it, so a CI
+  fixer is given the lines that failed, not only the job URL.
 
 mill reads the last JSON object that starts a line on stdout. Invalid output is a failed run: a
 hook that exits non-zero, times out, prints no such object, or has a wrong `schema`, a state
@@ -2371,6 +2379,12 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
   runs there. A red run is re-run once before it counts (see Combined check below). When it still
   fails, mill reports the culprit and its partner with the failed commands. Neither task is blocked.
 
+**A task that lands during a pass is skipped.** When a merge on the forge lands a task while a keeper
+pass runs, the pass re-reads the task's status before it restacks, fixes, re-publishes or publishes
+it. A task that is no longer published or verified (it landed) is skipped and the pass goes on: a
+task that landed during the pass is not an error, and the pass does not fail or stop `mill run`'s
+watch because of it.
+
 The summary lists Landed, Rebased, Resolved by rerere, Resolved by agent, Fixed, Republished,
 Published from queue, Waiting (with the reason), Needs approval (approved tasks whose fixer changed
 files, see Reviewing above), Blocked (with the reason; inspect with `mill task show <id>`) and
@@ -2383,6 +2397,11 @@ left out when the hook printed no URL or the same URL as before. In `--json` out
 carries `pr_url` (the new pull request) and `prev_pr_url` (the previous one), both omitted when
 not set. They appear in `mill sync --json` under `republished[]`, and in `mill keep --json` under
 `keeper.republished[]` and `keeper.sync.republished[]`.
+
+**Combined check: logs.** Each combined check writes its gate logs to `.mill/runs/combined/combined-<id>`
+(the name has no leading dot, so `ls` shows it). Its events are `combined-started`, when the check
+begins, `combined-probe` for each probe, and `combined-stopped` when it ends without a verdict.
+A finished check is also recorded as `combined-checked`.
 
 **Combined check: one re-run before bisecting.** A combined gate run that fails is re-run once
 before its failure counts, and before mill bisects a red merge order for the culprit. The re-run
@@ -2488,7 +2507,15 @@ It has three panes, and the output panel that shows the result of actions:
 - **Tasks**: the task tree of the goal selected in Goals (the same tree as
   `mill goal graph`). Each row shows the attempt (`#2`, or `-` before the first attempt), the
   cost and the task's status colour. A running task also shows its current step and how long
-  it has run, as `▸ <step> <duration>`. The footer counts the tasks by status.
+  it has run, as `▸ <step> <duration>`. A claimed task shows its claim activity and the time spent
+  in that activity (since the claim, before any activity is set), whichever process holds the claim:
+  `▸ sync: gate 3m`, or `waiting for load` while a gate waits for the machine load. The combined
+  check (see [Keeping branches mergeable](#keeping-branches-mergeable-mill-keep)) has a row of its
+  own, in the Tasks pane of each goal whose branches it merges. While it runs, the row shows how
+  many branches it merges and the current probe with its elapsed time
+  (`combined check  3 branches  probe 2 4m`), or `starting` with the time since the check began,
+  before the first probe. When it is done, the row shows `green`, `red:` with the culprit and its
+  partner, or `stopped`. Its gate log opens with `g`. The footer counts the tasks by status.
 - **Needs you**: the items across all goals that wait for you, and nothing else. Each
   row reads `<task> #<PR> — <what>` (the goal id for a goal-level item) and in brackets the
   key that does it; the task's title is in its detail view. The pane says `nothing needs you`
@@ -2543,6 +2570,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
+| `g` | open the gate log of the combined check (Tasks, on its row) |
 | `p` | pause: interrupt the latest `mill run --retry-blocked` (`r`) or `mill keep` started from the TUI (not a run started with `R`, which runs in the background) |
 | `m` | run `mill sync` (any pane). A refusal, for example a held lock, is printed by `mill sync` in the output panel, not on the status line |
 
