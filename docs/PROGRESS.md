@@ -2356,7 +2356,8 @@ Needs you items as `mill/needs@1`) and the README for the dashboard and `mill ne
       `mill needs [--goal] [--json]` (`mill/needs@1`), read-only
 - [x] README: `mill tui` (panes, layout, navigation, action keys, refusals, refresh and locks)
       and `mill needs`, replacing the four-tab TUI description
-- [ ] Bare `mill` opens the dashboard (not wired: `mill` with no arguments prints usage)
+- [x] Bare `mill` opens the dashboard (Fixed in `g73`: with no arguments, `mill` opens the
+      dashboard when stdin and stdout are terminals, and prints usage otherwise)
 - [ ] Merge items show key `m`, which the dashboard does not handle (run `mill sync`)
 
 ## Operator dashboard, part 2: one screen (goal `g59` landed 2026-12-05, $7.47)
@@ -2682,6 +2683,8 @@ passed in one attempt.
       `keeper: checked merges 40s ago, next pass in 4m`), whichever process runs the watch, and
       a warning when the goal has published tasks but no watch is running, or the last pass
       failed, with the error and the key to start one.
+- [x] **147. The keeper still restacks tasks that landed during its pass (144 was incomplete).** (Fixed in `g73`: the keeper re-reads each child's status before it restacks, gates or republishes the child, and a task that landed during the pass is a skip, not an error.) In g72 one keeper pass landed a parent and its children, but still restacked them and republished two children onto already-merged PRs (#670, #671). Then it failed with "is landed", so `mill run` stopped watching. Each child's status is now checked again before any of those steps, and a child that landed during the pass is skipped with a log line.
+- [x] **148. The forge hook tests time out under load (g70 and g72 sync gates).** (Fixed in `g73`: the cause was macOS's first-exec check, not the hook runner. `writeHook` in `internal/hook/forge_test.go` now writes each hook script as a plain file and runs it as `sh <path>`, so the fresh file is never exec'd.) On macOS the first exec of a newly written file waits for a syspolicyd assessment of about 100–150ms. These assessments run one at a time across the whole machine. Each subtest wrote a fresh script and exec'd it, so under load a one-line echo hook could wait out the 10s hook_timeout and be killed with no output. The hook runner and the default hook_timeout are unchanged. Two tests cover it: one reproduces the first-exec stall with concurrent fresh scripts and checks that the `sh` path finishes in time, and one checks that a hook which exits is reported with its exit code and output even while another process holds its pipes.
 - [x] **120. The operator cannot merge PRs in the wrong order (operator request).** Stacked PRs
       are published early, so the operator can merge a child before its parent (on Bitbucket
       into a parent branch that already landed). It must work on GitHub and Bitbucket without
