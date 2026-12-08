@@ -12,29 +12,39 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// executor carries out the actions of reconcile.Run for a sync. It keeps one pipelined Stack
+// PassExecutor carries out the actions of a sync's reconcile pass (Options.Executor). Drain
+// waits for the background work of the pass and hands back its results; Again reports, once
+// Drain returned, whether the sync should run another pass (for tasks restacked onto a parent
+// head that moved meanwhile).
+type PassExecutor interface {
+	reconcile.Executor
+	Drain() error
+	Again() bool
+}
+
+// Executor carries out the actions of reconcile.Run for a sync. It keeps one pipelined Stack
 // per goal: each task is restacked in order while the gate and publish of the tasks restacked
-// before it run in the background. drain hands the steps' results and progress back in stack
+// before it run in the background. Drain hands the steps' results and progress back in stack
 // order.
-type executor struct {
+type Executor struct {
 	s      *syncer
 	stacks map[string]*Stack[*Result]
 	goals  []string // the goals with a stack, in the order they got one
 }
 
-func newExecutor(s *syncer) *executor {
-	return &executor{s: s, stacks: map[string]*Stack[*Result]{}}
+func newExecutor(s *syncer) *Executor {
+	return &Executor{s: s, stacks: map[string]*Stack[*Result]{}}
 }
 
-func (e *executor) emit(p *Step[*Result]) {
+func (e *Executor) emit(p *Step[*Result]) {
 	e.s.res.add(p.Res)
 	if e.s.Out != nil && p.Out.Len() > 0 {
 		e.s.Out.Write(p.Out.Bytes())
 	}
 }
 
-// drain waits for every step of every goal and hands back their results.
-func (e *executor) drain() error {
+// Drain waits for every step of every goal and hands back their results.
+func (e *Executor) Drain() error {
 	var errs []error
 	for _, g := range e.goals {
 		errs = append(errs, e.stacks[g].Drain(true, e.emit))
@@ -42,9 +52,12 @@ func (e *executor) drain() error {
 	return errors.Join(errs...)
 }
 
+// Again is false: one pass of the sync's executor is enough.
+func (e *Executor) Again() bool { return false }
+
 // step runs fn for task id as a step of its goal's stack, with a syncer that records into the
 // step's result and writes to the step's buffer.
-func (e *executor) step(ctx context.Context, id string, fn func(ts *syncer, t store.Task, br store.Branch) error) error {
+func (e *Executor) step(ctx context.Context, id string, fn func(ts *syncer, t store.Task, br store.Branch) error) error {
 	goal, _ := store.SplitTaskID(id)
 	st, ok := e.stacks[goal]
 	if !ok {
@@ -79,7 +92,7 @@ func (e *executor) step(ctx context.Context, id string, fn func(ts *syncer, t st
 }
 
 // Land records the task landed, with the merge detection of the sync.
-func (e *executor) Land(ctx context.Context, a reconcile.Action) error {
+func (e *Executor) Land(ctx context.Context, a reconcile.Action) error {
 	s := e.s
 	method, commit, err := s.detectMerge(ctx, a.TaskID)
 	if err != nil || method == "" {
@@ -99,7 +112,7 @@ func (e *executor) Land(ctx context.Context, a reconcile.Action) error {
 }
 
 // Restack rebases the task onto a.OntoSHA, re-gates and re-publishes it.
-func (e *executor) Restack(ctx context.Context, a reconcile.Action) error {
+func (e *Executor) Restack(ctx context.Context, a reconcile.Action) error {
 	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
 		if a.Onto == ts.Cfg.BaseBranch && !a.Landed && !claimwork.RestackBlocked(t) {
 			// A branch that only conflicts with the moved base branch is the keeper's to
@@ -113,14 +126,14 @@ func (e *executor) Restack(ctx context.Context, a reconcile.Action) error {
 
 // Gate settles a restack-blocked task that already holds its target: it gets back its status,
 // is re-gated and re-published.
-func (e *executor) Gate(ctx context.Context, a reconcile.Action) error {
+func (e *Executor) Gate(ctx context.Context, a reconcile.Action) error {
 	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
 		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.settle(ctx, t, br, a.Onto) })
 	})
 }
 
 // Republish pushes the published task again once its parents in the stack are done.
-func (e *executor) Republish(ctx context.Context, a reconcile.Action) error {
+func (e *Executor) Republish(ctx context.Context, a reconcile.Action) error {
 	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
 		if _, err := ts.step.WaitParents(ctx); err != nil {
 			return err
@@ -177,20 +190,20 @@ func (s *syncer) publishedStale(ctx context.Context, t store.Task, br store.Bran
 }
 
 // Block blocks the task with the action's reason.
-func (e *executor) Block(ctx context.Context, a reconcile.Action) error {
+func (e *Executor) Block(ctx context.Context, a reconcile.Action) error {
 	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, _ store.Branch) error {
 		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.w.Block(ctx, t.ID, a.Reason) })
 	})
 }
 
 // WaitParent leaves the task for a later sync.
-func (e *executor) WaitParent(context.Context, reconcile.Action) error { return nil }
+func (e *Executor) WaitParent(context.Context, reconcile.Action) error { return nil }
 
 // Skip leaves the task alone, but for the cases Decide leaves to the sync: a running task on
 // the branch of its landed parent is listed as busy, a published task whose parent review state
 // could not be told is re-published (publish checks the parent again), and a fan-in task is
 // restacked from all its dependencies (unless LeaveFanIn leaves it to the caller).
-func (e *executor) Skip(ctx context.Context, a reconcile.Action) error {
+func (e *Executor) Skip(ctx context.Context, a reconcile.Action) error {
 	s := e.s
 	t, err := s.Store.GetTask(ctx, a.TaskID)
 	if err != nil {

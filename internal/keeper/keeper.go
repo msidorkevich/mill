@@ -28,10 +28,10 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
-	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
@@ -214,6 +214,29 @@ func (k *keeper) recordLanded(ctx context.Context, id, method string) (syncer.La
 	return l, nil
 }
 
+// landSkipped lands the skipped tasks that merged on the remote: the pass skipped them
+// because they merged since its snapshot. It does not fetch: the re-check that skipped them did.
+func (k *keeper) landSkipped(ctx context.Context) error {
+	seen := map[string]bool{}
+	for _, sk := range k.res.Skipped {
+		if seen[sk.TaskID] {
+			continue
+		}
+		seen[sk.TaskID] = true
+		landed, method, err := syncer.LandIfMerged(ctx, syncer.Options{Store: k.Store, Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, Out: k.Out,
+			Stderr: k.Stderr, Now: k.Now, Claimer: k.Claimer}, sk.TaskID)
+		if err != nil {
+			return fmt.Errorf("check whether the skipped task %s merged: %w", sk.TaskID, err)
+		}
+		if landed {
+			if _, err := k.recordLanded(ctx, sk.TaskID, method); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // watchMerges lands every published task in the pass's scope whose review merged since the
 // sync (mergewatch.Check), so that the hook retries that follow skip it: a failing retry never
 // stands in for merge detection.
@@ -325,7 +348,9 @@ func (k *keeper) clearStaleIndexLock(ctx context.Context, id, wt string) error {
 	return err
 }
 
-// Pass runs one reconcile pass. Problems with one task block that task and are reported in
+// Pass runs one reconcile pass (through syncer.Sync, with the keeper's executor), then the
+// fixer for red gates the sync reported, the approval queue, merge watching, hook retries, the
+// CI status query and the CI fixer. Problems with one task block that task and are reported in
 // the result; an error means the pass itself could not continue.
 func Pass(ctx context.Context, o Options) (Result, error) {
 	res := Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
@@ -345,23 +370,41 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	} else {
 		recheck.last = time.Now()
 	}
+	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res, recheck: recheck}
+	// One reconcile pass decides what to land, restack, gate, re-publish and block; the
+	// keeper's executor restacks with the resolver and the fixer, the sync's does the rest.
+	var kx *executor
 	sr, err := syncer.Sync(ctx, syncer.Options{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, Host: o.Host, Out: o.Out, Stderr: o.Stderr, Now: o.Now, SkipCIStatus: true,
 		ReportRedGate: true, LeaveFanIn: true, Claimer: o.Claimer, MaxParallelGates: o.MaxParallelGates, GateSlotPoll: o.GateSlotPoll,
-		Pipeline: o.Pipeline, ResolveOrigin: store.OriginKeepResolve})
+		Pipeline: o.Pipeline, ResolveOrigin: store.OriginKeepResolve, Fetch: o.Fetch, MergeRecheckInterval: o.MergeRecheckInterval,
+		Executor: func(sx *syncer.Executor, d reconcile.Deps) syncer.PassExecutor {
+			kx = newExecutor(k, sx, d)
+			return kx
+		}})
+	if kx != nil {
+		kx.close()
+	}
 	res.Sync = sr
 	if err != nil {
 		return res, err
 	}
-	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res, recheck: recheck}
+	// The sync logged the tasks its pass skipped.
+	for _, sk := range sr.Skipped {
+		res.Skipped = append(res.Skipped, Skipped{TaskID: sk.TaskID, Reason: sk.Reason})
+	}
+	// A task skipped because it merged since the snapshot is landed now: the re-check fetched.
+	if err := k.landSkipped(ctx); err != nil {
+		return res, err
+	}
 
-	// KP7 for the branches sync restacked: their gate is red, so the fixer runs.
+	// KP7 for the branches the sync re-gated: their gate is red, so the fixer runs.
 	for _, gr := range sr.GateRed {
 		t, err := k.Store.GetTask(ctx, gr.TaskID)
 		if err != nil {
 			return res, err
 		}
-		// The sync detected merges before its restacks and gates: a task merged meanwhile is
-		// landed, not fixed and re-published.
+		// The gate ran after the pass's re-check: a task merged meanwhile is landed, not fixed
+		// and re-published.
 		if landed, err := k.landedMeanwhile(ctx, t.ID, "running the fixer"); err != nil {
 			return res, err
 		} else if landed {
@@ -371,22 +414,6 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 			_, err := k.fix(ctx, t, gr.Gate, t.Status == store.TaskPublished)
 			return err
 		}); err != nil {
-			return res, err
-		}
-	}
-
-	var goals []store.Goal
-	if o.Goal != "" {
-		g, err := o.Store.GetGoal(ctx, o.Goal)
-		if err != nil {
-			return res, fmt.Errorf("goal %s: %w", o.Goal, err)
-		}
-		goals = []store.Goal{g}
-	} else if goals, err = o.Store.ListGoals(ctx); err != nil {
-		return res, err
-	}
-	for _, g := range goals {
-		if err := k.goal(ctx, g); err != nil {
 			return res, err
 		}
 	}
@@ -413,67 +440,6 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	return res, nil
-}
-
-// goal walks a goal's tasks parents first.
-func (k *keeper) goal(ctx context.Context, g store.Goal) error {
-	tasks, err := k.Store.GoalTasks(ctx, g.ID)
-	if err != nil {
-		return err
-	}
-	if len(tasks) == 0 {
-		return nil
-	}
-	known := map[string]bool{}
-	for _, t := range tasks {
-		known[t.ID] = true
-	}
-	var pl plan.Plan
-	if err := json.Unmarshal(g.Plan, &pl); err != nil {
-		return fmt.Errorf("goal %s has an unreadable plan: %w", g.ID, err)
-	}
-	locals, err := pl.Order()
-	if err != nil {
-		return fmt.Errorf("goal %s plan: %w", g.ID, err)
-	}
-	// Each task is restacked in order; its gate and publish run in the background while the
-	// next one is restacked. Results and progress are handed back in stack order. The
-	// pipeline's progress lines for a task (resolver, verifier, fixer) go with the task's.
-	var rt *stepRouter
-	if k.Pipeline.Out != nil {
-		rt = &stepRouter{out: k.Pipeline.Out, steps: map[string]io.Writer{}}
-		k.Pipeline.Out = rt
-		defer func() { k.Pipeline.Out = rt.out }()
-	}
-	emit := func(p *syncer.Step[*Result]) {
-		k.res.add(p.Res)
-		if k.Out != nil && p.Out.Len() > 0 {
-			k.Out.Write(p.Out.Bytes())
-		}
-	}
-	// A child restacked onto its parent's head while the parent's gate went red and the fixer
-	// moved it is stale: another round restacks it onto the fixed head. Each round needs a
-	// fix, so the rounds are bounded by the tasks.
-	for round := 0; ; round++ {
-		st := syncer.NewStack[*Result]()
-		if rt != nil {
-			rt.reset()
-		}
-		err := k.goalSteps(ctx, g, locals, known, st, rt, emit)
-		if err = errors.Join(err, st.Drain(true, emit)); err != nil {
-			return err
-		}
-		stale := st.Stale()
-		if len(stale) == 0 {
-			return nil
-		}
-		if round >= len(locals) {
-			for _, id := range stale {
-				k.skip(id, "its parent's head kept moving during this pass; the next pass restacks it")
-			}
-			return nil
-		}
-	}
 }
 
 // stepRouter sends the pipeline's progress lines of a task restacked in a pipelined goal to the
@@ -508,168 +474,6 @@ func (r *stepRouter) Write(b []byte) (int, error) {
 		w = r.out
 	}
 	return w.Write(b)
-}
-
-// goalSteps restacks the goal's tasks in plan order, one step of st each.
-func (k *keeper) goalSteps(ctx context.Context, g store.Goal, locals []string, known map[string]bool, st *syncer.Stack[*Result], rt *stepRouter, emit func(*syncer.Step[*Result])) error {
-	for _, l := range locals {
-		if err := st.Drain(false, emit); err != nil {
-			return err
-		}
-		id := store.TaskID(g.ID, l)
-		if !known[id] {
-			continue
-		}
-		// Reload: an earlier step may have changed it.
-		t, err := k.Store.GetTask(ctx, id)
-		if err != nil {
-			return err
-		}
-		// A task blocked by a restack is retried: the resolver may get it through.
-		if t.Status != store.TaskVerified && t.Status != store.TaskPublished && !claimwork.RestackBlocked(t) {
-			continue
-		}
-		deps, err := k.Store.TaskDeps(ctx, id)
-		if err != nil {
-			return err
-		}
-		if claimwork.RestackBlocked(t) && len(deps) <= 1 && k.syncBlocked(id) {
-			// The sync of this pass already tried it with the resolver: once per pass.
-			continue
-		}
-		br, err := k.Store.GetBranch(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
-		}
-		if br.Name == "" {
-			continue
-		}
-		p := st.Add(id, deps, &Result{})
-		tk := &keeper{Options: k.Options, upstream: k.upstream, res: p.Res, step: p, recheck: k.recheck}
-		tk.Out = &p.Out
-		if rt != nil {
-			rt.add(id, &p.Out)
-		}
-		err = tk.skipGone(id, tk.task(ctx, t, br))
-		p.Finish()
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// syncBlocked reports whether the sync of this pass blocked task id.
-func (k *keeper) syncBlocked(id string) bool {
-	for _, b := range k.res.Sync.Blocked {
-		if b.TaskID == id {
-			return true
-		}
-	}
-	return false
-}
-
-// task works out the base tip of one task and rebases it when it would conflict with it. A
-// task blocked by a restack is restacked again whether or not it conflicts.
-func (k *keeper) task(ctx context.Context, t store.Task, br store.Branch) error {
-	deps, err := k.Store.TaskDeps(ctx, t.ID)
-	if err != nil {
-		return err
-	}
-	if len(deps) > 1 {
-		return k.restackFanIn(ctx, t, br)
-	}
-	onto, landed, stacked := k.upstream, false, false
-	var tip string
-	if len(deps) == 1 {
-		dep := deps[0]
-		dt, err := k.Store.GetTask(ctx, dep)
-		if err != nil {
-			return err
-		}
-		db, err := k.Store.GetBranch(ctx, dep)
-		if err != nil {
-			return fmt.Errorf("dependency %s of %s has no branch: %w", dep, t.ID, err)
-		}
-		switch {
-		case dt.Status == store.TaskLanded:
-			if t.Status == store.TaskPublished || t.RestackBlockedFrom == store.TaskPublished {
-				_, parentRef, ok, err := syncer.MergedIntoLandedParent(ctx, k.Store, k.Paths.Root, k.Cfg.Remote, t, br)
-				if err != nil {
-					return fmt.Errorf("check where the review of %s was merged: %w", t.ID, err)
-				}
-				if ok {
-					// Its review sits on a branch that already landed: rebasing and pushing it
-					// would publish changes the review already carried. Wait for a human.
-					return k.withClaim(ctx, t.ID, t.Status, func() error {
-						return k.claims().Block(ctx, t.ID, syncer.MergedIntoLandedParentReason(t.ID, parentRef, k.Cfg.BaseBranch))
-					})
-				}
-			}
-			landed = br.Base == db.Name
-		case store.Done(dt.Status) && db.HeadSHA != "":
-			onto, tip, stacked = db.Name, db.HeadSHA, true
-		default:
-			k.skip(t.ID, fmt.Sprintf("dependency %s is %s; waiting for it", dep, dt.Status))
-			return nil
-		}
-	}
-	if tip == "" {
-		if tip, err = gitx.RevParse(ctx, k.Paths.Root, "refs/remotes/"+k.upstream); err != nil {
-			return fmt.Errorf("remote %s has no branch %s: %w", k.Cfg.Remote, k.Cfg.BaseBranch, err)
-		}
-	}
-	if br.HeadSHA == "" {
-		k.skip(t.ID, "no recorded head commit")
-		return nil
-	}
-
-	// KP4/KP5: a branch that still merges cleanly is left alone.
-	root := k.Paths.Root
-	in, err := gitx.IsAncestor(ctx, root, tip, br.HeadSHA)
-	if err != nil {
-		return fmt.Errorf("compare %s with %s: %w", t.ID, onto, err)
-	}
-	blocked := claimwork.RestackBlocked(t)
-	if in && !blocked {
-		return nil
-	}
-	var files []string
-	if !in {
-		if files, err = gitx.MergeConflicts(ctx, root, tip, br.HeadSHA); err != nil {
-			return fmt.Errorf("conflict check of %s against %s: %w", t.ID, onto, err)
-		}
-	}
-	if len(files) == 0 {
-		if !stacked && !blocked {
-			return nil
-		}
-		if landed, err := k.landedMeanwhile(ctx, t.ID, "rebasing it"); err != nil || landed {
-			return err
-		}
-		// A branch stacked on a parent whose head moved (restacked or fixed earlier in this
-		// pass) is restacked even without a conflict: published from a branch that lacks the
-		// parent's head, it would be stacked on a stale parent.
-		return k.withClaim(ctx, t.ID, t.Status, func() error {
-			if blocked {
-				k.claims().Logf("%s: blocked by a restack; restacking onto %s (%s) again", t.ID, onto, claimwork.Short(tip))
-			} else {
-				k.claims().Logf("%s: does not hold the head of %s (%s); rebasing", t.ID, onto, claimwork.Short(tip))
-			}
-			return k.rebase(ctx, t, br, onto, tip, landed)
-		})
-	}
-	// The resolver and the re-publish must not run for a task merged since the sync.
-	if landed, err := k.landedMeanwhile(ctx, t.ID, "rebasing it"); err != nil || landed {
-		return err
-	}
-	return k.withClaim(ctx, t.ID, t.Status, func() error {
-		k.claims().Logf("%s: conflicts with %s (%s) in %s; rebasing", t.ID, onto, claimwork.Short(tip), strings.Join(files, ", "))
-		return k.rebase(ctx, t, br, onto, tip, landed)
-	})
 }
 
 // withClaim is claimwork.Worker.WithClaim for task id, except that a task that landed or was
@@ -1318,7 +1122,8 @@ func (k *keeper) settleApproval(ctx context.Context, id, before, after string) e
 
 // staleParent reports whether the restacked task t (now at head) sits on a parent head that
 // moved since its restack (a parent fixed after its gate went red, or itself stale). Such a
-// task is neither gated nor published: its step is marked stale and the goal restacks it again.
+// task is neither gated nor published: its step is marked stale and another reconcile pass
+// restacks it (executor.Again).
 func (k *keeper) staleParent(ctx context.Context, t store.Task, head string) (bool, error) {
 	if k.step == nil {
 		return false, nil
