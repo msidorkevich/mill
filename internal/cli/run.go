@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +45,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	retry := fs.Bool("retry-blocked", false, "put blocked and failed tasks back to pending first")
 	waitLimit := fs.Bool("wait-on-limit", false, "when a usage limit is reached, wait for it to reset and continue")
 	hostFlag := hostFlagVar(fs)
-	noWatch := fs.Bool("no-watch", false, "exit after the summary instead of watching a published goal until it lands")
+	noWatch := fs.Bool("no-watch", false, "exit after the summary instead of watching the published goals until they land")
 	var id string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, args = args[0], args[1:]
@@ -88,8 +90,9 @@ func runRun(ctx context.Context, env Env, args []string) int {
 
 	watch := env.RunWatch && cfg.WatchAfterRun && !*noWatch
 	if watch {
-		// Merges on the forge are landed from the start of the run, while tasks still run.
-		stop := startMergeTimer(ctx, env, s, cfg, paths, id)
+		// Merges on the forge are landed from the start of the run, while tasks still run, for
+		// every goal: the watch after the run keeps every goal of the repository.
+		stop := startMergeTimer(ctx, env, s, cfg, paths, "")
 		defer stop()
 	}
 	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit}
@@ -101,7 +104,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		}
 		if watching {
 			fmt.Fprintf(env.Stdout, "Goal %s is published; watching it until it lands.\n", id)
-			return watchUntilLanded(ctx, rs, id, cfg.WatchInterval.Duration)
+			return watchGoals(ctx, rs, id, cfg.WatchInterval.Duration)
 		}
 	}
 
@@ -119,13 +122,15 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	}
 	if len(res.Goals) == 0 && len(res.Tasks) == 0 && authErr == nil {
 		fmt.Fprintln(env.Stdout, "Nothing to run: no approved goal or queued task is ready.")
+		if watch && ctx.Err() == nil {
+			return watchGoals(ctx, rs, id, cfg.WatchInterval.Duration)
+		}
 		return ExitOK
 	}
 
 	// The run may have been interrupted: the summary must still be read.
 	bg := context.WithoutCancel(ctx)
 	code = ExitOK
-	watchGoal := ""
 	for _, g := range res.Goals {
 		v, err := loadGoalView(bg, s, g.GoalID)
 		if err != nil {
@@ -140,7 +145,6 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		}
 		if g.Status == store.GoalDone && pq {
 			fmt.Fprintf(env.Stdout, "Done: all tasks are published or queued to publish (review branches review/%s/*).\n", g.GoalID)
-			watchGoal = g.GoalID
 			continue
 		}
 		if g.Status == store.GoalDone {
@@ -177,8 +181,12 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stdout, "%v\n", authErr)
 		return ExitNotVerified
 	}
-	if code == ExitOK && len(res.Goals) == 1 && watchGoal != "" && watch && ctx.Err() == nil {
-		return watchUntilLanded(ctx, rs, watchGoal, cfg.WatchInterval.Duration)
+	if watch && ctx.Err() == nil {
+		// The run's own exit code stands: a goal it left blocked is still reported after the
+		// watch, unless the watch itself failed or blocked.
+		if wc := watchGoals(ctx, rs, id, cfg.WatchInterval.Duration); wc != ExitOK {
+			return wc
+		}
 	}
 	return code
 }
@@ -253,7 +261,8 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 }
 
 // watchPublishedGoal reports whether goal is done, published or queued to publish, and not
-// landed yet: the state in which `mill run <goal>` watches it instead of running it. An
+// landed yet: the state in which `mill run <goal>` goes straight to watching (watchGoals)
+// instead of running it. An
 // unknown goal is not an error here; the scheduler reports it.
 func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool, error) {
 	g, err := s.GetGoal(ctx, goal)
@@ -270,101 +279,274 @@ func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool,
 	return publishedOrQueued(ctx, s, goal)
 }
 
-// watchUntilLanded runs keeper passes for goal every interval, as `mill keep <goal> --watch`
-// does, until the goal lands or ctx is cancelled. Tasks added to the goal meanwhile are run
-// with rs once their dependencies are met. The caller keeps holding the run lock.
-func watchUntilLanded(ctx context.Context, rs runScheduler, goal string, interval time.Duration) int {
+// watchGoals is the watch of `mill run` after its work: every interval it runs a keeper pass
+// over every unlanded goal of the repository with a published or queued task
+// (runWatchedGoals), as `mill keep --watch` does, until no such goal is left or ctx is cancelled.
+// The goals are listed again each pass, so goals published meanwhile are watched too. A goal
+// whose pass fails is reported and watching goes on. Ready pending tasks are run with rs:
+// goal's only when goal is set (the run's goal argument), otherwise those of every approved
+// goal. The caller keeps holding the run lock. It returns ExitNotVerified when a goal blocked
+// while its tasks ran or the login expired, ExitError when the watch failed and ExitOK
+// otherwise.
+func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time.Duration) int {
 	env, s := rs.env, rs.s
-	fmt.Fprintln(env.Stdout)
-	fmt.Fprintf(env.Stdout, "Watching %s until it lands (every %s); Ctrl-C to stop.\n", goal, interval)
-	w := startKeepWatch(ctx, env, s, "run", rs.paths.Root, goal, "mill run "+goal)
-	if w == nil {
-		return ExitError
+	again := "mill run"
+	if goal != "" {
+		again += " " + goal
 	}
-	stoppedLine := func() {
-		fmt.Fprintf(env.Stdout, "Stopped watching %s; it has not landed yet. Run `mill run %s` or `mill keep %s --watch` to watch it again.\n", goal, goal, goal)
+	code := ExitOK
+	records := map[string]*keepWatch{} // the record of each watched goal's watch
+	var shown []string                 // the goals the last Watching line listed
+	// endRecord ends goal g's record for reason: after the pass last[g] when there is one.
+	endRecord := func(g string, last map[string]watchGoalPass, reason string) bool {
+		w := records[g]
+		delete(records, g)
+		if p, ok := last[g]; ok {
+			return w.finish(ctx, p.actions, p.err, reason, ExitOK) == ExitOK
+		}
+		return w.stop(ctx, reason)
 	}
-	// stopped ends a watch interrupted during a pass, which ended with actions and passErr.
-	stopped := func(actions []string, passErr error) int {
-		stoppedLine()
-		return w.finish(ctx, actions, passErr, watchInterrupted, ExitOK)
-	}
-	// interrupted ends a watch interrupted between passes.
-	interrupted := func() int {
-		stoppedLine()
-		if !w.stop(ctx, watchInterrupted) {
-			return ExitError
-		}
-		return ExitOK
-	}
-	o := keepOpts{goal: goal}
-	for {
-		if !w.passStarted(ctx) {
-			return ExitError
-		}
-		// Each pass looks git up afresh: remotes and identities may change between passes.
-		code, _, actions, passErr := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
-		if ctx.Err() != nil {
-			return stopped(actions, passErr)
-		}
-		if code != ExitOK {
-			fmt.Fprintf(env.Stderr, "mill run: watching %s stopped: a keeper pass failed; fix the cause, then run `mill keep %s --watch`\n", goal, goal)
-			return w.finish(ctx, actions, passErr, watchPassFailed, code)
-		}
-		ready, err := readyPendingTasks(ctx, s, goal)
-		if err != nil {
-			if ctx.Err() != nil {
-				return stopped(actions, nil)
+	// stopAll ends every record for reason and returns c, or ExitError when a record failed.
+	stopAll := func(last map[string]watchGoalPass, reason string, c int) int {
+		for _, g := range slices.Sorted(maps.Keys(records)) {
+			if !endRecord(g, last, reason) {
+				c = ExitError
 			}
-			fmt.Fprintf(env.Stderr, "mill run: watching %s: list its tasks: %v; run `mill run %s` to run and watch it again\n", goal, err, goal)
-			return w.finish(ctx, actions, err, watchPassFailed, ExitError)
 		}
-		if ready {
-			// The next pass follows the run of the new tasks, at a time not known yet.
-			if !w.passEnded(ctx, env.now(), actions, nil, time.Time{}) {
+		return c
+	}
+	interrupted := func(last map[string]watchGoalPass) int {
+		if ids := slices.Sorted(maps.Keys(records)); len(ids) > 0 {
+			fmt.Fprintf(env.Stdout, "Stopped watching %s; %s not landed yet. Run `mill run` or `mill keep --watch` to watch %s again.\n",
+				strings.Join(ids, ", "), pick(len(ids), "it has", "they have"), pick(len(ids), "it", "them"))
+		}
+		return stopAll(last, watchInterrupted, code)
+	}
+	// failed ends a watch that cannot go on because err (not yet printed) happened in step.
+	failed := func(last map[string]watchGoalPass, step string, err error) int {
+		if ctx.Err() != nil {
+			return interrupted(last)
+		}
+		fmt.Fprintf(env.Stderr, "mill run: watching: %s: %v; fix the cause, then run `mill run` or `mill keep --watch` to watch again\n", step, err)
+		return stopAll(last, watchPassFailed, ExitError)
+	}
+	// refresh lists the watched goals and ends the records of the goals that left the watch
+	// after the pass last, printing those that landed. A watched goal whose tasks have all
+	// landed, but which is not marked landed yet (its last task landed after the pass's sync, by
+	// the merge timer), stays watched: landing is true then, and the next pass marks it landed.
+	// ok is false when a record failed.
+	refresh := func(last map[string]watchGoalPass) (ids []string, landing, ok bool, err error) {
+		goals, err := runWatchedGoals(ctx, s)
+		if err != nil {
+			return nil, false, true, err
+		}
+		for _, g := range goals {
+			ids = append(ids, g.ID)
+		}
+		for _, g := range slices.Sorted(maps.Keys(records)) {
+			if slices.Contains(ids, g) {
+				continue
+			}
+			gl, err := s.GetGoal(ctx, g)
+			if err != nil {
+				return nil, false, true, fmt.Errorf("read goal %s: %w", g, err)
+			}
+			reason := watchNotWatched
+			if gl.Status == store.GoalLanded {
+				fmt.Fprintf(env.Stdout, "Landed: %s\n", g)
+				reason = watchLanded
+			} else if l, err := allLanded(ctx, s, g); err != nil {
+				return nil, false, true, err
+			} else if l {
+				ids, landing = append(ids, g), true
+				continue
+			}
+			if !endRecord(g, last, reason) {
+				return nil, false, false, nil
+			}
+		}
+		return ids, landing, true, nil
+	}
+	done := func() int {
+		fmt.Fprintln(env.Stdout, "Nothing left to watch: no goal of this repository is published and unlanded.")
+		return code
+	}
+	rushed := false // the last pass ran at once for a goal not marked landed yet
+	for {
+		ids, _, ok, err := refresh(nil)
+		if !ok {
+			return ExitError
+		}
+		if err != nil {
+			return failed(nil, "list the watched goals", err)
+		}
+		if len(ids) == 0 {
+			return done()
+		}
+		if !slices.Equal(ids, shown) {
+			fmt.Fprintln(env.Stdout)
+			fmt.Fprintf(env.Stdout, "Watching %s until %s (every %s); Ctrl-C to stop.\n",
+				strings.Join(ids, ", "), pick(len(ids), "it lands", "they land"), interval)
+			shown = ids
+		}
+		for _, g := range ids {
+			if records[g] == nil {
+				w := startKeepWatch(ctx, env, s, "run", rs.paths.Root, g, again)
+				if w == nil {
+					return stopAll(nil, watchPassFailed, ExitError)
+				}
+				records[g] = w
+			}
+			if !records[g].passStarted(ctx) {
 				return ExitError
 			}
-			fmt.Fprintf(env.Stdout, "Goal %s has new tasks; running them.\n", goal)
-			if code, again := runAddedTasks(ctx, rs, goal); !again {
+		}
+		// Each pass looks git up afresh: remotes and identities may change between passes. A
+		// failed pass is printed by keepWatchPass; the next one may succeed.
+		passes, _, passErr := keepWatchPass(gitx.WithCache(ctx, gitx.NewCache()), env, ids, "run")
+		last := map[string]watchGoalPass{}
+		for _, g := range ids {
+			last[g] = watchGoalPass{goal: g, err: passErr}
+		}
+		for _, p := range passes {
+			last[p.goal] = p
+		}
+		if ctx.Err() != nil {
+			return interrupted(last)
+		}
+		ready, err := readyGoals(ctx, s, goal)
+		if err != nil {
+			return failed(last, "list the ready tasks", err)
+		}
+		left, landing, ok, err := refresh(last)
+		if !ok {
+			return ExitError
+		}
+		if err != nil {
+			return failed(last, "list the watched goals", err)
+		}
+		// The pass after a run of ready tasks follows it, at a time not known yet.
+		end, next := env.now(), time.Time{}
+		rush := landing && !rushed
+		if len(ready) == 0 && !rush {
+			next = end.Add(interval)
+		}
+		for _, g := range slices.Sorted(maps.Keys(records)) {
+			if !records[g].passEnded(ctx, end, last[g].actions, last[g].err, next) {
+				return ExitError
+			}
+		}
+		if len(ready) > 0 {
+			fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
+				strings.Join(ready, ", "), pick(len(ready), "has", "have"))
+			c, goOn := runAddedTasks(ctx, rs, goal)
+			if c != ExitOK {
+				code = c
+			}
+			if !goOn {
 				reason := watchPassFailed
 				if ctx.Err() != nil {
 					reason = watchInterrupted
 				}
-				if !w.stop(ctx, reason) {
-					return ExitError
-				}
-				return code
+				return stopAll(nil, reason, code)
 			}
 			if ctx.Err() != nil {
-				return interrupted()
+				return interrupted(nil)
 			}
-			fmt.Fprintf(env.Stdout, "Watching %s until it lands (every %s); Ctrl-C to stop.\n", goal, interval)
+			shown = nil // the run printed its own lines: say again what is watched
 			continue
 		}
-		g, err := s.GetGoal(ctx, goal)
-		if err != nil {
-			if ctx.Err() != nil {
-				return stopped(actions, nil)
-			}
-			fmt.Fprintf(env.Stderr, "mill run: watching %s: read the goal: %v; run `mill keep %s --watch` to keep watching it\n", goal, err, goal)
-			return w.finish(ctx, actions, err, watchPassFailed, ExitError)
+		if len(left) == 0 {
+			return done()
 		}
-		if g.Status == store.GoalLanded {
-			fmt.Fprintf(env.Stdout, "Landed: %s\n", goal)
-			return w.finish(ctx, actions, nil, watchLanded, ExitOK)
-		}
-		end := env.now()
-		if !w.passEnded(ctx, end, actions, nil, end.Add(interval)) {
-			return ExitError
+		if rushed = rush; rush {
+			continue
 		}
 		if !env.keepWait(ctx, interval) || ctx.Err() != nil {
-			return interrupted()
+			return interrupted(nil)
 		}
 	}
 }
 
-// runAddedTasks runs the tasks added to goal while it was watched. It reports whether
-// watching goes on; when not, code is the exit code of the run.
+// runWatchedGoals lists the goals watchedGoals lists that have a published task or one queued
+// to publish (approved and verified). A goal with only verified tasks that wait for review
+// (publish = "manual") lands only once someone publishes it, so `mill run` does not wait for it.
+func runWatchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
+	goals, err := watchedGoals(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.Goal
+	for _, g := range goals {
+		tasks, err := s.GoalTasks(ctx, g.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
+		}
+		if slices.ContainsFunc(tasks, func(t store.Task) bool {
+			return t.Status == store.TaskPublished || (t.Status == store.TaskVerified && t.Approved)
+		}) {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+// allLanded reports whether every task of goal has landed or was dropped, and one has landed:
+// the goal lands at the next sync.
+func allLanded(ctx context.Context, s *store.Store, goal string) (bool, error) {
+	tasks, err := s.GoalTasks(ctx, goal)
+	if err != nil {
+		return false, fmt.Errorf("list the tasks of goal %s: %w", goal, err)
+	}
+	landed := false
+	for _, t := range tasks {
+		if !store.Finished(t.Status) {
+			return false, nil
+		}
+		landed = landed || t.Status == store.TaskLanded
+	}
+	return landed, nil
+}
+
+// pick returns one when n is 1 and many otherwise.
+func pick(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// readyGoals lists the goals with a pending task the scheduler would start (readyPendingTasks):
+// goal itself when it is set, otherwise every goal the scheduler runs.
+func readyGoals(ctx context.Context, s *store.Store, goal string) ([]string, error) {
+	ids := []string{goal}
+	if goal == "" {
+		sch, err := s.ScheduleCandidates(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids = nil
+		for _, g := range sch.Goals {
+			ids = append(ids, g.ID)
+		}
+	}
+	var out []string
+	for _, id := range ids {
+		ready, err := readyPendingTasks(ctx, s, id)
+		if err != nil {
+			return nil, err
+		}
+		if ready {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// runAddedTasks runs the ready pending tasks found while watching: goal's, or with goal "" those
+// of every approved goal. A goal that ends blocked is reported with what to do next and code is
+// ExitNotVerified; watching goes on. again is false when the run failed or the login expired;
+// code is then the exit code of the run.
 func runAddedTasks(ctx context.Context, rs runScheduler, goal string) (code int, again bool) {
 	env := rs.env
 	res, err := rs.run(ctx, goal)
@@ -374,18 +556,23 @@ func runAddedTasks(ctx context.Context, rs runScheduler, goal string) (code int,
 		return ExitNotVerified, false
 	}
 	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill run: running the new tasks of %s failed: %v; fix the cause, then run `mill run %s`\n", goal, err, goal)
+		what, retry := "the approved goals", "mill run"
+		if goal != "" {
+			what, retry = goal, "mill run "+goal
+		}
+		fmt.Fprintf(env.Stderr, "mill run: running the new tasks of %s failed: %v; fix the cause, then run `%s`\n", what, err, retry)
 		return ExitError, false
 	}
+	code = ExitOK
 	for _, g := range res.Goals {
-		if g.GoalID != goal || g.Status == store.GoalDone || ctx.Err() != nil {
+		if g.Status == store.GoalDone || ctx.Err() != nil {
 			continue
 		}
 		fmt.Fprintf(env.Stdout, "Blocked: %s\n", g.Reason)
-		fmt.Fprintf(env.Stdout, "Next: inspect with `mill task show <id>`, fix the cause, then run `mill run %s --retry-blocked`.\n", goal)
-		return ExitNotVerified, false
+		fmt.Fprintf(env.Stdout, "Next: inspect with `mill task show <id>`, fix the cause, then run `mill run %s --retry-blocked`.\n", g.GoalID)
+		code = ExitNotVerified
 	}
-	return ExitOK, true
+	return code, true
 }
 
 // readyPendingTasks reports whether goal has a pending task whose dependencies are all done:
