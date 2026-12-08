@@ -36,10 +36,13 @@ func requestRetryWhileHeld(ctx context.Context, env Env, s *store.Store, paths p
 			return true, ExitError
 		}
 	}
+	retried := runOpsGoals(ctx, env, s, "run", goal, retryWork(goal))
 	if _, err := s.RequestRetry(ctx, goal); err != nil {
 		fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
 		return true, ExitError
 	}
+	// The retry is recorded here, once; the scheduler applying the request records nothing.
+	recordRunOps(ctx, env, s, "run", store.OpRetry, retried)
 	fmt.Fprintln(env.Stdout, retryRequestedLine(pid, goal))
 	return true, ExitOK
 }

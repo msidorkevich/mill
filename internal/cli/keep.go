@@ -64,8 +64,63 @@ func runKeep(ctx context.Context, env Env, args []string) int {
 		}
 		return code
 	}
-	if goal == "" && !o.combined && !o.asJSON {
-		return keepWatchAll(ctx, env, *interval)
+	all := goal == "" && !o.combined && !o.asJSON
+	ops, err := startWatchOps(ctx, env, goal, all)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
+		return ExitError
+	}
+	if ops != nil {
+		defer ops.s.Close()
+	}
+	code := keepWatchLoop(ctx, env, o, *interval, all)
+	if ops != nil {
+		recordKilled(ctx, env, ops.s, "keep", ops.goals)
+	}
+	return code
+}
+
+// watchOps is the store and the goals a `mill keep --watch` records its operator actions on.
+type watchOps struct {
+	s     *store.Store
+	goals []string
+}
+
+// startWatchOps records the start of `mill keep --watch` of goal ("" for every goal; all when
+// the watch of every goal runs) for each goal with unfinished work, and returns them with the
+// store to record a kill in; the caller closes it. It is nil when nothing is recorded: mill
+// itself runs the watch (origin auto), or all and another process already watches the
+// repository, so this one does not start.
+func startWatchOps(ctx context.Context, env Env, goal string, all bool) (*watchOps, error) {
+	if opsOrigin(env) == store.OpOriginAuto {
+		return nil, nil
+	}
+	paths, _, s, err := openProject(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	if all {
+		ws, err := s.KeeperWatches(ctx)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		if _, ok := watchedBy(ws, paths.Root); ok {
+			s.Close()
+			return nil, nil
+		}
+	}
+	ops := &watchOps{s: s, goals: runOpsGoals(ctx, env, s, "keep", goal, unfinishedWork)}
+	recordRunOps(ctx, env, s, "keep", store.OpWatchStart, ops.goals)
+	return ops, nil
+}
+
+// keepWatchLoop runs `mill keep --watch` with o every interval: the watch of every goal when
+// all is set, otherwise the watch of o.goal (or of the combined check, or with JSON output).
+func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Duration, all bool) int {
+	goal := o.goal
+	if all {
+		return keepWatchAll(ctx, env, interval)
 	}
 	w, code := startKeepWatchOf(ctx, env, goal)
 	if w == nil {
@@ -99,10 +154,10 @@ func runKeep(ctx context.Context, env Env, args []string) int {
 			}
 		}
 		end := env.now()
-		if !w.passEnded(ctx, end, actions, nil, end.Add(*interval)) {
+		if !w.passEnded(ctx, end, actions, nil, end.Add(interval)) {
 			return ExitError
 		}
-		if !env.keepWait(ctx, *interval) || ctx.Err() != nil {
+		if !env.keepWait(ctx, interval) || ctx.Err() != nil {
 			if !w.stop(ctx, watchInterrupted) {
 				return ExitError
 			}
