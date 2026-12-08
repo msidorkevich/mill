@@ -106,17 +106,17 @@ func combinedSetup(t *testing.T, checkCmd string, locals []string, content map[s
 // assertNoThrowaway checks no combined-check worktree is left on disk or in git's list.
 func (e *combinedEnv) assertNoThrowaway(t *testing.T) {
 	t.Helper()
+	dir := e.o.Cfg.Worktrees(e.root, "")
 	list := git(t, e.root, "worktree", "list", "--porcelain")
-	if strings.Contains(list, ".combined-") {
+	if strings.Contains(list, filepath.Join(dir, "combined-")) || strings.Contains(list, filepath.Join(dir, ".")) {
 		t.Fatalf("throwaway worktree still listed:\n%s", list)
 	}
-	dir := e.o.Cfg.Worktrees(e.root, "")
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 	for _, en := range entries {
-		if strings.HasPrefix(en.Name(), ".combined-") {
+		if strings.HasPrefix(en.Name(), "combined-") || strings.HasPrefix(en.Name(), ".") {
 			t.Fatalf("throwaway worktree %s left in %s", en.Name(), dir)
 		}
 	}

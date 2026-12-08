@@ -80,7 +80,7 @@ type combined struct {
 	wt     *integrate.Worktree // the throwaway worktree
 	dir    string
 	base   string // the remote base branch tip
-	logDir string
+	logDir string // absolute
 	host   host.Host
 	env    []string
 	res    *CombinedResult
@@ -183,6 +183,30 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 			return cached, nil
 		}
 	}
+	var logDir string
+	var startedAt time.Time
+	started := false // combined-started is recorded
+	// A check that started and then stops or fails says so, so that no reader sees it running.
+	// Registered first, it runs last: it also sees a failure to remove the worktree or to
+	// record combined-checked.
+	defer func() {
+		if !started {
+			return
+		}
+		reason := ""
+		switch {
+		case len(res.Stopped) > 0:
+			reason = "stopped: " + strings.Join(res.Stopped, " ") + " merged during the check"
+		case err != nil:
+			reason = "failed: " + err.Error()
+		default:
+			return
+		}
+		if _, aerr := o.Store.AppendEvent(context.WithoutCancel(ctx), "combined-stopped", "", "", map[string]any{
+			"log_dir": logDir, "reason": reason}); aerr != nil {
+			err = errors.Join(err, fmt.Errorf("record the combined check's stop: %w", aerr))
+		}
+	}()
 	defer func() {
 		if err != nil || len(res.Stopped) > 0 {
 			return
@@ -194,7 +218,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		if _, aerr := o.Store.AppendEvent(ctx, "combined-checked", "", "", map[string]any{
 			"fingerprint": fp, "base": base, "branches": res.Branches, "result": result,
 			"verdict": res.Verdict, "culprit": res.Culprit, "partner": res.Partner, "with": res.With, "failed": res.Failed,
-			"probes": res.Probes}); aerr != nil {
+			"probes": res.Probes, "log_dir": logDir, "started_at": startedAt}); aerr != nil {
 			err = fmt.Errorf("record the combined check result: %w", aerr)
 		}
 	}()
@@ -208,7 +232,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 	}
 	wtRoot := o.Cfg.Worktrees(o.Paths.Root, home)
-	wt, err := integrate.Add(ctx, o.Paths.Root, wtRoot, ".combined-", base, nil)
+	wt, err := integrate.Add(ctx, o.Paths.Root, wtRoot, "combined-", base, nil)
 	if err != nil {
 		return res, fmt.Errorf("combined check: %w", err)
 	}
@@ -223,12 +247,28 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	if h == nil {
 		h = host.NewExec()
 	}
+	if logDir, err = filepath.Abs(filepath.Join(o.Paths.Runs, "combined", filepath.Base(dir))); err != nil {
+		return res, fmt.Errorf("combined check: resolve the log directory: %w", err)
+	}
 	c := &combined{
 		Options: o, wt: wt, dir: dir, base: base, host: h, res: &res, ready: ready, lastFetch: combinedNow(o),
-		logDir: filepath.Join(o.Paths.Runs, "combined", filepath.Base(dir)),
+		logDir: logDir,
 		env:    host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 	}
 	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, claimwork.Short(base))
+	startedAt = combinedNow(o)
+	goals := []string{}
+	for _, r := range ready {
+		if !slices.Contains(goals, r.task.GoalID) {
+			goals = append(goals, r.task.GoalID)
+		}
+	}
+	if _, err := o.Store.AppendEvent(ctx, "combined-started", "", "", map[string]any{
+		"tasks": res.Branches, "goals": goals, "branch_count": len(ready), "base": base,
+		"log_dir": logDir, "started_at": startedAt}); err != nil {
+		return res, fmt.Errorf("record the combined check's start: %w", err)
+	}
+	started = true
 
 	deps, err := readyDeps(ctx, o, ready)
 	if err != nil {
@@ -557,6 +597,10 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		return probeResult{}, fmt.Errorf("combined check: %w", err)
 	}
 	c.n++
+	if _, err := c.Store.AppendEvent(ctx, "combined-probe", "", "", map[string]any{
+		"probe": c.n, "branch_count": len(branches), "started_at": combinedNow(c.Options), "log_dir": c.logDir}); err != nil {
+		return probeResult{}, fmt.Errorf("record the start of combined check probe %d: %w", c.n, err)
+	}
 	ids := make([]string, 0, len(branches))
 	merges := make([]integrate.Branch, 0, len(branches))
 	cmds := []string{c.Cfg.CheckCmd}
