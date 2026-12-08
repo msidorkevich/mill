@@ -167,6 +167,11 @@ mill/event@1 merge-check-failed .findings raw
 mill/event@1 merge-check-failed .head string
 mill/event@1 merge-check-failed .siblings array
 mill/event@1 merge-check-failed .siblings[] string
+mill/event@1 kind=operator-action scope=goal status=false
+mill/event@1 operator-action .action string
+mill/event@1 operator-action .detail string,omitempty
+mill/event@1 operator-action .origin string
+mill/event@1 operator-action .task string,omitempty
 mill/event@1 kind=owns-gate-required scope=task status=false
 mill/event@1 owns-gate-required .attempt number
 mill/event@1 owns-gate-required .files array

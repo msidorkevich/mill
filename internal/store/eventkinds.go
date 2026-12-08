@@ -54,6 +54,7 @@ var eventKinds = []EventKind{
 	{"init", "none", false, InitData{}},
 	{"leftover_killed", "task", false, LeftoverKilledData{}},
 	{"merge-check-failed", "task", false, MergeCheckFailedData{}},
+	{"operator-action", "goal", false, OperatorActionData{}},
 	{"owns-gate-required", "task", false, OwnsGateRequiredData{}},
 	{"owns-outside", "task", false, OwnsOutsideData{}},
 	{"skipped-tests", "task", false, SkippedTestsData{}},
@@ -289,6 +290,14 @@ type MergeCheckFailedData struct {
 	Cmd      string          `json:"cmd"`
 	Siblings []string        `json:"siblings"`
 	Findings json.RawMessage `json:"findings"`
+}
+
+// OperatorActionData is an action an operator took on a goal (see the Op constants in ops.go).
+type OperatorActionData struct {
+	Action string `json:"action"`
+	Origin string `json:"origin"`
+	Task   string `json:"task,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 type OwnsGateRequiredData struct {
