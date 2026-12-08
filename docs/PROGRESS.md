@@ -2673,7 +2673,7 @@ passed in one attempt.
       dashboard never reads (g19 showed claims only in `mill watch` and `task list`). Show a
       claimed task's activity in the Tasks pane (`sync: restack`, `sync: gate 3m`, `waiting
       for load`) and list claimed tasks in the Agents view, whichever process holds the claim.
-- [ ] **146. The dashboard does not show the keeper's watch itself (operator request).** With
+- [x] **146. The dashboard does not show the keeper's watch itself (operator request).** (Fixed in `g72`: the Tasks pane shows a goal-level keeper line (pass running, last actions with age and next pass, or no watch running) whichever process runs the watch, with a ⚠ warning for a goal with published tasks and no watch or a failed last pass; a no-watch Needs item replaces stale merge checks for that goal, and `k` works in the Tasks pane and on it.) With
       145 and 143 the Tasks tree shows the keeper's work on a task and the combined check, but
       not the watch between them: checking the forge for merges, polling CI, or sleeping until
       the next pass. So the operator cannot tell a live watch from one that stopped; when
