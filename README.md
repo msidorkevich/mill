@@ -455,6 +455,7 @@ mill review approve g1/a        # publish: one squashed commit force-pushed (wit
 mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
 mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
 mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked, failed or stuck tasks, merges to make on the forge, stale merge checks or no-watch goals, notes PRs); read-only (--all: every repository in the shared store; --json: mill/needs@1)
+mill events [--follow] [--since <seq>] [--goal g1] [--task g1/a] [--all]   # the event log as mill/event@1 JSON lines, one per event; resume with --since <last seq>; read-only (--all: every repository in the shared store)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
@@ -2354,6 +2355,7 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/review@1` | `mill review show <task> --json` |
 | `mill/review-waves@1` | `mill review waves --json` |
 | `mill/needs@1` | `mill needs --json` |
+| `mill/event@1` | each line of [`mill events`](#event-stream-mill-events) |
 | `mill/doctor@1` | `mill doctor --json` |
 | `mill/stats-models@1` | `mill stats models --json` |
 | `mill/stats-goals@1` | `mill stats goals --json` |
@@ -2813,6 +2815,64 @@ for merge items (`ci` is
 carries `pr_url` and `pr_number`. With nothing to do, `items` is an empty array and the
 text output says `Nothing needs you.`. `mill needs` only reads the store (and the remote's URL from
 git): it takes no run lock and claims no task.
+
+### Event stream: `mill events`
+
+```
+mill events [--follow] [--since <seq>] [--goal g1] [--task g1/a] [--all] [--json]
+```
+
+`mill events` prints the event log of the current repository, one JSON object per line, oldest
+first. Each line is a `mill/event@1` document:
+
+| field | meaning |
+|---|---|
+| `schema` | always `mill/event@1` |
+| `seq` | the event's sequence number: it grows with every event in the store and is the ordering and resume key |
+| `at` | when the event was written, an RFC 3339 timestamp |
+| `kind` | what happened, such as `task-status` or `goal-created` |
+| `goal_id` | the goal the event belongs to, or `""` |
+| `task_id` | the task the event belongs to, or `""` |
+| `data` | the event's data object, as stored; `{}` for a kind written without data |
+
+`seq` is the ordering key and the resume key. A tool that reads the stream keeps the `seq` of the
+last line it handled and asks for what came after it with `--since <last seq>`, which prints the
+events with a larger `seq`. Nothing is lost between two reads, and a repeated read repeats no
+event.
+
+The status kinds carry the new status in `data.status`: `goal-created`, `goal-status`,
+`goal-deleted`, `task-created`, `task-added`, `task-status`, `task-dropped` and `task-recovered`.
+Replaying these lines in `seq` order rebuilds every goal's and every task's status. The kinds, their
+`scope` (goal, task or none), their status flag and their data fields are declared in
+`internal/store/eventkinds.go` and pinned by `internal/store/testdata/event-kinds.golden`, which is
+regenerated only for an intentional change.
+
+Flags:
+
+- `--since <seq>` prints only the events with `seq` greater than the value (default 0, all events).
+  A negative value is a usage error.
+- `--goal <g>` prints the goal's events and those of its tasks. `--task <id>` prints one task's
+  events.
+- `--follow` keeps printing events as they are appended, until interrupted. It polls the store about
+  once a second.
+- `--all` prints the events of every repository in the shared store. Without it, only the events of
+  the current repository are printed: those of its goals and their tasks. Events with no goal or
+  task (for example `init` or the combined check) appear only with `--all`.
+- `--json` is accepted for symmetry with the other commands; the output is always JSON lines.
+
+The command is read-only. It takes no run lock and claims no task, so it is safe while `mill run`
+and `mill keep` run.
+
+To follow the events from a point, pass the last `seq` you handled:
+
+```sh
+mill events --since 0                  # every event of this repository so far
+mill events --since 412                # only the events after seq 412, then exit
+mill events --follow --since 412       # the same, then keep printing new events as they come
+```
+
+A tool that stops and restarts resumes the same way: it reads its last handled `seq` from its own
+state and runs `mill events --since <seq>` again.
 
 ### Hosts
 

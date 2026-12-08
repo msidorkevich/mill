@@ -2908,3 +2908,27 @@ live watch, backs off after a failed watch, and `auto_watch = false` turns it of
 `mill keep --watch` exits when a live watch already covers the repository (150). With g72–g75 the
 operator no longer has to start or restart the watch, which was the last manual step found in
 the M7 runs; the next goal is the M7 exit trial.
+
+## M8. Integration surface: in progress
+
+- [x] CL3: the event stream. `mill events [--follow] [--since <seq>] [--goal] [--task] [--all]
+  [--json]` prints the event log as `mill/event@1` JSON lines, one per event, ordered by `seq`.
+  The README documents it under Use (the event stream section).
+
+Design decisions:
+
+- **Status kinds carry `data.status` and goal ids.** Every kind whose status changes a goal or a
+  task (`goal-created`, `goal-status`, `goal-deleted`, `task-created`, `task-added`, `task-status`,
+  `task-dropped`, `task-recovered`) puts the new status in `data.status`, and every event carries
+  `goal_id` and `task_id`. A tool replays the lines in `seq` order to rebuild each goal's and
+  task's status, and needs no SQL.
+- **One registry, pinned by a golden.** The kinds, their scope, status flag and data fields are
+  declared once in `internal/store/eventkinds.go`. Every writer must use a declared kind.
+  `internal/store/testdata/event-kinds.golden` pins the declaration, so a change to a kind's fields
+  is an explicit, reviewed change.
+- **Repository scoping.** `mill events` lists the current repository's events by default. `--all`
+  adds every repository in the shared store, and the events with no goal or task only appear
+  with `--all`.
+- **Follow by polling.** `--follow` re-reads the store after each `seq` it printed, about once a
+  second. It takes no lock and claims nothing, so it runs beside `mill run` and `mill keep`, and a
+  reader resumes from its last `seq` with `--since`.
