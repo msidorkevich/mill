@@ -477,8 +477,13 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	for _, g := range goals {
-		if err := s.landGoal(ctx, g); err != nil {
+		landed, err := LandGoalIfFinished(ctx, o.Store, g.ID)
+		if err != nil {
 			return res, err
+		}
+		if landed {
+			res.GoalsLanded = append(res.GoalsLanded, g.ID)
+			s.w.Logf("goal %s: landed", g.ID)
 		}
 	}
 	if o.DrainQueue {
@@ -1191,37 +1196,6 @@ func (s *syncer) deletedReviewBranch(ctx context.Context, t store.Task, pubErr e
 		return s.w.Block(ctx, t.ID, MergedIntoLandedParentReason(t.ID, parentRef, s.Cfg.BaseBranch))
 	}
 	return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", pubErr))
-}
-
-// landGoal marks a goal landed when every one of its tasks has landed or been dropped, and at
-// least one has landed.
-func (s *syncer) landGoal(ctx context.Context, g store.Goal) error {
-	if g.Status == store.GoalLanded || g.Status == store.GoalDraft {
-		return nil
-	}
-	tasks, err := s.Store.GoalTasks(ctx, g.ID)
-	if err != nil {
-		return err
-	}
-	if len(tasks) == 0 {
-		return nil
-	}
-	landed := false
-	for _, t := range tasks {
-		if !store.Finished(t.Status) {
-			return nil
-		}
-		landed = landed || t.Status == store.TaskLanded
-	}
-	if !landed {
-		return nil
-	}
-	if err := s.Store.SetGoalStatus(ctx, g.ID, store.GoalLanded, ""); err != nil {
-		return fmt.Errorf("every task of goal %s landed or was dropped but recording it failed: %w", g.ID, err)
-	}
-	s.res.GoalsLanded = append(s.res.GoalsLanded, g.ID)
-	s.w.Logf("goal %s: landed", g.ID)
-	return nil
 }
 
 // newSyncer is a syncer for o that records into res; step is the task's pipelined step, nil

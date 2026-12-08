@@ -1,7 +1,7 @@
 // Package mergewatch notices reviews merged on the forge between syncs: a pass (Check) fetches
-// the remote once and lands every published task whose review reached the base branch, and
-// Loop runs that pass on a timer. It also keeps the open notes PRs of the repository up to date
-// (RefreshNotes).
+// the remote once, lands every published task whose review reached the base branch and any goal
+// those landings finished, and Loop runs that pass on a timer. It also keeps the open notes PRs
+// of the repository up to date (RefreshNotes).
 //
 // A pass only lands: it does no restacks, gates, CI polls or hook retries; `mill sync` does.
 package mergewatch
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -50,6 +51,8 @@ type Landed struct {
 type Result struct {
 	Landed []Landed      `json:"landed"`
 	Busy   []syncer.Busy `json:"busy"` // claimed elsewhere; left for the next check
+	// GoalsLanded lists the goals whose last unfinished task this check landed.
+	GoalsLanded []string `json:"goals_landed"`
 }
 
 func (o Options) now() time.Time {
@@ -60,10 +63,10 @@ func (o Options) now() time.Time {
 }
 
 // Check fetches the remote once and lands every published task in scope whose review reached
-// the base branch, each under its claim. A busy task is listed in Result.Busy and left
-// unchanged. When every task was checked, the time of the check is recorded.
+// the base branch, each under its claim, then each goal those landings finished. A busy task is
+// listed in Result.Busy and left unchanged. When every task was checked, the time of the check is recorded.
 func Check(ctx context.Context, o Options) (Result, error) {
-	res := Result{Landed: []Landed{}, Busy: []syncer.Busy{}}
+	res := Result{Landed: []Landed{}, Busy: []syncer.Busy{}, GoalsLanded: []string{}}
 	if o.Claimer.Owner == "" {
 		o.Claimer = store.NewClaimer("mergewatch")
 	}
@@ -83,6 +86,7 @@ func Check(ctx context.Context, o Options) (Result, error) {
 		res.Busy = append(res.Busy, syncer.Busy{TaskID: id, Doing: doing})
 	}}
 	var errs []error
+	var goals []string // of the landed tasks, each once
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -97,6 +101,25 @@ func Check(ctx context.Context, o Options) (Result, error) {
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+		}
+	}
+	for _, l := range res.Landed {
+		t, err := o.Store.GetTask(ctx, l.TaskID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: find its goal: %w", l.TaskID, err))
+			continue
+		}
+		if t.GoalID != "" && !slices.Contains(goals, t.GoalID) {
+			goals = append(goals, t.GoalID)
+		}
+	}
+	for _, goal := range goals {
+		landed, err := syncer.LandGoalIfFinished(ctx, o.Store, goal)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("goal %s: %w", goal, err))
+		}
+		if landed {
+			res.GoalsLanded = append(res.GoalsLanded, goal)
 		}
 	}
 	if len(errs) > 0 {
@@ -161,7 +184,7 @@ func RefreshNotes(ctx context.Context, o Options) error {
 
 // Loop runs Check, then RefreshNotes, at once and again each time wait returns true. wait gets
 // interval and blocks until the next check is due; it returns false to stop the loop. Loop
-// prints one line per landed task, and one line per failed Check or RefreshNotes, which does
+// prints one line per landed task and per landed goal, and one line per failed Check or RefreshNotes, which does
 // not stop it. It returns when ctx ends or wait returns false.
 func Loop(ctx context.Context, o Options, interval time.Duration, wait func(ctx context.Context, d time.Duration) bool) {
 	out := o.Out
@@ -178,6 +201,9 @@ func Loop(ctx context.Context, o Options, interval time.Duration, wait func(ctx 
 		res, err := Check(ctx, o)
 		for _, l := range res.Landed {
 			fmt.Fprintf(out, "%s: merged on the forge; landed\n", l.TaskID)
+		}
+		for _, g := range res.GoalsLanded {
+			fmt.Fprintf(out, "%s: every task landed; goal landed\n", g)
 		}
 		if ctx.Err() != nil {
 			return
