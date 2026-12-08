@@ -82,6 +82,12 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	out := &lockedWriter{w: env.Stdout}
 	env.Stdout = out
 
+	if *retry {
+		// A running scheduler that covers the goal takes the retry up itself.
+		if handled, code := requestRetryWhileHeld(ctx, env, s, paths, id); handled {
+			return code
+		}
+	}
 	release, code := acquireScheduler(ctx, env, id, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if release == nil {
 		return code
@@ -418,6 +424,12 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 		if err != nil {
 			return failed(last, "list the ready tasks", err)
 		}
+		// A retry request (`mill run --retry-blocked` while this run holds the lock) is
+		// applied by the run of ready tasks below: the scheduler consumes it as it starts.
+		retries, err := requestedRetryGoals(ctx, s, goal)
+		if err != nil {
+			return failed(last, "read the retry requests", err)
+		}
 		left, landing, ok, err := refresh(last)
 		if !ok {
 			return ExitError
@@ -428,7 +440,7 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 		// The pass after a run of ready tasks follows it, at a time not known yet.
 		end, next := env.now(), time.Time{}
 		rush := landing && !rushed
-		if len(ready) == 0 && !rush {
+		if len(ready) == 0 && len(retries) == 0 && !rush {
 			next = end.Add(interval)
 		}
 		for _, g := range slices.Sorted(maps.Keys(records)) {
@@ -436,9 +448,14 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 				return ExitError
 			}
 		}
-		if len(ready) > 0 {
-			fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
-				strings.Join(ready, ", "), pick(len(ready), "has", "have"))
+		if len(ready) > 0 || len(retries) > 0 {
+			if len(ready) > 0 {
+				fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
+					strings.Join(ready, ", "), pick(len(ready), "has", "have"))
+			}
+			if len(retries) > 0 {
+				fmt.Fprintf(env.Stdout, "Retry requested for %s; putting the blocked and failed tasks back to pending and running them.\n", retryRequestTargets(retries))
+			}
 			c, goOn := runAddedTasks(ctx, rs, goal)
 			if c != ExitOK {
 				code = c

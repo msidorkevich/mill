@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -270,4 +271,27 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 	}
 	cmd, _ = m.acts.key(sel.task, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 	return cmd, true
+}
+
+// retryRequestPrefix starts the line `mill run <goal> --retry-blocked` prints when a running
+// scheduler takes the retry up instead.
+const retryRequestPrefix = "retry requested: "
+
+// retryRequestNotice puts the request line of a retry (r) that a running scheduler took up on
+// the status line as a notice: the command succeeded, but the retry happens in that scheduler.
+func (m *Model) retryRequestNotice(msg procDoneMsg) {
+	if msg.code != 0 || msg.err != nil {
+		return
+	}
+	for _, e := range m.cmds.entries {
+		if e.id != msg.id || e.out == nil || len(e.args) < 2 || e.args[0] != "run" || e.args[len(e.args)-1] != "--retry-blocked" {
+			continue
+		}
+		for _, l := range strings.Split(e.out.String(), "\n") {
+			if strings.HasPrefix(l, retryRequestPrefix) {
+				m.status, m.notice = "", l
+				return
+			}
+		}
+	}
 }

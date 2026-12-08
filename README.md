@@ -444,6 +444,7 @@ mill goal graph g1              # the task graph as a tree, each task under the 
 mill run                        # one scheduler: run every approved goal and queued single task
 mill run g1                     # same scheduler, only goal g1's tasks, in dependency order
 mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tasks go back to pending
+                                # (a running scheduler of g1 takes the retry up instead)
 mill run g1 --wait-on-limit     # on a usage limit, wait for the reset (wall clock, polled every 30s) and continue instead of stopping
 mill run g1 --no-watch          # exit after the summary; by default every mill run watches all unlanded goals with published or approved verified tasks until they land (watch_after_run)
 mill watch [g1|g1/a]            # running attempts: task, attempt, role, elapsed, tokens, cost, latest action; tasks a command holds a claim on; redraws every 2s (--once, --interval 5s)
@@ -1442,6 +1443,19 @@ but not removed or reordered, see `mill task edit` above), then `mill run g1 --r
 Verified tasks are not run again. A task blocked for a loop (its attempts repeated or alternated,
 see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block
 survives `--retry-blocked`.
+
+**Retry while a scheduler runs.** When another `mill run` holds the repository's run lock (running
+tasks, or only watching published goals until they land) and its scope covers the goal (it was
+started for that goal, or for every goal), `mill run g1 --retry-blocked` does not fail: it records
+a retry request and exits 0 with `retry requested: the running scheduler (pid N) puts the blocked
+and failed tasks of g1 back to pending and runs them; follow it with mill watch`. Without a goal,
+`mill run --retry-blocked` asks a scheduler of every goal to retry every goal it runs. The running
+scheduler takes each request up once, on its next poll while tasks run or its next watch pass,
+with the same retry as above (parents first, re-preparation, the base check), and starts the tasks
+it put back to pending; a request whose goal has no blocked or failed task left is dropped with a
+log line. A scheduler started for another goal or a single task does not retry the goal: the
+command refuses and says to run it after that scheduler ends. With no scheduler running,
+`--retry-blocked` runs in the command itself as before.
 
 **Retry order.** `--retry-blocked` retries parents first. A child that it puts back to pending while
 a dependency of its own is not finished stays pending, and is re-prepared only once that dependency
@@ -2653,7 +2667,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
 | `x` | reject the task, with a reason (`mill review reject`) |
-| `r` | retry the task: blocked, failed or sent back (`mill run`) |
+| `r` | retry the task: blocked, failed or sent back (`mill run`); while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |

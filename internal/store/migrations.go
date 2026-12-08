@@ -273,6 +273,18 @@ CREATE TABLE keeper_watches (
 );
 CREATE INDEX keeper_watches_repo_goal ON keeper_watches(repo_root, goal_id);
 `},
+	// 23: retry requests: `mill run --retry-blocked` asking the repository's running scheduler
+	// to put the blocked and failed tasks of a goal (goal_id '' = every goal it runs) back to
+	// pending. The scheduler deletes each request as it applies it.
+	{Additive: true, SQL: `
+CREATE TABLE retry_requests (
+	id           INTEGER PRIMARY KEY,
+	repo_root    TEXT NOT NULL DEFAULT '',
+	goal_id      TEXT NOT NULL DEFAULT '',   -- '' = every goal the scheduler runs
+	requested_at TEXT NOT NULL
+);
+CREATE INDEX retry_requests_repo ON retry_requests(repo_root);
+`},
 }
 
 // LatestVersion is the schema version this build writes.

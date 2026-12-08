@@ -451,76 +451,14 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			return RunResult{}, fmt.Errorf("task %s: %w; list tasks with `mill status`", o.Task, err)
 		}
 	}
-	if o.RetryBlocked {
-		var goals []string
-		switch {
-		case o.Goal != "":
-			goals = []string{o.Goal}
-		case o.Task == "":
-			sch, err := s.Store.ScheduleCandidates(bg)
-			if err != nil {
-				return RunResult{}, err
-			}
-			for _, g := range sch.Goals {
-				goals = append(goals, g.ID)
-			}
+	if o.RetryBlocked && (o.Goal != "" || o.Task == "") {
+		goals, err := s.retryGoalIDs(bg, o.Goal)
+		if err != nil {
+			return RunResult{}, err
 		}
 		for _, g := range goals {
-			// A task a restack blocked loses that mark when it is put back to pending; keep it
-			// for reprepare, which gives such a task its former status back.
-			tasks, err := s.Store.GoalTasks(bg, g)
-			if err != nil {
+			if _, err := s.retryGoal(bg, st, g); err != nil {
 				return RunResult{}, err
-			}
-			restackFrom := map[string]string{}
-			for _, t := range tasks {
-				if t.Status == store.TaskBlocked && t.RestackBlockedFrom != "" {
-					restackFrom[t.ID] = t.RestackBlockedFrom
-				}
-			}
-			ids, err := s.Store.ResetGoalTasks(bg, g, []string{store.TaskBlocked, store.TaskFailed}, "", ReasonRetry)
-			if err != nil {
-				return RunResult{}, err
-			}
-			// Parents before children: a child whose dependency went back to pending too (or is
-			// otherwise not finished) is re-prepared only once that dependency is verified again,
-			// right before it starts (see poll).
-			order, deps, err := s.depOrder(bg, tasks)
-			if err != nil {
-				return RunResult{}, err
-			}
-			reset := map[string]bool{}
-			for _, id := range ids {
-				reset[id] = true
-			}
-			for _, id := range order {
-				if !reset[id] {
-					continue
-				}
-				s.logf("%s: back to pending (%s)", id, ReasonRetry)
-				if o.BaseCheck != nil {
-					onBase, err := s.blockedOnBase(bg, id)
-					if err != nil {
-						return RunResult{}, err
-					}
-					if onBase {
-						st.baseCheck[id] = true
-					}
-				}
-				ready, err := s.depsDone(bg, deps[id])
-				if err != nil {
-					return RunResult{}, err
-				}
-				if !ready {
-					st.deferred[id] = restackFrom[id]
-					continue
-				}
-				if err := s.reprepare(bg, st, id, restackFrom[id]); err != nil {
-					return RunResult{}, err
-				}
-			}
-			if len(ids) > 0 {
-				st.take(g)
 			}
 		}
 	}
@@ -529,12 +467,18 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	for {
 		waiting := false
 		if loopErr == nil && ctx.Err() == nil && len(st.limit.ids) == 0 && st.auth == "" {
-			w, err := s.poll(ctx, bg, st)
-			waiting = w
-			if err != nil {
+			// Retry requests are applied before the poll, so the tasks they put back to
+			// pending start in it.
+			if err := s.takeRetryRequests(bg, st); err != nil {
 				loopErr = err
-			} else if err := s.endIdleGoals(ctx, bg, st, w); err != nil {
-				loopErr = err
+			} else {
+				w, err := s.poll(ctx, bg, st)
+				waiting = w
+				if err != nil {
+					loopErr = err
+				} else if err := s.endIdleGoals(ctx, bg, st, w); err != nil {
+					loopErr = err
+				}
 			}
 		}
 		if len(st.running) == 0 {
@@ -1590,4 +1534,131 @@ func (s *Scheduler) blockedReason(ctx context.Context, tasks []store.Task, stuck
 		reason += "waiting: " + strings.Join(waiting, ", ")
 	}
 	return reason, nil
+}
+
+// retryGoalIDs lists the goals a retry of goal covers: goal itself, or with goal "" every goal
+// the scheduler runs (store.ScheduleCandidates).
+func (s *Scheduler) retryGoalIDs(bg context.Context, goal string) ([]string, error) {
+	if goal != "" {
+		return []string{goal}, nil
+	}
+	sch, err := s.Store.ScheduleCandidates(bg)
+	if err != nil {
+		return nil, err
+	}
+	var goals []string
+	for _, g := range sch.Goals {
+		goals = append(goals, g.ID)
+	}
+	return goals, nil
+}
+
+// retryGoal puts every blocked or failed task of goal g back to pending (ReasonRetry), as
+// --retry-blocked and a retry request do, and returns how many it put back. Parents go before
+// children; a task whose dependency is not finished is re-prepared only right before it starts
+// (st.deferred), the others at once; a task whose last block was its gate failing on its
+// starting point gets a base check before it starts (st.baseCheck). The goal is taken up by
+// the run when a task went back to pending.
+func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, error) {
+	// A task a restack blocked loses that mark when it is put back to pending; keep it
+	// for reprepare, which gives such a task its former status back.
+	tasks, err := s.Store.GoalTasks(bg, g)
+	if err != nil {
+		return 0, err
+	}
+	restackFrom := map[string]string{}
+	for _, t := range tasks {
+		if t.Status == store.TaskBlocked && t.RestackBlockedFrom != "" {
+			restackFrom[t.ID] = t.RestackBlockedFrom
+		}
+	}
+	ids, err := s.Store.ResetGoalTasks(bg, g, []string{store.TaskBlocked, store.TaskFailed}, "", ReasonRetry)
+	if err != nil {
+		return 0, err
+	}
+	// Parents before children: a child whose dependency went back to pending too (or is
+	// otherwise not finished) is re-prepared only once that dependency is verified again,
+	// right before it starts (see poll).
+	order, deps, err := s.depOrder(bg, tasks)
+	if err != nil {
+		return 0, err
+	}
+	reset := map[string]bool{}
+	for _, id := range ids {
+		reset[id] = true
+	}
+	for _, id := range order {
+		if !reset[id] {
+			continue
+		}
+		delete(st.stuck, id)
+		s.logf("%s: back to pending (%s)", id, ReasonRetry)
+		if st.o.BaseCheck != nil {
+			onBase, err := s.blockedOnBase(bg, id)
+			if err != nil {
+				return 0, err
+			}
+			if onBase {
+				st.baseCheck[id] = true
+			}
+		}
+		ready, err := s.depsDone(bg, deps[id])
+		if err != nil {
+			return 0, err
+		}
+		if !ready {
+			st.deferred[id] = restackFrom[id]
+			continue
+		}
+		if err := s.reprepare(bg, st, id, restackFrom[id]); err != nil {
+			return 0, err
+		}
+	}
+	if len(ids) > 0 {
+		st.take(g)
+	}
+	return len(ids), nil
+}
+
+// takeRetryRequests consumes the retry requests (store.RequestRetry) within the run's scope
+// and applies each with retryGoal: a request for the run's goal, or, in a run of every goal,
+// any request (goal "" covering every goal it runs). A run limited to one task takes none. A
+// requested goal that cannot run, or has no blocked or failed task left, is logged and the
+// request is consumed all the same.
+func (s *Scheduler) takeRetryRequests(bg context.Context, st *runState) error {
+	if st.o.Task != "" {
+		return nil
+	}
+	reqs, err := s.Store.TakeRetryRequests(bg, func(r store.RetryRequest) bool {
+		return st.o.Goal == "" || r.GoalID == st.o.Goal
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range reqs {
+		goals, err := s.retryGoalIDs(bg, r.GoalID)
+		if err != nil {
+			return fmt.Errorf("apply retry request %d: %w; run `mill run --retry-blocked` again", r.ID, err)
+		}
+		n := 0
+		for _, g := range goals {
+			if err := s.checkGoal(bg, g); err != nil {
+				s.logf("retry request for goal %s: not retried: %v", g, err)
+				continue
+			}
+			k, err := s.retryGoal(bg, st, g)
+			if err != nil {
+				return fmt.Errorf("apply retry request %d for goal %s: %w; run `mill run %s --retry-blocked` again", r.ID, g, err, g)
+			}
+			n += k
+		}
+		if n == 0 {
+			what := "goal " + r.GoalID
+			if r.GoalID == "" {
+				what = "every goal"
+			}
+			s.logf("retry request for %s: no blocked or failed task left; nothing to retry", what)
+		}
+	}
+	return nil
 }
