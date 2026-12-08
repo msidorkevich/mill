@@ -19,12 +19,15 @@ type CICheck struct {
 
 // RecordCIFailure records the failing checks of a CI run (as reported by the status hook) as
 // the findings of a new attempt number, so the next Run starts its implementer with them.
-// Checks whose state is not failure are left out; with no failing check it fails.
-func (p *Pipeline) RecordCIFailure(ctx context.Context, taskID string, checks []CICheck) error {
+// Checks whose state is not failure are left out; with no failing check it fails. Every
+// finding names commit, the commit CI tested.
+func (p *Pipeline) RecordCIFailure(ctx context.Context, taskID, commit string, checks []CICheck) error {
 	var findings []prompt.Finding
 	for _, c := range checks {
 		if c.State == "failure" {
-			findings = append(findings, ciFinding(c))
+			f := ciFinding(c)
+			f.Commit = commit
+			findings = append(findings, f)
 		}
 	}
 	if len(findings) == 0 {

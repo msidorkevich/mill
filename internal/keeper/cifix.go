@@ -149,7 +149,7 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 	if _, err := k.Store.AppendEvent(ctx, CIFixStartedEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA}); err != nil {
 		return fmt.Errorf("record that the fixer starts on the CI failure of %s: %w", id, err)
 	}
-	if err := k.Pipeline.RecordCIFailure(ctx, id, checks); err != nil {
+	if err := k.Pipeline.RecordCIFailure(ctx, id, rec.SHA, checks); err != nil {
 		return k.claims().Block(ctx, id, fmt.Sprintf("%s; the failure could not be recorded for the fixer: %v", what, err))
 	}
 	if err := k.claims().Activity(ctx, id, "fix"); err != nil {

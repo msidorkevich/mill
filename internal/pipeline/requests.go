@@ -14,12 +14,18 @@ import (
 // task's scope rather than report a defect of one attempt.
 var requestSources = []string{"operator", "merge-check", "ci"}
 
+// ciSupersedingEvents are the task events after which the task's head is no longer the
+// commit an earlier CI run tested, so the ci requests recorded before them are retired.
+var ciSupersedingEvents = []string{RestackedDependentEvent, "task-rebased", "task-published"}
+
 // ScopeRequests returns the requests made for a task since its last task-landed event (all
 // of its events when it never landed): the operator, merge-check and ci findings, oldest
 // first, followed by the verifier findings of the most recent failed verdict, with exact
 // duplicates collapsed. A later failed verdict replaces the verifier findings of an earlier
 // one and a later passing verdict clears them; findings the verdict left to other tasks (its
-// verifier-out-of-scope event) are not requests of this task.
+// verifier-out-of-scope event) are not requests of this task. A ci request recorded before a
+// later task-restacked, task-rebased or task-published event of the task is dropped: CI
+// tested a commit the task has since moved on from.
 func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt.Finding, error) {
 	evs, err := s.TaskEvents(ctx, taskID)
 	if err != nil {
@@ -35,6 +41,10 @@ func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt
 	var out, verifier []prompt.Finding
 	verdictAttempt := 0
 	for _, ev := range evs[start:] {
+		if slices.Contains(ciSupersedingEvents, ev.Kind) {
+			out = slices.DeleteFunc(out, func(f prompt.Finding) bool { return f.Source == "ci" })
+			continue
+		}
 		switch ev.Kind {
 		case "attempt-findings":
 			var d struct {

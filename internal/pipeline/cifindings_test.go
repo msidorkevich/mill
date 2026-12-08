@@ -25,7 +25,7 @@ func TestRecordCIFailureFindingsReachNextImplementerPrompt(t *testing.T) {
 		{Name: "unit", State: "failure", URL: "https://ci.example/unit", Summary: "FAIL TestHello"},
 		{Name: "e2e", State: "failure", URL: "https://ci.example/e2e", Summary: "timeout in login"},
 	}
-	if err := e.p.RecordCIFailure(ctx, "keep", checks); err != nil {
+	if err := e.p.RecordCIFailure(ctx, "keep", "0123456789abcdef", checks); err != nil {
 		t.Fatal(err)
 	}
 	evs := e.events(t, "keep", "attempt-findings")
@@ -55,7 +55,7 @@ func TestRecordCIFailureWithoutFailingCheckFails(t *testing.T) {
 	e := setup(t, "true", runner.Script{}, nil)
 	e.task(t, "keep")
 	ctx := context.Background()
-	err := e.p.RecordCIFailure(ctx, "keep", []CICheck{{Name: "lint", State: "success"}})
+	err := e.p.RecordCIFailure(ctx, "keep", "0123456789abcdef", []CICheck{{Name: "lint", State: "success"}})
 	if err == nil || !strings.Contains(err.Error(), "no failing check") {
 		t.Fatalf("RecordCIFailure = %v, want an error about no failing check", err)
 	}
