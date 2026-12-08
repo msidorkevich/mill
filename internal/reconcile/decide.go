@@ -1,0 +1,390 @@
+package reconcile
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// Snapshot is everything a pass decides on, read once at its start.
+type Snapshot struct {
+	Base    string // the base branch name, e.g. main
+	BaseTip string // the commit of the remote base branch
+	Remote  string // the remote the base and review branches live on
+	Goals   []Goal // in the order the pass walks them
+	Tasks   map[string]Task
+}
+
+// Goal is one goal of the snapshot: its tasks in plan order (parents first).
+type Goal struct {
+	ID    string
+	Order []string
+}
+
+// Task is the state of one task in a Snapshot.
+type Task struct {
+	ID                 string
+	Status             string
+	RestackBlockedFrom string
+	Approved           bool
+	Deps               []string
+	Branch             Branch
+	// BaseInHead is true when the base tip is an ancestor of the branch head.
+	BaseInHead bool
+	// ParentInHead is true when the head of the task's single parent is an ancestor of the
+	// branch head.
+	ParentInHead bool
+	// Conflicts are the files that conflict when the branch is merged with its target (the
+	// base tip, or the parent's head for a stacked task); empty when it merges cleanly.
+	Conflicts []string
+	// Parents holds, per published parent, what the remote or the forge says of its review
+	// branch. A published parent missing from it is ForgeUnknown.
+	Parents map[string]ParentForge
+	// ReviewMergedInto holds, per parent, the review branch (published_ref) of that parent
+	// that contains the task's published commit; parents whose review branch does not are
+	// missing.
+	ReviewMergedInto map[string]string
+	// PublishedOn is the parent commit of Branch.PublishedSHA, "" when it was never published.
+	PublishedOn string
+	// Merge is the merge detection of a published, verified or once published blocked task.
+	Merge Merge
+}
+
+// Branch is a task's branch row.
+type Branch struct {
+	Name         string
+	Base         string
+	BaseSHA      string
+	HeadSHA      string
+	GateSHA      string
+	PublishedRef string
+	PublishedSHA string
+}
+
+// Merge is how a task reached the base branch: Method is "" when it has not.
+type Merge struct {
+	Method string
+	Commit string
+}
+
+// ParentForge is the state of a published parent's review branch.
+type ParentForge int
+
+const (
+	ForgeUnknown ParentForge = iota // it could not be told
+	ForgeOpen                       // the review branch is open
+	ForgeMerged                     // the review branch was merged into the base branch
+	ForgeGone                       // the review branch was deleted
+)
+
+func (f ParentForge) String() string {
+	switch f {
+	case ForgeOpen:
+		return "open"
+	case ForgeMerged:
+		return "merged"
+	case ForgeGone:
+		return "gone"
+	}
+	return "unknown"
+}
+
+// Kind is what an Action does.
+type Kind string
+
+const (
+	Land       Kind = "land"        // record the task landed
+	Restack    Kind = "restack"     // rebase the branch onto Onto at OntoSHA, gate and re-publish it
+	Gate       Kind = "gate"        // restore a restack-blocked task, re-run its gate and re-publish it
+	Republish  Kind = "republish"   // push the published task again
+	Block      Kind = "block"       // block the task with Reason
+	WaitParent Kind = "wait-parent" // leave the task until its parent is done
+	Skip       Kind = "skip"        // leave the task alone this pass, for Reason
+)
+
+// Action is one decision of Decide.
+type Action struct {
+	TaskID  string
+	Kind    Kind
+	Onto    string // the branch a Restack or Gate targets
+	OntoSHA string // the commit of Onto a Restack rebases onto
+	Landed  bool   // a Restack moves the task off the branch of its landed parent
+	Reason  string
+	Expect  Expect
+}
+
+// Expect is the state an Action was decided on; the executor re-checks it before acting.
+type Expect struct {
+	Status  string
+	HeadSHA string
+	Parents []ParentExpect
+}
+
+// ParentExpect is the state of one parent an Action was decided on. Status is landed for a
+// parent that lands in the same snapshot: its Land action runs first.
+type ParentExpect struct {
+	ID      string
+	Status  string
+	HeadSHA string
+	Forge   ParentForge
+}
+
+// Decide returns the actions a pass takes on s: every Land first, then the other actions,
+// each in plan order (goals in order, parents before children). Tasks that need nothing get
+// no action. Decide is pure: it reads only s.
+func Decide(s Snapshot) []Action {
+	d := decider{s: s, landing: map[string]bool{}, kinds: map[string]Kind{}}
+	order := d.order()
+	var lands, rest []Action
+	for _, id := range order {
+		t := s.Tasks[id]
+		if landable(t) {
+			d.landing[id] = true
+			d.kinds[id] = Land
+			lands = append(lands, Action{TaskID: id, Kind: Land, Expect: d.expect(t),
+				Reason: fmt.Sprintf("merged into %s in %s (%s)", s.Base, short(t.Merge.Commit), t.Merge.Method)})
+		}
+	}
+	for _, id := range order {
+		if d.landing[id] {
+			continue
+		}
+		a, ok := d.task(s.Tasks[id])
+		if !ok {
+			continue
+		}
+		d.kinds[id] = a.Kind
+		rest = append(rest, a)
+	}
+	return append(lands, rest...)
+}
+
+type decider struct {
+	s       Snapshot
+	landing map[string]bool // tasks that get a Land action
+	kinds   map[string]Kind // the action decided for each task so far
+}
+
+// order is the tasks of every goal in plan order, each once.
+func (d *decider) order() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, g := range d.s.Goals {
+		for _, id := range g.Order {
+			if _, ok := d.s.Tasks[id]; ok && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+// landable reports whether t's merge detection says it reached the base branch and its status
+// is one a sync lands: published, verified, or blocked after it was published.
+func landable(t Task) bool {
+	if t.Merge.Method == "" {
+		return false
+	}
+	switch t.Status {
+	case store.TaskPublished, store.TaskVerified:
+		return true
+	case store.TaskBlocked:
+		return t.Branch.PublishedSHA != ""
+	}
+	return false
+}
+
+// status is the status of task id once the Land actions of the snapshot ran.
+func (d *decider) status(id string) string {
+	if d.landing[id] {
+		return store.TaskLanded
+	}
+	return d.s.Tasks[id].Status
+}
+
+func (d *decider) expect(t Task) Expect {
+	e := Expect{Status: t.Status, HeadSHA: t.Branch.HeadSHA}
+	for _, p := range t.Deps {
+		pt := d.s.Tasks[p]
+		e.Parents = append(e.Parents, ParentExpect{ID: p, Status: d.status(p), HeadSHA: pt.Branch.HeadSHA, Forge: t.Parents[p]})
+	}
+	return e
+}
+
+func (d *decider) action(t Task, k Kind, reason string) Action {
+	return Action{TaskID: t.ID, Kind: k, Reason: reason, Expect: d.expect(t)}
+}
+
+// task decides the action of t, which does not land; ok is false when t needs none.
+func (d *decider) task(t Task) (Action, bool) {
+	blocked := t.Status == store.TaskBlocked && t.RestackBlockedFrom != ""
+	if t.Status == store.TaskRunning {
+		return d.running(t)
+	}
+	if t.Status != store.TaskVerified && t.Status != store.TaskPublished && !blocked {
+		return Action{}, false
+	}
+	for _, p := range t.Deps {
+		if _, ok := d.s.Tasks[p]; !ok {
+			return d.action(t, Skip, fmt.Sprintf("dependency %s is not in the snapshot; it cannot be told whether it is done", p)), true
+		}
+	}
+	if t.Branch.HeadSHA == "" {
+		return d.action(t, Skip, "no recorded head commit"), true
+	}
+	switch len(t.Deps) {
+	case 0:
+		return d.ontoBase(t, blocked)
+	case 1:
+	default:
+		for _, p := range t.Deps {
+			if w, ok := d.waitFor(t, p); ok {
+				return w, true
+			}
+		}
+		return d.action(t, Skip, "fan-in task: its restack is planned from all its dependencies"), true
+	}
+
+	p := t.Deps[0]
+	pt := d.s.Tasks[p]
+	if d.status(p) == store.TaskLanded {
+		if t.Status == store.TaskPublished || t.RestackBlockedFrom == store.TaskPublished {
+			if ref := t.ReviewMergedInto[p]; ref != "" {
+				// Its review sits on a branch that already landed: restacking and pushing it
+				// would publish changes the review already carried. Wait for a human.
+				return d.action(t, Block, MergedIntoLandedParentReason(t.ID, ref, d.s.Base)), true
+			}
+		}
+		if t.Branch.Base == pt.Branch.Name {
+			// Still on the landed parent's branch: move it onto the base branch, never onto
+			// the parent's branch.
+			a := d.action(t, Restack, fmt.Sprintf("its parent %s landed in %s", p, d.s.Base))
+			a.Onto, a.OntoSHA, a.Landed = d.s.Base, d.s.BaseTip, true
+			return a, true
+		}
+		return d.ontoBase(t, blocked)
+	}
+	if w, ok := d.waitFor(t, p); ok {
+		return w, true
+	}
+	if k := d.kinds[p]; k == Restack || k == Gate || k == Block || k == Skip || k == WaitParent {
+		// The parent's head or status changes (or may change) in this pass first.
+		return d.action(t, WaitParent, fmt.Sprintf("dependency %s is due a %s in this pass; waiting for it", p, k)), true
+	}
+	if !t.ParentInHead {
+		a := d.action(t, Restack, fmt.Sprintf("does not hold the head of its parent %s", p))
+		a.Onto, a.OntoSHA = pt.Branch.Name, pt.Branch.HeadSHA
+		return a, true
+	}
+	if blocked {
+		a := d.action(t, Gate, fmt.Sprintf("blocked by a restack, but already holds the head of its parent %s", p))
+		a.Onto = pt.Branch.Name
+		return a, true
+	}
+	return d.republish(t, p)
+}
+
+// ontoBase decides a task whose target is the base branch: a restack-blocked task is restacked
+// again (or only re-gated when it already holds the base tip), a conflicting one is restacked,
+// and a branch that merges cleanly is left alone.
+func (d *decider) ontoBase(t Task, blocked bool) (Action, bool) {
+	var a Action
+	switch {
+	case t.BaseInHead && blocked:
+		a = d.action(t, Gate, fmt.Sprintf("blocked by a restack, but already holds %s", d.s.Base))
+	case t.BaseInHead:
+		return Action{}, false
+	case blocked:
+		a = d.action(t, Restack, fmt.Sprintf("blocked by a restack; restacking onto %s again", d.s.Base))
+		a.OntoSHA = d.s.BaseTip
+	case len(t.Conflicts) > 0:
+		a = d.action(t, Restack, fmt.Sprintf("conflicts with %s in %s", d.s.Base, strings.Join(t.Conflicts, ", ")))
+		a.OntoSHA = d.s.BaseTip
+	default:
+		return Action{}, false
+	}
+	a.Onto = d.s.Base
+	return a, true
+}
+
+// waitFor returns a WaitParent action when parent p of t is not done.
+func (d *decider) waitFor(t Task, p string) (Action, bool) {
+	st := d.status(p)
+	if !store.Done(st) {
+		return d.action(t, WaitParent, fmt.Sprintf("dependency %s is %s; waiting for it", p, st)), true
+	}
+	if st != store.TaskLanded && d.s.Tasks[p].Branch.HeadSHA == "" {
+		return d.action(t, WaitParent, fmt.Sprintf("dependency %s has no recorded head commit; waiting for it", p)), true
+	}
+	return Action{}, false
+}
+
+// republish decides a task that holds its done, unlanded parent p's head: a published task
+// whose published commit is not its head, or not stacked on the parent's published commit
+// (after the parent's own re-publish in this pass), is re-published into the parent's review
+// branch while that branch is open.
+func (d *decider) republish(t Task, p string) (Action, bool) {
+	if t.Status != store.TaskPublished || t.Branch.PublishedSHA == "" {
+		return Action{}, false
+	}
+	pt := d.s.Tasks[p]
+	parentPub := ""
+	if pt.Status == store.TaskPublished {
+		parentPub = pt.Branch.PublishedSHA
+		if d.kinds[p] == Republish {
+			parentPub = pt.Branch.HeadSHA
+		}
+	}
+	changed := t.Branch.PublishedSHA != t.Branch.HeadSHA || (parentPub != "" && t.PublishedOn != parentPub)
+	if !changed {
+		return Action{}, false
+	}
+	if pt.Status == store.TaskPublished {
+		switch f := t.Parents[p]; f {
+		case ForgeOpen:
+		case ForgeMerged, ForgeGone:
+			what := "deleted"
+			if f == ForgeMerged {
+				what = "merged into " + d.s.Base
+			}
+			return d.action(t, Block, fmt.Sprintf("sync: not re-published: %s, the review branch of its parent %s, was %s on %s, but the review of %s is not in %s, so there is no branch for the pull request of %s to target; find out what happened to the review of %s, then run `mill sync`",
+				pt.Branch.PublishedRef, p, what, d.s.Remote, p, d.s.Base, t.ID, p)), true
+		default:
+			return d.action(t, Skip, fmt.Sprintf("not re-published: whether %s, the review branch of its parent %s, is still open on %s cannot be told", pt.Branch.PublishedRef, p, d.s.Remote)), true
+		}
+	}
+	a := d.action(t, Republish, fmt.Sprintf("its published commit %s is not its head %s on its parent %s", short(t.Branch.PublishedSHA), short(t.Branch.HeadSHA), p))
+	a.Onto = pt.Branch.Name
+	return a, true
+}
+
+// running decides a running task: one that still sits on the branch of a landed parent is
+// skipped, its restack due once it finishes; any other gets no action.
+func (d *decider) running(t Task) (Action, bool) {
+	if len(t.Deps) != 1 {
+		return Action{}, false
+	}
+	p := t.Deps[0]
+	pt, ok := d.s.Tasks[p]
+	if !ok || d.status(p) != store.TaskLanded || t.Branch.Base != pt.Branch.Name {
+		return Action{}, false
+	}
+	return d.action(t, Skip, fmt.Sprintf("running on the branch of its landed parent %s; restacked once it finishes", p)), true
+}
+
+// MergedIntoLandedParentReason is the block reason of task, whose review was merged into
+// parentRef after that branch had already landed in base. It is the text of
+// syncer.MergedIntoLandedParentReason.
+func MergedIntoLandedParentReason(task, parentRef, base string) string {
+	return fmt.Sprintf("the review of %s was merged into %s, which had already landed, so its changes are not in %s; open a pull request from %s into %s, merge it, then run `mill sync`",
+		task, parentRef, base, parentRef, base)
+}
+
+func short(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
