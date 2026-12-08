@@ -1106,11 +1106,6 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	if err := s.w.Activity(ctx, t.ID, "push"); err != nil {
 		return err
 	}
-	// Never publish into a parent branch merged or deleted since the sync fetched.
-	handled, forge, err := s.guardParents(ctx, t)
-	if err != nil || handled {
-		return err
-	}
 	evs, err := s.Store.TaskEvents(ctx, t.ID)
 	if err != nil {
 		return fmt.Errorf("read the events of %s to find its pull request: %w", t.ID, err)
@@ -1121,9 +1116,8 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	}
 	po := s.w.PublishOptions(t.ID)
 	po.Out = nil // the result reports the publish itself
-	if !forge {
-		po.LandParent = nil // the status hook does not answer forge queries: the git check decided
-	}
+	// Republish checks the parent first (publish.ParentState): never into a parent branch
+	// merged or deleted since the sync fetched.
 	r := publish.Republish(ctx, po, s.serialize())
 	pr, err := r.Result, r.Err
 	if r.Outcome == publish.WaitingForParent {
@@ -1138,6 +1132,17 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 		s.res.NeedsRepublish = append(s.res.NeedsRepublish, NeedsRepublish{TaskID: t.ID, After: parent, Reason: err.Error()})
 		s.w.Logf("%s: not re-published yet: %v; %s", t.ID, err, next)
 		return nil
+	}
+	if sha, ok := publish.AlreadyPublished(err); ok {
+		// review/<task> already holds this tree on this parent, e.g. because the publish's
+		// parent check retargeted it onto the base branch before the branch was restacked.
+		s.w.Logf("%s: already published at %s; nothing to push", t.ID, claimwork.Short(sha))
+		return nil
+	}
+	var ce *publish.ParentCheckError
+	if r.Outcome != publish.Published && errors.As(err, &ce) {
+		// The parent check could not decide: nothing was pushed and the task stays published.
+		return err
 	}
 	var de *publish.BranchDeletedError
 	if r.Outcome != publish.Published && errors.As(err, &de) {
@@ -1231,9 +1236,18 @@ func newSyncer(o Options, res *Result, step *Step[*Result]) *syncer {
 	if step != nil {
 		s.w.Step = step // not a nil *Step in a non-nil interface
 	}
-	// The queue drain and re-publishes land a parent the forge reports merged.
+	// The queue drain and re-publishes land a merged parent, found with the sync's detection.
 	s.w.LandParent = s.landParent
+	s.w.DetectLanding = s.detectMerge
 	return s
+}
+
+// serialize is how the publishes of a pipelined goal are serialized; nil when they are not.
+func (s *syncer) serialize() func(func()) {
+	if s.step != nil {
+		return s.step.Serialize
+	}
+	return s.serial
 }
 
 // short abbreviates a commit SHA (claimwork.Short); the package's tests use it.

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/msidorkevich/mill/internal/gitx"
-	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -21,6 +20,16 @@ func LandParent(o Options) func(ctx context.Context, parentID string) (bool, err
 	return func(ctx context.Context, parentID string) (bool, error) {
 		res := newResult(o)
 		return newSyncer(o, &res, nil).landParent(ctx, parentID)
+	}
+}
+
+// DetectLanding is publish.Options.DetectLanding for a sync with options o: the merge
+// detection of `mill sync` (patch, squash and ancestor) on the task id's published commit.
+// It runs on the remote-tracking base branch as last fetched.
+func DetectLanding(o Options) func(ctx context.Context, id string) (method, commit string, err error) {
+	return func(ctx context.Context, id string) (string, string, error) {
+		res := newResult(o)
+		return newSyncer(o, &res, nil).detectMerge(ctx, id)
 	}
 }
 
@@ -67,33 +76,4 @@ func (s *syncer) landParent(ctx context.Context, parentID string) (bool, error) 
 		return false, err
 	}
 	return pt.Status == store.TaskLanded, nil
-}
-
-// forgeGuard asks the forge whether the review of the published parent dt (branch db) of the
-// published task t was merged. When it was, the parent is landed (landParent) and t is
-// restacked onto the base branch and published there, or, when the parent is busy, left
-// published and listed in Result.NeedsRepublish; handled is true either way. When the status
-// hook does not answer the query, unanswered is true and the caller falls back to its git
-// check. An error means the merge could not be landed; nothing was published.
-func (s *syncer) forgeGuard(ctx context.Context, t store.Task, dt store.Task, db store.Branch) (handled, unanswered bool, err error) {
-	ref := db.PublishedRef
-	runner := hook.Runner{Store: s.Store, Cfg: s.Cfg, Root: s.Paths.Root, Stderr: s.Stderr, Now: s.Now}
-	merged := false
-	s.serialized(func() {
-		st, qerr := hook.QueryPRState(ctx, runner, ref)
-		if qerr != nil {
-			s.w.Logf("%s: whether %s, the review branch of its parent %s, was merged cannot be told by the forge (%v); checking with git instead", t.ID, ref, dt.ID, qerr)
-			unanswered = true
-			return
-		}
-		if merged = st.State == "merged"; merged {
-			if _, err = s.landParent(ctx, dt.ID); err != nil {
-				err = fmt.Errorf("%s was not published: %w", t.ID, err)
-			}
-		}
-	})
-	if err != nil || !merged {
-		return false, unanswered, err
-	}
-	return true, false, s.restackOntoLandedParent(ctx, t, dt, db)
 }

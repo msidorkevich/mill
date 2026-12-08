@@ -88,7 +88,8 @@ func (e *mpEnv) mpHookDocs(t *testing.T, id string) []map[string]any {
 }
 
 // mpChildOnBase checks that c was published once, targeting main with review/<p> as its
-// previous base, on top of the remote main, and that review/<p> was not touched.
+// previous base, on top of the remote main (the publish parent check retargeted it), and
+// that the next sync restacks c's branch onto main.
 func (e *mpEnv) mpChildOnBase(t *testing.T, res Result, out string) {
 	t.Helper()
 	ctx := context.Background()
@@ -114,14 +115,25 @@ func (e *mpEnv) mpChildOnBase(t *testing.T, res Result, out string) {
 	if _, ok := docs[0]["parent_task_id"]; ok {
 		t.Errorf("hook document still names a parent: %v", docs[0]["parent_task_id"])
 	}
-	ct, _ := e.o.Store.GetTask(ctx, c)
-	br, _ := e.o.Store.GetBranch(ctx, c)
-	if ct.Status != store.TaskPublished || br.Base != "main" {
-		t.Errorf("child = %s on %s, want published on main (blocked: %+v)", ct.Status, br.Base, res.Blocked)
+	if ct, _ := e.o.Store.GetTask(ctx, c); ct.Status != store.TaskPublished {
+		t.Errorf("child = %s, want published (blocked: %+v)", ct.Status, res.Blocked)
 	}
 	main := git(t, e.bare, "rev-parse", "refs/heads/main")
 	if got := git(t, e.bare, "rev-parse", "refs/heads/review/"+c+"^"); got != main {
 		t.Errorf("review/%s sits on %s, want the remote main %s", c, got, main)
+	}
+	if !strings.Contains(out, c+": retargeted to main: review/"+p+" was merged") {
+		t.Errorf("log lacks the retarget line:\n%s", out)
+	}
+	// The publish pushed onto main; the next sync moves the local branch there too.
+	_, again := e.smSync(t)
+	ct, _ := e.o.Store.GetTask(ctx, c)
+	br, _ := e.o.Store.GetBranch(ctx, c)
+	if ct.Status != store.TaskPublished || br.Base != "main" {
+		t.Errorf("child after the next sync = %s on %s, want published on main\n%s", ct.Status, br.Base, again)
+	}
+	if docs := e.mpHookDocs(t, c); len(docs) > 0 && docs[len(docs)-1]["base_branch"] != "main" {
+		t.Errorf("last hook document of %s targets %v, want main", c, docs[len(docs)-1]["base_branch"])
 	}
 }
 
@@ -135,9 +147,6 @@ func TestSyncLandsMergedParentBeforePublishingChild(t *testing.T) {
 	e.mpChildOnBase(t, res, out)
 	if got := git(t, e.bare, "rev-parse", "refs/heads/review/"+p); got != parentTip {
 		t.Errorf("review/%s moved from %s to %s", p, parentTip, got)
-	}
-	if !strings.Contains(out, "restacked onto main instead of published into review/"+p) {
-		t.Errorf("log lacks the redirect line:\n%s", out)
 	}
 }
 

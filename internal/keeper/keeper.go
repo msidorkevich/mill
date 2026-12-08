@@ -258,11 +258,13 @@ func (k *keeper) watchMerges(ctx context.Context) error {
 
 // claims are the helpers shared with sync, reporting into the pass's current result.
 func (k *keeper) claims() *claimwork.Worker {
+	so := syncer.Options{Store: k.Store, Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, Out: k.Out,
+		Stderr: k.Stderr, Now: k.Now, Claimer: k.Claimer}
 	w := &claimwork.Worker{Store: k.Store, Claimer: k.Claimer, Out: k.Out,
 		Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, MaxParallelGates: k.MaxParallelGates, GateSlotPoll: k.GateSlotPoll,
-		LandParent: syncer.LandParent(syncer.Options{Store: k.Store, Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, Out: k.Out,
-			Stderr: k.Stderr, Now: k.Now, Claimer: k.Claimer}),
-		Who: "keeper", Verb: "rebased",
+		LandParent:    syncer.LandParent(so),
+		DetectLanding: syncer.DetectLanding(so),
+		Who:           "keeper", Verb: "rebased",
 		OnBusy: func(id, doing string) {
 			k.res.Busy = append(k.res.Busy, syncer.Busy{TaskID: id, Doing: doing})
 		},
@@ -1185,6 +1187,12 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 		parent := r.Parent
 		k.res.NeedsRepublish = append(k.res.NeedsRepublish, syncer.NeedsRepublish{TaskID: id, After: parent, Reason: err.Error()})
 		k.claims().Logf("%s: not re-published yet: %v", id, err)
+		return nil
+	}
+	if sha, ok := publish.AlreadyPublished(err); ok {
+		// review/<task> already holds this tree on this parent, e.g. because the publish's
+		// parent check retargeted it onto the base branch before the branch was restacked.
+		k.claims().Logf("%s: already published at %s; nothing to push", id, claimwork.Short(sha))
 		return nil
 	}
 	if r.Outcome != publish.Published {

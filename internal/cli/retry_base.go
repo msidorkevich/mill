@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -100,7 +101,7 @@ func (c retryBaseCheck) landMerged(ctx context.Context, ancestors []string) erro
 	if c.landParent == nil || !hook.ForgeQueries(c.cfg) {
 		return nil
 	}
-	runner := hook.Runner{Store: c.s, Cfg: c.cfg, Root: c.paths.Root, Stderr: c.env.Stderr}
+	po := publish.Options{Store: c.s, Cfg: c.cfg, Paths: c.paths}
 	for _, id := range ancestors {
 		dt, err := c.s.GetTask(ctx, id)
 		if err != nil {
@@ -116,11 +117,11 @@ func (c retryBaseCheck) landMerged(ctx context.Context, ancestors []string) erro
 		if db.PublishedRef == "" {
 			continue
 		}
-		st, err := hook.QueryPRState(ctx, runner, db.PublishedRef)
+		state, err := publish.ForgeReviewState(ctx, po, db.PublishedRef)
 		if err != nil {
 			return fmt.Errorf("check whether %s (the review of dependency %s) was merged: %w; run `mill sync`, then retry", db.PublishedRef, id, err)
 		}
-		if st.State != "merged" {
+		if state != "merged" {
 			continue
 		}
 		landed, err := c.landParent(ctx, id)
