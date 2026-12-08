@@ -2482,6 +2482,10 @@ Flags:
   printed as ``mill keep: <goal>: <error>; the watch goes on with the other goals; fix the cause or run `mill keep <goal>` ``
   without ending the watch. Without a goal but with `--combined` or `--json`, the watch is the
   single-scope one and a failing pass ends it. The lock is released between passes.
+  Without a goal, when a live watch already covers the repository (a goal-less `mill keep --watch`,
+  or a `mill run` watch), the command prints `already watched by mill <command> (pid <pid>)` and
+  exits 0 without starting a second watch. The dashboard's auto-watch (see
+  [the dashboard](#tui)) starts this same command; `auto_watch = false` turns that off.
 - `--interval <duration>`: time between passes with `--watch` (default `5m`, at least `10s`).
 - `--combined`: only fetch and run the combined check; nothing is rebased.
 - `--json`: print one document per pass with `"schema": "mill/keep@1"`, holding the keeper
@@ -2544,7 +2548,8 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   partner, or `stopped`. Its gate log opens with `g`. The footer counts the tasks by status.
   Above the task tree, the **keeper line** shows the goal's keeper watch (see
   [Keeping branches mergeable](#keeping-branches-mergeable-mill-keep)). It covers whichever process
-  runs the watch: `mill run` after publishing, `mill keep --watch`, or the dashboard's `k`. Its forms:
+  runs the watch: `mill run` after publishing, `mill keep --watch`, the dashboard's `k`, or the
+  dashboard's auto-watch (below). Its forms:
   - `keeper: pass running 40s`: a keeper pass is working now, for how long;
   - `keeper: <what the last pass did> 2m ago, next pass in 4m`: the watch is live; what its last pass
     did, when that pass ended, and when the next one is due (or `next pass due`);
@@ -2556,9 +2561,12 @@ and exits with code 2. It has three panes, and the output panel that shows the r
 
   The line is shown when a watch covers the goal or the goal has published tasks. The `⚠` warning
   (drawn in yellow) appears when the goal has published tasks but no watch is running, or when the
-  last pass failed. The dashboard only reads the watch: the line is drawn from what the watching
-  process records. The one action that touches a watch is `k`, which runs `mill keep <goal> --watch`
-  (press `k` again to stop it).
+  last pass failed. The line is drawn from what the watching process records. The dashboard starts
+  watches in two ways: on its own (see Auto-watch below), and with `k`, which runs
+  `mill keep <goal> --watch`. Pressing `k` again stops that watch. `k` stops only a watch this
+  dashboard started with `k`: it does not stop the detached auto-watch, or a watch run by
+  `mill run` or from a terminal. While one of those runs, `k` still starts a watch of the goal
+  beside it.
 - **Needs you**: the items across all goals that wait for you, and nothing else. Each
   row reads `<task> #<PR> — <what>` (the goal id for a goal-level item) and in brackets the
   key that does it; the task's title is in its detail view. The pane says `nothing needs you`
@@ -2566,6 +2574,29 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   [`mill needs`](#needs-you-mill-needs).
 - **Output**: the output of the last action (`mill sync`, `mill run` and the others), at the
   bottom of the dashboard.
+
+**Auto-watch.** With `auto_watch = true` in `.mill/config.toml` (the default), the dashboard starts
+`mill keep --watch` on its own for a repository when an unlanded goal of it has a published or
+verified task and no live watch covers that goal. The watch is detached, runs in the repository
+root and covers every unlanded goal of the repository, as `mill keep --watch` without a goal does.
+Its output goes to `.mill/runs/keep-watch-<YYYYMMDD-HHMMSS>.log` (UTC time of the start). The status
+line shows `started a watch for <repo> (pid <pid>)`, and the output panel notes
+`started mill keep --watch in <repo> in the background; log <path>`.
+
+An auto-started watch that fails is not started again at once. A failure is one that stops the
+whole watch (such as a combined check that could not run, or a failure to read the goals), a watch
+that exited without recording or stopping itself, or a start that did not work. A single goal's
+failed pass is not one: the watch goes on with the other goals, and no backoff follows. The wait
+after the 1st failure in a row is 1m, then 2m, 4m and so on, up to 15m. While it waits, the keeper
+line reads
+`⚠ keeper: the watch the dashboard started failed: <error>; next start in <wait> (k starts one now)`;
+a start that did not work shows `auto watch <repo>: <error>; retrying in <wait>` in the status line.
+When the wait is over, the next refresh starts a watch again. Once such a watch is live and its last
+pass has ended without an error, the failures are cleared.
+
+Set `auto_watch = false` in `.mill/config.toml` to turn auto-watch off. The dashboard then starts no
+watch: a goal with published tasks and no watch shows `⚠ keeper: no watch running; press k to start
+one`, and you start one with `k`.
 
 **Frames.** Every pane is framed with box-drawing borders, and its title sits in the top border.
 The focused pane's border is highlighted, so you can see which pane the keys act on.
