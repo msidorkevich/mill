@@ -1,0 +1,450 @@
+package store
+
+import (
+	"encoding/json"
+	"sort"
+
+	"github.com/msidorkevich/mill/internal/budget"
+)
+
+// EventSchema names the version of the event kinds and data fields declared here.
+const EventSchema = "mill/event@1"
+
+// EventKind declares one kind of event mill writes.
+type EventKind struct {
+	Kind string
+	// Scope is "goal", "task" or "none": what the event's goal_id/task_id name.
+	Scope string
+	// Status reports that data.status is the new status of the goal (scope goal) or the
+	// task (scope task).
+	Status bool
+	// Data is the zero value of a struct whose json tags are the kind's data fields.
+	// Nested values of types owned by other packages are declared as json.RawMessage.
+	Data any
+}
+
+// eventKinds is the one declaration of the event kinds mill writes. Every writer of an
+// event (AppendEvent, appendEventTx and raw events INSERTs) must use a kind listed here,
+// with the data fields declared by its struct.
+var eventKinds = []EventKind{
+	{"attempt-findings", "task", false, AttemptFindingsData{}},
+	{"attempt-run-abandoned", "task", false, AttemptRunAbandonedData{}},
+	{"attempt-signature", "task", false, AttemptSignatureData{}},
+	{"base-changed", "task", false, BaseChangedData{}},
+	{"ci-fix-nothing", "task", false, CIFixData{}},
+	{"ci-fix-started", "task", false, CIFixData{}},
+	{"ci-republished", "task", false, CIRepublishedData{}},
+	{"ci-stale-base", "task", false, CIStaleBaseData{}},
+	{"ci-status", "task", false, CIStatusData{}},
+	{"combined-checked", "none", false, CombinedCheckedData{}},
+	{"combined-conflict", "task", false, CombinedConflictData{}},
+	{"combined-flaky", "none", false, CombinedFlakyData{}},
+	{"combined-probe", "none", false, CombinedProbeData{}},
+	{"combined-started", "none", false, CombinedStartedData{}},
+	{"combined-stopped", "none", false, CombinedStoppedData{}},
+	{"gate-base-compared", "task", false, GateBaseComparedData{}},
+	{"gate-base-failing", "task", false, GateBaseFailingData{}},
+	{"gate-deferred-to-ci", "task", false, GateDeferredToCIData{}},
+	{"gate-flaky", "task", false, GateFlakyData{}},
+	{"goal-created", "goal", true, GoalCreatedData{}},
+	{"goal-deleted", "goal", true, GoalDeletedData{}},
+	{"goal-plan-updated", "goal", false, NoEventData{}},
+	{"goal-status", "goal", true, GoalStatusData{}},
+	{"hook-run", "goal", false, HookRunData{}},
+	{"init", "none", false, InitData{}},
+	{"leftover_killed", "task", false, LeftoverKilledData{}},
+	{"merge-check-failed", "task", false, MergeCheckFailedData{}},
+	{"owns-gate-required", "task", false, OwnsGateRequiredData{}},
+	{"owns-outside", "task", false, OwnsOutsideData{}},
+	{"skipped-tests", "task", false, SkippedTestsData{}},
+	{"task-added", "task", true, TaskCreatedData{}},
+	{"task-approval-cleared", "task", false, TaskApprovalClearedData{}},
+	{"task-approval-kept", "task", false, TaskApprovalKeptData{}},
+	{"task-approval-waiting", "task", false, TaskApprovalWaitingData{}},
+	{"task-approved", "task", false, TaskApprovedData{}},
+	{"task-cleaned", "task", false, TaskCleanedData{}},
+	{"task-created", "task", true, TaskCreatedData{}},
+	{"task-deps-added", "task", false, TaskDepsAddedData{}},
+	{"task-dropped", "task", true, TaskDroppedData{}},
+	{"task-gate", "task", false, TaskGateData{}},
+	{"task-landed", "task", false, TaskLandedData{}},
+	{"task-loop", "task", false, TaskLoopData{}},
+	{"task-published", "task", false, TaskPublishedData{}},
+	{"task-rebased", "task", false, TaskRebasedData{}},
+	{"task-recovered", "task", true, TaskRecoveredData{}},
+	{"task-requeued", "task", false, TaskRequeuedData{}},
+	{"task-restacked", "task", false, TaskRestackedData{}},
+	{"task-spec-updated", "task", false, NoEventData{}},
+	{"task-stacked", "task", false, TaskStackedData{}},
+	{"task-status", "task", true, TaskStatusData{}},
+	{"task-verdict", "task", false, TaskVerdictData{}},
+	{"verifier-out-of-scope", "task", false, VerifierOutOfScopeData{}},
+}
+
+// EventKinds returns every declared event kind, sorted by Kind.
+func EventKinds() []EventKind {
+	out := append([]EventKind(nil), eventKinds...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
+	return out
+}
+
+// LookupEventKind returns the declaration of kind and whether it is declared.
+func LookupEventKind(kind string) (EventKind, bool) {
+	for _, k := range eventKinds {
+		if k.Kind == kind {
+			return k, true
+		}
+	}
+	return EventKind{}, false
+}
+
+// NoEventData is the data of a kind written without data ({}).
+type NoEventData struct{}
+
+type AttemptFindingsData struct {
+	Attempt  int             `json:"attempt"`
+	Findings json.RawMessage `json:"findings"`
+}
+
+type AttemptRunAbandonedData struct {
+	Attempt       int          `json:"attempt"`
+	Role          string       `json:"role"`
+	Status        string       `json:"status"` // the abandoned attempt's status, not the task's
+	Usage         budget.Usage `json:"usage"`
+	CostEstimated bool         `json:"cost_estimated"`
+}
+
+type AttemptSignatureData struct {
+	Attempt int      `json:"attempt"`
+	Kind    string   `json:"kind"`
+	Tests   []string `json:"tests"`
+	Files   []string `json:"files"`
+}
+
+type BaseChangedData struct {
+	Attempt int      `json:"attempt"`
+	Base    string   `json:"base"`
+	From    string   `json:"from"`
+	To      string   `json:"to"`
+	Files   []string `json:"files"`
+}
+
+// CIFixData is the data of ci-fix-started and ci-fix-nothing.
+type CIFixData struct {
+	Seq int64  `json:"seq"`
+	SHA string `json:"sha"`
+}
+
+type CIRepublishedData struct {
+	Seq        int64  `json:"seq"`
+	SHA        string `json:"sha"`
+	TestedTree string `json:"tested_tree"`
+	Tree       string `json:"tree"`
+}
+
+type CIStaleBaseData struct {
+	Seq    int64  `json:"seq"`
+	SHA    string `json:"sha"`
+	Target string `json:"target"`
+}
+
+type CIStatusData struct {
+	SHA    string          `json:"sha"`
+	State  string          `json:"state"`
+	URL    string          `json:"url"`
+	Checks json.RawMessage `json:"checks"`
+}
+
+type CombinedCheckedData struct {
+	Fingerprint string          `json:"fingerprint"`
+	Base        string          `json:"base"`
+	Branches    []string        `json:"branches"`
+	Result      string          `json:"result"`
+	Verdict     string          `json:"verdict"`
+	Culprit     string          `json:"culprit"`
+	Partner     string          `json:"partner"`
+	With        []string        `json:"with"`
+	Failed      string          `json:"failed"`
+	Probes      json.RawMessage `json:"probes"`
+	LogDir      string          `json:"log_dir"`
+	StartedAt   string          `json:"started_at"`
+}
+
+type CombinedConflictData struct {
+	Tasks   []string `json:"tasks"`
+	Culprit string   `json:"culprit"`
+	Partner string   `json:"partner"`
+	Base    string   `json:"base"`
+	Failed  string   `json:"failed"`
+}
+
+type CombinedFlakyData struct {
+	Probe    int             `json:"probe"`
+	Branches []string        `json:"branches"`
+	Base     string          `json:"base"`
+	Commands []string        `json:"commands"`
+	Tests    json.RawMessage `json:"tests,omitempty"`
+}
+
+type CombinedProbeData struct {
+	Probe       int    `json:"probe"`
+	BranchCount int    `json:"branch_count"`
+	StartedAt   string `json:"started_at"`
+	LogDir      string `json:"log_dir"`
+}
+
+type CombinedStartedData struct {
+	Tasks       []string `json:"tasks"`
+	Goals       []string `json:"goals"`
+	BranchCount int      `json:"branch_count"`
+	Base        string   `json:"base"`
+	LogDir      string   `json:"log_dir"`
+	StartedAt   string   `json:"started_at"`
+}
+
+type CombinedStoppedData struct {
+	LogDir string `json:"log_dir"`
+	Reason string `json:"reason"`
+}
+
+type GateBaseComparedData struct {
+	Attempt int                              `json:"attempt"`
+	Start   string                           `json:"start"`
+	Tests   map[string]GateBaseTestsCompared `json:"tests"`
+}
+
+// GateBaseTestsCompared is the comparison of one command's failing Go tests on the head and
+// on the starting point.
+type GateBaseTestsCompared struct {
+	Head     []string `json:"head"`
+	Base     []string `json:"base"`
+	HeadOnly []string `json:"head_only"`
+}
+
+type GateBaseFailingData struct {
+	Attempt  int                              `json:"attempt"`
+	Start    string                           `json:"start"`
+	Commands []string                         `json:"commands"`
+	Tests    map[string]GateBaseTestsCompared `json:"tests,omitempty"`
+}
+
+type GateDeferredToCIData struct {
+	Head    string `json:"head"`
+	Onto    string `json:"onto"`
+	OntoSHA string `json:"onto_sha"`
+}
+
+// GateFlakyData is written by the pipeline (attempt) and by publish (phase).
+type GateFlakyData struct {
+	Attempt  int                 `json:"attempt,omitempty"`
+	Phase    string              `json:"phase,omitempty"`
+	Commands []string            `json:"commands"`
+	Tests    map[string][]string `json:"tests,omitempty"`
+}
+
+type GoalCreatedData struct {
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+type GoalDeletedData struct {
+	Status string `json:"status"`
+}
+
+type GoalStatusData struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+type HookRunData struct {
+	Event      string `json:"event"`
+	Command    string `json:"command"`
+	ExitCode   int    `json:"exit_code"`
+	DurationMS int64  `json:"duration_ms"`
+	OutputTail string `json:"output_tail"`
+	TimedOut   bool   `json:"timed_out"`
+	Error      string `json:"error,omitempty"`
+}
+
+type InitData struct {
+	Version string `json:"version"`
+}
+
+// LeftoverKilledData is written for the leftover processes of an attempt (n, pids, found)
+// and of a gate (phase, probe, cmd).
+type LeftoverKilledData struct {
+	N        int      `json:"n,omitempty"`
+	Role     string   `json:"role"`
+	Phase    string   `json:"phase,omitempty"`
+	Probe    int      `json:"probe,omitempty"`
+	Cmd      string   `json:"cmd,omitempty"`
+	PIDs     []int    `json:"pids,omitempty"`
+	Commands []string `json:"commands"`
+	Found    []string `json:"found,omitempty"`
+}
+
+type MergeCheckFailedData struct {
+	Attempt  int             `json:"attempt"`
+	Head     string          `json:"head"`
+	Cmd      string          `json:"cmd"`
+	Siblings []string        `json:"siblings"`
+	Findings json.RawMessage `json:"findings"`
+}
+
+type OwnsGateRequiredData struct {
+	Attempt  int             `json:"attempt"`
+	Files    []string        `json:"files"`
+	Findings json.RawMessage `json:"findings"`
+}
+
+type OwnsOutsideData struct {
+	Attempt   int                 `json:"attempt"`
+	Files     []string            `json:"files"`
+	Owners    map[string][]string `json:"owners"`
+	Requested []string            `json:"requested,omitempty"`
+}
+
+type SkippedTestsData struct {
+	Attempt int             `json:"attempt"`
+	Head    string          `json:"head"`
+	Skips   json.RawMessage `json:"skips"`
+}
+
+type TaskApprovalClearedData struct {
+	Reason string `json:"reason"`
+}
+
+type TaskApprovalKeptData struct {
+	Attempt int    `json:"attempt"`
+	Reason  string `json:"reason"`
+}
+
+type TaskApprovalWaitingData struct {
+	Attempt int    `json:"attempt"`
+	Reason  string `json:"reason"`
+}
+
+type TaskApprovedData struct {
+	Attempt int `json:"attempt"`
+}
+
+type TaskCleanedData struct {
+	Branch   string `json:"branch"`
+	Worktree string `json:"worktree"`
+}
+
+// TaskCreatedData is the data of task-created and task-added.
+type TaskCreatedData struct {
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
+type TaskDepsAddedData struct {
+	Added     []string `json:"added"`
+	DependsOn []string `json:"depends_on"`
+}
+
+type TaskDroppedData struct {
+	Status string `json:"status"`
+	From   string `json:"from"`
+	Reason string `json:"reason"`
+}
+
+// TaskGateData is written by the pipeline and by publish; publish sets the phase that ran
+// the gate (publish, rebase, keeper or sync) to true.
+type TaskGateData struct {
+	Attempt    int             `json:"attempt"`
+	Head       string          `json:"head"`
+	Result     json.RawMessage `json:"result"`
+	Reused     bool            `json:"reused,omitempty"`
+	Tree       string          `json:"tree,omitempty"`
+	ReusedFrom string          `json:"reused_from,omitempty"`
+	Publish    bool            `json:"publish,omitempty"`
+	Rebase     bool            `json:"rebase,omitempty"`
+	Keeper     bool            `json:"keeper,omitempty"`
+	Sync       bool            `json:"sync,omitempty"`
+}
+
+// TaskLandedData is written by publish (an empty landing) and by the syncer (published_sha
+// or head_sha, and upstream).
+type TaskLandedData struct {
+	Method       string `json:"method"`
+	Commit       string `json:"commit"`
+	Onto         string `json:"onto,omitempty"`
+	Upstream     string `json:"upstream,omitempty"`
+	PublishedSHA string `json:"published_sha,omitempty"`
+	HeadSHA      string `json:"head_sha,omitempty"`
+}
+
+type TaskLoopData struct {
+	Attempt    int                    `json:"attempt"`
+	Kind       string                 `json:"kind"`
+	Signatures []AttemptSignatureData `json:"signatures"`
+	Reason     string                 `json:"reason"`
+}
+
+type TaskPublishedData struct {
+	SHA    string `json:"sha"`
+	Parent string `json:"parent"`
+	Remote string `json:"remote"`
+	Ref    string `json:"ref"`
+	Onto   string `json:"onto"`
+}
+
+type TaskRebasedData struct {
+	OldStart string `json:"old_start"`
+	NewStart string `json:"new_start"`
+	Onto     string `json:"onto,omitempty"`
+	Merged   bool   `json:"merged,omitempty"`
+}
+
+type TaskRecoveredData struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
+
+type TaskRequeuedData struct {
+	Dependency string `json:"dependency"`
+}
+
+// TaskRestackedData is written by restack, the syncer, the keeper and the pipeline's
+// restack of dependents.
+type TaskRestackedData struct {
+	Onto          string `json:"onto"`
+	OntoSHA       string `json:"onto_sha"`
+	OldStart      string `json:"old_start"`
+	NewStart      string `json:"new_start,omitempty"`
+	OldHead       string `json:"old_head"`
+	NewHead       string `json:"new_head"`
+	ResolvedBy    string `json:"resolved_by,omitempty"`
+	AfterVerified string `json:"after_verified,omitempty"`
+}
+
+// TaskStackedData carries tests (cause gate) or files (cause owns).
+type TaskStackedData struct {
+	Attempt int      `json:"attempt"`
+	Sibling string   `json:"sibling"`
+	Cause   string   `json:"cause"`
+	Tests   []string `json:"tests,omitempty"`
+	Files   []string `json:"files,omitempty"`
+	Reason  string   `json:"reason"`
+}
+
+type TaskStatusData struct {
+	Status      string `json:"status"`
+	Phase       string `json:"phase"`
+	Reason      string `json:"reason"`
+	RestackFrom string `json:"restack_from,omitempty"`
+}
+
+type TaskVerdictData struct {
+	Attempt int             `json:"attempt"`
+	Head    string          `json:"head"`
+	Verdict json.RawMessage `json:"verdict"`
+}
+
+type VerifierOutOfScopeData struct {
+	Attempt  int                 `json:"attempt"`
+	Findings json.RawMessage     `json:"findings"`
+	Owners   map[string][]string `json:"owners"`
+}
