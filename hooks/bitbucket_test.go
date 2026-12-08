@@ -65,6 +65,16 @@ type bbServer struct {
 	nextTask int
 	// prs are full pull request objects (any state) served to listings that name a state.
 	prs []map[string]any
+	// pipelines holds the pipelines by build number.
+	pipelines map[string]bbPipeline
+}
+
+// bbPipeline is a pipeline of the fake API: its uuid, its steps and the log of each step uuid.
+// A step without a log answers 404.
+type bbPipeline struct {
+	uuid  string
+	steps []map[string]any
+	logs  map[string]string
 }
 
 func bbNewServer(t *testing.T, workspace, repo string) *bbServer {
@@ -158,6 +168,34 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoPath+"/pipelines/"):
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, repoPath+"/pipelines/"), "/")
+		var p *bbPipeline
+		for build, cand := range s.pipelines {
+			if parts[0] == build || parts[0] == cand.uuid {
+				p = &cand
+			}
+		}
+		switch {
+		case p == nil:
+			fail(http.StatusNotFound, "Not Found")
+		case len(parts) == 1:
+			reply(http.StatusOK, map[string]any{"uuid": p.uuid})
+		case len(parts) == 3 && parts[1] == "steps" && parts[2] == "":
+			reply(http.StatusOK, map[string]any{"values": p.steps})
+		case len(parts) == 4 && parts[1] == "steps" && parts[3] == "log":
+			log, ok := p.logs[parts[2]]
+			if !ok {
+				fail(http.StatusNotFound, "Not Found")
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain")
+			if _, err := io.WriteString(w, log); err != nil {
+				s.t.Errorf("write log: %v", err)
+			}
+		default:
+			fail(http.StatusNotFound, "Not Found")
+		}
 	case isTasks:
 		if code := s.tasksStatus[r.Method]; code != 0 {
 			fail(code, "Your credentials lack one or more required privilege scopes.")
@@ -808,6 +846,7 @@ type bbStatusOut struct {
 		URL     string  `json:"url"`
 		State   string  `json:"state"`
 		Summary *string `json:"summary"`
+		Log     *string `json:"log"`
 	} `json:"checks"`
 }
 
@@ -1526,5 +1565,74 @@ func TestBitbucketHookCheckConfirmsStatusWrite(t *testing.T) {
 	}
 	if open := s.bbOpen(); len(open) != 0 {
 		t.Fatalf("check mode opened PRs %v, want none", open)
+	}
+}
+
+// bbFailedStep is a pipeline step whose result is name.
+func bbFailedStep(uuid, result string) map[string]any {
+	return map[string]any{"uuid": uuid, "state": map[string]any{"name": "COMPLETED", "result": map[string]any{"name": result}}}
+}
+
+func TestBbStatusFailingPipelineStepCarriesItsLogLines(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	var lines []string
+	for i := 1; i <= 80; i++ {
+		lines = append(lines, fmt.Sprintf("+ go test ./... line %03d", i))
+	}
+	lines = append(lines, "--- FAIL: TestHello (0.00s)")
+	s.bbLocked(func() {
+		s.statuses[bbHeadSHA] = []map[string]any{
+			bbStatus("SUCCESSFUL", "lint", "Lint", "https://bitbucket.example/acme/widgets/pipelines/results/41", "ok"),
+			bbStatus("FAILED", "unit", "Unit tests", "https://bitbucket.example/acme/widgets/addon/pipelines/home#!/results/42", "failed"),
+		}
+		s.pipelines = map[string]bbPipeline{"42": {
+			uuid: "{p-42}",
+			steps: []map[string]any{
+				bbFailedStep("{s-ok}", "SUCCESSFUL"),
+				bbFailedStep("{s-fail}", "FAILED"),
+			},
+			logs: map[string]string{"{s-ok}": "should not appear\n", "{s-fail}": strings.Join(lines, "\n") + "\n"},
+		}}
+	})
+	out := bbRunStatus(t, s)
+	if out.Checks[0].Log != nil {
+		t.Fatalf("passing check has a log %q, want none", *out.Checks[0].Log)
+	}
+	c := out.Checks[1]
+	if c.State != "failure" || c.Log == nil {
+		t.Fatalf("failing check = %+v, want failure with a log", c)
+	}
+	got := strings.Split(*c.Log, "\n")
+	if len(got) != 60 || got[0] != lines[len(lines)-60] || got[59] != "--- FAIL: TestHello (0.00s)" {
+		t.Fatalf("log has %d lines (first %q), want the last 60 lines of the failed step's log", len(got), got[0])
+	}
+	if strings.Contains(*c.Log, "should not appear") || len(*c.Log) > 4096 {
+		t.Fatalf("log = %q, want only the failed step's lines within 4096 bytes", *c.Log)
+	}
+}
+
+func TestBbStatusFailedStepLogFetchKeepsCheckWithoutLog(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() {
+		s.statuses[bbHeadSHA] = []map[string]any{
+			bbStatus("FAILED", "unit", "Unit tests", "https://bitbucket.example/acme/widgets/pipelines/results/42", "failed"),
+		}
+		s.pipelines = map[string]bbPipeline{"42": {uuid: "{p-42}", steps: []map[string]any{bbFailedStep("{s-fail}", "FAILED")}}}
+	})
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "status"}), bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0 when the step log fetch fails\nstderr: %s", res.Code, res.Stderr)
+	}
+	var out bbStatusOut
+	if err := json.Unmarshal([]byte(res.Stdout), &out); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, res.Stdout)
+	}
+	if out.State != "failure" || len(out.Checks) != 1 || out.Checks[0].Log != nil || out.Checks[0].Summary == nil {
+		t.Fatalf("status = %+v, want the failing check with its summary and no log", out)
+	}
+	if !strings.Contains(res.Stderr, "could not read the step logs of pipeline 42") {
+		t.Fatalf("stderr = %q, want a warning about the log", res.Stderr)
 	}
 }

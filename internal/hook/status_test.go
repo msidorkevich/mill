@@ -3,6 +3,7 @@ package hook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -164,5 +165,59 @@ func TestStatusCheckEventSetsEvent(t *testing.T) {
 	out, err := CheckEvent(context.Background(), hookConfig(), f.root, `echo "$MILL_HOOK_EVENT $MILL_HOOK_CHECK"`, EventStatus)
 	if err != nil || out != "status 1" {
 		t.Errorf("CheckEvent = %q, %v; want \"status 1\"", out, err)
+	}
+}
+
+func TestStatusCheckLogParses(t *testing.T) {
+	t.Parallel()
+	st, err := ParseStatus([]byte(`{"schema":"mill/status@1","state":"failure","checks":[{"name":"ci","state":"failure","summary":"","log":"--- FAIL: TestX\nFAIL"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Checks[0].Log; got != "--- FAIL: TestX\nFAIL" {
+		t.Errorf("log = %q, want the failing log lines", got)
+	}
+}
+
+func TestStatusLongLogKeepsLastLinesOnLineBoundary(t *testing.T) {
+	t.Parallel()
+	var lines []string
+	for i := 0; i < 200; i++ {
+		lines = append(lines, fmt.Sprintf("line %03d %s", i, strings.Repeat("é", 20)))
+	}
+	log := strings.Join(lines, "\n")
+	doc, err := json.Marshal(Status{Schema: StatusSchema, State: "failure", Checks: []StatusCheck{{Name: "ci", State: "failure", Log: log}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := ParseStatus(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := st.Checks[0].Log
+	if len(got) > 4096 {
+		t.Fatalf("log is %d bytes, want at most 4096", len(got))
+	}
+	rest, ok := strings.CutPrefix(got, "[earlier log lines cut]\n")
+	if !ok {
+		t.Fatalf("log = %q, want a note that earlier lines were cut", got[:min(60, len(got))])
+	}
+	if !strings.HasSuffix(log, "\n"+rest) || !strings.HasSuffix(rest, lines[199]) {
+		t.Fatalf("log = %q..., want whole last lines of the original", rest[:min(60, len(rest))])
+	}
+	if len(got) < 4096-len(lines[0])-1 {
+		t.Errorf("log is %d bytes, want close to 4096", len(got))
+	}
+}
+
+func TestStatusShortLogIsKept(t *testing.T) {
+	t.Parallel()
+	log := strings.Repeat("x", 4096)
+	st, err := ParseStatus([]byte(`{"schema":"mill/status@1","state":"failure","checks":[{"name":"ci","state":"failure","summary":"","log":"` + log + `"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Checks[0].Log != log {
+		t.Errorf("log of exactly 4096 bytes was changed to %d bytes", len(st.Checks[0].Log))
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -13,6 +14,12 @@ const StatusSchema = "mill/status@1"
 
 // maxSummary bounds a check's summary; a longer one is cut.
 const maxSummary = 2048
+
+// maxLog bounds a check's failing log lines; only the last maxLog bytes are kept.
+const maxLog = 4096
+
+// logCutNote starts a log whose earlier lines were cut.
+const logCutNote = "[earlier log lines cut]\n"
 
 // StatusStates are the states of a review and of each of its checks.
 var StatusStates = []string{"success", "pending", "failure", "none"}
@@ -32,10 +39,12 @@ type StatusCheck struct {
 	State   string `json:"state"`
 	URL     string `json:"url,omitempty"`
 	Summary string `json:"summary"`
+	Log     string `json:"log,omitempty"`
 }
 
 // ParseStatus reads the last JSON object in stdout (one that starts a line) as a
-// mill/status@1 document and validates it. A check summary longer than 2048 bytes is cut.
+// mill/status@1 document and validates it. A check summary longer than 2048 bytes is cut; of
+// a check log only the last 4096 bytes are kept, cut on a line boundary.
 func ParseStatus(stdout []byte) (Status, error) {
 	raw, ok := lastObject(stdout)
 	if !ok {
@@ -60,6 +69,7 @@ func ParseStatus(stdout []byte) (Status, error) {
 			return Status{}, fmt.Errorf("check %q has state %q, want one of %v", c.Name, c.State, StatusStates)
 		}
 		c.Summary = cut(c.Summary, maxSummary)
+		c.Log = cutLog(c.Log, maxLog)
 	}
 	return st, nil
 }
@@ -107,4 +117,26 @@ func cut(s string, n int) string {
 		n--
 	}
 	return s[:n]
+}
+
+// cutLog keeps the last lines of s that fit in n bytes, together with a note that earlier
+// lines were cut. The result starts at a line boundary; when even the last line does not
+// fit, its tail is kept from a UTF-8 rune start.
+func cutLog(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	budget := n - len(logCutNote)
+	tail := s[len(s)-budget:]
+	if s[len(s)-budget-1] == '\n' {
+		return logCutNote + tail
+	}
+	if i := strings.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) {
+		tail = tail[i+1:]
+	} else {
+		for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+			tail = tail[1:]
+		}
+	}
+	return logCutNote + tail
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -56,6 +57,10 @@ type ghServer struct {
 	// prs are full pull request objects (any state) served to state=all lookups by head and
 	// to the state=open listing without head.
 	prs []map[string]any
+	// jobLogs holds the log of each Actions job id; the logs endpoint redirects to a download
+	// of it, like GitHub. A job without a log answers jobLogStatus (default 404).
+	jobLogs      map[string]string
+	jobLogStatus int
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -96,6 +101,22 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 	pullsPath := repoPath + "/pulls"
 	html := func(n int) string { return fmt.Sprintf("https://github.example/%s/%s/pull/%d", s.owner, s.repo, n) }
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoPath+"/actions/jobs/") && strings.HasSuffix(r.URL.Path, "/logs"):
+		job := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, repoPath+"/actions/jobs/"), "/logs")
+		if _, ok := s.jobLogs[job]; !ok {
+			code := s.jobLogStatus
+			if code == 0 {
+				code = http.StatusNotFound
+			}
+			reply(code, map[string]string{"message": "log unavailable"})
+			return
+		}
+		http.Redirect(w, r, "/download/job-logs/"+job, http.StatusFound)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/download/job-logs/"):
+		w.Header().Set("Content-Type", "text/plain")
+		if _, err := io.WriteString(w, s.jobLogs[strings.TrimPrefix(r.URL.Path, "/download/job-logs/")]); err != nil {
+			s.t.Errorf("write log: %v", err)
+		}
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.noRepo {
 			reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
@@ -646,10 +667,11 @@ type ghStatusDoc struct {
 	State  string `json:"state"`
 	URL    string `json:"url"`
 	Checks []struct {
-		Name    string `json:"name"`
-		URL     string `json:"url"`
-		State   string `json:"state"`
-		Summary string `json:"summary"`
+		Name    string  `json:"name"`
+		URL     string  `json:"url"`
+		State   string  `json:"state"`
+		Summary string  `json:"summary"`
+		Log     *string `json:"log"`
 	} `json:"checks"`
 }
 
@@ -1390,5 +1412,96 @@ func ghExpectOnlyZeroSHAStatusPost(t *testing.T, s *ghServer) {
 	}
 	if b := posts[0].Body; b["state"] != "pending" || b["context"] != "mill/permission-probe" {
 		t.Fatalf("probe body = %v, want state pending and context mill/permission-probe", b)
+	}
+}
+
+// ghFailingJobRun is a failed check run of the GitHub Actions job id.
+func ghFailingJobRun(name, job string) map[string]any {
+	return map[string]any{"name": name, "status": "completed", "conclusion": "failure",
+		"html_url":    "https://github.example/acme/widgets/actions/runs/77/job/" + job,
+		"details_url": "https://github.example/acme/widgets/actions/runs/77/job/" + job,
+		"output":      map[string]any{"title": "Process completed with exit code 1", "summary": ""}}
+}
+
+func TestGhStatusFailingActionsJobCarriesItsLogLines(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	var lines []string
+	for i := 1; i <= 100; i++ {
+		lines = append(lines, fmt.Sprintf("2026-12-08T10:00:00Z step line %03d", i))
+	}
+	lines = append(lines, "--- FAIL: TestHello (0.00s)", "FAIL")
+	s.ghLocked(func() {
+		s.jobLogs = map[string]string{"555": strings.Join(lines, "\n") + "\n"}
+		s.checkRuns = []map[string]any{
+			{"name": "build", "status": "completed", "conclusion": "success", "html_url": "https://github.example/runs/1",
+				"details_url": "https://github.example/acme/widgets/actions/runs/77/job/554"},
+			ghFailingJobRun("test", "555"),
+		}
+	})
+	doc := ghRunStatus(t, s)
+	if doc.Checks[0].Log != nil {
+		t.Fatalf("passing check has a log %q, want none", *doc.Checks[0].Log)
+	}
+	c := doc.Checks[1]
+	if c.State != "failure" || c.Log == nil {
+		t.Fatalf("failing check = %+v, want failure with a log", c)
+	}
+	got := strings.Split(*c.Log, "\n")
+	if len(got) != 60 || got[0] != lines[len(lines)-60] || got[59] != "FAIL" {
+		t.Fatalf("log has %d lines (first %q), want the last 60 lines of the job log", len(got), got[0])
+	}
+	if len(*c.Log) > 4096 {
+		t.Fatalf("log is %d bytes, want at most 4096", len(*c.Log))
+	}
+}
+
+func TestGhStatusLongJobLogIsCutOnLineBoundary(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	var lines []string
+	for i := 1; i <= 60; i++ {
+		lines = append(lines, fmt.Sprintf("%03d %s", i, strings.Repeat("é", 60)))
+	}
+	s.ghLocked(func() {
+		s.jobLogs = map[string]string{"9": strings.Join(lines, "\n")}
+		s.checkRuns = []map[string]any{ghFailingJobRun("test", "9")}
+	})
+	doc := ghRunStatus(t, s)
+	c := doc.Checks[0]
+	if c.Log == nil {
+		t.Fatalf("failing check = %+v, want a log", c)
+	}
+	if len(*c.Log) > 4096 || !strings.HasSuffix(*c.Log, lines[59]) {
+		t.Fatalf("log is %d bytes, want at most 4096 ending with the last line", len(*c.Log))
+	}
+	for _, l := range strings.Split(*c.Log, "\n") {
+		if !slices.Contains(lines, l) {
+			t.Fatalf("log line %q is not a whole line of the job log", l)
+		}
+	}
+}
+
+func TestGhStatusFailedLogFetchKeepsCheckWithoutLog(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.jobLogStatus = http.StatusForbidden
+		s.checkRuns = []map[string]any{ghFailingJobRun("test", "555")}
+	})
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "status"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0 when the log fetch fails\nstderr: %s", res.Code, res.Stderr)
+	}
+	var doc ghStatusDoc
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, res.Stdout)
+	}
+	if doc.State != "failure" || len(doc.Checks) != 1 || doc.Checks[0].Log != nil ||
+		doc.Checks[0].Summary == "" {
+		t.Fatalf("status = %+v, want the failing check with its summary and no log", doc)
+	}
+	if !strings.Contains(res.Stderr, "could not read the log of job 555") {
+		t.Fatalf("stderr = %q, want a warning about the log", res.Stderr)
 	}
 }
