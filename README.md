@@ -190,10 +190,12 @@ not verified yet, run `mill task rebase <id>` later. A conflict blocks the task 
 conflicting files. `mill task show` lists the dependencies that were added. An invalid edit prints
 the problems and keeps the file.
 
-`mill task rebase <id>` fixes a task that gate triage blocked because a check also fails on its
-starting point: after you fix the base branch, it replays only the task's own commits (from its
-recorded start) onto the base branch's current tip, or, for a goal task with one dependency, onto
-that verified dependency's branch head. For a task whose dependencies have all landed, or a task
+`mill task rebase <id>` moves a pending, blocked or failed task's own commits onto its base. It
+replays only the task's own commits (from its recorded start) onto the base branch's current tip,
+or, for a goal task with one dependency, onto that verified dependency's branch head. It does not
+clear a block from a gate that also fails on the starting point: `mill run <goal> --retry-blocked`
+syncs the base itself before it retries such a task (see **Retrying a base-failing block** in the
+gate notes). For a task whose dependencies have all landed, or a task
 with no dependencies, mill first fetches the remote and moves the task onto the current tip of
 `origin/<base>`. A task with several dependencies is restacked: its branch
 is reset to its deepest dependency's branch head (or to the remote base branch tip when that
@@ -204,7 +206,10 @@ step (`mill task run --file <file> --retry`, or `mill run <goal> --retry-blocked
 running and verified tasks, tasks without a branch, a worktree with uncommitted changes, and
 dependencies that are not verified, published or landed. On a conflict it runs the resolver once,
 as described under Conflicts with the base below. A branch that already contains the new tip (or
-every dependency) is reported as up to date and left alone.
+every dependency) is reported as up to date and left alone, unless the base has moved past the tip
+its unlanded dependencies are on. Then the command does not say "already up to date": it refuses,
+says that the base moved and that the dependencies are not on it yet, and names
+`mill run <goal> --retry-blocked` to restack them onto the base and retry.
 
 **Conflicts with the base.** `mill sync`, `mill keep`, `mill run <goal> --retry-blocked` and
 `mill task rebase` all move a task's own commits onto its new base the same way. On a conflict
@@ -707,8 +712,17 @@ it and start from its re-verified head. A dependent that is already running on t
 old head is interrupted: its agent is stopped and mill logs `<task>: interrupted: dependency <dep>
 was reopened; restarting it on its new head`. It is then requeued, not blocked: it goes back to
 pending with the reason `requeued: dependency <dep> was reopened`, a `task-requeued` event is
-recorded, and it logs `<task>: pending: requeued: dependency <dep> was reopened`. It starts again
-on its new head once its dependency is verified. `start_children_on` in `.mill/config.toml` accepts only
+recorded, and it logs `<task>: pending: requeued: dependency <dep> was reopened`. Its branch is
+rebased onto the reopened task's new head, and it starts again once that dependency is verified.
+
+Dependents that already ended on the old head are requeued and rebased onto the new head in the
+same way. A dependent that ends blocked or failed after a dependency was reopened, or after its
+head moved, is requeued instead of staying stopped (a run stopped by a rate limit or an expired
+login is not). A verified dependent whose branch lacks the reopened task's new head goes back to
+pending, and mill logs `<task>: dependency <dep> was reopened and its new head is not in <task>'s
+branch`. Published and landed dependents are left alone.
+
+`start_children_on` in `.mill/config.toml` accepts only
 `"verified"`; any other value fails at load with `start_children_on = "published" is not supported
 yet; use "verified"`.
 
@@ -724,6 +738,14 @@ task's `owns` (a task with empty `owns` is never restricted):
 **Files named in requests.** A file outside `owns` that a request names (see `mill review changes`
 above) is exempt from the owns refusal under `warn` and `enforce`: it is recorded in the
 `owns-outside` event, listed under `requested`, and the attempt is not refused for it.
+
+**Gate-required files.** A change outside `owns` that the gate needs (the task's checks or `check_cmd`
+fail without it) is not a send-back when it is the file's only problem. The verifier reports it with
+`gate_required`, and the verdict passes with a note: mill records an `owns-gate-required` event (the
+attempt, the files and the findings) and logs `<task> a<n> verdict   note: <files> changed outside
+owns; the gate needs it`. The implementer must keep such a change minimal and explain it in its
+summary, which mill uses as the commit message: name the file and say why the gate needs it. A file
+that another unlanded task of the goal owns is not exempt; it stays a sibling-owned file (see below).
 
 **Files owned by a dependency.** A task's dependencies and dependents, direct or transitive, do
 not count as its siblings (below), so editing a file they own does not by itself fail the attempt.
@@ -797,7 +819,9 @@ not when the run was interrupted):
    - If the task caused none of the failures, it is blocked in the gate phase with a reason
      naming the commands. That means every one of them also fails on the starting point and, when
      failing tests are known, no test fails only on the task's head. Mill records `gate-base-failing`
-     and makes no further attempt; fix the commands on the base branch, then `--retry`.
+     and makes no further attempt; fix the commands on the base branch, then
+     `mill run <goal> --retry-blocked` (`mill task run --file <file> --retry` for a task without a
+     goal).
    - Otherwise the failures become findings and the attempt is retried. A command that passes on
      the starting point gets a finding saying the task's changes cause it. A command
      with tests failing only on the head gets a finding saying the task's changes cause those
@@ -808,6 +832,19 @@ not when the run was interrupted):
      and uses the plain gate findings.
 
 Set either setting to `false` to skip that step.
+
+**Retrying a base-failing block.** A task blocked with `gate-base-failing` is not retried until the
+base is fixed, and the retry does not spend an implementer attempt to find out. `mill run <goal>
+--retry-blocked` first syncs the base for that task: it lands the dependencies the forge reports
+merged, restacks its unlanded dependencies onto the base branch (parents first), moves the task onto
+them or onto the base tip as `mill task rebase` does, and then re-runs, in a temporary worktree, the
+gate commands that failed on the task's starting point, on its new starting point. The log says
+`<task>: gate passes on main at <sha>; retrying it` when they pass, and the task is retried with its
+gate and attempts as usual. When they still fail, the task stays blocked without an attempt, with
+the reason ``gate command(s) `go test ./...` still fail on main at 1a2b3c4d; fix it on main, then
+mill run g1 --retry-blocked``. The same block names the next step when a restack cannot happen, for
+example `dependency g1/a of g1/b is pending, so it cannot be restacked onto main; run it first, then
+mill run g1 --retry-blocked`.
 
 **Stacking on a sibling.** A task whose failure is caused by a sibling's work is stacked on that
 sibling instead of failing. Two cases qualify: its gate fails only in tests that a single sibling
@@ -829,15 +866,20 @@ depends on, or when another task of the goal (the task itself included) also own
 
 **Loop blocks.** A task whose attempts repeat is blocked at once, instead of spending its remaining attempts. Each
 failed attempt is recorded with its signature: the failing tests of a gate failure, or the refused
-files of an owns refusal. The last two attempts are a repeat when their signatures are the same.
-They are an alternation when one is an owns refusal on a file F and the other is a gate failure
-whose failing tests all live in F's test file. Mill records a `task-loop` event and the log line
-`<task> a<n> loop      <reason>`, and the task is blocked with that reason. For a repeat the reason
-points to `mill task edit <id>` to widen `owns`, or to ordering the tasks so the sibling that owns
-the tests runs first; for an alternation it points to `mill task edit <id>` to widen `owns` to
-include the file and its tests, or to making the task depend on the owner. Signatures are kept
-across all of a task's runs, so `mill run <goal> --retry-blocked` does not clear a loop block on
-its own: after a retry, the next failed attempt that repeats the last one blocks the task again.
+files of an owns refusal. Mill blocks the task in any of three cases:
+
+- Repeat: the last two attempts have the same signature.
+- Alternation: of the last two attempts, one is an owns refusal on a file F and the other is a gate
+  failure whose failing tests all live in F's test file.
+- Returning alternation: the last three signatures are A, B, A, where one of A and B is an owns
+  refusal and the other is a gate failure. Any gate failure counts, even in unrelated tests.
+
+Mill records a `task-loop` event and the log line `<task> a<n> loop      <reason>`, and the task is
+blocked with that reason. For every loop the reason says what repeats and names both fixes: widen
+`owns` with `mill task edit <id>`, or order the tasks by making the blocked task depend on the one
+that owns the files. Signatures are kept across all of a task's runs, so
+`mill run <goal> --retry-blocked` does not clear a loop block on its own: after a retry, the next
+failed attempt that completes one of these cases blocks the task again.
 
 **Gate niceness.** `gate_nice` in `.mill/config.toml` runs every gate command under
 `nice -n <value>`, so gates yield the CPU to your editor and running agents. The default is `10`
@@ -1548,6 +1590,14 @@ When `mill review changes` sends a verified task back and it is verified again, 
 verified dependents (and any fan-in tasks stacked on it) onto the task's new head, so they build on
 the reviewed code. A dependent that conflicts with the new head goes to the resolver agent.
 
+**Stacked publish checks (finding 141).** Publish refuses to stack a task on an unlanded parent whose
+review branch does not contain one of the task's landed dependencies, so the published commit would
+lack it. Nothing is pushed. The refusal says the parent must be restacked onto the base branch first:
+`mill sync` or `mill keep` restacks it, then the task publishes. Publish also never pushes a tree
+that differs from the gated one: when the tree it would push differs from the gated head's tree in a
+path that the parent's own unlanded change does not touch, nothing is pushed and the refusal says
+that the tree "was never gated".
+
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
 `approved g1/b: queued; publishes when g1/a is published or lands` (exit 0). The text names what
@@ -2212,6 +2262,24 @@ acted on. For each one, mill runs the fixer: the failing checks become findings 
 `ci`, and the fixer makes a new implement attempt on the task's branch. When the fixer's result
 is verified (the gate and the verifier pass), mill publishes it again, which runs `on_update`,
 and the next query checks the new head. Each failure is fixed once.
+
+Before it runs the fixer, mill checks whether the failure can be the task's own. The fixer is told
+the commit CI tested (the published SHA), so a failure it cannot reproduce at its head is not taken
+as nothing to fix. Two cases do not run the fixer:
+
+- **Stale base.** When the failing run's base is behind the task's restack target (the remote base
+  tip when its dependencies have landed or it has none, otherwise its parent's head), the failure may
+  come from the old base. mill restacks the task and re-publishes it, logs `<task>: CI failed at
+  <sha> on a stale base; restacking onto <tip> and waiting for the new CI result`, and records a
+  `ci-stale-base` event. The task stays published and waits for CI on the new head.
+- **Tree differs.** When the tree of the commit CI tested differs from the tree a publish would build
+  now from the gated head (the published commit was built on a parent that lacked something, or the
+  parent moved), mill re-publishes the task instead of running the fixer, and records `ci-republished`.
+  A publish refusal is reported by that re-publish; the fixer does not run.
+
+**Nothing to change.** When the fixer commits nothing, the task is not blocked: it stays published,
+mill logs `<task>: CI fixer found nothing to change; left published` and records `ci-fix-nothing`.
+`mill needs` shows the note `CI fixer found nothing to change` on that task.
 
 The fixer is an ordinary implement attempt, so `max_attempts` (default 3) caps it. When the fixer
 does not get the task verified, or the failure cannot be recorded for it, the task is blocked, and
