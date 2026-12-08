@@ -42,6 +42,10 @@ type snapshot struct {
 	// keeps the previous items).
 	Needs    []needs.Item
 	NeedsErr error
+	// Keeper are the keeper watches, read on each full read and at least every NeedsRefresh;
+	// KeeperErr is why the last read of them failed (Keeper then keeps the previous watches).
+	Keeper    []store.KeeperWatch
+	KeeperErr error
 }
 
 // goalTask is a goal's task with its dependencies (full task ids).
