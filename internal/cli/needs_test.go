@@ -58,7 +58,7 @@ func TestNeedsTextListsEachItemOnItsLine(t *testing.T) {
 		{"g2", "g2 — approve the plan", "mill plan approve g2"},
 		{"g1", "g1 — 1 task waits for a run", "mill run g1"},
 		{"g1", "g1/a no PR yet — approve for publishing", "mill review approve g1/a"},
-		{"g1", "g1 — merges never checked", "mill run g1"},
+		{"g1", "g1 — no keeper watch: merges and CI are not checked", "mill keep g1 --watch"},
 		{"g1", "g1/b #514 — review and merge", "merge #514 on the forge"},
 		{needsPR},
 	}
@@ -98,8 +98,8 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 			Command: "mill run g1", Key: "R"},
 		{Kind: needs.KindApproveTask, GoalID: "g1", TaskID: "g1/a", Title: "A", What: "approve for publishing",
 			Command: "mill review approve g1/a", Key: "a"},
-		{Kind: needs.KindStaleMerges, GoalID: "g1", Title: "Fan in", What: "merges never checked",
-			Command: "mill run g1", Key: "R"},
+		{Kind: needs.KindNoWatch, GoalID: "g1", Title: "Fan in", What: "no keeper watch: merges and CI are not checked",
+			Command: "mill keep g1 --watch", Key: "k"},
 		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "review and merge", PRNumber: 514, Command: "merge #514 on the forge", Key: "m",
 			PRURL: needsPR, CI: needs.CINone, Round: 1, Mergeable: true},
 	}

@@ -68,6 +68,8 @@ func TestNeedsListsStaleMergeCheckWithItsAge(t *testing.T) {
 	if err := s.RecordMergeCheck(context.Background(), needsStateRoot(t, root), checked); err != nil {
 		t.Fatal(err)
 	}
+	// A watched goal: without a watch the no-watch item stands in for the stale check.
+	cnwWatch(t, root, checked, "")
 	at := func(d time.Duration) Env { return Env{Now: func() time.Time { return checked.Add(d) }} }
 
 	r := runEnv(t, root, at(10*time.Minute), "needs")
