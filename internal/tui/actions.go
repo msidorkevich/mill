@@ -16,6 +16,7 @@ const sentBackReason = "changes requested"
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
 	"A": "approve plan", "m": "sync", "g": "gate log", "R": "run", needs.HookRunKey: "hook run",
+	"k": "keep watch",
 }
 
 // selection is what the focused pane points at.
@@ -127,6 +128,15 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		}
 		return true, sel.goal.ID, ""
 	}
+	if key == "k" {
+		if sel.item != nil && sel.item.Kind != needs.KindNoWatch {
+			return false, sel.item.GoalID, "the selected item is not a goal without a watch; select a no-watch item or the goal in Goals"
+		}
+		if !sel.goalOK {
+			return false, "", "no goal selected; select a no-watch item or the goal in Goals"
+		}
+		return true, sel.goal.ID, ""
+	}
 	if sel.task == "" {
 		switch {
 		case sel.item != nil && sel.item.Kind == needs.KindApprovePlan:
@@ -200,6 +210,9 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 	if _, isAction := actionVerbs[key]; !isAction {
 		return nil, false
 	}
+	if key == "k" && m.focus == paneGoals {
+		return nil, false // the Goals pane handles its own k
+	}
 	sel := m.selection()
 	can, target, why := allowed(key, sel)
 	if !can {
@@ -217,6 +230,8 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		}
 		m.cmds.runDetached(dir, sel.goal.ID)
 		return nil, true
+	case "k":
+		return toggleKeepWatch(m.cmds, m.goalDir, sel.goal), true
 	case "m":
 		root := ""
 		switch {

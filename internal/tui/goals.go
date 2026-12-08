@@ -123,18 +123,24 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 			v.cmds.note("keep: no goal selected")
 			return nil
 		}
-		args := []string{"keep", g.ID, "--watch"}
-		if e := v.cmds.latestRunning(isArgs(args...)); e != nil {
-			v.cmds.interrupt(e, "keep "+g.ID)
-			return nil
-		}
-		dir, ok := v.dir("keep", g)
-		if !ok {
-			return nil
-		}
-		return v.cmds.start(dir, args...)
+		return toggleKeepWatch(v.cmds, v.dir, g)
 	}
 	return nil
+}
+
+// toggleKeepWatch is k on goal g: it starts `mill keep <goal> --watch` in the goal's repository,
+// or interrupts it when this dashboard already runs it.
+func toggleKeepWatch(cmds *commands, dir func(string, store.Goal) (string, bool), g store.Goal) tea.Cmd {
+	args := []string{"keep", g.ID, "--watch"}
+	if e := cmds.latestRunning(isArgs(args...)); e != nil {
+		cmds.interrupt(e, "keep "+g.ID)
+		return nil
+	}
+	d, ok := dir("keep", g)
+	if !ok {
+		return nil
+	}
+	return cmds.start(d, args...)
 }
 
 func (v *goalsView) View(width, height int) string {
