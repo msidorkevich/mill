@@ -44,6 +44,9 @@ var (
 type tasksPane struct {
 	paths project.Paths
 	root  string // the selected goal's repository root, for its keeper watch
+	// auto returns the note on the watch the dashboard started in the repository at root
+	// (autoWatchLine); nil = none.
+	auto  func(root string, now time.Time) string
 	color bool
 	snap  snapshot
 	goal  string
@@ -229,6 +232,11 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 // keeperHeader returns the selected goal's keeper line (see keeperLine) and a newline, or "".
 func (p *tasksPane) keeperHeader(now time.Time) string {
 	line, warn, ok := keeperLine(p.snap, p.goal, p.root, now)
+	if p.auto != nil {
+		if note := p.auto(p.root, now); note != "" && p.snap.KeeperErr == nil {
+			line, warn, ok = note, true, true
+		}
+	}
 	if !ok {
 		return ""
 	}

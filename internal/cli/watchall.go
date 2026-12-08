@@ -127,6 +127,15 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 		return ExitError
 	}
 	defer s.Close()
+	ws, err := s.KeeperWatches(ctx)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
+		return ExitError
+	}
+	if by, ok := watchedBy(ws, paths.Root); ok {
+		fmt.Fprintf(env.Stdout, "already watched by mill %s (pid %d)\n", by.Command, by.PID)
+		return ExitOK
+	}
 	const again = "mill keep --watch"
 	w := startKeepWatch(ctx, env, s, "keep", paths.Root, "", again)
 	if w == nil {
@@ -217,6 +226,23 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 			return finishStop(ctx, w, perGoal)
 		}
 	}
+}
+
+// watchedBy returns a live watch in ws that covers every watched goal of the repository at
+// root: a watch of every goal of root, or a `mill run` watch of root (mill run watches every
+// unlanded goal of its repository). Another `mill keep --watch` there would only repeat it.
+func watchedBy(ws []store.KeeperWatch, root string) (store.KeeperWatch, bool) {
+	for _, w := range ws {
+		if w.Live && w.RepoRoot == root && w.GoalID == "" {
+			return w, true
+		}
+	}
+	for _, w := range ws {
+		if w.Live && w.RepoRoot == root && w.Command == "run" {
+			return w, true
+		}
+	}
+	return store.KeeperWatch{}, false
 }
 
 // finishStop stops the watch w and the goals' watches as interrupted after a finished pass.

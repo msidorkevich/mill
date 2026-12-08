@@ -81,6 +81,10 @@ type Options struct {
 	NeedsRefresh time.Duration
 	// Renderer draws the pane frames; nil = lipgloss.DefaultRenderer().
 	Renderer *lipgloss.Renderer
+	// AutoWatch reports whether the dashboard starts `mill keep --watch` on its own in the
+	// repository at root (its auto_watch config) when a goal there has published or verified
+	// tasks and no live watch; nil never starts one.
+	AutoWatch func(root string) (bool, error)
 }
 
 // Overlays drawn over the dashboard.
@@ -125,7 +129,10 @@ type Model struct {
 	height     int
 	// status is the status line's message: why the last action key did not run. Cleared by
 	// the next key.
-	status   string
+	status string
+	// notice is the status line's note on what the dashboard did on its own (a watch it
+	// started); status wins over it. Cleared by the next key.
+	notice   string
 	snap     snapshot
 	quitting bool
 	// token is the store's change token at the last full read; read says one succeeded.
@@ -133,6 +140,8 @@ type Model struct {
 	token   int64
 	read    bool
 	needsAt time.Time
+	// autos is what the dashboard knows of the watches it started, by repository root.
+	autos map[string]*autoWatch
 }
 
 // New returns a Model. Call Init (tea.NewProgram does) to start polling.
@@ -198,6 +207,7 @@ func New(opts Options) *Model {
 	m.acts = newTaskActions(cmds, m.taskDir, opts.Getenv, opts.Edit, opts.TempDir)
 	m.goals = newGoalsView(cmds, m.goalDir)
 	m.goals.color = m.tasks.color
+	m.tasks.auto = m.autoWatchLine
 	m.review = newReviewView(m.acts)
 	m.detail = newDetailView(m.acts, opts.Store, func(task string) (project.Paths, error) {
 		root := m.taskRoot(task)
@@ -272,6 +282,9 @@ func (m *Model) refresh(force bool) tea.Cmd {
 	}
 	if m.overlay == overlayGateLog && m.gateLog != nil {
 		m.gateLog.read()
+	}
+	if full || needsDue {
+		m.autoWatches(now)
 	}
 	m.syncGoal()
 	return tea.Batch(cmds...)
@@ -396,7 +409,7 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 	if m.acts.capturing() {
 		return m.acts.updateInput(msg)
 	}
-	m.status = ""
+	m.status, m.notice = "", ""
 	switch msg.String() {
 	case "q":
 		m.quitting = true
@@ -604,8 +617,11 @@ func (m *Model) View() string {
 		b.WriteString(dim.Render(truncate("── output "+strings.Repeat("─", max(0, m.width-10)), m.width)) + "\n")
 		b.WriteString(m.cmds.render(m.width, panelH) + "\n")
 	}
-	if m.status != "" {
+	switch {
+	case m.status != "":
 		b.WriteString(truncate("✗ "+m.status, m.width) + "\n")
+	case m.notice != "":
+		b.WriteString(truncate(m.notice, m.width) + "\n")
 	}
 	b.WriteString(dim.Render("? help  q quit"))
 	return b.String()
