@@ -2637,7 +2637,7 @@ passed in one attempt.
         branch head; if the failure does not reproduce there or the fix changes nothing, report
         that instead of blocking (see 140).
       Include a test with a landed dependency and an unlanded parent branched before it landed.
-- [ ] **142. A CI request outlives the commit it was about (operator request).** After the CI
+- [x] **142. A CI request outlives the commit it was about (operator request).** (Fixed in `g71`: a CI request is retired on restack, rebase or re-publish, the verifier is told its commit, and the implementer gets the failing log lines.) After the CI
       fixer gave up on `g69/cli-host-workspace-wiring` (finding 141), `--retry-blocked` restacked
       the task onto master, where that failure cannot happen. The CI failure of the old published
       commit stayed among the task's requests, though: attempt 5 passed the gate, the verifier
@@ -2647,7 +2647,7 @@ passed in one attempt.
       names a commit that no longer exists. The verifier prompt should say which commit a CI request
       refers to, and that a later restack may have resolved it. When a CI request remains, give
       the implementer the failing log lines, not only the job URL.
-- [ ] **143. The dashboard does not show the combined check (operator request).** During g70's
+- [x] **143. The dashboard does not show the combined check (operator request).** (Fixed in `g71`: the Tasks pane has a combined check row with its probe, elapsed time and verdict, a `g` key opens its gate log, and its log dir is `.mill/runs/combined/combined-<id>`.) During g70's
       run the keeper merged all 14 ready branches onto master and gated them (2026-12-07,
       `.mill/runs/combined/.combined-2089411478`), but the Tasks pane lists only tasks, so the
       dashboard showed nothing while it ran; the operator could find it only in the `mill run`
@@ -2656,7 +2656,7 @@ passed in one attempt.
       many branches it merges, the current probe and its elapsed time, then the verdict (green,
       or the culprit and partner) and a key to open its gate log. Name its log directory without
       a leading dot.
-- [ ] **144. The keeper restacks tasks that landed during its pass.** The operator merged 11
+- [x] **144. The keeper restacks tasks that landed during its pass.** (Fixed in `g71`: the keeper re-reads a task's status before acting and skips a task that landed during the pass, without failing it.) The operator merged 11
       g70 PRs while `mill run` watched the goal (2026-12-07). In the same keeper pass the
       tasks were marked landed, then `verifier-gate-required-pass` was restacked onto master
       and its two children onto it; setting the claim activity failed ("the claim is not held
@@ -2665,7 +2665,7 @@ passed in one attempt.
       store changed, but the operator had to start the next sync by hand. Re-read a task's
       status after landing merges and skip restacking a task that is no longer published or
       verified; a task that landed during the pass is not an error.
-- [ ] **145. The dashboard does not show what `mill sync` is doing (operator request).** While
+- [x] **145. The dashboard does not show what `mill sync` is doing (operator request).** (Fixed in `g71`: the Tasks pane shows a claimed task's activity and how long that activity has lasted, whichever process holds the claim.) While
       `mill sync` restacked and re-gated `g70/retry-base-sync` and `cifix-from-published-sha`
       for over 10 minutes (including a flaky `make check` re-run and a wait for load), the
       Tasks pane and the Agents view showed nothing: both list only running tasks and
