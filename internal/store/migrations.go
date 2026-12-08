@@ -251,6 +251,28 @@ CREATE TABLE repo_state (
 	notes_prs_at     TEXT NULL               -- when notes_prs was read
 );
 `},
+	// 22: keeper watches: a mill process keeping the goals of a repository (goal_id '' means
+	// every goal of it), and its last pass. No foreign key to goals: a watch may outlive its goal.
+	{Additive: true, SQL: `
+CREATE TABLE keeper_watches (
+	id              INTEGER PRIMARY KEY,
+	repo_root       TEXT NOT NULL,
+	goal_id         TEXT NOT NULL DEFAULT '',   -- '' = every goal of the repository
+	owner           TEXT NOT NULL,              -- Claimer.Owner: pid and a random nonce
+	pid             INTEGER NOT NULL,
+	command         TEXT NOT NULL DEFAULT '',   -- mill subcommand, e.g. "keep"
+	executable      TEXT NOT NULL DEFAULT '',   -- argv[0] of the watching process
+	started_at      TEXT NOT NULL,
+	pass_started_at TEXT NULL,
+	pass_ended_at   TEXT NULL,
+	pass_actions    TEXT NOT NULL DEFAULT '[]', -- JSON array of strings
+	pass_error      TEXT NOT NULL DEFAULT '',
+	next_pass_at    TEXT NULL,
+	stopped_at      TEXT NULL,
+	stop_reason     TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX keeper_watches_repo_goal ON keeper_watches(repo_root, goal_id);
+`},
 }
 
 // LatestVersion is the schema version this build writes.
