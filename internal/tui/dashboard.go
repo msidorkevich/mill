@@ -43,6 +43,7 @@ var (
 // claimed, its current step and how long it has taken.
 type tasksPane struct {
 	paths project.Paths
+	root  string // the selected goal's repository root, for its keeper watch
 	color bool
 	snap  snapshot
 	goal  string
@@ -156,11 +157,12 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 				status = g.Status
 			}
 		}
-		return clip(fmt.Sprintf("%s has no tasks yet (the plan is %s): press A to approve it", p.goal, status), width, height)
+		return clip(p.keeperHeader(now)+fmt.Sprintf("%s has no tasks yet (the plan is %s): press A to approve it", p.goal, status), width, height)
 	}
 	if p.err != nil {
-		return clip(fmt.Sprintf("✗ drawing the tree of %s failed: %v", p.goal, p.err), width, height)
+		return clip(p.keeperHeader(now)+fmt.Sprintf("✗ drawing the tree of %s failed: %v", p.goal, p.err), width, height)
 	}
+	keeper := p.keeperHeader(now) // not a row: the cursor never stops on it
 	lines := graph.DashboardTreeLines(p.rows, p.color)
 	status := map[string]string{}
 	for _, r := range p.rows {
@@ -220,8 +222,20 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 		}
 	}
 	footer := graph.Counts(counts) + "\n" + markDependency + " dependency path  " + markDependent + " dependents"
-	body := window(rows, cursorRow, height-2)
-	return clip(body+"\n"+footer, width, height)
+	body := window(rows, cursorRow, height-2-strings.Count(keeper, "\n"))
+	return clip(keeper+body+"\n"+footer, width, height)
+}
+
+// keeperHeader returns the selected goal's keeper line (see keeperLine) and a newline, or "".
+func (p *tasksPane) keeperHeader(now time.Time) string {
+	line, warn, ok := keeperLine(p.snap, p.goal, p.root, now)
+	if !ok {
+		return ""
+	}
+	if warn && p.color {
+		line = warningStyle.Render(line)
+	}
+	return line + "\n"
 }
 
 // needsPane is the Needs you pane: the items of Options.Needs.

@@ -37,6 +37,7 @@ type Store interface {
 	Attempts(ctx context.Context, taskID string) ([]store.Attempt, error)
 	GetBranch(ctx context.Context, taskID string) (store.Branch, error)
 	LatestEvent(ctx context.Context, kind string) (store.Event, bool, error)
+	KeeperWatches(ctx context.Context) ([]store.KeeperWatch, error)
 	// ChangeToken is a cheap token that moves whenever the store changes; each tick reads only
 	// it and does the full read when it moved.
 	ChangeToken(ctx context.Context) (int64, error)
@@ -220,7 +221,7 @@ func (m *Model) poll() tea.Cmd { return m.refresh(true) }
 // refresh refreshes the snapshot and hands it to every pane and overlay. It reads the store's
 // change token and does the full read (read methods only) and Options.Needs only when the
 // token moved, when force is set (a process finished) or before the first successful read;
-// Needs also when Options.NeedsRefresh passed. Otherwise only the snapshot's time advances, so
+// Needs and the keeper watches also when Options.NeedsRefresh passed. Otherwise only the snapshot's time advances, so
 // elapsed times keep moving. It never takes the run lock or a task claim.
 func (m *Model) refresh(force bool) tea.Cmd {
 	ctx := context.Background()
@@ -244,6 +245,15 @@ func (m *Model) refresh(force bool) tea.Cmd {
 		m.token, m.read = tok, readErr == nil && err == nil
 	}
 	needsDue := full || now.Sub(m.needsAt) >= m.opts.NeedsRefresh
+	if needsDue {
+		// Liveness of a watch's process changes without a store change: read the watches
+		// again at least every NeedsRefresh, so a dead watch shows as stopped.
+		ws, err := m.opts.Store.KeeperWatches(ctx)
+		next.KeeperErr = err
+		if err == nil {
+			next.Keeper = ws
+		}
+	}
 	if needsDue && m.opts.Needs != nil {
 		items, err := m.opts.Needs(ctx)
 		next.NeedsErr = err
@@ -270,7 +280,7 @@ func (m *Model) refresh(force bool) tea.Cmd {
 // syncGoal shows the selected goal's tasks in the Tasks pane.
 func (m *Model) syncGoal() {
 	g, _ := m.goals.selected()
-	m.tasks.paths = m.repoPaths(g.Repo.Root)
+	m.tasks.paths, m.tasks.root = m.repoPaths(g.Repo.Root), g.Repo.Root
 	m.tasks.set(m.snap, g.ID)
 }
 
