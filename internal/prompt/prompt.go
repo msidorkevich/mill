@@ -69,6 +69,8 @@ type Finding struct {
 	// GateRequired marks a verifier finding about a file that is outside the task's owns
 	// but whose change the gate needs.
 	GateRequired bool `json:"gate_required,omitempty"`
+	// Commit is the commit CI tested, set on ci findings.
+	Commit string `json:"commit,omitempty"`
 }
 
 func (f Finding) String() string {
@@ -258,6 +260,9 @@ func writeRequests(b *strings.Builder, requests []Finding, instruction string) {
 	b.WriteString("## Requests made after planning (part of this task's scope)\n")
 	for _, f := range requests {
 		fmt.Fprintf(b, "- %s\n", f)
+		if f.Source == "ci" && f.Commit != "" {
+			fmt.Fprintf(b, "  CI tested commit %s, which may no longer be the task's head; a later restack may already have resolved it.\n", short(f.Commit))
+		}
 	}
 	b.WriteString("\nThe change must address every one of these requests. Changes needed for them are in scope, even when they go beyond the spec or touch files outside the files the task owns. ")
 	b.WriteString(instruction)
