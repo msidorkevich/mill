@@ -10,7 +10,6 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // ownsReqSetup builds goal g1 with task a owning a.txt and siblings b and c owning b.txt and
@@ -104,13 +103,12 @@ func TestOwnsCheckAllowsFileNamedInOperatorRequest(t *testing.T) {
 
 func TestOwnsCheckStillRefusesUnrequestedFile(t *testing.T) {
 	t.Parallel()
-	for _, policy := range []string{"warn", "enforce"} {
+	// Under warn a file a live sibling owns is stacked on rather than refused, so only enforce refuses it.
+	for _, policy := range []string{"enforce"} {
 		t.Run(policy, func(t *testing.T) {
 			t.Parallel()
 			e := ownsReqSetup(t, policy, map[string]string{"b.txt": "requested\n", "c.txt": "not requested\n", "stray.txt": "x\n"})
 			ownsReqSendBack(t, e, "b.txt")
-			// A dropped sibling is never stacked on: its files are refused as before.
-			storetest.SetStatus(t, e.p.Store, "g1/c", store.TaskDropped)
 			if out := e.run(t, "g1/a"); out.Status != store.TaskBlocked {
 				t.Fatalf("second run = %+v\n%s", out, e.out)
 			}

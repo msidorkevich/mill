@@ -63,38 +63,6 @@ func gateMarker(t *testing.T) (string, string) {
 	return marker, `touch ` + marker
 }
 
-func TestOwnsWarnSiblingOwnedFileFailsAttemptWithoutGate(t *testing.T) {
-	t.Parallel()
-	marker, check := gateMarker(t)
-	e := setup(t, check, runner.Script{
-		runner.RoleImplementer: {impl(map[string]string{"a.txt": "a", "b.txt": "x"})},
-	}, func(c *config.Config) { c.OwnsPolicy = "warn"; c.MaxAttempts = 1 })
-	e.ownsGoal(t)
-	// A dropped sibling is never stacked on: its files are refused as before.
-	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskDropped)
-	if out := e.run(t, "g1/a"); out.Status != store.TaskBlocked {
-		t.Fatalf("outcome = %+v", out)
-	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("gate ran despite a sibling-owned file")
-	}
-	if len(prompts(e.fake, runner.RoleVerifier)) != 0 {
-		t.Fatal("verifier ran despite a sibling-owned file")
-	}
-	f, _ := LastFindings(context.Background(), e.p.Store, "g1/a")
-	if len(f) != 1 || f[0].Source != "mill" || f[0].File != "b.txt" ||
-		!strings.Contains(f[0].Issue, "owned by task g1/b") || !strings.Contains(f[0].Issue, "git restore --source ") || !strings.Contains(f[0].Issue, " -- b.txt") {
-		t.Fatalf("findings = %+v", f)
-	}
-	if !strings.Contains(e.out.String(), "g1/a a1 owns      1 file(s) owned by g1/b") {
-		t.Fatalf("log lacks owner line:\n%s", e.out)
-	}
-	ow := e.ownsOwners(t, "g1/a")
-	if len(ow) != 1 || len(ow[0]) != 1 || len(ow[0]["b.txt"]) != 1 || ow[0]["b.txt"][0] != "g1/b" {
-		t.Fatalf("owners = %+v", ow)
-	}
-}
-
 func TestOwnsWarnUnownedFileReachesGateAndVerifier(t *testing.T) {
 	t.Parallel()
 	marker, check := gateMarker(t)
@@ -268,14 +236,12 @@ func TestOwnsNonDependentSiblingStillOwnsAlongsideDependent(t *testing.T) {
 	t.Parallel()
 	e := setup(t, `true`, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"a.txt": "a", "README.md": "x"})},
-	}, func(c *config.Config) { c.OwnsPolicy = "warn"; c.MaxAttempts = 1 })
+	}, func(c *config.Config) { c.OwnsPolicy = "enforce"; c.MaxAttempts = 1 })
 	e.ownsDepsGoal(t,
 		goalTask{id: "a", owns: []string{"a.txt"}},
 		goalTask{id: "b", owns: []string{"README.md"}},
 		goalTask{id: "c", owns: []string{"README.md"}, deps: []string{"a"}},
 	)
-	// A dropped sibling is never stacked on: its files are refused as before.
-	storetest.SetStatus(t, e.p.Store, "g1/b", store.TaskDropped)
 	if out := e.run(t, "g1/a"); out.Status != store.TaskBlocked {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}

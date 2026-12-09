@@ -35,7 +35,7 @@ func (p *Pipeline) siblingOwners(ctx context.Context, t store.Task, outside []st
 	}
 	for _, f := range outside {
 		for _, s := range tasks {
-			if s.ID == t.ID || s.Status == store.TaskLanded || dependents[s.ID] || dependencies[s.ID] {
+			if s.ID == t.ID || s.Status == store.TaskLanded || s.Status == store.TaskDropped || dependents[s.ID] || dependencies[s.ID] {
 				continue
 			}
 			for _, o := range s.Owns {
@@ -131,7 +131,7 @@ func (p *Pipeline) splitOutOfScope(ctx context.Context, t store.Task, findings [
 		var ids []string
 		mine := false
 		for _, s := range tasks {
-			if s.ID == t.ID || s.Status == store.TaskLanded {
+			if s.ID == t.ID || s.Status == store.TaskLanded || s.Status == store.TaskDropped {
 				continue
 			}
 			if touched[f.File] && dependencies[s.ID] && ownsFile(s, f.File) {
@@ -214,7 +214,7 @@ func (p *Pipeline) splitGateRequired(ctx context.Context, t store.Task, findings
 		loaded = true
 		owned := false
 		for _, s := range tasks {
-			if s.ID == t.ID || s.Status == store.TaskLanded || dependencies[s.ID] {
+			if s.ID == t.ID || s.Status == store.TaskLanded || s.Status == store.TaskDropped || dependencies[s.ID] {
 				continue
 			}
 			if ownsFile(s, f.File) {
