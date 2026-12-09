@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -186,5 +187,17 @@ func TestInitWritesProfileNeverIntoExistingConfig(t *testing.T) {
 		if strings.Contains(r.stdout, "  profile ") {
 			t.Errorf("%v: claims a profile for a kept config:\n%s", files, r.stdout)
 		}
+	}
+}
+
+func TestInitCreatesRepositoryID(t *testing.T) {
+	t.Parallel()
+	root := gitRepo(t)
+	if r := run(t, root, nil, "init"); r.code != ExitOK {
+		t.Fatalf("init: %+v", r)
+	}
+	id, ok, err := openTestStore(t, root).StoredRepoID(context.Background(), root)
+	if err != nil || !ok || !regexp.MustCompile(`^[0-9a-f]{8}$`).MatchString(id) {
+		t.Fatalf("repository id after init = %q, ok = %v, err = %v; want 8 hex characters", id, ok, err)
 	}
 }

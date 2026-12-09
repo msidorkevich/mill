@@ -53,6 +53,9 @@ type Check struct {
 type Report struct {
 	Checks []Check `json:"checks"`
 	OK     bool    `json:"ok"` // false if any check failed
+	// RepoID is the repository's id, written as Mill-Repo by publish; "" when the store has
+	// none yet (mill init or the first publish sets it) or could not be read.
+	RepoID string `json:"repo_id"`
 }
 
 // MinGit is the oldest git mill supports (merge-tree --write-tree, GT1).
@@ -223,6 +226,7 @@ func Run(ctx context.Context, opts Options) Report {
 	} else {
 		v, verr := s.SchemaVersion(ctx)
 		mode, merr := s.JournalMode(ctx)
+		id, idOK, iderr := s.StoredRepoID(ctx, paths.Root)
 		s.Close()
 		switch {
 		case verr != nil || merr != nil:
@@ -231,6 +235,16 @@ func Run(ctx context.Context, opts Options) Report {
 			add("database", Fail, "%s: journal mode is %q, want wal", storePath, mode)
 		default:
 			add("database", OK, "%s (schema v%d, %s mode)", storePath, v, mode)
+		}
+		// The repository id is read, never created: doctor changes nothing.
+		switch {
+		case iderr != nil:
+			add("repo id", Fail, "%v", iderr)
+		case !idOK:
+			add("repo id", OK, "repository id: none yet; mill init or the first publish sets it")
+		default:
+			add("repo id", OK, "repository id: %s", id)
+			r.RepoID = id
 		}
 	}
 

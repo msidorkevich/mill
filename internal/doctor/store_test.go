@@ -97,3 +97,44 @@ func TestDoctorLegacyStoreOKWhenItIsTheSharedStore(t *testing.T) {
 		t.Fatalf("legacy store = %+v, want ok", c)
 	}
 }
+
+func TestDoctorShowsRepositoryID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := gitRepo(t)
+	p := initRepo(t, dir, `check_cmd = "true"`)
+	shared := filepath.Join(t.TempDir(), "shared", "mill.db")
+	openStore(t, shared)
+	o := fakeEnv{tools: goodTools}.opts(dir)
+	o.StorePath = shared
+
+	// Doctor reads the id without creating it.
+	r := Run(ctx, o)
+	if c := byName(r)["repo id"]; c.Status != OK || !strings.Contains(c.Detail, "mill init or the first publish") || r.RepoID != "" {
+		t.Fatalf("repo id before one is set = %+v, RepoID %q; want ok naming mill init and the first publish", c, r.RepoID)
+	}
+	s, err := store.Open(ctx, shared, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.StoredRepoID(ctx, p.Root); err != nil || ok {
+		t.Fatalf("doctor created the repository id: ok = %v, err = %v", ok, err)
+	}
+	id, err := s.RepoID(ctx, p.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	r = Run(ctx, o)
+	if c := byName(r)["repo id"]; c.Status != OK || c.Detail != "repository id: "+id {
+		t.Fatalf("repo id = %+v, want ok with repository id: %s", c, id)
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"repo_id":"`+id+`"`) {
+		t.Fatalf("JSON report lacks repo_id %q: %s", id, b)
+	}
+}
