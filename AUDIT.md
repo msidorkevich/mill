@@ -166,6 +166,9 @@ Fix: treat a cancelled merge check like the other interrupts. Together with §4.
 check runs while the task is still `running`, phase `merge-check`), the interrupt blocks the
 task in that phase and the next run repeats only the check.
 
+Fixed in goal `g86` (C6.2): a cancelled merge check blocks the task `interrupted` in phase
+`merge-check`, and the next run or `--retry-blocked` repeats only the check.
+
 ### 4.3 A failed verifier run sends the implementer back to work (high) [R]
 
 When the verifier run ends with `StatusError`, or its answer cannot be parsed, the pipeline
@@ -186,6 +189,10 @@ opencode every hiccup of the verifier takes this path.
 Fix: a verifier run that produced no verdict is a verifier retry, not a finding. Re-run the
 verifier alone, with its own small cap, and then block the task in phase `verify` so that the
 next run resumes there. Never start the implementer without a real finding.
+
+Fixed in goal `g86` (C6.2): a verifier run with no verdict re-runs the verifier alone up to 2 more
+times, then blocks the task in verify with a reason naming the error. The implementer is not
+started for it.
 
 ### 4.4 The resolver cannot succeed on files with a `=======` line (medium) [R]
 
@@ -222,6 +229,9 @@ This needs `merge_check_cmd` or `merge_check_task_checks` to be set.
 Fix: run the merge check while the task is `running` (a phase `merge-check`) and set `verified`
 after it passes. The `verified → failed` transition, which exists only for this ordering
 (`store/transitions.go:32`), can then go.
+
+Fixed in goal `g86` (C6.2): the merge check runs in phase `merge-check` while the task is
+`running`, the task becomes `verified` only after it passes, and `verified → failed` is removed.
 
 ### 4.6 A verified task can have a dirty worktree (medium) [R]
 

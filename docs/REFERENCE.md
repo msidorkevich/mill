@@ -289,7 +289,7 @@ on_event = "hooks/examples/notify.sh"
 |---|---|
 | `blocked` | a task became blocked |
 | `failed` | a task failed |
-| `verified` | a task passed the gate and the verifier |
+| `verified` | a task passed the gate, the verifier and the merge check |
 | `landed` | a task's branch landed on the base branch |
 | `needs_you` | a new item appeared in [Needs you](GUIDE.md#needs-you-mill-needs) |
 
@@ -749,6 +749,28 @@ review branch. The `task-landed` event then carries a `note` field with the hint
 ``landed by trailer only; branches kept, remove them with `mill clean g1/t` after checking``.
 The same text is shown as the task's `Not cleaned up` reason and in `mill sync --json` as
 `landed[].note` and `not_cleaned[]`. `note` is absent for the other two methods.
+
+## Task phases
+
+A task that is `running` or `blocked` carries a phase: what it was doing. The phases are
+`prepare`, `implement`, `waiting for gate`, `waiting for load`, `gate`, `verify` and `merge-check`.
+`mill status --json` and `mill goal graph` show it. A blocked task resumes at its phase when you
+retry it.
+
+- **`merge-check`.** The [merge check](GUIDE.md#plans-and-goals) runs while the task is `running` in
+  this phase. The task becomes `verified` only after the check passes, so a scheduler, `mill review
+  approve` or a dependent never sees a task as verified before its merge check. A failing check
+  reopens the task (back to `pending`) with the findings. An interrupt (Ctrl-C) during the check
+  blocks the task with the reason `interrupted` in phase `merge-check`; `mill run --retry-blocked`
+  or the next `mill run` resumes at the merge check alone, with no implementer attempt, no gate run
+  and no verifier run.
+- **`verify`.** A verifier run that gives no verdict (an agent error, a transient error or an
+  answer mill cannot use) re-runs the verifier alone, up to 2 more times, on the same change. If
+  the third run also gives no verdict, the task is blocked in phase `verify` with a reason naming
+  the last error. It is never sent back to the implementer for it. Retrying the blocked task
+  resumes at the verifier.
+
+There is no transition from `verified` to `failed`.
 
 ## Versioned JSON documents
 

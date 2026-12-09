@@ -3031,6 +3031,14 @@ Exit criteria, with evidence:
   with this repository's `Mill-Repo` line or none. A landing found only by trailer deletes nothing:
   the task is marked landed, its branches stay, and the `task-landed` event `note` says to run
   `mill clean <id>` after checking. Documented in `docs/REFERENCE.md` and `docs/GUIDE.md`.
+- [x] C6.2: the verification phases are honest (`AUDIT.md` §4.2, §4.3 and §4.5, goal `g86`). The
+  merge check runs while the task is `running` in the phase `merge-check`, and the task becomes
+  `verified` only after it passes, so no dependent starts and no approval happens before then. The
+  `verified → failed` transition is gone. Ctrl-C during the check blocks the task `interrupted` in
+  that phase, and the next run repeats only the check. A verifier run with no verdict (agent
+  error, transient error, unusable answer) re-runs the verifier alone up to 2 more times and then
+  blocks the task in verify with a reason naming the error; the implementer never starts for it.
+  Documented in `docs/REFERENCE.md` and `docs/GUIDE.md`.
 
 ## M8. Integration surface: in progress
 
