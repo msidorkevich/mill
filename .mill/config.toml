@@ -7,7 +7,6 @@ base_branch = "master"
 remote = "origin"
 max_parallel = 2          # tasks running at the same time
 max_attempts = 3          # implement attempts per task before it is blocked
-start_children_on = "verified"   # or "published"
 
 worktree_root = ""        # where task worktrees live; "" = ~/.cache/mill/worktrees
 gate_timeout = "20m"      # per gate command
@@ -47,9 +46,6 @@ M = { low = "sonnet", medium = "opus", high = "opus" }
 [roles]
 planner = "opus"          # model that plans goals
 verifier_min = "sonnet"   # verifiers run on the implementer's model or this, whichever tier is higher
-
-[budget]
-count = "billable"        # tokens counted against limits: "billable" or "all" (adds cache reads)
 
 [budget.attempt]          # per attempt; 0 or absent = no limit in that unit
 usd = 2.0
