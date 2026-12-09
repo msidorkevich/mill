@@ -58,6 +58,8 @@ func TestEveryJSONCommandPrintsItsSchema(t *testing.T) {
 		{[]string{"doctor", "--json"}, schemaDoctor},
 		{[]string{"stats", "models", "--json"}, schemaStatsModels},
 		{[]string{"stats", "goals", "--json"}, schemaStatsGoals},
+		{[]string{"stats", "ops", "--json"}, schemaStatsOps},
+		{[]string{"stats", "ops", "--goal", "g1", "--json"}, schemaStatsOps},
 		{[]string{"review", "waves", "--json"}, schemaReviewWaves},
 		{[]string{"needs", "--json"}, schemaNeeds},
 		{[]string{"events", "--json"}, schemaEvent},
