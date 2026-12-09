@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -647,6 +648,67 @@ func tomlValue(v any) string {
 	return fmt.Sprint(v)
 }
 
+// mapPlaceholders names the key of each map table in AcceptedKeys, by the dotted path of the
+// map, as docs/CONFIG.md writes it.
+var mapPlaceholders = map[string]string{
+	"runner.roles":           "<role>",
+	"runner.opencode.models": "<role>",
+	"runner.codex.models":    "<role>",
+	"sizes":                  "<size>",
+	"models":                 "<size>",
+	"models.<size>":          "<complexity>",
+	"budget.size":            "<size>",
+	"prices":                 "<model>",
+}
+
+// textUnmarshaler is the type of fields decoded from one TOML value by their own method,
+// such as Duration.
+var textUnmarshaler = reflect.TypeFor[interface{ UnmarshalText([]byte) error }]()
+
+// AcceptedKeys returns the dotted names of every key the loader accepts, sorted, found by
+// walking the toml tags of Config. A map table is written with a placeholder for its key
+// (<size>, <complexity>, <role>, <model>) and an array of tables with [], as in
+// docs/CONFIG.md: "models.<size>.<complexity>", "broad_checks[].pattern". Removed keys are
+// not settings and are not listed.
+func AcceptedKeys() []string {
+	var keys []string
+	var walk func(prefix string, t reflect.Type)
+	walk = func(prefix string, t reflect.Type) {
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		switch {
+		case reflect.PointerTo(t).Implements(textUnmarshaler):
+			keys = append(keys, prefix)
+		case t.Kind() == reflect.Struct:
+			for i := range t.NumField() {
+				f := t.Field(i)
+				name, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
+				if !f.IsExported() || name == "-" || name == "" {
+					continue
+				}
+				if prefix != "" {
+					name = prefix + "." + name
+				}
+				walk(name, f.Type)
+			}
+		case t.Kind() == reflect.Map:
+			ph, ok := mapPlaceholders[prefix]
+			if !ok {
+				ph = "<key>"
+			}
+			walk(prefix+"."+ph, t.Elem())
+		case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct:
+			walk(prefix+"[]", t.Elem())
+		default:
+			keys = append(keys, prefix)
+		}
+	}
+	walk("", reflect.TypeFor[Config]())
+	sort.Strings(keys)
+	return keys
+}
+
 // isRemovedKey reports whether dotted is one of removedKeys.
 func isRemovedKey(dotted string) bool {
 	for _, k := range removedKeys {
@@ -1052,6 +1114,19 @@ func (c Config) validateToolchain(add func(format string, a ...any)) {
 		} else {
 			compile(fmt.Sprintf("skip_patterns[%d].pattern", i), s.Pattern)
 		}
+		if len(s.Files) == 0 {
+			add("skip_patterns[%d].files must not be empty; list the pathspecs to scan, e.g. [\"*_test.go\"], or remove the entry", i)
+		}
+		for _, f := range s.Files {
+			if strings.TrimSpace(f) == "" {
+				add("skip_patterns[%d].files: empty entry; remove it or write a pathspec such as \"*_test.go\"", i)
+			}
+		}
+		for _, p := range s.Comments {
+			if strings.TrimSpace(p) == "" {
+				add("skip_patterns[%d].comments: empty prefix would make every line a comment; remove it or write a prefix such as \"//\"", i)
+			}
+		}
 		for j, d := range s.Declarations {
 			key := fmt.Sprintf("skip_patterns[%d].declarations[%d]", i, j)
 			if m := compile(key, d); m != nil && !slices.Contains(m.SubexpNames(), "class") && !slices.Contains(m.SubexpNames(), "method") {
@@ -1268,8 +1343,11 @@ func (c Config) Validate() error {
 		add("budget.verifier_share must be > 0 and <= 1, got %v", s)
 	}
 	check := func(name string, l budget.Limits) {
-		if err := l.Validate(); err != nil {
-			add("budget.%s: %v", name, err)
+		if l.USD < 0 || math.IsNaN(l.USD) {
+			add("budget.%s.usd must be >= 0 (0 means no limit), got %v", name, l.USD)
+		}
+		if l.Tokens < 0 {
+			add("budget.%s.tokens must be >= 0 (0 means no limit), got %d", name, l.Tokens)
 		}
 	}
 	check("attempt", c.Budget.Attempt)
