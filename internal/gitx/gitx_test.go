@@ -217,7 +217,7 @@ func TestChangedFilesListsAddedModifiedDeletedRenamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]bool{"README": true, "added.txt": true, "gone.txt": true, "new name.txt": true}
+	want := map[string]bool{"README": true, "added.txt": true, "gone.txt": true, "old.txt": true, "new name.txt": true}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
 	}
@@ -896,6 +896,8 @@ func TestHasConflictMarkersListsFilesStillMarked(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{
 		"open.txt":   "x\n<<<<<<< HEAD\na\n",
+		"bare.txt":   "x\n<<<<<<<\na\n",
+		"block.txt":  "x\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> feat\n",
 		"middle.txt": "x\n=======\ny\n",
 		"close.txt":  "x\n>>>>>>> feat\n",
 		"clean.txt":  "x\n== not a marker ==\n<<<<<<<< eight\n",
@@ -905,11 +907,11 @@ func TestHasConflictMarkersListsFilesStillMarked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := HasConflictMarkers(ctx, dir, []string{"open.txt", "clean.txt", "middle.txt", "gone.txt", "close.txt"})
+	got, err := HasConflictMarkers(ctx, dir, []string{"open.txt", "clean.txt", "middle.txt", "gone.txt", "close.txt", "bare.txt", "block.txt"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(got, ",") != "open.txt,middle.txt,close.txt" {
+	if strings.Join(got, ",") != "open.txt,bare.txt,block.txt" {
 		t.Fatalf("marked = %v", got)
 	}
 }

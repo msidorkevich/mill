@@ -17,8 +17,11 @@ import (
 
 // Run executes git in dir and returns trimmed stdout. Errors include git's stderr.
 //
-// The environment is mill's own minus every GIT_* variable, so an inherited GIT_DIR or
-// GIT_INDEX_FILE can never redirect mill's git calls to another repository.
+// The environment is mill's own minus the variables that choose which repository, worktree,
+// index or object store git uses (redirectVars), so an inherited GIT_DIR or GIT_INDEX_FILE
+// can never redirect mill's git calls to another repository. Every other variable, such as
+// GIT_SSH_COMMAND, GIT_ASKPASS, GIT_CONFIG_GLOBAL and GIT_CONFIG_COUNT/KEY_n/VALUE_n, passes
+// through. GIT_TERMINAL_PROMPT=0 is always set.
 func Run(ctx context.Context, dir string, args ...string) (string, error) {
 	return RunInput(ctx, dir, "", args...)
 }
@@ -46,10 +49,28 @@ func runEnv(ctx context.Context, dir, stdin string, env []string, args ...string
 	return strings.TrimSpace(stdout.String()), nil
 }
 
+// redirectVars are the variables cleanEnv drops: each changes which repository, worktree,
+// index or object store git uses.
+var redirectVars = map[string]bool{
+	"GIT_DIR":                          true,
+	"GIT_WORK_TREE":                    true,
+	"GIT_INDEX_FILE":                   true,
+	"GIT_OBJECT_DIRECTORY":             true,
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES": true,
+	"GIT_NAMESPACE":                    true,
+	"GIT_PREFIX":                       true,
+	"GIT_COMMON_DIR":                   true,
+	"GIT_CEILING_DIRECTORIES":          true,
+	"GIT_DISCOVERY_ACROSS_FILESYSTEM":  true,
+	"GIT_QUARANTINE_PATH":              true,
+}
+
+// cleanEnv returns mill's environment without redirectVars and with GIT_TERMINAL_PROMPT=0.
 func cleanEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GIT_") {
+		name, _, _ := strings.Cut(kv, "=")
+		if redirectVars[name] || name == "GIT_TERMINAL_PROMPT" {
 			continue
 		}
 		env = append(env, kv)
@@ -137,10 +158,10 @@ func Diff(ctx context.Context, dir, base string) (string, error) {
 	return Run(ctx, dir, "diff", "--no-color", "--no-ext-diff", base+"..HEAD")
 }
 
-// ChangedFiles lists the paths changed from `from` to HEAD, including deletions and the new
-// path of renames.
+// ChangedFiles lists the paths changed from `from` to HEAD, including deletions and both the
+// old and the new path of renames.
 func ChangedFiles(ctx context.Context, dir, from string) ([]string, error) {
-	out, err := Run(ctx, dir, "diff", "--name-only", "--no-color", "--no-ext-diff", "-M", "-z", from+"..HEAD")
+	out, err := Run(ctx, dir, "diff", "--name-only", "--no-color", "--no-ext-diff", "--no-renames", "-z", from+"..HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -1027,7 +1048,8 @@ func MergeAbort(ctx context.Context, dir string) error {
 // hunkContext is the number of lines ConflictHunks shows around each conflict.
 const hunkContext = 3
 
-// isMarker reports whether line is a conflict marker line: <<<<<<<, ======= or >>>>>>>.
+// isMarker reports whether line has the form of a conflict marker line: <<<<<<<, ======= or
+// >>>>>>>. Only <<<<<<< is a marker on its own; see hasMarker for the others.
 func isMarker(line string) bool {
 	line = strings.TrimRight(line, "\r")
 	if line == "=======" {
@@ -1082,8 +1104,29 @@ func ConflictHunks(ctx context.Context, dir, file string) (string, error) {
 	return b.String(), nil
 }
 
-// HasConflictMarkers returns the files (relative to dir) that still contain a <<<<<<<,
-// ======= or >>>>>>> marker line. A file that no longer exists has none.
+// hasMarker reports whether lines hold a conflict marker. A <<<<<<< line always counts and
+// opens a block; ======= and >>>>>>> count only inside an open block, and >>>>>>> closes it. A
+// lone ======= line, such as a setext heading underline, is not a marker.
+func hasMarker(lines []string) bool {
+	open, found := false, false
+	for _, line := range lines {
+		if !isMarker(line) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "<<<<<<<"):
+			open, found = true, true
+		case !open:
+			// ======= or >>>>>>> outside a block is ordinary text.
+		case strings.HasPrefix(line, ">>>>>>>"):
+			open = false
+		}
+	}
+	return found
+}
+
+// HasConflictMarkers returns the files (relative to dir) that still contain a conflict
+// marker (see hasMarker). A file that no longer exists has none.
 func HasConflictMarkers(ctx context.Context, dir string, files []string) ([]string, error) {
 	var marked []string
 	for _, f := range files {
@@ -1094,11 +1137,8 @@ func HasConflictMarkers(ctx context.Context, dir string, files []string) ([]stri
 		if err != nil {
 			return nil, fmt.Errorf("checking %s for conflict markers: %w", f, err)
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if isMarker(line) {
-				marked = append(marked, f)
-				break
-			}
+		if hasMarker(strings.Split(string(data), "\n")) {
+			marked = append(marked, f)
 		}
 	}
 	return marked, nil

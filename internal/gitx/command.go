@@ -13,11 +13,16 @@ import (
 // Tests lower it.
 var gracePeriod = 2 * time.Second
 
+// noAutoMaintenance goes before the subcommand of every git command mill runs: it switches
+// off automatic gc and maintenance, which would otherwise fork and outlive the command.
+var noAutoMaintenance = []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}
+
 // Command builds a git command for Bin(). When ctx is done, git gets SIGTERM, on which it
 // removes its index.lock, HEAD.lock and ref locks; a git still running gracePeriod later is
-// killed. Callers set Dir, Env, Stdin and the outputs.
+// killed. Every command starts with noAutoMaintenance, so git never forks a detached gc or
+// maintenance run. Callers set Dir, Env, Stdin and the outputs.
 func Command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, Bin(), args...)
+	cmd := exec.CommandContext(ctx, Bin(), append(append([]string{}, noAutoMaintenance...), args...)...)
 	cmd.Cancel = func() error {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
