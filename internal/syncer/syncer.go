@@ -786,7 +786,7 @@ func (s *syncer) landedBy(ctx context.Context, id, published string) (method, co
 		}
 		return MethodPatch, c, nil
 	}
-	c, ok, err := gitx.FindTrailer(ctx, root, s.upstream, "Mill-Task: "+id)
+	c, ok, err := gitx.FindTrailer(ctx, root, published, s.upstream, id, "")
 	if err != nil {
 		return "", "", err
 	}
