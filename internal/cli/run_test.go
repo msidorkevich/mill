@@ -201,7 +201,7 @@ func TestRunGoalRefusesPublishedStartMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := groupBRun(t, root, "run", "g1")
-	if r.code != ExitError || !strings.Contains(r.stderr, `start_children_on = "published" is not supported yet; use "verified"`) {
+	if r.code != ExitError || !strings.Contains(r.stderr, `config: start_children_on is gone`) {
 		t.Fatalf("run: %+v", r)
 	}
 }

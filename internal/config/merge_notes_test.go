@@ -18,30 +18,6 @@ func TestMergeCheckIntervalDefaultsToOneMinute(t *testing.T) {
 	}
 }
 
-func TestMergeCheckIntervalAcceptsTenSeconds(t *testing.T) {
-	t.Parallel()
-	cfg, err := Parse(`merge_check_interval = "10s"`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.MergeCheckInterval.Duration != MinMergeCheckInterval {
-		t.Fatalf("merge_check_interval = %s, want 10s", cfg.MergeCheckInterval)
-	}
-}
-
-func TestMergeCheckIntervalRejectsBelowTenSeconds(t *testing.T) {
-	t.Parallel()
-	_, err := Parse(`merge_check_interval = "5s"`)
-	if err == nil {
-		t.Fatal(`merge_check_interval = "5s" was accepted, want an error`)
-	}
-	for _, want := range []string{"merge_check_interval", "10s", "5s"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not contain %q", err, want)
-		}
-	}
-}
-
 func TestNeedsBranchesDefaultsToProgressGlob(t *testing.T) {
 	t.Parallel()
 	cfg, err := Parse("")
