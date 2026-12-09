@@ -186,6 +186,7 @@ mill/event@1 owns-outside .owners{} array
 mill/event@1 owns-outside .owners{}[] string
 mill/event@1 owns-outside .requested array,omitempty
 mill/event@1 owns-outside .requested[] string
+mill/event@1 owns-outside .stack string,omitempty
 mill/event@1 kind=pr-comment-confirmed scope=task status=false
 mill/event@1 pr-comment-confirmed .comment_id string
 mill/event@1 pr-comment-confirmed .origin string,omitempty

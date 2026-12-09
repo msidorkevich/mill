@@ -146,6 +146,8 @@ func TestStackOnUnverifiedSiblingWhoseFilesWereChanged(t *testing.T) {
 		goalTask{id: "a", owns: []string{"a.txt", "a/**"}},
 		goalTask{id: "b", owns: []string{"b/**"}},
 	)
+	// The sibling adds b/new.go too, differently: the two changes conflict.
+	stackConflictSibling(t, e, "g1/b", map[string]string{"b/new.go": "package b\n\nvar sibling = 1\n"})
 	out := e.run(t, "g1/a")
 	reason := "stacked on g1/b: waiting for it to be verified"
 	if out.Status != store.TaskPending || out.Stacked != "g1/b" || out.Reason != reason {
