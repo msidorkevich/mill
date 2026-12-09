@@ -543,6 +543,50 @@ The example hooks `hooks/github/pr.sh` and `hooks/bitbucket/pr.sh` answer both. 
 `progress/g66`, not `review/g1/a`). An API error makes either exit non-zero with a
 `github hook: ...` or `bitbucket hook: ...` message on stderr.
 
+<a id="forge-query-pr-comments"></a>
+**Forge query: `pr-comments`.** The status hook also lists the comments on the pull request of a
+published task. The event is `pr-comments` in `MILL_HOOK_EVENT`, and the stdin document is a
+`mill/forge-query@1` object: `schema`, `event`, `remote`, `remote_url`, `base_branch`, `branch` (the
+task's review branch) and `pr`, the PR number when mill knows it (left out otherwise). With a `pr`
+the hook reads that PR; without one it reads the open PR of `branch`, and with no PR it prints an
+empty list. The hook prints one `mill/pr-comments@1` object, its `comments` oldest first:
+
+```json
+{"schema": "mill/pr-comments@1", "comments": [{"id": "review-901", "author": "ada", "created_at": "2026-12-08T10:12:00Z", "url": "https://github.com/acme/app/pull/514#discussion_r901", "path": "internal/lex/lex.go", "line": 42, "body": "Handle the empty input here.", "confirmed": false}, {"id": "issue-902", "author": "ada", "created_at": "2026-12-08T10:20:00Z", "url": "https://github.com/acme/app/pull/514#issuecomment-902", "body": "Please add a test.", "confirmed": true}]}
+```
+
+Each comment has these fields:
+
+- `id`: a non-empty string, unique within the PR. mill refuses a document with an empty or repeated
+  id, and stores the comment under it.
+- `author`, `created_at` (RFC 3339), `url` and `body`: the author's login or name, when the comment
+  was made, a link to it, and its text. `body` must not be empty.
+- `path` and `line`: only on a comment on a line of code (a review comment). Other comments leave
+  both out.
+- `confirmed`: `true` when the forge marks the comment confirmed, as described below. mill stores a
+  comment confirmed on its first sight with origin `forge`.
+
+Confirmation is the operator's marker on the forge, set by the account the hook's token belongs
+to. A `/mill fix` comment is one whose body, with leading whitespace removed, starts with `/mill
+fix` followed by whitespace or the end of the text. The markers are:
+
+- **GitHub** (`hooks/github/pr.sh`): the token's user gives the comment a `+1` reaction; or, for a
+  review comment, a reply by that user to it (`in_reply_to_id`) is a `/mill fix` comment; or, for a
+  conversation comment, a later comment by that user is a `/mill fix` comment that links the
+  comment's `html_url`, quotes its whole body, or whose first line is `/mill fix <id>` or
+  `/mill fix issue-<id>`. The token's own `/mill fix` comments are not listed, and the other comments
+  of the token's user are listed like any other.
+- **Bitbucket** (`hooks/bitbucket/pr.sh`): a reply by the token's account whose text starts with
+  `/mill fix` confirms the comment it replies to. Bitbucket has no `+1` marker, and a `/mill fix`
+  reply by anyone else confirms nothing.
+
+A hook that does not answer `pr-comments` exits 64, or exits 0 without printing a
+`mill/pr-comments@1` object. mill then reports that the status hook does not support `pr-comments`,
+and the query fails with that message. Any other failure (a non-zero exit, a timeout, a wrong
+document) fails the query too, and names the event and the task's branch. Each query is a read: it
+changes nothing on the forge, and mill keeps the comments it has seen. The workflow that uses them is
+in [PR comments](GUIDE.md#pr-comments-mill-review-comments).
+
 **The CI line.** When a query changes a task's CI state or published head, `mill sync` and
 `mill keep` print one line for the change as it happens:
 

@@ -78,6 +78,7 @@ mill review                          # verified and published tasks
 mill review show g1/a --diff         # spec, verdict, gate, cost and the diff
 mill review changes g1/a -m "text"   # send it back with findings for another attempt
 mill review approve --goal g1        # publish every verified task as a review branch and PR
+mill review comments g1/a           # PR comments on a published task; confirmed ones go back with review changes --comments
 ```
 
 Merge the pull requests in your forge, parents first (`mill review waves` lists the merge rounds).
