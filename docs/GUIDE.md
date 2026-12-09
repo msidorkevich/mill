@@ -2040,6 +2040,14 @@ tasks it merges after and its CI state when known, then the queued approvals; a 
 nothing published says `nothing to merge`. Merge items in Needs you show their round, such as
 `(round 2)`. The view refreshes with the dashboard. `?` shows the key help and `q` quits.
 
+**PR comments.** `enter` on a "new PR comments" item in Needs you opens the task's comment list
+(read with `mill review comments <task> --json`): each comment with its state, location
+(`path:line`, the path, or `(whole PR)`), author, id and body. `space` ticks or unticks the selected
+comment; `c` sends the ticked comments back (`mill review changes <task> --comments <id,id>`) and `x`
+ignores them (`mill review comments <task> --ignore <id,id>`). With nothing ticked, `c` and `x` run
+nothing and the output panel says to tick comments first. The list is read again after each action;
+`esc` returns to the dashboard.
+
 **Action keys.** Actions act on the selection of the focused pane. The TUI never changes state
 itself: each action runs the matching `mill` command as a subprocess, and its output appears in
 the output panel, so locking and recovery behave exactly as on the command line.

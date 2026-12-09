@@ -94,6 +94,7 @@ const (
 	overlayDetail
 	overlayMerge
 	overlayGateLog
+	overlayPRComments
 )
 
 // defaultPollInterval is Options.PollInterval when it is 0.
@@ -118,8 +119,10 @@ type Model struct {
 	merge  *mergeOrderView
 	// gateLog is the combined check's gate log shown in overlayGateLog.
 	gateLog *gateLogView
-	focus   int // the focused pane: paneGoals, paneTasks or paneNeeds
-	frames  frameStyles
+	// prc is the comment list of a pr-comments Needs item, shown in overlayPRComments.
+	prc    *prCommentsView
+	focus  int // the focused pane: paneGoals, paneTasks or paneNeeds
+	frames frameStyles
 	// overlay is drawn instead of the dashboard; detailFrom is the overlay esc in the
 	// detail returns to.
 	overlay    int
@@ -209,6 +212,7 @@ func New(opts Options) *Model {
 	m.goals.color = m.tasks.color
 	m.tasks.auto = m.autoWatchLine
 	m.review = newReviewView(m.acts)
+	m.prc = newPRCommentsView(cmds, m.taskDir)
 	m.detail = newDetailView(m.acts, opts.Store, func(task string) (project.Paths, error) {
 		root := m.taskRoot(task)
 		return m.repoPaths(root), repoGone(root)
@@ -372,7 +376,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case procDoneMsg:
 		m.cmds.finish(msg)
 		m.retryRequestNotice(msg)
-		return m, tea.Batch(m.poll(), m.detail.Update(msg))
+		cmds := []tea.Cmd{m.poll(), m.detail.Update(msg)}
+		if m.overlay == overlayPRComments {
+			cmds = append(cmds, m.prc.Update(msg))
+		}
+		return m, tea.Batch(cmds...)
 	case openDetailMsg:
 		if m.overlay != overlayDetail {
 			m.detailFrom = m.overlay
@@ -384,6 +392,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case detailMsg:
 		return m, m.detail.Update(msg)
+	case prCommentsMsg:
+		return m, m.prc.Update(msg)
 	case editedMsg, retryReadyMsg:
 		cmd, _ := m.acts.handle(msg)
 		return m, cmd
@@ -428,6 +438,12 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 			return m.openWorktree(m.detail.SelectedTask())
 		}
 		return m.detail.Update(msg)
+	case overlayPRComments:
+		if msg.String() == "esc" {
+			m.overlay = overlayNone
+			return m.poll()
+		}
+		return m.prc.Update(msg)
 	case overlayMerge, overlayGateLog:
 		if msg.String() == "esc" {
 			m.overlay = overlayNone
@@ -469,6 +485,10 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 		return m.paneKey(m.tasks.SelectedTask(), m.tasks.move, msg)
 	case paneNeeds:
 		id, it := m.needs.selected()
+		if it.Kind == needs.KindPRComments && id != "" && msg.String() == "enter" {
+			m.overlay = overlayPRComments
+			return m.prc.open(id)
+		}
 		if id == "" && it.GoalID != "" && msg.String() == "enter" {
 			m.cmds.note("%s — %s (%s)", it.GoalID, it.What, it.Command)
 			return nil
@@ -508,6 +528,8 @@ func (m *Model) selectedTask() string {
 		return m.detail.SelectedTask()
 	case overlayReview:
 		return m.review.SelectedTask()
+	case overlayPRComments:
+		return m.prc.SelectedTask()
 	}
 	switch m.focus {
 	case paneTasks:
@@ -562,13 +584,17 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     A                approve the plan of the shown goal (draft)
     k                keep the shown goal mergeable; press again to stop
   Needs you
-    enter            open the task detail
+    enter            open the task detail; on a PR comments item, its comment list (esc returns)
     a c x r o l      act on the item's task, as in Tasks
     A                approve the plan of an "approve the plan" item
     R                run the goal of a "run the goal" or stuck item in the background
     m                run mill sync (merge items in Needs you)
     k                keep the goal of a no-watch item mergeable; press again to stop
     H                re-run the publish hook of a "PR not opened" item (mill hook run)
+  PR comments list
+    space            tick or untick the selected comment
+    c                send the ticked comments back (mill review changes --comments)
+    x                ignore the ticked comments (mill review comments --ignore)
   Task detail and review queue
     a c x r o l      act on the shown task; esc goes back
   An action the selection does not allow is refused on the status line with the reason.`
@@ -596,6 +622,8 @@ func (m *Model) View() string {
 		header, body = activeTab.Render("Merge order")+dim.Render("  esc back"), m.merge.View(m.width, bodyH)
 	case m.overlay == overlayGateLog && m.gateLog != nil:
 		header, body = activeTab.Render("Combined check gate log")+dim.Render("  esc back"), m.gateLog.View(m.width, bodyH)
+	case m.overlay == overlayPRComments:
+		header, body = activeTab.Render("PR comments")+dim.Render("  esc back"), m.prc.View(m.width, bodyH)
 	case m.overlay == overlayReview:
 		header, body = activeTab.Render("Review")+dim.Render("  esc back"), m.review.View(m.width, bodyH)
 	default:
