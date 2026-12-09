@@ -492,23 +492,74 @@ func TestFindTrailer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := repo(t)
+	base := commitFile(t, r, "z.txt", "1\n", "base\n")
 	old := commitFile(t, r, "a.txt", "1\n", "first\n\nMill-Task: g1/a\n")
 	newer := commitFile(t, r, "a.txt", "2\n", "second\n\nMill-Task: g1/a\nMill-Attempt: 2\n")
 	commitFile(t, r, "b.txt", "1\n", "prefix\n\nMill-Task: g1/ab\n")
 	commitFile(t, r, "c.txt", "1\n", "mentions Mill-Task: g1/a in the subject\n")
 
-	sha, ok, err := FindTrailer(ctx, r, "main", "Mill-Task: g1/a")
+	sha, ok, err := FindTrailer(ctx, r, base, "main", "g1/a", "")
 	if err != nil || !ok || sha != newer {
 		t.Fatalf("FindTrailer = %s, %v, %v; want %s", sha, ok, err, newer)
 	}
-	if sha, ok, err := FindTrailer(ctx, r, old, "Mill-Task: g1/a"); err != nil || !ok || sha != old {
-		t.Fatalf("from old = %s, %v, %v", sha, ok, err)
+	if sha, ok, err := FindTrailer(ctx, r, base, old, "g1/a", ""); err != nil || !ok || sha != old {
+		t.Fatalf("to old = %s, %v, %v", sha, ok, err)
 	}
-	if _, ok, err := FindTrailer(ctx, r, "main", "Mill-Task: g1/b"); err != nil || ok {
+	if _, ok, err := FindTrailer(ctx, r, base, "main", "g1/b", ""); err != nil || ok {
 		t.Fatalf("missing trailer = %v, %v", ok, err)
 	}
-	if _, _, err := FindTrailer(ctx, r, "nosuch", "Mill-Task: g1/a"); err == nil {
+	if _, _, err := FindTrailer(ctx, r, base, "nosuch", "g1/a", ""); err == nil {
 		t.Fatal("unknown rev succeeded")
+	}
+	if _, _, err := FindTrailer(ctx, r, "", "main", "g1/a", ""); err == nil || !strings.Contains(err.Error(), "published commit") {
+		t.Fatalf("empty from error = %v", err)
+	}
+}
+
+func TestFindTrailerIgnoresCommitsBeforeRangeStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := repo(t)
+	// repo() makes the root commit; add the trailer far back in history.
+	commitFile(t, r, "a.txt", "0\n", "early\n\nMill-Task: t\n")
+	for i := 0; i < 10; i++ {
+		commitFile(t, r, "f.txt", strconv.Itoa(i)+"\n", "filler "+strconv.Itoa(i)+"\n")
+	}
+	from := commitFile(t, r, "g.txt", "1\n", "range start\n")
+	commitFile(t, r, "h.txt", "1\n", "after\n")
+	if sha, ok, err := FindTrailer(ctx, r, from, "main", "t", ""); err != nil || ok {
+		t.Fatalf("FindTrailer = %s, %v, %v; want not found", sha, ok, err)
+	}
+}
+
+func TestFindTrailerSkipsOtherRepositoryID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := repo(t)
+	base := commitFile(t, r, "z.txt", "1\n", "base\n")
+	mine := commitFile(t, r, "a.txt", "1\n", "mine\n\nMill-Task: t\nMill-Repo: cafebabe\n")
+	other := commitFile(t, r, "b.txt", "1\n", "other\n\nMill-Task: t\nMill-Repo: deadbeef\n")
+
+	sha, ok, err := FindTrailer(ctx, r, base, other, "t", "cafebabe")
+	if err != nil || !ok || sha != mine {
+		t.Fatalf("skip other id = %s, %v, %v; want %s", sha, ok, err, mine)
+	}
+	if sha, ok, err := FindTrailer(ctx, r, base, other, "t", "feedface"); err != nil || ok {
+		t.Fatalf("unrelated id = %s, %v, %v; want not found", sha, ok, err)
+	}
+	if sha, ok, err := FindTrailer(ctx, r, base, other, "t", "deadbeef"); err != nil || !ok || sha != other {
+		t.Fatalf("matching id = %s, %v, %v; want %s", sha, ok, err, other)
+	}
+}
+
+func TestFindTrailerCountsCommitsWithoutRepoID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := repo(t)
+	base := commitFile(t, r, "z.txt", "1\n", "base\n")
+	c := commitFile(t, r, "a.txt", "1\n", "plain\n\nMill-Task: t\n")
+	if sha, ok, err := FindTrailer(ctx, r, base, "main", "t", "cafebabe"); err != nil || !ok || sha != c {
+		t.Fatalf("FindTrailer = %s, %v, %v; want %s", sha, ok, err, c)
 	}
 }
 

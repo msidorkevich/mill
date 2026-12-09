@@ -629,10 +629,16 @@ func PatchLanded(ctx context.Context, dir, upstream, commit string) (bool, error
 	return strings.HasPrefix(out, "-"), nil
 }
 
-// FindTrailer returns the newest commit reachable from rev whose message has a line exactly
-// equal to trailer (e.g. "Mill-Task: g1/a"). ok is false when there is none.
-func FindTrailer(ctx context.Context, dir, rev, trailer string) (sha string, ok bool, err error) {
-	out, err := Run(ctx, dir, "log", "-z", "--format=%H%n%B", "--fixed-strings", "--grep="+trailer, rev, "--")
+// FindTrailer returns the newest commit in from..to (reachable from to, not from from) whose
+// message has the line "Mill-Task: <task>" and either no "Mill-Repo:" line or exactly
+// "Mill-Repo: <repoID>". Commits that name only another repository id are skipped. It never
+// looks at history reachable from from. ok is false when there is none.
+func FindTrailer(ctx context.Context, dir, from, to, task, repoID string) (sha string, ok bool, err error) {
+	if from == "" {
+		return "", false, fmt.Errorf("find trailer for %s: a published commit is required as the start of the range; publish the task first", task)
+	}
+	trailer := "Mill-Task: " + task
+	out, err := Run(ctx, dir, "log", "-z", "--format=%H%n%B", "--fixed-strings", "--grep="+trailer, from+".."+to, "--")
 	if err != nil {
 		return "", false, err
 	}
@@ -641,10 +647,18 @@ func FindTrailer(ctx context.Context, dir, rev, trailer string) (sha string, ok 
 		if hash == "" {
 			continue
 		}
+		matched, foreign := false, false
 		for _, line := range strings.Split(body, "\n") {
-			if strings.TrimSpace(line) == trailer {
-				return hash, true, nil
+			line = strings.TrimSpace(line)
+			if line == trailer {
+				matched = true
 			}
+			if strings.HasPrefix(line, "Mill-Repo:") && line != "Mill-Repo: "+repoID {
+				foreign = true
+			}
+		}
+		if matched && !foreign {
+			return hash, true, nil
 		}
 	}
 	return "", false, nil
