@@ -44,6 +44,9 @@ const (
 	// KindHookFailed stands in for the merge item of a published task whose publish hook
 	// failed: no PR was opened, so there is nothing to review yet.
 	KindHookFailed = "hook-failed"
+	// KindPRComments is a published task with new PR comments the operator has not confirmed or
+	// ignored yet.
+	KindPRComments = "pr-comments"
 	// KindNotesPR is an open notes PR; notes PR items follow the goal items.
 	KindNotesPR = "notes-pr"
 )
@@ -52,7 +55,7 @@ const (
 const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4,
-	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindNotesPR: 7}
+	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -154,7 +157,7 @@ type NotesPR struct {
 
 // Compute lists the items that wait for an operator decision: goals newest first, then by
 // kind (approve-plan, decide, stuck, run-goal, approve-task, stale-merges or
-// no-watch, merge or hook-failed), then by round and task id; notes PR items come last.
+// no-watch, merge or hook-failed, pr-comments), then by round and task id; notes PR items come last.
 // Informational states (running, queued behind a dependency, paused at a usage limit,
 // approved and queued, landed, dropped) are not listed. Compute only reads the store.
 func Compute(ctx context.Context, s *store.Store, opts Options) ([]Item, error) {
@@ -273,6 +276,13 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			}
 			if ok {
 				items = append(items, it)
+			}
+			pc, ok, err := prCommentsItem(ctx, s, g.ID, t)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				items = append(items, pc)
 			}
 		}
 		if pending > 0 && runnable(g.Status) && (opts.RunGoals == nil || !opts.RunGoals(g.ID)) {
@@ -458,6 +468,36 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, 
 			Command: "mill run " + goalID + " --retry-blocked", Key: "r"}, true, nil
 	}
 	return Item{}, false, nil
+}
+
+// prCommentsItem is the pr-comments item of t: one item for the new PR comments of a published
+// task. Confirmed, sent and ignored comments need nothing; ok is false when t has no new comment.
+func prCommentsItem(ctx context.Context, s *store.Store, goalID string, t store.Task) (Item, bool, error) {
+	if t.Status != store.TaskPublished {
+		return Item{}, false, nil
+	}
+	comments, err := s.ListPRComments(ctx, t.ID)
+	if err != nil {
+		return Item{}, false, err
+	}
+	n := 0
+	for _, c := range comments {
+		if c.State == store.PRCommentNew {
+			n++
+		}
+	}
+	if n == 0 {
+		return Item{}, false, nil
+	}
+	what := fmt.Sprintf("%d new PR comments", n)
+	if n == 1 {
+		what = "1 new PR comment"
+	}
+	url, err := taskPRURL(ctx, s, t.ID)
+	if err != nil {
+		return Item{}, false, err
+	}
+	return Item{Kind: KindPRComments, GoalID: goalID, TaskID: t.ID, Title: t.Title, What: what, PRURL: url}, true, nil
 }
 
 // statusReason is the reason of t's latest task-status event for its current status, else
