@@ -270,7 +270,59 @@ latest run of each event after the other details, one line per event:
 fresh document for a published task and prints the output tail when it succeeds (exit 0). With no
 `--event` it runs `publish` until a publish hook has succeeded, then `update`. `--event status`
 runs the status hook once and prints what it reported (see [CI status](#ci-status)). The hook must
-be configured, and the task must be published.
+be configured, and the task must be published. `mill hook run <id> --event blocked|failed|verified|landed`
+runs `on_event` instead (see [The on_event hook](#the-on_event-hook)); the task may be in any status.
+
+### The on_event hook
+
+`on_event` is a hook that reports what happened to a task, or what waits for you, so that you can
+send a notification. Set it in `.mill/config.toml`; it runs with the same shell, timeout
+(`hook_timeout`), environment (`hook_env`) and `MILL_HOOK_CHECK=1` check as the publish hooks:
+
+```toml
+on_event = "hooks/examples/notify.sh"
+```
+
+**Events.** `MILL_HOOK_EVENT` and the document's `event` are one of:
+
+| event | when |
+|---|---|
+| `blocked` | a task became blocked |
+| `failed` | a task failed |
+| `verified` | a task passed the gate and the verifier |
+| `landed` | a task's branch landed on the base branch |
+| `needs_you` | a new item appeared in [Needs you](GUIDE.md#needs-you-mill-needs) |
+
+**The document.** The `mill/hook@1` document of an `on_event` run has the fields above that apply
+to a task (`goal_id`, `task_id`, `title`, and so on) plus:
+
+| field | meaning |
+|---|---|
+| `status` | the task's status when the event was recorded (for example `blocked`) |
+| `reason` | why: the blocked or failed reason; empty when there is none |
+| `item` | for `needs_you` only: `{"kind", "text", "command", "key", "pr_url"}`: the kind of Needs-you item, its one-line text, the command that resolves it, its stable key and the pull request URL when it has one |
+
+For an item that belongs to a goal rather than a task (for example a plan to approve), `task_id`
+is empty and `goal_id` is set.
+
+**Delivery.** Mill keeps a cursor per repository: the last event it delivered. Delivery runs once
+at the end of every state-changing command, and on each watch pass of `mill run` and `mill keep
+--watch`. The hook does not poll and is not a daemon: it is started once per new event, in event
+order. Read-only commands (`mill doctor`, `needs`, `events`, `stats`, `task show` and the other
+`show` and `list` forms) deliver nothing. A failing hook is recorded and reported on stderr with the command that
+re-runs it; it does not stop delivery of the later events.
+
+**At-least-once.** The cursor moves after the hook returns. If mill is killed between the hook's
+exit and the cursor update, the same event is delivered again on the next run. A script must be
+idempotent: a repeated line or message is harmless, a repeated charge is not.
+
+**No replay.** Setting `on_event` later does not replay history. While `on_event` is unset mill clears its delivery state, and the first delivery after you set it
+starts after the events and Needs-you items already recorded; only later ones reach the hook.
+
+**Re-running.** `mill hook run <id> --event <event>` runs `on_event` once with a fresh document and
+the task's current status and reason, whatever the task's status, and records the run. It fails
+with `hook on_event is not configured; set on_event in .mill/config.toml` when the key is unset. It
+does not touch the cursor.
 
 **Retrying a failed publish hook.** When a publish hook fails and opens no PR, the task shows as
 `PR not opened: <reason>` in [Needs you](GUIDE.md#needs-you-mill-needs), with `mill hook run <task>` as its
@@ -288,7 +340,7 @@ HH:MM:SS`. A success or a failure with a different reason starts the count again
 never block landing: each pass checks for merges first, so a task whose PR was merged on the forge
 is landed and its hook is not retried. `mill hook run <task>` runs the hook at once regardless.
 
-**Checking hooks.** `mill doctor` checks `on_publish`, `on_update` and `status`. Each program must be on
+**Checking hooks.** `mill doctor` checks `on_publish`, `on_update`, `status` and `on_event`. Each program must be on
 `PATH` or an executable file (a relative path counts from the repository root). Then the command
 runs once with `MILL_HOOK_CHECK=1` and no stdin, and must exit 0. A hook script should use that
 variable to check its prerequisites and exit: the example scripts check that `curl`, `jq` and the
