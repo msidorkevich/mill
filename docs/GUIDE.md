@@ -714,6 +714,11 @@ gate run again. If that rebase cannot happen in the run, the task is blocked wit
 A task is never stacked on a sibling that depends on it, on a dropped task, on a task it already
 depends on, or when another task of the goal (the task itself included) also owns the file.
 
+For an owns refusal, a task is stacked on the sibling that owns the files it changed only when a
+test merge (`git merge-tree`) of the two branches conflicts. A clean overlap, or a sibling with no
+commits yet, is noted in the owns-outside event (`stack`: `conflict` | `clean` | `sibling-not-started`)
+and left to the keeper's restack, the rebase resolver and the combined check.
+
 **Loop blocks.** A task whose attempts repeat is blocked at once, instead of spending its remaining attempts. Each
 failed attempt is recorded with its signature: the failing tests of a gate failure, or the refused
 files of an owns refusal. Mill blocks the task in any of three cases:
@@ -1911,6 +1916,8 @@ nothing is reported as red and no branch is blocked. Its log line is
 summary reads `Combined check: stopped (<ids> merged during the check; the next pass rechecks).`
 The check then releases the claims it holds on the ready branches. The next pass lands the merged
 branches (as `mill sync` does) and rechecks the branches that are still ready.
+The check also watches for merges while a probe's gate runs, every merge check interval (1 minute),
+and cancels the running gate when a ready branch merged.
 
 **Combined check: how a failure is reported.** The branches are merged in order, and each branch
 is probed with the ready branches it stacks on (its dependencies that are also ready, directly or
