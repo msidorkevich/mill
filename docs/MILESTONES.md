@@ -5,8 +5,8 @@ Requirement IDs refer to [REQUIREMENTS.md](REQUIREMENTS.md).
 **The MVP is M0–M3**: planning, execution, review, publishing and merge detection, all from the
 CLI. M4 makes parallel work safe at scale, M5 makes it pleasant to use, M6 connects forges, more
 agent runners and Java + Gradle projects, M7 turns the TUI into a one-screen operator
-dashboard, C5 brings reconciliation back to one path before more surface is added, and M8
-opens mill to other tools.
+dashboard, C5 brings reconciliation back to one path before more surface is added, C6 works
+through the second-pass audit, and M8 opens mill to other tools.
 
 ## Dogfood gate
 
@@ -262,9 +262,53 @@ measures. In this order:
 - the README's quick start fits in a few hundred lines;
 - every config key passes the audit.
 
+## C6. The audit
+
+Built after C5, before the rest of M8. [AUDIT.md](../AUDIT.md) (the second-pass audit, at commit
+`40b6aa0`, 2026-12-05) was not worked through when C5 was planned. Checked again on 2026-12-09
+at `df56f69`: of its bugs, only §4.10 is fixed and §4.7 mostly (finding 157, `g82`); C5 fixed
+the structural items it overlapped (§5.6 and §6.1 through one reconcile pass, §5.12 through the
+scope budget). Still open are a bug that deletes the review branch of an unmerged task (§4.1),
+three that waste paid attempts at the end of the pipeline (§4.2, §4.3, §4.5), lost spend after a
+crash (§4.8), role limits that only the claude runner honours (§5.1), and run logs that are
+never pruned (§5.4; `.mill/runs` is 3.3 GB). In the audit's own order (§10):
+
+- **C6.1. No deletion on a weak landing proof (§4.1).** A landing found only by a `Mill-Task:`
+  trailer deletes nothing; the trailer search covers only commits after the task's published
+  commit; every database gets a random repository id, written into the commit message as
+  `Mill-Repo:`, and a trailer counts only when both lines match.
+- **C6.2. The end of the pipeline (§4.2, §4.3, §4.5).** The merge check runs as a phase of its
+  own before `verified`; an interrupt there blocks the task in that phase instead of failing it;
+  a verifier run that gives no verdict re-runs the verifier alone, never the implementer.
+- **C6.3. Small fixes (§4.4, §4.14, §4.15, §4.16, §4.17).** Conflict markers scanned with state,
+  the fan-in restore with an uncancelled context, `--no-renames` and character classes in the
+  owns check, a deny list instead of dropping every `GIT_*` variable, git 2.40 as the minimum.
+- **C6.4. Clean worktrees and role limits (§4.6, §5.1).** After the gate and after the verifier
+  the worktree is checked; a verifier that changed files does not count. The codex and opencode
+  verifiers and planners run read-only, and a role does not start on a runner that cannot enforce
+  its limits unless the config accepts that.
+- **C6.5. Usage and errors (§4.7, §4.8, §4.9).** Recovery keeps recorded usage and parses each
+  log with the runner that wrote it; limits and login errors are classified from structured
+  fields and held per runner; a claim's subcommand matches as the subcommand, not as any word.
+- **C6.6. State instead of events (§4.12, §5.3, §5.2).** A rejection and a hold are state that
+  `--retry-blocked` leaves alone, with `mill task retry <id>` and `mill review reopen <id>`; a
+  task that a fixer runs keeps the status it returns to.
+- **C6.7. Retention (§5.4).** `mill gc` removes the run logs of landed and dropped tasks after a
+  retention period and old gate results, and reports what it freed.
+
+The remaining findings (§4.11, §4.13, §4.18, §5.5, §5.7–§5.9, §5.11, §5.13, §6.2, §7, §8) are
+checked again after C6.7 and either planned or answered in AUDIT.md. Two of them change
+defaults and wait for the operator's decision: `clean_on_land` (§5.10) and the gate rerun
+(§5.9).
+
+**Exit criterion:**
+- every reproduction in AUDIT.md Appendix A is a regression test in the repository, named by
+  the behaviour it covers, and passes;
+- every finding in AUDIT.md §4–§6 names the goal that fixed it, or says why it stays.
+
 ## M8. Integration surface
 
-Built after M7 and C5; its event stream (CL3) comes first, as the M7 exit trial. Other tools can already attach to mill in five places: work goes in as files
+Built after M7 and C5; its event stream (CL3) comes first, as the M7 exit trial, and its remaining items come after C6. Other tools can already attach to mill in five places: work goes in as files
 (`mill task run --file`, `mill plan create`), hooks go out (`on_publish`, `on_update`, `status`),
 state is readable as versioned `--json` documents, the gate runs any command, and git carries
 `review/<task>` branches and `Mill-*` trailers. M8 closes the four gaps that still force a tool
