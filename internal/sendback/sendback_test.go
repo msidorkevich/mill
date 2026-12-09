@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
@@ -214,5 +217,60 @@ func TestSendNotesOnlyReopensDoneGoal(t *testing.T) {
 	acts := eventsOfKind(t, s, id, "operator-action")
 	if len(acts) != 1 || !strings.Contains(string(acts[0]), `"origin":"cli"`) {
 		t.Fatalf("operator-action events = %s, want one from cli", acts)
+	}
+}
+
+func TestSendSaysWhetherTheRunningSchedulerTakesTheTaskUp(t *testing.T) {
+	ctx := context.Background()
+	pid := os.Getpid()
+	cases := []struct {
+		name  string
+		scope *runlock.Scope // nil: no scheduler holds the lock
+		want  func(goal, id string) string
+	}{
+		{"no scheduler", nil, func(g, _ string) string { return "Next: `mill run " + g + "`." }},
+		{"every goal", &runlock.Scope{}, func(_, id string) string {
+			return fmt.Sprintf("Next: the running scheduler (pid %d) takes %s up; follow it with `mill watch`.", pid, id)
+		}},
+		{"its goal", &runlock.Scope{Goal: "GOAL"}, func(_, id string) string {
+			return fmt.Sprintf("Next: the running scheduler (pid %d) takes %s up; follow it with `mill watch`.", pid, id)
+		}},
+		{"another goal", &runlock.Scope{Goal: "other"}, func(g, _ string) string {
+			return fmt.Sprintf("Next: `mill run %s` after that scheduler ends (pid %d, running goal other only).", g, pid)
+		}},
+		{"another task", &runlock.Scope{Task: "other/x"}, func(g, _ string) string {
+			return fmt.Sprintf("Next: `mill run %s` after that scheduler ends (pid %d, running task other/x only).", g, pid)
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, id := newGoalTask(t, store.TaskVerified)
+			goal, _ := store.SplitTaskID(id)
+			lockPath := filepath.Join(t.TempDir(), "run.lock")
+			if c.scope != nil {
+				sc := *c.scope
+				if sc.Goal == "GOAL" {
+					sc.Goal = goal
+				}
+				l, err := runlock.AcquireScoped(lockPath, sc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := l.Release(); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			var out bytes.Buffer
+			res, err := Send(ctx, Options{Store: s, TaskID: id, Notes: []string{"fix it"}, Origin: store.OpOriginCLI,
+				Command: "review changes", RunLock: lockPath, Out: &out})
+			if err != nil || !res.Sent {
+				t.Fatalf("Send: sent=%v err=%v", res.Sent, err)
+			}
+			if want := c.want(goal, id); res.Next != want {
+				t.Errorf("Next = %q, want %q", res.Next, want)
+			}
+		})
 	}
 }

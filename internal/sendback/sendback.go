@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -35,6 +36,9 @@ type Options struct {
 	Origin string
 	// Command names the mill subcommand, for the task claim and in warnings.
 	Command string
+	// RunLock is the repository's run lock file; Send probes it to say whether the running
+	// scheduler takes the task up (Result.Next). "" skips the probe.
+	RunLock string
 	// Out receives warnings that do not stop the send-back (an unrecorded intervention, a
 	// claim that could not be released).
 	Out io.Writer
@@ -54,11 +58,15 @@ type Result struct {
 	ReopenedGoal string
 	// GoalWas is the status of ReopenedGoal before it was reopened.
 	GoalWas string
+	// Next says how the task runs again: the running scheduler (pid) takes it up when its
+	// scope covers the task, else the next `mill run`. Set once the task is sent back.
+	Next string
 }
 
 // Send claims the task, checks it can be sent back, records the findings, sends it back to
-// pending and reopens its goal when the goal is done or landed. An error with Result.Sent set
-// means the task was sent back but its goal could not be reopened.
+// pending, reopens its goal when the goal is done or landed and says in Result.Next how the
+// task runs again. An error with Result.Sent set means the task was sent back but its goal
+// could not be reopened or the run lock could not be probed.
 func Send(ctx context.Context, o Options) (Result, error) {
 	var res Result
 	s, id := o.Store, o.TaskID
@@ -132,7 +140,43 @@ func Send(ctx context.Context, o Options) (Result, error) {
 	if was != "" {
 		res.ReopenedGoal, res.GoalWas = goalID, was
 	}
+	var (
+		pid  int
+		sc   runlock.Scope
+		held bool
+	)
+	if o.RunLock != "" {
+		if pid, sc, held, err = runlock.Holder(o.RunLock); err != nil {
+			res.Next = NextLine(id, 0, runlock.Scope{}, false)
+			return res, fmt.Errorf("%s was sent back, but probing the run lock failed: %w; %s if no scheduler runs it", id, err, nextRun(id))
+		}
+	}
+	res.Next = NextLine(id, pid, sc, held)
 	return res, nil
+}
+
+// NextLine says how task id, sent back, runs again given the scheduler (pid, scope sc)
+// holding the run lock, if held: a scheduler of every goal, of the task's goal or of the task
+// itself picks it up while it runs; otherwise it runs on the next run.
+func NextLine(id string, pid int, sc runlock.Scope, held bool) string {
+	goalID, _ := store.SplitTaskID(id)
+	switch {
+	case !held:
+		return "Next: " + nextRun(id) + "."
+	case (sc.Goal == "" && sc.Task == "") || sc.Task == id || (goalID != "" && sc.Goal == goalID && sc.Task == ""):
+		return fmt.Sprintf("Next: the running scheduler (pid %d) takes %s up; follow it with `mill watch`.", pid, id)
+	case sc.Task != "":
+		return fmt.Sprintf("Next: %s after that scheduler ends (pid %d, running task %s only).", nextRun(id), pid, sc.Task)
+	}
+	return fmt.Sprintf("Next: %s after that scheduler ends (pid %d, running goal %s only).", nextRun(id), pid, sc.Goal)
+}
+
+// nextRun is the command that runs task id again when no scheduler takes it up.
+func nextRun(id string) string {
+	if goalID, _ := store.SplitTaskID(id); goalID != "" {
+		return fmt.Sprintf("`mill run %s`", goalID)
+	}
+	return "`mill task run --file <file> --retry`"
 }
 
 // CommentFinding is the finding of one pull request comment: "<path>:<line>: <body> (<url>)",

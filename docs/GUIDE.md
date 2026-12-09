@@ -1469,6 +1469,9 @@ other value fails at load. The default is `"auto"`.
 - `mill review approve g1/a` publishes the task (it is needed only with `publish = "manual"`;
   with `"auto"` it also works, to publish a task by hand). `mill review changes g1/a -m "text"` records
   your comments (a blank line separates findings) and sends the task back for another attempt.
+  When a `mill run` of every goal, of the task's goal or of that task is running, that scheduler
+  takes the task up on its existing branch and the command says so (with its pid); otherwise it
+  prints the `mill run <goal>` to run next (after a scheduler limited to another goal or task ends).
   `mill review reject g1/a -m "why"` blocks the task and puts its non-landed descendants on hold.
   When the task's branch conflicts with its base, `approve` refuses and suggests the remedy, three
   steps run in order: first `mill review changes <id> -m "<why>"`, then `mill task rebase <id>`,
