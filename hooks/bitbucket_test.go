@@ -67,6 +67,10 @@ type bbServer struct {
 	prs []map[string]any
 	// pipelines holds the pipelines by build number.
 	pipelines map[string]bbPipeline
+	// bbcUser answers GET /user; bbcComments holds the comments of each pull request, served
+	// pageSize at a time.
+	bbcUser     map[string]any
+	bbcComments map[int][]map[string]any
 }
 
 // bbPipeline is a pipeline of the fake API: its uuid, its steps and the log of each step uuid.
@@ -308,6 +312,16 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(http.StatusOK, pr(id))
+	case r.Method == http.MethodGet && r.URL.Path == "/user" && s.bbcUser != nil:
+		reply(http.StatusOK, s.bbcUser)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, pullsPath+"/") &&
+		strings.HasSuffix(r.URL.Path, "/comments"):
+		var id int
+		if _, err := fmt.Sscanf(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, pullsPath+"/"), "/comments"), "%d", &id); err != nil {
+			fail(http.StatusNotFound, "Not Found")
+			return
+		}
+		page(s.bbcComments[id])
 	default:
 		fail(http.StatusNotFound, "Not Found")
 	}
@@ -1634,5 +1648,197 @@ func TestBbStatusFailedStepLogFetchKeepsCheckWithoutLog(t *testing.T) {
 	}
 	if !strings.Contains(res.Stderr, "could not read the step logs of pipeline 42") {
 		t.Fatalf("stderr = %q, want a warning about the log", res.Stderr)
+	}
+}
+
+// bbcFixture decodes testdata/bitbucket/pr-comments/<name> into v.
+func bbcFixture(t *testing.T, name string, v any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "bitbucket", "pr-comments", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		t.Fatalf("decode fixture %s: %v", name, err)
+	}
+}
+
+// bbcFixtureServer is a fake Bitbucket API where Alice is authenticated and PR 42 holds the
+// comments of the fixtures.
+func bbcFixtureServer(t *testing.T) *bbServer {
+	t.Helper()
+	s := bbNewServer(t, "acme", "widgets")
+	var user map[string]any
+	var comments []map[string]any
+	bbcFixture(t, "user.json", &user)
+	bbcFixture(t, "comments.json", &comments)
+	s.bbLocked(func() {
+		s.bbcUser = user
+		s.bbcComments = map[int][]map[string]any{42: comments}
+	})
+	return s
+}
+
+// bbcComment is one comment of the mill/pr-comments@1 document.
+type bbcComment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	CreatedAt string `json:"created_at"`
+	URL       string `json:"url"`
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Body      string `json:"body"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// bbcDoc is the mill/pr-comments@1 document.
+type bbcDoc struct {
+	Schema   string        `json:"schema"`
+	Comments *[]bbcComment `json:"comments"`
+}
+
+// bbcRun runs a pr-comments query with extra fields and decodes the answer.
+func bbcRun(t *testing.T, s *bbServer, extra map[string]any) bbcDoc {
+	t.Helper()
+	res := bbRunHook(t, t.TempDir(), bbQuery(t, "pr-comments", extra), bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var doc bbcDoc
+	decodeOne(t, res.Stdout, &doc)
+	if doc.Schema != "mill/pr-comments@1" {
+		t.Fatalf("schema = %q, want mill/pr-comments@1", doc.Schema)
+	}
+	if doc.Comments == nil {
+		t.Fatalf("comments missing from the answer:\n%s", res.Stdout)
+	}
+	return doc
+}
+
+// bbcByID indexes comments by id.
+func bbcByID(comments []bbcComment) map[string]bbcComment {
+	out := map[string]bbcComment{}
+	for _, c := range comments {
+		out[c.ID] = c
+	}
+	return out
+}
+
+func TestBitbucketPRCommentsListsFixtureCommentsWithInlinePathAndLine(t *testing.T) {
+	bbRequireTools(t)
+	s := bbcFixtureServer(t)
+	got := bbcRun(t, s, map[string]any{"pr": 42})
+	var want bbcDoc
+	bbcFixture(t, "want.json", &want)
+	if !slices.Equal(*got.Comments, *want.Comments) {
+		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
+	}
+	var raw []map[string]any
+	bbcFixture(t, "comments.json", &raw)
+	inline := map[string]bool{}
+	for _, c := range raw {
+		inline[fmt.Sprint(c["id"])] = c["inline"] != nil
+	}
+	for _, c := range *got.Comments {
+		if inline[c.ID] != (c.Path != "") || inline[c.ID] != (c.Line != 0) {
+			t.Errorf("comment %s: path %q line %d, want path and line only on code comments", c.ID, c.Path, c.Line)
+		}
+	}
+}
+
+func TestBitbucketPRCommentsMillFixReplyByMeConfirmsParentAndIsHidden(t *testing.T) {
+	bbRequireTools(t)
+	s := bbcFixtureServer(t)
+	byID := bbcByID(*bbcRun(t, s, map[string]any{"pr": 42}).Comments)
+	for _, id := range []string{"301", "303"} {
+		if c, ok := byID[id]; !ok || !c.Confirmed {
+			t.Errorf("%s has a /mill fix reply by the authenticated user: want listed and confirmed, got %+v", id, c)
+		}
+	}
+	for _, id := range []string{"302", "304"} {
+		if _, ok := byID[id]; ok {
+			t.Errorf("%s is a /mill fix reply by the authenticated user: want it left out", id)
+		}
+	}
+	// A /mill fix reply by someone else neither confirms nor hides.
+	if c, ok := byID["306"]; !ok || byID["305"].Confirmed {
+		t.Errorf("306 is a /mill fix reply by someone else: want it listed and 305 unconfirmed, got %+v", c)
+	}
+	// A /mill fix comment of mine that replies to nothing confirms nothing and is listed.
+	if c, ok := byID["311"]; !ok || c.Author != "Alice Example" {
+		t.Errorf("311 is an ordinary top-level comment by the authenticated user: want it listed, got %+v", c)
+	}
+	if c, ok := byID["307"]; !ok || c.Confirmed {
+		t.Errorf("307 is an ordinary comment by the authenticated user: want listed and unconfirmed, got %+v", c)
+	}
+}
+
+func TestBitbucketPRCommentsSkipsDeletedComments(t *testing.T) {
+	bbRequireTools(t)
+	s := bbcFixtureServer(t)
+	byID := bbcByID(*bbcRun(t, s, map[string]any{"pr": 42}).Comments)
+	for _, id := range []string{"308", "310"} {
+		if _, ok := byID[id]; ok {
+			t.Errorf("%s is deleted: want it left out", id)
+		}
+	}
+	// 310 is a deleted /mill fix reply by the authenticated user: it confirms nothing.
+	if byID["309"].Confirmed {
+		t.Errorf("309 is only confirmed by a deleted reply: want unconfirmed")
+	}
+}
+
+func TestBitbucketPRCommentsReadsEveryPage(t *testing.T) {
+	bbRequireTools(t)
+	s := bbcFixtureServer(t)
+	me := map[string]any{"uuid": "{me}", "display_name": "Me"}
+	var comments []map[string]any
+	for i := 1; i <= 25; i++ {
+		comments = append(comments, map[string]any{"id": 500 + i, "user": map[string]any{"uuid": "{bob}", "display_name": "Bob"},
+			"created_on": fmt.Sprintf("2026-12-01T10:%02d:00Z", i), "content": map[string]any{"raw": fmt.Sprintf("comment %d", i)},
+			"links": map[string]any{"html": map[string]any{"href": fmt.Sprintf("https://bitbucket.example/c%d", i)}}})
+	}
+	// The confirming reply is on the last page.
+	comments = append(comments, map[string]any{"id": 600, "user": me, "parent": map[string]any{"id": 501},
+		"created_on": "2026-12-01T11:00:00Z", "content": map[string]any{"raw": "/mill fix"}})
+	s.bbLocked(func() {
+		s.bbcUser = me
+		s.bbcComments = map[int][]map[string]any{7: comments}
+		s.pageSize = 10
+	})
+	got := *bbcRun(t, s, map[string]any{"pr": 7}).Comments
+	if len(got) != 25 {
+		t.Fatalf("got %d comments, want all 25 from the three pages", len(got))
+	}
+	byID := bbcByID(got)
+	if _, ok := byID["525"]; !ok {
+		t.Errorf("525 from the last page is missing")
+	}
+	if !byID["501"].Confirmed {
+		t.Errorf("501 has a /mill fix reply by the authenticated user on the last page: want confirmed")
+	}
+}
+
+func TestBitbucketPRCommentsFindsOpenPROfBranch(t *testing.T) {
+	bbRequireTools(t)
+	s := bbcFixtureServer(t)
+	s.bbLocked(func() { s.open["mill/g1/a"] = 42 })
+	got := bbcRun(t, s, map[string]any{"branch": "mill/g1/a"})
+	var want bbcDoc
+	bbcFixture(t, "want.json", &want)
+	if !slices.Equal(*got.Comments, *want.Comments) {
+		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
+	}
+}
+
+func TestBitbucketPRCommentsBranchWithoutPRPrintsEmptyList(t *testing.T) {
+	bbRequireTools(t)
+	s := bbcFixtureServer(t)
+	res := bbRunHook(t, t.TempDir(), bbQuery(t, "pr-comments", map[string]any{"branch": "mill/g1/none"}), bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	if got := strings.Join(strings.Fields(res.Stdout), ""); got != `{"schema":"mill/pr-comments@1","comments":[]}` {
+		t.Fatalf("stdout = %q, want an empty mill/pr-comments@1", res.Stdout)
 	}
 }

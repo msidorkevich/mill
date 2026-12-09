@@ -1,9 +1,10 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the Bitbucket Cloud pull
 # request for a task's review branch, reports the build statuses of its head commit, or answers
-# the forge queries pr-state and pr-list. POSIX sh; needs only git, curl and jq.
+# the forge queries pr-state, pr-list and pr-comments. POSIX sh; needs only git, curl and jq.
 #
-# Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state and pr-list).
+# Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state, pr-list and
+# pr-comments).
 # Environment:
 #   BITBUCKET_TOKEN     API or repository access token with pull request read/write (for
 #                       status repository and pipelines read; for tasks with dependencies
@@ -14,8 +15,8 @@
 #                       (Atlassian account email or username with an API token / app password)
 #   MILL_BITBUCKET_API  API base URL (default https://api.bitbucket.org/2.0; tests)
 #   MILL_BITBUCKET_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT     the event (publish, update, status, pr-state, pr-list); overrides the
-#                       document's event
+#   MILL_HOOK_EVENT     the event (publish, update, status, pr-state, pr-list, pr-comments);
+#                       overrides the document's event
 #   MILL_HOOK_CHECK     when 1, check the prerequisites and exit (mill doctor); it also probes
 #                       build status write by posting {} to the main branch's statuses/build,
 #                       which Bitbucket rejects with 400 when allowed, so it creates nothing; a
@@ -43,7 +44,18 @@
 # "url"}; MERGED is merged, DECLINED and SUPERSEDED are closed, OPEN is open, and no PR is none
 # with number 0. On pr-list it prints {"schema": "mill/pr-list@1", "prs": [{"number", "branch",
 # "target", "url", "title"}]}: the OPEN PRs whose source branch matches branch_pattern (a shell
-# case glob). An API error exits non-zero with a "bitbucket hook: ..." message on stderr.
+# case glob).
+# On pr-comments it lists the comments on PR "pr" of the query (else the open PR from "branch";
+# with no PR it prints an empty list) as {"schema": "mill/pr-comments@1", "comments": [{"id",
+# "author", "created_at", "url", "path", "line", "body", "confirmed"}]}, oldest first: id is the
+# comment id, author the display name (else nickname), created_at its created_on, url its
+# links.html.href, body its content.raw. Inline (code) comments add path (inline.path) and line
+# (inline.to, else inline.from); others have neither. Deleted comments are skipped; all pages
+# are read. "Me" is the account of the token (GET /user, matched by uuid). A reply of mine
+# (parent.id set) whose content, leading whitespace removed, starts with "/mill fix" followed by
+# whitespace or its end confirms its parent and is itself not listed; such a reply by anyone
+# else confirms nothing and is listed. My other comments are listed like any other.
+# An API error exits non-zero with a "bitbucket hook: ..." message on stderr.
 
 set -eu
 
@@ -387,6 +399,47 @@ if [ "$event" = pr-state ] || [ "$event" = pr-list ]; then
 		esac
 	done <"$tmp/candidates"
 	jq -s '{schema: "mill/pr-list@1", prs: .}' "$tmp/prs" || die "cannot build the mill/pr-list@1 answer"
+	exit 0
+fi
+
+if [ "$event" = pr-comments ]; then
+	[ -n "$remote_url" ] || die "remote_url missing from the pr-comments query"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse workspace/repo from remote URL $remote_url"
+	number=$(field pr)
+	if [ -z "$number" ] || [ "$number" = 0 ]; then
+		query_branch=$(field branch)
+		[ -n "$query_branch" ] || die "pr and branch missing from the pr-comments query: give one of them"
+		number=$(find_pr "$query_branch")
+		if [ -z "$number" ]; then
+			jq -n '{schema: "mill/pr-comments@1", comments: []}'
+			exit 0
+		fi
+	fi
+	case $number in
+	*[!0-9]*) die "pr in the pr-comments query is not a pull request number: $number" ;;
+	esac
+	user=$(api_call GET /user)
+	printf '%s' "$user" >"$tmp/user.json"
+	me=$(jq -r '.uuid // .account_id // empty' "$tmp/user.json") ||
+		die "unexpected response reading the authenticated user"
+	[ -n "$me" ] || die "GET /user did not name the authenticated user: check BITBUCKET_TOKEN"
+	all_values "/repositories/$repo/pullrequests/$number/comments?pagelen=100" >"$tmp/comments.json"
+	jq --arg me "$me" '
+		def is_fix: (.content.raw // "") | gsub("^\\s+"; "") | test("^/mill fix(\\s|$)");
+		def mine: ((.user.uuid // .user.account_id // "") == $me);
+		def fix_reply: mine and is_fix and (.parent.id != null);
+		map(select(.deleted != true)) as $all
+		| [$all[] | select(fix_reply) | .parent.id] as $fixed
+		| [$all[] | select(fix_reply | not)
+			| . as $c
+			| {id: "\(.id)", author: (.user.display_name // .user.nickname // ""),
+			   created_at: (.created_on // ""), url: (.links.html.href // "")}
+			+ (if (($c.inline.path // "") != "") then {path: $c.inline.path} else {} end)
+			+ (($c.inline.to // $c.inline.from) as $l | if $l != null then {line: $l} else {} end)
+			+ {body: ($c.content.raw // ""), confirmed: any($fixed[]; . == $c.id)}]
+		| sort_by(.created_at)
+		| {schema: "mill/pr-comments@1", comments: .}' "$tmp/comments.json" ||
+		die "unexpected comments on pull request #$number"
 	exit 0
 fi
 
