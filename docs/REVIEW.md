@@ -302,24 +302,28 @@ it drifts again, close the gate-slot liveness gap, then consolidate before exten
 
 ## 7. Consolidated action list
 
-| Priority | Item | Where |
-|---|---|---|
-| P0 | §3.1/§4.2: extract shared syncer/keeper helpers; single `lockWorktree` with the ctx guard | `internal/syncer`, `internal/keeper` |
-| P0 | §4.1: `gate_slots` gains `command`+`executable` (migration 15); reclaim via `runsClaimer`; pid-reuse test | `internal/store` |
-| P1 | §2.2.2: one gate engine (slots, reuse, logs, triage) for all call sites | `internal/gate`, `pipeline`, `publish`, `keeper`, `syncer` |
-| P1 | §2.2.3: unify merge check and combined check into one integration-check engine | `pipeline/mergecheck.go`, `keeper/combined.go` |
-| P1 | §4.7: liveness checks outside the write tx + batched `ps`, with in-tx revalidation | `internal/store/gateslots.go`, `claims.go` |
-| P1 | §2.3/§4.3: `start_children_on` validated at config load; stale message removed; audit other keys | `internal/config`, `internal/cli/run.go` |
-| P1 | A1: legal-transition table in `SetTaskStatus` | `internal/store/tasks.go` |
-| P1 | A2: versioned `mill/<cmd>@1` JSON document structs + field-pinning tests | `internal/cli` |
-| P1 | §2.1: keeper-cost telemetry in `mill stats` (resolver/fixer attempts, tokens, USD, restacks per goal) | `internal/store/stats.go`, `internal/cli/stats.go` |
-| P2 | §3.2: single republish path | `internal/publish`, `keeper`, `syncer` |
-| P2 | §4.4: join or explicitly scope the ignored `SetTaskStatus` error | `internal/pipeline/pipeline.go:158` |
-| P2 | §4.8: busy error names the recovery remedy | `internal/store/claims.go` |
-| P2 | §4.5: rename `inProgress` (holds an `error`) | `internal/gitx/gitx.go:250` |
-| P2 | §4.6: mark stale PROGRESS.md notes as superseded | `docs/PROGRESS.md` |
-| P2 | §3.3: wrapper temp files named by host kind | `internal/host/wrapper_unix.go:180,210` |
-| P2 | §3.4: rename `pipeline/keeper.go` → `resolve.go` | `internal/pipeline` |
-| P2 | §1: move `ExitNotVerified` next to the other exit codes | `internal/cli/task.go:35` |
-| P2 | §2.2.1: consolidation milestone before M7/RN4/RN5; extend non-goals | `docs/MILESTONES.md`, `docs/REQUIREMENTS.md` |
-| P2 | §2.5: document same-family verifier trade-off in README Models | `README.md` |
+| Priority | Item | Where | Done in |
+|---|---|---|---|
+| P0 | §3.1/§4.2: extract shared syncer/keeper helpers; single `lockWorktree` with the ctx guard | `internal/syncer`, `internal/keeper` | `g33` |
+| P0 | §4.1: `gate_slots` gains `command`+`executable` (migration 15); reclaim via `runsClaimer`; pid-reuse test | `internal/store` | `g33` |
+| P1 | §2.2.2: one gate engine (slots, reuse, logs, triage) for all call sites | `internal/gate`, `pipeline`, `publish`, `keeper`, `syncer` | `g37` |
+| P1 | §2.2.3: unify merge check and combined check into one integration-check engine | `pipeline/mergecheck.go`, `keeper/combined.go` | `g38` |
+| P1 | §4.7: liveness checks outside the write tx + batched `ps`, with in-tx revalidation | `internal/store/gateslots.go`, `claims.go` | `g33` (batched `ps`), `g37` (outside the write transaction) |
+| P1 | §2.3/§4.3: `start_children_on` validated at config load; stale message removed; audit other keys | `internal/config`, `internal/cli/run.go` | `g33` |
+| P1 | A1: legal-transition table in `SetTaskStatus` | `internal/store/tasks.go` | `g46`, `g47` |
+| P1 | A2: versioned `mill/<cmd>@1` JSON document structs + field-pinning tests | `internal/cli` | `g49` |
+| P1 | §2.1: keeper-cost telemetry in `mill stats` (resolver/fixer attempts, tokens, USD, restacks per goal) | `internal/store/stats.go`, `internal/cli/stats.go` | `g48` |
+| P2 | §3.2: single republish path | `internal/publish`, `keeper`, `syncer` | `g38` |
+| P2 | §4.4: join or explicitly scope the ignored `SetTaskStatus` error | `internal/pipeline/pipeline.go:158` | `g33` |
+| P2 | §4.8: busy error names the recovery remedy | `internal/store/claims.go` | `g33` |
+| P2 | §4.5: rename `inProgress` (holds an `error`) | `internal/gitx/gitx.go:250` | `g33` |
+| P2 | §4.6: mark stale PROGRESS.md notes as superseded | `docs/PROGRESS.md` | `g33` |
+| P2 | §3.3: wrapper temp files named by host kind | `internal/host/wrapper_unix.go:180,210` | `g33` |
+| P2 | §3.4: rename `pipeline/keeper.go` → `resolve.go` | `internal/pipeline` | `g33` |
+| P2 | §1: move `ExitNotVerified` next to the other exit codes | `internal/cli/task.go:35` | `g33` |
+| P2 | §2.2.1: consolidation milestone before M7/RN4/RN5; extend non-goals | `docs/MILESTONES.md`, `docs/REQUIREMENTS.md` | done by hand in commit `cabeb44` (2026-11-29, before `g33`) |
+| P2 | §2.5: document same-family verifier trade-off in README Models | `README.md` | `g33` |
+
+Every row is done. Two of the review's warnings came back after it closed: §2.2 scope growth and
+§3.1 syncer/keeper drift. They are handled in [C5, one reconciler](MILESTONES.md#c5-one-reconciler),
+closed in goal `g83`.
