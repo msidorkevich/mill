@@ -33,6 +33,11 @@ func runSync(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	if goals, err := syncGoals(ctx, s); err != nil {
+		fmt.Fprintf(env.Stderr, "mill sync: the %s intervention was not recorded, the command still runs: %v\n", store.OpSync, err)
+	} else if err := recordOps(ctx, env, s, store.OpSync, goals, "", ""); err != nil {
+		fmt.Fprintf(env.Stderr, "mill sync: %v\n", err)
+	}
 
 	// With --json, stdout holds only the document; progress goes nowhere.
 	// No run lock: the syncer claims each task it changes and skips busy ones.
@@ -65,6 +70,30 @@ func runSync(ctx context.Context, env Env, args []string) int {
 		return ExitError
 	}
 	return ExitOK
+}
+
+// syncGoals lists the goals a sync acts on: those with a published task or a task that ended
+// verified or blocked without landing. Only the command records them, never the reconcile
+// code the keeper and the watch share.
+func syncGoals(ctx context.Context, s *store.Store) ([]string, error) {
+	goals, err := s.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the goals: %w", err)
+	}
+	var out []string
+	for _, g := range goals {
+		tasks, err := s.GoalTasks(ctx, g.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
+		}
+		for _, t := range tasks {
+			if t.Status == store.TaskPublished || t.Status == store.TaskVerified || t.Status == store.TaskBlocked {
+				out = append(out, g.ID)
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func printSync(w io.Writer, r syncer.Result) {
