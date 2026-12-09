@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/sendback"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -177,14 +178,7 @@ func outOfScopeLines(findings []prompt.Finding, owners map[string][]string) []st
 
 // reviewable loads a task and refuses one that is not verified or published.
 func reviewable(ctx context.Context, s *store.Store, id, verb string) (store.Task, error) {
-	t, err := s.GetTask(ctx, id)
-	if err != nil {
-		return t, err
-	}
-	if t.Status != store.TaskVerified && t.Status != store.TaskPublished {
-		return t, fmt.Errorf("task %s is %s: only a verified or published task can be %s; see `mill task show %s`", id, t.Status, verb, id)
-	}
-	return t, nil
+	return sendback.Reviewable(ctx, s, id, verb)
 }
 
 func runReviewShow(ctx context.Context, env Env, args []string) int {
@@ -444,31 +438,19 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
-	release, err := claimTasks(ctx, env, s, "review changes", id)
+	res, err := sendback.Send(ctx, sendback.Options{
+		Store: s, TaskID: id, Notes: paras, Origin: opsOrigin(env), Command: "review changes", Out: env.Stderr,
+	})
+	if res.Sent {
+		fmt.Fprintf(env.Stdout, "Recorded %d finding(s) for %s; it is pending again.\n", res.Findings, id)
+	}
+	if res.ReopenedGoal != "" {
+		printReopened(env, res.ReopenedGoal, res.GoalWas, "mill run %s")
+	}
 	if err != nil {
 		return fail(err)
 	}
-	defer release()
-	t, err := reviewable(ctx, s, id, "sent back for changes")
-	if err != nil {
-		return fail(err)
-	}
-	recordTaskOps(ctx, env, s, "review changes", store.OpSendBack, id, "")
-	n, err := s.MaxAttemptN(ctx, id)
-	if err != nil {
-		return fail(err)
-	}
-	findings := make([]prompt.Finding, 0, len(paras))
-	for _, p := range paras {
-		findings = append(findings, prompt.Finding{Source: "operator", Issue: p})
-	}
-	if err := s.RequestChanges(ctx, id, n, findings, "changes requested"); err != nil {
-		return fail(err)
-	}
-	fmt.Fprintf(env.Stdout, "Recorded %d finding(s) for %s; it is pending again.\n", len(findings), id)
-	if err := reopenGoal(ctx, env, s, id, "changes requested", "mill run %s"); err != nil {
-		return fail(err)
-	}
+	t := res.Task
 	if t.Status == store.TaskPublished {
 		fmt.Fprintf(env.Stdout, "Note: %s stays published on its remote branch until it is republished.\n", id)
 	}
@@ -483,23 +465,18 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 // reopenGoal sets the goal of a task that was sent back to approved when the goal is done or
 // landed, so `mill run <goal>` accepts it again. Tasks without a goal are left alone.
 func reopenGoal(ctx context.Context, env Env, s *store.Store, taskID, why, nextFmt string) error {
+	was, err := sendback.ReopenGoal(ctx, s, taskID, why)
+	if err != nil || was == "" {
+		return err
+	}
 	goalID, _ := store.SplitTaskID(taskID)
-	if goalID == "" {
-		return nil
-	}
-	g, err := s.GetGoal(ctx, goalID)
-	if err != nil {
-		return fmt.Errorf("%s was sent back but its goal cannot be loaded: %w; run `mill goal show %s`", taskID, err, goalID)
-	}
-	if g.Status != store.GoalDone && g.Status != store.GoalLanded {
-		return nil
-	}
-	reason := fmt.Sprintf("reopened because %s was sent back (%s)", taskID, why)
-	if err := s.SetGoalStatus(ctx, goalID, store.GoalApproved, reason); err != nil {
-		return fmt.Errorf("%s was sent back but goal %s could not be reopened: %w; run `mill plan approve %s`", taskID, goalID, err, goalID)
-	}
-	fmt.Fprintf(env.Stdout, "Goal %s was %s and is reopened (approved). Next: `%s`.\n", goalID, g.Status, fmt.Sprintf(nextFmt, goalID))
+	printReopened(env, goalID, was, nextFmt)
 	return nil
+}
+
+// printReopened tells the operator that goalID, which was was, is approved again.
+func printReopened(env Env, goalID, was, nextFmt string) {
+	fmt.Fprintf(env.Stdout, "Goal %s was %s and is reopened (approved). Next: `%s`.\n", goalID, was, fmt.Sprintf(nextFmt, goalID))
 }
 
 func runReviewReject(ctx context.Context, env Env, args []string) int {
