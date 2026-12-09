@@ -979,7 +979,12 @@ The kinds, with their column headers in the table:
 - `KILLED`: a run or watch on a goal that a signal (SIGINT or SIGTERM) ends.
 
 Origins name where the command came from: `cli` (the default, for a command typed in a terminal)
-or `dashboard` (the dashboard ran it). Work that mill does on its own is not counted, and so is
+or `dashboard` (the dashboard ran it). The origin `forge` marks a `BACK` (send-back) of pull request
+comments that the forge itself confirmed, when no operator origin applies (see
+[PR comments](#pr-comments-mill-review-comments)). It is recorded and counted like any other
+`BACK`: the `BACK` column includes it, and `mill stats ops --goal <id>` lists it with the origin
+`forge`.
+Other work that mill does on its own is not counted, and so is
 never recorded as an intervention. That covers the auto watch that mill starts for a goal, and
 the syncs that the keeper and the watch run themselves. A `mill sync` you type is counted.
 
@@ -1775,6 +1780,52 @@ the forge already deleted is skipped, and one that moved is left alone with a me
 branches, remote branches, skipped with reasons). Running it again is harmless. Sync already
 cleans up tasks as they land (see `clean_on_land`); `mill clean` remains for tasks that landed
 before that, ones sync could not clean (a dirty worktree), or with `clean_on_land = "off"`.
+
+## PR comments: `mill review comments`
+
+Reviewers comment on the pull request of a published task. mill reads those comments through the
+status hook's `pr-comments` query (the contract, and the `+1` and `/mill fix` markers, are in
+[REFERENCE.md](REFERENCE.md#forge-query-pr-comments)), stores them, and lists the new ones in Needs
+you. Nothing is sent to the agent until you choose it.
+
+1. **See what is new.** A published task with new comments is listed in Needs you as `N new PR
+   comments` (or `1 new PR comment`), with its PR. `mill needs` prints that item with the count
+   only, so run `mill review comments <task>` to read the comments. The dashboard's `enter` on the
+   item opens the same list.
+2. **Read them.** `mill review comments <task>` prints one line per comment: `ID`, `STATE`
+   (`new`, `confirmed`, `sent` or `ignored`), `AUTHOR`, `WHERE` (`path:line`, the path, or
+   `(whole PR)`), `COMMENT` and `URL`. `--json` prints `mill/pr-comments-list@1` with the same fields
+   (`comment_id`, `state`, `confirm_origin`, `path`, `line`, `body` and so on).
+3. **Send back what should change.** A confirmed comment (a `+1` or a `/mill fix` reply on the
+   forge, `confirm_origin` `forge`) is the one to act on. `mill review changes <task> --comments
+   <id,id>` sends the named comments back, with every other confirmed comment, as findings for the
+   next attempt. Add `-m "text"` or `--file <path>` to send your own findings with them. The task
+   goes back to pending, as with any `mill review changes`.
+4. **Ignore what needs no change.** `mill review comments <task> --ignore <id,id>` marks the named
+   comments ignored. They are not sent and no longer appear in Needs you.
+
+In the dashboard's comment list (the TUI opened from the Needs you item), the keys are:
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` | select a comment |
+| `space` | tick or untick the selected comment |
+| `c` | send the ticked comments back (`mill review changes <task> --comments`) |
+| `x` | ignore the ticked comments (`mill review comments <task> --ignore`) |
+| `esc` | go back to the dashboard |
+
+Here `c` and `x` mean these comment actions, not the request-changes and reject keys of the task
+list. With nothing ticked, `c` and `x` run nothing, and the output panel says to tick comments first.
+The list is read again after each action.
+
+A comment that the forge confirmed is stored with the origin `forge`. Sending comments back
+records one `send_back` operator action, which `mill stats ops` counts under `BACK`. Its origin is
+the one you ran the command from (`cli` or `dashboard`), so your own `review changes --comments`
+is counted like any other `review changes`. When no operator origin applies and the forge
+confirmed every comment sent, the origin is `forge`; if you confirmed some of them, it is the
+origin of the most recent one you confirmed. A `forge` send-back is a `BACK` in the table, and
+`mill stats ops --goal <id>` (and `--json`, in `interventions[].origin`) shows it with the origin
+`forge`.
 
 ## Keeping branches mergeable: `mill keep`
 

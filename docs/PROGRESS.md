@@ -3000,6 +3000,13 @@ the M7 runs; the next goal is the M7 exit trial.
 - [x] CL3: the event stream. `mill events [--follow] [--since <seq>] [--goal] [--task] [--all]
   [--json]` prints the event log as `mill/event@1` JSON lines, one per event, ordered by `seq`.
   The README documents it under Use (the event stream section).
+- [x] PR comments (goal `g81`): mill reads the comments on a published task's pull request through
+  the status hook's `pr-comments` query (`mill/pr-comments@1`) and stores them. `mill review
+  comments <task> [--json] [--ignore <id,id>]` lists or ignores them, `mill review changes <task>
+  --comments <id,id>` sends confirmed ones back, and a "new PR comments" item in Needs you opens
+  the list in the dashboard (space, c, x, esc). The GitHub hook confirms a comment with a `+1` or a
+  `/mill fix` reply; the Bitbucket hook confirms it with a `/mill fix` reply. The contract is in
+  `docs/REFERENCE.md` and the workflow in `docs/GUIDE.md`.
 
 Design decisions:
 
