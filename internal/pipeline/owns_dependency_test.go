@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // owndSetup builds an env under the warn owns policy and a single attempt, whose fake
@@ -101,14 +101,23 @@ func TestOwnsUnrelatedSiblingFileIsRefusedAlongsideDependency(t *testing.T) {
 		goalTask{id: "s", owns: []string{"s.txt"}},
 	)
 	e.runAll(t, "g1/a")
-	// A dropped sibling is never stacked on: its files are refused as before.
-	storetest.SetStatus(t, e.p.Store, "g1/s", store.TaskDropped)
+	// Under warn a live sibling's file is stacked on, so the refusal is checked under enforce.
+	e.p.Cfg.OwnsPolicy = "enforce"
 	if out := e.run(t, "g1/b"); out.Status != store.TaskBlocked {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
 	f, err := LastFindings(context.Background(), e.p.Store, "g1/b")
-	if err != nil || len(f) != 1 || f[0].File != "s.txt" || !strings.Contains(f[0].Issue, "owned by task g1/s") {
-		t.Fatalf("findings = %+v, %v", f, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sib []prompt.Finding
+	for _, x := range f {
+		if x.File == "s.txt" {
+			sib = append(sib, x)
+		}
+	}
+	if len(sib) != 1 || !strings.Contains(sib[0].Issue, "owned by task g1/s") {
+		t.Fatalf("findings = %+v", f)
 	}
 	if ow := e.ownsOwners(t, "g1/b"); len(ow) != 1 || len(ow[0]) != 1 || strings.Join(ow[0]["s.txt"], ",") != "g1/s" {
 		t.Fatalf("owners = %+v", ow)
