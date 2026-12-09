@@ -139,3 +139,20 @@ func TestMigrationMarksExistingGoalsOpsNotRecorded(t *testing.T) {
 		t.Fatal("GoalOpsRecorded of a missing goal: want an error")
 	}
 }
+
+func TestRecordOperatorActionAcceptsForgeOrigin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	g, err := s.CreateGoal(ctx, "goal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordOperatorAction(ctx, g.ID, OpSendBack, OpOriginForge, TaskID(g.ID, "a"), ""); err != nil {
+		t.Fatalf("RecordOperatorAction with origin forge: %v", err)
+	}
+	evs := operatorActionEvents(t, s)
+	if len(evs) != 1 || !strings.Contains(string(evs[0].Data), `"origin":"forge"`) {
+		t.Fatalf("operator-action events = %+v, want one with origin forge", evs)
+	}
+}
