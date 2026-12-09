@@ -296,6 +296,7 @@ mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: g
 mill events [--follow] [--since <seq>] [--goal g1] [--task g1/a] [--all]   # the event log as mill/event@1 JSON lines, one per event; resume with --since <last seq>; read-only (--all: every repository in the shared store)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
+mill hook run g1/a --event blocked|failed|verified|landed   # run on_event for a task in any status (see Notifications)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
 mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks, CI fixes and operator interventions (--json)
@@ -2150,6 +2151,40 @@ finished), so an idle dashboard does almost no work; it recomputes Needs when th
 at least every 30 seconds otherwise. Those reads take no run lock and claim no task, so an idle
 dashboard holds no locks. A mill command started by an action
 takes the locks it needs, as it does on the command line.
+
+## Notifications
+
+The `on_event` hook tells you when a task is blocked, failed, verified or landed, and when
+something new needs you. The example `hooks/examples/notify.sh` prints one line per event and
+sends it to a Slack-compatible webhook or appends it to a file. It needs `jq`, and `curl` for a
+webhook. Copy it into your repository and set:
+
+```toml
+on_event = "hooks/examples/notify.sh"
+hook_env = ["MILL_NOTIFY_URL"]    # or "MILL_NOTIFY_FILE"; hooks see only the names listed here
+```
+
+- `MILL_NOTIFY_URL`: the webhook URL; the line is POSTed as `{"text": line}`.
+- `MILL_NOTIFY_FILE`: a file to append the line to, used when `MILL_NOTIFY_URL` is not set.
+
+Export the variable in the shell that runs mill. The lines look like
+`mill: blocked g1/a: Add retries (blocked: gate failed)` and
+`mill: needs you: Approve plan g1 -> mill plan approve g1`.
+
+Mill delivers events at the end of each state-changing command and on each watch pass of
+`mill run` and `mill keep --watch`. Delivery is at least once, so a script must be idempotent, and
+setting `on_event` later does not replay earlier events. To try the hook on a task, run
+`mill hook run g1/a --event blocked` (also `failed`, `verified`, `landed`). `mill doctor` runs the
+hook with `MILL_HOOK_CHECK=1`. The contract is in
+[REFERENCE.md](REFERENCE.md#the-on_event-hook).
+
+`mill doctor` also warns when the program that `check_cmd` starts with is not on the `PATH` mill
+runs with, for example a tool that only an interactive shell puts on `PATH`: ``the program check_cmd
+runs is not on PATH``. A gate command that cannot run a program for that reason blocks the task
+with `the gate environment cannot run <cmd>: <program> is not on PATH (PATH seen by the gate: ...)`
+and a retry command. Mill does not re-run the command on the starting point and sends the
+implementer no finding. Fix `PATH` (for example in `~/.zshenv`), then run the retry command: the
+gate runs again before any new attempt.
 
 ## Needs you: `mill needs`
 
