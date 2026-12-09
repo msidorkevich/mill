@@ -1,9 +1,10 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the GitHub pull request
 # for a task's review branch, reports the CI state of its head commit, or answers the forge
-# queries pr-state and pr-list. POSIX sh; needs only git, curl and jq.
+# queries pr-state, pr-list and pr-comments. POSIX sh; needs only git, curl and jq.
 #
-# Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state and pr-list).
+# Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state, pr-list and
+# pr-comments).
 # Environment:
 #   GITHUB_TOKEN      token with pull requests read/write, for status commit statuses and
 #                     checks read, and for tasks with dependencies commit statuses write
@@ -11,8 +12,8 @@
 #                     and only warns
 #   MILL_GITHUB_API   API base URL (default https://api.github.com; GitHub Enterprise, tests)
 #   MILL_GITHUB_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT   the event (publish, update, status, pr-state, pr-list); overrides the
-#                     document's event
+#   MILL_HOOK_EVENT   the event (publish, update, status, pr-state, pr-list, pr-comments);
+#                     overrides the document's event
 #   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor); it also probes
 #                     commit status write by posting to the all-zero SHA, which creates no status
 #                     (422 means allowed), and only warns on stderr when that is refused
@@ -38,6 +39,25 @@
 # merged when merged_at is set, closed when closed unmerged, none with number 0 when no PR exists.
 # On pr-list it prints {"schema": "mill/pr-list@1", "prs": [{"number", "branch", "target", "url",
 # "title"}]}: the open PRs whose head branch matches branch_pattern (a shell case glob).
+# On pr-comments it lists the comments on PR "pr" of the query (else the open PR from "branch";
+# with no PR it prints an empty list) as {"schema": "mill/pr-comments@1", "comments": [{"id",
+# "author", "created_at", "url", "path", "line", "body", "confirmed"}]}, oldest first. Review
+# (code) comments have id review-<id> plus path and line (line, else original_line; left out
+# when GitHub has neither); conversation comments have id issue-<id> and no path or line. All
+# pages of the comments and of their reactions are read.
+# "Me" below is the login of GITHUB_TOKEN (GET /user). A "/mill fix" comment is one whose body,
+# leading whitespace removed, starts with "/mill fix" followed by whitespace or its end.
+# A comment is confirmed when any of these holds:
+#   - I added a +1 reaction to it;
+#   - review comment: a review comment of mine replying to it (in_reply_to_id) is a /mill fix
+#     comment;
+#   - conversation comment: a later (greater created_at) conversation comment of mine is a
+#     /mill fix comment and either links the comment's html_url (as a URL token, so
+#     #issuecomment-12 does not match #issuecomment-123), or quotes its whole body (its lines
+#     starting with ">", markers removed, equal the comment's trimmed body), or its first line
+#     is exactly "/mill fix <id>" or "/mill fix issue-<id>" with the comment's numeric id.
+# My own comments are listed like any other, except marker-only ones: those whose lines, blank
+# and quoted (">") lines left out, are a single "/mill fix" line with at most one word after it.
 # An API error exits non-zero with a "github hook: ..." message on stderr.
 
 set -eu
@@ -153,6 +173,22 @@ find_pr_url() {
 	list=$(api_call GET "/repos/$repo/pulls?head=$head&state=open")
 	printf '%s' "$list" | jq -r 'if type == "array" and length > 0 then .[0].html_url // empty else empty end' ||
 		die "unexpected response listing pull requests for $1"
+}
+
+# api_list PATH FILE: writes every item of the paginated list at PATH (100 per page; PATH has
+# no query string) to FILE as one JSON array.
+api_list() {
+	: >"$tmp/items"
+	list_page=1
+	while :; do
+		page_body=$(api_call GET "$1?per_page=100&page=$list_page")
+		printf '%s' "$page_body" | jq -c 'if type != "array" then error("not a list") else .[] end' >>"$tmp/items" ||
+			die "unexpected response reading $1: want a JSON list"
+		list_count=$(printf '%s' "$page_body" | jq 'length') || die "unexpected response reading $1"
+		[ "$list_count" -ge 100 ] || break
+		list_page=$((list_page + 1))
+	done
+	jq -s '.' "$tmp/items" >"$2" || die "cannot collect the list $1"
 }
 
 need_token() {
@@ -279,6 +315,82 @@ if [ "$event" = pr-state ] || [ "$event" = pr-list ]; then
 		page=$((page + 1))
 	done
 	jq -s '{schema: "mill/pr-list@1", prs: .}' "$tmp/prs" || die "cannot build the mill/pr-list@1 answer"
+	exit 0
+fi
+
+if [ "$event" = pr-comments ]; then
+	[ -n "$remote_url" ] || die "remote_url missing from the pr-comments query"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse owner/repo from remote URL $remote_url"
+	owner=${repo%%/*}
+	number=$(field pr)
+	if [ -z "$number" ] || [ "$number" = 0 ]; then
+		query_branch=$(field branch)
+		[ -n "$query_branch" ] || die "pr and branch missing from the pr-comments query: give one of them"
+		number=$(find_pr "$query_branch")
+		if [ -z "$number" ]; then
+			jq -n '{schema: "mill/pr-comments@1", comments: []}'
+			exit 0
+		fi
+	fi
+	case $number in
+	*[!0-9]*) die "pr in the pr-comments query is not a pull request number: $number" ;;
+	esac
+	user=$(api_call GET /user)
+	me=$(printf '%s' "$user" | jq -r '.login // empty') || die "unexpected response reading the authenticated user"
+	[ -n "$me" ] || die "GET /user did not name the authenticated user: check GITHUB_TOKEN"
+	api_list "/repos/$repo/pulls/$number/comments" "$tmp/review.json"
+	api_list "/repos/$repo/issues/$number/comments" "$tmp/issue.json"
+	# The ids (review-<id>, issue-<id>) of the comments I gave a +1 reaction, one per line.
+	: >"$tmp/plus"
+	jq -r '.[] | "pulls review \(.id)"' "$tmp/review.json" >"$tmp/ids" ||
+		die "unexpected review comments on pull request #$number"
+	jq -r '.[] | "issues issue \(.id)"' "$tmp/issue.json" >>"$tmp/ids" ||
+		die "unexpected conversation comments on pull request #$number"
+	while read -r kind prefix id; do
+		api_list "/repos/$repo/$kind/comments/$id/reactions" "$tmp/reactions.json"
+		plus=$(jq -r --arg me "$me" 'any(.[]; .content == "+1" and .user.login == $me)' "$tmp/reactions.json") ||
+			die "unexpected reactions on comment $id"
+		if [ "$plus" = true ]; then
+			printf '%s-%s\n' "$prefix" "$id" >>"$tmp/plus"
+		fi
+	done <"$tmp/ids"
+	jq -n --arg me "$me" --slurpfile review "$tmp/review.json" --slurpfile issue "$tmp/issue.json" \
+		--rawfile plus "$tmp/plus" '
+		def norm: gsub("\r\n"; "\n") | gsub("^\\s+|\\s+$"; "");
+		def is_fix: (.body // "") | norm | test("^/mill fix(\\s|$)");
+		def mine: (.user.login // "") == $me;
+		# marker_only: apart from blank and quoted lines, one "/mill fix" line with at most one word.
+		def marker_only: [(.body // "") | norm | split("\n")[] | select(test("^\\s*(>|$)") | not)]
+			| length == 1 and (.[0] | test("^\\s*/mill fix(\\s+\\S+)?\\s*$"));
+		def quoted: [(.body // "") | norm | split("\n")[] | select(startswith(">"))
+			| ltrimstr(">") | ltrimstr(" ")] | join("\n") | norm;
+		def urls: [(.body // "") | scan("https?://[^\\s()<>\\[\\]\"'\''`]+")];
+		($plus | split("\n")) as $plus
+		| $review[0] as $review | $issue[0] as $issue
+		| [$review[] | select(mine and is_fix) | .in_reply_to_id | select(. != null)] as $fixed
+		| [$issue[] | select(mine and is_fix)] as $fixes
+		| ([$review[] | select((mine and marker_only) | not)
+			| . as $c
+			| {id: "review-\(.id)", author: (.user.login // ""), created_at: (.created_at // ""),
+			   url: (.html_url // "")}
+			+ (if (($c.path // "") != "") then {path: $c.path} else {} end)
+			+ (($c.line // $c.original_line) as $l | if $l != null then {line: $l} else {} end)
+			+ {body: ($c.body // ""),
+			   confirmed: (any($plus[]; . == "review-\($c.id)") or any($fixed[]; . == $c.id))}]
+		 + [$issue[] | select((mine and marker_only) | not)
+			| . as $c
+			| ($c.body // "" | norm) as $cbody
+			| {id: "issue-\(.id)", author: (.user.login // ""), created_at: (.created_at // ""),
+			   url: (.html_url // ""), body: ($c.body // ""),
+			   confirmed: (any($plus[]; . == "issue-\($c.id)")
+				or any($fixes[]; .created_at > $c.created_at
+					and (((($c.html_url // "") != "") and any(urls[]; . == $c.html_url))
+						or (quoted as $q | $q != "" and $q == $cbody)
+						or (((.body // "") | norm | split("\n")[0])
+							| test("^/mill fix\\s+(issue-)?\($c.id)\\s*$")))))}])
+		| sort_by(.created_at)
+		| {schema: "mill/pr-comments@1", comments: .}' ||
+		die "unexpected comments on pull request #$number"
 	exit 0
 fi
 

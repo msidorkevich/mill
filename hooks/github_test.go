@@ -61,6 +61,13 @@ type ghServer struct {
 	// of it, like GitHub. A job without a log answers jobLogStatus (default 404).
 	jobLogs      map[string]string
 	jobLogStatus int
+	// ghcUser is the login GET /user answers; ghcReview and ghcIssue hold the review and
+	// conversation comments of each PR number; ghcReactions the reactions of each comment, keyed
+	// "pulls/<id>" or "issues/<id>". All lists are paginated by per_page and page.
+	ghcUser      string
+	ghcReview    map[int][]map[string]any
+	ghcIssue     map[int][]map[string]any
+	ghcReactions map[string][]map[string]any
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -98,6 +105,9 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repoPath := "/repos/" + s.owner + "/" + s.repo
+	if r.Method == http.MethodGet && s.ghcServe(r, repoPath, reply) {
+		return
+	}
 	pullsPath := repoPath + "/pulls"
 	html := func(n int) string { return fmt.Sprintf("https://github.example/%s/%s/pull/%d", s.owner, s.repo, n) }
 	switch {
@@ -1503,5 +1513,269 @@ func TestGhStatusFailedLogFetchKeepsCheckWithoutLog(t *testing.T) {
 	}
 	if !strings.Contains(res.Stderr, "could not read the log of job 555") {
 		t.Fatalf("stderr = %q, want a warning about the log", res.Stderr)
+	}
+}
+
+// ghcServe answers the pr-comments endpoints (GET /user, the review and conversation comments of
+// a PR, the reactions of a comment) and reports whether r was one of them.
+func (s *ghServer) ghcServe(r *http.Request, repoPath string, reply func(int, any)) bool {
+	path := r.URL.Path
+	if path == "/user" {
+		reply(http.StatusOK, map[string]any{"login": s.ghcUser})
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, repoPath+"/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "/")
+	switch {
+	case len(parts) == 3 && (parts[0] == "pulls" || parts[0] == "issues") && parts[2] == "comments":
+		var n int
+		if _, err := fmt.Sscanf(parts[1], "%d", &n); err != nil {
+			return false
+		}
+		list := s.ghcReview[n]
+		if parts[0] == "issues" {
+			list = s.ghcIssue[n]
+		}
+		reply(http.StatusOK, ghcPage(r, list))
+		return true
+	case len(parts) == 4 && (parts[0] == "pulls" || parts[0] == "issues") && parts[1] == "comments" && parts[3] == "reactions":
+		reply(http.StatusOK, ghcPage(r, s.ghcReactions[parts[0]+"/"+parts[2]]))
+		return true
+	}
+	return false
+}
+
+// ghcPage returns the page of list that the per_page and page query parameters select.
+func ghcPage(r *http.Request, list []map[string]any) []map[string]any {
+	per, page := 30, 1
+	if v := r.URL.Query().Get("per_page"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &per); err != nil || per < 1 || per > 100 {
+			per = 30
+		}
+	}
+	if v := r.URL.Query().Get("page"); v != "" {
+		if _, err := fmt.Sscanf(v, "%d", &page); err != nil || page < 1 {
+			page = 1
+		}
+	}
+	start := min((page-1)*per, len(list))
+	end := min(start+per, len(list))
+	out := list[start:end]
+	if out == nil {
+		out = []map[string]any{}
+	}
+	return out
+}
+
+// ghcFixture decodes testdata/github/pr-comments/<name> into v.
+func ghcFixture(t *testing.T, name string, v any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "github", "pr-comments", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		t.Fatalf("decode fixture %s: %v", name, err)
+	}
+}
+
+// ghcFixtureServer is a fake GitHub API where alice is authenticated and PR 42 holds the
+// review and conversation comments of the fixtures.
+func ghcFixtureServer(t *testing.T) *ghServer {
+	t.Helper()
+	s := ghNewServer(t, "acme", "widgets")
+	var review, issue []map[string]any
+	var reactions map[string][]map[string]any
+	ghcFixture(t, "review.json", &review)
+	ghcFixture(t, "issue.json", &issue)
+	ghcFixture(t, "reactions.json", &reactions)
+	s.ghLocked(func() {
+		s.ghcUser = "alice"
+		s.ghcReview = map[int][]map[string]any{42: review}
+		s.ghcIssue = map[int][]map[string]any{42: issue}
+		s.ghcReactions = reactions
+	})
+	return s
+}
+
+// ghcComment is one comment of the mill/pr-comments@1 document.
+type ghcComment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	CreatedAt string `json:"created_at"`
+	URL       string `json:"url"`
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Body      string `json:"body"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// ghcDoc is the mill/pr-comments@1 document.
+type ghcDoc struct {
+	Schema   string        `json:"schema"`
+	Comments *[]ghcComment `json:"comments"`
+}
+
+// ghcRun runs a pr-comments query with extra fields and decodes the answer.
+func ghcRun(t *testing.T, s *ghServer, extra map[string]any) ghcDoc {
+	t.Helper()
+	res := ghRunHook(t, t.TempDir(), ghQuery(t, "pr-comments", extra), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var doc ghcDoc
+	decodeOne(t, res.Stdout, &doc)
+	if doc.Schema != "mill/pr-comments@1" {
+		t.Fatalf("schema = %q, want mill/pr-comments@1", doc.Schema)
+	}
+	if doc.Comments == nil {
+		t.Fatalf("comments missing from the answer:\n%s", res.Stdout)
+	}
+	return doc
+}
+
+// ghcByID indexes comments by id.
+func ghcByID(comments []ghcComment) map[string]ghcComment {
+	out := map[string]ghcComment{}
+	for _, c := range comments {
+		out[c.ID] = c
+	}
+	return out
+}
+
+func TestGitHubPRCommentsListsReviewAndConversationComments(t *testing.T) {
+	ghRequireTools(t)
+	s := ghcFixtureServer(t)
+	got := ghcRun(t, s, map[string]any{"pr": 42})
+	var want ghcDoc
+	ghcFixture(t, "want.json", &want)
+	if !slices.Equal(*got.Comments, *want.Comments) {
+		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
+	}
+	for _, c := range *got.Comments {
+		code := strings.HasPrefix(c.ID, "review-")
+		if code != (c.Path != "") || code != (c.Line != 0) {
+			t.Errorf("comment %s: path %q line %d, want path and line only on review comments", c.ID, c.Path, c.Line)
+		}
+	}
+}
+
+func TestGitHubPRCommentsPlusOneByMeConfirms(t *testing.T) {
+	ghRequireTools(t)
+	s := ghcFixtureServer(t)
+	byID := ghcByID(*ghcRun(t, s, map[string]any{"pr": 42}).Comments)
+	if !byID["review-1005"].Confirmed {
+		t.Errorf("review-1005 has a +1 by the authenticated user: want confirmed")
+	}
+	for _, id := range []string{"review-1003", "issue-2002"} {
+		if byID[id].Confirmed {
+			t.Errorf("%s has a +1 by someone else only: want unconfirmed", id)
+		}
+	}
+	if byID["issue-2009"].Confirmed {
+		t.Errorf("issue-2009 has only a heart by the authenticated user: want unconfirmed")
+	}
+}
+
+func TestGitHubPRCommentsMillFixReplyConfirmsParentAndIsHidden(t *testing.T) {
+	ghRequireTools(t)
+	s := ghcFixtureServer(t)
+	byID := ghcByID(*ghcRun(t, s, map[string]any{"pr": 42}).Comments)
+	// review-1001: review reply; issue-2001: linked URL; issue-2005: bare id; issue-2007: quote.
+	for _, id := range []string{"review-1001", "issue-2001", "issue-2005", "issue-2007"} {
+		if c, ok := byID[id]; !ok || !c.Confirmed {
+			t.Errorf("%s has a /mill fix reply by the authenticated user: want listed and confirmed, got %+v", id, c)
+		}
+	}
+	for _, id := range []string{"review-1002", "issue-2004", "issue-2006", "issue-2008"} {
+		if _, ok := byID[id]; ok {
+			t.Errorf("%s is a /mill fix marker by the authenticated user: want it left out", id)
+		}
+	}
+	// A /mill fix reply by someone else neither confirms nor hides.
+	if c, ok := byID["review-1006"]; !ok || byID["review-1003"].Confirmed {
+		t.Errorf("review-1006 is a /mill fix by someone else: want it listed and review-1003 unconfirmed, got %+v", c)
+	}
+	// A URL that only starts with the comment's URL does not confirm it.
+	if byID["issue-2009"].Confirmed {
+		t.Errorf("issue-2009 is only linked by a longer URL: want unconfirmed")
+	}
+}
+
+func TestGitHubPRCommentsListsMyOrdinaryComments(t *testing.T) {
+	ghRequireTools(t)
+	s := ghcFixtureServer(t)
+	byID := ghcByID(*ghcRun(t, s, map[string]any{"pr": 42}).Comments)
+	for _, id := range []string{"review-1004", "issue-2003", "issue-2011"} {
+		c, ok := byID[id]
+		if !ok || c.Author != "alice" {
+			t.Errorf("%s is an ordinary comment by the authenticated user: want it listed, got %+v", id, c)
+		}
+	}
+}
+
+func TestGitHubPRCommentsFindsOpenPROfBranch(t *testing.T) {
+	ghRequireTools(t)
+	s := ghcFixtureServer(t)
+	s.ghLocked(func() { s.open["mill/g1/a"] = 42 })
+	got := ghcRun(t, s, map[string]any{"branch": "mill/g1/a"})
+	var want ghcDoc
+	ghcFixture(t, "want.json", &want)
+	if !slices.Equal(*got.Comments, *want.Comments) {
+		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
+	}
+}
+
+func TestGitHubPRCommentsBranchWithoutPRPrintsEmptyList(t *testing.T) {
+	ghRequireTools(t)
+	s := ghcFixtureServer(t)
+	res := ghRunHook(t, t.TempDir(), ghQuery(t, "pr-comments", map[string]any{"branch": "mill/g1/none"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	if got := strings.Join(strings.Fields(res.Stdout), ""); got != `{"schema":"mill/pr-comments@1","comments":[]}` {
+		t.Fatalf("stdout = %q, want an empty mill/pr-comments@1", res.Stdout)
+	}
+}
+
+func TestGitHubPRCommentsReadsEveryPage(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	var review, issue []map[string]any
+	for i := 1; i <= 101; i++ {
+		review = append(review, map[string]any{"id": 5000 + i, "user": map[string]any{"login": "bob"},
+			"created_at": fmt.Sprintf("2026-12-01T10:%02d:%02dZ", i/60, i%60), "html_url": fmt.Sprintf("https://github.example/r%d", i),
+			"path": "a.go", "line": i, "body": fmt.Sprintf("review %d", i)})
+	}
+	for i := 1; i <= 101; i++ {
+		issue = append(issue, map[string]any{"id": 7000 + i, "user": map[string]any{"login": "carol"},
+			"created_at": fmt.Sprintf("2026-12-01T11:%02d:%02dZ", i/60, i%60), "html_url": fmt.Sprintf("https://github.example/i%d", i),
+			"body": fmt.Sprintf("issue %d", i)})
+	}
+	// The +1 by the authenticated user is on the second page of the reactions.
+	var reactions []map[string]any
+	for range 100 {
+		reactions = append(reactions, map[string]any{"content": "+1", "user": map[string]any{"login": "bob"}})
+	}
+	reactions = append(reactions, map[string]any{"content": "+1", "user": map[string]any{"login": "alice"}})
+	s.ghLocked(func() {
+		s.ghcUser = "alice"
+		s.ghcReview = map[int][]map[string]any{7: review}
+		s.ghcIssue = map[int][]map[string]any{7: issue}
+		s.ghcReactions = map[string][]map[string]any{"issues/7101": reactions}
+	})
+	comments := *ghcRun(t, s, map[string]any{"pr": 7}).Comments
+	if len(comments) != 202 {
+		t.Fatalf("got %d comments, want all 202 (101 review + 101 conversation)", len(comments))
+	}
+	byID := ghcByID(comments)
+	if _, ok := byID["review-5101"]; !ok {
+		t.Errorf("review-5101 from the second page is missing")
+	}
+	if c, ok := byID["issue-7101"]; !ok || !c.Confirmed {
+		t.Errorf("issue-7101 from the second page has a +1 by the authenticated user on the second reactions page: want confirmed, got %+v", c)
 	}
 }
