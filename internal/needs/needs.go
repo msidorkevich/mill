@@ -134,6 +134,10 @@ type Options struct {
 	// Watch returns the keeper watch that covers the goal, false when none does; nil means
 	// watches are not checked and no no-watch items are listed.
 	Watch func(goalID string) (store.KeeperWatch, bool)
+	// Scheduler reports whether a live scheduler (`mill run`) watches the goal: it holds the run
+	// lock for that goal or for the whole repository. Such a goal has no no-watch item; nil means
+	// no scheduler runs.
+	Scheduler func(goalID string) bool
 	// Forge names where PRs are merged: "GitHub", "Bitbucket", or "" when unknown.
 	Forge string
 	// NotesPRs are the open notes PRs, listed after the goal items.
@@ -334,6 +338,9 @@ func staleMerges(opts Options) (what string, ok bool) {
 func noWatch(opts Options, g store.Goal) (it Item, ok bool) {
 	if opts.Watch == nil {
 		return Item{}, false
+	}
+	if opts.Scheduler != nil && opts.Scheduler(g.ID) {
+		return Item{}, false // mill run keeps the goal
 	}
 	w, found := opts.Watch(g.ID) // w is zero when none covers the goal
 	failed := w.PassError != "" && !w.PassRunning
