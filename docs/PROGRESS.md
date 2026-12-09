@@ -2951,14 +2951,30 @@ the M7 runs; the next goal is the M7 exit trial.
   or one seed replayed with the steps it ran:
 
   ```
-  MILL_SCENARIO_SEEDS=500 go test -run TestScenarioSeeds ./internal/scenario/
+  MILL_SCENARIO_SEEDS=500 go test -timeout 90m -run TestScenarioSeeds ./internal/scenario/
   MILL_SCENARIO_SEED=<seed> go test -run TestScenarioSeeds ./internal/scenario/
   ```
+
+  `-timeout 90m` is needed for the 500-seed run: at about 13 seeds a minute the default 10m
+  timeout of `go test` stops it before it finishes.
 
   `MILL_SCENARIO_SEEDS=N` runs N seeds from 7800000 (`MILL_SCENARIO_SEED_BASE` sets another first
   seed). A failure prints the seed, its numbered steps and the replay command.
 
   Findings from the harness: none, so no seed is pinned.
+
+- [x] C5.3: operator interventions, counted. Each operator command that acts on a goal records an
+  `operator-action` event with its kind (`sync`, `retry`, `edit`, `plan_edit`, `add_task`, `drop`,
+  `rebase`, `hook_run`, `send_back`, `reject`, `run_start`, `watch_start`, `killed`), its origin
+  (`cli` or `dashboard`) and its task. `mill` acting on its own (origin `auto`: the auto watch,
+  and the keeper's and the watch's own syncs) records nothing. A failure to record is printed on
+  stderr, and the command still runs. `internal/store` reads the events into one row per goal
+  (`GoalOps`, in `opsstats.go`); a goal created before this change keeps `-` for the kinds that
+  were never recorded, and its retries, edits, plan edits, added tasks and drops are rebuilt from
+  older events, best effort. `mill stats ops [--goal <id>] [--json]` prints the counts per goal
+  (schema `mill/stats-ops@1`), or the interventions of one goal. `mill stats goals` has an `OPS`
+  column and `ops`/`ops_counts` JSON fields, a `*` marking a goal whose count is not fully
+  known. The README documents the kinds, the origins and the `-` and `*` marks.
 
 ## M8. Integration surface: in progress
 
