@@ -38,8 +38,7 @@ type Config struct {
 	MaxInFlight int `toml:"max_in_flight"`
 	MaxAttempts int `toml:"max_attempts"`
 	// OwnsPolicy says what happens to changes outside a task's owns: "warn", "enforce" or "off".
-	OwnsPolicy      string `toml:"owns_policy"`
-	StartChildrenOn string `toml:"start_children_on"`
+	OwnsPolicy string `toml:"owns_policy"`
 	// CleanOnLand says what sync removes when a task lands: "all" (worktree, local branch
 	// and remote review branch), "local" (worktree and local branch) or "off".
 	CleanOnLand string `toml:"clean_on_land"`
@@ -52,11 +51,13 @@ type Config struct {
 	// GateTimeout bounds each gate command.
 	GateTimeout Duration `toml:"gate_timeout"`
 	// GateRerun re-runs the failed gate commands once; if they all pass then, the gate
-	// passes and the verifier is told which commands were flaky.
-	GateRerun bool `toml:"gate_rerun"`
+	// passes and the verifier is told which commands were flaky. Always GateRerun (the
+	// constant); not a file setting.
+	GateRerun bool `toml:"-"`
 	// GateCheckBase runs the commands that still fail on the task's starting point, so a
 	// check that is already broken there blocks the task instead of becoming a finding.
-	GateCheckBase bool `toml:"gate_check_base"`
+	// Always GateCheckBase (the constant); not a file setting.
+	GateCheckBase bool `toml:"-"`
 	// GateNice runs gate commands under `nice -n GateNice` so they yield the CPU to
 	// interactive work. 0 disables it.
 	GateNice int `toml:"gate_nice"`
@@ -69,9 +70,9 @@ type Config struct {
 	// merge check runs even when MergeCheckCmd is empty.
 	MergeCheckTaskChecks bool `toml:"merge_check_task_checks"`
 	// MergeCheckInterval is the time between checks for merged tasks (merge detection, as
-	// `mill sync` does: has a published PR or branch been merged?). It is at least
-	// MinMergeCheckInterval. It is unrelated to merge_check_cmd.
-	MergeCheckInterval Duration `toml:"merge_check_interval"`
+	// `mill sync` does: has a published PR or branch been merged?). Always
+	// MergeCheckInterval (the constant); not a file setting. It is unrelated to merge_check_cmd.
+	MergeCheckInterval Duration `toml:"-"`
 	// NeedsBranches lists glob patterns (path.Match syntax) of branch names. Open PRs whose
 	// branch matches one of them (PRs opened outside a goal, such as progress/*) are listed
 	// in Needs you as notes PRs to merge. An explicit empty list turns that listing off.
@@ -107,7 +108,8 @@ type Config struct {
 	// means unset (2 x CPU count, see MaxLoad); 0 disables the check.
 	GateMaxLoad *float64 `toml:"gate_max_load"`
 	// GateLoadWait bounds how long a gate waits for the load to drop below GateMaxLoad.
-	GateLoadWait Duration `toml:"gate_load_wait"`
+	// Always GateLoadWait (the constant); not a file setting.
+	GateLoadWait Duration `toml:"-"`
 	// SpareProcesses lists regexps of the command lines of processes a gate command may leave
 	// running, such as a build daemon: the gate neither kills nor reports them. Empty means none.
 	SpareProcesses []string `toml:"spare_processes"`
@@ -143,7 +145,8 @@ type Config struct {
 	// published goal of the repository has landed.
 	WatchAfterRun bool `toml:"watch_after_run"`
 	// WatchInterval is the time between keeper passes while `mill run` watches the goals.
-	WatchInterval Duration `toml:"watch_interval"`
+	// Always WatchInterval (the constant); not a file setting.
+	WatchInterval Duration `toml:"-"`
 	// AutoWatch lets `mill tui` start `mill keep --watch` in the repository when a goal has
 	// published or verified tasks and no live watch; false leaves it to the operator (k).
 	AutoWatch bool `toml:"auto_watch"`
@@ -168,7 +171,12 @@ type Config struct {
 	Prices map[string]price.Rates `toml:"prices"`
 
 	spareProcesses []*regexp.Regexp // SpareProcesses compiled at load
+	warnings       []string         // removed keys the file sets to their fixed value
 }
+
+// Warnings returns one message per removed key the loaded file still sets to the value mill
+// now always uses. Such a file loads; the key should be deleted.
+func (c Config) Warnings() []string { return slices.Clone(c.warnings) }
 
 // SpareProcessRegexps returns the compiled SpareProcesses; an entry that does not compile is
 // left out.
@@ -305,7 +313,7 @@ type RunnerConfig struct {
 	FakeScript     string   `toml:"fake_script"`     // path to a fake-runner script, relative to the repo root
 	ClaudeBin      string   `toml:"claude_bin"`      // claude executable, looked up on PATH
 	AttemptTimeout Duration `toml:"attempt_timeout"` // bounds one agent run
-	APITimeout     Duration `toml:"api_timeout"`     // bounds one API request of a claude run (API_TIMEOUT_MS)
+	APITimeout     Duration `toml:"-"`               // bounds one API request of a claude run (API_TIMEOUT_MS); always APITimeout
 	// Roles overrides Kind per role (see RunnerRoles).
 	Roles    map[string]string `toml:"roles"`
 	Opencode OpencodeConfig    `toml:"opencode"`
@@ -479,7 +487,8 @@ type RolesConfig struct {
 
 // Budget holds the spending limits (BG1, BG2, BG6).
 type Budget struct {
-	Count budget.Count `toml:"count"`
+	// Count selects the tokens counted against limits. Always BudgetCount; not a file setting.
+	Count budget.Count `toml:"-"`
 	// VerifierShare is the share of a task size's attempt limits reserved before the verifier
 	// runs (0 < share <= 1).
 	VerifierShare float64               `toml:"verifier_share"`
@@ -500,7 +509,6 @@ var (
 	RunnerRoles      = []string{"planner", "implementer", "verifier", "resolver"}
 	HostKinds        = []string{"auto", "exec", "herdr", "tmux"}
 	OwnsPolicies     = []string{"warn", "enforce", "off"}
-	ChildrenOnModes  = []string{"verified"}
 	CleanOnLandModes = []string{"all", "local", "off"}
 	PublishModes     = []string{"auto", "manual"}
 	RestackGateModes = []string{"local", "ci"}
@@ -508,12 +516,146 @@ var (
 	Complexities     = []string{"low", "medium", "high"}
 )
 
-// MinWatchInterval is the shortest watch_interval: each pass fetches the remote.
-const MinWatchInterval = 10 * time.Second
+// Values that used to be config keys and are now fixed. See removedKeys.
+const (
+	// StartChildrenOn is when a dependent task may start: once its parents are verified.
+	StartChildrenOn = "verified"
+	// GateRerun: the gate always re-runs failed commands once.
+	GateRerun = true
+	// GateCheckBase: the gate always runs still-failing commands on the task's starting point.
+	GateCheckBase = true
+	// BudgetCount is the set of tokens counted against budget limits.
+	BudgetCount = budget.CountBillable
+	// APITimeout bounds one API request of a claude run.
+	APITimeout = 15 * time.Minute
+	// GateLoadWait bounds how long a gate waits for the load to drop below gate_max_load.
+	GateLoadWait = 5 * time.Minute
+	// MergeCheckInterval is the time between checks for merged tasks.
+	MergeCheckInterval = time.Minute
+	// WatchInterval is the time between keeper passes while `mill run` watches the goals.
+	WatchInterval = time.Minute
+)
 
-// MinMergeCheckInterval is the shortest merge_check_interval: each check for merged tasks
-// fetches the remote and/or asks the forge, so checking more often only adds network load.
-const MinMergeCheckInterval = 10 * time.Second
+// removedKey is a config key that is no longer a setting: mill always uses fixed.
+type removedKey struct {
+	key   string // dotted key
+	fixed any    // the value mill always uses: string, bool or time.Duration
+	does  string // what mill now does
+	todo  string // what to do
+}
+
+const deleteIt = "delete the line from .mill/config.toml"
+
+var removedKeys = []removedKey{
+	{"start_children_on", StartChildrenOn, "a dependent task starts once its parents are verified", deleteIt},
+	{"gate_rerun", GateRerun, "the gate always re-runs failed commands once and reports those that then pass as flaky", deleteIt},
+	{"gate_check_base", GateCheckBase, "the gate always runs still-failing commands on the task's starting point", deleteIt},
+	{"budget.count", string(BudgetCount), `budget limits always count billable tokens (input, output and cache writes)`, deleteIt},
+	{"runner.api_timeout", APITimeout, "each API request of a claude run is bounded by " + fmtDur(APITimeout), deleteIt},
+	{"gate_load_wait", GateLoadWait, "a gate waits up to " + fmtDur(GateLoadWait) + " for the load to drop below gate_max_load", deleteIt},
+	{"merge_check_interval", MergeCheckInterval, "checks for merged tasks run " + fmtDur(MergeCheckInterval) + " apart", deleteIt},
+	{"watch_interval", WatchInterval, "keeper passes run " + fmtDur(WatchInterval) + " apart", deleteIt},
+}
+
+// fmtDur writes d as config files do: "1m" rather than "1m0s".
+func fmtDur(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// fixedText is the fixed value as a config file writes it.
+func (k removedKey) fixedText() string {
+	switch v := k.fixed.(type) {
+	case time.Duration:
+		return fmtDur(v)
+	case string:
+		return v
+	}
+	return fmt.Sprint(k.fixed)
+}
+
+// isFixed reports whether v, as decoded from TOML, equals the fixed value. Durations compare
+// by parsed value, so "60s" equals "1m".
+func (k removedKey) isFixed(v any) bool {
+	switch f := k.fixed.(type) {
+	case time.Duration:
+		s, ok := v.(string)
+		if !ok {
+			return false
+		}
+		d, err := time.ParseDuration(s)
+		return err == nil && d == f
+	case bool:
+		b, ok := v.(bool)
+		return ok && b == f
+	case string:
+		s, ok := v.(string)
+		return ok && s == f
+	}
+	return false
+}
+
+// checkRemovedKeys finds the removed keys text sets. A key set to its fixed value yields a
+// warning; a key set to any other value yields an error. Every such key is reported. Text the
+// probe cannot decode is left to the main decode, which reports it.
+func checkRemovedKeys(text string) (warnings []string, err error) {
+	var probe map[string]any
+	if _, err := toml.Decode(text, &probe); err != nil {
+		return nil, nil
+	}
+	var errs []error
+	for _, k := range removedKeys {
+		v, ok := lookup(probe, k.key)
+		if !ok {
+			continue
+		}
+		if k.isFixed(v) {
+			warnings = append(warnings, fmt.Sprintf("config: %s is no longer a setting (mill always uses %s); %s", k.key, k.fixedText(), k.todo))
+			continue
+		}
+		errs = append(errs, fmt.Errorf("config: %s is gone, it is no longer a setting (the file sets %s): %s; %s", k.key, tomlValue(v), k.does, k.todo))
+	}
+	return warnings, errors.Join(errs...)
+}
+
+// lookup returns the value at the dotted key in a decoded TOML document.
+func lookup(doc map[string]any, dotted string) (any, bool) {
+	parts := strings.Split(dotted, ".")
+	cur := doc
+	for _, p := range parts[:len(parts)-1] {
+		next, ok := cur[p].(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		cur = next
+	}
+	v, ok := cur[parts[len(parts)-1]]
+	return v, ok
+}
+
+// tomlValue writes a decoded TOML value for an error message.
+func tomlValue(v any) string {
+	if s, ok := v.(string); ok {
+		return strconv.Quote(s)
+	}
+	return fmt.Sprint(v)
+}
+
+// isRemovedKey reports whether dotted is one of removedKeys.
+func isRemovedKey(dotted string) bool {
+	for _, k := range removedKeys {
+		if k.key == dotted {
+			return true
+		}
+	}
+	return false
+}
 
 // Default returns the built-in defaults. DefaultTOML documents the same values.
 func Default() Config {
@@ -526,14 +668,13 @@ func Default() Config {
 		MaxInFlight:          3,
 		MaxAttempts:          3,
 		OwnsPolicy:           "warn",
-		StartChildrenOn:      "verified",
 		CleanOnLand:          "all",
 		Publish:              "auto",
 		WorktreeRoot:         "",
 		GateTimeout:          Duration{20 * time.Minute},
-		GateLoadWait:         Duration{5 * time.Minute},
-		GateRerun:            true,
-		GateCheckBase:        true,
+		GateLoadWait:         Duration{GateLoadWait},
+		GateRerun:            GateRerun,
+		GateCheckBase:        GateCheckBase,
 		GateNice:             DefaultGateNice(),
 		ImplementerRunsCheck: false,
 		EnvAllow:             []string{},
@@ -541,16 +682,16 @@ func Default() Config {
 		StatusInterval:       Duration{2 * time.Minute},
 		CIProbeTimeout:       Duration{30 * time.Minute},
 		WatchAfterRun:        true,
-		WatchInterval:        Duration{time.Minute},
+		WatchInterval:        Duration{WatchInterval},
 		AutoWatch:            true,
-		MergeCheckInterval:   Duration{time.Minute},
+		MergeCheckInterval:   Duration{MergeCheckInterval},
 		NeedsBranches:        []string{"progress/*"},
 		RestackGate:          "local",
 		Runner: RunnerConfig{
 			Kind:           "claude",
 			ClaudeBin:      "claude",
 			AttemptTimeout: Duration{30 * time.Minute},
-			APITimeout:     Duration{15 * time.Minute},
+			APITimeout:     Duration{APITimeout},
 			Opencode:       OpencodeConfig{Bin: "opencode"},
 			Codex:          CodexConfig{Bin: "codex", Sandbox: "workspace-write"},
 		},
@@ -562,7 +703,7 @@ func Default() Config {
 		ModelTiers: []string{"haiku", "sonnet", "opus"},
 		Roles:      RolesConfig{Planner: "opus", VerifierMin: "sonnet"},
 		Budget: Budget{
-			Count:         budget.CountBillable,
+			Count:         BudgetCount,
 			VerifierShare: 0.25,
 			Attempt:       budget.Limits{USD: 2, Tokens: 400_000},
 			Size: map[string]SizeBudget{
@@ -626,7 +767,6 @@ max_parallel = 2          # tasks running an agent at the same time
 max_parallel_gates = 1    # gates running at the same time, across all mill processes
 # max_in_flight = 3       # tasks started and not finished (agents and gates); default max_parallel + max_parallel_gates
 max_attempts = 3          # implement attempts per task before it is blocked
-start_children_on = "verified"   # when a dependent task may start; only "verified" is supported
 owns_policy = "warn"      # changes outside a task's owns: "warn" (verifier must justify them), "enforce" (finding, no gate) or "off"
 
 clean_on_land = "all"     # when sync finds a task landed, remove: "all" (worktree, local branch, remote review branch), "local" (worktree and local branch) or "off"
@@ -634,8 +774,6 @@ clean_on_land = "all"     # when sync finds a task landed, remove: "all" (worktr
 
 worktree_root = ""        # where task worktrees live; "" = ~/.cache/mill/worktrees
 gate_timeout = "20m"      # per gate command
-gate_rerun = true         # re-run failed gate commands once; passing then = flaky, the gate passes
-gate_check_base = true    # run still-failing commands on the task's starting point; failing there too blocks the task
 # gate_nice = 10          # run gate commands under "nice -n <value>"; 0 disables. Default: 10 on macOS and Linux, 0 elsewhere
 # merge_check_cmd = ""    # run after a task is verified, on it merged with its verified siblings in the same directories, e.g. "go vet ./..."; empty = off
 # merge_check_task_checks = false  # also run the task checks of the merged tasks in the merge check
@@ -654,7 +792,6 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
 # agent_env = []          # NAME=VALUE entries set for implementer, verifier and fixer processes, e.g. ["GOFLAGS=-p=2"]
 # gate_max_load = 4       # hold back a new gate command while the load average is above this; 0 disables. Default: 2 x CPU count. MILL_GATE_MAX_LOAD overrides it
-# gate_load_wait = "5m"   # how long a gate waits for the load to drop below gate_max_load
 # spare_processes = []    # regexps of command lines of processes gate commands may leave running, e.g. a build daemon
 # doctor_cmds = []        # commands that check the toolchain, e.g. ["go version"]
 # ignored_paths = []      # worktree paths mill ignores, e.g. ["out/"]
@@ -667,9 +804,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # ci_probe_timeout = "30m" # how long "mill review approve --ci-probe" waits for CI on the probe branch
 # ci_fix = false          # act on failing checks the status hook reports
 # watch_after_run = true  # after its work, keep "mill run" running as a keeper until every published goal has landed
-# watch_interval = "1m"   # time between keeper passes while "mill run" watches the goals; at least 10s
 # auto_watch = true       # "mill tui" starts "mill keep --watch" for a repository with published goals and no live watch
-# merge_check_interval = "1m"  # time between checks for merged PRs; at least 10s
 # needs_branches = ["progress/*"]  # open PRs from matching branches are listed in Needs you as notes PRs; [] lists none
 # restack_gate = "local"  # what gates a restacked task: "local" (mill runs the gate) or "ci" (the review's checks via the status hook; without a status hook, falls back to "local")
 
@@ -681,7 +816,6 @@ model_tiers = ["haiku", "sonnet", "opus"]
 kind = "claude"           # or "opencode" (set runner.opencode.models), or "codex" (set runner.codex.models), or "fake" (scripted, zero tokens; set fake_script)
 claude_bin = "claude"
 attempt_timeout = "30m"   # per agent run
-api_timeout = "15m"       # per API request of a claude run, passed as API_TIMEOUT_MS
 
 # Runner per role (planner, implementer, verifier, resolver); a role not listed uses kind.
 # Fix attempts run on the implementer's runner.
@@ -719,7 +853,6 @@ planner = "opus"          # model that plans goals
 verifier_min = "sonnet"   # verifiers run on the implementer's model or this, whichever tier is higher
 
 [budget]
-count = "billable"        # tokens counted against limits: "billable" or "all" (adds cache reads)
 verifier_share = 0.25   # share of a task size's attempt limits reserved before the verifier runs (0 < share <= 1)
 
 [budget.attempt]          # per attempt; 0 or absent = no limit in that unit
@@ -772,15 +905,22 @@ func Parse(text string) (Config, error) {
 	if err := checkCIProbeTimeout(text); err != nil {
 		return Config{}, err
 	}
+	warnings, err := checkRemovedKeys(text)
+	if err != nil {
+		return Config{}, err
+	}
 	md, err := toml.Decode(text, &cfg)
 	if err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
-	if und := md.Undecoded(); len(und) > 0 {
-		keys := make([]string, len(und))
-		for i, k := range und {
-			keys[i] = k.String()
+	var keys []string
+	for _, k := range md.Undecoded() {
+		// A removed key set to its fixed value is reported as a warning above.
+		if !isRemovedKey(k.String()) {
+			keys = append(keys, k.String())
 		}
+	}
+	if len(keys) > 0 {
 		sort.Strings(keys)
 		return Config{}, fmt.Errorf("unknown config keys: %s", strings.Join(keys, ", "))
 	}
@@ -812,6 +952,7 @@ func Parse(text string) (Config, error) {
 	if err := cfg.compileToolchain(); err != nil {
 		return Config{}, err
 	}
+	cfg.warnings = warnings
 	return cfg, nil
 }
 
@@ -1012,9 +1153,6 @@ func (c Config) Validate() error {
 	if c.MaxAttempts < 1 {
 		add("max_attempts must be >= 1, got %d", c.MaxAttempts)
 	}
-	if !oneOf(c.StartChildrenOn, ChildrenOnModes) {
-		add(`start_children_on = %q is not supported yet; use "verified"`, c.StartChildrenOn)
-	}
 	if !oneOf(c.CleanOnLand, CleanOnLandModes) {
 		add("clean_on_land must be one of %v, got %q", CleanOnLandModes, c.CleanOnLand)
 	}
@@ -1031,9 +1169,6 @@ func (c Config) Validate() error {
 	if c.Runner.AttemptTimeout.Duration <= 0 {
 		add("runner.attempt_timeout must be > 0")
 	}
-	if c.Runner.APITimeout.Duration <= 0 {
-		add("runner.api_timeout must be > 0")
-	}
 	if c.GateTimeout.Duration <= 0 {
 		add("gate_timeout must be > 0")
 	}
@@ -1046,9 +1181,6 @@ func (c Config) Validate() error {
 	if _, _, err := maxLoadOverride(); err != nil {
 		add("%w", err)
 	}
-	if c.GateLoadWait.Duration < 0 {
-		add("gate_load_wait must be >= 0, got %s", c.GateLoadWait)
-	}
 	for _, k := range c.EnvAllow {
 		if !envKeyRe.MatchString(k) {
 			add("env_allow: %q is not a valid environment variable name", k)
@@ -1059,12 +1191,6 @@ func (c Config) Validate() error {
 	c.validateToolchain(add)
 	if c.HookTimeout.Duration <= 0 {
 		add("hook_timeout must be > 0, got %s", c.HookTimeout)
-	}
-	if c.WatchInterval.Duration < MinWatchInterval {
-		add("watch_interval must be at least %s, got %s; raise it or remove it to use the default 1m", MinWatchInterval, c.WatchInterval)
-	}
-	if c.MergeCheckInterval.Duration < MinMergeCheckInterval {
-		add("merge_check_interval must be at least %s, got %s; raise it or remove it to use the default 1m", MinMergeCheckInterval, c.MergeCheckInterval)
 	}
 	for _, p := range c.NeedsBranches {
 		if _, err := path.Match(p, ""); err != nil {
@@ -1137,9 +1263,6 @@ func (c Config) Validate() error {
 				add("prices.%s.%s must be >= 0, got %v", name, key, v)
 			}
 		}
-	}
-	if !c.Budget.Count.Valid() {
-		add("budget.count must be %q or %q, got %q", budget.CountBillable, budget.CountAll, c.Budget.Count)
 	}
 	if s := c.Budget.VerifierShare; !(s > 0 && s <= 1) {
 		add("budget.verifier_share must be > 0 and <= 1, got %v", s)

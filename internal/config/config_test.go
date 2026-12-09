@@ -42,8 +42,6 @@ func TestOverrides(t *testing.T) {
 	cfg, err := Parse(`
 check_cmd = "go test ./..."
 max_parallel = 4
-[budget]
-count = "all"
 [budget.attempt]
 tokens = 100
 [budget.size.S]
@@ -54,9 +52,6 @@ attempt = { usd = 0.5 }
 	}
 	if cfg.CheckCmd != "go test ./..." || cfg.MaxParallel != 4 {
 		t.Fatalf("top-level overrides not applied: %+v", cfg)
-	}
-	if cfg.Budget.Count != budget.CountAll {
-		t.Fatalf("count = %q", cfg.Budget.Count)
 	}
 	// Untouched fields keep their defaults.
 	if cfg.MaxAttempts != 3 || cfg.Budget.Attempt.USD != 2 {
@@ -110,11 +105,9 @@ func TestValidationErrors(t *testing.T) {
 	}{
 		{"max_parallel", "max_parallel = 0", "max_parallel"},
 		{"max_attempts", "max_attempts = 0", "max_attempts"},
-		{"start_children_on", `start_children_on = "merged"`, `start_children_on = "merged" is not supported yet; use "verified"`},
 		{"runner kind", "[runner]\nkind = \"gpt\"", "runner.kind"},
 		{"fake needs script", "[runner]\nkind = \"fake\"", "fake_script"},
 		{"host kind", "[host]\nkind = \"screen\"", "host.kind"},
-		{"count", "[budget]\ncount = \"some\"", "budget.count"},
 		{"negative usd", "[budget.task]\nusd = -1.0", "budget.task"},
 		{"negative size tokens", "[budget.size.S]\nattempt = { tokens = -5 }", "budget.size.S.attempt"},
 		{"unknown size", "[budget.size.XL]\nattempt = { usd = 1.0 }", "budget.size.XL"},
@@ -138,9 +131,6 @@ func TestLoadRejectsUnsupportedValues(t *testing.T) {
 	tests := []struct {
 		name, toml, want string
 	}{
-		{"published", `start_children_on = "published"`, `start_children_on = "published" is not supported yet; use "verified"`},
-		{"unknown", `start_children_on = "merged"`, `start_children_on = "merged" is not supported yet; use "verified"`},
-		{"empty", `start_children_on = ""`, `start_children_on = "" is not supported yet; use "verified"`},
 		{"fixer runner opencode", "[runner.roles]\nfixer = \"opencode\"\n", fixerRoleUnsupported("opencode")},
 		{"fixer runner claude", "[runner.roles]\nfixer = \"claude\"\n", fixerRoleUnsupported("claude")},
 		{"fixer runner fake", "[runner.roles]\nfixer = \"fake\"\n", fixerRoleUnsupported("fake")},
@@ -260,7 +250,6 @@ func TestTimeoutAndEnvValidation(t *testing.T) {
 		{"bad duration", `gate_timeout = "soon"`, "parse config"},
 		{"zero gate timeout", `gate_timeout = "0s"`, "gate_timeout"},
 		{"zero attempt timeout", "[runner]\nattempt_timeout = \"0s\"", "attempt_timeout"},
-		{"zero api timeout", "[runner]\napi_timeout = \"0s\"", "runner.api_timeout must be > 0"},
 		{"empty claude bin", "[runner]\nclaude_bin = \"\"", "claude_bin"},
 		{"bad env key", `env_allow = ["NOT-VALID"]`, "env_allow"},
 	}
@@ -319,17 +308,13 @@ func TestOwnsPolicyDefaultsToWarnAndIsValidated(t *testing.T) {
 	}
 }
 
-func TestGateTriageSettingsDefaultOnAndAreBooleans(t *testing.T) {
+func TestGateTriageSettingsAreAlwaysOn(t *testing.T) {
 	t.Parallel()
 	cfg, err := Parse("")
 	if err != nil || !cfg.GateRerun || !cfg.GateCheckBase {
 		t.Fatalf("defaults: rerun=%v check_base=%v, %v", cfg.GateRerun, cfg.GateCheckBase, err)
 	}
-	cfg, err = Parse("gate_rerun = false\ngate_check_base = false\n")
-	if err != nil || cfg.GateRerun || cfg.GateCheckBase {
-		t.Fatalf("overrides: rerun=%v check_base=%v, %v", cfg.GateRerun, cfg.GateCheckBase, err)
-	}
-	for _, text := range []string{`gate_rerun = "yes"`, `gate_check_base = 1`} {
+	for _, text := range []string{"gate_rerun = false", "gate_check_base = false", `gate_rerun = "yes"`, `gate_check_base = 1`} {
 		if _, err := Parse(text); err == nil {
 			t.Fatalf("%s accepted", text)
 		}
@@ -836,25 +821,10 @@ func TestHookEnvAcceptsLettersDigitsAndUnderscores(t *testing.T) {
 	}
 }
 
-func TestAPITimeoutDefaultAndLoad(t *testing.T) {
+func TestAPITimeoutIsFifteenMinutes(t *testing.T) {
 	t.Parallel()
 	if got := Default().Runner.APITimeout.Duration; got != 15*time.Minute {
 		t.Fatalf("default api_timeout = %v, want 15m", got)
-	}
-	dir := t.TempDir()
-	p := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(p, []byte("[runner]\napi_timeout = \"2m\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := Load(p)
-	if err != nil || cfg.Runner.APITimeout.Duration != 2*time.Minute {
-		t.Fatalf("Load = %v, %v", cfg.Runner.APITimeout, err)
-	}
-	if err := os.WriteFile(p, []byte("[runner]\napi_timeout = \"0s\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), "runner.api_timeout") {
-		t.Fatalf("Load err = %v, want runner.api_timeout", err)
 	}
 }
 
@@ -1318,7 +1288,7 @@ func TestToolchainKeysDefaultTextParses(t *testing.T) {
 	}
 	// Every commented example is valid when uncommented.
 	var lines []string
-	for _, key := range []string{"narrow_check", "verify_hint", "broad_checks", "covering_checks", "rerun", "skip_patterns", "gate_env", "agent_env", "gate_max_load", "gate_load_wait", "doctor_cmds", "ignored_paths"} {
+	for _, key := range []string{"narrow_check", "verify_hint", "broad_checks", "covering_checks", "rerun", "skip_patterns", "gate_env", "agent_env", "gate_max_load", "doctor_cmds", "ignored_paths"} {
 		prefix := "# " + key + " = "
 		i := strings.Index(text, prefix)
 		if i < 0 {
@@ -1353,27 +1323,15 @@ func TestWatchAfterRunDefaults(t *testing.T) {
 	if !cfg.WatchAfterRun || cfg.WatchInterval.Duration != time.Minute {
 		t.Fatalf("watch_after_run, watch_interval = %v, %v; want true, 1m", cfg.WatchAfterRun, cfg.WatchInterval)
 	}
-	cfg, err = Parse("watch_after_run = false\nwatch_interval = \"10s\"\n")
+	cfg, err = Parse("watch_after_run = false\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.WatchAfterRun || cfg.WatchInterval.Duration != 10*time.Second {
-		t.Fatalf("watch_after_run, watch_interval = %v, %v; want false, 10s", cfg.WatchAfterRun, cfg.WatchInterval)
+	if cfg.WatchAfterRun || cfg.WatchInterval.Duration != time.Minute {
+		t.Fatalf("watch_after_run, watch_interval = %v, %v; want false, 1m", cfg.WatchAfterRun, cfg.WatchInterval)
 	}
-	for _, s := range []string{"# watch_after_run = true", `# watch_interval = "1m"`} {
-		if !strings.Contains(DefaultTOML, s) {
-			t.Errorf("DefaultTOML lacks %q", s)
-		}
-	}
-}
-
-func TestWatchIntervalTooShortRejected(t *testing.T) {
-	t.Parallel()
-	for _, v := range []string{"9s", "0s", "-1m"} {
-		_, err := Parse(`watch_interval = "` + v + `"`)
-		if err == nil || !strings.Contains(err.Error(), "watch_interval must be at least 10s") {
-			t.Errorf("watch_interval = %s: err = %v, want a watch_interval at least 10s error", v, err)
-		}
+	if !strings.Contains(DefaultTOML, "# watch_after_run = true") {
+		t.Errorf("DefaultTOML lacks %q", "# watch_after_run = true")
 	}
 }
 
@@ -1459,7 +1417,7 @@ func TestGateMaxLoadNegativeIsRejected(t *testing.T) {
 	}
 }
 
-func TestGateLoadWaitDefaultsToFiveMinutesAndLoads(t *testing.T) {
+func TestGateLoadWaitIsFiveMinutes(t *testing.T) {
 	t.Parallel()
 	cfg, err := Parse("")
 	if err != nil {
@@ -1467,20 +1425,5 @@ func TestGateLoadWaitDefaultsToFiveMinutesAndLoads(t *testing.T) {
 	}
 	if cfg.GateLoadWait.Duration != 5*time.Minute {
 		t.Fatalf("gate_load_wait by default = %v, want 5m", cfg.GateLoadWait)
-	}
-	cfg, err = Parse(`gate_load_wait = "90s"`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.GateLoadWait.Duration != 90*time.Second {
-		t.Fatalf("gate_load_wait = %v, want 90s", cfg.GateLoadWait)
-	}
-}
-
-func TestGateLoadWaitNegativeIsRejected(t *testing.T) {
-	t.Parallel()
-	_, err := Parse(`gate_load_wait = "-1s"`)
-	if err == nil || !strings.Contains(err.Error(), "gate_load_wait must be >= 0") {
-		t.Fatalf("err = %v, want a gate_load_wait must be >= 0 error", err)
 	}
 }
