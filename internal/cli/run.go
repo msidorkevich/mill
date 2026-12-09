@@ -93,6 +93,15 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return code
 	}
 	defer release()
+	// The goals this run acts on: recorded as started (or retried) now, and as killed when a
+	// signal ends the run.
+	acting := runOpsGoals(ctx, env, s, "run", id, unfinishedWork)
+	if *retry {
+		recordRunOps(ctx, env, s, "run", store.OpRetry, runOpsGoals(ctx, env, s, "run", id, retryWork(id)))
+	} else {
+		recordRunOps(ctx, env, s, "run", store.OpRunStart, acting)
+	}
+	defer recordKilled(ctx, env, s, "run", acting)
 
 	watch := env.RunWatch && cfg.WatchAfterRun && !*noWatch
 	if watch {
@@ -195,6 +204,67 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		}
 	}
 	return code
+}
+
+// unfinishedWork reports whether tasks hold work not done yet: a task neither landed nor
+// dropped.
+func unfinishedWork(tasks []store.Task) bool {
+	return slices.ContainsFunc(tasks, func(t store.Task) bool { return !store.Finished(t.Status) })
+}
+
+// retryWork is the test of the goals `mill run [goal] --retry-blocked` retries: the named
+// goal, or with no goal every goal with a blocked or failed task.
+func retryWork(goal string) func([]store.Task) bool {
+	return func(tasks []store.Task) bool {
+		return goal != "" || slices.ContainsFunc(tasks, func(t store.Task) bool {
+			return t.Status == store.TaskBlocked || t.Status == store.TaskFailed
+		})
+	}
+}
+
+// runOpsGoals lists the goals of the repository, only goal when it is set, whose tasks pass
+// want, for the operator actions of command. It lists nothing when mill itself runs the
+// command (origin auto); a failure is printed on stderr and lists nothing.
+func runOpsGoals(ctx context.Context, env Env, s *store.Store, command, goal string, want func([]store.Task) bool) []string {
+	if opsOrigin(env) == store.OpOriginAuto {
+		return nil
+	}
+	goals, err := s.ListGoals(ctx)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill %s: list the goals to record the intervention: %v; it is not recorded, the command still runs\n", command, err)
+		return nil
+	}
+	var out []string
+	for _, g := range goals {
+		if goal != "" && g.ID != goal {
+			continue
+		}
+		tasks, err := s.GoalTasks(ctx, g.ID)
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "mill %s: list the tasks of goal %s to record the intervention: %v; it is not recorded, the command still runs\n", command, g.ID, err)
+			continue
+		}
+		if want(tasks) {
+			out = append(out, g.ID)
+		}
+	}
+	return out
+}
+
+// recordRunOps records action for each of goals, printing a failure on stderr under command.
+func recordRunOps(ctx context.Context, env Env, s *store.Store, command, action string, goals []string) {
+	if err := recordOps(ctx, env, s, action, goals, "", ""); err != nil {
+		fmt.Fprintf(env.Stderr, "mill %s: %v\n", command, err)
+	}
+}
+
+// recordKilled records that a signal ended command's work on goals: it records only when ctx
+// was cancelled (cmd/mill cancels it on SIGINT and SIGTERM only), without that cancellation.
+func recordKilled(ctx context.Context, env Env, s *store.Store, command string, goals []string) {
+	if ctx.Err() == nil {
+		return
+	}
+	recordRunOps(context.WithoutCancel(ctx), env, s, command, store.OpKilled, goals)
 }
 
 // startMergeTimer runs merge checks (mergewatch.Loop) for goal, "" for every goal, every

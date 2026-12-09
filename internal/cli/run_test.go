@@ -39,10 +39,17 @@ const groupBPoll = 5 * time.Millisecond
 const groupBWatchInterval = "5ms"
 
 // groupBRun runs mill in dir like run, with the scheduler and task-run join polling every
-// groupBPoll instead of their production defaults.
+// groupBPoll instead of their production defaults. It runs as mill itself (origin auto), so a
+// test's setup runs record no operator actions.
 func groupBRun(t *testing.T, dir string, args ...string) result {
 	t.Helper()
-	return runEnv(t, dir, Env{SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}, args...)
+	getenv := func(k string) string {
+		if k == store.OpOriginEnv {
+			return store.OpOriginAuto
+		}
+		return os.Getenv(k)
+	}
+	return runEnv(t, dir, Env{SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, Getenv: getenv}, args...)
 }
 
 // taskSteps is a per-task fake script: the implementer writes files, the verifier passes.
