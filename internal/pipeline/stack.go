@@ -165,6 +165,50 @@ func (p *Pipeline) stackOwns(ctx context.Context, t store.Task, refusable []stri
 	return store.Task{}, nil, false, nil
 }
 
+// The decisions stackOwnsDecision returns, recorded under "stack" in the owns-outside event.
+const (
+	StackConflict          = "conflict"
+	StackClean             = "clean"
+	StackSiblingNotStarted = "sibling-not-started"
+)
+
+// stackOwnsDecision decides with a test merge whether t, whose branch is br and whose attempt
+// started at startSHA, stacks on its sibling s: StackSiblingNotStarted when s has no branch or
+// no commits of its own, otherwise StackConflict or StackClean as merging the head of s with
+// the head of br (git merge-tree, no worktree, index or ref touched) conflicts or not. A
+// failure of the check is returned, never taken as clean.
+func (p *Pipeline) stackOwnsDecision(ctx context.Context, t store.Task, br store.Branch, startSHA string, s store.Task) (string, error) {
+	sb, err := p.Store.GetBranch(ctx, s.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return StackSiblingNotStarted, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the branch of sibling %s to decide whether %s stacks on it: %w", s.ID, t.ID, err)
+	}
+	if sb.HeadSHA == "" {
+		return StackSiblingNotStarted, nil
+	}
+	dir := br.Worktree
+	if dir == "" {
+		dir = p.Paths.Root
+	}
+	behind, err := gitx.IsAncestor(ctx, dir, sb.HeadSHA, startSHA)
+	if err != nil {
+		return "", fmt.Errorf("find whether the head %s of sibling %s is in the starting point %s of %s, to decide whether %s stacks on it: %w", short(sb.HeadSHA), s.ID, short(startSHA), t.ID, t.ID, err)
+	}
+	if behind {
+		return StackSiblingNotStarted, nil
+	}
+	conflicts, err := gitx.MergeConflicts(ctx, dir, sb.HeadSHA, br.HeadSHA)
+	if err != nil {
+		return "", fmt.Errorf("test-merge the head %s of sibling %s with the head %s of %s, to decide whether %s stacks on it: %w", short(sb.HeadSHA), s.ID, short(br.HeadSHA), t.ID, t.ID, err)
+	}
+	if len(conflicts) > 0 {
+		return StackConflict, nil
+	}
+	return StackClean, nil
+}
+
 // stackRestore restores files in the worktree of br to startSHA (deleting those startSHA does
 // not have) and commits that for attempt n, so that the branch leaves the sibling's files alone.
 func (p *Pipeline) stackRestore(ctx context.Context, t store.Task, br *store.Branch, startSHA string, n int, sib string, files []string) error {

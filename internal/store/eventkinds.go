@@ -316,6 +316,7 @@ type OwnsOutsideData struct {
 	Files     []string            `json:"files"`
 	Owners    map[string][]string `json:"owners"`
 	Requested []string            `json:"requested,omitempty"`
+	Stack     string              `json:"stack,omitempty"`
 }
 
 // PRCommentStateData is the data of pr-comment-confirmed (origin set) and pr-comment-ignored.

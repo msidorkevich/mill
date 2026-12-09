@@ -438,22 +438,51 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				ev["requested"] = requested
 				p.logf("%s a%d owns      %d file(s) outside owns named in requests: %s", t.ID, n, len(requested), strings.Join(requested, ", "))
 			}
-			if _, err := p.Store.AppendEvent(ctx, "owns-outside", "", t.ID, ev); err != nil {
-				return out, err
-			}
-			if len(owners) > 0 || (p.Cfg.OwnsPolicy == "enforce" && len(refusable) > 0) {
-				// Refused only for files one sibling owns: stack on it instead of failing.
-				sib, files, ok, err := p.stackOwns(ctx, t, refusable, owners)
+			refuse := len(owners) > 0 || (p.Cfg.OwnsPolicy == "enforce" && len(refusable) > 0)
+			var (
+				sib      store.Task
+				sibFiles []string
+				decision string
+			)
+			if refuse {
+				// Refused only for files one sibling owns: stack on it instead of failing, but only
+				// when the two changes really conflict.
+				var ok bool
+				sib, sibFiles, ok, err = p.stackOwns(ctx, t, refusable, owners)
 				if err != nil {
 					return out, err
 				}
 				if ok {
-					if err := p.stackRestore(ctx, t, &br, startSHA, n, sib.ID, files); err != nil {
+					decision, err = p.stackOwnsDecision(ctx, t, br, startSHA, sib)
+					if err != nil {
 						return out, err
 					}
-					reason := fmt.Sprintf("changed %s, which task %s owns", strings.Join(files, ", "), sib.ID)
-					return p.stack(ctx, t, n, sib, "owns", files, reason, out)
+					ev["stack"] = decision
 				}
+			}
+			if _, err := p.Store.AppendEvent(ctx, "owns-outside", "", t.ID, ev); err != nil {
+				return out, err
+			}
+			switch decision {
+			case StackConflict:
+				if err := p.stackRestore(ctx, t, &br, startSHA, n, sib.ID, sibFiles); err != nil {
+					return out, err
+				}
+				reason := fmt.Sprintf("changed %s, which task %s owns", strings.Join(sibFiles, ", "), sib.ID)
+				return p.stack(ctx, t, n, sib, "owns", sibFiles, reason, out)
+			case StackClean, StackSiblingNotStarted:
+				why := "merges cleanly with its branch"
+				if decision == StackSiblingNotStarted {
+					why = "which has no commits of its own yet"
+				}
+				p.logf("%s a%d owns      %d file(s) owned by %s, %s: not stacking", t.ID, n, len(sibFiles), sib.ID, why)
+				if p.Cfg.OwnsPolicy != "enforce" {
+					// Under warn every refusable file is the sibling's: an ordinary change outside
+					// owns, noted and not refused.
+					refuse = false
+				}
+			}
+			if refuse {
 				var ownerIDs []string
 				seen := map[string]bool{}
 				for _, f := range refusable {
