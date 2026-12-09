@@ -18,7 +18,8 @@ const OpOriginEnv = "MILL_ORIGIN"
 const (
 	OpOriginCLI       = "cli"
 	OpOriginDashboard = "dashboard"
-	OpOriginAuto      = "auto" // mill acting on its own; never recorded as an operator action
+	OpOriginForge     = "forge" // the forge marked the pull request comments as confirmed
+	OpOriginAuto      = "auto"  // mill acting on its own; never recorded as an operator action
 )
 
 // Operator actions recorded as operator-action events.
@@ -45,7 +46,7 @@ var OpKinds = []string{
 }
 
 // RecordOperatorAction appends one operator-action event for goalID (and taskID, which may
-// be empty). The action must be one of OpKinds and the origin cli or dashboard.
+// be empty). The action must be one of OpKinds and the origin cli, dashboard or forge.
 func (s *Store) RecordOperatorAction(ctx context.Context, goalID, action, origin, taskID, detail string) error {
 	if goalID == "" {
 		return fmt.Errorf("record operator action %q: goal id is empty; pass the goal the action was taken on", action)
@@ -55,13 +56,13 @@ func (s *Store) RecordOperatorAction(ctx context.Context, goalID, action, origin
 			goalID, action, strings.Join(OpKinds, ", "))
 	}
 	switch origin {
-	case OpOriginCLI, OpOriginDashboard:
+	case OpOriginCLI, OpOriginDashboard, OpOriginForge:
 	case OpOriginAuto:
-		return fmt.Errorf("record operator action %s on goal %s: origin %q is mill acting on its own, not an operator; record only %s or %s actions",
-			action, goalID, origin, OpOriginCLI, OpOriginDashboard)
+		return fmt.Errorf("record operator action %s on goal %s: origin %q is mill acting on its own, not an operator; record only %s, %s or %s actions",
+			action, goalID, origin, OpOriginCLI, OpOriginDashboard, OpOriginForge)
 	default:
-		return fmt.Errorf("record operator action %s on goal %s: unknown origin %q; use %s or %s",
-			action, goalID, origin, OpOriginCLI, OpOriginDashboard)
+		return fmt.Errorf("record operator action %s on goal %s: unknown origin %q; use %s, %s or %s",
+			action, goalID, origin, OpOriginCLI, OpOriginDashboard, OpOriginForge)
 	}
 	if _, err := s.AppendEvent(ctx, "operator-action", goalID, taskID, OperatorActionData{
 		Action: action, Origin: origin, Task: taskID, Detail: detail,

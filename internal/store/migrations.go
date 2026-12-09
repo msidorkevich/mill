@@ -292,6 +292,26 @@ CREATE INDEX retry_requests_repo ON retry_requests(repo_root);
 ALTER TABLE goals ADD COLUMN ops_recorded INTEGER NOT NULL DEFAULT 1;
 UPDATE goals SET ops_recorded = 0;
 `},
+	// 25: the review comments of each task's pull request, as the forge reported them, and
+	// what the operator did with each: new (unread), confirmed (to send back; confirm_origin
+	// says who confirmed it), ignored, or sent (sent back to the agent).
+	{Additive: true, SQL: `
+CREATE TABLE pr_comments (
+	task_id        TEXT NOT NULL REFERENCES tasks(id),
+	comment_id     TEXT NOT NULL,              -- the forge's id of the comment
+	author         TEXT NOT NULL DEFAULT '',
+	created_at     TEXT NOT NULL DEFAULT '',   -- when the forge says it was written
+	url            TEXT NOT NULL DEFAULT '',
+	path           TEXT NOT NULL DEFAULT '',   -- '' = a comment on the whole pull request
+	line           INTEGER NOT NULL DEFAULT 0,
+	body           TEXT NOT NULL DEFAULT '',
+	state          TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new', 'confirmed', 'ignored', 'sent')),
+	confirm_origin TEXT NOT NULL DEFAULT '' CHECK (confirm_origin IN ('', 'forge', 'cli', 'dashboard')),
+	first_seen     TEXT NOT NULL,
+	updated_at     TEXT NOT NULL,
+	PRIMARY KEY (task_id, comment_id)
+);
+`},
 }
 
 // LatestVersion is the schema version this build writes.

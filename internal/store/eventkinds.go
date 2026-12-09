@@ -57,6 +57,11 @@ var eventKinds = []EventKind{
 	{"operator-action", "goal", false, OperatorActionData{}},
 	{"owns-gate-required", "task", false, OwnsGateRequiredData{}},
 	{"owns-outside", "task", false, OwnsOutsideData{}},
+	{"pr-comment-confirmed", "task", false, PRCommentStateData{}},
+	{"pr-comment-ignored", "task", false, PRCommentStateData{}},
+	{"pr-comments-seen", "task", false, PRCommentsSeenData{}},
+	{"pr-comments-sent", "task", false, PRCommentsSentData{}},
+	{"pr-comments-unsupported", "goal", false, PRCommentsUnsupportedData{}},
 	{"skipped-tests", "task", false, SkippedTestsData{}},
 	{"task-added", "task", true, TaskCreatedData{}},
 	{"task-approval-cleared", "task", false, TaskApprovalClearedData{}},
@@ -311,6 +316,31 @@ type OwnsOutsideData struct {
 	Files     []string            `json:"files"`
 	Owners    map[string][]string `json:"owners"`
 	Requested []string            `json:"requested,omitempty"`
+}
+
+// PRCommentStateData is the data of pr-comment-confirmed (origin set) and pr-comment-ignored.
+type PRCommentStateData struct {
+	CommentID string `json:"comment_id"`
+	Origin    string `json:"origin,omitempty"`
+}
+
+// PRCommentsSeenData names the pull request comments a sync stored for the first time.
+type PRCommentsSeenData struct {
+	New       int      `json:"new"`
+	Comments  []string `json:"comments"`
+	Confirmed []string `json:"confirmed"` // of Comments, those the forge marked as confirmed
+}
+
+// PRCommentsSentData names the confirmed comments a send-back sent to the agent.
+type PRCommentsSentData struct {
+	Attempt  int      `json:"attempt"`
+	Comments []string `json:"comments"`
+	Origin   string   `json:"origin"`
+}
+
+// PRCommentsUnsupportedData names the forge command that cannot read pull request comments.
+type PRCommentsUnsupportedData struct {
+	Command string `json:"command"`
 }
 
 type SkippedTestsData struct {

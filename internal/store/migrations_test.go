@@ -195,3 +195,33 @@ func TestMigrationAddsGateSlotHolderColumnsWithoutRaisingMinimumReader(t *testin
 		t.Fatalf("min_reader = %d after migration 15, want %d (unchanged)", minReader, want)
 	}
 }
+
+func TestMigrationAddsPRCommentsTableAdditively(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	i := -1
+	for n, m := range migrations[:LatestVersion] {
+		if strings.Contains(m.SQL, "CREATE TABLE pr_comments") {
+			i = n
+		}
+	}
+	if i < 0 || !migrations[i].Additive {
+		t.Fatalf("no additive migration creates pr_comments (found at index %d)", i)
+	}
+	old, err := openWith(ctx, path, migrations[:i])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, path)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != LatestVersion {
+		t.Fatalf("SchemaVersion = %d, %v; want %d", v, err, LatestVersion)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO pr_comments (task_id, comment_id, state, first_seen, updated_at)
+		VALUES ('t', 'c', 'bogus', 'x', 'x')`); err == nil {
+		t.Fatal("pr_comments accepted state bogus")
+	}
+}
