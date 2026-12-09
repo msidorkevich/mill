@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
@@ -50,7 +51,9 @@ type CombinedResult struct {
 	Stopped []string `json:"-"`
 }
 
-// errCombinedStopped stops the search when a ready branch merged during the check.
+// errCombinedStopped stops the search when a ready branch merged during the check: found
+// between probes by stopIfMerged, or while a probe's gate runs by its merge watcher, which
+// then cancels the gate's commands.
 var errCombinedStopped = errors.New("combined check stopped: a ready branch merged during the check")
 
 // ProbeSummary is one probe of a combined check.
@@ -87,7 +90,10 @@ type combined struct {
 	n      int // the number of the current probe, counting from 1
 	ready  []readyBranch
 
-	lastFetch time.Time // when the remote was last fetched; the caller fetched before the check
+	// lastFetch is when the remote was last fetched; the caller fetched before the check. mu
+	// guards it: a probe's merge watcher fetches from its own goroutine.
+	mu        sync.Mutex
+	lastFetch time.Time
 
 	baseRan   bool
 	baseRes   probeResult
@@ -420,46 +426,116 @@ func (c *combined) runBase(ctx context.Context) error {
 	return nil
 }
 
-// stopIfMerged runs before every probe after the first: it fetches the remote (at most once
-// per MergeRecheckInterval) and returns errCombinedStopped, with res.Stopped set, when any
-// ready branch merged into the base meanwhile. The merged tasks are not landed here: the check
-// holds their claims, and the next sync lands them. A failed fetch is an error.
+// stopIfMerged runs before every probe after the first: it returns errCombinedStopped, with
+// res.Stopped set, when mergedReady finds a ready branch merged into the base meanwhile. While
+// a probe's gate runs, watchMerges makes the same check. The merged tasks are not landed here:
+// the check holds their claims, and the next sync lands them. A failed fetch is an error.
 func (c *combined) stopIfMerged(ctx context.Context) error {
 	if c.n == 0 {
 		return nil
 	}
-	interval := c.MergeRecheckInterval
-	if interval == 0 {
-		interval = DefaultMergeRecheckInterval
-	}
-	now := combinedNow(c.Options)
-	if interval > 0 && !c.lastFetch.IsZero() && now.Sub(c.lastFetch) < interval {
-		return nil
-	}
-	fetch := c.Fetch
-	if fetch == nil {
-		fetch = gitx.Fetch
-	}
-	if err := fetch(ctx, c.Paths.Root, c.Cfg.Remote); err != nil {
-		return fmt.Errorf("combined check: fetch %s to check whether a ready branch merged during the check: %w; check the remote and run keep again", c.Cfg.Remote, err)
-	}
-	c.lastFetch = now
-	so := syncer.Options{Store: c.Store, Cfg: c.Cfg, Paths: c.Paths, Host: c.Host, Now: c.Now}
-	var merged []string
-	for _, r := range c.ready {
-		method, err := syncer.Merged(ctx, so, r.task.ID)
-		if err != nil {
-			return fmt.Errorf("combined check: check whether %s merged during the check: %w", r.task.ID, err)
-		}
-		if method != "" {
-			merged = append(merged, r.task.ID)
-		}
+	merged, err := c.mergedReady(ctx)
+	if err != nil {
+		return err
 	}
 	if len(merged) == 0 {
 		return nil
 	}
 	c.res.Stopped = merged
 	return errCombinedStopped
+}
+
+// mergedReady fetches the remote, at most once per MergeRecheckInterval, and returns the ready
+// tasks, in merge order, that merged into the base. It returns none when the interval has not
+// passed since the last fetch. A failed fetch or merge check is an error.
+func (c *combined) mergedReady(ctx context.Context) ([]string, error) {
+	interval := c.MergeRecheckInterval
+	if interval == 0 {
+		interval = DefaultMergeRecheckInterval
+	}
+	now := combinedNow(c.Options)
+	c.mu.Lock()
+	recent := interval > 0 && !c.lastFetch.IsZero() && now.Sub(c.lastFetch) < interval
+	c.mu.Unlock()
+	if recent {
+		return nil, nil
+	}
+	fetch := c.Fetch
+	if fetch == nil {
+		fetch = gitx.Fetch
+	}
+	if err := fetch(ctx, c.Paths.Root, c.Cfg.Remote); err != nil {
+		return nil, fmt.Errorf("combined check: fetch %s to check whether a ready branch merged during the check: %w; check the remote and run keep again", c.Cfg.Remote, err)
+	}
+	c.mu.Lock()
+	c.lastFetch = now
+	c.mu.Unlock()
+	so := syncer.Options{Store: c.Store, Cfg: c.Cfg, Paths: c.Paths, Host: c.Host, Now: c.Now}
+	var merged []string
+	for _, r := range c.ready {
+		method, err := syncer.Merged(ctx, so, r.task.ID)
+		if err != nil {
+			return nil, fmt.Errorf("combined check: check whether %s merged during the check: %w", r.task.ID, err)
+		}
+		if method != "" {
+			merged = append(merged, r.task.ID)
+		}
+	}
+	return merged, nil
+}
+
+// minMergeWatchInterval is how often, at most, a probe's merge watcher checks when
+// MergeRecheckInterval is negative, so that it never busy-loops.
+const minMergeWatchInterval = 10 * time.Millisecond
+
+// mergeWatch is the outcome of a probe's merge watcher: the ready tasks that merged during the
+// probe, or the error of a failed check.
+type mergeWatch struct {
+	merged []string
+	err    error
+}
+
+// watchMerges checks every MergeRecheckInterval, with mergedReady, whether a ready branch merged
+// while a probe's gate runs. When one merged, or the check failed, it calls cancel, which stops
+// the gate's commands, and ends. The returned stop ends the watcher, waits for it and returns
+// its outcome, which is empty when nothing merged and no check failed.
+func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (stop func() mergeWatch) {
+	interval := c.MergeRecheckInterval
+	switch {
+	case interval == 0:
+		interval = DefaultMergeRecheckInterval
+	case interval < minMergeWatchInterval:
+		interval = minMergeWatchInterval
+	}
+	wctx, wcancel := context.WithCancel(ctx)
+	var w mergeWatch
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case <-t.C:
+			}
+			merged, err := c.mergedReady(wctx)
+			if err != nil && wctx.Err() != nil {
+				return // the probe ended, or the check was interrupted, while it ran
+			}
+			if err != nil || len(merged) > 0 {
+				w = mergeWatch{merged: merged, err: err}
+				cancel()
+				return
+			}
+		}
+	}()
+	return func() mergeWatch {
+		wcancel()
+		<-done
+		return w
+	}
 }
 
 // combinedNow is the check's clock: o.Now, or time.Now.
@@ -647,7 +723,20 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		c.logf("combined check: probe %d: re-running %d failing command(s) once", c.n, n)
 		return nil
 	}
-	out, err := integrate.Run(ctx, req, true, c.Cfg.Rerun)
+	// While the gate runs, a ready branch that merges stops the probe: its commands are
+	// cancelled through gctx. The watcher ends before the probe returns.
+	gctx, gcancel := context.WithCancel(ctx)
+	stop := c.watchMerges(gctx, gcancel)
+	out, err := integrate.Run(gctx, req, true, c.Cfg.Rerun)
+	w := stop()
+	gcancel()
+	if ctx.Err() == nil && w.err != nil {
+		return probeResult{}, w.err
+	}
+	if ctx.Err() == nil && len(w.merged) > 0 {
+		c.res.Stopped = w.merged
+		return probeResult{}, errCombinedStopped
+	}
 	if err != nil {
 		return probeResult{}, fmt.Errorf("combined check: %w", err)
 	}

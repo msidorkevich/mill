@@ -102,11 +102,12 @@ func TestCombinedCheckStopsWhenBranchMergesAfterFirstProbe(t *testing.T) {
 	if !strings.Contains(e.out.String(), want) {
 		t.Fatalf("output lacks %q:\n%s", want, e.out)
 	}
-	if strings.Contains(e.out.String(), "probe 2") || len(res.Probes) != 1 {
-		t.Fatalf("probes = %+v, want only probe 1 before the stop\n%s", res.Probes, e.out)
+	// The merge watcher may stop probe 1 itself, before it is recorded; probe 2 never runs.
+	if strings.Contains(e.out.String(), "probe 2") || len(res.Probes) > 1 {
+		t.Fatalf("probes = %+v, want at most probe 1 before the stop\n%s", res.Probes, e.out)
 	}
-	if n := e.fetches.Load(); n != 1 {
-		t.Fatalf("re-check fetches = %d, want 1", n)
+	if n := e.fetches.Load(); n < 1 {
+		t.Fatalf("re-check fetches = %d, want at least 1", n)
 	}
 	if n := cmsCheckedEvents(t, e); n != 0 {
 		t.Fatalf("combined-checked events = %d, want none for a stopped check", n)
@@ -169,8 +170,9 @@ func TestCombinedCheckWithoutMergesRunsAllProbes(t *testing.T) {
 	if string(gp) != string(wp) {
 		t.Fatalf("probes = %s, want %s", gp, wp)
 	}
-	if n := e.fetches.Load(); int(n) != len(got.Probes)-1 {
-		t.Fatalf("re-check fetches = %d, want one before each of the %d probes after the first", n, len(got.Probes)-1)
+	// One fetch before each probe after the first, plus those of the merge watcher during probes.
+	if n := e.fetches.Load(); int(n) < len(got.Probes)-1 {
+		t.Fatalf("re-check fetches = %d, want at least one before each of the %d probes after the first", n, len(got.Probes)-1)
 	}
 	if n := cmsCheckedEvents(t, e); n != 1 {
 		t.Fatalf("combined-checked events = %d, want 1", n)
