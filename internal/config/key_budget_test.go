@@ -1,0 +1,301 @@
+package config
+
+import (
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// keyBudgetEntry says how one accepted key is checked at load: invalid is a TOML document that
+// sets the key to a value Parse must reject with an error containing wantErr (the key itself
+// when empty), or freeForm marks a key whose values mill does not check.
+type keyBudgetEntry struct {
+	invalid  string
+	wantErr  string
+	freeForm bool
+}
+
+// keyBudgetFreeForm marks a key whose values mill does not check.
+var keyBudgetFreeForm = keyBudgetEntry{freeForm: true}
+
+// keyBudgetTable covers every key of AcceptedKeys.
+var keyBudgetTable = map[string]keyBudgetEntry{
+	"check_cmd":               keyBudgetFreeForm,
+	"base_branch":             {invalid: `base_branch = ""`},
+	"remote":                  {invalid: `remote = ""`},
+	"max_parallel":            {invalid: `max_parallel = 0`},
+	"max_parallel_gates":      {invalid: `max_parallel_gates = 0`},
+	"max_in_flight":           {invalid: "max_parallel = 2\nmax_in_flight = 1"},
+	"max_attempts":            {invalid: `max_attempts = 0`},
+	"owns_policy":             {invalid: `owns_policy = "sometimes"`},
+	"clean_on_land":           {invalid: `clean_on_land = "some"`},
+	"publish":                 {invalid: `publish = "later"`},
+	"worktree_root":           keyBudgetFreeForm,
+	"restack_gate":            {invalid: `restack_gate = "remote"`},
+	"gate_timeout":            {invalid: `gate_timeout = "0s"`},
+	"gate_nice":               {invalid: `gate_nice = -1`},
+	"gate_max_load":           {invalid: `gate_max_load = -1.0`},
+	"implementer_runs_check":  {invalid: `implementer_runs_check = "yes"`},
+	"env_allow":               {invalid: `env_allow = ["1BAD"]`},
+	"gate_env":                {invalid: `gate_env = ["NOEQUALS"]`},
+	"agent_env":               {invalid: `agent_env = ["NOEQUALS"]`},
+	"test_reports":            {invalid: `test_reports = ["/abs/report.xml"]`},
+	"build_outputs":           {invalid: `build_outputs = ["../out"]`},
+	"ignored_paths":           keyBudgetFreeForm,
+	"spare_processes":         {invalid: `spare_processes = ["("]`},
+	"narrow_check":            keyBudgetFreeForm,
+	"verify_hint":             keyBudgetFreeForm,
+	"doctor_cmds":             keyBudgetFreeForm,
+	"merge_check_cmd":         keyBudgetFreeForm,
+	"merge_check_task_checks": {invalid: `merge_check_task_checks = 1`},
+	"on_publish":              keyBudgetFreeForm,
+	"on_update":               keyBudgetFreeForm,
+	"hook_env":                {invalid: `hook_env = ["BAD-NAME"]`},
+	"hook_timeout":            {invalid: `hook_timeout = "-1s"`},
+	"status":                  keyBudgetFreeForm,
+	"status_interval":         {invalid: `status_interval = "0s"`},
+	"ci_probe_timeout":        {invalid: `ci_probe_timeout = "0s"`},
+	"ci_fix":                  {invalid: `ci_fix = "yes"`},
+	"watch_after_run":         {invalid: `watch_after_run = "yes"`},
+	"auto_watch":              {invalid: `auto_watch = "yes"`},
+	"needs_branches":          {invalid: `needs_branches = ["["]`},
+
+	"broad_checks[].pattern":    {invalid: `broad_checks = [{ pattern = "" }]`, wantErr: "broad_checks[0].pattern"},
+	"broad_checks[].except":     {invalid: `broad_checks = [{ pattern = "x", except = "(" }]`, wantErr: "broad_checks[0].except"},
+	"covering_checks[].pattern": {invalid: `covering_checks = [{ pattern = "(" }]`, wantErr: "covering_checks[0].pattern"},
+	"covering_checks[].except":  {invalid: `covering_checks = [{ pattern = "x", except = "(" }]`, wantErr: "covering_checks[0].except"},
+	"rerun.match":               {invalid: `rerun = { match = "^go test (.*)", cmd = "x" }`},
+	"rerun.except":              {invalid: `rerun = { match = "(?P<args>.*)", except = "(", cmd = "x" }`},
+	"rerun.cmd":                 {invalid: `rerun = { match = "(?P<args>.*)", cmd = " " }`},
+	"rerun.test":                {invalid: `rerun = { match = "(?P<args>.*)", cmd = "x", test = "--tests" }`},
+	"rerun.module":              {invalid: `rerun = { match = "(?P<args>.*)", cmd = "x", module = ":test" }`},
+
+	"skip_patterns[].files":            {invalid: `skip_patterns = [{ files = [], pattern = "x" }]`, wantErr: "skip_patterns[0].files"},
+	"skip_patterns[].pattern":          {invalid: `skip_patterns = [{ files = ["*_test.go"], pattern = "" }]`, wantErr: "skip_patterns[0].pattern"},
+	"skip_patterns[].comments":         {invalid: `skip_patterns = [{ files = ["*_test.go"], pattern = "x", comments = [""] }]`, wantErr: "skip_patterns[0].comments"},
+	"skip_patterns[].declarations":     {invalid: `skip_patterns = [{ files = ["*_test.go"], pattern = "x", declarations = ["^func"] }]`, wantErr: "skip_patterns[0].declarations[0]"},
+	"skip_patterns[].not_methods":      keyBudgetFreeForm,
+	"skip_patterns[].next_declaration": {invalid: `skip_patterns = [{ files = ["*_test.go"], pattern = "x", next_declaration = "yes" }]`, wantErr: "skip_patterns.next_declaration"},
+
+	"runner.kind":            {invalid: "[runner]\nkind = \"robot\""},
+	"runner.fake_script":     {invalid: "[runner]\nkind = \"fake\"\nfake_script = \"\""},
+	"runner.claude_bin":      {invalid: "[runner]\nclaude_bin = \"\""},
+	"runner.attempt_timeout": {invalid: "[runner]\nattempt_timeout = \"0s\""},
+	"runner.roles.<role>":    {invalid: "[runner.roles]\nplanner = \"robot\"", wantErr: "runner.roles.planner"},
+
+	"runner.opencode.bin":            {invalid: "[runner]\nkind = \"opencode\"\n[runner.opencode]\nbin = \"\""},
+	"runner.opencode.data_dir":       {invalid: "[runner.opencode]\ndata_dir = \"relative/dir\""},
+	"runner.opencode.models.<role>":  {invalid: "[runner.opencode.models]\nplanner = \"no-provider\"", wantErr: "runner.opencode.models.planner"},
+	"runner.codex.codex_bin":         {invalid: "[runner]\nkind = \"codex\"\n[runner.codex]\ncodex_bin = \"\""},
+	"runner.codex.sandbox":           {invalid: "[runner.codex]\nsandbox = \"none\""},
+	"runner.codex.add_dirs":          {invalid: "[runner.codex]\nadd_dirs = [\"relative\"]"},
+	"runner.codex.models.<role>":     {invalid: "[runner.codex.models]\nplanner = \"gpt 5\"", wantErr: "runner.codex.models.planner"},
+	"host.kind":                      {invalid: "[host]\nkind = \"cloud\""},
+	"host.tmux_bin":                  keyBudgetFreeForm,
+	"host.keep_failed":               {invalid: "[host]\nkeep_failed = \"-1s\""},
+	"host.workspace":                 {invalid: "[host]\nworkspace = \" \""},
+	"models.<size>.<complexity>":     {invalid: "[models]\nS = { low = \"\" }", wantErr: "models.S.low"},
+	"sizes.<size>.model":             {invalid: "[sizes.S]\nmodel = \"\"", wantErr: "sizes.S.model"},
+	"model_tiers":                    {invalid: `model_tiers = []`},
+	"roles.planner":                  {invalid: "[roles]\nplanner = \"\""},
+	"roles.verifier_min":             {invalid: "[roles]\nverifier_min = \"\""},
+	"budget.verifier_share":          {invalid: "[budget]\nverifier_share = 0.0"},
+	"budget.attempt.usd":             {invalid: "[budget.attempt]\nusd = -1.0"},
+	"budget.attempt.tokens":          {invalid: "[budget.attempt]\ntokens = -1"},
+	"budget.size.<size>.attempt.usd": {invalid: "[budget.size.S.attempt]\nusd = -1.0", wantErr: "budget.size.S.attempt.usd"},
+	"budget.size.<size>.attempt.tokens": {
+		invalid: "[budget.size.S.attempt]\ntokens = -1", wantErr: "budget.size.S.attempt.tokens"},
+	"budget.task.usd":               {invalid: "[budget.task]\nusd = -1.0"},
+	"budget.task.tokens":            {invalid: "[budget.task]\ntokens = -1"},
+	"budget.goal.usd":               {invalid: "[budget.goal]\nusd = -1.0"},
+	"budget.goal.tokens":            {invalid: "[budget.goal]\ntokens = -1"},
+	"prices.<model>.input":          {invalid: "[prices.opus]\ninput = -1.0", wantErr: "prices.opus.input"},
+	"prices.<model>.output":         {invalid: "[prices.opus]\noutput = -1.0", wantErr: "prices.opus.output"},
+	"prices.<model>.cache_write_5m": {invalid: "[prices.opus]\ncache_write_5m = -1.0", wantErr: "prices.opus.cache_write_5m"},
+	"prices.<model>.cache_write_1h": {invalid: "[prices.opus]\ncache_write_1h = -1.0", wantErr: "prices.opus.cache_write_1h"},
+	"prices.<model>.cache_read":     {invalid: "[prices.opus]\ncache_read = -1.0", wantErr: "prices.opus.cache_read"},
+}
+
+// keyBudgetDoc is one key row of docs/CONFIG.md.
+type keyBudgetDoc struct {
+	defaults, accepted string
+}
+
+// keyBudgetReadDocs returns the documented keys of docs/CONFIG.md, outside the Removed keys
+// section, by key.
+func keyBudgetReadDocs(t *testing.T) map[string]keyBudgetDoc {
+	t.Helper()
+	data, err := os.ReadFile("../../docs/CONFIG.md")
+	if err != nil {
+		t.Fatalf("read docs/CONFIG.md: %v", err)
+	}
+	docs := map[string]keyBudgetDoc{}
+	removed := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "## ") {
+			removed = strings.TrimSpace(line) == "## Removed keys"
+			continue
+		}
+		if removed || !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		cells := strings.Split(line, " | ")
+		if len(cells) < 3 {
+			t.Fatalf("docs/CONFIG.md: key row has fewer than 3 columns: %s", line)
+		}
+		key := strings.TrimPrefix(cells[0], "| `")
+		key = key[:strings.Index(key, "`")]
+		if _, dup := docs[key]; dup {
+			t.Errorf("docs/CONFIG.md documents %s twice", key)
+		}
+		docs[key] = keyBudgetDoc{defaults: cells[1], accepted: cells[2]}
+	}
+	if len(docs) == 0 {
+		t.Fatal("docs/CONFIG.md: no key rows found")
+	}
+	return docs
+}
+
+// keyBudgetEmptyDefaults are what a docs Default cell says when empty or absent is the default.
+// "if any" covers keys whose value is absent unless a built-in table outside the config supplies one,
+// such as `prices.<model>.*`.
+var keyBudgetEmptyDefaults = []string{"`\"\"`", "`[]`", "`false`", "`0`", "`\"0s\"`", "none", "unset", "if any"}
+
+// keyBudgetHasValue reports whether the dotted key, in AcceptedKeys notation, holds a
+// non-empty value anywhere under v.
+func keyBudgetHasValue(v reflect.Value, segs []string) bool {
+	for v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	if len(segs) == 0 {
+		switch v.Kind() {
+		case reflect.Slice, reflect.Map:
+			return v.Len() > 0
+		}
+		return !v.IsZero()
+	}
+	seg := segs[0]
+	if strings.HasPrefix(seg, "<") {
+		for _, k := range v.MapKeys() {
+			if keyBudgetHasValue(v.MapIndex(k), segs[1:]) {
+				return true
+			}
+		}
+		return false
+	}
+	name, array := strings.CutSuffix(seg, "[]")
+	for i := range v.NumField() {
+		tag, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("toml"), ",")
+		if tag != name {
+			continue
+		}
+		f := v.Field(i)
+		if !array {
+			return keyBudgetHasValue(f, segs[1:])
+		}
+		for j := range f.Len() {
+			if keyBudgetHasValue(f.Index(j), segs[1:]) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func TestConfigKeyBudget(t *testing.T) {
+	keys := AcceptedKeys()
+	docs := keyBudgetReadDocs(t)
+	def, err := Parse("")
+	if err != nil {
+		t.Fatalf("parse an empty config: %v", err)
+	}
+	fromTOML, err := Parse(DefaultTOML)
+	if err != nil {
+		t.Fatalf("parse DefaultTOML: %v", err)
+	}
+
+	for _, key := range keys {
+		doc, documented := docs[key]
+		if !documented {
+			t.Errorf("%s: missing from docs/CONFIG.md; add a row for it", key)
+		}
+		entry, ok := keyBudgetTable[key]
+		if !ok {
+			t.Errorf("%s: no entry in keyBudgetTable; add an invalid value that Parse rejects naming the key, or mark it free-form", key)
+			continue
+		}
+
+		segs := strings.Split(key, ".")
+		if !keyBudgetHasValue(reflect.ValueOf(def), segs) && !keyBudgetHasValue(reflect.ValueOf(fromTOML), segs) {
+			if !documented || !slices.ContainsFunc(keyBudgetEmptyDefaults, func(m string) bool { return strings.Contains(doc.defaults, m) }) {
+				t.Errorf("%s: no default in Default()/DefaultTOML and docs/CONFIG.md does not say empty or absent is the default (Default column: %q)", key, doc.defaults)
+			}
+		}
+
+		switch {
+		case entry.freeForm && entry.invalid != "":
+			t.Errorf("%s: keyBudgetTable entry is both free-form and has an invalid value; keep one", key)
+		case entry.freeForm:
+			if documented && !strings.Contains(doc.accepted, "free-form") {
+				t.Errorf("%s: marked free-form but docs/CONFIG.md does not say free-form for it (Accepted values: %q)", key, doc.accepted)
+			}
+		case entry.invalid == "":
+			t.Errorf("%s: keyBudgetTable entry has neither an invalid value nor a free-form marker", key)
+		default:
+			want := entry.wantErr
+			if want == "" {
+				want = key
+			}
+			if _, err := Parse(entry.invalid); err == nil {
+				t.Errorf("%s: invalid value loads without an error; add validation in config.go:\n%s", key, entry.invalid)
+			} else if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: invalid value is rejected but the error does not name %q: %v", key, want, err)
+			}
+		}
+	}
+
+	for key := range keyBudgetTable {
+		if !slices.Contains(keys, key) {
+			t.Errorf("%s: keyBudgetTable has an entry for a key AcceptedKeys() does not list; remove it", key)
+		}
+	}
+	for key := range docs {
+		if !slices.Contains(keys, key) {
+			t.Errorf("%s: docs/CONFIG.md documents a key that is not in AcceptedKeys(); remove the row or move it to Removed keys", key)
+		}
+	}
+}
+
+func TestAcceptedKeysListNoRemovedKeys(t *testing.T) {
+	keys := AcceptedKeys()
+	for _, k := range removedKeys {
+		if slices.Contains(keys, k.key) {
+			t.Errorf("AcceptedKeys() lists removed key %s", k.key)
+		}
+	}
+	for _, want := range []string{"check_cmd", "broad_checks[].pattern", "rerun.match", "runner.roles.<role>",
+		"runner.codex.add_dirs", "models.<size>.<complexity>", "budget.size.<size>.attempt.usd", "prices.<model>.cache_read", "gate_max_load"} {
+		if !slices.Contains(keys, want) {
+			t.Errorf("AcceptedKeys() does not list %s: %v", want, keys)
+		}
+	}
+}
+
+func TestAcceptedKeysAreAllLoadable(t *testing.T) {
+	// Every listed key, with its placeholders filled in, is accepted by the loader as a key:
+	// any failure is about the value, never an unknown key.
+	for key, entry := range keyBudgetTable {
+		if entry.invalid == "" {
+			continue
+		}
+		if _, err := Parse(entry.invalid); err != nil && strings.Contains(err.Error(), "unknown config keys") {
+			t.Errorf("%s: the loader does not accept the key: %v", key, err)
+		}
+	}
+}
