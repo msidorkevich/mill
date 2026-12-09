@@ -312,6 +312,20 @@ CREATE TABLE pr_comments (
 	PRIMARY KEY (task_id, comment_id)
 );
 `},
+	// 26: on_event delivery per repository: the last delivered event seq (NULL until the
+	// first claim sets it), the in-flight claim of (event_seq, event_claim_to] and its holder
+	// (owner '' = no claim; pid, command and executable as task claims store them), and the
+	// Needs-you keys already reported (JSON array of strings; NULL until first recorded).
+	{Additive: true, SQL: `
+ALTER TABLE repo_state ADD COLUMN event_seq INTEGER NULL;
+ALTER TABLE repo_state ADD COLUMN event_claim_to INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE repo_state ADD COLUMN event_claim_owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE repo_state ADD COLUMN event_claim_pid INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE repo_state ADD COLUMN event_claim_command TEXT NOT NULL DEFAULT '';
+ALTER TABLE repo_state ADD COLUMN event_claim_executable TEXT NOT NULL DEFAULT '';
+ALTER TABLE repo_state ADD COLUMN event_claim_at TEXT NULL;
+ALTER TABLE repo_state ADD COLUMN reported_needs TEXT NULL;
+`},
 }
 
 // LatestVersion is the schema version this build writes.

@@ -225,3 +225,42 @@ func TestMigrationAddsPRCommentsTableAdditively(t *testing.T) {
 		t.Fatal("pr_comments accepted state bogus")
 	}
 }
+
+func TestMigrationAddsEventHookStateToExistingRepoState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	i := -1
+	for n, m := range migrations[:LatestVersion] {
+		if strings.Contains(m.SQL, "ADD COLUMN event_seq") {
+			i = n
+		}
+	}
+	if i < 0 || !migrations[i].Additive {
+		t.Fatalf("no additive migration adds the on_event cursor (found at index %d)", i)
+	}
+	old, err := openWith(ctx, path, migrations[:i])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.RecordMergeCheck(ctx, "/work/alpha", fixed); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, path)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != LatestVersion {
+		t.Fatalf("SchemaVersion = %d, %v; want %d", v, err, LatestVersion)
+	}
+	if at, ok, err := s.LastMergeCheck(ctx, "/work/alpha"); err != nil || !ok || !at.Equal(fixed) {
+		t.Fatalf("LastMergeCheck after migration = %v, %v, %v; want the recorded check kept", at, ok, err)
+	}
+	if keys, init, err := s.ReportedNeeds(ctx, "/work/alpha"); err != nil || init || keys != nil {
+		t.Fatalf("ReportedNeeds after migration = %v, %v, %v; want none", keys, init, err)
+	}
+	c, ok, err := s.ClaimEventHookRange(ctx, "/work/alpha", NewClaimerFor("run", []string{"mill", "run"}))
+	if err != nil || !ok || !c.Initialized {
+		t.Fatalf("first claim after migration = %+v, %v, %v; want the cursor initialized", c, ok, err)
+	}
+}
