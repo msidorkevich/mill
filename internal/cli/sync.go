@@ -105,6 +105,10 @@ func printSync(w io.Writer, r syncer.Result) {
 	if len(r.Landed) > 0 {
 		fmt.Fprintln(w, "Landed:")
 		for _, l := range r.Landed {
+			if l.Note != "" {
+				fmt.Fprintf(w, "  %s  %s in %s: %s\n", l.TaskID, l.Method, short(l.Commit), l.Note)
+				continue
+			}
 			fmt.Fprintf(w, "  %s  %s in %s\n", l.TaskID, l.Method, short(l.Commit))
 		}
 	}

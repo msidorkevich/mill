@@ -200,6 +200,9 @@ func (k *keeper) landedMeanwhile(ctx context.Context, id, action string) (bool, 
 // its task-landed event names, and returns that entry.
 func (k *keeper) recordLanded(ctx context.Context, id, method string) (syncer.Landed, error) {
 	l := syncer.Landed{TaskID: id, Method: method}
+	if method == syncer.MethodTrailer {
+		l.Note = syncer.TrailerNote(id)
+	}
 	evs, err := k.Store.TaskEvents(ctx, id)
 	if err != nil {
 		return l, fmt.Errorf("%s landed; read its events to report the commit: %w", id, err)

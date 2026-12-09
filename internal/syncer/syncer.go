@@ -10,6 +10,7 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -119,7 +120,8 @@ type Busy struct {
 type Landed struct {
 	TaskID string `json:"task_id"`
 	Method string `json:"method"`
-	Commit string `json:"commit"` // the base-branch commit that contains it
+	Commit string `json:"commit"`         // the base-branch commit that contains it
+	Note   string `json:"note,omitempty"` // set for a trailer landing: its branches are kept
 }
 
 // Restacked is a task whose own commits were replayed onto a new base.
@@ -540,8 +542,10 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 		return
 	}
 	var candidates []string
+	methods := map[string]string{}
 	for _, l := range s.res.Landed {
 		candidates = append(candidates, l.TaskID)
+		methods[l.TaskID] = l.Method
 	}
 	holders, extra, err := s.landedDependents(ctx, candidates)
 	if err != nil {
@@ -562,6 +566,22 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 	for _, id := range candidates {
 		if hs := holders[id]; len(hs) > 0 {
 			notCleaned(id, "kept for running dependents: "+strings.Join(hs, ", "))
+			continue
+		}
+		method, ok := methods[id]
+		if !ok {
+			m, err := s.landedMethod(ctx, id)
+			if err != nil {
+				notCleaned(id, fmt.Sprintf("read how it landed: %v; run `mill sync` again", err))
+				continue
+			}
+			method = m
+		}
+		// A trailer is weaker evidence than the published commit or its patch: whatever
+		// clean_on_land says, the branches stay until someone checks and runs `mill clean`.
+		if method == MethodTrailer {
+			s.res.NotCleaned = append(s.res.NotCleaned, NotCleaned{TaskID: id, Reason: TrailerNote(id)})
+			s.w.Logf("%s: %s", id, TrailerNote(id))
 			continue
 		}
 		l := Landed{TaskID: id}
@@ -619,6 +639,29 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 		s.res.NotCleaned = append(s.res.NotCleaned, NotCleaned{Reason: err.Error()})
 		s.w.Logf("not cleaned up: %v", err)
 	}
+}
+
+// landedMethod returns the method of the newest task-landed event of task id, or "" when it
+// has none.
+func (s *syncer) landedMethod(ctx context.Context, id string) (string, error) {
+	evs, err := s.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	method := ""
+	for _, e := range evs {
+		if e.Kind != "task-landed" {
+			continue
+		}
+		var d struct {
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return "", fmt.Errorf("task-landed event %d of %s is unreadable: %w", e.Seq, id, err)
+		}
+		method = d.Method
+	}
+	return method, nil
 }
 
 // landedDependents finds, for the landed tasks in landedNow and for earlier landed tasks whose
@@ -748,13 +791,28 @@ func (s *syncer) land(ctx context.Context, id, method, commit string, data map[s
 		return fmt.Errorf("%s landed in %s but recording it failed: %w", id, claimwork.Short(commit), err)
 	}
 	data["method"], data["commit"], data["upstream"] = method, commit, s.upstream
+	note := ""
+	if method == MethodTrailer {
+		note = TrailerNote(id)
+		data["note"] = note
+	}
 	goalID, _ := store.SplitTaskID(id)
 	if _, err := s.Store.AppendEvent(ctx, "task-landed", goalID, id, data); err != nil {
 		return fmt.Errorf("%s landed in %s but recording the event failed: %w", id, claimwork.Short(commit), err)
 	}
-	s.res.Landed = append(s.res.Landed, Landed{TaskID: id, Method: method, Commit: commit})
+	s.res.Landed = append(s.res.Landed, Landed{TaskID: id, Method: method, Commit: commit, Note: note})
+	if note != "" {
+		s.w.Logf("%s: landed in %s (%s): %s", id, claimwork.Short(commit), method, note)
+		return nil
+	}
 	s.w.Logf("%s: landed in %s (%s)", id, claimwork.Short(commit), method)
 	return nil
+}
+
+// TrailerNote is what a sync says about task id landed by trailer only: its branches are kept,
+// since a Mill-Task trailer is weaker evidence than the published commit or its patch.
+func TrailerNote(id string) string {
+	return fmt.Sprintf("landed by trailer only; branches kept, remove them with `mill clean %s` after checking", id)
 }
 
 // landedBy tries the three detection methods in order and returns the first that matches and
@@ -786,7 +844,16 @@ func (s *syncer) landedBy(ctx context.Context, id, published string) (method, co
 		}
 		return MethodPatch, c, nil
 	}
-	c, ok, err := gitx.FindTrailer(ctx, root, published, s.upstream, id, "")
+	// The trailer is searched only in commits after the published one, and counts only with
+	// this repository's Mill-Repo id or none.
+	if published == "" {
+		return "", "", nil
+	}
+	repoID, err := s.Store.RepoID(ctx, root)
+	if err != nil {
+		return "", "", err
+	}
+	c, ok, err := gitx.FindTrailer(ctx, root, published, s.upstream, id, repoID)
 	if err != nil {
 		return "", "", err
 	}
