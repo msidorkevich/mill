@@ -459,3 +459,53 @@ func TestDrainUnderHeldClaimKeepsIt(t *testing.T) {
 		t.Errorf("claim held after the drain = %v, %v; want still held by the scheduler", held, err)
 	}
 }
+
+// awrWaitingEvents returns the reasons of task id's task-approval-waiting events.
+func awrWaitingEvents(t *testing.T, s *store.Store, id string) []string {
+	t.Helper()
+	evs, err := s.TaskEvents(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range evs {
+		if ev.Kind != "task-approval-waiting" {
+			continue
+		}
+		var d store.TaskApprovalWaitingData
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d.Reason)
+	}
+	return out
+}
+
+func TestApprovalWaitingQueueRecordsReasonOnce(t *testing.T) {
+	t.Parallel()
+	e := setup(t, "auto")
+	ctx := context.Background()
+	a, b := e.id("a"), e.id("b")
+	want := "publishes when " + a + " is published"
+	// a is out of scope and stays unpublished: b waits on it in both passes.
+	for pass := 1; pass <= 2; pass++ {
+		res := e.drain(t, b)
+		if len(res.Waiting) != 1 || res.Waiting[0].Reason != want {
+			t.Fatalf("pass %d: waiting = %+v, want b waiting with %q\nlog:\n%s", pass, res.Waiting, want, e.out)
+		}
+	}
+	if got := awrWaitingEvents(t, e.s, b); len(got) != 1 || got[0] != want {
+		t.Fatalf("task-approval-waiting reasons after two passes = %q, want exactly [%q]", got, want)
+	}
+	if got, err := e.s.ApprovalWaitingReason(ctx, b); err != nil || got != want {
+		t.Fatalf("ApprovalWaitingReason = %q, %v; want %q", got, err, want)
+	}
+
+	res := e.drain(t)
+	if len(res.Published) != 2 || res.Published[1].TaskID != b {
+		t.Fatalf("published = %+v\nlog:\n%s", res.Published, e.out)
+	}
+	if got, err := e.s.ApprovalWaitingReason(ctx, b); err != nil || got != "" {
+		t.Errorf("ApprovalWaitingReason after b published = %q, %v; want empty", got, err)
+	}
+}
