@@ -1,0 +1,713 @@
+# mill reference
+
+The contracts between mill and your tools: test reports, toolchain profiles, publish hooks, the CI
+status hook, versioned JSON documents and the event stream. How to operate mill is in
+[GUIDE.md](GUIDE.md); every `.mill/config.toml` key is in [CONFIG.md](CONFIG.md).
+
+
+## Test reports
+
+Test results come from structured reports. The one exception is a fallback for commands that
+wrote no report: triage still recognises `go test` failure lines in the command's log (see
+**Triage** in [GUIDE.md](GUIDE.md#plans-and-goals)); no other tool's text output is parsed. Every gate command gets the environment variable `MILL_TEST_REPORT_DIR`: the path of
+an empty directory, created beside the command's gate log (`gate-<i>.reports`, next to
+`gate-<i>.log`, in the gate's log directory; a task gate's logs are under `.mill/runs/<task>/a<n>/`).
+A check command may write any number of test reports there, and mill also reads the files that
+match the `test_reports` globs in `.mill/config.toml` (paths relative to the worktree, `**` allowed).
+It reads and merges every one of them:
+
+- `*.json`: `go test -json` event streams, for example
+  `gotestsum --jsonfile "$MILL_TEST_REPORT_DIR/go-test.json" -- ./...`, or
+  `go test -json ./... > "$MILL_TEST_REPORT_DIR/go-test.json"`.
+- `*.xml`: JUnit XML, for example `gotestsum --junitfile "$MILL_TEST_REPORT_DIR/junit.xml" -- ./...`
+  (gotestsum), a Gradle `TEST-*.xml` file (see [Toolchain profiles](#toolchain-profiles)), or
+  `pytest --junitxml="$MILL_TEST_REPORT_DIR/junit.xml"`. A JUnit test is named `Class.method`, without
+  `()`.
+
+```toml
+test_reports = ["**/build/test-results/**/TEST-*.xml"]   # globs, relative to the worktree
+build_outputs = ["build/", ".gradle/"]                    # git-ignored build output paths (see Toolchain profiles)
+```
+
+Only report files modified since the gate command started count; older files are ignored. Other
+files and subdirectories are ignored. A command that fails without writing any report (for example
+a compile error) is a whole-command failure: mill names the command and its exit status, not a test.
+Mill reads the reports after the command exits and uses them in two ways:
+
+- Triage (see **Triage** in [GUIDE.md](GUIDE.md#plans-and-goals)) uses them to find the failed tests. The failing tests on
+  the task's head are compared with those on its starting point. The failing tests of the re-runs
+  are compared too: when the first run and the re-run of a command fail on different tests, a third
+  run decides what is flaky. A test that fails in the third run and in one of the earlier two is a
+  real failure; if the third run passes, or none of its failing tests failed before, the command is
+  flaky.
+- When the gate passes, mill uses them to name the skipped tests among the test skips the task added
+  (see **Skipped tests** in [GUIDE.md](GUIDE.md#plans-and-goals)). The names are stored in the `skipped-tests` event and appear in
+  the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
+  `skipped_tests` field of the [publish hook](#publish-hooks) document. `mill review show` and
+  `mill task show` list the skips by `file:line` and reason, with the test name between them when
+  it is known.
+
+A report that is empty, or that cannot be read or parsed, is skipped and noted; it is never an
+error.
+
+Example `check_cmd` values:
+
+```toml
+# Go: gotestsum writes the JSON stream; plain go test works the same way
+check_cmd = "gotestsum --jsonfile \"$MILL_TEST_REPORT_DIR/go-test.json\" -- ./..."
+
+# pytest: JUnit XML
+check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
+
+# Gradle: see "Toolchain profiles" below for the profile values
+check_cmd = "./gradlew check"
+```
+
+mill's own `make check` already does this, with or without gotestsum (see
+[Build and test](GUIDE.md#build-and-test)).
+
+## Toolchain profiles
+
+mill is language-neutral: what it knows about a toolchain is data in `.mill/config.toml`, in the
+keys below. Two Go-specific behaviours are still in mill's code rather than in a profile: triage's
+`go test` log fallback for commands without reports ([Test reports](#test-reports)) and the plan
+warning about owns that overlap only on `_test.go` files. Without these keys mill gives no
+tool-specific advice, warnings, narrowing or skip detection; the gate still runs `check_cmd` and
+reads whatever [test reports](#test-reports) it finds. Every key is optional, and an empty value
+means off.
+
+| Key | What it holds | What reads it |
+| --- | --- | --- |
+| `test_reports` | globs of report files, relative to the worktree (`**` allowed) | the gate, after each gate command ([Test reports](#test-reports)) |
+| `narrow_check` | the command agents run to check only what they changed | the planner and implementer prompts |
+| `verify_hint` | how the verifier should verify the project's changes | the verifier prompt |
+| `broad_checks` | rules (`pattern`, optional `except` regexps) matching commands that check the whole project | `mill plan` and `mill plan show` warn about a task check that matches while `check_cmd` already covers it |
+| `covering_checks` | rules (`pattern`, optional `except`) matching commands that cover a task's checks | the same plan warning: a `check_cmd` that matches covers the task checks |
+| `rerun` | one table: `match` (a regexp with a named group `args`), optional `except`, and `cmd`, a template with `{tests}` and `{args}`; optional `test`, a per-test template with `{test}`, and `module`, a per-module template with `{module}` | the task gate's triage (re-run and base check), the publish, sync and keeper restack gates' re-run, and `mill keep`, to re-run only the failed tests of a command |
+| `skip_patterns` | tables with `files` (git pathspec globs), `pattern`, `comments`, and optionally `declarations`, `not_methods`, `next_declaration` | the skipped-test check on the task's added lines |
+| `gate_env` | `NAME=VALUE` entries | set for every gate command |
+| `env_allow` | extra environment variable names | kept for workers and gate commands, on top of the built-in allowlist |
+| `doctor_cmds` | commands | `mill doctor` runs each and shows the output; a failing command fails the check |
+| `ignored_paths` | paths such as `build/` | `mill doctor` warns when git does not ignore them |
+| `spare_processes` | regexps of process command lines | the leftover-process reaper after a gate command: a matching process (such as a build daemon) is neither killed nor reported |
+| `agent_env` | `NAME=VALUE` entries, e.g. `["GOFLAGS=-p=2"]` | set for the implementer, verifier and fixer processes (not for gates; use `gate_env` for those). Empty means none |
+
+`build_outputs` (not part of a profile, not written by `mill init`) lists git-ignored build output
+paths that the owns check, gate reuse and the dirty and unchanged-worktree checks ignore.
+
+**Built-in profiles.** `internal/profile` embeds two profiles, `go.toml` and `gradle.toml`. Each is
+a plain list of top-level config keys:
+
+- `go` sets `narrow_check` (`go test -run 'TestName' ./pkg/`), `verify_hint`, `broad_checks` and
+  `covering_checks` (a whole `go test`, `go test ./...` or `make check`), `rerun` (re-run a
+  `go test` command with `-run` over the failed tests) and `skip_patterns` (`t.Skip`, `t.Skipf`,
+  `t.SkipNow` in `*_test.go`), and `agent_env` (`GOFLAGS=-p=2`, which caps how many packages
+  `go` builds and tests at once in each agent process).
+- `gradle` sets `check_cmd = "./gradlew check"`, `test_reports =
+  ["**/build/test-results/**/TEST-*.xml"]`, `narrow_check` (`./gradlew :<module>:test --tests
+  '<pkg.Class>'`), `verify_hint`, `broad_checks` and `covering_checks` (a `test` or `check` task
+  without `--tests`), `rerun` (`./gradlew {args} {tests}`: one `--tests '<Class.method>'` per failed
+  test, and `{args}` becomes one `:<module>:test` per module when every failure's report is under a
+  module, so a `check` task reruns only its failing tests), `skip_patterns` (`@Disabled`, `@Ignore`, `Assumptions.assume*` and
+  `Assume.assume*` in Java and Kotlin under `src/test/`), `gate_env`
+  (`GRADLE_OPTS=-Dorg.gradle.daemon.idletimeout=60000`), `spare_processes` (the Gradle daemon),
+  `env_allow` (`JAVA_HOME`, `GRADLE_USER_HOME`), `doctor_cmds` (`./gradlew --version`) and
+  `ignored_paths` (`build/`, `.gradle/`). It also sets `agent_env` (`GRADLE_OPTS=-Dorg.gradle.workers.max=2`,
+  which caps Gradle's worker processes in each agent process).
+
+**What `mill init` does.** For a new `.mill/config.toml`, `mill init` chooses a profile: `go` when
+the repository has a `go.mod`, else `gradle` when it has a `gradlew` wrapper and
+`settings.gradle(.kts)` or `build.gradle(.kts)`, else none. It writes the profile's keys before the
+first table header, under the comment `# Toolchain profile: <name> (built-in; edit or delete these
+keys)`, and prints a `profile` line naming the profile and what it was detected from (or that none
+was chosen and no toolchain keys were written). A key that the default config also sets is set once,
+by the profile. `mill init` never rewrites an existing config: it keeps the file and claims no
+profile. To switch tools, edit or delete the keys by hand.
+
+**`agent_env` profile defaults.** Both profiles set `agent_env` to cap test parallelism in the
+agent processes (not in gates): `GOFLAGS=-p=2` for `go`, `GRADLE_OPTS=-Dorg.gradle.workers.max=2`
+for `gradle`. Only `mill init` writes them, into a new config. To add one to a config that already
+exists, put the line before its first table header, or add the entry to the existing
+`agent_env` list if the key is already there (a key may be set only once):
+
+```toml
+agent_env = ["GOFLAGS=-p=2"]                          # go
+agent_env = ["GRADLE_OPTS=-Dorg.gradle.workers.max=2"] # gradle
+```
+
+After it writes, `mill init` ends with a `Next:` line. When the profile, or an existing config, sets
+`check_cmd`, the line reads ``Next: review check_cmd in .mill/config.toml, commit .mill/config.toml and
+.mill/.gitignore, then run `mill doctor`.``; otherwise it reads ``Next: set check_cmd in .mill/config.toml,
+commit .mill/config.toml and .mill/.gitignore, then run `mill doctor`.``
+
+**Another tool.** Keys for pytest with JUnit XML:
+
+```toml
+check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
+narrow_check = "pytest tests/test_x.py::test_name"
+verify_hint = "Run `pytest <path>::<test>` for the tests you changed."
+broad_checks = [{ pattern = '(?:^|\s)pytest(?:\s|$)', except = '::' }]
+skip_patterns = [{ files = ["test_*.py", "*/test_*.py"], pattern = '@pytest\.mark\.skip|pytest\.skip\(', comments = ["#"] }]
+ignored_paths = [".pytest_cache/", "__pycache__/"]
+doctor_cmds = ["pytest --version"]
+```
+
+**Gradle notes.** These stay true with the `gradle` profile:
+
+- **Build outputs must be git-ignored.** Add `build/` and `.gradle/` to the repository's
+  `.gitignore`. `mill doctor` warns through `ignored_paths` when git does not ignore them.
+- **Daemon idle timeout.** Gradle daemons are allowed. `gate_env` starts them from gate commands with
+  a 60-second idle timeout, so a daemon started for a worktree exits on its own, and
+  `spare_processes` keeps the leftover-process reaper from killing or reporting it. mill never runs
+  `./gradlew --stop`, because that would also stop your own daemons.
+- **Shared Gradle home.** `env_allow` keeps `JAVA_HOME` and `GRADLE_USER_HOME`, so every worktree
+  uses the same Gradle user home and dependencies are downloaded once.
+- **Test names.** A JUnit test is named `Class.method`, without `()`; use that form in `--tests`.
+
+
+## Publish hooks
+
+Hooks are optional shell commands that run after mill publishes a task. The usual use is to open
+or update a pull request (or merge request) on your forge. With no hook configured, nothing runs.
+
+Four keys in `.mill/config.toml` set them up:
+
+```toml
+on_publish   = "hooks/github/pr.sh"   # run with "sh -c" from the repository root
+on_update    = "hooks/github/pr.sh"
+hook_env     = ["GITHUB_TOKEN"]       # extra environment variables for hooks (see below)
+hook_timeout = "60s"                  # per hook command; the default is 60s, must be above 0
+```
+
+- `on_publish` runs after a task's **first** publish: `mill review approve`, `mill review approve
+  --goal`, or a queued task that `mill keep` publishes later.
+- `on_update` runs after a **later** push of a published task (for example a new attempt that
+  you approve again) or when its base changes (for example a restack after its parent landed).
+- Hooks run **parents before children**. A child is published only once its parent is published
+  or landed, so the parent's hook has already run; `mill review approve --goal` publishes parents
+  first too.
+- A hook that runs past `hook_timeout` is killed, with everything it started in its process group,
+  and counts as timed out.
+
+**The environment.** A hook gets the input document on stdin and the variable `MILL_HOOK_EVENT`
+(`publish` or `update`). It does not inherit your whole environment: it gets the same
+allowlist as workers (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TERM`, `LANG`,
+`LC_ALL`, `LC_CTYPE`) plus the names in `hook_env`. A token in your shell is invisible to a hook
+until you list its name there.
+
+**Preflight.** `mill run`, `mill sync` and `mill keep` check `hook_env` before they start any work.
+A name that is unset or empty in your shell stops the command with one line per name, for example
+`mill run: hook_env names GITHUB_TOKEN, which is not set in this shell; export GITHUB_TOKEN=... before
+running mill, or remove it from hook_env in .mill/config.toml`. Export the variable, or remove the
+name from `hook_env`, then run the command again.
+
+**Assignments in hook commands.** A hook command may start with `NAME=value` assignments, or with
+`env NAME=value ...`, for example `on_publish = "MILL_GITHUB_DRAFT=0 hooks/github/pr.sh"` or
+`on_publish = "env MILL_GITHUB_DRAFT=0 hooks/github/pr.sh"`. `mill doctor` finds the program
+after the assignments, so the check runs the same program the hook runs.
+
+**The mill/hook@1 document.** One JSON object on stdin, `"schema": "mill/hook@1"`:
+
+| field | meaning |
+|---|---|
+| `event` | `publish` or `update` |
+| `goal_id`, `task_id`, `title` | the goal, the task (for example `g1/a`) and its title |
+| `description` | the body of the published commit: the task's spec and acceptance |
+| `review_branch` | the branch the task is published to, `review/g1/a` |
+| `base_branch` | the branch its pull request should target: the parent's review branch for a stacked task, otherwise the configured `base_branch` |
+| `previous_base` | the base before an update changed it; absent when it did not change |
+| `head_sha` | the published commit |
+| `remote`, `remote_url` | the git remote mill pushes to and its URL |
+| `parent_task_id`, `parent_review_branch` | the published parent of a stacked task; absent for a bottom task |
+| `stack_position` | 1 for the bottom of a stack, 2 for the task stacked on it, and so on |
+| `merge_first` | the task's dependencies that are published or landed, in plan order, as `{"task_id", "review_branch", "pr_url", "pr_number", "landed"}` objects (an empty list when none). `pr_url` is empty when no hook reported a URL, `pr_number` is 0 when it has none, and `landed` is true once the dependency landed. The GitHub and Bitbucket hooks use it for the merge-first items below |
+| `verifier` | `{"verdict", "summary"}`: the task's latest verifier verdict |
+| `gate` | `{"passed", "sha"}`: the task's latest gate result and the commit it ran at |
+| `cost_usd` | what the task has cost so far |
+| `skipped_tests` | the test skips the task added: a list of `{"file", "line", "reason"}`, plus `"test"` (the test's name) when [test reports](#test-reports) named it (an empty list when none) |
+| `ci_probe` | `true` on a `status` event for a CI probe branch, otherwise `false`. Then `task_id` is empty, `goal_id` is the goal and `review_branch` is `review/<goal>/ci-probe` |
+
+**The status event for a CI probe.** `mill review approve --goal g1 --ci-probe` runs the status
+hook with `ci_probe` set to `true` for the probe branch `review/g1/ci-probe`, which holds the goal's
+tasks merged together (see [Reviewing](GUIDE.md#reviewing-publishing-and-syncing)). There is no task and no
+pull request for it, so the hook must not look up or create a PR. It reports the checks of
+`head_sha` and prints its `mill/status@1` object as for any status run. `ci_probe_timeout` bounds
+how long mill waits for that state.
+
+**When a hook fails.** A hook that exits non-zero or times out is reported on stderr, naming the
+event, the task, the failure and the last lines of its output, then the re-run command: for
+example ``hook on_publish for g1/a failed (exit 3): <last lines of output>; re-run it with `mill
+hook run g1/a` ``. The publish, approve, sync or keep command that ran the hook keeps its exit
+code. A failed hook never changes a task's state: the branch is already pushed and recorded. Fix
+the cause, then re-run the hook with `mill hook run`. Only `mill hook run` itself exits 1 when
+the hook fails, because the re-run is what you asked for. Mill keeps the last 20 lines (at most
+4 KB) of each run's output.
+
+**When a hook succeeds with output.** The last non-empty line of its output is printed as
+`hook on_<event> for <task>: <last line>`, for example `hook on_publish for g1/a: https://example.test/pr/1`
+or `hook on_update for g1/a: ...`. `mill review approve`, `mill keep` and `mill sync` print it for
+each hook they run that exits 0 without timing out; a hook with no output prints nothing. The
+report line always follows the command's own `Published` (or `Republished`) line, so the hook's
+output is read after the push it describes: `mill review approve` prints the `Published` line,
+then the hook line, then `Next:`.
+
+The `Next:` hint is `Next: open a pull request from <ref> into <onto>.` It is printed only when no
+`on_publish` or `on_update` hook reported a pull request link. When a hook did report one, the
+hint is left out.
+
+**Seeing hook runs.** Each run is recorded. `mill task show` and `mill review show` print the
+latest run of each event after the other details, one line per event:
+
+```
+  hook publish: ok (1.2s, 2026-11-27 10:00)
+  hook update: exit 2 (300ms, 2026-11-27 11:30): lint failed
+```
+
+`mill task show --json` carries the same runs under `hooks`, keyed by event (`exit_code`,
+`duration_ms`, `timed_out`, `output_tail`, `at`).
+
+**Re-running a hook.** `mill hook run <task> [--event publish|update|status]` runs the hook again with a
+fresh document for a published task and prints the output tail when it succeeds (exit 0). With no
+`--event` it runs `publish` until a publish hook has succeeded, then `update`. `--event status`
+runs the status hook once and prints what it reported (see [CI status](#ci-status)). The hook must
+be configured, and the task must be published.
+
+**Retrying a failed publish hook.** When a publish hook fails and opens no PR, the task shows as
+`PR not opened: <reason>` in [Needs you](GUIDE.md#needs-you-mill-needs), with `mill hook run <task>` as its
+command (key `H` in the dashboard). Each `mill keep` pass, including `mill keep --watch`, runs such a
+hook again once, for each published task whose latest publish hook failed, and prints
+`retried publish hook for <task>: PR opened`, or `... still failing: <reason>` with the same
+`mill hook run` advice. A retry that fails again does not fail the pass. A task that this pass
+published or re-published is not retried, because its hook has just run.
+
+**Retry backoff.** A hook that keeps failing the same way is retried less often: after the 2nd
+failure in a row with the same reason the next retry waits 1m, after the 3rd 5m, and after the 4th
+and each later one 15m, counted from the last failure. A retry that is not due yet does not run;
+the pass prints `<task>: publish hook failed N times with the same error; next retry after
+HH:MM:SS`. A success or a failure with a different reason starts the count again. Hook retries
+never block landing: each pass checks for merges first, so a task whose PR was merged on the forge
+is landed and its hook is not retried. `mill hook run <task>` runs the hook at once regardless.
+
+**Checking hooks.** `mill doctor` checks `on_publish`, `on_update` and `status`. Each program must be on
+`PATH` or an executable file (a relative path counts from the repository root). Then the command
+runs once with `MILL_HOOK_CHECK=1` and no stdin, and must exit 0. A hook script should use that
+variable to check its prerequisites and exit: the example scripts check that `curl`, `jq` and the
+token are present, and that the forge API answers for this repository. Doctor reports `skip` for a
+hook that is not configured. A hook check that finds a warning, such as the status-permission probe
+in the GitHub and Bitbucket setup below, reports `warn`.
+
+**GitHub.** The example `hooks/github/pr.sh` opens or updates a draft pull request for each review
+branch. It needs `curl` and `jq`. To set it up:
+
+1. Create a fine-grained token: repository access **Only select repositories**, with only this
+   repository selected, and permission **Pull requests: Read and write**. Metadata read is granted
+   with it. For the `status` event (see [CI status](#ci-status)) add **Commit statuses: Read** and
+   **Checks: Read** on a private repository. Without them the status event fails.
+2. Copy `hooks/github/pr.sh` from the mill repository into your repository at
+   `hooks/github/pr.sh`, and make it executable.
+3. In `.mill/config.toml`:
+
+   ```toml
+   on_publish = "hooks/github/pr.sh"
+   on_update  = "hooks/github/pr.sh"
+   status     = "hooks/github/pr.sh"   # optional: reports CI, see CI status
+   hook_env   = ["GITHUB_TOKEN"]
+   ```
+
+4. Export the token in the shell that runs mill: `export GITHUB_TOKEN=<token>`.
+
+New pull requests are opened as drafts. To open them ready for review instead, set
+`MILL_GITHUB_DRAFT=0` for the hook command, for example
+`on_publish = "MILL_GITHUB_DRAFT=0 hooks/github/pr.sh"` (and the same for `on_update`). Existing
+pull requests are not changed.
+
+`mill doctor` runs the script in check mode, which includes a write-access check: the script asks
+GitHub to create a pull request from a branch that does not exist. GitHub answers 422 only when
+the token may create pull requests, so nothing is created. Any other answer fails the check: 403
+or 404 names the missing permission (Pull requests: Read and write), and other answers fail with
+the HTTP status. The `status` event is checked for commit status read access too. `mill doctor` also
+probes the token's status permission, without creating a status, and shows `warn` when the probe
+is refused.
+
+The `mill/merge-order` status needs **Commit statuses: Read and write**. When GitHub refuses it,
+the hook prints a warning that names that permission, the PR is still recorded, and the hook exits
+0.
+
+For GitHub Enterprise, set `MILL_GITHUB_API` (for example `https://ghe.example.com/api/v3`) in
+your shell and add it to `hook_env`: `hook_env = ["GITHUB_TOKEN", "MILL_GITHUB_API"]`. The
+default is `https://api.github.com`.
+
+**Bitbucket.** The example `hooks/bitbucket/pr.sh` opens or updates a draft pull request for
+each review branch on Bitbucket Cloud. It needs `curl` and `jq`.
+
+1. Create a repository access token (or a workspace access token) with **Repositories: Read**
+   and **Pull requests: Read and write**. The script sends it as a Bearer token. Alternatively,
+   use basic auth with an Atlassian account email as `BITBUCKET_USER` and an API token as
+   `BITBUCKET_TOKEN`; the script uses basic auth whenever `BITBUCKET_USER` is set. For the
+   `status` event (see [CI status](#ci-status)) also grant **Pipelines: Read**.
+2. Copy `hooks/bitbucket/pr.sh` from the mill repository into your repository at
+   `hooks/bitbucket/pr.sh`, and make it executable.
+3. In `.mill/config.toml`, for a Bearer token:
+
+   ```toml
+   on_publish = "hooks/bitbucket/pr.sh"
+   on_update  = "hooks/bitbucket/pr.sh"
+   status     = "hooks/bitbucket/pr.sh"   # optional: reports CI, see CI status
+   hook_env   = ["BITBUCKET_TOKEN"]
+   ```
+
+   For basic auth, use `hook_env = ["BITBUCKET_USER", "BITBUCKET_TOKEN"]`.
+4. Export the variables in the shell that runs mill.
+
+New pull requests are opened as drafts. To open them ready for review instead, set
+`MILL_BITBUCKET_DRAFT=0` for the hook command, for example
+`on_publish = "MILL_BITBUCKET_DRAFT=0 hooks/bitbucket/pr.sh"` (and the same for `on_update`).
+
+`mill doctor` runs the script in check mode, which includes a write-access check: the script
+asks Bitbucket to create an empty pull request, which Bitbucket rejects with 400 (missing fields) only when
+the token may create pull requests, so nothing is created. 401 or 403 fails the check and names
+the permission to add.
+
+`mill doctor` also probes the token's status permission, without creating a build status, and shows
+`warn` when the probe is refused.
+
+When Bitbucket refuses the `mill/merge-order` build status, the hook prints a warning that names
+**Repositories: Write**. When it refuses a PR task (the `Merge #1 (g1/a) first` items), the warning
+names **Pull requests: Write** instead. In both cases the PR is still recorded and the hook exits 0.
+
+To point at another API base, set `MILL_BITBUCKET_API` in your shell and add it to `hook_env`
+as for GitHub. The default is `https://api.bitbucket.org/2.0`.
+
+**Delete the branch when a PR merges.** Turn on the forge's setting that deletes a pull request's
+source branch on merge, so that open child PRs are retargeted:
+
+- GitHub: in the repository settings, under Pull Requests, enable **Automatically delete head
+  branches**.
+- Bitbucket: enable **Delete source branch after merging** for the repository.
+
+**Merge a stack bottom-up, after all its PRs exist.** A PR cannot be opened against a parent
+branch that is already gone. If you merge and delete a parent's branch before its child's PR
+exists, the hook cannot open that child's PR. So first let every PR of the stack exist (run
+`mill review approve --goal` or `mill keep --watch`), then merge from the bottom of the stack up.
+
+**Refresh a child PR after its parent merges.** When you merge a parent PR, GitHub retargets its
+open child PR to the base branch. A merge clicked while that switch is still running fails with
+`Validation failed`. Refresh the child PR page, check that its base is now the base branch, and
+then merge it.
+
+**Bitbucket does not retarget a stacked PR.** When a parent PR is merged, Bitbucket leaves its
+child PR aimed at the parent's review branch (GitHub retargets it). Merge one PR at a time, bottom
+of the stack first, and run `mill sync` in between: it lands the merged task, restacks and
+re-publishes the child onto the base branch (and, with `publish = "auto"`, publishes children that
+waited), and the hook retargets the child's PR. Merge the next PR only after that.
+
+**Merge a child only after its PR targets the base branch.** A child PR is opened against its
+parent's review branch. Merge it only once its PR targets the base branch. Mill retargets the
+child on the next `mill sync` or `mill keep`, so wait for that retarget before you merge the child.
+
+<a id="the-forge-parent-check-on-publish"></a>
+**The forge parent check on publish.** With a status hook that answers
+[`pr-state`](#forge-queries-pr-state-and-pr-list), a publish by `mill run` (auto-publish) or by a
+`mill keep` pass (including the watch after `mill run`) of a task stacked on `review/<parent>`
+first asks the forge for the state of the parent's PR:
+
+- Merged: mill lands the parent the way `mill sync` does (it fetches the remote and lands the
+  parent under its claim) and publishes the child into the base branch instead, reporting
+  `retargeted to <base>: review/<parent> was merged`. A parent another live process claims is not
+  landed, and the child is not published into it. When the forge says merged but the fetched base
+  branch does not contain the parent, the publish fails and names `mill sync`.
+- Open: the child is published into `review/<parent>` as before.
+- When the publish into `review/<parent>` ran a hook that failed, and the forge reports the parent
+  merged or closed, or its branch is gone from the remote, mill lands the parent and publishes the
+  child again into the base branch in the same call, so the child's latest hook run is the one
+  on the base branch.
+
+A `pr-state` query that fails stops the publish: nothing is pushed; publish again once the hook
+answers. Without a status hook the publish works as before.
+
+**A child merged into a landed parent's review branch is blocked.** If you merged a child into
+`review/<parent>` after the parent had already landed, its changes are not in the base branch.
+Mill does not re-publish such a child. It blocks the child with the reason:
+
+```
+the review of <task> was merged into review/<parent>, which had already landed, so its changes are not in <base>; open a pull request from review/<parent> into <base>, merge it, then run `mill sync`
+```
+
+Re-publishing a child whose review branch was deleted also fails. Mill reports that the remote
+branch was deleted (probably because its review was merged) and does not re-publish the child.
+
+**Recover a blocked child.** Open a pull request from `review/<parent>` into the base branch, and
+merge it. Then run `mill sync`. Mill marks the child landed, and its dependents proceed.
+
+## Optional admin guards
+
+The merge-first items and the `mill/merge-order` status only inform. The forge still lets anyone
+merge a stacked PR before its parent unless a rule stops it. mill works without these rules. They
+are for teams whose admins can set them, and they need no change in mill:
+
+- **GitHub: required status check.** In a branch protection rule (or ruleset) for `review/**`, the
+  branches stacked PRs target, require the status check `mill/merge-order`. A PR whose parent is
+  still open stays pending, so it cannot be merged. Do not require the check on `main`: mill posts
+  it only on PRs that have merge-first items, so an unstacked PR into `main` would wait for a status
+  that never comes.
+- **Bitbucket Premium: required builds.** In the branch restrictions for `review/**`, require the
+  build `mill/merge-order` to pass. Same caveat: it covers only the stacked PRs.
+- **Bitbucket, any plan: branch permission.** Add a branch permission on `review/**` that allows no
+  one to merge via pull request. No PR can then merge into a parent's review branch, so a stacked PR
+  merges only after the parent has landed and it targets `main`. This blocks wrong-order merges on
+  every plan.
+
+The status turns to success only after mill's update hook runs for the PR, which happens on
+`mill sync` or `mill keep` once the parent has landed. So after a parent merges, run `mill sync`
+before merging its child.
+
+## CI status
+
+A status hook reads the review status (CI checks) of each published task from your forge. It is
+optional: with no `status` set, mill queries nothing and the CI column shows `-`.
+
+```toml
+status          = "hooks/github/pr.sh"   # shell command, run with "sh -c" from the repository root; empty = no status hook
+status_interval = "2m"                   # how often the status hook runs for a published task; default 2m, must be above 0
+ci_fix          = false                  # act on failing checks the status hook reports; default false
+```
+
+**The status hook.** It gets the `mill/hook@1` document on stdin with the event `status`
+(`MILL_HOOK_EVENT=status`), and must print one `mill/status@1` JSON object on stdout:
+
+```json
+{"schema": "mill/status@1", "state": "failure", "url": "https://example.test/pr/1",
+ "checks": [{"name": "test", "state": "failure", "url": "https://example.test/ci/9", "summary": "3 tests failed"}]}
+```
+
+- `schema` must be `mill/status@1`.
+- `state` is the state of the review: `success`, `failure`, `pending` or `none`. Each check has the
+  same states.
+- `url` is optional: a link to the review.
+- `checks` lists the review's checks (such as CI jobs). Each has a `name` (required), a `state`
+  (required), and optional `url`, `summary` and `log`. A `summary` longer than 2 KB (2048 bytes) is cut
+  at a character boundary.
+- `log` is optional: the failing log lines of the check, at most 4096 bytes. Only the last 4096
+  bytes are kept, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill it, so a CI
+  fixer is given the lines that failed, not only the job URL.
+
+mill reads the last JSON object that starts a line on stdout. Invalid output is a failed run: a
+hook that exits non-zero, times out, prints no such object, or has a wrong `schema`, a state
+other than the four above, or a check without a name, is reported on stderr like any failed hook,
+and no CI status is recorded for that run. The last recorded status stays in place.
+
+**When mill queries it.** Mill queries the status hook for published tasks in two places, and
+both run after the pass has published, so a task that was just published or re-published is
+queried at its new head:
+
+- at the end of `mill sync`;
+- at the end of each `mill keep` pass (including `mill keep --watch`).
+
+A task is queried when nothing is recorded for its published head, the latest record is for an
+older head, its state is not final (`pending` or `none`), or the last query is at least
+`status_interval` old. `success` and `failure` are final; a final state is not queried again until
+the interval has passed. Due tasks are queried one at a time, in publish order (the order in
+which they were first published), so the CI lines and `CI:` entries from one query round follow
+that order. `mill hook run <task> --event status` runs the hook once, on demand.
+
+<a id="forge-queries-pr-state-and-pr-list"></a>
+**Forge queries: `pr-state` and `pr-list`.** The status hook also answers two questions about pull
+requests, with the event in `MILL_HOOK_EVENT` and a `mill/forge-query@1` document on stdin:
+`schema`, `event`, `remote`, `remote_url`, `base_branch`, and `branch` (pr-state) or
+`branch_pattern` (pr-list). As for `status`, mill reads the last JSON object that starts a line on
+stdout; a non-zero exit or a wrong document is a failed query.
+
+- `pr-state` asks for the newest PR, in any state, from `branch`. The hook prints one
+  `mill/pr-state@1` object, `state` being `open`, `merged`, `closed` or `none` (no PR, number 0):
+
+  ```json
+  {"schema": "mill/pr-state@1", "number": 514, "state": "merged", "target": "main", "url": "https://github.com/acme/app/pull/514"}
+  ```
+
+  Mill asks it before publishing a stacked task (see
+  [the forge parent check](#the-forge-parent-check-on-publish)).
+- `pr-list` asks for the open PRs whose source branch matches `branch_pattern`, a glob such as
+  `progress/*`. The hook prints one `mill/pr-list@1` object:
+
+  ```json
+  {"schema": "mill/pr-list@1", "prs": [{"number": 520, "branch": "progress/g66", "target": "main", "url": "https://github.com/acme/app/pull/520", "title": "Progress notes"}]}
+  ```
+
+  Mill asks it for each `needs_branches` pattern to list the notes PRs in
+  [Needs you](GUIDE.md#needs-you-mill-needs).
+
+The example hooks `hooks/github/pr.sh` and `hooks/bitbucket/pr.sh` answer both. On GitHub a PR is
+`merged` when `merged_at` is set, `closed` when it was closed unmerged, else `open`; on Bitbucket
+`MERGED` is `merged`, `DECLINED` and `SUPERSEDED` are `closed`, and `OPEN` is `open`. Their
+`pr-list` prints only open PRs whose source branch matches the pattern (`progress/*` matches
+`progress/g66`, not `review/g1/a`). An API error makes either exit non-zero with a
+`github hook: ...` or `bitbucket hook: ...` message on stderr.
+
+**The CI line.** When a query changes a task's CI state or published head, `mill sync` and
+`mill keep` print one line for the change as it happens:
+
+```text
+<task>: CI <state> at <sha8>[: <failing check names>][ <url>]
+g1/a: CI failure at 1a2b3c4d: test https://example.test/pr/1
+```
+
+`<sha8>` is the first 8 characters of the head. Failing check names are separated by commas, and
+they and the URL are left out when there are none. With `--json`, `mill keep` prints these lines
+on stderr and `mill sync` does not print them.
+
+Without `--json`, the command's closing summary also has a `CI:` block with one line per change,
+the task, its state and the head:
+
+```text
+CI:
+  g1/a  failure at 1a2b3c4d
+```
+
+**Where it shows.** `mill review` has a CI column: the state of the latest record when it is for
+the published head, `-` when nothing is recorded, and `stale (<sha8>)` when it is for an older
+head (the branch was published again and the forge has not reported on the new head yet).
+`mill review show g1/a` and `mill task show g1/a` print a `CI:` block with the state, the head,
+the URL, and the failing checks with their URLs. It is omitted when nothing is recorded. The
+`--json` output carries the same fields under `ci`.
+
+**Fixing CI failures (`ci_fix`).** With `ci_fix = true`, each `mill keep` pass looks for published
+tasks whose latest status is `failure` at their current published head that no earlier pass has
+acted on. For each one, mill runs the fixer: the failing checks become findings with the source
+`ci`, and the fixer makes a new implement attempt on the task's branch. When the fixer's result
+is verified (the gate and the verifier pass), mill publishes it again, which runs `on_update`,
+and the next query checks the new head. Each failure is fixed once.
+
+Before it runs the fixer, mill checks whether the failure can be the task's own. The fixer is told
+the commit CI tested (the published SHA), so a failure it cannot reproduce at its head is not taken
+as nothing to fix. Two cases do not run the fixer:
+
+- **Stale base.** When the failing run's base is behind the task's restack target (the remote base
+  tip when its dependencies have landed or it has none, otherwise its parent's head), the failure may
+  come from the old base. mill restacks the task and re-publishes it, logs `<task>: CI failed at
+  <sha> on a stale base; restacking onto <tip> and waiting for the new CI result`, and records a
+  `ci-stale-base` event. The task stays published and waits for CI on the new head.
+- **Tree differs.** When the tree of the commit CI tested differs from the tree a publish would build
+  now from the gated head (the published commit was built on a parent that lacked something, or the
+  parent moved), mill re-publishes the task instead of running the fixer, and records `ci-republished`.
+  A publish refusal is reported by that re-publish; the fixer does not run.
+
+**Nothing to change.** When the fixer commits nothing, the task is not blocked: it stays published,
+mill logs `<task>: CI fixer found nothing to change; left published` and records `ci-fix-nothing`.
+`mill needs` shows the note `CI fixer found nothing to change` on that task.
+
+The fixer is an ordinary implement attempt, so `max_attempts` (default 3) caps it. When the fixer
+does not get the task verified, or the failure cannot be recorded for it, the task is blocked, and
+its reason says what happened, for example `keeper: CI failed at 1a2b3c4d: test; the fixer did not
+get it verified: <reason>`. Fix the cause, then unblock the task as for any blocked task. `ci_fix`
+does nothing without a status hook.
+
+**Restack gate (`restack_gate`).** `restack_gate` in `.mill/config.toml` says what gates a published
+task that `mill keep` restacked onto a moved base. Only the keeper's own restack step defers to
+CI. Restacks done by sync still gate locally, whatever the value: those of `mill sync` and of the
+sync that starts each `mill keep` pass (for example children of a landed parent).
+
+```toml
+restack_gate = "local"   # "local" (default) or "ci"
+```
+
+- `"local"`: mill rebases the child, runs the gate on the new head and then re-publishes it.
+- `"ci"` with a status hook (`status` set): the keeper re-publishes the restacked child without a
+  local gate run, and records a `gate-deferred-to-ci` event for it. The review's CI checks the new
+  head: the CI status is the check, and a failure there starts the fixer with `ci_fix` (see above).
+  A gate that already passed on the same tree is still reused, so no gate runs. Restacks that
+  needed the resolver agent still gate locally, whatever the value.
+- `"ci"` without a status hook: mill falls back to `"local"` and gates restacked tasks itself.
+  `mill doctor` warns about this: `restack_gate = "ci" but no status hook is configured`. Set
+  `status` (see CI status above), or set `restack_gate = "local"` to silence the warning.
+
+Any other value is a configuration error and is refused when the config is read.
+
+## Versioned JSON documents
+
+Every `--json` output and every hook document is one JSON object whose top-level `"schema"` field
+names its version as `mill/<cmd>@1`. Scripts can check that field before they read anything else.
+
+| schema | produced by |
+|---|---|
+| `mill/task@1` | `mill task show --json` |
+| `mill/task-list@1` | `mill task list --json` |
+| `mill/plan@1` | `mill plan show <goal> --json` |
+| `mill/goal-list@1` | `mill goal list --json` |
+| `mill/goal@1` | `mill goal show <goal> --json` |
+| `mill/sync@1` | `mill sync --json` |
+| `mill/review-list@1` | `mill review --json` |
+| `mill/review@1` | `mill review show <task> --json` |
+| `mill/review-waves@1` | `mill review waves --json` |
+| `mill/needs@1` | `mill needs --json` |
+| `mill/event@1` | each line of [`mill events`](#event-stream-mill-events) |
+| `mill/doctor@1` | `mill doctor --json` |
+| `mill/stats-models@1` | `mill stats models --json` |
+| `mill/stats-goals@1` | `mill stats goals --json` |
+| `mill/stats-ops@1` | `mill stats ops --json` and `mill stats ops --goal <id> --json` |
+| `mill/keep@1` | `mill keep --json` |
+| `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
+| `mill/status@1` | stdout of the [status hook](#ci-status) |
+
+Within `@1`, fields are never removed, renamed or retyped. Any change to the field set of a document
+needs a new `@2` schema. The field sets are pinned by the golden files
+`internal/cli/testdata/json-documents.golden` and `internal/hook/testdata/json-documents.golden`,
+which are regenerated only for an intentional change, with
+`go test -run TestJSONDocumentFields -update`.
+
+## Event stream: `mill events`
+
+```
+mill events [--follow] [--since <seq>] [--goal g1] [--task g1/a] [--all] [--json]
+```
+
+`mill events` prints the event log of the current repository, one JSON object per line, oldest
+first. Each line is a `mill/event@1` document:
+
+| field | meaning |
+|---|---|
+| `schema` | always `mill/event@1` |
+| `seq` | the event's sequence number: it grows with every event in the store and is the ordering and resume key |
+| `at` | when the event was written, an RFC 3339 timestamp |
+| `kind` | what happened, such as `task-status` or `goal-created` |
+| `goal_id` | the goal the event belongs to, or `""` |
+| `task_id` | the task the event belongs to, or `""` |
+| `data` | the event's data object, as stored; `{}` for a kind written without data |
+
+`seq` is the ordering key and the resume key. A tool that reads the stream keeps the `seq` of the
+last line it handled and asks for what came after it with `--since <last seq>`, which prints the
+events with a larger `seq`. Nothing is lost between two reads, and a repeated read repeats no
+event.
+
+The status kinds carry the new status in `data.status`: `goal-created`, `goal-status`,
+`goal-deleted`, `task-created`, `task-added`, `task-status`, `task-dropped` and `task-recovered`.
+Replaying these lines in `seq` order rebuilds every goal's and every task's status. The kinds, their
+`scope` (goal, task or none), their status flag and their data fields are declared in
+`internal/store/eventkinds.go` and pinned by `internal/store/testdata/event-kinds.golden`, which is
+regenerated only for an intentional change.
+
+Flags:
+
+- `--since <seq>` prints only the events with `seq` greater than the value (default 0, all events).
+  A negative value is a usage error.
+- `--goal <g>` prints the goal's events and those of its tasks. `--task <id>` prints one task's
+  events.
+- `--follow` keeps printing events as they are appended, until interrupted. It polls the store about
+  once a second.
+- `--all` prints the events of every repository in the shared store. Without it, only the events of
+  the current repository are printed: those of its goals and their tasks. Events with no goal or
+  task (for example `init` or the combined check) appear only with `--all`.
+- `--json` is accepted for symmetry with the other commands; the output is always JSON lines.
+
+The command is read-only. It takes no run lock and claims no task, so it is safe while `mill run`
+and `mill keep` run.
+
+To follow the events from a point, pass the last `seq` you handled:
+
+```sh
+mill events --since 0                  # every event of this repository so far
+mill events --since 412                # only the events after seq 412, then exit
+mill events --follow --since 412       # the same, then keep printing new events as they come
+```
+
+A tool that stops and restarts resumes the same way: it reads its last handled `seq` from its own
+state and runs `mill events --since <seq>` again.

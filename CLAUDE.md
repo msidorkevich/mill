@@ -29,4 +29,6 @@ mill is a Go CLI (Go 1.27, module `github.com/msidorkevich/mill`). Requirements:
   tests (`cli.Run` in a temporary repo) or `go run ./cmd/mill <args>` from a temporary
   directory. Never point mill at the repository's own `.mill/`.
 - `make check` must pass (gofmt, go vet, go test).
-- Document user-visible changes in README.md (CLI usage) when a task adds a command.
+- Document user-visible changes: CLI usage in docs/GUIDE.md, contracts (hooks, reports, JSON
+  documents, events) in docs/REFERENCE.md, config keys in docs/CONFIG.md. README.md holds only
+  the quick start; change it only when the quick start changes.
