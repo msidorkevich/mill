@@ -491,7 +491,7 @@ both statuses, and the task is left unchanged.
 |------|------------|
 | `pending` | `running`, `blocked`, `dropped` |
 | `running` | `pending`, `verified`, `failed`, `blocked` |
-| `verified` | `running`, `published`, `landed`, `blocked`, `pending`, `failed` |
+| `verified` | `running`, `published`, `landed`, `blocked`, `pending` |
 | `published` | `running`, `verified`, `landed`, `blocked`, `pending` |
 | `blocked` | `pending`, `running`, `verified`, `published`, `failed`, `dropped`, `landed` |
 | `failed` | `pending`, `running`, `blocked` |
@@ -799,20 +799,24 @@ re-run. A change to `check_cmd` or to the task's checks changes the fingerprint,
 runs again.
 
 **Merge check.** `merge_check_cmd` in `.mill/config.toml` (default empty: off) is a gate command
-that checks a verified task against the tasks it can clash with:
+that checks a task that passed the gate and the verifier against the tasks it can clash with:
 
 ```toml
 merge_check_cmd = "go vet ./..."
 ```
 
 `merge_check_task_checks` (default `false`) also runs task checks in the merge check. When it is
-`true`, the merge check runs the task checks of the newly verified task and of each merged sibling
+`true`, the merge check runs the task checks of the task being checked and of each merged sibling
 after `merge_check_cmd`, deduplicated by their text, with the same gate and rerun rules as the
 task's own gate. A failing check reopens the task with the failing command and its output as
 findings, as a failing `merge_check_cmd` does. With `merge_check_task_checks` on, the merge check
 also runs when `merge_check_cmd` is empty.
 
-The check runs right after a task is verified. Its siblings are the other tasks of the same goal
+The check runs after the gate and the verifier pass, while the task is still `running` in the phase
+`merge-check`; the task becomes `verified` only after the check passes, so dependents and
+`mill review approve` never see it earlier. Ctrl-C during the check blocks the task `interrupted`
+in that phase, and `mill run g1 --retry-blocked` (or the next `mill run`) repeats only the check.
+Its siblings are the other tasks of the same goal
 that are verified or published, not landed yet, and whose changed files share a directory with the
 task's changes. A task without such siblings is not checked. A sibling whose branch is already
 contained in the task's head (for example one of its dependencies, whose commits the task builds
@@ -1399,7 +1403,10 @@ out, the API is overloaded or it hit an internal server error) is a transient ag
 shown as an error in the log and recorded as an implementer or verifier attempt with status
 `transient`. The pipeline retries it within `max_attempts`: the next attempt keeps the findings it
 started with, and no finding is written for the transient error, so the task is not failed for it.
-A transient verifier error reruns only the verifier, because the change and its gate stand. When
+A verifier run that gives no verdict (an agent error, a transient error or an unusable answer)
+reruns only the verifier, because the change and its gate stand: up to 2 more times, and then the
+task is blocked in verify with a reason naming the error. The implementer is never started
+for it. When
 the last allowed attempt ends transient, the task is blocked with a reason such as
 `` transient agent errors (API timeouts or overload) exhausted the 3 attempt(s); run again later with `mill run --retry-blocked` ``.
 The planner retries a transient error once; if the second run fails the same way, `mill plan` fails
