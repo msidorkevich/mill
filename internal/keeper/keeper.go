@@ -62,7 +62,8 @@ type Options struct {
 	Now   func() time.Time
 	Force bool // run the combined check even when nothing changed since the last one
 	// Claimer claims each task before the pass changes it; the zero value means
-	// store.NewClaimer("keep").
+	// store.NewClaimer("keep"). The role is only the label its claim activities start with;
+	// liveness follows this process's mill subcommand (e.g. "run" inside `mill run`).
 	Claimer store.Claimer
 	// MaxParallelGates bounds the gates re-run after restacks at the same time (and across
 	// every mill process); zero means Cfg.MaxParallelGates.

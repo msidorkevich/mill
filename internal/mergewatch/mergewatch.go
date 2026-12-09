@@ -33,7 +33,8 @@ type Options struct {
 	// Goal limits the check to the tasks of one goal; "" checks every goal.
 	Goal string
 	// Claimer claims each task before it is landed; the zero value means
-	// store.NewClaimer("mergewatch").
+	// store.NewClaimer("mergewatch"). The role is only the label its claim activities start with;
+	// liveness follows this process's mill subcommand (e.g. "run" inside `mill run`).
 	Claimer store.Claimer
 	// Out gets the lines Loop prints; nil discards.
 	Out io.Writer

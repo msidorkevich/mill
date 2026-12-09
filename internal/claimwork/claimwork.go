@@ -131,13 +131,17 @@ func (w *Worker) WithClaim(ctx context.Context, id, status string, fn func() err
 }
 
 // Activity records step as what is being done with the claimed task id, as
-// "<command>: <step>" (the claimer's command). Without a Claimer (work run under its caller's
-// claim) it records nothing.
+// "<role>: <step>" (the claimer's role, or its command when it has no role). Without a
+// Claimer (work run under its caller's claim) it records nothing.
 func (w *Worker) Activity(ctx context.Context, id, step string) error {
 	if w.Claimer.Owner == "" {
 		return nil
 	}
-	if err := w.Store.SetClaimActivity(ctx, w.Claimer, id, w.Claimer.Command+": "+step); err != nil {
+	label := w.Claimer.Role
+	if label == "" {
+		label = w.Claimer.Command
+	}
+	if err := w.Store.SetClaimActivity(ctx, w.Claimer, id, label+": "+step); err != nil {
 		// A task that landed meanwhile had its claim released when it landed.
 		if gerr := w.Gone(ctx, id); gerr != nil {
 			return gerr

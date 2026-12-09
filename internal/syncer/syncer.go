@@ -69,7 +69,8 @@ type Options struct {
 	// landed tasks; "" means the current user's.
 	Home string
 	// Claimer claims each task before the sync changes it; the zero value means
-	// store.NewClaimer("sync").
+	// store.NewClaimer("sync"). The role is only the label its claim activities start with;
+	// liveness follows this process's mill subcommand (e.g. "run" inside `mill run`).
 	Claimer store.Claimer
 	// MaxParallelGates bounds the gates re-run after restacks at the same time (and across
 	// every mill process); zero means Cfg.MaxParallelGates.
