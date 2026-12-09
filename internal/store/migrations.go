@@ -285,6 +285,13 @@ CREATE TABLE retry_requests (
 );
 CREATE INDEX retry_requests_repo ON retry_requests(repo_root);
 `},
+	// 24 (opsRecordedVersion): whether a goal's operator actions are recorded as
+	// operator-action events. Goals that existed before this migration were not recorded (0);
+	// goals created after it are (default 1).
+	{Additive: true, SQL: `
+ALTER TABLE goals ADD COLUMN ops_recorded INTEGER NOT NULL DEFAULT 1;
+UPDATE goals SET ops_recorded = 0;
+`},
 }
 
 // LatestVersion is the schema version this build writes.

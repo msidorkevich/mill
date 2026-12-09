@@ -675,3 +675,17 @@ func (s *Store) UpdateGoalTaskSpec(ctx context.Context, taskID string, spec task
 	}
 	return tx.Commit()
 }
+
+// GoalOpsRecorded reports whether the operator actions on a goal are recorded as
+// operator-action events: false for goals created before the ops_recorded migration.
+func (s *Store) GoalOpsRecorded(ctx context.Context, goalID string) (bool, error) {
+	var recorded int
+	err := s.db.QueryRowContext(ctx, `SELECT ops_recorded FROM goals WHERE id = ?`, goalID).Scan(&recorded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("goal %s: %w", goalID, ErrNotFound)
+	}
+	if err != nil {
+		return false, fmt.Errorf("read ops_recorded of goal %s: %w", goalID, err)
+	}
+	return recorded != 0, nil
+}
