@@ -18,10 +18,16 @@ var jdGolden = filepath.Join("testdata", "json-documents.golden")
 
 func TestJSONDocumentFields(t *testing.T) {
 	var lines []string
-	for _, d := range jsonDocuments() {
+	for _, d := range pinnedJSONDocuments() {
 		lines = append(lines, jsondoc.Fields(d.Schema, d.Doc)...)
 	}
 	jsondoc.CompareGolden(t, jdGolden, lines, *update)
+}
+
+// pinnedJSONDocuments is every --json document the golden pins: jsonDocuments and the
+// mill review comments list.
+func pinnedJSONDocuments() []jsonDocument {
+	return append(jsonDocuments(), jsonDocument{schemaPRCommentsList, prCommentsListDoc{}})
 }
 
 // jdSchema decodes the top-level "schema" field of a --json document.
@@ -63,10 +69,11 @@ func TestEveryJSONCommandPrintsItsSchema(t *testing.T) {
 		{[]string{"review", "waves", "--json"}, schemaReviewWaves},
 		{[]string{"needs", "--json"}, schemaNeeds},
 		{[]string{"events", "--json"}, schemaEvent},
+		{[]string{"review", "comments", "g2/a", "--json"}, schemaPRCommentsList},
 		{[]string{"keep", "--json"}, schemaKeep}, // last: it may change the tasks' state
 	}
-	if len(cases) != len(jsonDocuments()) {
-		t.Fatalf("%d commands checked, %d documents declared: add the new document's command here", len(cases), len(jsonDocuments()))
+	if len(cases) != len(pinnedJSONDocuments()) {
+		t.Fatalf("%d commands checked, %d documents declared: add the new document's command here", len(cases), len(pinnedJSONDocuments()))
 	}
 	for _, c := range cases {
 		var d *doctor.Options
