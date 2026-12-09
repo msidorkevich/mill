@@ -64,7 +64,7 @@ func TestLinksInCodeFenceIgnored(t *testing.T) {
 }
 
 func TestRepositoryDocLinks(t *testing.T) {
-	files := []string{"../../README.md"}
+	files := []string{"../../README.md", "../../AUDIT.md", "../../CLAUDE.md"}
 	more, err := filepath.Glob("../../docs/*.md")
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +77,52 @@ func TestRepositoryDocLinks(t *testing.T) {
 		}
 		for _, p := range probs {
 			t.Errorf("%s:%d: link %q: %s", p.File, p.Line, p.Target, p.Reason)
+		}
+	}
+}
+
+func TestReadmeIsAShortQuickStartThatLinksTheGuides(t *testing.T) {
+	data, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(data)
+	if n := strings.Count(body, "\n"); n > 160 {
+		t.Errorf("README.md has %d lines; keep it at most 160 and move details to docs/GUIDE.md or docs/REFERENCE.md", n)
+	}
+	for _, want := range []string{
+		"A deterministic harness that turns a goal into a graph of tasks",
+		"## Requirements", "## Install and build", "## Quick start",
+		"mill init", "mill doctor", "mill plan approve", "mill run", "mill review approve", "mill sync",
+		"(docs/GUIDE.md)", "(docs/REFERENCE.md)", "(docs/CONFIG.md)",
+		"(docs/REQUIREMENTS.md)", "(docs/MILESTONES.md)", "(docs/PROGRESS.md)",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("README.md lacks %q", want)
+		}
+	}
+}
+
+func TestGuideAndReferenceKeepTheMovedSections(t *testing.T) {
+	for file, headings := range map[string][]string{
+		"../../docs/GUIDE.md": {
+			"## Build and test", "## Plans and goals", "## Models", "## Runners",
+			"## Goal workflow: from plan to verified branches", "## Reviewing, publishing and syncing",
+			"## Keeping branches mergeable: `mill keep`", "## TUI", "## Needs you: `mill needs`", "## Hosts",
+		},
+		"../../docs/REFERENCE.md": {
+			"## Test reports", "## Toolchain profiles", "## Publish hooks", "## CI status",
+			"## Versioned JSON documents", "## Event stream: `mill events`",
+		},
+	} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range headings {
+			if !strings.Contains(string(data), "\n"+h+"\n") {
+				t.Errorf("%s lacks the heading %q", file, h)
+			}
 		}
 	}
 }
