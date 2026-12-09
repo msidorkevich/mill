@@ -461,7 +461,8 @@ mill sync                       # after merges on the forge: mark landed, restac
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
-mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks and CI fixes (--json)
+mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks, CI fixes and operator interventions (--json)
+mill stats ops [--goal g1] [--json]   # operator interventions per goal by kind, or the interventions of one goal (--json: mill/stats-ops@1)
 mill backup                     # copy the shared store to backups/mill-manual-<ts>.db next to it and print its path (keeps the newest 5)
 mill import                     # back up the shared store, merge this repository's legacy .mill/mill.db into it, print each goal's ID (g3 -> g64), rename the legacy file to .mill/mill.db.imported (see below)
 ```
@@ -1091,6 +1092,9 @@ and end with a `total` row. The table columns are:
 - `COMBINED`: `combined-checked` events naming a branch of one of the goal's tasks. Each event
   counts once per goal.
 - `CI FIXES`: `ci-fix-started` events for the goal's tasks.
+- `OPS`: the goal's operator interventions, counted by [`mill stats ops`](#operator-interventions-mill-stats-ops).
+  A `*` after the count marks a goal created before interventions were recorded, so the count
+  may be short.
 
 Tokens are input, output, cache-write and cache-read tokens together. Costs are the recorded
 `cost_usd` of the attempts.
@@ -1110,7 +1114,8 @@ verifier columns count only origin `run`.
 - `goals`: one object per goal, with `goal`, `implementer_tokens`, `implementer_usd`,
   `verifier_tokens`, `verifier_usd`, `keeper_tokens`, `keeper_usd`, `total_tokens`,
   `total_usd`, `keeper_share` (a fraction from 0 to 1, not a percentage), `restacks`,
-  `combined_checks` and `ci_fixes`.
+  `combined_checks`, `ci_fixes`, `ops` (the number of operator interventions on the goal) and
+  `ops_counts` (one count per intervention kind, `null` for a kind not recorded for the goal).
 - `total`: the same fields, summed over all goals, with `goal` set to `"total"`.
 
 Attempts recorded before the origin column existed (schema migration 19) are backfilled best
@@ -1119,6 +1124,54 @@ task that starts at or after one of its `ci-fix-started` events is marked `keep-
 its verifier. Older keeper fixer runs may therefore be counted as implementer cost, and older
 keeper resolver runs are counted as `resolve`. Both are keeper cost, but the split between
 implementer and keeper may be off for those older attempts.
+
+### Operator interventions: `mill stats ops`
+
+`mill stats ops [--goal <id>] [--json]` counts the operator interventions on each goal. An
+intervention is an operator command that acts on a goal or one of its tasks. mill records each
+one when it runs, with its origin. A failure to record it is printed on stderr, and the command
+still runs.
+
+The kinds, with their column headers in the table:
+
+- `SYNC`: `mill sync`, for each goal it acts on (a goal with a published task, or a task that
+  ended verified or blocked without landing).
+- `RETRY`: `mill run --retry-blocked`, for each goal whose blocked or failed tasks it puts back to
+  pending. A retry request made while another run holds the lock counts too.
+- `EDIT`: `mill task edit` of a task in a goal.
+- `PLAN`: `mill plan edit` of a goal's plan.
+- `ADD`: `mill goal add-task`.
+- `DROP`: `mill task drop`.
+- `REBASE`: `mill task rebase`.
+- `HOOK`: `mill hook run`, a re-run of a published task's hook.
+- `BACK`: `mill review changes`, which sends a task back.
+- `REJECT`: `mill review reject`.
+- `RUN`: a `mill run` that starts work on a goal.
+- `WATCH`: a `mill keep --watch` that starts on a goal.
+- `KILLED`: a run or watch on a goal that a signal (SIGINT or SIGTERM) ends.
+
+Origins name where the command came from: `cli` (the default, for a command typed in a terminal)
+or `dashboard` (the dashboard ran it). Work that mill does on its own is not counted, and so is
+never recorded as an intervention. That covers the auto watch that mill starts for a goal, and
+the syncs that the keeper and the watch run themselves. A `mill sync` you type is counted.
+
+The text table has one row per goal and a `total` row. A `-` in a kind's column means that kind
+is not recorded for that goal, because the goal was created before interventions were recorded,
+so its count of that kind is unknown. For such a goal, retries, edits, plan edits, added tasks
+and drops are rebuilt from the events that older versions wrote (best effort, with origin
+`not recorded`). A goal with any unknown count is also marked `*` in the `OPS` column of
+`mill stats goals`. The table ends with the note `-: not recorded for goals from before
+interventions were recorded` when any goal has one.
+
+`--goal <id>` lists that goal's interventions, oldest first, one per line: the time, the kind,
+the origin, the task (or the goal, when no task), and the detail when there is one. For a goal
+created before interventions were recorded, the list ends with the same note.
+
+`--json` prints one document with schema `mill/stats-ops@1`. Without `--goal`, it has `goals`
+(one object per goal, with `goal`, `recorded`, `counts` and `total`) and `total`, the same
+fields summed over all goals. `counts` has one entry per kind, and `null` for a kind not
+recorded. With `--goal`, it has `goal`, `recorded` and `interventions`. Each intervention has
+`at`, `action`, `origin`, `task` and `detail`, with `""` for an empty task or detail.
 
 ### Runners
 
@@ -2380,6 +2433,7 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/doctor@1` | `mill doctor --json` |
 | `mill/stats-models@1` | `mill stats models --json` |
 | `mill/stats-goals@1` | `mill stats goals --json` |
+| `mill/stats-ops@1` | `mill stats ops --json` and `mill stats ops --goal <id> --json` |
 | `mill/keep@1` | `mill keep --json` |
 | `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
 | `mill/status@1` | stdout of the [status hook](#ci-status) |
