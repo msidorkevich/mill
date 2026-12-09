@@ -272,8 +272,16 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	if err != nil {
 		return out, err
 	}
+	// A task blocked because its gate environment could not run a command starts with a
+	// gate-only attempt at its current head too: the change may have been fine all along.
+	envRetry := false
+	if !stacked {
+		if envRetry, err = p.envBlockPending(ctx, t.ID); err != nil {
+			return out, err
+		}
+	}
 	extra := 0
-	if stacked {
+	if stacked || envRetry {
 		extra = 1
 	}
 
@@ -283,7 +291,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	var transient bool
 	var reverify *verifyStep
 	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra; n++ {
-		gateOnly := stacked && n == prev+1
+		gateOnly := (stacked || envRetry) && n == prev+1
 		if !gateOnly {
 			out.Attempts++
 		}
@@ -330,7 +338,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 
 		var implModel string
 		if gateOnly {
-			p.logf("%s a%d stack     checking the head %s without the implementer after stacking", t.ID, n, short(br.HeadSHA))
+			if envRetry {
+				p.logf("%s a%d gate      checking the head %s without the implementer after the gate environment was fixed", t.ID, n, short(br.HeadSHA))
+			} else {
+				p.logf("%s a%d stack     checking the head %s without the implementer after stacking", t.ID, n, short(br.HeadSHA))
+			}
 			var why string
 			if implModel, why, err = p.implementerModel(ctx, t, n); err != nil {
 				return out, err
@@ -552,6 +564,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 		if !g.Passed {
 			tr := gr.triage
+			if tr.envMissing != nil {
+				// The environment's failure, not the task's: no findings, no retry.
+				p.logf("%s a%d gate      FAIL: `%s` is not on the gate's PATH (%s)", t.ID, n, tr.envMissing.Program, p.since(started))
+				return p.block(ctx, t.ID, store.PhaseGate, tr.blocked, out, nil)
+			}
 			if tr.blocked != "" {
 				// Not a failed attempt: no retry, but the findings explain the block.
 				if err := p.recordFindings(ctx, t.ID, n, tr.findings); err != nil {
@@ -615,6 +632,25 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		return p.block(ctx, t.ID, "", fmt.Sprintf("transient agent errors (API timeouts or overload) exhausted the %d attempt(s); run again later with `mill run --retry-blocked`", p.Cfg.MaxAttempts), out, nil)
 	}
 	return p.block(ctx, t.ID, "", fmt.Sprintf("not verified after %d attempt(s); see `mill task show %s` for the last findings", p.Cfg.MaxAttempts, t.ID), out, nil)
+}
+
+// envBlockPending reports whether the latest attempt event of the task is
+// EventGateEnvMissing: its gate could not run a command and nothing ran since, so its run
+// starts by re-running the gate at its head.
+func (p *Pipeline) envBlockPending(ctx context.Context, taskID string) (bool, error) {
+	evs, err := p.Store.TaskEvents(ctx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s to find whether its gate environment blocked it: %w", taskID, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind == EventGateEnvMissing {
+			return true, nil
+		}
+		if slices.Contains(stackAttemptKinds, evs[i].Kind) {
+			return false, nil
+		}
+	}
+	return false, nil
 }
 
 // outsideOwns lists the files changed since startSHA in wt that are outside the task's owns;

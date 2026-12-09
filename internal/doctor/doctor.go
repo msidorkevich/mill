@@ -180,6 +180,9 @@ func Run(ctx context.Context, opts Options) Report {
 			add("config", Warn, "check_cmd is empty: every gate will fail until it is set")
 		} else {
 			add("config", OK, "check_cmd = %q", c.CheckCmd)
+			if w, ok := checkCmdPath(c.CheckCmd); ok {
+				r.Checks = append(r.Checks, w)
+			}
 		}
 	}
 

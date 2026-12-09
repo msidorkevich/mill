@@ -1137,17 +1137,22 @@ func (s *Scheduler) reprepare(bg context.Context, st *runState, id, restackFrom 
 // starting point. It reads the task's events: the latest gate-base-failing event must be newer
 // (by sequence number) than the latest task-status event setting the task running, i.e. no
 // attempt has started since the gate found the base failing. The pipeline blocks the task in
-// the same attempt right after appending that event.
+// the same attempt right after appending that event. A task whose last block came from its
+// gate environment missing a program (pipeline.EventGateEnvMissing, newer than the latest
+// gate-base-failing event) is not: its own run re-runs the gate at its head first, whatever
+// it was blocked by before, so every such task takes the same path.
 func (s *Scheduler) blockedOnBase(bg context.Context, id string) (bool, error) {
 	evs, err := s.Store.TaskEvents(bg, id)
 	if err != nil {
 		return false, fmt.Errorf("task %s: read its events: %w", id, err)
 	}
-	var baseSeq, runSeq int64
+	var baseSeq, envSeq, runSeq int64
 	for _, e := range evs {
 		switch e.Kind {
 		case EventGateBaseFailing:
 			baseSeq = e.Seq
+		case pipeline.EventGateEnvMissing:
+			envSeq = e.Seq
 		case "task-status":
 			var d struct {
 				Status string `json:"status"`
@@ -1160,7 +1165,7 @@ func (s *Scheduler) blockedOnBase(bg context.Context, id string) (bool, error) {
 			}
 		}
 	}
-	return baseSeq > 0 && baseSeq > runSeq, nil
+	return baseSeq > 0 && baseSeq > runSeq && baseSeq > envSeq, nil
 }
 
 // checkBase calls Options.BaseCheck for task id, retried after its gate failed on its
