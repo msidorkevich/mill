@@ -138,6 +138,10 @@ Fix, in order of value:
 3. Do not delete anything on a trailer-only landing. Mark the task landed, keep the branches,
    and let `mill clean` remove them after the operator has seen it.
 
+Fixed in goal `g85` (C6.1): all three. Every database has a repository id, published commits carry
+`Mill-Repo:`, the trailer search covers only `<published>..<upstream>` and counts only this
+repository's id or none, and a trailer-only landing keeps the branches until `mill clean`.
+
 ### 4.2 Ctrl-C during the merge check turns a verified task into a failed one (high) [R]
 
 `Pipeline.verified` (`internal/pipeline/pipeline.go:658-672`) sets the status to `verified` and
