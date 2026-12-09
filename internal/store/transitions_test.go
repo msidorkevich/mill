@@ -52,6 +52,7 @@ func TestLegalTaskTransitionFollowsHarnessFlows(t *testing.T) {
 		{TaskVerified, TaskDropped, false},
 		{TaskRunning, TaskDropped, false},
 		{TaskFailed, TaskVerified, false},
+		{TaskVerified, TaskFailed, false},
 		{TaskPending, "nonsense", false},
 	} {
 		if got := LegalTaskTransition(c.from, c.to); got != c.want {
@@ -349,5 +350,24 @@ func TestSameStatusWriteIsAllowed(t *testing.T) {
 				t.Fatalf("task = %s/%s/%s after reason change", got.Status, got.Phase, got.Reason)
 			}
 		})
+	}
+}
+
+func TestVerifiedCannotBecomeFailed(t *testing.T) {
+	ctx := context.Background()
+	if LegalTaskTransition(TaskVerified, TaskFailed) {
+		t.Fatal("LegalTaskTransition(verified, failed) = true, want false")
+	}
+	s := newStore(t)
+	transitionTestTask(t, s, "t1", TaskVerified)
+	if err := s.SetTaskStatus(ctx, "t1", TaskFailed, "", "mill error"); err == nil {
+		t.Fatal("SetTaskStatus(verified -> failed) succeeded, want it refused")
+	}
+	got, err := s.GetTask(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != TaskVerified {
+		t.Fatalf("status after a refused verified -> failed = %s, want verified", got.Status)
 	}
 }

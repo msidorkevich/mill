@@ -257,6 +257,13 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	limits := p.Cfg.AttemptBudget(t.Size)
 	out := Outcome{}
 
+	// A task blocked in its merge check after its verifier passed, with nothing changed since,
+	// resumes at the merge check.
+	out, done, err := p.resumeMergeCheck(ctx, t, br, startSHA, prev, out)
+	if err != nil || done {
+		return out, err
+	}
+
 	// A task blocked after its gate passed, with nothing changed since, resumes at the verifier.
 	out, verFindings, resumed, done, err := p.resume(ctx, t, br, startSHA, prev, limits, out)
 	if err != nil || done {
@@ -807,14 +814,19 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	return out, findings, false, false, nil
 }
 
-// verified marks the task verified at v.br.HeadSHA, then runs the merge check, which may send
-// it back to pending (the outcome is then OutcomeReopened).
+// verified runs the merge check on the task, running in the merge-check phase, and marks it
+// verified at v.br.HeadSHA only when that passes. A failed check sends it back to pending (the
+// outcome is then OutcomeReopened); an interrupted one blocks it in the merge-check phase, from
+// where the next run resumes at the merge check. The task is never verified in between.
 func (p *Pipeline) verified(ctx context.Context, t store.Task, v verifyStep, out Outcome) (Outcome, error) {
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskVerified, "", ""); err != nil {
+	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseMergeCheck, ""); err != nil {
 		return out, err
 	}
-	out.Status, out.HeadSHA = store.TaskVerified, v.br.HeadSHA
 	reopened, reason, err := p.mergeCheck(ctx, t, v.br, v.startSHA, v.n)
+	if errors.Is(err, errMergeCheckInterrupted) {
+		p.logf("%s a%d %v", t.ID, v.n, err)
+		return p.block(ctx, t.ID, store.PhaseMergeCheck, "interrupted", out, nil)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -822,6 +834,10 @@ func (p *Pipeline) verified(ctx context.Context, t store.Task, v verifyStep, out
 		out.Status, out.Reason = OutcomeReopened, reason
 		return out, nil
 	}
+	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskVerified, "", ""); err != nil {
+		return out, err
+	}
+	out.Status, out.HeadSHA = store.TaskVerified, v.br.HeadSHA
 	p.restackDependents(ctx, t, v.br)
 	return out, nil
 }

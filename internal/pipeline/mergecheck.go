@@ -17,8 +17,9 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// OutcomeReopened is the Outcome status of a run whose task was verified and then sent back
-// to pending by the merge check: the run reported a result, so a scheduler runs it again.
+// OutcomeReopened is the Outcome status of a run whose task passed its verifier and was then
+// sent back to pending by the merge check: the run reported a result, so a scheduler runs it
+// again.
 const OutcomeReopened = "reopened"
 
 // MergeCheckFailedEvent is the kind of the event recorded when the merge check sends a task
@@ -28,6 +29,11 @@ const MergeCheckFailedEvent = "merge-check-failed"
 // errMergeCheckDone ends the gate.Check that holds the merge check's slot: all the work is
 // done in OnAcquired, so that Check has no run of its own.
 var errMergeCheckDone = errors.New("the merge check finished its work in the gate slot")
+
+// errMergeCheckInterrupted marks a merge check that stopped because its context was cancelled,
+// while it waited for a gate slot or ran: the task is blocked, not failed, and resumes at the
+// merge check.
+var errMergeCheckInterrupted = errors.New("merge check interrupted")
 
 // mergeLeftovers records the leftover processes of a merge check run for gate.Check; a
 // failure to record is only a warning.
@@ -62,8 +68,18 @@ type mergeClash struct {
 // that shares a directory with it, in a throwaway worktree and a gate slot. When the merge or a
 // command fails it finds the clashing sibling(s), sends the task back to pending with findings
 // naming them and returns reopened. It does nothing when there are no such siblings, or when
-// merge_check_cmd is empty and merge_check_task_checks is off.
+// merge_check_cmd is empty and merge_check_task_checks is off. An error caused by ctx being
+// cancelled wraps errMergeCheckInterrupted.
 func (p *Pipeline) mergeCheck(ctx context.Context, t store.Task, br store.Branch, startSHA string, n int) (reopened bool, reason string, err error) {
+	reopened, reason, err = p.mergeCheckSlot(ctx, t, br, startSHA, n)
+	if err != nil && !reopened && ctx.Err() != nil {
+		err = fmt.Errorf("%w: %w", errMergeCheckInterrupted, err)
+	}
+	return reopened, reason, err
+}
+
+// mergeCheckSlot is mergeCheck without the interrupt classification.
+func (p *Pipeline) mergeCheckSlot(ctx context.Context, t store.Task, br store.Branch, startSHA string, n int) (reopened bool, reason string, err error) {
 	if strings.TrimSpace(p.Cfg.MergeCheckCmd) == "" && !p.Cfg.MergeCheckTaskChecks {
 		return false, "", nil
 	}

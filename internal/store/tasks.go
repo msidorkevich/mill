@@ -44,12 +44,13 @@ func Finished(status string) bool {
 
 // Task phases while running.
 const (
-	PhasePrepare   = "prepare"
-	PhaseImplement = "implement"
-	PhaseGate      = "gate"
-	PhaseGateWait  = "waiting for gate"
-	PhaseLoadWait  = "waiting for load"
-	PhaseVerify    = "verify"
+	PhasePrepare    = "prepare"
+	PhaseImplement  = "implement"
+	PhaseGate       = "gate"
+	PhaseGateWait   = "waiting for gate"
+	PhaseLoadWait   = "waiting for load"
+	PhaseVerify     = "verify"
+	PhaseMergeCheck = "merge-check"
 )
 
 // ErrNotFound is returned when a row does not exist.

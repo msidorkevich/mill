@@ -11,7 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-func TestMergeCheckInterruptedRemovesWorktree(t *testing.T) {
+func TestMergeCheckInterruptedBlocksAndRemovesWorktree(t *testing.T) {
 	t.Parallel()
 	mark := filepath.Join(t.TempDir(), "started")
 	e := mergeCheckSetup(t, "touch '"+mark+"' && sleep 60", runner.FakeScript{Tasks: map[string]runner.Script{
@@ -46,11 +46,15 @@ func TestMergeCheckInterruptedRemovesWorktree(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatalf("Run of b interrupted during its merge check returned no error\n%s", e.out)
+		if err != nil {
+			t.Fatalf("Run of b interrupted during its merge check returned %v, want no error\n%s", err, e.out)
 		}
 	case <-time.After(time.Minute):
 		t.Fatalf("Run of b did not return after it was interrupted\n%s", e.out)
+	}
+	b := e.status(t, "b")
+	if b.Status != store.TaskBlocked || b.Reason != "interrupted" || b.Phase != store.PhaseMergeCheck {
+		t.Errorf("b = %s/%q/%q, want blocked/interrupted/%s, not failed", b.Status, b.Reason, b.Phase, store.PhaseMergeCheck)
 	}
 	e.assertNoMergeCheckWorktree(t)
 }

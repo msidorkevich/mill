@@ -58,21 +58,79 @@ func (p *Pipeline) resumeGate(ctx context.Context, t store.Task, br store.Branch
 	if err != nil || !stopped {
 		return gate.Result{}, false, err
 	}
+	clean, err := cleanAtHead(ctx, br)
+	if err != nil || !clean {
+		return gate.Result{}, false, err
+	}
+	return p.recordedGate(ctx, t.ID, n, br.HeadSHA)
+}
+
+// cleanAtHead reports whether br's worktree is at br.HeadSHA with no uncommitted changes.
+func cleanAtHead(ctx context.Context, br store.Branch) (bool, error) {
 	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
 	if err != nil {
-		return gate.Result{}, false, fmt.Errorf("read the head of %s in %s to decide whether to resume: %w", br.Name, br.Worktree, err)
+		return false, fmt.Errorf("read the head of %s in %s to decide whether to resume: %w", br.Name, br.Worktree, err)
 	}
 	if head != br.HeadSHA {
-		return gate.Result{}, false, nil
+		return false, nil
 	}
 	changed, err := gitx.HasChanges(ctx, br.Worktree)
 	if err != nil {
-		return gate.Result{}, false, fmt.Errorf("check %s for uncommitted changes to decide whether to resume: %w", br.Worktree, err)
+		return false, fmt.Errorf("check %s for uncommitted changes to decide whether to resume: %w", br.Worktree, err)
 	}
-	if changed {
-		return gate.Result{}, false, nil
+	return !changed, nil
+}
+
+// resumeMergeCheck runs the merge check of attempt n (the task's latest), then marks the task
+// verified as verified does, when the task was last blocked in the merge-check phase, its gate
+// passed on the recorded head, the worktree is clean at that head, and the verifier of attempt
+// n passed that head: no implementer, gate or verifier runs. done is false when the run
+// continues as usual; otherwise it ends with out or err.
+func (p *Pipeline) resumeMergeCheck(ctx context.Context, t store.Task, br store.Branch, startSHA string, n int, out Outcome) (_ Outcome, done bool, err error) {
+	if n <= 0 || br.GateSHA == "" || br.GateSHA != br.HeadSHA {
+		return out, false, nil
 	}
-	return p.recordedGate(ctx, t.ID, n, head)
+	phase, _, err := p.Store.LastBlockedPhase(ctx, t.ID)
+	if err != nil || phase != store.PhaseMergeCheck {
+		return out, false, err
+	}
+	clean, err := cleanAtHead(ctx, br)
+	if err != nil || !clean {
+		return out, false, err
+	}
+	passed, err := p.recordedPass(ctx, t.ID, n, br.HeadSHA)
+	if err != nil || !passed {
+		return out, false, err
+	}
+	p.logf("%s a%d resuming at the merge check (verifier passed at %s)", t.ID, n, short(br.HeadSHA))
+	out, err = p.verified(ctx, t, verifyStep{n: n, br: br, startSHA: startSHA}, out)
+	return out, true, err
+}
+
+// recordedPass reports whether the last task-verdict event of attempt n at head is a pass.
+func (p *Pipeline) recordedPass(ctx context.Context, taskID string, n int, head string) (bool, error) {
+	evs, err := p.Store.TaskEvents(ctx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s: %w", taskID, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != "task-verdict" {
+			continue
+		}
+		var d struct {
+			Attempt int                   `json:"attempt"`
+			Head    string                `json:"head"`
+			Verdict prompt.VerifierOutput `json:"verdict"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return false, fmt.Errorf("read the verdict event %d of %s: %w", evs[i].Seq, taskID, err)
+		}
+		if d.Attempt != n || d.Head != head {
+			continue
+		}
+		return d.Verdict.Verdict == "pass", nil
+	}
+	return false, nil
 }
 
 // stoppedInVerify reports whether the task was last blocked in verify, or the verifier of
