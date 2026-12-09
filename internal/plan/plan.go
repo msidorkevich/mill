@@ -652,7 +652,7 @@ func overlap(xs, ys []string) bool {
 	return segOverlap(xs[0], ys[0]) && overlap(xs[1:], ys[1:])
 }
 
-func isWild(s string) bool { return strings.ContainsAny(s, "*?") }
+func isWild(s string) bool { return strings.ContainsAny(s, `*?[\`) }
 
 func segOverlap(a, b string) bool {
 	switch {

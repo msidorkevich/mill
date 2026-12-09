@@ -491,7 +491,9 @@ func Restack(ctx context.Context, o Options) (Result, error) {
 	defer unlock()
 	var res Result
 	fail := func(err error) (Result, error) {
-		if rerr := restore(ctx, br); rerr != nil {
+		// Restore with a context that outlives a cancel (Ctrl-C), as restack.Move does, so the
+		// worktree is not left detached with a merge in progress.
+		if rerr := restore(context.WithoutCancel(ctx), br); rerr != nil {
 			return Result{}, errors.Join(err, fmt.Errorf("the branch could not be restored: %w", rerr))
 		}
 		return Result{}, err

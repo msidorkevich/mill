@@ -40,10 +40,10 @@ func TestParseGitVersion(t *testing.T) {
 
 func TestAtLeast(t *testing.T) {
 	t.Parallel()
-	if !atLeast([3]int{2, 38, 0}, MinGit) || !atLeast([3]int{2, 50, 1}, MinGit) || !atLeast([3]int{3, 0, 0}, MinGit) {
+	if !atLeast([3]int{2, 40, 0}, MinGit) || !atLeast([3]int{2, 50, 1}, MinGit) || !atLeast([3]int{3, 0, 0}, MinGit) {
 		t.Error("supported version rejected")
 	}
-	if atLeast([3]int{2, 37, 9}, MinGit) || atLeast([3]int{1, 99, 0}, MinGit) {
+	if atLeast([3]int{2, 39, 9}, MinGit) || atLeast([3]int{2, 39, 0}, MinGit) || atLeast([3]int{2, 38, 0}, MinGit) || atLeast([3]int{1, 99, 0}, MinGit) {
 		t.Error("old version accepted")
 	}
 }

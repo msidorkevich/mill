@@ -9,7 +9,7 @@ accepted values are in [CONFIG.md](CONFIG.md).
 
 ## Build and test
 
-Needs Go 1.27+ and git 2.38+.
+Needs Go 1.27+ and git 2.40+.
 
 mill resolves git once per process. A git found on PATH is used as is. On macOS, when PATH
 resolves to `/usr/bin/git` (Apple's `xcrun` shim), mill asks `xcrun --find git` and runs the real
