@@ -750,6 +750,18 @@ review branch. The `task-landed` event then carries a `note` field with the hint
 The same text is shown as the task's `Not cleaned up` reason and in `mill sync --json` as
 `landed[].note` and `not_cleaned[]`. `note` is absent for the other two methods.
 
+## Git environment
+
+mill's own git commands inherit the operator's environment, minus the variables that choose which
+repository, worktree, index or object store git uses: `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
+`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_PREFIX`,
+`GIT_COMMON_DIR`, `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM` and
+`GIT_QUARANTINE_PATH`. Every other variable passes through, among them `GIT_SSH_COMMAND`,
+`GIT_ASKPASS`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`.
+mill sets `GIT_TERMINAL_PROMPT=0` and runs every git command as
+`git -c gc.auto=0 -c maintenance.auto=false <subcommand> ...`, so git never starts a background gc
+or maintenance run.
+
 ## Task phases
 
 A task that is `running` or `blocked` carries a phase: what it was doing. The phases are

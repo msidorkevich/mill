@@ -79,6 +79,9 @@ func cachedLookups(t *testing.T, events string) map[string]int {
 			continue
 		}
 		dir := repo[sid]
+		for len(args) > 2 && args[1] == "-c" { // gitx's leading -c settings
+			args = append(args[:1:1], args[3:]...)
+		}
 		var k string
 		switch a := strings.Join(args[1:], " "); {
 		case a == "rev-parse --show-toplevel":
