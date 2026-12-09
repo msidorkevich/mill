@@ -326,6 +326,11 @@ ALTER TABLE repo_state ADD COLUMN event_claim_executable TEXT NOT NULL DEFAULT '
 ALTER TABLE repo_state ADD COLUMN event_claim_at TEXT NULL;
 ALTER TABLE repo_state ADD COLUMN reported_needs TEXT NULL;
 `},
+	// 27: a random id per repository ('' until store.RepoID first sets it), written as
+	// Mill-Repo by publish.
+	{Additive: true, SQL: `
+ALTER TABLE repo_state ADD COLUMN repo_id TEXT NOT NULL DEFAULT '';
+`},
 }
 
 // LatestVersion is the schema version this build writes.

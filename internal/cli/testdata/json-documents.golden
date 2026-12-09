@@ -491,6 +491,7 @@ mill/doctor@1 .checks[].status string
 mill/doctor@1 .checks[].tmux_session string,omitempty
 mill/doctor@1 .checks[].tmux_version string,omitempty
 mill/doctor@1 .ok bool
+mill/doctor@1 .repo_id string
 mill/doctor@1 .schema string
 mill/stats-models@1 .models array
 mill/stats-models@1 .models[] object

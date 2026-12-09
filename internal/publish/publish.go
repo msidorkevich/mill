@@ -370,7 +370,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 
-	msg, err := message(ctx, s, cfg, t, br, st, gateCmds)
+	msg, err := message(ctx, s, cfg, root, t, br, st, gateCmds)
 	if err != nil {
 		return res, err
 	}
@@ -1136,8 +1136,9 @@ func failedCmds(g gate.Result) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// message is the published commit's description (RV6).
-func message(ctx context.Context, s *store.Store, cfg config.Config, t store.Task, br store.Branch, st stack, gateCmds []string) (string, error) {
+// message is the published commit's description (RV6). root is the repository root whose
+// id is written as Mill-Repo; the id is created when the repository has none yet.
+func message(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch, st stack, gateCmds []string) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n\n", oneLine(t.Title))
 	fmt.Fprintf(&b, "Task: %s\n", t.ID)
@@ -1185,6 +1186,11 @@ func message(ctx context.Context, s *store.Store, cfg config.Config, t store.Tas
 	if t.GoalID != "" {
 		fmt.Fprintf(&b, "Mill-Goal: %s\n", t.GoalID)
 	}
+	repoID, err := s.RepoID(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(&b, "Mill-Repo: %s\n", repoID)
 	fmt.Fprintf(&b, "Mill-Base: %s\n", st.parentSHA)
 	return b.String(), nil
 }

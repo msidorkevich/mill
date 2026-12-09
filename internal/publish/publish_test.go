@@ -82,6 +82,29 @@ func fixture(t *testing.T) (Options, string, store.Branch) {
 	return Options{Store: s, Cfg: cfg, Paths: paths, TaskID: "t1"}, bare, br
 }
 
+func TestPublishWritesMillRepoLine(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o, bare, br := fixture(t)
+	if _, ok, err := o.Store.StoredRepoID(ctx, o.Paths.Root); err != nil || ok {
+		t.Fatalf("repository id before publish: ok = %v, err = %v; want none", ok, err)
+	}
+	res, err := Publish(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first publish of a repository without an id creates it.
+	id, ok, err := o.Store.StoredRepoID(ctx, o.Paths.Root)
+	if err != nil || !ok {
+		t.Fatalf("repository id after publish: %q, ok = %v, err = %v; want one", id, ok, err)
+	}
+	msg := git(t, bare, "log", "-1", "--format=%B", res.SHA)
+	want := "\nMill-Task: t1\nMill-Repo: " + id + "\nMill-Base: " + br.BaseSHA + "\n"
+	if !strings.Contains(msg+"\n", want) {
+		t.Errorf("message lacks %q:\n%s", want, msg)
+	}
+}
+
 func TestPublishPushesSquashedCommitOnBase(t *testing.T) {
 	t.Parallel()
 	o, bare, br := fixture(t)

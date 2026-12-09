@@ -348,6 +348,10 @@ func runInit(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 		return ExitError
 	}
+	if _, err := s.RepoID(ctx, root); err != nil {
+		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
+		return ExitError
+	}
 	v, err := s.SchemaVersion(ctx)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill init: read the schema version of %s: %v\n", dbPath, err)
