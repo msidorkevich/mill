@@ -453,6 +453,7 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	recordTaskOps(ctx, env, s, "review changes", store.OpSendBack, id, "")
 	n, err := s.MaxAttemptN(ctx, id)
 	if err != nil {
 		return fail(err)
@@ -529,6 +530,7 @@ func runReviewReject(ctx context.Context, env Env, args []string) int {
 	if _, err := reviewable(ctx, s, id, "rejected"); err != nil {
 		return fail(err)
 	}
+	recordTaskOps(ctx, env, s, "review reject", store.OpReject, id, "")
 	held, err := s.RejectTask(ctx, id, "rejected: "+strings.TrimSpace(*msg))
 	if err != nil {
 		return fail(err)

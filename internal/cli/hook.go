@@ -80,6 +80,7 @@ func runHookRun(ctx context.Context, env Env, args []string) int {
 		}
 		return fail(fmt.Errorf("hook on_%s is not configured; set it in .mill/config.toml", *event))
 	}
+	recordTaskOps(ctx, env, s, "hook run", store.OpHookRun, id, *event)
 
 	doc, err := hook.Build(ctx, s, cfg, paths.Root, id, *event, "")
 	if err != nil {

@@ -52,6 +52,7 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 	default:
 		return fail(fmt.Errorf("task %s is %s: only a pending, blocked or failed task can be rebased", id, t.Status))
 	}
+	recordTaskOps(ctx, env, s, "task rebase", store.OpRebase, id, "")
 
 	var rv *moveResolver
 	if !*noResolve {
