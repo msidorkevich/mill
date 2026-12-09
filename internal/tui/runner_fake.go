@@ -26,6 +26,8 @@ type FakeCall struct {
 	Args   []string
 	// LogPath is the log a detached start appends to ("" for the other methods).
 	LogPath string
+	// Origin is the origin of a detached start ("" for the other methods).
+	Origin string
 }
 
 // FakeRunner is a CommandRunner that records every call and returns scripted results. It runs
@@ -96,12 +98,12 @@ func (f *FakeRunner) Start(dir string, args []string, out io.Writer) (Proc, erro
 // FakeDetachedPID is the pid StartDetached returns.
 const FakeDetachedPID = 4242
 
-// StartDetached implements CommandRunner. It records the start with its log path and fails
-// with the scripted StartErr; nothing is written to the log.
-func (f *FakeRunner) StartDetached(dir string, args []string, logPath string) (int, error) {
+// StartDetached implements CommandRunner. It records the start with its log path and
+// origin and fails with the scripted StartErr; nothing is written to the log.
+func (f *FakeRunner) StartDetached(dir string, args []string, logPath, origin string) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls = append(f.calls, FakeCall{Method: "StartDetached", Dir: dir, Args: append([]string(nil), args...), LogPath: logPath})
+	f.calls = append(f.calls, FakeCall{Method: "StartDetached", Dir: dir, Args: append([]string(nil), args...), LogPath: logPath, Origin: origin})
 	if r := f.results[strings.Join(args, " ")]; r.StartErr != nil {
 		return 0, r.StartErr
 	}

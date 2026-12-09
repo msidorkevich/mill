@@ -110,7 +110,7 @@ func (r *inProcRunner) Start(dir string, args []string, out io.Writer) (tui.Proc
 
 // StartDetached runs the command in-process like Start, appending its output to logPath. Only
 // the test's cleanup stops it; waitDetached waits for its exit.
-func (r *inProcRunner) StartDetached(dir string, args []string, logPath string) (int, error) {
+func (r *inProcRunner) StartDetached(dir string, args []string, logPath, _ string) (int, error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return 0, err
 	}

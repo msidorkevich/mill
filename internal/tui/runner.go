@@ -9,6 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // CommandRunner runs mill commands on behalf of the TUI.
@@ -20,8 +24,9 @@ type CommandRunner interface {
 	Start(dir string, args []string, out io.Writer) (Proc, error)
 	// StartDetached starts a command in dir that outlives the dashboard: it runs in its own
 	// session, its output is appended to logPath, and the dashboard neither waits for it nor
-	// signals it. pid is the started process's id.
-	StartDetached(dir string, args []string, logPath string) (pid int, err error)
+	// signals it. origin is the command's store.OpOriginEnv value (a store.OpOrigin constant);
+	// Capture and Start always use store.OpOriginDashboard. pid is the started process's id.
+	StartDetached(dir string, args []string, logPath, origin string) (pid int, err error)
 }
 
 // Proc is a command started by CommandRunner.Start.
@@ -55,6 +60,7 @@ func NewExecRunner(dir string) (*ExecRunner, error) {
 func (r *ExecRunner) Capture(ctx context.Context, dir string, args []string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, r.Exe, args...)
 	cmd.Dir = r.dir(dir)
+	setOrigin(cmd, store.OpOriginDashboard)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	code, err := exitCode(cmd.Run())
@@ -66,6 +72,7 @@ func (r *ExecRunner) Start(dir string, args []string, out io.Writer) (Proc, erro
 	cmd := exec.Command(r.Exe, args...)
 	cmd.Dir = r.dir(dir)
 	cmd.Stdout, cmd.Stderr = out, out
+	setOrigin(cmd, store.OpOriginDashboard)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mill %v: %w", args, err)
 	}
@@ -73,7 +80,7 @@ func (r *ExecRunner) Start(dir string, args []string, out io.Writer) (Proc, erro
 }
 
 // StartDetached implements CommandRunner.
-func (r *ExecRunner) StartDetached(dir string, args []string, logPath string) (int, error) {
+func (r *ExecRunner) StartDetached(dir string, args []string, logPath, origin string) (int, error) {
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
 		return 0, fmt.Errorf("create the log directory of %s: %w", logPath, err)
 	}
@@ -91,6 +98,7 @@ func (r *ExecRunner) StartDetached(dir string, args []string, logPath string) (i
 	cmd.Dir = r.dir(dir)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, log, log
 	cmd.SysProcAttr = detachAttr()
+	setOrigin(cmd, origin)
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("start mill %v: %w", args, err)
 	}
@@ -107,6 +115,14 @@ func (r *ExecRunner) dir(dir string) string {
 		return r.Dir
 	}
 	return dir
+}
+
+// setOrigin gives cmd the dashboard's environment with store.OpOriginEnv set to origin,
+// replacing an inherited value. Call it after setting cmd.Dir: cmd.Environ sets PWD from it.
+func setOrigin(cmd *exec.Cmd, origin string) {
+	prefix := store.OpOriginEnv + "="
+	env := slices.DeleteFunc(cmd.Environ(), func(kv string) bool { return strings.HasPrefix(kv, prefix) })
+	cmd.Env = append(env, prefix+origin)
 }
 
 type execProc struct {
