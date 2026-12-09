@@ -1,0 +1,6 @@
+{
+  "pulls/1003": [{"content": "+1", "user": {"login": "bob"}}],
+  "pulls/1005": [{"content": "heart", "user": {"login": "bob"}}, {"content": "+1", "user": {"login": "alice"}}],
+  "issues/2002": [{"content": "+1", "user": {"login": "bob"}}],
+  "issues/2009": [{"content": "heart", "user": {"login": "alice"}}]
+}
