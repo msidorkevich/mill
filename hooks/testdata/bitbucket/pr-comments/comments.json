@@ -1,0 +1,318 @@
+[
+  {
+    "id": 301,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{b0b00000-0000-0000-0000-000000000002}",
+      "account_id": "557058:bob",
+      "display_name": "Bob Builder",
+      "nickname": "bob",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:00:00.000000+00:00",
+    "updated_on": "2026-12-01T09:00:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "Please split this PR.",
+      "markup": "markdown",
+      "html": "<p>Please split this PR.</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-301"
+      }
+    }
+  },
+  {
+    "id": 302,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{a11ce000-0000-0000-0000-000000000001}",
+      "account_id": "557058:alice",
+      "display_name": "Alice Example",
+      "nickname": "alice",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:05:00.000000+00:00",
+    "updated_on": "2026-12-01T09:05:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "  /mill fix",
+      "markup": "markdown",
+      "html": "<p>  /mill fix</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-302"
+      }
+    },
+    "parent": {
+      "id": 301
+    }
+  },
+  {
+    "id": 303,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{b0b00000-0000-0000-0000-000000000002}",
+      "account_id": "557058:bob",
+      "display_name": "Bob Builder",
+      "nickname": "bob",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:10:00.000000+00:00",
+    "updated_on": "2026-12-01T09:10:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "Rename this variable.",
+      "markup": "markdown",
+      "html": "<p>Rename this variable.</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-303"
+      }
+    },
+    "inline": {
+      "from": null,
+      "to": 10,
+      "path": "internal/x.go"
+    }
+  },
+  {
+    "id": 304,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{a11ce000-0000-0000-0000-000000000001}",
+      "account_id": "557058:alice",
+      "display_name": "Alice Example",
+      "nickname": "alice",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:15:00.000000+00:00",
+    "updated_on": "2026-12-01T09:15:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "/mill fix please",
+      "markup": "markdown",
+      "html": "<p>/mill fix please</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-304"
+      }
+    },
+    "inline": {
+      "from": null,
+      "to": 10,
+      "path": "internal/x.go"
+    },
+    "parent": {
+      "id": 303
+    }
+  },
+  {
+    "id": 305,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{ca401000-0000-0000-0000-000000000003}",
+      "account_id": "557058:carol",
+      "nickname": "carol",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:20:00.000000+00:00",
+    "updated_on": "2026-12-01T09:20:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "Typo here.",
+      "markup": "markdown",
+      "html": "<p>Typo here.</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-305"
+      }
+    },
+    "inline": {
+      "from": 7,
+      "to": null,
+      "path": "README.md"
+    }
+  },
+  {
+    "id": 306,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{b0b00000-0000-0000-0000-000000000002}",
+      "account_id": "557058:bob",
+      "display_name": "Bob Builder",
+      "nickname": "bob",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:25:00.000000+00:00",
+    "updated_on": "2026-12-01T09:25:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "/mill fix",
+      "markup": "markdown",
+      "html": "<p>/mill fix</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-306"
+      }
+    },
+    "inline": {
+      "from": 7,
+      "to": null,
+      "path": "README.md"
+    },
+    "parent": {
+      "id": 305
+    }
+  },
+  {
+    "id": 307,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{a11ce000-0000-0000-0000-000000000001}",
+      "account_id": "557058:alice",
+      "display_name": "Alice Example",
+      "nickname": "alice",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:30:00.000000+00:00",
+    "updated_on": "2026-12-01T09:30:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "I will look at it.",
+      "markup": "markdown",
+      "html": "<p>I will look at it.</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-307"
+      }
+    }
+  },
+  {
+    "id": 308,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{b0b00000-0000-0000-0000-000000000002}",
+      "account_id": "557058:bob",
+      "display_name": "Bob Builder",
+      "nickname": "bob",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:35:00.000000+00:00",
+    "updated_on": "2026-12-01T09:35:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "",
+      "markup": "markdown",
+      "html": "<p></p>"
+    },
+    "deleted": true,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-308"
+      }
+    }
+  },
+  {
+    "id": 309,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{ca401000-0000-0000-0000-000000000003}",
+      "account_id": "557058:carol",
+      "nickname": "carol",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:40:00.000000+00:00",
+    "updated_on": "2026-12-01T09:40:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "LGTM otherwise.",
+      "markup": "markdown",
+      "html": "<p>LGTM otherwise.</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-309"
+      }
+    }
+  },
+  {
+    "id": 310,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{a11ce000-0000-0000-0000-000000000001}",
+      "account_id": "557058:alice",
+      "display_name": "Alice Example",
+      "nickname": "alice",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:45:00.000000+00:00",
+    "updated_on": "2026-12-01T09:45:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "/mill fix",
+      "markup": "markdown",
+      "html": "<p>/mill fix</p>"
+    },
+    "deleted": true,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-310"
+      }
+    },
+    "parent": {
+      "id": 309
+    }
+  },
+  {
+    "id": 311,
+    "type": "pullrequest_comment",
+    "user": {
+      "uuid": "{a11ce000-0000-0000-0000-000000000001}",
+      "account_id": "557058:alice",
+      "display_name": "Alice Example",
+      "nickname": "alice",
+      "type": "user"
+    },
+    "created_on": "2026-12-01T09:50:00.000000+00:00",
+    "updated_on": "2026-12-01T09:50:00.000000+00:00",
+    "content": {
+      "type": "rendered",
+      "raw": "/mill fix this in a follow-up, not here.",
+      "markup": "markdown",
+      "html": "<p>/mill fix this in a follow-up, not here.</p>"
+    },
+    "deleted": false,
+    "pending": false,
+    "links": {
+      "html": {
+        "href": "https://bitbucket.example/acme/widgets/pull-requests/42#comment-311"
+      }
+    }
+  }
+]
