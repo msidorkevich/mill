@@ -127,6 +127,9 @@ type Config struct {
 	// OnUpdate is a shell command run with `sh -c` when a task's review is updated. Empty
 	// means no hook.
 	OnUpdate string `toml:"on_update"`
+	// OnEvent is a shell command run with `sh -c` when a task is blocked, fails, is verified
+	// or lands, and when an item needs the operator. Empty means no hook.
+	OnEvent string `toml:"on_event"`
 	// HookEnv lists extra environment variables passed to hook commands, on top of the
 	// built-in allowlist. Each name must be a valid environment variable name.
 	HookEnv []string `toml:"hook_env"`
@@ -859,6 +862,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # ignored_paths = []      # worktree paths mill ignores, e.g. ["out/"]
 # on_publish = ""         # shell command run with "sh -c" when a task's branch is published; empty = no hook
 # on_update = ""          # shell command run with "sh -c" when a task's review is updated; empty = no hook
+# on_event = ""           # shell command run with "sh -c" when a task is blocked, failed, verified or landed, or something needs you; empty = no hook
 # hook_env = []           # extra env vars for hook commands, e.g. ["SLACK_WEBHOOK"]
 # hook_timeout = "60s"    # per hook command
 # status = ""             # shell command run with "sh -c" that prints a published task's mill/status@1 JSON; empty = no status hook

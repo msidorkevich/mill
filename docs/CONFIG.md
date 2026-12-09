@@ -88,6 +88,7 @@ profile.
 | --- | --- | --- | --- | --- |
 | `on_publish` | `""` (no hook) | free-form shell command, run with `sh -c` | Runs when a task's branch is published, to open a pull request on your forge. | To connect mill to GitHub, GitLab or another forge. |
 | `on_update` | `""` (no hook) | free-form shell command, run with `sh -c` | Runs when a task's review is updated. | To update the pull request on your forge. |
+| `on_event` | `""` (no hook) | free-form shell command, run with `sh -c` | Runs when a task is blocked, fails, is verified or lands, and when something needs you; the document on stdin says which (`MILL_HOOK_EVENT`). `hooks/examples/notify.sh` posts one line to a chat webhook or appends it to a file. | To get notified without watching `mill tui`. |
 | `hook_env` | `[]` | list of environment variable names | Extra environment variables passed to hook commands, on top of the built-in allowlist. | When a hook needs a token or webhook URL. |
 | `hook_timeout` | `"60s"` | duration > 0 | Bound on each hook command. | When a hook is slow, e.g. a forge API under load. |
 | `status` | `""` (no hook) | free-form shell command, run with `sh -c`, that prints a `mill/status@1` JSON document | Reads a published task's review status. | To let mill see review and CI state. |

@@ -363,3 +363,116 @@ func TestBuildMergeFirstEmptyWithoutParents(t *testing.T) {
 		t.Errorf("JSON merge_first = %#v, want []", m["merge_first"])
 	}
 }
+
+func eventJSON(t *testing.T, d hook.Document) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestEventDocumentForBlockedTaskCarriesStatusAndReason(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	ctx := context.Background()
+	storetest.SetStatus(t, e.opts.Store, "g1/b", store.TaskRunning)
+	if err := e.opts.Store.SetTaskStatus(ctx, "g1/b", store.TaskBlocked, "", "gate failed: make check"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := hook.EventDocument(ctx, e.opts.Store, e.opts.Cfg, hook.EventBlocked, "g1", "g1/b", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bBr, err := e.opts.Store.GetBranch(ctx, "g1/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Schema != hook.Schema || d.Event != "blocked" || d.GoalID != "g1" || d.TaskID != "g1/b" || d.Title != "Task b" {
+		t.Errorf("document identity = %+v", d)
+	}
+	if d.Status != store.TaskBlocked || d.Reason != "gate failed: make check" {
+		t.Errorf("status, reason = %q, %q", d.Status, d.Reason)
+	}
+	if d.HeadSHA != bBr.HeadSHA || d.ReviewBranch != "" || d.Verifier.Verdict != "pass" || d.Item != nil {
+		t.Errorf("unpublished task document = %+v", d)
+	}
+	m := eventJSON(t, d)
+	if m["status"] != "blocked" || m["reason"] != "gate failed: make check" {
+		t.Errorf("JSON status, reason = %v, %v", m["status"], m["reason"])
+	}
+	if _, ok := m["item"]; ok {
+		t.Errorf("a status document has an item: %v", m)
+	}
+}
+
+func TestEventDocumentForPublishedTaskNamesItsReviewBranch(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	res := e.publish(t, "g1/a")
+	d, err := hook.EventDocument(context.Background(), e.opts.Store, e.opts.Cfg, hook.EventVerified, "", "g1/a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.GoalID != "g1" || d.Status != store.TaskPublished || d.ReviewBranch != "review/g1/a" || d.HeadSHA != res.SHA || d.CostUSD != 1.25 {
+		t.Errorf("document = %+v", d)
+	}
+}
+
+func TestEventDocumentForGoalNeedsYouItemHasNoTask(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	item := &hook.Item{Kind: "plan", Text: "plan of g1 awaits approval", Command: "mill plan approve g1", Key: "plan:g1",
+		PRURL: "https://forge.example.test/acme/widgets/pull/7"}
+	d, err := hook.EventDocument(context.Background(), e.opts.Store, e.opts.Cfg, hook.EventNeedsYou, "g1", "", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := eventJSON(t, d)
+	if m["task_id"] != "" || m["goal_id"] != "g1" || m["event"] != "needs_you" {
+		t.Errorf("task_id, goal_id, event = %v, %v, %v", m["task_id"], m["goal_id"], m["event"])
+	}
+	want := map[string]any{"kind": "plan", "text": "plan of g1 awaits approval", "command": "mill plan approve g1", "key": "plan:g1",
+		"pr_url": "https://forge.example.test/acme/widgets/pull/7"}
+	if !reflect.DeepEqual(m["item"], want) {
+		t.Errorf("item = %v, want %v", m["item"], want)
+	}
+	if _, ok := m["status"]; ok {
+		t.Errorf("a goal item document has a status: %v", m)
+	}
+
+	item.PRURL = ""
+	d, err = hook.EventDocument(context.Background(), e.opts.Store, e.opts.Cfg, hook.EventNeedsYou, "g1", "", item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eventJSON(t, d)["item"].(map[string]any); len(got) != 4 || got["pr_url"] != nil {
+		t.Errorf("item without a PR = %v, want kind, text, command and key only", got)
+	}
+}
+
+func TestEventDocumentRefusesMismatchedInput(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	ctx := context.Background()
+	item := &hook.Item{Kind: "plan", Text: "t", Command: "c", Key: "k"}
+	for _, c := range []struct {
+		event, goal, task string
+		item              *hook.Item
+	}{
+		{hook.EventPublish, "g1", "g1/a", nil},
+		{hook.EventNeedsYou, "g1", "", nil},
+		{hook.EventBlocked, "g1", "g1/a", item},
+		{hook.EventBlocked, "g1", "", nil},
+		{hook.EventNeedsYou, "g9", "", item},
+	} {
+		if _, err := hook.EventDocument(ctx, e.opts.Store, e.opts.Cfg, c.event, c.goal, c.task, c.item); err == nil {
+			t.Errorf("EventDocument(%s, %q, %q, item %v) succeeded, want an error", c.event, c.goal, c.task, c.item != nil)
+		}
+	}
+}
