@@ -71,7 +71,7 @@ func openProject(ctx context.Context, env Env) (project.Paths, config.Config, *s
 	if err != nil {
 		return paths, config.Config{}, nil, err
 	}
-	cfg, err := config.Load(paths.Config)
+	cfg, err := loadConfig(env, paths.Config)
 	if err != nil {
 		return paths, cfg, nil, err
 	}

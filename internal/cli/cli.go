@@ -60,6 +60,8 @@ type Env struct {
 	SchedulerPoll time.Duration
 	// KeepWait blocks for d or until ctx is done and reports whether the wait completed
 	// (keep --watch between passes); nil = a real timer.
+	// warned dedupes config warnings within one Run; set by Run.
+	warned   *warnedSet
 	KeepWait func(ctx context.Context, d time.Duration) bool
 	// MergeWait blocks for d or until ctx is done and reports whether the wait completed
 	// (between the merge checks `mill run` makes on a timer); nil = a real timer.
@@ -194,6 +196,9 @@ func Run(ctx context.Context, env Env, args []string) int {
 	if gitx.CacheFrom(ctx) == nil {
 		ctx = gitx.WithCache(ctx, gitx.NewCache()) // no-op when ctx opted out
 	}
+	if env.warned == nil {
+		env.warned = &warnedSet{}
+	}
 	if len(args) == 0 {
 		if env.terminal() {
 			return runTUI(ctx, env, nil)
@@ -315,7 +320,7 @@ func runInit(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill init: %v\n", err)
 		return ExitError
 	}
-	cfg, err := config.Load(p.Config)
+	cfg, err := loadConfig(env, p.Config)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill init: existing %s is invalid: %v\n", p.Config, err)
 		return ExitError

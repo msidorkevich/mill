@@ -102,7 +102,7 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 			return needs.Options{}, needs.ErrSkipRepo
 		}
 		paths := project.PathsAt(r.Root)
-		cfg, err := config.Load(paths.Config)
+		cfg, err := loadConfig(env, paths.Config)
 		if err != nil {
 			skipped++
 			fmt.Fprintf(env.Stderr, "mill needs: skipped repository %s: read %s: %v; run `mill init` there or fix the config\n", r.Root, paths.Config, err)
