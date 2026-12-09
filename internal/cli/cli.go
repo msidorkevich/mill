@@ -208,7 +208,9 @@ func Run(ctx context.Context, env Env, args []string) int {
 	}
 	for _, c := range commands {
 		if c.name == args[0] {
-			return c.run(ctx, env, args[1:])
+			// A command that can change state delivers the pending on_event events before
+			// mill exits.
+			return deliverAfter(ctx, env, args, c.run(ctx, env, args[1:]))
 		}
 	}
 	if args[0] == "-h" || args[0] == "--help" {

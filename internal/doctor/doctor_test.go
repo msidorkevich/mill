@@ -136,7 +136,7 @@ func TestAllGreen(t *testing.T) {
 	}
 	for _, c := range r.Checks {
 		want := OK
-		if c.Name == "on_publish" || c.Name == "on_update" {
+		if c.Name == "on_publish" || c.Name == "on_update" || c.Name == "on_event" {
 			want = Skip // no hooks configured
 		}
 		if c.Status != want {

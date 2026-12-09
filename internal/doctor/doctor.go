@@ -327,6 +327,7 @@ func Run(ctx context.Context, opts Options) Report {
 	hooks := []struct{ name, event, command string }{
 		{"on_publish", "publish", cfg.OnPublish},
 		{"on_update", "update", cfg.OnUpdate},
+		{"on_event", "event", cfg.OnEvent},
 	}
 	if strings.TrimSpace(cfg.Status) != "" {
 		hooks = append(hooks, struct{ name, event, command string }{"hook_status", "status", cfg.Status})

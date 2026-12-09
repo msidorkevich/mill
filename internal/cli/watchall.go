@@ -206,6 +206,7 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 				if gw = startKeepWatch(ctx, env, s, "keep", paths.Root, g, again); gw == nil {
 					return finish(nil, nil, nil, watchPassFailed, ExitError)
 				}
+				gw.delivers = false // the watch of every goal delivers once per pass
 				perGoal[g] = gw
 			}
 			if !gw.passStarted(ctx) {
