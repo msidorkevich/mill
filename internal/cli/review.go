@@ -433,13 +433,13 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 	if len(paras) == 0 {
 		return fail(errors.New("the comments are empty; write at least one comment"))
 	}
-	_, _, s, err := openProject(ctx, env)
+	paths, _, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
 	defer s.Close()
 	res, err := sendback.Send(ctx, sendback.Options{
-		Store: s, TaskID: id, Notes: paras, Origin: opsOrigin(env), Command: "review changes", Out: env.Stderr,
+		Store: s, TaskID: id, Notes: paras, Origin: opsOrigin(env), Command: "review changes", RunLock: paths.RunLock, Out: env.Stderr,
 	})
 	if res.Sent {
 		fmt.Fprintf(env.Stdout, "Recorded %d finding(s) for %s; it is pending again.\n", res.Findings, id)
@@ -454,11 +454,7 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 	if t.Status == store.TaskPublished {
 		fmt.Fprintf(env.Stdout, "Note: %s stays published on its remote branch until it is republished.\n", id)
 	}
-	if goalID, _ := store.SplitTaskID(id); goalID != "" {
-		fmt.Fprintf(env.Stdout, "\nNext: `mill run %s`.\n", goalID)
-	} else {
-		fmt.Fprintln(env.Stdout, "\nNext: `mill task run --file <file> --retry`.")
-	}
+	fmt.Fprintf(env.Stdout, "\n%s\n", res.Next)
 	return ExitOK
 }
 
