@@ -218,6 +218,11 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		reason := WaitingReason(err)
 		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: t.ID, Reason: reason})
 		d.logf("%s: approved, %s", t.ID, reason)
+		// approveLatest above renewed a stale approval to the latest attempt.
+		attempt := max(t.ApprovedAttempt, n)
+		if _, err := d.Store.RecordApprovalWaiting(ctx, t.ID, attempt, reason); err != nil {
+			return fmt.Errorf("record why %s waits: %w", t.ID, err)
+		}
 		return nil
 	}
 	if r.Outcome != publish.Published {

@@ -72,7 +72,7 @@ func runReviewList(ctx context.Context, env Env, args []string) int {
 		r := reviewRow{ReviewTask: t, Status: t.Status}
 		if t.Approved && t.Status == store.TaskVerified {
 			r.Status = "approved"
-			if r.Waiting, err = queuedReason(ctx, s, t.ID); err != nil {
+			if r.Waiting, err = s.ApprovalWaitingReason(ctx, t.ID); err != nil {
 				return fail(err)
 			}
 		}
@@ -219,7 +219,7 @@ func runReviewShow(ctx context.Context, env Env, args []string) int {
 	if v.Task.Approved {
 		v.Approval = fmt.Sprintf("approved %s at attempt %d", v.Task.ApprovedAt, v.Task.ApprovedAttempt)
 		if v.Task.Status == store.TaskVerified {
-			if v.Waiting, err = queuedReason(ctx, s, id); err != nil {
+			if v.Waiting, err = s.ApprovalWaitingReason(ctx, id); err != nil {
 				return fail(err)
 			}
 		}
@@ -727,8 +727,7 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 		if err := s.ApproveTask(ctx, id, n); err != nil {
 			return publish.Result{}, err
 		}
-		goalID, _ := store.SplitTaskID(id)
-		if _, err := s.AppendEvent(ctx, approvalWaitingEvent, goalID, id, approvalWaiting{Attempt: n, Reason: reason}); err != nil {
+		if _, err := s.RecordApprovalWaiting(ctx, id, n, reason); err != nil {
 			return publish.Result{}, fmt.Errorf("approved %s but could not record why it waits: %w; approve it again", id, err)
 		}
 		fmt.Fprintf(env.Stdout, "approved %s: queued; %s\n", id, reason)
@@ -748,36 +747,6 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 		fmt.Fprintf(env.Stdout, "\nNext: open a pull request from %s into %s.\n", res.Ref, res.Onto)
 	}
 	return res, nil
-}
-
-// approvalWaitingEvent records why a queued approval cannot publish yet; it follows the
-// task-approved event of the same approval.
-const approvalWaitingEvent = "task-approval-waiting"
-
-type approvalWaiting struct {
-	Attempt int    `json:"attempt"`
-	Reason  string `json:"reason"`
-}
-
-// queuedReason returns the reason recorded with the task's current approval, "" if none.
-func queuedReason(ctx context.Context, s *store.Store, id string) (string, error) {
-	evs, err := s.TaskEvents(ctx, id)
-	if err != nil {
-		return "", err
-	}
-	for i := len(evs) - 1; i >= 0; i-- {
-		switch evs[i].Kind {
-		case "task-approved":
-			return "", nil
-		case approvalWaitingEvent:
-			var d approvalWaiting
-			if err := json.Unmarshal(evs[i].Data, &d); err != nil {
-				return "", fmt.Errorf("corrupt %s event %d: %w", approvalWaitingEvent, evs[i].Seq, err)
-			}
-			return d.Reason, nil
-		}
-	}
-	return "", nil
 }
 
 // goalReviewOrder lists a goal's verified and published tasks, dependencies before
