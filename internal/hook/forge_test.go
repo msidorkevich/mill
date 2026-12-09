@@ -3,6 +3,7 @@ package hook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -355,5 +356,108 @@ func TestRunRejectsUnknownEventListingEveryEvent(t *testing.T) {
 		if !strings.Contains(err.Error(), ev) {
 			t.Errorf("err = %q, want it to list %q", err, ev)
 		}
+	}
+}
+
+// prcQuery runs QueryPRComments against a hook with the given body.
+func prcQuery(t *testing.T, body string) (*fixture, []PRComment, error) {
+	t.Helper()
+	f := newForgeFixture(t)
+	cfg := hookConfig()
+	cfg.Status = f.writeHook(t, "hook.sh", body+"\n")
+	got, err := QueryPRComments(context.Background(), f.runner(cfg, 0), "review/g1/a", 7)
+	return f, got, err
+}
+
+func TestQueryPRCommentsReturnsWhatTheHookPrints(t *testing.T) {
+	t.Parallel()
+	f := newForgeFixture(t)
+	cfg := hookConfig()
+	cfg.Status = f.recordingHook(t, `{"schema":"mill/pr-comments@1","comments":[
+  {"id":"c1","author":"ann","created_at":"2026-01-02T03:04:05Z","url":"https://forge.example.test/pr/7#c1","body":"Looks odd","confirmed":false},
+  {"id":"c2","author":"bob","created_at":"2026-01-02T04:00:00Z","url":"https://forge.example.test/pr/7#c2","path":"a.go","line":12,"body":"Rename this","confirmed":true}
+]}`)
+	got, err := QueryPRComments(context.Background(), f.runner(cfg, 0), "review/g1/a", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []PRComment{
+		{ID: "c1", Author: "ann", CreatedAt: "2026-01-02T03:04:05Z", URL: "https://forge.example.test/pr/7#c1", Body: "Looks odd"},
+		{ID: "c2", Author: "bob", CreatedAt: "2026-01-02T04:00:00Z", URL: "https://forge.example.test/pr/7#c2", Path: "a.go", Line: 12, Body: "Rename this", Confirmed: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("comments = %+v\nwant     %+v", got, want)
+	}
+	if ev := strings.TrimSpace(read(t, f.path("event"))); ev != EventPRComments {
+		t.Errorf("MILL_HOOK_EVENT = %q, want %s", ev, EventPRComments)
+	}
+	wantQ := ForgeQuery{Schema: "mill/forge-query@1", Event: "pr-comments", Remote: "origin", RemoteURL: forgeRemoteURL, BaseBranch: cfg.BaseBranch, Branch: "review/g1/a", PR: 7}
+	if q := readQuery(t, f); q != wantQ {
+		t.Errorf("stdin = %+v, want %+v", q, wantQ)
+	}
+	if evs := hookEvents(t, f.st); len(evs) != 0 {
+		t.Errorf("got %d %s events for a forge query, want 0", len(evs), RunEvent)
+	}
+}
+
+func TestQueryPRCommentsEmptyListIsNotNil(t *testing.T) {
+	t.Parallel()
+	_, got, err := prcQuery(t, `echo '{"schema":"mill/pr-comments@1","comments":[]}'`)
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("comments = %#v, err = %v; want an empty list", got, err)
+	}
+}
+
+func TestQueryPRCommentsRejectsInvalidAnswers(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ out, want string }{
+		"missing comments": {`{"schema":"mill/pr-comments@1"}`, "comments is missing"},
+		"wrong schema":     {`{"schema":"mill/pr-list@1","comments":[]}`, "schema is"},
+		"empty id":         {`{"schema":"mill/pr-comments@1","comments":[{"id":"","body":"x"}]}`, "no id"},
+		"empty body":       {`{"schema":"mill/pr-comments@1","comments":[{"id":"c1","body":""}]}`, "no body"},
+		"duplicate id":     {`{"schema":"mill/pr-comments@1","comments":[{"id":"c1","body":"x"},{"id":"c1","body":"y"}]}`, "appears twice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, got, err := prcQuery(t, "echo '"+tc.out+"'")
+			if err == nil {
+				t.Fatalf("comments = %+v, err = nil; want an error", got)
+			}
+			for _, w := range []string{"status hook (pr-comments)", "mill/pr-comments@1", tc.want, "fix the hook"} {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("err = %q, want it to contain %q", err, w)
+				}
+			}
+			if errors.Is(err, ErrPRCommentsUnsupported) {
+				t.Errorf("err = %v matches ErrPRCommentsUnsupported, want a plain answer error", err)
+			}
+		})
+	}
+}
+
+func TestQueryPRCommentsUnsupportedHooks(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body        string
+		unsupported bool
+	}{
+		"exit 64":          {"echo 'unknown event' >&2; exit 64", true},
+		"exit 0 no object": {"echo 'all fine'", true},
+		"exit 1":           {"echo 'forge is down' >&2; exit 1", false},
+		"exit 3":           {"exit 3", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, got, err := prcQuery(t, tc.body)
+			if err == nil {
+				t.Fatalf("comments = %+v, err = nil; want an error", got)
+			}
+			if is := errors.Is(err, ErrPRCommentsUnsupported); is != tc.unsupported {
+				t.Errorf("errors.Is(err, ErrPRCommentsUnsupported) = %v, want %v; err = %v", is, tc.unsupported, err)
+			}
+			if !tc.unsupported && !strings.Contains(err.Error(), "failed (exit") {
+				t.Errorf("err = %q, want the usual failure text", err)
+			}
+		})
 	}
 }

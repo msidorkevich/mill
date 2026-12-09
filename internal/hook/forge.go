@@ -13,8 +13,9 @@ import (
 // The forge query events: the status hook answers questions about pull requests that
 // belong to no task.
 const (
-	EventPRState = "pr-state" // to read the state of the pull request of one branch
-	EventPRList  = "pr-list"  // to list the pull requests of branches matching a pattern
+	EventPRState    = "pr-state"    // to read the state of the pull request of one branch
+	EventPRList     = "pr-list"     // to list the pull requests of branches matching a pattern
+	EventPRComments = "pr-comments" // to list the comments on the pull request of one branch
 )
 
 // The versions of the forge query documents: ForgeQuerySchema on stdin, the others on
@@ -23,7 +24,12 @@ const (
 	ForgeQuerySchema = "mill/forge-query@1"
 	PRStateSchema    = "mill/pr-state@1"
 	PRListSchema     = "mill/pr-list@1"
+	PRCommentsSchema = "mill/pr-comments@1"
 )
+
+// ErrPRCommentsUnsupported is returned (wrapped) when the status hook does not answer
+// pr-comments: it exits 64 or exits 0 printing no mill/pr-comments@1 object.
+var ErrPRCommentsUnsupported = errors.New("the status hook does not support pr-comments")
 
 // PRStates are the states a pr-state hook may report; "none" means the branch has no PR.
 var PRStates = []string{"open", "merged", "closed", "none"}
@@ -39,6 +45,8 @@ type ForgeQuery struct {
 	Branch string `json:"branch,omitempty"`
 	// BranchPattern selects the branches a pr-list query lists PRs for.
 	BranchPattern string `json:"branch_pattern,omitempty"`
+	// PR is the pull request number a pr-comments query asks about.
+	PR int `json:"pr,omitempty"`
 }
 
 // PRState is the state of the pull request of one branch.
@@ -71,6 +79,24 @@ type PRStateDocument struct {
 type PRListDocument struct {
 	Schema string `json:"schema"`
 	PRs    []PR   `json:"prs"`
+}
+
+// PRComment is one comment on a pull request.
+type PRComment struct {
+	ID        string `json:"id"`
+	Author    string `json:"author"`
+	CreatedAt string `json:"created_at"`
+	URL       string `json:"url"`
+	Path      string `json:"path,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Body      string `json:"body"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+// PRCommentsDocument is what a status hook prints on stdout for a pr-comments query.
+type PRCommentsDocument struct {
+	Schema   string      `json:"schema"`
+	Comments []PRComment `json:"comments"`
 }
 
 // ForgeQueries reports whether forge queries can run: a status hook is configured.
@@ -139,11 +165,57 @@ func ListPRs(ctx context.Context, r Runner, pattern string) ([]PR, error) {
 	return prs, nil
 }
 
+// QueryPRComments asks the status hook for the comments on pull request pr of branch.
+// It fails with ErrPRCommentsUnsupported when the hook does not answer pr-comments.
+func QueryPRComments(ctx context.Context, r Runner, branch string, pr int) ([]PRComment, error) {
+	q, err := forgeQuery(ctx, r, EventPRComments)
+	if err != nil {
+		return nil, err
+	}
+	q.Branch = branch
+	q.PR = pr
+	what := fmt.Sprintf("branch %s (pr #%d)", branch, pr)
+	raw, err := runQuery(ctx, r, q, what, PRCommentsSchema)
+	if err != nil {
+		return nil, err
+	}
+	var d struct {
+		Schema   string       `json:"schema"`
+		Comments *[]PRComment `json:"comments"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return nil, queryOutputErr(EventPRComments, what, PRCommentsSchema, fmt.Errorf("decode: %w", err))
+	}
+	if d.Schema != PRCommentsSchema {
+		return nil, queryOutputErr(EventPRComments, what, PRCommentsSchema, fmt.Errorf("schema is %q, want %q", d.Schema, PRCommentsSchema))
+	}
+	if d.Comments == nil {
+		return nil, queryOutputErr(EventPRComments, what, PRCommentsSchema, errors.New("comments is missing; print an empty array when there are none"))
+	}
+	comments := *d.Comments
+	seen := map[string]bool{}
+	for i, c := range comments {
+		switch {
+		case c.ID == "":
+			return nil, queryOutputErr(EventPRComments, what, PRCommentsSchema, fmt.Errorf("comment %d has no id", i+1))
+		case c.Body == "":
+			return nil, queryOutputErr(EventPRComments, what, PRCommentsSchema, fmt.Errorf("comment %q has no body", c.ID))
+		case seen[c.ID]:
+			return nil, queryOutputErr(EventPRComments, what, PRCommentsSchema, fmt.Errorf("comment id %q appears twice; make ids unique", c.ID))
+		}
+		seen[c.ID] = true
+	}
+	if comments == nil {
+		comments = []PRComment{}
+	}
+	return comments, nil
+}
+
 // forgeQuery builds the stdin document of event, or fails when no status hook is set.
 func forgeQuery(ctx context.Context, r Runner, event string) (ForgeQuery, error) {
 	if !ForgeQueries(r.Cfg) {
-		return ForgeQuery{}, fmt.Errorf("forge query %s: no status hook is configured; set `status` in the config to a command that answers %s and %s",
-			event, EventPRState, EventPRList)
+		return ForgeQuery{}, fmt.Errorf("forge query %s: no status hook is configured; set `status` in the config to a command that answers %s, %s and %s",
+			event, EventPRState, EventPRList, EventPRComments)
 	}
 	url, err := gitx.RemoteURL(ctx, r.Root, r.Cfg.Remote)
 	if err != nil {
@@ -172,10 +244,15 @@ func runQuery(ctx context.Context, r Runner, q ForgeQuery, what, schema string) 
 	case res.TimedOut:
 		return nil, fmt.Errorf("status hook (%s) for %s timed out after %s: %s; make it faster or raise hook_timeout in the config",
 			q.Event, what, r.Cfg.HookTimeout.Duration, res.Tail)
+	case res.ExitCode == 64 && q.Event == EventPRComments:
+		return nil, fmt.Errorf("status hook (%s) for %s exited 64: %w; make the hook answer pr-comments to use it", q.Event, what, ErrPRCommentsUnsupported)
 	case res.ExitCode != 0:
 		return nil, fmt.Errorf("status hook (%s) for %s failed (exit %d): %s; %s", q.Event, what, res.ExitCode, res.Tail, fix)
 	}
 	raw, ok := lastObject([]byte(res.Stdout))
+	if !ok && q.Event == EventPRComments {
+		return nil, fmt.Errorf("status hook (%s) for %s printed no %s object: %w; make the hook answer pr-comments to use it", q.Event, what, schema, ErrPRCommentsUnsupported)
+	}
 	if !ok {
 		return nil, queryOutputErr(q.Event, what, schema, fmt.Errorf("stdout has no JSON object: %s", res.Tail))
 	}
