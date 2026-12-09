@@ -22,7 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path>) | reject <id> -m <reason> | approve (<id>... | --goal <g> [--no-combined] [--ci-probe]) | waves [--goal <g>] [--json]"
+const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path> | --comments <id,id> [-m <text> | --file <path>]) | comments <id> [--json] [--ignore <id,id>] | reject <id> -m <reason> | approve (<id>... | --goal <g> [--no-combined] [--ci-probe]) | waves [--goal <g>] [--json]"
 
 func runReview(ctx context.Context, env Env, args []string) int {
 	if len(args) > 0 {
@@ -31,6 +31,8 @@ func runReview(ctx context.Context, env Env, args []string) int {
 			return runReviewShow(ctx, env, args[1:])
 		case "changes":
 			return runReviewChanges(ctx, env, args[1:])
+		case "comments":
+			return runReviewComments(ctx, env, args[1:])
 		case "reject":
 			return runReviewReject(ctx, env, args[1:])
 		case "approve":
@@ -409,7 +411,8 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "review changes")
 	msg := fs.String("m", "", "the operator's comments; blank lines separate findings")
 	file := fs.String("file", "", "read the comments from this file")
-	id, code, ok := goalArg(env, "review changes", "mill review changes <id> (-m <text> | --file <path>)", fs, args)
+	comments := fs.String("comments", "", "send these pull request comments (comma-separated ids) with every other confirmed one")
+	id, code, ok := goalArg(env, "review changes", "mill review changes <id> (-m <text> | --file <path> | --comments <id,id> [-m <text> | --file <path>])", fs, args)
 	if !ok {
 		return code
 	}
@@ -417,9 +420,16 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill review changes: %v\n", err)
 		return ExitError
 	}
-	if (*msg == "") == (*file == "") {
-		fmt.Fprintln(env.Stderr, "mill review changes: give the comments with exactly one of -m <text> or --file <path>")
+	if (*msg != "" && *file != "") || (*comments == "" && *msg == "" && *file == "") {
+		fmt.Fprintln(env.Stderr, "mill review changes: give the comments with exactly one of -m <text> or --file <path>, or name pull request comments with --comments <id,id> (-m or --file then add to them)")
 		return ExitUsage
+	}
+	var commentIDList []string
+	if *comments != "" {
+		var err error
+		if commentIDList, err = commentIDs(*comments); err != nil {
+			return fail(err)
+		}
 	}
 	text := *msg
 	if *file != "" {
@@ -430,7 +440,7 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 		text = string(b)
 	}
 	paras := paragraphs(text)
-	if len(paras) == 0 {
+	if len(paras) == 0 && (*msg != "" || *file != "") {
 		return fail(errors.New("the comments are empty; write at least one comment"))
 	}
 	paths, _, s, err := openProject(ctx, env)
@@ -438,11 +448,30 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
+	if len(commentIDList) > 0 {
+		confirm, err := commentsToConfirm(ctx, s, id, commentIDList)
+		if err != nil {
+			return fail(err)
+		}
+		// Refuse a task that cannot be sent back before confirming any comment.
+		if _, err := sendback.Reviewable(ctx, s, id, "sent back for changes"); err != nil {
+			return fail(err)
+		}
+		if len(confirm) > 0 {
+			if err := s.ConfirmPRComments(ctx, id, confirm, opsOrigin(env)); err != nil {
+				return fail(err)
+			}
+		}
+	}
 	res, err := sendback.Send(ctx, sendback.Options{
-		Store: s, TaskID: id, Notes: paras, Origin: opsOrigin(env), Command: "review changes", RunLock: paths.RunLock, Out: env.Stderr,
+		Store: s, TaskID: id, Notes: paras, Comments: len(commentIDList) > 0, Origin: opsOrigin(env),
+		Command: "review changes", RunLock: paths.RunLock, Out: env.Stderr,
 	})
 	if res.Sent {
 		fmt.Fprintf(env.Stdout, "Recorded %d finding(s) for %s; it is pending again.\n", res.Findings, id)
+		if len(res.SentComments) > 0 {
+			fmt.Fprintf(env.Stdout, "Sent PR comment(s): %s\n", strings.Join(res.SentComments, ", "))
+		}
 	}
 	if res.ReopenedGoal != "" {
 		printReopened(env, res.ReopenedGoal, res.GoalWas, "mill run %s")
