@@ -294,6 +294,7 @@ mill/sync@1 .landed array
 mill/sync@1 .landed[] object
 mill/sync@1 .landed[].commit string
 mill/sync@1 .landed[].method string
+mill/sync@1 .landed[].note string,omitempty
 mill/sync@1 .landed[].task_id string
 mill/sync@1 .needs_republish array
 mill/sync@1 .needs_republish[] object
@@ -722,6 +723,7 @@ mill/keep@1 .keeper.sync.landed array
 mill/keep@1 .keeper.sync.landed[] object
 mill/keep@1 .keeper.sync.landed[].commit string
 mill/keep@1 .keeper.sync.landed[].method string
+mill/keep@1 .keeper.sync.landed[].note string,omitempty
 mill/keep@1 .keeper.sync.landed[].task_id string
 mill/keep@1 .keeper.sync.needs_republish array
 mill/keep@1 .keeper.sync.needs_republish[] object

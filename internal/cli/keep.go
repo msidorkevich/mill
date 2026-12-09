@@ -451,7 +451,11 @@ func printKeeperSections(w io.Writer, r *keeper.Result) (empty, blocked bool) {
 	}
 	var landed, rebased, republished, blockedL, queued, waiting []string
 	for _, l := range r.Sync.Landed {
-		landed = append(landed, fmt.Sprintf("%s  %s in %s", l.TaskID, l.Method, short(l.Commit)))
+		line := fmt.Sprintf("%s  %s in %s", l.TaskID, l.Method, short(l.Commit))
+		if l.Note != "" {
+			line += ": " + l.Note
+		}
+		landed = append(landed, line)
 	}
 	for _, x := range r.Rebased {
 		rebased = append(rebased, fmt.Sprintf("%s  onto %s (%s)", x.TaskID, x.Onto, short(x.OntoSHA)))

@@ -217,12 +217,16 @@ func TestSyncChangedPatchWithTrailerLandsTaskByTrailer(t *testing.T) {
 	gitC(t, f, "push", "-q", "origin", "main")
 
 	r := run(t, root, nil, "sync")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "g2/a  trailer in "+edited[:8]) {
+	note := "landed by trailer only; branches kept, remove them with `mill clean g2/a` after checking"
+	if r.code != ExitOK || !strings.Contains(r.stdout, "g2/a  trailer in "+short(edited)+": "+note) {
 		t.Fatalf("sync: %+v", r)
 	}
 	s := openTestStore(t, root)
-	if ev := lastEvent(t, s, "g2/a", "task-landed"); ev["method"] != "trailer" || ev["commit"] != edited {
+	if ev := lastEvent(t, s, "g2/a", "task-landed"); ev["method"] != "trailer" || ev["commit"] != edited || ev["note"] != note {
 		t.Errorf("task-landed = %v", ev)
+	}
+	if gitC(t, root, "branch", "--list", "mill/g2/a") == "" || remoteRefs(t, bare)["refs/heads/review/g2/a"] == "" {
+		t.Error("the trailer landing deleted the branches of g2/a")
 	}
 	if tk, _ := s.GetTask(context.Background(), "g2/b"); tk.Status != store.TaskPublished {
 		t.Errorf("g2/b status = %s", tk.Status)

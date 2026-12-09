@@ -219,10 +219,27 @@ func TestE2EPublishReviewAndMergeDetectionAgainstBareRemote(t *testing.T) {
 		gitC(t, f, "add", "d.txt")
 		gitC(t, f, "commit", "-q", "-F", msg)
 	})
-	if out := syncOK(); !strings.Contains(out, "Goals landed: g1") {
+	note := "landed by trailer only; branches kept, remove them with `mill clean g1/d` after checking"
+	if out := syncOK(); !strings.Contains(out, "Goals landed: g1") || !strings.Contains(out, "g1/d  trailer in "+short(mainTip)+": "+note) {
 		t.Errorf("last sync output:\n%s", out)
 	}
 	wantLanded("g1/d", "trailer", mainTip)
+	if ev := lastEvent(t, s, "g1/d", "task-landed"); ev["note"] != note {
+		t.Errorf("g1/d task-landed note = %v, want %q", ev["note"], note)
+	}
+	// A trailer landing keeps the branches despite clean_on_land = "all"; mill clean removes them.
+	if gitC(t, root, "branch", "--list", "mill/g1/d") == "" {
+		t.Error("the trailer landing deleted the local branch mill/g1/d")
+	}
+	if remoteRefs(t, bare)["refs/heads/review/g1/d"] == "" {
+		t.Error("the trailer landing deleted the remote branch review/g1/d")
+	}
+	if r := run(t, root, nil, "clean", "--remote"); r.code != ExitOK {
+		t.Fatalf("clean: %+v", r)
+	}
+	if gitC(t, root, "branch", "--list", "mill/g1/d") != "" || remoteRefs(t, bare)["refs/heads/review/g1/d"] != "" {
+		t.Error("mill clean --remote left the branches of the trailer-landed g1/d")
+	}
 
 	// 6. The goal is landed.
 	if g, _ := s.GetGoal(ctx, "g1"); g.Status != store.GoalLanded {
