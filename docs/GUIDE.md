@@ -354,6 +354,11 @@ follow it with `mill watch`; when a scheduler for another goal or a single task 
 example `mill review approve` while it gates, or `mill task edit`), one line each: the task, the
 command and pid holding it, what it says it is doing (`-` when it says nothing) and how long it
 has held the claim, for example `g1/a  claimed by review approve (pid 4242): approve: gate  held 1m`.
+The command is the mill subcommand the holding process runs, and the claim stays alive as long as
+that process runs it. Keeper, merge-check and sync work done inside `mill run` is therefore held by
+`mill run`, and its activity starts with what does the work, for example
+`g1/a  claimed by run (pid 4242): keep: combined check  held 3m`. Another command that tries to
+take such a task reports it busy with the same holder and activity.
 
 `mill watch` shows each running attempt's stage. A task being run (`mill run`, `mill task run`)
 that is waiting for a gate slot (see `max_parallel_gates` below) shows the stage

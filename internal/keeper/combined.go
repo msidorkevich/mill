@@ -518,7 +518,8 @@ func branchIDs(branches []readyBranch) []string {
 }
 
 // claimReady claims each ready branch's task for c, so that nothing changes it during the
-// check, and records "<command>: combined check" as what c is doing with it. A busy task is
+// check, and records "<role>: combined check" (c's role, or its command when it has no role)
+// as what c is doing with it. A busy task is
 // left out of the check. claimed lists the tasks c holds, also when err is set.
 func claimReady(ctx context.Context, o Options, c store.Claimer, ready []readyBranch) (claimed []string, err error) {
 	for _, r := range ready {
@@ -535,7 +536,11 @@ func claimReady(ctx context.Context, o Options, c store.Claimer, ready []readyBr
 			return claimed, fmt.Errorf("combined check: %w", err)
 		}
 		claimed = append(claimed, id)
-		if err := o.Store.SetClaimActivity(ctx, c, id, c.Command+": combined check"); err != nil {
+		label := c.Role
+		if label == "" {
+			label = c.Command
+		}
+		if err := o.Store.SetClaimActivity(ctx, c, id, label+": combined check"); err != nil {
 			return claimed, fmt.Errorf("combined check: %s: record step %q on its claim: %w", id, "combined check", err)
 		}
 	}
