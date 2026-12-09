@@ -28,6 +28,7 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
+	"github.com/msidorkevich/mill/internal/prcomments"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -436,6 +437,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	changes, err := cistatus.Poll(ctx, cistatus.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now})
 	res.CI = append(res.CI, changes...)
 	if err != nil {
+		return res, err
+	}
+	// Confirmed PR comments send their task back; new ones are only stored.
+	if _, err := prcomments.Poll(ctx, prcomments.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now}); err != nil {
 		return res, err
 	}
 	if err := k.fixCI(ctx); err != nil {
