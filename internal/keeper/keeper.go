@@ -583,7 +583,7 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 			br.Base = k.Cfg.BaseBranch
 		}
 		br.BaseSHA = tip
-		if err := k.Store.SaveBranch(ctx, br); err != nil {
+		if err := k.Store.SetBranchBase(ctx, br.TaskID, br.Base, br.BaseSHA); err != nil {
 			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, claimwork.Short(tip), err)
 		}
 		return k.unblock(ctx, t)
@@ -699,7 +699,7 @@ func (k *keeper) settle(ctx context.Context, t store.Task, old, br store.Branch,
 		by = ResolvedByRerere
 	}
 
-	if err := k.Store.SaveBranch(ctx, br); err != nil {
+	if err := k.Store.SetBranchHead(ctx, br); err != nil {
 		return fail("recording the new head", nil, err.Error())
 	}
 	// A task blocked by an earlier restack gets back the status it had.
@@ -791,7 +791,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 			return false, fail("the verifier", nil, fmt.Sprintf("verdict %s: %s", v.Verdict, oneLine(v.Summary)))
 		}
 		br.GateSHA = newHead
-		if err := k.Store.SaveBranch(ctx, br); err != nil {
+		if err := k.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 			return false, fail("recording the new head", nil, err.Error())
 		}
 	}
@@ -846,7 +846,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 			return k.fix(ctx, t, g, wasPublished)
 		}
 		br.GateSHA = newHead
-		if err := k.Store.SaveBranch(ctx, br); err != nil {
+		if err := k.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(newHead), err)
 		}
 	}
@@ -881,7 +881,7 @@ func (k *keeper) deferGateToCI(ctx context.Context, t store.Task, br store.Branc
 	}
 	if reused && g.Passed {
 		br.GateSHA = newHead
-		if err := k.Store.SaveBranch(ctx, br); err != nil {
+		if err := k.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(newHead), err)
 		}
 		return true, k.republish(ctx, t.ID)
@@ -993,7 +993,7 @@ func (k *keeper) restoreLocked(ctx context.Context, old store.Branch) error {
 	if dirty {
 		return fmt.Errorf("worktree %s has changes after the restore; inspect it with `git status`", wt)
 	}
-	if err := k.Store.SaveBranch(ctx, old); err != nil {
+	if err := k.Store.SetBranchHead(ctx, old); err != nil {
 		return fmt.Errorf("record %s back at %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
 	}
 	return nil

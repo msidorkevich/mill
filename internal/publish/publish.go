@@ -341,7 +341,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 			return res, refuse(ruleGate, "the gate was re-run at %s and failed:\n%s", short(br.HeadSHA), failedCmds(g))
 		}
 		br.GateSHA = br.HeadSHA
-		if err := s.SaveBranch(ctx, br); err != nil {
+		if err := s.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 			return res, fmt.Errorf("record the gate result at %s: %w", short(br.HeadSHA), err)
 		}
 	}
@@ -404,7 +404,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	res.SHA, res.Parent, res.Onto = sha, st.parentSHA, st.onto
 
 	br.PublishedRef, br.PublishedSHA = res.Ref, sha
-	if err := s.SaveBranch(ctx, br); err != nil {
+	if err := s.SetBranchPublished(ctx, br.TaskID, br.PublishedRef, br.PublishedSHA); err != nil {
 		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", short(sha), cfg.Remote, res.Ref, err)
 	}
 	if err := s.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {

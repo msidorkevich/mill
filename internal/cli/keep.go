@@ -99,6 +99,10 @@ func startWatchOps(ctx context.Context, env Env, goal string, all bool) (*watchO
 	if err != nil {
 		return nil, err
 	}
+	if _, ok, err := runningScheduler(paths); err != nil || ok {
+		s.Close()
+		return nil, err // the watch itself says so and does not start
+	}
 	if all {
 		ws, err := s.KeeperWatches(ctx)
 		if err != nil {
@@ -122,12 +126,15 @@ func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Durat
 	if all {
 		return keepWatchAll(ctx, env, interval)
 	}
-	w, code := startKeepWatchOf(ctx, env, goal)
+	w, paths, code := startKeepWatchOf(ctx, env, goal)
 	if w == nil {
 		return code
 	}
 	defer w.s.Close()
 	for {
+		if stop, code := schedulerTookOver(ctx, env, paths, w, nil); stop {
+			return code
+		}
 		if !w.passStarted(ctx) {
 			return ExitError
 		}
@@ -167,12 +174,17 @@ func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Durat
 }
 
 // startKeepWatchOf opens the project's store and records the start of `mill keep --watch`
-// of goal. On failure it prints what failed and returns a nil watch and the exit code.
-func startKeepWatchOf(ctx context.Context, env Env, goal string) (*keepWatch, int) {
+// of goal, with the project's paths. On failure, or when a scheduler watches the repository
+// (it does not start then), it prints why and returns a nil watch and the exit code.
+func startKeepWatchOf(ctx context.Context, env Env, goal string) (*keepWatch, project.Paths, int) {
 	paths, _, s, err := openProject(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
-		return nil, ExitError
+		return nil, paths, ExitError
+	}
+	if pid, ok, err := runningScheduler(paths); err != nil || ok {
+		s.Close()
+		return nil, paths, deferToScheduler(env, pid, err)
 	}
 	again := "mill keep --watch"
 	if goal != "" {
@@ -181,9 +193,9 @@ func startKeepWatchOf(ctx context.Context, env Env, goal string) (*keepWatch, in
 	w := startKeepWatch(ctx, env, s, "keep", paths.Root, goal, again)
 	if w == nil {
 		s.Close()
-		return nil, ExitError
+		return nil, paths, ExitError
 	}
-	return w, ExitOK
+	return w, paths, ExitOK
 }
 
 // watchPublishedLanded reports whether goal has landed, reading it after a keeper pass.

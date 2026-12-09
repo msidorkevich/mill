@@ -7,12 +7,14 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
 // The dashboard starts `mill keep --watch` (every goal) in a repository on its own when some
 // unlanded goal of the repository has a published or verified task and no live watch covers
-// it. A watch it started that stops with an error is not started again before a backoff.
+// it. A running scheduler (`mill run`, the holder of the run lock) covers every goal of its
+// repository: it is the repository's watcher, so nothing starts while it runs. A watch it started that stops with an error is not started again before a backoff.
 const (
 	// autoWatchBackoff is the first wait after a failed watch; it doubles up to autoWatchMaxBackoff.
 	autoWatchBackoff    = time.Minute
@@ -80,11 +82,16 @@ func (m *Model) autoWatchRepo(root string, goals []string, now time.Time) {
 		return
 	}
 	paths := m.repoPaths(root)
-	covered := true
-	for _, g := range goals {
-		if w, ok := store.WatchForGoal(m.snap.Keeper, paths.Root, g); !ok || !w.Live {
-			covered = false
-		}
+	covered, err := schedulerRuns(paths)
+	if err != nil {
+		m.status = fmt.Sprintf("auto watch %s: %v", repoName(paths.Root), err)
+		return // a check that cannot decide starts nothing
+	}
+	if !covered {
+		covered = !slices.ContainsFunc(goals, func(g string) bool {
+			w, ok := store.WatchForGoal(m.snap.Keeper, paths.Root, g)
+			return !ok || !w.Live
+		})
 	}
 	st := m.autos[root]
 	if st != nil && st.pid != 0 {
@@ -118,6 +125,16 @@ func (m *Model) autoWatchRepo(root string, goals []string, now time.Time) {
 	st.pid, st.startedAt, st.recorded = pid, now, false
 	m.notice = fmt.Sprintf("started a watch for %s (pid %d)", repoName(paths.Root), pid)
 	m.cmds.note("started mill keep --watch in %s in the background; log %s", paths.Root, shownLog(paths, logPath))
+}
+
+// schedulerRuns reports whether a scheduler (`mill run`) holds the run lock of the repository
+// of paths; a lock held for one task (`mill task run`) watches nothing and does not count.
+func schedulerRuns(paths project.Paths) (bool, error) {
+	_, sc, held, err := runlock.Holder(paths.RunLock)
+	if err != nil {
+		return false, fmt.Errorf("check whether mill run watches it: %w", err)
+	}
+	return held && sc.Task == "", nil
 }
 
 // autoWatchCheck follows the watch st started in the repository at root: live, it clears the
