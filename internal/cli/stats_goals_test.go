@@ -69,12 +69,12 @@ func TestStatsGoalsPrintsOneRowPerGoalAndTotal(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("want header, goal row and total row, got:\n%s", r.stdout)
 	}
-	for _, h := range []string{"GOAL", "IMPL TOK", "IMPL $", "VERIFY TOK", "VERIFY $", "KEEPER TOK", "KEEPER $", "KEEPER %", "RESTACKS", "COMBINED", "CI FIXES"} {
+	for _, h := range []string{"GOAL", "IMPL TOK", "IMPL $", "VERIFY TOK", "VERIFY $", "KEEPER TOK", "KEEPER $", "KEEPER %", "RESTACKS", "COMBINED", "CI FIXES", "OPS"} {
 		if !strings.Contains(lines[0], h) {
 			t.Errorf("header %q lacks %q", lines[0], h)
 		}
 	}
-	want := "g1 100 2.00 50 1.00 0 0.00 0% 0 0 0"
+	want := "g1 100 2.00 50 1.00 0 0.00 0% 0 0 0 0"
 	if got := strings.Join(strings.Fields(lines[1]), " "); got != want {
 		t.Errorf("goal row = %q, want %q", got, want)
 	}
@@ -116,7 +116,7 @@ func TestStatsGoalsJSONFieldSetIsPinned(t *testing.T) {
 		t.Fatalf("goals = %s (%v)", raw["goals"], err)
 	}
 	wantKeys := []string{"ci_fixes", "combined_checks", "goal", "implementer_tokens", "implementer_usd",
-		"keeper_share", "keeper_tokens", "keeper_usd", "restacks", "total_tokens", "total_usd",
+		"keeper_share", "keeper_tokens", "keeper_usd", "ops", "ops_counts", "restacks", "total_tokens", "total_usd",
 		"verifier_tokens", "verifier_usd"}
 	if got := strings.Join(statsGoalsKeys(goals[0]), ","); got != strings.Join(wantKeys, ",") {
 		t.Errorf("goal keys = %s\nwant %s", got, strings.Join(wantKeys, ","))
@@ -136,10 +136,11 @@ func TestStatsGoalsEmptyStorePrintsMessage(t *testing.T) {
 	}
 }
 
-func TestStatsGoalsHelpListsBothSubcommands(t *testing.T) {
+func TestStatsGoalsHelpListsEverySubcommand(t *testing.T) {
 	t.Parallel()
 	r := run(t, t.TempDir(), nil, "stats", "--help")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "mill stats goals") || !strings.Contains(r.stdout, "mill stats models") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "mill stats goals") || !strings.Contains(r.stdout, "mill stats models") ||
+		!strings.Contains(r.stdout, "mill stats ops") {
 		t.Fatalf("stats --help: %+v", r)
 	}
 }

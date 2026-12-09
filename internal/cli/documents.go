@@ -28,6 +28,7 @@ const (
 	schemaDoctor      = "mill/doctor@1"
 	schemaStatsModels = "mill/stats-models@1"
 	schemaStatsGoals  = "mill/stats-goals@1"
+	schemaStatsOps    = "mill/stats-ops@1"
 	schemaKeep        = "mill/keep@1"
 	schemaReviewWaves = "mill/review-waves@1"
 	schemaNeeds       = "mill/needs@1"
@@ -54,6 +55,8 @@ func jsonDocuments() []jsonDocument {
 		{schemaDoctor, doctorDoc{}},
 		{schemaStatsModels, statsModelsDoc{}},
 		{schemaStatsGoals, statsGoalsDoc{}},
+		{schemaStatsOps, statsOpsDoc{}},
+		{schemaStatsOps, statsOpsGoalDoc{}},
 		{schemaKeep, keepDoc{}},
 		{schemaReviewWaves, reviewWavesDoc{}},
 		{schemaNeeds, needsDoc{}},
@@ -169,9 +172,45 @@ type statsModelsDoc struct {
 
 // statsGoalsDoc is the document of mill stats goals --json.
 type statsGoalsDoc struct {
-	Schema string           `json:"schema"`
-	Goals  []store.GoalStat `json:"goals"`
-	Total  store.GoalStat   `json:"total"`
+	Schema string         `json:"schema"`
+	Goals  []statsGoalRow `json:"goals"`
+	Total  statsGoalRow   `json:"total"`
+}
+
+// statsGoalRow is one goal (or the total) of mill stats goals --json: its stats followed by
+// its operator interventions.
+type statsGoalRow struct {
+	store.GoalStat
+	// Ops is the number of interventions on the goal; OpsCounts has one entry per
+	// store.OpKinds kind, null when the kind was not recorded for the goal.
+	Ops       int             `json:"ops"`
+	OpsCounts map[string]*int `json:"ops_counts"`
+	// Recorded is false for a goal whose interventions are not all known; text only.
+	Recorded bool `json:"-"`
+}
+
+// statsOpsDoc is the document of mill stats ops --json.
+type statsOpsDoc struct {
+	Schema string          `json:"schema"`
+	Goals  []store.GoalOps `json:"goals"`
+	Total  store.GoalOps   `json:"total"`
+}
+
+// statsOpsGoalDoc is the document of mill stats ops --goal <id> --json.
+type statsOpsGoalDoc struct {
+	Schema        string          `json:"schema"`
+	Goal          string          `json:"goal"`
+	Recorded      bool            `json:"recorded"`
+	Interventions []statsOpsEntry `json:"interventions"`
+}
+
+// statsOpsEntry is one intervention of statsOpsGoalDoc; task and detail are "" when empty.
+type statsOpsEntry struct {
+	At     time.Time `json:"at"`
+	Action string    `json:"action"`
+	Origin string    `json:"origin"`
+	Task   string    `json:"task"`
+	Detail string    `json:"detail"`
 }
 
 // needsDoc is the document of mill needs --json.

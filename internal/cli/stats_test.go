@@ -132,7 +132,7 @@ func TestStatsModelsEmptyStorePrintsMessage(t *testing.T) {
 func TestStatsModelsUnknownOrMissingSubcommandIsUsageError(t *testing.T) {
 	t.Parallel()
 	root := statsModelsRepo(t)
-	for _, args := range [][]string{{"stats"}, {"stats", "nope"}, {"stats", "models", "extra"}, {"stats", "models", "--bogus"}} {
+	for _, args := range [][]string{{"stats"}, {"stats", "nope"}, {"stats", "models", "extra"}, {"stats", "models", "--bogus"}, {"stats", "ops", "extra"}, {"stats", "ops", "--bogus"}} {
 		if r := run(t, root, nil, args...); r.code != ExitUsage {
 			t.Errorf("%v: code = %d, want %d (%+v)", args, r.code, ExitUsage, r)
 		}
