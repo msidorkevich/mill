@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // procDoneMsg reports that a started command exited.
@@ -94,7 +95,7 @@ func (c *commands) runDetached(dir, goal string) {
 	if rel, err := filepath.Rel(dir, logPath); err == nil {
 		shown = rel
 	}
-	if _, err := c.runner.StartDetached(dir, []string{"run", goal}, logPath); err != nil {
+	if _, err := c.runner.StartDetached(dir, []string{"run", goal}, logPath, store.OpOriginDashboard); err != nil {
 		c.note("✗ mill run %s: could not start in the background: %v", goal, err)
 		return
 	}

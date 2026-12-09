@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -141,7 +142,7 @@ func TestDetachedExecRunnerStartsNewSessionAndAppendsToLog(t *testing.T) {
 	work := t.TempDir()
 	logPath := filepath.Join(work, ".mill", "runs", "g1-run.log") // the parent does not exist yet
 	r := &ExecRunner{Exe: exe, Dir: t.TempDir()}
-	pid, err := r.StartDetached(work, []string{"run", "g1"}, logPath)
+	pid, err := r.StartDetached(work, []string{"run", "g1"}, logPath, store.OpOriginDashboard)
 	if err != nil {
 		t.Fatal(err)
 	}

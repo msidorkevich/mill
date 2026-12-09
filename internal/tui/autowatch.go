@@ -109,7 +109,7 @@ func (m *Model) autoWatchRepo(root string, goals []string, now time.Time) {
 		m.autos[root] = st
 	}
 	logPath := filepath.Join(paths.Runs, "keep-watch-"+now.UTC().Format("20060102-150405")+".log")
-	pid, err := m.cmds.runner.StartDetached(paths.Root, slices.Clone(autoWatchArgs), logPath)
+	pid, err := m.cmds.runner.StartDetached(paths.Root, slices.Clone(autoWatchArgs), logPath, store.OpOriginAuto)
 	if err != nil {
 		m.autoWatchFailed(st, fmt.Sprintf("could not start mill keep --watch: %v", err), now)
 		m.status = fmt.Sprintf("auto watch %s: %s; retrying in %s", repoName(paths.Root), st.err, keeperDur(st.retryAt.Sub(now)))
