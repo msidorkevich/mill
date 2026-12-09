@@ -29,7 +29,6 @@ var taskTransitions = map[string][]string{
 		TaskLanded,    // landing detected
 		TaskBlocked,   // a restack conflicted; rejected; a rejected dependency holds it
 		TaskPending,   // changes requested; retried
-		TaskFailed,    // pipeline.Pipeline.Run records a failure when mergeCheck errors after verified marked the task verified
 	},
 	TaskPublished: {
 		TaskRunning,  // the CI fixer runs on it

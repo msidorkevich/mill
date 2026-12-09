@@ -191,6 +191,7 @@ func renderPhases() Graph {
 		{ID: "gate", Label: "gate", Status: "running", Phase: "gate"},
 		{ID: "loadwait", Label: "loadwait", Status: "running", Phase: "waiting for load"},
 		{ID: "verify-it", Label: "verify-it", Status: "running", Phase: "verify"},
+		{ID: "mergecheck", Label: "mergecheck", Status: "running", Phase: "merge-check"},
 		{ID: "fix", Label: "fix", Status: "running", Phase: "fixing"},
 		{ID: "restack", Label: "restack", Status: "running", Phase: "restacking"},
 		{ID: "prep", Label: "prep", Status: "running", Phase: "prepare"},
@@ -225,7 +226,8 @@ func TestRenderTreeRunningPhaseShowsInStatusColumn(t *testing.T) {
 	for label, want := range map[string]string{
 		"impl": "running (implement)", "gate": "running (gate)",
 		"loadwait": "running (waiting for load)", "verify-it": "running (verify)",
-		"fix": "running (fixing)", "restack": "running (restacking)", "prep": "running (prepare)",
+		"mergecheck": "running (merge-check)",
+		"fix":        "running (fixing)", "restack": "running (restacking)", "prep": "running (prepare)",
 	} {
 		if !strings.HasSuffix(lines[label], "  "+want) {
 			t.Errorf("%s line %q: want status %q", label, lines[label], want)
@@ -246,6 +248,7 @@ func TestRenderTreePhaseMarksDifferWithoutColour(t *testing.T) {
 		{ID: "g", Label: "g", Status: "running", Phase: "gate"},
 		{ID: "l", Label: "l", Status: "running", Phase: "waiting for load"},
 		{ID: "v", Label: "v", Status: "running", Phase: "verify"},
+		{ID: "m", Label: "m", Status: "running", Phase: "merge-check"},
 		{ID: "f", Label: "f", Status: "running", Phase: "fixing"},
 		{ID: "r", Label: "r", Status: "running", Phase: "restacking"},
 	}}
@@ -267,7 +270,7 @@ func TestRenderTreePhaseColoursDiffer(t *testing.T) {
 	t.Parallel()
 	lines := phaseLines(t, true)
 	for label, want := range map[string]struct{ sgr, mark string }{
-		"impl": {"33", "●"}, "gate": {"36", "◐"}, "loadwait": {"36", "◔"}, "verify-it": {"35", "◑"}, "fix": {"33;1", "✎"},
+		"impl": {"33", "●"}, "gate": {"36", "◐"}, "loadwait": {"36", "◔"}, "verify-it": {"35", "◑"}, "mergecheck": {"35;1", "⧉"}, "fix": {"33;1", "✎"},
 		"restack": {"34", "↻"}, "prep": {"33", "●"}, "bare": {"33", "●"},
 	} {
 		sgr := "\x1b[" + want.sgr + "m"
