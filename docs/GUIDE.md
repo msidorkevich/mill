@@ -1734,7 +1734,9 @@ a fan-in task waits for its other dependencies to land. Approving again force-pu
 
 **Syncing.** After you merge on the forge, `mill sync` fetches and detects what landed, by
 `ancestor` (merge commit), `patch` (squash or rebase merge with the same patch) or `trailer`
-(the `Mill-Task` trailer survived an edited merge). Children of a landed task are restacked
+(the `Mill-Task` trailer survived an edited merge; searched only after the published commit, and
+only commits with this repository's `Mill-Repo` line or none count, see
+[REFERENCE.md](REFERENCE.md#published-commit-and-landing)). Children of a landed task are restacked
 onto `<remote>/<base_branch>`, re-gated and re-published, so their review branches track main.
 `mill sync` then drains the approval queue, as `mill keep` does: each queued task whose
 dependencies now allow it is published, parents first, and the summary says so:
@@ -1772,6 +1774,12 @@ of newly landed tasks were restacked, sync cleans up the tasks that landed in th
 | `"all"` (default) | worktree, local `mill/*` branch and the remote `review/*` branch |
 | `"local"` | worktree and local branch; the remote review branch stays |
 | `"off"` | nothing |
+
+A task that landed by `trailer` only is the exception: sync keeps its worktree, local branch and
+remote review branch, whatever `clean_on_land` says, because a trailer is weak proof. It reports
+the task as not cleaned up with the hint ``remove them with `mill clean <id>` after checking``.
+Check that the work is really in the base branch, then run `mill clean <id>` (add `--remote` for
+the review branch).
 
 It does what `mill clean` (with `--remote` for `"all"`) does for that task: a remote branch is
 deleted only while it still points at the published commit. A worktree with uncommitted changes

@@ -718,6 +718,38 @@ restack_gate = "local"   # "local" (default) or "ci"
 
 Any other value is a configuration error and is refused when the config is read.
 
+## Published commit and landing
+
+A published branch (`review/<task>`) is one squashed commit. Its message holds a description
+(title, spec, acceptance) and these lines at the end:
+
+| Line | Meaning |
+|---|---|
+| `Mill-Task: <id>` | the task that produced the commit |
+| `Mill-Goal: <id>` | the goal of that task |
+| `Mill-Repo: <8 hex>` | the id of this repository's mill database, created at `mill init` (or at the first publish of an older database) and stored in it. Task ids such as `g1/a` restart in every new database, so the id tells commits of this database from those of another clone, developer or machine. `mill doctor` shows it as `repository id: <id>` and `mill doctor --json` as `repo_id` (`""` until one exists) |
+| `Mill-Base: <sha>` | only for a stacked task: the parent's published commit |
+
+`mill sync` marks a published task landed by the first of three methods that finds proof in
+`<remote>/<base_branch>`. The method is in the `task-landed` event (`method`) and the sync result:
+
+| Method | Proof | `clean_on_land` deletes |
+|---|---|---|
+| `ancestor` | the published commit is an ancestor of the base branch | what `clean_on_land` says: `all` the worktree, local branch and remote review branch; `local` the worktree and local branch; `off` nothing |
+| `patch` | a commit on the base branch has the same patch (`git cherry`), as after a squash or rebase merge | the same as `ancestor` |
+| `trailer` | a commit on the base branch has the line `Mill-Task: <id>` | nothing, whatever `clean_on_land` is |
+
+The trailer search covers only `<published>..<upstream>`, the commits of the base branch that the
+published commit does not already contain, never the whole history. A commit counts only when its
+`Mill-Repo` line is this repository's id or it has none (a commit from before `Mill-Repo`). A
+commit with another repository's id never counts.
+
+A trailer landing is weak proof, so mill keeps the worktree, the local branch and the remote
+review branch. The `task-landed` event then carries a `note` field with the hint, for example
+``landed by trailer only; branches kept, remove them with `mill clean g1/t` after checking``.
+The same text is shown as the task's `Not cleaned up` reason and in `mill sync --json` as
+`landed[].note` and `not_cleaned[]`. `note` is absent for the other two methods.
+
 ## Versioned JSON documents
 
 Every `--json` output and every hook document is one JSON object whose top-level `"schema"` field

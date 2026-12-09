@@ -3023,6 +3023,15 @@ Exit criteria, with evidence:
 - [x] C5.3: `mill stats ops` shows operator interventions per goal (goal `g79`).
 - [x] C5.4: the README is 111 lines, and the config audit took the keys from 97 to 89.
 
+## Consolidation C6, the audit: in progress
+
+- [x] C6.1: no deletion on a weak landing proof (`AUDIT.md` §4.1, goal `g85`). Every database has a
+  random repository id, shown by `mill doctor` and written into each published commit as
+  `Mill-Repo:`. The trailer search covers only `<published>..<upstream>` and counts a commit only
+  with this repository's `Mill-Repo` line or none. A landing found only by trailer deletes nothing:
+  the task is marked landed, its branches stay, and the `task-landed` event `note` says to run
+  `mill clean <id>` after checking. Documented in `docs/REFERENCE.md` and `docs/GUIDE.md`.
+
 ## M8. Integration surface: in progress
 
 - [x] CL3: the event stream. `mill events [--follow] [--since <seq>] [--goal] [--task] [--all]
