@@ -48,6 +48,7 @@ mill/forge-query@1 .base_branch string
 mill/forge-query@1 .branch string,omitempty
 mill/forge-query@1 .branch_pattern string,omitempty
 mill/forge-query@1 .event string
+mill/forge-query@1 .pr number,omitempty
 mill/forge-query@1 .remote string
 mill/forge-query@1 .remote_url string
 mill/forge-query@1 .schema string
@@ -64,3 +65,14 @@ mill/pr-list@1 .prs[].target string
 mill/pr-list@1 .prs[].title string
 mill/pr-list@1 .prs[].url string
 mill/pr-list@1 .schema string
+mill/pr-comments@1 .comments array
+mill/pr-comments@1 .comments[] object
+mill/pr-comments@1 .comments[].author string
+mill/pr-comments@1 .comments[].body string
+mill/pr-comments@1 .comments[].confirmed bool
+mill/pr-comments@1 .comments[].created_at string
+mill/pr-comments@1 .comments[].id string
+mill/pr-comments@1 .comments[].line number,omitempty
+mill/pr-comments@1 .comments[].path string,omitempty
+mill/pr-comments@1 .comments[].url string
+mill/pr-comments@1 .schema string

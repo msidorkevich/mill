@@ -75,15 +75,15 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		command = r.Cfg.OnPublish
 	case "update":
 		command = r.Cfg.OnUpdate
-	case EventStatus, EventPRState, EventPRList:
+	case EventStatus, EventPRState, EventPRList, EventPRComments:
 		command = r.Cfg.Status
 	default:
-		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s or %s", event, EventPRState, EventPRList)
+		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s, %s or %s", event, EventPRState, EventPRList, EventPRComments)
 	}
 	if command == "" {
 		return Result{Skipped: true}, nil
 	}
-	query := event == EventPRState || event == EventPRList
+	query := event == EventPRState || event == EventPRList || event == EventPRComments
 	name := "hook on_" + event
 	switch {
 	case event == EventStatus:
