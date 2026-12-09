@@ -58,8 +58,8 @@ type Report struct {
 	RepoID string `json:"repo_id"`
 }
 
-// MinGit is the oldest git mill supports (merge-tree --write-tree, GT1).
-var MinGit = [3]int{2, 38, 0}
+// MinGit is the oldest git mill supports (merge-tree --write-tree --merge-base, GT1).
+var MinGit = [3]int{2, 40, 0}
 
 // Options configure Run. Zero values use the real environment.
 type Options struct {

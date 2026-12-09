@@ -19,7 +19,7 @@ Status: **M6 (extensions) in progress**: the single-task pipeline, goals, review
 ## Requirements
 
 - Go 1.27+ (to build mill)
-- git 2.38+
+- git 2.40+
 - a runner CLI, logged in: `claude` (Claude Code, the default), `opencode` or `codex`
   (see [Runners](docs/GUIDE.md#runners))
 - optional: `gh` or another forge CLI for the publish hooks, and

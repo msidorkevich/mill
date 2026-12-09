@@ -330,7 +330,7 @@ func TestDoctorAfterInit(t *testing.T) {
 	if !strings.Contains(r.stdout, "warn  config") || !strings.Contains(r.stdout, "ok    database") {
 		t.Fatalf("doctor output:\n%s", r.stdout)
 	}
-	if want := "git 2.50.1 (>= 2.38.0) at " + fakeGitBin; !strings.Contains(r.stdout, want) {
+	if want := "git 2.50.1 (>= 2.40.0) at " + fakeGitBin; !strings.Contains(r.stdout, want) {
 		t.Fatalf("doctor output lacks %q:\n%s", want, r.stdout)
 	}
 }

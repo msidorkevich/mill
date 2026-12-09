@@ -282,7 +282,7 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 
 ### Git and branches (GT)
 
-- **GT1.** Only plain git; requires git ≥ 2.38 for `merge-tree --write-tree`.
+- **GT1.** Only plain git; requires git ≥ 2.40 for `merge-tree --write-tree --merge-base`.
 - **GT2.** Branch base rules:
   - no dependencies → `main`;
   - one dependency → the parent's branch;
