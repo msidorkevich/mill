@@ -121,3 +121,21 @@ func TestTransientErrorOnEveryAttemptBlocksWithRetryHint(t *testing.T) {
 		}
 	}
 }
+
+func TestTransientVerifierErrorDoesNotUseAnImplementerAttempt(t *testing.T) {
+	t.Parallel()
+	e := setup(t, "test -f hello.txt", runner.Script{
+		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
+		runner.RoleVerifier:    {transientStep(), transientStep(), verdict("pass")},
+	}, func(c *config.Config) { c.MaxAttempts = 1 })
+	e.task(t, "tone")
+	out := e.run(t, "tone")
+	if out.Status != store.TaskVerified || out.Attempts != 1 {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	got := e.attemptStatuses(t, "tone")
+	want := []string{"implementer:ok", "verifier:transient", "verifier:transient", "verifier:ok"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("attempts = %v, want %v", got, want)
+	}
+}

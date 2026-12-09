@@ -271,6 +271,10 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	}
 	if resumed {
 		findings = verFindings
+		// The resumed verifier may have run as later attempt numbers.
+		if prev, err = p.Store.MaxAttemptN(ctx, t.ID); err != nil {
+			return out, err
+		}
 	}
 
 	// A task stacked on a sibling starts with a gate-only attempt at its current head, which
@@ -293,11 +297,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	}
 
 	slot := AgentSlotFrom(ctx)
-	// transient is set when the latest attempt ended on a transient agent error; reverify
-	// holds the step whose verifier hit one, so the next attempt retries just the verifier.
+	// transient is set when the latest attempt ended on a transient implementer error.
+	// reran counts the attempt numbers verifier re-runs took: they are not implementer attempts.
 	var transient bool
-	var reverify *verifyStep
-	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra; n++ {
+	reran := 0
+	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra+reran; n++ {
 		gateOnly := (stacked || envRetry) && n == prev+1
 		if !gateOnly {
 			out.Attempts++
@@ -324,23 +328,6 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return p.pauseAuth(ctx, t, &br, n, false, out)
 			}
 			return out, fmt.Errorf("wait for an agent slot for attempt %d: %w", n, err)
-		}
-
-		// The previous verifier hit a transient error: the change and its gate stand, so
-		// only the verifier runs again.
-		if reverify != nil {
-			v := *reverify
-			reverify = nil
-			v.n, v.logDir = n, logDir
-			var done bool
-			out, findings, done, transient, err = p.verifyRun(ctx, t, v, out)
-			if err != nil || done {
-				return out, err
-			}
-			if transient {
-				reverify = &v
-			}
-			continue
 		}
 
 		var implModel string
@@ -378,7 +365,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return out, err
 			}
 			implPrompt := prompt.Implementer(prompt.ImplementerInput{
-				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
+				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
 				PreviousNotes: notes, NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
 			})
 			ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
@@ -627,13 +614,12 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			n: n, br: br, startSHA: startSHA, logDir: logDir, gate: g, outside: outside, flaky: flaky,
 			implModel: implModel, limits: limits,
 		}
-		out, findings, done, transient, err = p.verifyRun(ctx, t, v, out)
+		out, findings, done, err = p.verify(ctx, t, &v, out)
 		if err != nil || done {
 			return out, err
 		}
-		if transient {
-			reverify = &v
-		}
+		reran += v.n - n
+		n = v.n
 	}
 	if transient {
 		return p.block(ctx, t.ID, "", fmt.Sprintf("transient agent errors (API timeouts or overload) exhausted the %d attempt(s); run again later with `mill run --retry-blocked`", p.Cfg.MaxAttempts), out, nil)
@@ -687,111 +673,125 @@ type verifyStep struct {
 	limits    budget.Limits
 }
 
+// verifierNoVerdictRetries is how many more times one pipeline run re-runs the verifier
+// alone on the same change after a run that gave no verdict (an error, a transient error
+// or an answer that does not parse) before the task is blocked in verify.
+const verifierNoVerdictRetries = 2
+
 // verify runs the verify step of an attempt: the verifier budget check, the verifier and its
 // verdict. done means the run ends with out (verified or blocked) or err. Otherwise the
 // verifier did not pass the change: findings are recorded and the next attempt starts with them.
-func (p *Pipeline) verify(ctx context.Context, t store.Task, v verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done bool, err error) {
-	out, findings, done, _, err = p.verifyRun(ctx, t, v, out)
-	return out, findings, done, err
+// A verifier run without a verdict records no findings: the verifier alone runs again, as the
+// next attempt number (v.n and v.logDir follow it), up to verifierNoVerdictRetries times, and
+// then the task is blocked in verify, where the next run resumes.
+func (p *Pipeline) verify(ctx context.Context, t store.Task, v *verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done bool, err error) {
+	for retry := 0; ; retry++ {
+		var noVerdict string
+		out, findings, done, noVerdict, err = p.verifyRun(ctx, t, *v, out)
+		if err != nil || done || noVerdict == "" {
+			return out, findings, done, err
+		}
+		if retry == verifierNoVerdictRetries {
+			reason := fmt.Sprintf("the verifier gave no verdict in %d run(s), the last: %s; run again with `mill run --retry-blocked`", retry+1, noVerdict)
+			out, err = p.block(ctx, t.ID, store.PhaseVerify, reason, out, nil)
+			return out, nil, true, err
+		}
+		p.logf("%s a%d verifier  no verdict (%s); running the verifier again", t.ID, v.n, noVerdict)
+		v.n++
+		v.logDir = filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", v.n))
+	}
 }
 
-// verifyRun is verify that also reports when the verifier ended on a transient agent error:
-// then nothing is recorded against the task, findings are nil and the verifier may run again
-// on the same change.
-func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done, transient bool, err error) {
+// verifyRun runs the verifier once. noVerdict is set, and nothing is recorded against the
+// task, when the verifier ended on an error or a transient error or its answer did not parse:
+// it says what went wrong.
+func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done bool, noVerdict string, err error) {
 	n := v.n
 	if blocked, reason, err := p.checkBudgets(ctx, t, stepVerify); err != nil || blocked {
 		out, err = p.block(ctx, t.ID, store.PhaseVerify, reason, out, err)
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseVerify, ""); err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	diff, err := gitx.Diff(ctx, v.br.Worktree, v.startSHA)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	stat, err := gitx.DiffStat(ctx, v.br.Worktree, v.startSHA)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	if err := writeFile(filepath.Join(v.logDir, "diff.patch"), diff); err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	sibs, err := p.siblings(ctx, t)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	bc, err := p.baseChanges(ctx, t, v.br, n)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	requests, err := ScopeRequests(ctx, p.Store, t.ID)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	verPrompt := prompt.Verifier(prompt.VerifierInput{Task: t.Spec, BaseSHA: v.startSHA, Diff: diff, DiffStat: stat, Gate: v.gate, OutsideOwns: v.outside, Flaky: v.flaky, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
 	verModel, verWhy := p.verifierModel(v.implModel)
 	vr, err := p.agent(ctx, t, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, v.br.Worktree, v.logDir)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	if vr.authExpired {
 		br := v.br
 		out, err = p.pauseAuth(ctx, t, &br, n, true, out)
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	if vr.stop != "" {
 		out.RateLimited, out.ResetsAt = vr.rateLimited, vr.res.ResetsAt
 		out, err = p.block(ctx, t.ID, store.PhaseVerify, vr.stop, out, nil)
-		return out, nil, true, false, err
-	}
-	if vr.res.Status == runner.StatusTransient {
-		return out, nil, false, true, nil
+		return out, nil, true, "", err
 	}
 	if vr.res.Status != runner.StatusOK {
-		findings = []prompt.Finding{{Source: "mill", Issue: "the verifier could not complete its review: " + vr.res.Error}}
-		if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
-			return out, nil, true, false, err
+		why := vr.res.Error
+		if why == "" {
+			why = "the verifier run ended with status " + string(vr.res.Status)
 		}
-		return out, findings, false, false, nil
+		return out, nil, false, why, nil
 	}
 	verdict, perr := prompt.ParseVerifier(vr.res.Output)
 	if perr != nil {
-		findings = []prompt.Finding{{Source: "mill", Issue: "the verifier's answer was unusable: " + perr.Error()}}
-		if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
-			return out, nil, true, false, err
-		}
-		return out, findings, false, false, nil
+		return out, nil, false, "unusable answer: " + perr.Error(), nil
 	}
 	if _, err := p.Store.AppendEvent(ctx, "task-verdict", "", t.ID, map[string]any{"attempt": n, "head": v.br.HeadSHA, "verdict": verdict}); err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	if verdict.Verdict == "pass" {
 		p.logf("%s a%d verdict   pass: %s", t.ID, n, oneLine(verdict.Summary))
 		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA, v.gate); err != nil {
-			return out, nil, true, false, err
+			return out, nil, true, "", err
 		}
 		out, err = p.verified(ctx, t, v, out)
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	findings, outScope, owners, err := p.splitOutOfScope(ctx, t, verdict.Findings, v.outside, requests)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	if len(outScope) > 0 {
 		if _, err := p.Store.AppendEvent(ctx, "verifier-out-of-scope", "", t.ID, map[string]any{"attempt": n, "findings": outScope, "owners": owners}); err != nil {
-			return out, nil, true, false, err
+			return out, nil, true, "", err
 		}
 		p.logf("%s a%d verdict   %d finding(s) in files other tasks own, left to them", t.ID, n, len(outScope))
 	}
 	findings, gateReq, gateFiles, err := p.splitGateRequired(ctx, t, findings, v.outside)
 	if err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	if len(gateReq) > 0 {
 		if _, err := p.Store.AppendEvent(ctx, "owns-gate-required", "", t.ID, map[string]any{"attempt": n, "files": gateFiles, "findings": gateReq}); err != nil {
-			return out, nil, true, false, err
+			return out, nil, true, "", err
 		}
 		p.logf("%s a%d verdict   note: %s changed outside owns; the gate needs it", t.ID, n, strings.Join(gateFiles, ", "))
 	}
@@ -802,16 +802,16 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 			p.logf("%s a%d verdict   pass with notes: %d gate-required finding(s)", t.ID, n, len(gateReq))
 		}
 		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA, v.gate); err != nil {
-			return out, nil, true, false, err
+			return out, nil, true, "", err
 		}
 		out, err = p.verified(ctx, t, v, out)
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
 	p.logf("%s a%d verdict   fail: %d finding(s)", t.ID, n, len(findings))
 	if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
-		return out, nil, true, false, err
+		return out, nil, true, "", err
 	}
-	return out, findings, false, false, nil
+	return out, findings, false, "", nil
 }
 
 // verified runs the merge check on the task, running in the merge-check phase, and marks it

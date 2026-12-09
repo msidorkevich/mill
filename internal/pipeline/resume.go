@@ -37,12 +37,37 @@ func (p *Pipeline) resume(ctx context.Context, t store.Task, br store.Branch, st
 		out, err = p.block(ctx, t.ID, store.PhaseVerify, why, out, nil)
 		return out, nil, true, true, err
 	}
-	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
-	out, findings, done, err = p.verify(ctx, t, verifyStep{
-		n: n, br: br, startSHA: startSHA, logDir: logDir, gate: g, outside: outside,
+	// A verifier of attempt n that ended without a verdict left a finished row: it runs again
+	// as the next attempt number.
+	vn := n
+	finished, err := p.verifierFinished(ctx, t.ID, n)
+	if err != nil {
+		return out, nil, true, true, err
+	}
+	if finished {
+		vn = n + 1
+	}
+	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", vn))
+	out, findings, done, err = p.verify(ctx, t, &verifyStep{
+		n: vn, br: br, startSHA: startSHA, logDir: logDir, gate: g, outside: outside,
 		implModel: implModel, limits: limits,
 	}, out)
 	return out, findings, true, done, err
+}
+
+// verifierFinished reports whether attempt n of the task has a verifier row that ended with
+// status ok or error: one whose run gave no verdict, which cannot be started again.
+func (p *Pipeline) verifierFinished(ctx context.Context, taskID string, n int) (bool, error) {
+	attempts, err := p.Store.Attempts(ctx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("read the attempts of %s to decide where to resume: %w", taskID, err)
+	}
+	for _, a := range attempts {
+		if a.N == n && a.Role == string(runner.RoleVerifier) && (a.Status == string(runner.StatusOK) || a.Status == string(runner.StatusError)) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // resumeGate decides whether attempt n of t resumes at the verifier, and returns the passed
@@ -155,8 +180,9 @@ func (p *Pipeline) stoppedInVerify(ctx context.Context, taskID string, n int) (b
 	return false, nil
 }
 
-// recordedGate returns the result of the last task-gate event of attempt n at head, ok only
-// when that gate passed.
+// recordedGate returns the result of the last task-gate event at head of attempt n or an
+// earlier one, ok only when that gate passed. An earlier one counts because verifier re-runs
+// after a run without a verdict take attempt numbers of their own and run no gate.
 func (p *Pipeline) recordedGate(ctx context.Context, taskID string, n int, head string) (gate.Result, bool, error) {
 	evs, err := p.Store.TaskEvents(ctx, taskID)
 	if err != nil {
@@ -174,7 +200,7 @@ func (p *Pipeline) recordedGate(ctx context.Context, taskID string, n int, head 
 		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
 			return gate.Result{}, false, fmt.Errorf("read the gate event %d of %s: %w", evs[i].Seq, taskID, err)
 		}
-		if d.Attempt != n || d.Head != head {
+		if d.Attempt > n || d.Head != head {
 			continue
 		}
 		var g gate.Result
@@ -216,15 +242,16 @@ func (p *Pipeline) previousNotes(ctx context.Context, taskID string) (string, er
 	return "", nil
 }
 
-// attemptImplementerModel is the model recorded for the implementer (or fixer) of attempt n,
-// or, when none was recorded, the model the implementer of attempt n would run on.
+// attemptImplementerModel is the model recorded for the latest implementer (or fixer) up to
+// attempt n (verifier re-runs take attempt numbers without one), or, when none was recorded,
+// the model the implementer of attempt n would run on.
 func (p *Pipeline) attemptImplementerModel(ctx context.Context, t store.Task, n int) (model, why string, err error) {
 	attempts, err := p.Store.Attempts(ctx, t.ID)
 	if err != nil {
 		return "", "", fmt.Errorf("read the attempts of %s: %w", t.ID, err)
 	}
 	for _, a := range attempts {
-		if a.N == n && (a.Role == store.RoleImplementer || a.Role == store.RoleFixer) && a.Model != "" {
+		if a.N <= n && (a.Role == store.RoleImplementer || a.Role == store.RoleFixer) && a.Model != "" {
 			model = a.Model
 		}
 	}

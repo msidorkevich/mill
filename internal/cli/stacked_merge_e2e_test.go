@@ -31,12 +31,16 @@ const smePlan = `{
 
 // smeScript is the fake runner's script for smePlan; d's verifier answers with dVerdict.
 func smeScript(dVerdict string) string {
+	findings := `[]`
+	if dVerdict == "fail" {
+		findings = `[{"file": "d.txt", "line": 1, "issue": "wrong content"}]`
+	}
 	return `{"tasks": {
   "g2/p": ` + taskSteps(`{"p.txt": "p\n"}`) + `,
   "g2/c1": ` + taskSteps(`{"c1.txt": "c1\n"}`) + `,
   "g2/c2": ` + taskSteps(`{"c2.txt": "c2\n"}`) + `,
   "g2/d": {"implementer": [{"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"d.txt": "d\n"}}],
-           "verifier": [{"output": {"verdict": "` + dVerdict + `", "summary": "` + dVerdict + `", "findings": []}}]}
+           "verifier": [{"output": {"verdict": "` + dVerdict + `", "summary": "` + dVerdict + `", "findings": ` + findings + `}}]}
 }}`
 }
 
