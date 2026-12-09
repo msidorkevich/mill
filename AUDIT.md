@@ -212,6 +212,9 @@ The line does not have to be part of the conflict.
 Fix: scan with state. `=======` and `>>>>>>>` count only after an unclosed `<<<<<<<`. Or ask
 git: `git diff --check` reports leftover markers.
 
+Fixed in goal `g87` (C6.3): the scan keeps state, so `=======` and `>>>>>>>` count only after an
+unclosed `<<<<<<<`.
+
 ### 4.5 A task is visible as `verified` before its merge check finishes (medium) [C]
 
 `Pipeline.verified` sets `verified` and only then runs `mergeCheck`, which waits for a gate
@@ -419,6 +422,8 @@ worktree by hand.
 
 Fix: `restore(context.WithoutCancel(ctx), br)`.
 
+Fixed in goal `g87` (C6.3): `fanin.Restack` restores with `context.WithoutCancel(ctx)`.
+
 ### 4.15 The owns check has three holes (low) [R, R, C]
 
 - **Rename source hidden [R].** `gitx.ChangedFiles` (`gitx.go:142`) uses `-M` and returns only
@@ -438,6 +443,9 @@ Related: `owns` may be empty and its patterns are not validated (`taskspec.Valid
 A task without `owns` never overlaps anything, so GR4 is only as good as the planner's lists.
 A warning for an implement task without `owns` would cost nothing.
 
+Fixed in goal `g87` (C6.3): `ChangedFiles` uses `--no-renames`, `isWild` knows `[` and `\`, and
+`siblingOwners` and `splitOutOfScope` skip dropped siblings as well as landed ones.
+
 ### 4.16 mill's own git ignores the operator's `GIT_*` environment (low) [R]
 
 `cleanEnv` (`gitx/gitx.go:49`) drops every variable that starts with `GIT_`. That is right for
@@ -453,12 +461,17 @@ Fix: drop a deny list (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT
 `GIT_NAMESPACE`, `GIT_PREFIX`, ...) instead of the prefix. Pass `-c gc.auto=0
 -c maintenance.auto=false` from `gitx.Command` itself.
 
+Fixed in goal `g87` (C6.3): `cleanEnv` drops a deny list of `GIT_*` variables instead of the
+prefix, and `gitx.Command` passes `-c gc.auto=0 -c maintenance.auto=false`.
+
 ### 4.17 `mill doctor` accepts a git that mill cannot use (low) [C]
 
 `doctor.MinGit` is 2.38 (`doctor/doctor.go:55`, "merge-tree --write-tree"). `gitx.go:501` calls
 `git merge-tree --write-tree --merge-base=<rev>`, an option that git added in 2.40. With git
 2.38 or 2.39 the doctor reports OK and the first restack check fails with a usage error. Raise
 `MinGit` to 2.40.
+
+Fixed in goal `g87` (C6.3): `doctor.MinGit` is 2.40.
 
 ### 4.18 Smaller defects [C]
 
