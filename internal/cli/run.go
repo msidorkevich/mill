@@ -103,14 +103,27 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	}
 	defer recordKilled(ctx, env, s, "run", acting)
 
+	// The run watches the goals it covers from its start: its record is live while the process
+	// lives, the merge timer records its checks as passes, and the watch after the run keeps it.
+	again := "mill run"
+	if id != "" {
+		again += " " + id
+	}
+	rec := startKeepWatch(ctx, env, s, "run", paths.Root, id, again)
+	if rec == nil {
+		return ExitError
+	}
+	record := &runRecord{keepWatch: rec}
+	defer record.end(ctx)
+
 	watch := env.RunWatch && cfg.WatchAfterRun && !*noWatch
 	if watch {
 		// Merges on the forge are landed from the start of the run, while tasks still run, for
 		// every goal: the watch after the run keeps every goal of the repository.
-		stop := startMergeTimer(ctx, env, s, cfg, paths, "")
+		stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec)
 		defer stop()
 	}
-	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit}
+	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit, record: record}
 
 	if id != "" && watch {
 		watching, err := watchPublishedGoal(ctx, s, id)
@@ -269,13 +282,28 @@ func recordKilled(ctx context.Context, env Env, s *store.Store, command string, 
 
 // startMergeTimer runs merge checks (mergewatch.Loop) for goal, "" for every goal, every
 // merge_check_interval in a goroutine until stop is called; stop waits for it to end.
-func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, goal string) (stop func()) {
+// Each finished check is recorded as a pass of rec (nil records none), with the next check due
+// one interval later.
+func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, goal string, rec *keepWatch) (stop func()) {
 	tctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	wait := env.mergeWait
+	if wait == nil {
+		wait = mergewatch.Wait
+	}
 	go func() {
 		defer close(done)
 		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout},
-			cfg.MergeCheckInterval.Duration, env.mergeWait)
+			cfg.MergeCheckInterval.Duration, func(ctx context.Context, d time.Duration) bool {
+				// Loop waits right after each check: that is when the check ended.
+				if rec != nil {
+					end := env.now()
+					if rec.passStarted(ctx) {
+						rec.passEnded(ctx, end, []string{"merge check"}, nil, end.Add(d))
+					}
+				}
+				return wait(ctx, d)
+			})
 	}()
 	return func() {
 		cancel()
@@ -293,7 +321,38 @@ type runScheduler struct {
 	s                *store.Store
 	host             string
 	retry, waitLimit bool
+	record           *runRecord // the run's own watch record, from its start; nil records none
 }
+
+// runRecord is the keeper watch record `mill run` writes from its start (the record of its goal,
+// or of every goal without one). The watch after the run keeps using it as the record of the run's
+// goal, instead of adding a second one.
+type runRecord struct {
+	*keepWatch
+	watched    bool // the watch phase began
+	handedOver bool // the watch phase ends the record
+}
+
+// end ends the record when the run ends: a run that never watched leaves none behind (it kept no
+// goal), one that did stops it, unless the watch phase already owns it.
+func (r *runRecord) end(ctx context.Context) {
+	switch {
+	case r.handedOver:
+	case !r.watched:
+		if err := r.s.DeleteKeeperWatch(context.WithoutCancel(ctx), r.id); err != nil {
+			fmt.Fprintf(r.env.Stderr, "%s: remove the record of the finished run: %v\n", r.name, err)
+		}
+	default:
+		reason := watchRunEnded
+		if ctx.Err() != nil {
+			reason = watchInterrupted
+		}
+		r.stop(ctx, reason) // a failed write is printed by stop
+	}
+}
+
+// watchRunEnded is the stop reason of the record of a `mill run` that ended.
+const watchRunEnded = "run ended"
 
 // run runs goal, "" for every approved goal and queued task, as the repository's scheduler.
 func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult, error) {
@@ -372,7 +431,15 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 	}
 	code := ExitOK
 	records := map[string]*keepWatch{} // the record of each watched goal's watch
-	var shown []string                 // the goals the last Watching line listed
+	if rs.record != nil {
+		rs.record.watched = true
+		if goal != "" {
+			// The record the run started with is the watch record of its goal.
+			records[goal] = rs.record.keepWatch
+			rs.record.handedOver = true
+		}
+	}
+	var shown []string // the goals the last Watching line listed
 	// endRecord ends goal g's record for reason: after the pass last[g] when there is one.
 	endRecord := func(g string, last map[string]watchGoalPass, reason string) bool {
 		w := records[g]

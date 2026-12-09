@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -26,6 +27,20 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 		}
 	}
 	w, ok := store.WatchForGoal(snap.Keeper, root, goal)
+	if r, held := schedulerWatch(snap.Keeper, root, goal); held {
+		line = fmt.Sprintf("keeper: mill run (pid %d) is watching", r.PID)
+		if last := lastPass(r); !last.IsZero() {
+			line += "; last check " + keeperDur(now.Sub(last)) + " ago"
+			switch {
+			case r.NextPassAt.IsZero():
+			case now.Before(r.NextPassAt):
+				line += ", next check in " + keeperDur(r.NextPassAt.Sub(now))
+			default:
+				line += ", next check due"
+			}
+		}
+		return line, false, true
+	}
 	if !ok && !published {
 		return "", false, false
 	}
@@ -66,6 +81,24 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 		return "⚠ " + line, true, true
 	}
 	return line, false, true
+}
+
+// schedulerWatch returns the record of a live scheduler (`mill run`) covering goal of the
+// repository at root: `mill run` records its watch from its start, for its goal or for every
+// goal of the repository, and the record is live only while its process runs. A run scoped to
+// another goal does not cover goal. Of several, the one that checked last is returned.
+func schedulerWatch(ws []store.KeeperWatch, root, goal string) (store.KeeperWatch, bool) {
+	var best store.KeeperWatch
+	found := false
+	for _, w := range ws {
+		if w.Command != "run" || !w.Live || w.RepoRoot != root || (w.GoalID != "" && w.GoalID != goal) {
+			continue
+		}
+		if !found || lastPass(w).After(lastPass(best)) {
+			best, found = w, true
+		}
+	}
+	return best, found
 }
 
 // lastPass returns when w's last pass ended, or started when it never ended; zero before any.

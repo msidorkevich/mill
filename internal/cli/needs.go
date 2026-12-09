@@ -151,6 +151,9 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 	}
 	if held {
 		opts.RunGoals = func(goalID string) bool { return sc.Goal == "" || sc.Goal == goalID }
+		if sc.Task == "" { // a lock held for one task (`mill task run`) watches nothing
+			opts.Scheduler = opts.RunGoals
+		}
 	}
 	// ClaimedTasks keeps only the claims whose process is alive.
 	claims, err := s.ClaimedTasks(ctx)
