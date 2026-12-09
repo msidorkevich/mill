@@ -21,12 +21,23 @@ import (
 type Claimer struct {
 	Owner      string // unique per claimer: pid and a random nonce
 	PID        int
-	Command    string // mill subcommand, e.g. "run"
+	Command    string // mill subcommand the process runs, e.g. "run": what liveness is checked against
 	Executable string // argv[0] of the claiming process, to tell a reused pid apart
+	// Role is only a label for what the caller is, e.g. "keep" inside `mill run`. It is
+	// not stored with the claim and never used to judge liveness.
+	Role string
 }
 
-// NewClaimer returns a Claimer for this process running the mill subcommand command.
-func NewClaimer(command string) Claimer {
+// NewClaimer returns a Claimer labelled role for this process, as NewClaimerFor(role,
+// os.Args).
+func NewClaimer(role string) Claimer {
+	return NewClaimerFor(role, os.Args)
+}
+
+// NewClaimerFor returns a Claimer labelled role for this process started with args. Its
+// Command, which liveness is checked against, is the mill subcommand args name; it falls
+// back to role only when args name none. Executable is args[0].
+func NewClaimerFor(role string, args []string) Claimer {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		// crypto/rand does not fail on supported platforms; fall back to the clock.
@@ -34,14 +45,19 @@ func NewClaimer(command string) Claimer {
 	}
 	pid := os.Getpid()
 	exe := ""
-	if len(os.Args) > 0 {
-		exe = os.Args[0]
+	if len(args) > 0 {
+		exe = args[0]
+	}
+	command := millSubcommand(args)
+	if command == "" {
+		command = role
 	}
 	return Claimer{
 		Owner:      fmt.Sprintf("%d-%s", pid, hex.EncodeToString(b[:])),
 		PID:        pid,
 		Command:    command,
 		Executable: exe,
+		Role:       role,
 	}
 }
 
@@ -62,7 +78,7 @@ type TaskClaim struct {
 // BusyError is returned by ClaimTasks when a task is already being worked on.
 type BusyError struct {
 	TaskID string
-	Doing  string // e.g. "attempt 2 (implementer) running", "running (gate)", "claimed by mill run (pid 42)"
+	Doing  string // e.g. "attempt 2 (implementer) running", "running (gate)", "claimed by mill run (pid 42): keep: combined check"
 	// Recover is set when the task is running but no live process holds it: it was
 	// interrupted, and a mill run recovers it.
 	Recover bool
@@ -146,7 +162,7 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 		if ch.held {
 			held := others[ch.claimAt]
 			if alive[ch.claimAt] {
-				return &BusyError{TaskID: id, Doing: fmt.Sprintf("claimed by mill %s (pid %d)", held.Command, held.PID)}
+				return &BusyError{TaskID: id, Doing: claimedBy(held)}
 			}
 			dead[id] = held.Owner
 		}
@@ -185,7 +201,7 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 		case held.Owner != c.Owner:
 			// Claimed by another owner after the read: its process has just claimed, so
 			// it is alive.
-			return &BusyError{TaskID: id, Doing: fmt.Sprintf("claimed by mill %s (pid %d)", held.Command, held.PID)}
+			return &BusyError{TaskID: id, Doing: claimedBy(held)}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO task_claims (task_id, owner, pid, command, executable, claimed_at)
 			VALUES (?, ?, ?, ?, ?, ?)
@@ -200,6 +216,16 @@ func (s *Store) ClaimTasks(ctx context.Context, c Claimer, ids []string) error {
 		return fmt.Errorf("claim tasks: %w", err)
 	}
 	return nil
+}
+
+// claimedBy describes a claim held by another live owner for its BusyError: "claimed by
+// mill run (pid 42)", followed by ": <activity>" when the holder has set one.
+func claimedBy(c TaskClaim) string {
+	doing := fmt.Sprintf("claimed by mill %s (pid %d)", c.Command, c.PID)
+	if c.Activity != "" {
+		doing += ": " + c.Activity
+	}
+	return doing
 }
 
 type rowQueryer interface {
