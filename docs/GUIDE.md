@@ -276,6 +276,7 @@ mill goal add-task g1 --file task.json   # add one task to an approved goal; dep
 mill plan discard g1            # delete a draft goal you no longer want (only a draft without tasks)
 mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json)
 mill goal show g1               # tasks in plan order with status, dependencies, attempts, spend (--json)
+                                # below the table, `<task>: <reason>` for each approved, verified task waiting to publish, e.g. `b: publishes when g1/a lands; run mill sync after merging it` (not in --json)
 mill goal graph g1              # the task graph as a tree, each task under the dependency it continues (--mermaid for a Mermaid flowchart, --color)
 mill run                        # one scheduler: run every approved goal and queued single task
 mill run g1                     # same scheduler, only goal g1's tasks, in dependency order
@@ -2008,7 +2009,12 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   cost and the task's status colour. A running task also shows its current step and how long
   it has run, as `▸ <step> <duration>`. A claimed task shows its claim activity and the time spent
   in that activity (since the claim, before any activity is set), whichever process holds the claim:
-  `▸ sync: gate 3m`, or `waiting for load` while a gate waits for the machine load. The combined
+  `▸ sync: gate 3m`, or `waiting for load` while a gate waits for the machine load. An approved, verified
+  task that waits in the approval queue shows why after its status, as
+  `verified · publishes when keeper-pr-comments-poll lands`: the reason up to its first `;` (the
+  `mill sync` hint is left out; `mill goal show` prints it in full), with the goal's own task ids
+  shortened, cut to the pane width with `…`. A failure to read the reasons shows like other store
+  read errors. The combined
   check (see [Keeping branches mergeable](#keeping-branches-mergeable-mill-keep)) has a row of its
   own, in the Tasks pane of each goal whose branches it merges. While it runs, the row shows how
   many branches it merges and the current probe with its elapsed time

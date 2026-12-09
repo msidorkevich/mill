@@ -38,6 +38,9 @@ type Store interface {
 	GetBranch(ctx context.Context, taskID string) (store.Branch, error)
 	LatestEvent(ctx context.Context, kind string) (store.Event, bool, error)
 	KeeperWatches(ctx context.Context) ([]store.KeeperWatch, error)
+	// ApprovalWaitingReasons returns why each of the verified, approved tasks ids waits in the
+	// approval queue; ids without a reason are left out.
+	ApprovalWaitingReasons(ctx context.Context, ids []string) (map[string]string, error)
 	// ChangeToken is a cheap token that moves whenever the store changes; each tick reads only
 	// it and does the full read when it moved.
 	ChangeToken(ctx context.Context) (int64, error)
@@ -335,6 +338,9 @@ func (m *Model) readStore(ctx context.Context, s *snapshot) error {
 			tasks[g.ID] = append(tasks[g.ID], goalTask{Task: t, Deps: deps, Attempt: n, Cost: tu.CostUSD})
 		}
 	}
+	if err := m.readWaiting(ctx, tasks); err != nil {
+		return err
+	}
 	review, err := m.opts.Store.ReviewTasks(ctx)
 	if err != nil {
 		return err
@@ -357,6 +363,32 @@ func (m *Model) readStore(ctx context.Context, s *snapshot) error {
 	}
 	s.Goals, s.Tasks, s.Review, s.Running, s.Stages, s.Spend = goals, tasks, review, running, stages, spend
 	s.Claims, s.Combined = claims, combined
+	return nil
+}
+
+// readWaiting sets the waiting reason of every verified, approved task in tasks. It reads them
+// for all goals, not just the selected one: selecting another goal does not read the store.
+func (m *Model) readWaiting(ctx context.Context, tasks map[string][]goalTask) error {
+	var ids []string
+	for _, ts := range tasks {
+		for _, t := range ts {
+			if t.Status == store.TaskVerified && t.Approved {
+				ids = append(ids, t.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	reasons, err := m.opts.Store.ApprovalWaitingReasons(ctx, ids)
+	if err != nil {
+		return fmt.Errorf("read why approved tasks wait: %w", err)
+	}
+	for _, ts := range tasks {
+		for i := range ts {
+			ts[i].Waiting = reasons[ts[i].ID]
+		}
+	}
 	return nil
 }
 

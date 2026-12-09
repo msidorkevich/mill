@@ -54,6 +54,8 @@ type goalTask struct {
 	Deps    []string
 	Attempt int     // highest attempt number used (0 if none)
 	Cost    float64 // USD spent by all attempts
+	// Waiting is why the verified, approved task waits in the approval queue; "" if it doesn't.
+	Waiting string
 }
 
 // placeholder is a view that later tasks replace.

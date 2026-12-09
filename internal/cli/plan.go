@@ -956,6 +956,13 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 		}
 		return ExitOK
 	}
+	ids := make([]string, len(v.Tasks))
+	for i, t := range v.Tasks {
+		ids[i] = t.ID
+	}
+	if v.Waiting, err = s.ApprovalWaitingReasons(ctx, ids); err != nil {
+		return fail(fmt.Errorf("read why the approved tasks of %s wait: %w", id, err))
+	}
 	printGoalView(env.Stdout, v)
 	return ExitOK
 }
@@ -965,6 +972,9 @@ type goalView struct {
 	Goal  store.Goal
 	Usage budget.Usage
 	Tasks []goalTask
+	// Waiting is why each verified, approved task waits in the approval queue, by full task
+	// id; only `mill goal show` (text) reads it.
+	Waiting map[string]string
 }
 
 func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, error) {
@@ -1029,6 +1039,18 @@ func printGoalView(w io.Writer, v goalView) {
 			r.Attempts, fmtInt(r.Usage.Tokens(budget.CountBillable)), r.Usage.CostUSD)
 	}
 	tw.Flush()
+	first := true
+	for _, r := range v.Tasks {
+		reason := v.Waiting[r.ID]
+		if reason == "" {
+			continue
+		}
+		if first {
+			fmt.Fprintln(w)
+			first = false
+		}
+		fmt.Fprintf(w, "%s: %s\n", r.LocalID, reason)
+	}
 }
 
 // maxDepsShown is how many dependencies the goal status table lists per task.
