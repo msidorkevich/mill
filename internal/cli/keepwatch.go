@@ -24,13 +24,18 @@ type keepWatch struct {
 	id    int64
 	name  string // "mill keep" or "mill run", for error lines
 	again string // the command that starts the watch again
+	root  string // the repository watched
+	// delivers makes each ended pass deliver the pending on_event events. A `mill keep` watch
+	// delivers by default; the per-goal records of a watch of every goal, and the records of
+	// `mill run` (whose watch loop delivers once per pass), do not.
+	delivers bool
 }
 
 // startKeepWatch records that this process starts watching goal ("" for every goal) of the
 // repository at root as command ("keep" or "run"). again is the command to run when a record
 // fails. On failure it prints what failed and returns nil.
 func startKeepWatch(ctx context.Context, env Env, s *store.Store, command, root, goal, again string) *keepWatch {
-	w := &keepWatch{env: env, s: s, name: "mill " + command, again: again}
+	w := &keepWatch{env: env, s: s, name: "mill " + command, again: again, root: root, delivers: command == "keep"}
 	id, err := s.StartKeeperWatch(context.WithoutCancel(ctx), store.NewClaimer(command), root, goal, env.now())
 	if err != nil {
 		w.failed(err)
@@ -56,6 +61,7 @@ func (w *keepWatch) passStarted(ctx context.Context) bool {
 
 // passEnded records that the pass ended at end with actions and passErr, and that the next
 // pass is due at next (zero when the watch ends); false when the record failed (it is printed).
+// When w delivers, it then delivers the pending on_event events (a failure is printed).
 func (w *keepWatch) passEnded(ctx context.Context, end time.Time, actions []string, passErr error, next time.Time) bool {
 	msg := ""
 	if passErr != nil {
@@ -64,6 +70,9 @@ func (w *keepWatch) passEnded(ctx context.Context, end time.Time, actions []stri
 	if err := w.s.KeeperPassEnded(context.WithoutCancel(ctx), w.id, end, actions, msg, next); err != nil {
 		w.failed(err)
 		return false
+	}
+	if w.delivers {
+		deliverPass(ctx, w.env, w.s, w.root, w.name)
 	}
 	return true
 }

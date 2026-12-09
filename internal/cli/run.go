@@ -585,6 +585,7 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 				return ExitError
 			}
 		}
+		deliverPass(ctx, env, s, rs.paths.Root, "mill run")
 		if len(ready) > 0 || len(retries) > 0 {
 			if len(ready) > 0 {
 				fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),

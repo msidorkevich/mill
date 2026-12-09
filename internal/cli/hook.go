@@ -8,11 +8,12 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-const hookUsage = "Usage: mill hook run <task> [--event publish|update|status]"
+const hookUsage = "Usage: mill hook run <task> [--event publish|update|status|blocked|failed|verified|landed]"
 
 func runHook(ctx context.Context, env Env, args []string) int {
 	if len(args) > 0 && args[0] == "run" {
@@ -31,17 +32,19 @@ func runHook(ctx context.Context, env Env, args []string) int {
 }
 
 // runHookRun re-runs a published task's on_publish, on_update or status hook with a fresh
-// document. A status run prints the parsed status and records it as a ci-status event when it
+// document, or the on_event hook of a task in any status for blocked, failed, verified or
+// landed. A status run prints the parsed status and records it as a ci-status event when it
 // changed.
 func runHookRun(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "hook run")
-	event := fs.String("event", "", "the hook to run: publish, update or status (default: publish until a publish hook succeeded, then update)")
-	id, code, ok := goalArg(env, "hook run", "mill hook run <task> [--event publish|update|status]", fs, args)
+	event := fs.String("event", "", "the hook to run: publish, update or status, or blocked, failed, verified or landed for on_event (default: publish until a publish hook succeeded, then update)")
+	id, code, ok := goalArg(env, "hook run", "mill hook run <task> [--event publish|update|status|blocked|failed|verified|landed]", fs, args)
 	if !ok {
 		return code
 	}
-	if *event != "" && *event != hook.EventPublish && *event != hook.EventUpdate && *event != hook.EventStatus {
-		fmt.Fprintf(env.Stderr, "mill hook run: unknown --event %q: use publish or update to re-run that hook, or status to read the CI status\n%s\n", *event, hookUsage)
+	onEvent := *event != "" && *event != hook.EventNeedsYou && hook.IsOnEvent(*event)
+	if *event != "" && *event != hook.EventPublish && *event != hook.EventUpdate && *event != hook.EventStatus && !onEvent {
+		fmt.Fprintf(env.Stderr, "mill hook run: unknown --event %q: use publish or update to re-run that hook, status to read the CI status, or blocked, failed, verified or landed to re-run on_event\n%s\n", *event, hookUsage)
 		return ExitUsage
 	}
 	fail := func(err error) int {
@@ -57,6 +60,9 @@ func runHookRun(ctx context.Context, env Env, args []string) int {
 	t, err := s.GetTask(ctx, id)
 	if err != nil {
 		return fail(err)
+	}
+	if onEvent {
+		return runOnEventHook(ctx, env, s, cfg, paths.Root, t, *event)
 	}
 	if t.Status != store.TaskPublished {
 		return fail(fmt.Errorf("task %s is %s, not published: a hook runs only for a published task; publish it first with `mill review approve %s`",
@@ -144,4 +150,37 @@ func defaultHookEvent(ctx context.Context, s *store.Store, id string) (string, e
 		}
 	}
 	return hook.EventPublish, nil
+}
+
+// runOnEventHook re-runs on_event for task t as event, with the task's current status and
+// reason, in any status of the task.
+func runOnEventHook(ctx context.Context, env Env, s *store.Store, cfg config.Config, root string, t store.Task, event string) int {
+	fail := func(err error) int {
+		fmt.Fprintf(env.Stderr, "mill hook run: %v\n", err)
+		return ExitError
+	}
+	if strings.TrimSpace(cfg.OnEvent) == "" {
+		return fail(fmt.Errorf("hook on_event is not configured; set on_event in .mill/config.toml"))
+	}
+	recordTaskOps(ctx, env, s, "hook run", store.OpHookRun, t.ID, event)
+	doc, err := hook.EventDocument(ctx, s, cfg, event, t.GoalID, t.ID, nil)
+	if err != nil {
+		return fail(err)
+	}
+	r := hook.Runner{Store: s, Cfg: cfg, Root: root, Stderr: env.Stderr}
+	res, err := r.Run(ctx, event, t.GoalID, t.ID, doc)
+	if err != nil {
+		return fail(err)
+	}
+	if res.Skipped {
+		return fail(fmt.Errorf("hook on_event is not configured; set on_event in .mill/config.toml"))
+	}
+	if res.Failed() {
+		return ExitError // the runner reported the failure on stderr
+	}
+	fmt.Fprintf(env.Stdout, "hook on_event (%s) for %s succeeded in %s\n", event, t.ID, res.Duration.Round(time.Millisecond))
+	if res.Tail != "" {
+		fmt.Fprintln(env.Stdout, res.Tail)
+	}
+	return ExitOK
 }
