@@ -121,6 +121,12 @@ mill/event@1 kind=gate-deferred-to-ci scope=task status=false
 mill/event@1 gate-deferred-to-ci .head string
 mill/event@1 gate-deferred-to-ci .onto string
 mill/event@1 gate-deferred-to-ci .onto_sha string
+mill/event@1 kind=gate-env-missing scope=task status=false
+mill/event@1 gate-env-missing .attempt number
+mill/event@1 gate-env-missing .command string
+mill/event@1 gate-env-missing .path_head array
+mill/event@1 gate-env-missing .path_head[] string
+mill/event@1 gate-env-missing .program string
 mill/event@1 kind=gate-flaky scope=task status=false
 mill/event@1 gate-flaky .attempt number,omitempty
 mill/event@1 gate-flaky .commands array

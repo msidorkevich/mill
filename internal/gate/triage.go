@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -60,6 +61,96 @@ type TriageOutcome struct {
 	// GoTests holds, per index into Gate.Commands, the comparison of the failing Go tests of
 	// a command that fails on the head and on the starting point, both as go test output.
 	GoTests map[int]GoTestComparison
+	// EnvMissing is set when a failed command could not run a program because the gate's
+	// environment does not have it on PATH (see envMissing). Such a failure is the
+	// environment's, not the task's: triage stops there, with no re-run and no run on the
+	// starting point.
+	EnvMissing *EnvMissing
+}
+
+// EnvMissing describes a gate command that failed because a program it runs is not on the
+// PATH of the gate.
+type EnvMissing struct {
+	Cmd      string   // the gate command
+	Program  string   // the program that was not found
+	PathHead []string // the first entries of the PATH the command ran with
+}
+
+// envPathHead is how many PATH entries EnvMissing.PathHead keeps.
+const envPathHead = 3
+
+var (
+	// sh/bash: "sh: gotool: command not found"; zsh: "zsh: command not found: gotool".
+	notFoundBefore = regexp.MustCompile(`(?m)([^\s:]+):\s*command not found\s*$`)
+	notFoundAfter  = regexp.MustCompile(`(?m)command not found:\s*(\S+)\s*$`)
+	// dash and busybox: "sh: 1: gotool: not found".
+	notFoundShort = regexp.MustCompile(`(?m)([^\s:]+):\s*not found\s*$`)
+)
+
+// envMissing reports whether the failed command c could not run a program: it exited 127,
+// or its output tail says `command not found` or `<word>: not found`. env is the
+// environment it ran with.
+func envMissing(c CmdResult, env []string) (*EnvMissing, bool) {
+	prog := ""
+	for _, re := range []*regexp.Regexp{notFoundBefore, notFoundAfter, notFoundShort} {
+		if m := re.FindStringSubmatch(c.Tail); m != nil {
+			prog = m[1]
+			break
+		}
+	}
+	if prog == "" && !strings.Contains(c.Tail, "command not found") && c.Exit != 127 {
+		return nil, false
+	}
+	if prog == "" {
+		prog = CommandProgram(c.Cmd)
+	}
+	return &EnvMissing{Cmd: c.Cmd, Program: prog, PathHead: pathHead(env)}, true
+}
+
+// CommandProgram returns the first word of the shell command cmd after its leading
+// NAME=value assignments, or "" when there is none.
+func CommandProgram(cmd string) string {
+	for _, w := range strings.Fields(cmd) {
+		if name, _, ok := strings.Cut(w, "="); ok && isEnvName(name) {
+			continue
+		}
+		return w
+	}
+	return ""
+}
+
+func isEnvName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// pathHead returns the first envPathHead non-empty entries of env's PATH.
+func pathHead(env []string) []string {
+	var path string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	var out []string
+	for _, e := range filepath.SplitList(path) {
+		if e == "" {
+			continue
+		}
+		out = append(out, e)
+		if len(out) == envPathHead {
+			break
+		}
+	}
+	return out
 }
 
 // GoTestComparison is the failing tests of one gate command on the task's head and on its
@@ -92,6 +183,15 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 	out.Failed, out.Unstarted = failed, unstarted
 	if len(failed) == 0 {
 		return out, nil
+	}
+	// A command that could not run a program fails on any head: neither a re-run nor a run on
+	// the starting point says anything about it.
+	env := withExtraEnv(opts.Env, opts.ExtraEnv)
+	for _, i := range failed {
+		if em, ok := envMissing(g.Commands[i], env); ok {
+			out.EnvMissing = em
+			return out, nil
+		}
 	}
 
 	if tr.Rerun {

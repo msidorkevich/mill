@@ -45,6 +45,7 @@ var eventKinds = []EventKind{
 	{"gate-base-compared", "task", false, GateBaseComparedData{}},
 	{"gate-base-failing", "task", false, GateBaseFailingData{}},
 	{"gate-deferred-to-ci", "task", false, GateDeferredToCIData{}},
+	{"gate-env-missing", "task", false, GateEnvMissingData{}},
 	{"gate-flaky", "task", false, GateFlakyData{}},
 	{"goal-created", "goal", true, GoalCreatedData{}},
 	{"goal-deleted", "goal", true, GoalDeletedData{}},
@@ -232,6 +233,15 @@ type GateBaseFailingData struct {
 	Start    string                           `json:"start"`
 	Commands []string                         `json:"commands"`
 	Tests    map[string]GateBaseTestsCompared `json:"tests,omitempty"`
+}
+
+// GateEnvMissingData is written when a gate command could not run a program because the
+// gate's environment does not have it on PATH.
+type GateEnvMissingData struct {
+	Attempt  int      `json:"attempt"`
+	Command  string   `json:"command"`
+	Program  string   `json:"program"`
+	PathHead []string `json:"path_head"`
 }
 
 type GateDeferredToCIData struct {

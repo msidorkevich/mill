@@ -21,7 +21,15 @@ type triageResult struct {
 	// realTests holds, per index into gate.Commands, the Go tests that failed in two of three
 	// runs of a command whose first two runs failed on different tests. Only they are findings.
 	realTests map[int][]string
+	// envMissing is set when the gate environment could not run a program of a command:
+	// blocked then says so, and there are no findings.
+	envMissing *gate.EnvMissing
 }
+
+// EventGateEnvMissing is the event the pipeline's gate appends when a gate command could not
+// run a program because the gate's environment does not have it on PATH. The task is
+// blocked right after it, with no findings; a retry first re-runs the gate at the task's head.
+const EventGateEnvMissing = "gate-env-missing"
 
 // recordFlaky records and logs the commands that failed once and passed on a re-run.
 func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky []string, flakyTests map[string][]string) error {
@@ -52,6 +60,9 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 	if len(to.Failed) == 0 {
 		tr.findings = gateFindings(tr.gate)
 		return tr, nil
+	}
+	if em := to.EnvMissing; em != nil {
+		return p.triageEnvMissing(ctx, t, n, tr, em)
 	}
 	if !p.Cfg.GateCheckBase {
 		tr.findings = tr.gateFindings()
@@ -124,6 +135,31 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 		}
 	}
 	return tr, nil
+}
+
+// triageEnvMissing blocks the task on a gate command whose program is not on the gate's
+// PATH: the environment, not the task, is at fault, so there is no finding and no
+// gate-base-failing event, only an EventGateEnvMissing event the retry recognises.
+func (p *Pipeline) triageEnvMissing(ctx context.Context, t store.Task, n int, tr triageResult, em *gate.EnvMissing) (triageResult, error) {
+	tr.envMissing = em
+	if _, err := p.Store.AppendEvent(ctx, "gate-env-missing", "", t.ID, map[string]any{
+		"attempt": n, "command": em.Cmd, "program": em.Program, "path_head": em.PathHead,
+	}); err != nil {
+		return tr, err
+	}
+	next := "mill task run --file <file> --retry"
+	if t.GoalID != "" {
+		next = fmt.Sprintf("mill run %s --retry-blocked", t.GoalID)
+	}
+	tr.blocked = EnvMissingReason(em, next)
+	return tr, nil
+}
+
+// EnvMissingReason is the blocked reason of a task whose gate could not run em's program;
+// next is the command that retries the task.
+func EnvMissingReason(em *gate.EnvMissing, next string) string {
+	return fmt.Sprintf("the gate environment cannot run `%s`: `%s` is not on PATH (PATH seen by the gate: %s); fix the environment, then `%s`",
+		em.Cmd, em.Program, strings.Join(em.PathHead, ":"), next)
 }
 
 // goTestExcerptLines caps the log excerpt in a finding about tests failing only on the head.
