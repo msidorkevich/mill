@@ -555,7 +555,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 		p.logf("%s a%d gate      ok (%d command(s), %s)", t.ID, n, len(g.Commands), p.since(started))
 		br.GateSHA = br.HeadSHA
-		if err := p.Store.SaveBranch(ctx, br); err != nil {
+		if err := p.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 			return out, fmt.Errorf("record the gate result for attempt %d: %w", n, err)
 		}
 

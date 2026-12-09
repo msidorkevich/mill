@@ -82,8 +82,17 @@ func (w *Worker) Logf(format string, a ...any) {
 // WithClaim claims task id, runs fn and releases the claim, also when fn fails. fn runs only
 // when the task still has status once claimed. A busy task is reported to OnBusy and fn does
 // not run. When fn succeeded and deferred work on Step, that work keeps the claim and
-// releases it when done.
+// releases it when done. A claim the claimer already held (the scheduler's, while its
+// auto-publish drains the task it has just run) is kept: releasing it would let another
+// process take the task between two steps of its holder.
 func (w *Worker) WithClaim(ctx context.Context, id, status string, fn func() error) error {
+	had := false
+	if w.Claimer.Owner != "" {
+		var err error
+		if had, err = w.Store.HoldsClaim(ctx, w.Claimer, id); err != nil {
+			return err
+		}
+	}
 	err := w.Store.ClaimTasks(ctx, w.Claimer, []string{id})
 	var busy *store.BusyError
 	if errors.As(err, &busy) {
@@ -104,6 +113,9 @@ func (w *Worker) WithClaim(ctx context.Context, id, status string, fn func() err
 		return fn()
 	}()
 	release := func() error { return w.Store.ReleaseClaims(context.WithoutCancel(ctx), w.Claimer, []string{id}) }
+	if had {
+		release = func() error { return nil } // its holder releases it
+	}
 	if w.Step != nil && w.Step.Pending() {
 		if ferr == nil {
 			// The gate and publish go on in the background; they keep the claim.

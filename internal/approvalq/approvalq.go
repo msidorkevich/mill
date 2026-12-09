@@ -182,8 +182,15 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if !t.Approved {
+	// Re-read under the claim: another drain may have published it since it was listed.
+	if !t.Approved || t.Status != store.TaskVerified {
 		return nil
+	}
+	if sha, done, err := d.alreadyPublished(ctx, t.ID); err != nil || done {
+		if done {
+			d.logf("%s: already published at %s with no new changes; left unchanged", t.ID, claimwork.Short(sha))
+		}
+		return err
 	}
 	n, err := d.Store.MaxAttemptN(ctx, t.ID)
 	if err != nil {
@@ -224,6 +231,31 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	d.logf("%s: published from the queue as %s at %s", t.ID, pr.Ref, claimwork.Short(pr.SHA))
 	publish.PrintHookReport(d.Out, os.Stderr, pr)
 	return nil
+}
+
+// alreadyPublished reports whether the branch of task id has a published commit that already
+// holds everything on the branch (the same tree as its head), and that commit: publishing it
+// again would only gate and push what is published.
+func (d *drainer) alreadyPublished(ctx context.Context, id string) (string, bool, error) {
+	br, err := d.Store.GetBranch(ctx, id)
+	if err != nil {
+		return "", false, fmt.Errorf("read the branch of %s: %w", id, err)
+	}
+	if br.PublishedSHA == "" || br.HeadSHA == "" {
+		return "", false, nil
+	}
+	if br.PublishedSHA == br.HeadSHA {
+		return br.PublishedSHA, true, nil
+	}
+	pub, err := gitx.TreeOf(ctx, d.Worker.Paths.Root, br.PublishedSHA)
+	if err != nil {
+		return "", false, nil // not readable here (fetched elsewhere): the publish decides
+	}
+	head, err := gitx.TreeOf(ctx, d.Worker.Paths.Root, br.HeadSHA)
+	if err != nil {
+		return "", false, fmt.Errorf("read the tree of %s at %s: %w", id, claimwork.Short(br.HeadSHA), err)
+	}
+	return br.PublishedSHA, pub == head, nil
 }
 
 func (d *drainer) logf(format string, a ...any) {

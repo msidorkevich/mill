@@ -936,7 +936,7 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 			br.Base = s.Cfg.BaseBranch
 		}
 		br.BaseSHA = ontoSHA
-		if err := s.Store.SaveBranch(ctx, br); err != nil {
+		if err := s.Store.SetBranchBase(ctx, br.TaskID, br.Base, br.BaseSHA); err != nil {
 			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, claimwork.Short(ontoSHA), err)
 		}
 		return s.settle(ctx, t, br, onto)
@@ -977,7 +977,7 @@ func (s *syncer) unchanged(ctx context.Context, br store.Branch) bool {
 // finish records a restacked branch (br, formerly old), re-gates and re-publishes it.
 func (s *syncer) finish(ctx context.Context, t store.Task, old, br store.Branch, onto, oldStart string) error {
 	oldHead, newHead, ontoSHA := old.HeadSHA, br.HeadSHA, br.BaseSHA
-	if err := s.Store.SaveBranch(ctx, br); err != nil {
+	if err := s.Store.SetBranchHead(ctx, br); err != nil {
 		return fmt.Errorf("%s was restacked to %s but recording it failed: %w; reset %s to %s by hand or record the new head",
 			t.ID, claimwork.Short(newHead), err, br.Name, claimwork.Short(oldHead))
 	}
@@ -1091,7 +1091,7 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 		return false, s.w.Block(ctx, t.ID, fmt.Sprintf("sync: the gate failed after restacking onto %s:\n%s", onto, publish.FailedCommands(g)))
 	}
 	br.GateSHA = newHead
-	if err := s.Store.SaveBranch(ctx, br); err != nil {
+	if err := s.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 		return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(newHead), err)
 	}
 

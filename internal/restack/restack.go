@@ -141,7 +141,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		br.Base = o.Cfg.BaseBranch
 	}
 	br.BaseSHA, br.StartSHA, br.HeadSHA = tg.OntoSHA, tg.OntoSHA, res.New.HeadSHA
-	if err := o.Store.SaveBranch(ctx, br); err != nil {
+	if err := o.Store.SetBranchHead(ctx, br); err != nil {
 		rerr := restore(ctx, o.Store, old)
 		return res, errors.Join(fmt.Errorf("%s was restacked to %s but recording it failed: %w; reset %s to %s by hand or record the new head",
 			t.ID, claimwork.Short(br.HeadSHA), err, br.Name, claimwork.Short(old.HeadSHA)), rerr)
@@ -169,7 +169,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		return block(ctx, o, t, tg, *f, res)
 	}
 	br.GateSHA = br.HeadSHA
-	if err := o.Store.SaveBranch(ctx, br); err != nil {
+	if err := o.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 		return res, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(br.HeadSHA), err)
 	}
 	res.New = br
@@ -353,7 +353,7 @@ func restoreLocked(ctx context.Context, s *store.Store, old store.Branch) error 
 	if dirty {
 		return fmt.Errorf("worktree %s has changes after the restore; inspect it with `git status`", wt)
 	}
-	if err := s.SaveBranch(ctx, old); err != nil {
+	if err := s.SetBranchHead(ctx, old); err != nil {
 		return fmt.Errorf("record %s back at %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
 	}
 	return nil

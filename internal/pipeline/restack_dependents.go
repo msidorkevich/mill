@@ -272,7 +272,7 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 
 	old := br
 	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, fr.StartSHA, fr.Head
-	if err := p.Store.SaveBranch(ctx, br); err != nil {
+	if err := p.Store.SetBranchHead(ctx, br); err != nil {
 		return fmt.Sprintf("restacked to %s but recording the new head failed: %v; run `mill task rebase %s`", short(fr.Head), err, id)
 	}
 	by := "none"

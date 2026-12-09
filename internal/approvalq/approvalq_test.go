@@ -384,3 +384,78 @@ func TestWaitingReasonOfRealRefusalsNamesParent(t *testing.T) {
 		t.Errorf("WaitingReason = %q, want %q", got, want)
 	}
 }
+
+func TestQueuedPublishSkipsAlreadyPublishedTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	t.Run("published by another process", func(t *testing.T) {
+		t.Parallel()
+		e := setup(t, "manual")
+		a := e.id("a")
+		if err := e.s.ApproveTask(ctx, a, 1); err != nil {
+			t.Fatal(err)
+		}
+		// Another watcher published it since: its branch holds the head as published.
+		br, err := e.s.GetBranch(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.s.SetBranchPublished(ctx, a, "review/"+a, br.HeadSHA); err != nil {
+			t.Fatal(err)
+		}
+		res := e.drain(t, a)
+		if len(res.Published) != 0 || len(res.Waiting) != 0 {
+			t.Fatalf("result = %+v, want nothing done\nlog:\n%s", res, e.out)
+		}
+		if _, err := os.Stat(e.marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the gate ran (marker: %v), want no gate", err)
+		}
+		if _, err := gitx.Run(ctx, e.bare, "rev-parse", "--verify", "--quiet", "refs/heads/review/"+a); err == nil {
+			t.Errorf("review/%s was pushed, want no push", a)
+		}
+		if tk := e.task(t, "a"); tk.Status != store.TaskVerified || tk.Reason != "" {
+			t.Errorf("a = %s (%q), want verified and not blocked", tk.Status, tk.Reason)
+		}
+		if got, err := e.s.GetBranch(ctx, a); err != nil || got.PublishedSHA != br.HeadSHA {
+			t.Errorf("branch = %+v, %v; want the published commit kept", got, err)
+		}
+	})
+	t.Run("no longer verified", func(t *testing.T) {
+		t.Parallel()
+		e := setup(t, "manual")
+		a := e.id("a")
+		if err := e.s.ApproveTask(ctx, a, 1); err != nil {
+			t.Fatal(err)
+		}
+		storetest.SetStatus(t, e.s, a, store.TaskPublished)
+		res := e.drain(t, a)
+		if len(res.Published) != 0 {
+			t.Fatalf("published = %+v, want none", res.Published)
+		}
+		if _, err := os.Stat(e.marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the gate ran (marker: %v), want no gate", err)
+		}
+	})
+}
+
+func TestDrainUnderHeldClaimKeepsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t, "auto")
+	a := e.id("a")
+	// The scheduler holds a's claim after running it; its auto-publish drains under the same
+	// claimer and must not release the claim between approving and publishing.
+	c := store.NewClaimer("run")
+	if err := e.s.ClaimTasks(ctx, c, []string{a}); err != nil {
+		t.Fatal(err)
+	}
+	w := &claimwork.Worker{Store: e.s, Claimer: c, Out: e.out, Cfg: e.cfg, Paths: e.paths,
+		Host: host.NewExec(), Who: "run", Verb: "rebased"}
+	res, err := Drain(ctx, Options{Store: e.s, Cfg: e.cfg, Worker: w, Goal: e.goal, TaskIDs: []string{a}, Out: e.out})
+	if err != nil || len(res.Published) != 1 {
+		t.Fatalf("Drain = %+v, %v\nlog:\n%s", res, err, e.out)
+	}
+	if held, err := e.s.HoldsClaim(ctx, c, a); err != nil || !held {
+		t.Errorf("claim held after the drain = %v, %v; want still held by the scheduler", held, err)
+	}
+}

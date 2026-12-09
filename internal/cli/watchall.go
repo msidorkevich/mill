@@ -9,6 +9,8 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
+	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -127,6 +129,9 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 		return ExitError
 	}
 	defer s.Close()
+	if pid, ok, err := runningScheduler(paths); err != nil || ok {
+		return deferToScheduler(env, pid, err)
+	}
 	ws, err := s.KeeperWatches(ctx)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
@@ -164,6 +169,9 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 		return code
 	}
 	for {
+		if stop, code := schedulerTookOver(ctx, env, paths, w, perGoal); stop {
+			return code
+		}
 		if !w.passStarted(ctx) {
 			return ExitError
 		}
@@ -243,6 +251,60 @@ func watchedBy(ws []store.KeeperWatch, root string) (store.KeeperWatch, bool) {
 		}
 	}
 	return store.KeeperWatch{}, false
+}
+
+// watchTakenOver is the stop reason of a `mill keep --watch` that a starting scheduler took over.
+const watchTakenOver = "scheduler took over"
+
+// runningScheduler returns the pid of the scheduler (`mill run`, the holder of the run lock)
+// running in the repository of paths, and whether one runs. While it runs it is the
+// repository's watcher: it drains the approval queue and keeps every unlanded goal, so a
+// `mill keep --watch` there would race it for the same tasks. A run lock held for one task
+// (`mill task run`) watches nothing and does not count.
+func runningScheduler(paths project.Paths) (int, bool, error) {
+	pid, sc, held, err := runlock.Holder(paths.RunLock)
+	if err != nil {
+		return 0, false, fmt.Errorf("check whether mill run watches this repository: %w; retry, or check who holds %s", err, paths.RunLock)
+	}
+	return pid, held && sc.Task == "", nil
+}
+
+// deferToScheduler ends a `mill keep --watch` that does not start: the scheduler pid watches
+// the repository, or err says why that could not be checked (a check that cannot decide fails).
+func deferToScheduler(env Env, pid int, err error) int {
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
+		return ExitError
+	}
+	fmt.Fprintf(env.Stdout, "already watched by mill run (pid %d)\n", pid)
+	return ExitOK
+}
+
+// schedulerTookOver checks, before a pass of a running `mill keep --watch`, whether a
+// scheduler started in the repository of paths since. When one did (or the check failed) it
+// prints one line saying so, stops the watch w and the goals' watches, and returns true with
+// the exit code.
+func schedulerTookOver(ctx context.Context, env Env, paths project.Paths, w *keepWatch, perGoal map[string]*keepWatch) (bool, int) {
+	pid, ok, err := runningScheduler(paths)
+	if err == nil && !ok {
+		return false, ExitOK
+	}
+	reason, code := watchTakenOver, ExitOK
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill keep: %v; the watch stopped, run `mill keep --watch` again\n", err)
+		reason, code = watchPassFailed, ExitError
+	} else {
+		fmt.Fprintf(env.Stdout, "mill run (pid %d) took over the watch of this repository; mill keep --watch stops\n", pid)
+	}
+	for _, g := range slices.Sorted(maps.Keys(perGoal)) {
+		if !perGoal[g].stop(ctx, reason) {
+			code = ExitError
+		}
+	}
+	if !w.stop(ctx, reason) {
+		return true, ExitError
+	}
+	return true, code
 }
 
 // finishStop stops the watch w and the goals' watches as interrupted after a finished pass.

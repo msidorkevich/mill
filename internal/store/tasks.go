@@ -869,14 +869,19 @@ type Branch struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
-// SaveBranch inserts or updates a task's branch row.
+// SaveBranch inserts or updates a task's branch row. It never erases a published commit: an
+// empty PublishedRef or PublishedSHA keeps the one stored, which another process may have
+// written since b was read (only UnpublishBranch clears it). Paths that change only some
+// fields use the field-scoped updates of branch_update.go.
 func (s *Store) SaveBranch(ctx context.Context, b Branch) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO branches
 		(task_id, name, base, base_sha, start_sha, head_sha, worktree, published_ref, published_sha, gate_sha, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(task_id) DO UPDATE SET name = excluded.name, base = excluded.base,
 		base_sha = excluded.base_sha, start_sha = excluded.start_sha, head_sha = excluded.head_sha, worktree = excluded.worktree,
-		published_ref = excluded.published_ref, published_sha = excluded.published_sha, gate_sha = excluded.gate_sha,
+		published_ref = CASE WHEN excluded.published_ref = '' THEN branches.published_ref ELSE excluded.published_ref END,
+		published_sha = CASE WHEN excluded.published_sha = '' THEN branches.published_sha ELSE excluded.published_sha END,
+		gate_sha = excluded.gate_sha,
 		updated_at = excluded.updated_at`,
 		b.TaskID, b.Name, b.Base, b.BaseSHA, b.StartSHA, b.HeadSHA, b.Worktree, b.PublishedRef, b.PublishedSHA, b.GateSHA, s.ts())
 	return err
@@ -1047,4 +1052,13 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
 	return len(ids), n, nil
+}
+
+// HoldsClaim reports whether c holds the claim on task id.
+func (s *Store) HoldsClaim(ctx context.Context, c Claimer, id string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_claims WHERE task_id = ? AND owner = ?`, id, c.Owner).Scan(&n); err != nil {
+		return false, fmt.Errorf("read the claim on %s: %w", id, err)
+	}
+	return n > 0, nil
 }
