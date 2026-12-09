@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -33,7 +32,7 @@ func runImport(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	cfg, err := config.Load(paths.Config)
+	cfg, err := loadConfig(env, paths.Config)
 	if err != nil {
 		return fail(err)
 	}

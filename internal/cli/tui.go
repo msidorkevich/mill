@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -54,9 +55,9 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	}
 	opts := tuiHostOptions(env, cfg.Host.Kind, cfg.Host.TmuxBin, cfg.Host.Workspace, paths.Root)
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
-	opts.Needs = tuiNeeds(s)
-	opts.Waves = tuiWaves(s, cfg.BaseBranch)
-	opts.AutoWatch = tuiAutoWatch
+	opts.Needs = tuiNeedsEnv(env, s)
+	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
+	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
 	if _, err := p.Run(); err != nil {
@@ -72,14 +73,18 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 // through its status hook first when the stored list is older than its merge_check_interval
 // (or was never stored); a refresh that fails fails the listing, naming the repository.
 func tuiNeeds(s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
-	env := Env{}
+	return tuiNeedsEnv(Env{Stderr: io.Discard}, s)
+}
+
+// tuiNeedsEnv is tuiNeeds with the invocation env, so config warnings reach its stderr.
+func tuiNeedsEnv(env Env, s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
 	return func(ctx context.Context) ([]needs.Item, error) {
 		return needs.ComputeAll(ctx, s, func(r store.Repo) (needs.Options, error) {
 			if _, err := os.Stat(r.Root); errors.Is(err, os.ErrNotExist) {
 				return needs.Options{}, needs.ErrSkipRepo
 			}
 			paths := project.PathsAt(r.Root)
-			cfg, err := config.Load(paths.Config)
+			cfg, err := loadConfig(env, paths.Config)
 			if err != nil {
 				return needs.Options{}, fmt.Errorf("repository %s: read %s: %w; run `mill init` there or fix the config", r.Root, paths.Config, err)
 			}
@@ -124,7 +129,7 @@ func tuiHostOptions(env Env, kind, tmuxBin, workspace, root string) tui.Options 
 
 // tuiWaves computes the merge order of a goal against the base branch of its repository (the
 // current one for a goal without a recorded repository).
-func tuiWaves(s *store.Store, defaultBase string) func(ctx context.Context, goalID string) (waves.Doc, error) {
+func tuiWaves(env Env, s *store.Store, defaultBase string) func(ctx context.Context, goalID string) (waves.Doc, error) {
 	return func(ctx context.Context, goalID string) (waves.Doc, error) {
 		base := defaultBase
 		g, err := s.GetGoal(ctx, goalID)
@@ -132,7 +137,7 @@ func tuiWaves(s *store.Store, defaultBase string) func(ctx context.Context, goal
 			return waves.Doc{}, fmt.Errorf("read goal %s: %w", goalID, err)
 		}
 		if g.Repo.Root != "" {
-			cfg, err := config.Load(project.PathsAt(g.Repo.Root).Config)
+			cfg, err := loadConfig(env, project.PathsAt(g.Repo.Root).Config)
 			if err != nil {
 				return waves.Doc{}, fmt.Errorf("repository %s: read its config: %w; run `mill init` there or fix the config", g.Repo.Root, err)
 			}
@@ -143,9 +148,9 @@ func tuiWaves(s *store.Store, defaultBase string) func(ctx context.Context, goal
 }
 
 // tuiAutoWatch reads auto_watch from the config of the repository at root.
-func tuiAutoWatch(root string) (bool, error) {
+func tuiAutoWatch(env Env, root string) (bool, error) {
 	paths := project.PathsAt(root)
-	cfg, err := config.Load(paths.Config)
+	cfg, err := loadConfig(env, paths.Config)
 	if err != nil {
 		return false, fmt.Errorf("read %s: %w; fix the config", paths.Config, err)
 	}
