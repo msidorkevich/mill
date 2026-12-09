@@ -8,6 +8,12 @@ mill/hook@1 .gate.passed bool
 mill/hook@1 .gate.sha string
 mill/hook@1 .goal_id string
 mill/hook@1 .head_sha string
+mill/hook@1 .item object,omitempty
+mill/hook@1 .item.command string
+mill/hook@1 .item.key string
+mill/hook@1 .item.kind string
+mill/hook@1 .item.pr_url string,omitempty
+mill/hook@1 .item.text string
 mill/hook@1 .merge_first array
 mill/hook@1 .merge_first[] object
 mill/hook@1 .merge_first[].landed bool
@@ -18,6 +24,7 @@ mill/hook@1 .merge_first[].task_id string
 mill/hook@1 .parent_review_branch string,omitempty
 mill/hook@1 .parent_task_id string,omitempty
 mill/hook@1 .previous_base string,omitempty
+mill/hook@1 .reason string,omitempty
 mill/hook@1 .remote string
 mill/hook@1 .remote_url string
 mill/hook@1 .review_branch string
@@ -29,6 +36,7 @@ mill/hook@1 .skipped_tests[].line number
 mill/hook@1 .skipped_tests[].reason string
 mill/hook@1 .skipped_tests[].test string,omitempty
 mill/hook@1 .stack_position number
+mill/hook@1 .status string,omitempty
 mill/hook@1 .task_id string
 mill/hook@1 .title string
 mill/hook@1 .verifier object

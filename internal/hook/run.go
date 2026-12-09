@@ -1,8 +1,9 @@
-// Package hook runs the operator's on_publish, on_update and status shell commands.
+// Package hook runs the operator's on_publish, on_update, on_event and status shell commands.
 package hook
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,8 +63,9 @@ type Runner struct {
 	Now    func() time.Time
 }
 
-// Run runs the hook configured for event ("publish", "update", "status", "pr-state" or
-// "pr-list") with doc as JSON on stdin. A status hook's stdout is parsed as a mill/status@1
+// Run runs the hook configured for event ("publish", "update", "status", "pr-state",
+// "pr-list", "pr-comments", or one of the on_event events: "blocked", "failed", "verified",
+// "landed" and "needs_you") with doc as JSON on stdin. A status hook's stdout is parsed as a mill/status@1
 // document into Result.Status. The hook's own failure is reported on Stderr and in the
 // Result; the returned error only covers failing to prepare the run or to record the event.
 // Forge queries (pr-state and pr-list) belong to no task: they are neither recorded nor
@@ -77,8 +79,11 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		command = r.Cfg.OnUpdate
 	case EventStatus, EventPRState, EventPRList, EventPRComments:
 		command = r.Cfg.Status
+	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou:
+		command = r.Cfg.OnEvent
 	default:
-		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s, %s or %s", event, EventPRState, EventPRList, EventPRComments)
+		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s, %s, %s, %s, %s, %s, %s or %s",
+			event, EventPRState, EventPRList, EventPRComments, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou)
 	}
 	if command == "" {
 		return Result{Skipped: true}, nil
@@ -90,13 +95,15 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		name = "status hook"
 	case query:
 		name = "status hook (" + event + ")"
+	case IsOnEvent(event):
+		name = "hook on_event (" + event + ")"
 	}
 	stdin, err := json.Marshal(doc)
 	if err != nil {
 		if query {
 			return Result{}, fmt.Errorf("%s: encode stdin document: %w", name, err)
 		}
-		return Result{}, fmt.Errorf("%s for %s: encode stdin document: %w", name, taskID, err)
+		return Result{}, fmt.Errorf("%s for %s: encode stdin document: %w", name, cmp.Or(taskID, "goal "+goalID), err)
 	}
 	now := r.Now
 	if now == nil {
@@ -143,15 +150,23 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		recordCtx = context.WithoutCancel(ctx)
 	}
 	if _, err := r.Store.AppendEvent(recordCtx, RunEvent, goalID, taskID, data); err != nil {
-		return res, fmt.Errorf("record %s event for %s of %s: %w", RunEvent, name, taskID, err)
+		return res, fmt.Errorf("record %s event for %s of %s: %w", RunEvent, name, cmp.Or(taskID, "goal "+goalID), err)
 	}
 
 	if r.Stderr == nil {
 		return res, nil
 	}
 	rerun := fmt.Sprintf("re-run it with `mill hook run %s`", taskID)
-	if event == EventStatus {
+	subject := taskID
+	switch {
+	case event == EventStatus:
 		rerun = "it runs again after status_interval"
+	case IsOnEvent(event) && taskID != "":
+		rerun = fmt.Sprintf("re-run it with `mill hook run %s --event %s`", taskID, event)
+	case IsOnEvent(event):
+		// A goal-level needs_you item: there is no task to re-run the hook for.
+		subject = "goal " + goalID
+		rerun = "the item is reported again when it reappears"
 	}
 	switch {
 	case res.TimedOut || res.ExitCode != 0:
@@ -159,7 +174,7 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		if res.TimedOut {
 			status = fmt.Sprintf("timed out after %s", r.Cfg.HookTimeout.Duration)
 		}
-		fmt.Fprintf(r.Stderr, "%s for %s failed (%s): %s; %s\n", name, taskID, status, res.Tail, rerun)
+		fmt.Fprintf(r.Stderr, "%s for %s failed (%s): %s; %s\n", name, subject, status, res.Tail, rerun)
 	case res.statusErr != nil:
 		fmt.Fprintf(r.Stderr, "status hook printed no mill/status@1 JSON: %s\n(%s for %s: %v; fix the hook to print a mill/status@1 object on stdout; %s)\n",
 			res.Tail, name, taskID, res.statusErr, rerun)

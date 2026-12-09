@@ -28,6 +28,24 @@ const (
 	EventStatus  = "status"  // to read the review status of a published task
 )
 
+// The on_event events: a task reached a status, or an item needs the operator.
+const (
+	EventBlocked  = "blocked"   // a task was blocked
+	EventFailed   = "failed"    // a task failed
+	EventVerified = "verified"  // a task was verified
+	EventLanded   = "landed"    // a task's PR merged
+	EventNeedsYou = "needs_you" // an item of `mill needs` appeared
+)
+
+// IsOnEvent reports whether event runs the on_event hook.
+func IsOnEvent(event string) bool {
+	switch event {
+	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou:
+		return true
+	}
+	return false
+}
+
 // Document is the JSON a hook reads on stdin.
 type Document struct {
 	Schema string `json:"schema"`
@@ -63,6 +81,21 @@ type Document struct {
 	// review_branch names the probe branch, head_sha is its head, and the hook must not
 	// look up a PR.
 	CIProbe bool `json:"ci_probe"`
+	// Status and Reason are the task's status and its reason, set on an on_event document
+	// for a task.
+	Status string `json:"status,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// Item is what needs the operator, set on a needs_you document.
+	Item *Item `json:"item,omitempty"`
+}
+
+// Item is one thing that needs the operator, as `mill needs` lists it.
+type Item struct {
+	Kind    string `json:"kind"`
+	Text    string `json:"text"`
+	Command string `json:"command"` // the command that resolves it
+	Key     string `json:"key"`     // identifies the item across runs
+	PRURL   string `json:"pr_url,omitempty"`
 }
 
 // MergeFirst is a dependency whose PR merges before the task's.
@@ -169,7 +202,78 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 	if err != nil {
 		return Document{}, fmt.Errorf("read the events of %s: %w", taskID, err)
 	}
-	if err := latest(evs, &d, br); err != nil {
+	verdict, err := latest(evs, &d, br)
+	if err != nil {
+		return Document{}, fmt.Errorf("task %s: %w", taskID, err)
+	}
+	if !verdict {
+		return Document{}, fmt.Errorf("task %s: no recorded verdict; a published task always has one, so check the mill database", taskID)
+	}
+	usage, err := s.TaskUsage(ctx, taskID)
+	if err != nil {
+		return Document{}, fmt.Errorf("read the cost of %s: %w", taskID, err)
+	}
+	d.CostUSD = usage.CostUSD
+	return d, nil
+}
+
+// EventDocument assembles the on_event document. For a task (taskID set) it works in any
+// status, published or not: it carries the task's status and reason and whatever the task
+// has so far (branch, verdict, gate, cost); review_branch is set once it is published. For
+// a goal-level needs_you item taskID is empty and the document carries only the goal and the
+// item. item is required for EventNeedsYou and must be nil otherwise. remote_url and
+// description are always empty: the hook needs no git to report an event.
+func EventDocument(ctx context.Context, s *store.Store, cfg config.Config, event, goalID, taskID string, item *Item) (Document, error) {
+	subject := taskID
+	if subject == "" {
+		subject = "goal " + goalID
+	}
+	switch {
+	case !IsOnEvent(event):
+		return Document{}, fmt.Errorf("build the on_event document of %s: unknown event %q: use %s, %s, %s, %s or %s",
+			subject, event, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou)
+	case event == EventNeedsYou && item == nil:
+		return Document{}, fmt.Errorf("build the %s document of %s: no item given", event, subject)
+	case event != EventNeedsYou && item != nil:
+		return Document{}, fmt.Errorf("build the %s document of %s: only a %s document carries an item", event, subject, EventNeedsYou)
+	case event != EventNeedsYou && taskID == "":
+		return Document{}, fmt.Errorf("build the %s document of goal %s: a %s event needs a task", event, goalID, event)
+	}
+	d := Document{
+		Schema: Schema, Event: event, GoalID: goalID, Remote: cfg.Remote, BaseBranch: cfg.BaseBranch,
+		StackPosition: 1, SkippedTests: []skiptest.Skip{}, MergeFirst: []MergeFirst{}, Item: item,
+	}
+	if taskID == "" {
+		if _, err := s.GetGoal(ctx, goalID); err != nil {
+			return Document{}, fmt.Errorf("build the %s document of goal %s: %w", event, goalID, err)
+		}
+		return d, nil
+	}
+	t, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return Document{}, fmt.Errorf("build the %s document of %s: %w", event, taskID, err)
+	}
+	d.GoalID, d.TaskID, d.Title, d.Status, d.Reason = t.GoalID, t.ID, t.Title, t.Status, t.Reason
+	br, err := s.GetBranch(ctx, taskID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// The task never started: it has no branch yet.
+	case err != nil:
+		return Document{}, fmt.Errorf("build the %s document of %s: load its branch: %w", event, taskID, err)
+	default:
+		d.HeadSHA = br.HeadSHA
+		if br.PublishedRef != "" && br.PublishedSHA != "" {
+			d.ReviewBranch, d.HeadSHA = br.PublishedRef, br.PublishedSHA
+		}
+	}
+	if d.MergeFirst, err = mergeFirst(ctx, s, taskID); err != nil {
+		return Document{}, err
+	}
+	evs, err := s.TaskEvents(ctx, taskID)
+	if err != nil {
+		return Document{}, fmt.Errorf("read the events of %s: %w", taskID, err)
+	}
+	if _, err := latest(evs, &d, br); err != nil {
 		return Document{}, fmt.Errorf("task %s: %w", taskID, err)
 	}
 	usage, err := s.TaskUsage(ctx, taskID)
@@ -250,8 +354,9 @@ func directParent(ctx context.Context, s *store.Store, id string) (string, error
 }
 
 // latest fills the verifier, gate and skipped tests from the task's newest events of each
-// kind. Without a gate event the branch's recorded green gate is used.
-func latest(evs []store.Event, d *Document, br store.Branch) error {
+// kind, and reports whether it found a verdict. Without a gate event the branch's recorded
+// green gate is used.
+func latest(evs []store.Event, d *Document, br store.Branch) (bool, error) {
 	var verdict, gated, skips bool
 	for i := len(evs) - 1; i >= 0 && !(verdict && gated && skips); i-- {
 		e := evs[i]
@@ -261,7 +366,7 @@ func latest(evs []store.Event, d *Document, br store.Branch) error {
 				Verdict prompt.VerifierOutput `json:"verdict"`
 			}
 			if err := json.Unmarshal(e.Data, &v); err != nil {
-				return fmt.Errorf("corrupt task-verdict event %d: %w", e.Seq, err)
+				return false, fmt.Errorf("corrupt task-verdict event %d: %w", e.Seq, err)
 			}
 			d.Verifier = Verifier{Verdict: v.Verdict.Verdict, Summary: v.Verdict.Summary}
 			verdict = true
@@ -271,7 +376,7 @@ func latest(evs []store.Event, d *Document, br store.Branch) error {
 				Result gate.Result `json:"result"`
 			}
 			if err := json.Unmarshal(e.Data, &g); err != nil {
-				return fmt.Errorf("corrupt task-gate event %d: %w", e.Seq, err)
+				return false, fmt.Errorf("corrupt task-gate event %d: %w", e.Seq, err)
 			}
 			d.Gate = Gate{Passed: g.Result.Passed, SHA: g.Head}
 			gated = true
@@ -280,7 +385,7 @@ func latest(evs []store.Event, d *Document, br store.Branch) error {
 				Skips []skiptest.Skip `json:"skips"`
 			}
 			if err := json.Unmarshal(e.Data, &sk); err != nil {
-				return fmt.Errorf("corrupt %s event %d: %w", e.Kind, e.Seq, err)
+				return false, fmt.Errorf("corrupt %s event %d: %w", e.Kind, e.Seq, err)
 			}
 			if sk.Skips != nil {
 				d.SkippedTests = sk.Skips
@@ -288,11 +393,8 @@ func latest(evs []store.Event, d *Document, br store.Branch) error {
 			skips = true
 		}
 	}
-	if !verdict {
-		return errors.New("no recorded verdict; a published task always has one, so check the mill database")
-	}
 	if !gated && br.GateSHA != "" {
 		d.Gate = Gate{Passed: br.GateSHA == br.HeadSHA, SHA: br.GateSHA}
 	}
-	return nil
+	return verdict, nil
 }

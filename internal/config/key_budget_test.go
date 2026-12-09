@@ -51,6 +51,7 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"merge_check_cmd":         keyBudgetFreeForm,
 	"merge_check_task_checks": {invalid: `merge_check_task_checks = 1`},
 	"on_publish":              keyBudgetFreeForm,
+	"on_event":                keyBudgetFreeForm,
 	"on_update":               keyBudgetFreeForm,
 	"hook_env":                {invalid: `hook_env = ["BAD-NAME"]`},
 	"hook_timeout":            {invalid: `hook_timeout = "-1s"`},

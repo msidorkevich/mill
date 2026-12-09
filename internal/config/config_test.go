@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -787,6 +788,24 @@ hook_timeout = "5m"
 	}
 	if cfg.HookTimeout.Duration != 5*time.Minute {
 		t.Fatalf("hook_timeout = %v, want 5m", cfg.HookTimeout)
+	}
+}
+
+func TestOnEventLoadsFromConfigFile(t *testing.T) {
+	t.Parallel()
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte(`on_event = "./hooks/examples/notify.sh"`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OnEvent != "./hooks/examples/notify.sh" {
+		t.Fatalf("on_event = %q, want ./hooks/examples/notify.sh", cfg.OnEvent)
+	}
+	if !slices.Contains(AcceptedKeys(), "on_event") {
+		t.Fatalf("AcceptedKeys() lacks on_event: %v", AcceptedKeys())
 	}
 }
 
