@@ -112,26 +112,24 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 	return err
 }
 
-// GetTask loads a task. A store scoped to a repository returns *OtherRepoError for a task of
-// another repository.
-func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
+// taskCols are the columns scanTask reads, in its order.
+const taskCols = `id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
+	model, status, phase, reason, created_at, updated_at, approved_at, approved_attempt, repo_root, repo_remote,
+	held_by, return_status, restack_from, sent_back`
+
+// scanTask reads one row of taskCols into a Task. A store scoped to a repository returns
+// *OtherRepoError for a task of another repository.
+func (s *Store) scanTask(r rowScanner) (Task, error) {
 	var t Task
 	var goal, approvedAt sql.NullString
 	var approvedAttempt sql.NullInt64
 	var acc, chk, own, created, updated string
-	err := s.db.QueryRowContext(ctx, `SELECT id, goal_id, title, kind, spec, acceptance, checks, owns,
-		size, complexity, complexity_reason, model, status, phase, reason, created_at, updated_at, approved_at,
-		approved_attempt, repo_root, repo_remote, held_by, return_status, restack_from, sent_back FROM tasks WHERE id = ?`, id).
-		Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
-			&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
-			&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Task{}, fmt.Errorf("task %s: %w", id, ErrNotFound)
-	}
-	if err != nil {
+	if err := r.Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
+		&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
+		&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack); err != nil {
 		return Task{}, err
 	}
-	if err := s.otherRepo("task", id, t.Repo); err != nil {
+	if err := s.otherRepo("task", t.ID, t.Repo); err != nil {
 		return Task{}, err
 	}
 	t.GoalID = goal.String
@@ -147,11 +145,24 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 		dst *[]string
 	}{{acc, &t.Acceptance}, {chk, &t.Checks}, {own, &t.Owns}} {
 		if err := json.Unmarshal([]byte(f.raw), f.dst); err != nil {
-			return Task{}, fmt.Errorf("task %s: corrupt list: %w", id, err)
+			return Task{}, fmt.Errorf("task %s: corrupt list: %w", t.ID, err)
 		}
 	}
 	t.CreatedAt, _ = parseTime(created)
 	t.UpdatedAt, _ = parseTime(updated)
+	return t, nil
+}
+
+// GetTask loads a task. A store scoped to a repository returns *OtherRepoError for a task of
+// another repository.
+func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
+	t, err := s.scanTask(s.db.QueryRowContext(ctx, `SELECT `+taskCols+` FROM tasks WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Task{}, fmt.Errorf("task %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Task{}, err
+	}
 	return t, nil
 }
 
