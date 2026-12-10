@@ -240,3 +240,60 @@ func (p *Pipeline) recordGatePass(ctx context.Context, taskID string, pass *gate
 	}
 	return p.Store.RecordGatePass(ctx, pass.tree, pass.fingerprint, taskID, res)
 }
+
+// The no-verdict reasons checkAfterVerifier returns start with one of these, so the verify
+// loop can tell a verifier that changed the worktree from one that gave no answer.
+const (
+	verifierModifiedPrefix = "the verifier modified files: "
+	verifierMovedPrefix    = "the verifier moved HEAD from "
+)
+
+// verifierChanged reports whether noVerdict says the verifier changed the worktree.
+func verifierChanged(noVerdict string) bool {
+	return strings.HasPrefix(noVerdict, verifierModifiedPrefix) || strings.HasPrefix(noVerdict, verifierMovedPrefix)
+}
+
+// checkAfterVerifier inspects the worktree wt after a verifier run that started at head. A
+// moved HEAD or an uncommitted change outside build_outputs and ignored_paths resets the
+// worktree to head and returns why the run has no verdict; changes under those paths alone
+// are removed. An empty reason means the worktree is as the verifier found it.
+func (p *Pipeline) checkAfterVerifier(ctx context.Context, taskID string, n int, wt, head string) (string, error) {
+	now, err := gitx.RevParse(ctx, wt, "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("read HEAD of worktree %s after the verifier of attempt %d: %w; check that it is a git worktree", wt, n, err)
+	}
+	outputs := append(append([]string{}, p.Cfg.BuildOutputs...), p.Cfg.IgnoredPaths...)
+	built, stray, err := worktreeChanges(ctx, wt, outputs)
+	if err != nil {
+		return "", fmt.Errorf("check the worktree after the verifier of attempt %d: %w", n, err)
+	}
+	if now == head && len(stray) == 0 {
+		if err := removeBuildOutputs(ctx, wt, built); err != nil {
+			return "", fmt.Errorf("remove the build outputs the verifier of attempt %d left: %w", n, err)
+		}
+		return "", nil
+	}
+	files := changePaths(stray)
+	if now != head {
+		committed, err := gitx.Run(ctx, wt, "diff", "--name-only", "--no-renames", head, now)
+		if err != nil {
+			return "", fmt.Errorf("list the files the verifier of attempt %d committed (%s..%s) in worktree %s: %w", n, short(head), short(now), wt, err)
+		}
+		for _, f := range strings.Split(committed, "\n") {
+			if f != "" && !slices.Contains(files, f) {
+				files = append(files, f)
+			}
+		}
+	}
+	if err := resetWorktree(ctx, wt, head); err != nil {
+		return "", fmt.Errorf("reset the worktree after the verifier of attempt %d changed it: %w", n, err)
+	}
+	list := strings.Join(files, ", ")
+	if list == "" {
+		list = "none"
+	}
+	if now != head {
+		return fmt.Sprintf("%s%s to %s; files: %s; mill reset the worktree to %s", verifierMovedPrefix, short(head), short(now), list, short(head)), nil
+	}
+	return fmt.Sprintf("%s%s; mill reset the worktree to %s", verifierModifiedPrefix, list, short(head)), nil
+}
