@@ -229,7 +229,7 @@ func TestApproveRefusalByConflictRecordsNoApproval(t *testing.T) {
 	gitC(t, root, "push", "-q", "origin", "main")
 
 	r := run(t, root, nil, "review", "approve", "g1/a")
-	if r.code != ExitError || !strings.Contains(r.stderr, "no conflict with the base") || strings.Contains(r.stdout, "queued") {
+	if r.code != ExitError || !strings.Contains(r.stderr, "refused (must not conflict with the base)") || strings.Contains(r.stdout, "queued") {
 		t.Fatalf("approve: %+v", r)
 	}
 	assertNotApproved(t, root, "g1/a")
