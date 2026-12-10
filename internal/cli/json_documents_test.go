@@ -68,6 +68,7 @@ func TestEveryJSONCommandPrintsItsSchema(t *testing.T) {
 		{[]string{"stats", "ops", "--goal", "g1", "--json"}, schemaStatsOps},
 		{[]string{"review", "waves", "--json"}, schemaReviewWaves},
 		{[]string{"needs", "--json"}, schemaNeeds},
+		{[]string{"gc", "--dry-run", "--json"}, schemaGC},
 		{[]string{"events", "--json"}, schemaEvent},
 		{[]string{"review", "comments", "g2/a", "--json"}, schemaPRCommentsList},
 		{[]string{"keep", "--json"}, schemaKeep}, // last: it may change the tasks' state

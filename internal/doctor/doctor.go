@@ -82,6 +82,9 @@ type Options struct {
 	// Memory reads the machine's RAM and swap for the memory check; nil means
 	// sysload.System().
 	Memory sysload.Probe
+	// RunsWarnBytes is the size of .mill/runs above which the runs size check warns; zero
+	// means DefaultRunsWarnBytes.
+	RunsWarnBytes int64
 }
 
 // DefaultCmdTimeout bounds each doctor_cmds command, which may first download a toolchain.
@@ -111,6 +114,9 @@ func (o *Options) defaults() {
 	}
 	if o.Memory == nil {
 		o.Memory = sysload.System()
+	}
+	if o.RunsWarnBytes <= 0 {
+		o.RunsWarnBytes = DefaultRunsWarnBytes
 	}
 	if o.CmdTimeout <= 0 {
 		o.CmdTimeout = DefaultCmdTimeout
@@ -255,6 +261,13 @@ func Run(ctx context.Context, opts Options) Report {
 		} else {
 			add("legacy store", OK, "none")
 		}
+	}
+
+	// runs size
+	if !initOK {
+		add("runs size", Skip, "needs mill init")
+	} else {
+		r.Checks = append(r.Checks, checkRunsSize(paths.Runs, opts.RunsWarnBytes))
 	}
 
 	// runner

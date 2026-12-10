@@ -173,6 +173,7 @@ func init() {
 		{"keep", "keep branches mergeable: sync, rebase, fix, re-publish, combined check (--watch, --interval, --combined, --json)", runKeep},
 		{"hook", "re-run a publish hook for a published task (run --event)", runHook},
 		{"clean", "remove worktrees and branches of landed tasks (--remote, --dry-run)", runClean},
+		{"gc", "remove old run logs and gate results (--dry-run, --json)", runGC},
 		{"watch", "show running agents, live spend and their latest action (--once, --interval)", runWatch},
 		{"stats", "report first-pass rate, attempts and cost by size, complexity and model (models, --json)", runStats},
 		{"backup", "copy .mill/mill.db to .mill/backups (keeps the newest 5)", runBackup},

@@ -38,6 +38,9 @@ type Config struct {
 	// sit in a gate; unset means MaxParallel + MaxParallelGates. It must be >= MaxParallel.
 	MaxInFlight int `toml:"max_in_flight"`
 	MaxAttempts int `toml:"max_attempts"`
+	// GCRetentionDays is how many days `mill gc` keeps run logs and gate results of
+	// settled work.
+	GCRetentionDays int `toml:"gc_retention_days"`
 	// OwnsPolicy says what happens to changes outside a task's owns: "warn", "enforce" or "off".
 	OwnsPolicy string `toml:"owns_policy"`
 	// CleanOnLand says what sync removes when a task lands: "all" (worktree, local branch
@@ -732,6 +735,7 @@ func Default() Config {
 		MaxParallelGates:     1,
 		MaxInFlight:          3,
 		MaxAttempts:          3,
+		GCRetentionDays:      14,
 		OwnsPolicy:           "warn",
 		CleanOnLand:          "all",
 		Publish:              "auto",
@@ -832,6 +836,7 @@ max_parallel = 2          # tasks running an agent at the same time
 max_parallel_gates = 1    # gates running at the same time, across all mill processes
 # max_in_flight = 3       # tasks started and not finished (agents and gates); default max_parallel + max_parallel_gates
 max_attempts = 3          # implement attempts per task before it is blocked
+# gc_retention_days = 14  # days ` + "`mill gc`" + ` keeps run logs of landed or dropped tasks and stored gate results
 owns_policy = "warn"      # changes outside a task's owns: "warn" (verifier must justify them), "enforce" (finding, no gate) or "off"
 
 clean_on_land = "all"     # when sync finds a task landed, remove: "all" (worktree, local branch, remote review branch), "local" (worktree and local branch) or "off"
@@ -1231,6 +1236,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxAttempts < 1 {
 		add("max_attempts must be >= 1, got %d", c.MaxAttempts)
+	}
+	if c.GCRetentionDays < 1 {
+		add("gc_retention_days must be >= 1, got %d", c.GCRetentionDays)
 	}
 	if !oneOf(c.CleanOnLand, CleanOnLandModes) {
 		add("clean_on_land must be one of %v, got %q", CleanOnLandModes, c.CleanOnLand)

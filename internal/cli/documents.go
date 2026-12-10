@@ -32,6 +32,7 @@ const (
 	schemaKeep        = "mill/keep@1"
 	schemaReviewWaves = "mill/review-waves@1"
 	schemaNeeds       = "mill/needs@1"
+	schemaGC          = "mill/gc@1"
 	schemaEvent       = store.EventSchema
 )
 
@@ -60,6 +61,7 @@ func jsonDocuments() []jsonDocument {
 		{schemaKeep, keepDoc{}},
 		{schemaReviewWaves, reviewWavesDoc{}},
 		{schemaNeeds, needsDoc{}},
+		{schemaGC, gcDoc{}},
 		{schemaEvent, eventDoc{}},
 	}
 }

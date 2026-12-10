@@ -876,6 +876,7 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/stats-goals@1` | `mill stats goals --json` |
 | `mill/stats-ops@1` | `mill stats ops --json` and `mill stats ops --goal <id> --json` |
 | `mill/keep@1` | `mill keep --json` |
+| `mill/gc@1` | [`mill gc --json`](#disk-use-mill-gc) |
 | `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
 | `mill/status@1` | stdout of the [status hook](#ci-status) |
 
@@ -920,6 +921,63 @@ needs a new `@2` schema. The field sets are pinned by the golden files
 `internal/cli/testdata/json-documents.golden` and `internal/hook/testdata/json-documents.golden`,
 which are regenerated only for an intentional change, with
 `go test -run TestJSONDocumentFields -update`.
+
+## Disk use: `mill gc`
+
+`mill gc` removes old run logs under `.mill/runs/` and old stored gate results. The cutoff is now
+minus the retention: `gc_retention_days` (default 14), or `--older-than <duration>` for one run
+(a Go duration such as `36h`, or `<n>d` for days; it must be positive).
+
+| flag | effect |
+|---|---|
+| `--older-than <duration>` | overrides `gc_retention_days` for this run |
+| `--dry-run` | lists what would be removed and how much; removes and deletes nothing |
+| `--json` | prints a `mill/gc@1` document instead of the plain lines |
+
+What goes:
+
+- the run directory `.mill/runs/<goal>/<task>/` (or `.mill/runs/<task>/` for a goal-less task) of
+  every task that landed or was dropped before the cutoff and that no live claim holds;
+- a goal directory `.mill/runs/<goal>/` once every entry in it was removed. It is then listed
+  once, whole, in place of its task directories: entries never nest, and no byte is counted
+  twice;
+- a plan log directory `.mill/runs/plans/<timestamp>/` tied to a goal that is landed, done or
+  deleted and reached that status before the cutoff. The store records no plan directory, so gc
+  ties one by time: it belongs to the first goal created at or after its timestamp, and only
+  the latest directory before that goal's creation is tied. Any other plan directory is kept,
+  and so is the plan log of a deleted draft goal (its creation time is not kept);
+- `.mill/runs/combined/combined-<n>/` directories whose modification time is before the cutoff,
+  except the one with the highest `<n>`;
+- `gate_results` rows that passed before the cutoff. The table is shared by every repository
+  of the store, so this covers all of them.
+
+Safety: a directory of a task that is not landed or dropped, or that a live claim holds, is never
+removed; neither is a directory of the goal or task a running `mill run` holds the run lock for.
+Every candidate is checked with `lstat` from `.mill/runs` down: a symlink is skipped (reported
+on stderr) and never followed, and a path that leaves `.mill/runs` after cleaning is refused.
+Sizes are measured without following links; a link inside a removed directory is removed as a
+link, its target is left alone. A removal that fails is reported with its path and a next step,
+the others still go, and gc exits 1.
+
+Plain output lists each directory as `removed <path> (<size>)` (`would remove` on `--dry-run`)
+and ends with `freed <size>: <n> run directories, <m> gate results` (`would free …` on
+`--dry-run`). Sizes read like `2.1 GB` (units of 1024).
+
+`mill/gc@1`:
+
+```json
+{"schema":"mill/gc@1","dry_run":false,"older_than":"336h0m0s",
+ "removed":[{"path":".mill/runs/g1/a","bytes":2048}],
+ "gate_results_deleted":3,"bytes_freed":2300}
+```
+
+`older_than` is the retention as a Go duration, `path` is relative to the repository root, and
+`bytes_freed` is the bytes of the removed directories plus the stored bytes of the deleted gate
+results. On `--dry-run` the counts are what the run would remove.
+
+**Doctor check `runs size`.** `mill doctor` (and `mill doctor --json`) reports the size of
+`.mill/runs` as the `runs size` check: `ok` with the size, or `warn` above 1 GB with the hint
+`run mill gc to remove old run logs`. It is skipped before `mill init`.
 
 ## Event stream: `mill events`
 

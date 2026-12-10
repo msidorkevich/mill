@@ -814,6 +814,15 @@ mill/needs@1 .items[].waits_for array,omitempty
 mill/needs@1 .items[].waits_for[] string
 mill/needs@1 .items[].what string
 mill/needs@1 .schema string
+mill/gc@1 .bytes_freed number
+mill/gc@1 .dry_run bool
+mill/gc@1 .gate_results_deleted number
+mill/gc@1 .older_than string
+mill/gc@1 .removed array
+mill/gc@1 .removed[] object
+mill/gc@1 .removed[].bytes number
+mill/gc@1 .removed[].path string
+mill/gc@1 .schema string
 mill/event@1 .at string
 mill/event@1 .data raw
 mill/event@1 .goal_id string
