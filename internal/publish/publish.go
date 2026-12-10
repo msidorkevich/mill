@@ -374,10 +374,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	prevOnto, err := lastPublishedOnto(ctx, s, id)
-	if err != nil {
-		return res, err
-	}
+	prevOnto := br.PublishedOnto
 	sha, err := gitx.CommitTree(ctx, root, tree, st.parentSHA, msg)
 	if err != nil {
 		return res, fmt.Errorf("create the squashed commit: %w", err)
@@ -410,8 +407,8 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	if err := s.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
 		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", short(sha), cfg.Remote, res.Ref, err)
 	}
-	if _, err := s.AppendEvent(ctx, "task-published", t.GoalID, id,
-		map[string]string{"sha": sha, "parent": st.parentSHA, "remote": cfg.Remote, "ref": res.Ref, "onto": st.onto}); err != nil {
+	if err := s.RecordTaskPublished(ctx, t.GoalID, id,
+		store.TaskPublishedData{SHA: sha, Parent: st.parentSHA, Remote: cfg.Remote, Ref: res.Ref, Onto: st.onto}); err != nil {
 		return res, fmt.Errorf("pushed %s to %s/%s but recording the event failed: %w", short(sha), cfg.Remote, res.Ref, err)
 	}
 	event, previousBase := hook.EventPublish, ""
@@ -444,28 +441,6 @@ func landEmpty(ctx context.Context, o Options, t store.Task, st stack, res Resul
 	}
 	res.Empty, res.Parent, res.Onto = true, st.parentSHA, st.onto
 	return res, nil
-}
-
-// lastPublishedOnto is the onto recorded by the task's latest task-published event; "" when
-// it has none or the event predates recording it.
-func lastPublishedOnto(ctx context.Context, s *store.Store, id string) (string, error) {
-	evs, err := s.TaskEvents(ctx, id)
-	if err != nil {
-		return "", fmt.Errorf("read the events of %s to tell whether its base changed: %w", id, err)
-	}
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Kind != "task-published" {
-			continue
-		}
-		var d struct {
-			Onto string `json:"onto"`
-		}
-		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
-			return "", fmt.Errorf("corrupt task-published event %d of %s: %w", evs[i].Seq, id, err)
-		}
-		return d.Onto, nil
-	}
-	return "", nil
 }
 
 // runHook runs the on_<event> hook for the published task and returns its report. A

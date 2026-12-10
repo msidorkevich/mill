@@ -8,10 +8,12 @@ import (
 )
 
 // migration is one schema step. Additive marks a migration that only adds tables, columns
-// or indexes, so a mill that predates it can still read and write the database.
+// or indexes, so a mill that predates it can still read and write the database. Backfill,
+// when set, runs after SQL in the same transaction, for backfills SQL cannot express.
 type migration struct {
 	Additive bool
 	SQL      string
+	Backfill func(ctx context.Context, tx *sql.Tx) error
 }
 
 // migrations[i] moves the schema from version i to i+1. Never edit an applied migration;
@@ -390,6 +392,55 @@ INSERT OR IGNORE INTO deleted_goals (id, deleted_at)
 ALTER TABLE tasks ADD COLUMN sent_back INTEGER NOT NULL DEFAULT 0;
 UPDATE tasks SET sent_back = 1 WHERE status = 'pending' AND reason = 'changes requested';
 `},
+	// 32: publish state of a branch as branch state instead of event scans. published_onto
+	// is the branch the task's review branch was last published onto (what its PR targets;
+	// '' before onto was recorded), written with the task-published event. pr_url is the PR
+	// URL of the task: the last URL in the output of the newest successful (exit 0, not timed
+	// out) publish or update hook run that printed one, written with the hook-run event; a
+	// run that prints no URL keeps it. published_onto is backfilled from each task's latest
+	// task-published event, pr_url by backfillPRURL from the hook-run events (corrupt event
+	// JSON is skipped, not fatal). Not additive: an older mill would publish or run hooks
+	// without writing the columns, leaving them stale.
+	{Additive: false, SQL: `
+ALTER TABLE branches ADD COLUMN published_onto TEXT NOT NULL DEFAULT '';
+ALTER TABLE branches ADD COLUMN pr_url TEXT NOT NULL DEFAULT '';
+UPDATE branches SET published_onto = COALESCE((
+	SELECT CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.onto') END
+	FROM events e WHERE e.task_id = branches.task_id AND e.kind = 'task-published'
+	ORDER BY e.seq DESC LIMIT 1), '');
+`, Backfill: backfillPRURL},
+}
+
+// backfillPRURL sets branches.pr_url from the hook-run events (migration 32): per task, the
+// URL of the newest successful publish or update run that printed one.
+func backfillPRURL(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT task_id, data FROM events
+		WHERE kind = 'hook-run' AND task_id IS NOT NULL ORDER BY seq`)
+	if err != nil {
+		return fmt.Errorf("read the hook-run events: %w", err)
+	}
+	urls := map[string]string{}
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the hook-run events: %w", err)
+		}
+		if u := hookRunPRURL([]byte(data)); u != "" {
+			urls[id] = u
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("read the hook-run events: %w", err)
+	}
+	rows.Close()
+	for id, u := range urls {
+		if _, err := tx.ExecContext(ctx, `UPDATE branches SET pr_url = ? WHERE task_id = ?`, u, id); err != nil {
+			return fmt.Errorf("set the PR URL of %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // LatestVersion is the schema version this build writes.
@@ -451,6 +502,12 @@ func (s *Store) migrate(ctx context.Context, list []migration, backup func(old, 
 		if _, err := tx.ExecContext(ctx, list[v].SQL); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("migration %d: %w", v+1, err)
+		}
+		if list[v].Backfill != nil {
+			if err := list[v].Backfill(ctx, tx); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration %d: %w", v+1, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, minReaderTable); err != nil {
 			tx.Rollback()

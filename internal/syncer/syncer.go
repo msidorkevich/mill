@@ -34,7 +34,6 @@ import (
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/waves"
 )
 
 // Merge detection methods, in the order they are tried.
@@ -1181,6 +1180,19 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 	return true, s.republish(ctx, t)
 }
 
+// prURL is the PR URL recorded for task id (its branch's pr_url); "" when none is or the task
+// has no branch.
+func (s *syncer) prURL(ctx context.Context, id string) (string, error) {
+	br, err := s.Store.GetBranch(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the branch of %s to find its pull request: %w", id, err)
+	}
+	return br.PRURL, nil
+}
+
 // republish pushes a published task again. A refusal by the dependency rule leaves it
 // published and reports it as waiting for its parent; any other failure blocks it.
 func (s *syncer) republish(ctx context.Context, t store.Task) error {
@@ -1191,13 +1203,9 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	if err := s.w.Activity(ctx, t.ID, "push"); err != nil {
 		return err
 	}
-	evs, err := s.Store.TaskEvents(ctx, t.ID)
+	prevURL, err := s.prURL(ctx, t.ID)
 	if err != nil {
-		return fmt.Errorf("read the events of %s to find its pull request: %w", t.ID, err)
-	}
-	prevURL, err := waves.HookPRURL(evs)
-	if err != nil {
-		return fmt.Errorf("find the pull request of %s: %w", t.ID, err)
+		return err
 	}
 	po := s.w.PublishOptions(t.ID)
 	po.Out = nil // the result reports the publish itself

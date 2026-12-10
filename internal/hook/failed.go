@@ -35,7 +35,7 @@ func PublishFailure(evs []store.Event) (reason string, failed bool, err error) {
 		if d.ExitCode == 0 && !d.TimedOut {
 			return "", false, nil
 		}
-		url, err := eventsPRURL(evs[i+1:])
+		url, err := laterRunPRURL(evs[i+1:])
 		if err != nil {
 			return "", false, err
 		}
@@ -62,4 +62,31 @@ func lastLine(out string) string {
 		line = string(r[:maxFailureLine-1]) + "…"
 	}
 	return line
+}
+
+// laterRunPRURL is the PR URL in the output of the newest successful publish or update hook
+// run in evs that printed one; "" when none did. Only PublishFailure scans events for it:
+// everything else reads the branch's pr_url.
+func laterRunPRURL(evs []store.Event) (string, error) {
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != RunEvent {
+			continue
+		}
+		var d struct {
+			Event      string `json:"event"`
+			ExitCode   int    `json:"exit_code"`
+			TimedOut   bool   `json:"timed_out"`
+			OutputTail string `json:"output_tail"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return "", fmt.Errorf("corrupt %s event %d: %w", RunEvent, evs[i].Seq, err)
+		}
+		if (d.Event != EventPublish && d.Event != EventUpdate) || d.ExitCode != 0 || d.TimedOut {
+			continue
+		}
+		if u := PRURL(d.OutputTail); u != "" {
+			return u, nil
+		}
+	}
+	return "", nil
 }

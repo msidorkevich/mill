@@ -285,7 +285,7 @@ func mfFanIn(t *testing.T, e env) {
 		{"g2/p2", hook.EventUpdate, 0, "see https://bitbucket.org/o/r/pull-requests/7/overview"},
 		{"g2/p3", hook.EventPublish, 0, "https://github.com/o/r/pull/3"},
 	} {
-		if _, err := s.AppendEvent(ctx, hook.RunEvent, "g2", ev.task, map[string]any{"event": ev.event, "exit_code": ev.exit, "output_tail": ev.tail, "timed_out": false}); err != nil {
+		if err := s.RecordHookRun(ctx, "g2", ev.task, store.HookRunData{Event: ev.event, ExitCode: ev.exit, OutputTail: ev.tail}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -49,10 +49,10 @@ func movPublish(t *testing.T, s *store.Store, id, onto, pr string) {
 		t.Fatal(err)
 	}
 	g, _ := store.SplitTaskID(id)
-	if _, err := s.AppendEvent(ctx, "task-published", g, id, map[string]string{"ref": "review/" + id, "onto": onto}); err != nil {
+	if err := s.RecordTaskPublished(ctx, g, id, store.TaskPublishedData{Ref: "review/" + id, Onto: onto}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AppendEvent(ctx, "hook-run", g, id, map[string]any{"event": "publish", "exit_code": 0, "output_tail": "opened pull request " + pr + ".\n"}); err != nil {
+	if err := s.RecordHookRun(ctx, g, id, store.HookRunData{Event: "publish", OutputTail: "opened pull request " + pr + ".\n"}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -62,14 +62,14 @@ func (f *fixture) publish(id, onto, prURL string) {
 		f.t.Fatal(err)
 	}
 	g, _ := store.SplitTaskID(id)
-	if _, err := f.s.AppendEvent(f.ctx, "task-published", g, id, map[string]string{"ref": "review/" + id, "onto": onto}); err != nil {
+	if err := f.s.RecordTaskPublished(f.ctx, g, id, store.TaskPublishedData{Ref: "review/" + id, Onto: onto}); err != nil {
 		f.t.Fatal(err)
 	}
 	tail := "pushed\n"
 	if prURL != "" {
 		tail = "opened pull request " + prURL + ".\n"
 	}
-	if _, err := f.s.AppendEvent(f.ctx, "hook-run", g, id, map[string]any{"event": "publish", "exit_code": 0, "output_tail": tail}); err != nil {
+	if err := f.s.RecordHookRun(f.ctx, g, id, store.HookRunData{Event: "publish", OutputTail: tail}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -245,20 +245,19 @@ func TestWavesStackedTaskNotMergeable(t *testing.T) {
 	}
 }
 
-func TestHookPRURLSkipsFailedRuns(t *testing.T) {
+func TestComputeKeepsPRURLAfterFailedRun(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.goal([]string{"a"})
 	f.publish("g1/a", "main", "https://example.test/pr/1")
-	if _, err := f.s.AppendEvent(f.ctx, "hook-run", "g1", "g1/a", map[string]any{"event": "update", "exit_code": 1, "output_tail": "https://example.test/bad"}); err != nil {
+	if err := f.s.RecordHookRun(f.ctx, "g1", "g1/a", store.HookRunData{Event: "update", ExitCode: 1, OutputTail: "https://example.test/bad"}); err != nil {
 		t.Fatal(err)
 	}
-	evs, err := f.s.TaskEvents(f.ctx, "g1/a")
+	doc, err := Compute(f.ctx, f.s, "main", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := HookPRURL(evs)
-	if err != nil || got != "https://example.test/pr/1" {
-		t.Fatalf("HookPRURL = %q, %v; want https://example.test/pr/1", got, err)
+	if len(doc.Rounds) != 1 || len(doc.Rounds[0].Tasks) != 1 || doc.Rounds[0].Tasks[0].PRURL != "https://example.test/pr/1" {
+		t.Fatalf("Compute = %+v; want g1/a with PR https://example.test/pr/1", doc.Rounds)
 	}
 }

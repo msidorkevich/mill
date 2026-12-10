@@ -149,14 +149,7 @@ func syncTask(ctx context.Context, o Options, r hook.Runner, id string, stderr i
 	if err != nil {
 		return true, fmt.Errorf("task %s is published but its branch cannot be loaded: %w", id, err)
 	}
-	evs, err := o.Store.TaskEvents(ctx, id)
-	if err != nil {
-		return true, fmt.Errorf("read the events of %s for its PR: %w", id, err)
-	}
-	url, err := waves.HookPRURL(evs)
-	if err != nil {
-		return true, fmt.Errorf("%s: %w; check the mill database", id, err)
-	}
+	url := br.PRURL
 	branch := br.PublishedRef
 	if branch == "" {
 		branch = br.Name

@@ -407,8 +407,7 @@ func TestScenarioRunReportsAViolationWithSeedStepsAndReplay(t *testing.T) {
 			if sha == "" {
 				return fmt.Errorf("%s was never published", id)
 			}
-			_, err = w.s.AppendEvent(ctx, "task-published", w.goal, id, store.TaskPublishedData{SHA: sha, Remote: "origin", Ref: publish.ReviewRef(id)})
-			return err
+			return w.s.RecordTaskPublished(ctx, w.goal, id, store.TaskPublishedData{SHA: sha, Remote: "origin", Ref: publish.ReviewRef(id)})
 		}()
 		w.record(o.String(), nil, err)
 		return err
