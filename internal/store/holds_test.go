@@ -319,10 +319,8 @@ func TestMigrationAddsHoldColumnsWithoutLoss(t *testing.T) {
 	if err := old.CreateTask(ctx, taskspec.Spec{ID: "t1", Title: "old task", Kind: "implement", Spec: "s", Size: "S"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := old.SetTaskStatus(ctx, "t1", TaskRunning, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := old.SetTaskStatus(ctx, "t1", TaskBlocked, "", "on hold: dependency t0 was rejected"); err != nil {
+	// The block as a mill of that schema wrote it (today's writers need later columns).
+	if _, err := old.DB().ExecContext(ctx, `UPDATE tasks SET status = 'blocked', reason = 'on hold: dependency t0 was rejected' WHERE id = 't1'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := old.Close(); err != nil {

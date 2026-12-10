@@ -125,6 +125,9 @@ type statusOpts struct {
 	// clearReturn, when the task leaves running, clears its return_status: the fixer run
 	// ended. A held task is blocked, never running, so its return_status is not touched.
 	clearReturn bool
+	// restackFrom, set only by BlockRestack, is the status (verified or published) a task
+	// blocked by a restack had; it is written to restack_from with the block.
+	restackFrom string
 }
 
 // setTaskStatusTx changes task id's status, phase and reason inside tx, after checking that
@@ -149,9 +152,20 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 	if !LegalTaskTransition(from, to) {
 		return from, goalID, fmt.Errorf("task %s: cannot change status from %s to %s: not an allowed transition; nothing was changed", id, from, to)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ? WHERE id = ?`,
-		to, phase, reason, s.ts(), id); err != nil {
+	// The block state moves with the status: a block records its phase (and restack_from
+	// only when BlockRestack blocks); verified, published, landed and dropped clear both; any
+	// other status (a reset to pending, a run) keeps blocked_phase and clears restack_from.
+	q := `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ? WHERE id = ?`
+	args := []any{to, phase, reason, s.ts(), opts.restackFrom, id}
+	switch {
+	case to == TaskBlocked:
+		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, blocked_phase = ? WHERE id = ?`
+		args = []any{to, phase, reason, s.ts(), opts.restackFrom, phase, id}
+	case Done(to) || to == TaskDropped:
+		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = '', blocked_phase = '' WHERE id = ?`
+		args = []any{to, phase, reason, s.ts(), id}
+	}
+	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return from, goalID, fmt.Errorf("task %s: set status %s: %w", id, to, err)
 	}
 	switch {

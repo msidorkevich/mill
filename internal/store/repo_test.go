@@ -98,8 +98,8 @@ func TestRepoColumnsMigrationIsAdditiveAndAssignsExistingRows(t *testing.T) {
 
 	s := repoColOpen(t, path, repoColA)
 	repoColAssertColumns(t, s)
-	if _, minAfter := readMinReader(t, s); minAfter != minBefore {
-		t.Errorf("min_reader = %d after the repo migration, want %d (unchanged)", minAfter, minBefore)
+	if _, minAfter := readMinReader(t, s); minAfter != blockStateMinReaderAfter(minBefore) {
+		t.Errorf("min_reader = %d after the repo migration, want %d (unchanged)", minAfter, blockStateMinReaderAfter(minBefore))
 	}
 	got, err := s.GetGoal(ctx, "g1")
 	if err != nil || got.Repo != repoColA {

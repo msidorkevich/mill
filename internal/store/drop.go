@@ -96,7 +96,8 @@ func (s *Store) DropTask(ctx context.Context, id, reason string) error {
 	return nil
 }
 
-// DeleteDraftGoal deletes a draft goal that has no tasks and records a goal-deleted event.
+// DeleteDraftGoal deletes a draft goal that has no tasks, records its id in deleted_goals (so
+// it is never reused) and records a goal-deleted event.
 // Any other goal is refused and left unchanged. The goal's earlier events stay, since the
 // event log is append-only.
 func (s *Store) DeleteDraftGoal(ctx context.Context, id string) error {
@@ -125,6 +126,9 @@ func (s *Store) DeleteDraftGoal(ctx context.Context, id string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM goals WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete goal %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO deleted_goals (id, deleted_at) VALUES (?, ?)`, id, s.ts()); err != nil {
+		return fmt.Errorf("delete goal %s: record its id as used: %w", id, err)
 	}
 	if err := s.appendEventTx(ctx, tx, "goal-deleted", id, "", map[string]string{"status": status}); err != nil {
 		return err

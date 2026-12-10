@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
@@ -88,5 +89,34 @@ func TestBlockAfterResolutionFailsVerifierIsNotRetriedBySync(t *testing.T) {
 	}
 	if after, _ := e.o.Store.GetTask(context.Background(), taskID); after.Status != store.TaskBlocked || after.Reason != tk.Reason {
 		t.Fatalf("task = %s %q", after.Status, after.Reason)
+	}
+}
+
+func TestRestackBlockedPublishedTaskReturnsToPublished(t *testing.T) {
+	t.Parallel()
+	e := setup(t, "true", runner.Script{})
+	ctx := context.Background()
+	s := e.o.Store
+	if _, err := publish.Publish(ctx, publish.Options{Store: s, Cfg: e.o.Cfg, Paths: e.o.Paths, Host: e.o.Host, TaskID: taskID}); err != nil {
+		t.Fatal(err)
+	}
+	// main moves into a conflict and a sync restack blocked the published task.
+	e.moveMain(t, "shared.txt", mainSide)
+	if err := s.BlockRestack(ctx, taskID, store.TaskPublished, "sync: restacking onto main conflicts in shared.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if tk, _ := s.GetTask(ctx, taskID); tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskPublished {
+		t.Fatalf("task = %s from %q", tk.Status, tk.RestackBlockedFrom)
+	}
+
+	// main takes its change back: the restack retry replays cleanly and restores published.
+	e.moveMain(t, "shared.txt", original)
+	res := e.pass(t)
+	if len(res.Sync.Restored) != 1 || res.Sync.Restored[0] != (syncer.Restored{TaskID: taskID, Status: store.TaskPublished}) {
+		t.Fatalf("sync = %+v\n%s", res.Sync, e.out)
+	}
+	tk, _ := s.GetTask(ctx, taskID)
+	if tk.Status != store.TaskPublished || tk.Reason != "" || tk.RestackBlockedFrom != "" {
+		t.Fatalf("task = %s %q from %q", tk.Status, tk.Reason, tk.RestackBlockedFrom)
 	}
 }

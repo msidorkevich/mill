@@ -875,8 +875,10 @@ func TestSyncRetriesTaskBlockedByOlderRestackConflictAndRestoresIt(t *testing.T)
 	s := openTestStore(t, root)
 	before, _ := s.GetBranch(ctx, "g2/b")
 	commitInWorktree(t, s, "g2/a", "more.txt", "m\n")
-	// Blocked the way sync did before it recorded the former status: no restack_from.
-	if err := s.SetTaskStatus(ctx, "g2/b", store.TaskBlocked, "",
+	// Blocked the way sync did before it recorded the former status; the schema migration
+	// backfills such a block as restack-blocked from verified (no published commit), which
+	// BlockRestack writes here (the backfill itself is covered in internal/store).
+	if err := s.BlockRestack(ctx, "g2/b", store.TaskVerified,
 		"sync: restacking fan-in task onto origin/main (1234abcd) conflicts at replaying 5678 in b.txt; the branch is unchanged. Run `mill keep` or `mill run --retry-blocked` to resolve it"); err != nil {
 		t.Fatal(err)
 	}

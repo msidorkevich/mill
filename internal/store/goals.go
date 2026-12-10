@@ -90,7 +90,7 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM goals UNION SELECT goal_id FROM events WHERE kind = 'goal-deleted' AND goal_id IS NOT NULL`)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM goals UNION SELECT id FROM deleted_goals`)
 	if err != nil {
 		return Goal{}, err
 	}

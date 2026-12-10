@@ -125,8 +125,8 @@ func TestAttemptGroupsMigrationKeepsExistingRows(t *testing.T) {
 	if got := runningMarker(t, s); got != "mark-1" {
 		t.Fatalf("Marker = %q after migration, want mark-1", got)
 	}
-	if _, minReader := readMinReader(t, s); minReader != oldMinReader {
-		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, oldMinReader)
+	if _, minReader := readMinReader(t, s); minReader != blockStateMinReaderAfter(oldMinReader) {
+		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, blockStateMinReaderAfter(oldMinReader))
 	}
 	wantGroups(t, s, id, nil, time.Time{})
 	addGroup(t, s, id, 100, fixed)
