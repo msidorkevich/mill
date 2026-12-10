@@ -2,7 +2,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
 # CI passes GOTESTFLAGS=-count=1 so master is always tested uncached. The mill gate uses the test
 # cache: a task reruns the packages its change affects; CI and the combined check catch the rest.
-GOTESTFLAGS ?=
+# The default raises go test's 10m limit per package: internal/cli takes 8-10 minutes on a slow or
+# busy machine. GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
+GOTESTFLAGS ?= -timeout=20m
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
 

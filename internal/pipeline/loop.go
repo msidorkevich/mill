@@ -23,11 +23,13 @@ const (
 const (
 	signatureGate = "gate" // a gate failure that triage did not clear
 	signatureOwns = "owns" // an owns refusal
+	// signatureLeftover is a refusal of files with conflict markers or left by a tool.
+	signatureLeftover = "leftover"
 )
 
 // signature describes how one failed attempt failed. Tests are the sorted failing tests of a
 // gate failure, or its failing commands when no tests are known; Files are the sorted refused
-// files of an owns refusal, or the files of a gate failure's failing tests.
+// files of an owns or leftover refusal, or the files of a gate failure's failing tests.
 type signature struct {
 	Attempt int      `json:"attempt"`
 	Kind    string   `json:"kind"`
@@ -75,6 +77,13 @@ func ownsSignature(n int, refused []string) signature {
 	return signature{Attempt: n, Kind: signatureOwns, Tests: []string{}, Files: slices.Compact(files)}
 }
 
+// leftoverSignature is the signature of attempt n refused for committing leftover files.
+func leftoverSignature(n int, files []string) signature {
+	s := ownsSignature(n, files)
+	s.Kind = signatureLeftover
+	return s
+}
+
 // signatureEqual reports whether two attempts failed the same way.
 func signatureEqual(a, b signature) bool {
 	return a.Kind == b.Kind && slices.Equal(a.Tests, b.Tests) && slices.Equal(a.Files, b.Files)
@@ -84,6 +93,9 @@ func signatureEqual(a, b signature) bool {
 func (s signature) summary() string {
 	if s.Kind == signatureOwns {
 		return "changed " + strings.Join(s.Files, ", ") + " outside owns"
+	}
+	if s.Kind == signatureLeftover {
+		return "committed " + strings.Join(s.Files, ", ") + " with conflict markers or as leftover backup files"
 	}
 	return "gate failing " + strings.Join(s.Tests, ", ")
 }
@@ -264,6 +276,10 @@ func (p *Pipeline) loopFailed(ctx context.Context, taskID string, sig signature)
 		return "", err
 	}
 	reason := loopReason(what, taskID, refused, owners)
+	if last.Kind == signatureLeftover {
+		// Widening owns does not help: the files themselves must go or be fixed.
+		reason = fmt.Sprintf("%s; resolve the conflict markers or delete the files, or, for a backup-like file that is meant, name its exact path in the task with `mill task edit %s`", what, taskID)
+	}
 	if _, err := p.Store.AppendEvent(ctx, LoopEvent, "", taskID, map[string]any{
 		"attempt": last.Attempt, "kind": kind, "signatures": looped, "reason": reason,
 	}); err != nil {
