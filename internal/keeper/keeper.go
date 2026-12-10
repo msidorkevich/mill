@@ -196,6 +196,26 @@ func (k *keeper) landedMeanwhile(ctx context.Context, id, action string) (bool, 
 	return true, err
 }
 
+// mergedDuringFix checks, once the fixer ended on task id, whether its published commit merged
+// while the fixer ran, and lands the task if so (in Result.Sync.Landed); the caller then
+// neither re-publishes it nor runs its update hook. The fixer took time, so the base is fetched
+// again whatever MergeRecheckInterval says. The caller holds the task's claim.
+func (k *keeper) mergedDuringFix(ctx context.Context, id string) (bool, error) {
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("%s: load its branch to check whether it merged while the fixer ran: %w", id, err)
+	}
+	if br.PublishedSHA == "" {
+		return false, nil
+	}
+	if k.recheck != nil {
+		k.recheck.mu.Lock()
+		k.recheck.last = time.Time{}
+		k.recheck.mu.Unlock()
+	}
+	return k.landedMeanwhile(ctx, id, "re-publishing it after the fixer")
+}
+
 // recordLanded adds task id, which landed by method, to Result.Sync.Landed with the commit
 // its task-landed event names, and returns that entry.
 func (k *keeper) recordLanded(ctx context.Context, id, method string) (syncer.Landed, error) {
@@ -391,7 +411,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	if kx != nil {
 		kx.close()
 	}
+	// The restacks recorded the tasks they found merged meanwhile (e.g. while the fixer ran).
+	landedInRestacks := res.Sync.Landed
 	res.Sync = sr
+	res.Sync.Landed = append(res.Sync.Landed, landedInRestacks...)
 	if err != nil {
 		return res, err
 	}
@@ -1056,6 +1079,10 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 		k.res.Blocked = append(k.res.Blocked, Blocked{TaskID: t.ID, Reason: "keeper: the fixer did not get the gate green: " + out.Reason})
 		k.claims().Logf("%s: blocked: the fixer did not get the gate green: %s", t.ID, out.Reason)
 		return false, nil
+	}
+	// A review merged while the fixer ran lands the task: nothing is re-published.
+	if landed, err := k.mergedDuringFix(ctx, t.ID); err != nil || landed {
+		return false, err
 	}
 	k.res.Fixed = append(k.res.Fixed, t.ID)
 	k.claims().Logf("%s: fixed at %s", t.ID, claimwork.Short(out.HeadSHA))

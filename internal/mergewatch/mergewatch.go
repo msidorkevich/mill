@@ -63,9 +63,11 @@ func (o Options) now() time.Time {
 	return time.Now()
 }
 
-// Check fetches the remote once and lands every published task in scope whose review reached
-// the base branch, each under its claim, then each goal those landings finished. A busy task is
-// listed in Result.Busy and left unchanged. When every task was checked, the time of the check is recorded.
+// Check fetches the remote once and lands every task in scope with a recorded published commit
+// (whatever its status, except landed or dropped) whose review reached the base branch, each
+// under its claim, then each goal those landings finished. A busy task (its claim held live,
+// e.g. by a running fixer) is listed in Result.Busy and left unchanged. When every task was
+// checked, the time of the check is recorded.
 func Check(ctx context.Context, o Options) (Result, error) {
 	res := Result{Landed: []Landed{}, Busy: []syncer.Busy{}, GoalsLanded: []string{}}
 	if o.Claimer.Owner == "" {
@@ -78,7 +80,9 @@ func Check(ctx context.Context, o Options) (Result, error) {
 	if err := gitx.Fetch(ctx, root, remote); err != nil {
 		return res, fmt.Errorf("fetch %s: %w; make sure %s can be reached", remote, err, remote)
 	}
-	ids, err := publishedTasks(ctx, o)
+	// Every task with a published commit, whatever its status: a review may merge while a
+	// fixer runs on its task or while the task waits for recovery.
+	ts, err := o.Store.PublishedCommitTasks(ctx, o.Goal)
 	if err != nil {
 		return res, err
 	}
@@ -88,11 +92,26 @@ func Check(ctx context.Context, o Options) (Result, error) {
 	}}
 	var errs []error
 	var goals []string // of the landed tasks, each once
-	for _, id := range ids {
+	for _, t := range ts {
+		id := t.ID
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		err := w.WithClaim(ctx, id, store.TaskPublished, func() error {
+		if t.Status == store.TaskRunning {
+			// A running task cannot be claimed: one held live (a fixer running on it) is
+			// reported busy; one no live process holds (left by a crash before recovery) is
+			// landed if merged.
+			landed, method, busy, err := syncer.LandIfMergedOrBusy(ctx, so, id)
+			if landed {
+				res.Landed = append(res.Landed, Landed{TaskID: id, Method: method})
+			}
+			res.Busy = append(res.Busy, busy...)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", id, err))
+			}
+			continue
+		}
+		err := w.WithClaim(ctx, id, t.Status, func() error {
 			// LandIfMerged claims the task again with the same claimer, which it already holds.
 			landed, method, err := syncer.LandIfMerged(ctx, so, id)
 			if landed {
@@ -130,31 +149,6 @@ func Check(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	return res, nil
-}
-
-// publishedTasks lists the ids of the published tasks in scope, oldest first.
-func publishedTasks(ctx context.Context, o Options) ([]string, error) {
-	var ids []string
-	if o.Goal == "" {
-		ts, err := o.Store.TaskSummaries(ctx, store.TaskPublished)
-		if err != nil {
-			return nil, fmt.Errorf("list the published tasks: %w", err)
-		}
-		for _, t := range ts {
-			ids = append(ids, t.ID)
-		}
-		return ids, nil
-	}
-	ts, err := o.Store.GoalTasks(ctx, o.Goal)
-	if err != nil {
-		return nil, fmt.Errorf("list the tasks of goal %s: %w", o.Goal, err)
-	}
-	for _, t := range ts {
-		if t.Status == store.TaskPublished {
-			ids = append(ids, t.ID)
-		}
-	}
-	return ids, nil
 }
 
 // RefreshNotes asks the status hook for the open PRs of the branches matching each of
