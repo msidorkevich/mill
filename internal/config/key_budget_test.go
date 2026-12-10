@@ -29,6 +29,7 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"max_parallel_gates":      {invalid: `max_parallel_gates = 0`},
 	"max_in_flight":           {invalid: "max_parallel = 2\nmax_in_flight = 1"},
 	"max_attempts":            {invalid: `max_attempts = 0`},
+	"gc_retention_days":       {invalid: `gc_retention_days = 0`},
 	"owns_policy":             {invalid: `owns_policy = "sometimes"`},
 	"clean_on_land":           {invalid: `clean_on_land = "some"`},
 	"publish":                 {invalid: `publish = "later"`},

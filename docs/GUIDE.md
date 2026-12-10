@@ -300,6 +300,7 @@ mill sync                       # after merges on the forge: mark landed, restac
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
 mill hook run g1/a --event blocked|failed|verified|landed   # run on_event for a task in any status (see Notifications)
 mill clean                      # remove worktrees and local branches of landed tasks (--remote, --dry-run)
+mill gc [--older-than 14d] [--dry-run] [--json]   # remove old run logs under .mill/runs and old stored gate results (see Disk use; --json: mill/gc@1)
 mill stats models               # first-pass rate, avg attempts and avg $ by size, complexity and first-attempt model (--json)
 mill stats goals                # implementer, verifier and keeper cost per goal, with restacks, combined checks, CI fixes and operator interventions (--json)
 mill stats ops [--goal g1] [--json]   # operator interventions per goal by kind, or the interventions of one goal (--json: mill/stats-ops@1)
@@ -1834,6 +1835,18 @@ the forge already deleted is skipped, and one that moved is left alone with a me
 branches, remote branches, skipped with reasons). Running it again is harmless. Sync already
 cleans up tasks as they land (see `clean_on_land`); `mill clean` remains for tasks that landed
 before that, ones sync could not clean (a dirty worktree), or with `clean_on_land = "off"`.
+
+**Disk use.** Agent logs pile up under `.mill/runs/`, and `mill doctor` warns once that
+directory passes 1 GB. Run `mill gc` (try `--dry-run` first) to remove what is older than
+`gc_retention_days` (14 days by default; `--older-than 3d` or `--older-than 36h` overrides it for
+one run). It removes the run directories of tasks that landed or were dropped before that, a
+goal's directory once all its task directories are gone (listed once, in place of them), the plan logs of goals landed, done or
+deleted before that, old `combined/combined-<n>` check directories (the latest always stays) and
+stored gate results that passed before that (a later gate on the same tree just runs again). It
+keeps the directories of every task that is not landed or dropped, of a task a live claim holds,
+of the goal or task a running `mill run` was started for, any plan log it cannot tie to a goal,
+and never follows or removes a symlink. It ends with `freed <size>: <n> run directories, <m> gate
+results`; a removal that fails is reported with its path and makes gc exit non-zero.
 
 ## PR comments: `mill review comments`
 
