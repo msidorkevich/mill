@@ -698,13 +698,23 @@ const verifierNoVerdictRetries = 2
 // verifier did not pass the change: findings are recorded and the next attempt starts with them.
 // A verifier run without a verdict records no findings: the verifier alone runs again, as the
 // next attempt number (v.n and v.logDir follow it), up to verifierNoVerdictRetries times, and
-// then the task is blocked in verify, where the next run resumes.
+// then the task is blocked in verify, where the next run resumes. A verifier run that changed
+// the worktree has no verdict too; the second such run blocks the task in verify.
 func (p *Pipeline) verify(ctx context.Context, t store.Task, v *verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done bool, err error) {
+	changed := 0
 	for retry := 0; ; retry++ {
 		var noVerdict string
 		out, findings, done, noVerdict, err = p.verifyRun(ctx, t, *v, out)
 		if err != nil || done || noVerdict == "" {
 			return out, findings, done, err
+		}
+		if verifierChanged(noVerdict) {
+			changed++
+		}
+		if changed == 2 {
+			reason := fmt.Sprintf("the verifier changed the worktree in 2 runs, the last: %s; make the checks it runs leave the worktree clean (or add their outputs to build_outputs in .mill/config.toml), then run again with `mill run --retry-blocked`", noVerdict)
+			out, err = p.block(ctx, t.ID, store.PhaseVerify, reason, out, nil)
+			return out, nil, true, err
 		}
 		if retry == verifierNoVerdictRetries {
 			reason := fmt.Sprintf("the verifier gave no verdict in %d run(s), the last: %s; run again with `mill run --retry-blocked`", retry+1, noVerdict)
@@ -718,8 +728,9 @@ func (p *Pipeline) verify(ctx context.Context, t store.Task, v *verifyStep, out 
 }
 
 // verifyRun runs the verifier once. noVerdict is set, and nothing is recorded against the
-// task, when the verifier ended on an error or a transient error or its answer did not parse:
-// it says what went wrong.
+// task, when the verifier ended on an error or a transient error, its answer did not parse or
+// it moved HEAD or left uncommitted changes (the worktree is then reset to the head it was to
+// verify): it says what went wrong.
 func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done bool, noVerdict string, err error) {
 	n := v.n
 	if blocked, reason, err := p.checkBudgets(ctx, t, stepVerify); err != nil || blocked {
@@ -754,9 +765,22 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	}
 	verPrompt := prompt.Verifier(prompt.VerifierInput{Task: t.Spec, BaseSHA: v.startSHA, Diff: diff, DiffStat: stat, Gate: v.gate, OutsideOwns: v.outside, Flaky: v.flaky, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
 	verModel, verWhy := p.verifierModel(v.implModel)
+	head, err := gitx.RevParse(ctx, v.br.Worktree, "HEAD")
+	if err != nil {
+		return out, nil, true, "", fmt.Errorf("read HEAD of worktree %s before the verifier of attempt %d: %w; check that it is a git worktree", v.br.Worktree, n, err)
+	}
 	vr, err := p.agent(ctx, t, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, v.br.Worktree, v.logDir)
 	if err != nil {
 		return out, nil, true, "", err
+	}
+	// A verifier that changed the worktree reviewed something else than the change: its
+	// verdict is dropped and the worktree goes back to the head it was to verify.
+	changed, err := p.checkAfterVerifier(ctx, t.ID, n, v.br.Worktree, head)
+	if err != nil {
+		return out, nil, true, "", err
+	}
+	if changed != "" {
+		p.logf("%s a%d verifier  FAIL: %s", t.ID, n, changed)
 	}
 	if vr.authExpired {
 		br := v.br
@@ -767,6 +791,9 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		out.RateLimited, out.ResetsAt = vr.rateLimited, vr.res.ResetsAt
 		out, err = p.block(ctx, t.ID, store.PhaseVerify, vr.stop, out, nil)
 		return out, nil, true, "", err
+	}
+	if changed != "" {
+		return out, nil, false, changed, nil
 	}
 	if vr.res.Status != runner.StatusOK {
 		why := vr.res.Error
