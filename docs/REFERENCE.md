@@ -762,6 +762,31 @@ mill sets `GIT_TERMINAL_PROMPT=0` and runs every git command as
 `git -c gc.auto=0 -c maintenance.auto=false <subcommand> ...`, so git never starts a background gc
 or maintenance run.
 
+Every git command that talks to a remote (`fetch`, `push`, `ls-remote`) runs under a 5-minute
+deadline. When it passes, mill kills git and its ssh child and the command fails with an error that
+names the command, the remote and the timeout. Without it, a stalled ssh connection (a laptop that
+slept) would hang `mill run` for hours, stop landing detection and hold the repository's fetch
+lock.
+
+## Role limits and worktree checks
+
+The verifier and the planner are read-only on every runner:
+
+| Runner | What the verifier and planner may do |
+|---|---|
+| claude | The role's tool list (`Read`, `Glob`, `Grep`) and the deny list apply. |
+| codex | `codex exec` runs with `--sandbox read-only`. `runner.codex.sandbox` applies only to roles that may edit or run commands (the implementer). |
+| opencode | The generated config denies `edit` and `bash`. |
+
+Two checks catch what the limits miss; they apply to every runner.
+
+- **After the gate.** Mill removes the paths matched by `build_outputs` and `ignored_paths` from the
+  worktree. Any other uncommitted change fails the gate with a finding that lists the files (add a
+  generated path to `build_outputs`, or stop the gate from writing it) and mill resets the worktree.
+- **After the verifier.** HEAD and the worktree must be as before the run. If not, mill resets the
+  worktree, discards the run as one without a verdict, re-runs the verifier alone, and blocks the
+  task in `verify` if the re-run changes the worktree too.
+
 ## Task phases
 
 A task that is `running` or `blocked` carries a phase: what it was doing. The phases are

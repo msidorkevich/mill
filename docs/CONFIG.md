@@ -45,8 +45,8 @@ of values (a command, a path, a model name, a regexp or a glob; the notes say wh
 | `gate_env` | `[]` | list of `NAME=VALUE` entries | Variables set for gate commands. | To set build flags only for gates, e.g. `CGO_ENABLED=0`. |
 | `agent_env` | `[]` | list of `NAME=VALUE` entries | Variables set for implementer, verifier and fixer processes. | To limit agents' own builds, e.g. `GOFLAGS=-p=2`. |
 | `test_reports` | `[]` | list of globs relative to the worktree; `**` matches any number of directories; no absolute paths or `..` | Report files mill reads after each gate command to find failed tests. | When your test runner writes XML or JSON reports, e.g. `**/build/test-results/**/TEST-*.xml`. |
-| `build_outputs` | `[]` | list of paths relative to the worktree; no absolute paths or `..` | Paths that the owns check, gate reuse and the unchanged-worktree check ignore. | When a build writes into the worktree, e.g. `out/`. |
-| `ignored_paths` | `[]` | list of free-form worktree paths | Worktree paths mill ignores. | When tooling leaves files that should not count as changes. |
+| `build_outputs` | `[]` | list of paths relative to the worktree; no absolute paths or `..` | Paths that the owns check, gate reuse and the unchanged-worktree check ignore. Mill also removes them from the worktree after the gate (see [Role limits and worktree checks](REFERENCE.md#role-limits-and-worktree-checks)). | When a build writes into the worktree, e.g. `out/`. |
+| `ignored_paths` | `[]` | list of free-form worktree paths | Worktree paths mill ignores. Cleaned from the worktree after the gate, like `build_outputs`. | When tooling leaves files that should not count as changes. |
 | `spare_processes` | `[]` | list of regexps (Go RE2) of command lines, not empty | Processes a gate command may leave running, such as a build daemon: the gate neither kills nor reports them. | When a build tool keeps a daemon alive after the gate. |
 
 ## Toolchain
@@ -132,7 +132,7 @@ profile.
 | Key | Default | Accepted values | What it does | When to change it |
 | --- | --- | --- | --- | --- |
 | `runner.codex.codex_bin` | `"codex"` | free-form executable name or path, looked up on PATH; not empty when a role runs on codex | The codex executable. | When codex is installed outside PATH. |
-| `runner.codex.sandbox` | `"workspace-write"` | `"workspace-write"`, `"danger-full-access"` | codex's sandbox mode. | `danger-full-access` only when builds need access the sandbox denies. |
+| `runner.codex.sandbox` | `"workspace-write"` | `"workspace-write"`, `"danger-full-access"` | codex's sandbox mode for the implementer, the only role that may edit or run commands. The verifier and planner always run with `--sandbox read-only`. | `danger-full-access` only when builds need access the sandbox denies. |
 | `runner.codex.add_dirs` | unset (the machine default, resolved by the CLI) | list of absolute paths; `[]` adds none | Extra directories codex may write to. | When builds write outside the worktree, e.g. a shared cache. |
 | `runner.codex.models.<role>` | none | `<role>` is a runner role; value is a model slug from `codex debug models`, not empty, without whitespace. Required for every role that runs on codex. An entry for `fixer` is accepted and ignored. | Model for a role on codex. | Whenever a role runs on codex. |
 

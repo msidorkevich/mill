@@ -1030,6 +1030,12 @@ recorded. With `--goal`, it has `goal`, `recorded` and `interventions`. Each int
 `verifier`, `fixer` and `resolver`. A role not listed uses `kind`, so each role can run on its
 own runner.
 
+The verifier and the planner are read-only on every runner: codex runs them with
+`--sandbox read-only`, opencode denies `edit` and `bash`. After the gate, mill cleans `build_outputs`
+and `ignored_paths` from the worktree and fails the gate on any other change; after the verifier,
+HEAD and the worktree must be unchanged. See
+[Role limits and worktree checks](REFERENCE.md#role-limits-and-worktree-checks).
+
 ```toml
 [runner]
 kind = "claude"            # the runner of every role not listed in [runner.roles]
