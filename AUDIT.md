@@ -412,6 +412,11 @@ Fix: store the rejection as state (a `held_by` column or a status of its own), m
 `--retry-blocked` skip it, and add `mill review reopen <id>` (or let `review changes` on the
 rejected task release the holds). Add `mill task retry <id>` for one task.
 
+Fixed in goal `g90` (C6.6, first half): the rejection is stored as state (`held_by`, `return_status`),
+`--retry-blocked` skips rejected and held tasks, `mill review reopen <id>` releases them and
+`mill task retry <id>` retries one task; the dashboard `r` key uses it. `mill review reject` lists
+descendants it skipped because they were running.
+
 ### 4.13 An empty task inside a stack drops the parent from its children (medium) [C]
 
 `landEmpty` (`publish/publish.go:376`) marks a verified task `landed` when it has no net change
@@ -615,6 +620,10 @@ fixer that fails on a published task leaves it blocked, and only a merge gets it
 
 Suggested: store the status to return to and let recovery restore it. Run merge detection for
 every task that has a `published_sha`.
+
+Fixed in goal `g90` (C6.6, first half): a fixer stores the status to return to (`return_status`),
+recovery restores it with the approval and published commit kept, and merge detection checks every
+task with a published commit. §5.2 remains open.
 
 ### 5.4 Nothing is ever pruned [C]
 

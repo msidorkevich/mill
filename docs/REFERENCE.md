@@ -887,6 +887,10 @@ A running task also carries `return_status` while the keeper's fixer or CI fixer
 status it had when the fixer started. The field is cleared when the fixer ends. If the fixer's
 process is killed, recovery puts the task back to that status with its approval and published
 commit kept. A running task without it recovers to `pending`.
+Merge detection (`mill sync`, `mill keep`) checks every task that has a published commit,
+whatever its status: a published task that a fixer is working on, or one that was blocked, is
+marked landed when its pull request merges. The store keeps both fields as the `held_by` and
+`return_status` columns of the `tasks` table.
 The task's `reason` ("rejected: …", "on hold: dependency … was rejected") is for display only.
 
 Within `@1`, fields are never removed, renamed or retyped. Any change to the field set of a document
