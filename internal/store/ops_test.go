@@ -109,8 +109,10 @@ func TestMigrationMarksExistingGoalsOpsNotRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := old.CreateGoal(ctx, "before", nil)
-	if err != nil {
+	// A goal row as a mill of that schema wrote it (today's CreateGoal needs later tables).
+	g := Goal{ID: "g1"}
+	if _, err := old.DB().ExecContext(ctx, `INSERT INTO goals (id, title, status, created_at, updated_at)
+		VALUES ('g1', 'before', 'draft', '2026-11-21T12:00:00.000000000Z', '2026-11-21T12:00:00.000000000Z')`); err != nil {
 		t.Fatal(err)
 	}
 	_, oldMinReader := readMinReader(t, old)
@@ -122,8 +124,8 @@ func TestMigrationMarksExistingGoalsOpsNotRecorded(t *testing.T) {
 	if v, err := s.SchemaVersion(ctx); err != nil || v != LatestVersion {
 		t.Fatalf("SchemaVersion = %d, %v; want %d", v, err, LatestVersion)
 	}
-	if _, minReader := readMinReader(t, s); minReader != oldMinReader {
-		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, oldMinReader)
+	if _, minReader := readMinReader(t, s); minReader != blockStateMinReaderAfter(oldMinReader) {
+		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, blockStateMinReaderAfter(oldMinReader))
 	}
 	if got, err := s.GoalOpsRecorded(ctx, g.ID); err != nil || got {
 		t.Fatalf("GoalOpsRecorded(%s) of a goal from before the migration = %v, %v; want false", g.ID, got, err)

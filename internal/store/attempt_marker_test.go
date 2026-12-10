@@ -104,8 +104,8 @@ func TestAttemptMarkerIsEmptyOnRowsOfAMigratedDatabase(t *testing.T) {
 	if got := runningMarker(t, s); got != "" {
 		t.Fatalf("Marker = %q on an old row, want empty", got)
 	}
-	if _, minReader := readMinReader(t, s); minReader != oldMinReader {
-		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, oldMinReader)
+	if _, minReader := readMinReader(t, s); minReader != blockStateMinReaderAfter(oldMinReader) {
+		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, blockStateMinReaderAfter(oldMinReader))
 	}
 }
 

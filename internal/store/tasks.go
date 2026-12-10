@@ -118,10 +118,10 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	var acc, chk, own, created, updated string
 	err := s.db.QueryRowContext(ctx, `SELECT id, goal_id, title, kind, spec, acceptance, checks, owns,
 		size, complexity, complexity_reason, model, status, phase, reason, created_at, updated_at, approved_at,
-		approved_attempt, repo_root, repo_remote, held_by, return_status FROM tasks WHERE id = ?`, id).
+		approved_attempt, repo_root, repo_remote, held_by, return_status, restack_from FROM tasks WHERE id = ?`, id).
 		Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 			&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
-			&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus)
+			&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
@@ -149,50 +149,12 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	}
 	t.CreatedAt, _ = parseTime(created)
 	t.UpdatedAt, _ = parseTime(updated)
-	if t.Status == TaskBlocked {
-		// Every status change records a task-status event; the latest one tells whether the
-		// block came from a restack.
-		var data string
-		err := s.db.QueryRowContext(ctx, `SELECT data FROM events WHERE task_id = ? AND kind = 'task-status'
-			ORDER BY seq DESC LIMIT 1`, id).Scan(&data)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return Task{}, fmt.Errorf("task %s: read its last status change: %w", id, err)
-		}
-		if err == nil {
-			var d map[string]any
-			if err := json.Unmarshal([]byte(data), &d); err != nil {
-				return Task{}, fmt.Errorf("task %s: corrupt status event: %w", id, err)
-			}
-			if from, ok := d["restack_from"].(string); ok && d["status"] == TaskBlocked {
-				t.RestackBlockedFrom = from
-			}
-		}
-		if t.RestackBlockedFrom == "" && legacyRestackReason(t.Reason) {
-			// Blocked by a restack conflict before blocks recorded the former status: a task
-			// with a published commit was published, any other was verified.
-			b, err := s.GetBranch(ctx, id)
-			if err != nil && !errors.Is(err, ErrNotFound) {
-				return Task{}, fmt.Errorf("task %s: read its branch: %w", id, err)
-			}
-			t.RestackBlockedFrom = TaskVerified
-			if b.PublishedSHA != "" {
-				t.RestackBlockedFrom = TaskPublished
-			}
-		}
-	}
 	return t, nil
 }
 
-// legacyRestackReason reports whether reason is one sync gave when a restack conflicted, before
-// such blocks recorded the task's former status. Only sync's prefix is unambiguous: the keeper
-// gave the same reason for failures after a resolution (verifier), which must not be retried.
-func legacyRestackReason(reason string) bool {
-	return strings.HasPrefix(reason, "sync: restacking ")
-}
-
 // BlockRestack blocks a verified or published task whose restack conflicted, recording reason
-// and the status it had (from), so that a later successful restack can restore it. The
-// task's approval is kept.
+// and the status it had (from) in restack_from, so that a later successful restack can restore
+// it. The task's approval is kept.
 func (s *Store) BlockRestack(ctx context.Context, id, from, reason string) error {
 	if from != TaskVerified && from != TaskPublished {
 		return fmt.Errorf("block %s after a restack: it was %s, but only a verified or published task is restacked", id, from)
@@ -202,7 +164,7 @@ func (s *Store) BlockRestack(ctx context.Context, id, from, reason string) error
 		return fmt.Errorf("block task %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	_, g, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{})
+	_, g, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{restackFrom: from})
 	if err != nil {
 		return fmt.Errorf("block task %s: %w", id, err)
 	}

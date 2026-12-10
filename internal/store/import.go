@@ -180,7 +180,7 @@ func (s *Store) importLegacyAttached(ctx context.Context, conn *sql.Conn, repo R
 
 	// IDs taken in the shared store, by the rule CreateGoal uses.
 	takenList, err := importStrings(ctx, tx, `SELECT id FROM main.goals
-		UNION SELECT goal_id FROM main.events WHERE kind = 'goal-deleted' AND goal_id IS NOT NULL`)
+		UNION SELECT id FROM main.deleted_goals`)
 	if err != nil {
 		return ImportResult{}, fmt.Errorf("read the goal IDs of the shared store: %w", err)
 	}
@@ -535,6 +535,13 @@ func importEvents(ctx context.Context, tx *sql.Tx, goalMap, taskMap map[string]s
 				WHERE task_id IS ? AND goal_id IS ? AND at = ? AND kind = ? AND data = ?)`,
 			task, goal, e.at, e.kind, data).Scan(&dup); err != nil {
 			return 0, fmt.Errorf("compare legacy event %s at %s: %w", e.kind, e.at, err)
+		}
+		if e.kind == "goal-deleted" && goal.Valid {
+			// A deleted legacy goal's id stays used in the shared store, as DeleteDraftGoal keeps it.
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO main.deleted_goals (id, deleted_at) VALUES (?, ?)`,
+				goal.String, e.at); err != nil {
+				return 0, fmt.Errorf("record the deleted legacy goal %s: %w", goal.String, err)
+			}
 		}
 		if dup {
 			continue

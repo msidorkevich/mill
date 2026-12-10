@@ -343,6 +343,45 @@ ALTER TABLE attempts ADD COLUMN runner TEXT NULL;
 ALTER TABLE tasks ADD COLUMN held_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE tasks ADD COLUMN return_status TEXT NOT NULL DEFAULT '';
 `},
+	// 30: block state as task state instead of event scans. restack_from is the status
+	// (verified or published) a task blocked by a restack goes back to when a restack retry
+	// succeeds ('' = not a restack block). It is a column of its own rather than a reuse of
+	// return_status: a held task is blocked with return_status set (the status its release
+	// restores), so a blocked task with return_status could not tell a hold from a restack
+	// block, and the hold and fixer paths write and clear return_status on their own rules.
+	// blocked_phase is the phase of the task's latest block, kept through a reset to pending
+	// and cleared when the task reaches verified, published, landed or dropped (what
+	// --retry-blocked resumes from). deleted_goals keeps the ids of deleted draft goals so
+	// they are never reused. All three are backfilled from task-status and goal-deleted
+	// events. Not additive: an older mill would change task status without writing the
+	// columns or delete a goal without the row, leaving them stale.
+	{Additive: false, SQL: `
+ALTER TABLE tasks ADD COLUMN restack_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN blocked_phase TEXT NOT NULL DEFAULT '';
+CREATE TABLE deleted_goals (
+	id         TEXT PRIMARY KEY,
+	deleted_at TEXT NOT NULL
+);
+UPDATE tasks SET restack_from = COALESCE((
+	SELECT CASE WHEN json_valid(e.data) THEN CASE WHEN json_extract(e.data, '$.status') = 'blocked'
+		AND json_extract(e.data, '$.restack_from') IN ('verified', 'published')
+		THEN json_extract(e.data, '$.restack_from') END END
+	FROM events e WHERE e.task_id = tasks.id AND e.kind = 'task-status'
+	ORDER BY e.seq DESC LIMIT 1), '')
+WHERE status = 'blocked';
+UPDATE tasks SET restack_from = CASE
+	WHEN EXISTS (SELECT 1 FROM branches b WHERE b.task_id = tasks.id AND b.published_sha != '') THEN 'published'
+	ELSE 'verified' END
+WHERE status = 'blocked' AND restack_from = '' AND substr(reason, 1, 17) = 'sync: restacking ';
+UPDATE tasks SET blocked_phase = COALESCE((
+	SELECT CASE WHEN json_extract(e.data, '$.status') = 'blocked'
+		THEN COALESCE(json_extract(e.data, '$.phase'), '') ELSE '' END
+	FROM events e WHERE e.task_id = tasks.id AND e.kind = 'task-status'
+		AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.status') END IN ('blocked', 'verified', 'published', 'landed', 'dropped')
+	ORDER BY e.seq DESC LIMIT 1), '');
+INSERT OR IGNORE INTO deleted_goals (id, deleted_at)
+	SELECT goal_id, MIN(at) FROM events WHERE kind = 'goal-deleted' AND goal_id IS NOT NULL GROUP BY goal_id;
+`},
 }
 
 // LatestVersion is the schema version this build writes.

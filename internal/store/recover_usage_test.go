@@ -127,7 +127,7 @@ func TestAttemptRunnerIsUnknownOnRowsOfAMigratedDatabase(t *testing.T) {
 	if got := ruAttempt(t, s).Runner; got != "" {
 		t.Fatalf("Runner = %q on an old row, want unknown", got)
 	}
-	if _, minReader := readMinReader(t, s); minReader != oldMinReader {
-		t.Fatalf("min_reader = %d, want %d (unchanged: the migration is additive)", minReader, oldMinReader)
+	if _, minReader := readMinReader(t, s); minReader != blockStateMinReaderAfter(oldMinReader) {
+		t.Fatalf("min_reader = %d, want %d (unchanged: the migration is additive)", minReader, blockStateMinReaderAfter(oldMinReader))
 	}
 }

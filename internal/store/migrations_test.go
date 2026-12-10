@@ -191,7 +191,7 @@ func TestMigrationAddsGateSlotHolderColumnsWithoutRaisingMinimumReader(t *testin
 		}
 	}
 	_, minReader := readMinReader(t, s)
-	if want := minReaderVersion(migrations[:14]); minReader != want {
+	if want := blockStateMinReaderAfter(minReaderVersion(migrations[:14])); minReader != want {
 		t.Fatalf("min_reader = %d after migration 15, want %d (unchanged)", minReader, want)
 	}
 }
@@ -263,4 +263,13 @@ func TestMigrationAddsEventHookStateToExistingRepoState(t *testing.T) {
 	if err != nil || !ok || !c.Initialized {
 		t.Fatalf("first claim after migration = %+v, %v, %v; want the cursor initialized", c, ok, err)
 	}
+}
+
+// blockStateMinReaderAfter returns the min_reader of a database that recorded old once every
+// later migration has run: unchanged unless a later migration is not additive.
+func blockStateMinReaderAfter(old int) int {
+	if m := minReaderVersion(migrations); m > old {
+		return m
+	}
+	return old
 }
