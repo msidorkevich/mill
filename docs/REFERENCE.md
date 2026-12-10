@@ -879,6 +879,12 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
 | `mill/status@1` | stdout of the [status hook](#ci-status) |
 
+The task object of `mill/task@1` and `mill/review@1` carries the hold state of a rejection:
+`held_by` is the rejected task that holds it (its own id when the task itself was rejected, the
+rejected dependency's id when it is on hold) and `return_status` is the status (`verified` or
+`published`) a held task goes back to when the rejection is undone. Both are omitted when empty.
+The task's `reason` ("rejected: …", "on hold: dependency … was rejected") is for display only.
+
 Within `@1`, fields are never removed, renamed or retyped. Any change to the field set of a document
 needs a new `@2` schema. The field sets are pinned by the golden files
 `internal/cli/testdata/json-documents.golden` and `internal/hook/testdata/json-documents.golden`,

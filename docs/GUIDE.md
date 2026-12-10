@@ -1511,6 +1511,8 @@ other value fails at load. The default is `"auto"`.
   takes the task up on its existing branch and the command says so (with its pid); otherwise it
   prints the `mill run <goal>` to run next (after a scheduler limited to another goal or task ends).
   `mill review reject g1/a -m "why"` blocks the task and puts its non-landed descendants on hold.
+  A descendant another mill process is running is left alone and listed as not put on hold.
+  `mill run <goal> --retry-blocked` does not retry a rejected task or a task on hold.
   When the task's branch conflicts with its base, `approve` refuses and suggests the remedy, three
   steps run in order: first `mill review changes <id> -m "<why>"`, then `mill task rebase <id>`,
   then `mill run <goal>`. For a task without a goal, the last step is

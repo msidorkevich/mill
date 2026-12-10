@@ -336,6 +336,13 @@ ALTER TABLE repo_state ADD COLUMN repo_id TEXT NOT NULL DEFAULT '';
 	{Additive: true, SQL: `
 ALTER TABLE attempts ADD COLUMN runner TEXT NULL;
 `},
+	// 29: rejections and holds as task state: held_by is the rejected task that holds a
+	// task (the task's own id when it was rejected, '' when not held), return_status the
+	// status (verified or published) a held task goes back to when released ('' = pending).
+	{Additive: true, SQL: `
+ALTER TABLE tasks ADD COLUMN held_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN return_status TEXT NOT NULL DEFAULT '';
+`},
 }
 
 // LatestVersion is the schema version this build writes.

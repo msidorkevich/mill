@@ -300,8 +300,12 @@ func TestReviewRejectReopensDoneGoal(t *testing.T) {
 	if tk, _ := s.GetTask(ctx, "g1/c"); tk.Status != store.TaskBlocked {
 		t.Fatalf("task = %+v", tk)
 	}
-	if r := groupBRun(t, root, "run", "g1", "--retry-blocked"); r.code != ExitOK || !strings.Contains(r.stdout, "g1/c: started") {
-		t.Fatalf("rerun: %+v", r)
+	// --retry-blocked never revives a rejected task: it stays blocked, held by itself.
+	if r := groupBRun(t, root, "run", "g1", "--retry-blocked"); strings.Contains(r.stdout, "g1/c: started") {
+		t.Fatalf("rerun started the rejected task: %+v", r)
+	}
+	if tk, _ := s.GetTask(ctx, "g1/c"); tk.Status != store.TaskBlocked || tk.HeldBy != "g1/c" {
+		t.Fatalf("task after rerun = %+v; want it blocked and held by itself", tk)
 	}
 }
 

@@ -75,6 +75,12 @@ type Task struct {
 	// branch conflicted: the status (verified or published) it had before, which a successful
 	// retry of the restack restores. Any later status change clears it.
 	RestackBlockedFrom string `json:"restack_blocked_from,omitempty"`
+	// HeldBy is the rejected task that holds this one: its own id when it was rejected, the
+	// rejected ancestor's id when it is on hold, '' otherwise.
+	HeldBy string `json:"held_by,omitempty"`
+	// ReturnStatus is the status (verified or published) a held task goes back to when its
+	// hold is released; '' means pending.
+	ReturnStatus string `json:"return_status,omitempty"`
 }
 
 func (s *Store) ts() string { return s.now().UTC().Format(timeLayout) }
@@ -112,10 +118,10 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	var acc, chk, own, created, updated string
 	err := s.db.QueryRowContext(ctx, `SELECT id, goal_id, title, kind, spec, acceptance, checks, owns,
 		size, complexity, complexity_reason, model, status, phase, reason, created_at, updated_at, approved_at,
-		approved_attempt, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		approved_attempt, repo_root, repo_remote, held_by, return_status FROM tasks WHERE id = ?`, id).
 		Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 			&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
-			&approvedAttempt, &t.Root, &t.Remote)
+			&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}

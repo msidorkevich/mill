@@ -524,7 +524,8 @@ func runReviewReject(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
-	release, err := claimTasks(ctx, env, s, "review reject", id)
+	claimer := store.NewClaimer("review reject")
+	release, err := claimTasksAs(ctx, env, s, claimer, id)
 	if err != nil {
 		return fail(err)
 	}
@@ -533,7 +534,7 @@ func runReviewReject(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	recordTaskOps(ctx, env, s, "review reject", store.OpReject, id, "")
-	held, err := s.RejectTask(ctx, id, "rejected: "+strings.TrimSpace(*msg))
+	res, err := s.RejectTask(ctx, claimer, id, "rejected: "+strings.TrimSpace(*msg))
 	if err != nil {
 		return fail(err)
 	}
@@ -541,13 +542,21 @@ func runReviewReject(ctx context.Context, env Env, args []string) int {
 	if err := reopenGoal(ctx, env, s, id, "rejected", "mill run %s --retry-blocked"); err != nil {
 		return fail(err)
 	}
-	if len(held) == 0 {
+	if len(res.Held) == 0 && len(res.Skipped) == 0 {
 		fmt.Fprintln(env.Stdout, "No other task depends on it.")
 		return ExitOK
 	}
-	fmt.Fprintln(env.Stdout, "Put on hold:")
-	for _, h := range held {
-		fmt.Fprintf(env.Stdout, "  %s\n", h)
+	if len(res.Held) > 0 {
+		fmt.Fprintln(env.Stdout, "Put on hold:")
+		for _, h := range res.Held {
+			fmt.Fprintf(env.Stdout, "  %s\n", h)
+		}
+	}
+	if len(res.Skipped) > 0 {
+		fmt.Fprintln(env.Stdout, "Not put on hold: another mill process runs them:")
+		for _, h := range res.Skipped {
+			fmt.Fprintf(env.Stdout, "  %s\n", h)
+		}
 	}
 	return ExitOK
 }
