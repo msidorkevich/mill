@@ -785,11 +785,23 @@ func (s *syncer) mergedLanding(ctx context.Context, id string, br store.Branch) 
 	return MethodMerged, commit, nil
 }
 
-// land records a task as landed in commit and reports it.
+// land records a task as landed in commit and reports it. A task in a status that may not
+// become landed directly (running without a live claim, pending after a recovery) gets there
+// through allowed transitions, its return_status cleared (store.LandMerged).
 func (s *syncer) land(ctx context.Context, id, method, commit string, data map[string]string) error {
-	if err := s.Store.SetTaskStatus(ctx, id, store.TaskLanded, "", ""); err != nil {
+	if err := s.Store.LandMerged(ctx, id, s.landReason()); err != nil {
 		return fmt.Errorf("%s landed in %s but recording it failed: %w", id, claimwork.Short(commit), err)
 	}
+	return s.landed(ctx, id, method, commit, data)
+}
+
+// landReason is the reason recorded on the statuses a task passes through to become landed.
+func (s *syncer) landReason() string {
+	return "its published commit reached " + s.upstream
+}
+
+// landed records the task-landed event of task id, whose status is landed now, and reports it.
+func (s *syncer) landed(ctx context.Context, id, method, commit string, data map[string]string) error {
 	data["method"], data["commit"], data["upstream"] = method, commit, s.upstream
 	note := ""
 	if method == MethodTrailer {
