@@ -33,6 +33,13 @@ func RunInput(ctx context.Context, dir, stdin string, args ...string) (string, e
 
 // runEnv is RunInput with extra environment variables (added after cleanEnv's).
 func runEnv(ctx context.Context, dir, stdin string, env []string, args ...string) (string, error) {
+	out, err := runRaw(ctx, dir, stdin, env, args...)
+	return strings.TrimSpace(out), err
+}
+
+// runRaw is runEnv with stdout returned as git wrote it, for output whose leading spaces
+// matter (such as status --porcelain -z).
+func runRaw(ctx context.Context, dir, stdin string, env []string, args ...string) (string, error) {
 	cmd := Command(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = append(cleanEnv(), env...)
@@ -46,7 +53,7 @@ func runEnv(ctx context.Context, dir, stdin string, env []string, args ...string
 		failed(ctx, dir)
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return stdout.String(), nil
 }
 
 // redirectVars are the variables cleanEnv drops: each changes which repository, worktree,
@@ -137,6 +144,48 @@ func PruneWorktrees(ctx context.Context, repo string) error {
 func HasChanges(ctx context.Context, dir string) (bool, error) {
 	out, err := Run(ctx, dir, "status", "--porcelain", "--untracked-files=all")
 	return out != "", err
+}
+
+// StatusEntry is one line of `git status --porcelain`: Code is the two-letter XY status
+// ("??" for an untracked file), Path the file relative to the work tree, and Orig the path
+// it was renamed or copied from (empty otherwise).
+type StatusEntry struct {
+	Code string
+	Path string
+	Orig string
+}
+
+// Untracked reports whether the entry is an untracked file.
+func (e StatusEntry) Untracked() bool { return e.Code == "??" }
+
+// Status lists the work tree's staged, unstaged and untracked changes, every untracked file
+// on its own (--untracked-files=all). Ignored files never appear.
+func Status(ctx context.Context, dir string) ([]StatusEntry, error) {
+	out, err := runRaw(ctx, dir, "", nil, "status", "--porcelain", "-z", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	var entries []StatusEntry
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		if f == "" {
+			continue
+		}
+		if len(f) < 4 || f[2] != ' ' {
+			return nil, fmt.Errorf("git status --porcelain in %s: unexpected line %q; check the git version (mill needs porcelain v1 output)", dir, f)
+		}
+		e := StatusEntry{Code: f[:2], Path: f[3:]}
+		if e.Code[0] == 'R' || e.Code[0] == 'C' {
+			// The source path follows as its own field.
+			if i+1 < len(fields) {
+				i++
+				e.Orig = fields[i]
+			}
+		}
+		entries = append(entries, e)
+	}
+	return entries, nil
 }
 
 // CommitAll stages everything (respecting .gitignore) and commits it with msg, returning the

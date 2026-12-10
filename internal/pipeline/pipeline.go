@@ -546,11 +546,19 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			return p.block(ctx, t.ID, store.PhaseGate, "interrupted", out, nil)
 		}
 		g, started := gr.gate, gr.started
+		// Build outputs the gate left are removed; any other change it left fails the attempt.
+		strayFindings, err := p.cleanAfterGate(ctx, t.ID, n, br.Worktree, br.HeadSHA)
+		if err != nil {
+			return out, err
+		}
+		if err := p.recordGatePass(ctx, t.ID, gr.pass, strayFindings); err != nil {
+			return out, err
+		}
 		var flaky []string
 		if !g.Passed && len(g.Commands) == 0 {
 			// No checks configured: nothing to triage.
 			p.logf("%s a%d gate      FAIL %s (%s)", t.ID, n, g.Reason, p.since(started))
-			findings = gateFindings(g)
+			findings = append(gateFindings(g), strayFindings...)
 			if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
 				return out, err
 			}
@@ -582,7 +590,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 					reason := fmt.Sprintf("the failing test(s) %s are in %s, which task %s owns", strings.Join(tests, ", "), strings.Join(files, ", "), sib.ID)
 					return p.stack(ctx, t, n, sib, "gate", tests, reason, out)
 				}
-				findings = tr.findings
+				findings = append(tr.findings, strayFindings...)
 				if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
 					return out, err
 				}
@@ -592,6 +600,13 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				continue
 			}
 			g, flaky = tr.gate, tr.flaky
+		}
+		if len(strayFindings) > 0 {
+			findings = strayFindings
+			if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
+				return out, err
+			}
+			continue
 		}
 		p.logf("%s a%d gate      ok (%d command(s), %s)", t.ID, n, len(g.Commands), p.since(started))
 		br.GateSHA = br.HeadSHA
@@ -991,6 +1006,9 @@ type gateRun struct {
 	gate    gate.Result
 	triage  triageResult // set when the gate failed with commands that ran
 	started time.Time    // when the slot was taken and the gate began
+	// pass is the outright pass to store for reuse, set only when the gate ran and passed
+	// outright; the caller records it once the worktree is found clean (see recordGatePass).
+	pass *gatePass
 }
 
 // taskGate runs the task's gate through gate.Check: a stored pass of the same tree is
@@ -1043,9 +1061,9 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 			_, err := p.Store.AppendEvent(context.WithoutCancel(ctx), "task-gate", "", t.ID, map[string]any{"attempt": n, "head": head, "result": g})
 			return err
 		},
-		// Only a gate that passed outright is recorded: a failure, or a pass only on a triage
-		// re-run, is never reused.
-		RecordPass: true,
+		// The pass is not recorded here: the worktree check after the gate may still fail
+		// the attempt. The caller records it with recordGatePass once the worktree is clean.
+		RecordPass: false,
 		Triage: &gate.Triage{
 			Rerun:     p.Cfg.GateRerun,
 			CheckBase: p.Cfg.GateCheckBase,
@@ -1070,6 +1088,8 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 	gr.gate, gr.started = co.Result, co.Started
 	if co.Reused {
 		gr.started = p.now()
+	} else {
+		gr.pass = outrightPass(ctx, tree, store.GateFingerprint(p.Cfg.CheckCmd, t.Checks), co.Result)
 	}
 	if co.Triage == nil || ctx.Err() != nil {
 		return gr, nil
