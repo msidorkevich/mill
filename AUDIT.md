@@ -610,6 +610,14 @@ Suggested: give state a column or a table (`tasks.restack_from`, `tasks.blocked_
 for the audit trail, and declare event kinds and payload structs in one file in
 `internal/store`.
 
+Fixed in goal `g91` (C6.6, second half): the state moved to columns and a table: the restack block
+(`tasks.restack_from`), the blocked phase (`tasks.blocked_phase`), sent-back (`tasks.sent_back`),
+the base a branch was published onto (`branches.published_onto`), the pull request URL
+(`branches.pr_url`) and deleted goal ids (the `deleted_goals` table). Migrations backfill them from
+events. These readers stay on events, as history: stats, findings lists, skipped tests, model
+escalation, the combined-check cache, the CI failure a fixer reads, publish-hook failure detection
+and the published-sha history.
+
 ### 5.3 `running` erases the status a task had [C]
 
 A verified or published task becomes `running` when a fixer or CI fixer works on it. The former
@@ -623,7 +631,7 @@ every task that has a `published_sha`.
 
 Fixed in goal `g90` (C6.6, first half): a fixer stores the status to return to (`return_status`),
 recovery restores it with the approval and published commit kept, and merge detection checks every
-task with a published commit. §5.2 remains open.
+task with a published commit. §5.2 was fixed in goal `g91` (C6.6, second half).
 
 ### 5.4 Nothing is ever pruned [C]
 
