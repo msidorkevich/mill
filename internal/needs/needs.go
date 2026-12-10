@@ -60,9 +60,6 @@ var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
 
-// sentBackReason is the reason `mill review changes` leaves on a task it sends back.
-const sentBackReason = "changes requested"
-
 // rateLimitedPrefix is the block reason of an informational state: a run paused at a usage
 // limit. A task held by a rejected dependency (held_by) is informational too: the decision
 // is on that dependency.
@@ -261,7 +258,7 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 		for _, t := range tasks {
 			titles[t.ID] = t.Title
 			published = published || t.Status == store.TaskPublished
-			if t.Status == store.TaskPending && t.Reason != sentBackReason {
+			if t.Status == store.TaskPending && !t.SentBack {
 				pending++
 			}
 			if t.Status == store.TaskRunning && opts.LiveClaim != nil && !opts.LiveClaim(t.ID) {
@@ -443,7 +440,7 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, 
 			What:    "approve for publishing",
 			Command: "mill review approve " + t.ID, Key: "a"}, true, nil
 	case store.TaskPending:
-		if t.Reason != sentBackReason {
+		if !t.SentBack {
 			return Item{}, false, nil // ready or queued behind a dependency
 		}
 		reason, err := statusReason(ctx, s, t)

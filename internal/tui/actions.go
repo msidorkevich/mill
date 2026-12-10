@@ -10,9 +10,6 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// sentBackReason is the reason `mill review changes` leaves on a task it puts back to pending.
-const sentBackReason = "changes requested"
-
 // actionVerbs names the dashboard's action keys in refusals and the help.
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
@@ -26,10 +23,11 @@ type selection struct {
 	// task is the full id of the selected task, "" when no task is selected.
 	task string
 	// known is false when the task's status could not be read from the last poll.
-	known   bool
-	status  string
-	reason  string
-	attempt int // highest attempt number used (0 if none)
+	known  bool
+	status string
+	// sentBack is true while the pending task waits after `mill review changes` sent it back.
+	sentBack bool
+	attempt  int // highest attempt number used (0 if none)
 	// goal is the goal plan actions act on; ok is false when there is none.
 	goal   store.Goal
 	goalOK bool
@@ -58,7 +56,7 @@ func (m *Model) selection() selection {
 		}
 	}
 	if sel.task != "" {
-		sel.known, sel.status, sel.reason, sel.attempt = m.taskState(sel.task)
+		sel.known, sel.status, sel.sentBack, sel.attempt = m.taskState(sel.task)
 	}
 	return sel
 }
@@ -74,20 +72,20 @@ func (m *Model) findGoal(id string) (store.Goal, bool) {
 
 // taskState looks the task up in the last poll: the goals' tasks, then the review queue (which
 // also lists standalone tasks).
-func (m *Model) taskState(id string) (known bool, status, reason string, attempt int) {
+func (m *Model) taskState(id string) (known bool, status string, sentBack bool, attempt int) {
 	for _, ts := range m.snap.Tasks {
 		for _, t := range ts {
 			if t.ID == id {
-				return true, t.Status, t.Reason, t.Attempt
+				return true, t.Status, t.SentBack, t.Attempt
 			}
 		}
 	}
 	for _, t := range m.snap.Review {
 		if t.ID == id {
-			return true, t.Status, "", t.Attempts
+			return true, t.Status, false, t.Attempts
 		}
 	}
-	return false, "", "", 0
+	return false, "", false, 0
 }
 
 // allowed reports whether the action key may act on sel; when not, why says why and what to do
@@ -172,7 +170,7 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		switch {
 		case sel.status == store.TaskBlocked, sel.status == store.TaskFailed:
 			return true, sel.task, ""
-		case sel.status == store.TaskPending && sel.reason == sentBackReason:
+		case sel.status == store.TaskPending && sel.sentBack:
 			return true, sel.task, ""
 		case sel.status == store.TaskPending:
 			return false, sel.task, state + "; it runs with the next run of its goal (R in Goals)"

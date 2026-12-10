@@ -929,6 +929,8 @@ Replaying these lines in `seq` order rebuilds every goal's and every task's stat
 `scope` (goal, task or none), their status flag and their data fields are declared in
 `internal/store/eventkinds.go` and pinned by `internal/store/testdata/event-kinds.golden`, which is
 regenerated only for an intentional change.
+A `task-status` event that `mill review changes` writes when it sends a task back carries
+`data.sent_back: true`; other status changes omit the field.
 
 Flags:
 

@@ -13,22 +13,20 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// restackDepsSentBackReason is the task-status reason `mill review changes` (runReviewChanges
-// in internal/cli/review.go) records when it sends a verified task back to pending.
-const restackDepsSentBackReason = "changes requested"
-
 // RestackedDependentEvent is the kind of the event recording that a verified dependent was
 // restacked onto its parent's new head after the parent was verified again.
 const RestackedDependentEvent = "task-restacked"
 
-// restackDependents runs once task t is verified at br.HeadSHA for good. When t had been sent
-// back by `mill review changes` after an earlier verification, its verified dependents (direct
-// and transitive, fan-in tasks included) whose branches still hold t's old head are restacked
-// onto the new one, oldest first in dependency order. Their agents do not run unless a restack
+// restackDependents runs once task t is verified at br.HeadSHA for good; t is the task as it
+// was when the run started. When t had been sent back by `mill review changes` after an
+// earlier verification, its verified dependents (direct and transitive, fan-in tasks included)
+// whose branches still hold t's old head are restacked onto the new one, oldest first in
+// dependency order. The send-back is found in t's events, so it still counts when the run it
+// started blocked and a retry verified the task. Their agents do not run unless a restack
 // stops on conflicts, which go to the resolver. A dependent that cannot be restacked is left
 // as it was with a logged reason; t's outcome never changes.
 func (p *Pipeline) restackDependents(ctx context.Context, t store.Task, br store.Branch) {
-	oldHead, err := p.restackDepsOldHead(ctx, t.ID)
+	oldHead, err := p.restackDepsOldHead(ctx, t)
 	if err != nil {
 		p.logf("%s: its dependents were not restacked: reading its events failed: %v; run `mill keep` to restack them", t.ID, err)
 		return
@@ -48,25 +46,35 @@ func (p *Pipeline) restackDependents(ctx context.Context, t store.Task, br store
 	}
 }
 
-// restackDepsOldHead returns the head task id was verified at before `mill review changes`
-// last sent it back, or "" when it was never sent back after a verification.
-func (p *Pipeline) restackDepsOldHead(ctx context.Context, id string) (string, error) {
-	evs, err := p.Store.TaskEvents(ctx, id)
+// restackDepsOldHead returns the head task t was verified at before `mill review changes`
+// last sent it back, or "" when it was never sent back after a verification. The send-back is
+// the latest pending task-status event marked sent_back. A send-back recorded before events
+// carried the mark is found only while t is still marked sent back (t.SentBack): it is then
+// t's latest change to pending, since a run that sets a task pending also ends.
+func (p *Pipeline) restackDepsOldHead(ctx context.Context, t store.Task) (string, error) {
+	evs, err := p.Store.TaskEvents(ctx, t.ID)
 	if err != nil {
 		return "", err
 	}
-	sentBack := -1
+	sentBack, lastPending := -1, -1
 	for i, ev := range evs {
 		if ev.Kind != "task-status" {
 			continue
 		}
-		var d struct{ Status, Reason string }
+		var d store.TaskStatusData
 		if err := json.Unmarshal(ev.Data, &d); err != nil {
 			return "", fmt.Errorf("event %d: %w", ev.Seq, err)
 		}
-		if d.Status == store.TaskPending && d.Reason == restackDepsSentBackReason {
+		if d.Status != store.TaskPending {
+			continue
+		}
+		lastPending = i
+		if d.SentBack {
 			sentBack = i
 		}
+	}
+	if t.SentBack && lastPending > sentBack {
+		sentBack = lastPending
 	}
 	for i := sentBack - 1; i >= 0; i-- {
 		if evs[i].Kind != "task-verdict" {

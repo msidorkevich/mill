@@ -382,6 +382,14 @@ UPDATE tasks SET blocked_phase = COALESCE((
 INSERT OR IGNORE INTO deleted_goals (id, deleted_at)
 	SELECT goal_id, MIN(at) FROM events WHERE kind = 'goal-deleted' AND goal_id IS NOT NULL GROUP BY goal_id;
 `},
+	// 31: changes requested as task state: sent_back is 1 while a task `mill review changes`
+	// sent back is pending, set by RequestChanges and cleared by every other status change
+	// (the rule its reason 'changes requested' followed until now). Backfilled from that
+	// reason. Not additive: an older mill would change the status without clearing it.
+	{Additive: false, SQL: `
+ALTER TABLE tasks ADD COLUMN sent_back INTEGER NOT NULL DEFAULT 0;
+UPDATE tasks SET sent_back = 1 WHERE status = 'pending' AND reason = 'changes requested';
+`},
 }
 
 // LatestVersion is the schema version this build writes.

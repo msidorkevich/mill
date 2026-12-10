@@ -322,11 +322,11 @@ func (s *Store) SendBackPRComments(ctx context.Context, task string, attempt int
 		map[string]any{"attempt": attempt, "findings": findings}); err != nil {
 		return nil, err
 	}
-	if _, _, err := s.setTaskStatusTx(ctx, tx, task, TaskPending, "", reason, statusOpts{}); err != nil {
+	if _, _, err := s.setTaskStatusTx(ctx, tx, task, TaskPending, "", reason, statusOpts{sentBack: true}); err != nil {
 		return nil, err
 	}
 	if err := s.appendEventTx(ctx, tx, "task-status", g, task,
-		map[string]string{"status": TaskPending, "phase": "", "reason": reason}); err != nil {
+		TaskStatusData{Status: TaskPending, Reason: reason, SentBack: true}); err != nil {
 		return nil, err
 	}
 	if err := s.clearApprovalTx(ctx, tx, g, task, "changes requested: "+reason); err != nil {

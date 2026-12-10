@@ -397,3 +397,59 @@ func TestRestackDepsIgnoresParentNeverSentBack(t *testing.T) {
 		t.Errorf("b restack events = %v, want none", evs)
 	}
 }
+
+func TestRestackDepsFollowsSendBackThroughBlockedRunAndRetry(t *testing.T) {
+	t.Parallel()
+	e := restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
+		"a": restackDepsTask(map[string]string{"a.txt": "a1\n"}, map[string]string{"a.txt": "a2\n"}),
+		"b": restackDepsTask(map[string]string{"b.txt": "b\n"}),
+	})
+	oldA := e.run(t, "a").HeadSHA
+	e.run(t, "b")
+	ctx := context.Background()
+
+	e.sendBack(t, "a")
+	// The run the send-back started blocks (clearing the sent-back mark), then a retry runs it.
+	if err := e.s.SetTaskStatus(ctx, e.id("a"), store.TaskBlocked, "implement", "usage limit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.SetTaskStatus(ctx, e.id("a"), store.TaskPending, "", "retry"); err != nil {
+		t.Fatal(err)
+	}
+	if tk, err := e.s.GetTask(ctx, e.id("a")); err != nil || tk.SentBack {
+		t.Fatalf("a = %+v, %v; want no longer marked sent back after the block", tk, err)
+	}
+	newA := e.run(t, "a").HeadSHA
+	if newA == oldA {
+		t.Fatalf("a's head did not move")
+	}
+
+	restackDepsAssertRestacked(t, e, "b", "a", newA, map[string]string{"b.txt": "b\n", "a.txt": "a2\n"})
+}
+
+func TestRestackDepsIgnoresParentSentBackByMergeCheck(t *testing.T) {
+	t.Parallel()
+	e := restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
+		"a": restackDepsTask(map[string]string{"a.txt": "a1\n"}, map[string]string{"a.txt": "a2\n"}),
+		"b": restackDepsTask(map[string]string{"b.txt": "b\n"}),
+	})
+	e.run(t, "a")
+	e.run(t, "b")
+	oldB := e.branch(t, "b")
+	ctx := context.Background()
+	n, err := e.s.MaxAttemptN(ctx, e.id("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.CheckRequestChanges(ctx, e.id("a"), n, []prompt.Finding{{Source: "merge-check", Issue: "conflicts"}}, "merge check failed"); err != nil {
+		t.Fatal(err)
+	}
+	e.run(t, "a")
+
+	if got := e.branch(t, "b"); got.HeadSHA != oldB.HeadSHA {
+		t.Errorf("b head = %s, want unchanged %s", got.HeadSHA, oldB.HeadSHA)
+	}
+	if evs := e.restackEvents(t, "b"); len(evs) != 0 {
+		t.Errorf("b restack events = %v, want none", evs)
+	}
+}

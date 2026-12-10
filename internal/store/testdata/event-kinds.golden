@@ -313,6 +313,7 @@ mill/event@1 kind=task-status scope=task status=true
 mill/event@1 task-status .phase string
 mill/event@1 task-status .reason string
 mill/event@1 task-status .restack_from string,omitempty
+mill/event@1 task-status .sent_back bool,omitempty
 mill/event@1 task-status .status string
 mill/event@1 kind=task-verdict scope=task status=false
 mill/event@1 task-verdict .attempt number
