@@ -24,6 +24,9 @@ type opencodeStream struct {
 	Warnings []string
 	// LastError is the message of the last error event.
 	LastError string
+	// LastAPIError holds the structured fields (HTTP status, error name or code) of the
+	// last error event.
+	LastAPIError apiError
 }
 
 // opencodeEvent is the subset of an opencode JSON event the parser reads.
@@ -91,6 +94,7 @@ func (s *opencodeStream) Handle(line []byte) (budget.Usage, bool) {
 	case "error":
 		if msg := opencodeErrorMessage(ev.Error); msg != "" {
 			s.LastError = msg
+			s.LastAPIError = opencodeAPIError(ev.Error)
 		}
 	}
 	return budget.Usage{}, false
@@ -142,19 +146,47 @@ func opencodeErrorMessage(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// classifyOpencodeError maps an opencode error message to a run status and the message to
-// report.
-func classifyOpencodeError(msg string) (Status, string) {
+// opencodeAPIError reads the structured fields of an error event's error field: the HTTP
+// status (data.statusCode), the error code, and the error name (e.g. ProviderAuthError). A
+// response body under data.responseBody is read too.
+func opencodeAPIError(raw json.RawMessage) apiError {
+	var obj struct {
+		Name string `json:"name"`
+		apiErrorJSON
+		Data struct {
+			apiErrorJSON
+			ResponseBody string `json:"responseBody"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return apiError{}
+	}
+	e := obj.Data.apiErrorJSON.fields().orElse(obj.apiErrorJSON.fields())
+	e = e.orElse(embeddedAPIError(obj.Data.ResponseBody))
+	if e.Code == "" && obj.Name == "ProviderAuthError" {
+		e.Code = obj.Name
+	}
+	return e
+}
+
+// classifyOpencodeError maps a failed opencode run to a status and the message to report,
+// from the structured fields of its last error event first, then from whole-word phrases in
+// the message (with its stderr tail).
+func classifyOpencodeError(e apiError, msg string) (Status, string) {
+	if strings.EqualFold(e.Code, "insufficient_quota") { // sent with HTTP 429, but not a limit that resets
+		return StatusError, msg + ": add credits to the provider"
+	}
+	if st := e.structuredStatus(false); st != "" {
+		return st, msg
+	}
 	l := strings.ToLower(msg)
 	switch {
-	case strings.Contains(l, "rate limit"), strings.Contains(l, "rate_limit"),
-		strings.Contains(l, "ratelimit"), strings.Contains(l, "429"):
+	case isRateLimitText(msg):
 		return StatusRateLimited, msg
 	case strings.Contains(l, "insufficient") && (strings.Contains(l, "credit") ||
 		strings.Contains(l, "balance") || strings.Contains(l, "quota")):
 		return StatusError, msg + ": add credits to the provider"
-	case strings.Contains(l, "401"), strings.Contains(l, "unauthorized"),
-		strings.Contains(l, "invalid api key"), strings.Contains(l, "auth"):
+	case isAuthText(msg):
 		return StatusAuth, msg
 	}
 	return StatusError, msg

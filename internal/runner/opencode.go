@@ -176,7 +176,7 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 		if tail := readTail(stderrPath, 2000); tail != "" {
 			msg += ": " + tail
 		}
-		res.Status, res.Error = classifyOpencodeError(msg)
+		res.Status, res.Error = classifyOpencodeError(s.LastAPIError, msg)
 	default:
 		out, err := ExtractJSON(s.Final)
 		if err == nil && len(req.Schema) > 0 {
