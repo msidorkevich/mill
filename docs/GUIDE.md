@@ -1437,6 +1437,10 @@ retry starts a new implementer attempt as before.
 `mill run g1` recovers the half-finished tasks and continues where it stopped. Only the
 scheduler runs crash recovery, so other commands never reset a task that is merely slow. Recovery
 also leaves tasks claimed by live processes (for example a running `mill keep`) alone.
+Recovery keeps the spend recorded while an interrupted attempt ran: it reads the attempt's raw
+log with the parser of the runner that wrote it (claude, codex or opencode; attempts recorded
+before mill stored the runner are read as claude logs) and records the recovered usage only where
+it is higher than what was already recorded.
 
 **Resuming an interrupted attempt.** When a role of the same attempt is interrupted (a usage limit,
 an expired login, a cancel or a crashed process) and is started again, mill reuses that attempt's

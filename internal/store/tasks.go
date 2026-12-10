@@ -437,6 +437,9 @@ type Attempt struct {
 	Marker string `json:"-"`
 	// Origin is what started the attempt: one of the Origin constants.
 	Origin string `json:"origin"`
+	// Runner is the name of the runner that ran the attempt (claude, codex, opencode); ''
+	// when unknown (attempts recorded before the runner was).
+	Runner string `json:"runner,omitempty"`
 }
 
 // Duration is how long the attempt took: the agent-reported duration when known, else the
@@ -629,6 +632,19 @@ func (s *Store) UpdateAttemptUsage(ctx context.Context, id int64, u budget.Usage
 	return nil
 }
 
+// SetAttemptRunner records the name of the runner that runs attempt id, so crash recovery
+// parses its log with that runner's parser.
+func (s *Store) SetAttemptRunner(ctx context.Context, id int64, name string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE attempts SET runner = ? WHERE id = ?`, name, id)
+	if err != nil {
+		return fmt.Errorf("record runner of attempt %d: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("record runner of attempt %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
 // SetAttemptProcess records the worker process (and its raw output file) of a running attempt.
 func (s *Store) SetAttemptProcess(ctx context.Context, id int64, pid int, command, logPath string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE attempts SET pid = ?, command = ?, log_path = ? WHERE id = ? AND status = ?`,
@@ -767,7 +783,7 @@ func (s *Store) Attempts(ctx context.Context, taskID string) ([]Attempt, error) 
 func (s *Store) queryAttempts(ctx context.Context, where string, args ...any) ([]Attempt, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, n, role, status, started_at, ended_at,
 		input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, output_path, log_path,
-		pid, command, cost_estimated, model, model_reason, agent_ms, marker, origin FROM attempts `+where+` ORDER BY id`, args...)
+		pid, command, cost_estimated, model, model_reason, agent_ms, marker, origin, COALESCE(runner, '') FROM attempts `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -781,7 +797,7 @@ func (s *Store) queryAttempts(ctx context.Context, where string, args ...any) ([
 		if err := rows.Scan(&a.ID, &a.TaskID, &a.N, &a.Role, &a.Status, &started, &ended,
 			&a.Usage.InputTokens, &a.Usage.OutputTokens, &a.Usage.CacheWriteTokens, &a.Usage.CacheReadTokens,
 			&a.Usage.CostUSD, &a.OutputPath, &a.LogPath, &a.PID, &a.Command, &a.CostEstimated,
-			&a.Model, &a.ModelReason, &agentMS, &a.Marker, &a.Origin); err != nil {
+			&a.Model, &a.ModelReason, &agentMS, &a.Marker, &a.Origin, &a.Runner); err != nil {
 			return nil, err
 		}
 		if agentMS.Valid {
@@ -951,7 +967,7 @@ type AbandonedUsage struct {
 
 // RecoverInterrupted repairs the state a killed run left behind: running tasks go back to
 // pending and running attempts become abandoned, in one transaction, recording the usage
-// given per attempt id (attempts not in usage keep zero), and task claims of dead
+// given per attempt id (attempts not in usage keep the usage recorded while they ran), and task claims of dead
 // processes are deleted. It records a task-recovered event
 // per task. A task whose claim is held by a live process (say `mill keep` fixing it) is
 // not interrupted: it and its running attempts are left alone, as RecoverableAttempts
@@ -1038,9 +1054,27 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 	}
 	arows.Close()
 	for _, id := range aids {
-		u := usage[id]
+		u, ok := usage[id]
+		if !ok {
+			// No usage was recovered: the usage columns keep what UpdateAttemptUsage recorded
+			// while the attempt ran.
+			if _, err := tx.ExecContext(ctx, `UPDATE attempts SET status = ?, ended_at = ? WHERE id = ?`,
+				AttemptAbandoned, now, id); err != nil {
+				return 0, 0, fmt.Errorf("recover attempt %d: %w", id, err)
+			}
+			continue
+		}
+		// Recorded spend is never lowered: each usage column becomes the larger of what is
+		// recorded and prior + recovered, and the cost keeps its recorded estimated flag
+		// unless the recovered cost replaces it.
 		if _, err := tx.ExecContext(ctx, `UPDATE attempts SET status = ?, ended_at = ?,
-			cost_estimated = (? OR prior_cost_estimated), `+usageFromPrior+` WHERE id = ?`, AttemptAbandoned, now, u.CostEstimated, u.Usage.InputTokens, u.Usage.OutputTokens,
+			cost_estimated = CASE WHEN prior_cost_usd + ? > cost_usd THEN (? OR prior_cost_estimated) ELSE cost_estimated END,
+			input_tokens = MAX(input_tokens, prior_input_tokens + ?),
+			output_tokens = MAX(output_tokens, prior_output_tokens + ?),
+			cache_write_tokens = MAX(cache_write_tokens, prior_cache_write_tokens + ?),
+			cache_read_tokens = MAX(cache_read_tokens, prior_cache_read_tokens + ?),
+			cost_usd = MAX(cost_usd, prior_cost_usd + ?) WHERE id = ?`,
+			AttemptAbandoned, now, u.Usage.CostUSD, u.CostEstimated, u.Usage.InputTokens, u.Usage.OutputTokens,
 			u.Usage.CacheWriteTokens, u.Usage.CacheReadTokens, u.Usage.CostUSD, id); err != nil {
 			return 0, 0, fmt.Errorf("recover attempt %d: %w", id, err)
 		}

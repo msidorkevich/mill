@@ -13,6 +13,7 @@ mill/task@1 .attempts[].origin string
 mill/task@1 .attempts[].output_path string,omitempty
 mill/task@1 .attempts[].pid number
 mill/task@1 .attempts[].role string
+mill/task@1 .attempts[].runner string,omitempty
 mill/task@1 .attempts[].started_at string
 mill/task@1 .attempts[].status string
 mill/task@1 .attempts[].task_id string
