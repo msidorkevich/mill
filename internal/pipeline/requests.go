@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
@@ -26,6 +27,14 @@ var ciSupersedingEvents = []string{RestackedDependentEvent, "task-rebased", "tas
 // verifier-out-of-scope event) are not requests of this task. A ci request recorded before a
 // later task-restacked, task-rebased or task-published event of the task is dropped: CI
 // tested a commit the task has since moved on from.
+//
+// An operator or merge-check request counts as addressed, and is no longer returned, once a
+// task-verdict that passed is recorded for an attempt that started after the request was
+// recorded: that attempt ran with the request in its prompt. The attempt's start is the
+// earliest start of an attempt of the task with the verdict's attempt number. A request
+// recorded after that start (during the attempt, or later) is not addressed by the verdict;
+// when the start cannot be found nothing is marked addressed. A passing verdict does not
+// retire ci requests. The events themselves are never changed.
 func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt.Finding, error) {
 	evs, err := s.TaskEvents(ctx, taskID)
 	if err != nil {
@@ -38,11 +47,26 @@ func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt
 			break
 		}
 	}
-	var out, verifier []prompt.Finding
+	attempts, err := s.Attempts(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("read the attempts of task %s to collect its requests: %w", taskID, err)
+	}
+	attemptStart := map[int]time.Time{}
+	for _, a := range attempts {
+		if first, ok := attemptStart[a.N]; !ok || a.StartedAt.Before(first) {
+			attemptStart[a.N] = a.StartedAt
+		}
+	}
+	type request struct {
+		f  prompt.Finding
+		at time.Time
+	}
+	var reqs []request
+	var verifier []prompt.Finding
 	verdictAttempt := 0
 	for _, ev := range evs[start:] {
 		if slices.Contains(ciSupersedingEvents, ev.Kind) {
-			out = slices.DeleteFunc(out, func(f prompt.Finding) bool { return f.Source == "ci" })
+			reqs = slices.DeleteFunc(reqs, func(r request) bool { return r.f.Source == "ci" })
 			continue
 		}
 		switch ev.Kind {
@@ -54,8 +78,13 @@ func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt
 				return nil, fmt.Errorf("read the findings of task %s in event %d: %w", taskID, ev.Seq, err)
 			}
 			for _, f := range d.Findings {
-				if slices.Contains(requestSources, f.Source) && !slices.Contains(out, f) {
-					out = append(out, f)
+				if !slices.Contains(requestSources, f.Source) {
+					continue
+				}
+				if i := slices.IndexFunc(reqs, func(r request) bool { return r.f == f }); i >= 0 {
+					reqs[i].at = ev.At
+				} else {
+					reqs = append(reqs, request{f, ev.At})
 				}
 			}
 		case "task-verdict":
@@ -68,6 +97,9 @@ func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt
 			}
 			verifier, verdictAttempt = nil, d.Attempt
 			if d.Verdict.Verdict == "pass" {
+				if began, ok := attemptStart[d.Attempt]; ok {
+					reqs = slices.DeleteFunc(reqs, func(r request) bool { return r.f.Source != "ci" && r.at.Before(began) })
+				}
 				continue
 			}
 			for _, f := range d.Verdict.Findings {
@@ -88,6 +120,10 @@ func ScopeRequests(ctx context.Context, s *store.Store, taskID string) ([]prompt
 			}
 			verifier = slices.DeleteFunc(verifier, func(f prompt.Finding) bool { return slices.Contains(d.Findings, f) })
 		}
+	}
+	var out []prompt.Finding
+	for _, r := range reqs {
+		out = append(out, r.f)
 	}
 	for _, f := range verifier {
 		if !slices.Contains(out, f) {
