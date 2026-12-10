@@ -15,7 +15,9 @@ import (
 // liveness check reads it, and returns its pid; it is killed when the test ends.
 func kawProc(t *testing.T, command string) int {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", "sleep 60 & wait", "mill", command, "--watch")
+	// sh -s reads the script from stdin, so command is the first non-flag argument.
+	cmd := exec.Command("sh", "-s", command, "--watch")
+	cmd.Stdin = strings.NewReader("sleep 60 & wait\n")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

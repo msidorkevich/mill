@@ -553,7 +553,7 @@ func parsePSCommands(out string) (map[int]string, error) {
 }
 
 // runsClaimer reports whether the command line cmdline is exe running the mill subcommand
-// command.
+// command: the first non-flag argument after the executable, as millSubcommand reads it.
 func runsClaimer(cmdline, exe, command string) bool {
 	if exe != "" && cmdline != exe && !strings.HasPrefix(cmdline, exe+" ") {
 		return false
@@ -561,5 +561,19 @@ func runsClaimer(cmdline, exe, command string) bool {
 	if command == "" {
 		return true
 	}
-	return strings.Contains(" "+cmdline+" ", " "+command+" ")
+	fields := strings.Fields(cmdline)
+	sub := millSubcommand(fields)
+	want := strings.Fields(command)
+	if len(want) == 0 || sub != want[0] {
+		return false
+	}
+	// A claimed command of several words ("task run") must continue right after the
+	// subcommand; the subcommand is the first occurrence of sub after the executable.
+	for i := 1; i < len(fields); i++ {
+		if fields[i] == sub {
+			rest := fields[i:]
+			return len(rest) >= len(want) && strings.Join(rest[:len(want)], " ") == strings.Join(want, " ")
+		}
+	}
+	return false
 }
