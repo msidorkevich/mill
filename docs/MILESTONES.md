@@ -376,6 +376,13 @@ never merges, and every goal it proposes waits for the operator's approval.
   next goal from the backlog, with the code locations it concerns and whether each item is
   still open, for the operator to approve or edit. docs/PROGRESS.md stops being the only record
   of what is open.
+- **Issues from trackers.** Jira issues and GitHub issues become backlog items. As with forges,
+  the tracker lives in a hook, not in mill's core: an `issues` query returns the open issues
+  that match the hook's own filter (a JQL query, a label) as a versioned document, and mill adds
+  new ones to the backlog with a link back to the issue. Example scripts for Jira and GitHub
+  ship with mill. Issue text is untrusted, like review comments: an imported issue is only an
+  item, and no agent works on it until the operator approves a goal made from it. When that
+  goal lands, `on_event` lets the script comment on or close the issue.
 - **Learning from history.** mill compares its model mapping with the outcomes in
   `mill stats` (escalations, attempts, cost per size, complexity and kind) and proposes changes
   with the numbers behind them. In C6 every docs task was moved from haiku to sonnet by hand.
@@ -392,5 +399,7 @@ never merges, and every goal it proposes waits for the operator's approval.
   follow-up task, with no operator reading the diff;
 - the operator approves a goal proposed by `mill next` without writing its text, and a finding
   mill detected appears in the backlog without anyone writing it up;
+- an issue created in Jira and one created on GitHub appear in the backlog through their example
+  hook scripts, a goal made from each lands, and the script marks the issue done;
 - after a run of goals, `mill stats` proposes a model mapping change backed by its numbers, and
   a finding that recurred in earlier tasks is in the prompts of later ones.
