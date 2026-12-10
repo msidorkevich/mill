@@ -344,11 +344,11 @@ func TestChangesWithoutEditorRunsNothing(t *testing.T) {
 	}
 }
 
-func TestRetryGoalTaskStartsRunRetryBlocked(t *testing.T) {
+func TestRetryGoalTaskStartsTaskRetry(t *testing.T) {
 	t.Parallel()
 	inBothViews(t, 1, plainModel, func(t *testing.T, m *Model, f *FakeRunner) {
 		press(m, "r")
-		if got, want := lastStart(t, f), []string{"run", "g1", "--retry-blocked"}; !slices.Equal(got, want) {
+		if got, want := lastStart(t, f), []string{"task", "retry", "g1/m"}; !slices.Equal(got, want) {
 			t.Errorf("args = %q, want %q", got, want)
 		}
 	})

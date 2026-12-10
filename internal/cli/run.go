@@ -188,7 +188,9 @@ func runRun(ctx context.Context, env Env, args []string) int {
 			fmt.Fprintf(env.Stdout, "Next: after the usage limit resets, run `mill run %s --retry-blocked` (or add --wait-on-limit to wait automatically).\n", g.GoalID)
 			continue
 		}
-		fmt.Fprintf(env.Stdout, "Next: inspect with `mill task show <id>`, fix the cause, then run `mill run %s --retry-blocked`.\n", g.GoalID)
+		if err := printBlockedNext(bg, env, s, g.GoalID); err != nil {
+			return fail(err)
+		}
 	}
 	if len(res.Tasks) > 0 {
 		fmt.Fprintln(env.Stdout)
@@ -226,13 +228,41 @@ func unfinishedWork(tasks []store.Task) bool {
 }
 
 // retryWork is the test of the goals `mill run [goal] --retry-blocked` retries: the named
-// goal, or with no goal every goal with a blocked or failed task.
+// goal, or with no goal every goal with a blocked or failed task that is not held (a rejected
+// task and the tasks it holds wait for `mill review reopen`, not a retry).
 func retryWork(goal string) func([]store.Task) bool {
 	return func(tasks []store.Task) bool {
 		return goal != "" || slices.ContainsFunc(tasks, func(t store.Task) bool {
-			return t.Status == store.TaskBlocked || t.Status == store.TaskFailed
+			return (t.Status == store.TaskBlocked || t.Status == store.TaskFailed) && t.HeldBy == ""
 		})
 	}
+}
+
+// printBlockedNext says what to do about blocked goal goalID: `mill run <goal> --retry-blocked`
+// for its blocked and failed tasks, and `mill review reopen <id>` for each rejected task, which
+// --retry-blocked leaves as it is along with the tasks it holds.
+func printBlockedNext(ctx context.Context, env Env, s *store.Store, goalID string) error {
+	tasks, err := s.GoalTasks(ctx, goalID)
+	if err != nil {
+		return fmt.Errorf("list the tasks of goal %s to say what to do next: %w; see `mill goal show %s`", goalID, err, goalID)
+	}
+	var rejected []string
+	retry := false
+	for _, t := range tasks {
+		switch {
+		case t.Status == store.TaskBlocked && t.HeldBy == t.ID:
+			rejected = append(rejected, t.ID)
+		case t.HeldBy == "" && (t.Status == store.TaskBlocked || t.Status == store.TaskFailed):
+			retry = true
+		}
+	}
+	if retry || len(rejected) == 0 {
+		fmt.Fprintf(env.Stdout, "Next: inspect with `mill task show <id>`, fix the cause, then run `mill run %s --retry-blocked`.\n", goalID)
+	}
+	for _, id := range rejected {
+		fmt.Fprintf(env.Stdout, "Next: %s was rejected; once that is addressed, run `mill review reopen %s` (--retry-blocked leaves it and the tasks it holds as they are).\n", id, id)
+	}
+	return nil
 }
 
 // runOpsGoals lists the goals of the repository, only goal when it is set, whose tasks pass
@@ -725,7 +755,9 @@ func runAddedTasks(ctx context.Context, rs runScheduler, goal string) (code int,
 			continue
 		}
 		fmt.Fprintf(env.Stdout, "Blocked: %s\n", g.Reason)
-		fmt.Fprintf(env.Stdout, "Next: inspect with `mill task show <id>`, fix the cause, then run `mill run %s --retry-blocked`.\n", g.GoalID)
+		if err := printBlockedNext(context.WithoutCancel(ctx), env, rs.s, g.GoalID); err != nil {
+			fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
+		}
 		code = ExitNotVerified
 	}
 	return code, true

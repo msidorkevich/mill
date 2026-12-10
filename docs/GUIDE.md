@@ -161,6 +161,7 @@ mill task run --file ../add-reverse.json --retry    # after editing the spec or 
 mill task edit <id> [--file spec.json]              # change a pending, blocked or failed task's spec
 mill task rebase <id>                                # move a pending, blocked or failed task's own commits onto its base's current tip (after a fetch of origin/<base>)
 mill task rebase --no-resolve <id>                   # the same, but a conflict aborts and lists the conflicting files instead of running the resolver
+mill task retry <id>                                 # put one blocked or failed task back to pending; the rest of its goal stays as it is (a rejected or held task: use mill review reopen)
 mill task drop <id> -m "<why>"                       # drop a blocked task, or a pending one that never ran, and remove its worktree and branch (see Dropping a task below)
 mill goal add-task <goal> --file task.json           # add a task to an approved, running, done or blocked goal (see Adding a task to a goal below)
 ```
@@ -288,7 +289,8 @@ mill watch [g1|g1/a]            # running attempts: task, attempt, role, elapsed
 mill review                     # verified and published tasks, oldest first: ID, STATUS, ATTEMPTS, COST, TITLE, BRANCH, CI (--json)
 mill review show g1/a           # spec, acceptance, last verdict and gate, attempts, cost, branch, CI, diff stat, skipped tests added (--diff, --json)
 mill review changes g1/a -m "text"   # operator comments (blank line = one finding) for the next attempt; task goes pending (or --file)
-mill review reject g1/a -m "why"     # block the task; its non-landed descendants go on hold
+mill review reject g1/a -m "why"     # block the task; its non-landed descendants go on hold (those running in a live pipeline are listed and left alone)
+mill review reopen g1/a              # undo a rejection: the task goes back to pending (branch kept, next run starts a new attempt) and the tasks it held are released
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
 mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
 mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
@@ -1347,7 +1349,9 @@ base since the task started that the task owns or changed (`Changed on the base`
 `blocked` (exit 4); `mill goal show g1` names the stopped tasks and the ones waiting on them.
 Find the cause with `mill task show g1/<task>` (reason, attempts, last findings), fix it (for
 example a budget or `check_cmd` in `.mill/config.toml`), then `mill run g1 --retry-blocked` puts
-blocked and failed tasks back to pending and continues. To change a stopped goal task's spec, run
+blocked and failed tasks back to pending and continues; `mill task retry g1/<task>` puts back only
+that one task. Neither revives a rejected task or a task held by one: `mill review reopen <id>`
+does, and mill names it wherever it suggests a next step for a rejected task. To change a stopped goal task's spec, run
 `mill task edit g1/<task>` (it updates the task and the stored plan; dependencies can be added
 but not removed or reordered, see `mill task edit` above), then `mill run g1 --retry-blocked`.
 Verified tasks are not run again. A task blocked for a loop (its attempts repeated or alternated,
@@ -2162,7 +2166,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
 | `x` | reject the task, with a reason (`mill review reject`) |
-| `r` | retry the task: blocked, failed or sent back (`mill run`); while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
+| `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`); a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
@@ -2300,7 +2304,7 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `run-goal` | an approved goal with pending work and no live `mill run` for it | `mill run <goal>` | `R` |
 | `approve-task` | a verified task that is not approved yet; only with `publish = "manual"` | `mill review approve <task>` | `a` |
 | `stuck` | a running task that no live process claims: `stuck: no run is working on it` | `mill run <goal>` | `R` |
-| `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks | `r` |
+| `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks; `mill review reopen <id>` (no key) for a rejected task | `r` |
 | `stale-merges` | a goal with open PRs whose merges were last checked more than 5 minutes ago, or never: `merges last checked N minutes ago` | `mill run <goal>` | `R` |
 | `no-watch` | a goal with published tasks and no live keeper watch covering it: `no keeper watch: merges and CI are not checked`, or `keeper pass failed` with the error, and the minutes since the last pass when there was one; it replaces `stale-merges` for that goal, since no watch checks the merges | `mill keep <goal> --watch` | `k` |
 | `merge` | an open review branch in a merge round: `review and merge`, or `waits for #M` (its PR link, CI status and the PRs it waits for) | `merge #N on GitHub` (or Bitbucket, or `the forge`); `merge #M on GitHub first` for a PR that waits for #M | none |

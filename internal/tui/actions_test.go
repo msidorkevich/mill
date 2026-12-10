@@ -202,7 +202,7 @@ func TestActionKeysOnAllowedSelectionStartCLICommands(t *testing.T) {
 	}{
 		{"approve", "g1/v", []string{"a"}, []string{"review", "approve", "g1/v"}},
 		{"reject", "g1/v", []string{"x", "too", " ", "big", "enter"}, []string{"review", "reject", "g1/v", "-m", "too big"}},
-		{"retry blocked", "g1/b", []string{"r"}, []string{"run", "g1", "--retry-blocked"}},
+		{"retry blocked", "g1/b", []string{"r"}, []string{"task", "retry", "g1/b"}},
 		{"retry sent back", "g1/s", []string{"r"}, []string{"run", "g1", "--retry-blocked"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
