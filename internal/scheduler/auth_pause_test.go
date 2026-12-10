@@ -262,7 +262,7 @@ func TestAuthPauseTaskWaitingForAgentSlotGoesBackToPending(t *testing.T) {
 		t.Fatal("the waiting Acquire did not return after the pause")
 	}
 	held.Release()
-	if slots.tryTake() {
+	if slots.tryTake("") {
 		t.Fatal("a new task took an agent slot after the pause")
 	}
 }
