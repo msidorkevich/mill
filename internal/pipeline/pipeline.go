@@ -100,6 +100,8 @@ type Outcome struct {
 	RateLimited bool `json:"rate_limited,omitempty"`
 	// ResetsAt is when the usage limit resets, when RateLimited and known.
 	ResetsAt time.Time `json:"resets_at,omitempty"`
+	// LimitRunner names the runner that hit the usage limit, when RateLimited.
+	LimitRunner string `json:"limit_runner,omitempty"`
 	// AuthExpired is true when an agent run ended because the runner's login expired; the
 	// task is back to pending and the attempt does not count against max_attempts.
 	AuthExpired bool `json:"auth_expired,omitempty"`
@@ -119,6 +121,26 @@ var ErrAgentsPaused = errors.New("agents are paused: a runner's login expired")
 // The pipeline calls PauseAgents as soon as an agent reports an expired login.
 type AgentPauser interface {
 	PauseAgents()
+}
+
+// RunnerPauser is implemented by an AgentSlot that stops only the agents of one runner. The
+// pipeline prefers it to AgentPauser and passes the runner whose login expired.
+type RunnerPauser interface {
+	PauseRunner(name string)
+}
+
+// RunnerSlot is implemented by an AgentSlot that knows which runner the next agent runs on:
+// AcquireFor returns ErrAgentsPaused only when that runner is paused.
+type RunnerSlot interface {
+	AcquireFor(ctx context.Context, runnerName string) error
+}
+
+// acquire takes slot for the next agent, which runs role.
+func (p *Pipeline) acquire(ctx context.Context, slot AgentSlot, role runner.Role) error {
+	if rs, ok := slot.(RunnerSlot); ok {
+		return rs.AcquireFor(ctx, p.runnerName(role))
+	}
+	return slot.Acquire(ctx)
 }
 
 // AuthReason is the reason of a task paused because the named runner's login expired.
@@ -230,7 +252,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	}
 	var se *stoppedError
 	if errors.As(err, &se) {
-		return p.block(ctx, t.ID, store.PhasePrepare, se.stop, Outcome{RateLimited: se.rateLimited, ResetsAt: se.resetsAt}, nil)
+		return p.block(ctx, t.ID, store.PhasePrepare, se.stop, Outcome{RateLimited: se.rateLimited, ResetsAt: se.resetsAt, LimitRunner: se.limitRunner}, nil)
 	}
 	if err != nil {
 		return Outcome{}, fmt.Errorf("prepare worktree: %w", err)
@@ -316,7 +338,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 
 		// An attempt after a failed gate waits for an agent slot.
-		if err := slot.Acquire(ctx); err != nil {
+		if err := p.acquire(ctx, slot, runner.RoleImplementer); err != nil {
 			if ctx.Err() != nil {
 				return p.block(ctx, t.ID, store.PhaseImplement, "interrupted", out, nil)
 			}
@@ -325,7 +347,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				if !gateOnly {
 					out.Attempts--
 				}
-				return p.pauseAuth(ctx, t, &br, n, false, out)
+				return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, false, out)
 			}
 			return out, fmt.Errorf("wait for an agent slot for attempt %d: %w", n, err)
 		}
@@ -373,10 +395,13 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return out, err
 			}
 			if ar.authExpired {
-				return p.pauseAuth(ctx, t, &br, n, true, out)
+				return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, true, out)
 			}
 			if ar.stop != "" {
 				out.RateLimited, out.ResetsAt = ar.rateLimited, ar.res.ResetsAt
+				if ar.rateLimited {
+					out.LimitRunner = p.runnerName(runner.RoleImplementer)
+				}
 				return p.block(ctx, t.ID, store.PhaseImplement, ar.stop, out, nil)
 			}
 
@@ -615,12 +640,12 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 
 		// verify
-		if err := slot.Acquire(ctx); err != nil {
+		if err := p.acquire(ctx, slot, runner.RoleVerifier); err != nil {
 			if ctx.Err() != nil {
 				return p.block(ctx, t.ID, store.PhaseVerify, "interrupted", out, nil)
 			}
 			if errors.Is(err, ErrAgentsPaused) {
-				return p.pauseAuth(ctx, t, &br, n, false, out)
+				return p.pauseAuth(ctx, t, &br, n, runner.RoleVerifier, false, out)
 			}
 			return out, fmt.Errorf("wait for an agent slot for the verifier of attempt %d: %w", n, err)
 		}
@@ -784,11 +809,14 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	}
 	if vr.authExpired {
 		br := v.br
-		out, err = p.pauseAuth(ctx, t, &br, n, true, out)
+		out, err = p.pauseAuth(ctx, t, &br, n, runner.RoleVerifier, true, out)
 		return out, nil, true, "", err
 	}
 	if vr.stop != "" {
 		out.RateLimited, out.ResetsAt = vr.rateLimited, vr.res.ResetsAt
+		if vr.rateLimited {
+			out.LimitRunner = p.runnerName(runner.RoleVerifier)
+		}
 		out, err = p.block(ctx, t.ID, store.PhaseVerify, vr.stop, out, nil)
 		return out, nil, true, "", err
 	}
@@ -1405,12 +1433,17 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	case runErr != nil:
 		status = "error"
 	case res.Status == runner.StatusAuth:
-		// Every later agent would fail the same way: stop the run from starting more at once.
-		if ps, ok := AgentSlotFrom(ctx).(AgentPauser); ok {
+		// Every later agent of this runner would fail the same way: stop the run from starting
+		// more of them at once.
+		name := p.runnerName(role)
+		switch ps := AgentSlotFrom(ctx).(type) {
+		case RunnerPauser:
+			ps.PauseRunner(name)
+		case AgentPauser:
 			ps.PauseAgents()
 		}
 		ar.authExpired = true
-		ar.stop = AuthReason(p.Runner.Name())
+		ar.stop = AuthReason(name)
 	case res.Status == runner.StatusBudgetExceeded:
 		ar.stop = "budget exceeded in attempt " + fmt.Sprint(n) + " (" + string(role) + "): " + res.Error
 	case overReason != "" && res.Status != runner.StatusOK:
@@ -1648,14 +1681,14 @@ func (p *Pipeline) checkTaskBudget(ctx context.Context, t store.Task, step budge
 	return false, "", nil
 }
 
-// pauseAuth ends the run of t after the runner's login expired in attempt n (own) or another
-// task's did (the run starts no more agents). Whatever changed in the worktree is committed so
+// pauseAuth ends the run of t after the login of role's runner expired in attempt n (own) or
+// another task's did (the run starts no more agents on that runner). Whatever changed in the worktree is committed so
 // the next run builds on it, and the task goes back to pending, not blocked: a later run picks
 // it up with its full max_attempts, since each run counts its attempts from the highest one used.
-func (p *Pipeline) pauseAuth(ctx context.Context, t store.Task, br *store.Branch, n int, own bool, out Outcome) (Outcome, error) {
+func (p *Pipeline) pauseAuth(ctx context.Context, t store.Task, br *store.Branch, n int, role runner.Role, own bool, out Outcome) (Outcome, error) {
 	// The pause is recorded even when ctx is done, so the work and the status are never lost.
 	ctx = context.WithoutCancel(ctx)
-	name := p.Runner.Name()
+	name := p.runnerName(role)
 	msg := fmt.Sprintf("mill: %s attempt %d paused: the %s login expired\n\nMill-Task: %s\nMill-Attempt: %d\n", t.ID, n, name, t.ID, n)
 	head, changed, err := commitWorktree(ctx, br.Worktree, msg)
 	if err != nil {
@@ -1821,6 +1854,41 @@ func (p *Pipeline) runnerName(role runner.Role) string {
 		return br.RunnerFor(role).Name()
 	}
 	return p.Runner.Name()
+}
+
+// NextRunner names the runner of the role the next run of the task starts an agent with: the
+// verifier's when the task resumes at the verifier (its gate passed and nothing changed
+// since), else the implementer's. A task whose worktree is gone is prepared again and starts
+// with the implementer.
+func (p *Pipeline) NextRunner(ctx context.Context, taskID string) (string, error) {
+	impl := p.runnerName(runner.RoleImplementer)
+	br, err := p.Store.GetBranch(ctx, taskID)
+	if errors.Is(err, store.ErrNotFound) {
+		return impl, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the branch of %s to find its next runner: %w", taskID, err)
+	}
+	if br.Worktree == "" || br.GateSHA == "" || br.GateSHA != br.HeadSHA {
+		return impl, nil
+	}
+	if _, err := os.Stat(br.Worktree); errors.Is(err, os.ErrNotExist) {
+		return impl, nil
+	}
+	t, err := p.Store.GetTask(ctx, taskID)
+	if err != nil {
+		return "", err
+	}
+	n, err := p.Store.MaxAttemptN(ctx, taskID)
+	if err != nil {
+		return "", err
+	}
+	if _, ok, err := p.resumeGate(ctx, t, br, n); err != nil {
+		return "", fmt.Errorf("find the next runner of %s: %w", taskID, err)
+	} else if ok {
+		return p.runnerName(runner.RoleVerifier), nil
+	}
+	return impl, nil
 }
 
 // runlogRunner names the runner and model of an attempt's role for the run log: the model

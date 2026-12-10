@@ -380,7 +380,8 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 	// A task retried after its gate failed on its starting point is first brought up to date
 	// with the base branch and its gate re-run there: it starts only once the base is green.
 	bc := retryBaseCheck{env: env, s: s, cfg: cfg, paths: paths, p: p, claimer: claimer, out: out, landParent: landParent}
-	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out}
+	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out,
+		NextRunner: p.NextRunner}
 	return sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
 			// A retried task whose dependencies moved is first moved onto them, as
