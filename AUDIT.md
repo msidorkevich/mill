@@ -650,6 +650,16 @@ Suggested: `mill gc` with a retention key: remove run directories of landed and 
 after N days, delete old gate results, report what was freed. Load the schedule with two
 queries. Mark a scope request as addressed when a verdict passes.
 
+Fixed in goal `g92` (C6.7): `mill gc` removes the run logs of landed and dropped tasks, the plan logs
+of settled goals, old combined checks (the newest stays) and gate results that passed before the
+cutoff. It keeps anything a live claim or a running `mill run` holds, and it never follows a symlink.
+The retention is `gc_retention_days` (default 14), or `--older-than` for one run; `--dry-run` lists
+without removing. An operator or merge-check request is no longer sent once a verdict passed on an
+attempt that started after it was recorded; CI findings are still retired by restack, rebase or
+publish, and the store keeps every request. On the scheduler: the poll did one `GetTask` per task
+before this change; it now loads goals, tasks and dependencies in a fixed number of queries. Events
+and backups are unchanged.
+
 ### 5.5 Too many coordination mechanisms [C]
 
 Counted: the run lock (fcntl), task claims (table, liveness by `ps`), gate slots (table),
