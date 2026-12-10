@@ -24,7 +24,7 @@ func FetchRemoteCommit(ctx context.Context, dir, remote, branch, sha string) err
 		return nil
 	}
 	if err := withGitLock(ctx, dir, func() error {
-		_, err := Run(ctx, dir, "fetch", "--quiet", "--no-write-fetch-head", "--refmap=", remote, "refs/heads/"+branch)
+		_, err := runNetwork(ctx, dir, remote, "fetch", "--quiet", "--no-write-fetch-head", "--refmap=", remote, "refs/heads/"+branch)
 		return err
 	}); err != nil {
 		return err

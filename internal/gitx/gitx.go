@@ -527,7 +527,7 @@ func Fetch(ctx context.Context, dir, remote string) error {
 		return fmt.Errorf("fetch: invalid remote %q", remote)
 	}
 	return withGitLock(ctx, dir, func() error {
-		_, err := Run(ctx, dir, "fetch", "--quiet", "--prune", remote)
+		_, err := runNetwork(ctx, dir, remote, "fetch", "--quiet", "--prune", remote)
 		return err
 	})
 }
@@ -642,7 +642,7 @@ func PushReview(ctx context.Context, dir, remote, sha, branch, expected string) 
 	}
 	ref := "refs/heads/" + branch
 	return withGitLock(ctx, dir, func() error {
-		_, err := Run(ctx, dir, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, sha+":"+ref)
+		_, err := runNetwork(ctx, dir, remote, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, sha+":"+ref)
 		return err
 	})
 }
@@ -658,7 +658,7 @@ func DeleteReview(ctx context.Context, dir, remote, branch, expected string) err
 	}
 	ref := "refs/heads/" + branch
 	return withGitLock(ctx, dir, func() error {
-		_, err := Run(ctx, dir, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, ":"+ref)
+		_, err := runNetwork(ctx, dir, remote, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, ":"+ref)
 		return err
 	})
 }
@@ -666,7 +666,7 @@ func DeleteReview(ctx context.Context, dir, remote, branch, expected string) err
 // RemoteBranchSHA returns the sha of refs/heads/<branch> on remote, or ok=false when the
 // remote has no such branch.
 func RemoteBranchSHA(ctx context.Context, dir, remote, branch string) (sha string, ok bool, err error) {
-	out, err := Run(ctx, dir, "ls-remote", "--heads", remote, "refs/heads/"+branch)
+	out, err := runNetwork(ctx, dir, remote, "ls-remote", "--heads", remote, "refs/heads/"+branch)
 	if err != nil {
 		return "", false, err
 	}
