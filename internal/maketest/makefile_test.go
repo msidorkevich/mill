@@ -36,6 +36,7 @@ type run struct {
 	gotestsum bool   // whether gotestsum is on PATH
 	reportDir bool   // whether MILL_TEST_REPORT_DIR is set
 	junitFile string // JUNITFILE make variable, when non-empty
+	defaults  bool   // leave GOTESTFLAGS to the Makefile's default
 	exit      string // exit status of the fake tools
 }
 
@@ -77,7 +78,7 @@ func runMake(t *testing.T, r run) result {
 	if r.junitFile != "" {
 		args = append(args, "JUNITFILE="+r.junitFile)
 	}
-	if r.target == "test" {
+	if r.target == "test" && !r.defaults {
 		args = append(args, "GOTESTFLAGS=-count=1")
 	}
 	log := filepath.Join(dir, "argv.log")
@@ -188,6 +189,24 @@ func TestMakeFailsWithTheTestRunStatus(t *testing.T) {
 				if !strings.Contains(res.output, "Error 7") {
 					t.Errorf("make %s (gotestsum=%v reportDir=%v) lost status 7:\n%s", target, gotestsum, reportDir, res.output)
 				}
+			}
+		}
+	}
+}
+
+func TestMakeTestTimeoutDefaultsTo20mAndIsReplacedByGOTESTFLAGS(t *testing.T) {
+	for _, gotestsum := range []bool{false, true} {
+		for defaults, flag := range map[bool]string{true: "-timeout=20m", false: "-count=1"} {
+			res := runMake(t, run{target: "test", gotestsum: gotestsum, defaults: defaults, exit: "0"})
+			if res.err != nil {
+				t.Fatalf("make test: %v\n%s", res.err, res.output)
+			}
+			want := []string{"go", "test", flag, "./..."}
+			if gotestsum {
+				want = []string{"gotestsum", "--format", "pkgname-and-test-fails", "--", flag, "./..."}
+			}
+			if !slices.Equal(res.argv, want) {
+				t.Errorf("make test (gotestsum=%v defaults=%v) ran %q, want %q", gotestsum, defaults, res.argv, want)
 			}
 		}
 	}

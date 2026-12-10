@@ -392,9 +392,14 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if err != nil {
 				return out, err
 			}
+			siblingFiles, err := p.siblingFiles(ctx, t)
+			if err != nil {
+				return out, err
+			}
 			implPrompt := prompt.Implementer(prompt.ImplementerInput{
 				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
 				PreviousNotes: notes, NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
+				SiblingFiles: siblingFiles,
 			})
 			ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
 			if err != nil {
@@ -555,6 +560,27 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				}
 				continue
 			}
+		}
+
+		// leftover files
+		leftovers, err := leftoverFiles(ctx, t, br.Worktree, startSHA, br.HeadSHA)
+		if err != nil {
+			return out, fmt.Errorf("check attempt %d for leftover files: %w", n, err)
+		}
+		if len(leftovers) > 0 {
+			findings = leftovers
+			var files []string
+			for _, f := range findings {
+				files = append(files, f.File)
+			}
+			p.logf("%s a%d leftover  %d file(s) with conflict markers or left by a tool: %s", t.ID, n, len(files), strings.Join(files, ", "))
+			if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
+				return out, err
+			}
+			if reason, err := p.loopFailed(ctx, t.ID, leftoverSignature(n, files)); err != nil || reason != "" {
+				return p.block(ctx, t.ID, store.PhaseImplement, reason, out, err)
+			}
+			continue
 		}
 
 		// gate
@@ -1962,6 +1988,37 @@ func (p *Pipeline) siblings(ctx context.Context, t store.Task) ([]prompt.Sibling
 			continue
 		}
 		out = append(out, prompt.SiblingTask{ID: s.ID, Title: s.Title, Owns: s.Owns, Summary: specSummary(s.Spec.Spec)})
+	}
+	return out, nil
+}
+
+// siblingFiles lists, for the implementer prompt, the owns of the other tasks of t's goal that
+// are neither landed nor dropped, without the patterns t owns too; nil for a standalone task.
+// Unlike siblingOwners it includes the tasks that depend on t and those t depends on.
+func (p *Pipeline) siblingFiles(ctx context.Context, t store.Task) ([]prompt.SiblingTask, error) {
+	if t.GoalID == "" {
+		return nil, nil
+	}
+	tasks, err := p.Store.GoalTasks(ctx, t.GoalID)
+	if err != nil {
+		return nil, fmt.Errorf("list the tasks of goal %s for the implementer of %s: %w", t.GoalID, t.ID, err)
+	}
+	var out []prompt.SiblingTask
+	for _, s := range tasks {
+		if s.ID == t.ID || s.Status == store.TaskLanded || s.Status == store.TaskDropped {
+			continue
+		}
+		var owns []string
+		for _, o := range s.Owns {
+			literal := !strings.ContainsAny(o, `*?[\`)
+			if slices.Contains(t.Owns, o) || (literal && ownsFile(t, o)) {
+				continue
+			}
+			owns = append(owns, o)
+		}
+		if len(owns) > 0 {
+			out = append(out, prompt.SiblingTask{ID: s.ID, Owns: owns})
+		}
 	}
 	return out, nil
 }

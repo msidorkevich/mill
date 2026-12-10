@@ -145,6 +145,9 @@ type ImplementerInput struct {
 	// PreviousNotes is the last text the previous attempt's agent wrote; empty when there
 	// is none.
 	PreviousNotes string
+	// SiblingFiles are the files (ID and Owns) of the goal's other unfinished tasks; empty
+	// when there are none.
+	SiblingFiles []SiblingTask
 }
 
 // Implementer builds the implementer prompt.
@@ -166,6 +169,13 @@ func Implementer(in ImplementerInput) string {
 			fmt.Fprintf(&b, "- %s\n", o)
 		}
 		b.WriteString("\n")
+	}
+	if len(in.SiblingFiles) > 0 {
+		b.WriteString("## Files other tasks of this goal own\n")
+		for _, s := range in.SiblingFiles {
+			fmt.Fprintf(&b, "- %s: %s\n", s.ID, strings.Join(s.Owns, ", "))
+		}
+		b.WriteString("\nDo not change these files, except one this task owns too. Documentation owned by another task is written by that task.\n\n")
 	}
 	if len(in.Requests) > 0 {
 		writeRequests(&b, in.Requests, "Keep the changes made for these requests and never revert them.")
@@ -294,8 +304,8 @@ type VerifierInput struct {
 	Requests []Finding
 }
 
-// SiblingTask is another task of the same goal, shown to the verifier so it can tell which
-// work belongs elsewhere.
+// SiblingTask is another task of the same goal, shown to the verifier and the implementer so
+// they can tell which work belongs elsewhere.
 type SiblingTask struct {
 	ID      string
 	Title   string

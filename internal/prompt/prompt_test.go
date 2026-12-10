@@ -200,3 +200,19 @@ func TestVerifierPromptListsSiblingTasks(t *testing.T) {
 		}
 	}
 }
+
+func TestImplementerPromptListsFilesOfOtherTasks(t *testing.T) {
+	t.Parallel()
+	without := Implementer(ImplementerInput{Task: task, Attempt: 1, MaxAttempts: 3})
+	with := Implementer(ImplementerInput{Task: task, Attempt: 1, MaxAttempts: 3, SiblingFiles: []SiblingTask{
+		{ID: "g1/docs", Owns: []string{"README.md", "docs/**"}}, {ID: "g1/cli", Owns: []string{"cli.go"}},
+	}})
+	section := "## Files other tasks of this goal own\n- g1/docs: README.md, docs/**\n- g1/cli: cli.go\n\n" +
+		"Do not change these files, except one this task owns too. Documentation owned by another task is written by that task.\n\n"
+	if !strings.Contains(with, section) {
+		t.Fatalf("prompt lacks the section:\n%s", with)
+	}
+	if strings.Replace(with, section, "", 1) != without {
+		t.Error("the section is not the only difference")
+	}
+}
