@@ -853,6 +853,24 @@ retry it.
 
 There is no transition from `verified` to `failed`.
 
+## Scope requests
+
+A scope request is a finding that asks for work after planning: an `operator` request (`mill review
+changes`), a `merge-check` finding and a `ci` finding. mill sends the requests recorded since the
+task's last landing, oldest first, to every later implementer and verifier of the task, followed by
+the verifier findings of the most recent failed verdict. The rules for when a request stops being
+sent:
+
+- **Addressed.** An operator or merge-check request is no longer sent once a verdict that passed is
+  recorded for an attempt that started after the request was recorded: that attempt ran with the
+  request in its prompt. A request recorded later (during that attempt, or after it) is not
+  addressed by the verdict and is sent. When the start of the attempt cannot be found, nothing is
+  marked addressed.
+- **CI findings** are not retired by a passing verdict. A restack, a rebase or a publish of the task
+  retires them, because CI tested a commit the task has since moved on from.
+- **History.** The store keeps every request and every event. "Addressed" and "retired" only decide
+  what is sent.
+
 ## Versioned JSON documents
 
 Every `--json` output and every hook document is one JSON object whose top-level `"schema"` field
