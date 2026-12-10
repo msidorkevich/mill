@@ -295,6 +295,10 @@ Fix: pass the claimer down from the command that owns the process (`Pipeline` al
 name from `newPipeline(env, "keep", ...)`). In `runsClaimer`, compare the first non-flag
 arguments, as `millSubcommand` in `store/gateslots.go` does.
 
+Fixed in two goals. Goal `g82` fixed the first half: the claimer name now comes from the command
+that owns the process. Goal `g89` (C6.5) fixed the matcher: it compares the first non-flag
+arguments, so `mill task show run` no longer counts as `mill run`.
+
 ### 4.8 Crash recovery zeroes the recorded spend of an attempt (medium) [R]
 
 `RecoverInterrupted` (`internal/store/tasks.go:1013`) writes `prior + usage[id]` into every
@@ -314,6 +318,10 @@ Failure: mill is killed while an opencode implementer has spent 300k tokens. The
 
 Fix: leave the usage columns alone for attempts that are not in the map. Record the runner name
 on the attempt row and parse each log with the parser of the runner that wrote it.
+
+Fixed in goal `g89` (C6.5): `RecoverInterrupted` leaves the usage of an attempt that is not in the
+map alone, and recovered usage is written only where it is higher than what was recorded. The attempt
+row records its runner, and each log is parsed with the parser of that runner.
 
 ### 4.9 Substrings of error text stop the whole run (medium) [R]
 
@@ -345,6 +353,13 @@ failed result that mentions a timeout counts as a transient API error.
 Fix: classify from structured fields (exit code, the JSON error event, the HTTP status when the
 runner reports one) and keep text matching for exact phrases with word boundaries. Keep limit
 and auth state per runner name and hold back only the roles that use that runner.
+
+Fixed in goal `g89` (C6.5): a failed run is classified from structured fields first (exit status,
+JSON error type or code, HTTP status), then from exact whole-word phrases, so `4290ms`, `1429` and
+`author` no longer match; the bare word `timeout` is not a claude transient error. Limit and login
+holds are kept per runner name and hold only the tasks whose next role runs on that runner;
+`--wait-on-limit` waits for the limited runner's reset, a task dropped during the wait is left
+alone, and the login message names the runner of the failed role.
 
 ### 4.10 `prepare` holds the pipeline's git mutex while an agent runs (medium) [C]
 

@@ -787,6 +787,50 @@ Two checks catch what the limits miss; they apply to every runner.
   worktree, discards the run as one without a verdict, re-runs the verifier alone, and blocks the
   task in `verify` if the re-run changes the worktree too.
 
+## Runner errors, holds and attempt runners
+
+**Classification.** When an agent run fails, mill decides whether it ended on a usage limit
+(`rate_limited`), an expired login (`auth`), a transient API error (`transient`, claude only: the
+run is retried) or an ordinary error. Only a failed run is classified (a non-zero exit, a signal or
+an error event); a successful run never is. The decision uses the structured fields first and falls
+back to text only when they do not decide:
+
+1. **Structured fields.** The exit status of the process, then the HTTP status and the error type
+   or code of the JSON error event or of the JSON object embedded in the error text. Status 429 or a
+   code such as `rate_limit_error`, `rate_limit_exceeded`, `usage_limit_reached` or
+   `too_many_requests` is a usage limit. Status 401 or a code such as `authentication_error`,
+   `invalid_api_key`, `unauthorized` or `ProviderAuthError` is an expired login. For claude, status
+   408, 500, 502, 503, 504 or 529 and a code such as `overloaded_error`, `api_error` or
+   `timeout_error` is transient.
+2. **Exact whole-word phrases.** A phrase matches only when no letter or digit touches either side
+   (an underscore counts as a boundary), so `429` does not match `4290ms` or `worker.go:1429` and
+   `auth` does not match `author`. Matching is case-insensitive.
+   - Rate limit: `rate limit`, `rate limited`, `rate limits`, `rate_limit`, `rate_limited`,
+     `usage limit`, `usage limits`, `too many requests`, `429 too many requests`, and `429` only
+     right after `http`, `status`, `code` or `error`.
+   - Login: `unauthorized`, `invalid api key`, `authentication failed`, `failed to authenticate`,
+     `authentication_error`, and `401` only right after `http`, `status`, `code` or `error`.
+   - Claude transient: `request timed out`, `overloaded`, `internal server error`. The bare word
+     `timeout` is not one.
+
+A run that neither step decides is an ordinary error: it never counts as a limit or a login pause.
+
+**Per-runner holds.** A usage limit or an expired login belongs to the runner that reported it, not
+to the whole run. The scheduler records the limited or logged-out runner by name and holds only the
+tasks whose next role runs on that runner; tasks whose next role runs on another runner keep going.
+A hold whose runner is unknown holds every task. The run ends (exit 4) once nothing else can start
+and the running tasks have finished. With `--wait-on-limit` the run waits for the reset of the
+limited runner and puts only the tasks that runner blocked back to `pending`; a task that is no
+longer blocked by the limit (for example one dropped meanwhile) is left as it is. The login message
+names the runner of the role that failed, not `runner.kind`.
+
+**The runner of an attempt.** Each attempt row records the name of the runner that ran it (`claude`,
+`codex` or `opencode`); attempts recorded before that column existed count as `claude`. Crash
+recovery of an interrupted attempt parses the attempt's raw log with the parser of that runner, and
+never lowers recorded spend: it writes the recovered usage only where it is higher than what
+`UpdateAttemptUsage` already recorded, and an attempt whose log is missing, empty or unparseable
+keeps its recorded cost and tokens.
+
 ## Task phases
 
 A task that is `running` or `blocked` carries a phase: what it was doing. The phases are

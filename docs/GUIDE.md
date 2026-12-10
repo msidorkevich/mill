@@ -1240,8 +1240,9 @@ entry for model "<id>"`. Token budgets apply to codex. USD budgets cannot be enf
 without a price, because its cost stays 0.
 
 **Rate limits.** When codex's output or stderr names a rate or usage limit (`rate limit`, `usage
-limit`, `too many requests` or `429`), the attempt ends as `rate_limited`. Any other failure is an
-error.
+limit`, `too many requests`, or a 429 status), the attempt ends as `rate_limited`. Any other failure is an
+error. How mill classifies runner errors is in
+[REFERENCE.md](REFERENCE.md#runner-errors-holds-and-attempt-runners).
 
 **No resume.** codex attempts are not resumed. An interrupted codex attempt starts fresh on the next
 run rather than continuing the earlier session.
@@ -1285,11 +1286,12 @@ API key or an auth error), mill pauses the run instead of failing tasks:
   the opencode login expired: run `opencode auth login`, then `mill run g1`
   ```
 
-  The line is printed once. During a run, the runner name and the login command follow
-  `runner.kind`, not the runner of the role that failed. With the config example above
-  (`kind = "claude"`, implementer and verifier on opencode), an expired opencode login still
-  prints ``the claude login expired: run `claude auth login`, then `mill run g1` ``. In a mixed
-  setup, log in to the runner that the failing role uses. A planner that hits the error names the
+  The line is printed once. The runner name and the login command are those of the runner of the
+  role that failed, not `runner.kind`. With the config example above (`kind = "claude"`,
+  implementer and verifier on opencode), an expired opencode login prints the opencode line
+  above, and an expired claude login on the planner or reviewer prints ``the claude login expired:
+  run `claude auth login`, then `mill run g1` ``. Only the tasks whose next role runs on the
+  logged-out runner are held; tasks on other runners keep going until nothing else can start. A planner that hits the error names the
   planner's own runner, ends the line in "then run `mill plan` again", and creates no goal.
 
 To resume, log in (`opencode auth login` for opencode, `claude auth login` for claude), then run
@@ -1389,14 +1391,16 @@ It never starts on a stale starting point.
 `rate_limited` with the usage it reported, no findings are recorded and no further attempt is
 made; the task is blocked with a reason such as `rate limited: the five_hour usage limit was
 reached; resets at 12:50; run again after that` (local time; "the reset time is unknown" when the
-agent did not say). Because the limit is account-wide, `mill run` then starts no new task, lets
-the running ones finish, and ends the goal blocked (exit 4) with the reset time and the hint
+agent did not say). The limit belongs to the runner that reported it: `mill run` then starts no
+new task whose next role runs on that runner, lets the running ones finish, keeps working on tasks
+whose next role runs on another runner, and ends the goal blocked (exit 4) with the reset time and the hint
 `mill run g1 --retry-blocked`, which puts the rate-limited tasks back to pending. A rate-limited
 verifier whose gate passed resumes at the verifier in the same attempt; a rate-limited implementer
 is retried as a new attempt (see "Resuming an interrupted attempt" below). With
 `mill run g1 --wait-on-limit` mill instead prints one line with the time it will resume, waits
-until the reset time plus one minute (15 minutes when the reset time is unknown), puts the
-rate-limited tasks back to pending and continues. The wait is measured on the wall clock and
+for the reset of the limited runner (the reset time plus one minute, or 15 minutes when the reset
+time is unknown), puts the tasks that runner blocked back to pending and continues; other runners
+keep working meanwhile. The wait is measured on the wall clock and
 checks it about every 30 seconds, so a run whose Mac slept through the reset resumes within a
 poll of waking instead of late; Ctrl-C during the wait stops like any other
 interruption. `mill task run` ends a rate-limited task blocked (exit 4) with the same reason, and
