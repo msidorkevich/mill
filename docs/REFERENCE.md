@@ -891,6 +891,28 @@ Merge detection (`mill sync`, `mill keep`) checks every task that has a publishe
 whatever its status: a published task that a fixer is working on, or one that was blocked, is
 marked landed when its pull request merges. The store keeps both fields as the `held_by` and
 `return_status` columns of the `tasks` table.
+Other state that used to be read back from events is stored as columns too. Task JSON is
+unchanged: none of these fields appears in `mill/task@1` or `mill/review@1`.
+
+- `tasks.restack_from` is the status (`verified` or `published`) a task blocked by a restack goes
+  back to when a restack retry succeeds; empty means the block is not a restack block. It is a
+  column of its own and does not reuse `return_status`: a held task is blocked with
+  `return_status` set (the status its release restores), so a blocked task with `return_status`
+  could not tell a hold from a restack block, and the hold and fixer paths write and clear
+  `return_status` by their own rules.
+- `tasks.blocked_phase` is the phase of the task's latest block. It survives a reset to pending
+  (what `--retry-blocked` resumes from) and is cleared when the task reaches `verified`,
+  `published`, `landed` or `dropped`.
+- `tasks.sent_back` is 1 while a task that `mill review changes` sent back is pending. It is set by
+  that command and cleared by every other status change.
+- `branches.published_onto` is the base the branch was last published onto (empty before one was
+  recorded). It is written in the same transaction as the `task-published` event.
+- `branches.pr_url` is the pull request URL. A successful publish or update hook run that prints
+  a URL writes it in the same transaction; a run that prints none keeps the stored URL.
+- `deleted_goals` (`id`, `deleted_at`) holds the ids of deleted draft goals so an id is never
+  reused.
+
+The migrations backfill all of them from existing events.
 The task's `reason` ("rejected: …", "on hold: dependency … was rejected") is for display only.
 
 Within `@1`, fields are never removed, renamed or retyped. Any change to the field set of a document
