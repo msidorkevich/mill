@@ -248,11 +248,13 @@ func TestTaskListJSONIsCompleteWithClaims(t *testing.T) {
 	}
 }
 
-// liveClaimant starts a process whose command line ends in command, so that a claim with
+// liveClaimant starts a process whose first non-flag argument is command, so that a claim with
 // that pid and command counts as alive. It is killed when the test ends.
 func liveClaimant(t *testing.T, command string) int {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", "sleep 300; :", command)
+	// sh -s reads the script from stdin, so command is the first non-flag argument.
+	cmd := exec.Command("sh", "-s", command)
+	cmd.Stdin = strings.NewReader("sleep 300; :\n")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
