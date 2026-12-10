@@ -883,6 +883,10 @@ The task object of `mill/task@1` and `mill/review@1` carries the hold state of a
 `held_by` is the rejected task that holds it (its own id when the task itself was rejected, the
 rejected dependency's id when it is on hold) and `return_status` is the status (`verified` or
 `published`) a held task goes back to when the rejection is undone. Both are omitted when empty.
+A running task also carries `return_status` while the keeper's fixer or CI fixer works on it: the
+status it had when the fixer started. The field is cleared when the fixer ends. If the fixer's
+process is killed, recovery puts the task back to that status with its approval and published
+commit kept. A running task without it recovers to `pending`.
 The task's `reason` ("rejected: …", "on hold: dependency … was rejected") is for display only.
 
 Within `@1`, fields are never removed, renamed or retyped. Any change to the field set of a document

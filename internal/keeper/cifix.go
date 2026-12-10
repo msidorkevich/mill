@@ -196,6 +196,11 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 	if out.Status != store.TaskVerified {
 		return k.claims().Block(ctx, id, fmt.Sprintf("%s; the fixer did not get it verified: %s", what, out.Reason))
 	}
+	// The fixer kept the approval while it ran (for recovery should it be killed); its
+	// commits are new code.
+	if err := k.Store.ClearApproval(ctx, id, "keeper: the CI fixer changed the published task"); err != nil {
+		return fmt.Errorf("%s: %w", id, err)
+	}
 	k.res.Fixed = append(k.res.Fixed, id)
 	k.claims().Logf("%s: fixed at %s", id, claimwork.Short(out.HeadSHA))
 	// The review branch still holds the old head: the task stays published, so that the

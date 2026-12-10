@@ -117,6 +117,14 @@ type statusOpts struct {
 	// new status is pending.
 	clearApprovalOnPending bool
 	approvalReason         string
+	// startRun, when the task becomes running, sets its return_status: the status it had
+	// when fixer is set and it was verified or published (what a fixer run goes back to when
+	// its process is killed, see RecoverInterrupted), otherwise empty.
+	startRun bool
+	fixer    bool
+	// clearReturn, when the task leaves running, clears its return_status: the fixer run
+	// ended. A held task is blocked, never running, so its return_status is not touched.
+	clearReturn bool
 }
 
 // setTaskStatusTx changes task id's status, phase and reason inside tx, after checking that
@@ -145,6 +153,27 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 		`UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ? WHERE id = ?`,
 		to, phase, reason, s.ts(), id); err != nil {
 		return from, goalID, fmt.Errorf("task %s: set status %s: %w", id, to, err)
+	}
+	switch {
+	case opts.startRun && to == TaskRunning && from != TaskRunning:
+		ret := ""
+		if opts.fixer && (from == TaskVerified || from == TaskPublished) {
+			ret = from
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET return_status = ? WHERE id = ?`, ret, id); err != nil {
+			return from, goalID, fmt.Errorf("task %s: record the status its run returns to: %w", id, err)
+		}
+	case opts.clearReturn && from == TaskRunning && to != TaskRunning:
+		// A fixer run that did not get the task verified gives up the approval it kept while
+		// it ran (see StartAttempt); a verified one leaves it to the keeper.
+		if to != TaskVerified {
+			if err := s.clearApprovalTx(ctx, tx, goalID, id, "the fixer ended "+to+": "+reason); err != nil {
+				return from, goalID, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET return_status = '' WHERE id = ?`, id); err != nil {
+			return from, goalID, fmt.Errorf("task %s: clear the status its fixer returns to: %w", id, err)
+		}
 	}
 	if opts.clearApprovalOnPending && to == TaskPending {
 		if err := s.clearApprovalTx(ctx, tx, goalID, id, opts.approvalReason); err != nil {

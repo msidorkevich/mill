@@ -576,8 +576,13 @@ func (s *Store) StartAttemptOrigin(ctx context.Context, taskID string, n int, ro
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(goal_id, '') FROM tasks WHERE id = ?`, taskID).Scan(&g); err != nil {
 			return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
 		}
-		if err := s.clearApprovalTx(ctx, tx, g, taskID, fmt.Sprintf("%s attempt %d started", role, n)); err != nil {
-			return 0, err
+		// A keeper fixer keeps the approval while it runs: a killed fixer's task goes back
+		// with it (see RecoverInterrupted), the keeper settles it when the fixer gets the
+		// task verified, and EndFixerRun clears it otherwise.
+		if origin != OriginKeepFix && origin != OriginKeepCIFix {
+			if err := s.clearApprovalTx(ctx, tx, g, taskID, fmt.Sprintf("%s attempt %d started", role, n)); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -972,7 +977,8 @@ type AbandonedUsage struct {
 }
 
 // RecoverInterrupted repairs the state a killed run left behind: running tasks go back to
-// pending and running attempts become abandoned, in one transaction, recording the usage
+// pending (approval cleared), or, when a killed fixer recorded a return_status, back to that
+// status (verified or published) with their approval kept, and running attempts become abandoned, in one transaction, recording the usage
 // given per attempt id (attempts not in usage keep the usage recorded while they ran), and task claims of dead
 // processes are deleted. It records a task-recovered event
 // per task. A task whose claim is held by a live process (say `mill keep` fixing it) is
@@ -997,15 +1003,16 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE status = ? AND `+s.repoCond("repo_root")+` ORDER BY id`,
+	rows, err := tx.QueryContext(ctx, `SELECT id, return_status FROM tasks WHERE status = ? AND `+s.repoCond("repo_root")+` ORDER BY id`,
 		s.withRepo(TaskRunning)...)
 	if err != nil {
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
 	var ids []string
+	returnTo := map[string]string{}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var id, ret string
+		if err := rows.Scan(&id, &ret); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
@@ -1013,6 +1020,7 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 			continue
 		}
 		ids = append(ids, id)
+		returnTo[id] = ret
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -1022,15 +1030,31 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 
 	now := s.ts()
 	for _, id := range ids {
-		_, g, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{})
-		if err != nil {
-			return 0, 0, fmt.Errorf("recover task %s: %w", id, err)
+		// A killed fixer's task goes back to the status it ran from (return_status), its
+		// approval, branch and published commit kept; any other task becomes pending.
+		to := TaskPending
+		steps := []string{TaskPending}
+		switch returnTo[id] {
+		case TaskVerified:
+			to, steps = TaskVerified, []string{TaskVerified}
+		case TaskPublished:
+			// running goes to published through verified, as a fixer that succeeds does.
+			to, steps = TaskPublished, []string{TaskVerified, TaskPublished}
 		}
-		payload, _ := json.Marshal(map[string]string{"status": TaskPending, "reason": reason})
+		var g string
+		for _, step := range steps {
+			if _, g, err = s.setTaskStatusTx(ctx, tx, id, step, "", reason, statusOpts{clearReturn: returnTo[id] != ""}); err != nil {
+				return 0, 0, fmt.Errorf("recover task %s: %w", id, err)
+			}
+		}
+		payload, _ := json.Marshal(map[string]string{"status": to, "reason": reason})
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO events (at, kind, goal_id, task_id, data) VALUES (?, ?, ?, ?, ?)`,
 			now, "task-recovered", nullable(g), id, string(payload)); err != nil {
 			return 0, 0, fmt.Errorf("record recovery of %s: %w", id, err)
+		}
+		if to != TaskPending {
+			continue
 		}
 		if err := s.clearApprovalTx(ctx, tx, g, id, reason); err != nil {
 			return 0, 0, err
