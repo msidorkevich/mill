@@ -26,6 +26,9 @@
 # token without Commit statuses: Read and write), the hook prints a "github hook: warning: ..."
 # line on stderr, still prints the PR's html_url and exits 0. The draft flag is only ever set on
 # create.
+# On update, when the branch has no open PR and its newest PR was merged into the repository's
+# base branch (repo_base_branch, else base_branch), the hook opens no PR, sets no status, prints
+# one line saying so (without a URL) and exits 0.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
 #    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
@@ -175,6 +178,25 @@ find_pr_url() {
 		die "unexpected response listing pull requests for $1"
 }
 
+# newest_pr BRANCH: prints the newest PR (any state) from BRANCH as a mill/pr-state@1 object.
+newest_pr() {
+	head=$(urlencode "$owner:$1")
+	list=$(api_call GET "/repos/$repo/pulls?head=$head&state=all&per_page=100")
+	# The newest PR (highest number) of the branch decides; an unknown state is an error.
+	printf '%s' "$list" | jq '
+		if type != "array" then error("not a list of pull requests") else . end
+		| max_by(.number) as $pr
+		| {schema: "mill/pr-state@1"}
+		+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
+		  else {number: $pr.number,
+			state: (if $pr.merged_at != null then "merged"
+				elif $pr.state == "closed" then "closed"
+				elif $pr.state == "open" then "open"
+				else error("unknown pull request state \($pr.state)") end),
+			target: ($pr.base.ref // ""), url: ($pr.html_url // "")} end' ||
+		die "unexpected response listing the pull requests of $1"
+}
+
 # api_list PATH FILE: writes every item of the paginated list at PATH (100 per page; PATH has
 # no query string) to FILE as one JSON array.
 api_list() {
@@ -271,21 +293,7 @@ if [ "$event" = pr-state ] || [ "$event" = pr-list ]; then
 	if [ "$event" = pr-state ]; then
 		query_branch=$(field branch)
 		[ -n "$query_branch" ] || die "branch missing from the pr-state query"
-		head=$(urlencode "$owner:$query_branch")
-		list=$(api_call GET "/repos/$repo/pulls?head=$head&state=all&per_page=100")
-		# The newest PR (highest number) of the branch decides; an unknown state is an error.
-		printf '%s' "$list" | jq '
-			if type != "array" then error("not a list of pull requests") else . end
-			| max_by(.number) as $pr
-			| {schema: "mill/pr-state@1"}
-			+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
-			  else {number: $pr.number,
-				state: (if $pr.merged_at != null then "merged"
-					elif $pr.state == "closed" then "closed"
-					elif $pr.state == "open" then "open"
-					else error("unknown pull request state \($pr.state)") end),
-				target: ($pr.base.ref // ""), url: ($pr.html_url // "")} end' ||
-			die "unexpected response listing the pull requests of $query_branch"
+		newest_pr "$query_branch"
 		exit 0
 	fi
 	pattern=$(field branch_pattern)
@@ -511,6 +519,19 @@ if [ "${MILL_GITHUB_DRAFT:-}" = 0 ]; then
 fi
 
 number=$(find_pr "$branch")
+if [ -z "$number" ] && [ "$event" = update ]; then
+	# The PR may have been merged while mill re-published the branch: never open a second one.
+	repo_base=$(field repo_base_branch)
+	[ -n "$repo_base" ] || repo_base=$base
+	newest=$(newest_pr "$branch")
+	merged=$(printf '%s' "$newest" | jq -r --arg base "$repo_base" \
+		'select(.state == "merged" and .target == $base) | .number') ||
+		die "unexpected response listing the pull requests of $branch"
+	if [ -n "$merged" ]; then
+		echo "pull request #$merged of $branch was already merged into $repo_base; no new pull request opened"
+		exit 0
+	fi
+fi
 if [ -n "$number" ] && [ -n "$merge_first" ] && [ "$event" = update ]; then
 	# Keep the PR body as it is (the operator may have edited it) and only tick the Merge
 	# first items that landed; never untick one.

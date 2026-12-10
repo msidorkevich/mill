@@ -27,6 +27,7 @@ mill/hook@1 .previous_base string,omitempty
 mill/hook@1 .reason string,omitempty
 mill/hook@1 .remote string
 mill/hook@1 .remote_url string
+mill/hook@1 .repo_base_branch string,omitempty
 mill/hook@1 .review_branch string
 mill/hook@1 .schema string
 mill/hook@1 .skipped_tests array

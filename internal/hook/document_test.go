@@ -476,3 +476,19 @@ func TestEventDocumentRefusesMismatchedInput(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildDocumentCarriesRepoBaseBranchOnlyWhenItDiffers(t *testing.T) {
+	t.Parallel()
+	e := stack(t)
+	e.publish(t, "g1/a")
+	e.publish(t, "g1/b")
+
+	d, m := e.build(t, "g1/b", hook.EventUpdate, "")
+	if d.BaseBranch != "review/g1/a" || m["repo_base_branch"] != "main" {
+		t.Errorf("stacked task: base_branch %q, repo_base_branch %v, want review/g1/a and main", d.BaseBranch, m["repo_base_branch"])
+	}
+	d, m = e.build(t, "g1/a", hook.EventUpdate, "")
+	if v, ok := m["repo_base_branch"]; d.BaseBranch != "main" || ok {
+		t.Errorf("bottom task: base_branch %q, repo_base_branch %v, want main and none", d.BaseBranch, v)
+	}
+}

@@ -36,6 +36,9 @@ type bbRequest struct {
 
 // bbServer is a fake Bitbucket Cloud REST 2.0 API for one repository.
 type bbServer struct {
+	// hmpLookupStatus, when set, answers the lookup of PRs by state with this code.
+	hmpLookupStatus int
+
 	t         *testing.T
 	workspace string
 	repo      string
@@ -261,6 +264,10 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 		ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, repoPath+"/commit/"), "/statuses")
 		page(s.statuses[ref])
 	case r.Method == http.MethodGet && r.URL.Path == pullsPath && r.URL.Query().Has("state"):
+		if s.hmpLookupStatus != 0 {
+			fail(s.hmpLookupStatus, "lookup failed")
+			return
+		}
 		// Like Bitbucket: only the listed states, optionally of one source branch.
 		branch := ""
 		if req.Q != "" {
@@ -1840,5 +1847,97 @@ func TestBitbucketPRCommentsBranchWithoutPRPrintsEmptyList(t *testing.T) {
 	}
 	if got := strings.Join(strings.Fields(res.Stdout), ""); got != `{"schema":"mill/pr-comments@1","comments":[]}` {
 		t.Fatalf("stdout = %q, want an empty mill/pr-comments@1", res.Stdout)
+	}
+}
+
+// hmpBbStackedInput is an update of a task stacked on the open review of g1/parent: base_branch is
+// the parent's review branch and repo_base_branch the repository's base.
+func hmpBbStackedInput(t *testing.T) string {
+	t.Helper()
+	return bbInput(t, map[string]any{
+		"event": "update", "base_branch": "review/g1/parent", "repo_base_branch": "main",
+		"parent_task_id": "g1/parent", "parent_review_branch": "review/g1/parent",
+		"merge_first": []map[string]any{{"task_id": "g1/parent", "review_branch": "review/g1/parent", "pr_url": "", "pr_number": 7, "landed": false}},
+	})
+}
+
+func TestBitbucketUpdateOpensNoPRWhenNewestWasMergedIntoBase(t *testing.T) {
+	bbRequireTools(t)
+	plain := bbInput(t, map[string]any{"event": "update"})
+	mergeFirst := bbInput(t, map[string]any{"event": "update",
+		"merge_first": []map[string]any{{"task_id": "g1/parent", "review_branch": "review/g1/parent", "pr_url": "", "pr_number": 7, "landed": true}}})
+	for name, in := range map[string]string{"plain": plain, "merge first": mergeFirst, "stacked": hmpBbStackedInput(t)} {
+		s := bbNewServer(t, "acme", "widgets")
+		s.prs = []map[string]any{bbPR(5, "MERGED", "mill/g1/feature", "main"), bbPR(3, "DECLINED", "mill/g1/feature", "main"), bbPR(9, "DECLINED", "mill/g1/other", "main")}
+		res := bbRunHook(t, t.TempDir(), in, bbEnv(s)...)
+		bbExpectSuccess(t, res, "pull request #5 of mill/g1/feature was already merged into main; no new pull request opened")
+		if strings.Contains(res.Stdout, "://") {
+			t.Errorf("%s: stdout = %q, want no URL", name, res.Stdout)
+		}
+		for _, r := range s.recorded() {
+			if r.Method != "GET" {
+				t.Errorf("%s: %s %s, want only reads", name, r.Method, r.Path)
+			}
+		}
+	}
+}
+
+func TestBitbucketUpdateOpensPRWhenNewestWasNotMergedIntoBase(t *testing.T) {
+	bbRequireTools(t)
+	plain := bbInput(t, map[string]any{"event": "update"})
+	for _, c := range []struct {
+		name, in, base string
+		prs            []map[string]any
+	}{
+		{"none", plain, "main", nil},
+		{"closed unmerged", plain, "main", []map[string]any{bbPR(6, "SUPERSEDED", "mill/g1/feature", "main")}},
+		{"closed after a merged one", plain, "main", []map[string]any{bbPR(5, "MERGED", "mill/g1/feature", "main"), bbPR(6, "SUPERSEDED", "mill/g1/feature", "main")}},
+		{"merged into another branch", plain, "main", []map[string]any{bbPR(5, "MERGED", "mill/g1/feature", "review/g1/parent")}},
+		{"merged into the parent's review branch", hmpBbStackedInput(t), "review/g1/parent", []map[string]any{bbPR(5, "MERGED", "mill/g1/feature", "review/g1/parent")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := bbNewServer(t, "acme", "widgets")
+			s.prs = c.prs
+			res := bbRunHook(t, t.TempDir(), c.in, bbEnv(s)...)
+			if res.Code != 0 || !strings.Contains(res.Stdout, "https://") {
+				t.Fatalf("exit %d, stdout %q, want the new PR's URL; stderr: %s", res.Code, res.Stdout, res.Stderr)
+			}
+			if n := s.bbOpen()["mill/g1/feature"]; n == 0 {
+				t.Fatalf("no pull request was opened: %+v", s.recorded())
+			}
+			for _, r := range s.bbOnly("POST") {
+				if strings.HasSuffix(r.Path, "/pullrequests") && bbDig(r.Body, "destination", "branch", "name") != c.base {
+					t.Errorf("new PR targets %v, want %s", bbDig(r.Body, "destination", "branch", "name"), c.base)
+				}
+			}
+		})
+	}
+}
+
+func TestBitbucketPublishOpensPRAfterMergedOne(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.prs = []map[string]any{bbPR(5, "MERGED", "mill/g1/feature", "main")}
+	res := bbRunHook(t, t.TempDir(), bbInput(t, nil), bbEnv(s)...)
+	if res.Code != 0 || s.bbOpen()["mill/g1/feature"] == 0 {
+		t.Fatalf("exit %d, no PR opened on publish; stdout %q, stderr %q", res.Code, res.Stdout, res.Stderr)
+	}
+	for _, r := range s.bbOnly("GET") {
+		if strings.Contains(r.Q, "MERGED") {
+			t.Errorf("publish looked up merged pull requests: %s?%s", r.Path, r.Q)
+		}
+	}
+}
+
+func TestBitbucketUpdateFailsWhenMergedLookupFails(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.hmpLookupStatus = http.StatusInternalServerError
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "update"}), bbEnv(s)...)
+	if res.Code == 0 || res.Stdout != "" || !strings.Contains(res.Stderr, "500") {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want the HTTP error", res.Code, res.Stdout, res.Stderr)
+	}
+	if posts := s.bbOnly("POST"); len(posts) != 0 {
+		t.Errorf("posts = %+v, want none", posts)
 	}
 }
