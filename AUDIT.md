@@ -263,6 +263,11 @@ the verifier run ("the verifier modified files"): reset the worktree and do not 
 verdict. Anything else after the gate is a finding for the implementer, or a config hint to add
 the path to `build_outputs`.
 
+Fixed in goal `g88` (C6.4): after the gate, `build_outputs` and `ignored_paths` are removed and any
+other change fails the gate with a finding and resets the worktree. After the verifier, HEAD and the
+worktree must be unchanged; otherwise mill resets, runs without a verdict, re-runs the verifier
+alone and blocks the task in `verify`.
+
 ### 4.7 Claims taken under the wrong command name look dead (medium) [R]
 
 A claim records the pid, the executable and the mill subcommand. Another process accepts the
@@ -551,6 +556,12 @@ Suggested:
   as a mandatory finding unless the task owns the file.
 - A real barrier for the worst case: push with a credential the workers cannot use (a deploy
   key passed only to mill's own `git push`), or run workers under `sandbox-exec`/`bwrap`.
+
+Fixed in goal `g88` (C6.4): partly. Done: the codex verifier and planner run with
+`--sandbox read-only`, the opencode verifier and planner deny `edit` and `bash`, and the
+after-verifier check (§4.6) catches any change on every runner. Still open for the post-C6
+re-check: the claude deny-list holes, `HOME`, the setting sources, the credential barrier and the
+`.claude/CLAUDE.md` finding.
 
 ### 5.2 The event log is used as state [C]
 
