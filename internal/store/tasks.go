@@ -849,17 +849,22 @@ func (s *Store) TaskSummaries(ctx context.Context, status string) ([]TaskSummary
 
 // Branch is a task's git branch and worktree.
 type Branch struct {
-	TaskID       string    `json:"task_id"`
-	Name         string    `json:"name"`
-	Base         string    `json:"base"`
-	BaseSHA      string    `json:"base_sha"`
-	HeadSHA      string    `json:"head_sha,omitempty"`
-	StartSHA     string    `json:"start_sha,omitempty"`
-	Worktree     string    `json:"worktree"`
-	PublishedRef string    `json:"published_ref,omitempty"`
-	PublishedSHA string    `json:"published_sha,omitempty"`
-	GateSHA      string    `json:"gate_sha,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	TaskID       string `json:"task_id"`
+	Name         string `json:"name"`
+	Base         string `json:"base"`
+	BaseSHA      string `json:"base_sha"`
+	HeadSHA      string `json:"head_sha,omitempty"`
+	StartSHA     string `json:"start_sha,omitempty"`
+	Worktree     string `json:"worktree"`
+	PublishedRef string `json:"published_ref,omitempty"`
+	PublishedSHA string `json:"published_sha,omitempty"`
+	GateSHA      string `json:"gate_sha,omitempty"`
+	// PublishedOnto is the branch the review branch was last published onto ('' before onto
+	// was recorded); PRURL the task's PR URL ('' when no publish or update hook printed one).
+	// Only RecordTaskPublished and RecordHookRun write them; SaveBranch keeps them.
+	PublishedOnto string    `json:"-"`
+	PRURL         string    `json:"-"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // SaveBranch inserts or updates a task's branch row. It never erases a published commit: an
@@ -885,9 +890,9 @@ func (s *Store) GetBranch(ctx context.Context, taskID string) (Branch, error) {
 	var b Branch
 	var updated string
 	err := s.db.QueryRowContext(ctx, `SELECT task_id, name, base, base_sha, start_sha, head_sha, worktree,
-		published_ref, published_sha, gate_sha, updated_at FROM branches WHERE task_id = ?`, taskID).
+		published_ref, published_sha, gate_sha, published_onto, pr_url, updated_at FROM branches WHERE task_id = ?`, taskID).
 		Scan(&b.TaskID, &b.Name, &b.Base, &b.BaseSHA, &b.StartSHA, &b.HeadSHA, &b.Worktree, &b.PublishedRef,
-			&b.PublishedSHA, &b.GateSHA, &updated)
+			&b.PublishedSHA, &b.GateSHA, &b.PublishedOnto, &b.PRURL, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Branch{}, fmt.Errorf("branch for %s: %w", taskID, ErrNotFound)
 	}

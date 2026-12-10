@@ -311,14 +311,7 @@ func mergeFirst(ctx context.Context, s *store.Store, taskID string) ([]MergeFirs
 		if ref == "" {
 			ref = gitx.ReviewPrefix + dep
 		}
-		evs, err := s.TaskEvents(ctx, dep)
-		if err != nil {
-			return nil, fmt.Errorf("read the events of %s, a dependency of %s: %w", dep, taskID, err)
-		}
-		url, err := eventsPRURL(evs)
-		if err != nil {
-			return nil, fmt.Errorf("dependency %s of %s: %w", dep, taskID, err)
-		}
+		url := db.PRURL
 		out = append(out, MergeFirst{TaskID: dep, ReviewBranch: ref, PRURL: url, PRNumber: PRNumber(url), Landed: dt.Status == store.TaskLanded})
 	}
 	return out, nil

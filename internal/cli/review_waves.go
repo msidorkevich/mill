@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -156,14 +157,14 @@ func stackedPRHint(ctx context.Context, s *store.Store, base string, ids []strin
 	goals := map[string]bool{}
 	var goal string
 	for _, id := range ids {
-		evs, err := s.TaskEvents(ctx, id)
-		if err != nil {
-			return "", fmt.Errorf("read the events of %s: %w", id, err)
+		br, err := s.GetBranch(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
 		}
-		onto, err := waves.PublishedOnto(evs)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", id, err)
+			return "", fmt.Errorf("read the branch of %s: %w", id, err)
 		}
+		onto := br.PublishedOnto
 		if onto == "" || onto == base {
 			continue
 		}

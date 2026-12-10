@@ -10,7 +10,7 @@ import (
 func (f *fixture) hookRun(id, event string, exit int, timedOut bool, tail string) {
 	f.t.Helper()
 	g, _ := store.SplitTaskID(id)
-	if _, err := f.s.AppendEvent(f.ctx, "hook-run", g, id, map[string]any{"event": event, "exit_code": exit, "timed_out": timedOut, "output_tail": tail}); err != nil {
+	if err := f.s.RecordHookRun(f.ctx, g, id, store.HookRunData{Event: event, ExitCode: exit, TimedOut: timedOut, OutputTail: tail}); err != nil {
 		f.t.Fatal(err)
 	}
 }

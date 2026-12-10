@@ -4,14 +4,12 @@ package waves
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
-	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -100,16 +98,11 @@ func Compute(ctx context.Context, s *store.Store, base, goalID string) (Doc, err
 		if w.WaitFor, err = unlanded(t.ID); err != nil {
 			return doc, err
 		}
-		evs, err := s.TaskEvents(ctx, t.ID)
-		if err != nil {
-			return doc, fmt.Errorf("read the events of %s: %w", t.ID, err)
+		br, err := s.GetBranch(ctx, t.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return doc, fmt.Errorf("read the branch of %s: %w", t.ID, err)
 		}
-		if w.PRURL, err = HookPRURL(evs); err != nil {
-			return doc, err
-		}
-		if w.TargetBranch, err = PublishedOnto(evs); err != nil {
-			return doc, err
-		}
+		w.PRURL, w.TargetBranch = br.PRURL, br.PublishedOnto
 		open[t.ID] = w
 		order = append(order, t.ID)
 	}
@@ -217,53 +210,4 @@ func MfgPRRef(taskID, url string) string {
 		return url
 	}
 	return taskID
-}
-
-// prHookEvents are the hook events whose output can carry a task's PR URL.
-var prHookEvents = []string{hook.EventPublish, hook.EventUpdate}
-
-var prURLRe = regexp.MustCompile(`https?://[^\s"'<>()]+`)
-
-// HookPRURL is the last URL in the output of the newest successful publish or update hook
-// run that printed one; "" when none did. evs are the task's events in seq order.
-func HookPRURL(evs []store.Event) (string, error) {
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Kind != hook.RunEvent {
-			continue
-		}
-		var d struct {
-			Event      string `json:"event"`
-			ExitCode   int    `json:"exit_code"`
-			TimedOut   bool   `json:"timed_out"`
-			OutputTail string `json:"output_tail"`
-		}
-		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
-			return "", fmt.Errorf("corrupt %s event %d: %w", hook.RunEvent, evs[i].Seq, err)
-		}
-		if !slices.Contains(prHookEvents, d.Event) || d.ExitCode != 0 || d.TimedOut {
-			continue
-		}
-		if urls := prURLRe.FindAllString(d.OutputTail, -1); len(urls) > 0 {
-			return strings.TrimRight(urls[len(urls)-1], ".,;:"), nil
-		}
-	}
-	return "", nil
-}
-
-// PublishedOnto is the branch the task's latest task-published event says its PR targets;
-// "" when it has none or the event predates recording it.
-func PublishedOnto(evs []store.Event) (string, error) {
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Kind != "task-published" {
-			continue
-		}
-		var d struct {
-			Onto string `json:"onto"`
-		}
-		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
-			return "", fmt.Errorf("corrupt task-published event %d: %w", evs[i].Seq, err)
-		}
-		return d.Onto, nil
-	}
-	return "", nil
 }

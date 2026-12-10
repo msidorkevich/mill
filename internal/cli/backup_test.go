@@ -119,13 +119,15 @@ func TestOpeningOldDatabasePrintsBackupLine(t *testing.T) {
 	t.Parallel()
 	root, p := backupTRepo(t)
 	// Rewind the database exactly one version: drop what the latest migration added (the
-	// tasks column sent_back) and set user_version back, so the next open migrates it.
+	// branches columns published_onto and pr_url) and set user_version back, so the next open
+	// migrates it.
 	raw, err := sql.Open("sqlite", p.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		"ALTER TABLE tasks DROP COLUMN sent_back",
+		"ALTER TABLE branches DROP COLUMN published_onto",
+		"ALTER TABLE branches DROP COLUMN pr_url",
 		"PRAGMA user_version = " + strconv.Itoa(store.LatestVersion-1),
 	} {
 		if _, err := raw.Exec(q); err != nil {

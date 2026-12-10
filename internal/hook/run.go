@@ -133,23 +133,25 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		return res, nil
 	}
 
-	data := map[string]any{
-		"event":       event,
-		"command":     command,
-		"exit_code":   res.ExitCode,
-		"duration_ms": res.Duration.Milliseconds(),
-		"output_tail": res.Tail,
-		"timed_out":   res.TimedOut,
+	data := store.HookRunData{
+		Event:      event,
+		Command:    command,
+		ExitCode:   res.ExitCode,
+		DurationMS: res.Duration.Milliseconds(),
+		OutputTail: res.Tail,
+		TimedOut:   res.TimedOut,
 	}
 	if res.statusErr != nil {
-		data["error"] = res.statusErr.Error()
+		data.Error = res.statusErr.Error()
 	}
 	recordCtx := ctx
 	if res.TimedOut {
 		// The deadline that timed the hook out may be ctx's own; the run is still recorded.
 		recordCtx = context.WithoutCancel(ctx)
 	}
-	if _, err := r.Store.AppendEvent(recordCtx, RunEvent, goalID, taskID, data); err != nil {
+	// A successful publish or update run that printed a URL records it as the task's PR URL
+	// in the same transaction.
+	if err := r.Store.RecordHookRun(recordCtx, goalID, taskID, data); err != nil {
 		return res, fmt.Errorf("record %s event for %s of %s: %w", RunEvent, name, cmp.Or(taskID, "goal "+goalID), err)
 	}
 

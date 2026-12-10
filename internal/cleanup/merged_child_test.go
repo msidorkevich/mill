@@ -77,7 +77,7 @@ func newStackedReviews(t *testing.T) stackedReviews {
 		if err := s.SaveBranch(ctx, store.Branch{TaskID: id, Name: "mill/" + id, Base: "main", PublishedRef: "review/" + id, PublishedSHA: sha}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.AppendEvent(ctx, "task-published", g, id, map[string]string{"sha": sha}); err != nil {
+		if err := s.RecordTaskPublished(ctx, g, id, store.TaskPublishedData{SHA: sha}); err != nil {
 			t.Fatal(err)
 		}
 	}

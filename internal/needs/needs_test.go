@@ -115,14 +115,14 @@ func (f *fixture) publish(id, onto, prURL string) {
 		f.t.Fatal(err)
 	}
 	g, _ := store.SplitTaskID(id)
-	if _, err := f.s.AppendEvent(f.ctx, "task-published", g, id, map[string]string{"ref": "review/" + id, "onto": onto}); err != nil {
+	if err := f.s.RecordTaskPublished(f.ctx, g, id, store.TaskPublishedData{Ref: "review/" + id, Onto: onto}); err != nil {
 		f.t.Fatal(err)
 	}
 	tail := "pushed\n"
 	if prURL != "" {
 		tail = "opened pull request " + prURL + ".\n"
 	}
-	if _, err := f.s.AppendEvent(f.ctx, "hook-run", g, id, map[string]any{"event": "publish", "exit_code": 0, "output_tail": tail}); err != nil {
+	if err := f.s.RecordHookRun(f.ctx, g, id, store.HookRunData{Event: "publish", OutputTail: tail}); err != nil {
 		f.t.Fatal(err)
 	}
 }

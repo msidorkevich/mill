@@ -54,7 +54,6 @@ func TestEventKindFields(t *testing.T) {
 // non-literal call site must be added here (and its kind declared in eventkinds.go).
 var kindsNonLiteral = map[string]string{
 	"cistatus.Event":                   "ci-status",
-	"hook.RunEvent":                    "hook-run",
 	"keeper.CIFixStartedEvent":         "ci-fix-started",
 	"keeper.CIFixNothingEvent":         "ci-fix-nothing",
 	"keeper.CIRepublishedEvent":        "ci-republished",

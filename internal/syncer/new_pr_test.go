@@ -7,13 +7,14 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // snpRecordPublishRun records a successful on_publish hook run of g1/b that printed url.
 func snpRecordPublishRun(t *testing.T, o Options, url string) {
 	t.Helper()
-	data := map[string]any{"event": hook.EventPublish, "command": "echo", "exit_code": 0, "output_tail": url + "\n", "timed_out": false}
-	if _, err := o.Store.AppendEvent(context.Background(), hook.RunEvent, "g1", "g1/b", data); err != nil {
+	data := store.HookRunData{Event: hook.EventPublish, Command: "echo", OutputTail: url + "\n"}
+	if err := o.Store.RecordHookRun(context.Background(), "g1", "g1/b", data); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -73,28 +74,5 @@ func TestSyncRepublishSamePullRequestKeepsPlainLine(t *testing.T) {
 				t.Errorf("output is not the plain republished line:\n%s", out)
 			}
 		})
-	}
-}
-
-func TestSyncRepublishReportsUnreadablePullRequestEvent(t *testing.T) {
-	t.Parallel()
-	o, _ := publishedStack(t)
-	// A hook-run event whose data is not an object cannot be decoded.
-	if _, err := o.Store.AppendEvent(context.Background(), hook.RunEvent, "g1", "g1/b", "garbage"); err != nil {
-		t.Fatal(err)
-	}
-	o.Cfg.OnUpdate = "echo https://example.test/pr/2"
-	var out bytes.Buffer
-	o.Out = &out
-	res, err := Sync(context.Background(), o)
-	if len(res.Republished) != 0 {
-		t.Errorf("republished = %+v despite the unreadable event", res.Republished)
-	}
-	msg := out.String()
-	if err != nil {
-		msg += err.Error()
-	}
-	if !strings.Contains(msg, "find the pull request of g1/b") {
-		t.Errorf("the unreadable event is not reported; err = %v, output:\n%s", err, out.String())
 	}
 }

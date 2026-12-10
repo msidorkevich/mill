@@ -394,17 +394,17 @@ func setPR(ctx context.Context, s *store.Store, it *Item) error {
 	return nil
 }
 
-// taskPRURL is the PR URL the hooks of task id printed; "" when none did.
+// taskPRURL is the PR URL the hooks of task id printed (its branch's pr_url); "" when none
+// did or the task has no branch.
 func taskPRURL(ctx context.Context, s *store.Store, id string) (string, error) {
-	evs, err := s.TaskEvents(ctx, id)
-	if err != nil {
-		return "", fmt.Errorf("read the events of %s: %w", id, err)
+	br, err := s.GetBranch(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
 	}
-	url, err := waves.HookPRURL(evs)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w; check the mill database", id, err)
+		return "", fmt.Errorf("read the branch of %s for its PR: %w", id, err)
 	}
-	return url, nil
+	return br.PRURL, nil
 }
 
 // runnable reports whether a goal in status st is approved for running: not a draft, not done
