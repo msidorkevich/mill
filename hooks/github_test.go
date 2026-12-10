@@ -68,6 +68,8 @@ type ghServer struct {
 	ghcReview    map[int][]map[string]any
 	ghcIssue     map[int][]map[string]any
 	ghcReactions map[string][]map[string]any
+	// hmpLookupStatus, when set, answers the state=all lookup with this code.
+	hmpLookupStatus int
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -150,6 +152,10 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(http.StatusOK, map[string]any{"total_count": len(list), "check_runs": list})
 	case r.Method == http.MethodGet && r.URL.Path == pullsPath && r.URL.Query().Get("state") == "all":
+		if s.hmpLookupStatus != 0 {
+			reply(s.hmpLookupStatus, map[string]string{"message": "lookup failed"})
+			return
+		}
 		branch, ok := strings.CutPrefix(req.Head, s.owner+":")
 		list := []map[string]any{}
 		for _, pr := range s.prs {
@@ -1777,5 +1783,97 @@ func TestGitHubPRCommentsReadsEveryPage(t *testing.T) {
 	}
 	if c, ok := byID["issue-7101"]; !ok || !c.Confirmed {
 		t.Errorf("issue-7101 from the second page has a +1 by the authenticated user on the second reactions page: want confirmed, got %+v", c)
+	}
+}
+
+// hmpGhStackedInput is an update of a task stacked on the open review of g1/parent: base_branch is
+// the parent's review branch and repo_base_branch the repository's base.
+func hmpGhStackedInput(t *testing.T) string {
+	t.Helper()
+	return ghInput(t, map[string]any{
+		"event": "update", "base_branch": "review/g1/parent", "repo_base_branch": "main",
+		"parent_task_id": "g1/parent", "parent_review_branch": "review/g1/parent",
+		"merge_first": []map[string]any{{"task_id": "g1/parent", "review_branch": "review/g1/parent", "pr_url": "", "pr_number": 7, "landed": false}},
+	})
+}
+
+func TestGitHubUpdateOpensNoPRWhenNewestWasMergedIntoBase(t *testing.T) {
+	ghRequireTools(t)
+	plain := ghInput(t, map[string]any{"event": "update"})
+	mergeFirst := ghInput(t, map[string]any{"event": "update",
+		"merge_first": []map[string]any{{"task_id": "g1/parent", "review_branch": "review/g1/parent", "pr_url": "", "pr_number": 7, "landed": true}}})
+	for name, in := range map[string]string{"plain": plain, "merge first": mergeFirst, "stacked": hmpGhStackedInput(t)} {
+		s := ghNewServer(t, "acme", "widgets")
+		s.prs = []map[string]any{ghPR(5, "closed", "mill/g1/feature", "main", true), ghPR(3, "closed", "mill/g1/feature", "main", false), ghPR(9, "closed", "mill/g1/other", "main", false)}
+		res := ghRunHook(t, t.TempDir(), in, ghEnv(s)...)
+		ghExpectSuccess(t, res, "pull request #5 of mill/g1/feature was already merged into main; no new pull request opened")
+		if strings.Contains(res.Stdout, "://") {
+			t.Errorf("%s: stdout = %q, want no URL", name, res.Stdout)
+		}
+		for _, r := range s.recorded() {
+			if r.Method != "GET" {
+				t.Errorf("%s: %s %s, want only reads", name, r.Method, r.Path)
+			}
+		}
+	}
+}
+
+func TestGitHubUpdateOpensPRWhenNewestWasNotMergedIntoBase(t *testing.T) {
+	ghRequireTools(t)
+	plain := ghInput(t, map[string]any{"event": "update"})
+	for _, c := range []struct {
+		name, in, base string
+		prs            []map[string]any
+	}{
+		{"none", plain, "main", nil},
+		{"closed unmerged", plain, "main", []map[string]any{ghPR(6, "closed", "mill/g1/feature", "main", false)}},
+		{"closed after a merged one", plain, "main", []map[string]any{ghPR(5, "closed", "mill/g1/feature", "main", true), ghPR(6, "closed", "mill/g1/feature", "main", false)}},
+		{"merged into another branch", plain, "main", []map[string]any{ghPR(5, "closed", "mill/g1/feature", "review/g1/parent", true)}},
+		{"merged into the parent's review branch", hmpGhStackedInput(t), "review/g1/parent", []map[string]any{ghPR(5, "closed", "mill/g1/feature", "review/g1/parent", true)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.prs = c.prs
+			res := ghRunHook(t, t.TempDir(), c.in, ghEnv(s)...)
+			if res.Code != 0 || !strings.Contains(res.Stdout, "https://") {
+				t.Fatalf("exit %d, stdout %q, want the new PR's URL; stderr: %s", res.Code, res.Stdout, res.Stderr)
+			}
+			if n := s.ghOpen()["mill/g1/feature"]; n == 0 {
+				t.Fatalf("no pull request was opened: %+v", s.recorded())
+			}
+			for _, r := range s.ghOnly("POST") {
+				if strings.HasSuffix(r.Path, "/pulls") && r.Body["base"] != c.base {
+					t.Errorf("new PR targets %v, want %s", r.Body["base"], c.base)
+				}
+			}
+		})
+	}
+}
+
+func TestGitHubPublishOpensPRAfterMergedOne(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.prs = []map[string]any{ghPR(5, "closed", "mill/g1/feature", "main", true)}
+	res := ghRunHook(t, t.TempDir(), ghInput(t, nil), ghEnv(s)...)
+	if res.Code != 0 || s.ghOpen()["mill/g1/feature"] == 0 {
+		t.Fatalf("exit %d, no PR opened on publish; stdout %q, stderr %q", res.Code, res.Stdout, res.Stderr)
+	}
+	for _, r := range s.ghOnly("GET") {
+		if strings.Contains(r.Query, "state=all") {
+			t.Errorf("publish looked up merged pull requests: %s?%s", r.Path, r.Query)
+		}
+	}
+}
+
+func TestGitHubUpdateFailsWhenMergedLookupFails(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.hmpLookupStatus = http.StatusInternalServerError
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "update"}), ghEnv(s)...)
+	if res.Code == 0 || res.Stdout != "" || !strings.Contains(res.Stderr, "500") {
+		t.Fatalf("exit %d, stdout %q, stderr %q, want the HTTP error", res.Code, res.Stdout, res.Stderr)
+	}
+	if posts := s.ghOnly("POST"); len(posts) != 0 {
+		t.Errorf("posts = %+v, want none", posts)
 	}
 }

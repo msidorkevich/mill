@@ -31,6 +31,9 @@
 # "bitbucket hook: warning: ..." line on stderr, still prints the PR's links.html.href and exits 0;
 # when listing the existing tasks is refused, it skips resolving and creating tasks. Failing to
 # reach the API stays fatal. The draft flag is only ever set on create.
+# On update, when the branch has no open PR and its newest PR was merged into the repository's
+# base branch (repo_base_branch, else base_branch), the hook opens no PR, sets no status, prints
+# one line saying so (without a URL) and exits 0.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html link,
 #    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
@@ -280,6 +283,25 @@ all_values() {
 	jq -s 'add // []' "$pages" || die "cannot combine the pages of $1"
 }
 
+# newest_pr BRANCH: prints the newest PR (any state) from BRANCH as a mill/pr-state@1 object.
+newest_pr() {
+	query=$(jq -rn --arg b "$1" '"source.branch.name=" + ($b | tojson)')
+	q=$(urlencode "$query")
+	prs=$(all_values "/repositories/$repo/pullrequests?q=$q&state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50")
+	# The newest PR (highest id) of the branch decides; an unknown state is an error.
+	printf '%s' "$prs" | jq '
+		max_by(.id) as $pr
+		| {schema: "mill/pr-state@1"}
+		+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
+		  else {number: $pr.id,
+			state: (if $pr.state == "MERGED" then "merged"
+				elif $pr.state == "DECLINED" or $pr.state == "SUPERSEDED" then "closed"
+				elif $pr.state == "OPEN" then "open"
+				else error("unknown pull request state \($pr.state)") end),
+			target: ($pr.destination.branch.name // ""), url: ($pr.links.html.href // "")} end' ||
+		die "unexpected response listing the pull requests of $1"
+}
+
 need_token() {
 	[ -n "${BITBUCKET_TOKEN:-}" ] ||
 		die "set BITBUCKET_TOKEN (and BITBUCKET_USER for basic auth) and list them in hook_env"
@@ -361,21 +383,7 @@ if [ "$event" = pr-state ] || [ "$event" = pr-list ]; then
 	if [ "$event" = pr-state ]; then
 		query_branch=$(field branch)
 		[ -n "$query_branch" ] || die "branch missing from the pr-state query"
-		query=$(jq -rn --arg b "$query_branch" '"source.branch.name=" + ($b | tojson)')
-		q=$(urlencode "$query")
-		prs=$(all_values "/repositories/$repo/pullrequests?q=$q&state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED&pagelen=50")
-		# The newest PR (highest id) of the branch decides; an unknown state is an error.
-		printf '%s' "$prs" | jq '
-			max_by(.id) as $pr
-			| {schema: "mill/pr-state@1"}
-			+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
-			  else {number: $pr.id,
-				state: (if $pr.state == "MERGED" then "merged"
-					elif $pr.state == "DECLINED" or $pr.state == "SUPERSEDED" then "closed"
-					elif $pr.state == "OPEN" then "open"
-					else error("unknown pull request state \($pr.state)") end),
-				target: ($pr.destination.branch.name // ""), url: ($pr.links.html.href // "")} end' ||
-			die "unexpected response listing the pull requests of $query_branch"
+		newest_pr "$query_branch"
 		exit 0
 	fi
 	pattern=$(field branch_pattern)
@@ -553,6 +561,19 @@ if [ "${MILL_BITBUCKET_DRAFT:-}" = 0 ]; then
 fi
 
 id=$(find_pr "$branch")
+if [ -z "$id" ] && [ "$event" = update ]; then
+	# The PR may have been merged while mill re-published the branch: never open a second one.
+	repo_base=$(field repo_base_branch)
+	[ -n "$repo_base" ] || repo_base=$base
+	newest=$(newest_pr "$branch")
+	merged=$(printf '%s' "$newest" | jq -r --arg base "$repo_base" \
+		'select(.state == "merged" and .target == $base) | .number') ||
+		die "unexpected response listing the pull requests of $branch"
+	if [ -n "$merged" ]; then
+		echo "pull request #$merged of $branch was already merged into $repo_base; no new pull request opened"
+		exit 0
+	fi
+fi
 if [ -n "$id" ]; then
 	payload=$(jq -n --arg base "$base" --arg title "$title" --arg body "$body" \
 		'{title: $title, description: $body, destination: {branch: {name: $base}}}')

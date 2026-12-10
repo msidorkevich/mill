@@ -299,3 +299,43 @@ func TestCleanupReportsUnknownTmpDirWhenWorktreePathDoesNotEndInTaskID(t *testin
 		t.Errorf("tmp dir removed on a guess: %v", err)
 	}
 }
+
+func TestCleanupDeletesReviewBranchRecreatedAfterCleanupOnlyAtPublishedCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	o, br, _ := landedTask(t)
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	git(t, o.Root, "init", "-q", "--bare", bare)
+	git(t, o.Root, "remote", "add", "origin", bare)
+	published := git(t, o.Root, "rev-parse", "main")
+	foreign := git(t, o.Root, "commit-tree", "-m", "someone else's", "-p", "main", "main^{tree}")
+	if err := o.Store.SetBranchPublished(ctx, br.TaskID, "review/x", published); err != nil {
+		t.Fatal(err)
+	}
+	clean := func(deleteRemote bool) Result {
+		t.Helper()
+		o.DeleteRemote = deleteRemote
+		r, err := Task(ctx, o, br.TaskID)
+		if err != nil || len(r.Failures) != 0 {
+			t.Fatalf("cleanup: %+v, %v", r, err)
+		}
+		return r
+	}
+	clean(true) // the branch is not on the remote yet
+	for _, c := range []struct {
+		name, sha    string
+		deleteRemote bool
+		gone         bool
+	}{
+		{"remote branches kept", published, false, false},
+		{"at a commit mill did not push", foreign, true, false},
+		{"at the published commit", published, true, true},
+	} {
+		git(t, o.Root, "push", "-q", "-f", "origin", c.sha+":refs/heads/review/x")
+		r := clean(c.deleteRemote)
+		gone := git(t, bare, "branch", "--list", "review/x") == ""
+		if gone != c.gone || (r.RemoteBranch != "") != c.gone {
+			t.Errorf("%s: branch gone = %v, result %+v, want gone %v", c.name, gone, r, c.gone)
+		}
+	}
+}

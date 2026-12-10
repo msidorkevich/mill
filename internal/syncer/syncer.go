@@ -533,7 +533,8 @@ func Restore(ctx context.Context, o Options, id, onto string) (Result, error) {
 	return res, s.settle(ctx, t, br, onto)
 }
 
-// cleanLanded removes what the tasks landed in this sync leave behind, as clean_on_land says.
+// cleanLanded removes what the tasks landed in this sync, and earlier ones that still have a
+// branch (landedDependents), leave behind, as clean_on_land says.
 // A dirty worktree is kept; failures are reported in the result and never stop the sync.
 func (s *syncer) cleanLanded(ctx context.Context) {
 	mode := s.Cfg.CleanOnLand
@@ -663,10 +664,29 @@ func (s *syncer) landedMethod(ctx context.Context, id string) (string, error) {
 	return method, nil
 }
 
-// landedDependents finds, for the landed tasks in landedNow and for earlier landed tasks whose
-// branch still exists, the tasks that keep the branch alive: a dependent that is busy or
+// remoteReviews returns the commits of the remote's review branches by branch name, as of the
+// sync's fetch and mill's own pushes since.
+func (s *syncer) remoteReviews(ctx context.Context) (map[string]string, error) {
+	prefix := "refs/remotes/" + s.Cfg.Remote + "/"
+	out, err := gitx.Run(ctx, s.Paths.Root, "for-each-ref", "--format=%(objectname) %(refname)", prefix+gitx.ReviewPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("list the review branches of %s: %w", s.Cfg.Remote, err)
+	}
+	reviews := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if sha, ref, ok := strings.Cut(line, " "); ok {
+			reviews[strings.TrimPrefix(ref, prefix)] = sha
+		}
+	}
+	return reviews, nil
+}
+
+// landedDependents finds, for the landed tasks in landedNow and for earlier landed tasks that
+// left a branch behind, the tasks that keep the branch alive: a dependent that is busy or
 // still has the branch as its recorded base. It returns those tasks by landed task, and the
-// earlier landed tasks (not in landedNow) that still have a branch to clean up.
+// earlier landed tasks (not in landedNow) that still have a branch to clean up: the local one,
+// or with clean_on_land "all" a review branch still on the remote at the published commit,
+// such as one re-created by a push that raced the merge and the cleanup.
 func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[string][]string, []string, error) {
 	now := map[string]bool{}
 	for _, id := range landedNow {
@@ -679,6 +699,24 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 	goals, err := s.Store.ListGoals(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	var reviews map[string]string
+	if s.Cfg.CleanOnLand == "all" {
+		if reviews, err = s.remoteReviews(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	// left tells whether the earlier landed task of branch b left a branch to clean up. A
+	// trailer landing keeps its review branch, so that alone is nothing to clean up.
+	left := func(b store.Branch) (bool, error) {
+		if gitx.BranchExists(ctx, s.Paths.Root, b.Name) {
+			return true, nil
+		}
+		if b.PublishedSHA == "" || reviews[b.PublishedRef] != b.PublishedSHA {
+			return false, nil
+		}
+		method, err := s.landedMethod(ctx, b.TaskID)
+		return method != MethodTrailer, err
 	}
 	holders := map[string][]string{}
 	var extra []string
@@ -701,7 +739,11 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 				if err != nil {
 					return nil, nil, fmt.Errorf("landed task %s: load its branch: %w", t.ID, err)
 				}
-				if gitx.BranchExists(ctx, s.Paths.Root, lb.Name) {
+				ok, err := left(lb)
+				if err != nil {
+					return nil, nil, fmt.Errorf("landed task %s: read how it landed: %w", t.ID, err)
+				}
+				if ok {
 					seen[t.ID] = true
 					extra = append(extra, t.ID)
 				}
@@ -727,17 +769,21 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 				if err != nil {
 					return nil, nil, fmt.Errorf("landed task %s has no branch: %w", d, err)
 				}
+				dLeft, err := left(db)
+				if err != nil {
+					return nil, nil, fmt.Errorf("landed task %s: read how it landed: %w", d, err)
+				}
 				tb, err := s.Store.GetBranch(ctx, t.ID)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
 					return nil, nil, fmt.Errorf("task %s: load its branch: %w", t.ID, err)
 				}
 				if t.Status == store.TaskRunning || busy[t.ID] || (err == nil && tb.Base == db.Name) {
-					if !now[d] && !gitx.BranchExists(ctx, s.Paths.Root, db.Name) {
+					if !now[d] && !dLeft {
 						continue
 					}
 					holders[d] = append(holders[d], t.ID)
 				}
-				if !now[d] && !seen[d] && gitx.BranchExists(ctx, s.Paths.Root, db.Name) {
+				if !now[d] && !seen[d] && dLeft {
 					seen[d] = true
 					extra = append(extra, d)
 				}

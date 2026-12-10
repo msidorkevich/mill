@@ -15,6 +15,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
 type fixture struct {
@@ -432,5 +433,41 @@ func TestStartFailureWithoutDeadlineIsNotTimedOut(t *testing.T) {
 	_, d := onlyEvent(t, f.st)
 	if d.TimedOut || d.ExitCode != -1 {
 		t.Errorf("event data = %+v", d)
+	}
+}
+
+func TestRunUpdateThatOpensNoPRForMergedOneSucceedsAndKeepsPRURL(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	if err := f.st.CreateTask(ctx, taskspec.Spec{ID: "x", Title: "x", Kind: "implement", Spec: "s", Acceptance: []string{"ok"}, Size: "S"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.SaveBranch(ctx, store.Branch{TaskID: "x", Name: "mill/x", Base: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := hookConfig()
+	cfg.OnPublish = "echo https://github.example/o/r/pull/5"
+	cfg.OnUpdate = "echo 'pull request #5 of review/x was already merged into main; no new pull request opened'"
+	r := f.runner(cfg, time.Millisecond)
+	for _, event := range []string{"publish", "update"} {
+		res, err := r.Run(ctx, event, "", "x", struct{}{})
+		if err != nil || res.Failed() {
+			t.Fatalf("%s: result %+v, error %v, want success", event, res, err)
+		}
+	}
+	if f.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want nothing", f.stderr)
+	}
+	br, err := f.st.GetBranch(ctx, "x")
+	if err != nil || br.PRURL != "https://github.example/o/r/pull/5" {
+		t.Errorf("recorded PR URL = %q (%v), want it kept", br.PRURL, err)
+	}
+	evs, err := f.st.TaskEvents(ctx, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason, failed, err := PublishFailure(evs); failed || err != nil {
+		t.Errorf("PublishFailure = %q, %v, %v, want no failure", reason, failed, err)
 	}
 }

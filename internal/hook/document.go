@@ -62,6 +62,8 @@ type Document struct {
 	// targets: the parent's review branch for a stacked task, otherwise the base branch.
 	ReviewBranch string `json:"review_branch"`
 	BaseBranch   string `json:"base_branch"`
+	// RepoBaseBranch is the configured base branch, set only when BaseBranch is another one.
+	RepoBaseBranch string `json:"repo_base_branch,omitempty"`
 	// PreviousBase is the base branch before an update changed it; empty when it did not.
 	PreviousBase string `json:"previous_base,omitempty"`
 	HeadSHA      string `json:"head_sha"` // the published commit
@@ -192,6 +194,10 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 		}
 		d.StackPosition++
 		cur = p
+	}
+
+	if d.BaseBranch != cfg.BaseBranch {
+		d.RepoBaseBranch = cfg.BaseBranch
 	}
 
 	if d.MergeFirst, err = mergeFirst(ctx, s, taskID); err != nil {
