@@ -40,9 +40,12 @@ func newGates(t *testing.T) *gates {
 	return &gates{dir: dir, groups: testenv.NewGroups(t)}
 }
 
-// hold is a task check that waits until name (or every barrier) is released.
+// hold is a task check that waits until name (or every barrier) is released. When the wait
+// gives up (after testenv.WaitLimitSeconds or once dir is gone) or is killed, the check exits
+// 1 at once, so whatever the check runs after it (joined with "; ") never passes a gate the
+// test did not release.
 func (g *gates) hold(name string) string {
-	return g.groups.Script(testenv.WaitForFileScript(g.dir, name, "all"))
+	return "{ " + g.groups.Script(testenv.WaitForFileScript(g.dir, name, "all")) + "; } || exit 1"
 }
 
 func (g *gates) release(t *testing.T, names ...string) {
