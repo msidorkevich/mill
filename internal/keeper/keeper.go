@@ -1067,6 +1067,11 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 	if !wasPublished {
 		return true, nil
 	}
+	// The fixer kept the approval while it ran (for recovery should it be killed); a
+	// published task's new code is reviewed on its updated pull request.
+	if err := k.Store.ClearApproval(ctx, t.ID, "keeper: the fixer changed the published task"); err != nil {
+		return true, fmt.Errorf("%s: %w", t.ID, err)
+	}
 	return true, k.republish(ctx, t.ID)
 }
 

@@ -255,7 +255,7 @@ func (p *Pipeline) stack(ctx context.Context, t store.Task, n int, s store.Task,
 		status = "stacked on " + s.ID + ": rebasing onto it"
 	}
 	// Pending first: dependencies can only be added to a task that is not running.
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskPending, "", status); err != nil {
+	if err := p.endStatus(ctx, t.ID, store.TaskPending, "", status); err != nil {
 		return out, err
 	}
 	if err := p.Store.AddTaskDeps(ctx, t.ID, []string{s.ID}); err != nil {

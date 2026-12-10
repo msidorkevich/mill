@@ -161,7 +161,7 @@ func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head stri
 	}); err != nil {
 		return false, "", fmt.Errorf("record the failed merge check of %s; check the mill database and run the task again: %w", t.ID, err)
 	}
-	if err := p.Store.RequestChanges(ctx, t.ID, n, findings, reason); err != nil {
+	if err := p.requestChanges(ctx, t.ID, n, findings, reason); err != nil {
 		return false, "", fmt.Errorf("send %s back to pending after its merge check failed; run `mill review changes %s` by hand: %w", t.ID, t.ID, err)
 	}
 	return true, reason, nil

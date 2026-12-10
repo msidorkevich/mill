@@ -222,7 +222,7 @@ func (p *Pipeline) Run(ctx context.Context, taskID string) (Outcome, error) {
 	if err != nil {
 		reason := "mill error: " + err.Error()
 		// Record the failure even if ctx is done.
-		if serr := p.Store.SetTaskStatus(context.WithoutCancel(ctx), t.ID, store.TaskFailed, "", reason); serr != nil {
+		if serr := p.endStatus(context.WithoutCancel(ctx), t.ID, store.TaskFailed, "", reason); serr != nil {
 			err = errors.Join(err, fmt.Errorf("record status %s for task %s: %w", store.TaskFailed, t.ID, serr))
 		}
 		out.Status, out.Reason = store.TaskFailed, reason
@@ -242,7 +242,13 @@ func (p *Pipeline) Run(ctx context.Context, taskID string) (Outcome, error) {
 }
 
 func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhasePrepare, ""); err != nil {
+	start := func() error { return p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhasePrepare, "") }
+	if fixer := fixerOrigin(ctx); fixer || t.ReturnStatus != "" {
+		// A fixer records the status it runs from, for recovery when its process is killed;
+		// another run clears the one a fixer run left behind.
+		start = func() error { return p.Store.StartRun(ctx, t.ID, store.PhasePrepare, fixer) }
+	}
+	if err := start(); err != nil {
 		return Outcome{}, err
 	}
 	br, err := p.prepare(ctx, t)
@@ -904,7 +910,7 @@ func (p *Pipeline) verified(ctx context.Context, t store.Task, v verifyStep, out
 		out.Status, out.Reason = OutcomeReopened, reason
 		return out, nil
 	}
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskVerified, "", ""); err != nil {
+	if err := p.endStatus(ctx, t.ID, store.TaskVerified, "", ""); err != nil {
 		return out, err
 	}
 	out.Status, out.HeadSHA = store.TaskVerified, v.br.HeadSHA
@@ -1701,7 +1707,7 @@ func (p *Pipeline) pauseAuth(ctx context.Context, t store.Task, br *store.Branch
 		}
 	}
 	reason := AuthReason(name)
-	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskPending, "", reason); err != nil {
+	if err := p.endStatus(ctx, t.ID, store.TaskPending, "", reason); err != nil {
 		return out, err
 	}
 	out.Status, out.Reason = store.TaskPending, reason
@@ -1716,7 +1722,7 @@ func (p *Pipeline) block(ctx context.Context, taskID, phase, reason string, out 
 	if err != nil {
 		return out, err
 	}
-	if e := p.Store.SetTaskStatus(context.WithoutCancel(ctx), taskID, store.TaskBlocked, phase, reason); e != nil {
+	if e := p.endStatus(context.WithoutCancel(ctx), taskID, store.TaskBlocked, phase, reason); e != nil {
 		return out, e
 	}
 	out.Status, out.Reason = store.TaskBlocked, reason
