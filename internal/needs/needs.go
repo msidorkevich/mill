@@ -63,12 +63,10 @@ const staleMergesAfter = 5 * time.Minute
 // sentBackReason is the reason `mill review changes` leaves on a task it sends back.
 const sentBackReason = "changes requested"
 
-// Block reasons of informational states: a run paused at a usage limit, and a task held
-// because a dependency was rejected (the decision is on that dependency).
-const (
-	rateLimitedPrefix = "rate limited:"
-	onHoldPrefix      = "on hold:"
-)
+// rateLimitedPrefix is the block reason of an informational state: a run paused at a usage
+// limit. A task held by a rejected dependency (held_by) is informational too: the decision
+// is on that dependency.
+const rateLimitedPrefix = "rate limited:"
 
 // CINone is the CI state of a merge item without a recorded status.
 const CINone = "unknown"
@@ -456,7 +454,7 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, 
 			Title: t.Title, What: "retry with the findings, or drop",
 			Command: "mill run " + goalID, Key: "r"}, true, nil
 	case store.TaskBlocked, store.TaskFailed:
-		if strings.HasPrefix(t.Reason, rateLimitedPrefix) || strings.HasPrefix(t.Reason, onHoldPrefix) {
+		if strings.HasPrefix(t.Reason, rateLimitedPrefix) || (t.HeldBy != "" && t.HeldBy != t.ID) {
 			return Item{}, false, nil
 		}
 		reason, err := statusReason(ctx, s, t)

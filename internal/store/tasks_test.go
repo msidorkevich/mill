@@ -699,9 +699,9 @@ func TestTaskDescendantsAreTransitiveAndRejectHoldsNonLanded(t *testing.T) {
 		t.Fatalf("descendants = %v, %v", got, err)
 	}
 	storeSeedStatus(t, s, "g/c", TaskLanded)
-	held, err := s.RejectTask(ctx, "g/a", "rejected: no")
-	if err != nil || len(held) != 2 {
-		t.Fatalf("held = %v, %v", held, err)
+	res, err := s.RejectTask(ctx, Claimer{}, "g/a", "rejected: no")
+	if err != nil || len(res.Held) != 2 {
+		t.Fatalf("held = %v, %v", res.Held, err)
 	}
 	for id, want := range map[string]string{"g/a": TaskBlocked, "g/b": TaskBlocked, "g/c": TaskLanded, "g/d": TaskBlocked, "g/x": TaskPending} {
 		if tk, _ := s.GetTask(ctx, id); tk.Status != want {

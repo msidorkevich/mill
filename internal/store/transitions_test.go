@@ -129,7 +129,7 @@ func TestRejectTaskRefusesDroppedTaskAndChangesNothing(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "mill.db"))
 	droppedTask(t, s, "t1")
 	before := snapshotTask(t, s, "t1")
-	_, err := s.RejectTask(context.Background(), "t1", "bad")
+	_, err := s.RejectTask(context.Background(), Claimer{}, "t1", "bad")
 	assertRefused(t, err, "t1", TaskDropped, TaskBlocked)
 	if after := snapshotTask(t, s, "t1"); after != before {
 		t.Fatalf("task or events changed: before %+v, after %+v", before, after)

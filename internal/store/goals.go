@@ -558,14 +558,15 @@ func (s *Store) GoalUsage(ctx context.Context, goalID string) (budget.Usage, err
 // ResetGoalTasks puts a goal's tasks back to pending with the given reason, in one
 // transaction, and records a task-status event for each. A task is reset when its status is
 // one of statuses and, if onlyReason is not empty, its reason equals onlyReason. It returns
-// the reset task ids in plan order.
+// the reset task ids in plan order. A rejected or held task (held_by set) is never reset:
+// ReopenRejected releases it.
 func (s *Store) ResetGoalTasks(ctx context.Context, goalID string, statuses []string, onlyReason, reason string) ([]string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("reset tasks of goal %s: %w", goalID, err)
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id, status, reason FROM tasks WHERE goal_id = ? ORDER BY rowid`, goalID)
+	rows, err := tx.QueryContext(ctx, `SELECT id, status, reason FROM tasks WHERE goal_id = ? AND held_by = '' ORDER BY rowid`, goalID)
 	if err != nil {
 		return nil, fmt.Errorf("reset tasks of goal %s: %w", goalID, err)
 	}

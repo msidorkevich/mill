@@ -55,13 +55,20 @@ func (s *Store) ReviewTasks(ctx context.Context) ([]ReviewTask, error) {
 // TaskDescendants returns every task that depends on taskID, directly or transitively, in
 // breadth-first order without duplicates.
 func (s *Store) TaskDescendants(ctx context.Context, taskID string) ([]string, error) {
+	return taskGraphWalk(ctx, s.db, taskID, `SELECT task_id FROM deps WHERE depends_on = ? ORDER BY rowid`)
+}
+
+// taskGraphWalk walks the dependency graph from taskID breadth-first with next, a query that
+// returns the neighbours of one task, and returns every task reached (taskID excluded)
+// without duplicates.
+func taskGraphWalk(ctx context.Context, q queryer, taskID, next string) ([]string, error) {
 	seen := map[string]bool{taskID: true}
 	var out []string
 	queue := []string{taskID}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		rows, err := s.db.QueryContext(ctx, `SELECT task_id FROM deps WHERE depends_on = ? ORDER BY rowid`, cur)
+		rows, err := q.QueryContext(ctx, next, cur)
 		if err != nil {
 			return nil, err
 		}
@@ -86,25 +93,63 @@ func (s *Store) TaskDescendants(ctx context.Context, taskID string) ([]string, e
 	return out, nil
 }
 
-// RejectTask blocks a task with reason and puts every descendant that is not landed or
-// dropped on hold (blocked, reason "on hold: dependency <id> was rejected"), in one transaction with a
-// task-status event for each. It returns the ids put on hold.
-func (s *Store) RejectTask(ctx context.Context, id, reason string) ([]string, error) {
-	desc, err := s.TaskDescendants(ctx, id)
+// RejectResult is what RejectTask did to the descendants of the rejected task: Held lists the
+// tasks it put on hold, Skipped those it left alone because another live process runs them.
+type RejectResult struct {
+	Held    []string `json:"held,omitempty"`
+	Skipped []string `json:"skipped,omitempty"`
+}
+
+// onHoldReason is the display reason of a task held because dependency id was rejected.
+func onHoldReason(id string) string {
+	return fmt.Sprintf("on hold: dependency %s was rejected", id)
+}
+
+// RejectTask rejects a task: it is blocked with reason (display only) and held by itself
+// (held_by = id). Every descendant that is not landed or dropped is put on hold: blocked,
+// held by id, with the status it goes back to on release (return_status: its status when
+// verified or published, else empty) and the display reason "on hold: dependency <id> was
+// rejected". A descendant already held by another rejected task keeps its return status; a
+// descendant that was itself rejected stays held by its own rejection. A descendant running
+// under a live claim of a process other than c is skipped and left unchanged. The descendants
+// are read and changed in one transaction, with a task-status event for each change.
+func (s *Store) RejectTask(ctx context.Context, c Claimer, id, reason string) (RejectResult, error) {
+	// Judge the claims before the transaction, so the liveness check (ps) never runs while
+	// the write lock is held.
+	_, dead, err := s.liveClaimSplit(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reject %s: %w", id, err)
+		return RejectResult{}, fmt.Errorf("reject %s: %w", id, err)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("reject %s: %w", id, err)
+		return RejectResult{}, fmt.Errorf("reject %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	set := func(tid, why string) error {
-		var g string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(goal_id, '') FROM tasks WHERE id = ?`, tid).Scan(&g); err != nil {
-			return fmt.Errorf("task %s: %w", tid, err)
+	desc, err := taskGraphWalk(ctx, tx, id, `SELECT task_id FROM deps WHERE depends_on = ? ORDER BY rowid`)
+	if err != nil {
+		return RejectResult{}, fmt.Errorf("reject %s: %w", id, err)
+	}
+	claims, err := s.allClaims(ctx, tx)
+	if err != nil {
+		return RejectResult{}, fmt.Errorf("reject %s: list task claims: %w", id, err)
+	}
+	gone := map[string]bool{}
+	for _, d := range dead {
+		gone[d.TaskID+"\x00"+d.Owner] = true
+	}
+	claimed := map[string]bool{}
+	for _, cl := range claims {
+		// A claim taken since the liveness read (always by a new owner) counts as live.
+		if cl.Owner != c.Owner && !gone[cl.TaskID+"\x00"+cl.Owner] {
+			claimed[cl.TaskID] = true
 		}
-		if _, _, err := s.setTaskStatusTx(ctx, tx, tid, TaskBlocked, "", why, statusOpts{}); err != nil {
+	}
+	set := func(tid, why, heldBy, returnStatus string) error {
+		_, g, err := s.setTaskStatusTx(ctx, tx, tid, TaskBlocked, "", why, statusOpts{})
+		if err != nil {
+			return err
+		}
+		if err := setHoldTx(ctx, tx, tid, heldBy, returnStatus); err != nil {
 			return err
 		}
 		if err := s.appendEventTx(ctx, tx, "task-status", g, tid,
@@ -113,27 +158,38 @@ func (s *Store) RejectTask(ctx context.Context, id, reason string) ([]string, er
 		}
 		return s.clearApprovalTx(ctx, tx, g, tid, why)
 	}
-	if err := set(id, reason); err != nil {
-		return nil, fmt.Errorf("reject %s: %w", id, err)
+	if err := set(id, reason, id, ""); err != nil {
+		return RejectResult{}, fmt.Errorf("reject %s: %w", id, err)
 	}
-	var held []string
+	var res RejectResult
 	for _, d := range desc {
-		var status string
-		if err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, d).Scan(&status); err != nil {
-			return nil, fmt.Errorf("reject %s: task %s: %w", id, d, err)
+		var status, heldBy, returnStatus string
+		if err := tx.QueryRowContext(ctx, `SELECT status, held_by, return_status FROM tasks WHERE id = ?`, d).
+			Scan(&status, &heldBy, &returnStatus); err != nil {
+			return RejectResult{}, fmt.Errorf("reject %s: task %s: %w", id, d, err)
 		}
-		if Finished(status) {
+		switch {
+		case Finished(status), heldBy == d:
+			continue
+		case status == TaskRunning && claimed[d]:
+			res.Skipped = append(res.Skipped, d)
 			continue
 		}
-		if err := set(d, fmt.Sprintf("on hold: dependency %s was rejected", id)); err != nil {
-			return nil, fmt.Errorf("reject %s: hold %s: %w", id, d, err)
+		if heldBy == "" {
+			returnStatus = ""
+			if status == TaskVerified || status == TaskPublished {
+				returnStatus = status
+			}
 		}
-		held = append(held, d)
+		if err := set(d, onHoldReason(id), id, returnStatus); err != nil {
+			return RejectResult{}, fmt.Errorf("reject %s: hold %s: %w", id, d, err)
+		}
+		res.Held = append(res.Held, d)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("reject %s: %w", id, err)
+		return RejectResult{}, fmt.Errorf("reject %s: %w", id, err)
 	}
-	return held, nil
+	return res, nil
 }
 
 // RequestChanges records operator findings (an attempt-findings event with the given attempt

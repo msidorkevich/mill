@@ -80,19 +80,19 @@ func TestEveryTaskStatusEventNamesItsGoal(t *testing.T) {
 	step("verified for reject", set(a, TaskVerified), "task-status", a, TaskVerified)
 
 	before := statusEvMaxSeq(t, s)
-	held, err := s.RejectTask(ctx, a, "wrong")
+	res, err := s.RejectTask(ctx, Claimer{}, a, "wrong")
 	if err != nil {
 		t.Fatalf("reject: %v", err)
 	}
-	if len(held) != 1 || held[0] != b {
+	if held := res.Held; len(held) != 1 || held[0] != b {
 		t.Fatalf("reject held %v, want [%s]", held, b)
 	}
 	statusEvExpect(t, s, before, "task-status", g, a, TaskBlocked)
 	statusEvExpect(t, s, before, "task-status", g, b, TaskBlocked)
 
 	before = statusEvMaxSeq(t, s)
-	if _, err := s.ResetGoalTasks(ctx, g, []string{TaskBlocked}, "", "retry"); err != nil {
-		t.Fatalf("reset: %v", err)
+	if _, err := s.ReopenRejected(ctx, a); err != nil {
+		t.Fatalf("reopen: %v", err)
 	}
 	statusEvExpect(t, s, before, "task-status", g, a, TaskPending)
 	statusEvExpect(t, s, before, "task-status", g, b, TaskPending)

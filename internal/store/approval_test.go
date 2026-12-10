@@ -231,7 +231,7 @@ func TestNewCodeOrPendingClearsApproval(t *testing.T) {
 			}
 		},
 		"RejectTask": func(t *testing.T, s *Store, id string) {
-			if _, err := s.RejectTask(ctx, id, "rejected"); err != nil {
+			if _, err := s.RejectTask(ctx, Claimer{}, id, "rejected"); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -275,7 +275,7 @@ func TestRejectTaskClearsApprovalOfHeldDescendants(t *testing.T) {
 	addDep(t, s, "c", "b")
 	approve(t, s, "b", 1)
 	approve(t, s, "c", 1)
-	if _, err := s.RejectTask(ctx, "a", "wrong approach"); err != nil {
+	if _, err := s.RejectTask(ctx, Claimer{}, "a", "wrong approach"); err != nil {
 		t.Fatal(err)
 	}
 	assertCleared(t, s, "b")
