@@ -202,7 +202,7 @@ func TestOpencodeStreamKeepsLastErrorMessage(t *testing.T) {
 	if s.LastError != "APIError: Rate limit exceeded (429)" {
 		t.Errorf("last error %q", s.LastError)
 	}
-	if st, _ := classifyOpencodeError(s.LastError); st != StatusRateLimited {
+	if st, _ := classifyOpencodeError(s.LastAPIError, s.LastError); st != StatusRateLimited {
 		t.Errorf("status %s, want %s", st, StatusRateLimited)
 	}
 }
@@ -221,21 +221,22 @@ func TestOpencodeStreamWithoutCostReportsNoCost(t *testing.T) {
 func TestClassifyOpencodeError(t *testing.T) {
 	cases := []struct {
 		msg      string
+		api      apiError
 		status   Status
 		contains string
 	}{
-		{"APIError: Rate limit exceeded, retry later", StatusRateLimited, ""},
-		{"provider returned HTTP 429 Too Many Requests", StatusRateLimited, ""},
-		{"Insufficient balance on your account", StatusError, "add credits to the provider"},
-		{"insufficient credits", StatusError, "add credits to the provider"},
-		{"insufficient_quota: you exceeded your quota", StatusError, "add credits to the provider"},
-		{"HTTP 401 Unauthorized", StatusAuth, ""},
-		{"Invalid API key provided", StatusAuth, ""},
-		{"ProviderAuthError: no credentials for opencode", StatusAuth, ""},
-		{"model returned malformed output", StatusError, "model returned malformed output"},
+		{"APIError: Rate limit exceeded, retry later", apiError{}, StatusRateLimited, ""},
+		{"provider returned HTTP 429 Too Many Requests", apiError{}, StatusRateLimited, ""},
+		{"Insufficient balance on your account", apiError{}, StatusError, "add credits to the provider"},
+		{"insufficient credits", apiError{}, StatusError, "add credits to the provider"},
+		{"insufficient_quota: you exceeded your quota", apiError{}, StatusError, "add credits to the provider"},
+		{"HTTP 401 Unauthorized", apiError{}, StatusAuth, ""},
+		{"Invalid API key provided", apiError{}, StatusAuth, ""},
+		{"ProviderAuthError: no credentials for opencode", apiError{Code: "ProviderAuthError"}, StatusAuth, ""},
+		{"model returned malformed output", apiError{}, StatusError, "model returned malformed output"},
 	}
 	for _, c := range cases {
-		st, msg := classifyOpencodeError(c.msg)
+		st, msg := classifyOpencodeError(c.api, c.msg)
 		if st != c.status {
 			t.Errorf("%q: status %s, want %s", c.msg, st, c.status)
 		}

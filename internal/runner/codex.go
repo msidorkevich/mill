@@ -174,7 +174,7 @@ func (c *Codex) Run(ctx context.Context, req Request) (Result, error) {
 		if tail := readTail(stderrPath, 2000); tail != "" {
 			msg += ": " + tail
 		}
-		res.Status, res.Error = classifyCodexError(msg), msg
+		res.Status, res.Error = classifyCodexError(s.LastAPIError, msg), msg
 	case strings.TrimSpace(final) == "":
 		msg := "codex finished without a final message"
 		if tail := readTail(stderrPath, 2000); tail != "" {
@@ -200,14 +200,19 @@ func (c *Codex) Run(ctx context.Context, req Request) (Result, error) {
 	return res, nil
 }
 
-// classifyCodexError maps a codex error message (with its stderr tail) to a run status: a
-// rate or usage limit is StatusRateLimited, anything else StatusError.
-func classifyCodexError(msg string) Status {
-	l := strings.ToLower(msg)
-	for _, k := range []string{"rate limit", "rate_limit", "ratelimit", "usage limit", "usage_limit", "too many requests", "429"} {
-		if strings.Contains(l, k) {
-			return StatusRateLimited
-		}
+// classifyCodexError maps a failed codex run to a status from the structured fields of its
+// last error event first, then from whole-word phrases in the message (with its stderr tail):
+// a rate or usage limit is StatusRateLimited, rejected credentials StatusAuth, anything else
+// StatusError.
+func classifyCodexError(e apiError, msg string) Status {
+	if st := e.structuredStatus(false); st != "" {
+		return st
+	}
+	switch {
+	case isRateLimitText(msg):
+		return StatusRateLimited
+	case isAuthText(msg):
+		return StatusAuth
 	}
 	return StatusError
 }

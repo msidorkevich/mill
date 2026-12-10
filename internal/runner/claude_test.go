@@ -645,7 +645,7 @@ func TestClaudeTransientResultClassification(t *testing.T) {
 		{"status 503", `{"type":"result","subtype":"success","is_error":true,"api_error_status":503,"result":"x"}`, StatusTransient},
 		{"status 504", `{"type":"result","subtype":"success","is_error":true,"api_error_status":504,"result":"x"}`, StatusTransient},
 		{"status 529", `{"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":"x"}`, StatusTransient},
-		{"timeout text", `{"type":"result","subtype":"success","is_error":true,"result":"API Error: Timeout"}`, StatusTransient},
+		{"timed out text", `{"type":"result","subtype":"success","is_error":true,"result":"API Error: Request timed out"}`, StatusTransient},
 		{"server error text", `{"type":"result","subtype":"success","is_error":true,"result":"Internal Server Error"}`, StatusTransient},
 		{"overloaded text", `{"type":"result","subtype":"success","is_error":true,"result":"Overloaded"}`, StatusTransient},
 		{"usage limit wins", lineLimitResult, StatusRateLimited},

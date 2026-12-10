@@ -16,16 +16,24 @@ type codexStream struct {
 	Final string
 	// LastError is the message of the last error or turn.failed event.
 	LastError string
+	// LastAPIError holds the structured fields (HTTP status, error type or code) of the
+	// last error or turn.failed event.
+	LastAPIError apiError
 	// TurnCompleted is whether any turn.completed event arrived.
 	TurnCompleted bool
 }
 
 // codexEvent is the subset of a codex JSON event the parser reads.
 type codexEvent struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
+	Type    string          `json:"type"`
+	Message string          `json:"message"`
+	Code    json.RawMessage `json:"code"`
+	Status  json.RawMessage `json:"status"`
 	Error   struct {
-		Message string `json:"message"`
+		Message string          `json:"message"`
+		Type    string          `json:"type"`
+		Code    json.RawMessage `json:"code"`
+		Status  json.RawMessage `json:"status"`
 	} `json:"error"`
 	Item struct {
 		ID      string `json:"id"`
@@ -68,10 +76,13 @@ func (s *codexStream) Handle(line []byte) (budget.Usage, bool) {
 	case "error":
 		if msg := strings.TrimSpace(ev.Message); msg != "" {
 			s.LastError = msg
+			s.LastAPIError = (&apiErrorJSON{Code: ev.Code, Status: ev.Status}).fields().orElse(embeddedAPIError(msg))
 		}
 	case "turn.failed":
 		if msg := strings.TrimSpace(ev.Error.Message); msg != "" {
 			s.LastError = msg
+			e := &apiErrorJSON{Type: ev.Error.Type, Code: ev.Error.Code, Status: ev.Error.Status}
+			s.LastAPIError = e.fields().orElse(embeddedAPIError(msg))
 		}
 	}
 	return budget.Usage{}, false

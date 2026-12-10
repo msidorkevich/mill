@@ -454,7 +454,7 @@ func (p *streamParser) result(ctx context.Context, ex host.Exit, stderrTail, req
 	case strings.Contains(last.Subtype, "budget"):
 		res.Status = StatusBudgetExceeded
 		res.Error = "claude stopped at --max-budget-usd (" + last.Subtype + ")"
-	case last.APIErrorStatus == 429 && last.IsError, p.rejected != nil && (last.IsError || last.Subtype != "success"):
+	case last.IsError && resultAPIError(last).structuredStatus(false) == StatusRateLimited, p.rejected != nil && (last.IsError || last.Subtype != "success"):
 		res.Status = StatusRateLimited
 		res.Error = "claude usage limit reached"
 		if p.rejected != nil {
@@ -496,39 +496,37 @@ func (p *streamParser) result(ctx context.Context, ex host.Exit, stderrTail, req
 // transientStatuses are the API error statuses of timeouts and overloads worth retrying.
 var transientStatuses = map[int]bool{408: true, 500: true, 502: true, 503: true, 504: true, 529: true}
 
-// transientTexts are result texts (lower case) of timeouts and overloads worth retrying.
-var transientTexts = []string{"request timed out", "timeout", "overloaded", "internal server error"}
-
-// transient reports whether a failed result is an API timeout or overload.
-func transient(r *resultEvent) bool {
-	if transientStatuses[r.APIErrorStatus] {
-		return true
+// resultAPIError returns the structured fields of a result: its API error status and the
+// error type of an API error body quoted in the result text or errors, as in
+// `API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}`.
+func resultAPIError(r *resultEvent) apiError {
+	e := apiError{Status: r.APIErrorStatus}
+	for _, t := range append([]string{r.Result}, r.Errors...) {
+		e = e.orElse(embeddedAPIError(t))
 	}
-	text := strings.ToLower(r.Result)
-	for _, t := range transientTexts {
-		if strings.Contains(text, t) {
-			return true
-		}
-	}
-	return false
+	return e
 }
 
-// authTexts are texts (lower case) of an expired login or rejected credentials.
-var authTexts = []string{"failed to authenticate", "authentication_error"}
+// transient reports whether a failed result is an API timeout or overload: by its status or
+// error type, else by an exact phrase in its text.
+func transient(r *resultEvent) bool {
+	if st := resultAPIError(r).structuredStatus(true); st != "" {
+		return st == StatusTransient
+	}
+	return isTransientText(r.Result)
+}
 
-// authFailure reports whether a failed result is an expired login or rejected credentials.
+// authFailure reports whether a failed result is an expired login or rejected credentials:
+// by its status or error type, else by an exact phrase in its text.
 func authFailure(r *resultEvent) bool {
-	return r.APIErrorStatus == 401 || authFailureText(r.Result+" "+strings.Join(r.Errors, " "))
+	if st := resultAPIError(r).structuredStatus(true); st != "" {
+		return st == StatusAuth
+	}
+	return authFailureText(r.Result + " " + strings.Join(r.Errors, " "))
 }
 
 func authFailureText(s string) bool {
-	s = strings.ToLower(s)
-	for _, t := range authTexts {
-		if strings.Contains(s, t) {
-			return true
-		}
-	}
-	return false
+	return isAuthText(s)
 }
 
 // resultError describes a failed result. The subtype is named only when it says something:
