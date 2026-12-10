@@ -26,8 +26,10 @@ type AgentOutcome struct {
 	Stop    string                `json:"stop,omitempty"`
 	// RateLimited is true when the run hit the account's usage limit; ResetsAt is when it
 	// resets, when known.
-	RateLimited bool         `json:"rate_limited,omitempty"`
-	ResetsAt    time.Time    `json:"resets_at,omitempty"`
+	RateLimited bool      `json:"rate_limited,omitempty"`
+	ResetsAt    time.Time `json:"resets_at,omitempty"`
+	// LimitRunner names the runner that hit the usage limit, when RateLimited.
+	LimitRunner string       `json:"limit_runner,omitempty"`
 	Usage       budget.Usage `json:"usage"` // this run's usage
 }
 
@@ -65,6 +67,9 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 	ar, err := p.agent(ctx, t, n, runner.RoleResolver, model, why, prompt.Resolver(in), prompt.ResolverSchema, ImplementerTools, limits, dir, logDir)
 	out := AgentOutcome{Attempt: n, Status: string(ar.res.Status), Usage: ar.res.Usage,
 		Stop: ar.stop, RateLimited: ar.rateLimited, ResetsAt: ar.res.ResetsAt}
+	if ar.rateLimited {
+		out.LimitRunner = p.runnerName(runner.RoleResolver)
+	}
 	if err != nil || out.Stop != "" {
 		return out, err
 	}
