@@ -6,7 +6,8 @@ Requirement IDs refer to [REQUIREMENTS.md](REQUIREMENTS.md).
 CLI. M4 makes parallel work safe at scale, M5 makes it pleasant to use, M6 connects forges, more
 agent runners and Java + Gradle projects, M7 turns the TUI into a one-screen operator
 dashboard, C5 brings reconciliation back to one path before more surface is added, C6 works
-through the second-pass audit, and M8 opens mill to other tools.
+through the second-pass audit, M8 opens mill to other tools, and M9 lets mill watch and steer
+itself so the operator only decides.
 
 ## Dogfood gate
 
@@ -348,3 +349,48 @@ documentation and has no requirement.
   an agent CLI), with zero changes to mill's Go code;
 - an external script rebuilds the status of every task of a goal from `mill events --json` alone,
   and the result equals `mill goal show --json`.
+
+## M9. Self-supervision
+
+Built after M8. Until now the operator, often with an assistant, has done the work above the
+goal by hand: noticing that a run stopped moving, checking that a landed goal did what it said,
+choosing and writing the next goal, recording findings, and correcting the planner's model
+choices. Each item below comes from that work in C6 (2026-12-08 to 2026-12-10). mill still
+never merges, and every goal it proposes waits for the operator's approval.
+
+- **A watchdog.** Every phase has a usual duration in `mill stats`. When a task, a gate, a
+  keeper pass or a git command makes no progress for several times that duration, mill says so
+  in "Needs you" and the dashboard: what it waits on (process, command, since when) and what to
+  do. mill also watches the CI of the base branch, not only of its own pull requests. The
+  stalls that were found by hand: a combined check the dashboard did not show (finding 157), a
+  verified task waiting without a reason (158, 159), gates blamed on master for a missing
+  command (160), and a `git fetch` hung for nine hours after the laptop slept (162); and master
+  CI red for a day, noticed only by email.
+- **Goal verification.** A plan states the goal's own acceptance criteria, not only each
+  task's. After the last task of a goal is verified, a goal verifier checks the combined change
+  against them; what is missing becomes a proposed follow-up task, not something an operator
+  has to notice. Today a milestone's exit criteria are checked by a hand-run trial.
+- **A backlog.** Milestones, their items and findings are data in the store, readable as
+  versioned `--json` documents, and linked to the goals that addressed them. mill records the
+  findings it detects itself (a flaky gate, a failed CI run, a stall). `mill next` proposes the
+  next goal from the backlog, with the code locations it concerns and whether each item is
+  still open, for the operator to approve or edit. docs/PROGRESS.md stops being the only record
+  of what is open.
+- **Learning from history.** mill compares its model mapping with the outcomes in
+  `mill stats` (escalations, attempts, cost per size, complexity and kind) and proposes changes
+  with the numbers behind them. In C6 every docs task was moved from haiku to sonnet by hand.
+  Findings that recur across tasks of a repository are summarised into a short file that the
+  planner and implementer prompts include.
+
+**Requirements:** written into REQUIREMENTS.md when M9 is planned, after M8's exit trial.
+**Exit criteria:**
+
+- each stall listed above, reproduced in a test, appears in "Needs you" with what it waits on,
+  within a fixed multiple of the phase's usual duration, and master CI turning red
+  appears there too;
+- a goal whose tasks all pass but which misses one of its stated criteria gets a proposed
+  follow-up task, with no operator reading the diff;
+- the operator approves a goal proposed by `mill next` without writing its text, and a finding
+  mill detected appears in the backlog without anyone writing it up;
+- after a run of goals, `mill stats` proposes a model mapping change backed by its numbers, and
+  a finding that recurred in earlier tasks is in the prompts of later ones.
