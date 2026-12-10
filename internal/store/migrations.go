@@ -331,6 +331,11 @@ ALTER TABLE repo_state ADD COLUMN reported_needs TEXT NULL;
 	{Additive: true, SQL: `
 ALTER TABLE repo_state ADD COLUMN repo_id TEXT NOT NULL DEFAULT '';
 `},
+	// 28: the runner (claude, codex, opencode) that ran an attempt, so crash recovery parses
+	// its log with the right parser; NULL for attempts recorded before it (unknown).
+	{Additive: true, SQL: `
+ALTER TABLE attempts ADD COLUMN runner TEXT NULL;
+`},
 }
 
 // LatestVersion is the schema version this build writes.

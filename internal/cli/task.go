@@ -356,7 +356,8 @@ func lockAndRecover(ctx context.Context, env Env, name, task string, paths proje
 
 // interruptedUsage reads the raw stream of every recoverable running attempt (its task holds
 // no live claim) that has one and returns the usage to record when the attempts are
-// abandoned. Streams without a result event get an estimated cost. It prints what was
+// abandoned. Each stream is parsed by the parser of the runner that wrote it (see
+// usageParser). Streams without a reported cost get an estimated one. It prints what was
 // recovered.
 func interruptedUsage(ctx context.Context, out io.Writer, s *store.Store, prices map[string]price.Rates) (map[int64]store.AbandonedUsage, error) {
 	running, err := s.RecoverableAttempts(ctx)
@@ -375,12 +376,16 @@ func interruptedUsage(ctx context.Context, out io.Writer, s *store.Store, prices
 			}
 			return nil, fmt.Errorf("recover usage of %s attempt %d: %w", a.TaskID, a.N, err)
 		}
-		u, model, finished, err := runner.UsageFromStream(a.LogPath)
+		u, model, finished, err := usageParser(a.Runner)(a.LogPath)
 		if err != nil {
 			return nil, fmt.Errorf("recover usage of %s attempt %d: %w", a.TaskID, a.N, err)
 		}
 		if u == (budget.Usage{}) {
 			continue
+		}
+		if model == "" {
+			// codex and opencode streams name no model; estimate with the attempt's.
+			model = a.Model
 		}
 		estimated := false
 		if !finished {
@@ -396,6 +401,19 @@ func interruptedUsage(ctx context.Context, out io.Writer, s *store.Store, prices
 			fmtInt(total.Tokens(budget.CountBillable)), total.CostUSD, len(usage))
 	}
 	return usage, nil
+}
+
+// usageParser returns the raw stream parser of the runner named name, as recorded on the
+// attempt: codex and opencode have their own; claude and an unknown runner (attempts recorded
+// before the runner was) use the claude parser.
+func usageParser(name string) func(path string) (budget.Usage, string, bool, error) {
+	switch name {
+	case "codex":
+		return runner.UsageFromCodexStream
+	case "opencode":
+		return runner.UsageFromOpencodeStream
+	}
+	return runner.UsageFromStream
 }
 
 // newRunnersFn is newRunners; tests wrap it to count how often runners are built.

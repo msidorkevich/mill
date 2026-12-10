@@ -1307,6 +1307,11 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	if err != nil {
 		return agentRun{}, err
 	}
+	if err := p.Store.SetAttemptRunner(ctx, id, p.runnerName(role)); err != nil {
+		// The attempt never ran: close it so it does not stay running.
+		ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, "error", budget.Usage{}, false, "", "")
+		return agentRun{}, errors.Join(err, ferr)
+	}
 	if err := p.Store.SetAttemptModel(ctx, id, model, modelWhy); err != nil {
 		// The attempt never ran: close it so it does not stay running.
 		ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, "error", budget.Usage{}, false, "", "")
@@ -1809,15 +1814,20 @@ func short(sha string) string {
 	return sha
 }
 
+// runnerName is the name of the runner that runs role: the role's runner when p.Runner picks
+// one per role, else p.Runner's.
+func (p *Pipeline) runnerName(role runner.Role) string {
+	if br, ok := p.Runner.(*runner.ByRole); ok {
+		return br.RunnerFor(role).Name()
+	}
+	return p.Runner.Name()
+}
+
 // runlogRunner names the runner and model of an attempt's role for the run log: the model
 // alone when the role's runner is claude, else "<runner>:<model>" ("<runner>" when the model
 // is empty).
 func (p *Pipeline) runlogRunner(role runner.Role, model string) string {
-	r := p.Runner
-	if br, ok := p.Runner.(*runner.ByRole); ok {
-		r = br.RunnerFor(role)
-	}
-	name := r.Name()
+	name := p.runnerName(role)
 	if model == "" {
 		return name
 	}
