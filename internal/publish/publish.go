@@ -207,10 +207,10 @@ func AlreadyPublished(err error) (sha string, ok bool) {
 const (
 	ruleStatus   = "the task must be verified"
 	ruleGate     = "the gate must be green at the current head"
-	ruleConflict = "no conflict with the base"
+	ruleConflict = "must not conflict with the base"
 	ruleParent   = "dependencies must be published or landed"
-	ruleRemote   = "a configured remote"
-	ruleOwnPaths = "the published commit changes only the task's own paths"
+	ruleRemote   = "a configured remote is required"
+	ruleOwnPaths = "the published commit must change only the task's own paths"
 )
 
 func refuse(rule, format string, a ...any) error {
@@ -305,28 +305,8 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	if err := gitx.Fetch(ctx, root, cfg.Remote); err != nil {
 		return res, fmt.Errorf("fetch %s: %w", cfg.Remote, err)
 	}
-	conflictTo := st.conflictTo
-	if conflictTo == "" {
-		conflictTo = cfg.Remote + "/" + cfg.BaseBranch
-		if _, err := gitx.RevParse(ctx, root, "refs/remotes/"+conflictTo); err != nil {
-			return res, fmt.Errorf("remote %s has no branch %s, so the conflict check cannot run; push %s to %s first",
-				cfg.Remote, cfg.BaseBranch, cfg.BaseBranch, cfg.Remote)
-		}
-	}
-	files, err := gitx.MergeConflicts(ctx, root, conflictTo, br.HeadSHA)
-	if err != nil {
-		return res, fmt.Errorf("conflict check of %s against %s: %w", br.Name, conflictTo, err)
-	}
-	if len(files) > 0 {
-		// A verified task is refused by review changes only after it is sent back, so the hint
-		// names that step first, then the rebase, then the run that gets it verified again.
-		goalID, _ := store.SplitTaskID(id)
-		next := "mill task run --file <file> --retry"
-		if goalID != "" {
-			next = "mill run " + goalID
-		}
-		return res, refuse(ruleConflict, "%s conflicts with %s in %s; send it back with `mill review changes %s -m \"<why>\"`, then run `mill task rebase %s`, then `%s`",
-			br.Name, conflictTo, strings.Join(files, ", "), id, id, next)
+	if err := checkConflicts(ctx, root, cfg, id, br, st); err != nil {
+		return res, err
 	}
 
 	// Gate green at the current head.
@@ -400,14 +380,16 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	}
 	res.SHA, res.Parent, res.Onto = sha, st.parentSHA, st.onto
 
+	// The commit is on the remote: an interrupt no longer stops recording it.
+	rec := context.WithoutCancel(ctx)
 	br.PublishedRef, br.PublishedSHA = res.Ref, sha
-	if err := s.SetBranchPublished(ctx, br.TaskID, br.PublishedRef, br.PublishedSHA); err != nil {
+	if err := s.SetBranchPublished(rec, br.TaskID, br.PublishedRef, br.PublishedSHA); err != nil {
 		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", short(sha), cfg.Remote, res.Ref, err)
 	}
-	if err := s.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
+	if err := s.SetTaskStatus(rec, id, store.TaskPublished, "", ""); err != nil {
 		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", short(sha), cfg.Remote, res.Ref, err)
 	}
-	if err := s.RecordTaskPublished(ctx, t.GoalID, id,
+	if err := s.RecordTaskPublished(rec, t.GoalID, id,
 		store.TaskPublishedData{SHA: sha, Parent: st.parentSHA, Remote: cfg.Remote, Ref: res.Ref, Onto: st.onto}); err != nil {
 		return res, fmt.Errorf("pushed %s to %s/%s but recording the event failed: %w", short(sha), cfg.Remote, res.Ref, err)
 	}
@@ -423,6 +405,46 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	}
 	res.HookReport, res.PRURL = runHook(ctx, o, t.GoalID, event, previousBase)
 	return res, nil
+}
+
+// checkConflicts refuses a publish of task id that conflicts with what it goes on. A branch
+// based on the commit it is published onto must merge cleanly into st.conflictTo (the remote's
+// current base branch when that is empty). A branch that is not, such as one still holding
+// mill's local squash of a landed parent, would conflict with the parent's own change there:
+// only its own change is checked, applied onto that commit as ownTree publishes it.
+func checkConflicts(ctx context.Context, root string, cfg config.Config, id string, br store.Branch, st stack) error {
+	based, err := gitx.IsAncestor(ctx, root, st.parentSHA, br.HeadSHA)
+	if err != nil {
+		return fmt.Errorf("check that %s is based on %s (%s): %w", br.Name, st.onto, short(st.parentSHA), err)
+	}
+	if !based {
+		_, _, err := ownChange(ctx, root, id, br, st)
+		return err
+	}
+	conflictTo := st.conflictTo
+	if conflictTo == "" {
+		conflictTo = cfg.Remote + "/" + cfg.BaseBranch
+		if _, err := gitx.RevParse(ctx, root, "refs/remotes/"+conflictTo); err != nil {
+			return fmt.Errorf("remote %s has no branch %s, so the conflict check cannot run; push %s to %s first",
+				cfg.Remote, cfg.BaseBranch, cfg.BaseBranch, cfg.Remote)
+		}
+	}
+	files, err := gitx.MergeConflicts(ctx, root, conflictTo, br.HeadSHA)
+	if err != nil {
+		return fmt.Errorf("conflict check of %s against %s: %w", br.Name, conflictTo, err)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	// A verified task is refused by review changes only after it is sent back, so the hint
+	// names that step first, then the rebase, then the run that gets it verified again.
+	goalID, _ := store.SplitTaskID(id)
+	next := "mill task run --file <file> --retry"
+	if goalID != "" {
+		next = "mill run " + goalID
+	}
+	return refuse(ruleConflict, "%s conflicts with %s in %s; send it back with `mill review changes %s -m \"<why>\"`, then run `mill task rebase %s`, then `%s`",
+		br.Name, conflictTo, strings.Join(files, ", "), id, id, next)
 }
 
 // landEmpty records a verified task with no net change against its parent as landed
@@ -513,20 +535,9 @@ func PublishTree(ctx context.Context, o Options) (string, error) {
 // has would revert it. It refuses a tree that conflicts, changes other paths than the task's
 // own, or differs from the gated head's tree outside the parent's own change.
 func ownTree(ctx context.Context, root string, cfg config.Config, id string, br store.Branch, st stack) (string, error) {
-	start := br.StartSHA
-	if start == "" {
-		start = br.BaseSHA
-	}
-	if start == "" {
-		return "", fmt.Errorf("task %s has no recorded starting point, so its own change cannot be told apart; rebase it with `mill task rebase %s`", id, id)
-	}
-	tree, conflicts, err := buildTree(ctx, root, start, br.HeadSHA, st.parentSHA)
+	tree, start, err := ownChange(ctx, root, id, br, st)
 	if err != nil {
-		return "", fmt.Errorf("apply the own change of %s (%s..%s) onto %s: %w", id, short(start), short(br.HeadSHA), short(st.parentSHA), err)
-	}
-	if len(conflicts) > 0 {
-		return "", refuse(ruleConflict, "the own change of %s (%s..%s) conflicts with %s (%s) in %s; run `mill sync` or `mill keep` so it is restacked",
-			id, short(start), short(br.HeadSHA), st.onto, short(st.parentSHA), strings.Join(conflicts, ", "))
+		return "", err
 	}
 	if err := checkOwnPaths(ctx, root, id, start, br.HeadSHA, st.parentSHA, tree); err != nil {
 		return "", err
@@ -537,6 +548,27 @@ func ownTree(ctx context.Context, root string, cfg config.Config, id string, br 
 		}
 	}
 	return tree, nil
+}
+
+// ownChange applies the own change of task id (start..head) onto st's parent and returns the
+// resulting tree and start. It refuses a change that conflicts.
+func ownChange(ctx context.Context, root, id string, br store.Branch, st stack) (tree, start string, err error) {
+	start = br.StartSHA
+	if start == "" {
+		start = br.BaseSHA
+	}
+	if start == "" {
+		return "", "", fmt.Errorf("task %s has no recorded starting point, so its own change cannot be told apart; rebase it with `mill task rebase %s`", id, id)
+	}
+	tree, conflicts, err := buildTree(ctx, root, start, br.HeadSHA, st.parentSHA)
+	if err != nil {
+		return "", "", fmt.Errorf("apply the own change of %s (%s..%s) onto %s: %w", id, short(start), short(br.HeadSHA), short(st.parentSHA), err)
+	}
+	if len(conflicts) > 0 {
+		return "", "", refuse(ruleConflict, "the own change of %s (%s..%s) conflicts with %s (%s) in %s; run `mill sync` or `mill keep` so it is restacked",
+			id, short(start), short(br.HeadSHA), st.onto, short(st.parentSHA), strings.Join(conflicts, ", "))
+	}
+	return tree, start, nil
 }
 
 // checkGatedTree refuses a tree published on an unlanded parent's review branch that differs

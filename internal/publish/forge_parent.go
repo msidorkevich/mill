@@ -30,7 +30,8 @@ func publishForgeParent(ctx context.Context, o Options) (Result, error) {
 // retargetAfterHook handles a publish into review/<parent> whose hook failed: when the parent's
 // review was merged or closed, or its branch is gone, the parent is landed and the task is
 // published again into the base branch. Otherwise res is returned as it is, with any failure
-// to decide added to its hook report.
+// to decide, or to publish again, added to its hook report. The error is always nil: the task
+// is published, and its callers block a task whose publish fails.
 func retargetAfterHook(ctx context.Context, o Options, res Result) (Result, error) {
 	ref := res.Onto
 	parentID := strings.TrimPrefix(ref, gitx.ReviewPrefix)
@@ -72,7 +73,7 @@ func retargetAfterHook(ctx context.Context, o Options, res Result) (Result, erro
 	}
 	o, err = ontoBase(ctx, o)
 	if err != nil {
-		return res, fmt.Errorf("%s is published into %s, which %s: %w", o.TaskID, ref, why, err)
+		return retargetFailed(ctx, o, res, Result{}, why, err), nil
 	}
 	if !res.Republish {
 		// The failed hook was on_publish: no review exists yet, so it is opened again.
@@ -80,11 +81,32 @@ func retargetAfterHook(ctx context.Context, o Options, res Result) (Result, erro
 	}
 	again, err := publishOnce(ctx, o)
 	if err != nil {
-		return again, fmt.Errorf("%s is published into %s, which %s, but publishing it again into %s failed: %w; run `mill sync` to restack it, then publish it again",
-			o.TaskID, ref, why, o.Cfg.BaseBranch, err)
+		return retargetFailed(ctx, o, res, again, why, err), nil
 	}
 	again.Republish = res.Republish
 	return withRetarget(again, fmt.Sprintf("retargeted to %s: %s %s", o.Cfg.BaseBranch, ref, why)), nil
+}
+
+// retargetFailed is the result of a publish first into review/<parent> whose publish into the
+// base branch, again, failed with err: what the store records as published, with the failure
+// added to its hook report. why says what happened to the parent's review.
+func retargetFailed(ctx context.Context, o Options, first, again Result, why string, err error) Result {
+	res := first
+	if again.SHA != "" {
+		// It was pushed and recording it failed. The read decides what res describes even when
+		// ctx was cancelled.
+		br, berr := o.Store.GetBranch(context.WithoutCancel(ctx), o.TaskID)
+		switch {
+		case berr != nil:
+			err = errors.Join(err, fmt.Errorf("read what is recorded as published: %w", berr))
+		case br.PublishedSHA == again.SHA:
+			res.SHA, res.Parent, res.Onto = again.SHA, again.Parent, br.PublishedOnto
+		}
+	}
+	res.HookReport = append(res.HookReport, HookLine{Failed: true, Line: fmt.Sprintf(
+		"%s: %s %s but publishing %s again into %s failed: %v; it stays published at %s, and the next `mill sync` or keeper pass restacks and re-publishes it",
+		o.TaskID, first.Onto, why, o.TaskID, o.Cfg.BaseBranch, err, short(res.SHA))})
+	return res
 }
 
 // landParent calls o.LandParent for the parent whose review branch ref was found merged.
