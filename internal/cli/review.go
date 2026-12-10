@@ -22,7 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path> | --comments <id,id> [-m <text> | --file <path>]) | comments <id> [--json] [--ignore <id,id>] | reject <id> -m <reason> | approve (<id>... | --goal <g> [--no-combined] [--ci-probe]) | waves [--goal <g>] [--json]"
+const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path> | --comments <id,id> [-m <text> | --file <path>]) | comments <id> [--json] [--ignore <id,id>] | reject <id> -m <reason> | reopen <id> | approve (<id>... | --goal <g> [--no-combined] [--ci-probe]) | waves [--goal <g>] [--json]"
 
 func runReview(ctx context.Context, env Env, args []string) int {
 	if len(args) > 0 {
@@ -35,6 +35,8 @@ func runReview(ctx context.Context, env Env, args []string) int {
 			return runReviewComments(ctx, env, args[1:])
 		case "reject":
 			return runReviewReject(ctx, env, args[1:])
+		case "reopen":
+			return runReviewReopen(ctx, env, args[1:])
 		case "approve":
 			return runReviewApprove(ctx, env, args[1:])
 		case "waves":
@@ -488,15 +490,16 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 }
 
 // reopenGoal sets the goal of a task that was sent back to approved when the goal is done or
-// landed, so `mill run <goal>` accepts it again. Tasks without a goal are left alone.
-func reopenGoal(ctx context.Context, env Env, s *store.Store, taskID, why, nextFmt string) error {
+// landed, so `mill run <goal>` accepts it again, and reports whether it did. Tasks without a
+// goal are left alone.
+func reopenGoal(ctx context.Context, env Env, s *store.Store, taskID, why, nextFmt string) (bool, error) {
 	was, err := sendback.ReopenGoal(ctx, s, taskID, why)
 	if err != nil || was == "" {
-		return err
+		return false, err
 	}
 	goalID, _ := store.SplitTaskID(taskID)
 	printReopened(env, goalID, was, nextFmt)
-	return nil
+	return true, nil
 }
 
 // printReopened tells the operator that goalID, which was was, is approved again.
@@ -539,24 +542,95 @@ func runReviewReject(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	fmt.Fprintf(env.Stdout, "Rejected %s: blocked with reason %q.\n", id, "rejected: "+strings.TrimSpace(*msg))
-	if err := reopenGoal(ctx, env, s, id, "rejected", "mill run %s --retry-blocked"); err != nil {
+	if was, err := sendback.ReopenGoal(ctx, s, id, "rejected"); err != nil {
 		return fail(err)
+	} else if was != "" {
+		goalID, _ := store.SplitTaskID(id)
+		fmt.Fprintf(env.Stdout, "Goal %s was %s and is reopened (approved).\n", goalID, was)
 	}
-	if len(res.Held) == 0 && len(res.Skipped) == 0 {
+	switch {
+	case len(res.Held) == 0 && len(res.Skipped) == 0:
 		fmt.Fprintln(env.Stdout, "No other task depends on it.")
-		return ExitOK
-	}
-	if len(res.Held) > 0 {
+	case len(res.Held) > 0:
 		fmt.Fprintln(env.Stdout, "Put on hold:")
 		for _, h := range res.Held {
 			fmt.Fprintf(env.Stdout, "  %s\n", h)
 		}
 	}
 	if len(res.Skipped) > 0 {
-		fmt.Fprintln(env.Stdout, "Not put on hold: another mill process runs them:")
+		fmt.Fprintln(env.Stdout, "Not put on hold: they were running in a live pipeline; reject them, or run `mill review reject "+id+"` again after they end:")
 		for _, h := range res.Skipped {
 			fmt.Fprintf(env.Stdout, "  %s\n", h)
 		}
+	}
+	fmt.Fprintf(env.Stdout, "Next: once the cause is addressed, `mill review reopen %s` puts it back to pending and releases the tasks it holds.\n", id)
+	return ExitOK
+}
+
+// runReviewReopen undoes the rejection of a task: it goes back to pending with its branch
+// kept, and the tasks its rejection held are released.
+func runReviewReopen(ctx context.Context, env Env, args []string) int {
+	fs := newFlags(env, "review reopen")
+	id, code, ok := goalArg(env, "review reopen", "mill review reopen <id>", fs, args)
+	if !ok {
+		return code
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(env.Stderr, "mill review reopen: %v\n", err)
+		return ExitError
+	}
+	_, _, s, err := openProject(ctx, env)
+	if err != nil {
+		return fail(err)
+	}
+	defer s.Close()
+	release, err := claimTasks(ctx, env, s, "review reopen", id)
+	if err != nil {
+		return fail(err)
+	}
+	defer release()
+	t, err := s.GetTask(ctx, id)
+	if err != nil {
+		return fail(err)
+	}
+	switch {
+	case t.Status == store.TaskBlocked && t.HeldBy == id:
+	case t.HeldBy != "":
+		return fail(fmt.Errorf("task %s is %s, on hold because its dependency %s was rejected: only a rejected task is reopened; run `mill review reopen %s` to release it", id, t.Status, t.HeldBy, t.HeldBy))
+	default:
+		return fail(fmt.Errorf("task %s is %s, not rejected: only a rejected task is reopened; nothing was changed", id, t.Status))
+	}
+	recordTaskOps(ctx, env, s, "review reopen", store.OpRetry, id, "reopen")
+	released, err := s.ReopenRejected(ctx, id)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(env.Stdout, "Reopened %s: back to pending; its branch is kept and the next run starts a new attempt.\n", id)
+	if len(released) > 0 {
+		fmt.Fprintln(env.Stdout, "Released:")
+		for _, r := range released {
+			rt, err := s.GetTask(ctx, r)
+			if err != nil {
+				return fail(fmt.Errorf("%s is reopened and %s released, but it cannot be loaded: %w; see `mill task show %s`", id, r, err, r))
+			}
+			line := fmt.Sprintf("  %s: %s", r, rt.Status)
+			if rt.HeldBy != "" {
+				line += " (still held by the rejected " + rt.HeldBy + ")"
+			}
+			fmt.Fprintln(env.Stdout, line)
+		}
+	}
+	reopened, err := reopenGoal(ctx, env, s, id, "reopened", "mill run %s")
+	if err != nil {
+		return fail(err)
+	}
+	goalID, _ := store.SplitTaskID(id)
+	switch {
+	case reopened:
+	case goalID != "":
+		fmt.Fprintf(env.Stdout, "Next: `mill run %s`.\n", goalID)
+	default:
+		fmt.Fprintln(env.Stdout, "Next: `mill task run --file <file> --retry`.")
 	}
 	return ExitOK
 }

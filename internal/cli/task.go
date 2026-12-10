@@ -44,6 +44,7 @@ func runTask(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintln(w, "  mill task list [--status S] [--all] [--json]  list current work first, then the 20 newest others (--all: every task, oldest first)")
 		fmt.Fprintln(w, "  mill task edit <id> [--file spec.json]     change the spec of a pending, blocked or failed task (opens $EDITOR without --file)")
 		fmt.Fprintln(w, "  mill task rebase [--no-resolve] <id>       move a pending, blocked or failed task's own commits onto its base's current tip; a conflict runs the resolver (--no-resolve: abort and list the conflicting files)")
+		fmt.Fprintln(w, "  mill task retry <id>                       put one blocked or failed task back to pending; the rest of its goal stays as it is")
 		fmt.Fprintln(w, "  mill task drop <id> -m \"<why>\"   drop a blocked task, or a pending one that never ran; its goal can land without it")
 		return code
 	}
@@ -60,6 +61,8 @@ func runTask(ctx context.Context, env Env, args []string) int {
 		return runTaskRebase(ctx, env, args[1:])
 	case "drop":
 		return runTaskDrop(ctx, env, args[1:])
+	case "retry":
+		return runTaskRetry(ctx, env, args[1:])
 	}
 	fmt.Fprintf(env.Stderr, "mill task: unknown subcommand %q\n", args[0])
 	return ExitUsage

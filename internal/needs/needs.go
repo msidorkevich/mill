@@ -461,6 +461,12 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, 
 		if err != nil {
 			return Item{}, false, err
 		}
+		if t.HeldBy == t.ID {
+			// A rejected task: --retry-blocked leaves it as it is; reopening releases it.
+			return Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason,
+				Title: t.Title, What: "reopen it once the rejection is addressed, or drop",
+				Command: "mill review reopen " + t.ID}, true, nil
+		}
 		return Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason,
 			Title: t.Title, What: "fix the cause and retry, or drop",
 			Command: "mill run " + goalID + " --retry-blocked", Key: "r"}, true, nil

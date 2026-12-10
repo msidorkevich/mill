@@ -269,6 +269,10 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		id := sel.task
 		return tea.Batch(m.poll(), func() tea.Msg { return openDetailMsg{task: id} }), true
 	}
+	if goal, _ := store.SplitTaskID(sel.task); key == "r" && goal != "" && sel.status == store.TaskPending {
+		// A sent-back task is already pending: running its goal runs it with the findings.
+		return m.acts.start(sel.task, "retry", "run", goal, "--retry-blocked"), true
+	}
 	cmd, _ = m.acts.key(sel.task, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 	return cmd, true
 }
