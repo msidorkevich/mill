@@ -25,6 +25,7 @@ var deniedCommands = []string{
 type rolePerms struct {
 	tools     []string // allowed tools, in the caller's order
 	mayEdit   bool     // the tools include Edit or Write
+	mayBash   bool     // the tools include Bash
 	commands  []string // shell commands the role must not run
 	protected []string // cleaned absolute directories the role must not touch
 }
@@ -33,6 +34,7 @@ func newRolePerms(tools, protected []string) rolePerms {
 	r := rolePerms{
 		tools:    tools,
 		mayEdit:  slices.Contains(tools, "Edit") || slices.Contains(tools, "Write"),
+		mayBash:  slices.Contains(tools, "Bash"),
 		commands: deniedCommands,
 	}
 	if r.tools == nil {
@@ -42,6 +44,17 @@ func newRolePerms(tools, protected []string) rolePerms {
 		r.protected = append(r.protected, filepath.Clean(p))
 	}
 	return r
+}
+
+// readOnlyTools reports whether a role with these tools may neither edit files nor run
+// commands: tools is non-nil and contains none of Edit, Write or Bash. nil tools mean the
+// runner's default and are not read-only.
+func readOnlyTools(tools []string) bool {
+	if tools == nil {
+		return false
+	}
+	r := newRolePerms(tools, nil)
+	return !r.mayEdit && !r.mayBash
 }
 
 // claudeSettings renders the definition as claude settings JSON.
@@ -96,7 +109,10 @@ var opencodeReadEnv = [][2]string{{"*.env", "deny"}, {"*.env.*", "deny"}, {"*.en
 // each pattern map. Every permission whose built-in default is "ask" (read of .env files,
 // external_directory, doom_loop) gets an explicit rule, so no rule makes opencode wait for
 // approval: reads of .env files are denied except *.env.example, directories outside the
-// worktree are denied except tmpDir, and doom_loop is denied.
+// worktree are denied except tmpDir, and doom_loop is denied. edit is "deny" for roles
+// without Edit or Write; bash is denied outright ("bash": "deny", a plain string like edit)
+// for roles without Bash, in the same permission format verified below for opencode 1.19.x
+// and 2.4.x, and otherwise is "*": "allow" followed by the denied-command patterns.
 //
 // Reads use the "read" permission key with a pattern map. Verified for opencode 2.4.1 by
 // running `opencode debug agents --standalone` with OPENCODE_CONFIG set to such a config
@@ -121,9 +137,12 @@ func (r rolePerms) opencodeConfig(tmpDir string) ([]byte, error) {
 	for _, p := range r.opencodeReadDeny() {
 		read = append(read, [2]string{p, "deny"})
 	}
-	bash := [][2]string{{"*", "allow"}}
-	for _, p := range r.opencodeBashDeny() {
-		bash = append(bash, [2]string{p, "deny"})
+	var bash [][2]string
+	if r.mayBash {
+		bash = [][2]string{{"*", "allow"}}
+		for _, p := range r.opencodeBashDeny() {
+			bash = append(bash, [2]string{p, "deny"})
+		}
 	}
 	var b bytes.Buffer
 	b.WriteString("{\n  \"permission\": {\n    \"edit\": ")
@@ -135,7 +154,11 @@ func (r rolePerms) opencodeConfig(tmpDir string) ([]byte, error) {
 		return nil, err
 	}
 	b.WriteString(",\n    \"bash\": ")
-	if err := writePatternMap(&b, bash); err != nil {
+	if r.mayBash {
+		if err := writePatternMap(&b, bash); err != nil {
+			return nil, err
+		}
+	} else if err := writeJSONString(&b, "deny"); err != nil {
 		return nil, err
 	}
 	b.WriteString(",\n    \"external_directory\": ")
@@ -181,8 +204,9 @@ func writeJSONString(b *bytes.Buffer, s string) error {
 
 // OpencodeConfig returns the opencode config JSON for a role in an attempt whose TMPDIR is
 // tmpDir: edit allowed only for roles whose tools include Edit or Write, .mill directories,
-// every protected path and .env files (except *.env.example) denied as read patterns, every
-// denied command and protected path denied as a bash pattern, external directories denied
+// every protected path and .env files (except *.env.example) denied as read patterns, bash
+// denied outright for roles without Bash and otherwise every denied command and protected
+// path denied as a bash pattern, external directories denied
 // except tmpDir, and doom_loop and webfetch denied. No rule resolves to "ask".
 func OpencodeConfig(tools, protected []string, tmpDir string) ([]byte, error) {
 	return newRolePerms(tools, protected).opencodeConfig(tmpDir)

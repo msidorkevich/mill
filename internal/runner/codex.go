@@ -24,7 +24,9 @@ type Codex struct {
 	// Prices holds token prices keyed by model id, used to estimate the cost of runs: codex
 	// reports tokens but no cost.
 	Prices map[string]price.Rates
-	// Sandbox is codex's --sandbox mode; "workspace-write" when empty.
+	// Sandbox is codex's --sandbox mode for roles that may edit or run commands (the
+	// implementer, fixers); "workspace-write" when empty. Roles whose tools include none of
+	// Edit, Write or Bash (the verifier, the planner) always run with read-only.
 	Sandbox string
 	// AddDirs are extra writable directories, passed as --add-dir.
 	AddDirs []string
@@ -52,7 +54,12 @@ func (c *Codex) argv0() string {
 	return c.Bin
 }
 
-func (c *Codex) sandbox() string {
+// sandbox returns the --sandbox mode for a role with these tools: read-only when the role
+// may neither edit nor run commands, else the configured mode.
+func (c *Codex) sandbox(tools []string) string {
+	if readOnlyTools(tools) {
+		return "read-only"
+	}
 	if c.Sandbox == "" {
 		return "workspace-write"
 	}
@@ -93,7 +100,7 @@ func (c *Codex) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	env := setEnv(req.Env, "TMPDIR", tmpDir)
 
-	argv := []string{c.argv0(), "exec", "--json", "--ephemeral", "--sandbox", c.sandbox(), "-C", req.Dir}
+	argv := []string{c.argv0(), "exec", "--json", "--ephemeral", "--sandbox", c.sandbox(req.Tools), "-C", req.Dir}
 	for _, d := range c.AddDirs {
 		argv = append(argv, "--add-dir", d)
 	}

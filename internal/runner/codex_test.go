@@ -154,6 +154,55 @@ func TestCodexDefaultSandboxAndNoSchema(t *testing.T) {
 	}
 }
 
+// codexSandboxArg returns the value following --sandbox in the argv the fake recorded.
+func codexSandboxArg(t *testing.T, f codexFake) string {
+	t.Helper()
+	args := f.args(t)
+	for i, a := range args {
+		if a == "--sandbox" && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	t.Fatalf("argv has no --sandbox: %q", args)
+	return ""
+}
+
+func TestCodexReadOnlyRolesRunWithReadOnlySandbox(t *testing.T) {
+	t.Parallel()
+	for _, role := range []Role{RoleVerifier, RolePlanner} {
+		f := codexWriteFake(t, codexFakeSpec{fixture: codexFixture})
+		c := codexNew(f.bin)
+		c.Sandbox = "danger-full-access"
+		req := codexReq(t)
+		req.Role = role
+		req.Tools = []string{"Read", "Glob", "Grep"}
+		if res := codexRun(t, c, req); res.Status != StatusOK {
+			t.Fatalf("%s: result = %+v", role, res)
+		}
+		if got := codexSandboxArg(t, f); got != "read-only" {
+			t.Errorf("%s: --sandbox %q, want read-only", role, got)
+		}
+	}
+}
+
+func TestCodexImplementerKeepsConfiguredSandbox(t *testing.T) {
+	t.Parallel()
+	for configured, want := range map[string]string{"danger-full-access": "danger-full-access", "": "workspace-write"} {
+		f := codexWriteFake(t, codexFakeSpec{fixture: codexFixture})
+		c := codexNew(f.bin)
+		c.Sandbox = configured
+		req := codexReq(t)
+		req.Role = RoleImplementer
+		req.Tools = []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}
+		if res := codexRun(t, c, req); res.Status != StatusOK {
+			t.Fatalf("sandbox %q: result = %+v", configured, res)
+		}
+		if got := codexSandboxArg(t, f); got != want {
+			t.Errorf("configured sandbox %q: --sandbox %q, want %q", configured, got, want)
+		}
+	}
+}
+
 func TestCodexFixtureReturnsVerdictAndUsage(t *testing.T) {
 	t.Parallel()
 	f := codexWriteFake(t, codexFakeSpec{fixture: codexFixture})

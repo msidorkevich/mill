@@ -121,7 +121,15 @@ const rolePermGoldenBash = `
 // rolePermTmpDir is the attempt TMPDIR the tests pass to the opencode config.
 const rolePermTmpDir = "/wt/.tmp/t1/a1/"
 
-func rolePermGolden(edit string) string {
+// rolePermGoldenReadOnlyBash is rolePermGoldenBash for a role without Bash: bash is denied
+// outright, followed by the same external_directory and doom_loop rules.
+var rolePermGoldenReadOnlyBash = `"deny",` + rolePermGoldenBash[strings.Index(rolePermGoldenBash, "\n    \"external_directory\""):]
+
+func rolePermGolden(edit string, mayBash bool) string {
+	bash := "{" + rolePermGoldenBash
+	if !mayBash {
+		bash = rolePermGoldenReadOnlyBash
+	}
 	return `{
   "permission": {
     "edit": "` + edit + `",
@@ -134,7 +142,7 @@ func rolePermGolden(edit string) string {
       "*.mill": "deny",
       "/repo/.mill/*": "deny"
     },
-    "bash": {` + rolePermGoldenBash + `
+    "bash": ` + bash + `
     "webfetch": "deny"
   }
 }`
@@ -143,11 +151,11 @@ func rolePermGolden(edit string) string {
 func TestOpencodeConfigGoldenForEveryRole(t *testing.T) {
 	t.Parallel()
 	want := map[Role]string{
-		RoleImplementer: rolePermGolden("allow"),
-		RoleFixer:       rolePermGolden("allow"),
-		RoleResolver:    rolePermGolden("allow"),
-		RoleVerifier:    rolePermGolden("deny"),
-		RolePlanner:     rolePermGolden("deny"),
+		RoleImplementer: rolePermGolden("allow", true),
+		RoleFixer:       rolePermGolden("allow", true),
+		RoleResolver:    rolePermGolden("allow", true),
+		RoleVerifier:    rolePermGolden("deny", false),
+		RolePlanner:     rolePermGolden("deny", false),
 	}
 	for role, tools := range rolePermRoleTools {
 		got, err := OpencodeConfig(tools, []string{"/repo/.mill/"}, rolePermTmpDir)
@@ -164,7 +172,7 @@ type opencodeConfigDoc struct {
 	Permission struct {
 		Edit     string            `json:"edit"`
 		Read     map[string]string `json:"read"`
-		Bash     map[string]string `json:"bash"`
+		Bash     json.RawMessage   `json:"bash"`
 		External map[string]string `json:"external_directory"`
 		DoomLoop string            `json:"doom_loop"`
 		Webfetch string            `json:"webfetch"`
@@ -194,6 +202,16 @@ func TestOpencodeConfigDeniesEveryClaudeCommandRule(t *testing.T) {
 		if err := json.Unmarshal(ob, &oc); err != nil {
 			t.Fatal(err)
 		}
+		if !slices.Contains(tools, "Bash") {
+			if string(oc.Permission.Bash) != `"deny"` {
+				t.Errorf("%s: bash = %s, want \"deny\" for a role without Bash", role, oc.Permission.Bash)
+			}
+			continue
+		}
+		var bash map[string]string
+		if err := json.Unmarshal(oc.Permission.Bash, &bash); err != nil {
+			t.Fatalf("%s: bash is not a pattern map: %v", role, err)
+		}
 		commands := 0
 		for _, d := range cs.Permissions.Deny {
 			cmd, ok := strings.CutPrefix(d, "Bash(")
@@ -203,19 +221,19 @@ func TestOpencodeConfigDeniesEveryClaudeCommandRule(t *testing.T) {
 			cmd = strings.TrimSuffix(cmd, ":*)")
 			commands++
 			for _, pattern := range []string{cmd, cmd + " *"} {
-				if oc.Permission.Bash[pattern] != "deny" {
-					t.Errorf("%s: bash[%q] = %q, want deny", role, pattern, oc.Permission.Bash[pattern])
+				if bash[pattern] != "deny" {
+					t.Errorf("%s: bash[%q] = %q, want deny", role, pattern, bash[pattern])
 				}
 			}
 		}
 		if commands == 0 {
 			t.Fatalf("%s: no command deny rules in %s; the check cannot decide", role, cb)
 		}
-		if oc.Permission.Bash["*"] != "allow" {
-			t.Errorf("%s: bash[*] = %q, want allow", role, oc.Permission.Bash["*"])
+		if bash["*"] != "allow" {
+			t.Errorf("%s: bash[*] = %q, want allow", role, bash["*"])
 		}
-		if oc.Permission.Bash["*/repo/.mill*"] != "deny" {
-			t.Errorf("%s: protected path not denied in bash: %v", role, oc.Permission.Bash)
+		if bash["*/repo/.mill*"] != "deny" {
+			t.Errorf("%s: protected path not denied in bash: %v", role, bash)
 		}
 		if oc.Permission.Webfetch != "deny" {
 			t.Errorf("%s: webfetch = %q, want deny", role, oc.Permission.Webfetch)
@@ -475,5 +493,95 @@ func TestRolePermWriteOpencodeConfigRejectsWorktreePath(t *testing.T) {
 	// A sibling whose name starts with the worktree's name is outside it.
 	if _, err := WriteOpencodeConfig(worktree+"-runs", worktree, rolePermTmpDir, rolePermEditTools, nil); err != nil {
 		t.Fatalf("sibling directory rejected: %v", err)
+	}
+}
+
+// opencodeBashOf returns the opencode config's bash permission as the plain string action
+// (empty for a pattern map) and the pattern map (nil for a plain string).
+func opencodeBashOf(t *testing.T, b []byte) (string, map[string]string) {
+	t.Helper()
+	var oc opencodeConfigDoc
+	if err := json.Unmarshal(b, &oc); err != nil {
+		t.Fatalf("config is not valid JSON: %v\n%s", err, b)
+	}
+	var action string
+	if json.Unmarshal(oc.Permission.Bash, &action) == nil {
+		return action, nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(oc.Permission.Bash, &m); err != nil {
+		t.Fatalf("bash is neither a string nor a pattern map: %s", oc.Permission.Bash)
+	}
+	return "", m
+}
+
+func TestOpencodeConfigDeniesBashAndEditForReadOnlyRoles(t *testing.T) {
+	t.Parallel()
+	for _, role := range []Role{RoleVerifier, RolePlanner} {
+		b, err := OpencodeConfig(rolePermRoleTools[role], []string{"/repo/.mill"}, rolePermTmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action, m := opencodeBashOf(t, b)
+		if action != "deny" || m != nil {
+			t.Errorf("%s: bash = %q %v, want \"deny\"", role, action, m)
+		}
+		var oc opencodeConfigDoc
+		if err := json.Unmarshal(b, &oc); err != nil {
+			t.Fatal(err)
+		}
+		if oc.Permission.Edit != "deny" {
+			t.Errorf("%s: edit = %q, want deny", role, oc.Permission.Edit)
+		}
+	}
+}
+
+func TestOpencodeConfigAllowsEditAndBashWithDeniedCommandsForImplementer(t *testing.T) {
+	t.Parallel()
+	b, err := OpencodeConfig(rolePermRoleTools[RoleImplementer], []string{"/repo/.mill"}, rolePermTmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oc opencodeConfigDoc
+	if err := json.Unmarshal(b, &oc); err != nil {
+		t.Fatal(err)
+	}
+	if oc.Permission.Edit != "allow" {
+		t.Errorf("edit = %q, want allow", oc.Permission.Edit)
+	}
+	action, m := opencodeBashOf(t, b)
+	if action != "" || m["*"] != "allow" {
+		t.Fatalf("bash = %q %v, want a pattern map with \"*\": \"allow\"", action, m)
+	}
+	for _, c := range deniedCommands {
+		if m[c] != "deny" || m[c+" *"] != "deny" {
+			t.Errorf("bash does not deny %q: %v", c, m)
+		}
+	}
+	if order := opencodeRuleOrder(t, b, "bash"); len(order) == 0 || order[0] != "*" {
+		t.Errorf("bash[*] is not the first rule: %v", order)
+	}
+}
+
+func TestOpencodeConfigBashFollowsTheBashTool(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		tools []string
+		deny  bool
+	}{
+		{[]string{"Bash", "Read"}, false},
+		{[]string{"Read", "Edit", "Write"}, true},
+		{[]string{}, true},
+		{nil, true},
+	}
+	for _, c := range cases {
+		b, err := OpencodeConfig(c.tools, nil, rolePermTmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action, _ := opencodeBashOf(t, b)
+		if (action == "deny") != c.deny {
+			t.Errorf("tools %v: bash action %q, want denied outright = %v", c.tools, action, c.deny)
+		}
 	}
 }
