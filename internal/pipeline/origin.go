@@ -40,11 +40,12 @@ func (p *Pipeline) endStatus(ctx context.Context, id, status, phase, reason stri
 	return p.Store.SetTaskStatus(ctx, id, status, phase, reason)
 }
 
-// requestChanges sends task id back to pending with the findings of attempt. A fixer's run
-// (see fixerOrigin) also clears the task's return_status in the same transaction.
+// requestChanges sends task id back to pending with the findings of attempt, not marked sent
+// back (only `mill review changes` marks it). A fixer's run (see fixerOrigin) also clears the
+// task's return_status in the same transaction.
 func (p *Pipeline) requestChanges(ctx context.Context, id string, attempt int, findings any, reason string) error {
 	if fixerOrigin(ctx) {
 		return p.Store.FixerRequestChanges(ctx, id, attempt, findings, reason)
 	}
-	return p.Store.RequestChanges(ctx, id, attempt, findings, reason)
+	return p.Store.CheckRequestChanges(ctx, id, attempt, findings, reason)
 }

@@ -485,6 +485,9 @@ type TaskStatusData struct {
 	Phase       string `json:"phase"`
 	Reason      string `json:"reason"`
 	RestackFrom string `json:"restack_from,omitempty"`
+	// SentBack is true on the pending status an operator send-back (`mill review changes`)
+	// records.
+	SentBack bool `json:"sent_back,omitempty"`
 }
 
 type TaskVerdictData struct {

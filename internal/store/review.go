@@ -192,9 +192,22 @@ func (s *Store) RejectTask(ctx context.Context, c Claimer, id, reason string) (R
 	return res, nil
 }
 
-// RequestChanges records operator findings (an attempt-findings event with the given attempt
-// number) and sets the task pending with reason, in one transaction.
+// RequestChanges is the operator send-back (`mill review changes`): it records the findings
+// (an attempt-findings event with the given attempt number) and sets the task pending with
+// reason, marked sent back, in one transaction. The task-status event carries sent_back: true,
+// so the send-back is still found after later status changes clear the task's flag.
 func (s *Store) RequestChanges(ctx context.Context, id string, attempt int, findings any, reason string) error {
+	return s.requestChanges(ctx, id, attempt, findings, reason, true)
+}
+
+// CheckRequestChanges is RequestChanges for mill's own checks (the merge check): the task goes
+// back to pending with the findings of attempt recorded and its approval cleared, but it is not
+// marked sent back, since no operator sent it back.
+func (s *Store) CheckRequestChanges(ctx context.Context, id string, attempt int, findings any, reason string) error {
+	return s.requestChanges(ctx, id, attempt, findings, reason, false)
+}
+
+func (s *Store) requestChanges(ctx context.Context, id string, attempt int, findings any, reason string, sentBack bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("request changes on %s: %w", id, err)
@@ -208,11 +221,11 @@ func (s *Store) RequestChanges(ctx context.Context, id string, attempt int, find
 		map[string]any{"attempt": attempt, "findings": findings}); err != nil {
 		return err
 	}
-	if _, _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
+	if _, _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{sentBack: sentBack}); err != nil {
 		return err
 	}
 	if err := s.appendEventTx(ctx, tx, "task-status", g, id,
-		map[string]string{"status": TaskPending, "phase": "", "reason": reason}); err != nil {
+		TaskStatusData{Status: TaskPending, Reason: reason, SentBack: sentBack}); err != nil {
 		return err
 	}
 	if err := s.clearApprovalTx(ctx, tx, g, id, "changes requested: "+reason); err != nil {

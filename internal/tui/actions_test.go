@@ -52,7 +52,7 @@ func actStore(t *testing.T) *store.Store {
 		"g1/b": store.TaskBlocked, "g1/s": store.TaskRunning, "g1/l": store.TaskLanded} {
 		storetest.SetStatus(t, s, id, st)
 	}
-	if err := s.SetTaskStatus(ctx, "g1/s", store.TaskPending, "", sentBackReason); err != nil {
+	if err := s.RequestChanges(ctx, "g1/s", 1, []string{"redo it"}, "changes requested"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SaveBranch(ctx, store.Branch{TaskID: "g1/v", Name: "mill/g1/v", Base: "master", Worktree: "/wt/v"}); err != nil {

@@ -81,6 +81,9 @@ type Task struct {
 	// ReturnStatus is the status (verified or published) a held task goes back to when its
 	// hold is released; '' means pending.
 	ReturnStatus string `json:"return_status,omitempty"`
+	// SentBack is true while the task is pending because `mill review changes` sent it back;
+	// any later status change clears it.
+	SentBack bool `json:"-"`
 }
 
 func (s *Store) ts() string { return s.now().UTC().Format(timeLayout) }
@@ -118,10 +121,10 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	var acc, chk, own, created, updated string
 	err := s.db.QueryRowContext(ctx, `SELECT id, goal_id, title, kind, spec, acceptance, checks, owns,
 		size, complexity, complexity_reason, model, status, phase, reason, created_at, updated_at, approved_at,
-		approved_attempt, repo_root, repo_remote, held_by, return_status, restack_from FROM tasks WHERE id = ?`, id).
+		approved_attempt, repo_root, repo_remote, held_by, return_status, restack_from, sent_back FROM tasks WHERE id = ?`, id).
 		Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 			&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
-			&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom)
+			&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Task{}, fmt.Errorf("task %s: %w", id, ErrNotFound)
 	}
