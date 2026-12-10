@@ -3057,6 +3057,15 @@ Exit criteria, with evidence:
   verifier, HEAD and the worktree must be unchanged, else mill resets, runs without a verdict,
   re-runs the verifier alone and blocks in `verify`. Git commands that talk to a remote have a
   5-minute deadline (finding 162). The rest of §5.1 stays open for the post-C6 re-check.
+- [x] C6.5: runner errors, holds and attempt runners (`AUDIT.md` §4.7, §4.8 and §4.9, goal `g89`;
+  `g82` fixed the claimer name of §4.7). A failed run is classified by its structured fields (exit
+  status, JSON error type or code, HTTP status) first, then by exact whole-word phrases, so `429`
+  no longer matches `4290ms` and `auth` no longer matches `author`. A usage limit or an expired
+  login holds only the tasks whose next role runs on that runner, `--wait-on-limit` waits for the
+  limited runner's reset, a task dropped during the wait stays dropped, and the login message names
+  the runner of the failed role. Attempts record their runner; crash recovery parses each log with
+  that runner's parser and never lowers recorded spend. The contract is in `docs/REFERENCE.md` and
+  the behaviour in `docs/GUIDE.md`.
 
 ## M8. Integration surface: in progress
 
