@@ -110,7 +110,7 @@ func TestNarrowFirstSkippedCommandsAreNeitherRerunNorBaseChecked(t *testing.T) {
 	base := &triageBase{t: t}
 	out, err := Check(context.Background(), Request{
 		Options: o,
-		Triage: &Triage{Rerun: true, CheckBase: true, BaseDir: base.dir, OnFlaky: func([]string, map[string][]string) error {
+		Triage: &Triage{Rerun: true, CheckBase: true, BaseDir: base.dir, OnFlaky: func([]string, map[string][]string, []FlakyRun) error {
 			t.Error("OnFlaky called for a failing check")
 			return nil
 		}},
@@ -160,7 +160,7 @@ func TestNarrowFirstFlakyTaskCheckRunsSkippedCommandsInTheSameGate(t *testing.T)
 			out, err := Check(context.Background(), Request{
 				Options:   o,
 				Leftovers: triageSteps(&steps),
-				Triage: &Triage{Rerun: true, OnFlaky: func(f []string, _ map[string][]string) error {
+				Triage: &Triage{Rerun: true, OnFlaky: func(f []string, _ map[string][]string, _ []FlakyRun) error {
 					flaky = append(flaky, f)
 					return nil
 				}},

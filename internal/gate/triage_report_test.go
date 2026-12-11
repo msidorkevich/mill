@@ -119,7 +119,7 @@ func TestTriageReportDisjointRunsAsText(t *testing.T) {
 esac`)
 			out, err := Check(context.Background(), Request{
 				Options: opts,
-				Triage: &Triage{Rerun: true, OnFlaky: func([]string, map[string][]string) error {
+				Triage: &Triage{Rerun: true, OnFlaky: func([]string, map[string][]string, []FlakyRun) error {
 					t.Error("OnFlaky called without a flaky command")
 					return nil
 				}},
@@ -148,7 +148,7 @@ esac`)
 			var gotTests map[string][]string
 			out, err := Check(context.Background(), Request{
 				Options: opts,
-				Triage: &Triage{Rerun: true, OnFlaky: func(_ []string, tests map[string][]string) error {
+				Triage: &Triage{Rerun: true, OnFlaky: func(_ []string, tests map[string][]string, _ []FlakyRun) error {
 					gotTests = tests
 					return nil
 				}},

@@ -32,8 +32,11 @@ type triageResult struct {
 const EventGateEnvMissing = "gate-env-missing"
 
 // recordFlaky records and logs the commands that failed once and passed on a re-run.
-func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky []string, flakyTests map[string][]string) error {
+func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) error {
 	data := map[string]any{"attempt": n, "commands": flaky}
+	if len(runs) > 0 {
+		data["runs"] = gate.FlakyEventRuns(runs)
+	}
 	if len(flakyTests) > 0 {
 		data["tests"] = flakyTests
 	}
@@ -43,7 +46,7 @@ func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky [
 	p.logf("%s a%d gate      flaky (passed on a re-run): %s", t.ID, n, strings.Join(flaky, "; "))
 	for _, c := range flaky {
 		if tests, ok := flakyTests[c]; ok {
-			p.logf("%s a%d gate      flaky tests of `%s` (each failed in one run only): %s", t.ID, n, c, strings.Join(tests, ", "))
+			p.logf("%s a%d gate      flaky tests of `%s`: %s", t.ID, n, c, strings.Join(tests, ", "))
 		}
 	}
 	return nil

@@ -92,6 +92,18 @@ func TestGateAtHeadFlakyTestPassingOnRerunDoesNotBlock(t *testing.T) {
 	if b, _ := json.Marshal(evs[0]["commands"]); !strings.Contains(string(b), "MILL_TEST_REPORT_DIR") {
 		t.Errorf("gate-flaky commands = %s, want the gate command", b)
 	}
+	tests, _ := evs[0]["tests"].(map[string]any)
+	if b, _ := json.Marshal(tests[flakyReport]); string(b) != `["TestA"]` {
+		t.Errorf("gate-flaky tests = %v, want TestA", evs[0]["tests"])
+	}
+	runs, _ := evs[0]["runs"].([]any)
+	if len(runs) != 1 {
+		t.Fatalf("gate-flaky runs = %v, want one", evs[0]["runs"])
+	}
+	wantLog := filepath.Join(o.Paths.Runs, "t1", "sync", "gate-1.log")
+	if r := runs[0].(map[string]any); r["command"] != flakyReport || r["log"] != wantLog || r["tail"] != "FAIL" {
+		t.Errorf("gate-flaky run = %v, want the first run with log %s and tail FAIL", r, wantLog)
+	}
 	if out := o.Out.(*bytes.Buffer).String(); !strings.Contains(out, "t1 sync gate flaky (passed on a re-run): ") {
 		t.Errorf("log = %q, want the flaky line", out)
 	}

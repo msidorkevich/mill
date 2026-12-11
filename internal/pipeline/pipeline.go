@@ -1157,8 +1157,8 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 			BaseDir: func(ctx context.Context) (string, func(), error) {
 				return p.baseWorktree(ctx, t, startSHA)
 			},
-			OnFlaky: func(flaky []string, flakyTests map[string][]string) error {
-				return p.recordFlaky(ctx, t, n, flaky, flakyTests)
+			OnFlaky: func(flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) error {
+				return p.recordFlaky(ctx, t, n, flaky, flakyTests, runs)
 			},
 			Narrow: p.Cfg.Rerun,
 		},

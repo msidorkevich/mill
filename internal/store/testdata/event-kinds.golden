@@ -132,6 +132,11 @@ mill/event@1 gate-flaky .attempt number,omitempty
 mill/event@1 gate-flaky .commands array
 mill/event@1 gate-flaky .commands[] string
 mill/event@1 gate-flaky .phase string,omitempty
+mill/event@1 gate-flaky .runs array,omitempty
+mill/event@1 gate-flaky .runs[] object
+mill/event@1 gate-flaky .runs[].command string
+mill/event@1 gate-flaky .runs[].log string
+mill/event@1 gate-flaky .runs[].tail string
 mill/event@1 gate-flaky .tests map,omitempty
 mill/event@1 gate-flaky .tests{} array
 mill/event@1 gate-flaky .tests{}[] string

@@ -256,6 +256,14 @@ type GateFlakyData struct {
 	Phase    string              `json:"phase,omitempty"`
 	Commands []string            `json:"commands"`
 	Tests    map[string][]string `json:"tests,omitempty"`
+	Runs     []GateFlakyRun      `json:"runs,omitempty"`
+}
+
+// GateFlakyRun is the first, failed run of a flaky command; Tail is the end of its output.
+type GateFlakyRun struct {
+	Command string `json:"command"`
+	Log     string `json:"log"`
+	Tail    string `json:"tail"`
 }
 
 type GoalCreatedData struct {

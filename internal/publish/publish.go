@@ -932,8 +932,11 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		triage = &gate.Triage{
 			Rerun:  true,
 			Narrow: o.Cfg.Rerun,
-			OnFlaky: func(flaky []string, flakyTests map[string][]string) error {
+			OnFlaky: func(flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) error {
 				data := map[string]any{"phase": phase, "commands": flaky}
+				if len(runs) > 0 {
+					data["runs"] = gate.FlakyEventRuns(runs)
+				}
 				if len(flakyTests) > 0 {
 					data["tests"] = flakyTests
 				}
