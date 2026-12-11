@@ -112,6 +112,8 @@ type Result struct {
 	GoalID string `json:"goal_id"`
 	Status string `json:"status"` // done or blocked
 	Reason string `json:"reason,omitempty"`
+	// Started is set when the run started or retried a task of the goal.
+	Started bool `json:"-"`
 }
 
 // AuthError ends a run in which an agent reported that its runner's login expired. Run returns
@@ -451,6 +453,7 @@ type runState struct {
 	open    map[string]bool
 	order   []string
 	results map[string]Result
+	started map[string]bool // goals a task of which this run started or retried
 	marked  map[string]bool // goals set running by this run since they were last ended
 	singles []string        // single tasks started, in start order
 	busy    map[string]bool // busy tasks already logged
@@ -549,7 +552,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
-		marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel),
+		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel),
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
 	if st.claimer.Owner == "" {
 		st.claimer = store.NewClaimer("run")
@@ -1095,6 +1098,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}
 		if t.GoalID != "" {
 			st.take(t.GoalID)
+			st.started[t.GoalID] = true
 			if !st.marked[t.GoalID] {
 				if goalStatus[t.GoalID] != store.GoalRunning {
 					if err := s.Store.SetGoalStatus(bg, t.GoalID, store.GoalRunning, ""); err != nil {
@@ -1749,7 +1753,7 @@ func (s *Scheduler) endGoal(ctx, bg context.Context, st *runState, goalID string
 	if err != nil {
 		return err
 	}
-	res := Result{GoalID: goalID}
+	res := Result{GoalID: goalID, Started: st.started[goalID]}
 	allDone := true
 	for _, t := range tasks {
 		if !settled(t.Status) {
@@ -1999,6 +2003,7 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 	}
 	if n > 0 {
 		st.take(g)
+		st.started[g] = true
 	}
 	return n, nil
 }

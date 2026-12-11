@@ -188,6 +188,15 @@ func runRun(ctx context.Context, env Env, args []string) int {
 			fmt.Fprintf(env.Stdout, "Next: after the usage limit resets, run `mill run %s --retry-blocked` (or add --wait-on-limit to wait automatically).\n", g.GoalID)
 			continue
 		}
+		if id != "" && !*retry && !g.Started {
+			stop, err := scheduler.NothingToRun(bg, s, g.GoalID)
+			if err != nil {
+				return fail(fmt.Errorf("find out why the run started no task of goal %s: %w; see `mill goal show %s`", g.GoalID, err, g.GoalID))
+			}
+			if stop != nil {
+				fmt.Fprintln(env.Stdout, stop.Line(fmt.Sprintf("retry it with `mill task retry %s`", stop.TaskID)))
+			}
+		}
 		if err := printBlockedNext(bg, env, s, g.GoalID); err != nil {
 			return fail(err)
 		}

@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -227,7 +229,7 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		if key == "A" {
 			return m.cmds.start(dir, "plan", "approve", sel.goal.ID), true
 		}
-		m.cmds.runDetached(dir, sel.goal.ID)
+		m.runGoal(dir, sel.goal.ID)
 		return nil, true
 	case "k":
 		return toggleKeepWatch(m.cmds, m.goalDir, sel.goal), true
@@ -273,6 +275,20 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 	}
 	cmd, _ = m.acts.key(sel.task, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
 	return cmd, true
+}
+
+// runGoal starts a detached run of goal in dir. When the run would start nothing, the status
+// line says why instead; a run is not started either when that cannot be told.
+func (m *Model) runGoal(dir, goal string) {
+	stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)
+	switch {
+	case err != nil:
+		m.refuse("R", goal, fmt.Sprintf("cannot tell whether there is something to run: %v; press R to try again", err))
+	case stop != nil:
+		m.notice = stop.Line("press r on it to retry")
+	default:
+		m.cmds.runDetached(dir, goal)
+	}
 }
 
 // retryRequestPrefix starts the line `mill run <goal> --retry-blocked` prints when a running

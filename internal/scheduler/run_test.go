@@ -398,7 +398,7 @@ func TestGoalFilterStartsOnlyThatGoal(t *testing.T) {
 	if want := []string{"start " + g2 + "/b", "end " + g2 + "/b", "start " + g2 + "/c", "end " + g2 + "/c"}; !slices.Equal(f.events, want) {
 		t.Fatalf("events = %v, want %v", f.events, want)
 	}
-	if len(r.res.Goals) != 1 || r.res.Goals[0] != (Result{GoalID: g2, Status: store.GoalDone}) || len(r.res.Tasks) != 0 {
+	if len(r.res.Goals) != 1 || r.res.Goals[0] != (Result{GoalID: g2, Status: store.GoalDone, Started: true}) || len(r.res.Tasks) != 0 {
 		t.Fatalf("Run = %+v", r.res)
 	}
 	if got := goalStatus(t, s, g1).Status; got != store.GoalApproved {
