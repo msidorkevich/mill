@@ -71,6 +71,25 @@ func TestApproveQueuesChildOfUnpublishedParent(t *testing.T) {
 	}
 }
 
+// The reason `mill review approve` records names the parent, so the parent's publish ends it.
+func TestReviewQueuedApprovalStopsNamingPublishedParent(t *testing.T) {
+	t.Parallel()
+	root, _ := chainPublished(t, false)
+	if r := run(t, root, nil, "review", "approve", "g2/b"); r.code != ExitOK {
+		t.Fatalf("approve child: %+v", r)
+	}
+	if _, err := openTestStore(t, root).AppendEvent(context.Background(), "task-published", "g2", "g2/a", map[string]string{"sha": "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"review"}, {"review", "show", "g2/b"}, {"goal", "show", "g2"}} {
+		r := run(t, root, nil, args...)
+		if r.code != ExitOK || strings.Contains(r.stdout, "publishes when g2/a is published") ||
+			!strings.Contains(r.stdout, "publishes when a keeper pass or `mill sync` next reaches it") {
+			t.Errorf("mill %s = %+v, want the derived reason", strings.Join(args, " "), r)
+		}
+	}
+}
+
 func TestReviewListAndShowQueuedApproval(t *testing.T) {
 	t.Parallel()
 	root, _ := chainPublished(t, false)

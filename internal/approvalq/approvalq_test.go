@@ -501,11 +501,36 @@ func TestApprovalWaitingQueueRecordsReasonOnce(t *testing.T) {
 		t.Fatalf("ApprovalWaitingReason = %q, %v; want %q", got, err, want)
 	}
 
+	// Once a is published alone, b's reason no longer names it.
+	if res := e.drain(t, a); len(res.Published) != 1 {
+		t.Fatalf("published = %+v\nlog:\n%s", res.Published, e.out)
+	}
+	if got, err := e.s.ApprovalWaitingReason(ctx, b); err != nil || !strings.HasPrefix(got, "publishes") || strings.Contains(got, a) {
+		t.Errorf("ApprovalWaitingReason after a published = %q, %v; want a derived one", got, err)
+	}
+
 	res := e.drain(t)
-	if len(res.Published) != 2 || res.Published[1].TaskID != b {
+	if len(res.Published) != 1 || res.Published[0].TaskID != b {
 		t.Fatalf("published = %+v\nlog:\n%s", res.Published, e.out)
 	}
 	if got, err := e.s.ApprovalWaitingReason(ctx, b); err != nil || got != "" {
 		t.Errorf("ApprovalWaitingReason after b published = %q, %v; want empty", got, err)
+	}
+}
+
+func TestWaitsForListsTasksTheWaitingReasonNames(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		err  *publish.RefusedError
+		want string
+	}{
+		{&publish.RefusedError{Parent: "g/p", Msg: "task g/c is stacked on g/p, which is verified; publish it first with `x`"}, "g/p"},
+		{&publish.RefusedError{Msg: "every other dependency must have landed first, but g/b is verified, g/d is published"}, "g/b g/d"},
+		// "publishes when `mill sync` moves it onto main" names no task.
+		{&publish.RefusedError{Parent: "g/p", Msg: "its branch is still based on mill/g/p; run `mill sync` to move it onto main first"}, ""},
+	} {
+		if got := strings.Join(WaitsFor(c.err), " "); got != c.want {
+			t.Errorf("WaitsFor(%q) = %q, want %q", c.err.Msg, got, c.want)
+		}
 	}
 }

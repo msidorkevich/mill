@@ -227,6 +227,8 @@ mill/event@1 task-approval-kept .reason string
 mill/event@1 kind=task-approval-waiting scope=task status=false
 mill/event@1 task-approval-waiting .attempt number
 mill/event@1 task-approval-waiting .reason string
+mill/event@1 task-approval-waiting .waits_for array,omitempty
+mill/event@1 task-approval-waiting .waits_for[] string
 mill/event@1 kind=task-approved scope=task status=false
 mill/event@1 task-approved .attempt number
 mill/event@1 kind=task-cleaned scope=task status=false

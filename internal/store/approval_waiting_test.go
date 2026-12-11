@@ -181,3 +181,100 @@ func TestApprovalWaitingReasonCorruptEventNamesSeq(t *testing.T) {
 		t.Errorf("err = %v, want one naming event %d", err, seq)
 	}
 }
+
+// aptEvent appends an event of kind for id.
+func aptEvent(t *testing.T, s *Store, kind, id string) {
+	t.Helper()
+	if _, err := s.AppendEvent(context.Background(), kind, "", id, map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// aptWant checks the waiting reason of id through the single and the batch read.
+func aptWant(t *testing.T, s *Store, id, want string) {
+	t.Helper()
+	if got := awrReason(t, s, id); got != want {
+		t.Errorf("ApprovalWaitingReason(%s) = %q, want %q", id, got, want)
+	}
+	m, err := s.ApprovalWaitingReasons(context.Background(), []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m[id] != want {
+		t.Errorf("ApprovalWaitingReasons[%s] = %q, want %q", id, m[id], want)
+	}
+}
+
+// aptBranch records the branch of id at head, its gate passed at gate.
+func aptBranch(t *testing.T, s *Store, id, head, gate string) {
+	t.Helper()
+	if err := s.SaveBranch(context.Background(), Branch{TaskID: id, Name: "mill/" + id, HeadSHA: head, GateSHA: gate}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApprovalWaitingReasonEndsWhenNamedTaskPublishesOrLands(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"task-published", "task-landed"} {
+		s := newStore(t)
+		awrQueued(t, s, "a")
+		aptBranch(t, s, "a", "h1", "h1")
+		const reason = "publishes when p is published"
+		aptEvent(t, s, kind, "p") // before the refusal: the reason is in force
+		if _, err := s.RecordApprovalWaiting(context.Background(), "a", 1, reason, "q", "p"); err != nil {
+			t.Fatal(err)
+		}
+		aptEvent(t, s, kind, "other")
+		aptWant(t, s, "a", reason)
+		aptEvent(t, s, kind, "p")
+		aptWant(t, s, "a", waitingForPass)
+		// Refused again: the same reason is recorded again, once, and is the one shown.
+		if !awrRecord(t, s, "a", reason) || awrRecord(t, s, "a", reason) {
+			t.Error("the reason refused again was not recorded exactly once")
+		}
+		aptWant(t, s, "a", reason)
+	}
+}
+
+func TestApprovalWaitingReasonOfRestackedTaskFollowsItsGate(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	awrQueued(t, s, "a")
+	aptBranch(t, s, "a", "h1", "h1")
+	aptWant(t, s, "a", "") // approved, nothing refused
+	awrRecord(t, s, "a", "publishes when `mill sync` moves it onto master")
+	aptBranch(t, s, "a", "h2", "h1")
+	aptEvent(t, s, "task-restacked", "a")
+	aptWant(t, s, "a", waitingForGate)
+	aptEvent(t, s, "task-gate", "a")
+	aptWant(t, s, "a", waitingForGate) // red, or not recorded yet
+	aptBranch(t, s, "a", "h2", "h2")
+	aptWant(t, s, "a", waitingForPass)
+	for _, r := range []string{waitingForGate, waitingForPass} {
+		if !strings.HasPrefix(r, "publishes") {
+			t.Errorf("derived reason %q does not start with publishes", r)
+		}
+	}
+	awrRecord(t, s, "a", "publishes when p is published")
+	aptWant(t, s, "a", "publishes when p is published")
+
+	// Restacked after the approval with nothing refused at all.
+	awrQueued(t, s, "b")
+	aptEvent(t, s, "task-restacked", "b")
+	aptWant(t, s, "b", waitingForGate)
+}
+
+func TestApprovalWaitingReasonOfOldEventStillReads(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	awrQueued(t, s, "a")
+	if _, err := s.AppendEvent(context.Background(), "task-approval-waiting", "", "a",
+		map[string]any{"attempt": 1, "reason": "publishes when p is published"}); err != nil {
+		t.Fatal(err)
+	}
+	aptEvent(t, s, "task-published", "p")
+	aptWant(t, s, "a", "publishes when p is published")
+	if awrRecord(t, s, "a", "publishes when p is published") {
+		t.Error("an unchanged reason was recorded again")
+	}
+}

@@ -810,7 +810,7 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 		if err := s.ApproveTask(ctx, id, n); err != nil {
 			return publish.Result{}, err
 		}
-		if _, err := s.RecordApprovalWaiting(ctx, id, n, reason); err != nil {
+		if _, err := s.RecordApprovalWaiting(ctx, id, n, reason, approvalq.WaitsFor(err)...); err != nil {
 			return publish.Result{}, fmt.Errorf("approved %s but could not record why it waits: %w; approve it again", id, err)
 		}
 		fmt.Fprintf(env.Stdout, "approved %s: queued; %s\n", id, reason)
