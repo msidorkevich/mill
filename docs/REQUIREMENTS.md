@@ -481,9 +481,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     crossed, mill kills the worker process.
   - Which tokens count is configurable: `billable` (input + output + cache writes, the default)
     or `all` (also cache reads, which grow quickly in long agent sessions).
-- **BG2. Per-task and per-goal limits, in USD, tokens, or both.** Enforced by the scheduler before
-  dispatch: an attempt is started only if the remaining task and goal budget covers that
-  attempt's limit.
+- **BG2. Per-task and per-goal limits, in USD, tokens, or both.** Enforced before an attempt
+  starts: it starts only if the remaining task and goal budget, less what the other running
+  attempts may still use, covers that attempt's limit.
 - **BG3.** A hard cap on attempts per task, including resolver and fixer runs.
 - **BG4.** Spend is shown per attempt, task and goal, in both USD and tokens (broken down into
   input, output, cache write, cache read).

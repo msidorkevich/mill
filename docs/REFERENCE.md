@@ -573,7 +573,10 @@ older head, its state is not final (`pending` or `none`), or the last query is a
 `status_interval` old. `success` and `failure` are final; a final state is not queried again until
 the interval has passed. Due tasks are queried one at a time, in publish order (the order in
 which they were first published), so the CI lines and `CI:` entries from one query round follow
-that order. `mill hook run <task> --event status` runs the hook once, on demand.
+that order. `mill hook run <task> --event status` runs the hook once, on demand. A task whose
+query or recording fails does not end the round: the next tasks are queried, and the pass prints
+one `CI status query: <error>` line per failed task on stderr and goes on. A cancelled run ends the
+round at once.
 
 <a id="forge-queries-pr-state-and-pr-list"></a>
 **Forge queries: `pr-state` and `pr-list`.** The status hook also answers two questions about pull
@@ -752,6 +755,16 @@ A published branch (`review/<task>`) is one squashed commit. Its message holds a
 | `patch` | a commit on the base branch has the same patch (`git cherry`), as after a squash or rebase merge | the same as `ancestor` |
 | `trailer` | a commit on the base branch has the line `Mill-Task: <id>` | nothing, whatever `clean_on_land` is |
 
+A task with no net change against its parent is landed by `mill review approve`, `mill sync` or
+`mill keep` with the method `empty`, which is not a proof found in the base branch: the
+`task-landed` event has `method` `empty`, `commit` (the parent's published commit) and `onto`
+(the branch it was measured against). Nothing is pushed and no hook runs. It lands only when all
+its dependencies have landed; until then it stays `verified` and approved, and publishing it is
+refused with `<task> has no net change against <onto>; it lands when <parent> lands`. A task
+that depends on it is published on the review branch of the nearest published ancestor that is not
+empty, with that ancestor's published commit as its parent, and the `on_publish` and `on_update`
+documents name that branch as the parent branch (`merge_first` lists that task).
+
 The trailer search covers only `<published>..<upstream>`, the commits of the base branch that the
 published commit does not already contain, never the whole history. A commit counts only when its
 `Mill-Repo` line is this repository's id or it has none (a commit from before `Mill-Repo`). A
@@ -847,10 +860,17 @@ keeps its recorded cost and tokens.
 ## Task phases
 
 A task that is `running` or `blocked` carries a phase: what it was doing. The phases are
-`prepare`, `implement`, `waiting for gate`, `waiting for load`, `gate`, `verify` and `merge-check`.
+`prepare`, `implement`, `budget-wait`, `waiting for gate`, `waiting for load`, `gate`, `verify` and
+`merge-check`.
 `mill status --json` and `mill goal graph` show it. A blocked task resumes at its phase when you
 retry it.
 
+- **`budget-wait`.** A task that cannot start an agent only because other running attempts have
+  reserved the budget waits in this phase, without an agent slot, and keeps its status (a blocked
+  task keeps its own phase and reason). The reason reads `waiting for the task budget: spent $0.40
+  of $1.00, running attempts may use $0.50` (`goal` for the goal budget; only the units the budget
+  limits are shown). The task goes on in its earlier phase when the attempt fits or none of the
+  other attempts runs; in the second case it is blocked, as without a wait.
 - **`merge-check`.** The [merge check](GUIDE.md#plans-and-goals) runs while the task is `running` in
   this phase. The task becomes `verified` only after the check passes, so a scheduler, `mill review
   approve` or a dependent never sees a task as verified before its merge check. A failing check

@@ -374,6 +374,9 @@ hold their agent slots.
 Fix: `gitx` already serialises worktree administration per repository and locks each worktree.
 `gitMu` is probably redundant. Remove it, or release it before `mergeDependency`.
 
+Fixed in goal `g96`: `gitMu` is removed. No pipeline mutex is held while the resolver agent runs,
+so other tasks prepare, triage and add merge-check worktrees meanwhile.
+
 ### 4.11 Budgets overshoot under parallelism (medium) [C]
 
 `checkBudgets` (`pipeline.go:1354`) reads the spend so far and starts the attempt if the rest
@@ -385,6 +388,15 @@ pass, all run. The goal ends up to `(max_parallel - 1) × attempt budget` over i
 
 Fix: reserve in the scheduler, which already owns the agent slots, or do the check and a
 `reserved` write in one store transaction.
+
+Fixed in goal `g96`: `Store.StartAttemptInBudget` checks the task and goal budgets and starts the
+attempt in one write transaction. Each running attempt reserves the limits it started with, less
+what it used so far, and a new attempt must fit on top of what is spent and reserved. When only
+other attempts' reservations stand in the way, the task releases its agent slot and waits in phase
+`budget-wait` (`waiting for the goal budget: spent ... of ..., running attempts may use ...`) until
+it fits or none of them runs. When nothing else runs, the task is blocked, and the reason begins
+with what failed in the last attempt and ends with the config key that raises the limit. The
+scheduler itself still does not check budgets; the pipeline does, before each agent starts.
 
 ### 4.12 `--retry-blocked` revives rejected tasks and tasks on hold (medium) [C]
 
@@ -433,6 +445,13 @@ it was built on A.
 Fix: an empty task takes the place of its parent in the stack. Either mark it `landed` only
 when the parent is landed, or keep it `verified`/"empty" and let children resolve their parent
 through it.
+
+Fixed in goal `g96`: a verified task with no net change lands as `empty` only when all its
+dependencies have landed; until then it stays `verified` and approved, and publishing it is refused
+with `<task> has no net change against <onto>; it lands when <parent> lands`. A child of an empty
+task is published on the review branch of the nearest published ancestor (`review/A` in the
+example), with that commit as its parent, and the `on_publish` document names that branch. After
+the parent lands, the empty task lands and the child is restacked onto the base.
 
 ### 4.14 Ctrl-C during a fan-in restack leaves the worktree mid-merge (medium) [C]
 
@@ -532,6 +551,26 @@ Fixed in goal `g87` (C6.3): `doctor.MinGit` is 2.40.
   approve take claims and hold no run lock. `DefaultTOML` says `max_attempts` is "per task";
   it is per run (§5.7). The comment at `store/tasks.go:577` says the pipeline passes
   `RoleFixer`; nothing does.
+
+Fixed in goal `g96`: a pushed commit that was not recorded (the next publish adopts mill's own
+push, or pushes over it, and says so); an attempt that stays `running` (the attempt is finished
+before the write error is returned); one unreadable plan (a landed goal is not read; sync and keep
+skip the fan-in tasks of a goal with a bad plan and report each once, and the combined check leaves
+its tasks out with `combined check: goal <id> has an unreadable plan: ...; its tasks are left
+out`, unless the run names that goal or one of its tasks); one failing task stops the CI poll (the poll goes on and
+reports one `CI status query:` line per failed task); timestamps that fail to parse (`GetTask`,
+`queryAttempts`, `scanClaim` and `GetBranch` return an error naming the row); byte slicing of text
+(`pipeline.oneLine` cuts at a character boundary).
+
+Still open after `g96`, checked in the code: merge detection skips some statuses
+(`syncer.detectMerge` looks at published, verified and blocked tasks only; a failed, pending or
+running task whose published commit merged is not landed by it, although §5.3's note says merge
+detection checks every task with a published commit); non-atomic writes (`CreateTask`,
+`UpdateTaskSpec`, `MarkTaskCleaned` still change the row and append the event in separate calls);
+`restack.rebase` calls `time.Now` (`restack.go:194`); the opencode prompt is still an argv element
+(`runner/opencode.go:120`); `execHandle.Wait` still ignores the error of `KillGroup`; and the stale
+comments (`publish.go:4`, `max_attempts` in `DefaultTOML`, the `RoleFixer` comment in
+`store/tasks.go`).
 
 ## 5. Design problems
 
