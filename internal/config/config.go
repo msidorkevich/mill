@@ -49,6 +49,12 @@ type Config struct {
 	// Publish says whether verified tasks are published as draft PRs at once ("auto") or
 	// wait for `mill review approve` ("manual").
 	Publish string `toml:"publish"`
+	// CommitMessage is the Go text/template of a published commit's message, executed on
+	// MessageData; mill appends the Mill-* trailers after it. Empty means DefaultCommitMessage.
+	CommitMessage string `toml:"commit_message"`
+	// PRDescription is the Go text/template of the description handed to the publish hooks,
+	// executed on MessageData. Empty means DefaultPRDescription.
+	PRDescription string `toml:"pr_description"`
 	// WorktreeRoot holds task worktrees, outside the repository so that workers never
 	// write inside it. "" means ~/.cache/mill/worktrees.
 	WorktreeRoot string `toml:"worktree_root"`
@@ -841,6 +847,12 @@ owns_policy = "warn"      # changes outside a task's owns: "warn" (verifier must
 
 clean_on_land = "all"     # when sync finds a task landed, remove: "all" (worktree, local branch, remote review branch), "local" (worktree and local branch) or "off"
 # publish = "auto"  # auto: verified tasks are published as draft PRs at once; manual: they wait for ` + "`mill review approve`" + `
+# commit_message = ""    # Go text/template of the published commit message; "" = the default: the task title, a blank line, then the pr_description default.
+#                         # mill always appends the Mill-Task, Mill-Goal, Mill-Repo and Mill-Base trailers; the first line must not render empty
+# pr_description = ""    # Go text/template of the description the on_publish and on_update hooks get; "" = the default commit message without its subject line
+#   fields of both: .Title .TaskID .GoalID .GoalTitle .Stacked (e.g. "on main @0123abcd") .Acceptance (list) .GatePassed (bool) .GateSHA
+#   .GateCommands (list) .Verdict .Summary .SummaryCut (bool: the summary was cut) .CostUSD (number) .Attempts (number), e.g.
+#   commit_message = "{{.Title}}\n\nTask: {{.TaskID}}\n{{range .Acceptance}}- {{.}}\n{{end}}"
 
 worktree_root = ""        # where task worktrees live; "" = ~/.cache/mill/worktrees
 gate_timeout = "20m"      # per gate command
@@ -1246,6 +1258,7 @@ func (c Config) Validate() error {
 	if !oneOf(c.Publish, PublishModes) {
 		add("publish must be auto|manual, got %q", c.Publish)
 	}
+	c.validateMessages(add)
 	if !oneOf(c.RestackGate, RestackGateModes) {
 		add("restack_gate must be one of %v, got %q", RestackGateModes, c.RestackGate)
 	}

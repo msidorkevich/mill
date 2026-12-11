@@ -25,7 +25,6 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
-	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/sysload"
 )
@@ -313,7 +312,6 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	}
 
 	// Gate green at the current head.
-	gateCmds := nonEmpty(append([]string{cfg.CheckCmd}, t.Checks...))
 	if br.GateSHA != br.HeadSHA && !o.SkipGate {
 		g, err := GateAtHead(ctx, o, t, br, "publish")
 		var flaky *FlakyGateError
@@ -364,7 +362,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 
-	msg, err := message(ctx, s, cfg, root, t, br, st, gateCmds)
+	msg, err := message(ctx, s, cfg, root, t, br, st)
 	if err != nil {
 		return res, err
 	}
@@ -1289,53 +1287,21 @@ func failedCmds(g gate.Result) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// message is the published commit's description (RV6). root is the repository root whose
-// id is written as Mill-Repo; the id is created when the repository has none yet.
-func message(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch, st stack, gateCmds []string) (string, error) {
+// message is the published commit's message (RV6): commit_message rendered on the task, then
+// the Mill-* trailers. root is the repository root whose id is written as Mill-Repo; the id is
+// created when the repository has none yet.
+func message(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch, st stack) (string, error) {
+	d, err := hook.MessageData(ctx, s, cfg, t, br, st.desc)
+	if err != nil {
+		return "", err
+	}
+	text, err := config.RenderCommitMessage(cfg, d)
+	if err != nil {
+		return "", fmt.Errorf("render the commit message of %s: %w; fix it in .mill/config.toml", t.ID, err)
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n", oneLine(t.Title))
-	fmt.Fprintf(&b, "Task: %s\n", t.ID)
-	if t.GoalID != "" {
-		g, err := s.GetGoal(ctx, t.GoalID)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&b, "Goal: %s (%s)\n", oneLine(g.Title), g.ID)
-	}
-	fmt.Fprintf(&b, "Stacked %s\n", st.desc)
-	if len(t.Acceptance) > 0 {
-		b.WriteString("\nAcceptance:\n")
-		for _, a := range t.Acceptance {
-			fmt.Fprintf(&b, "- [x] %s\n", oneLine(a))
-		}
-	}
-	if br.GateSHA == br.HeadSHA {
-		fmt.Fprintf(&b, "\nGate: gate passed at %s\n", short(br.HeadSHA))
-	} else {
-		fmt.Fprintf(&b, "\nGate: deferred to CI at %s\n", short(br.HeadSHA))
-	}
-	for _, c := range gateCmds {
-		fmt.Fprintf(&b, "  %s\n", oneLine(c))
-	}
-	verdict, summary, err := verifierSummary(ctx, s, t.ID)
-	if err != nil {
-		return "", err
-	}
-	text, cut := trimSummary(summary)
-	fmt.Fprintf(&b, "\nVerifier: %s: %s\n", verdict, text)
-	if cut {
-		fmt.Fprintf(&b, "Full verdict: mill review show %s\n", t.ID)
-	}
-	usage, err := s.TaskUsage(ctx, t.ID)
-	if err != nil {
-		return "", err
-	}
-	attempts, err := s.MaxAttemptN(ctx, t.ID)
-	if err != nil {
-		return "", err
-	}
-	fmt.Fprintf(&b, "Cost: $%.2f over %d attempt(s)\n", usage.CostUSD, attempts)
-	fmt.Fprintf(&b, "\nMill-Task: %s\n", t.ID)
+	b.WriteString(strings.TrimRightFunc(text, unicode.IsSpace))
+	fmt.Fprintf(&b, "\n\nMill-Task: %s\n", t.ID)
 	if t.GoalID != "" {
 		fmt.Fprintf(&b, "Mill-Goal: %s\n", t.GoalID)
 	}
@@ -1348,55 +1314,6 @@ func message(ctx context.Context, s *store.Store, cfg config.Config, root string
 	return b.String(), nil
 }
 
-// verifierSummary is the verdict and summary of the task's last verdict.
-func verifierSummary(ctx context.Context, s *store.Store, id string) (string, string, error) {
-	evs, err := s.TaskEvents(ctx, id)
-	if err != nil {
-		return "", "", err
-	}
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Kind != "task-verdict" {
-			continue
-		}
-		var d struct {
-			Verdict prompt.VerifierOutput `json:"verdict"`
-		}
-		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
-			return "", "", fmt.Errorf("corrupt task-verdict event %d: %w", evs[i].Seq, err)
-		}
-		return string(d.Verdict.Verdict), oneLine(d.Verdict.Summary), nil
-	}
-	return "", "", errors.New("task " + id + " has no recorded verdict")
-}
-
-// summaryLimit is how many characters of the verifier summary the description keeps.
-const summaryLimit = 600
-
-// trimSummary keeps the first summaryLimit characters of s, cut at a word
-// boundary and ended with "…"; cut reports whether anything was dropped.
-func trimSummary(s string) (string, bool) {
-	r := []rune(s)
-	if len(r) <= summaryLimit {
-		return s, false
-	}
-	head := r[:summaryLimit]
-	if !unicode.IsSpace(r[summaryLimit]) {
-		if i := lastSpace(head); i > 0 {
-			head = head[:i]
-		}
-	}
-	return strings.TrimRightFunc(string(head), unicode.IsSpace) + "…", true
-}
-
-func lastSpace(r []rune) int {
-	for i := len(r) - 1; i >= 0; i-- {
-		if unicode.IsSpace(r[i]) {
-			return i
-		}
-	}
-	return -1
-}
-
 func nonEmpty(cmds []string) []string {
 	var out []string
 	for _, c := range cmds {
@@ -1406,8 +1323,6 @@ func nonEmpty(cmds []string) []string {
 	}
 	return out
 }
-
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func short(sha string) string {
 	if len(sha) > 8 {

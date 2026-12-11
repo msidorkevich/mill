@@ -156,7 +156,7 @@ func TestBuildDocumentForBottomTaskHasEveryField(t *testing.T) {
 	res := e.publish(t, "g1/a")
 	d, m := e.build(t, "g1/a", hook.EventPublish, "")
 
-	body := git(t, e.bare, "log", "-1", "--format=%b", res.SHA)
+	body, _, _ := strings.Cut(git(t, e.bare, "log", "-1", "--format=%b", res.SHA), "\n\nMill-Task:")
 	aBr, err := e.opts.Store.GetBranch(context.Background(), "g1/a")
 	if err != nil {
 		t.Fatal(err)
@@ -172,8 +172,8 @@ func TestBuildDocumentForBottomTaskHasEveryField(t *testing.T) {
 	if !reflect.DeepEqual(d, want) {
 		t.Errorf("document =\n%+v\nwant\n%+v", d, want)
 	}
-	if !strings.Contains(d.Description, "Mill-Task: g1/a") || strings.HasPrefix(d.Description, "Task a") {
-		t.Errorf("description is not the commit body:\n%s", d.Description)
+	if strings.Contains(d.Description, "Mill-") || strings.HasPrefix(d.Description, "Task a") || !strings.HasPrefix(d.Description, "Task: g1/a\n") {
+		t.Errorf("description is not the commit body without subject and trailers:\n%s", d.Description)
 	}
 	for _, k := range []string{"schema", "event", "goal_id", "task_id", "title", "description", "review_branch", "base_branch",
 		"head_sha", "remote", "remote_url", "stack_position", "verifier", "gate", "cost_usd", "skipped_tests"} {
@@ -201,8 +201,8 @@ func TestBuildDocumentForStackedChildNamesItsParent(t *testing.T) {
 	if d.Event != "update" || d.ReviewBranch != "review/g1/b" || d.HeadSHA != res.SHA || d.Schema != "mill/hook@1" {
 		t.Errorf("document = %+v", d)
 	}
-	if body := git(t, e.bare, "log", "-1", "--format=%b", res.SHA); d.Description != body {
-		t.Errorf("description = %q, want the commit body %q", d.Description, body)
+	if body, _, _ := strings.Cut(git(t, e.bare, "log", "-1", "--format=%b", res.SHA), "\n\nMill-Task:"); d.Description != body {
+		t.Errorf("description = %q, want the commit body without trailers %q", d.Description, body)
 	}
 	bBr, _ := e.opts.Store.GetBranch(context.Background(), "g1/b")
 	if d.Gate != (hook.Gate{Passed: true, SHA: bBr.HeadSHA}) || d.CostUSD != 0 || d.SkippedTests == nil || len(d.SkippedTests) != 0 {

@@ -230,8 +230,8 @@ func TestPublishMessageChecksAcceptanceAndTrimsLongSummary(t *testing.T) {
 				t.Fatal(err)
 			}
 			msg := git(t, bare, "log", "-1", "--format=%B", res.SHA)
-			if !strings.Contains(msg, "- [x] x exists") || strings.Contains(msg, "- [ ]") {
-				t.Errorf("acceptance not checked:\n%s", msg)
+			if !strings.Contains(msg, "\nAcceptance:\n- x exists\n") || strings.Contains(msg, "[x]") {
+				t.Errorf("acceptance not listed:\n%s", msg)
 			}
 			if !strings.Contains(msg, c.want) {
 				t.Errorf("message lacks %q:\n%s", c.want, msg)

@@ -51,6 +51,8 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"doctor_cmds":             keyBudgetFreeForm,
 	"merge_check_cmd":         keyBudgetFreeForm,
 	"merge_check_task_checks": {invalid: `merge_check_task_checks = 1`},
+	"commit_message":          {invalid: `commit_message = "{{.Nope}}"`},
+	"pr_description":          {invalid: `pr_description = "{{.Title"`},
 	"on_publish":              keyBudgetFreeForm,
 	"on_event":                keyBudgetFreeForm,
 	"on_update":               keyBudgetFreeForm,
