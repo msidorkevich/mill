@@ -315,3 +315,89 @@ func TestProcessCwdReportsWorkingDirectory(t *testing.T) {
 		t.Fatal("ProcessCwd of a missing pid succeeded")
 	}
 }
+
+// startExec starts spec on the exec host and returns its handle.
+func startExec(t *testing.T, spec ProcSpec) *execHandle {
+	t.Helper()
+	h, err := NewExec().Start(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	return h.(*execHandle)
+}
+
+// Wait must not signal the group of a process that left nothing behind: its id may already
+// belong to another process.
+func TestExecWaitDoesNotSignalEmptyGroup(t *testing.T) {
+	t.Parallel()
+	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "exit 0"}})
+	var signalled []int
+	h.kill = func(pgid int) error {
+		signalled = append(signalled, pgid)
+		return syscall.EPERM
+	}
+	ex, err := h.Wait()
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if ex.Code != 0 || ex.Signaled {
+		t.Fatalf("exit = %+v, want code 0", ex)
+	}
+	if len(signalled) != 0 {
+		t.Fatalf("signalled groups %v, want none", signalled)
+	}
+}
+
+// A group that is gone by the time Wait signals it (ESRCH) is not an error.
+func TestExecWaitTreatsGoneGroupAsNoError(t *testing.T) {
+	t.Parallel()
+	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "exit 0"}})
+	signalled := 0
+	h.members = func(pgid int) ([]GroupProcess, error) { return []GroupProcess{{PID: pgid, PGID: pgid}}, nil }
+	h.kill = func(pgid int) error {
+		signalled++
+		return KillGroup(pgid)
+	}
+	if _, err := h.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if signalled != 1 {
+		t.Fatalf("signalled %d times, want once", signalled)
+	}
+}
+
+// Wait must still kill a child the process left running in its group.
+func TestExecWaitKillsChildLeftInGroup(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile}})
+	ex, err := h.Wait()
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if ex.Code != 0 || ex.Signaled {
+		t.Fatalf("exit = %+v, want code 0", ex)
+	}
+	waitGone(t, waitForPID(t, pidFile))
+}
+
+// A real failure to signal a group that still has members is returned with the exit.
+func TestExecWaitReturnsGroupSignalError(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile}})
+	pgid := h.PID()
+	t.Cleanup(func() {
+		if err := KillGroup(pgid); err != nil {
+			t.Errorf("clean up process group %d: %v", pgid, err)
+		}
+	})
+	h.kill = func(int) error { return syscall.EPERM }
+	ex, err := h.Wait()
+	if !errors.Is(err, syscall.EPERM) || !strings.Contains(err.Error(), "process group") {
+		t.Fatalf("Wait error = %v, want the EPERM of the group signal", err)
+	}
+	if ex.Code != 0 || ex.Signaled {
+		t.Fatalf("exit = %+v, want code 0", ex)
+	}
+}

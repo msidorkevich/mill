@@ -74,21 +74,51 @@ func (*Exec) Start(ctx context.Context, spec ProcSpec) (Handle, error) {
 		closeAll()
 		return nil, fmt.Errorf("exec host: start %s: %w", spec.Argv[0], err)
 	}
-	return &execHandle{cmd: cmd, close: closeAll}, nil
+	return &execHandle{cmd: cmd, close: closeAll, members: groupMembers, kill: KillGroup}, nil
 }
 
 type execHandle struct {
 	cmd   *exec.Cmd
 	close func()
+	// members lists the live processes in a process group; kill signals the group.
+	members func(pgid int) ([]GroupProcess, error)
+	kill    func(pgid int) error
 }
+
+// groupMembers lists the live processes of process group pgid.
+func groupMembers(pgid int) ([]GroupProcess, error) { return ListGroupProcesses([]int{pgid}) }
 
 func (h *execHandle) PID() int { return h.cmd.Process.Pid }
 
 func (h *execHandle) Wait() (Exit, error) {
 	err := h.cmd.Wait()
 	h.close()
+	ex, err := exitOf(err)
 	// Kill anything the process left running in its group (e.g. backgrounded children).
-	_ = KillGroup(h.cmd.Process.Pid)
+	if kerr := h.killLeftovers(); kerr != nil {
+		return ex, errors.Join(err, kerr)
+	}
+	return ex, err
+}
+
+// killLeftovers signals the reaped process's group while it still has live members. A group
+// that is empty, or gone by the time it is signalled (ESRCH), is not an error. When the
+// members cannot be listed the group is signalled anyway, so no leftover keeps running.
+func (h *execHandle) killLeftovers() error {
+	pgid := h.cmd.Process.Pid
+	procs, lerr := h.members(pgid)
+	if lerr == nil && len(procs) == 0 {
+		return nil
+	}
+	if err := h.kill(pgid); err != nil {
+		return fmt.Errorf("exec host: stop the processes left in process group %d: %w: stop them by hand with kill", pgid, errors.Join(err, lerr))
+	}
+	return nil
+}
+
+// exitOf turns the error of exec.Cmd.Wait into an Exit; the error is returned only when the
+// process's exit could not be read.
+func exitOf(err error) (Exit, error) {
 	if err == nil {
 		return Exit{Code: 0}, nil
 	}
