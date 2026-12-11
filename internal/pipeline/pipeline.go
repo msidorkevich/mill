@@ -319,8 +319,16 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			return out, err
 		}
 	}
+	// So does a task blocked by a flaky gate: only the gate, not the change, was at fault.
+	flakyRetry := false
+	if !stacked && !envRetry {
+		if flakyRetry, err = FlakyBlockPending(ctx, p.Store, t.ID); err != nil {
+			return out, err
+		}
+	}
+	gateFirst := stacked || envRetry || flakyRetry
 	extra := 0
-	if stacked || envRetry {
+	if gateFirst {
 		extra = 1
 	}
 
@@ -330,7 +338,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	var transient bool
 	reran := 0
 	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra+reran; n++ {
-		gateOnly := (stacked || envRetry) && n == prev+1
+		gateOnly := gateFirst && n == prev+1
 		if !gateOnly {
 			out.Attempts++
 		}
@@ -360,9 +368,12 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 
 		var implModel string
 		if gateOnly {
-			if envRetry {
+			switch {
+			case envRetry:
 				p.logf("%s a%d gate      checking the head %s without the implementer after the gate environment was fixed", t.ID, n, short(br.HeadSHA))
-			} else {
+			case flakyRetry:
+				p.logf("%s a%d gate      checking the head %s without the implementer after a flaky gate", t.ID, n, short(br.HeadSHA))
+			default:
 				p.logf("%s a%d stack     checking the head %s without the implementer after stacking", t.ID, n, short(br.HeadSHA))
 			}
 			var why string

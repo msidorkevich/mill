@@ -409,6 +409,7 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 	}
 	// A task retried after its gate failed on its starting point is first brought up to date
 	// with the base branch and its gate re-run there: it starts only once the base is green.
+	// One retried after a flaky gate is only brought up to date.
 	bc := retryBaseCheck{env: env, s: s, cfg: cfg, paths: paths, p: p, claimer: claimer, out: out, landParent: landParent}
 	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out,
 		NextRunner: p.NextRunner}
@@ -419,8 +420,9 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 			Reprepare: func(ctx context.Context, t store.Task) error {
 				return reprepareTask(ctx, env, s, cfg, paths, &moveResolver{Pipeline: p, Out: out, Who: "run"}, t)
 			},
-			BaseCheck: bc.check,
-			RepoDir:   paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
+			BaseCheck:     bc.check,
+			BringUpToDate: bc.bringUpToDate,
+			RepoDir:       paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
 		Goal:         goal,
 		PollInterval: env.SchedulerPoll,
 	})

@@ -95,6 +95,11 @@ type Options struct {
 	// phase gate with that reason instead of starting it, so no implementer attempt is spent; an
 	// error blocks it too. An empty reason starts it as usual.
 	BaseCheck func(ctx context.Context, t store.Task) (reason string, err error)
+	// BringUpToDate, when set, is called once right before a task blocked by a flaky gate starts
+	// again (see pipeline.FlakyBlockPending), whoever put it back to pending, to move it onto
+	// its current dependencies or base. A reason or an error blocks the task as one of
+	// BaseCheck does. BaseCheck is not called for such a task.
+	BringUpToDate func(ctx context.Context, t store.Task) (reason string, err error)
 }
 
 // EventGateBaseFailing is the event the pipeline's gate appends when every failing gate
@@ -424,6 +429,9 @@ type runState struct {
 	// baseCheck are tasks --retry-blocked put back to pending whose last block came from the
 	// gate failing on their starting point: Options.BaseCheck is called once before they start.
 	baseCheck map[string]bool
+	// upToDate are pending tasks Options.BringUpToDate has moved and that have not started
+	// since, say because they are busy: they are not moved again.
+	upToDate map[string]bool
 	// stuck are tasks that ran in this run and were still pending right after their run
 	// ended; none starts again. A task that left pending and was reopened later runs again.
 	stuck map[string]bool
@@ -535,7 +543,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
-		baseCheck: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
+		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel),
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
 	if st.claimer.Owner == "" {
@@ -899,6 +907,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		return false, err
 	}
 	for _, t := range sch.Tasks {
+		if t.Status != store.TaskPending {
+			delete(st.upToDate, t.ID)
+		}
 		if !st.selected(t) || t.Status != store.TaskPending {
 			continue
 		}
@@ -921,6 +932,8 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			}
 		}
 		if !ready {
+			// A dependency that is to change again moves the task's base too.
+			delete(st.upToDate, t.ID)
 			continue
 		}
 		next, err := s.nextRunner(bg, st, t.ID)
@@ -999,17 +1012,57 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				continue
 			}
 		}
-		slot := &taskSlot{slots: st.slots, held: true}
-		if err := s.Store.ClaimTasks(bg, st.claimer, []string{t.ID}); err != nil {
-			st.slots.untake()
+		// claim claims the task; ok is false when it is busy, which is logged once.
+		claim := func() (ok bool, err error) {
+			err = s.Store.ClaimTasks(bg, st.claimer, []string{t.ID})
 			var busy *store.BusyError
 			if !errors.As(err, &busy) {
-				return waiting, err
+				return err == nil, err
 			}
 			waiting = true
 			if !st.busy[t.ID] {
 				st.busy[t.ID] = true
 				s.logf("%s: busy (%s); starting it when it is free", t.ID, busy.Doing)
+			}
+			return false, nil
+		}
+		flaky := false
+		if !st.upToDate[t.ID] {
+			if flaky, err = s.flakyRetry(bg, st, t.ID); err != nil {
+				st.slots.untake()
+				return waiting, err
+			}
+		}
+		if flaky {
+			// Its last block was a flaky gate, which may be fixed on the base by now. It is
+			// moved with its claim held: while it is busy (`mill task retry` may not have let
+			// go of it yet) it waits instead.
+			ok, err := claim()
+			if err != nil {
+				st.slots.untake()
+				return waiting, err
+			}
+			if !ok {
+				st.slots.untake()
+				continue
+			}
+			started, err := s.bringUpToDate(bg, st, t.ID)
+			if err != nil || !started {
+				st.slots.untake()
+				if rerr := s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}); rerr != nil || err != nil {
+					return waiting, errors.Join(err, rerr)
+				}
+				delete(st.rebase, t.ID)
+				delete(st.stackedOn, t.ID)
+				continue
+			}
+			st.upToDate[t.ID] = true
+		}
+		slot := &taskSlot{slots: st.slots, held: true}
+		if ok, err := claim(); err != nil || !ok {
+			st.slots.untake()
+			if err != nil {
+				return waiting, err
 			}
 			continue
 		}
@@ -1044,6 +1097,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			st.singles = append(st.singles, t.ID)
 		}
 		st.running[t.ID] = t
+		delete(st.upToDate, t.ID)
 		st.depHeads[t.ID] = heads
 		delete(st.rebase, t.ID)
 		delete(st.stackedOn, t.ID)
@@ -1339,8 +1393,34 @@ func (s *Scheduler) checkBase(bg context.Context, st *runState, id string) (bool
 		return false, err
 	}
 	reason, cerr := st.o.BaseCheck(bg, t)
+	return s.retryChecked(bg, id, reason, "checking the base before the retry failed", cerr)
+}
+
+// flakyRetry reports whether task id, pending, is to be brought up to date before it starts
+// because its last block came from a flaky gate.
+func (s *Scheduler) flakyRetry(bg context.Context, st *runState, id string) (bool, error) {
+	if st.o.BringUpToDate == nil || st.baseCheck[id] {
+		return false, nil
+	}
+	return pipeline.FlakyBlockPending(bg, s.Store, id)
+}
+
+// bringUpToDate calls Options.BringUpToDate for task id, retried after a flaky gate, and
+// reports whether it may start, as checkBase does.
+func (s *Scheduler) bringUpToDate(bg context.Context, st *runState, id string) (bool, error) {
+	t, err := s.Store.GetTask(bg, id)
+	if err != nil {
+		return false, err
+	}
+	reason, cerr := st.o.BringUpToDate(bg, t)
+	return s.retryChecked(bg, id, reason, "bringing the task up to date before the retry failed", cerr)
+}
+
+// retryChecked blocks task id in phase gate and returns false when the check before its retry
+// gave a reason, or failed with cerr (what says which check); otherwise the task may start.
+func (s *Scheduler) retryChecked(bg context.Context, id, reason, what string, cerr error) (bool, error) {
 	if cerr != nil {
-		reason = fmt.Sprintf("checking the base before the retry failed: %v", cerr)
+		reason = fmt.Sprintf("%s: %v", what, cerr)
 	}
 	if reason == "" {
 		return true, nil
@@ -1809,7 +1889,8 @@ func (s *Scheduler) retryGoalIDs(bg context.Context, goal string) ([]string, err
 // --retry-blocked and a retry request do, and returns how many it put back. Parents go before
 // children; a task whose dependency is not finished is re-prepared only right before it starts
 // (st.deferred), the others at once; a task whose last block was its gate failing on its
-// starting point gets a base check before it starts (st.baseCheck). The goal is taken up by
+// starting point gets a base check before it starts (st.baseCheck), and one whose last block
+// was a flaky gate is moved only then (Options.BringUpToDate). The goal is taken up by
 // the run when a task went back to pending.
 func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, error) {
 	// A task a restack blocked loses that mark when it is put back to pending; keep it
@@ -1853,6 +1934,13 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 			if onBase {
 				st.baseCheck[id] = true
 			}
+		}
+		flaky, err := s.flakyRetry(bg, st, id)
+		if err != nil {
+			return 0, err
+		}
+		if flaky && restackFrom[id] == "" {
+			continue // moved right before it starts, as after `mill task retry` (see poll)
 		}
 		ready, err := s.depsDone(bg, deps[id])
 		if err != nil {

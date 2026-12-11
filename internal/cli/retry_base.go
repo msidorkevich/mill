@@ -23,9 +23,10 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// retryBaseCheck is scheduler.Options.BaseCheck for `mill run`: before a task blocked by its
-// gate failing on its starting point is retried, it brings the task up to date with the base
-// branch and runs the commands that failed there again on its new starting point.
+// retryBaseCheck brings a blocked task up to date with the base branch before `mill run` retries
+// it. Its check is scheduler.Options.BaseCheck, for a task blocked by its gate failing on its
+// starting point: it also runs the commands that failed there again on the new starting point.
+// Its bringUpToDate is scheduler.Options.BringUpToDate, for a task blocked by a flaky gate.
 type retryBaseCheck struct {
 	env     Env
 	s       *store.Store
@@ -38,11 +39,23 @@ type retryBaseCheck struct {
 	landParent func(ctx context.Context, parentID string) (bool, error)
 }
 
-// check lands the dependencies of t the forge reports merged, restacks the unlanded ones onto
-// the current base branch (parents first), moves t onto them or onto the base branch, and runs
-// the gate commands that failed on t's starting point again on its new one. It returns "" when
-// they pass and otherwise the reason t stays blocked.
-func (c retryBaseCheck) check(ctx context.Context, t store.Task) (reason string, err error) {
+// check brings t up to date with the base branch and runs the gate commands that failed on t's
+// starting point again on its new one. It returns "" when they pass and otherwise the reason t
+// stays blocked.
+func (c retryBaseCheck) check(ctx context.Context, t store.Task) (string, error) {
+	return c.move(ctx, t, c.gate)
+}
+
+// bringUpToDate brings t up to date with the base branch, running no gate on its starting
+// point. It returns "" or the reason t stays blocked.
+func (c retryBaseCheck) bringUpToDate(ctx context.Context, t store.Task) (string, error) {
+	return c.move(ctx, t, nil)
+}
+
+// move lands the dependencies of t the forge reports merged, restacks the unlanded ones onto
+// the current base branch (parents first) and moves t onto them or onto the base branch. Then,
+// with t still claimed, it calls then, if not nil. It returns "" or the reason t stays blocked.
+func (c retryBaseCheck) move(ctx context.Context, t store.Task, then func(context.Context, store.Task) (string, error)) (reason string, err error) {
 	ancestors, err := retryBaseAncestors(ctx, c.s, t.ID)
 	if err != nil {
 		return "", fmt.Errorf("list the dependencies of %s: %w", t.ID, err)
@@ -91,7 +104,10 @@ func (c retryBaseCheck) check(ctx context.Context, t store.Task) (reason string,
 	if !mr.UpToDate {
 		fmt.Fprintf(c.out, "%s: moved onto %s (%s) before the retry\n", t.ID, mr.Onto, short(mr.OntoSHA))
 	}
-	return c.gate(ctx, now)
+	if then == nil {
+		return "", nil
+	}
+	return then(ctx, now)
 }
 
 // landMerged lands every published dependency in ancestors whose review the forge reports
