@@ -18,21 +18,23 @@ var (
 	rolePermReadOnlyTools = []string{"Read", "Glob", "Grep"}
 	rolePermRoleTools     = map[Role][]string{
 		RoleImplementer: rolePermEditTools,
-		RoleFixer:       rolePermEditTools,
 		RoleResolver:    rolePermEditTools,
 		RoleVerifier:    rolePermReadOnlyTools,
 		RolePlanner:     rolePermReadOnlyTools,
 	}
 )
 
-// legacyRoleSettings is RoleSettings as it was before the shared role definition, kept to
-// prove the claude settings did not change.
+// legacyRoleSettings is RoleSettings as it was before the shared role definition, with the
+// deny list as it is now, kept to prove the claude settings did not change otherwise.
 func legacyRoleSettings(tools []string, protected []string) ([]byte, error) {
 	deny := []string{
 		"Bash(git push:*)", "Bash(git commit:*)", "Bash(git reset:*)", "Bash(git checkout:*)",
 		"Bash(git switch:*)", "Bash(git rebase:*)", "Bash(git merge:*)", "Bash(git branch:*)",
 		"Bash(git worktree:*)", "Bash(git tag:*)", "Bash(git remote:*)", "Bash(git config:*)",
-		"Bash(sudo:*)", "Bash(pkill:*)", "Bash(killall:*)", "Bash(pgrep:*)", "Bash(mill:*)",
+		"Bash(git stash:*)", "Bash(git cherry-pick:*)", "Bash(git revert:*)", "Bash(git am:*)",
+		"Bash(git pull:*)", "Bash(git clean:*)",
+		"Bash(sudo:*)", "Bash(pkill:*)", "Bash(killall:*)", "Bash(pgrep:*)", "Bash(sqlite3:*)",
+		"Bash(mill:*)",
 	}
 	for _, p := range protected {
 		rule := "//" + strings.TrimPrefix(filepath.Clean(p), "/") + "/**"
@@ -97,6 +99,18 @@ const rolePermGoldenBash = `
       "git remote *": "deny",
       "git config": "deny",
       "git config *": "deny",
+      "git stash": "deny",
+      "git stash *": "deny",
+      "git cherry-pick": "deny",
+      "git cherry-pick *": "deny",
+      "git revert": "deny",
+      "git revert *": "deny",
+      "git am": "deny",
+      "git am *": "deny",
+      "git pull": "deny",
+      "git pull *": "deny",
+      "git clean": "deny",
+      "git clean *": "deny",
       "sudo": "deny",
       "sudo *": "deny",
       "pkill": "deny",
@@ -105,6 +119,8 @@ const rolePermGoldenBash = `
       "killall *": "deny",
       "pgrep": "deny",
       "pgrep *": "deny",
+      "sqlite3": "deny",
+      "sqlite3 *": "deny",
       "mill": "deny",
       "mill *": "deny",
       "*.mill/*": "deny",
@@ -152,7 +168,6 @@ func TestOpencodeConfigGoldenForEveryRole(t *testing.T) {
 	t.Parallel()
 	want := map[Role]string{
 		RoleImplementer: rolePermGolden("allow", true),
-		RoleFixer:       rolePermGolden("allow", true),
 		RoleResolver:    rolePermGolden("allow", true),
 		RoleVerifier:    rolePermGolden("deny", false),
 		RolePlanner:     rolePermGolden("deny", false),
@@ -582,6 +597,55 @@ func TestOpencodeConfigBashFollowsTheBashTool(t *testing.T) {
 		action, _ := opencodeBashOf(t, b)
 		if (action == "deny") != c.deny {
 			t.Errorf("tools %v: bash action %q, want denied outright = %v", c.tools, action, c.deny)
+		}
+	}
+}
+
+// rolePermHistoryAndDBCommands are the commands that rewrite the worktree's history or state,
+// or open mill's database directly.
+var rolePermHistoryAndDBCommands = []string{
+	"git stash", "git cherry-pick", "git revert", "git am", "git pull", "git clean", "sqlite3",
+}
+
+func TestDenyHistoryAndDatabaseCommandsInClaudeSettingsAndOpencodeConfig(t *testing.T) {
+	t.Parallel()
+	for role, tools := range rolePermRoleTools {
+		b, err := RoleSettings(tools, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s struct {
+			Permissions struct {
+				Deny []string `json:"deny"`
+			} `json:"permissions"`
+		}
+		if err := json.Unmarshal(b, &s); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range rolePermHistoryAndDBCommands {
+			if !slices.Contains(s.Permissions.Deny, "Bash("+c+":*)") {
+				t.Errorf("%s: claude settings do not deny %q: %v", role, c, s.Permissions.Deny)
+			}
+		}
+	}
+	// Only roles with Bash get bash patterns; the others deny bash outright.
+	b, err := OpencodeConfig(rolePermEditTools, nil, rolePermTmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Permission struct {
+			Bash map[string]string `json:"bash"`
+		} `json:"permission"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rolePermHistoryAndDBCommands {
+		for _, p := range []string{c, c + " *"} {
+			if doc.Permission.Bash[p] != "deny" {
+				t.Errorf("opencode config bash[%q] = %q, want deny", p, doc.Permission.Bash[p])
+			}
 		}
 	}
 }

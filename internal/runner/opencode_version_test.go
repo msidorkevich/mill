@@ -230,7 +230,7 @@ func TestOpencode24RunsStandaloneArchived(t *testing.T) {
 	if res.Status != StatusOK {
 		t.Fatalf("result = %+v", res)
 	}
-	want := []string{"run", "--standalone", "--archived", "--format", "json", "--model", opencodeTestModel, "do the thing"}
+	want := []string{"run", "--standalone", "--archived", "--format", "json", "--model", opencodeTestModel}
 	if got := ocvArgs(t, f); !slices.Equal(got, want) {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
@@ -244,7 +244,7 @@ func TestOpencode119RunsWithoutStandaloneFlagsInTheWorktree(t *testing.T) {
 	if res.Status != StatusOK {
 		t.Fatalf("result = %+v", res)
 	}
-	want := []string{"run", "--format", "json", "--model", opencodeTestModel, "do the thing"}
+	want := []string{"run", "--format", "json", "--model", opencodeTestModel}
 	if got := ocvArgs(t, f); !slices.Equal(got, want) {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}

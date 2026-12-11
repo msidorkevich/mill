@@ -105,9 +105,9 @@ func ocveCheckArgv(t *testing.T, v ocveVersion, f ocveFake) {
 	args := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
 	want := append([]string{"run"}, v.flags...)
 	want = append(want, "--format", "json", "--model", opencodeTestModel)
-	// The last argument is the prompt.
-	if len(args) != len(want)+1 || !slices.Equal(args[:len(want)], want) {
-		t.Fatalf("%s: argv = %q, want %q plus the prompt", v.version, args, want)
+	// The prompt goes on stdin, not argv.
+	if !slices.Equal(args, want) {
+		t.Fatalf("%s: argv = %q, want %q", v.version, args, want)
 	}
 }
 

@@ -3,9 +3,11 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +23,7 @@ const opencodeTestModel = "opencode/glm-5.3"
 
 // fakeOpencode is a fake opencode executable and the files it records.
 type fakeOpencode struct {
-	bin, argsFile, envFile string
+	bin, argsFile, envFile, stdinFile string
 }
 
 // args returns the argv the fake was called with, without argv[0].
@@ -50,17 +52,19 @@ func (f fakeOpencode) env(t *testing.T, key string) string {
 }
 
 // writeFakeOpencode writes an executable that answers --version with 2.4.1; otherwise it
-// records its argv and environment, replays
+// records its argv, environment and stdin, replays
 // fixture (a file under testdata/opencode, or "" for none), prints lines, then runs tail.
 func writeFakeOpencode(t *testing.T, fixture string, lines []string, tail string) fakeOpencode {
 	t.Helper()
 	dir := t.TempDir()
-	f := fakeOpencode{bin: filepath.Join(dir, "opencode"), argsFile: filepath.Join(dir, "args"), envFile: filepath.Join(dir, "env")}
+	f := fakeOpencode{bin: filepath.Join(dir, "opencode"), argsFile: filepath.Join(dir, "args"),
+		envFile: filepath.Join(dir, "env"), stdinFile: filepath.Join(dir, "stdin")}
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
 	b.WriteString(`if [ "$1" = --version ]; then echo 2.4.1; exit 0; fi` + "\n")
 	b.WriteString(`printf '%s\0' "$@" > ` + testenv.Quote(f.argsFile) + "\n")
 	b.WriteString("env > " + testenv.Quote(f.envFile) + "\n")
+	b.WriteString("cat > " + testenv.Quote(f.stdinFile) + "\n")
 	if fixture != "" {
 		abs, err := filepath.Abs(filepath.Join("testdata", "opencode", fixture))
 		if err != nil {
@@ -102,7 +106,7 @@ func runOpencode(t *testing.T, o *Opencode, req Request) Result {
 
 const summarySchema = `{"type":"object","required":["summary","files_changed"],"properties":{"summary":{"type":"string"},"files_changed":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}`
 
-func TestOpencodeArgvIsRunWithModelAndPromptWithSchema(t *testing.T) {
+func TestOpencodeArgvIsRunWithModelAndPromptWithSchemaOnStdin(t *testing.T) {
 	t.Parallel()
 	f := writeFakeOpencode(t, "v2.4.1-edit.jsonl", nil, "")
 	req := opencodeReq(t)
@@ -111,26 +115,49 @@ func TestOpencodeArgvIsRunWithModelAndPromptWithSchema(t *testing.T) {
 	if res.Status != StatusOK {
 		t.Fatalf("result = %+v", res)
 	}
-	args := f.args(t)
 	want := []string{"run", "--standalone", "--archived", "--format", "json", "--model", opencodeTestModel}
-	if len(args) != len(want)+1 {
-		t.Fatalf("argv = %q, want %q plus the prompt", args, want)
+	if args := f.args(t); !slices.Equal(args, want) {
+		t.Fatalf("argv = %q, want %q", args, want)
 	}
-	for i, w := range want {
-		if args[i] != w {
-			t.Fatalf("argv = %q, want %q plus the prompt", args, want)
-		}
+	b, err := os.ReadFile(f.stdinFile)
+	if err != nil {
+		t.Fatal(err)
 	}
-	prompt := args[len(want)]
+	prompt := string(b)
 	if !strings.HasPrefix(prompt, "do the thing") || !strings.Contains(prompt, summarySchema) ||
 		!strings.Contains(prompt, "only one JSON object") {
-		t.Fatalf("prompt does not carry the schema and the answer instruction:\n%s", prompt)
+		t.Fatalf("prompt on stdin does not carry the schema and the answer instruction:\n%s", prompt)
 	}
 	if b, _ := os.ReadFile(filepath.Join(req.LogDir, "implementer.prompt.md")); string(b) != prompt {
 		t.Fatalf("prompt file = %q, want the prompt sent", b)
 	}
 	if raw, _ := os.ReadFile(res.RawPath); !strings.Contains(string(raw), `"type":"step_finish"`) {
 		t.Fatal("raw stream not kept in LogDir")
+	}
+}
+
+func TestOpencodePromptLargerThanArgLimitReachesAgentWhole(t *testing.T) {
+	t.Parallel()
+	f := writeFakeOpencode(t, "v2.4.1-verify.jsonl", nil, "")
+	req := opencodeReq(t)
+	// Over 1 MiB, with no repeating period that a truncation could hide behind.
+	var big strings.Builder
+	for i := 0; big.Len() <= 1<<20+1024; i++ {
+		fmt.Fprintf(&big, "line %d of the verifier prompt\n", i)
+	}
+	req.Prompt = big.String()
+	runOpencode(t, newTestOpencode(f.bin), req)
+	got, err := os.ReadFile(f.stdinFile)
+	if err != nil {
+		t.Fatalf("fake opencode was not run: %v", err)
+	}
+	if string(got) != req.Prompt {
+		t.Fatalf("fake received %d bytes on stdin, want the %d-byte prompt byte for byte", len(got), len(req.Prompt))
+	}
+	for _, a := range f.args(t) {
+		if len(a) > 1024 || strings.Contains(a, "line 0 of the verifier prompt") {
+			t.Fatalf("argv carries the prompt (%d-byte argument)", len(a))
+		}
 	}
 }
 

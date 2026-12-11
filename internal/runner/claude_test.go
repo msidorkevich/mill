@@ -912,7 +912,7 @@ func TestWorkerTMPDIRCreateFailureNamesPath(t *testing.T) {
 
 func TestRoleSettingsDenyProcessKillersForEveryRole(t *testing.T) {
 	t.Parallel()
-	for _, role := range []Role{RolePlanner, RoleImplementer, RoleVerifier, RoleResolver, RoleFixer} {
+	for _, role := range []Role{RolePlanner, RoleImplementer, RoleVerifier, RoleResolver} {
 		req := baseReq(t)
 		req.Role = role
 		runRecorded(t, req)
