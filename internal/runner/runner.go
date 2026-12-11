@@ -23,7 +23,6 @@ const (
 	RoleImplementer Role = "implementer"
 	RoleVerifier    Role = "verifier"
 	RoleResolver    Role = "resolver"
-	RoleFixer       Role = "fixer"
 )
 
 // Started describes the process a runner started for a Request.

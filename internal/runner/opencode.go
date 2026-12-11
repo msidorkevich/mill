@@ -112,17 +112,20 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	env := setEnv(baseEnv, "TMPDIR", tmpDir)
 	env = setEnv(env, "OPENCODE_CONFIG", configPath)
 
-	// --standalone and --archived exist only in opencode 2.4.
+	// --standalone and --archived exist only in opencode 2.4. The prompt goes on stdin, not
+	// argv: `opencode run` appends piped stdin to its message, and a large verifier prompt
+	// would exceed the argument limit.
 	argv := []string{o.argv0(), "run"}
 	if series == "2.4" {
 		argv = append(argv, "--standalone", "--archived")
 	}
-	argv = append(argv, "--format", "json", "--model", req.Model, prompt)
+	argv = append(argv, "--format", "json", "--model", req.Model)
 	h, err := o.Host.Start(ctx, host.ProcSpec{
 		Name:       req.Name,
 		Argv:       argv,
 		Dir:        req.Dir,
 		Env:        env,
+		StdinPath:  promptPath,
 		StdoutPath: streamPath,
 		StderrPath: stderrPath,
 	})

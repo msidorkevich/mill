@@ -11,13 +11,18 @@ import (
 )
 
 // deniedCommands are the shell commands no role may run: git operations that belong to
-// mill, privilege escalation, process killers that would hit other agents, and mill itself.
-// Both the claude settings and the opencode config are built from this one list.
+// mill or rewrite the worktree's history and state, privilege escalation, process killers
+// that would hit other agents, direct database access, and mill itself. Both the claude
+// settings and the opencode config are built from this one list. It is a guard rail against
+// mistakes, not a security boundary: prefix rules are easy to sidestep (a wrapper script, a
+// different spelling), so nothing may rely on them to contain a hostile agent.
 var deniedCommands = []string{
 	"git push", "git commit", "git reset", "git checkout",
 	"git switch", "git rebase", "git merge", "git branch",
 	"git worktree", "git tag", "git remote", "git config",
-	"sudo", "pkill", "killall", "pgrep", "mill",
+	"git stash", "git cherry-pick", "git revert", "git am",
+	"git pull", "git clean",
+	"sudo", "pkill", "killall", "pgrep", "sqlite3", "mill",
 }
 
 // rolePerms is the permission definition of one role, from which every runner's
