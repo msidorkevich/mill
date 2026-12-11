@@ -110,6 +110,9 @@ type Outcome struct {
 	// Stacked is the id of the sibling the task was stacked on: it became a dependency of the
 	// task, which is back to pending, instead of the attempt counting as failed.
 	Stacked string `json:"stacked,omitempty"`
+	// FixLanded are the landed goals that fix the flaky tests of the task's gate and that its
+	// branch lacks: the task is back to pending, to be moved onto its base and gated again.
+	FixLanded []string `json:"fix_landed,omitempty"`
 }
 
 // ErrAgentsPaused is returned by an AgentSlot's Acquire once the run starts no more agents
@@ -677,12 +680,15 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			continue
 		}
 		if len(flaky) > 0 {
-			d, err := p.decideFlaky(ctx, t, flakyGate{n: n, dir: br.Worktree, startSHA: startSHA, gate: gr})
+			d, err := p.decideFlaky(ctx, t, flakyGate{n: n, dir: br.Worktree, startSHA: startSHA, head: br.HeadSHA, gate: gr})
 			if ctx.Err() != nil {
 				return p.block(ctx, t.ID, store.PhaseGate, "interrupted", out, nil)
 			}
 			if err != nil {
 				return out, err
+			}
+			if len(d.landed) > 0 {
+				return p.moveOntoFix(ctx, t.ID, d, out)
 			}
 			if d.reason != "" {
 				return p.block(ctx, t.ID, store.PhaseGate, d.reason, out, nil)
