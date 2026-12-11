@@ -79,6 +79,45 @@ func (s *Store) ProposeFlakyFix(ctx context.Context, taskID string, names []Flak
 	return goals, created, nil
 }
 
+// LandedFlakyFix returns the newest landed goal that fixes n, "" when none has landed or
+// another one is open (see ProposeFlakyFix).
+func (s *Store) LandedFlakyFix(ctx context.Context, n FlakyName) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT f.goal_id FROM flaky_fixes f JOIN goals g ON g.id = f.goal_id
+		WHERE f.repo_root = ? AND f.kind = ? AND f.name = ? AND g.status = ?
+		AND NOT EXISTS (SELECT 1 FROM flaky_fixes o JOIN goals og ON og.id = o.goal_id
+			WHERE o.repo_root = f.repo_root AND o.kind = f.kind AND o.name = f.name AND og.status <> ?
+			AND (og.status = ? OR EXISTS (SELECT 1 FROM tasks t WHERE t.goal_id = og.id AND t.status <> ?)))
+		ORDER BY f.rowid DESC LIMIT 1`,
+		s.repo.Root, n.Kind, n.Name, GoalLanded, GoalLanded, GoalDraft, TaskDropped).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("read the landed fix goal of flaky %s %s: %w", n.Kind, n.Name, err)
+	}
+	return id, nil
+}
+
+// LandedCommit is the commit recorded by the latest task-landed event of task id (for an
+// ancestor landing, the base-branch commit); "" when no event records one.
+func (s *Store) LandedCommit(ctx context.Context, id string) (string, error) {
+	evs, err := s.TaskEvents(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read the events of %s to find the commit it landed in: %w", id, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != "task-landed" {
+			continue
+		}
+		var d struct {
+			Commit string `json:"commit"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return "", fmt.Errorf("corrupt task-landed event %d of %s: %w", evs[i].Seq, id, err)
+		}
+		return d.Commit, nil
+	}
+	return "", nil
+}
+
 // FlakyFixes returns what goal goalID was created to fix, whatever its status; none when it
 // is no fix goal.
 func (s *Store) FlakyFixes(ctx context.Context, goalID string) ([]FlakyName, error) {

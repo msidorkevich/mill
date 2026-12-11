@@ -872,6 +872,9 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		default:
 			s.logf("%s: stacked on %s; it starts again once %s is verified", f.id, f.out.Stacked, f.out.Stacked)
 		}
+	} else if terr == nil && len(f.out.FixLanded) > 0 && t.Status == store.TaskPending {
+		// Its flaky test is fixed on the base: it starts again, moved onto it (see flakyRetry).
+		s.logf("%s: starting again on its current base", f.id)
 	} else if terr == nil && t.Status == store.TaskPending && (f.out.Status == "" || f.out.Status == store.TaskPending) {
 		st.stuck[f.id] = true
 	}
@@ -1113,7 +1116,11 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		st.cancels[t.ID] = cancel
 		s.logf("%s: started", t.ID)
 		go func(id string) {
-			out, err := s.RunTask(pipeline.WithAgentSlot(tctx, slot), id)
+			rctx := pipeline.WithAgentSlot(tctx, slot)
+			if st.o.BringUpToDate != nil {
+				rctx = pipeline.WithFixMove(rctx)
+			}
+			out, err := s.RunTask(rctx, id)
 			if out.AuthExpired {
 				// Before the slot is released, so no waiting task takes it for an agent.
 				st.slots.pause(out.AuthRunner)

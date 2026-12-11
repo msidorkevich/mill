@@ -171,6 +171,12 @@ func runTaskHere(ctx context.Context, env Env, paths project.Paths, cfg config.C
 		fmt.Fprintf(env.Stderr, "mill task run: %v\n", err)
 		return ExitError
 	}
+	if moved, err := moveFlakyRetry(ctx, env, paths, cfg, s, p, id); err != nil {
+		fmt.Fprintf(env.Stderr, "mill task run: %v\n", err)
+		return ExitError
+	} else if !moved {
+		return ExitNotVerified
+	}
 	out, err := p.Run(ctx, id)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill task run: %v\n", err)
@@ -181,6 +187,32 @@ func runTaskHere(ctx context.Context, env Env, paths project.Paths, cfg config.C
 	}
 	printReviewHint(ctx, env, s, id)
 	return ExitOK
+}
+
+// moveFlakyRetry brings task id up to date with its base before it runs again after a flaky
+// gate, as `mill run` does: the fix may have landed there. It reports whether the task may
+// run; otherwise it has blocked the task with the reason, which is printed.
+func moveFlakyRetry(ctx context.Context, env Env, paths project.Paths, cfg config.Config, s *store.Store, p *pipeline.Pipeline, id string) (bool, error) {
+	if flaky, err := pipeline.FlakyBlockPending(ctx, s, id); err != nil || !flaky {
+		return err == nil, err
+	}
+	t, err := s.GetTask(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	bc := retryBaseCheck{env: env, s: s, cfg: cfg, paths: paths, p: p, claimer: store.NewClaimer("task run"), out: env.Stdout}
+	reason, err := bc.bringUpToDate(ctx, t)
+	if err != nil {
+		reason = fmt.Sprintf("bringing the task up to date before the retry failed: %v", err)
+	}
+	if reason == "" {
+		return true, nil
+	}
+	if err := s.SetTaskStatus(context.WithoutCancel(ctx), id, store.TaskBlocked, store.PhaseGate, reason); err != nil {
+		return false, err
+	}
+	fmt.Fprintf(env.Stdout, "%s: %s: %s\n", id, store.TaskBlocked, reason)
+	return false, nil
 }
 
 func printReviewHint(ctx context.Context, env Env, s *store.Store, id string) {

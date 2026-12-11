@@ -21,6 +21,7 @@ type flakyGate struct {
 	n        int    // the attempt
 	dir      string // the task's worktree
 	startSHA string
+	head     string // the branch head the gate ran at
 	gate     gateRun
 }
 
@@ -28,6 +29,7 @@ type flakyGate struct {
 // gate passes.
 type flakyDecision struct {
 	reason   string           // non-empty: the task is blocked with it
+	landed   []string         // with a reason: the landed goals to move the task onto instead of blocking it
 	findings []prompt.Finding // non-empty: a normal gate failure
 	sig      signature        // of that failure
 }
@@ -73,6 +75,29 @@ func FlakyBlockPending(ctx context.Context, s *store.Store, taskID string) (bool
 		}
 	}
 	return false, nil
+}
+
+type fixMoveKey struct{}
+
+// WithFixMove returns ctx for a Run whose scheduler starts a task that Outcome.FixLanded sends
+// back to pending again, moved onto its base.
+func WithFixMove(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fixMoveKey{}, true)
+}
+
+func movesOntoFix(ctx context.Context) bool {
+	v, _ := ctx.Value(fixMoveKey{}).(bool)
+	return v
+}
+
+// moveOntoFix ends the run of task id with d: the task goes back to pending, to be moved onto
+// the landed goals that fix its flaky gate.
+func (p *Pipeline) moveOntoFix(ctx context.Context, id string, d flakyDecision, out Outcome) (Outcome, error) {
+	if err := p.endStatus(context.WithoutCancel(ctx), id, store.TaskPending, "", d.reason); err != nil {
+		return out, err
+	}
+	out.Status, out.Reason, out.FixLanded = store.TaskPending, d.reason, d.landed
+	return out, nil
 }
 
 // flakyItem is one flaky test or unnamed flaky command, with the run it failed in.
@@ -161,7 +186,8 @@ func (p *Pipeline) decideFlaky(ctx context.Context, t store.Task, fg flakyGate) 
 }
 
 // blockFlaky proposes the goal that fixes what is flaky in fg and records that it blocks the
-// task.
+// task. When the fix of everything flaky has landed and the task lacks it, the task is to be
+// moved onto its base: by the scheduler of the run, else by the operator's retry.
 func (p *Pipeline) blockFlaky(ctx context.Context, t store.Task, fg flakyGate) (flakyDecision, error) {
 	prop, err := p.proposeFlakyFix(ctx, t, fg)
 	if ctx.Err() != nil {
@@ -170,10 +196,22 @@ func (p *Pipeline) blockFlaky(ctx context.Context, t store.Task, fg flakyGate) (
 	tr := fg.gate.triage
 	if err != nil {
 		p.logf("%s a%d gate      proposing a fix of the flaky test failed: %v", t.ID, fg.n, err)
-		prop.Goals = nil
+		prop = flakyfix.Proposal{}
 	}
-	reason := flakyfix.BlockReason(tr.flakyRuns, prop.Goals)
+	d := flakyDecision{reason: prop.BlockReason(tr.flakyRuns)}
+	moves := false // the scheduler moves the task
+	if prop.AllLanded() {
+		next := "retry this task"
+		if moves = movesOntoFix(ctx); moves {
+			next = "moving onto it"
+			d.landed = prop.Landed
+		}
+		d.reason = prop.LandedReason(tr.flakyRuns, p.Cfg.BaseBranch, next)
+	}
 	data := store.GateFlakyBlockedData{Attempt: fg.n, Commands: tr.flaky, Tests: tr.flakyTests, Goals: prop.Goals}
+	if prop.AllLanded() {
+		data.Landed = prop.Landed
+	}
 	if data.Tests == nil {
 		data.Tests = map[string][]string{}
 	}
@@ -183,17 +221,21 @@ func (p *Pipeline) blockFlaky(ctx context.Context, t store.Task, fg flakyGate) (
 	if _, err := p.Store.AppendEvent(context.WithoutCancel(ctx), "gate-flaky-blocked", "", t.ID, data); err != nil {
 		return flakyDecision{}, fmt.Errorf("record that a flaky gate blocks attempt %d: %w", fg.n, err)
 	}
+	if moves {
+		p.logf("%s a%d gate      %s (%s)", t.ID, fg.n, d.reason, p.since(fg.gate.started))
+		return d, nil
+	}
 	p.logf("%s a%d gate      BLOCKED by %s (%s)", t.ID, fg.n, flakyfix.RunsLabel(tr.flakyRuns), p.since(fg.gate.started))
-	return flakyDecision{reason: reason}, nil
+	return d, nil
 }
 
 // proposeFlakyFix proposes the goals that fix what is flaky in fg.
 func (p *Pipeline) proposeFlakyFix(ctx context.Context, t store.Task, fg flakyGate) (flakyfix.Proposal, error) {
 	tr := fg.gate.triage
 	prop, err := flakyfix.Propose(ctx, p.Store, p.Cfg, flakyfix.Seen{
-		TaskID: t.ID, Where: fmt.Sprintf("attempt %d", fg.n), EventSeq: tr.flakySeq, Runs: tr.flakyRuns,
+		TaskID: t.ID, Where: fmt.Sprintf("attempt %d", fg.n), EventSeq: tr.flakySeq, Runs: tr.flakyRuns, Dir: fg.dir, Head: fg.head,
 	})
-	if err == nil && len(prop.Goals) == 0 {
+	if err == nil && len(prop.Goals) == 0 && len(prop.Landed) == 0 {
 		err = errors.New("the flaky runs name nothing to fix")
 	}
 	return prop, err

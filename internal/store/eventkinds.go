@@ -263,12 +263,15 @@ type GateFlakyData struct {
 // GateFlakyBlockedData is written when a task is blocked because its gate failed only on flaky
 // tests. Goals are the goals that fix them; none when the fix could not be proposed. Phase
 // (publish, sync or keeper) and Head are the gate of a verified or published task that was
-// held (HoldFlaky) and its branch head; a task gate has neither.
+// held (HoldFlaky) and its branch head; a task gate has neither. Landed are the landed goals
+// that fix all of them already and that the branch lacks: the task is to be moved onto its
+// base instead of waiting for Goals.
 type GateFlakyBlockedData struct {
 	Attempt  int                 `json:"attempt"`
 	Commands []string            `json:"commands"`
 	Tests    map[string][]string `json:"tests"`
 	Goals    []string            `json:"goals"`
+	Landed   []string            `json:"landed,omitempty"`
 	Phase    string              `json:"phase,omitempty"`
 	Head     string              `json:"head,omitempty"`
 }

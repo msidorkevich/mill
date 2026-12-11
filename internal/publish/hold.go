@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/msidorkevich/mill/internal/flakyfix"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -21,7 +22,8 @@ type FlakyGateError struct {
 	Head     string // the branch head it ran at
 	Commands []string
 	Tests    map[string][]string // per command whose flaky tests are known
-	Goals    []string            // the goals that fix them; none when the fix could not be proposed
+	Goals    []string            // the goals that fix them; none when the fix could not be proposed or has landed
+	Landed   []string            // the landed goals that fix all of them, when the head lacks the fix
 	Reason   string              // why the task is held
 }
 
@@ -37,7 +39,7 @@ func (e *FlakyGateError) Hold(ctx context.Context, s *store.Store, from string) 
 	if err != nil {
 		return fmt.Errorf("read the latest attempt of %s to hold it for its flaky gate: %w", e.TaskID, err)
 	}
-	d := store.GateFlakyBlockedData{Attempt: n, Commands: e.Commands, Tests: e.Tests, Goals: e.Goals, Phase: e.Phase, Head: e.Head}
+	d := store.GateFlakyBlockedData{Attempt: n, Commands: e.Commands, Tests: e.Tests, Goals: e.Goals, Landed: e.Landed, Phase: e.Phase, Head: e.Head}
 	if d.Tests == nil {
 		d.Tests = map[string][]string{}
 	}
@@ -45,6 +47,48 @@ func (e *FlakyGateError) Hold(ctx context.Context, s *store.Store, from string) 
 		d.Goals = []string{}
 	}
 	return s.HoldFlaky(ctx, e.TaskID, from, e.Reason, d)
+}
+
+// nextPassMoves reports whether the next sync or keep pass moves t, once held, onto the fixes
+// of the landed goals. A pass moves a held task onto the base branch when no dependency of it
+// is unlanded, and otherwise only onto its dependencies' heads: they must hold a fix then,
+// as a pass leaves a dependency that merges cleanly where it is.
+func nextPassMoves(ctx context.Context, o Options, t store.Task, landed []string) (bool, error) {
+	deps, err := o.Store.TaskDeps(ctx, t.ID)
+	if err != nil {
+		return false, err
+	}
+	unlanded := 0
+	for _, d := range deps {
+		dt, err := o.Store.GetTask(ctx, d)
+		if err != nil {
+			return false, err
+		}
+		if dt.Status == store.TaskLanded {
+			continue
+		}
+		unlanded++
+		db, err := o.Store.GetBranch(ctx, d)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && db.HeadSHA == "") {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		lacks := false
+		for _, g := range landed {
+			l, err := flakyfix.LacksFix(ctx, o.Store, o.Paths.Root, g, db.HeadSHA)
+			if err != nil {
+				return false, err
+			}
+			lacks = lacks || l
+		}
+		if !lacks {
+			return true, nil
+		}
+	}
+	// A fan-in task whose dependencies have all landed is not moved as the base advances.
+	return unlanded == 0 && len(deps) < 2, nil
 }
 
 // FlakyHeld reports whether err is a refusal because the gate was flaky. The publish already

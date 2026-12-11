@@ -818,7 +818,7 @@ func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, roo
 		if dt.Status != store.TaskLanded {
 			continue
 		}
-		commit, err := landedCommit(ctx, s, d)
+		commit, err := s.LandedCommit(ctx, d)
 		if err != nil {
 			return err
 		}
@@ -841,28 +841,6 @@ func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, roo
 	return &RefusedError{Rule: ruleParent, Parent: parent, RestackParent: true, Msg: fmt.Sprintf(
 		"task %s depends on %s, but its parent %s is published on %s at %s, which does not contain it, so the published commit would lack it; the parent %s must be restacked onto %s first (`mill sync` or `mill keep` restack it), then %s publishes",
 		id, strings.Join(missing, ", "), parent, pb.PublishedRef, short(pb.PublishedSHA), parent, cfg.BaseBranch, id)}
-}
-
-// landedCommit is the commit recorded by the latest task-landed event of task id (for an
-// ancestor landing, the base-branch commit); "" when no event records one.
-func landedCommit(ctx context.Context, s *store.Store, id string) (string, error) {
-	evs, err := s.TaskEvents(ctx, id)
-	if err != nil {
-		return "", fmt.Errorf("read the events of %s to find the commit it landed in: %w", id, err)
-	}
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Kind != "task-landed" {
-			continue
-		}
-		var d struct {
-			Commit string `json:"commit"`
-		}
-		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
-			return "", fmt.Errorf("corrupt task-landed event %d of %s: %w", evs[i].Seq, id, err)
-		}
-		return d.Commit, nil
-	}
-	return "", nil
 }
 
 // GateAtHead re-runs the task's gate (check_cmd and its checks) at the branch head in its
@@ -948,7 +926,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		}
 	}
 	var triage *gate.Triage
-	var fixGoals []string // the goals proposed to fix a flaky gate
+	var fix flakyfix.Proposal // how a flaky gate is fixed
 	if o.Cfg.GateRerun {
 		triage = &gate.Triage{
 			Rerun:  true,
@@ -968,7 +946,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 				if o.Out != nil {
 					fmt.Fprintf(o.Out, "%s %s gate flaky (passed on a re-run): %s\n", t.ID, phase, strings.Join(flaky, "; "))
 				}
-				fixGoals = proposeFix(ctx, o, t, phase, seq, runs)
+				fix = proposeFix(ctx, o, t, br, phase, seq, runs)
 				return nil
 			},
 		}
@@ -1033,8 +1011,21 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 			if ctx.Err() != nil {
 				return gate.Result{}, fmt.Errorf("gate re-run interrupted: %w", ctx.Err())
 			}
-			return gate.Result{}, &FlakyGateError{TaskID: t.ID, Phase: phase, Head: br.HeadSHA, Commands: tr.Flaky,
-				Tests: tr.FlakyTests, Goals: fixGoals, Reason: flakyfix.BlockReason(tr.FlakyRuns, fixGoals)}
+			fe := &FlakyGateError{TaskID: t.ID, Phase: phase, Head: br.HeadSHA, Commands: tr.Flaky,
+				Tests: tr.FlakyTests, Goals: fix.Goals, Reason: fix.BlockReason(tr.FlakyRuns)}
+			if fix.AllLanded() {
+				fe.Landed = fix.Landed
+				next := "retry this task"
+				moves, err := nextPassMoves(ctx, o, t, fix.Landed)
+				if err != nil {
+					return gate.Result{}, fmt.Errorf("find whether the next sync moves %s onto the fix of its flaky test: %w", t.ID, err)
+				}
+				if moves {
+					next = "the next sync moves this task onto it"
+				}
+				fe.Reason = fix.LandedReason(tr.FlakyRuns, o.Cfg.BaseBranch, next)
+			}
+			return gate.Result{}, fe
 		}
 		return out.Triage.Gate, nil
 	}
@@ -1042,14 +1033,15 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 }
 
 // proposeFix proposes a draft goal that fixes the flaky tests of runs, recorded in the
-// gate-flaky event seq, and prints the goal when it is new. It returns the goals that fix
-// them. An interrupted gate proposes nothing. An error is printed and no goal is returned.
-func proposeFix(ctx context.Context, o Options, t store.Task, phase string, seq int64, runs []gate.FlakyRun) []string {
+// gate-flaky event seq, and prints the goal when it is new. It returns what fixes them, which
+// may have landed without br holding it. An interrupted gate proposes nothing. An error is
+// printed and nothing is returned.
+func proposeFix(ctx context.Context, o Options, t store.Task, br store.Branch, phase string, seq int64, runs []gate.FlakyRun) flakyfix.Proposal {
 	if ctx.Err() != nil {
-		return nil
+		return flakyfix.Proposal{}
 	}
 	p, err := flakyfix.Propose(context.WithoutCancel(ctx), o.Store, o.Cfg, flakyfix.Seen{
-		TaskID: t.ID, Where: "the " + phase + " gate", EventSeq: seq, Runs: runs,
+		TaskID: t.ID, Where: "the " + phase + " gate", EventSeq: seq, Runs: runs, Dir: o.Paths.Root, Head: br.HeadSHA,
 	})
 	if err != nil {
 		w := o.Out
@@ -1057,12 +1049,12 @@ func proposeFix(ctx context.Context, o Options, t store.Task, phase string, seq 
 			w = os.Stderr
 		}
 		fmt.Fprintf(w, "%s %s gate: no goal was created to fix the flaky test: %v; plan the fix by hand with `mill plan`\n", t.ID, phase, err)
-		return nil
+		return flakyfix.Proposal{}
 	}
 	if p.New != "" && o.Out != nil {
 		fmt.Fprintf(o.Out, "%s %s gate: created goal %s (draft): %s; approve it with `mill plan approve %s`\n", t.ID, phase, p.New, p.Title, p.New)
 	}
-	return p.Goals
+	return p
 }
 
 // FailedCommands lists the failing commands of a gate result, one per line.
