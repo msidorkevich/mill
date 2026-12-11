@@ -63,6 +63,23 @@ func lgKillOnCleanup(t *testing.T, dir string) {
 	})
 }
 
+// lo2RunsSleep waits for process pid, the leader of its group, to be /bin/sleep, until a
+// deadline. It reports whether it is.
+func lo2RunsSleep(pid int) bool {
+	deadline := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(deadline) {
+		procs, err := host.ListGroupProcesses([]int{pid})
+		if err == nil && slices.ContainsFunc(procs, func(p host.GroupProcess) bool { return p.PID == pid && p.Command == "sleep" }) {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+// The sleeper used to survive when a second began between its start and the group watch's:
+// the reap counted from the watch, so it took the sleeper for an older process. host's
+// TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore reproduces that.
 func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -73,8 +90,10 @@ func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
 	}, nil)
 	e.p.GroupSampleInterval = 5 * time.Millisecond
 	e.p.onGroupSeen = func(pgid int) {
-		// pgrun execs the sleeper in place, so its pid is the group id.
-		if pid := lgReadPid(dir); pid != 0 && pid == pgid {
+		// pgrun execs the sleeper in place, so its pid is the group id. The group can be seen
+		// before that exec: the worker goes on only once the group runs the sleeper, which
+		// has neither the marker nor the test binary's name.
+		if pid := lgReadPid(dir); pid != 0 && pid == pgid && lo2RunsSleep(pid) {
 			if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
 				t.Errorf("write the ready file: %v", err)
 			}

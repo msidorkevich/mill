@@ -227,7 +227,7 @@ func TestGroupWatchReportsEachNewGroupOnceAndTheFirstErrorOnce(t *testing.T) {
 	var onGroup []int
 	var sinces []time.Time
 	var errs []error
-	w := startGroupWatch(sample, 2*time.Millisecond, func(pgid int, since time.Time) {
+	w := startGroupWatch(time.Now(), sample, 2*time.Millisecond, func(pgid int, since time.Time) {
 		mu.Lock()
 		defer mu.Unlock()
 		onGroup = append(onGroup, pgid)
@@ -268,6 +268,67 @@ func TestGroupWatchReportsEachNewGroupOnceAndTheFirstErrorOnce(t *testing.T) {
 	}
 	if again := w.Stop(); !slices.Equal(again, groups) {
 		t.Fatalf("second Stop = %v, want %v", again, groups)
+	}
+}
+
+// lo2StartSleeper starts a shell that starts /bin/sleep 300 in its own process group and
+// waits for it, and returns the shell's pid and the sleeper's once the sleeper leads its
+// group. Both are killed when the test ends.
+func lo2StartSleeper(t *testing.T) (shell, sleeper int) {
+	t.Helper()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	script := testenv.PgrunPrefix() + ` /bin/sleep 300 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait`
+	p := pgStart(t, "/bin/sh", "-c", script, "sh", pidFile)
+	pgPoll(t, "the shell to start the sleeper", func() bool {
+		b, err := os.ReadFile(pidFile)
+		if err != nil {
+			return false
+		}
+		sleeper, err = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil
+	})
+	t.Cleanup(func() { pgKillOrphan(t, sleeper) })
+	pgPoll(t, "the sleeper to lead its own group", func() bool {
+		g, err := syscall.Getpgid(sleeper)
+		return err == nil && g == sleeper
+	})
+	return p.cmd.Process.Pid, sleeper
+}
+
+// A loaded machine starts the watch well after the worker. A process the worker started
+// before then is the worker's all the same.
+func TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore(t *testing.T) {
+	t.Parallel()
+	root, sleeper := lo2StartSleeper(t)
+	started := time.Now()
+	// Start times have whole seconds and may read up to a second early.
+	pgPoll(t, "the clock to leave the second the sleeper started in", func() bool {
+		return time.Now().Unix() >= started.Unix()+2
+	})
+
+	w := StartGroupWatch(root, time.Hour, func(int, time.Time) {}, func(err error) { t.Errorf("group watch: %v", err) })
+	groups := w.Stop()
+	if !slices.Contains(groups, sleeper) {
+		t.Fatalf("watched groups %v, want the sleeper's group %d", groups, sleeper)
+	}
+	found, err := ReapGroups([]int{sleeper}, w.Since(), 5*time.Second, 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("ReapGroups: %v", err)
+	}
+	if len(found) != 1 || found[0].PID != sleeper {
+		t.Fatalf("ReapGroups found %v, want the sleeper %d", found, sleeper)
+	}
+}
+
+func TestGroupWatchOfAProcessThatIsGoneCountsFromNow(t *testing.T) {
+	t.Parallel()
+	p := pgStart(t, "/bin/sh", "-c", "exit 0")
+	<-p.done
+	before := time.Now().Truncate(time.Second)
+	w := StartGroupWatch(p.cmd.Process.Pid, time.Hour, func(int, time.Time) {}, func(err error) { t.Errorf("group watch: %v", err) })
+	w.Stop()
+	if w.Since().Before(before) {
+		t.Fatalf("Since = %v, want the time the watch started, at least %v", w.Since(), before)
 	}
 }
 
