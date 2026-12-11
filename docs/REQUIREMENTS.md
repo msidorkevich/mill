@@ -97,8 +97,9 @@ agent, and delivers each task as its own branch for a human to review and merge 
   is the file's only problem, passes with a note: an `owns-gate-required` event is recorded, and the
   implementer explains the change in its commit message. A file another unlanded task owns is not
   exempt.
-- **TP8. Gate triage:** a failing gate command is re-run once (`gate_rerun`); if it then passes it
-  counts as flaky, the gate passes and the verifier is told. A command that still fails is run on
+- **TP8. Gate triage:** a failing gate command is re-run once; if it then passes it counts as flaky.
+  At the task gate of an ordinary run a command that fails and then passes does not pass the gate:
+  the task is blocked without using an attempt, and mill proposes the fix as a draft goal. A command that still fails is run on
   the task's starting point in a temporary worktree (`gate_check_base`): if it fails there too, the
   task is blocked as not caused by it (no further attempts); if it passes there, the finding says
   the task's changes cause it. A block of that kind is retried only after the base is fixed:
