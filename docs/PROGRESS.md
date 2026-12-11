@@ -3043,6 +3043,15 @@ Five tests failed now and then under load. Three tasks: two fixed tests, one wro
 - `TestOpencodeVersionOtherBinCompletesWhileOneProbeBlocks`: `WaitForFileScript` took its end time from one `date` call. When that call failed, the script gave up at once. It now counts its own 10 ms sleeps and calls no `date`.
 - `TestLoopPrintsOneLinePerLandedGoal`: git drops the `GIT_CONFIG_COUNT` settings in the receive-pack of a local push, so background maintenance started in the bare remote and its lock file vanished during a clone. `DisableGitMaintenance` now also sets a `GIT_TEMPLATE_DIR` whose config turns the maintenance off in every test repository.
 
+## Flaky gate block: done (goal `g95`)
+
+A command that failed and then passed used to pass the task gate. Now it blocks the task.
+
+- At the task gate a flaky command blocks the task without using an attempt. mill proposes a draft goal that fixes the test and records `gate-flaky-blocked` (`AUDIT.md` §5.9, first bullet). The `flaky_fixes` table keeps one goal per test.
+- Exceptions: a test the task added, and a fix goal's own task, fail the gate as a finding.
+- A flaky publish, sync or keep gate holds the task and keeps its approval, commit and pull request.
+- `r` and `R` in the dashboard, or `--retry-blocked`, move the task onto the base and run its gate again. A fix that has landed is picked up by itself.
+
 ## Consolidation C6, the audit: in progress
 
 - [x] C6.1: no deletion on a weak landing proof (`AUDIT.md` §4.1, goal `g85`). Every database has a

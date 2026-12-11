@@ -203,7 +203,7 @@ line to delete.
 | Key | Fixed value | Why |
 | --- | --- | --- |
 | `start_children_on` | `"verified"` | A dependent task always starts once its parents are verified. |
-| `gate_rerun` | `true` | The gate always re-runs failed commands once and reports those that then pass as flaky. |
+| `gate_rerun` | `true` | The gate always re-runs failed commands once. A command that then passes is flaky: at the task gate it blocks the task (without using an attempt) and mill proposes the fix as a draft goal. |
 | `gate_check_base` | `true` | The gate always runs still-failing commands on the task's starting point, so a check that is already broken there blocks the task instead of becoming a finding. |
 | `budget.count` | `"billable"` | Budget limits always count billable tokens (input, output and cache writes). |
 | `runner.api_timeout` | `"15m"` | Each API request of a claude run is bounded by 15 minutes. |

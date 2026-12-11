@@ -39,7 +39,8 @@ Mill reads the reports after the command exits and uses them in two ways:
   are compared too: when the first run and the re-run of a command fail on different tests, a third
   run decides what is flaky. A test that fails in the third run and in one of the earlier two is a
   real failure; if the third run passes, or none of its failing tests failed before, the command is
-  flaky.
+  flaky. At the task gate of an ordinary run, flaky tests block the task and a draft goal is
+  proposed to fix them (see `gate-flaky-blocked` under [Event stream](#event-stream-mill-events)).
 - When the gate passes, mill uses them to name the skipped tests among the test skips the task added
   (see **Skipped tests** in [GUIDE.md](GUIDE.md#plans-and-goals)). The names are stored in the `skipped-tests` event and appear in
   the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
@@ -942,6 +943,13 @@ unchanged: none of these fields appears in `mill/task@1` or `mill/review@1`.
   a URL writes it in the same transaction; a run that prints none keeps the stored URL.
 - `deleted_goals` (`id`, `deleted_at`) holds the ids of deleted draft goals so an id is never
   reused.
+- `flaky_fixes` (`repo_root`, `name`, `kind`, `goal_id`, `first_task`, `created_at`) holds the goals
+  proposed to fix a flaky test or command. `name` is a test name without its subtest part (`kind`
+  is `test`) or a gate command (`kind` is `command`). `goal_id` is no foreign key: a deleted draft
+  goal keeps its rows, which then no longer count as open. A name may have several rows over time.
+  A new block reuses the open goal of a name instead of proposing another.
+- `branches.flaky_sha` is the branch head whose publish, sync or keep gate was flaky, empty when
+  none was. While the head is unchanged the task is held and its gate is not run again on every pass.
 
 The migrations backfill all of them from existing events.
 The task's `reason` ("rejected: …", "on hold: dependency … was rejected") is for display only.
@@ -1041,6 +1049,20 @@ Replaying these lines in `seq` order rebuilds every goal's and every task's stat
 regenerated only for an intentional change.
 A `task-status` event that `mill review changes` writes when it sends a task back carries
 `data.sent_back: true`; other status changes omit the field.
+
+Two kinds record a flaky gate (a command that failed and then passed). Both have the scope `task`:
+
+- `gate-flaky` says a command was flaky. Its data: `attempt` (the task gate's attempt, omitted
+  for the other gates), `phase` (`publish`, `sync` or `keeper`, omitted for the task gate),
+  `commands` (the flaky commands), `tests` (a map from a command to the names of its flaky tests,
+  omitted when none are known) and `runs` (the first, failed run of each flaky command, each with
+  `command`, `log` and `tail`, the end of its output).
+- `gate-flaky-blocked` says a flaky gate blocked or held the task. Its data: `attempt`, `commands`,
+  `tests` (as in `gate-flaky`), `goals` (the draft goals that fix them; empty when mill could not
+  propose the fix), `landed` (the landed goals that already fix all of them and that the branch
+  lacks: the task is moved onto its base instead of waiting for `goals`; omitted when none), and
+  `phase` and `head` (the gate that held a verified or published task and the branch head, omitted
+  for a task gate).
 
 Flags:
 

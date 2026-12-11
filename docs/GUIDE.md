@@ -642,6 +642,9 @@ to it:
   `rerun` rule as in task triage, and record a `gate-flaky` event when a command passes on the
   re-run (`mill sync` also prints `<task> sync gate flaky (passed on a re-run): ...`). They do not
   check the starting point, so a failure that repeats counts against the restacked branch.
+  A flaky publish, sync or keep gate holds the task: it is blocked, but it keeps its approval, its
+  published commit and its pull request. Only `mill task rebase` and the keeper's fixers still
+  pass the gate on a flake.
 - The merge check only takes a slot, runs and handles leftovers, and acts on the outcome itself
   (see Merge check below): it never reuses a pass, records none and does not triage.
 - The combined check never reuses or records a pass and does not triage; it has its own single
@@ -659,9 +662,10 @@ mill triages them before handing them to the implementer (not when no checks are
 not when the run was interrupted):
 
 1. Re-run (always): only the failed commands run once more (logs under
-   `.mill/runs/<task>/a<n>/rerun/`). If they all pass, the gate passes, mill records a
-   `gate-flaky` event and the verifier is told which commands were flaky, so it fails the task if
-   the change itself could make them nondeterministic. When the command matches the profile's
+   `.mill/runs/<task>/a<n>/rerun/`). If they all pass, they are flaky and mill records a
+   `gate-flaky` event. A flaky command does not pass the gate of an ordinary run: the task is
+   blocked without using an attempt, and mill proposes the fix as a draft goal (see
+   **Blocked by a flaky test** below). When the command matches the profile's
    `rerun` rule (see [Toolchain profiles](REFERENCE.md#toolchain-profiles)), only its failing tests run again.
    The rule is the `go` profile's for `go test` commands, the `gradle` profile's for Gradle test
    and check tasks, or any rule of your own, with the optional `test` and `module` templates for
@@ -694,6 +698,35 @@ not when the run was interrupted):
      and uses the plain gate findings.
 
 Set either setting to `false` to skip that step.
+
+**Blocked by a flaky test.** A command that fails and then passes on the same code is flaky. The
+task is blocked in the gate phase and no attempt is used. mill proposes a draft goal that fixes
+the flaky test (or the command, when its tests are not known), records a `gate-flaky-blocked`
+event and names the goal in the task's reason. One goal is proposed per test; a later block of the
+same test reuses the open goal.
+
+Two cases are no block. The gate fails like any gate, so the implementer gets a finding, when the
+task added the flaky test itself, and when the task is a fix goal's own task. A gate run for a
+keeper fixer or `mill task rebase` passes on a flake.
+
+To release the task:
+
+1. Approve the fix goal (`mill plan approve <goal>`), run it and merge it.
+2. Retry the blocked task: press `r` and then `R` in the dashboard, or run
+   `mill run <goal> --retry-blocked`.
+
+The retry moves the task onto the current base, which now has the fix. Then a gate-only attempt
+runs: the gate runs again, with no implementer. You may retry earlier, before the fix has landed.
+The gate then runs on the old base, and the task blocks again if the test is still flaky.
+
+A fix that has already landed is picked up by itself. When mill finds that the goals fixing
+everything flaky have landed and the branch lacks them, it moves the task onto the base and runs
+its gate again, with no retry.
+
+A verified or published task whose publish, sync or keep gate was flaky is held, not blocked. It
+keeps its status, approval, published commit and pull request. `r` or `--retry-blocked` gives it
+its status back after the gate passes. A sync or keep pass tries the gate again when the task's
+base has moved.
 
 **Retrying a base-failing block.** A task blocked with `gate-base-failing` is not retried until the
 base is fixed, and the retry does not spend an implementer attempt to find out. `mill run <goal>
@@ -1814,7 +1847,8 @@ command says to run `mill sync` again.
 In a goal, `mill sync` pipelines these restacks: a child is restacked while its parent's gate is
 still running, and the gates take turns in `max_parallel_gates` slots. As in the task gate, a restack gate that fails
 re-runs only its failing tests once (see Triage above): a command that passes on the re-run counts
-as flaky, is recorded as `gate-flaky` and the restack goes on; a command that fails again is red.
+as flaky and is recorded as `gate-flaky`. The task is then held (see **Blocked by a flaky test**
+above) and the restack of the others goes on; a command that fails again is red.
 When every task of a goal has landed, the goal becomes `landed`.
 
 **Cleaning on land.** At the end of each sync (so also during `mill keep`), after the children

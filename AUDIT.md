@@ -731,6 +731,10 @@ the verifier to say for each finding whether the fix belongs in this task's diff
   probability of that failure not repeating. The verifier is told about the flaky command,
   which helps only if it reads the test. Suggested: accept a rerun pass only for tests that
   also fail intermittently on the base, which `gate_check_base` can already tell.
+
+  Fixed in goal `g95`: a flaky command no longer passes the task gate. The task is blocked
+  without using an attempt, and mill proposes the fix as a draft goal. A flaky publish, sync or
+  keep gate holds the task.
 - **The cache key is too narrow.** A pass is reused for the same tree and the same commands
   (`store.GateFingerprint`). `gate_env`, `test_reports` and the toolchain version are not in
   the key. A pass recorded before a Go upgrade is reused forever. Add the gate environment and
