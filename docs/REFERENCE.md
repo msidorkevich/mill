@@ -215,6 +215,7 @@ after the assignments, so the check runs the same program the hook runs.
 | `description` | the body of the published commit: the task's spec and acceptance |
 | `review_branch` | the branch the task is published to, `review/g1/a` |
 | `base_branch` | the branch its pull request should target: the parent's review branch for a stacked task, otherwise the configured `base_branch` |
+| `repo_base_branch` | the configured `base_branch`; present only when it differs from `base_branch` (a stacked task), absent otherwise |
 | `previous_base` | the base before an update changed it; absent when it did not change |
 | `head_sha` | the published commit |
 | `remote`, `remote_url` | the git remote mill pushes to and its URL |
@@ -373,6 +374,13 @@ New pull requests are opened as drafts. To open them ready for review instead, s
 `on_publish = "MILL_GITHUB_DRAFT=0 hooks/github/pr.sh"` (and the same for `on_update`). Existing
 pull requests are not changed.
 
+On `update` with no open pull request for the review branch, the script looks up the newest one in
+any state. When it was merged into `repo_base_branch` (or `base_branch` when that is absent), it
+creates no new pull request, prints a message and exits 0: the branch was re-pushed while the
+operator merged it, and mill records the hook as successful and keeps the recorded PR URL. When it
+was merged into another branch, was closed unmerged, or there is none, it opens a new one. On
+`publish` the lookup does not happen. A failed lookup fails the hook.
+
 `mill doctor` runs the script in check mode, which includes a write-access check: the script asks
 GitHub to create a pull request from a branch that does not exist. GitHub answers 422 only when
 the token may create pull requests, so nothing is created. Any other answer fails the check: 403
@@ -414,6 +422,10 @@ each review branch on Bitbucket Cloud. It needs `curl` and `jq`.
 New pull requests are opened as drafts. To open them ready for review instead, set
 `MILL_BITBUCKET_DRAFT=0` for the hook command, for example
 `on_publish = "MILL_BITBUCKET_DRAFT=0 hooks/bitbucket/pr.sh"` (and the same for `on_update`).
+
+On `update` with no open pull request, the Bitbucket script behaves as the GitHub one does: when the
+newest pull request was merged into `repo_base_branch` (or `base_branch`), it creates none, prints
+a message and exits 0; otherwise it creates a new one.
 
 `mill doctor` runs the script in check mode, which includes a write-access check: the script
 asks Bitbucket to create an empty pull request, which Bitbucket rejects with 400 (missing fields) only when

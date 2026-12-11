@@ -619,6 +619,14 @@ already landed, or by no task, is an ordinary outside-owns file. `mill review sh
 `owns-outside` file with its owner, as `owns-outside: a.go (owned by g1/b)`, so you can see which
 task the change belongs to. Under `off` there is no check and no owner is shown.
 
+**Checks before the gate.** After the owns check and before the gate, an attempt fails at once,
+without running the gate or the verifier, when it commits a leftover file or adds conflict markers.
+A leftover is a `-e` file beside a tracked file of the same name (BSD `sed -i -e`), or a `.orig`,
+`.rej` or `~` file. A file that already held conflict markers at the starting point does not count,
+and neither does a new file named in the spec or `owns`. Each file becomes a finding naming it. The
+implementer prompt of a goal task also lists the id and files of the goal's other unfinished tasks
+(dependents included) and says that documentation another task owns is written by that task.
+
 **One gate engine.** Every gate goes through the same engine: the task gate (`mill run`,
 `mill task run`), the merge check, the gates that publishing, `mill sync` and `mill keep` re-run
 after a restack, the gates of `mill task rebase`'s restore, and the `mill keep` combined check.
@@ -1559,6 +1567,15 @@ lack it. Nothing is pushed. The refusal says the parent must be restacked onto t
 that differs from the gated one: when the tree it would push differs from the gated head's tree in a
 path that the parent's own unlanded change does not touch, nothing is pushed and the refusal says
 that the tree "was never gated".
+
+**What a waiting reason shows.** When a publish is refused, the reason is recorded with the tasks it
+names. It stays until the task is restacked or gated, or a named task is published or lands. Then
+`mill review`, `mill review show` and `mill goal show` show a derived reason: `publishes after its
+restacked branch is re-checked` until the gate has passed at the task's head, then `publishes when
+a keeper pass or `mill sync` next reaches it`. Approved tasks publish at the end of a keeper pass,
+so a ready task still waits for the gates of its restacked siblings. A publish that conflicts is
+refused as `refused (must not conflict with the base): ...`; a branch not based on its publish
+target is checked by its own change, so a parent landed as another commit causes no false conflict.
 
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
