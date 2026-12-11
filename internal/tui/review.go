@@ -105,8 +105,8 @@ func (a *taskActions) changes(id string) tea.Cmd {
 	return a.edit(editor, path, func(err error) tea.Msg { return editedMsg{task: id, path: path, err: err} })
 }
 
-// retry puts a goal task alone back to pending (`mill task retry <id>`), or prepares the spec
-// of a standalone task.
+// retry retries a goal task alone (`mill task retry <id>`, which for a task held for a flaky
+// gate runs that gate and takes as long), or prepares the spec of a standalone task.
 func (a *taskActions) retry(id string) tea.Cmd {
 	if goal, _ := store.SplitTaskID(id); goal != "" {
 		return a.start(id, "retry", "task", "retry", id)

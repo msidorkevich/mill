@@ -354,6 +354,21 @@ func TestRetryGoalTaskStartsTaskRetry(t *testing.T) {
 	})
 }
 
+func TestRetryGoalTaskShowsItsProgressAndError(t *testing.T) {
+	t.Parallel()
+	inBothViews(t, 1, plainModel, func(t *testing.T, m *Model, f *FakeRunner) {
+		f.Script(FakeResult{Stderr: "mill task retry: g1/m is still blocked\n", Code: 1}, "task", "retry", "g1/m")
+		wait := press(m, "r")
+		if v := m.cmds.render(120, 0); !strings.Contains(v, "▶ mill task retry g1/m: running") {
+			t.Errorf("the running retry is not shown:\n%s", v)
+		}
+		drain(m, wait)
+		if v := screen(m); !strings.Contains(v, "✗ mill task retry g1/m") || !strings.Contains(v, "g1/m is still blocked") {
+			t.Errorf("the failed retry is not shown:\n%s", v)
+		}
+	})
+}
+
 func TestRetryStandaloneTaskRunsItsSpecWithRetry(t *testing.T) {
 	t.Parallel()
 	inBothViews(t, 2, plainModel, func(t *testing.T, m *Model, f *FakeRunner) {

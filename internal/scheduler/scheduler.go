@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
@@ -426,6 +427,10 @@ type runState struct {
 	// not finished, with the RestackBlockedFrom they had: they are re-prepared right before
 	// they start, once every dependency is verified again.
 	deferred map[string]string
+	// held are tasks held for a flaky gate (claimwork.FlakyHeld) that --retry-blocked left
+	// blocked because a dependency of theirs was not finished, parents first: poll retries
+	// them once every dependency is verified again.
+	held []string
 	// baseCheck are tasks --retry-blocked put back to pending whose last block came from the
 	// gate failing on their starting point: Options.BaseCheck is called once before they start.
 	baseCheck map[string]bool
@@ -888,6 +893,9 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 // max_in_flight started and a free agent slot. waiting reports whether a ready task could not
 // start yet: no room, its owns overlap a running task, or it is busy elsewhere.
 func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, err error) {
+	if err := s.retryDeferredHeld(bg, st); err != nil {
+		return false, err
+	}
 	sch, err := s.Store.ScheduleCandidates(bg)
 	if err != nil {
 		return false, err
@@ -1890,8 +1898,10 @@ func (s *Scheduler) retryGoalIDs(bg context.Context, goal string) ([]string, err
 // children; a task whose dependency is not finished is re-prepared only right before it starts
 // (st.deferred), the others at once; a task whose last block was its gate failing on its
 // starting point gets a base check before it starts (st.baseCheck), and one whose last block
-// was a flaky gate is moved only then (Options.BringUpToDate). The goal is taken up by
-// the run when a task went back to pending.
+// was a flaky gate is moved only then (Options.BringUpToDate). A verified or published task held
+// for a flaky gate (claimwork.FlakyHeld) does not become pending: it stays blocked, with its
+// approval, until it is re-prepared (reprepareHeld). The goal is taken up by the run when a
+// task was retried; the count includes the held ones.
 func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, error) {
 	// A task a restack blocked loses that mark when it is put back to pending; keep it
 	// for reprepare, which gives such a task its former status back.
@@ -1900,12 +1910,20 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 		return 0, err
 	}
 	restackFrom := map[string]string{}
+	held := map[string]bool{}
+	var retry []string
 	for _, t := range tasks {
 		if t.Status == store.TaskBlocked && t.RestackBlockedFrom != "" {
 			restackFrom[t.ID] = t.RestackBlockedFrom
+			if held[t.ID], err = s.flakyHeld(bg, t); err != nil {
+				return 0, err
+			}
+		}
+		if !held[t.ID] && (t.Status == store.TaskBlocked || t.Status == store.TaskFailed) {
+			retry = append(retry, t.ID)
 		}
 	}
-	ids, err := s.Store.ResetGoalTasks(bg, g, []string{store.TaskBlocked, store.TaskFailed}, "", ReasonRetry)
+	ids, err := s.Store.RetryTasks(bg, retry, ReasonRetry)
 	if err != nil {
 		return 0, err
 	}
@@ -1920,7 +1938,25 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 	for _, id := range ids {
 		reset[id] = true
 	}
+	n := len(ids)
+	st.held = slices.DeleteFunc(st.held, func(id string) bool { return held[id] })
 	for _, id := range order {
+		if held[id] {
+			n++
+			ready, err := s.depsDone(bg, deps[id])
+			if err != nil {
+				return 0, err
+			}
+			if !ready {
+				s.logf("%s: retried once its dependencies are verified", id)
+				st.held = append(st.held, id)
+				continue
+			}
+			if err := s.reprepareHeld(bg, st, id); err != nil {
+				return 0, err
+			}
+			continue
+		}
 		if !reset[id] {
 			continue
 		}
@@ -1954,10 +1990,94 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 			return 0, err
 		}
 	}
-	if len(ids) > 0 {
+	if n > 0 {
 		st.take(g)
 	}
-	return len(ids), nil
+	return n, nil
+}
+
+// flakyHeld reports whether blocked task t is held for a flaky gate (claimwork.FlakyHeld).
+func (s *Scheduler) flakyHeld(bg context.Context, t store.Task) (bool, error) {
+	br, err := s.Store.GetBranch(bg, t.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("task %s: read its branch: %w", t.ID, err)
+	}
+	return claimwork.FlakyHeld(t, br), nil
+}
+
+// retryDeferredHeld re-prepares the held tasks (st.held) whose dependencies are all finished
+// now.
+func (s *Scheduler) retryDeferredHeld(bg context.Context, st *runState) error {
+	var left []string
+	for _, id := range st.held {
+		deps, err := s.Store.TaskDeps(bg, id)
+		if err != nil {
+			return err
+		}
+		ready, err := s.depsDone(bg, deps)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			left = append(left, id)
+			continue
+		}
+		if err := s.reprepareHeld(bg, st, id); err != nil {
+			return err
+		}
+	}
+	st.held = left
+	return nil
+}
+
+// reprepareHeld retries task id, held for a flaky gate: with its claim held, Reprepare moves it
+// onto its current base, re-runs its gate and gives it the status it had back, or leaves it
+// blocked with the reason. A task that is busy, or no longer held, is left as it is. A returned
+// error means mill itself failed.
+func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) error {
+	if st.o.Reprepare == nil {
+		s.logf("%s: still blocked: no rebase is available in this run; run `mill task retry %s`", id, id)
+		return nil
+	}
+	if err := s.Store.ClaimTasks(bg, st.claimer, []string{id}); err != nil {
+		var busy *store.BusyError
+		if errors.As(err, &busy) {
+			s.logf("%s: still blocked: busy (%s); run `mill task retry %s` when it is free", id, busy.Doing, id)
+			return nil
+		}
+		return err
+	}
+	t, err := s.Store.GetTask(bg, id)
+	held := false
+	if err == nil {
+		held, err = s.flakyHeld(bg, t)
+	}
+	var rerr error
+	if held {
+		rerr = st.o.Reprepare(bg, t)
+	}
+	if err := errors.Join(err, s.Store.ReleaseClaims(bg, st.claimer, []string{id})); err != nil {
+		return err
+	}
+	if !held {
+		return nil
+	}
+	now, err := s.Store.GetTask(bg, id)
+	if err != nil {
+		return err
+	}
+	switch {
+	case now.Status == store.TaskBlocked:
+		s.logf("%s: %s: %s", id, store.TaskBlocked, now.Reason)
+	case rerr != nil:
+		s.logf("%s: %s again, but its retry failed: %v", id, now.Status, rerr)
+	default:
+		s.logf("%s: %s again: its gate passed", id, now.Status)
+	}
+	return nil
 }
 
 // takeRetryRequests consumes the retry requests (store.RequestRetry) within the run's scope

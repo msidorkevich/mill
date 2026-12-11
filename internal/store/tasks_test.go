@@ -919,3 +919,56 @@ func TestMigrateFromV13OldAttemptsHaveNoAgentDuration(t *testing.T) {
 		t.Errorf("Duration() = %v, want the 10m wall time", atts[0].Duration())
 	}
 }
+
+func TestHoldAgainHoldsATaskAtTheHeadItMovedTo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := open(t, filepath.Join(t.TempDir(), "mill.db"))
+	if err := s.CreateTask(ctx, spec("t1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveBranch(ctx, Branch{TaskID: "t1", Name: "mill/t1", Base: "main", HeadSHA: "h1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range []string{TaskRunning, TaskVerified} {
+		if err := s.SetTaskStatus(ctx, "t1", st, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ApproveTask(ctx, "t1", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HoldFlaky(ctx, "t1", TaskVerified, "flaky", GateFlakyBlockedData{Phase: "sync", Head: "h1"}); err != nil {
+		t.Fatal(err)
+	}
+	// A retry moved its branch and gave it its status back.
+	if err := s.SetBranchHead(ctx, Branch{TaskID: "t1", Base: "main", HeadSHA: "h2"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTaskStatus(ctx, "t1", TaskVerified, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HoldAgain(ctx, "t1", TaskVerified, "flaky"); err != nil {
+		t.Fatal(err)
+	}
+	tk, err := s.GetTask(ctx, "t1")
+	if err != nil || tk.Status != TaskBlocked || tk.RestackBlockedFrom != TaskVerified || tk.Reason != "flaky" || !tk.Approved {
+		t.Errorf("task = %+v, %v", tk, err)
+	}
+	if br, err := s.GetBranch(ctx, "t1"); err != nil || br.FlakySHA != "h2" {
+		t.Errorf("flaky head = %q, %v; want h2", br.FlakySHA, err)
+	}
+	evs, err := s.TaskEvents(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range evs {
+		if e.Kind == "gate-flaky-blocked" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d gate-flaky-blocked events, want only the first hold's", n)
+	}
+}
