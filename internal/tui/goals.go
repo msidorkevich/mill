@@ -19,6 +19,7 @@ type goalsView struct {
 	// dir returns the directory a command on the goal runs in; ok is false when its repository
 	// is gone (the status line then says why).
 	dir      func(verb string, g store.Goal) (dir string, ok bool)
+	run      func(dir, goal string) // runs the goal (Model.runGoal)
 	snap     snapshot
 	cursor   int
 	input    textinput.Model
@@ -115,7 +116,7 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		v.cmds.runDetached(dir, g.ID)
+		v.run(dir, g.ID)
 		return nil
 	case "k":
 		g, ok := v.selected()

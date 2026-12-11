@@ -25,6 +25,9 @@ import (
 // Store is the read-only part of the store the TUI polls. *store.Store satisfies it.
 type Store interface {
 	ListGoals(ctx context.Context) ([]store.Goal, error)
+	GetGoal(ctx context.Context, id string) (store.Goal, error)
+	GetTask(ctx context.Context, id string) (store.Task, error)
+	RetryRequests(ctx context.Context) ([]store.RetryRequest, error)
 	GoalUsage(ctx context.Context, goalID string) (budget.Usage, error)
 	GoalTasks(ctx context.Context, goalID string) ([]store.Task, error)
 	TaskDeps(ctx context.Context, taskID string) ([]string, error)
@@ -212,6 +215,7 @@ func New(opts Options) *Model {
 	}
 	m.acts = newTaskActions(cmds, m.taskDir, opts.Getenv, opts.Edit, opts.TempDir)
 	m.goals = newGoalsView(cmds, m.goalDir)
+	m.goals.run = m.runGoal
 	m.goals.color = m.tasks.color
 	m.tasks.auto = m.autoWatchLine
 	m.review = newReviewView(m.acts)
