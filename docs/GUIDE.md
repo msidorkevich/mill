@@ -1476,12 +1476,43 @@ attempt still gets its verdict. When the budget does not cover it, the task is b
 with a reason such as `task budget cannot cover the verifier: spent $0.90 of $1.00, the verifier
 may use $0.25`.
 
+**Reservations.** Running attempts reserve what is left of their limit: each reserves the limits it
+started with, less what it has used so far, and a new attempt starts only when the task and goal
+budgets cover it on top of what is spent and what the others reserve. The check and the start are
+one step in the database, so attempts that begin at once cannot together pass a limit. When only
+others' reservations stand in the way, the task gives up its agent slot and waits, shown in the
+phase `budget-wait` with a reason such as `waiting for the goal budget: spent $3.10 of $5.00,
+running attempts may use $1.50`, until it fits or none of them runs. When nothing else is running
+and the budget still does not cover it, the task is blocked. The reason begins with what failed
+in the last attempt and ends with the key that raises the limit, for example `the gate failed
+attempt 2; task budget cannot cover another attempt: spent $0.90 of $1.00, an attempt may use
+$0.50; raise [budget.task] in .mill/config.toml` (`[budget.goal]` for the goal budget). The
+first part is `the gate`, `the verifier` or `the owns check` followed by `failed attempt <n>`, and
+is left out when the last attempt failed otherwise.
+
 **Resuming at the verifier.** A task blocked in verify (for example by the verifier budget above)
 after its gate passed resumes there when you retry it: `mill run g1 --retry-blocked` or
 `mill task run --file <file> --retry` logs `resuming at the verifier (gate passed at <sha>)` and
 runs only the verifier, with no implementer attempt and no gate run. This applies only when the
 task's branch head is still the head its gate passed at, and the worktree is clean. Otherwise the
 retry starts a new implementer attempt as before.
+
+**Nothing to run.** `mill run <goal>` (without `--retry-blocked`) and `R` in the dashboard start
+nothing when the goal's only unfinished tasks are blocked or failed, and say which task stops it:
+``nothing to run: g1/a is blocked (<first line of its reason>); retry it with `mill task retry g1/a` ``.
+The dashboard shows `...; press r on it to retry` as its notice and starts no run. A rejected task
+or one on hold is named with ``reopen it with `mill review reopen <id>` `` instead. A retry that a
+running scheduler is about to take up, or a published task that a watch will restack, is no
+reason for the message. When mill cannot tell, `mill run` fails with the cause, and `R` says so and
+does not start a run.
+
+**A push that was not recorded.** If mill dies after it pushed `review/<task>` and before it
+recorded the commit, the next publish finds the remote branch at a commit it does not know, and
+the lease fails. When that commit carries this task's `Mill-Task` and this repository's `Mill-Repo`
+trailers, mill adopts it: it keeps the commit when it is the same change, or pushes the new one
+over it with the lease on it when mill published it after the recorded one, and prints
+`<task>: adopted mill's own unrecorded push of <sha> to <remote>/<ref>; <what it did>`. A commit
+that is anyone else's, or older than the recorded one, still fails the publish with the push error.
 
 **Interrupted or killed runs.** After Ctrl-C, a crash or `kill -9`, nothing is lost. The next
 `mill run g1` recovers the half-finished tasks and continues where it stopped. Only the
@@ -1573,7 +1604,13 @@ other value fails at load. The default is `"auto"`.
 - A task whose squashed change is empty (nothing is left to publish) is landed when it is first
   published, by `mill review approve` or by a `mill keep` publishing a queued approval, with
   method `empty`. No review branch is pushed, so no pull request is opened, no `on_publish` hook
-  runs, and its dependents proceed.
+  runs, and its dependents proceed. An empty task lands only when all its dependencies have
+  landed; until then it stays `verified` and approved, and `mill review approve` or the keeper
+  says `<task> has no net change against <branch>; it lands when <parent> lands`. A task that
+  depends on it is published on the review branch of the nearest ancestor that is not empty, so
+  its pull request still contains the parent's commits, and it is restacked onto the base only
+  after that ancestor has landed. When the parent changes so that the task is no longer empty,
+  the task is published and its children go on its review branch.
 - Findings from `mill review changes -m` or `--file`, the merge check and the CI fixer are requests
   that stay in the task's scope until the task lands. The implementer and the verifier see them
   under `Requests made after planning` on every attempt, and the verifier fails a change that does
