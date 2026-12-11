@@ -436,9 +436,14 @@ func scanClaim(r rowScanner) (TaskClaim, error) {
 	if err := r.Scan(&c.TaskID, &c.Owner, &c.PID, &c.Command, &c.Executable, &at, &c.Activity, &since); err != nil {
 		return TaskClaim{}, err
 	}
-	c.ClaimedAt, _ = parseTime(at)
-	if since.Valid {
-		c.ActivitySince, _ = parseTime(since.String)
+	var err error
+	if c.ClaimedAt, err = rowTime("task_claims", c.TaskID, "claimed_at", at); err != nil {
+		return TaskClaim{}, err
+	}
+	if since.String != "" {
+		if c.ActivitySince, err = rowTime("task_claims", c.TaskID, "activity_since", since.String); err != nil {
+			return TaskClaim{}, err
+		}
 	}
 	return c, nil
 }

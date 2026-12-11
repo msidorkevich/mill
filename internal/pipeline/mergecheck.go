@@ -173,7 +173,7 @@ func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head stri
 // reported against all of them.
 func (p *Pipeline) mergeCheckRun(ctx context.Context, t store.Task, head string, n int, sibs []mergeSibling) (clashes []mergeClash, err error) {
 	parent := filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".merge-check")
-	wt, err := integrate.Add(ctx, p.Paths.Root, parent, strings.ReplaceAll(t.ID, "/", "-")+"-", head, &p.gitMu)
+	wt, err := integrate.Add(ctx, p.Paths.Root, parent, strings.ReplaceAll(t.ID, "/", "-")+"-", head, nil)
 	if err != nil {
 		return nil, fmt.Errorf("merge check of %s: %w", t.ID, err)
 	}

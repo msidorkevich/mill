@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
@@ -83,9 +84,9 @@ type Pipeline struct {
 	// after it is recorded. Tests use it.
 	onGroupSeen func(pgid int)
 
-	// A Pipeline may run several tasks from different goroutines. gitMu serializes the git
-	// operations that touch the shared repository; outMu keeps progress lines whole.
-	gitMu sync.Mutex
+	// A Pipeline may run several tasks from different goroutines: outMu keeps progress lines
+	// whole. Git needs no lock here, since gitx locks the worktree administration, the fetches
+	// and pushes of the repository, and each worktree.
 	outMu sync.Mutex
 }
 
@@ -1249,18 +1250,13 @@ func (p *Pipeline) baseWorktree(ctx context.Context, t store.Task, startSHA stri
 	if err != nil {
 		return "", nil, err
 	}
-	p.gitMu.Lock()
-	addErr := gitx.AddDetachedWorktree(ctx, p.Paths.Root, dir, startSHA)
-	p.gitMu.Unlock()
-	if addErr != nil {
+	if addErr := gitx.AddDetachedWorktree(ctx, p.Paths.Root, dir, startSHA); addErr != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
 			return "", nil, fmt.Errorf("create base worktree: %w; and removing %s failed: %v", addErr, dir, rmErr)
 		}
 		return "", nil, fmt.Errorf("create base worktree: %w", addErr)
 	}
 	return dir, func() {
-		p.gitMu.Lock()
-		defer p.gitMu.Unlock()
 		// Remove even when ctx is done, so nothing is left behind.
 		if rmErr := gitx.RemoveWorktree(context.WithoutCancel(ctx), p.Paths.Root, dir); rmErr != nil {
 			p.logf("%s: warning: removing the temporary base worktree failed: %v; run `git worktree remove --force %s`", t.ID, rmErr, dir)
@@ -1270,8 +1266,6 @@ func (p *Pipeline) baseWorktree(ctx context.Context, t store.Task, startSHA stri
 
 // prepare creates (or reattaches) the task's branch and worktree (TP1).
 func (p *Pipeline) prepare(ctx context.Context, t store.Task) (store.Branch, error) {
-	p.gitMu.Lock()
-	defer p.gitMu.Unlock()
 	name := BranchName(t.ID)
 	wt := filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), t.ID)
 
@@ -1542,14 +1536,18 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.R
 	}
 
 	outPath := ""
+	var writeErr error
 	if len(res.Output) > 0 {
 		outPath = filepath.Join(logDir, string(role)+".output.json")
 		if err := writeFile(outPath, string(res.Output)); err != nil {
-			return ar, err
+			writeErr = fmt.Errorf("write the output of the %s in attempt %d of %s; make the path writable and run the task again: %w", role, n, t.ID, err)
+			outPath = ""
 		}
 	}
-	// Record the attempt even when ctx is done, so spend is never lost.
-	if err := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, status, res.Usage, res.CostEstimated, outPath, res.RawPath, res.Duration); err != nil {
+	// Record the attempt even when ctx is done or its output was not written, so spend is never
+	// lost and the attempt does not stay running.
+	ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, status, res.Usage, res.CostEstimated, outPath, res.RawPath, res.Duration)
+	if err := errors.Join(writeErr, ferr); err != nil {
 		return ar, err
 	}
 	detail := ""
@@ -1914,10 +1912,15 @@ func indent(s string) string {
 	return "    " + strings.ReplaceAll(s, "\n", "\n    ")
 }
 
+// oneLine joins s into one line of at most 160 bytes, cut between characters.
 func oneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if len(s) > 160 {
-		s = s[:157] + "..."
+		cut := 157
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "..."
 	}
 	return s
 }

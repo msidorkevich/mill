@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,5 +147,121 @@ func TestPrepareConflictResolverFailsBlocksTask(t *testing.T) {
 				t.Fatal("a merge is in progress in the repository")
 			}
 		})
+	}
+}
+
+// resolverHold holds every resolver run until release is closed and signals when one starts.
+type resolverHold struct {
+	runner.Runner
+	started chan struct{}
+	release chan struct{}
+}
+
+func (h *resolverHold) Run(ctx context.Context, r runner.Request) (runner.Result, error) {
+	if r.Role == runner.RoleResolver {
+		h.started <- struct{}{}
+		<-h.release
+	}
+	return h.Runner.Run(ctx, r)
+}
+
+func TestPrepareResolverDoesNotBlockOtherTasks(t *testing.T) {
+	t.Parallel()
+	e := conflictingDeps(t)
+	e.task(t, "other")
+	e.fake = runner.NewFake(runner.FakeScript{Tasks: map[string]runner.Script{
+		"g1/c": {
+			runner.RoleResolver: {{
+				Output: json.RawMessage(`{"summary":"kept both lines","resolved":["README"]}`),
+				Files:  map[string]string{"README": "from a and b\n"},
+			}},
+			runner.RoleImplementer: {goalImpl("c.txt", "c\n")},
+			runner.RoleVerifier:    {verdict("pass")},
+		},
+		"other": {
+			runner.RoleImplementer: {goalImpl("other.txt", "o\n")},
+			runner.RoleVerifier:    {verdict("pass")},
+		},
+	}})
+	hold := &resolverHold{Runner: e.fake, started: make(chan struct{}, 1), release: make(chan struct{})}
+	e.p.Runner = hold
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold.release) }) }
+	// On a failure too, let every run end before the test's directories are removed.
+	defer wg.Wait()
+	defer release()
+
+	type result struct {
+		out Outcome
+		err error
+	}
+	start := func(id string) chan result {
+		done := make(chan result, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := e.p.Run(ctx, id)
+			done <- result{out, err}
+		}()
+		return done
+	}
+	deadline := time.After(time.Minute)
+	fanIn := start("g1/c")
+	select {
+	case <-hold.started:
+	case r := <-fanIn:
+		t.Fatalf("g1/c ended without its resolver: %+v, %v", r.out, r.err)
+	case <-deadline:
+		t.Fatal("the resolver of g1/c did not start")
+	}
+
+	other := start("other")
+	select {
+	case r := <-other:
+		if r.err != nil || r.out.Status != store.TaskVerified {
+			t.Fatalf("other: %+v, %v", r.out, r.err)
+		}
+	case <-deadline:
+		t.Fatal("another task did not run while the resolver of g1/c was held")
+	}
+
+	task, err := e.p.Store.GetTask(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	br, err := e.p.Store.GetBranch(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := make(chan error, 1)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, cleanup, err := e.p.baseWorktree(ctx, task, br.BaseSHA)
+		if err == nil {
+			cleanup()
+		}
+		base <- err
+	}()
+	select {
+	case err := <-base:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-deadline:
+		t.Fatal("no base worktree was added while the resolver of g1/c was held")
+	}
+
+	select {
+	case r := <-fanIn:
+		t.Fatalf("g1/c ended while its resolver was held: %+v, %v", r.out, r.err)
+	default:
+	}
+	release()
+	if r := <-fanIn; r.err != nil || r.out.Status != store.TaskVerified {
+		t.Fatalf("g1/c: %+v, %v", r.out, r.err)
 	}
 }
