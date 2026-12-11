@@ -2,7 +2,8 @@
 // to approve, sent-back, blocked or failed tasks to retry or drop, running tasks no run works
 // on (stuck), approved goals with pending work and no live `mill run` to start, verified tasks
 // to approve (only with manual publishing; with auto-publish a verified task is queued or
-// being published), goals with published tasks that no live, healthy keeper watch covers, goals
+// being published), the out-of-scope findings of verified, not yet approved tasks whose owners
+// have not landed, goals with published tasks that no live, healthy keeper watch covers, goals
 // with open PRs whose merges were not checked recently, published PRs
 // to review and merge on the forge in stack order (or, when a task's publish hook failed, the
 // hook to re-run because no PR was opened), and open notes PRs to merge. It only reads the
@@ -23,6 +24,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/waves"
 )
@@ -49,12 +51,15 @@ const (
 	KindPRComments = "pr-comments"
 	// KindNotesPR is an open notes PR; notes PR items follow the goal items.
 	KindNotesPR = "notes-pr"
+	// KindOutOfScope is one verifier finding about a file another task owns, left to that task
+	// when the verified, not yet approved task passed; one item per finding.
+	KindOutOfScope = "out-of-scope"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
 const HookRunKey = "H"
 
-var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4,
+var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8}
 
 // staleMergesAfter is the age past which a merge check is stale.
@@ -272,6 +277,11 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			if ok {
 				items = append(items, it)
 			}
+			oos, err := outOfScopeItems(ctx, s, g.ID, t)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, oos...)
 			pc, ok, err := prCommentsItem(ctx, s, g.ID, t)
 			if err != nil {
 				return nil, err
@@ -469,6 +479,75 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, 
 			Command: "mill run " + goalID + " --retry-blocked", Key: "r"}, true, nil
 	}
 	return Item{}, false, nil
+}
+
+// outOfScopeItems are the out-of-scope items of t: one per verifier finding of its latest
+// verification that was left to the task(s) owning the finding's file. They are listed while t
+// is verified and not approved, and while at least one owner of the finding has not landed.
+// The task itself goes on (gate, publish) as for any verified task.
+func outOfScopeItems(ctx context.Context, s *store.Store, goalID string, t store.Task) ([]Item, error) {
+	if t.Status != store.TaskVerified || t.Approved {
+		return nil, nil
+	}
+	evs, err := s.TaskEvents(ctx, t.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the events of %s: %w", t.ID, err)
+	}
+	var ev *store.Event
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind == "task-verdict" {
+			break // the latest verification recorded no out-of-scope findings
+		}
+		if evs[i].Kind == "verifier-out-of-scope" {
+			ev = &evs[i]
+			break
+		}
+	}
+	if ev == nil {
+		return nil, nil
+	}
+	var d struct {
+		Findings []prompt.Finding    `json:"findings"`
+		Owners   map[string][]string `json:"owners"`
+	}
+	if err := json.Unmarshal(ev.Data, &d); err != nil {
+		return nil, fmt.Errorf("corrupt verifier-out-of-scope event %d of %s: %w; check the mill database", ev.Seq, t.ID, err)
+	}
+	landed := map[string]bool{}
+	var out []Item
+	for _, f := range d.Findings {
+		ids := d.Owners[f.File]
+		open := len(ids) == 0 // an owner that is not recorded cannot be checked
+		for _, id := range ids {
+			done, ok := landed[id]
+			if !ok {
+				ot, err := s.GetTask(ctx, id)
+				if err != nil {
+					return nil, fmt.Errorf("read %s, owner of an out-of-scope finding of %s: %w", id, t.ID, err)
+				}
+				done = ot.Status == store.TaskLanded
+				landed[id] = done
+			}
+			open = open || !done
+		}
+		if !open {
+			continue
+		}
+		out = append(out, Item{Kind: KindOutOfScope, GoalID: goalID, TaskID: t.ID, Title: t.Title,
+			What:    OutOfScopeLine(f, ids),
+			Command: "mill review show " + t.ID + ", then mill review approve " + t.ID, Key: "a"})
+	}
+	return out, nil
+}
+
+// OutOfScopeLine renders one finding of a verifier-out-of-scope event: "verifier-out-of-scope:
+// <finding> (owned by <ids>)", without the owners when none are recorded.
+func OutOfScopeLine(f prompt.Finding, owners []string) string {
+	line := "verifier-out-of-scope: " + f.String()
+	if len(owners) > 0 {
+		line += " (owned by " + strings.Join(owners, ", ") + ")"
+	}
+	return line
 }
 
 // prCommentsItem is the pr-comments item of t: one item for the new PR comments of a published
