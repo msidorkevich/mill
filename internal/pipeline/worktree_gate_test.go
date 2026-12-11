@@ -280,7 +280,7 @@ func TestWorktreeGateStrayFilesFailureIsNotReusedAsAPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := e.p.Store.PassedGate(context.Background(), tree, store.GateFingerprint(e.p.Cfg.CheckCmd, nil)); err != nil || ok {
+	if _, ok, err := e.p.Store.PassedGate(context.Background(), tree, store.GateFingerprint(e.p.Cfg.CheckCmd, nil, e.p.Cfg.GateEnv, e.p.Cfg.TestReports)); err != nil || ok {
 		t.Fatalf("stored pass for tree %s = %v, %v; want none", tree, ok, err)
 	}
 	if f := wtGateStrayFinding(t, e, "reuse"); !strings.Contains(f.Issue, "coverage.out") {
@@ -303,7 +303,7 @@ func TestWorktreeGateCleanPassIsStoredForReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := e.p.Store.PassedGate(context.Background(), tree, store.GateFingerprint(e.p.Cfg.CheckCmd, nil)); err != nil || !ok {
+	if _, ok, err := e.p.Store.PassedGate(context.Background(), tree, store.GateFingerprint(e.p.Cfg.CheckCmd, nil, e.p.Cfg.GateEnv, e.p.Cfg.TestReports)); err != nil || !ok {
 		t.Fatalf("stored pass for tree %s = %v, %v; want one", tree, ok, err)
 	}
 }

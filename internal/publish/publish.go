@@ -1166,7 +1166,9 @@ func ReusedGateAtHead(ctx context.Context, o Options, t store.Task, br store.Bra
 	return reuseGate(ctx, o, t, br, phase, tree)
 }
 
-func fp(o Options, t store.Task) string { return store.GateFingerprint(o.Cfg.CheckCmd, t.Checks) }
+func fp(o Options, t store.Task) string {
+	return store.GateFingerprint(o.Cfg.CheckCmd, t.Checks, o.Cfg.GateEnv, o.Cfg.TestReports)
+}
 
 // headTree checks the worktree of br can be gated and returns its HEAD tree.
 func headTree(ctx context.Context, br store.Branch, t store.Task) (string, error) {
