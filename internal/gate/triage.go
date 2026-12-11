@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // Triage asks Check to triage a failed gate: a flaky command passes on a re-run (Rerun); a
@@ -28,9 +29,9 @@ type Triage struct {
 	// starting point; it ends up in TriageOutcome.BaseErr. Required when CheckBase is set.
 	BaseDir func(ctx context.Context) (dir string, cleanup func(), err error)
 	// OnFlaky is called right after the re-runs when some commands were flaky (failed once,
-	// then passed), with the flaky tests of the commands found flaky by their Go tests. An
-	// error ends Check.
-	OnFlaky func(flaky []string, flakyTests map[string][]string) error
+	// then passed), with what they were: TriageOutcome's Flaky, FlakyTests and FlakyRuns of
+	// these re-runs. An error ends Check.
+	OnFlaky func(flaky []string, flakyTests map[string][]string, runs []FlakyRun) error
 	// Narrow (rerun) says how to run only a failed command's failing tests: the re-runs and
 	// the run on the starting point run them alone when they are known (see NarrowCommand),
 	// and the whole command otherwise. Nil means whole commands.
@@ -42,7 +43,8 @@ type Triage struct {
 type TriageOutcome struct {
 	Gate       Result              // the gate with re-run results folded in
 	Flaky      []string            // commands that failed once and passed on a re-run
-	FlakyTests map[string][]string // flaky Go tests, per command found flaky by its tests
+	FlakyTests map[string][]string // flaky tests, per flaky command whose tests are known
+	FlakyRuns  []FlakyRun          // the first, failed run of each command in Flaky, in its order
 	// Failed holds the indexes into Gate.Commands of the commands that ran and still fail
 	// after the re-runs; Unstarted those no host could start.
 	Failed    []int
@@ -66,6 +68,70 @@ type TriageOutcome struct {
 	// environment's, not the task's: triage stops there, with no re-run and no run on the
 	// starting point.
 	EnvMissing *EnvMissing
+}
+
+// FlakyRun is the first run of a flaky command, which failed.
+type FlakyRun struct {
+	Cmd string // the gate command
+	// Tests names the command's flaky tests: those that failed in the first run, or, when the
+	// first two runs failed on different tests, those of every run. Empty when they are not
+	// known: the command is then flaky as a whole.
+	Tests []string
+	// Failed holds the tests that failed in the first run, as NarrowCommand takes them.
+	Failed  []TestCase
+	LogPath string // the first run's log
+	Tail    string // last lines of the first run's output
+}
+
+// newFlakyRun describes the flaky command whose first run was first, with its flaky tests.
+func newFlakyRun(first CmdResult, tests []string) FlakyRun {
+	cases, _ := failedCases(first) // none when they cannot be read
+	cases = slices.DeleteFunc(cases, func(tc TestCase) bool { return tc.Name == "" })
+	return FlakyRun{Cmd: first.Cmd, Tests: tests, Failed: cases, LogPath: first.LogPath, Tail: first.Tail}
+}
+
+// namedFailedTests returns the failing tests of a command's run (see FailedTests) without
+// package failures, which are not tests. It is empty when they cannot be read.
+func namedFailedTests(c CmdResult) []string {
+	keys, _, err := FailedTests(c)
+	if err != nil {
+		return nil
+	}
+	return slices.DeleteFunc(keys, func(k string) bool { return strings.HasPrefix(k, goPkgKey) })
+}
+
+// flakyTestsByCmd returns the tests of runs per command, for the commands whose tests are
+// known; nil when there are none.
+func flakyTestsByCmd(runs []FlakyRun) map[string][]string {
+	var out map[string][]string
+	for _, r := range runs {
+		if len(r.Tests) == 0 {
+			continue
+		}
+		if out == nil {
+			out = map[string][]string{}
+		}
+		all := append(slices.Clone(out[r.Cmd]), r.Tests...)
+		slices.Sort(all)
+		out[r.Cmd] = slices.Compact(all)
+	}
+	return out
+}
+
+// flakyTailLines caps the output tail of a flaky command's first run in a gate-flaky event.
+const flakyTailLines = 20
+
+// FlakyEventRuns returns runs as the gate-flaky event records them.
+func FlakyEventRuns(runs []FlakyRun) []store.GateFlakyRun {
+	out := make([]store.GateFlakyRun, len(runs))
+	for i, r := range runs {
+		lines := strings.Split(r.Tail, "\n")
+		if len(lines) > flakyTailLines {
+			lines = lines[len(lines)-flakyTailLines:]
+		}
+		out[i] = store.GateFlakyRun{Command: r.Cmd, Log: r.LogPath, Tail: strings.Join(lines, "\n")}
+	}
+	return out
 }
 
 // EnvMissing describes a gate command that failed because a program it runs is not on the
@@ -207,14 +273,14 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 			return out, nil
 		}
 		var still []int
-		var disjoint []int                  // commands whose two runs failed on different Go tests
-		seen := map[int][]string{}          // failing tests of the earlier runs, per disjoint command
-		second := map[int]CmdResult{}       // the re-run, per disjoint command
-		flakyTests := map[string][]string{} // flaky tests, per command found flaky by its tests
+		var disjoint []int            // commands whose two runs failed on different Go tests
+		seen := map[int][]string{}    // failing tests of the earlier runs, per disjoint command
+		second := map[int]CmdResult{} // the re-run, per disjoint command
 		out.Gate.Commands = append([]CmdResult(nil), g.Commands...)
 		for k, i := range failed {
 			if k < len(rr.Commands) && rr.Commands[k].Passed() {
 				out.Flaky = append(out.Flaky, g.Commands[i].Cmd)
+				out.FlakyRuns = append(out.FlakyRuns, newFlakyRun(g.Commands[i], namedFailedTests(g.Commands[i])))
 				out.Gate.Commands[i] = rr.Commands[k]
 				continue
 			}
@@ -247,7 +313,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 				c3 := r3.Commands[k]
 				if c3.Passed() {
 					out.Flaky = append(out.Flaky, c3.Cmd)
-					flakyTests[c3.Cmd] = seen[i]
+					out.FlakyRuns = append(out.FlakyRuns, newFlakyRun(g.Commands[i], seen[i]))
 					out.Gate.Commands[i] = c3
 					continue
 				}
@@ -268,7 +334,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 					out.Flaky = append(out.Flaky, c3.Cmd)
 					all := append(slices.Clone(seen[i]), third...)
 					slices.Sort(all)
-					flakyTests[c3.Cmd] = slices.Compact(all)
+					out.FlakyRuns = append(out.FlakyRuns, newFlakyRun(g.Commands[i], slices.Compact(all)))
 					continue
 				}
 				if out.RealTests == nil {
@@ -279,11 +345,9 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 			}
 			slices.Sort(still)
 		}
-		if len(flakyTests) > 0 {
-			out.FlakyTests = flakyTests
-		}
+		out.FlakyTests = flakyTestsByCmd(out.FlakyRuns)
 		if len(out.Flaky) > 0 && tr.OnFlaky != nil {
-			if err := tr.OnFlaky(out.Flaky, out.FlakyTests); err != nil {
+			if err := tr.OnFlaky(out.Flaky, out.FlakyTests, out.FlakyRuns); err != nil {
 				return out, err
 			}
 		}
@@ -374,12 +438,8 @@ func triageSkipped(ctx context.Context, tr *Triage, opts Options, leftovers Left
 	g.Reason = failReason(g.Commands)
 	next, err := triage(ctx, tr, opts, leftovers, g)
 	next.Flaky = append(slices.Clone(out.Flaky), next.Flaky...)
-	for c, tests := range out.FlakyTests {
-		if next.FlakyTests == nil {
-			next.FlakyTests = map[string][]string{}
-		}
-		next.FlakyTests[c] = tests
-	}
+	next.FlakyRuns = append(slices.Clone(out.FlakyRuns), next.FlakyRuns...)
+	next.FlakyTests = flakyTestsByCmd(next.FlakyRuns)
 	return next, err
 }
 

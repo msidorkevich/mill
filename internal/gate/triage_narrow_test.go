@@ -56,7 +56,7 @@ func TestTriageNarrowRerunPassingMarksTheGateCommandFlaky(t *testing.T) {
 	var gotFlaky []string
 	out, err := Check(context.Background(), Request{
 		Options: opts,
-		Triage: &Triage{Rerun: true, Narrow: rule, OnFlaky: func(flaky []string, _ map[string][]string) error {
+		Triage: &Triage{Rerun: true, Narrow: rule, OnFlaky: func(flaky []string, _ map[string][]string, _ []FlakyRun) error {
 			gotFlaky = flaky
 			return nil
 		}},
