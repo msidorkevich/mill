@@ -93,3 +93,37 @@ func TestFixerThatChangedFilesNeedsApprovalAgain(t *testing.T) {
 		t.Errorf("log lacks %q:\n%s", want, e.out)
 	}
 }
+
+func TestFlakyGateOfTheFixerKeepsTheApprovalAndProposesAFix(t *testing.T) {
+	t.Parallel()
+	// The gate fails after the restack, then once more in the fixer's gate, whose re-run passes.
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	gate := fmt.Sprintf("[ -f %q ] || { touch %q; exit 1; }; [ -f %q ] || { touch %q; exit 1; }", first, first, second, second)
+	e := fixApproveSetup(t, gate, runner.Script{
+		runner.RoleImplementer: {implStep(nil)},
+		runner.RoleVerifier:    {verdictStep("pass")},
+	})
+	e.o.Cfg.GateRerun = false // the restack gate fails once and is not re-run
+
+	res := e.pass(t)
+	if len(res.Fixed) != 1 || len(res.Blocked) != 0 || len(res.NeedsApproval) != 0 {
+		t.Fatalf("result = %+v\n%s", res, e.out)
+	}
+	if tk := fixApproveTask(t, e); tk.Status != store.TaskPublished || !tk.Approved {
+		t.Errorf("task = %s approved=%v, want published and still approved", tk.Status, tk.Approved)
+	}
+	goals, err := e.o.Store.ListGoals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drafts []string
+	for _, g := range goals {
+		if g.Status == store.GoalDraft {
+			drafts = append(drafts, g.Title)
+		}
+	}
+	if len(drafts) != 1 || !strings.Contains(drafts[0], "Fix the flaky command") {
+		t.Errorf("draft goals = %v, want one that fixes the flaky gate\n%s", drafts, e.out)
+	}
+}

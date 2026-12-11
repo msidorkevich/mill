@@ -17,8 +17,9 @@ func TestFlakyGateEventNamesTheTestsAndTheFirstRun(t *testing.T) {
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
 		runner.RoleVerifier:    {verdict("pass")},
 	}, oneAttempt)
+	flakyBlockBase(t, e, "TestA")
 	e.task(t, "named")
-	if out := e.run(t, "named"); out.Status != store.TaskVerified {
+	if out := e.run(t, "named"); out.Status != store.TaskBlocked {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
 	assertRuns(t, e, "named", counter, 2)

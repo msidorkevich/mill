@@ -14,10 +14,15 @@ import (
 
 // triageResult says what a failed gate means after triage.
 type triageResult struct {
-	gate     gate.Result      // the gate with re-run results folded in
-	flaky    []string         // commands that failed once and passed on the re-run
-	blocked  string           // non-empty: every remaining failure also fails on the start point
-	findings []prompt.Finding // when the gate still fails (recorded for `task show` when blocked)
+	gate  gate.Result // the gate with re-run results folded in
+	flaky []string    // commands that failed once and passed on the re-run
+	// flakyTests, flakyRuns: see gate.TriageOutcome. flakySeq is the gate-flaky event that
+	// records them, the first one when there are two.
+	flakyTests map[string][]string
+	flakyRuns  []gate.FlakyRun
+	flakySeq   int64
+	blocked    string           // non-empty: every remaining failure also fails on the start point
+	findings   []prompt.Finding // when the gate still fails (recorded for `task show` when blocked)
 	// realTests holds, per index into gate.Commands, the Go tests that failed in two of three
 	// runs of a command whose first two runs failed on different tests. Only they are findings.
 	realTests map[int][]string
@@ -31,8 +36,9 @@ type triageResult struct {
 // blocked right after it, with no findings; a retry first re-runs the gate at the task's head.
 const EventGateEnvMissing = "gate-env-missing"
 
-// recordFlaky records and logs the commands that failed once and passed on a re-run.
-func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) error {
+// recordFlaky records and logs the commands that failed once and passed on a re-run, and
+// returns the seq of the event.
+func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) (int64, error) {
 	data := map[string]any{"attempt": n, "commands": flaky}
 	if len(runs) > 0 {
 		data["runs"] = gate.FlakyEventRuns(runs)
@@ -40,8 +46,9 @@ func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky [
 	if len(flakyTests) > 0 {
 		data["tests"] = flakyTests
 	}
-	if _, err := p.Store.AppendEvent(ctx, "gate-flaky", "", t.ID, data); err != nil {
-		return err
+	seq, err := p.Store.AppendEvent(ctx, "gate-flaky", "", t.ID, data)
+	if err != nil {
+		return 0, err
 	}
 	p.logf("%s a%d gate      flaky (passed on a re-run): %s", t.ID, n, strings.Join(flaky, "; "))
 	for _, c := range flaky {
@@ -49,14 +56,14 @@ func (p *Pipeline) recordFlaky(ctx context.Context, t store.Task, n int, flaky [
 			p.logf("%s a%d gate      flaky tests of `%s`: %s", t.ID, n, c, strings.Join(tests, ", "))
 		}
 	}
-	return nil
+	return seq, nil
 }
 
 // triage turns what gate.Check's triage found into findings, events and the blocked reason:
 // a command that also fails on the task's starting point is not the task's fault. The caller
 // checks ctx first: an interrupted triage is meaningless.
 func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA string, to gate.TriageOutcome) (triageResult, error) {
-	tr := triageResult{gate: to.Gate, flaky: to.Flaky, realTests: to.RealTests}
+	tr := triageResult{gate: to.Gate, flaky: to.Flaky, flakyTests: to.FlakyTests, flakyRuns: to.FlakyRuns, realTests: to.RealTests}
 	if tr.gate.Passed {
 		return tr, nil
 	}

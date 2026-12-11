@@ -20,6 +20,12 @@ import (
 // returned file. Raising the task budget to 0.8 lets the verifier run.
 func resumeSetup(t *testing.T, checkCmd string, script runner.Script, tweak func(*config.Config)) (*env, string) {
 	t.Helper()
+	return resumeSetupOrigin(t, store.OriginRun, checkCmd, script, tweak)
+}
+
+// resumeSetupOrigin is resumeSetup with the attempt origin of the first run.
+func resumeSetupOrigin(t *testing.T, origin, checkCmd string, script runner.Script, tweak func(*config.Config)) (*env, string) {
+	t.Helper()
 	counter := filepath.Join(t.TempDir(), "gate-runs")
 	e := setup(t, "echo run >> '"+counter+"' && "+checkCmd, script, func(c *config.Config) {
 		stepBudgets(0.6, 0)(c)
@@ -30,7 +36,10 @@ func resumeSetup(t *testing.T, checkCmd string, script runner.Script, tweak func
 	clock := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	e.p.Now = func() time.Time { return clock }
 	e.task(t, "r")
-	out := e.run(t, "r")
+	out, err := e.p.Run(WithAttemptOrigin(context.Background(), origin), "r")
+	if err != nil {
+		t.Fatalf("Run: %v\nlog:\n%s", err, e.out)
+	}
 	tk, err := e.p.Store.GetTask(context.Background(), "r")
 	if err != nil {
 		t.Fatal(err)
@@ -170,10 +179,10 @@ func TestRetryBlockedInImplementOrGateStartsImplementer(t *testing.T) {
 
 func TestRetryWithoutRecordedPassedGateStartsImplementer(t *testing.T) {
 	t.Parallel()
-	// The gate fails on its first run and passes on the re-run: the branch records the gate
+	// The gate of a fixer's run fails at first and passes on the re-run: the branch records the gate
 	// as passed, but the attempt's task-gate event holds the failed run.
 	marker := filepath.Join(t.TempDir(), "flaky")
-	e, _ := resumeSetup(t, helloFailsFirstRun(marker), resumeScript(verdict("pass")), func(c *config.Config) { c.GateRerun = true })
+	e, _ := resumeSetupOrigin(t, store.OriginKeepFix, helloFailsFirstRun(marker), resumeScript(verdict("pass")), func(c *config.Config) { c.GateRerun = true })
 	br, err := e.p.Store.GetBranch(context.Background(), "r")
 	if err != nil {
 		t.Fatal(err)
