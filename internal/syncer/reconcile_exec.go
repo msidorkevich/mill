@@ -8,6 +8,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -160,13 +161,27 @@ func (s *syncer) publishedStale(ctx context.Context, t store.Task, br store.Bran
 		return false, err
 	}
 	if len(deps) == 1 {
-		dt, err := s.Store.GetTask(ctx, deps[0])
+		dep := deps[0]
+		dt, err := s.Store.GetTask(ctx, dep)
 		if err != nil {
 			return false, err
 		}
-		db, err := s.Store.GetBranch(ctx, deps[0])
+		if dt.Status == store.TaskVerified && dt.Approved {
+			// An empty parent: the review below it is the one t is published on.
+			on, err := publish.StackedOn(ctx, s.w.PublishOptions(t.ID), t.ID)
+			if err != nil {
+				return false, err
+			}
+			if on != "" {
+				dep = on
+				if dt, err = s.Store.GetTask(ctx, dep); err != nil {
+					return false, err
+				}
+			}
+		}
+		db, err := s.Store.GetBranch(ctx, dep)
 		if err != nil {
-			return false, fmt.Errorf("dependency %s of %s has no branch: %w", deps[0], t.ID, err)
+			return false, fmt.Errorf("dependency %s of %s has no branch: %w", dep, t.ID, err)
 		}
 		if dt.Status == store.TaskPublished && db.PublishedSHA != "" {
 			parent, err := gitx.RevParse(ctx, root, br.PublishedSHA+"^")

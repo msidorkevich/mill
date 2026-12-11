@@ -71,6 +71,9 @@ func retargetAfterHook(ctx context.Context, o Options, res Result) (Result, erro
 			o.TaskID, ref, why, parentID, o.TaskID)})
 		return res, nil
 	}
+	if err := ontoEmptyParent(ctx, o, parentID); err != nil {
+		return retargetFailed(ctx, o, res, Result{}, why, err), nil
+	}
 	o, err = ontoBase(ctx, o)
 	if err != nil {
 		return retargetFailed(ctx, o, res, Result{}, why, err), nil

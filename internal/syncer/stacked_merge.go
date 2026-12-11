@@ -3,6 +3,8 @@ package syncer
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
@@ -11,7 +13,8 @@ import (
 // MergedIntoLandedParent reports whether the published review of t (whose branch is br) was
 // merged into the review branch of a dependency that had already landed: br.PublishedSHA is in
 // refs/remotes/<remote>/<PublishedRef> of a landed dependency. Such a review never reaches the
-// base branch on its own. A dependency whose review branch is not fetched is not a match.
+// base branch on its own. The task whose review branch t was published onto through an empty
+// dependency counts as one. A dependency whose review branch is not fetched is not a match.
 func MergedIntoLandedParent(ctx context.Context, st *store.Store, root, remote string, t store.Task, br store.Branch) (parent store.Task, parentRef string, ok bool, err error) {
 	if br.PublishedSHA == "" {
 		return store.Task{}, "", false, nil
@@ -19,6 +22,9 @@ func MergedIntoLandedParent(ctx context.Context, st *store.Store, root, remote s
 	deps, err := st.TaskDeps(ctx, t.ID)
 	if err != nil {
 		return store.Task{}, "", false, err
+	}
+	if on, ok := strings.CutPrefix(br.PublishedOnto, gitx.ReviewPrefix); ok && !slices.Contains(deps, on) {
+		deps = append(deps, on)
 	}
 	for _, dep := range deps {
 		dt, err := st.GetTask(ctx, dep)

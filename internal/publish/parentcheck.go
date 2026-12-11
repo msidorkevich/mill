@@ -2,11 +2,14 @@ package publish
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // ParentStatus is what ParentState found out about the published parent a task is stacked on.
@@ -83,6 +86,26 @@ func ParentState(ctx context.Context, o Options, taskID string) (ParentResult, e
 		return ParentResult{}, err
 	}
 	return parentStateOf(ctx, o, taskID, st)
+}
+
+// StackedOn is the task whose review branch the task taskID is published on: its published
+// parent, or the one below a parent with no net change. It is "" when the task goes on the
+// base branch or the dependency rule refuses it. It asks no remote.
+func StackedOn(ctx context.Context, o Options, taskID string) (string, error) {
+	t, err := o.Store.GetTask(ctx, taskID)
+	if err != nil {
+		return "", err
+	}
+	br, err := o.Store.GetBranch(ctx, taskID)
+	if err != nil {
+		return "", fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", taskID, t.Status, err)
+	}
+	st, err := stackOf(ctx, o.Store, o.Cfg, o.Paths.Root, t, br, o.baseTip)
+	var re *RefusedError
+	if errors.As(err, &re) {
+		return "", nil
+	}
+	return st.parentTask, err
 }
 
 // parentStateOf is ParentState for the task taskID stacked as st says.
@@ -218,7 +241,8 @@ func ancestorLanding(ctx context.Context, o Options, parentID string) (method, c
 
 // guardParent runs ParentState before a publish with o.LandParent set. A parent whose review
 // was merged is landed through LandParent and o is set up to publish into the base branch;
-// retarget then says so. A parent merged without its review reaching the base branch, or
+// retarget then says so. A task stacked on it through a parent with no net change is refused
+// instead: it waits for that parent to land and for its own restack. A parent merged without its review reaching the base branch, or
 // whose review branch is gone, stops the publish, as does a check that cannot be decided:
 // nothing is pushed. A task whose stack cannot be decided is left to the publish, which
 // reports why.
@@ -255,6 +279,9 @@ func guardParent(ctx context.Context, o Options) (Options, string, error) {
 				"its parent %s was merged into %s on %s (%s) but could not be recorded landed yet (it is busy); nothing was pushed, run `mill sync` again",
 				ps.ParentID, o.Cfg.BaseBranch, o.Cfg.Remote, ps.Ref)}
 		}
+		if err := ontoEmptyParent(ctx, o, ps.ParentID); err != nil {
+			return o, "", err
+		}
 		if o, err = ontoBase(ctx, o); err != nil {
 			return o, "", err
 		}
@@ -268,4 +295,31 @@ func guardParent(ctx context.Context, o Options) (Options, string, error) {
 			o.TaskID, ps.Ref, ps.ParentID, what, o.Cfg.Remote, ps.ParentID, o.Cfg.BaseBranch, o.TaskID, ps.ParentID)
 	}
 	return o, "", nil
+}
+
+// ontoEmptyParent refuses to publish the task into the base branch because landed, whose review
+// branch it was stacked on, landed, when landed is not a dependency of the task itself: the
+// task sits on the branch of a parent with no net change, which lands first.
+func ontoEmptyParent(ctx context.Context, o Options, landed string) error {
+	deps, err := o.Store.TaskDeps(ctx, o.TaskID)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(deps, landed) {
+		return nil
+	}
+	parent := ""
+	for _, d := range deps {
+		dt, err := o.Store.GetTask(ctx, d)
+		if err != nil {
+			return err
+		}
+		if dt.Status != store.TaskLanded {
+			parent = d
+			break
+		}
+	}
+	return &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
+		"%s has landed, but task %s is stacked on it through %s, which has no net change and lands next, and its branch is still based on that task's; run `mill sync` to move it onto %s first",
+		landed, o.TaskID, parent, o.Cfg.BaseBranch)}
 }

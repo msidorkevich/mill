@@ -274,7 +274,7 @@ func (d *drainer) logf(format string, a ...any) {
 }
 
 // WaitingReason says what a task refused by the dependency rule waits for, starting with
-// "publishes".
+// "publishes", or with "lands" for a task with no net change.
 func WaitingReason(err error) string {
 	const unknown = "publishes when its dependencies are published or landed"
 	var re *publish.RefusedError
@@ -294,6 +294,8 @@ func WaitingReason(err error) string {
 		return "publishes when its other dependencies land; run `mill sync` after merging them"
 	case re.Parent == "":
 		return unknown
+	case strings.Contains(msg, "has no net change against"):
+		return fmt.Sprintf("lands when %s lands: it has no net change", re.Parent)
 	case re.RestackParent:
 		return fmt.Sprintf("publishes after %s is restacked onto the base branch and published again (`mill sync` or `mill keep` restack it): %s lacks a landed dependency", re.Parent, re.Parent)
 	case strings.Contains(msg, "its branch is still based on"):

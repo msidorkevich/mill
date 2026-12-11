@@ -343,18 +343,15 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 
-	tree, err := ownTree(ctx, root, cfg, id, br, st)
+	tree, empty, err := netChange(ctx, root, cfg, id, br, st)
 	if err != nil {
 		return res, err
 	}
-	if !res.Republish {
-		parentTree, err := gitx.TreeOf(ctx, root, st.parentSHA)
-		if err != nil {
-			return res, fmt.Errorf("read the tree of %s (%s) to check %s for a net change: %w", st.onto, short(st.parentSHA), id, err)
+	if empty && !res.Republish {
+		if err := emptyWaits(ctx, s, id, st); err != nil {
+			return res, err
 		}
-		if parentTree == tree {
-			return landEmpty(ctx, o, t, st, res)
-		}
+		return landEmpty(ctx, o, t, st, res)
 	}
 	if res.Republish && br.PublishedSHA != "" {
 		pubTree, err := gitx.TreeOf(ctx, root, br.PublishedSHA)
@@ -462,6 +459,39 @@ func checkConflicts(ctx context.Context, root string, cfg config.Config, id stri
 	}
 	return refuse(ruleConflict, "%s conflicts with %s in %s; send it back with `mill review changes %s -m \"<why>\"`, then run `mill task rebase %s`, then `%s`",
 		br.Name, conflictTo, strings.Join(files, ", "), id, id, next)
+}
+
+// netChange builds the published tree of task id (ownTree) and reports whether it is empty:
+// the tree equals the one of the commit it goes on, so the task has no net change.
+func netChange(ctx context.Context, root string, cfg config.Config, id string, br store.Branch, st stack) (tree string, empty bool, err error) {
+	if tree, err = ownTree(ctx, root, cfg, id, br, st); err != nil {
+		return "", false, err
+	}
+	parentTree, err := gitx.TreeOf(ctx, root, st.parentSHA)
+	if err != nil {
+		return "", false, fmt.Errorf("read the tree of %s (%s) to check %s for a net change: %w", st.onto, short(st.parentSHA), id, err)
+	}
+	return tree, parentTree == tree, nil
+}
+
+// emptyWaits refuses the landing of task id, which has no net change, while one of its
+// dependencies has not landed: its children would take the dependency for landed and lose the
+// commits of the review they are stacked on.
+func emptyWaits(ctx context.Context, s *store.Store, id string, st stack) error {
+	deps, err := s.TaskDeps(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, d := range deps {
+		dt, err := s.GetTask(ctx, d)
+		if err != nil {
+			return err
+		}
+		if dt.Status != store.TaskLanded {
+			return &RefusedError{Rule: ruleParent, Parent: d, Msg: fmt.Sprintf("%s has no net change against %s; it lands when %s lands", id, st.onto, d)}
+		}
+	}
+	return nil
 }
 
 // landEmpty records a verified task with no net change against its parent as landed
@@ -686,7 +716,8 @@ func checkOwnPaths(ctx context.Context, root, id, start, head, parent, tree stri
 
 // stackOf checks the dependency rule and decides the published commit's parent. A non-empty
 // baseTip is the base branch commit a task whose parent landed is stacked on while its
-// branch is still based on the parent's branch.
+// branch is still based on the parent's branch. A verified, approved parent with no net change
+// is never published: the task goes on the review branch that parent is stacked on.
 func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch, baseTip string) (stack, error) {
 	deps, err := s.TaskDeps(ctx, t.ID)
 	if err != nil {
@@ -742,6 +773,14 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		return stack{}, err
 	}
 	switch pt.Status {
+	case store.TaskVerified:
+		st, ok, err := emptyParentStack(ctx, s, cfg, root, t, br, deps, pt)
+		if err != nil {
+			return stack{}, err
+		}
+		if ok {
+			return st, nil
+		}
 	case store.TaskPublished:
 		pb, err := s.GetBranch(ctx, parent)
 		if err != nil {
@@ -798,6 +837,60 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 	}
 	return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
 		"task %s is stacked on %s, which is %s; publish it first with `mill review approve %s`", t.ID, parent, pt.Status, parent)}
+}
+
+// emptyParentStack is the stack of task t (branch br) on the verified parent pt when pt is
+// approved and empty: the published review pt itself would go on, which stackOf finds through
+// any empty parents of pt. ok is false when pt is not empty or is not stacked on a published
+// review whose head it holds: t is then refused as on any verified parent.
+func emptyParentStack(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch, deps []string, pt store.Task) (st stack, ok bool, err error) {
+	if !pt.Approved {
+		return stack{}, false, nil
+	}
+	pdeps, err := s.TaskDeps(ctx, pt.ID)
+	if err != nil {
+		return stack{}, false, err
+	}
+	if len(pdeps) == 0 {
+		return stack{}, false, nil
+	}
+	pb, err := s.GetBranch(ctx, pt.ID)
+	if err != nil {
+		return stack{}, false, fmt.Errorf("parent %s is verified but its branch cannot be loaded: %w", pt.ID, err)
+	}
+	if pb.HeadSHA == "" || (pb.StartSHA == "" && pb.BaseSHA == "") {
+		return stack{}, false, nil
+	}
+	empty := false
+	st, err = stackOf(ctx, s, cfg, root, pt, pb, "")
+	if err == nil && st.parentTask != "" {
+		_, empty, err = netChange(ctx, root, cfg, pt.ID, pb, st)
+	}
+	var re *RefusedError
+	if errors.As(err, &re) {
+		return stack{}, false, nil // pt cannot be published now, so it is not known to be empty
+	}
+	if err != nil || !empty {
+		return stack{}, false, err
+	}
+	// pt holds the head of st.parentTask (stackOf), so a task that holds pt's head holds both.
+	in, err := gitx.IsAncestor(ctx, root, pb.HeadSHA, br.HeadSHA)
+	if err != nil {
+		return stack{}, false, fmt.Errorf("check that %s holds the head of its parent %s: %w", t.ID, pt.ID, err)
+	}
+	if !in {
+		return stack{}, false, &RefusedError{Rule: ruleParent, Parent: pt.ID, Restack: true, Msg: fmt.Sprintf(
+			"task %s is stacked on %s, but its branch %s does not hold the parent's head %s (the parent moved since); run `mill sync` or `mill keep` so it is restacked",
+			t.ID, pt.ID, br.Name, short(pb.HeadSHA))}
+	}
+	ab, err := s.GetBranch(ctx, st.parentTask)
+	if err != nil {
+		return stack{}, false, fmt.Errorf("%s is published but its branch cannot be loaded: %w", st.parentTask, err)
+	}
+	if err := checkLandedDeps(ctx, s, cfg, root, t.ID, deps, st.parentTask, ab); err != nil {
+		return stack{}, false, err
+	}
+	return st, true, nil
 }
 
 // checkLandedDeps refuses task id, stacked on the published parent pb, when the review commit

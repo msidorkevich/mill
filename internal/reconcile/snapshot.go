@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -167,7 +168,7 @@ func loadTask(ctx context.Context, st *store.Store, tasks map[string]Task, id st
 	}
 	tasks[id] = Task{ID: id, Status: t.Status, RestackBlockedFrom: t.RestackBlockedFrom, Approved: t.Approved, Deps: deps,
 		Branch: Branch{Name: br.Name, Base: br.Base, BaseSHA: br.BaseSHA, HeadSHA: br.HeadSHA, GateSHA: br.GateSHA,
-			PublishedRef: br.PublishedRef, PublishedSHA: br.PublishedSHA, FlakySHA: br.FlakySHA}}
+			PublishedRef: br.PublishedRef, PublishedSHA: br.PublishedSHA, PublishedOnto: br.PublishedOnto, FlakySHA: br.FlakySHA}}
 	return nil
 }
 
@@ -220,7 +221,11 @@ func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
 			return fmt.Errorf("read the parent commit of %s's published commit %s: %w", t.ID, short(pub), err)
 		}
 		t.PublishedOn = on
-		for _, p := range t.Deps {
+		parents, err := d.reviewParents(ctx, s, t)
+		if err != nil {
+			return err
+		}
+		for _, p := range parents {
 			ref := s.Tasks[p].Branch.PublishedRef
 			if ref == "" {
 				continue
@@ -250,9 +255,40 @@ func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
 	return nil
 }
 
-// readParents sets t.Parents from publish.ParentState when a parent of t is published.
+// reviewParents is the dependencies of t and the task whose review branch t was last
+// published onto, which it loads into s. t.StackedOn is set when t goes on a published review
+// below its verified, empty parent.
+func (d Deps) reviewParents(ctx context.Context, s Snapshot, t *Task) ([]string, error) {
+	parents := t.Deps
+	if on, ok := strings.CutPrefix(t.Branch.PublishedOnto, gitx.ReviewPrefix); ok && !slices.Contains(parents, on) {
+		if err := loadTask(ctx, d.Store, s.Tasks, on); err != nil {
+			return nil, err
+		}
+		parents = append(slices.Clip(parents), on)
+	}
+	if len(t.Deps) != 1 {
+		return parents, nil
+	}
+	if p := s.Tasks[t.Deps[0]]; p.Status != store.TaskVerified || !p.Approved {
+		return parents, nil
+	}
+	on, err := publish.StackedOn(ctx, d.publishOptions(), t.ID)
+	if err != nil {
+		return nil, fmt.Errorf("find the review %s is stacked on: %w", t.ID, err)
+	}
+	if on != "" {
+		if err := loadTask(ctx, d.Store, s.Tasks, on); err != nil {
+			return nil, err
+		}
+	}
+	t.StackedOn = on
+	return parents, nil
+}
+
+// readParents sets t.Parents from publish.ParentState when a parent of t, or the task it is
+// stacked on through an empty parent, is published.
 func (d Deps) readParents(ctx context.Context, s Snapshot, t *Task) error {
-	if !slices.ContainsFunc(t.Deps, func(p string) bool { return s.Tasks[p].Status == store.TaskPublished }) {
+	if t.StackedOn == "" && !slices.ContainsFunc(t.Deps, func(p string) bool { return s.Tasks[p].Status == store.TaskPublished }) {
 		return nil
 	}
 	ps, err := publish.ParentState(ctx, d.publishOptions(), t.ID)
