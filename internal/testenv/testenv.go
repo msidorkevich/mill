@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,8 +21,12 @@ var gitSettings = [][2]string{{"maintenance.auto", "false"}, {"gc.auto", "0"}}
 
 // DisableGitMaintenance turns off git's automatic maintenance and gc for every git the
 // process starts from now on, through GIT_CONFIG_COUNT and GIT_CONFIG_KEY_n/GIT_CONFIG_VALUE_n.
-// Entries already in the environment are kept; the settings are appended after them. Call it
-// from TestMain before m.Run.
+// Entries already in the environment are kept; the settings are appended after them.
+//
+// git strips those variables from the receive-pack of a local push, which then starts
+// `git maintenance` in the background of the bare remote, where its maintenance.lock comes and
+// goes under a later clone. So the settings also go into the config of every repository
+// created from now on, through GIT_TEMPLATE_DIR. Call it from TestMain before m.Run.
 func DisableGitMaintenance() error {
 	n := 0
 	if v, ok := os.LookupEnv("GIT_CONFIG_COUNT"); ok && v != "" {
@@ -43,7 +48,56 @@ func DisableGitMaintenance() error {
 	if err := os.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(n)); err != nil {
 		return fmt.Errorf("set GIT_CONFIG_COUNT: %w", err)
 	}
+	dir, err := gitTemplate()
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("GIT_TEMPLATE_DIR", dir); err != nil {
+		return fmt.Errorf("set GIT_TEMPLATE_DIR: %w", err)
+	}
 	return nil
+}
+
+// gitTemplateFiles is a git template: git init and git clone copy it into every new
+// repository. It has git's own hooks and info directories, without the sample hooks.
+var gitTemplateFiles = map[string]string{
+	"config":       "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n",
+	"info/exclude": "",
+	"hooks/":       "",
+}
+
+// goTestDir matches a path in the temporary directory go test builds a test binary in.
+var goTestDir = regexp.MustCompile(`[/\\]go-build\d+[/\\]`)
+
+// gitTemplate writes gitTemplateFiles to a new directory and returns its path. TestMain has no
+// cleanup that survives os.Exit, so the directory goes beside the test binary, in the temporary
+// directory go test removes after the run. A binary built by hand (go test -c, a debugger)
+// has no such directory; its template stays in the system's temporary directory.
+func gitTemplate() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("find the test binary to put the git template beside: %w", err)
+	}
+	parent := ""
+	if goTestDir.MatchString(exe) {
+		parent = filepath.Dir(exe)
+	}
+	dir, err := os.MkdirTemp(parent, "mill-git-template-")
+	if err != nil {
+		return "", fmt.Errorf("create the git template: %w", err)
+	}
+	for name, content := range gitTemplateFiles {
+		path := filepath.Join(dir, name)
+		if strings.HasSuffix(name, "/") {
+			err = os.MkdirAll(path, 0o755)
+		} else if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+			err = os.WriteFile(path, []byte(content), 0o644)
+		}
+		if err != nil {
+			return "", fmt.Errorf("write the git template: %w", err)
+		}
+	}
+	return dir, nil
 }
 
 // DisableLoadWait sets MILL_GATE_MAX_LOAD=0 for the process and everything it starts, so no
@@ -56,22 +110,27 @@ func DisableLoadWait() error {
 	return nil
 }
 
-// WaitLimitSeconds is how long a WaitForFileScript loop waits before it gives up.
+// WaitLimitSeconds is the least time a WaitForFileScript loop waits before it gives up.
 const WaitLimitSeconds = 60
 
 // WaitForFileScript returns a POSIX shell snippet that polls every 10ms until any of the
 // files names in dir exists, then continues with the rest of the script. It gives up and
 // exits with status 1 after WaitLimitSeconds, or as soon as dir is gone (its test's temporary
 // directory removed), so a shell its test left behind ends on its own.
+//
+// It counts its completed sleeps instead of reading the clock: the end used to be computed
+// with one call of date, and when that call failed under load the end was 60 seconds after
+// 1970, so the script gave up at once. A failed sleep does not count, so no failed command
+// and no clock change can end the wait early.
 func WaitForFileScript(dir string, names ...string) string {
 	var conds []string
 	for _, n := range names {
 		conds = append(conds, "[ ! -e "+Quote(filepath.Join(dir, n))+" ]")
 	}
-	return "testenv_end=$(( $(date +%s) + " + strconv.Itoa(WaitLimitSeconds) + " )); " +
+	return "testenv_slept=0; " +
 		"while " + strings.Join(conds, " && ") + "; do " +
-		"if [ ! -d " + Quote(dir) + " ] || [ \"$(date +%s)\" -ge \"$testenv_end\" ]; then exit 1; fi; " +
-		"sleep 0.01; done"
+		"if [ ! -d " + Quote(dir) + " ] || [ \"$testenv_slept\" -ge " + strconv.Itoa(WaitLimitSeconds*100) + " ]; then exit 1; fi; " +
+		"if sleep 0.01; then testenv_slept=$((testenv_slept + 1)); fi; done"
 }
 
 // Quote quotes s for a POSIX shell.
