@@ -144,7 +144,7 @@ type reviewView struct {
 	Gate     *gate.Result           `json:"gate,omitempty"`
 	Approval string                 `json:"approval,omitempty"` // "approved <timestamp> at attempt <n>" while an approval stands
 	Waiting  string                 `json:"waiting,omitempty"`  // what a queued approval waits for
-	Events   []reviewEvent          `json:"events"`             // gate-flaky, owns-outside, gate-base-failing, verifier-out-of-scope of the last attempt
+	Events   []reviewEvent          `json:"events"`             // gate-flaky, gate-flaky-blocked, owns-outside, gate-base-failing, verifier-out-of-scope of the last attempt
 	From     string                 `json:"from"`               // start of the diff
 	DiffStat string                 `json:"diff_stat"`
 	Diff     string                 `json:"diff,omitempty"`

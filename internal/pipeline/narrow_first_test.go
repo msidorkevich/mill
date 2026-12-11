@@ -106,12 +106,12 @@ func TestTaskChecksRunBeforeCheckCmdWhichDecidesTheGate(t *testing.T) {
 func TestCheckCmdSkippedRunsAfterAFlakyTaskCheckInTheSameGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		exit     string
-		verified bool
+		name    string
+		exit    string
+		blocked bool // on the flaky check
 	}{
-		{name: "passes", exit: "0", verified: true},
-		{name: "fails", exit: "1", verified: false},
+		{name: "passes", exit: "0", blocked: true},
+		{name: "fails", exit: "1", blocked: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -125,8 +125,8 @@ func TestCheckCmdSkippedRunsAfterAFlakyTaskCheckInTheSameGate(t *testing.T) {
 			}, func(c *config.Config) { c.GateRerun, c.MaxAttempts = true, 1 })
 			e.task(t, "flaky", check)
 			out := e.run(t, "flaky")
-			if (out.Status == store.TaskVerified) != tc.verified {
-				t.Fatalf("outcome = %+v, want verified=%v\n%s", out, tc.verified, e.out)
+			if out.Status != store.TaskBlocked || strings.HasPrefix(out.Reason, "flaky ") != tc.blocked {
+				t.Fatalf("outcome = %+v, want blocked on the flaky check=%v\n%s", out, tc.blocked, e.out)
 			}
 			if _, err := os.Stat(ran); err != nil {
 				t.Fatalf("check_cmd never ran: %v", err)
@@ -141,7 +141,7 @@ func TestCheckCmdSkippedRunsAfterAFlakyTaskCheckInTheSameGate(t *testing.T) {
 			if cmds, _ := evs[0]["commands"].([]any); len(cmds) != 1 || cmds[0] != check {
 				t.Fatalf("gate-flaky commands = %v, want only the task check", evs[0]["commands"])
 			}
-			if tc.verified {
+			if tc.blocked {
 				return
 			}
 			f, err := LastFindings(context.Background(), e.p.Store, "flaky")

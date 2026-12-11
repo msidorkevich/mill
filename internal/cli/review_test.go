@@ -128,6 +128,9 @@ func TestReviewShowIncludesGateEventsOfLastAttempt(t *testing.T) {
 	if _, err := s.AppendEvent(ctx, "gate-flaky", "", "g1/a", map[string]any{"attempt": 1, "commands": []string{"flaky-cmd"}}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.AppendEvent(ctx, "gate-flaky-blocked", "", "g1/a", store.GateFlakyBlockedData{Attempt: 1, Goals: []string{"g7"}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.AppendEvent(ctx, "owns-outside", "", "g1/a", map[string]any{"attempt": 1, "files": []string{"stray.txt"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +139,7 @@ func TestReviewShowIncludesGateEventsOfLastAttempt(t *testing.T) {
 	}
 	r := run(t, root, nil, "review", "show", "g1/a")
 	if r.code != ExitOK || !strings.Contains(r.stdout, "gate-flaky") || !strings.Contains(r.stdout, "flaky-cmd") ||
+		!strings.Contains(r.stdout, "gate-flaky-blocked") ||
 		!strings.Contains(r.stdout, "owns-outside") || strings.Contains(r.stdout, "gate-base-failing") {
 		t.Fatalf("show: %+v", r)
 	}

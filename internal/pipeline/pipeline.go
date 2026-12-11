@@ -665,6 +665,29 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			}
 			continue
 		}
+		if len(flaky) > 0 {
+			d, err := p.decideFlaky(ctx, t, flakyGate{n: n, dir: br.Worktree, startSHA: startSHA, gate: gr})
+			if ctx.Err() != nil {
+				return p.block(ctx, t.ID, store.PhaseGate, "interrupted", out, nil)
+			}
+			if err != nil {
+				return out, err
+			}
+			if d.reason != "" {
+				return p.block(ctx, t.ID, store.PhaseGate, d.reason, out, nil)
+			}
+			if len(d.findings) > 0 {
+				p.logf("%s a%d gate      FAIL: flaky %s (%s)", t.ID, n, strings.Join(d.sig.Tests, ", "), p.since(started))
+				findings = d.findings
+				if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
+					return out, err
+				}
+				if reason, err := p.loopFailed(ctx, t.ID, d.sig); err != nil || reason != "" {
+					return p.block(ctx, t.ID, store.PhaseGate, reason, out, err)
+				}
+				continue
+			}
+		}
 		p.logf("%s a%d gate      ok (%d command(s), %s)", t.ID, n, len(g.Commands), p.since(started))
 		br.GateSHA = br.HeadSHA
 		if err := p.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
@@ -1109,6 +1132,7 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 		return gr, fmt.Errorf("gate of attempt %d: %w", n, err)
 	}
 	var waitErr error
+	var flakySeq int64 // the first gate-flaky event of this gate
 	req := gate.Request{
 		Options: gopts,
 		Now:     p.now,
@@ -1158,7 +1182,11 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 				return p.baseWorktree(ctx, t, startSHA)
 			},
 			OnFlaky: func(flaky []string, flakyTests map[string][]string, runs []gate.FlakyRun) error {
-				return p.recordFlaky(ctx, t, n, flaky, flakyTests, runs)
+				seq, err := p.recordFlaky(ctx, t, n, flaky, flakyTests, runs)
+				if flakySeq == 0 {
+					flakySeq = seq
+				}
+				return err
 			},
 			Narrow: p.Cfg.Rerun,
 		},
@@ -1182,6 +1210,7 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 		return gr, nil
 	}
 	gr.triage, err = p.triage(ctx, t, n, startSHA, *co.Triage)
+	gr.triage.flakySeq = flakySeq
 	return gr, err
 }
 

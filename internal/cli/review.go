@@ -262,7 +262,7 @@ func runReviewShow(ctx context.Context, env Env, args []string) int {
 	}
 	for _, e := range evs {
 		switch e.Kind {
-		case "gate-flaky", "owns-outside", "gate-base-failing", "verifier-out-of-scope":
+		case "gate-flaky", "gate-flaky-blocked", "owns-outside", "gate-base-failing", "verifier-out-of-scope":
 			var d struct {
 				Attempt  int                 `json:"attempt"`
 				Files    []string            `json:"files"`

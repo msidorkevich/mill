@@ -113,9 +113,10 @@ func TestDisjointGoTestFailuresThenPassAreFlaky(t *testing.T) {
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
 		runner.RoleVerifier:    {verdict("pass")},
 	}, oneAttempt)
+	flakyBlockBase(t, e, "TestA", "TestB")
 	e.task(t, "disjoint")
 	out := e.run(t, "disjoint")
-	if out.Status != store.TaskVerified || out.Attempts != 1 {
+	if out.Status != store.TaskBlocked || !strings.HasPrefix(out.Reason, "flaky test TestA and ") || out.Attempts != 1 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
 	assertRuns(t, e, "disjoint", counter, 3)
@@ -141,9 +142,10 @@ func TestDisjointGoTestFailuresThenOnlyNewFailuresAreFlaky(t *testing.T) {
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
 		runner.RoleVerifier:    {verdict("pass")},
 	}, oneAttempt)
+	flakyBlockBase(t, e, "TestA", "TestB", "TestC")
 	e.task(t, "newfail")
 	out := e.run(t, "newfail")
-	if out.Status != store.TaskVerified || out.Attempts != 1 {
+	if out.Status != store.TaskBlocked || !strings.HasPrefix(out.Reason, "flaky test TestA and ") || out.Attempts != 1 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
 	assertRuns(t, e, "newfail", counter, 3)

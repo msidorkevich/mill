@@ -140,6 +140,15 @@ mill/event@1 gate-flaky .runs[].tail string
 mill/event@1 gate-flaky .tests map,omitempty
 mill/event@1 gate-flaky .tests{} array
 mill/event@1 gate-flaky .tests{}[] string
+mill/event@1 kind=gate-flaky-blocked scope=task status=false
+mill/event@1 gate-flaky-blocked .attempt number
+mill/event@1 gate-flaky-blocked .commands array
+mill/event@1 gate-flaky-blocked .commands[] string
+mill/event@1 gate-flaky-blocked .goals array
+mill/event@1 gate-flaky-blocked .goals[] string
+mill/event@1 gate-flaky-blocked .tests map
+mill/event@1 gate-flaky-blocked .tests{} array
+mill/event@1 gate-flaky-blocked .tests{}[] string
 mill/event@1 kind=goal-created scope=goal status=true
 mill/event@1 goal-created .status string
 mill/event@1 goal-created .title string

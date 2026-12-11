@@ -74,7 +74,7 @@ func (e *env) assertNoBaseWorktree(t *testing.T, id string) {
 
 func checkBase(c *config.Config) { c.GateCheckBase = true }
 
-func TestFlakyGateCommandPassesOnRerunAndVerifierIsTold(t *testing.T) {
+func TestFlakyGateCommandOfAFixerPassesOnRerunAndVerifierIsTold(t *testing.T) {
 	t.Parallel()
 	cmd := flakyCmd(filepath.Join(t.TempDir(), "count"))
 	e := setup(t, cmd, runner.Script{
@@ -82,7 +82,10 @@ func TestFlakyGateCommandPassesOnRerunAndVerifierIsTold(t *testing.T) {
 		runner.RoleVerifier:    {verdict("pass")},
 	}, checkBase)
 	e.task(t, "flaky")
-	out := e.run(t, "flaky")
+	out, err := e.p.Run(WithAttemptOrigin(context.Background(), store.OriginKeepFix), "flaky")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if out.Status != store.TaskVerified || out.Attempts != 1 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}

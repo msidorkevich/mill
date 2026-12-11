@@ -3,6 +3,7 @@ package pipeline
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/config"
@@ -31,9 +32,10 @@ func TestTriageNarrowRerunMarksTheGateCommandFlaky(t *testing.T) {
 	}, func(c *config.Config) {
 		c.Rerun = &config.RerunRule{Cmd: "sh " + fake + " test -run {tests} {args}"}
 	})
+	flakyBlockBase(t, e, "TestA", "TestB")
 	e.task(t, "narrow")
 	out := e.run(t, "narrow")
-	if out.Status != store.TaskVerified || out.Attempts != 1 {
+	if out.Status != store.TaskBlocked || !strings.HasPrefix(out.Reason, "flaky test TestA and 1 more: ") || out.Attempts != 1 {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
 	b, err := os.ReadFile(argv)

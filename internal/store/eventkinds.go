@@ -47,6 +47,7 @@ var eventKinds = []EventKind{
 	{"gate-deferred-to-ci", "task", false, GateDeferredToCIData{}},
 	{"gate-env-missing", "task", false, GateEnvMissingData{}},
 	{"gate-flaky", "task", false, GateFlakyData{}},
+	{"gate-flaky-blocked", "task", false, GateFlakyBlockedData{}},
 	{"goal-created", "goal", true, GoalCreatedData{}},
 	{"goal-deleted", "goal", true, GoalDeletedData{}},
 	{"goal-plan-updated", "goal", false, NoEventData{}},
@@ -257,6 +258,15 @@ type GateFlakyData struct {
 	Commands []string            `json:"commands"`
 	Tests    map[string][]string `json:"tests,omitempty"`
 	Runs     []GateFlakyRun      `json:"runs,omitempty"`
+}
+
+// GateFlakyBlockedData is written when a task is blocked because its gate failed only on flaky
+// tests. Goals are the goals that fix them; none when the fix could not be proposed.
+type GateFlakyBlockedData struct {
+	Attempt  int                 `json:"attempt"`
+	Commands []string            `json:"commands"`
+	Tests    map[string][]string `json:"tests"`
+	Goals    []string            `json:"goals"`
 }
 
 // GateFlakyRun is the first, failed run of a flaky command; Tail is the end of its output.
