@@ -89,17 +89,28 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 		return Goal{}, err
 	}
 	defer tx.Rollback()
-
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM goals UNION SELECT id FROM deleted_goals`)
+	id, err := s.createGoalTx(ctx, tx, title, p)
 	if err != nil {
 		return Goal{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Goal{}, fmt.Errorf("create goal %s: %w", id, err)
+	}
+	return s.GetGoal(ctx, id)
+}
+
+// createGoalTx is CreateGoal inside tx; it returns the new goal's id.
+func (s *Store) createGoalTx(ctx context.Context, tx *sql.Tx, title string, p json.RawMessage) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM goals UNION SELECT id FROM deleted_goals`)
+	if err != nil {
+		return "", err
 	}
 	max := 0
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
-			return Goal{}, err
+			return "", err
 		}
 		if n, err := strconv.Atoi(strings.TrimPrefix(id, "g")); err == nil && strings.HasPrefix(id, "g") && n > max {
 			max = n
@@ -107,7 +118,7 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return Goal{}, err
+		return "", err
 	}
 	rows.Close()
 
@@ -115,15 +126,12 @@ func (s *Store) CreateGoal(ctx context.Context, title string, p json.RawMessage)
 	now := s.ts()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO goals (id, title, status, plan, repo_root, repo_remote, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, title, GoalDraft, planOrEmpty(p), s.repo.Root, s.repo.Remote, now, now); err != nil {
-		return Goal{}, fmt.Errorf("create goal %s: %w", id, err)
+		return "", fmt.Errorf("create goal %s: %w", id, err)
 	}
 	if err := s.appendEventTx(ctx, tx, "goal-created", id, "", map[string]string{"title": title, "status": GoalDraft}); err != nil {
-		return Goal{}, err
+		return "", err
 	}
-	if err := tx.Commit(); err != nil {
-		return Goal{}, fmt.Errorf("create goal %s: %w", id, err)
-	}
-	return s.GetGoal(ctx, id)
+	return id, nil
 }
 
 const goalCols = `id, title, status, reason, plan, repo_root, repo_remote, created_at, updated_at`

@@ -273,3 +273,31 @@ func blockStateMinReaderAfter(old int) int {
 	}
 	return old
 }
+
+func TestMigrationAddsFlakyFixesToAnExistingDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	old, err := openWith(ctx, path, migrations[:32])
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := old.CreateGoal(ctx, "before", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !migrations[32].Additive {
+		t.Error("migration 33 is not additive")
+	}
+	s := open(t, path)
+	if _, err := s.GetGoal(ctx, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	a := flakyGoalTest("TestA")
+	if _, created := flakyGoalPropose(t, s, []FlakyName{a}, a); created != "g2" {
+		t.Errorf("created goal %s, want g2", created)
+	}
+}
