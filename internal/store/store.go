@@ -234,3 +234,12 @@ func parseTime(s string) (time.Time, error) {
 	}
 	return time.Parse(time.RFC3339Nano, s)
 }
+
+// rowTime is parseTime for a column of the row id of table; its error names them and s.
+func rowTime(table string, id any, column, s string) (time.Time, error) {
+	t, err := parseTime(s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s row %v: bad %s %q: %w", table, id, column, s, err)
+	}
+	return t, nil
+}

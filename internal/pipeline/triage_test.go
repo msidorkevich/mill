@@ -3,9 +3,12 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -271,80 +274,100 @@ func TestBaseWorktreeFailureFallsBackToGateFindings(t *testing.T) {
 	}
 }
 
-func TestBaseWorktreeCreationWaitsForGitLock(t *testing.T) {
+func TestBaseWorktreeCreationWaitsForTheRepositorysWorktreeLock(t *testing.T) {
 	t.Parallel()
-	calls := filepath.Join(t.TempDir(), "calls")
-	e := setup(t, "pwd >> '"+calls+"'; test ! -f broken", runner.Script{
-		runner.RoleImplementer: {impl(map[string]string{"a": "1"})},
-	}, checkBase)
-	e.breakBase(t)
+	e := setup(t, "true", nil, nil)
 	e.task(t, "locked")
-	countCalls := func() int {
-		b, _ := os.ReadFile(calls)
-		return strings.Count(string(b), "\n")
+	ctx := context.Background()
+	task, err := e.p.Store.GetTask(ctx, "locked")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	type result struct {
-		out Outcome
-		err error
+	head, err := gitx.RevParse(ctx, e.root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
 	}
-	done := make(chan result, 1)
-	// prepare takes the git lock itself; the implementer run waits until the test holds it.
-	wr := &waitRunner{Runner: e.p.Runner, wait: make(chan struct{}), started: make(chan struct{}, 1)}
-	e.p.Runner = wr
-	go func() {
-		out, err := e.p.Run(context.Background(), "locked")
-		done <- result{out, err}
-	}()
-	<-wr.started
-	e.p.gitMu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			e.p.gitMu.Unlock()
+	// Hold the lock as another mill process changing the repository's worktrees does.
+	f, err := os.OpenFile(filepath.Join(e.root, ".git", "mill-worktrees.lock"), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	worktrees := func() int {
+		t.Helper()
+		list, err := gitx.Run(ctx, e.root, "worktree", "list", "--porcelain")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	close(wr.wait)
+		return strings.Count(list, "worktree ")
+	}
 
-	// The gate and its re-run happen without the lock.
-	deadline := time.Now().Add(2 * time.Minute)
-	for countCalls() < 2 {
-		if time.Now().After(deadline) {
-			t.Fatalf("gate did not run twice:\n%s", e.out)
-		}
-		time.Sleep(10 * time.Millisecond)
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if dir, _, err := e.p.baseWorktree(short, task, head); err == nil {
+		t.Fatalf("base worktree %s created while the worktree lock was held", dir)
 	}
-	// Give an unserialized implementation the chance to create the base worktree and run
-	// the command there; with the lock held it must not.
-	time.Sleep(300 * time.Millisecond)
-	if n := countCalls(); n != 2 {
-		t.Fatalf("base check ran while the git lock was held (%d gate runs)", n)
+	if n := worktrees(); n != 1 {
+		t.Fatalf("%d worktrees registered while the worktree lock was held, want only main", n)
 	}
-	if list, _ := gitx.Run(context.Background(), e.root, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 2 {
-		t.Fatalf("base worktree created while the git lock was held:\n%s", list)
-	}
-	locked = false
-	e.p.gitMu.Unlock()
 
-	r := <-done
-	if r.err != nil || r.out.Status != store.TaskBlocked || !strings.Contains(r.out.Reason, "did not cause them") {
-		t.Fatalf("outcome = %+v, %v\n%s", r.out, r.err, e.out)
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
 	}
-	if n := countCalls(); n != 3 {
-		t.Fatalf("gate runs = %d, want 3 (gate, re-run, base)", n)
+	_, cleanup, err := e.p.baseWorktree(ctx, task, head)
+	if err != nil {
+		t.Fatal(err)
 	}
-	e.assertNoBaseWorktree(t, "locked")
+	if n := worktrees(); n != 2 {
+		t.Fatalf("%d worktrees registered, want main and the base", n)
+	}
+	cleanup()
+	if n := worktrees(); n != 1 {
+		t.Fatalf("%d worktrees registered after the cleanup, want only main", n)
+	}
 }
 
-// waitRunner signals when an agent run starts and holds it until wait is closed.
-type waitRunner struct {
-	runner.Runner
-	wait    chan struct{}
-	started chan struct{}
-}
-
-func (w *waitRunner) Run(ctx context.Context, r runner.Request) (runner.Result, error) {
-	w.started <- struct{}{}
-	<-w.wait
-	return w.Runner.Run(ctx, r)
+func TestConcurrentBaseWorktreesAreAllAddedAndRemoved(t *testing.T) {
+	t.Parallel()
+	e := setup(t, "true", nil, nil)
+	ctx := context.Background()
+	head, err := gitx.RevParse(ctx, e.root, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := make([]error, 6)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var task store.Task
+			task.ID = fmt.Sprintf("t%d", i)
+			dir, cleanup, err := e.p.baseWorktree(ctx, task, head)
+			if err != nil {
+				errs[i] = err
+				return
+			}
+			defer cleanup()
+			if _, err := os.Stat(filepath.Join(dir, "README")); err != nil {
+				errs[i] = err
+			}
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("base worktree %d: %v", i, err)
+		}
+	}
+	list, err := gitx.Run(ctx, e.root, "worktree", "list", "--porcelain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("base worktrees left behind:\n%s\n%s", list, e.out)
+	}
 }

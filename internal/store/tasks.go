@@ -148,8 +148,13 @@ func (s *Store) scanTask(r rowScanner) (Task, error) {
 			return Task{}, fmt.Errorf("task %s: corrupt list: %w", t.ID, err)
 		}
 	}
-	t.CreatedAt, _ = parseTime(created)
-	t.UpdatedAt, _ = parseTime(updated)
+	var err error
+	if t.CreatedAt, err = rowTime("tasks", t.ID, "created_at", created); err != nil {
+		return Task{}, err
+	}
+	if t.UpdatedAt, err = rowTime("tasks", t.ID, "updated_at", updated); err != nil {
+		return Task{}, err
+	}
 	return t, nil
 }
 
@@ -798,7 +803,9 @@ func (s *Store) RunningStages(ctx context.Context) ([]RunningStage, error) {
 		if err := rows.Scan(&r.TaskID, &r.Phase, &since, &r.N); err != nil {
 			return nil, err
 		}
-		r.Since, _ = parseTime(since)
+		if r.Since, err = rowTime("tasks", r.TaskID, "updated_at", since); err != nil {
+			return nil, err
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -834,9 +841,16 @@ func (s *Store) queryAttempts(ctx context.Context, where string, args ...any) ([
 			a.AgentMS = &ms
 			a.AgentDuration = time.Duration(ms) * time.Millisecond
 		}
-		a.StartedAt, _ = parseTime(started)
+		if a.StartedAt, err = rowTime("attempts", a.ID, "started_at", started); err != nil {
+			return nil, err
+		}
 		if ended.Valid {
-			t, _ := parseTime(ended.String)
+			var t time.Time
+			if ended.String != "" {
+				if t, err = rowTime("attempts", a.ID, "ended_at", ended.String); err != nil {
+					return nil, err
+				}
+			}
 			a.EndedAt = &t
 		}
 		out = append(out, a)
@@ -958,8 +972,13 @@ func (s *Store) GetBranch(ctx context.Context, taskID string) (Branch, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Branch{}, fmt.Errorf("branch for %s: %w", taskID, ErrNotFound)
 	}
-	b.UpdatedAt, _ = parseTime(updated)
-	return b, err
+	if err != nil {
+		return Branch{}, err
+	}
+	if b.UpdatedAt, err = rowTime("branches", taskID, "updated_at", updated); err != nil {
+		return Branch{}, err
+	}
+	return b, nil
 }
 
 // MarkTaskCleaned clears a task's worktree path (the branch row and its history stay) and
