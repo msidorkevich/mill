@@ -37,6 +37,16 @@ type Options struct {
 	Verify bool
 	// Gate runs the caller's gate of t at br's head.
 	Gate func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error)
+	// Now is the clock of a move; nil means time.Now.
+	Now func() time.Time
+}
+
+// now returns the move's clock.
+func (o Options) now() func() time.Time {
+	if o.Now != nil {
+		return o.Now
+	}
+	return time.Now
 }
 
 // Target is where Move moves the branch.
@@ -191,7 +201,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 // res.Rerere; a failed step is returned for the caller to restore and block.
 func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target, oldStart, oldBase string, res *Result) (*failure, error) {
 	wt := br.Worktree
-	if _, err := gitx.ClearStaleIndexLock(ctx, wt, staleIndexLockAge, time.Now, func(format string, a ...any) {
+	if _, err := gitx.ClearStaleIndexLock(ctx, wt, staleIndexLockAge, o.now(), func(format string, a ...any) {
 		o.Claims.Logf("%s: %s", t.ID, fmt.Sprintf(format, a...))
 	}); err != nil {
 		return &failure{step: "clearing a stale index.lock", detail: err.Error()}, nil

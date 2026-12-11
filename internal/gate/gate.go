@@ -5,6 +5,7 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -509,20 +510,67 @@ func shQuote(s string) string {
 
 // tail returns the last lines of the log at path, without the load line at its top.
 func tail(path string) string {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
-	s := string(b)
-	if strings.HasPrefix(s, LoadLinePrefix) {
-		_, s, _ = strings.Cut(s, "\n")
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return ""
 	}
-	if len(s) > TailBytes {
-		s = s[len(s)-TailBytes:]
+	size := info.Size()
+	begin, err := tailBegin(f, size)
+	if err != nil {
+		return ""
 	}
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	// Read backwards from the end in fixed-size chunks until the window holds TailBytes or
+	// TailLines whole lines, or the start of the output is reached.
+	var buf []byte
+	for off := size; off > begin; {
+		chunk := make([]byte, min(int64(tailChunk), off-begin))
+		off -= int64(len(chunk))
+		if _, err := f.ReadAt(chunk, off); err != nil {
+			return ""
+		}
+		buf = append(chunk, buf...)
+		if len(buf) >= TailBytes || bytes.Count(bytes.TrimRight(buf, "\n"), []byte("\n")) >= TailLines {
+			break
+		}
+	}
+	if len(buf) > TailBytes {
+		buf = buf[len(buf)-TailBytes:]
+	}
+	lines := strings.Split(strings.TrimRight(string(buf), "\n"), "\n")
 	if len(lines) > TailLines {
 		lines = lines[len(lines)-TailLines:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// tailChunk is how many bytes tail reads at a time.
+const tailChunk = 4096
+
+// tailBegin returns the offset the output in f starts at: after the load line when the log
+// starts with one, the end of the file when that line has no newline.
+func tailBegin(f *os.File, size int64) (int64, error) {
+	head := make([]byte, min(int64(len(LoadLinePrefix)), size))
+	if _, err := f.ReadAt(head, 0); err != nil {
+		return 0, err
+	}
+	if string(head) != LoadLinePrefix {
+		return 0, nil
+	}
+	chunk := make([]byte, tailChunk)
+	for off := int64(len(head)); off < size; {
+		n := min(int64(tailChunk), size-off)
+		if _, err := f.ReadAt(chunk[:n], off); err != nil {
+			return 0, err
+		}
+		if i := bytes.IndexByte(chunk[:n], '\n'); i >= 0 {
+			return off + int64(i) + 1, nil
+		}
+		off += n
+	}
+	return size, nil
 }
