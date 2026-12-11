@@ -157,7 +157,7 @@ func TestGitChildDropsGitDir(t *testing.T) {
 
 func TestGitCommandDisablesAutoGC(t *testing.T) {
 	cmd := Command(context.Background(), "status", "--short")
-	want := []string{Bin(), "-c", "gc.auto=0", "-c", "maintenance.auto=false", "status", "--short"}
+	want := []string{Bin(), "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "status", "--short"}
 	if !slices.Equal(cmd.Args, want) {
 		t.Fatalf("Args = %q, want %q", cmd.Args, want)
 	}

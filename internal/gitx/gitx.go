@@ -311,7 +311,7 @@ func (e *RebaseConflictError) Error() string {
 // configured, mill's own is used. On conflicts the rebase is aborted and a
 // *RebaseConflictError lists the files. It returns the new HEAD sha.
 func RebaseOnto(ctx context.Context, dir, onto, upstream string) (string, error) {
-	args := append(identity(ctx, dir), "-c", "core.hooksPath=/dev/null", "rebase", "--no-verify", "--onto", onto, upstream)
+	args := append(identity(ctx, dir), "rebase", "--no-verify", "--onto", onto, upstream)
 	_, rebaseErr := Run(ctx, dir, args...)
 	if rebaseErr == nil {
 		return RevParse(ctx, dir, "HEAD")
@@ -468,7 +468,7 @@ func runExit(ctx context.Context, dir string, args ...string) (string, int, erro
 	return strings.TrimSpace(stdout.String()), code, nil
 }
 
-// identity returns the -c options for a commit without hooks or signing, adding mill's own
+// identity returns the -c options for a commit without signing (Command switches hooks off), adding mill's own
 // identity when the repository has none (or when that cannot be read: the commit then still
 // has an author). The answer comes from ctx's Cache when it has one.
 func identity(ctx context.Context, dir string) []string {
@@ -632,7 +632,8 @@ const ReviewPrefix = "review/"
 
 // PushReview pushes sha to refs/heads/<branch> on remote, only if the remote branch is still
 // at expected ("" means it must not exist yet). It refuses, without running git, any branch
-// outside review/: mill never pushes anywhere else. This is mill's only push.
+// outside review/: mill never pushes anywhere else. This is mill's only push. The
+// repository's pre-push hook runs (Git LFS uploads objects there).
 func PushReview(ctx context.Context, dir, remote, sha, branch, expected string) error {
 	if !strings.HasPrefix(branch, ReviewPrefix) || len(branch) == len(ReviewPrefix) {
 		return fmt.Errorf("refusing to push to branch %q: mill only pushes review/<name> branches", branch)
@@ -642,7 +643,7 @@ func PushReview(ctx context.Context, dir, remote, sha, branch, expected string) 
 	}
 	ref := "refs/heads/" + branch
 	return withGitLock(ctx, dir, func() error {
-		_, err := runNetwork(ctx, dir, remote, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, sha+":"+ref)
+		_, err := runNetwork(ctx, dir, remote, "push", "--quiet", "--force-with-lease="+ref+":"+expected, remote, sha+":"+ref)
 		return err
 	})
 }
@@ -658,7 +659,7 @@ func DeleteReview(ctx context.Context, dir, remote, branch, expected string) err
 	}
 	ref := "refs/heads/" + branch
 	return withGitLock(ctx, dir, func() error {
-		_, err := runNetwork(ctx, dir, remote, "push", "--quiet", "--no-verify", "--force-with-lease="+ref+":"+expected, remote, ":"+ref)
+		_, err := runNetwork(ctx, dir, remote, "push", "--quiet", "--force-with-lease="+ref+":"+expected, remote, ":"+ref)
 		return err
 	})
 }
@@ -829,10 +830,11 @@ type RebaseState struct {
 	RerereResolved int      // stops that rerere resolved completely and that were continued automatically
 }
 
-// rebaseOpts returns the -c options of a rebase without hooks or signing (as RebaseOnto),
+// rebaseOpts returns the -c options of a rebase without signing (as RebaseOnto; Command
+// switches hooks off),
 // plus rerere with autoupdate when rerere is set.
 func rebaseOpts(ctx context.Context, dir string, rerere bool) []string {
-	args := append(identity(ctx, dir), "-c", "core.hooksPath=/dev/null")
+	args := identity(ctx, dir)
 	if rerere {
 		args = append(args, "-c", "rerere.enabled=true", "-c", "rerere.autoupdate=true")
 	}
