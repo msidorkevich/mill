@@ -106,7 +106,7 @@ func (e *executor) step(ctx context.Context, id string, fn func(tk *keeper, t st
 	}
 	p := st.Add(id, deps, &Result{})
 	e.inStack[id], e.stepped[id] = true, true
-	tk := &keeper{Options: k.Options, upstream: k.upstream, res: p.Res, step: p, recheck: k.recheck}
+	tk := &keeper{Options: k.Options, upstream: k.upstream, res: p.Res, step: p, recheck: k.recheck, fanInBad: k.fanInBad}
 	tk.Out = &p.Out
 	if e.rt != nil {
 		e.rt.add(id, &p.Out)

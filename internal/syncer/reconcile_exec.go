@@ -34,6 +34,7 @@ type Executor struct {
 }
 
 func newExecutor(s *syncer) *Executor {
+	s.fanInBad = map[string]bool{}
 	return &Executor{s: s, stacks: map[string]*Stack[*Result]{}}
 }
 
@@ -87,6 +88,7 @@ func (e *Executor) step(ctx context.Context, id string, fn func(ts *syncer, t st
 	so := e.s.Options
 	so.Out = &p.Out
 	ts := newSyncer(so, p.Res, p)
+	ts.fanInBad = e.s.fanInBad
 	err = ts.skipGone(fn(ts, t, br))
 	p.Finish()
 	return err

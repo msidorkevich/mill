@@ -22,7 +22,7 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 	root := k.Paths.Root
 	tg, err := fanin.Plan(ctx, k.Store, k.Cfg, root, t)
 	if err != nil {
-		return fmt.Errorf("fan-in task %s: %w", t.ID, err)
+		return k.keepGoingFanIn(ctx, t.ID, err)
 	}
 	if tg.Wait != "" {
 		k.skip(t.ID, tg.Wait)
@@ -76,6 +76,23 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		}
 	}
 	return k.withClaim(ctx, t.ID, t.Status, func() error { return k.restack(ctx, t, br, tg) })
+}
+
+// keepGoingFanIn skips fan-in task id, whose restack target could not be worked out because of
+// err (for example, its goal's plan is unreadable), and reports it once per pass: the other
+// tasks go on. Once ctx is cancelled err is returned.
+func (k *keeper) keepGoingFanIn(ctx context.Context, id string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("fan-in task %s: %w", id, err)
+	}
+	if k.fanInBad[id] {
+		return nil
+	}
+	if k.fanInBad != nil { // nil outside a pass
+		k.fanInBad[id] = true
+	}
+	k.skip(id, fmt.Sprintf("cannot tell what to restack it onto: %v", err))
+	return nil
 }
 
 // restack rebuilds the fan-in task on tg with the resolver for conflicts, then settles it.
