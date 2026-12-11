@@ -78,12 +78,21 @@ func rerunFailing(ctx context.Context, req gate.Request, g gate.Result, rule *co
 			continue
 		}
 		r.Commands = append(r.Commands, cr.Cmd)
-		tests, ok, err := gate.GoTestFailuresFromLog(cr.LogPath)
+		tests, ok, err := gate.FailedTests(cr)
 		if err != nil || !ok {
 			cmds = append(cmds, cr.Cmd)
 			continue
 		}
 		r.Tests[cr.Cmd] = tests
+		if cr.Tests != nil {
+			// Report failures keep their package and report file, which module narrowing reads.
+			if n, ok := gate.NarrowCommand(rule, cr.Cmd, cr.Tests.Failed); ok {
+				cmds = append(cmds, n)
+				continue
+			}
+			cmds = append(cmds, cr.Cmd)
+			continue
+		}
 		cmds = append(cmds, narrowed(rule, cr.Cmd, tests))
 	}
 	opts := req.Options

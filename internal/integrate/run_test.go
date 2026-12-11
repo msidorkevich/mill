@@ -327,3 +327,48 @@ func TestCannotRunReportsNoCommandsAndInterruptedOnes(t *testing.T) {
 		t.Fatalf("CannotRun(red) = %v, want nil", err)
 	}
 }
+
+func TestRerunNarrowsToFailingTestsFromJUnitReports(t *testing.T) {
+	t.Parallel()
+	e := newRunEnv(t)
+	junit := `<testsuite><testcase classname="com.x.FooTest" name="bar()"><failure message="boom">boom</failure></testcase></testsuite>`
+	e.command(t, "gradle", `echo "$*" >> "$STATE/args"; if [ ! -f "$STATE/ran" ]; then touch "$STATE/ran"; echo '`+junit+`' > "$MILL_TEST_REPORT_DIR/TEST-com.x.FooTest.xml"; echo 'BUILD FAILED'; exit 1; fi; exit 0`)
+	rule := &config.RerunRule{
+		Match: `^gradle (?P<args>.*)$`,
+		Cmd:   "gradle {tests} {args}",
+		Test:  "--tests '{test}'",
+	}
+	out, err := Run(context.Background(), e.request(t, "gradle test"), true, rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Result.Passed || !out.Rerun.Passed {
+		t.Fatalf("outcome = %+v, want red then green on re-run", out)
+	}
+	runs := readLines(t, filepath.Join(e.state, "args"))
+	if len(runs) != 2 || runs[0] != "test" || !strings.Contains(runs[1], "--tests com.x.FooTest.bar") {
+		t.Fatalf("gradle runs = %q, want the re-run narrowed to com.x.FooTest.bar", runs)
+	}
+	if got := out.Rerun.Tests["gradle test"]; !slices.Equal(got, []string{"com.x.FooTest.bar"}) {
+		t.Fatalf("tests = %v, want com.x.FooTest.bar", out.Rerun.Tests)
+	}
+	e.removeAndCheck(t)
+}
+
+func TestRerunRepeatsWholeCommandWhenNoFailingTestIsFound(t *testing.T) {
+	t.Parallel()
+	e := newRunEnv(t)
+	e.command(t, "go", `echo "$*" >> "$STATE/args"; if [ ! -f "$STATE/ran" ]; then touch "$STATE/ran"; echo 'something broke'; exit 1; fi; exit 0`)
+	out, err := Run(context.Background(), e.request(t, "go test -count=1 ./..."), true, goRerunRule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Rerun.Passed || len(out.Rerun.Tests) != 0 {
+		t.Fatalf("rerun = %+v, want a whole re-run with no tests", out.Rerun)
+	}
+	want := []string{"test -count=1 ./...", "test -count=1 ./..."}
+	if got := readLines(t, filepath.Join(e.state, "args")); !slices.Equal(got, want) {
+		t.Fatalf("go runs = %q, want %q", got, want)
+	}
+	e.removeAndCheck(t)
+}
