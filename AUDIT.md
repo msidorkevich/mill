@@ -740,6 +740,9 @@ two walkers implement two policies with two engines (§6.1).
 - `max_attempts` is per run: `for n := prev+1; n <= prev+MaxAttempts` (`pipeline.go:264`).
   Each `--retry-blocked`, each keeper fix and each CI fix gets a fresh set. BG3 calls the cap
   hard and per task, and `DefaultTOML` says "per task".
+
+  Decision in goal `g97`: the operator chose to keep the attempt cap per run. BG3 and the
+  `max_attempts` text in `DefaultTOML` now say so.
 - With `ci_fix = true` (off by default), every CI failure at a new published head starts a new
   `Pipeline.Run`. There is no count of CI-fix rounds; only the budgets end the loop.
 - A retry that changes nothing asks the verifier again. The "no changes" check compares the
@@ -760,6 +763,9 @@ task when nothing else is left. A finding "this change breaks the caller in `oth
 points at the other task's file, though the cause is in this task. There is a test for this
 behaviour, so it is a decision, not an accident.
 
+Fixed in goal `g97`: a task whose findings are all out of scope shows in "Needs you" with an
+out-of-scope entry (see docs/GUIDE.md), so the operator decides.
+
 Suggested: keep the split, but show such a task in "Needs you" instead of verifying it, or ask
 the verifier to say for each finding whether the fix belongs in this task's diff.
 
@@ -778,8 +784,13 @@ the verifier to say for each finding whether the fix belongs in this task's diff
   (`store.GateFingerprint`). `gate_env`, `test_reports` and the toolchain version are not in
   the key. A pass recorded before a Go upgrade is reused forever. Add the gate environment and
   a maximum age.
+
+  Fixed in goal `g97`: the reuse key now includes `check_cmd`, the task checks, `gate_env` and
+  `test_reports`, and a pass older than 7 days is not reused.
 - **`integrate.rerunFailing`** finds failing tests only by parsing Go test output; triage uses
   the structured reports. The two can disagree for any non-Go project.
+
+  Fixed in goal `g97`: the narrowed rerun takes the failing tests from the test reports.
 
 ### 5.10 Automatic deletion rests on a heuristic [C]
 
@@ -789,6 +800,9 @@ text match. Even with §4.1 fixed, deleting remote refs by default is a strong c
 whose P7 says the checkout is the operator's. The forge already deletes merged head branches if
 asked to. Suggested default: `local`, and never delete the remote branch on a trailer-only
 landing.
+
+Decision in goal `g97`: the operator keeps `clean_on_land = "all"` as the default, because it
+is already a key.
 
 ### 5.11 The plan is stored twice [C]
 
@@ -819,6 +833,9 @@ verifier's summary, and the acceptance list with **every** box ticked, whatever 
 said about each criterion. Cost in a public history is a choice the operator should make with
 a key. Ticked boxes that nobody checked individually claim more than mill knows. Print the
 criteria as a plain list, or tick only what the verdict names as met.
+
+Fixed in goal `g97`: `commit_message` and `pr_description` are templates; a template without
+the cost line drops it. mill always appends the `Mill-*` trailers.
 
 ## 6. Redundancy
 

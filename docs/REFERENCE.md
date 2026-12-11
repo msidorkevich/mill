@@ -746,6 +746,14 @@ A published branch (`review/<task>`) is one squashed commit. Its message holds a
 | `Mill-Repo: <8 hex>` | the id of this repository's mill database, created at `mill init` (or at the first publish of an older database) and stored in it. Task ids such as `g1/a` restart in every new database, so the id tells commits of this database from those of another clone, developer or machine. `mill doctor` shows it as `repository id: <id>` and `mill doctor --json` as `repo_id` (`""` until one exists) |
 | `Mill-Base: <sha>` | only for a stacked task: the parent's published commit |
 
+The description above the trailers comes from the `commit_message` template (default: the task
+title, then goal, acceptance, gate, verdict, summary, cost and attempts). mill always appends the
+four `Mill-*` trailers itself, whatever the template says. A template that does not use
+`.CostUSD` drops the cost line, for example
+`commit_message = "{{.Title}}\n\nTask: {{.TaskID}}\n{{range .Acceptance}}- {{.}}\n{{end}}"`. The
+`pr_description` template (fields as in [CONFIG.md](CONFIG.md)) sets the `description` of the
+publish hook documents; it has no trailers.
+
 `mill sync` marks a published task landed by the first of three methods that finds proof in
 `<remote>/<base_branch>`. The method is in the `task-landed` event (`method`) and the sync result:
 
@@ -793,6 +801,21 @@ deadline. When it passes, mill kills git and its ssh child and the command fails
 names the command, the remote and the timeout. Without it, a stalled ssh connection (a laptop that
 slept) would hang `mill run` for hours, stop landing detection and hold the repository's fetch
 lock.
+
+## Gate reuse and narrowed reruns
+
+A passing gate is reused for the same tree when the key matches: `check_cmd`, the task checks,
+`gate_env` and `test_reports`. A pass older than 7 days is not reused. A failing gate is never
+reused. When a command fails and `gate_rerun` is on, the rerun is narrowed to the tests named as
+failed in the test reports (Go test output when no report exists); a command that cannot be
+narrowed runs whole.
+
+## Out-of-scope item in Needs you
+
+The `out-of-scope` item of `mill needs --json` (`kind` `out-of-scope`) shows for a task that is
+`verified`, not approved, with a verifier finding in a file another task owns, one item per
+finding, while an owner has not landed. It clears on approval, when all owners have landed, or when
+a later verification records no such finding. See [Needs you](GUIDE.md#needs-you-mill-needs).
 
 ## Role limits and worktree checks
 

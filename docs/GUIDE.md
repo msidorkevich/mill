@@ -839,8 +839,27 @@ passes undecided.
 whether the same tree already passed the same `check_cmd` and the same task checks. If it did, the gate is not run
 again and no slot is taken: mill prints `gate reused (tree <sha>)` and records the attempt's gate as reused. Only passing
 gates are reused; a failure always runs again, and so does a gate that passed only after a triage
-re-run. A change to `check_cmd` or to the task's checks changes the fingerprint, so the gate
-runs again.
+re-run. The reuse key is the tree plus `check_cmd`, the task's checks, `gate_env` and
+`test_reports`; a change to any of them means the gate runs again. A pass older than 7 days is not
+reused, so a toolchain upgrade is picked up within a week.
+
+When a gate command fails and `gate_rerun` is on, the re-run is narrowed to the failed tests as the
+test reports name them (see `test_reports`), through the `rerun` rule when one is set; a command
+whose failures cannot be read from a report or the Go test output is re-run whole.
+
+**Commit message and PR description.** `commit_message` and `pr_description` in
+`.mill/config.toml` are Go `text/template`s (see [CONFIG.md](CONFIG.md)). The fields are `.Title`,
+`.TaskID`, `.GoalID`, `.GoalTitle`, `.Stacked`, `.Acceptance` (list), `.GatePassed`, `.GateSHA`,
+`.GateCommands`, `.Verdict`, `.Summary`, `.SummaryCut`, `.CostUSD` and `.Attempts`. A template that
+leaves out `.CostUSD` leaves the cost out of the public history:
+
+```toml
+commit_message = "{{.Title}}\n\nTask: {{.TaskID}}\n{{range .Acceptance}}- {{.}}\n{{end}}"
+```
+
+mill always appends the `Mill-Task`, `Mill-Goal`, `Mill-Repo` and `Mill-Base` trailers after the
+rendered message, so landing detection works with any template. The first line must not render
+empty. `pr_description` shapes the description the publish hooks get; it has no trailers.
 
 **Merge check.** `merge_check_cmd` in `.mill/config.toml` (default empty: off) is a gate command
 that checks a task that passed the gate and the verifier against the tasks it can clash with:
@@ -2417,6 +2436,7 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `no-watch` | a goal with published tasks and no live keeper watch covering it: `no keeper watch: merges and CI are not checked`, or `keeper pass failed` with the error, and the minutes since the last pass when there was one; it replaces `stale-merges` for that goal, since no watch checks the merges | `mill keep <goal> --watch` | `k` |
 | `merge` | an open review branch in a merge round: `review and merge`, or `waits for #M` (its PR link, CI status and the PRs it waits for) | `merge #N on GitHub` (or Bitbucket, or `the forge`); `merge #M on GitHub first` for a PR that waits for #M | none |
 | `hook-failed` | a published task whose latest publish hook failed and opened no PR: `PR not opened: <reason>` (the reason is from the failed hook run, see [Publish hooks](REFERENCE.md#publish-hooks)) | `mill hook run <task>` | `H` |
+| `out-of-scope` | a verified task, not yet approved, whose verifier found a problem in a file that another task owns: `verifier-out-of-scope: <finding> (owned by <tasks>)`, one item per finding | `mill review show <task>`, then `mill review approve <task>` | `a` |
 | `notes-pr` | an open PR from a `needs_branches` branch: `notes PR #N — merge when ready`; listed after every goal's items, with no goal | `merge #N on GitHub` | none |
 
 Items are listed by goal,
@@ -2424,6 +2444,12 @@ newest first; within a goal by kind (`approve-plan`, `decide`, `stuck`, `run-goa
 `approve-task`, `stale-merges` and `no-watch`, then `merge` and `hook-failed`), then by merge round and task id;
 notes PRs come last. A merge or notes PR item is done on the forge: its command says where. The
 dashboard has no key for it, so the `m` shown in a merge item's brackets does nothing.
+
+An `out-of-scope` item shows while the task is `verified` and not approved and at least one task
+that owns the finding's file has not landed (or no owner is recorded). It clears when the task is
+approved, when every owner of the finding has landed, or when a later verification of the task
+records no out-of-scope finding. The task itself goes on to the gate and publish as any verified
+task.
 
 **Exclusions.** These states need nothing from you and are not listed: a running task; a pending
 task that is ready or queued behind a dependency; a blocked or failed task whose reason is
