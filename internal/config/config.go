@@ -841,7 +841,7 @@ remote = "origin"
 max_parallel = 2          # tasks running an agent at the same time
 max_parallel_gates = 1    # gates running at the same time, across all mill processes
 # max_in_flight = 3       # tasks started and not finished (agents and gates); default max_parallel + max_parallel_gates
-max_attempts = 3          # implement attempts per task before it is blocked
+max_attempts = 3          # implement attempts per run before it is blocked
 # gc_retention_days = 14  # days ` + "`mill gc`" + ` keeps run logs of landed or dropped tasks and stored gate results
 owns_policy = "warn"      # changes outside a task's owns: "warn" (verifier must justify them), "enforce" (finding, no gate) or "off"
 
