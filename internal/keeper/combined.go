@@ -123,7 +123,8 @@ const combinedTailLines = 20
 // and in both tasks' reasons, without blocking either. A gate that cannot run is an error.
 func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	res = CombinedResult{Branches: []string{}}
-	ready, err := readyBranches(ctx, o)
+	badGoals := map[string]bool{}
+	ready, err := readyBranches(ctx, o, badGoals)
 	if err != nil {
 		return res, err
 	}
@@ -147,7 +148,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		return res, err
 	}
 	// A branch may have changed before it was claimed: read the ready set again.
-	if ready, err = readyBranches(ctx, o); err != nil {
+	if ready, err = readyBranches(ctx, o, badGoals); err != nil {
 		return res, err
 	}
 	ready = slices.DeleteFunc(ready, func(r readyBranch) bool { return !slices.Contains(claimed, r.task.ID) })
@@ -929,8 +930,11 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 }
 
 // readyBranches lists the verified and published tasks whose gate ran at their head, ordered
-// by goal and then by plan order. A non-empty o.Tasks leaves out every other task.
-func readyBranches(ctx context.Context, o Options) ([]readyBranch, error) {
+// by goal and then by plan order. A non-empty o.Tasks leaves out every other task. A goal that
+// landed, or whose tasks have all ended, is skipped. One whose plan cannot be read or ordered
+// is an error when o names it or one of its tasks; otherwise its tasks are left out and it is
+// reported, unless badGoals, the goals reported so far, has it.
+func readyBranches(ctx context.Context, o Options, badGoals map[string]bool) ([]readyBranch, error) {
 	var goals []store.Goal
 	if o.Goal != "" {
 		g, err := o.Store.GetGoal(ctx, o.Goal)
@@ -950,20 +954,26 @@ func readyBranches(ctx context.Context, o Options) ([]readyBranch, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(tasks) == 0 {
+		if g.Status == store.GoalLanded || !slices.ContainsFunc(tasks, func(t store.Task) bool {
+			return t.Status != store.TaskLanded && t.Status != store.TaskDropped
+		}) {
 			continue
 		}
 		byID := map[string]store.Task{}
 		for _, t := range tasks {
 			byID[t.ID] = t
 		}
-		var pl plan.Plan
-		if err := json.Unmarshal(g.Plan, &pl); err != nil {
-			return nil, fmt.Errorf("goal %s has an unreadable plan: %w", g.ID, err)
-		}
-		locals, err := pl.Order()
+		locals, err := keepGoingOrder(g)
 		if err != nil {
-			return nil, fmt.Errorf("goal %s plan: %w", g.ID, err)
+			// Tasks asked for by name must not be left out of the check unnoticed.
+			if o.Goal != "" || slices.ContainsFunc(o.Tasks, func(id string) bool { _, ok := byID[id]; return ok }) {
+				return nil, err
+			}
+			if !badGoals[g.ID] {
+				badGoals[g.ID] = true
+				keepGoingWarn(o, "combined check: %v; its tasks are left out", err)
+			}
+			continue
 		}
 		for _, l := range locals {
 			t, ok := byID[store.TaskID(g.ID, l)]
@@ -987,4 +997,29 @@ func readyBranches(ctx context.Context, o Options) ([]readyBranch, error) {
 		}
 	}
 	return out, nil
+}
+
+// keepGoingOrder returns the tasks of goal g's plan in plan order.
+func keepGoingOrder(g store.Goal) ([]string, error) {
+	var pl plan.Plan
+	if err := json.Unmarshal(g.Plan, &pl); err != nil {
+		return nil, fmt.Errorf("goal %s has an unreadable plan: %w", g.ID, err)
+	}
+	locals, err := pl.Order()
+	if err != nil {
+		return nil, fmt.Errorf("goal %s plan: %w", g.ID, err)
+	}
+	return locals, nil
+}
+
+// keepGoingWarn writes a one-line problem to o.Stderr, or to o.Out when that is nil.
+func keepGoingWarn(o Options, format string, a ...any) {
+	w := o.Stderr
+	if w == nil {
+		w = o.Out
+	}
+	if w == nil {
+		w = os.Stderr
+	}
+	fmt.Fprintf(w, format+"\n", a...)
 }

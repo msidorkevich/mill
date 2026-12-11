@@ -29,7 +29,7 @@ func CIProbeCommit(ctx context.Context, o Options, home string) (res CIProbeMerg
 	if o.Goal == "" {
 		return res, errors.New("CI probe: no goal given; this is a bug in mill")
 	}
-	ready, err := readyBranches(ctx, o)
+	ready, err := readyBranches(ctx, o, nil)
 	if err != nil {
 		return res, fmt.Errorf("CI probe: %w", err)
 	}

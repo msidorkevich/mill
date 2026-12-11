@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
@@ -35,7 +36,7 @@ type Parent struct {
 
 // Target is where a fan-in task is restacked to.
 type Target struct {
-	Parents []Parent // the deepest parent first
+	Parents []Parent // the deepest parent first, when one is marked
 	Onto    string   // the deepest parent's branch, or <remote>/<base_branch> when it landed
 	Base    string   // the branch recorded as the task's base: the deepest parent's, or the base branch
 	BaseSHA string   // the commit the branch is reset to
@@ -53,7 +54,8 @@ type Target struct {
 // Plan works out the target of fan-in task t: its deepest parent per the goal plan and the
 // other dependencies to merge. A landed deepest parent is replaced by the remote-tracking
 // <remote>/<base_branch>. A landed dependency needs no branch: without one, and without a
-// recorded landing, the tip of <remote>/<base_branch> is merged.
+// recorded landing, the tip of <remote>/<base_branch> is merged. The plan is not read when a
+// dependency makes the task wait or every dependency landed; no parent is the deepest then.
 func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task) (Target, error) {
 	deps, err := s.TaskDeps(ctx, t.ID)
 	if err != nil {
@@ -62,23 +64,8 @@ func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t
 	if len(deps) < 2 {
 		return Target{}, fmt.Errorf("task %s has %d dependencies; it is not a fan-in task", t.ID, len(deps))
 	}
-	goalID, local := store.SplitTaskID(t.ID)
-	g, err := s.GetGoal(ctx, goalID)
-	if err != nil {
-		return Target{}, fmt.Errorf("goal of fan-in task %s: %w", t.ID, err)
-	}
-	var pl plan.Plan
-	if err := json.Unmarshal(g.Plan, &pl); err != nil {
-		return Target{}, fmt.Errorf("goal %s has an unreadable plan: %w", goalID, err)
-	}
-	deepest := pl.DeepestParent(local)
-	if deepest == "" {
-		return Target{}, fmt.Errorf("goal %s plan has no task %s", goalID, local)
-	}
-	deepest = store.TaskID(goalID, deepest)
-
 	var tg Target
-	found := false
+	allLanded := true
 	for _, d := range deps {
 		dt, err := s.GetTask(ctx, d)
 		if err != nil {
@@ -92,7 +79,8 @@ func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t
 		if err != nil && !(dt.Status == store.TaskLanded && errors.Is(err, store.ErrNotFound)) {
 			return Target{}, fmt.Errorf("dependency %s of %s has no branch: %w", d, t.ID, err)
 		}
-		p := Parent{ID: d, Branch: db.Name, Head: db.HeadSHA, Landed: dt.Status == store.TaskLanded, Deepest: d == deepest}
+		p := Parent{ID: d, Branch: db.Name, Head: db.HeadSHA, Landed: dt.Status == store.TaskLanded}
+		allLanded = allLanded && p.Landed
 		if p.Landed {
 			if p.Landing, err = landing(ctx, s, root, d); err != nil {
 				return Target{}, err
@@ -102,15 +90,12 @@ func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t
 			tg.Wait = fmt.Sprintf("dependency %s has no recorded head commit; waiting for it", d)
 			return tg, nil
 		}
-		if p.Deepest {
-			found = true
-			tg.Parents = append([]Parent{p}, tg.Parents...)
-		} else {
-			tg.Parents = append(tg.Parents, p)
-		}
+		tg.Parents = append(tg.Parents, p)
 	}
-	if !found {
-		return Target{}, fmt.Errorf("plan parent %s of %s is not among its stored dependencies", deepest, t.ID)
+	if !allLanded {
+		if err := deepestFirst(ctx, s, t.ID, tg.Parents); err != nil {
+			return Target{}, err
+		}
 	}
 	upstream := cfg.Remote + "/" + cfg.BaseBranch
 	upstreamTip := func() (string, error) {
@@ -153,6 +138,34 @@ func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t
 		}
 	}
 	return tg, nil
+}
+
+// deepestFirst marks the deepest of the parents of task id per its goal's plan and moves it to
+// the front.
+func deepestFirst(ctx context.Context, s *store.Store, id string, parents []Parent) error {
+	goalID, local := store.SplitTaskID(id)
+	g, err := s.GetGoal(ctx, goalID)
+	if err != nil {
+		return fmt.Errorf("goal of fan-in task %s: %w", id, err)
+	}
+	var pl plan.Plan
+	if err := json.Unmarshal(g.Plan, &pl); err != nil {
+		return fmt.Errorf("goal %s has an unreadable plan: %w", goalID, err)
+	}
+	deepest := pl.DeepestParent(local)
+	if deepest == "" {
+		return fmt.Errorf("goal %s plan has no task %s", goalID, local)
+	}
+	deepest = store.TaskID(goalID, deepest)
+	i := slices.IndexFunc(parents, func(p Parent) bool { return p.ID == deepest })
+	if i < 0 {
+		return fmt.Errorf("plan parent %s of %s is not among its stored dependencies", deepest, id)
+	}
+	p := parents[i]
+	p.Deepest = true
+	copy(parents[1:i+1], parents[:i])
+	parents[0] = p
+	return nil
 }
 
 // Start works out what a new branch for task t (with any number of dependencies) starts from.
@@ -356,7 +369,10 @@ func (tg Target) Moved(ctx context.Context, root string, br store.Branch) (bool,
 			return true, nil
 		}
 	}
-	for _, p := range tg.Parents[1:] {
+	for _, p := range tg.Parents {
+		if p.Deepest {
+			continue
+		}
 		if !p.Landed {
 			in, err := gitx.IsAncestor(ctx, root, p.Head, br.HeadSHA)
 			if err != nil {

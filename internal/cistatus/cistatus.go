@@ -6,8 +6,10 @@ package cistatus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -148,8 +150,10 @@ func FailingChecks(rec Record) []hook.StatusCheck {
 // Poll runs the status hook for every due published task (of o.Goal when set), in publish
 // order, and records each changed state or head as a ci-status event, printing one line per
 // change to o.Out. A failing hook is reported on o.Stderr and recorded by the hook runner;
-// it changes nothing and Poll goes on with the next task. With no status hook configured
-// Poll does nothing.
+// it changes nothing and Poll goes on with the next task. It also goes on after a task it
+// cannot query or record: the changes are returned with the joined *TaskErrors (see
+// ReportFailures). A cancelled ctx ends it at once. With no status hook configured Poll does
+// nothing.
 func Poll(ctx context.Context, o Options) ([]Change, error) {
 	if o.Cfg.Status == "" {
 		return nil, nil
@@ -162,56 +166,114 @@ func Poll(ctx context.Context, o Options) ([]Change, error) {
 	if out == nil {
 		out = io.Discard
 	}
-	ids, err := publishedTasks(ctx, o.Store, o.Goal)
+	ids, errs, err := publishedTasks(ctx, o.Store, o.Goal)
 	if err != nil {
 		return nil, err
 	}
 	runner := hook.Runner{Store: o.Store, Cfg: o.Cfg, Root: o.Root, Stderr: stderr, Now: now}
 	var changes []Change
 	for _, id := range ids {
-		br, err := o.Store.GetBranch(ctx, id)
+		c, err := pollTask(ctx, o, runner, id, now)
 		if err != nil {
-			return changes, fmt.Errorf("task %s is published but its branch cannot be loaded: %w", id, err)
-		}
-		rec, found, err := Latest(ctx, o.Store, id)
-		if err != nil {
-			return changes, err
-		}
-		if !Due(rec, found, br.PublishedSHA, now(), o.Cfg.StatusInterval.Duration) {
+			errs = append(errs, &TaskError{TaskID: id, Err: err})
+			if ctx.Err() != nil {
+				break
+			}
 			continue
 		}
-		doc, err := hook.Build(ctx, o.Store, o.Cfg, o.Root, id, hook.EventStatus, "")
-		if err != nil {
-			return changes, fmt.Errorf("query the CI status of %s: %w", id, err)
+		if c != nil {
+			changes = append(changes, *c)
+			fmt.Fprintln(out, line(*c))
 		}
-		goalID, _ := store.SplitTaskID(id)
-		res, err := runner.Run(ctx, hook.EventStatus, goalID, id, doc)
-		if err != nil {
-			return changes, fmt.Errorf("query the CI status of %s: %w", id, err)
-		}
-		if res.Skipped || res.Failed() || res.Status == nil {
-			continue
-		}
-		st := res.Status
-		if found && rec.State == st.State && rec.SHA == doc.HeadSHA {
-			continue
-		}
-		checks := st.Checks
-		if checks == nil {
-			checks = []hook.StatusCheck{}
-		}
-		c := Change{TaskID: id, SHA: doc.HeadSHA, State: st.State, URL: st.URL, Checks: checks}
-		if found {
-			c.Previous = rec.State
-		}
-		if _, err := o.Store.AppendEvent(ctx, Event, goalID, id,
-			map[string]any{"sha": c.SHA, "state": c.State, "url": c.URL, "checks": c.Checks}); err != nil {
-			return changes, fmt.Errorf("record the CI status %s of %s: %w", c.State, id, err)
-		}
-		changes = append(changes, c)
-		fmt.Fprintln(out, line(c))
 	}
-	return changes, nil
+	return changes, errors.Join(errs...)
+}
+
+// pollTask runs the status hook for published task id when it is due and records its changed
+// state or head, which it returns; nil when there is none.
+func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now func() time.Time) (*Change, error) {
+	br, err := o.Store.GetBranch(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("task %s is published but its branch cannot be loaded: %w", id, err)
+	}
+	rec, found, err := Latest(ctx, o.Store, id)
+	if err != nil {
+		return nil, err
+	}
+	if !Due(rec, found, br.PublishedSHA, now(), o.Cfg.StatusInterval.Duration) {
+		return nil, nil
+	}
+	doc, err := hook.Build(ctx, o.Store, o.Cfg, o.Root, id, hook.EventStatus, "")
+	if err != nil {
+		return nil, fmt.Errorf("query the CI status of %s: %w", id, err)
+	}
+	goalID, _ := store.SplitTaskID(id)
+	res, err := runner.Run(ctx, hook.EventStatus, goalID, id, doc)
+	if err != nil {
+		return nil, fmt.Errorf("query the CI status of %s: %w", id, err)
+	}
+	if res.Skipped || res.Failed() || res.Status == nil {
+		return nil, nil
+	}
+	st := res.Status
+	if found && rec.State == st.State && rec.SHA == doc.HeadSHA {
+		return nil, nil
+	}
+	checks := st.Checks
+	if checks == nil {
+		checks = []hook.StatusCheck{}
+	}
+	c := Change{TaskID: id, SHA: doc.HeadSHA, State: st.State, URL: st.URL, Checks: checks}
+	if found {
+		c.Previous = rec.State
+	}
+	if _, err := o.Store.AppendEvent(ctx, Event, goalID, id,
+		map[string]any{"sha": c.SHA, "state": c.State, "url": c.URL, "checks": c.Checks}); err != nil {
+		return nil, fmt.Errorf("record the CI status %s of %s: %w", c.State, id, err)
+	}
+	return &c, nil
+}
+
+// TaskError is why Poll could not query or record the CI status of one task. Err names it.
+type TaskError struct {
+	TaskID string
+	Err    error
+}
+
+func (e *TaskError) Error() string { return e.Err.Error() }
+
+func (e *TaskError) Unwrap() error { return e.Err }
+
+// ReportFailures handles the error of a Poll for a pass that goes on without the tasks it
+// failed for: it writes one line per failed task to stderr (to out when that is nil) and
+// returns the tasks. An error that is not only about single tasks, and any error once ctx is
+// cancelled, is returned instead, with nothing written: it ends the pass.
+func ReportFailures(ctx context.Context, err error, stderr, out io.Writer) (failed []string, _ error) {
+	if err == nil || ctx.Err() != nil {
+		return nil, err
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return nil, err
+	}
+	for _, e := range joined.Unwrap() {
+		var te *TaskError
+		if !errors.As(e, &te) {
+			return nil, err
+		}
+		failed = append(failed, te.TaskID)
+	}
+	w := stderr
+	if w == nil {
+		w = out
+	}
+	if w == nil {
+		w = os.Stderr
+	}
+	for _, e := range joined.Unwrap() {
+		fmt.Fprintf(w, "CI status query: %v\n", e)
+	}
+	return failed, nil
 }
 
 // line is "<task>: CI <state> at <sha8>[: <failing checks>][ <url>]".
@@ -232,11 +294,11 @@ func line(c Change) string {
 }
 
 // publishedTasks lists the published (so not landed) tasks, of goal when set, ordered by
-// their first task-published event.
-func publishedTasks(ctx context.Context, s *store.Store, goal string) ([]string, error) {
+// their first task-published event. bad holds a *TaskError for each one that cannot be ordered.
+func publishedTasks(ctx context.Context, s *store.Store, goal string) (ids []string, bad []error, err error) {
 	tasks, err := s.TaskSummaries(ctx, store.TaskPublished)
 	if err != nil {
-		return nil, fmt.Errorf("list the published tasks: %w", err)
+		return nil, nil, fmt.Errorf("list the published tasks: %w", err)
 	}
 	type entry struct {
 		id  string
@@ -249,7 +311,12 @@ func publishedTasks(ctx context.Context, s *store.Store, goal string) ([]string,
 		}
 		evs, err := s.TaskEvents(ctx, t.ID)
 		if err != nil {
-			return nil, fmt.Errorf("read the events of %s to order the published tasks: %w", t.ID, err)
+			err = fmt.Errorf("read the events of %s to order the published tasks: %w", t.ID, err)
+			if ctx.Err() != nil {
+				return nil, nil, err
+			}
+			bad = append(bad, &TaskError{TaskID: t.ID, Err: err})
+			continue
 		}
 		seq := int64(-1)
 		for _, e := range evs {
@@ -259,16 +326,17 @@ func publishedTasks(ctx context.Context, s *store.Store, goal string) ([]string,
 			}
 		}
 		if seq < 0 {
-			return nil, fmt.Errorf("task %s is published but has no %s event; publish it again with `mill review approve %s`", t.ID, publishedEvent, t.ID)
+			bad = append(bad, &TaskError{TaskID: t.ID, Err: fmt.Errorf("task %s is published but has no %s event; publish it again with `mill review approve %s`", t.ID, publishedEvent, t.ID)})
+			continue
 		}
 		es = append(es, entry{t.ID, seq})
 	}
 	sort.Slice(es, func(i, j int) bool { return es[i].seq < es[j].seq })
-	ids := make([]string, len(es))
+	ids = make([]string, len(es))
 	for i, e := range es {
 		ids[i] = e.id
 	}
-	return ids, nil
+	return ids, bad, nil
 }
 
 func short(sha string) string {

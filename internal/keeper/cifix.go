@@ -37,7 +37,8 @@ const CIRepublishedEvent = "ci-republished"
 
 // fixCI runs the fixer (KP7) for every published task whose latest CI status is a failure of
 // its current published head that no earlier pass acted on. It does nothing unless ci_fix is
-// set. A failure of an older head is ignored: the next poll queries the current one.
+// set. A failure of an older head is ignored: the next poll queries the current one. A task
+// the pass's poll failed for is left to a later pass.
 func (k *keeper) fixCI(ctx context.Context) error {
 	if !k.Cfg.CIFix {
 		return nil
@@ -51,6 +52,9 @@ func (k *keeper) fixCI(ctx context.Context) error {
 			continue
 		}
 		if len(k.Tasks) > 0 && !slices.Contains(k.Tasks, ts.ID) {
+			continue
+		}
+		if slices.Contains(k.pollFailed, ts.ID) {
 			continue
 		}
 		_, due, err := k.ciFailure(ctx, ts.ID)
@@ -271,7 +275,8 @@ func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record
 	switch {
 	case len(deps) > 1:
 		if tg, err = fanin.Plan(ctx, k.Store, k.Cfg, root, t); err != nil {
-			return false, fmt.Errorf("fan-in task %s: %w", id, err)
+			// Whether the base is stale cannot be told: neither restacked nor fixed.
+			return true, k.keepGoingFanIn(ctx, id, err)
 		}
 		if tg.Wait != "" {
 			return false, nil

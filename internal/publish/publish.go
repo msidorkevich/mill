@@ -373,7 +373,8 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("create the squashed commit: %w", err)
 	}
-	if err := gitx.PushReview(ctx, root, cfg.Remote, sha, res.Ref, br.PublishedSHA); err != nil {
+	pushed, err := keepGoingPush(ctx, o, t, br, st, tree, sha)
+	if err != nil {
 		lease := "it must not exist yet"
 		if br.PublishedSHA != "" {
 			lease = "it must still be at " + short(br.PublishedSHA)
@@ -392,6 +393,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		}
 		return res, pushErr
 	}
+	sha = pushed
 	res.SHA, res.Parent, res.Onto = sha, st.parentSHA, st.onto
 
 	// The commit is on the remote: an interrupt no longer stops recording it.

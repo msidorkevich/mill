@@ -226,6 +226,8 @@ type syncer struct {
 	// serial serializes the publishes of an inline syncer run from a pipelined step's work.
 	serial func(func())
 	w      *claimwork.Worker
+	// fanInBad are the fan-in tasks keepGoingFanIn reported; shared by the steps of a sync.
+	fanInBad map[string]bool
 }
 
 // add appends the lists of o to r.
@@ -507,7 +509,7 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	// After the restacks and re-publishes, so re-published tasks are queried at their new head.
 	changes, err := cistatus.Poll(ctx, cistatus.Options{Store: o.Store, Cfg: o.Cfg, Root: root, Out: o.Out, Stderr: o.Stderr, Now: o.Now})
 	res.CI = append(res.CI, changes...)
-	if err != nil {
+	if _, err := cistatus.ReportFailures(ctx, err, o.Stderr, o.Out); err != nil {
 		return res, err
 	}
 	return res, nil
@@ -936,7 +938,7 @@ func (s *syncer) landedBy(ctx context.Context, id, published string) (method, co
 func (s *syncer) restackFanIn(ctx context.Context, t store.Task, br store.Branch) error {
 	tg, err := fanin.Plan(ctx, s.Store, s.Cfg, s.Paths.Root, t)
 	if err != nil {
-		return err
+		return s.keepGoingFanIn(ctx, t.ID, err)
 	}
 	if tg.Wait != "" || br.HeadSHA == "" {
 		return nil
@@ -953,6 +955,25 @@ func (s *syncer) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		return nil
 	}
 	return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.restackFanInClaimed(ctx, t, br, tg) })
+}
+
+// keepGoingFanIn skips fan-in task id, whose restack target could not be worked out because of
+// err (for example, its goal's plan is unreadable), and reports it once per sync: the other
+// tasks go on. Once ctx is cancelled err is returned.
+func (s *syncer) keepGoingFanIn(ctx context.Context, id string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("fan-in task %s: %w", id, err)
+	}
+	if s.fanInBad[id] {
+		return nil
+	}
+	if s.fanInBad != nil {
+		s.fanInBad[id] = true
+	}
+	reason := fmt.Sprintf("cannot tell what to restack it onto: %v", err)
+	s.res.Skipped = append(s.res.Skipped, Skipped{TaskID: id, Reason: reason})
+	s.w.Logf("%s: skipped: %s", id, reason)
+	return nil
 }
 
 // restackFanInClaimed restacks the claimed fan-in task t onto tg.

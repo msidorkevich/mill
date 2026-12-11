@@ -142,6 +142,9 @@ type keeper struct {
 	res      *Result
 	step     *syncer.Step[*Result] // the task being restacked in a pipelined goal; nil runs inline
 	recheck  *mergeRecheck         // shared by every keeper of the pass
+	// fanInBad are the fan-in tasks keepGoingFanIn reported; shared by every keeper of the pass.
+	fanInBad   map[string]bool
+	pollFailed []string // the tasks the pass's CI status query failed for (reported)
 }
 
 // mergeRecheck is when the pass last fetched the base.
@@ -397,7 +400,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	} else {
 		recheck.last = time.Now()
 	}
-	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res, recheck: recheck}
+	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res, recheck: recheck, fanInBad: map[string]bool{}}
 	// One reconcile pass decides what to land, restack, gate, re-publish and block; the
 	// keeper's executor restacks with the resolver and the fixer, the sync's does the rest.
 	var kx *executor
@@ -463,7 +466,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	// Last, so that restacked and re-published tasks are queried at their new head.
 	changes, err := cistatus.Poll(ctx, cistatus.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now})
 	res.CI = append(res.CI, changes...)
-	if err != nil {
+	if k.pollFailed, err = cistatus.ReportFailures(ctx, err, o.Stderr, o.Out); err != nil {
 		return res, err
 	}
 	// Confirmed PR comments send their task back; new ones are only stored.
