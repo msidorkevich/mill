@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -29,6 +30,41 @@ type flakyDecision struct {
 	reason   string           // non-empty: the task is blocked with it
 	findings []prompt.Finding // non-empty: a normal gate failure
 	sig      signature        // of that failure
+}
+
+// FlakyBlockPending reports whether a flaky gate was the last thing to happen to the task: no
+// attempt of it left a sign since its latest gate-flaky-blocked event. Its next run starts
+// by re-running the gate at its head. Moving the task onto its base in between is no attempt,
+// nor is the gate or the verifier that checks a resolved conflict of the move.
+func FlakyBlockPending(ctx context.Context, s *store.Store, taskID string) (bool, error) {
+	evs, err := s.TaskEvents(ctx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s to find whether a flaky gate blocked it: %w", taskID, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		switch evs[i].Kind {
+		case "gate-flaky-blocked":
+			return true, nil
+		case "attempt-findings", "owns-outside", StackedEvent:
+			return false, nil
+		case "task-gate":
+			// publish numbers its gates with the latest attempt, but marks their phase.
+			var d struct {
+				Attempt *int `json:"attempt"`
+				Publish bool `json:"publish"`
+				Rebase  bool `json:"rebase"`
+				Keeper  bool `json:"keeper"`
+				Sync    bool `json:"sync"`
+			}
+			if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+				return false, fmt.Errorf("task %s: corrupt gate event %d: %w; check the mill database", taskID, evs[i].Seq, err)
+			}
+			if d.Attempt != nil && !d.Publish && !d.Rebase && !d.Keeper && !d.Sync {
+				return false, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // flakyItem is one flaky test or unnamed flaky command, with the run it failed in.
