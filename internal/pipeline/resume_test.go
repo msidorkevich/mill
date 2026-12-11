@@ -179,16 +179,16 @@ func TestRetryBlockedInImplementOrGateStartsImplementer(t *testing.T) {
 
 func TestRetryWithoutRecordedPassedGateStartsImplementer(t *testing.T) {
 	t.Parallel()
-	// The gate of a fixer's run fails at first and passes on the re-run: the branch records the gate
-	// as passed, but the attempt's task-gate event holds the failed run.
+	// The gate of a fixer's run fails at first and passes on the re-run: the branch does not
+	// record the gate as passed, and the attempt's task-gate event holds the failed run.
 	marker := filepath.Join(t.TempDir(), "flaky")
 	e, _ := resumeSetupOrigin(t, store.OriginKeepFix, helloFailsFirstRun(marker), resumeScript(verdict("pass")), func(c *config.Config) { c.GateRerun = true })
 	br, err := e.p.Store.GetBranch(context.Background(), "r")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if br.GateSHA == "" || br.GateSHA != br.HeadSHA {
-		t.Fatalf("branch = %+v, want the gate recorded as passed on the head", br)
+	if br.HeadSHA == "" || br.GateSHA == br.HeadSHA {
+		t.Fatalf("branch = %+v, want the flaky gate not recorded as passed on the head", br)
 	}
 	assertRetryImplements(t, e)
 }

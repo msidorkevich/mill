@@ -210,3 +210,39 @@ func specText(seen Seen, names []store.FlakyName, earlier map[store.FlakyName]in
 		"around in the test. Do not skip the test, do not retry it and do not only raise a time limit.\n")
 	return b.String()
 }
+
+// BlockReason is why a task whose gate was flaky in runs is blocked; goals are the goals that
+// fix them (Proposal.Goals), none when the fix could not be proposed.
+func BlockReason(runs []gate.FlakyRun, goals []string) string {
+	if len(goals) == 0 {
+		return RunsLabel(runs) + ": mill could not propose its fix; plan it by hand, merge it, then retry this task"
+	}
+	return fmt.Sprintf("%s: its fix is proposed as %s; merge it, then retry this task", RunsLabel(runs), strings.Join(goals, ", "))
+}
+
+// RunsLabel names what is flaky in runs in a block reason or a line of text.
+func RunsLabel(runs []gate.FlakyRun) string {
+	var names []store.FlakyName
+	for _, r := range runs {
+		for _, n := range runNames(r) {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+	}
+	if len(names) == 0 {
+		return "flaky gate"
+	}
+	s := "flaky test " + names[0].Name
+	if names[0].Kind == store.FlakyCommand {
+		cmd := strings.Join(strings.Fields(names[0].Name), " ")
+		if len(cmd) > 160 {
+			cmd = cmd[:157] + "..."
+		}
+		s = "flaky `" + cmd + "`"
+	}
+	if len(names) > 1 {
+		s += fmt.Sprintf(" and %d more", len(names)-1)
+	}
+	return s
+}

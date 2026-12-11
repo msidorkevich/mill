@@ -347,3 +347,33 @@ func publishedOn(t reconcile.Task, sha string) reconcile.Task {
 	t.PublishedOn = sha
 	return t
 }
+
+func TestDecideFlakyGateHeldTask(t *testing.T) {
+	t.Parallel()
+	held := func(tk reconcile.Task) reconcile.Task {
+		tk.RestackBlockedFrom, tk.Branch.FlakySHA = store.TaskVerified, tk.Branch.HeadSHA
+		return tk
+	}
+	other := held(task("a", store.TaskBlocked, "main", "ha"))
+	other.Branch.FlakySHA = "older"
+	landed := published(held(merged(task("a", store.TaskBlocked, "main", "ha"))), "review/a", "pa")
+	par := task("a", store.TaskVerified, "main", "ha")
+	child := held(task("b", store.TaskBlocked, "mill/a", "hb", "a"))
+	for _, c := range []struct {
+		name string
+		s    reconcile.Snapshot
+		id   string
+		want reconcile.Kind
+	}{
+		{"on its base", snap(withBase(held(task("a", store.TaskBlocked, "main", "ha")), true, nil)), "a", reconcile.Skip},
+		{"base moved", snap(withBase(held(task("a", store.TaskBlocked, "main", "ha")), false, nil)), "a", reconcile.Restack},
+		{"another head was flaky", snap(withBase(other, true, nil)), "a", reconcile.Gate},
+		{"on its parent", snap(withBase(par, true, nil), withParent(child, true)), "b", reconcile.Skip},
+		{"parent moved", snap(withBase(par, true, nil), withParent(child, false)), "b", reconcile.Restack},
+		{"merged", snap(landed), "a", reconcile.Land},
+	} {
+		if a := find(t, reconcile.Decide(c.s), c.id); a.Kind != c.want {
+			t.Errorf("%s: %s (%s), want %s", c.name, a.Kind, a.Reason, c.want)
+		}
+	}
+}

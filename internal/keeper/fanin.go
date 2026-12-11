@@ -38,6 +38,10 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 	}
 	blocked := claimwork.RestackBlocked(t)
 	if !moved {
+		if claimwork.FlakyHeld(t, br) {
+			k.skip(t.ID, "its gate was flaky at this head")
+			return nil
+		}
 		if blocked {
 			// The dependencies are back where the task starts: nothing to restack.
 			return k.withClaim(ctx, t.ID, t.Status, func() error { return k.unblock(ctx, t) })

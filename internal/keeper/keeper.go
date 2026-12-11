@@ -618,6 +618,9 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		if err := k.Store.SetBranchBase(ctx, br.TaskID, br.Base, br.BaseSHA); err != nil {
 			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, claimwork.Short(tip), err)
 		}
+		if claimwork.FlakyHeld(t, br) {
+			return nil // its gate was flaky at this head: not run again
+		}
 		return k.unblock(ctx, t)
 	}
 	old := res.Old
@@ -776,7 +779,7 @@ func parentFailedReason(onto, parent string) string {
 // gateAndPublish checks the restacked branch br (formerly old), with gctx for its gate
 // (cancelled when a parent's gate fails), and re-publishes a published task. ok reports
 // whether it ended green, so that its children may be published. A task whose parent's gate
-// failed is neither gated nor published.
+// failed is neither gated nor published; one whose gate was flaky is held.
 func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br store.Branch, r restacked, by string, fail func(step string, files []string, detail string) error) (bool, error) {
 	newHead := br.HeadSHA
 	wasPublished := t.Status == store.TaskPublished
@@ -785,6 +788,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		return false, err
 	}
 	po, actErr := k.gateOptions(ctx, t.ID)
+	var flaky *publish.FlakyGateError // the gate was flaky: the task is held
 	if r.agent {
 		// The agent changed code: the gate and the verifier both check it.
 		if err := k.claims().Activity(ctx, t.ID, "waiting for gate"); err != nil {
@@ -803,10 +807,10 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		if stale, err := k.staleParent(ctx, t, newHead); err != nil || stale {
 			return false, err
 		}
-		if err != nil {
+		if err != nil && !errors.As(err, &flaky) {
 			return false, fail("the gate", nil, err.Error())
 		}
-		if !g.Passed {
+		if flaky == nil && !g.Passed {
 			return false, fail("the gate", nil, "it failed after the resolution:\n"+publish.FailedCommands(g))
 		}
 		if err := k.claims().Activity(ctx, t.ID, "verify"); err != nil {
@@ -822,9 +826,11 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		if v.Verdict != "pass" {
 			return false, fail("the verifier", nil, fmt.Sprintf("verdict %s: %s", v.Verdict, oneLine(v.Summary)))
 		}
-		br.GateSHA = newHead
-		if err := k.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
-			return false, fail("recording the new head", nil, err.Error())
+		if flaky == nil {
+			br.GateSHA = newHead
+			if err := k.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
+				return false, fail("recording the new head", nil, err.Error())
+			}
 		}
 	}
 
@@ -846,6 +852,10 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		k.res.ResolvedRerere = append(k.res.ResolvedRerere, t.ID)
 	}
 	k.claims().Logf("%s: rebased onto %s (%s), head %s -> %s (resolved by %s)", t.ID, r.onto, claimwork.Short(r.tip), claimwork.Short(old.HeadSHA), claimwork.Short(newHead), by)
+	if flaky != nil {
+		// The verifier passed the resolution, which stays: only its flaky gate holds the task.
+		return false, k.claims().Hold(ctx, t, flaky)
+	}
 
 	if !r.agent && wasPublished && k.Cfg.RestackGateCI() {
 		// restack_gate = "ci": the review's CI checks the re-published head instead.
@@ -868,6 +878,9 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		}
 		if stale, serr := k.staleParent(ctx, t, newHead); serr != nil || stale {
 			return false, serr
+		}
+		if errors.As(err, &flaky) {
+			return false, k.claims().Hold(ctx, t, flaky)
 		}
 		if err != nil {
 			return false, k.claims().Block(ctx, t.ID, fmt.Sprintf("keeper: the gate could not be re-run after the rebase: %v", err))
@@ -1099,7 +1112,15 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 	if err := k.Store.ClearApproval(ctx, t.ID, "keeper: the fixer changed the published task"); err != nil {
 		return true, fmt.Errorf("%s: %w", t.ID, err)
 	}
-	return true, k.republish(ctx, t.ID)
+	if err := k.republish(ctx, t.ID); err != nil {
+		return true, err
+	}
+	// A flaky gate in the re-publish holds the task: it is not green for its children.
+	now, err := k.Store.GetTask(ctx, t.ID)
+	if err != nil {
+		return true, fmt.Errorf("%s: re-read its status after its re-publish: %w", t.ID, err)
+	}
+	return !claimwork.RestackBlocked(now), nil
 }
 
 // approvedHead reports whether task id is approved but not published (wasPublished is
@@ -1234,6 +1255,10 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 		// review/<task> already holds this tree on this parent, e.g. because the publish's
 		// parent check retargeted it onto the base branch before the branch was restacked.
 		k.claims().Logf("%s: already published at %s; nothing to push", id, claimwork.Short(sha))
+		return nil
+	}
+	if reason, ok := publish.FlakyHeld(err); ok {
+		k.claims().ReportHeld(id, reason)
 		return nil
 	}
 	if r.Outcome != publish.Published {

@@ -44,7 +44,15 @@ func FlakyBlockPending(ctx context.Context, s *store.Store, taskID string) (bool
 	for i := len(evs) - 1; i >= 0; i-- {
 		switch evs[i].Kind {
 		case "gate-flaky-blocked":
-			return true, nil
+			// A publish, sync or keep gate that held the task (its phase is recorded) says
+			// nothing of its attempts.
+			var d store.GateFlakyBlockedData
+			if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+				return false, fmt.Errorf("task %s: corrupt gate-flaky-blocked event %d: %w; check the mill database", taskID, evs[i].Seq, err)
+			}
+			if d.Phase == "" {
+				return true, nil
+			}
 		case "attempt-findings", "owns-outside", StackedEvent:
 			return false, nil
 		case "task-gate":
@@ -149,23 +157,22 @@ func (p *Pipeline) decideFlaky(ctx context.Context, t store.Task, fg flakyGate) 
 	if ctx.Err() != nil {
 		return flakyDecision{}, nil
 	}
-	return p.blockFlaky(ctx, t, fg, items)
+	return p.blockFlaky(ctx, t, fg)
 }
 
-// blockFlaky proposes the goal that fixes items and records that they block the task.
-func (p *Pipeline) blockFlaky(ctx context.Context, t store.Task, fg flakyGate, items []flakyItem) (flakyDecision, error) {
+// blockFlaky proposes the goal that fixes what is flaky in fg and records that it blocks the
+// task.
+func (p *Pipeline) blockFlaky(ctx context.Context, t store.Task, fg flakyGate) (flakyDecision, error) {
 	prop, err := p.proposeFlakyFix(ctx, t, fg)
 	if ctx.Err() != nil {
 		return flakyDecision{}, nil
 	}
-	reason := flakyLabel(items)
+	tr := fg.gate.triage
 	if err != nil {
 		p.logf("%s a%d gate      proposing a fix of the flaky test failed: %v", t.ID, fg.n, err)
-		reason += ": mill could not propose its fix; plan it by hand, merge it, then retry this task"
-	} else {
-		reason += fmt.Sprintf(": its fix is proposed as %s; merge it, then retry this task", strings.Join(prop.Goals, ", "))
+		prop.Goals = nil
 	}
-	tr := fg.gate.triage
+	reason := flakyfix.BlockReason(tr.flakyRuns, prop.Goals)
 	data := store.GateFlakyBlockedData{Attempt: fg.n, Commands: tr.flaky, Tests: tr.flakyTests, Goals: prop.Goals}
 	if data.Tests == nil {
 		data.Tests = map[string][]string{}
@@ -176,7 +183,7 @@ func (p *Pipeline) blockFlaky(ctx context.Context, t store.Task, fg flakyGate, i
 	if _, err := p.Store.AppendEvent(context.WithoutCancel(ctx), "gate-flaky-blocked", "", t.ID, data); err != nil {
 		return flakyDecision{}, fmt.Errorf("record that a flaky gate blocks attempt %d: %w", fg.n, err)
 	}
-	p.logf("%s a%d gate      BLOCKED by %s (%s)", t.ID, fg.n, flakyLabel(items), p.since(fg.gate.started))
+	p.logf("%s a%d gate      BLOCKED by %s (%s)", t.ID, fg.n, flakyfix.RunsLabel(tr.flakyRuns), p.since(fg.gate.started))
 	return flakyDecision{reason: reason}, nil
 }
 
@@ -190,18 +197,6 @@ func (p *Pipeline) proposeFlakyFix(ctx context.Context, t store.Task, fg flakyGa
 		err = errors.New("the flaky runs name nothing to fix")
 	}
 	return prop, err
-}
-
-// flakyLabel names items in a block reason.
-func flakyLabel(items []flakyItem) string {
-	s := "flaky test " + items[0].Name
-	if items[0].Kind == store.FlakyCommand {
-		s = "flaky `" + oneLine(items[0].Name) + "`"
-	}
-	if len(items) > 1 {
-		s += fmt.Sprintf(" and %d more", len(items)-1)
-	}
-	return s
 }
 
 // flakyIdentifier matches an identifier in a test's name.

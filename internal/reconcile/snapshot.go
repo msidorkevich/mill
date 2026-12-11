@@ -167,7 +167,7 @@ func loadTask(ctx context.Context, st *store.Store, tasks map[string]Task, id st
 	}
 	tasks[id] = Task{ID: id, Status: t.Status, RestackBlockedFrom: t.RestackBlockedFrom, Approved: t.Approved, Deps: deps,
 		Branch: Branch{Name: br.Name, Base: br.Base, BaseSHA: br.BaseSHA, HeadSHA: br.HeadSHA, GateSHA: br.GateSHA,
-			PublishedRef: br.PublishedRef, PublishedSHA: br.PublishedSHA}}
+			PublishedRef: br.PublishedRef, PublishedSHA: br.PublishedSHA, FlakySHA: br.FlakySHA}}
 	return nil
 }
 

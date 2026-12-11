@@ -148,6 +148,8 @@ type RefusedError struct {
 	// PublishedSHA is set when the task is refused only because it is already published, at
 	// this commit, with no new changes.
 	PublishedSHA string
+	// Held is set when the gate was flaky: the publish held the task for it (see FlakyHeld).
+	Held *FlakyGateError
 }
 
 func (e *RefusedError) Error() string { return fmt.Sprintf("refused (%s): %s", e.Rule, e.Msg) }
@@ -314,6 +316,20 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	gateCmds := nonEmpty(append([]string{cfg.CheckCmd}, t.Checks...))
 	if br.GateSHA != br.HeadSHA && !o.SkipGate {
 		g, err := GateAtHead(ctx, o, t, br, "publish")
+		var flaky *FlakyGateError
+		if errors.As(err, &flaky) {
+			// A task published before gets that status back, also when a fixer left it
+			// verified: re-publishing it is what was asked for.
+			from := t.Status
+			if br.PublishedSHA != "" {
+				from = store.TaskPublished
+			}
+			if err := flaky.Hold(ctx, s, from); err != nil {
+				return res, err
+			}
+			return res, &RefusedError{Rule: ruleGate, Held: flaky,
+				Msg: fmt.Sprintf("task %s is blocked by a flaky gate at %s: %s", id, short(br.HeadSHA), flaky.Reason)}
+		}
 		if err != nil {
 			return res, err
 		}
@@ -857,6 +873,9 @@ func landedCommit(ctx context.Context, s *store.Store, id string) (string, error
 // reused: no command runs, the task-gate event is marked reused and "gate reused (tree <sha>)"
 // is printed. A pass is recorded for reuse; a failure never is. A gate that runs takes a gate
 // slot (max_parallel_gates) first and frees it on every path.
+//
+// A gate that passes only because its failures passed on a re-run is a *FlakyGateError, for
+// which the caller holds the task. In phase PhaseRebase it passes.
 func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (gate.Result, error) {
 	tree, err := headTree(ctx, br, t)
 	if err != nil {
@@ -929,6 +948,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		}
 	}
 	var triage *gate.Triage
+	var fixGoals []string // the goals proposed to fix a flaky gate
 	if o.Cfg.GateRerun {
 		triage = &gate.Triage{
 			Rerun:  true,
@@ -948,7 +968,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 				if o.Out != nil {
 					fmt.Fprintf(o.Out, "%s %s gate flaky (passed on a re-run): %s\n", t.ID, phase, strings.Join(flaky, "; "))
 				}
-				proposeFix(ctx, o, t, phase, seq, runs)
+				fixGoals = proposeFix(ctx, o, t, phase, seq, runs)
 				return nil
 			},
 		}
@@ -1008,18 +1028,25 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		err = errors.Join(err, waitErr, phaseBack())
 	}
 	if err == nil && out.Triage != nil {
-		// A pass on the re-run counts as passed; it was never recorded for reuse.
+		// A pass on the re-run was never recorded for reuse.
+		if tr := out.Triage; tr.Gate.Passed && len(tr.Flaky) > 0 && phase != PhaseRebase {
+			if ctx.Err() != nil {
+				return gate.Result{}, fmt.Errorf("gate re-run interrupted: %w", ctx.Err())
+			}
+			return gate.Result{}, &FlakyGateError{TaskID: t.ID, Phase: phase, Head: br.HeadSHA, Commands: tr.Flaky,
+				Tests: tr.FlakyTests, Goals: fixGoals, Reason: flakyfix.BlockReason(tr.FlakyRuns, fixGoals)}
+		}
 		return out.Triage.Gate, nil
 	}
 	return out.Result, err
 }
 
 // proposeFix proposes a draft goal that fixes the flaky tests of runs, recorded in the
-// gate-flaky event seq, and prints the goal when it is new. An interrupted gate proposes
-// nothing. An error is printed and changes nothing else: the gate's result stands.
-func proposeFix(ctx context.Context, o Options, t store.Task, phase string, seq int64, runs []gate.FlakyRun) {
+// gate-flaky event seq, and prints the goal when it is new. It returns the goals that fix
+// them. An interrupted gate proposes nothing. An error is printed and no goal is returned.
+func proposeFix(ctx context.Context, o Options, t store.Task, phase string, seq int64, runs []gate.FlakyRun) []string {
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 	p, err := flakyfix.Propose(context.WithoutCancel(ctx), o.Store, o.Cfg, flakyfix.Seen{
 		TaskID: t.ID, Where: "the " + phase + " gate", EventSeq: seq, Runs: runs,
@@ -1030,11 +1057,12 @@ func proposeFix(ctx context.Context, o Options, t store.Task, phase string, seq 
 			w = os.Stderr
 		}
 		fmt.Fprintf(w, "%s %s gate: no goal was created to fix the flaky test: %v; plan the fix by hand with `mill plan`\n", t.ID, phase, err)
-		return
+		return nil
 	}
 	if p.New != "" && o.Out != nil {
 		fmt.Fprintf(o.Out, "%s %s gate: created goal %s (draft): %s; approve it with `mill plan approve %s`\n", t.ID, phase, p.New, p.Title, p.New)
 	}
+	return p.Goals
 }
 
 // FailedCommands lists the failing commands of a gate result, one per line.

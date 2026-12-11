@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,12 +76,16 @@ func flakyArgv(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 }
 
-func TestGateAtHeadFlakyTestPassingOnRerunDoesNotBlock(t *testing.T) {
+func TestGateAtHeadFlakyGateIsNeitherPassNorFailure(t *testing.T) {
 	t.Parallel()
 	o, tk, br, argv := flakyFixture(t, "exit 0")
 	g, err := GateAtHead(context.Background(), o, tk, br, "sync")
-	if err != nil || !g.Passed {
-		t.Fatalf("gate = %+v, %v; want a pass on the rerun", g, err)
+	var fe *FlakyGateError
+	if !errors.As(err, &fe) || g.Passed {
+		t.Fatalf("gate = %+v, %v; want a flaky gate", g, err)
+	}
+	if fe.Phase != "sync" || fe.Head != br.HeadSHA || len(fe.Goals) != 1 || !strings.HasSuffix(fe.Reason, "merge it, then retry this task") {
+		t.Errorf("flaky gate = %+v", fe)
 	}
 	if got := flakyArgv(t, argv); len(got) != 1 || got[0] != "test -run ^(TestA)$ example.com/a" {
 		t.Errorf("rerun ran with %q, want only TestA of example.com/a", got)
@@ -108,8 +113,8 @@ func TestGateAtHeadFlakyTestPassingOnRerunDoesNotBlock(t *testing.T) {
 		t.Errorf("log = %q, want the flaky line", out)
 	}
 	// Not recorded as a reusable pass: a second gate runs again.
-	if _, err := GateAtHead(context.Background(), o, tk, br, "sync"); err != nil {
-		t.Fatal(err)
+	if _, err := GateAtHead(context.Background(), o, tk, br, "sync"); !errors.As(err, &fe) {
+		t.Fatalf("second gate: %v, want a flaky gate", err)
 	}
 	if got := flakyArgv(t, argv); len(got) != 2 {
 		t.Errorf("rerun count after a second gate = %d, want 2 (the flaky pass is not reused)", len(got))

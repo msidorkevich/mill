@@ -3,6 +3,9 @@ package publish
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,8 +47,14 @@ func TestGateAtHeadFlakyTestGetsOneDraftFixGoal(t *testing.T) {
 			o, _, br, _ := flakyFixture(t, "exit 0")
 			before := flakyGoalApproved(t, o)
 			for range 2 { // the second flake finds the goal of the first
-				if g, err := GateAtHead(ctx, o, before, br, phase); err != nil || !g.Passed {
-					t.Fatalf("gate = %+v, %v; want a pass", g, err)
+				g, err := GateAtHead(ctx, o, before, br, phase)
+				var fe *FlakyGateError
+				if phase == PhaseRebase {
+					if err != nil || !g.Passed {
+						t.Fatalf("gate = %+v, %v; want a pass", g, err)
+					}
+				} else if !errors.As(err, &fe) || len(fe.Goals) != 1 || fe.Goals[0] != "g1" {
+					t.Fatalf("gate = %+v, %v; want it flaky, to be fixed by g1", g, err)
 				}
 			}
 			after, err := o.Store.GetTask(ctx, "t1")
@@ -79,28 +88,88 @@ func TestGateAtHeadFlakyTestGetsOneDraftFixGoal(t *testing.T) {
 	}
 }
 
-func TestPublishWithAFlakyGatePublishesAndCreatesAFixGoal(t *testing.T) {
+func TestPublishFlakyGateHoldsTheTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	o, _, br, _ := flakyFixture(t, "exit 0")
-	flakyGoalApproved(t, o)
-	br.GateSHA = ""
-	if err := o.Store.SetBranchGate(ctx, "t1", ""); err != nil {
-		t.Fatal(err)
-	}
-	res, err := Publish(ctx, o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.SHA == "" || res.GateRerun == nil || !res.GateRerun.Passed {
-		t.Errorf("result = %+v, want it published on a passed gate", res)
-	}
-	if goals := flakyGoalGoals(t, o); len(goals) != 1 {
-		t.Errorf("goals = %+v, want one", goals)
+	for _, status := range []string{store.TaskVerified, store.TaskPublished} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			o, bare, br, _ := flakyHoldFixture(t)
+			flakyGoalApproved(t, o)
+			if status == store.TaskPublished {
+				if _, err := Publish(ctx, o); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(br.Worktree, "more.txt"), []byte("more\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				git(t, br.Worktree, "add", "more.txt")
+				git(t, br.Worktree, "commit", "-q", "-m", "more")
+				br.HeadSHA = git(t, br.Worktree, "rev-parse", "HEAD")
+				if err := o.Store.SetBranchHead(ctx, br); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := o.Store.SetBranchGate(ctx, "t1", ""); err != nil {
+				t.Fatal(err)
+			}
+			refs, before := git(t, bare, "for-each-ref"), flakyHoldBranch(t, o)
+			r := Republish(ctx, o, nil)
+			if reason, ok := FlakyHeld(r.Err); !ok || r.Outcome != Failed || !strings.Contains(reason, "flaky test TestA: its fix is proposed as g1") {
+				t.Fatalf("result = %+v, want a flaky refusal", r)
+			}
+			tk, err := o.Store.GetTask(ctx, "t1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != status || !tk.Approved {
+				t.Errorf("task = %s from %q approved=%v, want it held from %s and approved", tk.Status, tk.RestackBlockedFrom, tk.Approved, status)
+			}
+			after := flakyHoldBranch(t, o)
+			if !after.FlakyAtHead() || after.GateSHA == after.HeadSHA || after.PublishedSHA != before.PublishedSHA {
+				t.Errorf("branch = %+v, want its head flaky and not gated, published as before (%s)", after, before.PublishedSHA)
+			}
+			if got := git(t, bare, "for-each-ref"); got != refs {
+				t.Errorf("remote refs changed:\n%s\nwere\n%s", got, refs)
+			}
+			if goals := flakyGoalGoals(t, o); len(goals) != 1 {
+				t.Errorf("goals = %+v, want one", goals)
+			}
+			evs, err := o.Store.TaskEvents(ctx, "t1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var d store.GateFlakyBlockedData
+			for _, e := range evs {
+				if e.Kind == "gate-flaky-blocked" {
+					if err := json.Unmarshal(e.Data, &d); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if d.Phase != "publish" || d.Head != after.HeadSHA || len(d.Goals) != 1 {
+				t.Errorf("gate-flaky-blocked = %+v", d)
+			}
+		})
 	}
 }
 
-func TestGateAtHeadFlakyGatePassesWhenTheFixGoalCannotBeCreated(t *testing.T) {
+// flakyHoldFixture is flakyFixture with a passing re-run, returning the bare remote.
+func flakyHoldFixture(t *testing.T) (Options, string, store.Branch, string) {
+	t.Helper()
+	o, _, br, argv := flakyFixture(t, "exit 0")
+	return o, git(t, o.Paths.Root, "remote", "get-url", "origin"), br, argv
+}
+
+func flakyHoldBranch(t *testing.T, o Options) store.Branch {
+	t.Helper()
+	br, err := o.Store.GetBranch(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return br
+}
+
+func TestGateAtHeadFlakyGateWhenTheFixGoalCannotBeCreated(t *testing.T) {
 	t.Parallel()
 	o, _, br, _ := flakyFixture(t, "exit 0")
 	tk := flakyGoalApproved(t, o)
@@ -108,8 +177,9 @@ func TestGateAtHeadFlakyGatePassesWhenTheFixGoalCannotBeCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	g, err := GateAtHead(context.Background(), o, tk, br, "sync")
-	if err != nil || !g.Passed {
-		t.Fatalf("gate = %+v, %v; want a pass", g, err)
+	var fe *FlakyGateError
+	if !errors.As(err, &fe) || len(fe.Goals) != 0 || !strings.Contains(fe.Reason, "could not propose its fix") {
+		t.Fatalf("gate = %+v, %v; want it flaky without a goal", g, err)
 	}
 	if goals := flakyGoalGoals(t, o); len(goals) != 0 {
 		t.Errorf("goals = %+v, want none", goals)
@@ -144,8 +214,11 @@ func TestGateAtHeadFlakyGateInterruptedProposesNothing(t *testing.T) {
 	defer cancel()
 	out := &flakyGoalCancelOut{cancel: cancel}
 	o.Out = out
-	// Interrupted after the re-run: the outcome is the gate's own business.
-	_, _ = GateAtHead(ctx, o, tk, br, "sync")
+	// Interrupted after the re-run: it failed, but is no flaky gate to hold the task for.
+	var fe *FlakyGateError
+	if _, err := GateAtHead(ctx, o, tk, br, "sync"); err == nil || errors.As(err, &fe) {
+		t.Errorf("err = %v, want an interrupted gate", err)
+	}
 	if evs := flakyEvents(t, o.Store); len(evs) != 1 {
 		t.Fatalf("gate-flaky events = %d, want 1:\n%s", len(evs), out.String())
 	}

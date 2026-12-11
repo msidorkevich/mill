@@ -50,9 +50,9 @@ type Target struct {
 type Result struct {
 	Old, New store.Branch
 	OldStart string
-	Agent    bool // the resolver agent resolved the stop
-	Rerere   int  // stops rerere resolved
-	Blocked  bool
+	Agent    bool   // the resolver agent resolved the stop
+	Rerere   int    // stops rerere resolved
+	Blocked  bool   // also when the gate of a resolution was flaky: New is then the moved branch
 	Reason   string // why the task was blocked
 	UpToDate bool   // the branch already contained the onto commit; nothing changed
 }
@@ -70,7 +70,8 @@ type failure struct {
 
 // Move moves branch br of task t onto tg. A conflict is resolved at most once by the resolver
 // agent; any failure restores the branch to its old head and blocks the task
-// (claimwork.BlockRestack). A returned error means mill itself failed.
+// (claimwork.BlockRestack). A resolution whose gate was flaky and that the verifier passed
+// stays, and the task is held (claimwork.Hold). A returned error means mill itself failed.
 func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target) (Result, error) {
 	res := Result{Old: br, New: br}
 	if br.HeadSHA != "" && tg.OntoSHA != "" {
@@ -158,7 +159,8 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		return res, nil
 	}
 	// The agent changed code: the gate and the verifier check it, without the move's lock.
-	if f, err := check(ctx, o, t, br); err != nil || f != nil {
+	f, flaky, err := check(ctx, o, t, br)
+	if err != nil || f != nil {
 		if err != nil {
 			return res, err
 		}
@@ -167,6 +169,14 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		}
 		res.New = old
 		return block(ctx, o, t, tg, *f, res)
+	}
+	if flaky != nil {
+		// The resolution stands; only its flaky gate holds the task.
+		if err := o.Claims.Hold(ctx, t, flaky); err != nil {
+			return res, err
+		}
+		res.Blocked, res.Reason = true, flaky.Reason
+		return res, nil
 	}
 	br.GateSHA = br.HeadSHA
 	if err := o.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
@@ -254,32 +264,33 @@ func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target,
 	return nil, nil
 }
 
-// check runs the caller's gate at br's head, then the verifier.
-func check(ctx context.Context, o Options, t store.Task, br store.Branch) (*failure, error) {
+// check runs the caller's gate at br's head, then the verifier. flaky is set when
+// the gate was flaky and nothing failed.
+func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *failure, flaky *publish.FlakyGateError, err error) {
 	if err := o.Claims.Activity(ctx, t.ID, "waiting for gate"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	g, err := o.Gate(ctx, t, br)
-	if err != nil {
-		return &failure{step: "the gate", detail: err.Error()}, nil
+	if err != nil && !errors.As(err, &flaky) {
+		return &failure{step: "the gate", detail: err.Error()}, nil, nil
 	}
-	if !g.Passed {
-		return &failure{step: "the gate", detail: "it failed after the resolution:\n" + publish.FailedCommands(g)}, nil
+	if flaky == nil && !g.Passed {
+		return &failure{step: "the gate", detail: "it failed after the resolution:\n" + publish.FailedCommands(g)}, nil, nil
 	}
 	if err := o.Claims.Activity(ctx, t.ID, "verify"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	v, stop, err := o.Pipeline.Verify(pipeline.WithAttemptOrigin(ctx, o.Origin), t.ID)
 	if err != nil {
-		return &failure{step: "the verifier", detail: err.Error()}, nil
+		return &failure{step: "the verifier", detail: err.Error()}, nil, nil
 	}
 	if stop != "" {
-		return &failure{step: "the verifier", detail: "it stopped: " + stop}, nil
+		return &failure{step: "the verifier", detail: "it stopped: " + stop}, nil, nil
 	}
 	if v.Verdict != "pass" {
-		return &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, oneLine(v.Summary))}, nil
+		return &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, oneLine(v.Summary))}, nil, nil
 	}
-	return nil, nil
+	return nil, flaky, nil
 }
 
 // block blocks t as a restack block because step f of the move onto tg failed.
