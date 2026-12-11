@@ -372,6 +372,8 @@ type TaskApprovalKeptData struct {
 type TaskApprovalWaitingData struct {
 	Attempt int    `json:"attempt"`
 	Reason  string `json:"reason"`
+	// WaitsFor lists the tasks the reason names; older events lack it.
+	WaitsFor []string `json:"waits_for,omitempty"`
 }
 
 type TaskApprovedData struct {

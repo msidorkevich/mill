@@ -220,7 +220,7 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		d.logf("%s: approved, %s", t.ID, reason)
 		// approveLatest above renewed a stale approval to the latest attempt.
 		attempt := max(t.ApprovedAttempt, n)
-		if _, err := d.Store.RecordApprovalWaiting(ctx, t.ID, attempt, reason); err != nil {
+		if _, err := d.Store.RecordApprovalWaiting(ctx, t.ID, attempt, reason, WaitsFor(err)...); err != nil {
 			return fmt.Errorf("record why %s waits: %w", t.ID, err)
 		}
 		return nil
@@ -308,6 +308,25 @@ func WaitingReason(err error) string {
 		return fmt.Sprintf("publishes when %s lands; run `mill sync` after merging it", re.Parent)
 	}
 	return fmt.Sprintf("publishes when %s is published or lands", re.Parent)
+}
+
+// WaitsFor lists the tasks WaitingReason(err) names, whose publish or landing ends that reason;
+// nil when it names none.
+func WaitsFor(err error) []string {
+	var re *publish.RefusedError
+	if !errors.As(err, &re) {
+		return nil
+	}
+	if re.Parent == "" {
+		if strings.Contains(re.Msg, "every other dependency must have landed") {
+			return notLandedDeps(re.Msg)
+		}
+		return nil
+	}
+	if !strings.Contains(WaitingReason(err), re.Parent) {
+		return nil
+	}
+	return []string{re.Parent}
 }
 
 // notLandedDeps reads the dependencies a fan-in refusal lists as not landed ("..., but g/b is
