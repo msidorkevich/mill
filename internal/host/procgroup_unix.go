@@ -3,6 +3,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -83,18 +84,27 @@ type GroupWatch struct {
 
 // StartGroupWatch samples DescendantGroups(rootPID) once immediately and then every
 // interval (GroupSampleInterval when 0) until Stop. onGroup is called once for each group
-// not seen before; onErr is called only for the first failed sample, and sampling goes on.
+// not seen before; onErr is called only for the first failure to read rootPID's start time
+// or to take a sample, and sampling goes on.
 func StartGroupWatch(rootPID int, interval time.Duration, onGroup func(pgid int, since time.Time), onErr func(error)) *GroupWatch {
-	return startGroupWatch(func() ([]int, error) { return DescendantGroups(rootPID) }, interval, onGroup, onErr)
+	// The watch counts from the start of rootPID, not from now: the caller gets here some time
+	// after it started the process, and a child the process started meanwhile would look older
+	// than the watch and never be reaped once a second had begun in between.
+	since, err := watchSince(rootPID)
+	if err != nil {
+		onErr(err)
+		onErr = func(error) {}
+	}
+	return startGroupWatch(since, func() ([]int, error) { return DescendantGroups(rootPID) }, interval, onGroup, onErr)
 }
 
-// startGroupWatch is StartGroupWatch with the sample source injected.
-func startGroupWatch(sample func() ([]int, error), interval time.Duration, onGroup func(pgid int, since time.Time), onErr func(error)) *GroupWatch {
+// startGroupWatch is StartGroupWatch with the start time and the sample source injected.
+func startGroupWatch(since time.Time, sample func() ([]int, error), interval time.Duration, onGroup func(pgid int, since time.Time), onErr func(error)) *GroupWatch {
 	if interval <= 0 {
 		interval = GroupSampleInterval
 	}
 	w := &GroupWatch{
-		since: time.Now().Truncate(time.Second),
+		since: since.Truncate(time.Second),
 		stop:  make(chan struct{}),
 		done:  make(chan struct{}),
 	}
@@ -137,8 +147,31 @@ func startGroupWatch(sample func() ([]int, error), interval time.Duration, onGro
 	return w
 }
 
-// Since returns the time the watch started, truncated to the second: processes in the
-// watched groups that started at or after it belong to the watched process.
+// watchSince returns the time process pid started. When the process is gone, so that it has
+// no descendants to watch, or when its start time cannot be read, it is the current time.
+func watchSince(pid int) (time.Time, error) {
+	now := time.Now()
+	pgid, err := syscall.Getpgid(pid)
+	if errors.Is(err, syscall.ESRCH) {
+		return now, nil
+	}
+	if err != nil {
+		return now, fmt.Errorf("read the start time of process %d: %w", pid, err)
+	}
+	procs, err := ListGroupProcesses([]int{pgid})
+	if err != nil {
+		return now, fmt.Errorf("read the start time of process %d: %w", pid, err)
+	}
+	for _, p := range procs {
+		if p.PID == pid {
+			return p.Start, nil
+		}
+	}
+	return now, nil
+}
+
+// Since returns the time the watched process started, truncated to the second: processes in
+// the watched groups that started at or after it belong to the watched process.
 func (w *GroupWatch) Since() time.Time { return w.since }
 
 // Stop ends the sampling, waits for a sample in progress and returns the sorted groups

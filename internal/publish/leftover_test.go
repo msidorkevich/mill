@@ -22,7 +22,7 @@ import (
 
 // pglSleepEnv turns the test binary into `sleep 300`. macOS hides the environment of Apple
 // platform binaries such as /bin/sleep from ps, so the test runs a copy of the test binary
-// named sleep instead. Once running it creates the file named in pglReadyEnv.
+// named sleep instead. Once running it writes a line to the named pipe in pglReadyEnv.
 const (
 	pglSleepEnv = "MILL_TEST_PGL_SLEEP"
 	pglReadyEnv = "MILL_TEST_PGL_READY"
@@ -32,7 +32,7 @@ func init() {
 	if os.Getenv(pglSleepEnv) != "1" {
 		return
 	}
-	if err := os.WriteFile(os.Getenv(pglReadyEnv), nil, 0o644); err != nil {
+	if err := os.WriteFile(os.Getenv(pglReadyEnv), []byte("\n"), 0o644); err != nil {
 		os.Stderr.WriteString("pgl sleep helper: " + err.Error() + "\n")
 		os.Exit(127)
 	}
@@ -42,6 +42,12 @@ func init() {
 
 // pglLeave returns a command that leaves `sleep 300` running in its own process group and
 // waits until it runs. Its pid is written to <dir>/pid (see pglAssertGone).
+//
+// Once the sleeper is started the command forks nothing more. It used to wait in a loop that
+// forked date and sleep; under load a fork failed, so the command failed with its sleeper
+// running, and the gate's re-run left a second one. The wait is now a read of a named pipe,
+// with shell builtins only. The sleeper holds the pipe open as fd 9 from its first fork, so
+// a sleeper that dies before it is ready ends the read and fails the command.
 func pglLeave(t *testing.T, dir string) string {
 	t.Helper()
 	exe, err := os.Executable()
@@ -59,9 +65,13 @@ func pglLeave(t *testing.T, dir string) string {
 	}
 	bin := filepath.Join(t.TempDir(), "sleep")
 	testenv.WriteExecutable(t, bin, b)
-	return pglSleepEnv + "=1 " + pglReadyEnv + "=" + testenv.Quote(filepath.Join(dir, "ready")) + " " +
-		testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 >/dev/null 2>&1 & echo $! > " +
-		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileScript(dir, "ready")
+	ready := filepath.Join(dir, "ready")
+	if err := syscall.Mkfifo(ready, 0o600); err != nil {
+		t.Fatalf("mkfifo %s: %v", ready, err)
+	}
+	return pglSleepEnv + "=1 " + pglReadyEnv + "=" + testenv.Quote(ready) + " " +
+		testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 >/dev/null 2>&1 9>" + testenv.Quote(ready) +
+		" & echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "; read -r _ < " + testenv.Quote(ready)
 }
 
 // pglAssertGone polls until the process pglLeave started no longer exists; a killed orphan
