@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
@@ -58,7 +59,7 @@ type Document struct {
 	MergeFirst  []MergeFirst `json:"merge_first"`
 	TaskID      string       `json:"task_id"`
 	Title       string       `json:"title"`
-	Description string       `json:"description"` // the published commit message body
+	Description string       `json:"description"` // the rendered pr_description, without Mill-* trailers
 	// ReviewBranch is the branch the task is published to; BaseBranch is the branch its PR
 	// targets: the parent's review branch for a stacked task, otherwise the base branch.
 	ReviewBranch string `json:"review_branch"`
@@ -154,10 +155,28 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 		SkippedTests: []skiptest.Skip{}, MergeFirst: []MergeFirst{},
 	}
 
-	d.Description, err = gitx.Run(ctx, root, "log", "-1", "--format=%b", br.PublishedSHA)
+	parents, err := gitx.Run(ctx, root, "log", "-1", "--format=%P", br.PublishedSHA)
 	if err != nil {
 		return Document{}, fmt.Errorf("read the published commit %s of %s; fetch %s and try again: %w", br.PublishedSHA, taskID, cfg.Remote, err)
 	}
+	parentSHA, _, _ := strings.Cut(parents, " ")
+	onto := br.PublishedOnto
+	if onto == "" {
+		onto = cfg.BaseBranch
+	}
+	stacked := "on " + onto
+	if !strings.HasPrefix(onto, gitx.ReviewPrefix) {
+		stacked = fmt.Sprintf("on %s @%s", onto, short(parentSHA))
+	}
+	md, err := MessageData(ctx, s, cfg, t, br, stacked)
+	if err != nil {
+		return Document{}, fmt.Errorf("build the description of %s: %w", taskID, err)
+	}
+	desc, err := config.RenderPRDescription(cfg, md)
+	if err != nil {
+		return Document{}, fmt.Errorf("build the description of %s: %w; fix it in .mill/config.toml", taskID, err)
+	}
+	d.Description = strings.TrimRightFunc(desc, unicode.IsSpace)
 	d.RemoteURL, err = gitx.RemoteURL(ctx, root, cfg.Remote)
 	if err != nil {
 		return Document{}, fmt.Errorf("remote %q is not configured in git; add it with `git remote add %s <url>` or set `remote` in the config: %w",
@@ -225,6 +244,105 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 	}
 	d.CostUSD = usage.CostUSD
 	return d, nil
+}
+
+// MessageData is what the commit_message and pr_description templates of task t are rendered
+// on. br is its branch: the gate passed when br.GateSHA is br.HeadSHA, otherwise it was
+// deferred to CI. stacked says what the published commit goes on ("on review/<parent>" or
+// "on <base> @<short sha>").
+func MessageData(ctx context.Context, s *store.Store, cfg config.Config, t store.Task, br store.Branch, stacked string) (config.MessageData, error) {
+	d := config.MessageData{
+		Title: oneLine(t.Title), TaskID: t.ID, GoalID: t.GoalID, Stacked: stacked,
+		GatePassed: br.GateSHA == br.HeadSHA, GateSHA: short(br.HeadSHA),
+	}
+	if t.GoalID != "" {
+		g, err := s.GetGoal(ctx, t.GoalID)
+		if err != nil {
+			return config.MessageData{}, err
+		}
+		d.GoalTitle = oneLine(g.Title)
+	}
+	for _, a := range t.Acceptance {
+		d.Acceptance = append(d.Acceptance, oneLine(a))
+	}
+	for _, c := range append([]string{cfg.CheckCmd}, t.Checks...) {
+		if strings.TrimSpace(c) != "" {
+			d.GateCommands = append(d.GateCommands, oneLine(c))
+		}
+	}
+	verdict, summary, err := verifierSummary(ctx, s, t.ID)
+	if err != nil {
+		return config.MessageData{}, err
+	}
+	d.Verdict = verdict
+	d.Summary, d.SummaryCut = trimSummary(summary)
+	usage, err := s.TaskUsage(ctx, t.ID)
+	if err != nil {
+		return config.MessageData{}, err
+	}
+	d.CostUSD = usage.CostUSD
+	if d.Attempts, err = s.MaxAttemptN(ctx, t.ID); err != nil {
+		return config.MessageData{}, err
+	}
+	return d, nil
+}
+
+// verifierSummary is the verdict and summary of the task's last verdict.
+func verifierSummary(ctx context.Context, s *store.Store, id string) (string, string, error) {
+	evs, err := s.TaskEvents(ctx, id)
+	if err != nil {
+		return "", "", err
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != "task-verdict" {
+			continue
+		}
+		var d struct {
+			Verdict prompt.VerifierOutput `json:"verdict"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return "", "", fmt.Errorf("corrupt task-verdict event %d: %w", evs[i].Seq, err)
+		}
+		return string(d.Verdict.Verdict), oneLine(d.Verdict.Summary), nil
+	}
+	return "", "", errors.New("task " + id + " has no recorded verdict")
+}
+
+// summaryLimit is how many characters of the verifier summary the description keeps.
+const summaryLimit = 600
+
+// trimSummary keeps the first summaryLimit characters of s, cut at a word
+// boundary and ended with "…"; cut reports whether anything was dropped.
+func trimSummary(s string) (string, bool) {
+	r := []rune(s)
+	if len(r) <= summaryLimit {
+		return s, false
+	}
+	head := r[:summaryLimit]
+	if !unicode.IsSpace(r[summaryLimit]) {
+		if i := lastSpace(head); i > 0 {
+			head = head[:i]
+		}
+	}
+	return strings.TrimRightFunc(string(head), unicode.IsSpace) + "…", true
+}
+
+func lastSpace(r []rune) int {
+	for i := len(r) - 1; i >= 0; i-- {
+		if unicode.IsSpace(r[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func short(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
 }
 
 // EventDocument assembles the on_event document. For a task (taskID set) it works in any

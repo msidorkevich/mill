@@ -32,7 +32,7 @@ func keepGoingCommit(t *testing.T, o Options) (sha, msg string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg, err = message(ctx, o.Store, o.Cfg, root, tk, br, st, nil); err != nil {
+	if msg, err = message(ctx, o.Store, o.Cfg, root, tk, br, st); err != nil {
 		t.Fatal(err)
 	}
 	msg = strings.Replace(msg, "Cost: $", "Cost: $1", 1)
