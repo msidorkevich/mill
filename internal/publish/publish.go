@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/flakyfix"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
@@ -940,12 +941,14 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 				if len(flakyTests) > 0 {
 					data["tests"] = flakyTests
 				}
-				if _, err := o.Store.AppendEvent(context.WithoutCancel(ctx), "gate-flaky", "", t.ID, data); err != nil {
+				seq, err := o.Store.AppendEvent(context.WithoutCancel(ctx), "gate-flaky", "", t.ID, data)
+				if err != nil {
 					return err
 				}
 				if o.Out != nil {
 					fmt.Fprintf(o.Out, "%s %s gate flaky (passed on a re-run): %s\n", t.ID, phase, strings.Join(flaky, "; "))
 				}
+				proposeFix(ctx, o, t, phase, seq, runs)
 				return nil
 			},
 		}
@@ -1009,6 +1012,29 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		return out.Triage.Gate, nil
 	}
 	return out.Result, err
+}
+
+// proposeFix proposes a draft goal that fixes the flaky tests of runs, recorded in the
+// gate-flaky event seq, and prints the goal when it is new. An interrupted gate proposes
+// nothing. An error is printed and changes nothing else: the gate's result stands.
+func proposeFix(ctx context.Context, o Options, t store.Task, phase string, seq int64, runs []gate.FlakyRun) {
+	if ctx.Err() != nil {
+		return
+	}
+	p, err := flakyfix.Propose(context.WithoutCancel(ctx), o.Store, o.Cfg, flakyfix.Seen{
+		TaskID: t.ID, Where: "the " + phase + " gate", EventSeq: seq, Runs: runs,
+	})
+	if err != nil {
+		w := o.Out
+		if w == nil {
+			w = os.Stderr
+		}
+		fmt.Fprintf(w, "%s %s gate: no goal was created to fix the flaky test: %v; plan the fix by hand with `mill plan`\n", t.ID, phase, err)
+		return
+	}
+	if p.New != "" && o.Out != nil {
+		fmt.Fprintf(o.Out, "%s %s gate: created goal %s (draft): %s; approve it with `mill plan approve %s`\n", t.ID, phase, p.New, p.Title, p.New)
+	}
 }
 
 // FailedCommands lists the failing commands of a gate result, one per line.

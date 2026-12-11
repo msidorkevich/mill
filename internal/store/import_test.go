@@ -273,3 +273,28 @@ func TestImportLegacyRefusesEmptyRepository(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestImportLegacyCopiesFlakyFixesWithTheirRenumberedGoal(t *testing.T) {
+	ctx := context.Background()
+	s, path := importLegacyShared(t)
+	legacy := importLegacyWithGoals(t)
+	l := importLegacyOpen(t, legacy, Options{})
+	importLegacyExec(t, l, `INSERT INTO flaky_fixes (repo_root, name, kind, goal_id, first_task, created_at)
+		VALUES ('', 'TestA', 'test', 'g1', 'g1/a', 'x'), ('', 'TestB', 'test', 'g3', 'g1/a', 'x'), ('', 'TestC', 'test', 'g9', 'g1/a', 'x')`)
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ImportLegacy(ctx, legacy, importLegacyRepo); err != nil {
+		t.Fatal(err)
+	}
+	got := importLegacyStrings(t, s, `SELECT name || ' ' || goal_id || ' ' || first_task || ' ' || repo_root FROM flaky_fixes ORDER BY name`)
+	want := []string{"TestA g4 g4/a /work/legacy", "TestB g3 g4/a /work/legacy"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("flaky_fixes = %q, want %q", got, want)
+	}
+	// The imported draft goal still covers its test.
+	b := flakyGoalTest("TestB")
+	if goals, _ := flakyGoalPropose(t, repoColOpen(t, path, importLegacyRepo), nil, b); goals[b] != "g3" {
+		t.Errorf("goals = %v, want TestB in g3", goals)
+	}
+}

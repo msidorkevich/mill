@@ -409,6 +409,21 @@ UPDATE branches SET published_onto = COALESCE((
 	FROM events e WHERE e.task_id = branches.task_id AND e.kind = 'task-published'
 	ORDER BY e.seq DESC LIMIT 1), '');
 `, Backfill: backfillPRURL},
+	// 33: the goals proposed to fix flaky tests (see ProposeFlakyFix). name is a test name
+	// without its subtest part (kind 'test') or a gate command (kind 'command'); a name may
+	// have several rows over time. goal_id is no foreign key: a draft goal that is deleted
+	// keeps its rows, which then no longer count as open.
+	{Additive: true, SQL: `
+CREATE TABLE IF NOT EXISTS flaky_fixes (
+	repo_root  TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	kind       TEXT NOT NULL,
+	goal_id    TEXT NOT NULL,
+	first_task TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS flaky_fixes_name ON flaky_fixes (repo_root, kind, name);
+`},
 }
 
 // backfillPRURL sets branches.pr_url from the hook-run events (migration 32): per task, the

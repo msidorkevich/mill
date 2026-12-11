@@ -43,7 +43,7 @@ func importFinishedGoal(status string) bool {
 
 // ImportLegacy copies the per-repository store at legacyPath into this store in one
 // transaction: goals, tasks, deps, attempts and their process groups, branches, passed gate
-// results and events, recording repo on every goal and task. Task claims and gate slots belong
+// results, flaky test fixes and events, recording repo on every goal and task. Task claims and gate slots belong
 // to running processes and are not copied.
 //
 // A legacy goal whose ID is free keeps it; one whose ID is taken gets the next global goal
@@ -397,6 +397,9 @@ func (s *Store) importLegacyAttached(ctx context.Context, conn *sql.Conn, repo R
 			map[string]string{"task_id": fmt.Sprintf(taskExpr, "task_id")}},
 		{"gate_results", "INSERT OR IGNORE", "1",
 			map[string]string{"task_id": fmt.Sprintf(taskExpr, "task_id")}},
+		// A row whose goal was deleted is not open and never will be: it is left out.
+		{"flaky_fixes", "INSERT", "goal_id IN (SELECT id FROM legacy.goals WHERE id NOT IN (SELECT id FROM temp.import_skip_goal))",
+			map[string]string{"goal_id": fmt.Sprintf(goalExpr, "goal_id"), "first_task": fmt.Sprintf(taskExpr, "first_task")}},
 	}
 	for _, c := range copies {
 		if err := importCopyTable(ctx, tx, c.table, c.verb, c.where, c.set); err != nil {
@@ -417,6 +420,12 @@ func (s *Store) importLegacyAttached(ctx context.Context, conn *sql.Conn, repo R
 			WHERE repo_root = '' AND id IN (SELECT id FROM `+u.skip+`)`, repo.Root, repo.Remote); err != nil {
 			return ImportResult{}, fmt.Errorf("record repository %s on the %s already in the shared store: %w", repo, u.table, err)
 		}
+	}
+
+	// The fixes of flaky tests belong to the repository of their goals.
+	if _, err := tx.ExecContext(ctx, `UPDATE main.flaky_fixes SET repo_root = ?
+		WHERE goal_id IN (SELECT `+fmt.Sprintf(goalExpr, "l.id")+` FROM legacy.goals l)`, repo.Root); err != nil {
+		return ImportResult{}, fmt.Errorf("record repository %s on the imported flaky_fixes: %w", repo, err)
 	}
 
 	n, err := importEvents(ctx, tx, goalMap, taskMap)
