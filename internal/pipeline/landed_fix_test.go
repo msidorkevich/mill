@@ -50,7 +50,7 @@ func landedFixTask(t *testing.T) *env {
 	flakyBlockBase(t, e, "TestX")
 	e.task(t, "one")
 	// A commit on no branch: the base is behind the fix.
-	sha, err := gitx.Run(context.Background(), e.root, "commit-tree", "-p", "HEAD", "-m", "fix", "HEAD^{tree}")
+	sha, err := gitx.Run(context.Background(), e.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-p", "HEAD", "-m", "fix", "HEAD^{tree}")
 	if err != nil {
 		t.Fatal(err)
 	}
