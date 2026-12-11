@@ -41,6 +41,11 @@ check test flaky: export GIT_CONFIG_VALUE_0 = false
 check test flaky: export GIT_CONFIG_KEY_1 = gc.auto
 check test flaky: export GIT_CONFIG_VALUE_1 = 0
 
+# The tests see no git identity of the machine, like CI: a test that commits without setting a
+# name and an email fails here too.
+check test flaky: export GIT_CONFIG_NOSYSTEM = 1
+check test flaky: export GIT_CONFIG_GLOBAL = $(CURDIR)/internal/testenv/gitconfig
+
 fmt:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 

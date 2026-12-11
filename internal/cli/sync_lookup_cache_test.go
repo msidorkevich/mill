@@ -36,6 +36,8 @@ func traceGit(t *testing.T) string {
 	}
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	// make check sets GIT_CONFIG_GLOBAL, which git reads instead of the one in HOME.
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
 	return events
 }
 

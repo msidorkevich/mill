@@ -1,0 +1,4 @@
+# The global git config of `make check`, `make test` and `make flaky` (see the Makefile).
+# useConfigOnly keeps git from guessing an identity from the user and host names.
+[user]
+	useConfigOnly = true
