@@ -192,6 +192,19 @@ func (s *Store) HoldFlaky(ctx context.Context, id, from, reason string, d GateFl
 	})
 }
 
+// HoldAgain blocks a task whose hold for a flaky gate was being retried as HoldFlaky blocked it,
+// at the head its branch has now: no gate passed there, and none ran to its end, so no
+// gate-flaky-blocked event is recorded.
+func (s *Store) HoldAgain(ctx context.Context, id, from, reason string) error {
+	return s.blockRestack(ctx, id, from, reason, func(tx *sql.Tx, _ string) error {
+		res, err := tx.ExecContext(ctx, `UPDATE branches SET flaky_sha = head_sha, updated_at = ? WHERE task_id = ?`, s.ts(), id)
+		if err != nil {
+			return fmt.Errorf("hold %s again at its head: %w", id, err)
+		}
+		return branchUpdated(res, id, "record the held head")
+	})
+}
+
 // blockRestack is BlockRestack; more, when set, runs in its transaction.
 func (s *Store) blockRestack(ctx context.Context, id, from, reason string, more func(tx *sql.Tx, goalID string) error) error {
 	if from != TaskVerified && from != TaskPublished {
@@ -904,8 +917,9 @@ type Branch struct {
 	// Only RecordTaskPublished and RecordHookRun write them; SaveBranch keeps them.
 	PublishedOnto string `json:"-"`
 	PRURL         string `json:"-"`
-	// FlakySHA is the head whose publish, sync or keep gate was flaky, '' when none was or
-	// the gate passed outright since. Only HoldFlaky sets it and SetBranchGate clears it;
+	// FlakySHA is the head whose publish, sync or keep gate was flaky, or the one a held task
+	// was moved to before its gate ran again; '' when there is none or the gate passed
+	// outright since. Only HoldFlaky and HoldAgain set it and SetBranchGate clears it;
 	// SaveBranch keeps it.
 	FlakySHA  string    `json:"-"`
 	UpdatedAt time.Time `json:"updated_at"`

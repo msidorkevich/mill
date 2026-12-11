@@ -905,20 +905,31 @@ func publishedOrQueued(ctx context.Context, s *store.Store, goal string) (bool, 
 	return some, nil
 }
 
-// reprepareTask moves task t, put back to pending by --retry-blocked, onto its current base
-// with the resolver (moveTaskOntoBase). A task a restack blocked (t.RestackBlockedFrom) gets
-// the status it had back, a published one re-published (as `mill task rebase` does), instead
-// of staying pending; when that fails it stays a restack block, so a later keep or retry tries
-// again. The caller holds the task's claim.
+// reprepareTask moves task t, put back to pending by --retry-blocked or held for a flaky gate
+// (claimwork.FlakyHeld) and retried, onto its current base with the resolver
+// (moveTaskOntoBase). A task a restack blocked (t.RestackBlockedFrom) gets the status it had
+// back, a published one re-published (as `mill task rebase` does), instead of staying pending;
+// when that fails it stays a restack block (a held task stays held, at the head it was moved
+// to), so a later keep or retry tries again. The caller holds the task's claim.
 func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, rv *moveResolver, t store.Task) error {
 	from := t.RestackBlockedFrom
 	if from == "" {
 		_, err := moveTaskOntoBase(ctx, s, cfg, paths, t, rv)
 		return err
 	}
+	block := s.BlockRestack
+	if claimwork.RestackBlocked(t) {
+		br, err := s.GetBranch(ctx, t.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if claimwork.FlakyHeld(t, br) {
+			block = s.HoldAgain
+		}
+	}
 	// Block it as a restack block again: a failed move then keeps it one, and the restore
 	// finds it.
-	if err := s.BlockRestack(ctx, t.ID, from, "run: restacking onto its current base (--retry-blocked)"); err != nil {
+	if err := s.BlockRestack(ctx, t.ID, from, rv.Who+": restacking onto its current base"); err != nil {
 		return err
 	}
 	t, err := s.GetTask(ctx, t.ID)
@@ -943,8 +954,8 @@ func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Conf
 			return err // the restore blocked it with its own reason, or it is no longer blocked
 		}
 	}
-	reason := fmt.Sprintf("run: rebasing onto its current base failed: %v; run `mill run --retry-blocked` to try again", err)
-	if berr := s.BlockRestack(ctx, t.ID, from, reason); berr != nil {
+	reason := fmt.Sprintf("%s: rebasing onto its current base failed: %v; run `mill run --retry-blocked` to try again", rv.Who, err)
+	if berr := block(ctx, t.ID, from, reason); berr != nil {
 		return errors.Join(err, berr)
 	}
 	return err

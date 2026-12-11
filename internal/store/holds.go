@@ -167,7 +167,46 @@ func (s *Store) RetryTask(ctx context.Context, id string) error {
 	case status != TaskBlocked && status != TaskFailed:
 		return fmt.Errorf("retry %s: the task is %s: only a blocked or failed task is retried; nothing was changed", id, status)
 	}
-	reason := "retried"
+	if err := s.retryTaskTx(ctx, tx, goalID, id, "retried"); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("retry %s: %w", id, err)
+	}
+	return nil
+}
+
+// RetryTasks puts those of the tasks ids that are blocked or failed, and neither rejected nor
+// held by a rejected dependency, back to pending with reason, in one transaction, as RetryTask
+// does. It returns them.
+func (s *Store) RetryTasks(ctx context.Context, ids []string, reason string) ([]string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("retry tasks: %w", err)
+	}
+	defer tx.Rollback()
+	var retried []string
+	for _, id := range ids {
+		status, heldBy, goalID, err := s.heldTaskTx(ctx, tx, id)
+		if err != nil {
+			return nil, fmt.Errorf("retry %s: %w", id, err)
+		}
+		if heldBy != "" || (status != TaskBlocked && status != TaskFailed) {
+			continue
+		}
+		if err := s.retryTaskTx(ctx, tx, goalID, id, reason); err != nil {
+			return nil, err
+		}
+		retried = append(retried, id)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("retry tasks: %w", err)
+	}
+	return retried, nil
+}
+
+// retryTaskTx puts task id of goal goalID back to pending and clears its approval.
+func (s *Store) retryTaskTx(ctx context.Context, tx *sql.Tx, goalID, id, reason string) error {
 	if _, _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
 		return fmt.Errorf("retry %s: %w", id, err)
 	}
@@ -175,11 +214,5 @@ func (s *Store) RetryTask(ctx context.Context, id string) error {
 		map[string]string{"status": TaskPending, "phase": "", "reason": reason}); err != nil {
 		return err
 	}
-	if err := s.clearApprovalTx(ctx, tx, goalID, id, reason); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("retry %s: %w", id, err)
-	}
-	return nil
+	return s.clearApprovalTx(ctx, tx, goalID, id, reason)
 }

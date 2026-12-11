@@ -2,8 +2,12 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/msidorkevich/mill/internal/claimwork"
+	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -11,7 +15,8 @@ const taskRetryUsage = "mill task retry <id>"
 
 // runTaskRetry puts one blocked or failed task back to pending, leaving every other task of
 // its goal as it is. A rejected task, or one held by a rejected dependency, is refused with
-// the `mill review reopen` that releases it.
+// the `mill review reopen` that releases it. A task held for a flaky gate never becomes pending:
+// it is checked again at once (retryHeld).
 func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "task retry")
 	id, code, ok := goalArg(env, "task retry", taskRetryUsage, fs, args)
@@ -22,7 +27,7 @@ func runTaskRetry(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill task retry: %v\n", err)
 		return ExitError
 	}
-	_, _, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -44,7 +49,19 @@ func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	case t.Status != store.TaskBlocked && t.Status != store.TaskFailed:
 		return fail(fmt.Errorf("task %s is %s: only a blocked or failed task is retried; nothing was changed", id, t.Status))
 	}
+	br, err := s.GetBranch(ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return fail(err)
+	}
 	recordTaskOps(ctx, env, s, "task retry", store.OpRetry, id, "")
+	if claimwork.FlakyHeld(t, br) {
+		status, err := retryHeld(ctx, env, s, cfg, paths, t)
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(env.Stdout, "%s is %s again: its gate passed.\n", id, status)
+		return ExitOK
+	}
 	if err := s.RetryTask(ctx, id); err != nil {
 		return fail(err)
 	}
@@ -54,4 +71,47 @@ func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	}
 	fmt.Fprintf(env.Stdout, "Retrying %s: back to pending. Next: %s\n", id, next)
 	return ExitOK
+}
+
+// retryHeld retries task t, held for a flaky gate, as `mill run --retry-blocked` does
+// (reprepareTask), and returns the status it got back. An error says why it did not get it
+// back. The caller holds the task's claim.
+func retryHeld(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, t store.Task) (string, error) {
+	rv, err := newMoveResolver(env, "task retry", paths, cfg, s, env.Stdout)
+	if err != nil {
+		return "", err
+	}
+	if err := reprepareTask(ctx, env, s, cfg, paths, rv, t); err != nil {
+		if ctx.Err() != nil {
+			return "", errors.Join(err, holdInterrupted(context.WithoutCancel(ctx), s, t))
+		}
+		return "", err
+	}
+	now, err := s.GetTask(ctx, t.ID)
+	if err != nil {
+		return "", err
+	}
+	if now.Status != t.RestackBlockedFrom {
+		return "", fmt.Errorf("task %s is %s, not %s as before its gate was flaky; run `mill task show %s`", t.ID, now.Status, t.RestackBlockedFrom, t.ID)
+	}
+	return now.Status, nil
+}
+
+// holdInterrupted holds task t, whose retry was interrupted before its gate passed, as it was
+// held before, at the head the retry moved its branch to: the retry gives a task its status back
+// before the gate runs.
+func holdInterrupted(ctx context.Context, s *store.Store, t store.Task) error {
+	now, err := s.GetTask(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	br, err := s.GetBranch(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	restored := now.Status == t.RestackBlockedFrom && br.FlakySHA != "" // a gate that passes clears FlakySHA
+	if !restored && !claimwork.RestackBlocked(now) {
+		return nil // its gate passed, or it was blocked with its own reason
+	}
+	return s.HoldAgain(ctx, t.ID, t.RestackBlockedFrom, t.Reason)
 }
