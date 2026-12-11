@@ -109,3 +109,10 @@ func Covers(limit Limits, spent Usage, need Limits, c Count) bool {
 	}
 	return true
 }
+
+// Committed returns what a running agent that has used u may use in the end under limits l:
+// per unit the larger of the two, so a unit without a limit stays at its usage. The tokens,
+// counted under c, are returned as input tokens.
+func Committed(l Limits, u Usage, c Count) Usage {
+	return Usage{InputTokens: max(u.Tokens(c), l.Tokens), CostUSD: max(u.CostUSD, l.USD)}
+}

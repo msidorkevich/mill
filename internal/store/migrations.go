@@ -429,6 +429,30 @@ CREATE INDEX IF NOT EXISTS flaky_fixes_name ON flaky_fixes (repo_root, kind, nam
 	{Additive: true, SQL: `
 ALTER TABLE branches ADD COLUMN flaky_sha TEXT NOT NULL DEFAULT '';
 `},
+	// 35: the limits a running attempt reserves in the budget check, 0 for none (see
+	// StartAttemptInBudget). An older mill ignores them and reserves nothing.
+	{Additive: true, Backfill: addReserveColumns},
+}
+
+// addReserveColumns adds the reserve columns of attempts (migration 35) that are missing: a
+// database set back to an earlier version may still have them.
+func addReserveColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, c := range []struct{ name, def string }{
+		{"reserve_usd", "REAL NOT NULL DEFAULT 0"},
+		{"reserve_tokens", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('attempts') WHERE name = ?`, c.name).Scan(&n); err != nil {
+			return fmt.Errorf("read the columns of attempts: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE attempts ADD COLUMN `+c.name+` `+c.def); err != nil {
+			return fmt.Errorf("add column %s to attempts: %w", c.name, err)
+		}
+	}
+	return nil
 }
 
 // backfillPRURL sets branches.pr_url from the hook-run events (migration 32): per task, the

@@ -48,6 +48,7 @@ const (
 	PhaseImplement  = "implement"
 	PhaseGate       = "gate"
 	PhaseGateWait   = "waiting for gate"
+	PhaseBudgetWait = "budget-wait"
 	PhaseLoadWait   = "waiting for load"
 	PhaseVerify     = "verify"
 	PhaseMergeCheck = "merge-check"
@@ -520,22 +521,34 @@ func (s *Store) StartAttempt(ctx context.Context, taskID string, n int, role str
 // The origin is stored on a new row and replaces the origin of a reused one; an empty or
 // unknown origin is refused.
 func (s *Store) StartAttemptOrigin(ctx context.Context, taskID string, n int, role, origin string) (int64, error) {
-	if !slices.Contains(attemptOrigins, origin) {
-		return 0, fmt.Errorf("start attempt %s #%d %s: unknown origin %q; use one of %s",
-			taskID, n, role, origin, strings.Join(attemptOrigins, ", "))
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
 	}
 	defer tx.Rollback()
+	id, err := s.startAttemptTx(ctx, tx, taskID, n, role, origin)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
+	}
+	return id, nil
+}
+
+// startAttemptTx is StartAttemptOrigin inside tx.
+func (s *Store) startAttemptTx(ctx context.Context, tx *sql.Tx, taskID string, n int, role, origin string) (int64, error) {
+	if !slices.Contains(attemptOrigins, origin) {
+		return 0, fmt.Errorf("start attempt %s #%d %s: unknown origin %q; use one of %s",
+			taskID, n, role, origin, strings.Join(attemptOrigins, ", "))
+	}
 	var (
 		id           int64
 		status       string
 		cur, prior   budget.Usage
 		curEstimated bool
 	)
-	err = tx.QueryRowContext(ctx, `SELECT id, status FROM attempts WHERE task_id = ? AND n = ? AND role = ?`,
+	err := tx.QueryRowContext(ctx, `SELECT id, status FROM attempts WHERE task_id = ? AND n = ? AND role = ?`,
 		taskID, n, role).Scan(&id, &status)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -585,7 +598,8 @@ func (s *Store) StartAttemptOrigin(ctx context.Context, taskID string, n int, ro
 			agent_ms = NULL, pid = 0, command = '', marker = '', output_path = '', log_path = '',
 			prior_input_tokens = input_tokens, prior_output_tokens = output_tokens,
 			prior_cache_write_tokens = cache_write_tokens, prior_cache_read_tokens = cache_read_tokens,
-			prior_cost_usd = cost_usd, prior_cost_estimated = cost_estimated, origin = ? WHERE id = ?`,
+			prior_cost_usd = cost_usd, prior_cost_estimated = cost_estimated, origin = ?,
+			reserve_usd = 0, reserve_tokens = 0 WHERE id = ?`,
 			AttemptRunning, s.ts(), origin, id); err != nil {
 			return 0, fmt.Errorf("start attempt %s #%d %s: reset row %d: %w", taskID, n, role, id, err)
 		}
@@ -607,9 +621,6 @@ func (s *Store) StartAttemptOrigin(ctx context.Context, taskID string, n int, ro
 				return 0, err
 			}
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
 	}
 	return id, nil
 }

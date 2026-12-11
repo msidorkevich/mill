@@ -106,3 +106,22 @@ func TestUsageAdd(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
+
+func TestCommitted(t *testing.T) {
+	t.Parallel()
+	u := Usage{InputTokens: 100, CacheReadTokens: 400, CostUSD: 2}
+	for _, tt := range []struct {
+		name string
+		l    Limits
+		c    Count
+		want Usage
+	}{
+		{"no limits", Limits{}, CountBillable, Usage{InputTokens: 100, CostUSD: 2}},
+		{"below the limits", Limits{USD: 3, Tokens: 300}, CountBillable, Usage{InputTokens: 300, CostUSD: 3}},
+		{"past the token limit when all count", Limits{USD: 3, Tokens: 300}, CountAll, Usage{InputTokens: 500, CostUSD: 3}},
+	} {
+		if got := Committed(tt.l, u, tt.c); got != tt.want {
+			t.Errorf("%s: Committed = %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+}

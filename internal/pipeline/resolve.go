@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -47,9 +48,6 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 		return AgentOutcome{}, err
 	}
 	limits := p.Cfg.AttemptBudget(t.Size)
-	if blocked, reason, err := p.checkBudgets(ctx, t, stepImplement); err != nil || blocked {
-		return AgentOutcome{Stop: reason}, err
-	}
 	prev, err := p.Store.MaxAttemptN(ctx, t.ID)
 	if err != nil {
 		return AgentOutcome{}, err
@@ -62,9 +60,13 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 	if model == "" {
 		return AgentOutcome{Attempt: n, Stop: why}, nil
 	}
+	st, err := p.startAttempt(ctx, t, n, runner.RoleResolver, limits, true)
+	if err != nil || st.id == 0 {
+		return AgentOutcome{Stop: st.stop}, err
+	}
 	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
 	in.CheckCmd, in.RunsCheck = p.Cfg.CheckCmd, p.Cfg.ImplementerRunsCheck
-	ar, err := p.agent(ctx, t, n, runner.RoleResolver, model, why, prompt.Resolver(in), prompt.ResolverSchema, ImplementerTools, limits, dir, logDir)
+	ar, err := p.agent(ctx, t, st.id, n, runner.RoleResolver, model, why, prompt.Resolver(in), prompt.ResolverSchema, ImplementerTools, limits, dir, logDir)
 	out := AgentOutcome{Attempt: n, Status: string(ar.res.Status), Usage: ar.res.Usage,
 		Stop: ar.stop, RateLimited: ar.rateLimited, ResetsAt: ar.res.ResetsAt}
 	if ar.rateLimited {
@@ -90,7 +92,7 @@ func (p *Pipeline) Resolve(ctx context.Context, taskID string, in prompt.Resolve
 // as the task's next attempt. It records a task-verdict event and leaves the task status
 // alone. A non-empty stop means the run had to stop (budget, rate limit, interruption,
 // timeout) and verdict is empty.
-func (p *Pipeline) Verify(ctx context.Context, taskID string) (prompt.VerifierOutput, string, error) {
+func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.VerifierOutput, stop string, err error) {
 	t, err := p.Store.GetTask(ctx, taskID)
 	if err != nil {
 		return prompt.VerifierOutput{}, "", err
@@ -104,9 +106,6 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (prompt.VerifierOu
 		startSHA = br.BaseSHA
 	}
 	limits := p.Cfg.AttemptBudget(t.Size)
-	if blocked, reason, err := p.checkBudgets(ctx, t, stepVerify); err != nil || blocked {
-		return prompt.VerifierOutput{}, reason, err
-	}
 	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
 	if err != nil {
 		return prompt.VerifierOutput{}, "", fmt.Errorf("read the head of %s in %s: %w", br.Name, br.Worktree, err)
@@ -131,6 +130,16 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (prompt.VerifierOu
 		}
 	}
 	verModel, verWhy := p.verifierModel(impl)
+	st, err := p.startAttempt(ctx, t, n, runner.RoleVerifier, limits, true)
+	if err != nil || st.id == 0 {
+		return prompt.VerifierOutput{}, st.stop, err
+	}
+	ran := false
+	defer func() {
+		if !ran {
+			err = errors.Join(err, p.cancelStart(ctx, st.id))
+		}
+	}()
 	logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
 
 	diff, err := gitx.Diff(ctx, br.Worktree, startSHA)
@@ -168,7 +177,8 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (prompt.VerifierOu
 		return prompt.VerifierOutput{}, "", err
 	}
 	verPrompt := prompt.Verifier(prompt.VerifierInput{Task: t.Spec, BaseSHA: startSHA, Diff: diff, DiffStat: stat, Gate: g, OutsideOwns: outside, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
-	vr, err := p.agent(ctx, t, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, limits, br.Worktree, logDir)
+	ran = true
+	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, limits, br.Worktree, logDir)
 	if err != nil {
 		return prompt.VerifierOutput{}, "", err
 	}

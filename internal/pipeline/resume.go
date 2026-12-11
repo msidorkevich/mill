@@ -225,7 +225,8 @@ func (p *Pipeline) previousNotes(ctx context.Context, taskID string) (string, er
 	}
 	for i := len(attempts) - 1; i >= 0; i-- {
 		a := attempts[i]
-		if a.Role != store.RoleImplementer {
+		// The running one is the attempt the notes are for.
+		if a.Role != store.RoleImplementer || a.Status == store.AttemptRunning {
 			continue
 		}
 		switch a.Status {

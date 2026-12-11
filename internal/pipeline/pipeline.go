@@ -63,6 +63,9 @@ type Pipeline struct {
 	// GateSlotPoll is how often a gate waiting for a slot checks again; zero means
 	// DefaultGateSlotPoll.
 	GateSlotPoll time.Duration
+	// BudgetPoll is how often a task waiting for budget that running attempts reserve checks
+	// again; zero means DefaultBudgetPoll.
+	BudgetPoll time.Duration
 	// LoadProbe reads the machine's load for the gate load wait (gate_max_load) and the
 	// load line of gate logs; nil means sysload.System().
 	LoadProbe sysload.Probe
@@ -389,9 +392,6 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			}
 		} else {
 			// implement
-			if blocked, reason, err := p.checkBudgets(ctx, t, stepImplement); err != nil || blocked {
-				return p.block(ctx, t.ID, store.PhaseImplement, reason, out, err)
-			}
 			var implWhy string
 			implModel, implWhy, err = p.implementerModel(ctx, t, n)
 			if err != nil {
@@ -400,23 +400,34 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if implModel == "" {
 				return p.block(ctx, t.ID, store.PhaseImplement, implWhy, out, nil)
 			}
-			if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseImplement, ""); err != nil {
-				return out, err
-			}
-			notes, err := p.previousNotes(ctx, t.ID)
+			st, err := p.startAttempt(ctx, t, n, runner.RoleImplementer, limits, false)
 			if err != nil {
 				return out, err
 			}
-			siblingFiles, err := p.siblingFiles(ctx, t)
-			if err != nil {
-				return out, err
+			if st.id == 0 {
+				if st.waited {
+					// The wait for budget is no attempt.
+					out.Attempts--
+				}
+				if st.paused {
+					return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, false, out)
+				}
+				return p.block(ctx, t.ID, store.PhaseImplement, st.stop, out, nil)
 			}
-			implPrompt := prompt.Implementer(prompt.ImplementerInput{
+			if st.waited {
+				// A request recorded during the wait joins this attempt.
+				if requests, err = ScopeRequests(ctx, p.Store, t.ID); err != nil {
+					return out, errors.Join(err, p.cancelStart(ctx, st.id))
+				}
+			}
+			implPrompt, err := p.implementerPrompt(ctx, t, prompt.ImplementerInput{
 				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
-				PreviousNotes: notes, NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
-				SiblingFiles: siblingFiles,
+				NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
 			})
-			ar, err := p.agent(ctx, t, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
+			if err != nil {
+				return out, errors.Join(err, p.cancelStart(ctx, st.id))
+			}
+			ar, err := p.agent(ctx, t, st.id, n, runner.RoleImplementer, implModel, implWhy, implPrompt, prompt.ImplementerSchema, ImplementerTools, limits, br.Worktree, logDir)
 			if err != nil {
 				return out, err
 			}
@@ -551,9 +562,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 								ownerIDs = append(ownerIDs, id)
 							}
 						}
-						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf("changed a file owned by task %s; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", strings.Join(ids, ", "), short(startSHA), f)})
+						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf(ownsTaskIssue+"%s; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", strings.Join(ids, ", "), short(startSHA), f)})
 					} else if p.Cfg.OwnsPolicy == "enforce" {
-						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf("changed outside the task's owns; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", short(startSHA), f)})
+						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf(ownsOutsideIssue+"; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", short(startSHA), f)})
 					}
 				}
 				if len(owners) > 0 {
@@ -744,6 +755,22 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	return p.block(ctx, t.ID, "", fmt.Sprintf("not verified after %d attempt(s); see `mill task show %s` for the last findings", p.Cfg.MaxAttempts, t.ID), out, nil)
 }
 
+// implementerPrompt sets the task running in implement and builds the prompt of its next
+// implementer from in, adding the notes of the previous attempt and the siblings' files.
+func (p *Pipeline) implementerPrompt(ctx context.Context, t store.Task, in prompt.ImplementerInput) (string, error) {
+	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseImplement, ""); err != nil {
+		return "", err
+	}
+	var err error
+	if in.PreviousNotes, err = p.previousNotes(ctx, t.ID); err != nil {
+		return "", err
+	}
+	if in.SiblingFiles, err = p.siblingFiles(ctx, t); err != nil {
+		return "", err
+	}
+	return prompt.Implementer(in), nil
+}
+
 // envBlockPending reports whether the latest attempt event of the task is
 // EventGateEnvMissing: its gate could not run a command and nothing ran since, so its run
 // starts by re-running the gate at its head.
@@ -835,10 +862,25 @@ func (p *Pipeline) verify(ctx context.Context, t store.Task, v *verifyStep, out 
 // verify): it says what went wrong.
 func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, out Outcome) (_ Outcome, findings []prompt.Finding, done bool, noVerdict string, err error) {
 	n := v.n
-	if blocked, reason, err := p.checkBudgets(ctx, t, stepVerify); err != nil || blocked {
-		out, err = p.block(ctx, t.ID, store.PhaseVerify, reason, out, err)
+	st, err := p.startAttempt(ctx, t, n, runner.RoleVerifier, v.limits, false)
+	if err != nil {
 		return out, nil, true, "", err
 	}
+	if st.id == 0 {
+		if st.paused {
+			br := v.br
+			out, err = p.pauseAuth(ctx, t, &br, n, runner.RoleVerifier, false, out)
+		} else {
+			out, err = p.block(ctx, t.ID, store.PhaseVerify, st.stop, out, nil)
+		}
+		return out, nil, true, "", err
+	}
+	ran := false
+	defer func() {
+		if !ran {
+			err = errors.Join(err, p.cancelStart(ctx, st.id))
+		}
+	}()
 	if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseVerify, ""); err != nil {
 		return out, nil, true, "", err
 	}
@@ -871,7 +913,8 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	if err != nil {
 		return out, nil, true, "", fmt.Errorf("read HEAD of worktree %s before the verifier of attempt %d: %w; check that it is a git worktree", v.br.Worktree, n, err)
 	}
-	vr, err := p.agent(ctx, t, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, v.br.Worktree, v.logDir)
+	ran = true
+	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, v.limits, v.br.Worktree, v.logDir)
 	if err != nil {
 		return out, nil, true, "", err
 	}
@@ -1401,31 +1444,21 @@ type agentRun struct {
 	authExpired bool
 }
 
-// agent runs one agent with budget enforcement (BG1) and records the attempt.
+// agent runs one agent as attempt row id, which startAttempt inserted, with budget
+// enforcement (BG1) and records how the attempt ended.
 // model is the model the agent runs on and modelWhy why it was chosen; both are recorded on
 // the attempt.
-func (p *Pipeline) agent(ctx context.Context, t store.Task, n int, role runner.Role, model, modelWhy, promptText string,
+func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, role runner.Role, model, modelWhy, promptText string,
 	schema json.RawMessage, tools []string, limits budget.Limits, dir, logDir string) (agentRun, error) {
-	origin, _ := attemptOrigin(ctx)
-	id, err := p.Store.StartAttemptOrigin(ctx, t.ID, n, string(role), origin)
-	if err != nil {
-		return agentRun{}, err
-	}
 	if err := p.Store.SetAttemptRunner(ctx, id, p.runnerName(role)); err != nil {
-		// The attempt never ran: close it so it does not stay running.
-		ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, "error", budget.Usage{}, false, "", "")
-		return agentRun{}, errors.Join(err, ferr)
+		return agentRun{}, errors.Join(err, p.cancelStart(ctx, id))
 	}
 	if err := p.Store.SetAttemptModel(ctx, id, model, modelWhy); err != nil {
-		// The attempt never ran: close it so it does not stay running.
-		ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, "error", budget.Usage{}, false, "", "")
-		return agentRun{}, errors.Join(err, ferr)
+		return agentRun{}, errors.Join(err, p.cancelStart(ctx, id))
 	}
 	marker := host.NewMarker(t.ID, fmt.Sprintf("a%d", n), string(role))
 	if err := p.Store.SetAttemptMarker(ctx, id, marker); err != nil {
-		// The attempt never ran: close it so it does not stay running.
-		ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, "error", budget.Usage{}, false, "", "")
-		return agentRun{}, errors.Join(err, ferr)
+		return agentRun{}, errors.Join(err, p.cancelStart(ctx, id))
 	}
 	rctx, cancel := context.WithTimeout(ctx, p.Cfg.Runner.AttemptTimeout.Duration)
 	defer cancel()
@@ -1707,58 +1740,6 @@ func (l *liveUsage) offer(u budget.Usage) {
 func (l *liveUsage) stop() {
 	l.once.Do(func() { close(l.quit) })
 	<-l.done
-}
-
-// budgetStep is the step a budget check reserves for.
-type budgetStep int
-
-const (
-	stepImplement budgetStep = iota // an agent that may use a whole attempt
-	stepVerify                      // the verifier alone, which may use its share of an attempt
-)
-
-// reserve returns what the budgets must still cover before step runs for a task of the given
-// size, and how a block reason says that they cannot.
-func (p *Pipeline) reserve(step budgetStep, size string) (need budget.Limits, what, user string) {
-	if step == stepVerify {
-		return p.Cfg.VerifierBudget(size), "the verifier", "the verifier"
-	}
-	return p.Cfg.AttemptBudget(size), "another attempt", "an attempt"
-}
-
-// checkBudgets blocks when the task budget, or for a goal task the goal budget, cannot cover
-// step (BG2).
-func (p *Pipeline) checkBudgets(ctx context.Context, t store.Task, step budgetStep) (bool, string, error) {
-	if blocked, reason, err := p.checkTaskBudget(ctx, t, step); err != nil || blocked {
-		return blocked, reason, err
-	}
-	goal, _ := store.SplitTaskID(t.ID)
-	if goal == "" {
-		return false, "", nil
-	}
-	spent, err := p.Store.GoalUsage(ctx, goal)
-	if err != nil {
-		return false, "", err
-	}
-	need, _, user := p.reserve(step, t.Size)
-	if !budget.Covers(p.Cfg.Budget.Goal, spent, need, p.Cfg.Budget.Count) {
-		return true, fmt.Sprintf("goal budget exhausted for %s: spent %s of %s, %s may use %s",
-			goal, fmtUsage(spent), fmtLimits(p.Cfg.Budget.Goal), user, fmtLimits(need)), nil
-	}
-	return false, "", nil
-}
-
-func (p *Pipeline) checkTaskBudget(ctx context.Context, t store.Task, step budgetStep) (bool, string, error) {
-	spent, err := p.Store.TaskUsage(ctx, t.ID)
-	if err != nil {
-		return false, "", err
-	}
-	need, what, user := p.reserve(step, t.Size)
-	if !budget.Covers(p.Cfg.Budget.Task, spent, need, p.Cfg.Budget.Count) {
-		return true, fmt.Sprintf("task budget cannot cover %s: spent %s of %s, %s may use %s",
-			what, fmtUsage(spent), fmtLimits(p.Cfg.Budget.Task), user, fmtLimits(need)), nil
-	}
-	return false, "", nil
 }
 
 // pauseAuth ends the run of t after the login of role's runner expired in attempt n (own) or
