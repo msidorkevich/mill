@@ -170,6 +170,30 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 // and the status it had (from) in restack_from, so that a later successful restack can restore
 // it. The task's approval is kept.
 func (s *Store) BlockRestack(ctx context.Context, id, from, reason string) error {
+	return s.blockRestack(ctx, id, from, reason, nil)
+}
+
+// HoldFlaky blocks a verified or published task as BlockRestack does, because the gate
+// d.Phase at its branch head d.Head was flaky. It marks that head as flaky
+// (Branch.FlakySHA) and records a gate-flaky-blocked event with d.
+func (s *Store) HoldFlaky(ctx context.Context, id, from, reason string, d GateFlakyBlockedData) error {
+	if d.Phase == "" || d.Head == "" {
+		return fmt.Errorf("hold %s for a flaky gate: the phase (%q) and head (%q) of the gate must both be set", id, d.Phase, d.Head)
+	}
+	return s.blockRestack(ctx, id, from, reason, func(tx *sql.Tx, goalID string) error {
+		res, err := tx.ExecContext(ctx, `UPDATE branches SET flaky_sha = ?, updated_at = ? WHERE task_id = ?`, d.Head, s.ts(), id)
+		if err != nil {
+			return fmt.Errorf("record the flaky head of %s: %w", id, err)
+		}
+		if err := branchUpdated(res, id, "record the flaky head"); err != nil {
+			return err
+		}
+		return s.appendEventTx(ctx, tx, "gate-flaky-blocked", goalID, id, d)
+	})
+}
+
+// blockRestack is BlockRestack; more, when set, runs in its transaction.
+func (s *Store) blockRestack(ctx context.Context, id, from, reason string, more func(tx *sql.Tx, goalID string) error) error {
 	if from != TaskVerified && from != TaskPublished {
 		return fmt.Errorf("block %s after a restack: it was %s, but only a verified or published task is restacked", id, from)
 	}
@@ -185,6 +209,11 @@ func (s *Store) BlockRestack(ctx context.Context, id, from, reason string) error
 	if err := s.appendEventTx(ctx, tx, "task-status", g, id,
 		map[string]string{"status": TaskBlocked, "phase": "", "reason": reason, "restack_from": from}); err != nil {
 		return err
+	}
+	if more != nil {
+		if err := more(tx, g); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("block task %s: %w", id, err)
@@ -873,10 +902,18 @@ type Branch struct {
 	// PublishedOnto is the branch the review branch was last published onto ('' before onto
 	// was recorded); PRURL the task's PR URL ('' when no publish or update hook printed one).
 	// Only RecordTaskPublished and RecordHookRun write them; SaveBranch keeps them.
-	PublishedOnto string    `json:"-"`
-	PRURL         string    `json:"-"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	PublishedOnto string `json:"-"`
+	PRURL         string `json:"-"`
+	// FlakySHA is the head whose publish, sync or keep gate was flaky, '' when none was or
+	// the gate passed outright since. Only HoldFlaky sets it and SetBranchGate clears it;
+	// SaveBranch keeps it.
+	FlakySHA  string    `json:"-"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
+
+// FlakyAtHead reports whether a publish, sync or keep gate was flaky at the branch's head. A
+// task blocked by a restack is held while this is so.
+func (b Branch) FlakyAtHead() bool { return b.FlakySHA != "" && b.FlakySHA == b.HeadSHA }
 
 // SaveBranch inserts or updates a task's branch row. It never erases a published commit: an
 // empty PublishedRef or PublishedSHA keeps the one stored, which another process may have
@@ -901,9 +938,9 @@ func (s *Store) GetBranch(ctx context.Context, taskID string) (Branch, error) {
 	var b Branch
 	var updated string
 	err := s.db.QueryRowContext(ctx, `SELECT task_id, name, base, base_sha, start_sha, head_sha, worktree,
-		published_ref, published_sha, gate_sha, published_onto, pr_url, updated_at FROM branches WHERE task_id = ?`, taskID).
+		published_ref, published_sha, gate_sha, published_onto, pr_url, flaky_sha, updated_at FROM branches WHERE task_id = ?`, taskID).
 		Scan(&b.TaskID, &b.Name, &b.Base, &b.BaseSHA, &b.StartSHA, &b.HeadSHA, &b.Worktree, &b.PublishedRef,
-			&b.PublishedSHA, &b.GateSHA, &b.PublishedOnto, &b.PRURL, &updated)
+			&b.PublishedSHA, &b.GateSHA, &b.PublishedOnto, &b.PRURL, &b.FlakySHA, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Branch{}, fmt.Errorf("branch for %s: %w", taskID, ErrNotFound)
 	}

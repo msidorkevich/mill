@@ -60,6 +60,13 @@ type Branch struct {
 	GateSHA      string
 	PublishedRef string
 	PublishedSHA string
+	FlakySHA     string // the head whose gate was flaky, "" when none was
+}
+
+// heldFlaky reports whether t, blocked as a restack is, is held at a head whose gate was flaky.
+func heldFlaky(t Task) bool {
+	return t.Status == store.TaskBlocked && t.RestackBlockedFrom != "" &&
+		t.Branch.FlakySHA != "" && t.Branch.FlakySHA == t.Branch.HeadSHA
 }
 
 // Merge is how a task reached the base branch: Method is "" when it has not.
@@ -278,6 +285,9 @@ func (d *decider) task(t Task) (Action, bool) {
 		a.Onto, a.OntoSHA = pt.Branch.Name, pt.Branch.HeadSHA
 		return a, true
 	}
+	if blocked && heldFlaky(t) {
+		return d.action(t, Skip, skipHeld), true
+	}
 	if blocked {
 		a := d.action(t, Gate, fmt.Sprintf("blocked by a restack, but already holds the head of its parent %s", p))
 		a.Onto = pt.Branch.Name
@@ -286,12 +296,17 @@ func (d *decider) task(t Task) (Action, bool) {
 	return d.republish(t, p)
 }
 
+// skipHeld is why a held task that holds its target is skipped.
+const skipHeld = "its gate was flaky at this head"
+
 // ontoBase decides a task whose target is the base branch: a restack-blocked task is restacked
-// again (or only re-gated when it already holds the base tip), a conflicting one is restacked,
-// and a branch that merges cleanly is left alone.
+// again (when it already holds the base tip it is only re-gated, or skipped when it is held), a
+// conflicting one is restacked, and a branch that merges cleanly is left alone.
 func (d *decider) ontoBase(t Task, blocked bool) (Action, bool) {
 	var a Action
 	switch {
+	case t.BaseInHead && heldFlaky(t):
+		return d.action(t, Skip, skipHeld), true
 	case t.BaseInHead && blocked:
 		a = d.action(t, Gate, fmt.Sprintf("blocked by a restack, but already holds %s", d.s.Base))
 	case t.BaseInHead:

@@ -218,6 +218,35 @@ func (w *Worker) BlockRestack(ctx context.Context, t store.Task, reason string) 
 	return nil
 }
 
+// Hold blocks t as a restack block because its gate was flaky (fe) at its head: it keeps its
+// approval and published commit, and no pass gates that head again. A task that landed or was
+// dropped meanwhile is not held: Hold returns a *GoneError.
+func (w *Worker) Hold(ctx context.Context, t store.Task, fe *publish.FlakyGateError) error {
+	from := t.Status
+	if RestackBlocked(t) {
+		from = t.RestackBlockedFrom
+	}
+	if err := w.Gone(ctx, t.ID); err != nil {
+		return err
+	}
+	if err := fe.Hold(ctx, w.Store, from); err != nil {
+		if gerr := w.Gone(ctx, t.ID); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("hold %s for its flaky gate (%s): %w", t.ID, fe.Reason, err)
+	}
+	w.blocked(t.ID, fe.Reason)
+	return nil
+}
+
+// ReportHeld reports task id, which a publish held for a flaky gate (publish.FlakyHeld), as
+// blocked with reason. It changes nothing: the publish already did.
+func (w *Worker) ReportHeld(id, reason string) { w.blocked(id, reason) }
+
+// FlakyHeld reports whether t, with branch br, is held: blocked as a restack is, at a head
+// whose gate was flaky.
+func FlakyHeld(t store.Task, br store.Branch) bool { return RestackBlocked(t) && br.FlakyAtHead() }
+
 func (w *Worker) blocked(id, reason string) {
 	if w.OnBlocked != nil {
 		w.OnBlocked(id, reason)

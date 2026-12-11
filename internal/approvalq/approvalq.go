@@ -225,6 +225,10 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		}
 		return nil
 	}
+	if reason, ok := publish.FlakyHeld(err); ok {
+		d.Worker.ReportHeld(t.ID, reason)
+		return nil
+	}
 	if r.Outcome != publish.Published {
 		return d.Worker.Block(ctx, t.ID, fmt.Sprintf("publishing the approved task failed: %v", err))
 	}

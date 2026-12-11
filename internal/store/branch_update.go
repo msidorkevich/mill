@@ -11,9 +11,10 @@ import (
 // all the published commit (published_ref, published_sha), which only an explicit
 // UnpublishBranch clears.
 
-// SetBranchGate records that the gate passed at gateSHA on task id's branch.
+// SetBranchGate records that the gate passed at gateSHA on task id's branch, which is no
+// longer flaky then.
 func (s *Store) SetBranchGate(ctx context.Context, id, gateSHA string) error {
-	return s.updateBranch(ctx, id, "record the gate result", `UPDATE branches SET gate_sha = ?, updated_at = ? WHERE task_id = ?`,
+	return s.updateBranch(ctx, id, "record the gate result", `UPDATE branches SET gate_sha = ?, flaky_sha = '', updated_at = ? WHERE task_id = ?`,
 		gateSHA, s.ts(), id)
 }
 

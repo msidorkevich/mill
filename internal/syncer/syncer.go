@@ -936,7 +936,7 @@ func (s *syncer) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		return fmt.Errorf("compare fan-in task %s with its dependencies: %w", t.ID, err)
 	}
 	if !moved {
-		if claimwork.RestackBlocked(t) {
+		if claimwork.RestackBlocked(t) && !claimwork.FlakyHeld(t, br) {
 			// The dependencies are back where the task starts: nothing to restack.
 			return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, tg.Onto) })
 		}
@@ -1064,6 +1064,9 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 		if err := s.Store.SetBranchBase(ctx, br.TaskID, br.Base, br.BaseSHA); err != nil {
 			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, claimwork.Short(ontoSHA), err)
 		}
+		if claimwork.FlakyHeld(t, br) {
+			return nil // its gate was flaky at this head: not run again
+		}
 		return s.settle(ctx, t, br, onto)
 	}
 	// The engine recorded the branch and the task-restacked event.
@@ -1174,7 +1177,8 @@ func (s *syncer) failedParent(ctx context.Context) (string, error) {
 // gateAndPublish re-runs the gate of restacked task t at br's head (with gctx, cancelled when
 // a parent's gate fails) and re-publishes a published task. ok reports whether the gate
 // passed, so that its children may be published. A task whose parent's gate failed is
-// neither gated nor published: it is blocked for later syncs to retry.
+// neither gated nor published: it is blocked for later syncs to retry. A task whose gate was
+// flaky is held.
 func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
 	newHead := br.HeadSHA
 	// Another step of the pass may have landed it since it was restacked.
@@ -1203,6 +1207,10 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 	if parent != "" {
 		return false, s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: not gated or re-published after restacking onto %s because the gate of its parent %s failed; every sync retries it once %s is green again",
 			onto, parent, parent))
+	}
+	var flaky *publish.FlakyGateError
+	if errors.As(err, &flaky) {
+		return false, s.w.Hold(ctx, t, flaky)
 	}
 	if err != nil {
 		return false, s.w.Block(ctx, t.ID, fmt.Sprintf("sync: the gate could not be re-run after the restack: %v", err))
@@ -1276,6 +1284,10 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 		// review/<task> already holds this tree on this parent, e.g. because the publish's
 		// parent check retargeted it onto the base branch before the branch was restacked.
 		s.w.Logf("%s: already published at %s; nothing to push", t.ID, claimwork.Short(sha))
+		return nil
+	}
+	if reason, ok := publish.FlakyHeld(err); ok {
+		s.w.ReportHeld(t.ID, reason)
 		return nil
 	}
 	var ce *publish.ParentCheckError

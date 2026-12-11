@@ -146,6 +146,8 @@ mill/event@1 gate-flaky-blocked .commands array
 mill/event@1 gate-flaky-blocked .commands[] string
 mill/event@1 gate-flaky-blocked .goals array
 mill/event@1 gate-flaky-blocked .goals[] string
+mill/event@1 gate-flaky-blocked .head string,omitempty
+mill/event@1 gate-flaky-blocked .phase string,omitempty
 mill/event@1 gate-flaky-blocked .tests map
 mill/event@1 gate-flaky-blocked .tests{} array
 mill/event@1 gate-flaky-blocked .tests{}[] string

@@ -424,6 +424,11 @@ CREATE TABLE IF NOT EXISTS flaky_fixes (
 );
 CREATE INDEX IF NOT EXISTS flaky_fixes_name ON flaky_fixes (repo_root, kind, name);
 `},
+	// 34: the branch head whose publish, sync or keep gate was flaky, '' when none was (see
+	// HoldFlaky). An older mill ignores it: it only gates a held task again on every pass.
+	{Additive: true, SQL: `
+ALTER TABLE branches ADD COLUMN flaky_sha TEXT NOT NULL DEFAULT '';
+`},
 }
 
 // backfillPRURL sets branches.pr_url from the hook-run events (migration 32): per task, the
