@@ -1202,7 +1202,7 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 		Options: gopts,
 		Now:     p.now,
 		Reuse: &gate.Reuse{
-			Store: p.Store, Tree: tree, Fingerprint: store.GateFingerprint(p.Cfg.CheckCmd, t.Checks),
+			Store: p.Store, Tree: tree, Fingerprint: store.GateFingerprint(p.Cfg.CheckCmd, t.Checks, p.Cfg.GateEnv, p.Cfg.TestReports),
 			OnReuse: func(ctx context.Context, g gate.Result, reusedFrom string) error {
 				if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGate, ""); err != nil {
 					return err
@@ -1269,7 +1269,7 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 	if co.Reused {
 		gr.started = p.now()
 	} else {
-		gr.pass = outrightPass(ctx, tree, store.GateFingerprint(p.Cfg.CheckCmd, t.Checks), co.Result)
+		gr.pass = outrightPass(ctx, tree, store.GateFingerprint(p.Cfg.CheckCmd, t.Checks, p.Cfg.GateEnv, p.Cfg.TestReports), co.Result)
 	}
 	if co.Triage == nil || ctx.Err() != nil {
 		return gr, nil

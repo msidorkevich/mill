@@ -187,7 +187,7 @@ func TestGateReuseFailedGateIsNotReused(t *testing.T) {
 		t.Fatalf("a failed gate was reused: %q", out)
 	}
 	tree := git(t, br.Worktree, "rev-parse", "HEAD^{tree}")
-	if _, ok, err := o.Store.PassedGate(ctx, tree, store.GateFingerprint(o.Cfg.CheckCmd, tk.Checks)); err != nil || ok {
+	if _, ok, err := o.Store.PassedGate(ctx, tree, store.GateFingerprint(o.Cfg.CheckCmd, tk.Checks, o.Cfg.GateEnv, o.Cfg.TestReports)); err != nil || ok {
 		t.Fatalf("PassedGate after a failure = %v, %v; want a miss", ok, err)
 	}
 }
