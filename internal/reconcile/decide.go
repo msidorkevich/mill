@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/store"
@@ -41,9 +43,12 @@ type Task struct {
 	// Parents holds, per published parent, what the remote or the forge says of its review
 	// branch. A published parent missing from it is ForgeUnknown.
 	Parents map[string]ParentForge
-	// ReviewMergedInto holds, per parent, the review branch (published_ref) of that parent
-	// that contains the task's published commit; parents whose review branch does not are
-	// missing.
+	// StackedOn is the published task whose review branch a published task goes on because its
+	// own parent is verified with no net change; "" for any other task.
+	StackedOn string
+	// ReviewMergedInto holds, per parent (or other task whose review branch it was published
+	// onto), the review branch (published_ref) of that parent that contains the task's
+	// published commit; parents whose review branch does not are missing.
 	ReviewMergedInto map[string]string
 	// PublishedOn is the parent commit of Branch.PublishedSHA, "" when it was never published.
 	PublishedOn string
@@ -60,7 +65,9 @@ type Branch struct {
 	GateSHA      string
 	PublishedRef string
 	PublishedSHA string
-	FlakySHA     string // the head whose gate was flaky, "" when none was
+	// PublishedOnto is the branch the review was last published onto, "" when not recorded.
+	PublishedOnto string
+	FlakySHA      string // the head whose gate was flaky, "" when none was
 }
 
 // heldFlaky reports whether t, blocked as a restack is, is held at a head whose gate was flaky.
@@ -211,9 +218,17 @@ func (d *decider) status(id string) string {
 	return d.s.Tasks[id].Status
 }
 
+// reviewDeps is t's dependencies and the task it is stacked on through an empty one.
+func (t Task) reviewDeps() []string {
+	if t.StackedOn == "" || slices.Contains(t.Deps, t.StackedOn) {
+		return t.Deps
+	}
+	return append(slices.Clip(t.Deps), t.StackedOn)
+}
+
 func (d *decider) expect(t Task) Expect {
 	e := Expect{Status: t.Status, HeadSHA: t.Branch.HeadSHA}
-	for _, p := range t.Deps {
+	for _, p := range t.reviewDeps() {
 		pt := d.s.Tasks[p]
 		e.Parents = append(e.Parents, ParentExpect{ID: p, Status: d.status(p), HeadSHA: pt.Branch.HeadSHA, Forge: t.Parents[p]})
 	}
@@ -256,14 +271,16 @@ func (d *decider) task(t Task) (Action, bool) {
 
 	p := t.Deps[0]
 	pt := d.s.Tasks[p]
-	if d.status(p) == store.TaskLanded {
-		if t.Status == store.TaskPublished || t.RestackBlockedFrom == store.TaskPublished {
-			if ref := t.ReviewMergedInto[p]; ref != "" {
+	if t.Status == store.TaskPublished || t.RestackBlockedFrom == store.TaskPublished {
+		for _, on := range slices.Sorted(maps.Keys(t.ReviewMergedInto)) {
+			if d.status(on) == store.TaskLanded {
 				// Its review sits on a branch that already landed: restacking and pushing it
 				// would publish changes the review already carried. Wait for a human.
-				return d.action(t, Block, MergedIntoLandedParentReason(t.ID, ref, d.s.Base)), true
+				return d.action(t, Block, MergedIntoLandedParentReason(t.ID, t.ReviewMergedInto[on], d.s.Base)), true
 			}
 		}
+	}
+	if d.status(p) == store.TaskLanded {
 		if t.Branch.Base == pt.Branch.Name {
 			// Still on the landed parent's branch: move it onto the base branch, never onto
 			// the parent's branch.
@@ -344,6 +361,10 @@ func (d *decider) republish(t Task, p string) (Action, bool) {
 	if t.Status != store.TaskPublished || t.Branch.PublishedSHA == "" {
 		return Action{}, false
 	}
+	onto := d.s.Tasks[p].Branch.Name
+	if t.StackedOn != "" {
+		p = t.StackedOn // the review below its empty parent
+	}
 	pt := d.s.Tasks[p]
 	parentPub := ""
 	if pt.Status == store.TaskPublished {
@@ -371,7 +392,7 @@ func (d *decider) republish(t Task, p string) (Action, bool) {
 		}
 	}
 	a := d.action(t, Republish, fmt.Sprintf("its published commit %s is not its head %s on its parent %s", short(t.Branch.PublishedSHA), short(t.Branch.HeadSHA), p))
-	a.Onto = pt.Branch.Name
+	a.Onto = onto
 	return a, true
 }
 

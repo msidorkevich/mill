@@ -119,6 +119,13 @@ func Compute(ctx context.Context, s *store.Store, base, goalID string) (Doc, err
 				}
 			}
 		}
+		// A task above an empty parent targets the review branch below that parent: it waits for
+		// that review too.
+		for _, p := range order {
+			if pw := open[p]; p != id && pw.ReviewBranch == w.TargetBranch && !slices.Contains(w.WaitFor, p) {
+				w.WaitFor = append(w.WaitFor, p)
+			}
+		}
 		w.Mergeable = mfgMergeable(w.TargetBranch, base)
 	}
 

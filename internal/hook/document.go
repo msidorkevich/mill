@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
@@ -173,6 +174,9 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 		if p == "" || seen[p] {
 			break
 		}
+		if p, err = reviewParent(ctx, s, cur, p); err != nil {
+			return Document{}, err
+		}
 		seen[p] = true
 		pt, err := s.GetTask(ctx, p)
 		if err != nil {
@@ -298,7 +302,15 @@ func mergeFirst(ctx context.Context, s *store.Store, taskID string) ([]MergeFirs
 		return nil, fmt.Errorf("read the dependencies of %s: %w", taskID, err)
 	}
 	out := []MergeFirst{}
+	seen := map[string]bool{}
 	for _, dep := range deps {
+		if dep, err = reviewParent(ctx, s, taskID, dep); err != nil {
+			return nil, err
+		}
+		if seen[dep] {
+			continue
+		}
+		seen[dep] = true
 		dt, err := s.GetTask(ctx, dep)
 		if err != nil {
 			return nil, fmt.Errorf("load %s, a dependency of %s: %w", dep, taskID, err)
@@ -321,6 +333,42 @@ func mergeFirst(ctx context.Context, s *store.Store, taskID string) ([]MergeFirs
 		out = append(out, MergeFirst{TaskID: dep, ReviewBranch: ref, PRURL: url, PRNumber: PRNumber(url), Landed: dt.Status == store.TaskLanded})
 	}
 	return out, nil
+}
+
+// reviewParent is the task whose review the task id waits for in place of its dependency dep:
+// dep itself, unless dep is neither published nor landed and id is published on the review
+// branch of another published task. dep then has no net change, and id is stacked on the
+// review below it.
+func reviewParent(ctx context.Context, s *store.Store, id, dep string) (string, error) {
+	dt, err := s.GetTask(ctx, dep)
+	if err != nil {
+		return "", fmt.Errorf("load %s, a dependency of %s: %w", dep, id, err)
+	}
+	if dt.Status == store.TaskPublished || dt.Status == store.TaskLanded {
+		return dep, nil
+	}
+	br, err := s.GetBranch(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return dep, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load the branch of %s: %w", id, err)
+	}
+	on, ok := strings.CutPrefix(br.PublishedOnto, gitx.ReviewPrefix)
+	if !ok || on == dep {
+		return dep, nil
+	}
+	ot, err := s.GetTask(ctx, on)
+	if errors.Is(err, store.ErrNotFound) {
+		return dep, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load %s, which %s is published on: %w", on, id, err)
+	}
+	if ot.Status != store.TaskPublished {
+		return dep, nil
+	}
+	return on, nil
 }
 
 // directParent is the dependency a task is stacked on: its only dependency, or for a fan-in

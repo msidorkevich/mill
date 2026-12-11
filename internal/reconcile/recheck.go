@@ -108,7 +108,11 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 func (d Deps) recheckParentForge(ctx context.Context, a Action) (Verdict, error) {
 	ps, err := publish.ParentState(ctx, d.publishOptions(), a.TaskID)
 	var re *publish.RefusedError
-	if errors.As(err, &re) && !forgeExpected(a) {
+	if errors.As(err, &re) {
+		if forgeExpected(a) {
+			// E.g. its verified parent is not approved or not empty any more.
+			return Stale("it is no longer stacked on the review branch of a published parent"), nil
+		}
 		// Not stacked on its parent's review yet (a restack is due), as in the snapshot,
 		// which could not read the forge state either: the action was not decided on it.
 		return Proceed, nil

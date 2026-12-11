@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -683,7 +684,7 @@ func (s *syncer) remoteReviews(ctx context.Context) (map[string]string, error) {
 
 // landedDependents finds, for the landed tasks in landedNow and for earlier landed tasks that
 // left a branch behind, the tasks that keep the branch alive: a dependent that is busy or
-// still has the branch as its recorded base. It returns those tasks by landed task, and the
+// still has the branch as its recorded base, or a review still published onto it. It returns those tasks by landed task, and the
 // earlier landed tasks (not in landedNow) that still have a branch to clean up: the local one,
 // or with clean_on_land "all" a review branch still on the remote at the published commit,
 // such as one re-created by a push that raced the merge and the cleanup.
@@ -756,6 +757,15 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 			deps, err := s.Store.TaskDeps(ctx, t.ID)
 			if err != nil {
 				return nil, nil, err
+			}
+			// A review published onto the branch of a landed task through an empty dependency
+			// still targets that branch until it moves onto the base branch.
+			hb, err := s.Store.GetBranch(ctx, t.ID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, nil, fmt.Errorf("task %s: load its branch: %w", t.ID, err)
+			}
+			if on, ok := strings.CutPrefix(hb.PublishedOnto, gitx.ReviewPrefix); ok && !slices.Contains(deps, on) {
+				holders[on] = append(holders[on], t.ID)
 			}
 			for _, d := range deps {
 				dt, err := s.Store.GetTask(ctx, d)
