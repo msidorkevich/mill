@@ -258,12 +258,16 @@ func TestClaudeCancelledFromOnUsage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req := baseReq(t)
+	// The limit is on the kill alone, so it runs from cancel(): starting the fake takes
+	// seconds on a loaded machine (macOS scans a new executable on its first exec), and
+	// counting that made this test fail although the kill itself takes about a millisecond.
+	var cancelled time.Time
 	req.OnUsage = func(d budget.Usage) {
 		if d.Tokens(budget.CountBillable) > 100 {
+			cancelled = time.Now()
 			cancel()
 		}
 	}
-	start := time.Now()
 	res, err := newClaude(bin).Run(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +275,7 @@ func TestClaudeCancelledFromOnUsage(t *testing.T) {
 	if res.Status != StatusCancelled {
 		t.Fatalf("status = %s (%s), want cancelled", res.Status, res.Error)
 	}
-	if time.Since(start) > 10*time.Second {
+	if time.Since(cancelled) > 10*time.Second {
 		t.Fatal("process not killed promptly")
 	}
 	if res.Usage.CacheWriteTokens != 5000 {

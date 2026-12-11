@@ -22,6 +22,7 @@ func TestDisableGitMaintenanceAppendsToExistingGitConfigEntries(t *testing.T) {
 	for _, k := range []string{"GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"} {
 		t.Setenv(k, "")
 	}
+	t.Setenv("GIT_TEMPLATE_DIR", "")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	if err := DisableGitMaintenance(); err != nil {
@@ -52,6 +53,44 @@ func TestDisableGitMaintenanceRejectsABadCount(t *testing.T) {
 	}
 	if got := os.Getenv("GIT_CONFIG_COUNT"); got != "many" {
 		t.Fatalf("GIT_CONFIG_COUNT = %q after the error, want it unchanged", got)
+	}
+}
+
+// The settings must hold inside the receive-pack of a local push, where git strips what the
+// environment configures, also for a test that replaces the global config.
+func TestDisableGitMaintenanceReachesReceivePackOfALocalPush(t *testing.T) {
+	t.Parallel()
+	for name, env := range map[string][]string{
+		"inherited config": nil,
+		"no global config": {"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			work, bare, seen := filepath.Join(dir, "work"), filepath.Join(dir, "remote.git"), filepath.Join(dir, "seen")
+			git := func(args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), env...)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			git("init", "-q", "--bare", bare)
+			git("init", "-q", "-b", "main", work)
+			WriteExecutable(t, filepath.Join(bare, "hooks", "pre-receive"), []byte("#!/bin/sh\n"+
+				"for k in gc.auto maintenance.auto receive.autogc; do echo \"$k=$(git config --get $k)\"; done > "+Quote(seen)+"\n"))
+			git("-C", work, "commit", "-q", "--allow-empty", "-m", "c")
+			git("-C", work, "push", "-q", bare, "main")
+			b, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "gc.auto=0\nmaintenance.auto=false\nreceive.autogc=false\n"; string(b) != want {
+				t.Errorf("config inside receive-pack:\n%swant:\n%s", b, want)
+			}
+		})
 	}
 }
 
@@ -134,6 +173,52 @@ func TestWaitScriptContinuesWhenAnyFileAppears(t *testing.T) {
 	}
 	if b, err := os.ReadFile(out); err != nil || string(b) != "released\n" {
 		t.Fatalf("output = %q (%v), want the rest of the script to run", b, err)
+	}
+}
+
+// tgtWaitScript runs a wait for the file release in dir after defs, shell functions that
+// replace the commands the wait uses.
+func tgtWaitScript(t *testing.T, dir, defs string) error {
+	t.Helper()
+	return waitExit(t, startShell(t, defs+"\n"+WaitForFileScript(dir, "release")), "it started")
+}
+
+func TestWaitScriptKeepsWaitingWhenDateFailsOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	failed, release := Quote(filepath.Join(t.TempDir(), "failed")), Quote(filepath.Join(dir, "release"))
+	err := tgtWaitScript(t, dir, "date() { if [ -e "+failed+" ]; then command date \"$@\"; else : > "+failed+"; return 1; fi; }\n"+
+		"sleep() { : > "+release+"; }")
+	if err != nil {
+		t.Fatalf("exit = %v, want the wait to last until the file appeared", err)
+	}
+}
+
+func TestWaitScriptDoesNotCountFailedSleepsAgainstItsLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	err := tgtWaitScript(t, dir, "n=0; sleep() { n=$((n + 1)); if [ $n -le "+strconv.Itoa(100*WaitLimitSeconds)+" ]; then return 1; fi; : > "+
+		Quote(filepath.Join(dir, "release"))+"; }")
+	if err != nil {
+		t.Fatalf("exit = %v, want the wait to last until the file appeared", err)
+	}
+}
+
+func TestWaitScriptGivesUpAtItsLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	err := tgtWaitScript(t, dir, "n=0; sleep() { [ \"$1\" = 0.01 ] && n=$((n + 1)); }; trap \"echo \\$n > "+Quote(calls)+"\" EXIT")
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		t.Fatalf("exit = %v, want status 1 (gave up)", err)
+	}
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.TrimSpace(string(b)), strconv.Itoa(100*WaitLimitSeconds); got != want {
+		t.Fatalf("gave up after %s sleeps of 0.01s, want %s", got, want)
 	}
 }
 
