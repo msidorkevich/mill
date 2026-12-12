@@ -51,10 +51,10 @@ type Target struct {
 	Warning string
 }
 
-// Plan works out the target of fan-in task t: its deepest parent per the goal plan and the
+// Plan works out the target of fan-in task t: its deepest parent per the goal's task graph and the
 // other dependencies to merge. A landed deepest parent is replaced by the remote-tracking
 // <remote>/<base_branch>. A landed dependency needs no branch: without one, and without a
-// recorded landing, the tip of <remote>/<base_branch> is merged. The plan is not read when a
+// recorded landing, the tip of <remote>/<base_branch> is merged. The graph is not read when a
 // dependency makes the task wait or every dependency landed; no parent is the deepest then.
 func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task) (Target, error) {
 	deps, err := s.TaskDeps(ctx, t.ID)
@@ -140,17 +140,13 @@ func Plan(ctx context.Context, s *store.Store, cfg config.Config, root string, t
 	return tg, nil
 }
 
-// deepestFirst marks the deepest of the parents of task id per its goal's plan and moves it to
+// deepestFirst marks the deepest of the parents of task id per its goal's task graph and moves it to
 // the front.
 func deepestFirst(ctx context.Context, s *store.Store, id string, parents []Parent) error {
 	goalID, local := store.SplitTaskID(id)
-	g, err := s.GetGoal(ctx, goalID)
+	pl, err := s.GoalGraph(ctx, goalID)
 	if err != nil {
-		return fmt.Errorf("goal of fan-in task %s: %w", id, err)
-	}
-	var pl plan.Plan
-	if err := json.Unmarshal(g.Plan, &pl); err != nil {
-		return fmt.Errorf("goal %s has an unreadable plan: %w", goalID, err)
+		return fmt.Errorf("the task graph of goal %s (fan-in task %s) could not be read: %w; check its tasks and dependencies with `mill goal show %s`", goalID, id, err, goalID)
 	}
 	deepest := pl.DeepestParent(local)
 	if deepest == "" {
@@ -223,13 +219,9 @@ func Start(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 	start := 0
 	if len(unlanded) > 1 {
 		goalID, local := store.SplitTaskID(t.ID)
-		g, err := s.GetGoal(ctx, goalID)
+		pl, err := s.GoalGraph(ctx, goalID)
 		if err != nil {
-			return Target{}, fmt.Errorf("goal of fan-in task %s: %w", t.ID, err)
-		}
-		var pl plan.Plan
-		if err := json.Unmarshal(g.Plan, &pl); err != nil {
-			return Target{}, fmt.Errorf("goal %s has an unreadable plan: %w", goalID, err)
+			return Target{}, fmt.Errorf("the task graph of goal %s (fan-in task %s) could not be read: %w; check its tasks and dependencies with `mill goal show %s`", goalID, t.ID, err, goalID)
 		}
 		deepest := deepestUnlanded(pl, local, func(id string) bool {
 			for _, p := range unlanded {

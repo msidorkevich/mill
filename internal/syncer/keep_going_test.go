@@ -79,14 +79,13 @@ func keepGoingBadPlan(t *testing.T, s *store.Store, goal string) {
 	}
 }
 
-func TestFanInWithAnUnreadablePlanDoesNotStopOthers(t *testing.T) {
+func TestSyncRestacksAFanInWhoseGoalHasACorruptPlan(t *testing.T) {
 	t.Parallel()
 	o, _ := fixture(t)
 	ctx := context.Background()
-	bad, _ := keepGoingFanInGoal(t, o)
+	bad, badB := keepGoingFanInGoal(t, o)
 	good, goodB := keepGoingFanInGoal(t, o)
 	keepGoingBadPlan(t, o.Store, bad)
-	before, _ := o.Store.GetBranch(ctx, bad+"/c")
 	var out bytes.Buffer
 	o.Out = &out
 
@@ -94,34 +93,39 @@ func TestFanInWithAnUnreadablePlanDoesNotStopOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Restacked) != 1 || res.Restacked[0].TaskID != good+"/c" {
-		t.Errorf("restacked = %+v, want only %s/c", res.Restacked, good)
+	got := map[string]bool{}
+	for _, r := range res.Restacked {
+		got[r.TaskID] = true
 	}
-	br, _ := o.Store.GetBranch(ctx, good+"/c")
-	if in, err := gitx.IsAncestor(ctx, o.Paths.Root, goodB, br.HeadSHA); err != nil || !in {
-		t.Errorf("%s/c is not on its moved dependency (%v)", good, err)
+	if len(res.Restacked) != 2 || !got[bad+"/c"] || !got[good+"/c"] {
+		t.Errorf("restacked = %+v, want %s/c and %s/c", res.Restacked, bad, good)
 	}
-	if n := strings.Count(out.String(), "goal "+bad+" has an unreadable plan"); n != 1 {
-		t.Errorf("the bad goal is named %d times, want 1:\n%s", n, &out)
+	if len(res.Skipped) != 0 || strings.Contains(out.String(), "unreadable plan") {
+		t.Errorf("skipped = %+v; the goal's stored plan was read:\n%s", res.Skipped, &out)
 	}
-	if len(res.Skipped) != 1 || res.Skipped[0].TaskID != bad+"/c" {
-		t.Errorf("skipped = %+v, want %s/c", res.Skipped, bad)
-	}
-	if after, _ := o.Store.GetBranch(ctx, bad+"/c"); after.HeadSHA != before.HeadSHA {
-		t.Errorf("%s/c moved", bad)
+	for goal, bHead := range map[string]string{bad: badB, good: goodB} {
+		br, _ := o.Store.GetBranch(ctx, goal+"/c")
+		if in, err := gitx.IsAncestor(ctx, o.Paths.Root, bHead, br.HeadSHA); err != nil || !in || br.BaseSHA != bHead {
+			t.Errorf("%s/c is not on its moved dependency: %+v (%v)", goal, br, err)
+		}
 	}
 }
 
-func TestFanInThatNeedsNoPlanDoesNotReadIt(t *testing.T) {
+func TestFanInTargetIgnoresACorruptApprovedPlan(t *testing.T) {
 	t.Parallel()
 	o, _ := fixture(t)
 	ctx := context.Background()
 	git(t, o.Paths.Root, "fetch", "-q", "origin")
-	goal, _ := keepGoingFanInGoal(t, o)
+	goal, bHead := keepGoingFanInGoal(t, o)
 	keepGoingBadPlan(t, o.Store, goal)
 	c, err := o.Store.GetTask(ctx, goal+"/c")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Both dependencies unlanded: the target is the deepest parent, read from the task rows.
+	tg, err := fanin.Plan(ctx, o.Store, o.Cfg, o.Paths.Root, c)
+	if err != nil || tg.Wait != "" || tg.Landed || tg.BaseSHA != bHead {
+		t.Errorf("with both dependencies unlanded: target %+v, err %v; want b's head %s", tg, err, bHead)
 	}
 	storetest.SetStatus(t, o.Store, goal+"/a", store.TaskBlocked)
 	if tg, err := fanin.Plan(ctx, o.Store, o.Cfg, o.Paths.Root, c); err != nil || tg.Wait == "" {
@@ -129,7 +133,7 @@ func TestFanInThatNeedsNoPlanDoesNotReadIt(t *testing.T) {
 	}
 	storetest.SetStatus(t, o.Store, goal+"/a", store.TaskLanded)
 	storetest.SetStatus(t, o.Store, goal+"/b", store.TaskLanded)
-	tg, err := fanin.Plan(ctx, o.Store, o.Cfg, o.Paths.Root, c)
+	tg, err = fanin.Plan(ctx, o.Store, o.Cfg, o.Paths.Root, c)
 	if err != nil || !tg.Landed || tg.Base != o.Cfg.BaseBranch {
 		t.Fatalf("with every dependency landed: target %+v, err %v; want the base branch", tg, err)
 	}

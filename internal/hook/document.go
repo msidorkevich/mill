@@ -14,7 +14,6 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
-	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
@@ -495,13 +494,9 @@ func directParent(ctx context.Context, s *store.Store, id string) (string, error
 		return deps[0], nil
 	}
 	goalID, local := store.SplitTaskID(id)
-	g, err := s.GetGoal(ctx, goalID)
+	pl, err := s.GoalGraph(ctx, goalID)
 	if err != nil {
-		return "", fmt.Errorf("load goal %s of %s: %w", goalID, id, err)
-	}
-	var pl plan.Plan
-	if err := json.Unmarshal(g.Plan, &pl); err != nil {
-		return "", fmt.Errorf("goal %s has an unreadable plan: %w", goalID, err)
+		return "", fmt.Errorf("the task graph of goal %s could not be read, so the parent of %s is unknown: %w; check its tasks and dependencies with `mill goal show %s`", goalID, id, err, goalID)
 	}
 	deepest := pl.DeepestParent(local)
 	if deepest == "" {
