@@ -26,10 +26,6 @@ const OutcomeReopened = "reopened"
 // back to pending.
 const MergeCheckFailedEvent = "merge-check-failed"
 
-// errMergeCheckDone ends the gate.Check that holds the merge check's slot: all the work is
-// done in OnAcquired, so that Check has no run of its own.
-var errMergeCheckDone = errors.New("the merge check finished its work in the gate slot")
-
 // errMergeCheckInterrupted marks a merge check that stopped because its context was cancelled,
 // while it waited for a gate slot or ran: the task is blocked, not failed, and resumes at the
 // merge check.
@@ -94,33 +90,21 @@ func (p *Pipeline) mergeCheckSlot(ctx context.Context, t store.Task, br store.Br
 	p.logf("%s a%d merge check with %s: %s", t.ID, n, strings.Join(ids, ", "), strings.Join(p.mergeCheckCmds(t, sibs), " && "))
 
 	// The slot covers everything below: the merges, every run and the reopening.
+	// The slot covers everything below: the merges, every run and the reopening.
 	var acquired bool
-	var workErr error
-	_, err = gate.Check(ctx, gate.Request{
-		Slot: p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
-			p.logf("%s a%d merge check waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
-		}),
-		Load: p.gateLoad(func(load, maxLoad float64) {
-			p.logf("%s a%d merge check waiting for load (1m load %.2f > gate_max_load %g)", t.ID, n, load, maxLoad)
-		}),
-		OnAcquired: func() error {
-			acquired = true
-			reopened, reason, workErr = p.mergeCheckInSlot(ctx, t, br.HeadSHA, n, sibs)
-			return errMergeCheckDone
-		},
+	err = gate.WithSlot(ctx, p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
+		p.logf("%s a%d merge check waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
+	}), p.gateLoad(func(load, maxLoad float64) {
+		p.logf("%s a%d merge check waiting for load (1m load %.2f > gate_max_load %g)", t.ID, n, load, maxLoad)
+	}), func(ctx context.Context) error {
+		acquired = true
+		reopened, reason, err = p.mergeCheckInSlot(ctx, t, br.HeadSHA, n, sibs)
+		return err
 	})
 	if !acquired {
 		return false, "", fmt.Errorf("merge check of %s: wait for a gate slot: %w", t.ID, err)
 	}
-	// Anything but the bare errMergeCheckDone means releasing the slot failed too.
-	if err != errMergeCheckDone {
-		// gate.Check joined the release failure to errMergeCheckDone: report only the former.
-		if j, ok := err.(interface{ Unwrap() []error }); ok {
-			err = errors.Join(j.Unwrap()[1:]...)
-		}
-		return reopened, reason, errors.Join(workErr, fmt.Errorf("merge check of %s: %w", t.ID, err))
-	}
-	return reopened, reason, workErr
+	return reopened, reason, err
 }
 
 // mergeCheckInSlot is the part of mergeCheck that runs while it holds its gate slot.

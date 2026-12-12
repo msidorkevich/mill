@@ -39,7 +39,7 @@ func newExecutor(k *keeper, sx *syncer.Executor, d reconcile.Deps) *executor {
 	e.reset()
 	if k.Pipeline.Out != nil {
 		e.rt = &stepRouter{out: k.Pipeline.Out, steps: map[string]io.Writer{}}
-		k.Pipeline.Out = e.rt
+		k.Pipeline.Progress = e.rt.progress
 	}
 	return e
 }
@@ -47,7 +47,7 @@ func newExecutor(k *keeper, sx *syncer.Executor, d reconcile.Deps) *executor {
 // close gives the pipeline its own output back.
 func (e *executor) close() {
 	if e.rt != nil {
-		e.k.Pipeline.Out = e.rt.out
+		e.k.Pipeline.Progress = nil
 	}
 }
 
