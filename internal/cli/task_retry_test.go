@@ -65,3 +65,31 @@ func TestTaskRetryRefusesTaskNotBlockedOrFailed(t *testing.T) {
 		t.Errorf("task retry of a verified task: %+v", r)
 	}
 }
+
+func TestTaskRetryClearsBlockedGoal(t *testing.T) {
+	t.Parallel()
+	root := reopenRepo(t)
+	setStatus(t, root, "g1/c", store.TaskBlocked)
+	ctx := context.Background()
+	s := openTestStore(t, root)
+	reason := "task g1/c is blocked: its gate failed twice"
+	if err := s.SetGoalStatus(ctx, "g1", store.GoalBlocked, reason); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, root, nil, "goal", "show", "g1"); !strings.Contains(r.stdout, "blocked") || !strings.Contains(r.stdout, reason) {
+		t.Fatalf("goal show before the retry: %+v, want it blocked with its reason", r)
+	}
+	if r := run(t, root, nil, "task", "retry", "g1/c"); r.code != ExitOK {
+		t.Fatalf("task retry: %+v", r)
+	}
+	r := run(t, root, nil, "goal", "show", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("goal show: %+v", r)
+	}
+	if strings.Contains(r.stdout, reason) {
+		t.Errorf("goal show still prints the old block reason:\n%s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "blocked") {
+		t.Errorf("goal show still prints blocked:\n%s", r.stdout)
+	}
+}
