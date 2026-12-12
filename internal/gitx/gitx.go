@@ -329,49 +329,14 @@ func IsAncestor(ctx context.Context, dir, ancestor, descendant string) (bool, er
 	return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %w: %s", ancestor, descendant, withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
 }
 
-// RebaseConflictError reports a rebase that stopped on conflicts. The rebase has been
-// aborted and the branch is as it was.
-type RebaseConflictError struct {
-	Onto  string
-	Files []string
-}
-
-func (e *RebaseConflictError) Error() string {
-	return fmt.Sprintf("rebasing onto %s conflicts in %s", e.Onto, strings.Join(e.Files, ", "))
-}
-
-// RebaseOnto replays the commits after `upstream` on the branch checked out in dir onto
-// `onto` (git rebase --onto), skipping hooks and signing. When the repository has no identity
-// configured, mill's own is used. On conflicts the rebase is aborted and a
-// *RebaseConflictError lists the files. It returns the new HEAD sha.
-func RebaseOnto(ctx context.Context, dir, onto, upstream string) (string, error) {
-	args := append(identity(ctx, dir), "rebase", "--no-verify", "--onto", onto, upstream)
-	_, rebaseErr := Run(ctx, dir, args...)
-	if rebaseErr == nil {
-		return RevParse(ctx, dir, "HEAD")
-	}
-	files, lsErr := Run(ctx, dir, "diff", "--name-only", "--diff-filter=U")
-	_, rebaseHeadErr := Run(ctx, dir, "rev-parse", "-q", "--verify", "REBASE_HEAD")
-	rebaseInProgress := rebaseHeadErr == nil
-	if rebaseInProgress {
-		if _, err := Run(ctx, dir, "rebase", "--abort"); err != nil {
-			return "", fmt.Errorf("%w; and aborting the rebase failed, run `git rebase --abort` in %s: %v", rebaseErr, dir, err)
-		}
-	}
-	if lsErr != nil || files == "" {
-		return "", rebaseErr
-	}
-	return "", &RebaseConflictError{Onto: onto, Files: strings.Split(files, "\n")}
-}
-
 // SquashOwn replaces the own commits of the branch checked out in dir (the commits after
 // upstream) with one commit on upstream that carries the branch head's tree: their net change.
 // Attempts that undo each other cancel out, so replaying the result conflicts only where the
 // net change does. The squash is plumbing (commit-tree, then the branch ref moves to the new
 // commit with the same tree), so the index and work tree are untouched. Its message names the
 // task and the attempts it combines, read from the commits' Mill-Attempt trailers, and repeats
-// those trailers so a later squash still finds them. It returns the old head, to move the
-// branch back with Unsquash, and the new one; both are the head when there is nothing to squash.
+// those trailers so a later squash still finds them. It returns the old head and the new one;
+// both are the head when there is nothing to squash.
 func SquashOwn(ctx context.Context, dir, task, upstream string) (oldHead, newHead string, err error) {
 	head, err := RevParse(ctx, dir, "HEAD")
 	if err != nil {
@@ -409,18 +374,6 @@ func SquashOwn(ctx context.Context, dir, task, upstream string) (oldHead, newHea
 	return head, sha, nil
 }
 
-// Unsquash moves the branch checked out in dir from the squashed commit newHead back to
-// oldHead (SquashOwn's results). Both carry the same tree, so the work tree is untouched.
-func Unsquash(ctx context.Context, dir, oldHead, newHead string) error {
-	if oldHead == newHead {
-		return nil
-	}
-	if _, err := Run(ctx, dir, "update-ref", "-m", "mill: undo the squash for restack", "HEAD", oldHead, newHead); err != nil {
-		return fmt.Errorf("move the branch back from the squashed commit %s to %s: %w; run `git reset --soft %s` in %s", newHead, oldHead, err, oldHead, dir)
-	}
-	return nil
-}
-
 // squashMessage is the message of a squashed restack commit, e.g.
 // "mill: g1/x attempts 1-3, 5 (squashed for restack)".
 func squashMessage(task string, attempts []int) string {
@@ -456,24 +409,6 @@ func attemptRanges(ns []int) string {
 		i = j + 1
 	}
 	return strings.Join(parts, ", ")
-}
-
-// ReplayOnto replays the net change of the own commits (the commits after upstream) of the
-// branch checked out in dir onto `onto`: SquashOwn, then RebaseOnto. On any failure the branch
-// is back at its old head; a conflict is a *RebaseConflictError. It returns the new HEAD sha.
-func ReplayOnto(ctx context.Context, dir, task, onto, upstream string) (string, error) {
-	oldHead, squashed, err := SquashOwn(ctx, dir, task, upstream)
-	if err != nil {
-		return "", err
-	}
-	head, err := RebaseOnto(ctx, dir, onto, upstream)
-	if err != nil {
-		if uerr := Unsquash(ctx, dir, oldHead, squashed); uerr != nil {
-			return "", errors.Join(err, uerr)
-		}
-		return "", err
-	}
-	return head, nil
 }
 
 // runExit runs git in dir and returns trimmed stdout and git's exit code. err is set only
