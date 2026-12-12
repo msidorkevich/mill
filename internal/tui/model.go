@@ -602,6 +602,8 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     v                open the review queue (esc returns)
     w                open the merge order of the selected goal's PRs (esc returns)
     p                pause: interrupt the latest retry run or keep started here
+    S                run every goal (mill run) in the background in the selection's repository
+                     (log .mill/runs/run.log); nothing starts while a run holds the run lock
     s                skip (not available: mill has no skip)
     ?                toggle this help
     q                quit

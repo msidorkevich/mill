@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,7 +18,7 @@ import (
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
 	"A": "approve plan", "m": "sync", "g": "gate log", "R": "run", needs.HookRunKey: "hook run",
-	"k": "keep watch",
+	"k": "keep watch", "S": "run every goal",
 }
 
 // selection is what the focused pane points at.
@@ -106,7 +107,7 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		}
 		return true, sel.goal.ID, ""
 	}
-	if key == "m" {
+	if key == "m" || key == "S" {
 		return true, "", ""
 	}
 	if key == "g" {
@@ -234,6 +235,9 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		return nil, true
 	case "k":
 		return toggleKeepWatch(m.cmds, m.goalDir, sel.goal), true
+	case "S":
+		m.runEveryGoal(sel)
+		return nil, true
 	case "m":
 		root := ""
 		switch {
@@ -281,8 +285,15 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 // runGoal starts a detached run of goal in dir. When the run would start nothing, the status
 // line says why instead; a run is not started either when that cannot be told.
 func (m *Model) runGoal(dir, goal string) {
+	lock, lerr := runLockScope(project.PathsAt(dir), goal)
 	stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)
 	switch {
+	case lerr != nil:
+		m.refuse("R", goal, fmt.Sprintf("%v; nothing was started: press R to try again", lerr))
+	case lock.state == lockCovered:
+		m.notice = lock.coveredLine(goal)
+	case lock.state == lockOther:
+		m.notice = lock.otherLine(goal)
 	case err != nil:
 		m.refuse("R", goal, fmt.Sprintf("cannot tell whether there is something to run: %v; press R to try again", err))
 	case stop != nil:
@@ -290,6 +301,63 @@ func (m *Model) runGoal(dir, goal string) {
 	default:
 		m.cmds.runDetached(dir, goal)
 	}
+}
+
+// runEveryGoal starts a detached `mill run` of every goal in the repository of the selected
+// goal or task, or of the only repository the goals are in. While any run holds the run lock
+// it starts nothing and says what holds it.
+func (m *Model) runEveryGoal(sel selection) {
+	root, ok := m.everyGoalRoot(sel)
+	if !ok {
+		m.refuse("S", "", "the goals are in several repositories; select a goal or task of the repository to run")
+		return
+	}
+	dir, ok := m.actDir(actionVerbs["S"], "", root)
+	if !ok {
+		return
+	}
+	lock, err := runLockScope(project.PathsAt(dir), "")
+	switch {
+	case err != nil:
+		m.refuse("S", "", fmt.Sprintf("%v; nothing was started: press S to try again", err))
+	case lock.state == lockCovered:
+		m.notice = lock.coveredLine("")
+	case lock.state == lockOther:
+		m.notice = fmt.Sprintf("%s (pid %d) holds the run lock: stop it, or wait for it to end, then press S to run every goal", lock.holderCmd(), lock.pid)
+	default:
+		if line, started := m.cmds.runDetached(dir, ""); started {
+			m.notice = line
+		} else {
+			m.refuse("S", "", line)
+		}
+	}
+}
+
+// everyGoalRoot returns the repository S runs in: the selected task's or goal's, else the
+// only repository of the listed goals ("" is the start repository). ok is false when nothing
+// is selected and the goals are in several repositories.
+func (m *Model) everyGoalRoot(sel selection) (root string, ok bool) {
+	switch {
+	case sel.item != nil && sel.item.Repo != "":
+		return sel.item.Repo, true
+	case sel.task != "":
+		return m.taskRoot(sel.task), true
+	case sel.goalOK:
+		return sel.goal.Repo.Root, true
+	}
+	var roots []string
+	for _, g := range m.snap.Goals {
+		if !slices.Contains(roots, g.Repo.Root) {
+			roots = append(roots, g.Repo.Root)
+		}
+	}
+	switch len(roots) {
+	case 0:
+		return "", true
+	case 1:
+		return roots[0], true
+	}
+	return "", false
 }
 
 // retryStartsRun follows a finished `mill task retry <id>` of a goal task (r on a blocked or
@@ -322,13 +390,17 @@ func (m *Model) retryStartsRun(msg procDoneMsg) {
 	if !ok {
 		return
 	}
-	running, err := schedulerRuns(project.PathsAt(dir))
+	lock, err := runLockScope(project.PathsAt(dir), goal)
 	if err != nil {
 		m.status, m.notice = fmt.Sprintf("retry %s: retried, but %v; no run was started: press R on %s to run it", id, err, goal), ""
 		return
 	}
-	if running {
+	switch lock.state {
+	case lockCovered:
 		m.status, m.notice = "", fmt.Sprintf("retried %s; the running mill run picks it up", id)
+		return
+	case lockOther:
+		m.status, m.notice = "", "retried "+id+"; "+lock.otherLine(goal)
 		return
 	}
 	stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)
