@@ -36,10 +36,13 @@ func (s *Store) UnpublishBranch(ctx context.Context, id string) error {
 
 // SetBranchHead records where task id's branch now stands after a restack (or the restore of
 // one): its base, base commit, start, head and the commit its gate last passed at, all from b.
-// Its name, worktree and published commit are left as they are.
+// Its name, worktree and published commit are left as they are. Recording the values the row
+// already has (the restore of a move that failed) leaves its updated_at as it is.
 func (s *Store) SetBranchHead(ctx context.Context, b Branch) error {
 	return s.updateBranch(ctx, b.TaskID, "record the new head", `UPDATE branches SET base = ?, base_sha = ?, start_sha = ?, head_sha = ?,
-		gate_sha = ?, updated_at = ? WHERE task_id = ?`,
+		gate_sha = ?, updated_at = CASE WHEN base = ? AND base_sha = ? AND start_sha = ? AND head_sha = ? AND gate_sha = ?
+		THEN updated_at ELSE ? END WHERE task_id = ?`,
+		b.Base, b.BaseSHA, b.StartSHA, b.HeadSHA, b.GateSHA,
 		b.Base, b.BaseSHA, b.StartSHA, b.HeadSHA, b.GateSHA, s.ts(), b.TaskID)
 }
 
