@@ -413,6 +413,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case procDoneMsg:
 		m.cmds.finish(msg)
 		m.retryRequestNotice(msg)
+		m.retryStartsRun(msg)
 		cmds := []tea.Cmd{m.poll(), m.detail.Update(msg)}
 		if m.overlay == overlayPRComments {
 			cmds = append(cmds, m.prc.Update(msg))

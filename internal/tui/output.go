@@ -87,8 +87,10 @@ func (c *commands) start(dir string, args ...string) tea.Cmd {
 
 // runDetached starts `mill run goal` in dir detached from the dashboard: it outlives quitting
 // and restarting it, so it is never waited on, listed as running or interrupted. Its output is
-// appended to <repo>/.mill/runs/<goal>-run.log, where dir is the repository root.
-func (c *commands) runDetached(dir, goal string) {
+// appended to <repo>/.mill/runs/<goal>-run.log, where dir is the repository root. It returns
+// the line it adds to the output panel and whether the run started, for a caller that also
+// puts the result on the status line.
+func (c *commands) runDetached(dir, goal string) (string, bool) {
 	paths := project.PathsAt(dir)
 	logPath := filepath.Join(paths.Runs, goal+"-run.log")
 	shown := logPath
@@ -96,10 +98,13 @@ func (c *commands) runDetached(dir, goal string) {
 		shown = rel
 	}
 	if _, err := c.runner.StartDetached(dir, []string{"run", goal}, logPath, store.OpOriginDashboard); err != nil {
-		c.note("✗ mill run %s: could not start in the background: %v", goal, err)
-		return
+		line := fmt.Sprintf("mill run %s: could not start in the background: %v", goal, err)
+		c.note("✗ %s", line)
+		return line, false
 	}
-	c.note("started mill run %s in the background; log %s", goal, shown)
+	line := fmt.Sprintf("started mill run %s in the background; log %s", goal, shown)
+	c.note("%s", line)
+	return line, true
 }
 
 // finish records a command's exit.

@@ -202,6 +202,14 @@ func (s *Store) SetGoalStatus(ctx context.Context, id, status, reason string) er
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.setGoalStatusTx(ctx, tx, id, status, reason); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// setGoalStatusTx changes a goal's status and reason inside tx and records a goal-status event.
+func (s *Store) setGoalStatusTx(ctx context.Context, tx *sql.Tx, id, status, reason string) error {
 	res, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, reason = ?, updated_at = ? WHERE id = ?`,
 		status, reason, s.ts(), id)
 	if err != nil {
@@ -210,11 +218,8 @@ func (s *Store) SetGoalStatus(ctx context.Context, id, status, reason string) er
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("goal %s: %w", id, ErrNotFound)
 	}
-	if err := s.appendEventTx(ctx, tx, "goal-status", id, "",
-		map[string]string{"status": status, "reason": reason}); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.appendEventTx(ctx, tx, "goal-status", id, "",
+		map[string]string{"status": status, "reason": reason})
 }
 
 // UpdateGoalPlan replaces a draft goal's plan and records goal-plan-updated.

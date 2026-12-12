@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -288,6 +289,61 @@ func (m *Model) runGoal(dir, goal string) {
 		m.notice = stop.Line("press r on it to retry")
 	default:
 		m.cmds.runDetached(dir, goal)
+	}
+}
+
+// retryStartsRun follows a finished `mill task retry <id>` of a goal task (r on a blocked or
+// failed task) with a run of its goal, so the retried task runs without a second key: as R
+// does, unless a scheduler already runs in the task's repository and picks the task up, or
+// the retry failed or got a task held for a flaky gate back without running it again. The
+// status line says what happened, in one line.
+func (m *Model) retryStartsRun(msg procDoneMsg) {
+	var e *entry
+	for _, x := range m.cmds.entries {
+		if x.id == msg.id {
+			e = x
+		}
+	}
+	if e == nil || e.out == nil || len(e.args) != 3 || e.args[0] != "task" || e.args[1] != "retry" {
+		return
+	}
+	id := e.args[2]
+	goal, _ := store.SplitTaskID(id)
+	if goal == "" || msg.code != 0 || msg.err != nil {
+		return
+	}
+	for _, l := range strings.Split(e.out.String(), "\n") {
+		if strings.HasPrefix(l, id+" is ") && strings.HasSuffix(l, " again: its gate passed.") {
+			m.status, m.notice = "", l
+			return
+		}
+	}
+	dir, ok := m.taskDir("retry", id)
+	if !ok {
+		return
+	}
+	running, err := schedulerRuns(project.PathsAt(dir))
+	if err != nil {
+		m.status, m.notice = fmt.Sprintf("retry %s: retried, but %v; no run was started: press R on %s to run it", id, err, goal), ""
+		return
+	}
+	if running {
+		m.status, m.notice = "", fmt.Sprintf("retried %s; the running mill run picks it up", id)
+		return
+	}
+	stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)
+	switch {
+	case err != nil:
+		m.status, m.notice = fmt.Sprintf("retry %s: retried, but cannot tell whether %s has something to run: %v; press R on %s to run it", id, goal, err, goal), ""
+	case stop != nil:
+		m.status, m.notice = "", "retried "+id+"; "+stop.Line("press r on it to retry")
+	default:
+		line, started := m.cmds.runDetached(dir, goal)
+		if !started {
+			m.status, m.notice = fmt.Sprintf("retry %s: retried, but %s; press R on %s to try again", id, line, goal), ""
+			return
+		}
+		m.status, m.notice = "", "retried "+id+"; "+line
 	}
 }
 
