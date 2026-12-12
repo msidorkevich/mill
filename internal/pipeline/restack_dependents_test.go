@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
+	_ "github.com/msidorkevich/mill/internal/publish" // sets pipeline.RestackGate
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
@@ -283,21 +284,16 @@ func TestRestackDepsMovesVerifiedChildAndFanInOntoSentBackParentsNewHead(t *test
 
 func TestRestackDepsConflictingChildGoesToResolver(t *testing.T) {
 	t.Parallel()
-	b := restackDepsTask(map[string]string{"shared.txt": "b\n"})
-	b[runner.RoleResolver] = []runner.Step{{Output: json.RawMessage(`{"summary":"kept both","resolved":["shared.txt"]}`),
-		Files: map[string]string{"shared.txt": "a2 and b\n"}}}
-	e := restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
-		"a": restackDepsTask(map[string]string{"shared.txt": "a1\n"}, map[string]string{"shared.txt": "a2\n"}),
-		"b": b,
-	})
+	e := restackDepsCheckSetup(t, mcPass())
 	e.run(t, "a")
 	e.run(t, "b")
 	e.sendBack(t, "a")
 	newA := e.run(t, "a").HeadSHA
 
 	restackDepsAssertRestacked(t, e, "b", "a", newA, map[string]string{"shared.txt": "a2 and b\n"})
-	if e.calls("b", runner.RoleResolver) != 1 || e.calls("b", runner.RoleImplementer) != 1 || e.calls("b", runner.RoleVerifier) != 1 {
-		t.Errorf("b agent calls: resolver %d, implementer %d, verifier %d; want 1, 1, 1",
+	// The resolution is verified again: b's verifier runs twice.
+	if e.calls("b", runner.RoleResolver) != 1 || e.calls("b", runner.RoleImplementer) != 1 || e.calls("b", runner.RoleVerifier) != 2 {
+		t.Errorf("b agent calls: resolver %d, implementer %d, verifier %d; want 1, 1, 2",
 			e.calls("b", runner.RoleResolver), e.calls("b", runner.RoleImplementer), e.calls("b", runner.RoleVerifier))
 	}
 	if evs := e.restackEvents(t, "b"); len(evs) != 1 || evs[0]["resolved_by"] != "agent" {
@@ -451,5 +447,126 @@ func TestRestackDepsIgnoresParentSentBackByMergeCheck(t *testing.T) {
 	}
 	if evs := e.restackEvents(t, "b"); len(evs) != 0 {
 		t.Errorf("b restack events = %v, want none", evs)
+	}
+}
+
+// restackDepsCheckSetup sets up a and b (depending on a) both writing shared.txt, so that b's
+// restack onto a's new head conflicts and the resolver keeps both; verify is b's verifier
+// step after the resolution.
+func restackDepsCheckSetup(t *testing.T, verify runner.Step) *restackDepsEnv {
+	t.Helper()
+	b := restackDepsTask(map[string]string{"shared.txt": "b\n"})
+	b[runner.RoleVerifier] = append(b[runner.RoleVerifier], verify)
+	b[runner.RoleResolver] = []runner.Step{{Output: json.RawMessage(`{"summary":"kept both","resolved":["shared.txt"]}`),
+		Files: map[string]string{"shared.txt": "a2 and b\n"}}}
+	return restackDepsSetup(t, []string{"a", "b"}, map[string][]string{"b": {"a"}}, map[string]runner.Script{
+		"a": restackDepsTask(map[string]string{"shared.txt": "a1\n"}, map[string]string{"shared.txt": "a2\n"}),
+		"b": b,
+	})
+}
+
+// restackDepsCheckGates returns the heads of b's task-gate events of the restack phase.
+func restackDepsCheckGates(t *testing.T, e *restackDepsEnv, short string) []string {
+	t.Helper()
+	evs, err := e.s.TaskEvents(context.Background(), e.id(short))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heads []string
+	for _, ev := range evs {
+		if ev.Kind != "task-gate" {
+			continue
+		}
+		var d map[string]any
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		if d[pipeline.RestackGatePhase] == true {
+			head, _ := d["head"].(string)
+			heads = append(heads, head)
+		}
+	}
+	return heads
+}
+
+// restackDepsCheckVerifies counts b's verifier attempts started to check a resolution.
+func restackDepsCheckVerifies(t *testing.T, e *restackDepsEnv, short string) int {
+	t.Helper()
+	as, err := e.s.Attempts(context.Background(), e.id(short))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, a := range as {
+		if a.Role == string(runner.RoleVerifier) && a.Origin == store.OriginResolve {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRestackDepsResolvedChildIsReGatedAndReVerified(t *testing.T) {
+	t.Parallel()
+	e := restackDepsCheckSetup(t, mcPass())
+	e.run(t, "a")
+	e.run(t, "b")
+	e.sendBack(t, "a")
+	newA := e.run(t, "a").HeadSHA
+
+	b := restackDepsAssertRestacked(t, e, "b", "a", newA, map[string]string{"shared.txt": "a2 and b\n"})
+	if heads := restackDepsCheckGates(t, e, "b"); len(heads) != 1 || heads[0] != b.HeadSHA {
+		t.Errorf("b restack gates at %v, want one at its new head %s\nlog:\n%s", heads, b.HeadSHA, e.out)
+	}
+	if n := restackDepsCheckVerifies(t, e, "b"); n != 1 {
+		t.Errorf("b verifier attempts of origin %s = %d, want 1\nlog:\n%s", store.OriginResolve, n, e.out)
+	}
+	if b.GateSHA != b.HeadSHA {
+		t.Errorf("b gate_sha = %s, want its new head %s", b.GateSHA, b.HeadSHA)
+	}
+}
+
+func TestRestackDepsResolvedChildBlockedWhenVerifierFails(t *testing.T) {
+	t.Parallel()
+	fail := runner.Step{Output: json.RawMessage(`{"verdict":"fail","summary":"the merge dropped a2","findings":[{"file":"shared.txt","issue":"a2 is lost"}]}`)}
+	e := restackDepsCheckSetup(t, fail)
+	e.run(t, "a")
+	e.run(t, "b")
+	oldB := e.branch(t, "b")
+	e.sendBack(t, "a")
+	if out := e.run(t, "a"); out.Status != store.TaskVerified {
+		t.Errorf("a = %s, want verified despite b's failed restack", out.Status)
+	}
+
+	if n := restackDepsCheckVerifies(t, e, "b"); n != 1 {
+		t.Errorf("b verifier attempts of origin %s = %d, want 1\nlog:\n%s", store.OriginResolve, n, e.out)
+	}
+	got := e.branch(t, "b")
+	if got.HeadSHA != oldB.HeadSHA || got.StartSHA != oldB.StartSHA || got.BaseSHA != oldB.BaseSHA || got.Base != oldB.Base {
+		t.Errorf("b branch = %+v, want back at %+v", got, oldB)
+	}
+	head, err := gitx.RevParse(context.Background(), oldB.Worktree, "HEAD")
+	if err != nil || head != oldB.HeadSHA {
+		t.Errorf("b worktree HEAD = %s, %v; want its old head %s", head, err, oldB.HeadSHA)
+	}
+	if dirty, err := gitx.HasChanges(context.Background(), oldB.Worktree); err != nil || dirty {
+		t.Errorf("b worktree dirty = %v, %v; want clean", dirty, err)
+	}
+	if evs := e.restackEvents(t, "b"); len(evs) != 0 {
+		t.Errorf("b restack events = %v, want none", evs)
+	}
+	tk, err := e.s.GetTask(context.Background(), e.id("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskVerified {
+		t.Errorf("b = %s (restack blocked from %q), want blocked as a restack block from verified", tk.Status, tk.RestackBlockedFrom)
+	}
+	for _, want := range []string{"restacking onto " + e.id("a"), "failed at the verifier", "verdict fail: the merge dropped a2", "the branch is unchanged", "mill run --retry-blocked"} {
+		if !strings.Contains(tk.Reason, want) {
+			t.Errorf("b reason %q lacks %q", tk.Reason, want)
+		}
+	}
+	if want := e.id("b") + ": not restacked onto " + e.id("a") + " after it was verified again: it is blocked: "; !strings.Contains(e.out.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, e.out)
 	}
 }
