@@ -44,6 +44,9 @@ func TestLegalTaskTransitionFollowsHarnessFlows(t *testing.T) {
 		{TaskBlocked, TaskPending, true},
 		{TaskBlocked, TaskDropped, true},
 		{TaskPending, TaskDropped, true},
+		{TaskPending, TaskLanded, true},
+		{TaskRunning, TaskLanded, true},
+		{TaskFailed, TaskLanded, true},
 		{TaskDropped, TaskPending, false},
 		{TaskDropped, TaskRunning, false},
 		{TaskDropped, TaskBlocked, false},
@@ -265,8 +268,8 @@ func TestIllegalTaskStatusTransitionIsRefused(t *testing.T) {
 		}
 	}
 	for _, want := range []pair{{TaskLanded, TaskRunning}, {TaskDropped, TaskPending}, {TaskFailed, TaskVerified},
-		{TaskPending, TaskVerified}, {TaskPending, TaskPublished}, {TaskPending, TaskLanded}, {TaskPending, TaskFailed},
-		{TaskRunning, TaskLanded}, {TaskLanded, TaskVerified}, {TaskLanded, TaskPending}} {
+		{TaskPending, TaskVerified}, {TaskPending, TaskPublished}, {TaskPending, TaskFailed},
+		{TaskLanded, TaskVerified}, {TaskLanded, TaskPending}} {
 		found := false
 		for _, p := range pairs {
 			found = found || p == want

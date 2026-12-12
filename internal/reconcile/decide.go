@@ -52,8 +52,11 @@ type Task struct {
 	ReviewMergedInto map[string]string
 	// PublishedOn is the parent commit of Branch.PublishedSHA, "" when it was never published.
 	PublishedOn string
-	// Merge is the merge detection of a published, verified or once published blocked task.
+	// Merge is the merge detection of a published or verified task, and of a task of any other
+	// status but landed and dropped that has a published commit.
 	Merge Merge
+	// AttemptRunning is true when the task is running and one of its attempts runs.
+	AttemptRunning bool
 }
 
 // Branch is a task's branch row.
@@ -196,7 +199,8 @@ func (d *decider) order() []string {
 }
 
 // landable reports whether t's merge detection says it reached the base branch and its status
-// is one a sync lands: published, verified, or blocked after it was published.
+// is one a sync lands: published, verified, or blocked, failed or pending after it was
+// published. A running task that was published lands only while none of its attempts runs.
 func landable(t Task) bool {
 	if t.Merge.Method == "" {
 		return false
@@ -204,10 +208,25 @@ func landable(t Task) bool {
 	switch t.Status {
 	case store.TaskPublished, store.TaskVerified:
 		return true
-	case store.TaskBlocked:
+	case store.TaskBlocked, store.TaskFailed, store.TaskPending:
 		return t.Branch.PublishedSHA != ""
+	case store.TaskRunning:
+		return t.Branch.PublishedSHA != "" && !t.AttemptRunning
 	}
 	return false
+}
+
+// mergeChecked reports whether the merge detection runs on a task of status with a published
+// commit published: published and verified tasks always, any other status but landed and
+// dropped once it was published.
+func mergeChecked(status, published string) bool {
+	switch status {
+	case store.TaskPublished, store.TaskVerified:
+		return true
+	case store.TaskLanded, store.TaskDropped:
+		return false
+	}
+	return published != ""
 }
 
 // status is the status of task id once the Land actions of the snapshot ran.
