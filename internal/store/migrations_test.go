@@ -301,3 +301,32 @@ func TestMigrationAddsFlakyFixesToAnExistingDatabase(t *testing.T) {
 		t.Errorf("created goal %s, want g2", created)
 	}
 }
+
+func TestMigrationAddsGoalRunRequestTablesAdditively(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	i := -1
+	for n, m := range migrations[:LatestVersion] {
+		if strings.Contains(m.SQL, "CREATE TABLE IF NOT EXISTS goal_run_requests") {
+			i = n
+		}
+	}
+	if i < 0 || !migrations[i].Additive {
+		t.Fatalf("no additive migration creates goal_run_requests (found at index %d)", i)
+	}
+	old, err := openWith(ctx, path, migrations[:i])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, path)
+	for _, table := range []string{"goal_run_requests", "goal_run_closed"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatalf("table %s missing after migrating an older database: %v", table, err)
+		}
+	}
+}
