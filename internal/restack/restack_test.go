@@ -474,3 +474,131 @@ func TestMoveOverBudgetBlocksWithoutRunningResolver(t *testing.T) {
 		t.Fatalf("agent calls = %d, want none", n)
 	}
 }
+
+// restackEngSetHead records the task worktree's current head as the branch's head.
+func (e *restackEngEnv) restackEngSetHead(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	e.head = restackEngGit(t, e.wt, "rev-parse", "HEAD")
+	br, err := e.o.Store.GetBranch(ctx, restackEngTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br.HeadSHA = e.head
+	if err := e.o.Store.SaveBranch(ctx, br); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMoveWithoutPipelineRecordsNewHeadAndRestackedEvent(t *testing.T) {
+	t.Parallel()
+	e := restackEngSetup(t, runner.Script{}, true)
+	e.o.Pipeline = nil
+	onto := e.restackEngMoveMain(t, "other.txt", "other\n")
+
+	res := e.restackEngMove(t, onto)
+	if res.Blocked || res.Agent || res.UpToDate || res.Conflict != nil {
+		t.Fatalf("result = %+v\n%s", res, e.out)
+	}
+	head := restackEngGit(t, e.wt, "rev-parse", "HEAD")
+	br, err := e.o.Store.GetBranch(context.Background(), restackEngTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head == e.head || br.HeadSHA != head || br.StartSHA != onto || br.BaseSHA != onto || res.New.HeadSHA != head {
+		t.Fatalf("branch = %+v, worktree head %s, onto %s", br, head, onto)
+	}
+	if evs := e.restackEngEvents(t); len(evs) != 1 || evs[0]["new_head"] != head {
+		t.Fatalf("task-restacked events = %v", evs)
+	}
+	if e.gates != 0 {
+		t.Fatalf("gates = %d, want none", e.gates)
+	}
+}
+
+func TestMoveWithoutPipelineAppliesNetChangeOfAttemptsThatRevertEachOther(t *testing.T) {
+	t.Parallel()
+	e := restackEngSetup(t, runner.Script{}, true)
+	e.o.Pipeline = nil
+	trailer := "\n\nMill-Task: " + restackEngTask + "\nMill-Attempt: "
+	restackEngCommit(t, e.wt, "feat.txt", "feat\n", "mill: attempt 1"+trailer+"1")
+	restackEngCommit(t, e.wt, "clash.txt", "feat\n", "mill: attempt 2"+trailer+"2")
+	restackEngGit(t, e.wt, "rm", "-q", "clash.txt")
+	restackEngGit(t, e.wt, "commit", "-q", "-m", "mill: attempt 3"+trailer+"3")
+	restackEngCommit(t, e.wt, "feat.txt", "feat 5\n", "mill: attempt 5"+trailer+"5")
+	e.restackEngSetHead(t)
+	onto := e.restackEngMoveMain(t, "clash.txt", "main\n")
+
+	res := e.restackEngMove(t, onto)
+	if res.Blocked || res.Conflict != nil {
+		t.Fatalf("result = %+v\n%s", res, e.out)
+	}
+	head := restackEngGit(t, e.wt, "rev-parse", "HEAD")
+	if parent := restackEngGit(t, e.wt, "rev-parse", head+"^"); parent != onto {
+		t.Fatalf("parent = %s, want %s", parent, onto)
+	}
+	if files := restackEngGit(t, e.wt, "diff", "--name-status", onto, head); files != "A\tfeat.txt\nM\tshared.txt" {
+		t.Fatalf("net change = %q", files)
+	}
+	if got := restackEngGit(t, e.wt, "show", head+":feat.txt"); got != "feat 5" {
+		t.Fatalf("feat.txt = %q", got)
+	}
+	if got := restackEngGit(t, e.wt, "show", head+":clash.txt"); got != "main" {
+		t.Fatalf("clash.txt = %q", got)
+	}
+	if br, _ := e.o.Store.GetBranch(context.Background(), restackEngTask); br.HeadSHA != head || br.StartSHA != onto {
+		t.Fatalf("branch row = %+v, want head %s start %s", br, head, onto)
+	}
+}
+
+func TestMoveWithoutPipelineConflictLeavesBranchAtOldHead(t *testing.T) {
+	t.Parallel()
+	e := restackEngSetup(t, runner.Script{}, true)
+	e.o.Pipeline = nil
+	onto := e.restackEngMoveMain(t, "shared.txt", restackEngMainSide)
+
+	res := e.restackEngMove(t, onto)
+	e.restackEngAssertBlocked(t, res, "in shared.txt", "rerere did not resolve", strx.Short(onto))
+	e.restackEngAssertUnchanged(t)
+	if len(e.restackEngEvents(t)) != 0 || e.gates != 0 {
+		t.Fatalf("events %v, gates %d; want none", e.restackEngEvents(t), e.gates)
+	}
+}
+
+func TestMoveReturnConflictLeavesTaskUnblocked(t *testing.T) {
+	t.Parallel()
+	for name, withPipeline := range map[string]bool{"without pipeline": false, "with failing resolver": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := restackEngSetup(t, runner.Script{runner.RoleResolver: {restackEngResolverStep(nil)}}, true)
+			if !withPipeline {
+				e.o.Pipeline = nil
+			}
+			e.o.ReturnConflict = true
+			ctx := context.Background()
+			before, err := e.o.Store.GetTask(ctx, restackEngTask)
+			if err != nil {
+				t.Fatal(err)
+			}
+			onto := e.restackEngMoveMain(t, "shared.txt", restackEngMainSide)
+
+			res := e.restackEngMove(t, onto)
+			if res.Blocked || strings.Join(res.Conflict, ",") != "shared.txt" {
+				t.Fatalf("result = %+v, want the conflict in shared.txt and not blocked\n%s", res, e.out)
+			}
+			for _, w := range []string{"shared.txt", strx.Short(onto), restackEngSuffix} {
+				if !strings.Contains(res.Reason, w) {
+					t.Errorf("reason = %q, want it to contain %q", res.Reason, w)
+				}
+			}
+			after, err := e.o.Store.GetTask(ctx, restackEngTask)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Status != store.TaskVerified || after.Status != before.Status || after.Reason != before.Reason || after.RestackBlockedFrom != "" {
+				t.Fatalf("task = %s %q (from %q), want it unchanged from %s %q", after.Status, after.Reason, after.RestackBlockedFrom, before.Status, before.Reason)
+			}
+			e.restackEngAssertUnchanged(t)
+		})
+	}
+}
