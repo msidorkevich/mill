@@ -90,16 +90,52 @@ type Task struct {
 
 func (s *Store) ts() string { return s.now().UTC().Format(timeLayout) }
 
+// specColumns returns the task columns that hold the fields of spec, in one order, and their
+// values, with the acceptance, checks and owns lists marshalled to JSON. Every write of a
+// task spec (CreateTask, UpdateTaskSpec, insertGoalTaskTx, UpdateGoalTaskSpec) uses it.
+func specColumns(spec taskspec.Spec) (cols []string, args []any, err error) {
+	lists := make([]string, 0, 3)
+	for _, l := range []struct {
+		name string
+		v    []string
+	}{{"acceptance", spec.Acceptance}, {"checks", spec.Checks}, {"owns", spec.Owns}} {
+		b, err := json.Marshal(l.v)
+		if err != nil {
+			return nil, nil, fmt.Errorf("marshal %s of task %s: %w", l.name, spec.ID, err)
+		}
+		lists = append(lists, string(b))
+	}
+	cols = []string{"title", "kind", "spec", "acceptance", "checks", "owns", "size", "complexity",
+		"complexity_reason", "model"}
+	args = []any{spec.Title, spec.Kind, spec.Spec, lists[0], lists[1], lists[2], spec.Size,
+		spec.Complexity, spec.ComplexityReason, spec.Model}
+	return cols, args, nil
+}
+
+// placeholders returns n comma-separated `?`.
+func placeholders(n int) string {
+	return strings.TrimPrefix(strings.Repeat(", ?", n), ", ")
+}
+
+// setSpecColumns returns the SET clause and values of an UPDATE that writes spec, ending
+// with updated_at = now.
+func setSpecColumns(spec taskspec.Spec, now string) (string, []any, error) {
+	cols, args, err := specColumns(spec)
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.Join(cols, " = ?, ") + " = ?, updated_at = ?", append(args, now), nil
+}
+
 // CreateTask stores a new pending task and records a task-created event.
 func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
-	acc, _ := json.Marshal(spec.Acceptance)
-	chk, _ := json.Marshal(spec.Checks)
-	own, _ := json.Marshal(spec.Owns)
+	specCols, specArgs, err := specColumns(spec)
+	if err != nil {
+		return fmt.Errorf("create task %s: %w", spec.ID, err)
+	}
 	now := s.ts()
-	cols := `id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason, model,
-		status, created_at, updated_at`
-	args := []any{spec.ID, spec.Title, spec.Kind, spec.Spec, string(acc), string(chk), string(own), spec.Size,
-		spec.Complexity, spec.ComplexityReason, spec.Model, TaskPending, now, now}
+	cols := "id, " + strings.Join(specCols, ", ") + ", status, created_at, updated_at"
+	args := append(append([]any{spec.ID}, specArgs...), TaskPending, now, now)
 	if s.repo.Root != "" {
 		// An unscoped store leaves the repository columns at their default ''.
 		cols += `, repo_root, repo_remote`
@@ -111,7 +147,7 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks (`+cols+`)
-		VALUES (?`+strings.Repeat(", ?", len(args)-1)+`)`, args...); err != nil {
+		VALUES (`+placeholders(len(args))+`)`, args...); err != nil {
 		return fmt.Errorf("create task %s: %w", spec.ID, err)
 	}
 	if err := s.appendEventTx(ctx, tx, "task-created", "", spec.ID, map[string]string{"title": spec.Title, "status": TaskPending}); err != nil {
@@ -1072,18 +1108,16 @@ func (s *Store) TaskEvents(ctx context.Context, taskID string) ([]Event, error) 
 // UpdateTaskSpec replaces a task's spec fields (used when the operator edits the task file
 // before a retry) and records a task-spec-updated event.
 func (s *Store) UpdateTaskSpec(ctx context.Context, spec taskspec.Spec) error {
-	acc, _ := json.Marshal(spec.Acceptance)
-	chk, _ := json.Marshal(spec.Checks)
-	own, _ := json.Marshal(spec.Owns)
+	set, args, err := setSpecColumns(spec, s.ts())
+	if err != nil {
+		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE tasks SET title = ?, kind = ?, spec = ?, acceptance = ?,
-		checks = ?, owns = ?, size = ?, complexity = ?, complexity_reason = ?, model = ?, updated_at = ? WHERE id = ?`,
-		spec.Title, spec.Kind, spec.Spec, string(acc), string(chk), string(own), spec.Size,
-		spec.Complexity, spec.ComplexityReason, spec.Model, s.ts(), spec.ID)
+	res, err := tx.ExecContext(ctx, `UPDATE tasks SET `+set+` WHERE id = ?`, append(args, spec.ID)...)
 	if err != nil {
 		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
 	}

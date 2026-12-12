@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/globx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -428,7 +429,7 @@ func testPackage(glob string) (string, bool) {
 	default:
 		return "", false
 	}
-	if pkg == "" || isWild(pkg) {
+	if pkg == "" || globx.HasWildcard(pkg) {
 		return "", false
 	}
 	return pkg, true
@@ -616,24 +617,7 @@ func matchesAny(rules []config.CheckRule, cmd string) bool {
 // MatchOwns reports whether path is matched by an owns pattern: slash-separated, `*` and `?`
 // match within one segment, `**` matches any number of segments including zero.
 func MatchOwns(pattern, p string) bool {
-	return matchSegs(strings.Split(pattern, "/"), strings.Split(p, "/"))
-}
-
-func matchSegs(ps, xs []string) bool {
-	if len(ps) == 0 {
-		return len(xs) == 0
-	}
-	if ps[0] == "**" {
-		if matchSegs(ps[1:], xs) {
-			return true
-		}
-		return len(xs) > 0 && matchSegs(ps, xs[1:])
-	}
-	if len(xs) == 0 {
-		return false
-	}
-	ok, err := path.Match(ps[0], xs[0])
-	return err == nil && ok && matchSegs(ps[1:], xs[1:])
+	return globx.Match(pattern, p)
 }
 
 // OutsideOwns returns the files matched by no owns pattern, in input order. Empty owns
@@ -661,40 +645,5 @@ func OutsideOwns(owns, files []string) []string {
 // GlobsOverlap reports whether some path could match both patterns. It may over-report
 // when both patterns have a wildcard in the same segment, but never under-reports.
 func GlobsOverlap(x, y string) bool {
-	return overlap(strings.Split(x, "/"), strings.Split(y, "/"))
-}
-
-func overlap(xs, ys []string) bool {
-	if len(xs) == 0 && len(ys) == 0 {
-		return true
-	}
-	if len(xs) > 0 && xs[0] == "**" {
-		if overlap(xs[1:], ys) || (len(ys) > 0 && overlap(xs, ys[1:])) {
-			return true
-		}
-		return false
-	}
-	if len(ys) > 0 && ys[0] == "**" {
-		return overlap(ys, xs)
-	}
-	if len(xs) == 0 || len(ys) == 0 {
-		return false
-	}
-	return segOverlap(xs[0], ys[0]) && overlap(xs[1:], ys[1:])
-}
-
-func isWild(s string) bool { return strings.ContainsAny(s, `*?[\`) }
-
-func segOverlap(a, b string) bool {
-	switch {
-	case isWild(a) && isWild(b):
-		return true
-	case isWild(a):
-		ok, err := path.Match(a, b)
-		return ok || err != nil
-	case isWild(b):
-		ok, err := path.Match(b, a)
-		return ok || err != nil
-	}
-	return a == b
+	return globx.Overlap(x, y)
 }

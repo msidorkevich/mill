@@ -109,7 +109,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 			tr.findings = append(tr.findings, f)
 			continue
 		}
-		cmp, ok := to.GoTests[i]
+		cmp, ok := to.TestComparisons[i]
 		if !ok {
 			alsoOnBase = append(alsoOnBase, c.Cmd)
 			continue
@@ -120,7 +120,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 			continue
 		}
 		causedHere = append(causedHere, c.Cmd)
-		tr.findings = append(tr.findings, goTestFinding(c, cmp, startSHA))
+		tr.findings = append(tr.findings, testFinding(c, cmp, startSHA))
 	}
 	for _, c := range alsoOnBase {
 		tr.findings = append(tr.findings, prompt.Finding{Source: "gate", Issue: fmt.Sprintf(
@@ -173,12 +173,12 @@ func EnvMissingReason(em *gate.EnvMissing, next string) string {
 		em.Cmd, em.Program, strings.Join(em.PathHead, ":"), next)
 }
 
-// goTestExcerptLines caps the log excerpt in a finding about tests failing only on the head.
-const goTestExcerptLines = 60
+// testExcerptLines caps the log excerpt in a finding about tests failing only on the head.
+const testExcerptLines = 60
 
-// goTestFinding describes a command whose head-only failing tests the task caused, with an
+// testFinding describes a command whose head-only failing tests the task caused, with an
 // excerpt of their output and the tests that fail on the starting point too.
-func goTestFinding(c gate.CmdResult, cmp gate.GoTestComparison, startSHA string) prompt.Finding {
+func testFinding(c gate.CmdResult, cmp gate.TestComparison, startSHA string) prompt.Finding {
 	issue := fmt.Sprintf("`%s` failed with these tests failing only on the task's head: %s. They pass on the task's starting point %s, so the task's changes cause them.",
 		c.Cmd, strings.Join(cmp.HeadOnly, ", "), strx.ShortN(startSHA, 10))
 	excerpt := testExcerpt(c, cmp.HeadOnly)
@@ -203,7 +203,7 @@ func testExcerpt(c gate.CmdResult, names []string) string {
 		if err != nil {
 			return ""
 		}
-		return gate.GoTestExcerpt(string(b), names, goTestExcerptLines)
+		return gate.GoTestExcerpt(string(b), names, testExcerptLines)
 	}
 	var lines []string
 	for _, name := range names {
@@ -212,9 +212,9 @@ func testExcerpt(c gate.CmdResult, names []string) string {
 			lines = append(lines, strings.Split(out, "\n")...)
 		}
 	}
-	if len(lines) > goTestExcerptLines {
-		cut := len(lines) - (goTestExcerptLines - 1)
-		lines = append(lines[:goTestExcerptLines-1], fmt.Sprintf("... (%d lines cut)", cut))
+	if len(lines) > testExcerptLines {
+		cut := len(lines) - (testExcerptLines - 1)
+		lines = append(lines[:testExcerptLines-1], fmt.Sprintf("... (%d lines cut)", cut))
 	}
 	return strings.Join(lines, "\n")
 }

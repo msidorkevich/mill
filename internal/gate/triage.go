@@ -60,9 +60,10 @@ type TriageOutcome struct {
 	// BaseErr says why the commands could not be run on the starting point, so their
 	// results there say nothing.
 	BaseErr error
-	// GoTests holds, per index into Gate.Commands, the comparison of the failing Go tests of
-	// a command that fails on the head and on the starting point, both as go test output.
-	GoTests map[int]GoTestComparison
+	// TestComparisons holds, per index into Gate.Commands, the comparison of the failing tests
+	// of a command that fails on the head and on the starting point, each read from its test
+	// reports or its log (see FailedTests).
+	TestComparisons map[int]TestComparison
 	// EnvMissing is set when a failed command could not run a program because the gate's
 	// environment does not have it on PATH (see envMissing). Such a failure is the
 	// environment's, not the task's: triage stops there, with no re-run and no run on the
@@ -219,9 +220,9 @@ func pathHead(env []string) []string {
 	return out
 }
 
-// GoTestComparison is the failing tests of one gate command on the task's head and on its
+// TestComparison is the failing tests of one gate command on the task's head and on its
 // starting point.
-type GoTestComparison struct {
+type TestComparison struct {
 	Head, Base         []string
 	HeadOnly, BaseOnly []string
 	Shared             []string
@@ -285,7 +286,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 				continue
 			}
 			if k < len(rr.Commands) {
-				if tests, ok := disjointGoTests(g.Commands[i], rr.Commands[k]); ok {
+				if tests, ok := disjointTests(g.Commands[i], rr.Commands[k]); ok {
 					disjoint = append(disjoint, i)
 					seen[i] = tests
 					second[i] = rr.Commands[k]
@@ -389,17 +390,17 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 		if b.Passed() {
 			continue
 		}
-		cmp, ok := compareGoTests(c, b)
+		cmp, ok := compareTests(c, b)
 		if !ok {
 			continue
 		}
 		if real, restricted := out.RealTests[i]; restricted {
 			cmp = restrictHead(cmp, real)
 		}
-		if out.GoTests == nil {
-			out.GoTests = map[int]GoTestComparison{}
+		if out.TestComparisons == nil {
+			out.TestComparisons = map[int]TestComparison{}
 		}
-		out.GoTests[i] = cmp
+		out.TestComparisons[i] = cmp
 	}
 	return out, nil
 }
@@ -490,16 +491,16 @@ func triageRunOnBase(ctx context.Context, tr *Triage, opts Options, leftovers Le
 	return res, nil
 }
 
-// compareGoTests reads the failing tests of the head and base runs of one command, each from
+// compareTests reads the failing tests of the head and base runs of one command, each from
 // its test reports or else its log (see FailedTests). ok is false when either side's
 // failures cannot be read or none are found; the caller then compares the whole command.
-func compareGoTests(head, base CmdResult) (GoTestComparison, bool) {
+func compareTests(head, base CmdResult) (TestComparison, bool) {
 	headTests, hok, herr := FailedTests(head)
 	baseTests, bok, berr := FailedTests(base)
 	if herr != nil || berr != nil || !hok || !bok {
-		return GoTestComparison{}, false
+		return TestComparison{}, false
 	}
-	cmp := GoTestComparison{Head: headTests, Base: baseTests, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
+	cmp := TestComparison{Head: headTests, Base: baseTests, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
 	for _, h := range headTests {
 		if slices.Contains(baseTests, h) {
 			cmp.Shared = append(cmp.Shared, h)
@@ -515,11 +516,11 @@ func compareGoTests(head, base CmdResult) (GoTestComparison, bool) {
 	return cmp, true
 }
 
-// disjointGoTests reads the failing Go tests of two failed runs of one command. ok is true
+// disjointTests reads the failing tests of two failed runs of one command. ok is true
 // only when both runs show failing tests (see FailedTests) and no test failed in both;
 // tests is then the failing tests of both runs, sorted.
-func disjointGoTests(first, second CmdResult) (tests []string, ok bool) {
-	cmp, ok := compareGoTests(second, first)
+func disjointTests(first, second CmdResult) (tests []string, ok bool) {
+	cmp, ok := compareTests(second, first)
 	if !ok || len(cmp.Shared) > 0 {
 		return nil, false
 	}
@@ -529,8 +530,8 @@ func disjointGoTests(first, second CmdResult) (tests []string, ok bool) {
 }
 
 // restrictHead narrows a head/base comparison to the head's real failing tests.
-func restrictHead(cmp GoTestComparison, real []string) GoTestComparison {
-	out := GoTestComparison{Head: real, Base: cmp.Base, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
+func restrictHead(cmp TestComparison, real []string) TestComparison {
+	out := TestComparison{Head: real, Base: cmp.Base, HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{}}
 	for _, h := range real {
 		if slices.Contains(cmp.Base, h) {
 			out.Shared = append(out.Shared, h)

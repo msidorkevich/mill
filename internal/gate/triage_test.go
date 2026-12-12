@@ -211,8 +211,8 @@ func TestTriageReportsAFailureOnTheStartingPoint(t *testing.T) {
 	if !strings.HasPrefix(tr.Base.Commands[0].LogPath, filepath.Join(opts.LogDir, "base")) {
 		t.Errorf("base log %s is not under %s/base", tr.Base.Commands[0].LogPath, opts.LogDir)
 	}
-	if len(tr.GoTests) != 0 {
-		t.Errorf("go test comparisons = %v, want none for output that is not go test", tr.GoTests)
+	if len(tr.TestComparisons) != 0 {
+		t.Errorf("go test comparisons = %v, want none for output that is not go test", tr.TestComparisons)
 	}
 	if !slices.Equal(steps, []string{"gate", "triage rerun", "triage base"}) {
 		t.Errorf("leftover steps = %v", steps)
@@ -234,12 +234,12 @@ func TestTriageComparesGoTestsWithTheStartingPoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[int]GoTestComparison{0: {
+	want := map[int]TestComparison{0: {
 		Head: []string{"TestA", "TestB"}, Base: []string{"TestB", "TestC"},
 		HeadOnly: []string{"TestA"}, BaseOnly: []string{"TestC"}, Shared: []string{"TestB"},
 	}}
-	if !reflect.DeepEqual(out.Triage.GoTests, want) {
-		t.Errorf("go tests = %+v, want %+v", out.Triage.GoTests, want)
+	if !reflect.DeepEqual(out.Triage.TestComparisons, want) {
+		t.Errorf("go tests = %+v, want %+v", out.Triage.TestComparisons, want)
 	}
 }
 

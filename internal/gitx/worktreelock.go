@@ -2,7 +2,6 @@ package gitx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -72,34 +71,9 @@ func lockWorktreeAdminPoll(ctx context.Context, repo string, poll time.Duration)
 // on it, retrying every poll until ctx is done. The returned file holds the lock; closing it
 // releases the lock. The file is never deleted.
 func flockFile(ctx context.Context, path string, poll time.Duration) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("open lock file %s: %w", path, err)
-	}
-	var t *time.Timer
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			if t != nil {
-				t.Stop()
-			}
-			return f, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			f.Close()
-			return nil, fmt.Errorf("flock %s: %w", path, err)
-		}
-		if t == nil {
-			t = time.NewTimer(poll)
-		} else {
-			t.Reset(poll)
-		}
-		select {
-		case <-t.C:
-		case <-ctx.Done():
-			t.Stop()
-			f.Close()
-			return nil, fmt.Errorf("flock %s: still held by another process when the wait ended: %w", path, ctx.Err())
-		}
-	}
+	return flockExclusive(ctx, path, poll, 0, flockMessages{
+		open:     "open lock file %s: %w",
+		flock:    "flock %s: %w",
+		canceled: "flock %s: still held by another process when the wait ended: %w",
+	})
 }
