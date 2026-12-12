@@ -89,20 +89,25 @@ func (c *commands) start(dir string, args ...string) tea.Cmd {
 // and restarting it, so it is never waited on, listed as running or interrupted. Its output is
 // appended to <repo>/.mill/runs/<goal>-run.log, where dir is the repository root. It returns
 // the line it adds to the output panel and whether the run started, for a caller that also
-// puts the result on the status line.
+// puts the result on the status line. goal "" starts `mill run` of every goal, logging to
+// <repo>/.mill/runs/run.log.
 func (c *commands) runDetached(dir, goal string) (string, bool) {
 	paths := project.PathsAt(dir)
-	logPath := filepath.Join(paths.Runs, goal+"-run.log")
+	args, name, logName := []string{"run", goal}, "mill run "+goal, goal+"-run.log"
+	if goal == "" {
+		args, name, logName = []string{"run"}, "mill run", "run.log"
+	}
+	logPath := filepath.Join(paths.Runs, logName)
 	shown := logPath
 	if rel, err := filepath.Rel(dir, logPath); err == nil {
 		shown = rel
 	}
-	if _, err := c.runner.StartDetached(dir, []string{"run", goal}, logPath, store.OpOriginDashboard); err != nil {
-		line := fmt.Sprintf("mill run %s: could not start in the background: %v", goal, err)
+	if _, err := c.runner.StartDetached(dir, args, logPath, store.OpOriginDashboard); err != nil {
+		line := fmt.Sprintf("%s: could not start in the background: %v", name, err)
 		c.note("✗ %s", line)
 		return line, false
 	}
-	line := fmt.Sprintf("started mill run %s in the background; log %s", goal, shown)
+	line := fmt.Sprintf("started %s in the background; log %s", name, shown)
 	c.note("%s", line)
 	return line, true
 }

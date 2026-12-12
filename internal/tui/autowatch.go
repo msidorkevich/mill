@@ -137,6 +137,76 @@ func schedulerRuns(paths project.Paths) (bool, error) {
 	return held && sc.Task == "", nil
 }
 
+// How the run lock of a repository relates to a goal (lockScope.state).
+const (
+	lockFree    = iota // nobody holds the lock
+	lockCovered        // the holder runs the goal: its own run or one of every goal
+	lockOther          // the holder runs another goal or a single task only
+)
+
+// lockScope is who holds the run lock of a repository, seen from one goal.
+type lockScope struct {
+	state int
+	pid   int
+	scope runlock.Scope
+}
+
+// runLockScope reads the holder of the run lock of paths and says whether it is free, held
+// by a run that covers goal (its own `mill run goal`, or `mill run` of every goal), or held by
+// another run. goal "" asks for every goal: only a run of every goal covers it. A holder that
+// cannot be read is an error, never a free lock.
+func runLockScope(paths project.Paths, goal string) (lockScope, error) {
+	pid, sc, held, err := runlock.Holder(paths.RunLock)
+	if err != nil {
+		return lockScope{}, fmt.Errorf("cannot tell whether mill run holds the run lock: %w", err)
+	}
+	switch {
+	case !held:
+		return lockScope{state: lockFree}, nil
+	case sc.Task == "" && (sc.Goal == "" || sc.Goal == goal):
+		return lockScope{state: lockCovered, pid: pid, scope: sc}, nil
+	}
+	return lockScope{state: lockOther, pid: pid, scope: sc}, nil
+}
+
+// holderCmd names the command holding the lock: `mill run g99`, `mill task run g99/a` or
+// `mill run`.
+func (l lockScope) holderCmd() string {
+	switch {
+	case l.scope.Task != "":
+		return "mill task run " + l.scope.Task
+	case l.scope.Goal != "":
+		return "mill run " + l.scope.Goal
+	}
+	return "mill run"
+}
+
+// what names what the holder runs: one goal, one task or every goal.
+func (l lockScope) what() string {
+	switch {
+	case l.scope.Task != "":
+		return l.scope.Task
+	case l.scope.Goal != "":
+		return l.scope.Goal
+	}
+	return "every goal"
+}
+
+// coveredLine says the holder already runs goal ("" for every goal).
+func (l lockScope) coveredLine(goal string) string {
+	if goal == "" {
+		goal = "every goal"
+	}
+	return fmt.Sprintf("mill run (pid %d) already runs %s", l.pid, goal)
+}
+
+// otherLine says that the holder, which runs something else, keeps goal from starting, and
+// what to do.
+func (l lockScope) otherLine(goal string) string {
+	return fmt.Sprintf("%s (pid %d) holds the run lock and runs only %s: %s starts when it ends, or stop it and press S to run every goal",
+		l.holderCmd(), l.pid, l.what(), goal)
+}
+
 // autoWatchCheck follows the watch st started in the repository at root: live, it clears the
 // failures; stopped with an error or exited without recording itself, it waits out a backoff
 // before the next start; stopped otherwise, the next refresh may start one again. covered says
