@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -153,12 +152,12 @@ func TestAddGoalTaskToApprovedGoal(t *testing.T) {
 	if goal.Status != GoalApproved {
 		t.Fatalf("goal status = %s", goal.Status)
 	}
-	p, err := plan.Parse(goal.Plan)
+	p, err := s.GoalGraph(ctx, g)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Tasks) != 3 || p.Tasks[2].ID != "c" || !reflect.DeepEqual(p.Tasks[2].DependsOn, []string{"a", "b"}) {
-		t.Fatalf("stored plan tasks = %+v", p.Tasks)
+		t.Fatalf("task graph = %+v", p.Tasks)
 	}
 	if kinds := addTaskEventKinds(t, s, "g1/c"); !reflect.DeepEqual(kinds, []string{"task-created", "task-added"}) {
 		t.Fatalf("events = %v", kinds)
@@ -280,22 +279,9 @@ func TestAddGoalTaskRefusesCycle(t *testing.T) {
 	t.Parallel()
 	s := newStore(t)
 	g := addTaskGoal(t, s, GoalApproved)
-	// A plan JSON whose task a depends on a not-yet-added task c: adding c depending on b
-	// closes the cycle a -> c -> b -> a.
-	var raw string
-	if err := s.DB().QueryRow(`SELECT plan FROM goals WHERE id = ?`, g).Scan(&raw); err != nil {
-		t.Fatal(err)
-	}
-	p, err := plan.Parse([]byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.Tasks[0].DependsOn = []string{"c"}
-	b, err := json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB().Exec(`UPDATE goals SET plan = ? WHERE id = ?`, string(b), g); err != nil {
+	// A deps row making a depend on b (which depends on a) puts a cycle in the task graph that
+	// the extended graph reports.
+	if _, err := s.DB().Exec(`INSERT INTO deps (task_id, depends_on) VALUES ('g1/a', 'g1/b')`); err != nil {
 		t.Fatal(err)
 	}
 	c := addTaskSpec("c")
@@ -336,12 +322,12 @@ func TestAddGoalTaskRefusesDuplicateID(t *testing.T) {
 	g := addTaskGoal(t, s, GoalApproved)
 	addTaskRefused(t, s, g, addTaskSpec("a"), `task "a": id is used by 2 tasks`)
 
-	// A task row missing from the plan JSON still reserves its id.
+	// A task row the goal's stored plan JSON does not list is in the task graph and reserves its id.
 	if _, err := s.DB().Exec(`INSERT INTO tasks (id, goal_id, title, kind, spec, acceptance, checks, owns, size, status, created_at, updated_at)
 		VALUES ('g1/x', 'g1', 'x', 'docs', 's', '[]', '[]', '[]', 'S', 'pending', 'x', 'x')`); err != nil {
 		t.Fatal(err)
 	}
-	addTaskRefused(t, s, g, addTaskSpec("x"), `task "x"`, "g1/x", "already")
+	addTaskRefused(t, s, g, addTaskSpec("x"), `task "x": id is used by 2 tasks`)
 }
 
 func TestAddGoalTaskRefusesImplementTaskWithoutChecks(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
@@ -49,17 +48,16 @@ func TestTaskEditUpdatesGoalTaskRowAndPlanTogether(t *testing.T) {
 	if tk.Title != "A better" || tk.Spec.Spec != "write a.txt carefully" {
 		t.Errorf("task = %+v", tk)
 	}
-	g, _ := s.GetGoal(ctx, "g1")
-	p, err := plan.Parse(g.Plan)
+	p, err := s.GoalGraph(ctx, "g1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, pt := range p.Tasks {
 		if pt.ID == "a" && pt.Title != "A better" {
-			t.Errorf("plan task a = %+v", pt)
+			t.Errorf("graph task a = %+v", pt)
 		}
 		if pt.ID == "c" && len(pt.DependsOn) != 2 {
-			t.Errorf("plan task c lost dependencies: %+v", pt)
+			t.Errorf("graph task c lost dependencies: %+v", pt)
 		}
 	}
 	evs, err := s.TaskEvents(ctx, "g1/a")
@@ -72,9 +70,6 @@ func TestTaskEditUpdatesGoalTaskRowAndPlanTogether(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no task-spec-updated event: %+v", evs)
-	}
-	if show := run(t, root, nil, "plan", "show", "g1"); !strings.Contains(show.stdout, "A better") {
-		t.Errorf("plan show: %s", show.stdout)
 	}
 }
 

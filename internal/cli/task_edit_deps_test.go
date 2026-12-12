@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -21,14 +20,10 @@ func specB(deps string) string {
   "checks": ["test -f b.txt"], "owns": ["b.txt"], "depends_on": ` + deps + `, "size": "S"}`
 }
 
-// planDeps returns the depends_on of local task id in goal g1's stored plan.
+// planDeps returns the depends_on of local task id in goal g1's task graph.
 func planDeps(t *testing.T, s *store.Store, id string) []string {
 	t.Helper()
-	g, err := s.GetGoal(context.Background(), "g1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := plan.Parse(g.Plan)
+	p, err := s.GoalGraph(context.Background(), "g1")
 	if err != nil {
 		t.Fatal(err)
 	}
