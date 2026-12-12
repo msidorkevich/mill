@@ -3138,9 +3138,17 @@ The decisions and notes that close the audit, and the docs of the new features.
   `internal/syncer`, used by the syncer and the keeper. The keeper's `deletedReviewBranch` marks a
   task landed when its published commit reached the base, its `republish` leaves a task published
   when the parent check cannot decide, and both `moveFailed` copies check `Gone` first. The goal
-  walkers are already one reconcile pass (`internal/reconcile`). Left: `gitx.ReplayOnto`, the
-  non-pipeline sync and `mill task rebase` paths, `pipeline/restack_dependents.go`, the
-  `fanin.Restack` callers and the keeper's `gateAndPublish`.
+  walkers are already one reconcile pass (`internal/reconcile`). Left: the `fanin.Restack` callers
+  and the keeper's `gateAndPublish`.
+
+## One restack engine: done (goal `g105`)
+
+- [x] `AUDIT.md` §6.1: `restack.Move` without a pipeline serves the sync without a pipeline and
+  `mill task rebase --no-resolve`; `gitx.ReplayOnto` is deleted. `restack_dependents` re-gates and
+  re-verifies a dependent the resolver changed (§4.7). Both paths now get rerere and the stale
+  `index.lock` cleanup, the sync's conflict reason reads `sync: moving onto <base> (<sha>) failed
+  at <step> in <files>: <detail>; ...`, and `mill task rebase` may record a `task-restacked`
+  event. The `fanin.Restack` callers and the keeper's `gateAndPublish` stay as they are.
 
 ## The rows are the truth after approval: done (goal `<g>`)
 
