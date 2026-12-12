@@ -270,7 +270,18 @@ func (p Plan) DependsOn(a, b string) bool {
 // Warnings lists pairs of tasks with overlapping owns and no dependency path between them,
 // followed by the direct dependencies that share only test files.
 func (p Plan) Warnings() []string {
-	var out []string
+	return texts(p.WarningValues())
+}
+
+// WarningValues is Warnings as values: the owns overlaps followed by the test-file overlaps.
+func (p Plan) WarningValues() []Warning {
+	return append(p.OwnsOverlapWarningValues(), p.TestOverlapWarningValues()...)
+}
+
+// OwnsOverlapWarningValues warns about every pair of tasks with overlapping owns and no
+// dependency path between them.
+func (p Plan) OwnsOverlapWarningValues() []Warning {
+	var out []Warning
 	for i, a := range p.Tasks {
 		for _, b := range p.Tasks[i+1:] {
 			if p.DependsOn(a.ID, b.ID) || p.DependsOn(b.ID, a.ID) {
@@ -281,19 +292,20 @@ func (p Plan) Warnings() []string {
 				pats = append(pats, o.String())
 			}
 			if len(pats) > 0 {
-				out = append(out, fmt.Sprintf("tasks %q and %q own overlapping paths (%s) and neither depends on the other; they will not run at the same time",
-					a.ID, b.ID, strings.Join(pats, ", ")))
+				out = append(out, Warning{Kind: OwnsOverlap, Tasks: []string{a.ID, b.ID},
+					Text: fmt.Sprintf("tasks %q and %q own overlapping paths (%s) and neither depends on the other; they will not run at the same time",
+						a.ID, b.ID, strings.Join(pats, ", "))})
 			}
 		}
 	}
-	return append(out, p.testOverlapWarnings()...)
+	return out
 }
 
-// testOverlapWarnings warns about every task whose owns overlap with a direct dependency
-// consists of test files only.
-func (p Plan) testOverlapWarnings() []string {
+// TestOverlapWarningValues warns about every task whose owns overlap with a direct dependency
+// consists of test files only. Tasks holds the dependent task, then the dependency.
+func (p Plan) TestOverlapWarningValues() []Warning {
 	idx := p.index()
-	var out []string
+	var out []Warning
 	for _, b := range p.Tasks {
 		for _, id := range b.DependsOn {
 			i, ok := idx[id]
@@ -307,8 +319,9 @@ func (p Plan) testOverlapWarnings() []string {
 				testOnly = testOnly && strings.HasSuffix(o.x, "_test.go") && strings.HasSuffix(o.y, "_test.go")
 			}
 			if len(pats) > 0 && testOnly {
-				out = append(out, fmt.Sprintf("%s depends on %s but they share only test files (%s); consider moving the shared test into its own task",
-					b.ID, id, strings.Join(pats, ", ")))
+				out = append(out, Warning{Kind: TestFileOverlap, Tasks: []string{b.ID, id},
+					Text: fmt.Sprintf("%s depends on %s but they share only test files (%s); consider moving the shared test into its own task",
+						b.ID, id, strings.Join(pats, ", "))})
 			}
 		}
 	}
@@ -353,16 +366,26 @@ type Toolchain struct {
 // tc while checkCmd matches a covering rule of tc (the gate already runs it), the acceptance
 // warnings and the ParallelTestPackageWarnings.
 func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
-	out := append(p.Warnings(), p.BroadCheckWarnings(checkCmd, tc)...)
-	out = append(out, p.acceptanceWarnings()...)
-	return append(out, p.ParallelTestPackageWarnings()...)
+	return texts(p.WarningValuesFor(checkCmd, tc))
+}
+
+// WarningValuesFor is WarningsFor as values, in the same order.
+func (p Plan) WarningValuesFor(checkCmd string, tc Toolchain) []Warning {
+	out := append(p.WarningValues(), p.BroadCheckWarningValues(checkCmd, tc)...)
+	out = append(out, p.AcceptanceWarningValues()...)
+	return append(out, p.ParallelTestPackageWarningValues()...)
 }
 
 // ParallelTestPackageWarnings warns about every pair of tasks with no dependency path between
 // them that both own test files of the same Go package or Gradle module: their tests would be
 // changed side by side and can break each other. It is part of WarningsFor.
 func (p Plan) ParallelTestPackageWarnings() []string {
-	var out []string
+	return texts(p.ParallelTestPackageWarningValues())
+}
+
+// ParallelTestPackageWarningValues is ParallelTestPackageWarnings as values.
+func (p Plan) ParallelTestPackageWarningValues() []Warning {
+	var out []Warning
 	for i, a := range p.Tasks {
 		for _, b := range p.Tasks[i+1:] {
 			if a.ID == b.ID || p.DependsOn(a.ID, b.ID) || p.DependsOn(b.ID, a.ID) {
@@ -371,8 +394,9 @@ func (p Plan) ParallelTestPackageWarnings() []string {
 			bPkgs := testPackages(b.Owns)
 			for _, pkg := range testPackages(a.Owns) {
 				if slices.Contains(bPkgs, pkg) {
-					out = append(out, fmt.Sprintf("tasks %q and %q can run in parallel and both own test files of package %s; make one depend on the other",
-						a.ID, b.ID, pkg))
+					out = append(out, Warning{Kind: ParallelTestPackage, Tasks: []string{a.ID, b.ID},
+						Text: fmt.Sprintf("tasks %q and %q can run in parallel and both own test files of package %s; make one depend on the other",
+							a.ID, b.ID, pkg)})
 				}
 			}
 		}
@@ -410,11 +434,12 @@ func testPackage(glob string) (string, bool) {
 	return pkg, true
 }
 
-// acceptanceWarnings warns about every acceptance criterion that asks to change a path owned
-// by another task and not by the criterion's own task: its verifier would judge work it cannot
-// do. Merely mentioning the path (a fixture, a file to read) is not warned about.
-func (p Plan) acceptanceWarnings() []string {
-	var out []string
+// AcceptanceWarningValues warns about every acceptance criterion that asks to change a path
+// owned by another task and not by the criterion's own task: its verifier would judge work it
+// cannot do. Merely mentioning the path (a fixture, a file to read) is not warned about. Tasks
+// holds the criterion's task, then the tasks that own the path.
+func (p Plan) AcceptanceWarningValues() []Warning {
+	var out []Warning
 	for _, t := range p.Tasks {
 		for _, a := range t.Acceptance {
 			for _, path := range criterionPaths(a) {
@@ -428,8 +453,9 @@ func (p Plan) acceptanceWarnings() []string {
 					}
 				}
 				if len(others) > 0 {
-					out = append(out, fmt.Sprintf("task %s: acceptance %q names %s, owned by %s and not by %s",
-						t.ID, a, path, strings.Join(others, ", "), t.ID))
+					out = append(out, Warning{Kind: Acceptance, Tasks: append([]string{t.ID}, others...),
+						Text: fmt.Sprintf("task %s: acceptance %q names %s, owned by %s and not by %s",
+							t.ID, a, path, strings.Join(others, ", "), t.ID)})
 				}
 			}
 		}
@@ -552,10 +578,15 @@ func hasFileExt(w string) bool {
 // BroadCheckWarnings returns a warning for every task check that matches a broad rule of tc
 // while checkCmd matches a covering rule of tc. It is the broad-check part of WarningsFor.
 func (p Plan) BroadCheckWarnings(checkCmd string, tc Toolchain) []string {
+	return texts(p.BroadCheckWarningValues(checkCmd, tc))
+}
+
+// BroadCheckWarningValues is BroadCheckWarnings as values.
+func (p Plan) BroadCheckWarningValues(checkCmd string, tc Toolchain) []Warning {
 	if !matchesAny(tc.Covering, checkCmd) {
 		return nil
 	}
-	var out []string
+	var out []Warning
 	for _, t := range p.Tasks {
 		for _, c := range t.Checks {
 			if !matchesAny(tc.Broad, c) {
@@ -566,7 +597,7 @@ func (p Plan) BroadCheckWarnings(checkCmd string, tc Toolchain) []string {
 			if n := strings.TrimSpace(tc.NarrowCheck); n != "" {
 				w += fmt.Sprintf(", e.g. `%s`", n)
 			}
-			out = append(out, w)
+			out = append(out, Warning{Kind: BroadCheck, Tasks: []string{t.ID}, Text: w})
 		}
 	}
 	return out
