@@ -196,3 +196,64 @@ func TestWithClaimLeavesBusyTaskAndReportsIt(t *testing.T) {
 		t.Fatalf("output %q; want it to say g1/a is busy", out.String())
 	}
 }
+
+// preflightGit runs git in dir with a test identity and returns its trimmed output.
+func preflightGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestPreflightBlockNamesHandAddedCommitAndHowToKeepOrDropIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := gitRepo(t)
+	s := tempStore(t, "g1/a")
+	recorded := preflightGit(t, repo, "rev-parse", "HEAD")
+	preflightGit(t, repo, "commit", "-q", "--allow-empty", "-m", "fix typo by hand")
+	added := preflightGit(t, repo, "rev-parse", "HEAD")
+	preflightGit(t, repo, "commit", "-q", "--allow-empty", "-m", "second hand commit")
+	if err := s.SaveBranch(ctx, store.Branch{TaskID: "g1/a", Name: "main", Worktree: repo, StartSHA: recorded, BaseSHA: recorded, HeadSHA: recorded}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.GetTask(ctx, "g1/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	br, err := s.GetBranch(ctx, "g1/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &Worker{Store: s, Claimer: store.NewClaimer("sync"), Who: "sync", Verb: "restacked"}
+
+	ok, err := w.Preflight(ctx, task, br, "main")
+	if err != nil || ok {
+		t.Fatalf("Preflight = %v, %v; want a block", ok, err)
+	}
+	got, err := s.GetTask(ctx, "g1/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.TaskBlocked {
+		t.Fatalf("status = %s, want blocked", got.Status)
+	}
+	for _, want := range []string{
+		"probably added by hand",
+		Short(added) + ` "fix typo by hand" and 1 more commit`,
+		"head mill recorded (" + Short(recorded) + ")",
+		"To keep them, run `mill task retry g1/a`",
+		"to drop them, run `git -C " + repo + " reset --hard " + Short(recorded) + "`, then `mill task rebase g1/a`",
+	} {
+		if !strings.Contains(got.Reason, want) {
+			t.Errorf("reason = %q\nwant it to contain %q", got.Reason, want)
+		}
+	}
+	if strings.Contains(got.Reason, "mill review") {
+		t.Errorf("reason = %q names `mill review changes`, which refuses a blocked task", got.Reason)
+	}
+}

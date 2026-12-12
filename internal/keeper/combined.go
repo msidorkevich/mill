@@ -311,7 +311,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	if found.Verdict == integrate.Green {
 		res.Passed = true
 		c.logf("combined check: verdict: green")
-		return res, nil
+		return res, c.clearPairReasons(ctx, ready)
 	}
 	culprit := ready[found.Culprit]
 	res.Culprit, res.Failed = culprit.task.ID, found.Result.failed
@@ -907,8 +907,30 @@ func (c *combined) recordFlaky(ctx context.Context, ids []string, r integrate.Re
 // combinedGateHolder is the gate slot holder name of a combined check probe.
 const combinedGateHolder = "combined check"
 
+// pairReasonPrefix starts the reason recordPair writes; clearPairReasons finds it by it.
+const pairReasonPrefix = "combined check: merged together with "
+
+// clearPairReasons clears, on the ready tasks of a green combined check, the reason an
+// earlier red check wrote with recordPair: the conflict it described is gone. Each task is
+// read again so that a reason set meanwhile by someone else is kept.
+func (c *combined) clearPairReasons(ctx context.Context, ready []readyBranch) error {
+	for _, rb := range ready {
+		t, err := c.Store.GetTask(ctx, rb.task.ID)
+		if err != nil {
+			return fmt.Errorf("combined check: read %s to clear its combined conflict reason: %w", rb.task.ID, err)
+		}
+		if !strings.HasPrefix(t.Reason, pairReasonPrefix) || (t.Status != store.TaskVerified && t.Status != store.TaskPublished) {
+			continue
+		}
+		if err := c.Store.SetTaskReason(ctx, t.ID, ""); err != nil {
+			return fmt.Errorf("combined check: clear the combined conflict reason of %s after a green check: %w", t.ID, err)
+		}
+	}
+	return nil
+}
+
 // recordPair appends a combined-conflict event naming both tasks and sets both reasons. The
-// statuses are left alone.
+// statuses are left alone; a later green check clears the reasons (clearPairReasons).
 func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, failed string) error {
 	goalID := ""
 	if culprit.GoalID == partner.GoalID {
@@ -920,7 +942,7 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 		return fmt.Errorf("record the combined conflict of %s and %s: %w", culprit.ID, partner.ID, err)
 	}
 	for _, p := range [][2]string{{culprit.ID, partner.ID}, {partner.ID, culprit.ID}} {
-		reason := fmt.Sprintf("combined check: merged together with %s onto %s (%s) the gate fails:\n%s",
+		reason := fmt.Sprintf(pairReasonPrefix+"%s onto %s (%s) the gate fails:\n%s",
 			p[1], c.Cfg.Remote+"/"+c.Cfg.BaseBranch, claimwork.Short(c.base), failed)
 		if err := c.Store.SetTaskReason(ctx, p[0], reason); err != nil {
 			return fmt.Errorf("record the combined conflict in the reason of %s: %w", p[0], err)
