@@ -1085,7 +1085,7 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 		}}
 	res, err := restack.Move(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed})
 	if err != nil {
-		return s.moveFailed(ctx, t, br, onto, ontoSHA, err)
+		return s.ops().MoveFailed(ctx, t, br, "restacking", onto, ontoSHA, err)
 	}
 	if res.Blocked {
 		return nil // the engine blocked the task and said why
@@ -1106,35 +1106,6 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 	}
 	// The engine recorded the branch and the task-restacked event.
 	return s.restacked(ctx, t, res.Old, res.New, onto)
-}
-
-// moveFailed handles a restack.Move of t that returned err (for example, the resolver agent
-// could not run). When the branch is verifiably back at its old head, the task is blocked with
-// err as the reason, so the rest of the sync goes on; otherwise err is returned.
-func (s *syncer) moveFailed(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, err error) error {
-	if ctx.Err() != nil || !s.unchanged(ctx, br) {
-		return err
-	}
-	return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) failed: %v; the branch is unchanged. %s",
-		onto, strx.Short(ontoSHA), err, conflictAdvice))
-}
-
-// unchanged reports whether br's worktree is clean on br.Name at br.HeadSHA, with no rebase
-// in progress (a rebase detaches HEAD from the branch).
-func (s *syncer) unchanged(ctx context.Context, br store.Branch) bool {
-	if br.Worktree == "" || br.Name == "" || br.HeadSHA == "" {
-		return false
-	}
-	head, err := gitx.Run(ctx, br.Worktree, "symbolic-ref", "-q", "--short", "HEAD")
-	if err != nil || strings.TrimSpace(head) != br.Name {
-		return false
-	}
-	sha, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
-	if err != nil || sha != br.HeadSHA {
-		return false
-	}
-	dirty, err := gitx.HasChanges(ctx, br.Worktree)
-	return err == nil && !dirty
 }
 
 // finish records a restacked branch (br, formerly old), re-gates and re-publishes it.
@@ -1162,14 +1133,12 @@ func (s *syncer) restacked(ctx context.Context, t store.Task, old, br store.Bran
 // settle checks a restacked task t at br's head: a task blocked by an earlier restack gets
 // back the status it had, the gate is re-run and a published task is re-published.
 func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto string) error {
-	if claimwork.RestackBlocked(t) {
-		from := t.RestackBlockedFrom
-		if err := s.Store.SetTaskStatus(ctx, t.ID, from, "", ""); err != nil {
-			return fmt.Errorf("%s was restacked but restoring its status %s failed: %w", t.ID, from, err)
-		}
-		t.Status, t.Reason, t.RestackBlockedFrom = from, "", ""
-		s.res.Restored = append(s.res.Restored, Restored{TaskID: t.ID, Status: from})
-		s.w.Logf("%s: restack succeeded; %s again", t.ID, from)
+	t, restored, err := s.ops().RestoreStatus(ctx, t)
+	if err != nil {
+		return err
+	}
+	if restored {
+		s.res.Restored = append(s.res.Restored, Restored{TaskID: t.ID, Status: t.Status})
 	}
 
 	if s.step != nil {
@@ -1184,7 +1153,7 @@ func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto
 		})
 		return nil
 	}
-	_, err := s.gateAndPublish(ctx, ctx, t, br, onto)
+	_, err = s.gateAndPublish(ctx, ctx, t, br, onto)
 	return s.skipGone(err)
 }
 
@@ -1198,15 +1167,6 @@ func (s *syncer) skipGone(err error) error {
 	}
 	s.w.Logf("%s: %s during the pass; skipped", gone.TaskID, gone.Status)
 	return nil
-}
-
-// failedParent waits for the parents restacked in the same goal and returns the first whose
-// gate failed, "" when none did (or the task is not pipelined).
-func (s *syncer) failedParent(ctx context.Context) (string, error) {
-	if s.step == nil {
-		return "", nil
-	}
-	return s.step.WaitParents(ctx)
 }
 
 // gateAndPublish re-runs the gate of restacked task t at br's head (with gctx, cancelled when
@@ -1235,7 +1195,7 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 	if actErr != nil {
 		return false, actErr
 	}
-	parent, perr := s.failedParent(ctx)
+	parent, perr := FailedParent(ctx, s.step)
 	if perr != nil {
 		return false, errors.Join(perr, err)
 	}
@@ -1266,7 +1226,25 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 	if t.Status != store.TaskPublished {
 		return true, nil
 	}
-	return true, s.republish(ctx, t)
+	return true, s.ops().Republish(ctx, t, s.republishing())
+}
+
+// republishing is how the syncer re-publishes a published task (RestackOps.Republish).
+func (s *syncer) republishing() Republishing {
+	return Republishing{Activity: "push", Serialize: s.serialize(),
+		Failed: "re-publishing after the restack failed", WaitingAdvice: republishAdvice, PrevPRURL: s.prURL}
+}
+
+// republishAdvice is what to do about a re-publish waiting for its parent.
+func republishAdvice(r publish.RepublishResult) string {
+	parent := r.Parent
+	if r.Restack {
+		return "run `mill sync` again to restack it onto " + parent
+	}
+	if parent == "" {
+		return "publish its dependencies, then run `mill sync`"
+	}
+	return fmt.Sprintf("publish %s with `mill review approve %s`, then run `mill sync`", parent, parent)
 }
 
 // prURL is the PR URL recorded for task id (its branch's pr_url); "" when none is or the task
@@ -1280,103 +1258,6 @@ func (s *syncer) prURL(ctx context.Context, id string) (string, error) {
 		return "", fmt.Errorf("read the branch of %s to find its pull request: %w", id, err)
 	}
 	return br.PRURL, nil
-}
-
-// republish pushes a published task again. A refusal by the dependency rule leaves it
-// published and reports it as waiting for its parent; any other failure blocks it.
-func (s *syncer) republish(ctx context.Context, t store.Task) error {
-	// Never push onto the review branch of a task that landed since it was read.
-	if err := s.w.Gone(ctx, t.ID); err != nil {
-		return err
-	}
-	if err := s.w.Activity(ctx, t.ID, "push"); err != nil {
-		return err
-	}
-	prevURL, err := s.prURL(ctx, t.ID)
-	if err != nil {
-		return err
-	}
-	po := s.w.PublishOptions(t.ID)
-	po.Out = nil // the result reports the publish itself
-	// Republish checks the parent first (publish.ParentState): never into a parent branch
-	// merged or deleted since the sync fetched.
-	r := publish.Republish(ctx, po, s.serialize())
-	pr, err := r.Result, r.Err
-	if r.Outcome == publish.WaitingForParent {
-		parent := r.Parent
-		next := fmt.Sprintf("publish %s with `mill review approve %s`, then run `mill sync`", parent, parent)
-		if parent == "" {
-			next = "publish its dependencies, then run `mill sync`"
-		}
-		if r.Restack {
-			next = "run `mill sync` again to restack it onto " + parent
-		}
-		s.res.NeedsRepublish = append(s.res.NeedsRepublish, NeedsRepublish{TaskID: t.ID, After: parent, Reason: err.Error()})
-		s.w.Logf("%s: not re-published yet: %v; %s", t.ID, err, next)
-		return nil
-	}
-	if sha, ok := publish.AlreadyPublished(err); ok {
-		// review/<task> already holds this tree on this parent, e.g. because the publish's
-		// parent check retargeted it onto the base branch before the branch was restacked.
-		s.w.Logf("%s: already published at %s; nothing to push", t.ID, strx.Short(sha))
-		return nil
-	}
-	if reason, ok := publish.FlakyHeld(err); ok {
-		s.w.ReportHeld(t.ID, reason)
-		return nil
-	}
-	var ce *publish.ParentCheckError
-	if r.Outcome != publish.Published && errors.As(err, &ce) {
-		// The parent check could not decide: nothing was pushed and the task stays published.
-		return err
-	}
-	var de *publish.BranchDeletedError
-	if r.Outcome != publish.Published && errors.As(err, &de) {
-		return s.deletedReviewBranch(ctx, t, err)
-	}
-	if r.Outcome != publish.Published {
-		return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", err))
-	}
-	rp := Republished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent}
-	if prevURL != "" && pr.PRURL != "" && pr.PRURL != prevURL {
-		rp.PRURL, rp.PrevPRURL = pr.PRURL, prevURL
-	}
-	s.res.Republished = append(s.res.Republished, rp)
-	if rp.PRURL != "" {
-		s.w.Logf("%s: republished %s at %s (parent %s); the hook opened a new pull request %s (was %s)", t.ID, pr.Ref, strx.Short(pr.SHA), strx.Short(pr.Parent), rp.PRURL, rp.PrevPRURL)
-	} else {
-		s.w.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, strx.Short(pr.SHA), strx.Short(pr.Parent))
-	}
-	publish.PrintHookReport(s.Out, os.Stderr, pr)
-	return nil
-}
-
-// deletedReviewBranch handles a re-publish of t that failed with pubErr because its review
-// branch was deleted: t is marked landed when its published commit reached the base branch,
-// blocked with the reason when its review was merged into a landed parent's branch, and
-// blocked with pubErr otherwise.
-func (s *syncer) deletedReviewBranch(ctx context.Context, t store.Task, pubErr error) error {
-	br, err := s.Store.GetBranch(ctx, t.ID)
-	if err != nil {
-		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", t.ID, t.Status, err)
-	}
-	if br.PublishedSHA != "" {
-		method, commit, err := s.landedBy(ctx, t.ID, br.PublishedSHA)
-		if err != nil {
-			return fmt.Errorf("merge detection for %s: %w", t.ID, err)
-		}
-		if method != "" {
-			return s.land(ctx, t.ID, method, commit, map[string]string{"published_sha": br.PublishedSHA})
-		}
-	}
-	_, parentRef, ok, err := MergedIntoLandedParent(ctx, s.Store, s.Paths.Root, s.Cfg.Remote, t, br)
-	if err != nil {
-		return fmt.Errorf("check where the review of %s was merged: %w", t.ID, err)
-	}
-	if ok {
-		return s.w.Block(ctx, t.ID, MergedIntoLandedParentReason(t.ID, parentRef, s.Cfg.BaseBranch))
-	}
-	return s.w.Block(ctx, t.ID, fmt.Sprintf("sync: re-publishing after the restack failed: %v", pubErr))
 }
 
 // newSyncer is a syncer for o that records into res; step is the task's pipelined step, nil
@@ -1395,6 +1276,14 @@ func newSyncer(o Options, res *Result, step *Step[*Result]) *syncer {
 	s.w.LandParent = s.landParent
 	s.w.DetectLanding = s.detectMerge
 	return s
+}
+
+// ops are the shared restack helpers with the syncer's texts, reporting into its result.
+func (s *syncer) ops() RestackOps {
+	return RestackOps{Store: s.Store, Worker: s.w, Cfg: s.Cfg, Paths: s.Paths,
+		Prefix: "sync:", MoveAdvice: ". " + conflictAdvice, LandPublished: s.landPublished,
+		OnRepublished:    func(rp Republished) { s.res.Republished = append(s.res.Republished, rp) },
+		OnNeedsRepublish: func(nr NeedsRepublish) { s.res.NeedsRepublish = append(s.res.NeedsRepublish, nr) }}
 }
 
 // serialize is how the publishes of a pipelined goal are serialized; nil when they are not.
