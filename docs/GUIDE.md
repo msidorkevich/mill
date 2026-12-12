@@ -270,7 +270,7 @@ from a goal text, or write it by hand (see `docs/examples/plan-todos.json`: a `g
 ```sh
 mill plan "add a --json flag to list"   # the planner writes a plan; creates draft goal g1, prints the planning cost
 mill plan --file plan.json      # validate, create draft goal g1; prints every problem and creates nothing if invalid
-mill plan show g1               # a Graph: task tree, then tasks in dependency order with complexity, model and estimated cost; checks are untrusted until approved (--json, --color)
+mill plan show g1               # (of an approved goal: reads the task and dependency rows, so tasks and dependencies added later show) a Graph: task tree, then tasks in dependency order with complexity, model and estimated cost; checks are untrusted until approved (--json, --color)
 mill plan edit g1               # edit in $EDITOR (default vi); or: mill plan edit g1 --file plan.json
 mill plan approve g1            # create the goal's tasks; the plan can no longer be edited
 mill goal add-task g1 --file task.json   # add one task to an approved goal; depends_on may name the goal's tasks
@@ -1417,7 +1417,7 @@ example a budget or `check_cmd` in `.mill/config.toml`), then `mill run g1 --ret
 blocked and failed tasks back to pending and continues; `mill task retry g1/<task>` puts back only
 that one task. Neither revives a rejected task or a task held by one: `mill review reopen <id>`
 does, and mill names it wherever it suggests a next step for a rejected task. To change a stopped goal task's spec, run
-`mill task edit g1/<task>` (it updates the task and the stored plan; dependencies can be added
+`mill task edit g1/<task>` (it updates the task row only; dependencies can be added
 but not removed or reordered, see `mill task edit` above), then `mill run g1 --retry-blocked`.
 Verified tasks are not run again. A task blocked for a loop (its attempts repeated or alternated,
 see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block

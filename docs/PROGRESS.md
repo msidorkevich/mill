@@ -3120,6 +3120,13 @@ The decisions and notes that close the audit, and the docs of the new features.
   retries it and starts `mill run <goal>` in the background, and a retry puts a `blocked` goal back
   to `approved`. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
 
+## The rows are the truth after approval: done (goal `<g>`)
+
+- [x] AUDIT §5.11: after approval the task and dependency rows are the truth and `goals.plan`
+  stays the approved original. `mill task edit` updates the task row only, and `mill plan show` of
+  an approved goal shows tasks and dependencies added later. An unreadable plan (AUDIT §4.18) no
+  longer stops approved goals. Documented in `AUDIT.md`, `docs/REFERENCE.md` and `docs/GUIDE.md`.
+
 ## Consolidation C6, the audit: in progress
 
 - [x] C6.1: no deletion on a weak landing proof (`AUDIT.md` §4.1, goal `g85`). Every database has a

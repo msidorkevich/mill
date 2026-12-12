@@ -954,6 +954,11 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
 | `mill/status@1` | stdout of the [status hook](#ci-status) |
 
+**Plan and rows.** Before approval a goal's plan is the draft in `goals.plan`. After approval the
+task and dependency rows are the truth: `goals.plan` stays the approved plan, as it was
+approved, and is not rewritten when a task is added, edited or dropped. `mill plan show` of a
+non-draft goal (and `mill/plan@1`) shows the rows, including tasks and dependencies added later.
+
 The task object of `mill/task@1` and `mill/review@1` carries the hold state of a rejection:
 `held_by` is the rejected task that holds it (its own id when the task itself was rejected, the
 rejected dependency's id when it is on hold) and `return_status` is the status (`verified` or
