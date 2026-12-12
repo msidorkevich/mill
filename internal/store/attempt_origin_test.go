@@ -56,22 +56,22 @@ func TestStartAttemptOriginRecordsAndUpdatesOrigin(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
 	originNewTask(t, s, "t1")
-	id, err := s.StartAttemptOrigin(ctx, "t1", 1, RoleFixer, OriginKeepFix)
+	id, err := s.StartAttemptOrigin(ctx, "t1", 1, RoleImplementer, OriginKeepFix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := originAttempts(t, s, "t1")["fixer#1"]; got != OriginKeepFix {
+	if got := originAttempts(t, s, "t1")["implementer#1"]; got != OriginKeepFix {
 		t.Fatalf("origin = %q, want %q", got, OriginKeepFix)
 	}
 	// The row is still running, so a restart reuses it and takes the new origin.
-	id2, err := s.StartAttemptOrigin(ctx, "t1", 1, RoleFixer, OriginKeepCIFix)
+	id2, err := s.StartAttemptOrigin(ctx, "t1", 1, RoleImplementer, OriginKeepCIFix)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if id2 != id {
 		t.Fatalf("restart id = %d, want reused row %d", id2, id)
 	}
-	if got := originAttempts(t, s, "t1")["fixer#1"]; got != OriginKeepCIFix {
+	if got := originAttempts(t, s, "t1")["implementer#1"]; got != OriginKeepCIFix {
 		t.Fatalf("origin after restart = %q, want %q", got, OriginKeepCIFix)
 	}
 }
@@ -127,7 +127,7 @@ func TestMigrationBackfillsCIFixOrigin(t *testing.T) {
 	originExec(t, old, `INSERT INTO events (at, kind, task_id) VALUES ('2026-11-21T12:00:05Z', 'ci-fix-started', 't1')`)
 	originExec(t, old, ins, "t1", 2, RoleImplementer, "2026-11-21T12:00:05.000000000Z")
 	originExec(t, old, ins, "t1", 2, "verifier", "2026-11-21T12:00:06.000000000Z")
-	originExec(t, old, ins, "t1", 3, RoleFixer, "2026-11-21T12:00:07.000000000Z")
+	originExec(t, old, ins, "t1", 3, "fixer", "2026-11-21T12:00:07.000000000Z")
 	originExec(t, old, ins, "t1", 3, "verifier", "2026-11-21T12:00:08.000000000Z")
 	// t2: a resolver attempt, and an event in the current fixed-width form with no attempt
 	// after it.

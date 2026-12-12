@@ -10,7 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// implementerModel picks the model for implementer (or fixer) attempt n of t: the task's base
+// implementerModel picks the model for implementer attempt n of t: the task's base
 // model, escalated one tier for every earlier implementer attempt whose findings were
 // recorded. An implementer on opencode or codex always runs on its configured model of that
 // runner, without escalation.
@@ -34,8 +34,8 @@ func (p *Pipeline) implementerModel(ctx context.Context, t store.Task, n int) (m
 	return base, baseWhy, nil
 }
 
-// failedImplementerAttempts lists, in ascending order, the numbers of the implementer and
-// fixer attempts of a task before attempt n that have findings recorded.
+// failedImplementerAttempts lists, in ascending order, the numbers of the implementer
+// attempts of a task before attempt n that have findings recorded.
 func (p *Pipeline) failedImplementerAttempts(ctx context.Context, taskID string, n int) ([]int, error) {
 	attempts, err := p.Store.Attempts(ctx, taskID)
 	if err != nil {
@@ -64,7 +64,7 @@ func (p *Pipeline) failedImplementerAttempts(ctx context.Context, taskID string,
 		if a.N >= n || seen[a.N] || !withFindings[a.N] {
 			continue
 		}
-		if a.Role != store.RoleImplementer && a.Role != store.RoleFixer {
+		if a.Role != store.RoleImplementer {
 			continue
 		}
 		seen[a.N] = true
@@ -104,7 +104,7 @@ func (p *Pipeline) verifierModel(impl string) (model, why string) {
 	return model, "implementer tier"
 }
 
-// latestImplementerModel returns the model recorded for the task's latest implementer or fixer
+// latestImplementerModel returns the model recorded for the task's latest implementer
 // attempt, or "" when none has one.
 func (p *Pipeline) latestImplementerModel(ctx context.Context, taskID string) (string, error) {
 	attempts, err := p.Store.Attempts(ctx, taskID)
@@ -113,7 +113,7 @@ func (p *Pipeline) latestImplementerModel(ctx context.Context, taskID string) (s
 	}
 	model, latest := "", -1
 	for _, a := range attempts {
-		if (a.Role == store.RoleImplementer || a.Role == store.RoleFixer) && a.Model != "" && a.N >= latest {
+		if a.Role == store.RoleImplementer && a.Model != "" && a.N >= latest {
 			model, latest = a.Model, a.N
 		}
 	}

@@ -64,9 +64,10 @@ func TestModelStatsGroupsBySizeComplexityAndFirstAttemptModel(t *testing.T) {
 	statsModelsTask(t, s, "c", "S", "high", TaskPublished, statsModelsAttempt{1, impl, "opus", 4.0})
 	// M/medium/-: model unrecorded, blocked after one attempt (not a pass).
 	statsModelsTask(t, s, "d", "M", "medium", TaskBlocked, statsModelsAttempt{1, impl, "", 0.25})
-	// M/low/sonnet: verified, with a fixer attempt that counts toward cost only.
+	// M/low/sonnet: verified, with an attempt stored with the retired role fixer, which counts
+	// toward cost only.
 	statsModelsTask(t, s, "e", "M", "low", TaskVerified,
-		statsModelsAttempt{1, impl, "sonnet", 1.0}, statsModelsAttempt{2, RoleFixer, "sonnet", 1.0})
+		statsModelsAttempt{1, impl, "sonnet", 1.0}, statsModelsAttempt{2, "fixer", "sonnet", 1.0})
 	// No implementer attempt: left out.
 	statsModelsTask(t, s, "f", "S", "low", TaskPending)
 	statsModelsTask(t, s, "g", "S", "low", TaskPending, statsModelsAttempt{1, ver, "haiku", 9.0})

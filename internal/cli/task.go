@@ -936,7 +936,7 @@ func currentFirst(tasks []listedTask) ([]listedTask, int) {
 
 // nextImplementerModel is the model, and why, that t's next implementer attempt would run on:
 // the config's base model for t (Config.TaskModel), escalated one tier (Config.Escalate) for
-// every earlier implementer or fixer attempt with findings recorded, as the pipeline picks it.
+// every earlier implementer attempt with findings recorded, as the pipeline picks it.
 // An implementer on opencode or codex always runs on its configured model of that runner.
 func nextImplementerModel(cfg config.Config, t store.Task, attempts []store.Attempt, evs []store.Event) (model, why string, err error) {
 	switch role := string(runner.RoleImplementer); cfg.Runner.KindFor(role) {
@@ -965,7 +965,7 @@ func nextImplementerModel(cfg config.Config, t store.Task, attempts []store.Atte
 	failed := map[int]bool{}
 	last := 0
 	for _, a := range attempts {
-		if (a.Role == store.RoleImplementer || a.Role == store.RoleFixer) && withFindings[a.N] {
+		if a.Role == store.RoleImplementer && withFindings[a.N] {
 			failed[a.N] = true
 			last = max(last, a.N)
 		}

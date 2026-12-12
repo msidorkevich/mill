@@ -432,6 +432,11 @@ ALTER TABLE branches ADD COLUMN flaky_sha TEXT NOT NULL DEFAULT '';
 	// 35: the limits a running attempt reserves in the budget check, 0 for none (see
 	// StartAttemptInBudget). An older mill ignores them and reserves nothing.
 	{Additive: true, Backfill: addReserveColumns},
+	// 36: events by kind in seq order, for LatestEvent and the other by-kind lookups. An
+	// older mill ignores the index.
+	{Additive: true, SQL: `
+CREATE INDEX IF NOT EXISTS events_kind_seq ON events(kind, seq);
+`},
 }
 
 // addReserveColumns adds the reserve columns of attempts (migration 35) that are missing: a

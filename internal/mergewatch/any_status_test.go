@@ -161,7 +161,7 @@ func anyStatusCrashedFixer(t *testing.T, o Options, id string) Options {
 		t.Fatal(err)
 	}
 	anyStatusFixerRun(t, o, id)
-	if _, err := o.Store.StartAttempt(ctx, id, 2, store.RoleFixer); err != nil {
+	if _, err := o.Store.StartAttempt(ctx, id, 2, store.RoleImplementer); err != nil {
 		t.Fatal(err)
 	}
 	s, err := store.Open(ctx, o.Paths.DB, store.Options{Now: func() time.Time { return time.Unix(0, 0) },
@@ -218,7 +218,7 @@ func TestMergeCheckReportsRunningAttemptUnderLiveClaimBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	anyStatusFixerRun(t, o, "t")
-	if _, err := o.Store.StartAttempt(ctx, "t", 2, store.RoleFixer); err != nil {
+	if _, err := o.Store.StartAttempt(ctx, "t", 2, store.RoleImplementer); err != nil {
 		t.Fatal(err)
 	}
 	mergeOnForge(t, bare, "t")

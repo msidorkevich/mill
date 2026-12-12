@@ -68,11 +68,11 @@ func TestGoalStatsAttributesCostToImplementerVerifierAndKeeper(t *testing.T) {
 	a := goalStatsGoalTask(t, s, "a")
 	goalStatsAttempt(t, s, a, 1, RoleImplementer, OriginRun, 10, 1)
 	goalStatsAttempt(t, s, a, 1, "verifier", OriginRun, 100, 0.5)
-	goalStatsAttempt(t, s, a, 2, RoleFixer, OriginKeepCIFix, 20, 2)
+	goalStatsAttempt(t, s, a, 2, RoleImplementer, OriginKeepCIFix, 20, 2)
 	goalStatsAttempt(t, s, a, 2, "verifier", OriginKeepCIFix, 40, 0.25) // keeper, not verifier
 	goalStatsAttempt(t, s, a, 3, "resolver", OriginKeepResolve, 8, 0.125)
 	goalStatsAttempt(t, s, a, 4, "resolver", OriginResolve, 16, 1)
-	goalStatsAttempt(t, s, a, 5, RoleFixer, OriginRun, 30, 0.5)
+	goalStatsAttempt(t, s, a, 5, RoleImplementer, OriginRun, 30, 0.5)
 
 	rows, _ := goalStatsRead(t, s)
 	if len(rows) != 1 {
@@ -122,7 +122,7 @@ func TestGoalStatsKeeperShareIsZeroWithoutCost(t *testing.T) {
 	s := newStore(t)
 	a := goalStatsGoalTask(t, s, "a")
 	goalStatsAttempt(t, s, a, 1, RoleImplementer, OriginRun, 0, 0)
-	goalStatsAttempt(t, s, a, 2, RoleFixer, OriginKeepFix, 5, 0)
+	goalStatsAttempt(t, s, a, 2, RoleImplementer, OriginKeepFix, 5, 0)
 	rows, total := goalStatsRead(t, s)
 	if len(rows) != 1 || rows[0].KeeperShare != 0 || rows[0].TotalUSD != 0 || rows[0].KeeperTokens != 5 {
 		t.Fatalf("rows = %+v, want keeper_share 0 at zero cost", rows)
@@ -172,7 +172,7 @@ func TestGoalStatsTotalRowSumsAllGoals(t *testing.T) {
 	goalStatsAttempt(t, s, a, 1, RoleImplementer, OriginRun, 10, 1)
 	goalStatsAttempt(t, s, a, 1, "verifier", OriginRun, 4, 0.5)
 	goalStatsAttempt(t, s, b, 1, RoleImplementer, OriginRun, 20, 2)
-	goalStatsAttempt(t, s, b, 2, RoleFixer, OriginKeepCIFix, 6, 0.5)
+	goalStatsAttempt(t, s, b, 2, RoleImplementer, OriginKeepCIFix, 6, 0.5)
 	goalStatsEvent(t, s, "task-restacked", "g1", a, nil)
 	goalStatsEvent(t, s, "ci-fix-started", "g2", b, nil)
 	goalStatsEvent(t, s, "combined-checked", "", "", map[string]any{"branches": []string{a, b}})
