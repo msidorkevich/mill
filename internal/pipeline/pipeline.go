@@ -49,6 +49,9 @@ type Pipeline struct {
 	Paths  project.Paths
 	Home   string    // user home, for the default worktree root
 	Out    io.Writer // progress lines; nil discards
+	// Progress, when set, receives every progress line instead of Out: taskID is the task the
+	// line is about and line the whole line, with its newline. Calls never overlap.
+	Progress func(taskID, line string)
 	// AgentEnvAllow are extra variables agents receive (e.g. runner.ClaudeEnvAllow).
 	AgentEnvAllow []string
 	// Now is the clock for durations in progress lines; defaults to time.Now.
@@ -201,13 +204,24 @@ type blockedError struct{ reason string }
 
 func (e *blockedError) Error() string { return e.reason }
 
+// logf writes a progress line to Progress, or else to Out. Every progress line is about one
+// task, which is its first argument and the line's first word.
 func (p *Pipeline) logf(format string, a ...any) {
-	if p.Out != nil {
-		line := fmt.Sprintf(format+"\n", a...)
-		p.outMu.Lock()
-		defer p.outMu.Unlock()
-		io.WriteString(p.Out, line)
+	if p.Out == nil && p.Progress == nil {
+		return
 	}
+	line := fmt.Sprintf(format+"\n", a...)
+	p.outMu.Lock()
+	defer p.outMu.Unlock()
+	if p.Progress != nil {
+		var taskID string
+		if len(a) > 0 {
+			taskID, _ = a[0].(string)
+		}
+		p.Progress(taskID, line)
+		return
+	}
+	io.WriteString(p.Out, line)
 }
 
 func (p *Pipeline) now() time.Time {

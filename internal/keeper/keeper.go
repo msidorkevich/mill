@@ -480,8 +480,8 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 }
 
 // stepRouter sends the pipeline's progress lines of a task restacked in a pipelined goal to the
-// task's step, so that they come out in stack order; other lines go to out. The pipeline writes
-// whole lines that start with the task ID.
+// task's step, so that they come out in stack order; the lines of other tasks go to out. It is
+// the pipeline's Progress, which names each line's task.
 type stepRouter struct {
 	out   io.Writer
 	mu    sync.Mutex
@@ -501,16 +501,15 @@ func (r *stepRouter) reset() {
 	r.steps = map[string]io.Writer{}
 }
 
-func (r *stepRouter) Write(b []byte) (int, error) {
-	id, _, _ := strings.Cut(string(b), " ")
-	id = strings.TrimSuffix(id, ":")
+// progress writes line, a progress line about task taskID, to the task's step or else to out.
+func (r *stepRouter) progress(taskID, line string) {
 	r.mu.Lock()
-	w := r.steps[id]
+	w := r.steps[taskID]
 	r.mu.Unlock()
 	if w == nil {
 		w = r.out
 	}
-	return w.Write(b)
+	io.WriteString(w, line)
 }
 
 // withClaim is claimwork.Worker.WithClaim for task id, except that a task that landed or was

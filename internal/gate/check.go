@@ -122,78 +122,57 @@ func Check(ctx context.Context, r Request) (out Outcome, err error) {
 			return out, nil
 		}
 	}
-	if r.Slot != nil {
-		s := r.Slot
-		release, err := s.Store.AcquireGateSlot(ctx, s.Holder, s.Max, s.Poll, s.OnWait)
-		if err != nil {
-			if cerr := ctx.Err(); cerr != nil {
-				// Interrupted while waiting: no slot was taken.
-				out.Interrupted = true
-				if !errors.Is(err, cerr) {
-					err = fmt.Errorf("%w: %w", err, cerr)
-				}
+	interrupted, err := hold(ctx, r.Slot, r.Load, func(ctx context.Context) error {
+		if r.OnAcquired != nil {
+			if err := r.OnAcquired(); err != nil {
+				return err
 			}
-			return out, err
 		}
-		defer func() {
-			if rerr := release(); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("release the gate slot of %s: %w", s.Holder.TaskID, rerr))
+		now := r.Now
+		if now == nil {
+			now = time.Now
+		}
+		out.Started = now()
+		out.Result = Run(ctx, r.Options)
+		if r.Leftovers != nil {
+			if err := r.Leftovers.RecordLeftovers(context.WithoutCancel(ctx), "gate", out.Result); err != nil {
+				return err
 			}
-		}()
-	}
-	if r.Load != nil {
-		if err := waitLoad(ctx, r.Load); err != nil {
-			out.Interrupted = true
-			return out, err
 		}
-	}
-	if r.OnAcquired != nil {
-		if err := r.OnAcquired(); err != nil {
-			return out, err
+		if r.Record != nil {
+			if err := r.Record(ctx, out.Result); err != nil {
+				return err
+			}
 		}
-	}
-	now := r.Now
-	if now == nil {
-		now = time.Now
-	}
-	out.Started = now()
-	out.Result = Run(ctx, r.Options)
-	if r.Leftovers != nil {
-		if err := r.Leftovers.RecordLeftovers(context.WithoutCancel(ctx), "gate", out.Result); err != nil {
-			return out, err
+		// A result with skipped commands is never a pass to reuse.
+		if r.RecordPass && ctx.Err() == nil && out.Result.Passed && !slices.ContainsFunc(out.Result.Commands, func(c CmdResult) bool { return c.Skipped }) {
+			res, err := json.Marshal(out.Result)
+			if err != nil {
+				return fmt.Errorf("encode the gate result of %s: %w", r.Slot.Holder.TaskID, err)
+			}
+			if err := r.Reuse.Store.RecordGatePass(ctx, r.Reuse.Tree, r.Reuse.Fingerprint, r.Slot.Holder.TaskID, res); err != nil {
+				return err
+			}
 		}
-	}
-	if r.Record != nil {
-		if err := r.Record(ctx, out.Result); err != nil {
-			return out, err
-		}
-	}
-	// A result with skipped commands is never a pass to reuse.
-	if r.RecordPass && ctx.Err() == nil && out.Result.Passed && !slices.ContainsFunc(out.Result.Commands, func(c CmdResult) bool { return c.Skipped }) {
-		res, err := json.Marshal(out.Result)
-		if err != nil {
-			return out, fmt.Errorf("encode the gate result of %s: %w", r.Slot.Holder.TaskID, err)
-		}
-		if err := r.Reuse.Store.RecordGatePass(ctx, r.Reuse.Tree, r.Reuse.Fingerprint, r.Slot.Holder.TaskID, res); err != nil {
-			return out, err
-		}
-	}
 
-	g := out.Result
-	if r.Triage != nil && !out.Result.Passed && ctx.Err() == nil && len(out.Result.Commands) > 0 {
-		t, err := triage(ctx, r.Triage, r.Options, r.Leftovers, out.Result)
-		out.Triage = &t
-		if err != nil {
-			return out, err
+		g := out.Result
+		if r.Triage != nil && !out.Result.Passed && ctx.Err() == nil && len(out.Result.Commands) > 0 {
+			t, err := triage(ctx, r.Triage, r.Options, r.Leftovers, out.Result)
+			out.Triage = &t
+			if err != nil {
+				return err
+			}
+			g = t.Gate
 		}
-		g = t.Gate
-	}
-	if r.Then != nil {
-		if err := r.Then(ctx, g); err != nil {
-			return out, err
+		if r.Then != nil {
+			if err := r.Then(ctx, g); err != nil {
+				return err
+			}
 		}
-	}
-	return out, nil
+		return nil
+	})
+	out.Interrupted = interrupted
+	return out, err
 }
 
 // waitLoad waits until the load of l.Probe is at most l.Max, l.Wait passes or ctx is done;
