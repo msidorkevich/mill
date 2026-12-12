@@ -83,7 +83,8 @@ a shared merge-and-run engine (`internal/integrate`), one `publish.Republish`.
 Still open or only partly done:
 
 - **Syncer and keeper still duplicate each other** (§6.1). The helpers moved to `claimwork` and
-  `restack`, but the goal walkers and about ten functions are still copies.
+  `restack`. Goal `g104` made six of the copies one implementation in `internal/syncer`; the
+  restack paths and `gateAndPublish` are still separate.
 - **One gate engine** is closer (`gate.Check` with slot, reuse and triage), but the merge check
   uses it through a sentinel error (§5.5).
 - **Scope.** The review asked for a freeze. The config is at 90 keys and the README at 2,262
@@ -883,6 +884,18 @@ the cost line drops it. mill always appends the `Mill-*` trailers.
 - `pipeline/restack_dependents.go` is a third caller with its own claim handling (§4.7), and it
   does **not** re-verify a dependent that the resolver agent changed. The keeper does.
 - Fan-in tasks go through `fanin.Restack` from three callers.
+
+Fixed in goal `g104`: partly. `moveFailed`, `unchanged`, `failedParent`, `republish`,
+`deletedReviewBranch` and the restore-status step (`syncer.settle` / `keeper.restoreStatus`) now
+have one implementation in `internal/syncer`, used by both, with the prefixes and the advice passed
+in. Three differences were resolved toward the more careful copy: the keeper's
+`deletedReviewBranch` now marks a task landed when its published commit reached the base; the
+keeper's `republish` now leaves a task published when the parent check cannot decide; and both
+`moveFailed` copies check `Gone` first. The goal walkers the audit names (`restackSteps`,
+`goalSteps`) no longer exist: the syncer and the keeper already share one reconcile pass
+(`internal/reconcile`). Left for a later goal: dropping `gitx.ReplayOnto`, the non-pipeline sync
+and `mill task rebase` paths, `pipeline/restack_dependents.go`, the `fanin.Restack` callers and the
+keeper's own `gateAndPublish` (fixer, verifier after the resolver, CI deferral).
 
 Copies between `syncer` and `keeper`: the goal walkers (`restackSteps`, `goalSteps`),
 `moveFailed`, `unchanged`, `settle`, `gateAndPublish`, `republish`, `deletedReviewBranch`,
