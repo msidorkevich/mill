@@ -333,8 +333,8 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 		if mr.OntoSHA, err = currentBaseTip(ctx, cfg, paths.Root); err != nil {
 			return mr, err
 		}
-		// The branch is no longer stacked on a dependency: record the base branch.
-		br.Base = cfg.BaseBranch
+		// restack.Move records the base branch (Target.Landed): the branch is no longer stacked
+		// on a dependency.
 	case len(deps) == 1:
 		dt := depTasks[0]
 		if !store.Done(dt.Status) {
@@ -379,23 +379,41 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 		return moveResolving(octx, s, cfg, paths, rv, t, br, mr, allLanded)
 	}
 
-	newHead, err := gitx.ReplayOnto(ctx, br.Worktree, id, mr.OntoSHA, oldStart)
-	var ce *gitx.RebaseConflictError
-	if errors.As(err, &ce) {
-		mr.ConflictFiles = ce.Files
-		return mr, &moveConflictError{Task: id, Onto: mr.Onto, Files: ce.Files}
+	if head != br.HeadSHA {
+		return mr, fmt.Errorf("branch %s is at %s but mill recorded head %s; reset it to the recorded head before rebasing", br.Name, strx.ShortN(head, 10), strx.ShortN(br.HeadSHA, 10))
 	}
+	// restack.Move holds the worktree itself.
+	unlock()
+	o := restack.Options{
+		Store: s, Cfg: cfg, ReturnConflict: true,
+		Claims: &claimwork.Worker{Store: s, Cfg: cfg, Paths: paths, MaxParallelGates: cfg.MaxParallelGates,
+			Who: "task rebase", Verb: "rebased"},
+	}
+	res, err := restack.Move(octx, o, t, br, restack.Target{Onto: mr.Onto, OntoSHA: mr.OntoSHA, Landed: allLanded})
 	if err != nil {
 		return mr, err
 	}
-
-	br.BaseSHA, br.StartSHA, br.HeadSHA = mr.OntoSHA, mr.OntoSHA, newHead
-	if err := s.SaveBranch(ctx, br); err != nil {
-		return mr, fmt.Errorf("the branch was rebased to %s but recording it failed: %w; fix the problem and run `mill task rebase %s` again", strx.ShortN(newHead, 10), err, id)
+	if len(res.Conflict) > 0 {
+		mr.ConflictFiles = res.Conflict
+		return mr, &moveConflictError{Task: id, Onto: mr.Onto, Files: res.Conflict}
 	}
-	mr.NewStart, mr.NewHead = mr.OntoSHA, newHead
+	if res.Conflict != nil {
+		// A step failed without conflicting files (an index.lock, the squash, starting the
+		// rebase): the reason says which. The task is not blocked, so drop the advice for one.
+		reason := strings.TrimSuffix(res.Reason, "; run `mill keep` or `mill run --retry-blocked` to try again")
+		return mr, fmt.Errorf("%s; the task is not blocked: fix the problem and run `mill task rebase %s` again", reason, id)
+	}
+	if res.Blocked {
+		// Only a failed preflight blocks a move that returns its conflicts.
+		return mr, &moveBlockedError{Task: id, Reason: res.Reason}
+	}
+	if res.UpToDate {
+		mr.UpToDate, mr.NewStart, mr.NewHead = true, oldStart, head
+		return mr, nil
+	}
+	mr.NewStart, mr.NewHead = res.New.StartSHA, res.New.HeadSHA
 	goalID, _ := store.SplitTaskID(id)
-	if _, err := s.AppendEvent(ctx, "task-rebased", goalID, id, map[string]any{"old_start": oldStart, "new_start": mr.OntoSHA}); err != nil {
+	if _, err := s.AppendEvent(ctx, "task-rebased", goalID, id, map[string]any{"old_start": oldStart, "new_start": mr.NewStart}); err != nil {
 		return mr, err
 	}
 	return mr, nil
