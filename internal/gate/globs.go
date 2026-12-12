@@ -5,45 +5,18 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/globx"
 )
 
 // globMatch reports whether the slash-separated relative path name matches pattern. In a
 // pattern, * and ? match within one path segment (as in path.Match) and a segment that is
 // exactly ** matches zero or more segments.
 func globMatch(pattern, name string) bool {
-	return globMatchSegs(strings.Split(pattern, "/"), strings.Split(name, "/"))
-}
-
-func globMatchSegs(pat, segs []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			// Collapse repeated ** and try every number of skipped segments.
-			for len(pat) > 0 && pat[0] == "**" {
-				pat = pat[1:]
-			}
-			if len(pat) == 0 {
-				return true
-			}
-			for i := 0; i <= len(segs); i++ {
-				if globMatchSegs(pat, segs[i:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(segs) == 0 {
-			return false
-		}
-		if ok, err := path.Match(pat[0], segs[0]); err != nil || !ok {
-			return false
-		}
-		pat, segs = pat[1:], segs[1:]
-	}
-	return len(segs) == 0
+	return globx.Match(pattern, name)
 }
 
 // globFiles walks dir, skipping .git, and returns the worktree-relative slash paths of the

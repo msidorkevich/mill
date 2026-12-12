@@ -130,13 +130,13 @@ func TestUnreadableGoTestLogFallsBackToWholeCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(dir, "missing.log")
-	if _, ok := compareGoTests(CmdResult{LogPath: log}, CmdResult{LogPath: missing}); ok {
+	if _, ok := compareTests(CmdResult{LogPath: log}, CmdResult{LogPath: missing}); ok {
 		t.Fatal("compared by tests with an unreadable base log")
 	}
-	if _, ok := compareGoTests(CmdResult{LogPath: missing}, CmdResult{LogPath: log}); ok {
+	if _, ok := compareTests(CmdResult{LogPath: missing}, CmdResult{LogPath: log}); ok {
 		t.Fatal("compared by tests with an unreadable head log")
 	}
-	if cmp, ok := compareGoTests(CmdResult{LogPath: log}, CmdResult{LogPath: log}); !ok || len(cmp.HeadOnly) != 0 {
+	if cmp, ok := compareTests(CmdResult{LogPath: log}, CmdResult{LogPath: log}); !ok || len(cmp.HeadOnly) != 0 {
 		t.Fatalf("same logs: %+v, %v", cmp, ok)
 	}
 }

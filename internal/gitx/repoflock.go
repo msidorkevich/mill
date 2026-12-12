@@ -70,31 +70,10 @@ func gitLockPath(ctx context.Context, dir string) (string, error) {
 // every poll until it succeeds, timeout passes or ctx is done. The returned file holds the
 // lock. The file is never deleted.
 func flockGit(ctx context.Context, path string, poll, timeout time.Duration) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil, fmt.Errorf("open git lock file %s: %w", path, err)
-	}
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	tick := time.NewTicker(poll)
-	defer tick.Stop()
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			f.Close()
-			return nil, fmt.Errorf("flock git lock file %s: %w", path, err)
-		}
-		select {
-		case <-tick.C:
-		case <-deadline.C:
-			f.Close()
-			return nil, fmt.Errorf("git lock %s still held after %v: another mill process may be stuck in git fetch/push; stop it and retry", path, timeout)
-		case <-ctx.Done():
-			f.Close()
-			return nil, fmt.Errorf("wait for git lock %s: %w; another mill process is running git fetch/push", path, ctx.Err())
-		}
-	}
+	return flockExclusive(ctx, path, poll, timeout, flockMessages{
+		open:     "open git lock file %s: %w",
+		flock:    "flock git lock file %s: %w",
+		timeout:  "git lock %s still held after %v: another mill process may be stuck in git fetch/push; stop it and retry",
+		canceled: "wait for git lock %s: %w; another mill process is running git fetch/push",
+	})
 }

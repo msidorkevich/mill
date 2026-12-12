@@ -71,7 +71,7 @@ func TestFailedTestsPrefersReportAndFallsBackToLog(t *testing.T) {
 
 // triageReportCompare runs a gate whose command fails head and base with the given
 // reporting modes and returns the triage's go test comparisons.
-func triageReportCompare(t *testing.T, head, base triageReportMode) map[int]GoTestComparison {
+func triageReportCompare(t *testing.T, head, base triageReportMode) map[int]TestComparison {
 	t.Helper()
 	opts := triageReportCmd(t, `if [ -e `+triageBaseMarker+` ]; then `+triageReportFail(base, "TestB", "TestC")+`; fi
 `+triageReportFail(head, "TestA", "TestB"))
@@ -86,12 +86,12 @@ func triageReportCompare(t *testing.T, head, base triageReportMode) map[int]GoTe
 	if head == triageReportReport && out.Result.Commands[0].Tests == nil {
 		t.Fatalf("head run has no report: %+v", out.Result.Commands[0])
 	}
-	return out.Triage.GoTests
+	return out.Triage.TestComparisons
 }
 
 func TestTriageReportComparesGoTestsAsText(t *testing.T) {
 	t.Parallel()
-	want := map[int]GoTestComparison{0: {
+	want := map[int]TestComparison{0: {
 		Head: []string{"TestA", "TestB"}, Base: []string{"TestB", "TestC"},
 		HeadOnly: []string{"TestA"}, BaseOnly: []string{"TestC"}, Shared: []string{"TestB"},
 	}}
@@ -208,7 +208,7 @@ func TestTriageReportWithoutFailuresComparesWholeCommand(t *testing.T) {
 	if len(tr.Base.Commands) != 1 || tr.Base.Commands[0].Passed() {
 		t.Errorf("base = %+v, want the command failing there", tr.Base)
 	}
-	if len(tr.GoTests) != 0 || tr.RealTests != nil || !slices.Equal(tr.Failed, []int{0}) {
+	if len(tr.TestComparisons) != 0 || tr.RealTests != nil || !slices.Equal(tr.Failed, []int{0}) {
 		t.Errorf("triage = %+v, want a whole-command failure without go test comparison", tr)
 	}
 }

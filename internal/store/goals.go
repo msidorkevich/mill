@@ -298,16 +298,15 @@ func (s *Store) ApproveGoal(ctx context.Context, id string, p plan.Plan) error {
 // insertGoalTaskTx inserts a pending task of goalID from t and records task-created.
 func (s *Store) insertGoalTaskTx(ctx context.Context, tx *sql.Tx, goalID string, t taskspec.Spec, now string) error {
 	full := TaskID(goalID, t.ID)
-	acc, _ := json.Marshal(t.Acceptance)
-	chk, _ := json.Marshal(t.Checks)
-	own, _ := json.Marshal(t.Owns)
+	cols, specArgs, err := specColumns(t)
+	if err != nil {
+		return fmt.Errorf("create task %s: %w", full, err)
+	}
+	args := append(append([]any{full, goalID}, specArgs...), TaskPending, now, now, goalID)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks
-		(id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
-		model, status, repo_root, repo_remote, created_at, updated_at)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, g.repo_root, g.repo_remote, ?, ?
-		FROM goals g WHERE g.id = ?`,
-		full, goalID, t.Title, t.Kind, t.Spec, string(acc), string(chk), string(own), t.Size,
-		t.Complexity, t.ComplexityReason, t.Model, TaskPending, now, now, goalID); err != nil {
+		(id, goal_id, `+strings.Join(cols, ", ")+`, status, repo_root, repo_remote, created_at, updated_at)
+		SELECT ?, ?, `+placeholders(len(cols))+`, ?, g.repo_root, g.repo_remote, ?, ?
+		FROM goals g WHERE g.id = ?`, args...); err != nil {
 		return fmt.Errorf("create task %s: %w", full, err)
 	}
 	return s.appendEventTx(ctx, tx, "task-created", goalID, full, map[string]string{"title": t.Title, "status": TaskPending})
@@ -623,13 +622,11 @@ func (s *Store) UpdateGoalTaskSpec(ctx context.Context, taskID string, spec task
 		return fmt.Errorf("marshal plan: %w", err)
 	}
 	now := s.ts()
-	acc, _ := json.Marshal(spec.Acceptance)
-	chk, _ := json.Marshal(spec.Checks)
-	own, _ := json.Marshal(spec.Owns)
-	res, err := tx.ExecContext(ctx, `UPDATE tasks SET title = ?, kind = ?, spec = ?, acceptance = ?,
-		checks = ?, owns = ?, size = ?, complexity = ?, complexity_reason = ?, model = ?, updated_at = ? WHERE id = ?`,
-		spec.Title, spec.Kind, spec.Spec, string(acc), string(chk), string(own), spec.Size,
-		spec.Complexity, spec.ComplexityReason, spec.Model, now, taskID)
+	set, args, err := setSpecColumns(spec, now)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE tasks SET `+set+` WHERE id = ?`, append(args, taskID)...)
 	if err != nil {
 		return err
 	}

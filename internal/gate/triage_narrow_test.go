@@ -110,9 +110,9 @@ func TestTriageNarrowRerunAndBaseRunOnlyTheFailingTests(t *testing.T) {
 	if len(tr.Base.Commands) != 1 || tr.Base.Commands[0].Cmd != opts.Cmds[0] {
 		t.Errorf("base commands = %+v, want the gate command %q", tr.Base.Commands, opts.Cmds[0])
 	}
-	want := GoTestComparison{Head: []string{"TestA", "TestB"}, Base: []string{"TestA", "TestB"},
+	want := TestComparison{Head: []string{"TestA", "TestB"}, Base: []string{"TestA", "TestB"},
 		HeadOnly: []string{}, BaseOnly: []string{}, Shared: []string{"TestA", "TestB"}}
-	if got := tr.GoTests[0]; !reflect.DeepEqual(got, want) {
+	if got := tr.TestComparisons[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("go tests = %+v, want %+v", got, want)
 	}
 }
