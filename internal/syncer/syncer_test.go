@@ -394,8 +394,8 @@ func TestSyncRestackBlocksWhenNetChangeConflicts(t *testing.T) {
 	if len(res.Restacked) != 0 || len(res.Blocked) != 1 || res.Blocked[0].TaskID != "g1/b" {
 		t.Fatalf("result = %+v", res)
 	}
-	if tk, _ := o.Store.GetTask(ctx, "g1/b"); tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "conflicts in a2.txt; the branch is unchanged. Run `mill keep` or `mill run --retry-blocked` to resolve it") ||
-		strings.Contains(tk.Reason, "by hand") {
+	if tk, _ := o.Store.GetTask(ctx, "g1/b"); tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "a2.txt") ||
+		!strings.Contains(tk.Reason, "the branch is unchanged") || !strings.Contains(tk.Reason, "mill keep") || strings.Contains(tk.Reason, "by hand") {
 		t.Fatalf("task = %s %q", tk.Status, tk.Reason)
 	}
 	after, _ := o.Store.GetBranch(ctx, "g1/b")
@@ -404,6 +404,42 @@ func TestSyncRestackBlocksWhenNetChangeConflicts(t *testing.T) {
 	}
 	if st := git(t, after.Worktree, "status", "--porcelain"); st != "" {
 		t.Fatalf("worktree not clean: %q", st)
+	}
+}
+
+func TestSyncWithoutPipelineConflictBlocksThroughRestackMove(t *testing.T) {
+	t.Parallel()
+	o, _ := revertingGoal(t, false)
+	if o.Pipeline != nil {
+		t.Fatal("the goal has a pipeline; this test needs none")
+	}
+	ctx := context.Background()
+	before, _ := o.Store.GetBranch(ctx, "g1/b")
+	res, err := Sync(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Restacked) != 0 || len(res.Blocked) != 1 || res.Blocked[0].TaskID != "g1/b" {
+		t.Fatalf("result = %+v", res)
+	}
+	tk, _ := o.Store.GetTask(ctx, "g1/b")
+	if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskVerified {
+		t.Fatalf("task = %s from %q, want a restack block from %s", tk.Status, tk.RestackBlockedFrom, store.TaskVerified)
+	}
+	for _, want := range []string{"a2.txt", "the branch is unchanged", "`mill keep`", "`mill run --retry-blocked`"} {
+		if !strings.Contains(tk.Reason, want) {
+			t.Errorf("reason %q does not contain %q", tk.Reason, want)
+		}
+	}
+	after, _ := o.Store.GetBranch(ctx, "g1/b")
+	if after.HeadSHA != before.HeadSHA || after.BaseSHA != before.BaseSHA || after.StartSHA != before.StartSHA {
+		t.Errorf("branch row changed: %+v -> %+v", before, after)
+	}
+	if head := git(t, after.Worktree, "rev-parse", "HEAD"); head != before.HeadSHA {
+		t.Errorf("git head = %s, want unchanged %s", head, before.HeadSHA)
+	}
+	if st := git(t, after.Worktree, "status", "--porcelain"); st != "" {
+		t.Errorf("worktree not clean: %q", st)
 	}
 }
 

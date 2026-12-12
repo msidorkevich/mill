@@ -361,12 +361,13 @@ func TestSyncResolverFailureBlocksChildAndKeepsBranch(t *testing.T) {
 	syncResolveConflict(t, bare)
 
 	r := run(t, root, nil, "sync")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "Blocked:") || !strings.Contains(r.stdout, "conflicts in b.txt") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "Blocked:") || !strings.Contains(r.stdout, "b.txt") {
 		t.Fatalf("sync: %+v", r)
 	}
 	tk, _ := s.GetTask(ctx, "g2/b")
 	if tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskPublished ||
-		!strings.Contains(tk.Reason, "b.txt") || !strings.Contains(tk.Reason, "cannot reconcile b.txt") || strings.Contains(tk.Reason, "by hand") {
+		!strings.Contains(tk.Reason, "b.txt") || !strings.Contains(tk.Reason, "cannot reconcile b.txt") || strings.Contains(tk.Reason, "by hand") ||
+		!strings.Contains(tk.Reason, "the branch is unchanged") || !strings.Contains(tk.Reason, "mill keep") {
 		t.Errorf("g2/b = %s from %q: %q", tk.Status, tk.RestackBlockedFrom, tk.Reason)
 	}
 	if got := syncResolveOrigins(t, s, attempts); len(got) != 1 || len(got["resolver"]) != 1 || got["resolver"][0] != store.OriginResolve {
@@ -801,11 +802,12 @@ func TestSyncRetriesRestackBlockedPublishedTaskAndRepublishesItOnceConflictIsGon
 	// Each sync starts the fake runner afresh: both conflicting syncs get a failing resolver.
 	syncResolveScript(t, root, syncResolveFailStep)
 	f, _ := syncResolveConflict(t, bare)
-	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "conflicts in b.txt") {
+	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "b.txt") {
 		t.Fatalf("first sync: %+v", r)
 	}
-	if tk, _ := s.GetTask(ctx, "g2/b"); tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskPublished {
-		t.Fatalf("g2/b = %s, blocked from %q", tk.Status, tk.RestackBlockedFrom)
+	if tk, _ := s.GetTask(ctx, "g2/b"); tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskPublished ||
+		!strings.Contains(tk.Reason, "b.txt") || !strings.Contains(tk.Reason, "the branch is unchanged") || !strings.Contains(tk.Reason, "mill keep") {
+		t.Fatalf("g2/b = %s, blocked from %q: %q", tk.Status, tk.RestackBlockedFrom, tk.Reason)
 	}
 
 	// Still conflicting: the next sync retries and keeps it blocked with the current reason.

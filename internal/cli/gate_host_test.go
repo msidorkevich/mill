@@ -55,11 +55,16 @@ func TestTaskRebaseRestoreRunsGateOnConfiguredTmuxHost(t *testing.T) {
 	s := openTestStore(t, root)
 	// a moves with its own b.txt, so restacking b onto it conflicts.
 	commitInWorktree(t, s, "g2/a", "b.txt", "a's b\n")
-	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "conflicts in b.txt") {
+	before, _ := s.GetBranch(ctx, "g2/b")
+	if r := run(t, root, nil, "sync"); r.code != ExitOK || !strings.Contains(r.stdout, "b.txt") {
 		t.Fatalf("sync: %+v", r)
 	}
-	if tk, _ := s.GetTask(ctx, "g2/b"); tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskVerified {
-		t.Fatalf("g2/b = %s from %q", tk.Status, tk.RestackBlockedFrom)
+	if tk, _ := s.GetTask(ctx, "g2/b"); tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != store.TaskVerified ||
+		!strings.Contains(tk.Reason, "b.txt") || !strings.Contains(tk.Reason, "the branch is unchanged") || !strings.Contains(tk.Reason, "mill keep") {
+		t.Fatalf("g2/b = %s from %q: %q", tk.Status, tk.RestackBlockedFrom, tk.Reason)
+	}
+	if after, _ := s.GetBranch(ctx, "g2/b"); after.HeadSHA != before.HeadSHA || gitC(t, root, "rev-parse", "mill/g2/b") != before.HeadSHA {
+		t.Fatalf("the blocked restack moved g2/b: %s -> %s", before.HeadSHA, after.HeadSHA)
 	}
 	a, _ := s.GetBranch(ctx, "g2/a")
 	// a drops its b.txt and adds a new file, so b's rebased tree is new and its gate re-runs.
