@@ -3,6 +3,11 @@
 // most once on a stop, and checks a resolution with the caller's gate and the verifier. Any
 // failure puts the branch back at its old head and blocks the task as a restack block, so a
 // later keep or retry tries again.
+//
+// Without a pipeline (Options.Pipeline nil) no agent runs: a stop that rerere did not resolve
+// is a failure, and a move never runs the gate or the verifier. With Options.ReturnConflict a
+// failure still restores the branch, but the task is left as it is and the Result carries the
+// failed step's files and the reason instead.
 package restack
 
 import (
@@ -26,6 +31,8 @@ import (
 
 // Options configure Move.
 type Options struct {
+	// Pipeline runs the resolver and the verifier. Nil means no agent runs: a conflict rerere
+	// did not resolve fails the move, and the gate and the verifier never run.
 	Pipeline *pipeline.Pipeline
 	Store    *store.Store
 	Cfg      config.Config
@@ -35,6 +42,10 @@ type Options struct {
 	Origin string
 	// Verify runs the gate and the verifier after an agent resolution.
 	Verify bool
+	// ReturnConflict leaves the task's status and reason alone when a step of the move fails:
+	// the branch is restored as usual and Move returns the failed step's files in
+	// Result.Conflict and the block reason in Result.Reason, with Blocked false.
+	ReturnConflict bool
 	// Gate runs the caller's gate of t at br's head.
 	Gate func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error)
 	// Now is the clock of a move; nil means time.Now.
@@ -63,8 +74,12 @@ type Result struct {
 	Agent    bool   // the resolver agent resolved the stop
 	Rerere   int    // stops rerere resolved
 	Blocked  bool   // also when the gate of a resolution was flaky: New is then the moved branch
-	Reason   string // why the task was blocked
-	UpToDate bool   // the branch already contained the onto commit; nothing changed
+	Reason   string // why the task was blocked, or with Options.ReturnConflict why the move failed
+	// Conflict names the files of the failed step when Options.ReturnConflict is set and the
+	// move failed (non-nil, possibly empty, exactly then); the branch is then at its old head
+	// and the task is untouched.
+	Conflict []string
+	UpToDate bool // the branch already contained the onto commit; nothing changed
 }
 
 // staleIndexLockAge is how old an index.lock in a task worktree must be before a move removes
@@ -165,7 +180,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 	}
 	o.Claims.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, tg.Onto, strx.Short(tg.OntoSHA), strx.Short(old.HeadSHA), strx.Short(br.HeadSHA))
 
-	if !res.Agent || !o.Verify {
+	if !res.Agent || !o.Verify || o.Pipeline == nil {
 		return res, nil
 	}
 	// The agent changed code: the gate and the verifier check it, without the move's lock.
@@ -216,6 +231,9 @@ func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Ta
 	res.Rerere = st.RerereResolved
 	if !st.Done {
 		files := st.Files
+		if o.Pipeline == nil {
+			return &failure{step: "the rebase", files: files, detail: "conflicts rerere did not resolve; no resolver runs"}, nil
+		}
 		o.Claims.Logf("%s: stopped at %s on conflicts in %s; running the resolver", t.ID, strx.Short(st.Stopped), strings.Join(files, ", "))
 		f, err := resolve(ctx, o, t, wt, tg, oldBase, files)
 		if err != nil || f != nil {
@@ -303,7 +321,8 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 	return nil, flaky, nil
 }
 
-// block blocks t as a restack block because step f of the move onto tg failed.
+// block blocks t as a restack block because step f of the move onto tg failed. With
+// o.ReturnConflict it leaves t alone and returns f's files and the reason in res.
 func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, res Result) (Result, error) {
 	who := o.Claims.Who
 	if who == "" {
@@ -315,6 +334,13 @@ func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, r
 	}
 	reason := fmt.Sprintf("%s: moving onto %s (%s) failed at %s%s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
 		who, tg.Onto, strx.Short(tg.OntoSHA), f.step, where, f.detail)
+	if o.ReturnConflict {
+		res.Conflict, res.Reason = f.files, reason
+		if res.Conflict == nil {
+			res.Conflict = []string{}
+		}
+		return res, nil
+	}
 	if err := o.Claims.BlockRestack(ctx, t, reason); err != nil {
 		return res, err
 	}
