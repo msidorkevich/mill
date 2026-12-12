@@ -2293,17 +2293,41 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `A` or `enter` | approve the selected draft plan (Goals); `A` also approves the plan of the goal shown in Tasks or the selected "approve the plan" item in Needs you |
 | `n` | plan a new goal, from a typed description (Goals) |
 | `R` | run the selected goal (Goals, or a "run the goal" or stuck item in Needs you) in the background: `mill run <goal>` runs detached, in its own session, with its output appended to `.mill/runs/<goal>-run.log` (`tail -f` it, or watch the Tasks pane), and quitting or restarting the TUI never interrupts it |
+| `S` | run every goal of the selection's repository (`mill run` without a goal) in the background, with its output appended to `.mill/runs/run.log`; see "Running several goals at once" below |
 | `k` | keep the goal mergeable (`mill keep --watch`); press again to stop (Goals, Tasks, or a no-watch item in Needs you) |
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
 | `x` | reject the task, with a reason (`mill review reject`) |
-| `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`), then it starts `mill run <goal>` in the background with its log in `.mill/runs/<goal>-run.log`, the way `R` does. It starts nothing when a scheduler already runs (the status line says that scheduler picks the task up), when the retry fails, or when `mill task retry` handled a flaky-held task whose gate passed. A task without a goal works as before; a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
+| `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`), then it starts `mill run <goal>` in the background with its log in `.mill/runs/<goal>-run.log`, the way `R` does. It starts nothing when a run that covers the goal already runs (the notice says that run picks the task up) or when a run of another goal or task holds the run lock (the notice says what holds it), when the retry fails, or when `mill task retry` handled a flaky-held task whose gate passed. A task without a goal works as before; a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
 | `g` | open the gate log of the combined check (Tasks, on its row) |
 | `p` | pause: interrupt the latest `mill run --retry-blocked` (`r`) or `mill keep` started from the TUI (not a run started with `R`, which runs in the background) |
 | `m` | run `mill sync` (any pane). A refusal, for example a held lock, is printed by `mill sync` in the output panel, not on the status line |
+
+**Running several goals at once.** A repository has one run lock, so one `mill run` at a time. To
+run every goal with one scheduler, run `mill run` without a goal: it works on all approved goals of
+the repository, in dependency order. Do not start one `mill run <goal>` per goal; the second one
+finds the lock held. In the dashboard, `S` starts `mill run` without a goal in the background in the
+repository of the selected goal or task (or the only repository of the listed goals; with goals in
+several repositories and nothing selected, it asks you to select one). Its log is
+`.mill/runs/run.log`. `S` starts nothing while a run holds the lock.
+
+`R` and `r` read the holder of the run lock before they start a run:
+
+- A run that covers the goal (`mill run <goal>` of that goal, or `mill run` of every goal) already
+  runs it. `R` shows `mill run (pid <pid>) already runs <goal>`, and `r` shows
+  `retried <task>; the running mill run picks it up`. `S` shows the same line with `every goal`
+  when a run of every goal holds the lock.
+- A run of another goal, or `mill task run <task>`, holds the lock and does not pick the goal up.
+  `R` shows `<command> (pid <pid>) holds the run lock and runs only <what>: <goal> starts when it
+  ends, or stop it and press S to run every goal`, where `<command>` is `mill run g2` or
+  `mill task run g2/a`, and `r` shows the same after `retried <task>; `. `S` shows
+  `<command> (pid <pid>) holds the run lock: stop it, or wait for it to end, then press S to run
+  every goal`.
+- When mill cannot read the holder, the status line says so and nothing starts: `...; nothing was
+  started: press R to try again` (or `S`).
 
 **Refused actions.** An action the selection does not allow is refused: nothing runs, and the
 status line says why and what to do instead. For example, `a` on a running task reads

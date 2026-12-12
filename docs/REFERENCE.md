@@ -1008,6 +1008,21 @@ needs a new `@2` schema. The field sets are pinned by the golden files
 which are regenerated only for an intentional change, with
 `go test -run TestJSONDocumentFields -update`.
 
+## Dashboard run keys
+
+| Key | Command it starts | Log |
+| --- | --- | --- |
+| `S` | `mill run` (every goal of the repository of the selection) | `.mill/runs/run.log` |
+| `R` | `mill run <goal>` | `.mill/runs/<goal>-run.log` |
+| `r` | `mill task retry <id>`, then `mill run <goal>` | `.mill/runs/<goal>-run.log` |
+
+`S` starts nothing while any run holds the run lock (`.mill/run.lock`). `R` and `r` start nothing
+when a run that covers the goal holds it (`mill run <goal>`, or `mill run` of every goal): the
+notice is `mill run (pid <pid>) already runs <goal>` for `R`, and `retried <task>; the running mill
+run picks it up` for `r`. When a run of another goal or `mill task run <task>` holds it, the notice is
+`<command> (pid <pid>) holds the run lock and runs only <what>: <goal> starts when it ends, or stop it
+and press S to run every goal`. See the Guide, "Running several goals at once".
+
 ## Disk use: `mill gc`
 
 `mill gc` removes old run logs under `.mill/runs/` and old stored gate results. The cutoff is now
