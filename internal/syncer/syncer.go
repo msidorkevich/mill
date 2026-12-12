@@ -442,6 +442,9 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("no remote is set; set `remote` in %s", o.Paths.Config)
 	}
 	if _, err := gitx.RemoteURL(ctx, root, o.Cfg.Remote); err != nil {
+		if !gitx.NoSuchRemote(err) {
+			return res, fmt.Errorf("read remote %q: %w; fix the cause and run again", o.Cfg.Remote, err)
+		}
 		return res, fmt.Errorf("remote %q is not configured in git; add it with `git remote add %s <url>` or set `remote` in %s to an existing remote",
 			o.Cfg.Remote, o.Cfg.Remote, o.Paths.Config)
 	}

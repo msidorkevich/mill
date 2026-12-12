@@ -189,3 +189,9 @@ func RemoteURL(ctx context.Context, dir, remote string) (string, error) {
 		return Run(ctx, dir, "remote", "get-url", "--", remote)
 	})
 }
+
+// NoSuchRemote reports whether err from RemoteURL says git has no such remote, as opposed to
+// git failing for another reason (it could not start, was cancelled, the repository is broken).
+func NoSuchRemote(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "No such remote")
+}
