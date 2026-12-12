@@ -361,9 +361,23 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	p, err := plan.Parse(g.Plan)
-	if err != nil {
-		return fail(fmt.Errorf("stored plan of %s is unreadable: %w", id, err))
+	var p plan.Plan
+	if g.Status == store.GoalDraft {
+		if p, err = plan.Parse(g.Plan); err != nil {
+			return fail(fmt.Errorf("stored plan of %s is unreadable: %w", id, err))
+		}
+	} else {
+		// Tasks and dependencies come from the rows, which include tasks added after approval.
+		// The stored JSON only supplies what the rows lack (the assumptions); when it is
+		// unreadable the rows are shown without them.
+		if p, err = s.GoalGraph(ctx, id); err != nil {
+			return fail(err)
+		}
+		if jp, perr := plan.Parse(g.Plan); perr == nil {
+			p.Goal, p.Assumptions = jp.Goal, jp.Assumptions
+		} else {
+			g.Plan = nil // not valid JSON, so it cannot be embedded in the document
+		}
 	}
 	order, err := p.Order()
 	if err != nil {
