@@ -6,16 +6,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/fanin"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // short and publishOptions keep the names the package's older tests call; the code itself
 // uses claimwork.
-var short = claimwork.Short
+var short = strx.Short
 
 func (k *keeper) publishOptions(id string) publish.Options { return k.claims().PublishOptions(id) }
 

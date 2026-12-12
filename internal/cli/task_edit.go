@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -314,7 +315,7 @@ func moveAfterAddedDeps(ctx context.Context, env Env, s *store.Store, cfg config
 		return ExitOK
 	case errors.As(err, &ce):
 		reason := fmt.Sprintf("dependencies %s were added, but moving the branch onto its new base %s (%s) conflicts in %s; run `mill task rebase %s` to let the resolver try, or edit the task and run it again from scratch",
-			ids, mr.Onto, short(mr.OntoSHA), strings.Join(ce.Files, ", "), id)
+			ids, mr.Onto, strx.ShortN(mr.OntoSHA, 10), strings.Join(ce.Files, ", "), id)
 		if err := s.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
 			return fail(fmt.Errorf("%s; and blocking %s failed: %w", reason, id, err))
 		}
@@ -324,10 +325,10 @@ func moveAfterAddedDeps(ctx context.Context, env Env, s *store.Store, cfg config
 		return fail(fmt.Errorf("dependencies %s were added to %s but moving its branch failed: %w; fix the problem and run `mill task rebase %s`", ids, id, err, id))
 	}
 	if mr.UpToDate {
-		fmt.Fprintf(env.Stdout, "%s already contains %s (%s); the branch is unchanged.\n", mr.Branch, mr.Onto, short(mr.OntoSHA))
+		fmt.Fprintf(env.Stdout, "%s already contains %s (%s); the branch is unchanged.\n", mr.Branch, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
 		return ExitOK
 	}
 	fmt.Fprintf(env.Stdout, "Moved %s onto %s.\n  starting point  %s -> %s\n  head            %s -> %s\n",
-		mr.Branch, mr.Onto, short(mr.OldStart), short(mr.NewStart), short(mr.OldHead), short(mr.NewHead))
+		mr.Branch, mr.Onto, strx.ShortN(mr.OldStart, 10), strx.ShortN(mr.NewStart, 10), strx.ShortN(mr.OldHead, 10), strx.ShortN(mr.NewHead, 10))
 	return ExitOK
 }

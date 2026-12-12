@@ -9,6 +9,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
@@ -123,7 +124,7 @@ func syncActsOn(ctx context.Context, s *store.Store, t store.Task) (bool, error)
 }
 
 func printSync(w io.Writer, r syncer.Result) {
-	fmt.Fprintf(w, "\nSynced with %s/%s at %s.\n", r.Remote, r.BaseBranch, short(r.BaseSHA))
+	fmt.Fprintf(w, "\nSynced with %s/%s at %s.\n", r.Remote, r.BaseBranch, strx.ShortN(r.BaseSHA, 10))
 	if len(r.Landed)+len(r.Restacked)+len(r.Republished)+len(r.NeedsRepublish)+len(r.Blocked)+len(r.GoalsLanded)+len(r.Cleaned)+len(r.NotCleaned)+len(r.Busy)+len(r.CI)+len(r.Queue.Published)+len(r.Queue.Waiting) == 0 {
 		fmt.Fprintln(w, "Nothing changed.")
 		return
@@ -132,22 +133,22 @@ func printSync(w io.Writer, r syncer.Result) {
 		fmt.Fprintln(w, "Landed:")
 		for _, l := range r.Landed {
 			if l.Note != "" {
-				fmt.Fprintf(w, "  %s  %s in %s: %s\n", l.TaskID, l.Method, short(l.Commit), l.Note)
+				fmt.Fprintf(w, "  %s  %s in %s: %s\n", l.TaskID, l.Method, strx.ShortN(l.Commit, 10), l.Note)
 				continue
 			}
-			fmt.Fprintf(w, "  %s  %s in %s\n", l.TaskID, l.Method, short(l.Commit))
+			fmt.Fprintf(w, "  %s  %s in %s\n", l.TaskID, l.Method, strx.ShortN(l.Commit, 10))
 		}
 	}
 	if len(r.Restacked) > 0 {
 		fmt.Fprintln(w, "Restacked:")
 		for _, x := range r.Restacked {
-			fmt.Fprintf(w, "  %s  onto %s (%s)\n", x.TaskID, x.Onto, short(x.OntoSHA))
+			fmt.Fprintf(w, "  %s  onto %s (%s)\n", x.TaskID, x.Onto, strx.ShortN(x.OntoSHA, 10))
 		}
 	}
 	if len(r.Republished) > 0 {
 		fmt.Fprintln(w, "Republished:")
 		for _, p := range r.Republished {
-			fmt.Fprintf(w, "  %s  %s at %s%s\n", p.TaskID, p.Ref, short(p.SHA), newPRNote(p))
+			fmt.Fprintf(w, "  %s  %s at %s%s\n", p.TaskID, p.Ref, strx.ShortN(p.SHA, 10), newPRNote(p))
 		}
 	}
 	if len(r.NeedsRepublish) > 0 {
@@ -161,7 +162,7 @@ func printSync(w io.Writer, r syncer.Result) {
 		}
 	}
 	for _, p := range r.Queue.Published {
-		fmt.Fprintf(w, "Published from the queue: %s as %s at %s\n", p.TaskID, p.Ref, short(p.SHA))
+		fmt.Fprintf(w, "Published from the queue: %s as %s at %s\n", p.TaskID, p.Ref, strx.ShortN(p.SHA, 10))
 	}
 	for _, q := range r.Queue.Waiting {
 		fmt.Fprintf(w, "Queued: %s — %s\n", q.TaskID, q.Reason)

@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -82,7 +83,7 @@ func TestTaskEditAddedDependencyMovesBranchOntoIt(t *testing.T) {
 
 	r := run(t, root, nil, "task", "edit", "g1/b", "--file", writeFile(t, specB(`["a"]`)))
 	if r.code != ExitOK || !strings.Contains(r.stdout, "Added dependencies g1/a to g1/b.") ||
-		!strings.Contains(r.stdout, "onto "+a.Name) || !strings.Contains(r.stdout, short(before.StartSHA)+" -> "+short(aHead)) {
+		!strings.Contains(r.stdout, "onto "+a.Name) || !strings.Contains(r.stdout, strx.ShortN(before.StartSHA, 10)+" -> "+strx.ShortN(aHead, 10)) {
 		t.Fatalf("edit: %+v", r)
 	}
 	after, err := s.GetBranch(ctx, "g1/b")

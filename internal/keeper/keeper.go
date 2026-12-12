@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +34,7 @@ import (
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
 	"github.com/msidorkevich/mill/internal/sysload"
 )
@@ -276,7 +276,7 @@ func (k *keeper) watchMerges(ctx context.Context) error {
 		if lerr != nil {
 			return lerr
 		}
-		k.claims().Logf("%s: landed in %s (%s)", l.TaskID, claimwork.Short(rl.Commit), l.Method)
+		k.claims().Logf("%s: landed in %s (%s)", l.TaskID, strx.Short(rl.Commit), l.Method)
 	}
 	if err != nil {
 		return fmt.Errorf("check for merged reviews before retrying failed publish hooks: %w", err)
@@ -618,7 +618,7 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		}
 		br.BaseSHA = tip
 		if err := k.Store.SetBranchBase(ctx, br.TaskID, br.Base, br.BaseSHA); err != nil {
-			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, claimwork.Short(tip), err)
+			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, strx.Short(tip), err)
 		}
 		if claimwork.FlakyHeld(t, br) {
 			return nil // its gate was flaky at this head: not run again
@@ -636,14 +636,14 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 const retryAdvice = "run `mill keep` or `mill run --retry-blocked` to try again"
 
 // undo puts the branch back at old and blocks t because step of what (a move onto tip)
-// failed. A block during the restack itself (restack) is retried by later syncs and keeps; a
+// failed. A block during the restack itself (inRestack) is retried by later syncs and keeps; a
 // failed check of a finished restack waits for `mill run --retry-blocked`.
-func (k *keeper) undo(ctx context.Context, t store.Task, old store.Branch, restack bool, what, tip, step string, files []string, detail string) error {
+func (k *keeper) undo(ctx context.Context, t store.Task, old store.Branch, inRestack bool, what, tip, step string, files []string, detail string) error {
 	// A task that landed meanwhile is neither put back nor blocked.
 	if err := k.claims().Gone(ctx, t.ID); err != nil {
 		return err
 	}
-	if err := k.restore(ctx, old); err != nil {
+	if err := restack.Restore(ctx, k.Store, old); err != nil {
 		return fmt.Errorf("%s: %s failed (%s: %s) and the branch could not be restored: %w", t.ID, what, step, detail, err)
 	}
 	where := ""
@@ -651,8 +651,8 @@ func (k *keeper) undo(ctx context.Context, t store.Task, old store.Branch, resta
 		where = " in " + strings.Join(files, ", ")
 	}
 	reason := fmt.Sprintf("keeper: %s (%s) failed at %s%s: %s; the branch is unchanged; %s",
-		what, claimwork.Short(tip), step, where, detail, retryAdvice)
-	if restack {
+		what, strx.Short(tip), step, where, detail, retryAdvice)
+	if inRestack {
 		return k.claims().BlockRestack(ctx, t, reason)
 	}
 	return k.claims().Block(ctx, t.ID, reason)
@@ -669,7 +669,7 @@ func (k *keeper) moveFailed(ctx context.Context, t store.Task, br store.Branch, 
 		return err
 	}
 	return k.claims().BlockRestack(ctx, t, fmt.Sprintf("keeper: moving onto %s (%s) failed: %v; the branch is unchanged; %s",
-		onto, claimwork.Short(tip), err, retryAdvice))
+		onto, strx.Short(tip), err, retryAdvice))
 }
 
 // unchanged reports whether br's worktree is clean on br.Name at br.HeadSHA, with no rebase
@@ -826,7 +826,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 			return false, fail("the verifier", nil, "it stopped: "+stop)
 		}
 		if v.Verdict != "pass" {
-			return false, fail("the verifier", nil, fmt.Sprintf("verdict %s: %s", v.Verdict, oneLine(v.Summary)))
+			return false, fail("the verifier", nil, fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary)))
 		}
 		if flaky == nil {
 			br.GateSHA = newHead
@@ -853,7 +853,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 	case ResolvedByRerere:
 		k.res.ResolvedRerere = append(k.res.ResolvedRerere, t.ID)
 	}
-	k.claims().Logf("%s: rebased onto %s (%s), head %s -> %s (resolved by %s)", t.ID, r.onto, claimwork.Short(r.tip), claimwork.Short(old.HeadSHA), claimwork.Short(newHead), by)
+	k.claims().Logf("%s: rebased onto %s (%s), head %s -> %s (resolved by %s)", t.ID, r.onto, strx.Short(r.tip), strx.Short(old.HeadSHA), strx.Short(newHead), by)
 	if flaky != nil {
 		// The verifier passed the resolution, which stays: only its flaky gate holds the task.
 		return false, k.claims().Hold(ctx, t, flaky)
@@ -894,7 +894,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		}
 		br.GateSHA = newHead
 		if err := k.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
-			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(newHead), err)
+			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(newHead), err)
 		}
 	}
 	if !wasPublished {
@@ -929,15 +929,15 @@ func (k *keeper) deferGateToCI(ctx context.Context, t store.Task, br store.Branc
 	if reused && g.Passed {
 		br.GateSHA = newHead
 		if err := k.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
-			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(newHead), err)
+			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(newHead), err)
 		}
 		return true, k.republish(ctx, t.ID)
 	}
 	goalID, _ := store.SplitTaskID(t.ID)
 	if _, err := k.Store.AppendEvent(ctx, GateDeferredToCIEvent, goalID, t.ID, map[string]string{"head": newHead, "onto": r.onto, "onto_sha": r.tip}); err != nil {
-		return false, fmt.Errorf("record that the gate of %s at %s is deferred to CI: %w", t.ID, claimwork.Short(newHead), err)
+		return false, fmt.Errorf("record that the gate of %s at %s is deferred to CI: %w", t.ID, strx.Short(newHead), err)
 	}
-	k.claims().Logf("%s: gate deferred to CI at %s (restack_gate = \"ci\")", t.ID, claimwork.Short(newHead))
+	k.claims().Logf("%s: gate deferred to CI at %s (restack_gate = \"ci\")", t.ID, strx.Short(newHead))
 	return true, k.republishWith(ctx, t.ID, true)
 }
 
@@ -987,84 +987,6 @@ func (k *keeper) gateAtHead(ctx, gctx context.Context, po publish.Options, t sto
 	return g, err
 }
 
-// restore puts the branch back at the old head: it aborts a rebase in progress, resets a
-// finished one, restores the branch row and checks the worktree is clean at the old head. It
-// holds the worktree throughout (re-entering a lock ctx already holds).
-func (k *keeper) restore(ctx context.Context, old store.Branch) error {
-	locked := false
-	err := claimwork.LockWorktree(ctx, old.Worktree, old.Name, func(ctx context.Context) error {
-		locked = true
-		return k.restoreLocked(ctx, old)
-	})
-	if err != nil && !locked {
-		return fmt.Errorf("restore %s: %w", old.Name, err)
-	}
-	return err
-}
-
-// restoreLocked is restore with ctx holding the worktree.
-func (k *keeper) restoreLocked(ctx context.Context, old store.Branch) error {
-	wt := old.Worktree
-	in, err := rebaseInProgress(ctx, wt)
-	if err != nil {
-		return err
-	}
-	if in {
-		if err := gitx.RebaseAbort(ctx, wt); err != nil {
-			return err
-		}
-	}
-	head, err := gitx.RevParse(ctx, wt, "HEAD")
-	if err != nil {
-		return fmt.Errorf("read the head of %s: %w", old.Name, err)
-	}
-	if head != old.HeadSHA {
-		if _, err := gitx.Run(ctx, wt, "reset", "-q", "--hard", old.HeadSHA); err != nil {
-			return fmt.Errorf("reset %s to %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
-		}
-	}
-	if head, err = gitx.RevParse(ctx, wt, "HEAD"); err != nil {
-		return fmt.Errorf("read the head of %s: %w", old.Name, err)
-	}
-	if head != old.HeadSHA {
-		return fmt.Errorf("branch %s is at %s, not at its old head %s; reset it with `git reset --hard %s` in %s",
-			old.Name, claimwork.Short(head), claimwork.Short(old.HeadSHA), old.HeadSHA, wt)
-	}
-	if !gitx.IsWorktreeOn(ctx, wt, old.Name) {
-		return fmt.Errorf("worktree %s is not on %s after the restore; run `git checkout %s` in it", wt, old.Name, old.Name)
-	}
-	dirty, err := gitx.HasChanges(ctx, wt)
-	if err != nil {
-		return err
-	}
-	if dirty {
-		return fmt.Errorf("worktree %s has changes after the restore; inspect it with `git status`", wt)
-	}
-	if err := k.Store.SetBranchHead(ctx, old); err != nil {
-		return fmt.Errorf("record %s back at %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
-	}
-	return nil
-}
-
-// rebaseInProgress reports whether a rebase is in progress in dir.
-func rebaseInProgress(ctx context.Context, dir string) (bool, error) {
-	for _, name := range []string{"rebase-merge", "rebase-apply"} {
-		p, err := gitx.Run(ctx, dir, "rev-parse", "--git-path", name)
-		if err != nil {
-			return false, fmt.Errorf("locating %s in %s: %w", name, dir, err)
-		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
-		}
-		if _, err := os.Stat(p); err == nil {
-			return true, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return false, fmt.Errorf("checking %s: %w", p, err)
-		}
-	}
-	return false, nil
-}
-
 // fix runs the fixer for a task whose gate turned red after a restack (KP7): the gate
 // failure becomes the findings of an implement attempt.
 // fixed reports whether the fixer got the task verified again.
@@ -1100,7 +1022,7 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 		return false, err
 	}
 	k.res.Fixed = append(k.res.Fixed, t.ID)
-	k.claims().Logf("%s: fixed at %s", t.ID, claimwork.Short(out.HeadSHA))
+	k.claims().Logf("%s: fixed at %s", t.ID, strx.Short(out.HeadSHA))
 	if approved {
 		if err := k.settleApproval(ctx, t.ID, before, out.HeadSHA); err != nil {
 			return false, err
@@ -1156,11 +1078,11 @@ func (k *keeper) approvedHead(ctx context.Context, id string, wasPublished bool)
 func (k *keeper) settleApproval(ctx context.Context, id, before, after string) error {
 	treeBefore, err := gitx.TreeOf(ctx, k.Paths.Root, before)
 	if err != nil {
-		return fmt.Errorf("%s: read the tree of its head %s before the fixer to decide on its approval: %w", id, claimwork.Short(before), err)
+		return fmt.Errorf("%s: read the tree of its head %s before the fixer to decide on its approval: %w", id, strx.Short(before), err)
 	}
 	treeAfter, err := gitx.TreeOf(ctx, k.Paths.Root, after)
 	if err != nil {
-		return fmt.Errorf("%s: read the tree of its head %s after the fixer to decide on its approval: %w", id, claimwork.Short(after), err)
+		return fmt.Errorf("%s: read the tree of its head %s after the fixer to decide on its approval: %w", id, strx.Short(after), err)
 	}
 	if treeBefore == treeAfter {
 		n, err := k.Store.MaxAttemptN(ctx, id)
@@ -1175,7 +1097,7 @@ func (k *keeper) settleApproval(ctx context.Context, id, before, after string) e
 	}
 	files, err := gitx.ChangedPaths(ctx, k.Paths.Root, before, after)
 	if err != nil {
-		return fmt.Errorf("%s: count the files the fixer changed between %s and %s: %w", id, claimwork.Short(before), claimwork.Short(after), err)
+		return fmt.Errorf("%s: count the files the fixer changed between %s and %s: %w", id, strx.Short(before), strx.Short(after), err)
 	}
 	reason := fmt.Sprintf("keeper: the fixer changed %d file(s) after the approval; review it again", len(files))
 	if err := k.Store.ClearApproval(ctx, id, reason); err != nil {
@@ -1256,7 +1178,7 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 	if sha, ok := publish.AlreadyPublished(err); ok {
 		// review/<task> already holds this tree on this parent, e.g. because the publish's
 		// parent check retargeted it onto the base branch before the branch was restacked.
-		k.claims().Logf("%s: already published at %s; nothing to push", id, claimwork.Short(sha))
+		k.claims().Logf("%s: already published at %s; nothing to push", id, strx.Short(sha))
 		return nil
 	}
 	if reason, ok := publish.FlakyHeld(err); ok {
@@ -1271,7 +1193,7 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 		return k.claims().Block(ctx, id, fmt.Sprintf("keeper: re-publishing failed: %v", err))
 	}
 	k.res.Republished = append(k.res.Republished, syncer.Republished{TaskID: id, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent})
-	k.claims().Logf("%s: republished %s at %s", id, pr.Ref, claimwork.Short(pr.SHA))
+	k.claims().Logf("%s: republished %s at %s", id, pr.Ref, strx.Short(pr.SHA))
 	publish.PrintHookReport(k.Out, os.Stderr, pr)
 	return nil
 }
@@ -1297,5 +1219,3 @@ func (k *keeper) deletedReviewBranch(ctx context.Context, id string, pubErr erro
 	}
 	return k.claims().Block(ctx, id, fmt.Sprintf("keeper: re-publishing failed: %v", pubErr))
 }
-
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/integrate"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // OutcomeReopened is the Outcome status of a run whose task passed its verifier and was then
@@ -364,7 +365,7 @@ func (p *Pipeline) mergeSiblings(ctx context.Context, t store.Task, startSHA, he
 		// The branch, not the recorded head: it is what the check would merge.
 		contained, err := gitx.IsAncestor(ctx, p.Paths.Root, "refs/heads/"+sb.Name, head)
 		if err != nil {
-			return nil, fmt.Errorf("merge check of %s: cannot tell whether %s already contains sibling %s; check that branch %s exists, then run the task again: %w", t.ID, short(head), s.ID, sb.Name, err)
+			return nil, fmt.Errorf("merge check of %s: cannot tell whether %s already contains sibling %s; check that branch %s exists, then run the task again: %w", t.ID, strx.ShortN(head, 10), s.ID, sb.Name, err)
 		}
 		if !contained {
 			out = append(out, mergeSibling{id: s.ID, branch: sb.Name, checks: s.Checks})

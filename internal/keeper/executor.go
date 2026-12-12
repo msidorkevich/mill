@@ -7,9 +7,9 @@ import (
 	"io"
 	"strings"
 
-	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
@@ -150,7 +150,7 @@ func (e *executor) Restack(ctx context.Context, a reconcile.Action) error {
 	}
 	return e.step(ctx, a.TaskID, func(tk *keeper, t store.Task, br store.Branch) error {
 		return tk.withClaim(ctx, t.ID, t.Status, func() error {
-			tk.claims().Logf("%s: %s; rebasing onto %s (%s)", t.ID, a.Reason, onto, claimwork.Short(a.OntoSHA))
+			tk.claims().Logf("%s: %s; rebasing onto %s (%s)", t.ID, a.Reason, onto, strx.Short(a.OntoSHA))
 			return tk.rebase(ctx, t, br, onto, a.OntoSHA, a.Landed)
 		})
 	})

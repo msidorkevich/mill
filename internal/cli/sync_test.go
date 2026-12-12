@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // chainPublished runs the chain plan as g2 (b depends on a), adds a bare remote and, when
@@ -218,7 +219,7 @@ func TestSyncChangedPatchWithTrailerLandsTaskByTrailer(t *testing.T) {
 
 	r := run(t, root, nil, "sync")
 	note := "landed by trailer only; branches kept, remove them with `mill clean g2/a` after checking"
-	if r.code != ExitOK || !strings.Contains(r.stdout, "g2/a  trailer in "+short(edited)+": "+note) {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "g2/a  trailer in "+strx.ShortN(edited, 10)+": "+note) {
 		t.Fatalf("sync: %+v", r)
 	}
 	s := openTestStore(t, root)

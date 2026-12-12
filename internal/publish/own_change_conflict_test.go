@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // pocCommit writes content to name in dir, commits it and returns the commit.
@@ -242,7 +243,7 @@ func TestRetargetFailureAfterPushDescribesWhatIsRecorded(t *testing.T) {
 			if got.SHA != want.SHA || got.Parent != want.Parent || got.Onto != "review/"+f.a.TaskID {
 				t.Errorf("result = %+v, want %s on %s into review/%s", got, want.SHA, want.Parent, f.a.TaskID)
 			}
-			if line := failedHookLine(t, got, f.b.TaskID); !strings.Contains(line, "disk full") || !strings.Contains(line, short(want.SHA)) {
+			if line := failedHookLine(t, got, f.b.TaskID); !strings.Contains(line, "disk full") || !strings.Contains(line, strx.Short(want.SHA)) {
 				t.Errorf("failed line = %q, want the cause and the recorded commit", line)
 			}
 		})

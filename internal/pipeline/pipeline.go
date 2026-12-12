@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
@@ -31,6 +30,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/sysload"
 )
 
@@ -255,7 +255,7 @@ func (p *Pipeline) Run(ctx context.Context, taskID string) (Outcome, error) {
 	out.Usage = usage
 	switch out.Status {
 	case store.TaskVerified:
-		p.logf("%s: verified at %s (%d attempt(s) this run; task total %s)", t.ID, short(out.HeadSHA), out.Attempts, fmtUsage(out.Usage))
+		p.logf("%s: verified at %s (%d attempt(s) this run; task total %s)", t.ID, strx.ShortN(out.HeadSHA, 10), out.Attempts, fmtUsage(out.Usage))
 	default:
 		p.logf("%s: %s: %s (task total %s)", t.ID, out.Status, out.Reason, fmtUsage(out.Usage))
 	}
@@ -288,7 +288,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	if startSHA == "" {
 		startSHA = br.BaseSHA
 	}
-	p.logf("%s: worktree %s on %s (base %s @%s)", t.ID, br.Worktree, br.Name, br.Base, short(br.BaseSHA))
+	p.logf("%s: worktree %s on %s (base %s @%s)", t.ID, br.Worktree, br.Name, br.Base, strx.ShortN(br.BaseSHA, 10))
 
 	prev, err := p.Store.MaxAttemptN(ctx, t.ID)
 	if err != nil {
@@ -391,11 +391,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		if gateOnly {
 			switch {
 			case envRetry:
-				p.logf("%s a%d gate      checking the head %s without the implementer after the gate environment was fixed", t.ID, n, short(br.HeadSHA))
+				p.logf("%s a%d gate      checking the head %s without the implementer after the gate environment was fixed", t.ID, n, strx.ShortN(br.HeadSHA, 10))
 			case flakyRetry:
-				p.logf("%s a%d gate      checking the head %s without the implementer after a flaky gate", t.ID, n, short(br.HeadSHA))
+				p.logf("%s a%d gate      checking the head %s without the implementer after a flaky gate", t.ID, n, strx.ShortN(br.HeadSHA, 10))
 			default:
-				p.logf("%s a%d stack     checking the head %s without the implementer after stacking", t.ID, n, short(br.HeadSHA))
+				p.logf("%s a%d stack     checking the head %s without the implementer after stacking", t.ID, n, strx.ShortN(br.HeadSHA, 10))
 			}
 			var why string
 			if implModel, why, err = p.implementerModel(ctx, t, n); err != nil {
@@ -576,9 +576,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 								ownerIDs = append(ownerIDs, id)
 							}
 						}
-						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf(ownsTaskIssue+"%s; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", strings.Join(ids, ", "), short(startSHA), f)})
+						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf(ownsTaskIssue+"%s; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", strings.Join(ids, ", "), strx.ShortN(startSHA, 10), f)})
 					} else if p.Cfg.OwnsPolicy == "enforce" {
-						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf(ownsOutsideIssue+"; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", short(startSHA), f)})
+						findings = append(findings, prompt.Finding{Source: "mill", File: f, Issue: fmt.Sprintf(ownsOutsideIssue+"; revert it with `git restore --source %s -- %s` (delete it instead if the task created it), or edit the task to widen its owns", strx.ShortN(startSHA, 10), f)})
 					}
 				}
 				if len(owners) > 0 {
@@ -972,7 +972,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		return out, nil, true, "", err
 	}
 	if verdict.Verdict == "pass" {
-		p.logf("%s a%d verdict   pass: %s", t.ID, n, oneLine(verdict.Summary))
+		p.logf("%s a%d verdict   pass: %s", t.ID, n, strx.OneLineMax(verdict.Summary, 160))
 		if err := p.recordSkippedTests(ctx, t.ID, n, v.br.Worktree, v.startSHA, v.br.HeadSHA, v.gate); err != nil {
 			return out, nil, true, "", err
 		}
@@ -1599,7 +1599,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	}
 	detail := ""
 	if res.Error != "" && res.Status != runner.StatusOK {
-		detail = ": " + oneLine(res.Error)
+		detail = ": " + strx.OneLineMax(res.Error, 160)
 	}
 	if len(res.Warnings) > 0 {
 		detail += " [" + strings.Join(res.Warnings, "; ") + "]"
@@ -1886,16 +1886,6 @@ func cmdFinding(c gate.CmdResult) prompt.Finding {
 	return prompt.Finding{Source: "gate", Issue: issue}
 }
 
-func nonEmpty(cmds []string) []string {
-	var out []string
-	for _, c := range cmds {
-		if strings.TrimSpace(c) != "" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 func writeFile(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -1905,26 +1895,6 @@ func writeFile(path, content string) error {
 
 func indent(s string) string {
 	return "    " + strings.ReplaceAll(s, "\n", "\n    ")
-}
-
-// oneLine joins s into one line of at most 160 bytes, cut between characters.
-func oneLine(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 160 {
-		cut := 157
-		for cut > 0 && !utf8.RuneStart(s[cut]) {
-			cut--
-		}
-		s = s[:cut] + "..."
-	}
-	return s
-}
-
-func short(sha string) string {
-	if len(sha) > 10 {
-		return sha[:10]
-	}
-	return sha
 }
 
 // runnerName is the name of the runner that runs role: the role's runner when p.Runner picks

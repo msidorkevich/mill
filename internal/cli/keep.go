@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
@@ -451,23 +452,23 @@ func printKeeperSections(w io.Writer, r *keeper.Result) (empty, blocked bool) {
 	}
 	var landed, rebased, republished, blockedL, queued, waiting []string
 	for _, l := range r.Sync.Landed {
-		line := fmt.Sprintf("%s  %s in %s", l.TaskID, l.Method, short(l.Commit))
+		line := fmt.Sprintf("%s  %s in %s", l.TaskID, l.Method, strx.ShortN(l.Commit, 10))
 		if l.Note != "" {
 			line += ": " + l.Note
 		}
 		landed = append(landed, line)
 	}
 	for _, x := range r.Rebased {
-		rebased = append(rebased, fmt.Sprintf("%s  onto %s (%s)", x.TaskID, x.Onto, short(x.OntoSHA)))
+		rebased = append(rebased, fmt.Sprintf("%s  onto %s (%s)", x.TaskID, x.Onto, strx.ShortN(x.OntoSHA, 10)))
 	}
 	for _, p := range r.Republished {
-		republished = append(republished, fmt.Sprintf("%s  %s at %s%s", p.TaskID, p.Ref, short(p.SHA), newPRNote(p)))
+		republished = append(republished, fmt.Sprintf("%s  %s at %s%s", p.TaskID, p.Ref, strx.ShortN(p.SHA, 10), newPRNote(p)))
 	}
 	for _, b := range r.Blocked {
 		blockedL = append(blockedL, fmt.Sprintf("%s  %s", b.TaskID, strings.ReplaceAll(b.Reason, "\n", "\n    ")))
 	}
 	for _, p := range r.Queue.Published {
-		queued = append(queued, fmt.Sprintf("%s  %s at %s", p.TaskID, p.Ref, short(p.SHA)))
+		queued = append(queued, fmt.Sprintf("%s  %s at %s", p.TaskID, p.Ref, strx.ShortN(p.SHA, 10)))
 	}
 	for _, q := range r.Queue.Waiting {
 		waiting = append(waiting, fmt.Sprintf("%s  %s", q.TaskID, strings.ReplaceAll(q.Reason, "\n", "\n    ")))

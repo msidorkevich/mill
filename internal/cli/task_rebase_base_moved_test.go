@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // baseMovedCheck rebases child and checks that it reports the base moved to tip with the
@@ -20,7 +21,7 @@ func baseMovedCheck(t *testing.T, root, child, tip, deps, goal string) {
 	}
 
 	r := run(t, root, nil, "task", "rebase", child)
-	want := child + " contains its dependencies, but main moved to " + short(tip) + " and its unlanded dependencies " + deps +
+	want := child + " contains its dependencies, but main moved to " + strx.ShortN(tip, 10) + " and its unlanded dependencies " + deps +
 		" are not on it yet; run `mill run " + goal + " --retry-blocked` to restack them onto main and retry"
 	if r.code != ExitError || !strings.Contains(r.stderr, want) || strings.Contains(r.stdout+r.stderr, "already up to date") {
 		t.Fatalf("rebase: %+v, want %q", r, want)

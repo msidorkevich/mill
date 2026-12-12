@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // treeChange is one entry of the diff between two trees. old and path differ only for a
@@ -34,7 +35,7 @@ type treeChange struct {
 func leftoverFiles(ctx context.Context, t store.Task, dir, startSHA, head string) ([]prompt.Finding, error) {
 	all, err := treeChanges(ctx, dir, startSHA, head)
 	if err != nil {
-		return nil, fmt.Errorf("list the files changed since %s to look for leftovers: %w", short(startSHA), err)
+		return nil, fmt.Errorf("list the files changed since %s to look for leftovers: %w", strx.ShortN(startSHA, 10), err)
 	}
 	var changes []treeChange
 	for _, c := range all {
@@ -169,7 +170,7 @@ func trackedFiles(ctx context.Context, dir string, revs ...string) (map[string]b
 		// Not --name-only: gitx.Run trims the leading spaces of its output, here of a path.
 		out, err := gitx.Run(ctx, dir, "ls-tree", "-r", "-z", "--full-tree", rev)
 		if err != nil {
-			return nil, fmt.Errorf("list the files of %s to look for leftovers: %w", short(rev), err)
+			return nil, fmt.Errorf("list the files of %s to look for leftovers: %w", strx.ShortN(rev, 10), err)
 		}
 		for _, e := range strings.Split(out, "\x00") {
 			if _, f, ok := strings.Cut(e, "\t"); ok {

@@ -9,12 +9,12 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
-	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/fanin"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // CIFixStartedEvent records that the keeper started the fixer for a CI failure; its seq is the
@@ -148,7 +148,7 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 		}
 		checks[0].Summary = note
 	}
-	what := fmt.Sprintf("keeper: CI failed at %s: %s", claimwork.Short(rec.SHA), strings.Join(names, ", "))
+	what := fmt.Sprintf("keeper: CI failed at %s: %s", strx.Short(rec.SHA), strings.Join(names, ", "))
 	goalID, _ := store.SplitTaskID(id)
 	if _, err := k.Store.AppendEvent(ctx, CIFixStartedEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA}); err != nil {
 		return fmt.Errorf("record that the fixer starts on the CI failure of %s: %w", id, err)
@@ -159,7 +159,7 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 	if err := k.claims().Activity(ctx, id, "fix"); err != nil {
 		return err
 	}
-	k.claims().Logf("%s: CI failed at %s (%s); running the fixer", id, claimwork.Short(rec.SHA), strings.Join(names, ", "))
+	k.claims().Logf("%s: CI failed at %s (%s); running the fixer", id, strx.Short(rec.SHA), strings.Join(names, ", "))
 	// The published commit is a squash, so whether the fixer committed anything shows in the
 	// task branch's head before and after its run.
 	br, err := k.Store.GetBranch(ctx, id)
@@ -206,7 +206,7 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 		return fmt.Errorf("%s: %w", id, err)
 	}
 	k.res.Fixed = append(k.res.Fixed, id)
-	k.claims().Logf("%s: fixed at %s", id, claimwork.Short(out.HeadSHA))
+	k.claims().Logf("%s: fixed at %s", id, strx.Short(out.HeadSHA))
 	// The review branch still holds the old head: the task stays published, so that the
 	// re-publish is an update (on_update runs) rather than a first publish.
 	if err := k.Store.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
@@ -225,7 +225,7 @@ func (k *keeper) ciTreeDiffers(ctx context.Context, id string, rec cistatus.Reco
 	root := k.Paths.Root
 	tested, err := gitx.TreeOf(ctx, root, rec.SHA)
 	if err != nil {
-		return false, fmt.Errorf("read the tree of %s, the commit CI tested for %s; fetch it and retry: %w", claimwork.Short(rec.SHA), id, err)
+		return false, fmt.Errorf("read the tree of %s, the commit CI tested for %s; fetch it and retry: %w", strx.Short(rec.SHA), id, err)
 	}
 	reason := ""
 	now, err := publish.PublishTree(ctx, k.claims().PublishOptions(id))
@@ -234,9 +234,9 @@ func (k *keeper) ciTreeDiffers(ctx context.Context, id string, rec cistatus.Reco
 	case errors.As(err, &re):
 		reason = "publishing it now is refused: " + err.Error()
 	case err != nil:
-		return false, fmt.Errorf("build the tree %s would publish now, to compare it with %s that CI tested: %w", id, claimwork.Short(rec.SHA), err)
+		return false, fmt.Errorf("build the tree %s would publish now, to compare it with %s that CI tested: %w", id, strx.Short(rec.SHA), err)
 	case now != tested:
-		reason = fmt.Sprintf("its tree differs from the one its gated head publishes to now (%s)", claimwork.Short(now))
+		reason = fmt.Sprintf("its tree differs from the one its gated head publishes to now (%s)", strx.Short(now))
 	default:
 		return false, nil
 	}
@@ -245,7 +245,7 @@ func (k *keeper) ciTreeDiffers(ctx context.Context, id string, rec cistatus.Reco
 	if _, err := k.Store.AppendEvent(ctx, CIRepublishedEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA, "tested_tree": tested, "tree": now}); err != nil {
 		return true, fmt.Errorf("record that the CI failure of %s ran on an outdated published tree: %w", id, err)
 	}
-	k.claims().Logf("%s: CI failed at %s, but %s; re-publishing and waiting for the new CI result", id, claimwork.Short(rec.SHA), reason)
+	k.claims().Logf("%s: CI failed at %s, but %s; re-publishing and waiting for the new CI result", id, strx.Short(rec.SHA), reason)
 	return true, k.republish(ctx, id)
 }
 
@@ -308,7 +308,7 @@ func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record
 	}
 	in, err := gitx.IsAncestor(ctx, root, tip, rec.SHA)
 	if err != nil {
-		return false, fmt.Errorf("compare the CI run of %s at %s with %s: %w", id, claimwork.Short(rec.SHA), onto, err)
+		return false, fmt.Errorf("compare the CI run of %s at %s with %s: %w", id, strx.Short(rec.SHA), onto, err)
 	}
 	if in {
 		return false, nil
@@ -318,7 +318,7 @@ func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record
 	if _, err := k.Store.AppendEvent(ctx, CIStaleBaseEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA, "target": tip}); err != nil {
 		return true, fmt.Errorf("record that the CI failure of %s ran on a stale base: %w", id, err)
 	}
-	k.claims().Logf("%s: CI failed at %s on a stale base; restacking onto %s and waiting for the new CI result", id, claimwork.Short(rec.SHA), claimwork.Short(tip))
+	k.claims().Logf("%s: CI failed at %s on a stale base; restacking onto %s and waiting for the new CI result", id, strx.Short(rec.SHA), strx.Short(tip))
 	if fanIn {
 		err = k.restack(ctx, t, br, tg)
 	} else {

@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/waves"
 )
 
@@ -684,9 +685,9 @@ func (m *Model) View() string {
 	}
 	switch {
 	case m.status != "":
-		b.WriteString(truncate(oneLine("✗ "+m.status), m.width) + "\n")
+		b.WriteString(truncate(strx.OneLine("✗ "+m.status), m.width) + "\n")
 	case m.notice != "":
-		b.WriteString(truncate(oneLine(m.notice), m.width) + "\n")
+		b.WriteString(truncate(strx.OneLine(m.notice), m.width) + "\n")
 	}
 	b.WriteString(dim.Render("? help  q quit"))
 	return b.String()

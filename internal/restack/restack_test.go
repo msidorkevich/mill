@@ -24,6 +24,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -206,7 +207,7 @@ func (e *restackEngEnv) restackEngAssertUnchanged(t *testing.T) {
 	if br, _ := e.o.Store.GetBranch(ctx, restackEngTask); br.HeadSHA != e.head || br.StartSHA != e.base || br.BaseSHA != e.base {
 		t.Errorf("branch row = %+v, want head %s start %s", br, e.head, e.base)
 	}
-	if in, err := rebaseInProgress(ctx, e.wt); err != nil || in {
+	if in, err := gitx.RebaseInProgress(ctx, e.wt); err != nil || in {
 		t.Errorf("rebase in progress = %v, %v", in, err)
 	}
 	if dirty, err := gitx.HasChanges(ctx, e.wt); err != nil || dirty {
@@ -358,7 +359,7 @@ func TestMoveBlocksAndRestoresBranchWhenResolverFails(t *testing.T) {
 			e := restackEngSetup(t, runner.Script{runner.RoleResolver: {c.step}}, true)
 			onto := e.restackEngMoveMain(t, "shared.txt", restackEngMainSide)
 			res := e.restackEngMove(t, onto)
-			e.restackEngAssertBlocked(t, res, c.want, "shared.txt", claimwork.Short(onto))
+			e.restackEngAssertBlocked(t, res, c.want, "shared.txt", strx.Short(onto))
 			e.restackEngAssertUnchanged(t)
 			if e.restackEngCalls(runner.RoleResolver) != 1 || e.restackEngCalls(runner.RoleVerifier) != 0 || e.gates != 0 {
 				t.Fatalf("resolver %d, verifier %d, gates %d", e.restackEngCalls(runner.RoleResolver), e.restackEngCalls(runner.RoleVerifier), e.gates)

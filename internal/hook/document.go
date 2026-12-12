@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Schema is the version of the document a hook receives on stdin.
@@ -166,7 +167,7 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 	}
 	stacked := "on " + onto
 	if !strings.HasPrefix(onto, gitx.ReviewPrefix) {
-		stacked = fmt.Sprintf("on %s @%s", onto, short(parentSHA))
+		stacked = fmt.Sprintf("on %s @%s", onto, strx.Short(parentSHA))
 	}
 	md, err := MessageData(ctx, s, cfg, t, br, stacked)
 	if err != nil {
@@ -252,22 +253,22 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 // "on <base> @<short sha>").
 func MessageData(ctx context.Context, s *store.Store, cfg config.Config, t store.Task, br store.Branch, stacked string) (config.MessageData, error) {
 	d := config.MessageData{
-		Title: oneLine(t.Title), TaskID: t.ID, GoalID: t.GoalID, Stacked: stacked,
-		GatePassed: br.GateSHA == br.HeadSHA, GateSHA: short(br.HeadSHA),
+		Title: strx.OneLine(t.Title), TaskID: t.ID, GoalID: t.GoalID, Stacked: stacked,
+		GatePassed: br.GateSHA == br.HeadSHA, GateSHA: strx.Short(br.HeadSHA),
 	}
 	if t.GoalID != "" {
 		g, err := s.GetGoal(ctx, t.GoalID)
 		if err != nil {
 			return config.MessageData{}, err
 		}
-		d.GoalTitle = oneLine(g.Title)
+		d.GoalTitle = strx.OneLine(g.Title)
 	}
 	for _, a := range t.Acceptance {
-		d.Acceptance = append(d.Acceptance, oneLine(a))
+		d.Acceptance = append(d.Acceptance, strx.OneLine(a))
 	}
 	for _, c := range append([]string{cfg.CheckCmd}, t.Checks...) {
 		if strings.TrimSpace(c) != "" {
-			d.GateCommands = append(d.GateCommands, oneLine(c))
+			d.GateCommands = append(d.GateCommands, strx.OneLine(c))
 		}
 	}
 	verdict, summary, err := verifierSummary(ctx, s, t.ID)
@@ -303,7 +304,7 @@ func verifierSummary(ctx context.Context, s *store.Store, id string) (string, st
 		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
 			return "", "", fmt.Errorf("corrupt task-verdict event %d: %w", evs[i].Seq, err)
 		}
-		return string(d.Verdict.Verdict), oneLine(d.Verdict.Summary), nil
+		return string(d.Verdict.Verdict), strx.OneLine(d.Verdict.Summary), nil
 	}
 	return "", "", errors.New("task " + id + " has no recorded verdict")
 }
@@ -334,15 +335,6 @@ func lastSpace(r []rune) int {
 		}
 	}
 	return -1
-}
-
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
-
-func short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
 }
 
 // EventDocument assembles the on_event document. For a task (taskID set) it works in any

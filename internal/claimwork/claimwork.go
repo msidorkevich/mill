@@ -21,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Background is the pipelined step of the task being worked on (syncer.Step): work it defers
@@ -324,24 +325,24 @@ func (w *Worker) Preflight(ctx context.Context, t store.Task, br store.Branch, o
 func (w *Worker) movedHeadReason(ctx context.Context, t store.Task, br store.Branch, head string) (string, error) {
 	ancestor, err := gitx.IsAncestor(ctx, br.Worktree, br.HeadSHA, head)
 	if err != nil {
-		return "", fmt.Errorf("%s: check whether %s descends from its recorded head %s: %w", w.Who, br.Name, Short(br.HeadSHA), err)
+		return "", fmt.Errorf("%s: check whether %s descends from its recorded head %s: %w", w.Who, br.Name, strx.Short(br.HeadSHA), err)
 	}
-	drop := fmt.Sprintf("run `git -C %s reset --hard %s`, then `mill task rebase %s`", br.Worktree, Short(br.HeadSHA), t.ID)
+	drop := fmt.Sprintf("run `git -C %s reset --hard %s`, then `mill task rebase %s`", br.Worktree, strx.Short(br.HeadSHA), t.ID)
 	if !ancestor {
 		return fmt.Sprintf("%s: branch %s is at %s, which does not contain the head mill recorded (%s), so it was not %s; it was probably rewritten by hand. To keep it as it is, run `mill task retry %s` so mill runs the task again on it and records it; to go back to the recorded head, %s",
-			w.Who, br.Name, Short(head), Short(br.HeadSHA), w.Verb, t.ID, drop), nil
+			w.Who, br.Name, strx.Short(head), strx.Short(br.HeadSHA), w.Verb, t.ID, drop), nil
 	}
 	out, err := gitx.Run(ctx, br.Worktree, "rev-list", "--reverse", br.HeadSHA+".."+head)
 	if err != nil {
-		return "", fmt.Errorf("%s: list the commits of %s after its recorded head %s: %w", w.Who, br.Name, Short(br.HeadSHA), err)
+		return "", fmt.Errorf("%s: list the commits of %s after its recorded head %s: %w", w.Who, br.Name, strx.Short(br.HeadSHA), err)
 	}
 	commits := strings.Fields(out)
 	if len(commits) == 0 {
-		return "", fmt.Errorf("%s: branch %s is at %s, not at its recorded head %s, yet no commit follows the recorded head; run `git -C %s log` to see where it is", w.Who, br.Name, Short(head), Short(br.HeadSHA), br.Worktree)
+		return "", fmt.Errorf("%s: branch %s is at %s, not at its recorded head %s, yet no commit follows the recorded head; run `git -C %s log` to see where it is", w.Who, br.Name, strx.Short(head), strx.Short(br.HeadSHA), br.Worktree)
 	}
 	subject, err := gitx.Run(ctx, br.Worktree, "log", "-1", "--format=%s", commits[0])
 	if err != nil {
-		return "", fmt.Errorf("%s: read the subject of commit %s on %s: %w", w.Who, Short(commits[0]), br.Name, err)
+		return "", fmt.Errorf("%s: read the subject of commit %s on %s: %w", w.Who, strx.Short(commits[0]), br.Name, err)
 	}
 	more, it := "", "it"
 	if n := len(commits) - 1; n == 1 {
@@ -350,13 +351,5 @@ func (w *Worker) movedHeadReason(ctx context.Context, t store.Task, br store.Bra
 		more, it = fmt.Sprintf(" and %d more commits", n), "them"
 	}
 	return fmt.Sprintf("%s: branch %s has commit %s %q%s after the head mill recorded (%s), probably added by hand, so it was not %s. To keep %s, run `mill task retry %s` so mill runs the task again on top of %s and records %s; to drop %s, %s",
-		w.Who, br.Name, Short(commits[0]), subject, more, Short(br.HeadSHA), w.Verb, it, t.ID, it, it, it, drop), nil
-}
-
-// Short abbreviates a commit SHA to 8 characters.
-func Short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
+		w.Who, br.Name, strx.Short(commits[0]), subject, more, strx.Short(br.HeadSHA), w.Verb, it, t.ID, it, it, it, drop), nil
 }

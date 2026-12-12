@@ -255,7 +255,7 @@ func (e *env) assertUnchanged(t *testing.T) {
 	if br, _ := e.o.Store.GetBranch(ctx, taskID); br.HeadSHA != e.head || br.StartSHA != e.base {
 		t.Errorf("branch row = %+v, want head %s start %s", br, e.head, e.base)
 	}
-	if in, err := rebaseInProgress(ctx, e.wt); err != nil || in {
+	if in, err := gitx.RebaseInProgress(ctx, e.wt); err != nil || in {
 		t.Errorf("rebase in progress = %v, %v", in, err)
 	}
 	if dirty, err := gitx.HasChanges(ctx, e.wt); err != nil || dirty {

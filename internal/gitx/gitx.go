@@ -855,7 +855,7 @@ func RebaseStart(ctx context.Context, dir, onto, upstream string, rerere bool) (
 // RebaseContinue stages files (the resolved conflicts) and continues the rebase in progress in
 // dir without opening an editor. It returns the next stop, or Done.
 func RebaseContinue(ctx context.Context, dir string, files []string, rerere bool) (RebaseState, error) {
-	in, err := rebaseInProgress(ctx, dir)
+	in, err := RebaseInProgress(ctx, dir)
 	if err != nil {
 		return RebaseState{}, err
 	}
@@ -888,7 +888,7 @@ func rebaseSteps(ctx context.Context, dir string, rerere bool, runErr error) (Re
 	var st RebaseState
 	last := ""
 	for {
-		in, err := rebaseInProgress(ctx, dir)
+		in, err := RebaseInProgress(ctx, dir)
 		if err != nil {
 			return st, err
 		}
@@ -933,10 +933,10 @@ func rebaseSteps(ctx context.Context, dir string, rerere bool, runErr error) (Re
 	}
 }
 
-// rebaseInProgress reports whether a rebase is in progress in dir.
-func rebaseInProgress(ctx context.Context, dir string) (bool, error) {
+// RebaseInProgress reports whether a rebase is in progress in dir.
+func RebaseInProgress(ctx context.Context, dir string) (bool, error) {
 	for _, name := range []string{"rebase-merge", "rebase-apply"} {
-		ok, err := gitPathExists(ctx, dir, name)
+		ok, err := GitPathExists(ctx, dir, name)
 		if err != nil || ok {
 			return ok, err
 		}
@@ -944,8 +944,8 @@ func rebaseInProgress(ctx context.Context, dir string) (bool, error) {
 	return false, nil
 }
 
-// gitPathExists reports whether the git-dir path name (git rev-parse --git-path) exists in dir.
-func gitPathExists(ctx context.Context, dir, name string) (bool, error) {
+// GitPathExists reports whether the git-dir path name (git rev-parse --git-path) exists in dir.
+func GitPathExists(ctx context.Context, dir, name string) (bool, error) {
 	p, err := Run(ctx, dir, "rev-parse", "--git-path", name)
 	if err != nil {
 		return false, fmt.Errorf("locating %s in %s: %w", name, dir, err)
@@ -1030,7 +1030,7 @@ func MergeStart(ctx context.Context, dir, branch, message string, rerere bool) (
 		}
 		return MergeState{Done: true, Head: head}, nil
 	}
-	in, err := gitPathExists(ctx, dir, "MERGE_HEAD")
+	in, err := GitPathExists(ctx, dir, "MERGE_HEAD")
 	if err != nil {
 		return MergeState{}, fmt.Errorf("%w; and %v", mergeErr, err)
 	}
@@ -1064,7 +1064,7 @@ func MergeStart(ctx context.Context, dir, branch, message string, rerere bool) (
 // MergeContinue stages files (the resolved conflicts) and commits the merge in progress in dir
 // with message, skipping hooks and signing. It returns the merge commit.
 func MergeContinue(ctx context.Context, dir string, files []string, message string) (string, error) {
-	in, err := gitPathExists(ctx, dir, "MERGE_HEAD")
+	in, err := GitPathExists(ctx, dir, "MERGE_HEAD")
 	if err != nil {
 		return "", err
 	}
@@ -1076,7 +1076,7 @@ func MergeContinue(ctx context.Context, dir string, files []string, message stri
 	}
 	args := identity(ctx, dir)
 	// Let rerere record the resolution when it saw the conflict.
-	if rr, err := gitPathExists(ctx, dir, "MERGE_RR"); err != nil {
+	if rr, err := GitPathExists(ctx, dir, "MERGE_RR"); err != nil {
 		return "", err
 	} else if rr {
 		args = append(args, "-c", "rerere.enabled=true")

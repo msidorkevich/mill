@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 func TestAttemptIsFinishedWhenOutputCannotBeWritten(t *testing.T) {
@@ -56,7 +57,7 @@ func TestOneLineKeepsCharactersWhole(t *testing.T) {
 				for len(in) < n {
 					in += ch
 				}
-				got := oneLine(in)
+				got := strx.OneLineMax(in, 160)
 				if !utf8.ValidString(got) {
 					t.Fatalf("oneLine(%q) = %q, not valid UTF-8", in, got)
 				}

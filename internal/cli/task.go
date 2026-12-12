@@ -28,6 +28,7 @@ import (
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/skiptest"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -221,7 +222,7 @@ func printReviewHint(ctx context.Context, env Env, s *store.Store, id string) {
 		if from == "" {
 			from = br.BaseSHA
 		}
-		fmt.Fprintf(env.Stdout, "\nReview: git -C %s diff %s..%s\n", br.Worktree, short(from), br.Name)
+		fmt.Fprintf(env.Stdout, "\nReview: git -C %s diff %s..%s\n", br.Worktree, strx.ShortN(from, 10), br.Name)
 	}
 }
 
@@ -350,7 +351,7 @@ func printJoinedOutcome(ctx context.Context, env Env, s *store.Store, t store.Ta
 	}
 	head := ""
 	if br, err := s.GetBranch(ctx, t.ID); err == nil {
-		head = " at " + short(br.HeadSHA)
+		head = " at " + strx.ShortN(br.HeadSHA, 10)
 	}
 	fmt.Fprintf(env.Stdout, "%s: %s%s (task total %s)\n", t.ID, t.Status, head, total)
 	printReviewHint(ctx, env, s, t.ID)
@@ -525,7 +526,7 @@ func printCIBlock(w io.Writer, ci *ciView) {
 	}
 	fmt.Fprintln(w, "\nCI:")
 	fmt.Fprintf(w, "  state  %s\n", ci.display)
-	fmt.Fprintf(w, "  sha    %s\n", sha8(ci.SHA))
+	fmt.Fprintf(w, "  sha    %s\n", strx.Short(ci.SHA))
 	if ci.URL != "" {
 		fmt.Fprintf(w, "  url    %s\n", ci.URL)
 	}
@@ -540,13 +541,6 @@ func printCIBlock(w io.Writer, ci *ciView) {
 		}
 		fmt.Fprintln(w, line)
 	}
-}
-
-func sha8(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
 }
 
 // hookEvents are the hook events a task can run, in the order they are shown.
@@ -1010,7 +1004,7 @@ func printTask(env Env, v taskView) {
 		fmt.Fprintf(w, "  dependencies added %s: %s\n", pipeline.FormatResetTime(da.At, time.Now()), localIDs(da.Added))
 	}
 	if b := v.Branch; b != nil {
-		fmt.Fprintf(w, "  branch    %s (base %s @%s, head %s)\n", b.Name, b.Base, short(b.BaseSHA), short(b.HeadSHA))
+		fmt.Fprintf(w, "  branch    %s (base %s @%s, head %s)\n", b.Name, b.Base, strx.ShortN(b.BaseSHA, 10), strx.ShortN(b.HeadSHA, 10))
 		if b.Worktree != "" {
 			fmt.Fprintf(w, "  worktree  %s\n", b.Worktree)
 		}
@@ -1079,13 +1073,6 @@ func localIDs(ids []string) string {
 		local = append(local, l)
 	}
 	return strings.Join(local, ", ")
-}
-
-func short(sha string) string {
-	if len(sha) > 10 {
-		return sha[:10]
-	}
-	return sha
 }
 
 func fmtInt(n int64) string {

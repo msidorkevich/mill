@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // worktreeChanges splits the uncommitted changes of the worktree wt (gitignored files never
@@ -175,7 +176,7 @@ func resetWorktree(ctx context.Context, wt, head string) error {
 	}
 	defer unlock()
 	if _, err := gitx.Run(lctx, root, "reset", "-q", "--hard", head); err != nil {
-		return fmt.Errorf("reset worktree %s to %s: %w; reset it by hand with `git reset --hard %s` there", root, short(head), err, short(head))
+		return fmt.Errorf("reset worktree %s to %s: %w; reset it by hand with `git reset --hard %s` there", root, strx.ShortN(head, 10), err, strx.ShortN(head, 10))
 	}
 	if _, err := gitx.Run(lctx, root, "clean", "-q", "-f", "-d"); err != nil {
 		return fmt.Errorf("remove untracked files from worktree %s: %w; remove them by hand with `git clean -fd` there", root, err)
@@ -209,7 +210,7 @@ func (p *Pipeline) cleanAfterGate(ctx context.Context, taskID string, n int, wt,
 	p.logf("%s a%d gate      FAIL: the gate left uncommitted changes: %s", taskID, n, strings.Join(files, ", "))
 	return []prompt.Finding{{Source: "gate", Issue: fmt.Sprintf(
 		"the gate left uncommitted changes in the worktree: %s. Commit them if they belong to the change, delete them (or stop the checks from writing them), or add the path to build_outputs in .mill/config.toml if it is a build output; mill reset the worktree to the attempt's commit %s",
-		strings.Join(files, ", "), short(head))}}, nil
+		strings.Join(files, ", "), strx.ShortN(head, 10))}}, nil
 }
 
 // gatePass is a gate result to store for reuse, with the tree and fingerprint it is for.
@@ -277,7 +278,7 @@ func (p *Pipeline) checkAfterVerifier(ctx context.Context, taskID string, n int,
 	if now != head {
 		committed, err := gitx.Run(ctx, wt, "diff", "--name-only", "--no-renames", head, now)
 		if err != nil {
-			return "", fmt.Errorf("list the files the verifier of attempt %d committed (%s..%s) in worktree %s: %w", n, short(head), short(now), wt, err)
+			return "", fmt.Errorf("list the files the verifier of attempt %d committed (%s..%s) in worktree %s: %w", n, strx.ShortN(head, 10), strx.ShortN(now, 10), wt, err)
 		}
 		for _, f := range strings.Split(committed, "\n") {
 			if f != "" && !slices.Contains(files, f) {
@@ -293,7 +294,7 @@ func (p *Pipeline) checkAfterVerifier(ctx context.Context, taskID string, n int,
 		list = "none"
 	}
 	if now != head {
-		return fmt.Sprintf("%s%s to %s; files: %s; mill reset the worktree to %s", verifierMovedPrefix, short(head), short(now), list, short(head)), nil
+		return fmt.Sprintf("%s%s to %s; files: %s; mill reset the worktree to %s", verifierMovedPrefix, strx.ShortN(head, 10), strx.ShortN(now, 10), list, strx.ShortN(head, 10)), nil
 	}
-	return fmt.Sprintf("%s%s; mill reset the worktree to %s", verifierModifiedPrefix, list, short(head)), nil
+	return fmt.Sprintf("%s%s; mill reset the worktree to %s", verifierModifiedPrefix, list, strx.ShortN(head, 10)), nil
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Skip is one added line that skips a test.
@@ -226,7 +227,7 @@ func Added(ctx context.Context, dir, startSHA, head string, patterns []config.Sk
 	}
 	out, err := gitx.Run(ctx, dir, args...)
 	if err != nil {
-		return nil, fmt.Errorf("diff test files %s..%s: %w", short(startSHA), short(head), err)
+		return nil, fmt.Errorf("diff test files %s..%s: %w", strx.ShortN(startSHA, 12), strx.ShortN(head, 12), err)
 	}
 	return parse(out, pats)
 }
@@ -287,13 +288,6 @@ func literal(s string) string {
 		return ""
 	}
 	return v
-}
-
-func short(sha string) string {
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
 }
 
 // declState tracks the nearest declarations seen among the added lines of one file.

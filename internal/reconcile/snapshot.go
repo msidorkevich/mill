@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Deps is what Read and Recheck read from. The caller fetches the remote before Read.
@@ -218,7 +219,7 @@ func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
 		}
 		if target != "" {
 			if t.Conflicts, err = gitx.MergeConflicts(ctx, root, target, head); err != nil {
-				return fmt.Errorf("check whether %s merges cleanly with %s: %w", t.ID, short(target), err)
+				return fmt.Errorf("check whether %s merges cleanly with %s: %w", t.ID, strx.ShortN(target, 7), err)
 			}
 		}
 	}
@@ -228,7 +229,7 @@ func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
 	if pub := t.Branch.PublishedSHA; pub != "" {
 		on, err := gitx.RevParse(ctx, root, pub+"^")
 		if err != nil {
-			return fmt.Errorf("read the parent commit of %s's published commit %s: %w", t.ID, short(pub), err)
+			return fmt.Errorf("read the parent commit of %s's published commit %s: %w", t.ID, strx.ShortN(pub, 7), err)
 		}
 		t.PublishedOn = on
 		parents, err := d.reviewParents(ctx, s, t)

@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // ciProbePoll is how often the CI probe asks the status hook again while CI is pending.
@@ -55,7 +56,7 @@ func ciProbe(ctx context.Context, env Env, paths project.Paths, cfg config.Confi
 		return fmt.Errorf("CI probe: push %s to %s: %w; nothing was published", branch, cfg.Remote, err)
 	}
 	fmt.Fprintf(env.Stdout, "CI probe: pushed %s (%d task(s) merged onto %s/%s) at %s; waiting for CI (at most %s)\n",
-		branch, len(m.Tasks), cfg.Remote, cfg.BaseBranch, short(m.SHA), cfg.CIProbeTimeout)
+		branch, len(m.Tasks), cfg.Remote, cfg.BaseBranch, strx.ShortN(m.SHA, 10), cfg.CIProbeTimeout)
 
 	r := hook.Runner{Store: s, Cfg: cfg, Root: paths.Root}
 	deadline := time.Now().Add(cfg.CIProbeTimeout.Duration)
@@ -69,10 +70,10 @@ func ciProbe(ctx context.Context, env Env, paths project.Paths, cfg config.Confi
 		}
 		switch st.State {
 		case "success":
-			fmt.Fprintf(env.Stdout, "CI probe green at %s\n", short(m.SHA))
+			fmt.Fprintf(env.Stdout, "CI probe green at %s\n", strx.ShortN(m.SHA, 10))
 			return nil
 		case "failure":
-			fmt.Fprintf(env.Stdout, "CI probe red at %s\n", short(m.SHA))
+			fmt.Fprintf(env.Stdout, "CI probe red at %s\n", strx.ShortN(m.SHA, 10))
 			if st.URL != "" {
 				fmt.Fprintf(env.Stdout, "  url    %s\n", st.URL)
 			}
@@ -96,7 +97,7 @@ func ciProbe(ctx context.Context, env Env, paths project.Paths, cfg config.Confi
 		// pending and none: CI has not decided yet.
 		left := time.Until(deadline)
 		if left <= 0 {
-			fmt.Fprintf(env.Stdout, "CI probe timed out after %s at %s (CI still %s)\n", cfg.CIProbeTimeout, short(m.SHA), st.State)
+			fmt.Fprintf(env.Stdout, "CI probe timed out after %s at %s (CI still %s)\n", cfg.CIProbeTimeout, strx.ShortN(m.SHA, 10), st.State)
 			fmt.Fprintf(env.Stderr, "mill review approve: CI did not report success or failure on %s within ci_probe_timeout (%s); nothing was published. Raise ci_probe_timeout or run the probe again\n",
 				branch, cfg.CIProbeTimeout)
 			return errCIProbeNotGreen

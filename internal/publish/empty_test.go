@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // emptyPubFixture is fixture with a last commit on the task branch that removes x.txt again,
@@ -85,7 +86,7 @@ func TestEmptyPubNoNetChangeLandsWithoutReviewBranchOrHook(t *testing.T) {
 	if len(landed) != 1 || landed[0]["method"] != MethodEmpty || landed[0]["commit"] != base || landed[0]["onto"] != "main" {
 		t.Errorf("task-landed events = %v", landed)
 	}
-	want := "t1: no net change against main (" + short(base) + "); landed without a review branch (empty)\n"
+	want := "t1: no net change against main (" + strx.Short(base) + "); landed without a review branch (empty)\n"
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want it to contain %q", out.String(), want)
 	}

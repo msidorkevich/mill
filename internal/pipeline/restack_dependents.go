@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // RestackedDependentEvent is the kind of the event recording that a verified dependent was
@@ -189,14 +190,14 @@ func (p *Pipeline) restackDepsOne(ctx context.Context, parent store.Task, id, ol
 	root := p.Paths.Root
 	hasOld, err := gitx.IsAncestor(ctx, root, oldHead, br.HeadSHA)
 	if err != nil {
-		return fmt.Sprintf("comparing its branch with %s's old head %s failed: %v", parent.ID, short(oldHead), err)
+		return fmt.Sprintf("comparing its branch with %s's old head %s failed: %v", parent.ID, strx.ShortN(oldHead, 10), err)
 	}
 	if !hasOld {
 		return ""
 	}
 	hasNew, err := gitx.IsAncestor(ctx, root, newHead, br.HeadSHA)
 	if err != nil {
-		return fmt.Sprintf("comparing its branch with %s's new head %s failed: %v", parent.ID, short(newHead), err)
+		return fmt.Sprintf("comparing its branch with %s's new head %s failed: %v", parent.ID, strx.ShortN(newHead, 10), err)
 	}
 	if hasNew {
 		return ""
@@ -281,7 +282,7 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 	old := br
 	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, fr.StartSHA, fr.Head
 	if err := p.Store.SetBranchHead(ctx, br); err != nil {
-		return fmt.Sprintf("restacked to %s but recording the new head failed: %v; run `mill task rebase %s`", short(fr.Head), err, id)
+		return fmt.Sprintf("restacked to %s but recording the new head failed: %v; run `mill task rebase %s`", strx.ShortN(fr.Head, 10), err, id)
 	}
 	by := "none"
 	switch {
@@ -294,9 +295,9 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 	data := map[string]string{"onto": tg.Onto, "onto_sha": tg.BaseSHA, "old_start": old.StartSHA, "old_head": old.HeadSHA,
 		"new_start": fr.StartSHA, "new_head": fr.Head, "resolved_by": by, "after_verified": parent.ID}
 	if _, err := p.Store.AppendEvent(ctx, RestackedDependentEvent, goalID, id, data); err != nil {
-		p.logf("%s: restacked to %s but recording the event failed: %v", id, short(fr.Head), err)
+		p.logf("%s: restacked to %s but recording the event failed: %v", id, strx.ShortN(fr.Head, 10), err)
 	}
-	p.logf("%s restacked onto %s (%s) after it was verified again", id, parent.ID, short(tg.BaseSHA))
+	p.logf("%s restacked onto %s (%s) after it was verified again", id, parent.ID, strx.ShortN(tg.BaseSHA, 10))
 	return ""
 }
 
@@ -353,7 +354,7 @@ func restackDepsPreflight(ctx context.Context, br store.Branch) (string, error) 
 		return "", fmt.Errorf("reading the head of %s failed: %w", br.Worktree, err)
 	}
 	if head != br.HeadSHA {
-		return fmt.Sprintf("branch %s is at %s but mill recorded head %s", br.Name, short(head), short(br.HeadSHA)), nil
+		return fmt.Sprintf("branch %s is at %s but mill recorded head %s", br.Name, strx.ShortN(head, 10), strx.ShortN(br.HeadSHA, 10)), nil
 	}
 	return "", nil
 }

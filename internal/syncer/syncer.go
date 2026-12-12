@@ -35,6 +35,7 @@ import (
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Merge detection methods, in the order they are tried.
@@ -847,7 +848,7 @@ func (s *syncer) mergedLanding(ctx context.Context, id string, br store.Branch) 
 // through allowed transitions, its return_status cleared (store.LandMerged).
 func (s *syncer) land(ctx context.Context, id, method, commit string, data map[string]string) error {
 	if err := s.Store.LandMerged(ctx, id, s.landReason()); err != nil {
-		return fmt.Errorf("%s landed in %s but recording it failed: %w", id, claimwork.Short(commit), err)
+		return fmt.Errorf("%s landed in %s but recording it failed: %w", id, strx.Short(commit), err)
 	}
 	return s.landed(ctx, id, method, commit, data)
 }
@@ -867,14 +868,14 @@ func (s *syncer) landed(ctx context.Context, id, method, commit string, data map
 	}
 	goalID, _ := store.SplitTaskID(id)
 	if _, err := s.Store.AppendEvent(ctx, "task-landed", goalID, id, data); err != nil {
-		return fmt.Errorf("%s landed in %s but recording the event failed: %w", id, claimwork.Short(commit), err)
+		return fmt.Errorf("%s landed in %s but recording the event failed: %w", id, strx.Short(commit), err)
 	}
 	s.res.Landed = append(s.res.Landed, Landed{TaskID: id, Method: method, Commit: commit, Note: note})
 	if note != "" {
-		s.w.Logf("%s: landed in %s (%s): %s", id, claimwork.Short(commit), method, note)
+		s.w.Logf("%s: landed in %s (%s): %s", id, strx.Short(commit), method, note)
 		return nil
 	}
-	s.w.Logf("%s: landed in %s (%s)", id, claimwork.Short(commit), method)
+	s.w.Logf("%s: landed in %s (%s)", id, strx.Short(commit), method)
 	return nil
 }
 
@@ -909,7 +910,7 @@ func (s *syncer) landedBy(ctx context.Context, id, published string) (method, co
 			return "", "", err
 		}
 		if !ok {
-			return "", "", fmt.Errorf("git cherry says %s has the patch of %s, but no commit with that patch was found", s.upstream, claimwork.Short(published))
+			return "", "", fmt.Errorf("git cherry says %s has the patch of %s, but no commit with that patch was found", s.upstream, strx.Short(published))
 		}
 		return MethodPatch, c, nil
 	}
@@ -1000,7 +1001,7 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 	var ce *fanin.ConflictError
 	if errors.As(err, &ce) {
 		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking fan-in task onto %s (%s) conflicts at %s in %s; the branch is unchanged. %s",
-			tg.Onto, claimwork.Short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), conflictAdvice))
+			tg.Onto, strx.Short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), conflictAdvice))
 	}
 	if err != nil {
 		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, err)
@@ -1050,7 +1051,7 @@ func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 	var ce *gitx.RebaseConflictError
 	if errors.As(err, &ce) {
 		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) conflicts in %s; the branch is unchanged. %s",
-			onto, claimwork.Short(ontoSHA), strings.Join(ce.Files, ", "), conflictAdvice))
+			onto, strx.Short(ontoSHA), strings.Join(ce.Files, ", "), conflictAdvice))
 	}
 	if err != nil {
 		return fmt.Errorf("restack %s onto %s: %w", t.ID, onto, err)
@@ -1093,7 +1094,7 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 		}
 		br.BaseSHA = ontoSHA
 		if err := s.Store.SetBranchBase(ctx, br.TaskID, br.Base, br.BaseSHA); err != nil {
-			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, claimwork.Short(ontoSHA), err)
+			return fmt.Errorf("%s already contains %s (%s) but recording it as its base failed: %w", t.ID, onto, strx.Short(ontoSHA), err)
 		}
 		if claimwork.FlakyHeld(t, br) {
 			return nil // its gate was flaky at this head: not run again
@@ -1112,7 +1113,7 @@ func (s *syncer) moveFailed(ctx context.Context, t store.Task, br store.Branch, 
 		return err
 	}
 	return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) failed: %v; the branch is unchanged. %s",
-		onto, claimwork.Short(ontoSHA), err, conflictAdvice))
+		onto, strx.Short(ontoSHA), err, conflictAdvice))
 }
 
 // unchanged reports whether br's worktree is clean on br.Name at br.HeadSHA, with no rebase
@@ -1138,14 +1139,14 @@ func (s *syncer) finish(ctx context.Context, t store.Task, old, br store.Branch,
 	oldHead, newHead, ontoSHA := old.HeadSHA, br.HeadSHA, br.BaseSHA
 	if err := s.Store.SetBranchHead(ctx, br); err != nil {
 		return fmt.Errorf("%s was restacked to %s but recording it failed: %w; reset %s to %s by hand or record the new head",
-			t.ID, claimwork.Short(newHead), err, br.Name, claimwork.Short(oldHead))
+			t.ID, strx.Short(newHead), err, br.Name, strx.Short(oldHead))
 	}
 	goalID, _ := store.SplitTaskID(t.ID)
 	if _, err := s.Store.AppendEvent(ctx, "task-restacked", goalID, t.ID,
 		map[string]string{"onto": onto, "onto_sha": ontoSHA, "old_start": oldStart, "new_start": br.StartSHA, "old_head": oldHead, "new_head": newHead}); err != nil {
 		return err
 	}
-	s.w.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, onto, claimwork.Short(ontoSHA), claimwork.Short(oldHead), claimwork.Short(newHead))
+	s.w.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, onto, strx.Short(ontoSHA), strx.Short(oldHead), strx.Short(newHead))
 	return s.restacked(ctx, t, old, br, onto)
 }
 
@@ -1256,7 +1257,7 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 	}
 	br.GateSHA = newHead
 	if err := s.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
-		return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(newHead), err)
+		return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(newHead), err)
 	}
 
 	if t.Status != store.TaskPublished {
@@ -1314,7 +1315,7 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	if sha, ok := publish.AlreadyPublished(err); ok {
 		// review/<task> already holds this tree on this parent, e.g. because the publish's
 		// parent check retargeted it onto the base branch before the branch was restacked.
-		s.w.Logf("%s: already published at %s; nothing to push", t.ID, claimwork.Short(sha))
+		s.w.Logf("%s: already published at %s; nothing to push", t.ID, strx.Short(sha))
 		return nil
 	}
 	if reason, ok := publish.FlakyHeld(err); ok {
@@ -1339,9 +1340,9 @@ func (s *syncer) republish(ctx context.Context, t store.Task) error {
 	}
 	s.res.Republished = append(s.res.Republished, rp)
 	if rp.PRURL != "" {
-		s.w.Logf("%s: republished %s at %s (parent %s); the hook opened a new pull request %s (was %s)", t.ID, pr.Ref, claimwork.Short(pr.SHA), claimwork.Short(pr.Parent), rp.PRURL, rp.PrevPRURL)
+		s.w.Logf("%s: republished %s at %s (parent %s); the hook opened a new pull request %s (was %s)", t.ID, pr.Ref, strx.Short(pr.SHA), strx.Short(pr.Parent), rp.PRURL, rp.PrevPRURL)
 	} else {
-		s.w.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, claimwork.Short(pr.SHA), claimwork.Short(pr.Parent))
+		s.w.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, strx.Short(pr.SHA), strx.Short(pr.Parent))
 	}
 	publish.PrintHookReport(s.Out, os.Stderr, pr)
 	return nil
@@ -1401,5 +1402,5 @@ func (s *syncer) serialize() func(func()) {
 	return s.serial
 }
 
-// short abbreviates a commit SHA (claimwork.Short); the package's tests use it.
-var short = claimwork.Short
+// short abbreviates a commit SHA (strx.Short); the package's tests use it.
+var short = strx.Short

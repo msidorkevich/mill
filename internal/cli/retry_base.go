@@ -21,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // retryBaseCheck brings a blocked task up to date with the base branch before `mill run` retries
@@ -102,7 +103,7 @@ func (c retryBaseCheck) move(ctx context.Context, t store.Task, then func(contex
 		return fmt.Sprintf("moving %s onto %s before the retry failed: %v; fix it, then mill run %s --retry-blocked", t.ID, onto, err, retryBaseGoalArg(t)), nil
 	}
 	if !mr.UpToDate {
-		fmt.Fprintf(c.out, "%s: moved onto %s (%s) before the retry\n", t.ID, mr.Onto, short(mr.OntoSHA))
+		fmt.Fprintf(c.out, "%s: moved onto %s (%s) before the retry\n", t.ID, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
 	}
 	if then == nil {
 		return "", nil
@@ -195,7 +196,7 @@ func (c retryBaseCheck) restackParents(ctx context.Context, t store.Task, ancest
 			return fmt.Sprintf("restacking dependency %s of %s onto %s left it %s (%s); fix it, then mill run %s --retry-blocked",
 				id, t.ID, c.cfg.BaseBranch, now.Status, now.Reason, retryBaseGoalArg(t)), nil
 		}
-		fmt.Fprintf(c.out, "%s: restacked onto %s (%s) for the retry of %s; %s again\n", id, c.cfg.BaseBranch, short(tip), t.ID, now.Status)
+		fmt.Fprintf(c.out, "%s: restacked onto %s (%s) for the retry of %s; %s again\n", id, c.cfg.BaseBranch, strx.ShortN(tip, 10), t.ID, now.Status)
 	}
 	return "", nil
 }
@@ -233,9 +234,9 @@ func (c retryBaseCheck) gate(ctx context.Context, t store.Task) (string, error) 
 	}
 	if err := gitx.AddDetachedWorktree(ctx, c.paths.Root, dir, start); err != nil {
 		if rmErr := os.RemoveAll(dir); rmErr != nil {
-			return "", fmt.Errorf("create a worktree at %s: %w; and removing %s failed: %v", short(start), err, dir, rmErr)
+			return "", fmt.Errorf("create a worktree at %s: %w; and removing %s failed: %v", strx.ShortN(start, 10), err, dir, rmErr)
 		}
-		return "", fmt.Errorf("create a worktree at %s: %w", short(start), err)
+		return "", fmt.Errorf("create a worktree at %s: %w", strx.ShortN(start, 10), err)
 	}
 	defer func() {
 		if rmErr := gitx.RemoveWorktree(context.WithoutCancel(ctx), c.paths.Root, dir); rmErr != nil {
@@ -260,7 +261,7 @@ func (c retryBaseCheck) gate(ctx context.Context, t store.Task) (string, error) 
 		return "", fmt.Errorf("the gate on the starting point of %s was interrupted: %w", t.ID, ctx.Err())
 	}
 	if g.Passed {
-		fmt.Fprintf(c.out, "%s: gate passes on %s at %s; retrying it\n", t.ID, c.cfg.BaseBranch, short(start))
+		fmt.Fprintf(c.out, "%s: gate passes on %s at %s; retrying it\n", t.ID, c.cfg.BaseBranch, strx.ShortN(start, 10))
 		return "", nil
 	}
 	var failing []string
@@ -273,7 +274,7 @@ func (c retryBaseCheck) gate(ctx context.Context, t store.Task) (string, error) 
 		failing = cmds
 	}
 	return fmt.Sprintf("gate command(s) %s still fail on %s at %s; fix it on %s, then %s",
-		retryBaseQuote(failing), c.cfg.BaseBranch, short(start), c.cfg.BaseBranch, retryBaseNext(t)), nil
+		retryBaseQuote(failing), c.cfg.BaseBranch, strx.ShortN(start, 10), c.cfg.BaseBranch, retryBaseNext(t)), nil
 }
 
 // retryBaseCommands returns the gate commands (check_cmd, then the task's checks) to run on
@@ -281,7 +282,7 @@ func (c retryBaseCheck) gate(ctx context.Context, t store.Task) (string, error) 
 // commands. The task's own checks are expected to fail before it is implemented, so only the
 // commands found failing on the base count. An event naming no commands runs them all.
 func retryBaseCommands(ctx context.Context, s *store.Store, cfg config.Config, t store.Task) ([]string, error) {
-	all := nonEmptyCmds(append([]string{cfg.CheckCmd}, t.Checks...))
+	all := strx.NonEmpty(append([]string{cfg.CheckCmd}, t.Checks...))
 	evs, err := s.TaskEvents(ctx, t.ID)
 	if err != nil {
 		return nil, fmt.Errorf("task %s: read its events: %w", t.ID, err)
@@ -311,16 +312,6 @@ func retryBaseCommands(ctx context.Context, s *store.Store, cfg config.Config, t
 		}
 	}
 	return out, nil
-}
-
-func nonEmptyCmds(cmds []string) []string {
-	var out []string
-	for _, c := range cmds {
-		if strings.TrimSpace(c) != "" {
-			out = append(out, c)
-		}
-	}
-	return out
 }
 
 // retryBaseAncestors returns every task id depends on, directly or not, parents first.

@@ -26,6 +26,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/sysload"
 )
 
@@ -300,7 +301,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	}
 	if tip != br.HeadSHA {
 		return res, fmt.Errorf("branch %s is at %s but mill recorded head %s; send the task back with `mill review changes %s` so mill records its commits",
-			br.Name, short(tip), short(br.HeadSHA), id)
+			br.Name, strx.Short(tip), strx.Short(br.HeadSHA), id)
 	}
 
 	// No conflict with the base, checked against the remote's current state.
@@ -326,18 +327,18 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 				return res, err
 			}
 			return res, &RefusedError{Rule: ruleGate, Held: flaky,
-				Msg: fmt.Sprintf("task %s is blocked by a flaky gate at %s: %s", id, short(br.HeadSHA), flaky.Reason)}
+				Msg: fmt.Sprintf("task %s is blocked by a flaky gate at %s: %s", id, strx.Short(br.HeadSHA), flaky.Reason)}
 		}
 		if err != nil {
 			return res, err
 		}
 		res.GateRerun = &g
 		if !g.Passed {
-			return res, refuse(ruleGate, "the gate was re-run at %s and failed:\n%s", short(br.HeadSHA), failedCmds(g))
+			return res, refuse(ruleGate, "the gate was re-run at %s and failed:\n%s", strx.Short(br.HeadSHA), failedCmds(g))
 		}
 		br.GateSHA = br.HeadSHA
 		if err := s.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
-			return res, fmt.Errorf("record the gate result at %s: %w", short(br.HeadSHA), err)
+			return res, fmt.Errorf("record the gate result at %s: %w", strx.Short(br.HeadSHA), err)
 		}
 	}
 
@@ -357,7 +358,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 			pubParent, perr := gitx.RevParse(ctx, root, br.PublishedSHA+"^")
 			if perr == nil && pubTree == tree && pubParent == st.parentSHA {
 				return res, &RefusedError{Rule: ruleStatus, PublishedSHA: br.PublishedSHA,
-					Msg: fmt.Sprintf("task %s is already published at %s with no new changes; nothing to publish", id, short(br.PublishedSHA))}
+					Msg: fmt.Sprintf("task %s is already published at %s with no new changes; nothing to publish", id, strx.Short(br.PublishedSHA))}
 			}
 		}
 	}
@@ -375,7 +376,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		lease := "it must not exist yet"
 		if br.PublishedSHA != "" {
-			lease = "it must still be at " + short(br.PublishedSHA)
+			lease = "it must still be at " + strx.Short(br.PublishedSHA)
 		}
 		pushErr := fmt.Errorf("push %s to %s (%s): %w; if someone else moved the branch, fetch and inspect it before publishing again",
 			res.Ref, cfg.Remote, lease, err)
@@ -398,14 +399,14 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	rec := context.WithoutCancel(ctx)
 	br.PublishedRef, br.PublishedSHA = res.Ref, sha
 	if err := s.SetBranchPublished(rec, br.TaskID, br.PublishedRef, br.PublishedSHA); err != nil {
-		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", short(sha), cfg.Remote, res.Ref, err)
+		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", strx.Short(sha), cfg.Remote, res.Ref, err)
 	}
 	if err := s.SetTaskStatus(rec, id, store.TaskPublished, "", ""); err != nil {
-		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", short(sha), cfg.Remote, res.Ref, err)
+		return res, fmt.Errorf("pushed %s to %s/%s but recording it failed: %w", strx.Short(sha), cfg.Remote, res.Ref, err)
 	}
 	if err := s.RecordTaskPublished(rec, t.GoalID, id,
 		store.TaskPublishedData{SHA: sha, Parent: st.parentSHA, Remote: cfg.Remote, Ref: res.Ref, Onto: st.onto}); err != nil {
-		return res, fmt.Errorf("pushed %s to %s/%s but recording the event failed: %w", short(sha), cfg.Remote, res.Ref, err)
+		return res, fmt.Errorf("pushed %s to %s/%s but recording the event failed: %w", strx.Short(sha), cfg.Remote, res.Ref, err)
 	}
 	event, previousBase := hook.EventPublish, ""
 	if res.Republish {
@@ -429,7 +430,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 func checkConflicts(ctx context.Context, root string, cfg config.Config, id string, br store.Branch, st stack) error {
 	based, err := gitx.IsAncestor(ctx, root, st.parentSHA, br.HeadSHA)
 	if err != nil {
-		return fmt.Errorf("check that %s is based on %s (%s): %w", br.Name, st.onto, short(st.parentSHA), err)
+		return fmt.Errorf("check that %s is based on %s (%s): %w", br.Name, st.onto, strx.Short(st.parentSHA), err)
 	}
 	if !based {
 		_, _, err := ownChange(ctx, root, id, br, st)
@@ -469,7 +470,7 @@ func netChange(ctx context.Context, root string, cfg config.Config, id string, b
 	}
 	parentTree, err := gitx.TreeOf(ctx, root, st.parentSHA)
 	if err != nil {
-		return "", false, fmt.Errorf("read the tree of %s (%s) to check %s for a net change: %w", st.onto, short(st.parentSHA), id, err)
+		return "", false, fmt.Errorf("read the tree of %s (%s) to check %s for a net change: %w", st.onto, strx.Short(st.parentSHA), id, err)
 	}
 	return tree, parentTree == tree, nil
 }
@@ -506,7 +507,7 @@ func landEmpty(ctx context.Context, o Options, t store.Task, st stack, res Resul
 		return res, fmt.Errorf("%s was landed as empty but recording the event failed: %w", id, err)
 	}
 	if o.Out != nil {
-		fmt.Fprintf(o.Out, "%s: no net change against %s (%s); landed without a review branch (empty)\n", id, st.onto, short(st.parentSHA))
+		fmt.Fprintf(o.Out, "%s: no net change against %s (%s); landed without a review branch (empty)\n", id, st.onto, strx.Short(st.parentSHA))
 	}
 	res.Empty, res.Parent, res.Onto = true, st.parentSHA, st.onto
 	return res, nil
@@ -609,11 +610,11 @@ func ownChange(ctx context.Context, root, id string, br store.Branch, st stack) 
 	}
 	tree, conflicts, err := buildTree(ctx, root, start, br.HeadSHA, st.parentSHA)
 	if err != nil {
-		return "", "", fmt.Errorf("apply the own change of %s (%s..%s) onto %s: %w", id, short(start), short(br.HeadSHA), short(st.parentSHA), err)
+		return "", "", fmt.Errorf("apply the own change of %s (%s..%s) onto %s: %w", id, strx.Short(start), strx.Short(br.HeadSHA), strx.Short(st.parentSHA), err)
 	}
 	if len(conflicts) > 0 {
 		return "", "", refuse(ruleConflict, "the own change of %s (%s..%s) conflicts with %s (%s) in %s; run `mill sync` or `mill keep` so it is restacked",
-			id, short(start), short(br.HeadSHA), st.onto, short(st.parentSHA), strings.Join(conflicts, ", "))
+			id, strx.Short(start), strx.Short(br.HeadSHA), st.onto, strx.Short(st.parentSHA), strings.Join(conflicts, ", "))
 	}
 	return tree, start, nil
 }
@@ -624,7 +625,7 @@ func ownChange(ctx context.Context, root, id string, br store.Branch, st stack) 
 func checkGatedTree(ctx context.Context, root string, cfg config.Config, id, head string, st stack, tree string) error {
 	diff, err := gitx.ChangedPaths(ctx, root, head, tree)
 	if err != nil {
-		return fmt.Errorf("compare the published tree of %s with its gated head %s: %w", id, short(head), err)
+		return fmt.Errorf("compare the published tree of %s with its gated head %s: %w", id, strx.Short(head), err)
 	}
 	if len(diff) == 0 {
 		return nil
@@ -635,11 +636,11 @@ func checkGatedTree(ctx context.Context, root string, cfg config.Config, id, hea
 	}
 	mb, err := gitx.Run(ctx, root, "merge-base", baseRef, st.parentSHA)
 	if err != nil {
-		return fmt.Errorf("find where %s (%s) leaves %s to check the published tree of %s: %w", st.onto, short(st.parentSHA), cfg.BaseBranch, id, err)
+		return fmt.Errorf("find where %s (%s) leaves %s to check the published tree of %s: %w", st.onto, strx.Short(st.parentSHA), cfg.BaseBranch, id, err)
 	}
 	parentPaths, err := gitx.ChangedPaths(ctx, root, mb, st.parentSHA)
 	if err != nil {
-		return fmt.Errorf("list the paths the unlanded change of %s (%s..%s) touches: %w", st.parentTask, short(mb), short(st.parentSHA), err)
+		return fmt.Errorf("list the paths the unlanded change of %s (%s..%s) touches: %w", st.parentTask, strx.Short(mb), strx.Short(st.parentSHA), err)
 	}
 	own := map[string]bool{}
 	for _, p := range parentPaths {
@@ -655,7 +656,7 @@ func checkGatedTree(ctx context.Context, root string, cfg config.Config, id, hea
 		return nil
 	}
 	return refuse(ruleOwnPaths, "the published tree of %s on %s would differ from its gated head %s in %s, which the unlanded change of its parent %s does not touch, so that tree was never gated; nothing was pushed. Run `mill sync` or `mill keep` so %s and %s are restacked onto %s, then publish again",
-		id, st.onto, short(head), strings.Join(extra, ", "), st.parentTask, st.parentTask, id, cfg.BaseBranch)
+		id, st.onto, strx.Short(head), strings.Join(extra, ", "), st.parentTask, st.parentTask, id, cfg.BaseBranch)
 }
 
 // buildTree builds the published tree: the change from start to head applied onto parent.
@@ -677,7 +678,7 @@ func SetTreeBuilder(f func(ctx context.Context, dir, start, head, parent string)
 func checkOwnPaths(ctx context.Context, root, id, start, head, parent, tree string) error {
 	own, err := gitx.ChangedPaths(ctx, root, start, head)
 	if err != nil {
-		return fmt.Errorf("list the paths %s changes (%s..%s): %w", id, short(start), short(head), err)
+		return fmt.Errorf("list the paths %s changes (%s..%s): %w", id, strx.Short(start), strx.Short(head), err)
 	}
 	pub, err := gitx.ChangedPaths(ctx, root, parent, tree)
 	if err != nil {
@@ -711,7 +712,7 @@ func checkOwnPaths(ctx context.Context, root, id, start, head, parent, tree stri
 		what = append(what, "it would not change "+strings.Join(missing, ", "))
 	}
 	return refuse(ruleOwnPaths, "the published commit of %s on %s must change exactly the paths of its own change (%s..%s), but %s; nothing was pushed. Run `mill sync` or `mill keep` so it is restacked, then publish again",
-		id, short(parent), short(start), short(head), strings.Join(what, " and "))
+		id, strx.Short(parent), strx.Short(start), strx.Short(head), strings.Join(what, " and "))
 }
 
 // stackOf checks the dependency rule and decides the published commit's parent. A non-empty
@@ -727,7 +728,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		if br.BaseSHA == "" {
 			return stack{}, fmt.Errorf("task %s has no recorded base commit", t.ID)
 		}
-		return stack{parentSHA: br.BaseSHA, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, short(br.BaseSHA))}, nil
+		return stack{parentSHA: br.BaseSHA, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, strx.Short(br.BaseSHA))}, nil
 	}
 	parent := deps[0]
 	if len(deps) > 1 {
@@ -793,16 +794,16 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		// published, the child's commit would carry the parent's unpublished changes.
 		headTree, err := gitx.TreeOf(ctx, root, pb.HeadSHA)
 		if err != nil {
-			return stack{}, fmt.Errorf("parent %s: read the tree of its head %s: %w", parent, short(pb.HeadSHA), err)
+			return stack{}, fmt.Errorf("parent %s: read the tree of its head %s: %w", parent, strx.Short(pb.HeadSHA), err)
 		}
 		pubTree, err := gitx.TreeOf(ctx, root, pb.PublishedSHA)
 		if err != nil {
-			return stack{}, fmt.Errorf("parent %s: read the tree of its published commit %s: %w", parent, short(pb.PublishedSHA), err)
+			return stack{}, fmt.Errorf("parent %s: read the tree of its published commit %s: %w", parent, strx.Short(pb.PublishedSHA), err)
 		}
 		if headTree != pubTree {
 			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
 				"task %s is stacked on %s, which has changes at %s that are not published (published %s); publish the parent first with `mill review approve %s`",
-				t.ID, parent, short(pb.HeadSHA), short(pb.PublishedSHA), parent)}
+				t.ID, parent, strx.Short(pb.HeadSHA), strx.Short(pb.PublishedSHA), parent)}
 		}
 		// A branch that does not hold the parent's head is stacked on an older parent (the
 		// parent was restacked or changed since): it must be restacked before it publishes.
@@ -813,7 +814,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		if !in {
 			return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Restack: true, Msg: fmt.Sprintf(
 				"task %s is stacked on %s, but its branch %s does not hold the parent's head %s (the parent moved since); run `mill sync` or `mill keep` so it is restacked",
-				t.ID, parent, br.Name, short(pb.HeadSHA))}
+				t.ID, parent, br.Name, strx.Short(pb.HeadSHA))}
 		}
 		if err := checkLandedDeps(ctx, s, cfg, root, t.ID, deps, parent, pb); err != nil {
 			return stack{}, err
@@ -821,7 +822,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		return stack{parentSHA: pb.PublishedSHA, onto: pb.PublishedRef, conflictTo: pb.Name, desc: "on " + pb.PublishedRef, parentTask: parent}, nil
 	case store.TaskLanded:
 		if br.Base != cfg.BaseBranch && baseTip != "" {
-			return stack{parentSHA: baseTip, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, short(baseTip))}, nil
+			return stack{parentSHA: baseTip, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, strx.Short(baseTip))}, nil
 		}
 		if br.Base != cfg.BaseBranch {
 			// Still based on the parent's branch, whose commits the base branch may not
@@ -833,7 +834,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		if br.BaseSHA == "" {
 			return stack{}, fmt.Errorf("task %s has no recorded base commit", t.ID)
 		}
-		return stack{parentSHA: br.BaseSHA, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, short(br.BaseSHA))}, nil
+		return stack{parentSHA: br.BaseSHA, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, strx.Short(br.BaseSHA))}, nil
 	}
 	return stack{}, &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
 		"task %s is stacked on %s, which is %s; publish it first with `mill review approve %s`", t.ID, parent, pt.Status, parent)}
@@ -881,7 +882,7 @@ func emptyParentStack(ctx context.Context, s *store.Store, cfg config.Config, ro
 	if !in {
 		return stack{}, false, &RefusedError{Rule: ruleParent, Parent: pt.ID, Restack: true, Msg: fmt.Sprintf(
 			"task %s is stacked on %s, but its branch %s does not hold the parent's head %s (the parent moved since); run `mill sync` or `mill keep` so it is restacked",
-			t.ID, pt.ID, br.Name, short(pb.HeadSHA))}
+			t.ID, pt.ID, br.Name, strx.Short(pb.HeadSHA))}
 	}
 	ab, err := s.GetBranch(ctx, st.parentTask)
 	if err != nil {
@@ -922,10 +923,10 @@ func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, roo
 		}
 		in, err := gitx.IsAncestor(ctx, root, commit, pb.PublishedSHA)
 		if err != nil {
-			return fmt.Errorf("check that %s (%s) holds %s, which landed in %s: %w", pb.PublishedRef, short(pb.PublishedSHA), d, short(commit), err)
+			return fmt.Errorf("check that %s (%s) holds %s, which landed in %s: %w", pb.PublishedRef, strx.Short(pb.PublishedSHA), d, strx.Short(commit), err)
 		}
 		if !in {
-			missing = append(missing, fmt.Sprintf("%s (landed in %s)", d, short(commit)))
+			missing = append(missing, fmt.Sprintf("%s (landed in %s)", d, strx.Short(commit)))
 		}
 	}
 	if len(missing) == 0 {
@@ -933,7 +934,7 @@ func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, roo
 	}
 	return &RefusedError{Rule: ruleParent, Parent: parent, RestackParent: true, Msg: fmt.Sprintf(
 		"task %s depends on %s, but its parent %s is published on %s at %s, which does not contain it, so the published commit would lack it; the parent %s must be restacked onto %s first (`mill sync` or `mill keep` restack it), then %s publishes",
-		id, strings.Join(missing, ", "), parent, pb.PublishedRef, short(pb.PublishedSHA), parent, cfg.BaseBranch, id)}
+		id, strings.Join(missing, ", "), parent, pb.PublishedRef, strx.Short(pb.PublishedSHA), parent, cfg.BaseBranch, id)}
 }
 
 // GateAtHead re-runs the task's gate (check_cmd and its checks) at the branch head in its
@@ -1046,7 +1047,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 	}
 	out, err := gate.Check(ctx, gate.Request{
 		Options: gate.Options{
-			Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: nonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
+			Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: strx.NonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
 			LogDir:         filepath.Join(o.Paths.Runs, t.ID, phase),
 			Env:            host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 			ExtraEnv:       o.Cfg.GateEnv,
@@ -1312,21 +1313,4 @@ func message(ctx context.Context, s *store.Store, cfg config.Config, root string
 	fmt.Fprintf(&b, "Mill-Repo: %s\n", repoID)
 	fmt.Fprintf(&b, "Mill-Base: %s\n", st.parentSHA)
 	return b.String(), nil
-}
-
-func nonEmpty(cmds []string) []string {
-	var out []string
-	for _, c := range cmds {
-		if strings.TrimSpace(c) != "" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
 }

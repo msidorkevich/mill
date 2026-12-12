@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // baseTipAdvanceRemote commits files on main, pushes the commit to origin only and resets the
@@ -108,7 +109,7 @@ func TestTaskRebaseMovesTaskWithoutDependenciesOntoFetchedBaseTip(t *testing.T) 
 	tip := baseTipAdvanceRemote(t, root, map[string]string{"m.txt": "m\n"})
 
 	r := run(t, root, nil, "task", "rebase", "solo")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "Rebased solo onto main") || !strings.Contains(r.stdout, short(tip)) {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "Rebased solo onto main") || !strings.Contains(r.stdout, strx.ShortN(tip, 10)) {
 		t.Fatalf("rebase: %+v", r)
 	}
 	baseTipCheckOnto(t, root, "solo", tip, "solo.txt")

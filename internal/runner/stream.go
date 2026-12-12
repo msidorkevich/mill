@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // inputKeys are the tool input fields that best describe a call, in order of preference:
@@ -68,9 +70,9 @@ func actionOf(line []byte) string {
 		b := blocks[i]
 		switch b.Type {
 		case "tool_use":
-			return oneLine(strings.TrimSpace(b.Name + " " + toolInput(b.Input)))
+			return strx.OneLine(strings.TrimSpace(b.Name + " " + toolInput(b.Input)))
 		case "text":
-			if t := oneLine(b.Text); t != "" {
+			if t := strx.OneLine(b.Text); t != "" {
 				return t
 			}
 		}
@@ -90,9 +92,6 @@ func toolInput(raw json.RawMessage) string {
 	}
 	return ""
 }
-
-// oneLine collapses all whitespace runs, so the result fits on one terminal line.
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // Actions reads a claude stream-json file and describes every action in it, oldest first, in
 // the format LastAction uses: one line per assistant event, for its last tool call or text.

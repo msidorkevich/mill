@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // backToReviewMsg asks the model to close the detail and show what it was opened from.
@@ -216,7 +217,7 @@ func (v *detailView) View(width, height int) string {
 			if reason == "" {
 				reason = "no reason given"
 			}
-			fmt.Fprintf(&b, "%s dropped: %s (it never runs again)\n", graph.Mark(t.Status), oneLine(reason))
+			fmt.Fprintf(&b, "%s dropped: %s (it never runs again)\n", graph.Mark(t.Status), strx.OneLine(reason))
 		}
 		b.WriteString(repoLine)
 		fmt.Fprintf(&b, "attempts: %d  cost: $%.2f\n", len(d.show.Attempts), d.show.Usage.CostUSD)
@@ -278,9 +279,9 @@ func writeReview(b *strings.Builder, r reviewShow) {
 	if r.Verdict == nil {
 		b.WriteString("last verdict: none\n")
 	} else {
-		fmt.Fprintf(b, "last verdict: %s: %s\n", r.Verdict.Verdict, oneLine(r.Verdict.Summary))
+		fmt.Fprintf(b, "last verdict: %s: %s\n", r.Verdict.Verdict, strx.OneLine(r.Verdict.Summary))
 		for _, f := range r.Verdict.Findings {
-			b.WriteString("  - " + oneLine(f.String()) + "\n")
+			b.WriteString("  - " + strx.OneLine(f.String()) + "\n")
 		}
 	}
 	if r.Gate == nil {
@@ -292,7 +293,7 @@ func writeReview(b *strings.Builder, r reviewShow) {
 		status = "failed"
 	}
 	if r.Gate.Reason != "" {
-		status += ": " + oneLine(r.Gate.Reason)
+		status += ": " + strx.OneLine(r.Gate.Reason)
 	}
 	fmt.Fprintf(b, "last gate: %s\n", status)
 	for _, c := range r.Gate.Commands {
@@ -302,10 +303,8 @@ func writeReview(b *strings.Builder, r reviewShow) {
 		}
 		line := fmt.Sprintf("  %s %s (exit %d)", mark, c.Cmd, c.Exit)
 		if c.Error != "" {
-			line += ": " + oneLine(c.Error)
+			line += ": " + strx.OneLine(c.Error)
 		}
 		b.WriteString(line + "\n")
 	}
 }
-
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

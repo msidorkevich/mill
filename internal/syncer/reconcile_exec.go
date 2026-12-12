@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // PassExecutor carries out the actions of a sync's reconcile pass (Options.Executor). Drain
@@ -125,10 +126,10 @@ func (e *Executor) Land(ctx context.Context, a reconcile.Action) error {
 func (s *syncer) landRunning(ctx context.Context, id, method, commit string, data map[string]string) error {
 	running, err := attemptRunning(ctx, s.Store, id)
 	if err != nil {
-		return fmt.Errorf("%s merged in %s, but whether an attempt of it runs cannot be told: %w; run `mill sync` again", id, claimwork.Short(commit), err)
+		return fmt.Errorf("%s merged in %s, but whether an attempt of it runs cannot be told: %w; run `mill sync` again", id, strx.Short(commit), err)
 	}
 	if running != "" {
-		s.w.Logf("%s: merged in %s, but %s; landed by a later sync once it ends", id, claimwork.Short(commit), running)
+		s.w.Logf("%s: merged in %s, but %s; landed by a later sync once it ends", id, strx.Short(commit), running)
 		s.res.Busy = append(s.res.Busy, Busy{TaskID: id, Doing: running})
 		return nil
 	}
@@ -140,7 +141,7 @@ func (s *syncer) landRunning(ctx context.Context, id, method, commit string, dat
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("%s merged in %s but recording it as landed failed: %w", id, claimwork.Short(commit), err)
+		return fmt.Errorf("%s merged in %s but recording it as landed failed: %w", id, strx.Short(commit), err)
 	}
 	if !ok {
 		return nil // recovered or run since it was read: left to the next sync
@@ -236,7 +237,7 @@ func (s *syncer) publishedStale(ctx context.Context, t store.Task, br store.Bran
 		if dt.Status == store.TaskPublished && db.PublishedSHA != "" {
 			parent, err := gitx.RevParse(ctx, root, br.PublishedSHA+"^")
 			if err != nil {
-				return false, fmt.Errorf("read the parent of %s's published commit %s: %w", t.ID, claimwork.Short(br.PublishedSHA), err)
+				return false, fmt.Errorf("read the parent of %s's published commit %s: %w", t.ID, strx.Short(br.PublishedSHA), err)
 			}
 			if parent != db.PublishedSHA {
 				return true, nil

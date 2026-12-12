@@ -7,6 +7,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/flakyfix"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // PhaseRebase is the gate phase of `mill task rebase`, the only one in which a flaky gate
@@ -28,7 +29,7 @@ type FlakyGateError struct {
 }
 
 func (e *FlakyGateError) Error() string {
-	return fmt.Sprintf("the %s gate of %s was flaky at %s: %s", e.Phase, e.TaskID, short(e.Head), e.Reason)
+	return fmt.Sprintf("the %s gate of %s was flaky at %s: %s", e.Phase, e.TaskID, strx.Short(e.Head), e.Reason)
 }
 
 // Hold blocks the task as a restack block, from the status from (verified or published), and

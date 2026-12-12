@@ -8,6 +8,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Verdict is what Recheck found: Proceed, or Stale with the reason the action no longer fits.
@@ -61,7 +62,7 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 		return Verdict{}, fmt.Errorf("reload the branch of %s before its %s: %w", a.TaskID, a.Kind, err)
 	}
 	if br.HeadSHA != a.Expect.HeadSHA {
-		return Stale(fmt.Sprintf("its head moved from %s to %s since the snapshot", short(a.Expect.HeadSHA), short(br.HeadSHA))), nil
+		return Stale(fmt.Sprintf("its head moved from %s to %s since the snapshot", strx.ShortN(a.Expect.HeadSHA, 7), strx.ShortN(br.HeadSHA, 7))), nil
 	}
 	if a.Kind == Land {
 		return Proceed, nil
@@ -72,7 +73,7 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 			return Verdict{}, fmt.Errorf("check whether %s merged before its %s: %w; check the remote and run the pass again", a.TaskID, a.Kind, err)
 		}
 		if method != "" {
-			return Stale(fmt.Sprintf("it merged into %s in %s (%s) since the snapshot", d.Cfg.BaseBranch, short(commit), method)), nil
+			return Stale(fmt.Sprintf("it merged into %s in %s (%s) since the snapshot", d.Cfg.BaseBranch, strx.ShortN(commit, 7), method)), nil
 		}
 	}
 
@@ -93,7 +94,7 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 			return Verdict{}, fmt.Errorf("reload the branch of %s, a dependency of %s: %w", pe.ID, a.TaskID, err)
 		}
 		if pb.HeadSHA != pe.HeadSHA {
-			return Stale(fmt.Sprintf("the head of its dependency %s moved from %s to %s since the snapshot", pe.ID, short(pe.HeadSHA), short(pb.HeadSHA))), nil
+			return Stale(fmt.Sprintf("the head of its dependency %s moved from %s to %s since the snapshot", pe.ID, strx.ShortN(pe.HeadSHA, 7), strx.ShortN(pb.HeadSHA, 7))), nil
 		}
 		published = published || pt.Status == store.TaskPublished
 	}

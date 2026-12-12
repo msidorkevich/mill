@@ -13,15 +13,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/plan"
+	"github.com/msidorkevich/mill/internal/restack/restore"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Parent is one dependency of a fan-in task.
@@ -297,7 +297,7 @@ func baseTip(ctx context.Context, cfg config.Config, root string) (ref, tip, war
 				if err != nil {
 					return "", "", "", fmt.Errorf("fetch %s: %w; there is no %s to fall back on, check the remote and retry", cfg.Remote, fetchErr, ref)
 				}
-				warning = fmt.Sprintf("fetch %s failed (%v); using the existing %s at %.12s, which may be stale", cfg.Remote, oneLine(fetchErr.Error()), ref, tip)
+				warning = fmt.Sprintf("fetch %s failed (%v); using the existing %s at %.12s, which may be stale", cfg.Remote, strx.OneLine(fetchErr.Error()), ref, tip)
 				return ref, tip, warning, nil
 			}
 			if err != nil {
@@ -311,11 +311,6 @@ func baseTip(ctx context.Context, cfg config.Config, root string) (ref, tip, war
 		return "", "", "", fmt.Errorf("base branch %q: %w", cfg.BaseBranch, err)
 	}
 	return cfg.BaseBranch, tip, "", nil
-}
-
-// oneLine joins a multi-line message (such as git's stderr) into one line.
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
 }
 
 // landed is the commit that shows the parent has landed: its landing commit, or its head when
@@ -509,7 +504,7 @@ func Restack(ctx context.Context, o Options) (Result, error) {
 	fail := func(err error) (Result, error) {
 		// Restore with a context that outlives a cancel (Ctrl-C), as restack.Move does, so the
 		// worktree is not left detached with a merge in progress.
-		if rerr := restore(context.WithoutCancel(ctx), br); rerr != nil {
+		if rerr := restore.Worktree(context.WithoutCancel(ctx), br, restore.Options{Force: true}); rerr != nil {
 			return Result{}, errors.Join(err, fmt.Errorf("the branch could not be restored: %w", rerr))
 		}
 		return Result{}, err
@@ -517,7 +512,7 @@ func Restack(ctx context.Context, o Options) (Result, error) {
 
 	// Build the new start on a detached HEAD so the branch keeps the old commits to replay.
 	if _, err := gitx.Run(ctx, wt, "checkout", "-q", "--detach", tg.BaseSHA); err != nil {
-		return fail(fmt.Errorf("check out %s (%s): %w", tg.Onto, short(tg.BaseSHA), err))
+		return fail(fmt.Errorf("check out %s (%s): %w", tg.Onto, strx.Short(tg.BaseSHA), err))
 	}
 	for _, p := range tg.Merges() {
 		msg := fmt.Sprintf("mill: merge %s (dependency %s) into %s", p.Branch, p.ID, br.Name)
@@ -566,7 +561,7 @@ func Restack(ctx context.Context, o Options) (Result, error) {
 	}
 	res.Rerere += st.RerereResolved
 	for !st.Done {
-		stop := Stop{Step: "replaying " + short(st.Stopped), Onto: tg.Onto, Files: st.Files}
+		stop := Stop{Step: "replaying " + strx.Short(st.Stopped), Onto: tg.Onto, Files: st.Files}
 		if o.Resolve == nil {
 			return fail(&ConflictError{Step: stop.Step, Onto: stop.Onto, Files: stop.Files})
 		}
@@ -581,81 +576,4 @@ func Restack(ctx context.Context, o Options) (Result, error) {
 	}
 	res.Head = st.Head
 	return res, nil
-}
-
-// restore aborts a merge or rebase in progress and puts the branch back at its old head,
-// checked out and clean.
-func restore(ctx context.Context, br store.Branch) error {
-	wt := br.Worktree
-	ctx, unlock, err := gitx.LockWorktree(ctx, wt)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if ok, err := gitPathExists(ctx, wt, "MERGE_HEAD"); err != nil {
-		return err
-	} else if ok {
-		if err := gitx.MergeAbort(ctx, wt); err != nil {
-			return err
-		}
-	}
-	for _, name := range []string{"rebase-merge", "rebase-apply"} {
-		ok, err := gitPathExists(ctx, wt, name)
-		if err != nil {
-			return err
-		}
-		if ok {
-			if err := gitx.RebaseAbort(ctx, wt); err != nil {
-				return err
-			}
-			break
-		}
-	}
-	if !gitx.IsWorktreeOn(ctx, wt, br.Name) {
-		if _, err := gitx.Run(ctx, wt, "checkout", "-q", "-f", br.Name); err != nil {
-			return fmt.Errorf("check out %s in %s: %w", br.Name, wt, err)
-		}
-	}
-	if _, err := gitx.Run(ctx, wt, "reset", "-q", "--hard", br.HeadSHA); err != nil {
-		return fmt.Errorf("reset %s to %s: %w", br.Name, short(br.HeadSHA), err)
-	}
-	head, err := gitx.RevParse(ctx, wt, "HEAD")
-	if err != nil {
-		return fmt.Errorf("read the head of %s: %w", br.Name, err)
-	}
-	if head != br.HeadSHA || !gitx.IsWorktreeOn(ctx, wt, br.Name) {
-		return fmt.Errorf("worktree %s is not on %s at %s after the restore; check it out by hand", wt, br.Name, short(br.HeadSHA))
-	}
-	dirty, err := gitx.HasChanges(ctx, wt)
-	if err != nil {
-		return err
-	}
-	if dirty {
-		return fmt.Errorf("worktree %s has changes after the restore; inspect it with `git status`", wt)
-	}
-	return nil
-}
-
-// gitPathExists reports whether the git-dir path name (git rev-parse --git-path) exists in dir.
-func gitPathExists(ctx context.Context, dir, name string) (bool, error) {
-	p, err := gitx.Run(ctx, dir, "rev-parse", "--git-path", name)
-	if err != nil {
-		return false, fmt.Errorf("locating %s in %s: %w", name, dir, err)
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(dir, p)
-	}
-	if _, err := os.Stat(p); err == nil {
-		return true, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("checking %s: %w", p, err)
-	}
-	return false, nil
-}
-
-func short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
 }

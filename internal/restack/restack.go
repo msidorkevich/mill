@@ -9,8 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -21,7 +19,9 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/restack/restore"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Options configure Move.
@@ -87,7 +87,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 	if br.HeadSHA != "" && tg.OntoSHA != "" {
 		in, err := gitx.IsAncestor(ctx, br.Worktree, tg.OntoSHA, br.HeadSHA)
 		if err != nil {
-			return res, fmt.Errorf("%s: check whether %s already contains %s (%s): %w", t.ID, br.Name, tg.Onto, claimwork.Short(tg.OntoSHA), err)
+			return res, fmt.Errorf("%s: check whether %s already contains %s (%s): %w", t.ID, br.Name, tg.Onto, strx.Short(tg.OntoSHA), err)
 		}
 		if in {
 			res.UpToDate = true
@@ -119,13 +119,13 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		if err != nil {
 			// Never leave a rebase in progress behind a mill failure: put the branch back first,
 			// even when ctx was cancelled.
-			if rerr := restoreLocked(context.WithoutCancel(lctx), o.Store, br); rerr != nil {
+			if rerr := RestoreLocked(context.WithoutCancel(lctx), o.Store, br); rerr != nil {
 				return errors.Join(err, fmt.Errorf("%s: the branch could not be restored after the failed move: %w", t.ID, rerr))
 			}
 			return err
 		}
 		if fail != nil {
-			if err := restoreLocked(context.WithoutCancel(lctx), o.Store, br); err != nil {
+			if err := RestoreLocked(context.WithoutCancel(lctx), o.Store, br); err != nil {
 				return fmt.Errorf("%s: moving onto %s failed (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, fail.step, fail.detail, err)
 			}
 		}
@@ -153,9 +153,9 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 	}
 	br.BaseSHA, br.StartSHA, br.HeadSHA = tg.OntoSHA, tg.OntoSHA, res.New.HeadSHA
 	if err := o.Store.SetBranchHead(ctx, br); err != nil {
-		rerr := restore(ctx, o.Store, old)
+		rerr := Restore(ctx, o.Store, old)
 		return res, errors.Join(fmt.Errorf("%s was restacked to %s but recording it failed: %w; reset %s to %s by hand or record the new head",
-			t.ID, claimwork.Short(br.HeadSHA), err, br.Name, claimwork.Short(old.HeadSHA)), rerr)
+			t.ID, strx.Short(br.HeadSHA), err, br.Name, strx.Short(old.HeadSHA)), rerr)
 	}
 	res.New = br
 	goalID, _ := store.SplitTaskID(t.ID)
@@ -163,7 +163,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		map[string]string{"onto": tg.Onto, "onto_sha": tg.OntoSHA, "old_start": oldStart, "new_start": br.StartSHA, "old_head": old.HeadSHA, "new_head": br.HeadSHA}); err != nil {
 		return res, fmt.Errorf("%s: record its restack onto %s: %w", t.ID, tg.Onto, err)
 	}
-	o.Claims.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, tg.Onto, claimwork.Short(tg.OntoSHA), claimwork.Short(old.HeadSHA), claimwork.Short(br.HeadSHA))
+	o.Claims.Logf("%s: restacked onto %s (%s), head %s -> %s", t.ID, tg.Onto, strx.Short(tg.OntoSHA), strx.Short(old.HeadSHA), strx.Short(br.HeadSHA))
 
 	if !res.Agent || !o.Verify {
 		return res, nil
@@ -174,7 +174,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		if err != nil {
 			return res, err
 		}
-		if err := restore(ctx, o.Store, old); err != nil {
+		if err := Restore(ctx, o.Store, old); err != nil {
 			return res, fmt.Errorf("%s: the resolution onto %s failed its check (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, f.step, f.detail, err)
 		}
 		res.New = old
@@ -190,7 +190,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 	}
 	br.GateSHA = br.HeadSHA
 	if err := o.Store.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
-		return res, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, claimwork.Short(br.HeadSHA), err)
+		return res, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(br.HeadSHA), err)
 	}
 	res.New = br
 	return res, nil
@@ -216,7 +216,7 @@ func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Ta
 	res.Rerere = st.RerereResolved
 	if !st.Done {
 		files := st.Files
-		o.Claims.Logf("%s: stopped at %s on conflicts in %s; running the resolver", t.ID, claimwork.Short(st.Stopped), strings.Join(files, ", "))
+		o.Claims.Logf("%s: stopped at %s on conflicts in %s; running the resolver", t.ID, strx.Short(st.Stopped), strings.Join(files, ", "))
 		f, err := resolve(ctx, o, t, wt, tg, oldBase, files)
 		if err != nil || f != nil {
 			return f, err
@@ -229,7 +229,7 @@ func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Ta
 		if !st.Done {
 			return &failure{step: "continuing the rebase", files: st.Files,
 				detail: fmt.Sprintf("a second conflict in the same move stopped at %s in %s; the resolver runs once per move",
-					claimwork.Short(st.Stopped), strings.Join(st.Files, ", "))}, nil
+					strx.Short(st.Stopped), strings.Join(st.Files, ", "))}, nil
 		}
 	}
 	res.New.HeadSHA = st.Head
@@ -269,7 +269,7 @@ func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target,
 		return &failure{step: "checking the resolution", files: files, detail: err.Error()}, nil
 	}
 	if len(left) > 0 {
-		return &failure{step: "the resolver", files: left, detail: "conflict markers are left (the resolver said: " + oneLine(out.Output.Summary) + ")"}, nil
+		return &failure{step: "the resolver", files: left, detail: "conflict markers are left (the resolver said: " + strx.OneLine(out.Output.Summary) + ")"}, nil
 	}
 	return nil, nil
 }
@@ -298,7 +298,7 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 		return &failure{step: "the verifier", detail: "it stopped: " + stop}, nil, nil
 	}
 	if v.Verdict != "pass" {
-		return &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, oneLine(v.Summary))}, nil, nil
+		return &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}, nil, nil
 	}
 	return nil, flaky, nil
 }
@@ -314,7 +314,7 @@ func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, r
 		where = " in " + strings.Join(f.files, ", ")
 	}
 	reason := fmt.Sprintf("%s: moving onto %s (%s) failed at %s%s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
-		who, tg.Onto, claimwork.Short(tg.OntoSHA), f.step, where, f.detail)
+		who, tg.Onto, strx.Short(tg.OntoSHA), f.step, where, f.detail)
 	if err := o.Claims.BlockRestack(ctx, t, reason); err != nil {
 		return res, err
 	}
@@ -322,12 +322,13 @@ func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, r
 	return res, nil
 }
 
-// restore puts the branch back at old's head, holding its worktree.
-func restore(ctx context.Context, s *store.Store, old store.Branch) error {
+// Restore puts the branch back at old's head, holding its worktree (re-entering a lock ctx
+// already holds); see RestoreLocked.
+func Restore(ctx context.Context, s *store.Store, old store.Branch) error {
 	locked := false
 	err := claimwork.LockWorktree(ctx, old.Worktree, old.Name, func(ctx context.Context) error {
 		locked = true
-		return restoreLocked(ctx, s, old)
+		return RestoreLocked(ctx, s, old)
 	})
 	if err != nil && !locked {
 		return fmt.Errorf("restore %s: %w", old.Name, err)
@@ -335,68 +336,9 @@ func restore(ctx context.Context, s *store.Store, old store.Branch) error {
 	return err
 }
 
-// restoreLocked aborts a rebase in progress, resets a finished one to old's head, records old
-// and checks the worktree is a clean checkout of the branch. ctx holds the worktree.
-func restoreLocked(ctx context.Context, s *store.Store, old store.Branch) error {
-	wt := old.Worktree
-	in, err := rebaseInProgress(ctx, wt)
-	if err != nil {
-		return err
-	}
-	if in {
-		if err := gitx.RebaseAbort(ctx, wt); err != nil {
-			return err
-		}
-	}
-	head, err := gitx.RevParse(ctx, wt, "HEAD")
-	if err != nil {
-		return fmt.Errorf("read the head of %s: %w", old.Name, err)
-	}
-	if head != old.HeadSHA {
-		if _, err := gitx.Run(ctx, wt, "reset", "-q", "--hard", old.HeadSHA); err != nil {
-			return fmt.Errorf("reset %s to %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
-		}
-	}
-	if head, err = gitx.RevParse(ctx, wt, "HEAD"); err != nil {
-		return fmt.Errorf("read the head of %s: %w", old.Name, err)
-	}
-	if head != old.HeadSHA {
-		return fmt.Errorf("branch %s is at %s, not at its old head %s; reset it with `git reset --hard %s` in %s",
-			old.Name, claimwork.Short(head), claimwork.Short(old.HeadSHA), old.HeadSHA, wt)
-	}
-	if !gitx.IsWorktreeOn(ctx, wt, old.Name) {
-		return fmt.Errorf("worktree %s is not on %s after the restore; run `git checkout %s` in it", wt, old.Name, old.Name)
-	}
-	dirty, err := gitx.HasChanges(ctx, wt)
-	if err != nil {
-		return err
-	}
-	if dirty {
-		return fmt.Errorf("worktree %s has changes after the restore; inspect it with `git status`", wt)
-	}
-	if err := s.SetBranchHead(ctx, old); err != nil {
-		return fmt.Errorf("record %s back at %s: %w", old.Name, claimwork.Short(old.HeadSHA), err)
-	}
-	return nil
+// RestoreLocked aborts a rebase in progress, resets a finished one to old's head, records old
+// and checks the worktree is a clean checkout of the branch. ctx holds the worktree; callers
+// restoring after a failure pass context.WithoutCancel so a cancel does not stop the restore.
+func RestoreLocked(ctx context.Context, s *store.Store, old store.Branch) error {
+	return restore.Locked(ctx, old, restore.Options{Store: s})
 }
-
-// rebaseInProgress reports whether a rebase is in progress in dir.
-func rebaseInProgress(ctx context.Context, dir string) (bool, error) {
-	for _, name := range []string{"rebase-merge", "rebase-apply"} {
-		p, err := gitx.Run(ctx, dir, "rev-parse", "--git-path", name)
-		if err != nil {
-			return false, fmt.Errorf("locating %s in %s: %w", name, dir, err)
-		}
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(dir, p)
-		}
-		if _, err := os.Stat(p); err == nil {
-			return true, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return false, fmt.Errorf("checking %s: %w", p, err)
-		}
-	}
-	return false, nil
-}
-
-func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

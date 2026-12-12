@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Event is the event kind recorded when a task's CI state or published head changes.
@@ -133,7 +134,7 @@ func Display(rec Record, found bool, publishedSHA string) string {
 	case rec.SHA == publishedSHA:
 		return rec.State
 	}
-	return fmt.Sprintf("stale (%s)", short(rec.SHA))
+	return fmt.Sprintf("stale (%s)", strx.Short(rec.SHA))
 }
 
 // FailingChecks returns the checks of rec whose state is failure.
@@ -279,7 +280,7 @@ func ReportFailures(ctx context.Context, err error, stderr, out io.Writer) (fail
 // line is "<task>: CI <state> at <sha8>[: <failing checks>][ <url>]".
 func line(c Change) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: CI %s at %s", c.TaskID, c.State, short(c.SHA))
+	fmt.Fprintf(&b, "%s: CI %s at %s", c.TaskID, c.State, strx.Short(c.SHA))
 	var names []string
 	for _, ch := range FailingChecks(Record{Checks: c.Checks}) {
 		names = append(names, ch.Name)
@@ -337,11 +338,4 @@ func publishedTasks(ctx context.Context, s *store.Store, goal string) (ids []str
 		ids[i] = e.id
 	}
 	return ids, bad, nil
-}
-
-func short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
 }
