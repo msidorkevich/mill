@@ -18,7 +18,6 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/integrate"
 	"github.com/msidorkevich/mill/internal/pipeline"
-	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -985,7 +984,7 @@ func readyBranches(ctx context.Context, o Options, badGoals map[string]bool) ([]
 		for _, t := range tasks {
 			byID[t.ID] = t
 		}
-		locals, err := keepGoingOrder(g)
+		locals, err := keepGoingOrder(ctx, o.Store, g)
 		if err != nil {
 			// Tasks asked for by name must not be left out of the check unnoticed.
 			if o.Goal != "" || slices.ContainsFunc(o.Tasks, func(id string) bool { _, ok := byID[id]; return ok }) {
@@ -1021,15 +1020,15 @@ func readyBranches(ctx context.Context, o Options, badGoals map[string]bool) ([]
 	return out, nil
 }
 
-// keepGoingOrder returns the tasks of goal g's plan in plan order.
-func keepGoingOrder(g store.Goal) ([]string, error) {
-	var pl plan.Plan
-	if err := json.Unmarshal(g.Plan, &pl); err != nil {
-		return nil, fmt.Errorf("goal %s has an unreadable plan: %w", g.ID, err)
+// keepGoingOrder returns the tasks of goal g's task graph in dependency order.
+func keepGoingOrder(ctx context.Context, s *store.Store, g store.Goal) ([]string, error) {
+	pl, err := s.GoalGraph(ctx, g.ID)
+	if err != nil {
+		return nil, fmt.Errorf("the task graph of goal %s could not be read: %w; check its tasks and dependencies with `mill goal show %s`", g.ID, err, g.ID)
 	}
 	locals, err := pl.Order()
 	if err != nil {
-		return nil, fmt.Errorf("goal %s plan: %w", g.ID, err)
+		return nil, fmt.Errorf("the task graph of goal %s cannot be ordered: %w; fix its dependencies with `mill task edit`", g.ID, err)
 	}
 	return locals, nil
 }

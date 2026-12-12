@@ -7,7 +7,6 @@ package publish
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,7 +22,6 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
-	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -736,13 +734,9 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 	parent := deps[0]
 	if len(deps) > 1 {
 		goalID, local := store.SplitTaskID(t.ID)
-		g, err := s.GetGoal(ctx, goalID)
+		pl, err := s.GoalGraph(ctx, goalID)
 		if err != nil {
-			return stack{}, err
-		}
-		var pl plan.Plan
-		if err := json.Unmarshal(g.Plan, &pl); err != nil {
-			return stack{}, fmt.Errorf("goal %s has an unreadable plan: %w", goalID, err)
+			return stack{}, fmt.Errorf("the task graph of goal %s could not be read, so the stack parent of %s is unknown: %w; check its tasks and dependencies with `mill goal show %s`", goalID, t.ID, err, goalID)
 		}
 		deepest := pl.DeepestParent(local)
 		if deepest == "" {
