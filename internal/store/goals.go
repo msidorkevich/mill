@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -333,9 +332,6 @@ type AddedTask struct {
 	Warnings []string
 }
 
-// ownsWarningRe matches the owns-overlap warning of plan.Plan.Warnings.
-var ownsWarningRe = regexp.MustCompile(`^tasks "([^"]*)" and "([^"]*)" own overlapping paths`)
-
 // AddGoalTask adds spec as a new pending task of an approved, running, done or blocked goal, in
 // one transaction: it validates the extended plan, inserts the task, its dependencies and
 // events, stores the extended plan and puts a done goal back to approved. checkCmd is the
@@ -449,14 +445,14 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 		return ok && (Done(st) || st == TaskDropped)
 	}
 	var warnings []string
-	for _, w := range p.WarningsFor(checkCmd, tc) {
-		if !mentionsID(w, spec.ID) {
+	for _, w := range p.WarningValuesFor(checkCmd, tc) {
+		if !slices.Contains(w.Tasks, spec.ID) {
 			continue
 		}
-		if m := ownsWarningRe.FindStringSubmatch(w); m != nil && (settled(m[1]) || settled(m[2])) {
+		if w.Kind == plan.OwnsOverlap && slices.ContainsFunc(w.Tasks, settled) {
 			continue
 		}
-		warnings = append(warnings, w)
+		warnings = append(warnings, w.Text)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -467,41 +463,6 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 		return AddedTask{}, err
 	}
 	return AddedTask{Task: t, DependsOn: deps, Warnings: warnings}, nil
-}
-
-// The other warning formats of plan.Plan.WarningsFor, matched on the parts that name tasks.
-var (
-	testOverlapWarningRe = regexp.MustCompile(`^(\S+) depends on (\S+) but they share only test files`)
-	checkWarningRe       = regexp.MustCompile(`^task "([^"]*)" check `)
-	acceptanceWarningRe  = regexp.MustCompile(`^task (\S+): acceptance .*, owned by (.+) and not by (\S+)$`)
-	testPackageWarningRe = regexp.MustCompile(`^tasks "([^"]*)" and "([^"]*)" can run in parallel and both own test files of package `)
-)
-
-// warningTaskIDs returns the ids of the tasks a plan warning names, read only from the parts
-// of the warning that name tasks (never from paths or acceptance text). A warning of an
-// unknown format names no task.
-func warningTaskIDs(w string) []string {
-	if m := ownsWarningRe.FindStringSubmatch(w); m != nil {
-		return []string{m[1], m[2]}
-	}
-	if m := testPackageWarningRe.FindStringSubmatch(w); m != nil {
-		return []string{m[1], m[2]}
-	}
-	if m := testOverlapWarningRe.FindStringSubmatch(w); m != nil {
-		return []string{m[1], m[2]}
-	}
-	if m := checkWarningRe.FindStringSubmatch(w); m != nil {
-		return []string{m[1]}
-	}
-	if m := acceptanceWarningRe.FindStringSubmatch(w); m != nil {
-		return append([]string{m[1]}, strings.Split(m[2], ", ")...)
-	}
-	return nil
-}
-
-// mentionsID reports whether the warning w names task id as one of its tasks.
-func mentionsID(w, id string) bool {
-	return slices.Contains(warningTaskIDs(w), id)
 }
 
 // GoalTasks returns a goal's tasks in plan (insertion) order.
