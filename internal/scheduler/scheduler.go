@@ -366,8 +366,15 @@ const DefaultPollInterval = 2 * time.Second
 // RunOptions select the work Run does.
 type RunOptions struct {
 	Options
-	// Goal, when set, runs only this goal's tasks.
+	// Goal, when set, runs only this goal's tasks (and those of Goals and TakeGoals).
 	Goal string
+	// Goals are extra goals a run limited to Goal covers besides it, such as goals joined to
+	// an earlier run of it. Each must pass CheckGoal, as Goal must.
+	Goals []string
+	// TakeGoals, when set, is called once per loop iteration of a run limited to Goal (Task
+	// empty), right before retry requests are taken, and returns goals to add to the run's
+	// scope. A goal that fails CheckGoal is logged and skipped; an error ends the run.
+	TakeGoals func(ctx context.Context) ([]string, error)
 	// Task, when set, runs only this one task.
 	Task string
 	// PollInterval is how often the store is read for new work (a goal approved or a task
@@ -449,6 +456,9 @@ type runState struct {
 	// auth are the runners whose login expired: no agent of theirs starts, and the run ends
 	// once nothing else can start and running tasks have finished.
 	auth map[string]bool
+	// scope are the goals a goal-limited run covers (Goal, Goals and those TakeGoals
+	// returned); nil in a run of every goal.
+	scope map[string]bool
 	// goals this run works on and has not ended yet, and the order goals were taken up.
 	open    map[string]bool
 	order   []string
@@ -526,7 +536,13 @@ func (st *runState) take(goalID string) {
 }
 
 func (st *runState) selected(t store.Task) bool {
-	return (st.o.Goal == "" || t.GoalID == st.o.Goal) && (st.o.Task == "" || t.ID == st.o.Task)
+	return st.inScope(t.GoalID) && (st.o.Task == "" || t.ID == st.o.Task)
+}
+
+// inScope reports whether the run covers the goal: every goal in a run of every goal, else
+// the goals in st.scope.
+func (st *runState) inScope(goalID string) bool {
+	return st.scope == nil || st.scope[goalID]
 }
 
 // Run runs pending tasks of every approved, running or blocked goal (and of done goals with
@@ -558,10 +574,17 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 		st.claimer = store.NewClaimer("run")
 	}
 	if o.Goal != "" {
-		if err := s.checkGoal(bg, o.Goal); err != nil {
-			return RunResult{}, err
+		st.scope = map[string]bool{}
+		for _, g := range append([]string{o.Goal}, o.Goals...) {
+			if st.scope[g] {
+				continue
+			}
+			if err := s.checkGoal(bg, g); err != nil {
+				return RunResult{}, err
+			}
+			st.scope[g] = true
+			st.take(g)
 		}
-		st.take(o.Goal)
 	}
 	if o.Task != "" {
 		if _, err := s.Store.GetTask(bg, o.Task); err != nil {
@@ -586,9 +609,11 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 		// A limited or logged-out runner holds only the tasks whose next agent runs on it:
 		// the others keep starting.
 		if loopErr == nil && ctx.Err() == nil {
-			// Retry requests are applied before the poll, so the tasks they put back to
-			// pending start in it.
-			if err := s.takeRetryRequests(bg, st); err != nil {
+			// Goals joined to the run and retry requests are applied before the poll, so
+			// the tasks they bring start in it.
+			if err := s.takeGoals(bg, st); err != nil {
+				loopErr = err
+			} else if err := s.takeRetryRequests(bg, st); err != nil {
 				loopErr = err
 			} else {
 				w, err := s.poll(ctx, bg, st)
@@ -747,10 +772,14 @@ func settled(status string) bool {
 	return store.Done(status) || status == store.TaskDropped
 }
 
-// checkGoal refuses a goal that cannot run: a draft, a done goal with every task finished,
-// or an unknown status.
 func (s *Scheduler) checkGoal(ctx context.Context, goalID string) error {
-	g, err := s.Store.GetGoal(ctx, goalID)
+	return CheckGoal(ctx, s.Store, goalID)
+}
+
+// CheckGoal refuses a goal that cannot run: a draft, a done goal with every task finished,
+// or an unknown status.
+func CheckGoal(ctx context.Context, s GoalReader, goalID string) error {
+	g, err := s.GetGoal(ctx, goalID)
 	if err != nil {
 		return err
 	}
@@ -760,7 +789,7 @@ func (s *Scheduler) checkGoal(ctx context.Context, goalID string) error {
 		return fmt.Errorf("goal %s is a draft: review it with `mill plan show %s` and approve it with `mill plan approve %s` first", goalID, goalID, goalID)
 	case store.GoalDone:
 		// Safety net: a done goal with an unfinished task (sent back for changes) runs as approved.
-		tasks, err := s.Store.GoalTasks(ctx, goalID)
+		tasks, err := s.GoalTasks(ctx, goalID)
 		if err != nil {
 			return err
 		}
@@ -2092,6 +2121,31 @@ func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) e
 	return nil
 }
 
+// takeGoals adds the goals RunOptions.TakeGoals returns to a goal-limited run's scope. A
+// goal that fails CheckGoal is logged and skipped; one already in scope is left as it is.
+func (s *Scheduler) takeGoals(bg context.Context, st *runState) error {
+	if st.o.TakeGoals == nil || st.scope == nil || st.o.Task != "" {
+		return nil
+	}
+	goals, err := st.o.TakeGoals(bg)
+	if err != nil {
+		return fmt.Errorf("take goals joined to the run: %w; run `mill run %s` again", err, st.o.Goal)
+	}
+	for _, g := range goals {
+		if st.scope[g] {
+			continue
+		}
+		if err := s.checkGoal(bg, g); err != nil {
+			s.logf("goal %s: not taken into this run: %v", g, err)
+			continue
+		}
+		st.scope[g] = true
+		st.take(g)
+		s.logf("goal %s: taken into this run", g)
+	}
+	return nil
+}
+
 // takeRetryRequests consumes the retry requests (store.RequestRetry) within the run's scope
 // and applies each with retryGoal: a request for the run's goal, or, in a run of every goal,
 // any request (goal "" covering every goal it runs). A run limited to one task takes none. A
@@ -2102,7 +2156,7 @@ func (s *Scheduler) takeRetryRequests(bg context.Context, st *runState) error {
 		return nil
 	}
 	reqs, err := s.Store.TakeRetryRequests(bg, func(r store.RetryRequest) bool {
-		return st.o.Goal == "" || r.GoalID == st.o.Goal
+		return st.inScope(r.GoalID)
 	})
 	if err != nil {
 		return err
