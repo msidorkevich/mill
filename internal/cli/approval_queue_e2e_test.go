@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // keepQueueDoc is the part of a mill keep --json document the queue tests read.
@@ -364,7 +365,7 @@ func TestSyncPrintsTaskPublishedFromTheQueue(t *testing.T) {
 	if pub == "" {
 		t.Fatalf("child not published:\n%s", r.stdout)
 	}
-	want := "Published from the queue: g2/b as review/g2/b at " + short(pub) + "\n"
+	want := "Published from the queue: g2/b as review/g2/b at " + strx.ShortN(pub, 10) + "\n"
 	if !strings.Contains(r.stdout, want) {
 		t.Errorf("sync output lacks %q:\n%s", want, r.stdout)
 	}

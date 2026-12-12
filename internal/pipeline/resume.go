@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // resume runs the verify step of attempt n (the task's latest) when the task was blocked in
@@ -24,7 +25,7 @@ func (p *Pipeline) resume(ctx context.Context, t store.Task, br store.Branch, st
 	if err != nil || !ok {
 		return out, nil, false, false, err
 	}
-	p.logf("%s a%d resuming at the verifier (gate passed at %s)", t.ID, n, short(br.GateSHA))
+	p.logf("%s a%d resuming at the verifier (gate passed at %s)", t.ID, n, strx.ShortN(br.GateSHA, 10))
 	outside, err := p.outsideOwns(ctx, t, br.Worktree, startSHA, n)
 	if err != nil {
 		return out, nil, true, true, err
@@ -127,7 +128,7 @@ func (p *Pipeline) resumeMergeCheck(ctx context.Context, t store.Task, br store.
 	if err != nil || !passed {
 		return out, false, err
 	}
-	p.logf("%s a%d resuming at the merge check (verifier passed at %s)", t.ID, n, short(br.HeadSHA))
+	p.logf("%s a%d resuming at the merge check (verifier passed at %s)", t.ID, n, strx.ShortN(br.HeadSHA, 10))
 	out, err = p.verified(ctx, t, verifyStep{n: n, br: br, startSHA: startSHA}, out)
 	return out, true, err
 }

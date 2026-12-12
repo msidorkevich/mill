@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Worktree is a detached throwaway worktree of repo. Remove it when done.
@@ -41,7 +42,7 @@ func Add(ctx context.Context, repo, parentDir, prefix, at string, mu sync.Locker
 		if rerr := w.remove(context.WithoutCancel(ctx)); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
-		return nil, fmt.Errorf("add a throwaway worktree at %s: %w", short(at), err)
+		return nil, fmt.Errorf("add a throwaway worktree at %s: %w", strx.Short(at), err)
 	}
 	return w, nil
 }
@@ -115,7 +116,7 @@ func (w *Worktree) Reset(ctx context.Context, at string, clean CleanMode) error 
 	}
 	defer unlock()
 	if _, err := gitx.Run(lctx, w.dir, "reset", "-q", "--hard", at); err != nil {
-		return fmt.Errorf("reset the throwaway worktree %s to %s: %w", w.dir, short(at), err)
+		return fmt.Errorf("reset the throwaway worktree %s to %s: %w", w.dir, strx.Short(at), err)
 	}
 	flag := "-fdx"
 	if clean == CleanNested {
@@ -160,12 +161,4 @@ func (w *Worktree) MergeAll(ctx context.Context, branches []Branch) (*Conflict, 
 		}
 	}
 	return nil, nil
-}
-
-// short abbreviates a commit SHA for messages.
-func short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
 }

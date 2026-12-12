@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Published is a queued approval the drain published.
@@ -188,7 +189,7 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	}
 	if sha, done, err := d.alreadyPublished(ctx, t.ID); err != nil || done {
 		if done {
-			d.logf("%s: already published at %s with no new changes; left unchanged", t.ID, claimwork.Short(sha))
+			d.logf("%s: already published at %s with no new changes; left unchanged", t.ID, strx.Short(sha))
 		}
 		return err
 	}
@@ -237,7 +238,7 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		return nil
 	}
 	d.res.Published = append(d.res.Published, Published{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA})
-	d.logf("%s: published from the queue as %s at %s", t.ID, pr.Ref, claimwork.Short(pr.SHA))
+	d.logf("%s: published from the queue as %s at %s", t.ID, pr.Ref, strx.Short(pr.SHA))
 	publish.PrintHookReport(d.Out, os.Stderr, pr)
 	return nil
 }
@@ -262,7 +263,7 @@ func (d *drainer) alreadyPublished(ctx context.Context, id string) (string, bool
 	}
 	head, err := gitx.TreeOf(ctx, d.Worker.Paths.Root, br.HeadSHA)
 	if err != nil {
-		return "", false, fmt.Errorf("read the tree of %s at %s: %w", id, claimwork.Short(br.HeadSHA), err)
+		return "", false, fmt.Errorf("read the tree of %s at %s: %w", id, strx.Short(br.HeadSHA), err)
 	}
 	return br.PublishedSHA, pub == head, nil
 }

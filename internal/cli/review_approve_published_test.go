@@ -3,6 +3,8 @@ package cli
 import (
 	"strings"
 	"testing"
+
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // pubSkipRepo is a goal g2 (b depends on a) with a bare remote, where g2/b has a queued
@@ -30,7 +32,7 @@ func TestApproveGoalSkipsAlreadyPublishedTask(t *testing.T) {
 	if r.code != ExitOK || r.stderr != "" {
 		t.Fatalf("approve --goal: %+v", r)
 	}
-	if want := "g2/a: already published at " + short(sha) + "; skipped\n"; !strings.Contains(r.stdout, want) {
+	if want := "g2/a: already published at " + strx.ShortN(sha, 10) + "; skipped\n"; !strings.Contains(r.stdout, want) {
 		t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 	}
 	if !strings.Contains(r.stdout, "Published g2/b ") {
@@ -59,7 +61,7 @@ func TestApproveGoalExitsOneWhenAnotherTaskFailsBesideSkippedOne(t *testing.T) {
 	if r.code != ExitError || !strings.Contains(r.stderr, "g2/b") {
 		t.Fatalf("approve --goal with a busy task: %+v", r)
 	}
-	if want := "g2/a: already published at " + short(sha) + "; skipped\n"; !strings.Contains(r.stdout, want) {
+	if want := "g2/a: already published at " + strx.ShortN(sha, 10) + "; skipped\n"; !strings.Contains(r.stdout, want) {
 		t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
 	}
 	if ref := remoteRefs(t, bare)["refs/heads/review/g2/b"]; ref != "" {

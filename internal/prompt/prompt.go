@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -271,7 +272,7 @@ func writeRequests(b *strings.Builder, requests []Finding, instruction string) {
 	for _, f := range requests {
 		fmt.Fprintf(b, "- %s\n", f)
 		if f.Source == "ci" && f.Commit != "" {
-			fmt.Fprintf(b, "  CI tested commit %s, which may no longer be the task's head; a later restack may already have resolved it.\n", short(f.Commit))
+			fmt.Fprintf(b, "  CI tested commit %s, which may no longer be the task's head; a later restack may already have resolved it.\n", strx.ShortN(f.Commit, 12))
 		}
 	}
 	b.WriteString("\nThe change must address every one of these requests. Changes needed for them are in scope, even when they go beyond the spec or touch files outside the files the task owns. ")
@@ -359,7 +360,7 @@ func Verifier(in VerifierInput) string {
 		}
 		b.WriteString("\nThese commands failed once and passed on a re-run. Fail with a finding if the change itself could make them nondeterministic (for example new tests that depend on timing, ordering, shared state or the environment).\n\n")
 	}
-	fmt.Fprintf(&b, "## Change (diff from %s to HEAD)\n", short(in.BaseSHA))
+	fmt.Fprintf(&b, "## Change (diff from %s to HEAD)\n", strx.ShortN(in.BaseSHA, 12))
 	if len(in.Diff) > MaxDiffBytes {
 		fmt.Fprintf(&b, "The diff is too large to include (%d bytes). Files changed:\n```\n%s\n```\nRead the changed files to review them.\n\n", len(in.Diff), in.DiffStat)
 	} else {
@@ -383,7 +384,7 @@ func Verifier(in VerifierInput) string {
 			required = "the spec, the acceptance criteria or a request made after planning require each of them (files named in a request are allowed)"
 		}
 		fmt.Fprintf(&b, "\nThese files are outside the files the task owns. Pass only if %s; otherwise fail with a finding naming the file.\n\n", required)
-		fmt.Fprintf(&b, "The one exception is a change the gate needs: the task's checks or check_cmd fail without it, as the commit messages from `git log %s..HEAD` explain. Such a change is not a reason to fail: when the file's only problem is that it is outside the files the task owns, either pass, or report it with gate_required true. Report any other problem in that file as usual, with gate_required false.\n\n", short(in.BaseSHA))
+		fmt.Fprintf(&b, "The one exception is a change the gate needs: the task's checks or check_cmd fail without it, as the commit messages from `git log %s..HEAD` explain. Such a change is not a reason to fail: when the file's only problem is that it is outside the files the task owns, either pass, or report it with gate_required true. Report any other problem in that file as usual, with gate_required false.\n\n", strx.ShortN(in.BaseSHA, 12))
 	}
 	b.WriteString(`## How to review
 - You may read any file in this directory for context. Do not modify anything.
@@ -394,11 +395,4 @@ func Verifier(in VerifierInput) string {
 - Give your answer as the structured output: verdict, summary, findings.
 `)
 	return b.String()
-}
-
-func short(sha string) string {
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
 }

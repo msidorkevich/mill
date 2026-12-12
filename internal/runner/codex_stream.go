@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // codexStream parses `codex exec --json` events one line at a time
@@ -97,9 +98,9 @@ func codexAction(line []byte) string {
 	}
 	switch {
 	case (ev.Type == "item.started" || ev.Type == "item.completed") && ev.Item.Type == "command_execution":
-		return oneLine("Bash " + ev.Item.Command)
+		return strx.OneLine("Bash " + ev.Item.Command)
 	case ev.Type == "item.completed" && ev.Item.Type == "agent_message":
-		return oneLine(ev.Item.Text)
+		return strx.OneLine(ev.Item.Text)
 	}
 	return ""
 }

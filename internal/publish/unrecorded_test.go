@@ -8,6 +8,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // keepGoingCommit is the commit a publish of o's task would push now, made by an earlier mill:
@@ -149,7 +150,7 @@ func TestPublishRefusesARolledBackRemoteBranch(t *testing.T) {
 	}
 	advance(t, o, store.Branch{TaskID: "t1"}, "third.txt")
 	keepGoingPushed(t, o, first)
-	if _, err := Publish(ctx, o); err == nil || !strings.Contains(err.Error(), "it must still be at "+short(res.SHA)) {
+	if _, err := Publish(ctx, o); err == nil || !strings.Contains(err.Error(), "it must still be at "+strx.Short(res.SHA)) {
 		t.Errorf("err = %v, want the push error", err)
 	}
 	if got := git(t, bare, "rev-parse", "refs/heads/review/t1"); got != first {

@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -193,7 +194,7 @@ func TestMergedChildStillPublishedThereKeepsParentReviewBranch(t *testing.T) {
 	t.Parallel()
 	sr := newStackedReviews(t)
 	moved := sr.mergeIntoParent(t, sr.child2)
-	assertLeftAlone(t, sr, moved, "commit "+short(moved)+" is not a merge of a landed or republished review branch of goal "+sr.g)
+	assertLeftAlone(t, sr, moved, "commit "+strx.Short(moved)+" is not a merge of a landed or republished review branch of goal "+sr.g)
 }
 
 func TestMergedChildNonMergeCommitKeepsParentReviewBranch(t *testing.T) {
@@ -209,7 +210,7 @@ func TestMergedChildNonMergeCommitKeepsParentReviewBranch(t *testing.T) {
 	if moved == merged {
 		t.Fatal("setup: no new commit")
 	}
-	assertLeftAlone(t, sr, moved, "commit "+short(moved)+" is not a merge")
+	assertLeftAlone(t, sr, moved, "commit "+strx.Short(moved)+" is not a merge")
 }
 
 func TestMergedChildForeignMergeKeepsParentReviewBranch(t *testing.T) {
@@ -223,7 +224,7 @@ func TestMergedChildForeignMergeKeepsParentReviewBranch(t *testing.T) {
 	git(t, sr.o.Root, "commit", "-q", "-m", "side")
 	side := git(t, sr.o.Root, "rev-parse", "HEAD")
 	moved := sr.mergeIntoParent(t, sr.child1, side)
-	assertLeftAlone(t, sr, moved, "commit "+short(moved)+" is not a merge of a landed or republished review branch of goal "+sr.g+" ("+short(side)+" is not one)")
+	assertLeftAlone(t, sr, moved, "commit "+strx.Short(moved)+" is not a merge of a landed or republished review branch of goal "+sr.g+" ("+strx.Short(side)+" is not one)")
 }
 
 func TestMergedChildParentOffFirstParentChainKeepsParentReviewBranch(t *testing.T) {
@@ -232,7 +233,7 @@ func TestMergedChildParentOffFirstParentChainKeepsParentReviewBranch(t *testing.
 	git(t, sr.o.Root, "checkout", "-q", "-B", "other", "main")
 	git(t, sr.o.Root, "merge", "-q", "--no-ff", "-m", "Merge child", sr.child1)
 	moved := sr.pushParent(t)
-	assertLeftAlone(t, sr, moved, "commit "+short(moved)+" does not have "+short(sr.parent)+" as its first parent")
+	assertLeftAlone(t, sr, moved, "commit "+strx.Short(moved)+" does not have "+strx.Short(sr.parent)+" as its first parent")
 }
 
 func TestMergedChildRewrittenBranchKeepsParentReviewBranch(t *testing.T) {
@@ -242,7 +243,7 @@ func TestMergedChildRewrittenBranchKeepsParentReviewBranch(t *testing.T) {
 	git(t, sr.o.Root, "commit", "-q", "--allow-empty", "-m", "rewritten")
 	git(t, sr.o.Root, "push", "-q", "-f", "origin", "HEAD:refs/heads/review/"+sr.a)
 	moved := git(t, sr.o.Root, "rev-parse", "HEAD")
-	assertLeftAlone(t, sr, moved, "the published commit "+short(sr.parent)+" is not an ancestor of "+short(moved))
+	assertLeftAlone(t, sr, moved, "the published commit "+strx.Short(sr.parent)+" is not an ancestor of "+strx.Short(moved))
 }
 
 func TestMergedChildDeleteKeepsConcurrentPush(t *testing.T) {

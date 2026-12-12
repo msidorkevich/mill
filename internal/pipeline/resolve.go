@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // AgentOutcome is how one resolver run ended. Exactly one of Stop, Reason or a usable
@@ -195,7 +196,7 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.Verifier
 	if _, err := p.Store.AppendEvent(ctx, "task-verdict", "", t.ID, map[string]any{"attempt": n, "head": head, "verdict": verdict}); err != nil {
 		return verdict, "", err
 	}
-	p.logf("%s a%d verdict   %s: %s", t.ID, n, verdict.Verdict, oneLine(verdict.Summary))
+	p.logf("%s a%d verdict   %s: %s", t.ID, n, verdict.Verdict, strx.OneLineMax(verdict.Summary, 160))
 	return verdict, "", nil
 }
 

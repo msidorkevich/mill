@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // triageResult says what a failed gate means after triage.
@@ -83,7 +84,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 		if err == nil {
 			err = fmt.Errorf("ran %d of %d command(s) on the starting point", len(to.Base.Commands), len(to.Failed))
 		}
-		p.logf("%s a%d gate      warning: could not check the failing commands on the starting point %s, using the gate findings as they are: %v", t.ID, n, short(startSHA), err)
+		p.logf("%s a%d gate      warning: could not check the failing commands on the starting point %s, using the gate findings as they are: %v", t.ID, n, strx.ShortN(startSHA, 10), err)
 		tr.findings = tr.gateFindings()
 		return tr, nil
 	}
@@ -104,7 +105,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 			if real, restricted := tr.realTests[i]; restricted {
 				f = realTestFinding(c, real)
 			}
-			f.Issue += fmt.Sprintf("\nIt passes on the task's starting point %s, so the task's changes cause it.", short(startSHA))
+			f.Issue += fmt.Sprintf("\nIt passes on the task's starting point %s, so the task's changes cause it.", strx.ShortN(startSHA, 10))
 			tr.findings = append(tr.findings, f)
 			continue
 		}
@@ -123,7 +124,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 	}
 	for _, c := range alsoOnBase {
 		tr.findings = append(tr.findings, prompt.Finding{Source: "gate", Issue: fmt.Sprintf(
-			"`%s` fails on the task's starting point %s too, so it is not caused by this task; do not try to fix it", c, short(startSHA))})
+			"`%s` fails on the task's starting point %s too, so it is not caused by this task; do not try to fix it", c, strx.ShortN(startSHA, 10))})
 	}
 	if len(causedHere) == 0 {
 		data := map[string]any{"attempt": n, "start": startSHA, "commands": alsoOnBase}
@@ -138,7 +139,7 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 			next = fmt.Sprintf("mill run %s --retry-blocked", t.GoalID)
 		}
 		tr.blocked = fmt.Sprintf("gate command(s) %s fail on the task's starting point %s too, so this task did not cause them; fix it on %s, then %s",
-			quoteCmds(alsoOnBase), short(startSHA), p.Cfg.BaseBranch, next)
+			quoteCmds(alsoOnBase), strx.ShortN(startSHA, 10), p.Cfg.BaseBranch, next)
 	} else if len(tests) > 0 {
 		if _, err := p.Store.AppendEvent(ctx, "gate-base-compared", "", t.ID, map[string]any{"attempt": n, "start": startSHA, "tests": tests}); err != nil {
 			return tr, err
@@ -179,7 +180,7 @@ const goTestExcerptLines = 60
 // excerpt of their output and the tests that fail on the starting point too.
 func goTestFinding(c gate.CmdResult, cmp gate.GoTestComparison, startSHA string) prompt.Finding {
 	issue := fmt.Sprintf("`%s` failed with these tests failing only on the task's head: %s. They pass on the task's starting point %s, so the task's changes cause them.",
-		c.Cmd, strings.Join(cmp.HeadOnly, ", "), short(startSHA))
+		c.Cmd, strings.Join(cmp.HeadOnly, ", "), strx.ShortN(startSHA, 10))
 	excerpt := testExcerpt(c, cmp.HeadOnly)
 	if excerpt != "" {
 		issue += " Output of those tests:\n" + indent(excerpt)
@@ -188,7 +189,7 @@ func goTestFinding(c gate.CmdResult, cmp gate.GoTestComparison, startSHA string)
 	}
 	if pre := append(append([]string(nil), cmp.Shared...), cmp.BaseOnly...); len(pre) > 0 {
 		slices.Sort(pre)
-		issue += fmt.Sprintf("\nAlso failing on the starting point %s, not your fault; do not try to fix them: %s.", short(startSHA), strings.Join(pre, ", "))
+		issue += fmt.Sprintf("\nAlso failing on the starting point %s, not your fault; do not try to fix them: %s.", strx.ShortN(startSHA, 10), strings.Join(pre, ", "))
 	}
 	return prompt.Finding{Source: "gate", Issue: issue}
 }

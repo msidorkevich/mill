@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // retryBaseCheckCmd fails while the base has the marker file "broken".
@@ -112,7 +113,7 @@ func TestRetryBaseStillRedKeepsTaskBlockedWithoutAnAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := short(gitC(t, root, "rev-parse", "main"))
+	start := strx.ShortN(gitC(t, root, "rev-parse", "main"), 10)
 	want := "gate command(s) `" + retryBaseCheckCmd + "` still fail on main at " + start + "; fix it on main, then mill run g1 --retry-blocked"
 	if tk.Status != store.TaskBlocked || tk.Reason != want {
 		t.Errorf("g1/a = %s (%q), want blocked with %q", tk.Status, tk.Reason, want)

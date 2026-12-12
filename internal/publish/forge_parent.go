@@ -8,6 +8,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // publishForgeParent publishes the task as Publish does, which with o.LandParent set checks a
@@ -108,7 +109,7 @@ func retargetFailed(ctx context.Context, o Options, first, again Result, why str
 	}
 	res.HookReport = append(res.HookReport, HookLine{Failed: true, Line: fmt.Sprintf(
 		"%s: %s %s but publishing %s again into %s failed: %v; it stays published at %s, and the next `mill sync` or keeper pass restacks and re-publishes it",
-		o.TaskID, first.Onto, why, o.TaskID, o.Cfg.BaseBranch, err, short(res.SHA))})
+		o.TaskID, first.Onto, why, o.TaskID, o.Cfg.BaseBranch, err, strx.Short(res.SHA))})
 	return res
 }
 

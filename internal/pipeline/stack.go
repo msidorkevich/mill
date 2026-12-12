@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // StackedEvent is the kind of the event recording that a task was stacked on a sibling of
@@ -194,14 +195,14 @@ func (p *Pipeline) stackOwnsDecision(ctx context.Context, t store.Task, br store
 	}
 	behind, err := gitx.IsAncestor(ctx, dir, sb.HeadSHA, startSHA)
 	if err != nil {
-		return "", fmt.Errorf("find whether the head %s of sibling %s is in the starting point %s of %s, to decide whether %s stacks on it: %w", short(sb.HeadSHA), s.ID, short(startSHA), t.ID, t.ID, err)
+		return "", fmt.Errorf("find whether the head %s of sibling %s is in the starting point %s of %s, to decide whether %s stacks on it: %w", strx.ShortN(sb.HeadSHA, 10), s.ID, strx.ShortN(startSHA, 10), t.ID, t.ID, err)
 	}
 	if behind {
 		return StackSiblingNotStarted, nil
 	}
 	conflicts, err := gitx.MergeConflicts(ctx, dir, sb.HeadSHA, br.HeadSHA)
 	if err != nil {
-		return "", fmt.Errorf("test-merge the head %s of sibling %s with the head %s of %s, to decide whether %s stacks on it: %w", short(sb.HeadSHA), s.ID, short(br.HeadSHA), t.ID, t.ID, err)
+		return "", fmt.Errorf("test-merge the head %s of sibling %s with the head %s of %s, to decide whether %s stacks on it: %w", strx.ShortN(sb.HeadSHA, 10), s.ID, strx.ShortN(br.HeadSHA, 10), t.ID, t.ID, err)
 	}
 	if len(conflicts) > 0 {
 		return StackConflict, nil
@@ -220,16 +221,16 @@ func (p *Pipeline) stackRestore(ctx context.Context, t store.Task, br *store.Bra
 	for _, f := range files {
 		at, err := gitx.Run(lctx, br.Worktree, "--literal-pathspecs", "ls-tree", "--name-only", startSHA, "--", f)
 		if err != nil {
-			return fmt.Errorf("find whether %s exists at the starting point %s: %w", f, short(startSHA), err)
+			return fmt.Errorf("find whether %s exists at the starting point %s: %w", f, strx.ShortN(startSHA, 10), err)
 		}
 		if strings.TrimSpace(at) != "" {
 			if _, err := gitx.Run(lctx, br.Worktree, "--literal-pathspecs", "checkout", startSHA, "--", f); err != nil {
-				return fmt.Errorf("restore %s to the starting point %s: %w", f, short(startSHA), err)
+				return fmt.Errorf("restore %s to the starting point %s: %w", f, strx.ShortN(startSHA, 10), err)
 			}
 			continue
 		}
 		if err := os.Remove(filepath.Join(br.Worktree, filepath.FromSlash(f))); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("delete %s, which the starting point %s does not have: %w", f, short(startSHA), err)
+			return fmt.Errorf("delete %s, which the starting point %s does not have: %w", f, strx.ShortN(startSHA, 10), err)
 		}
 	}
 	msg := fmt.Sprintf("mill: %s attempt %d: restore the files task %s owns\n\n%s\n\nMill-Task: %s\nMill-Attempt: %d\n", t.ID, n, sib, strings.Join(files, "\n"), t.ID, n)

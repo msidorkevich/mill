@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -244,10 +245,10 @@ func TestPreflightBlockNamesHandAddedCommitAndHowToKeepOrDropIt(t *testing.T) {
 	}
 	for _, want := range []string{
 		"probably added by hand",
-		Short(added) + ` "fix typo by hand" and 1 more commit`,
-		"head mill recorded (" + Short(recorded) + ")",
+		strx.Short(added) + ` "fix typo by hand" and 1 more commit`,
+		"head mill recorded (" + strx.Short(recorded) + ")",
 		"To keep them, run `mill task retry g1/a`",
-		"to drop them, run `git -C " + repo + " reset --hard " + Short(recorded) + "`, then `mill task rebase g1/a`",
+		"to drop them, run `git -C " + repo + " reset --hard " + strx.Short(recorded) + "`, then `mill task rebase g1/a`",
 	} {
 		if !strings.Contains(got.Reason, want) {
 			t.Errorf("reason = %q\nwant it to contain %q", got.Reason, want)

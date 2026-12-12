@@ -670,7 +670,7 @@ func TestRebaseStartStopsOnConflictWithoutAborting(t *testing.T) {
 	if rh := mustRun(t, ctx, dir, "rev-parse", "REBASE_HEAD"); rh != featShared {
 		t.Fatalf("REBASE_HEAD = %s: rebase not in progress", rh)
 	}
-	if in, err := rebaseInProgress(ctx, dir); err != nil || !in {
+	if in, err := RebaseInProgress(ctx, dir); err != nil || !in {
 		t.Fatalf("rebase in progress = %v, %v", in, err)
 	}
 }
@@ -718,7 +718,7 @@ func TestRebaseAbortRestoresOriginalHead(t *testing.T) {
 	if head := mustRun(t, ctx, dir, "rev-parse", "HEAD"); head != feat {
 		t.Fatalf("HEAD = %s, want %s", head, feat)
 	}
-	if in, err := rebaseInProgress(ctx, dir); err != nil || in {
+	if in, err := RebaseInProgress(ctx, dir); err != nil || in {
 		t.Fatalf("rebase in progress = %v, %v", in, err)
 	}
 	if err := RebaseAbort(ctx, dir); err == nil || !strings.Contains(err.Error(), dir) {

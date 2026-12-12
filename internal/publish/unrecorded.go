@@ -9,6 +9,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // keepGoingPush pushes sha, the commit of tree on st's parent, to the review branch of task t
@@ -52,12 +53,12 @@ func keepGoingPush(ctx context.Context, o Options, t store.Task, br store.Branch
 		if err := gitx.PushReview(ctx, root, remote, sha, ref, tip); err != nil {
 			return "", pushErr
 		}
-		how = "pushed " + short(sha) + " over it"
+		how = "pushed " + strx.Short(sha) + " over it"
 	} else {
 		sha = tip
 	}
 	if o.Out != nil {
-		fmt.Fprintf(o.Out, "%s: adopted mill's own unrecorded push of %s to %s/%s; %s\n", t.ID, short(tip), remote, ref, how)
+		fmt.Fprintf(o.Out, "%s: adopted mill's own unrecorded push of %s to %s/%s; %s\n", t.ID, strx.Short(tip), remote, ref, how)
 	}
 	return sha, nil
 }

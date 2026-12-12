@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // opencodeStream parses `opencode run --format json` events one line at a time
@@ -72,7 +73,7 @@ func (s *opencodeStream) Handle(line []byte) (budget.Usage, bool) {
 		st := ev.Part.State
 		if st.Status == "error" && ocsIsDenial(st.Error) {
 			w := "denied: " + ev.Part.Tool
-			if in := oneLine(toolInput(st.Input)); in != "" {
+			if in := strx.OneLine(toolInput(st.Input)); in != "" {
 				w += ": " + in
 			}
 			s.Warnings = append(s.Warnings, w)

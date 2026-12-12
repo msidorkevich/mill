@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/integrate"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // CIProbeMerge is the combined state a CI probe pushes: every ready task of a goal merged
@@ -71,7 +71,7 @@ func CIProbeCommit(ctx context.Context, o Options, home string) (res CIProbeMerg
 		b := ready[conflict.Index]
 		return res, fmt.Errorf("CI probe: %s (%s) conflicts in %s with %s merged before it onto %s (%s); nothing was pushed or published. Rebase or fix %s and run the probe again",
 			b.task.ID, b.br.Name, strings.Join(conflict.Files, ", "), strings.Join(branchIDs(ready[:conflict.Index]), ", "),
-			upstream, claimwork.Short(base), b.task.ID)
+			upstream, strx.Short(base), b.task.ID)
 	}
 	sha, err := gitx.RevParse(ctx, wt.Dir(), "HEAD")
 	if err != nil {

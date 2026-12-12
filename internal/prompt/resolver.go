@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -125,7 +126,7 @@ func writeCommits(b *strings.Builder, heading string, commits []BaseCommit) {
 	}
 	b.WriteString(heading)
 	for _, c := range commits {
-		fmt.Fprintf(b, "- %s %s\n", short(c.SHA), strings.TrimSpace(c.Subject))
+		fmt.Fprintf(b, "- %s %s\n", strx.ShortN(c.SHA, 12), strings.TrimSpace(c.Subject))
 		if tr := strings.TrimSpace(c.Trailers); tr != "" {
 			fmt.Fprintf(b, "%s\n", indentLines(tr, "    "))
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -174,7 +175,7 @@ func TestFlakyGateReasonNamesUnnamedCommandsSeveralTestsAndSeveralGoals(t *testi
 	e := setup(t, unnamed, flakyBlockScript(1), nil)
 	e.task(t, "one")
 	out := e.run(t, "one")
-	flakyBlockWant(t, e, "one", out, "flaky `"+oneLine(unnamed)+"`: its fix is proposed as "+flakyBlockGoals(t, e)[0].ID+"; merge it, then retry this task")
+	flakyBlockWant(t, e, "one", out, "flaky `"+strx.OneLineMax(unnamed, 160)+"`: its fix is proposed as "+flakyBlockGoals(t, e)[0].ID+"; merge it, then retry this task")
 
 	cmd, _ := flakyBlockCmd(t, "TestX", "TestY", "TestZ")
 	e = setup(t, cmd, flakyBlockScript(1), nil)

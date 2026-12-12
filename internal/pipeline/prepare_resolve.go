@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // stoppedError is returned by prepare when an agent run during preparation had to stop
@@ -71,9 +72,9 @@ func (p *Pipeline) mergeDependency(ctx context.Context, t store.Task, wt, name s
 			return errors.Join(fmt.Errorf("%s: %w", conflict, err), p.abortCreated(ctx, wt, name))
 		}
 		if len(marked) > 0 {
-			failed = fmt.Sprintf("conflict markers remain in %s (the resolver said: %s)", strings.Join(marked, ", "), oneLine(out.Output.Summary))
+			failed = fmt.Sprintf("conflict markers remain in %s (the resolver said: %s)", strings.Join(marked, ", "), strx.OneLineMax(out.Output.Summary, 160))
 		} else if _, err := gitx.MergeContinue(ctx, wt, files, m.message); err != nil {
-			failed = fmt.Sprintf("committing the merge failed: %v (the resolver said: %s)", err, oneLine(out.Output.Summary))
+			failed = fmt.Sprintf("committing the merge failed: %v (the resolver said: %s)", err, strx.OneLineMax(out.Output.Summary, 160))
 		}
 	}
 	if failed != "" {

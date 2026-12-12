@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Snapshot is everything a pass decides on, read once at its start.
@@ -160,7 +161,7 @@ func Decide(s Snapshot) []Action {
 			d.landing[id] = true
 			d.kinds[id] = Land
 			lands = append(lands, Action{TaskID: id, Kind: Land, Expect: d.expect(t),
-				Reason: fmt.Sprintf("merged into %s in %s (%s)", s.Base, short(t.Merge.Commit), t.Merge.Method)})
+				Reason: fmt.Sprintf("merged into %s in %s (%s)", s.Base, strx.ShortN(t.Merge.Commit, 7), t.Merge.Method)})
 		}
 	}
 	for _, id := range order {
@@ -410,7 +411,7 @@ func (d *decider) republish(t Task, p string) (Action, bool) {
 			return d.action(t, Skip, fmt.Sprintf("not re-published: whether %s, the review branch of its parent %s, is still open on %s cannot be told", pt.Branch.PublishedRef, p, d.s.Remote)), true
 		}
 	}
-	a := d.action(t, Republish, fmt.Sprintf("its published commit %s is not its head %s on its parent %s", short(t.Branch.PublishedSHA), short(t.Branch.HeadSHA), p))
+	a := d.action(t, Republish, fmt.Sprintf("its published commit %s is not its head %s on its parent %s", strx.ShortN(t.Branch.PublishedSHA, 7), strx.ShortN(t.Branch.HeadSHA, 7), p))
 	a.Onto = onto
 	return a, true
 }
@@ -435,11 +436,4 @@ func (d *decider) running(t Task) (Action, bool) {
 func MergedIntoLandedParentReason(task, parentRef, base string) string {
 	return fmt.Sprintf("the review of %s was merged into %s, which had already landed, so its changes are not in %s; open a pull request from %s into %s, merge it, then run `mill sync`",
 		task, parentRef, base, parentRef, base)
-}
-
-func short(sha string) string {
-	if len(sha) > 7 {
-		return sha[:7]
-	}
-	return sha
 }

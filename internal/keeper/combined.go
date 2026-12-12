@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
@@ -22,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
 	"github.com/msidorkevich/mill/internal/sysload"
 )
@@ -262,7 +262,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		logDir: logDir,
 		env:    host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 	}
-	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, claimwork.Short(base))
+	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, strx.Short(base))
 	startedAt = combinedNow(o)
 	goals := []string{}
 	for _, r := range ready {
@@ -943,7 +943,7 @@ func (c *combined) recordPair(ctx context.Context, culprit, partner store.Task, 
 	}
 	for _, p := range [][2]string{{culprit.ID, partner.ID}, {partner.ID, culprit.ID}} {
 		reason := fmt.Sprintf(pairReasonPrefix+"%s onto %s (%s) the gate fails:\n%s",
-			p[1], c.Cfg.Remote+"/"+c.Cfg.BaseBranch, claimwork.Short(c.base), failed)
+			p[1], c.Cfg.Remote+"/"+c.Cfg.BaseBranch, strx.Short(c.base), failed)
 		if err := c.Store.SetTaskReason(ctx, p[0], reason); err != nil {
 			return fmt.Errorf("record the combined conflict in the reason of %s: %w", p[0], err)
 		}

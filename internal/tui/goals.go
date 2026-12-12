@@ -10,6 +10,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // goalsView is the Goals pane: every goal, newest first, with its progress, spend and a
@@ -231,7 +232,7 @@ func (v *goalsView) rows(c goalColumns, titleMax int) []string {
 			graph.PaintStatus(cell, goalTaskStatus(g.Status), v.color), pad,
 			progressBar(done, total), c.count, fmt.Sprintf("%d/%d", done, total),
 			c.cost, fmt.Sprintf("$%.2f", v.snap.Spend[g.ID]), need,
-			frameFitTitle(oneLine(g.Title), titleMax)))
+			frameFitTitle(strx.OneLine(g.Title), titleMax)))
 	}
 	return rows
 }

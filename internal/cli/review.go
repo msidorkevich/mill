@@ -20,6 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/sendback"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path> | --comments <id,id> [-m <text> | --file <path>]) | comments <id> [--json] [--ignore <id,id>] | reject <id> -m <reason> | reopen <id> | approve (<id>... | --goal <g> [--no-combined] [--ci-probe]) | waves [--goal <g>] [--json]"
@@ -320,7 +321,7 @@ func printReview(env Env, v reviewView) {
 	fmt.Fprintf(w, "  status    %s\n", t.Status)
 	fmt.Fprintf(w, "  attempts  %d\n", v.Attempts)
 	fmt.Fprintf(w, "  cost      $%.2f\n", v.Usage.CostUSD)
-	fmt.Fprintf(w, "  branch    %s (start %s, head %s)\n", v.Branch.Name, short(v.From), short(v.Branch.HeadSHA))
+	fmt.Fprintf(w, "  branch    %s (start %s, head %s)\n", v.Branch.Name, strx.ShortN(v.From, 10), strx.ShortN(v.Branch.HeadSHA, 10))
 	if v.Branch.PublishedRef != "" {
 		fmt.Fprintf(w, "  published %s\n", v.Branch.PublishedRef)
 	}
@@ -386,13 +387,13 @@ func printReview(env Env, v reviewView) {
 		}
 	}
 	if v.Diff != "" {
-		fmt.Fprintf(w, "\nDiff %s..%s:\n%s", short(v.From), short(v.Branch.HeadSHA), v.Diff)
+		fmt.Fprintf(w, "\nDiff %s..%s:\n%s", strx.ShortN(v.From, 10), strx.ShortN(v.Branch.HeadSHA, 10), v.Diff)
 		if !strings.HasSuffix(v.Diff, "\n") {
 			fmt.Fprintln(w)
 		}
 		return
 	}
-	fmt.Fprintf(w, "\nDiff stat %s..%s:\n%s\n", short(v.From), short(v.Branch.HeadSHA), v.DiffStat)
+	fmt.Fprintf(w, "\nDiff stat %s..%s:\n%s\n", strx.ShortN(v.From, 10), strx.ShortN(v.Branch.HeadSHA, 10), v.DiffStat)
 }
 
 var blankLines = regexp.MustCompile(`\n[ \t]*\n`)
@@ -706,7 +707,7 @@ func runReviewApprove(ctx context.Context, env Env, args []string) int {
 		if err != nil {
 			// Approving a whole goal has nothing to do for such a task; naming it is refused.
 			if sha, ok := publish.AlreadyPublished(err); ok && *goalID != "" {
-				fmt.Fprintf(env.Stdout, "%s: already published at %s; skipped\n", id, short(sha))
+				fmt.Fprintf(env.Stdout, "%s: already published at %s; skipped\n", id, strx.ShortN(sha, 10))
 				continue
 			}
 			fmt.Fprintf(env.Stderr, "mill review approve: %v\n", err)
@@ -824,7 +825,7 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 	if res.Republish {
 		verb = "Republished"
 	}
-	fmt.Fprintf(env.Stdout, "%s %s as %s on %s at %s (parent %s).\n", verb, id, res.Ref, res.Remote, short(res.SHA), short(res.Parent))
+	fmt.Fprintf(env.Stdout, "%s %s as %s on %s at %s (parent %s).\n", verb, id, res.Ref, res.Remote, strx.ShortN(res.SHA, 10), strx.ShortN(res.Parent, 10))
 	publish.PrintHookReport(env.Stdout, env.Stderr, res)
 	if res.PRURL == "" {
 		fmt.Fprintf(env.Stdout, "\nNext: open a pull request from %s into %s.\n", res.Ref, res.Onto)

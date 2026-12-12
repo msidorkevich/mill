@@ -14,6 +14,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Options configure the cleanup of one task.
@@ -230,7 +231,7 @@ func remote(ctx context.Context, o Options, b store.Branch, r *Result, say func(
 			return
 		}
 		if why != "" {
-			r.Skipped = append(r.Skipped, Skip{Why: ref + " moved on " + o.Remote + " (now " + short(sha) + ", published " + short(b.PublishedSHA) + "); left alone: " + why})
+			r.Skipped = append(r.Skipped, Skip{Why: ref + " moved on " + o.Remote + " (now " + strx.Short(sha) + ", published " + strx.Short(b.PublishedSHA) + "); left alone: " + why})
 			return
 		}
 		deleteRemote(ctx, o, ref, sha, r, say, step)
@@ -274,14 +275,14 @@ func mergedChildrenOnly(ctx context.Context, o Options, b store.Branch, sha stri
 		return "", err
 	}
 	if !anc {
-		return "the published commit " + short(b.PublishedSHA) + " is not an ancestor of " + short(sha) + " (the branch was rewritten)", nil
+		return "the published commit " + strx.Short(b.PublishedSHA) + " is not an ancestor of " + strx.Short(sha) + " (the branch was rewritten)", nil
 	}
 	commits, err := gitx.FirstParentCommits(ctx, o.Root, b.PublishedSHA, sha)
 	if err != nil {
 		return "", err
 	}
 	if len(commits) == 0 {
-		return "", fmt.Errorf("found no commits between %s and %s", short(b.PublishedSHA), short(sha))
+		return "", fmt.Errorf("found no commits between %s and %s", strx.Short(b.PublishedSHA), strx.Short(sha))
 	}
 	// heads maps a recorded review head of a landed or republished task of the goal to the task.
 	heads := map[string]string{}
@@ -309,13 +310,13 @@ func mergedChildrenOnly(ctx context.Context, o Options, b store.Branch, sha stri
 	for _, c := range commits {
 		switch {
 		case len(c.Parents) < 2:
-			return "commit " + short(c.SHA) + " is not a merge of a landed or republished review branch of " + of, nil
+			return "commit " + strx.Short(c.SHA) + " is not a merge of a landed or republished review branch of " + of, nil
 		case c.Parents[0] != prev:
-			return "commit " + short(c.SHA) + " does not have " + short(prev) + " as its first parent", nil
+			return "commit " + strx.Short(c.SHA) + " does not have " + strx.Short(prev) + " as its first parent", nil
 		}
 		for _, p := range c.Parents[1:] {
 			if _, ok := heads[p]; !ok {
-				return "commit " + short(c.SHA) + " is not a merge of a landed or republished review branch of " + of + " (" + short(p) + " is not one)", nil
+				return "commit " + strx.Short(c.SHA) + " is not a merge of a landed or republished review branch of " + of + " (" + strx.Short(p) + " is not one)", nil
 			}
 		}
 		prev = c.SHA
@@ -383,11 +384,4 @@ func pruneEmptyDirs(out io.Writer, top, dir string, dry bool, n *int) (bool, err
 		*n++
 	}
 	return empty, nil
-}
-
-func short(sha string) string {
-	if len(sha) > 8 {
-		return sha[:8]
-	}
-	return sha
 }

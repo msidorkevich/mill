@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/fanin"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // restackFanIn keeps a task with several dependencies on top of them. When a parent moved or
@@ -53,7 +54,7 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		landed = landed || p.Landed
 	}
 	if landed {
-		k.claims().Logf("%s: a dependency landed; restacking onto %s (%s)", t.ID, tg.Onto, claimwork.Short(tg.BaseSHA))
+		k.claims().Logf("%s: a dependency landed; restacking onto %s (%s)", t.ID, tg.Onto, strx.Short(tg.BaseSHA))
 	} else {
 		// KP4/KP5: a fan-in that still merges cleanly with every parent is left alone.
 		var conflicts []string
@@ -68,9 +69,9 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		}
 		switch {
 		case len(conflicts) > 0:
-			k.claims().Logf("%s: conflicts with %s; restacking onto %s (%s)", t.ID, strings.Join(conflicts, "; "), tg.Onto, claimwork.Short(tg.BaseSHA))
+			k.claims().Logf("%s: conflicts with %s; restacking onto %s (%s)", t.ID, strings.Join(conflicts, "; "), tg.Onto, strx.Short(tg.BaseSHA))
 		case blocked:
-			k.claims().Logf("%s: blocked by a restack; restacking onto %s (%s) again", t.ID, tg.Onto, claimwork.Short(tg.BaseSHA))
+			k.claims().Logf("%s: blocked by a restack; restacking onto %s (%s) again", t.ID, tg.Onto, strx.Short(tg.BaseSHA))
 		default:
 			return nil
 		}

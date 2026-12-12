@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
@@ -66,7 +67,7 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 	}
 	var ce *moveConflictError
 	if errors.As(err, &ce) {
-		fmt.Fprintf(env.Stderr, "mill task rebase: rebasing %s onto %s (%s) conflicts; the rebase was aborted and the branch is unchanged.\nConflicting files:\n", id, mr.Onto, short(mr.OntoSHA))
+		fmt.Fprintf(env.Stderr, "mill task rebase: rebasing %s onto %s (%s) conflicts; the rebase was aborted and the branch is unchanged.\nConflicting files:\n", id, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
 		for _, f := range ce.Files {
 			fmt.Fprintf(env.Stderr, "  %s\n", f)
 		}
@@ -85,14 +86,14 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 		if err := checkBaseNotMoved(ctx, s, cfg, paths, t, mr); err != nil {
 			return fail(err)
 		}
-		fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains %s (%s). Nothing changed.\n", id, mr.Branch, mr.Onto, short(mr.OntoSHA))
+		fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains %s (%s). Nothing changed.\n", id, mr.Branch, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
 		if t.RestackBlockedFrom != "" {
 			return restoreAfterRebase(ctx, env, s, cfg, paths, t, mr.Onto)
 		}
 		return ExitOK
 	}
 
-	fmt.Fprintf(env.Stdout, "Rebased %s onto %s.\n  starting point  %s -> %s\n  head            %s -> %s\n", id, mr.Onto, short(mr.OldStart), short(mr.NewStart), short(mr.OldHead), short(mr.NewHead))
+	fmt.Fprintf(env.Stdout, "Rebased %s onto %s.\n  starting point  %s -> %s\n  head            %s -> %s\n", id, mr.Onto, strx.ShortN(mr.OldStart, 10), strx.ShortN(mr.NewStart, 10), strx.ShortN(mr.OldHead, 10), strx.ShortN(mr.NewHead, 10))
 	if mr.Resolved {
 		fmt.Fprintln(env.Stdout, "The resolver resolved the conflicts; the gate and the verifier passed.")
 	}
@@ -114,7 +115,7 @@ func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config
 	id := t.ID
 	var ce *moveConflictError
 	if errors.As(err, &ce) {
-		fmt.Fprintf(env.Stderr, "mill task rebase: restacking %s onto %s (%s) conflicts at %s; the restack was aborted and the branch is unchanged.\nConflicting files:\n", id, mr.Onto, short(mr.OntoSHA), ce.Step)
+		fmt.Fprintf(env.Stderr, "mill task rebase: restacking %s onto %s (%s) conflicts at %s; the restack was aborted and the branch is unchanged.\nConflicting files:\n", id, mr.Onto, strx.ShortN(mr.OntoSHA, 10), ce.Step)
 		for _, f := range ce.Files {
 			fmt.Fprintf(env.Stderr, "  %s\n", f)
 		}
@@ -142,7 +143,7 @@ func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config
 		merged = strings.Join(mr.Merged, ", ")
 	}
 	fmt.Fprintf(env.Stdout, "Restacked %s onto %s and merged %s.\n  starting point  %s -> %s\n  head            %s -> %s\n",
-		id, mr.Onto, merged, short(mr.OldStart), short(mr.NewStart), short(mr.OldHead), short(mr.NewHead))
+		id, mr.Onto, merged, strx.ShortN(mr.OldStart, 10), strx.ShortN(mr.NewStart, 10), strx.ShortN(mr.OldHead, 10), strx.ShortN(mr.NewHead, 10))
 	if t.RestackBlockedFrom != "" {
 		return restoreAfterRebase(ctx, env, s, cfg, paths, t, mr.Onto)
 	}
@@ -187,7 +188,7 @@ func checkBaseNotMoved(ctx context.Context, s *store.Store, cfg config.Config, p
 	}
 	goalID, _ := store.SplitTaskID(t.ID)
 	return fmt.Errorf("%s contains its dependencies, but %s moved to %s and its unlanded dependencies %s are not on it yet; run `mill run %s --retry-blocked` to restack them onto %s and retry",
-		t.ID, cfg.BaseBranch, short(tip), strings.Join(unlanded, ", "), goalID, cfg.BaseBranch)
+		t.ID, cfg.BaseBranch, strx.ShortN(tip, 10), strings.Join(unlanded, ", "), goalID, cfg.BaseBranch)
 }
 
 // moveResult describes what moveTaskOntoBase did to a task's branch.
@@ -390,7 +391,7 @@ func moveTaskOntoBase(ctx context.Context, s *store.Store, cfg config.Config, pa
 
 	br.BaseSHA, br.StartSHA, br.HeadSHA = mr.OntoSHA, mr.OntoSHA, newHead
 	if err := s.SaveBranch(ctx, br); err != nil {
-		return mr, fmt.Errorf("the branch was rebased to %s but recording it failed: %w; fix the problem and run `mill task rebase %s` again", short(newHead), err, id)
+		return mr, fmt.Errorf("the branch was rebased to %s but recording it failed: %w; fix the problem and run `mill task rebase %s` again", strx.ShortN(newHead, 10), err, id)
 	}
 	mr.NewStart, mr.NewHead = mr.OntoSHA, newHead
 	goalID, _ := store.SplitTaskID(id)
@@ -521,7 +522,7 @@ func restackTask(ctx context.Context, s *store.Store, cfg config.Config, paths p
 		return mr, err
 	}
 	if head != br.HeadSHA {
-		return mr, fmt.Errorf("branch %s is at %s but mill recorded head %s; reset it to the recorded head before rebasing", br.Name, short(head), short(br.HeadSHA))
+		return mr, fmt.Errorf("branch %s is at %s but mill recorded head %s; reset it to the recorded head before rebasing", br.Name, strx.ShortN(head, 10), strx.ShortN(br.HeadSHA, 10))
 	}
 	mr.OldHead = head
 	moved, err := tg.Moved(ctx, root, br)
@@ -545,7 +546,7 @@ func restackTask(ctx context.Context, s *store.Store, cfg config.Config, paths p
 
 	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, fr.StartSHA, fr.Head
 	if err := s.SaveBranch(ctx, br); err != nil {
-		return mr, fmt.Errorf("the branch was restacked to %s but recording it failed: %w; run `git reset --hard %s` in %s, or record the new head", short(fr.Head), err, head, br.Worktree)
+		return mr, fmt.Errorf("the branch was restacked to %s but recording it failed: %w; run `git reset --hard %s` in %s, or record the new head", strx.ShortN(fr.Head, 10), err, head, br.Worktree)
 	}
 	mr.NewStart, mr.NewHead, mr.Merged = fr.StartSHA, fr.Head, fr.Merged
 	goalID, _ := store.SplitTaskID(id)

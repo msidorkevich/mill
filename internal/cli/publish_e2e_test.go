@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // e2ePlan has a, b (depends on a), c and d; c and d are independent of everything.
@@ -220,7 +221,7 @@ func TestE2EPublishReviewAndMergeDetectionAgainstBareRemote(t *testing.T) {
 		gitC(t, f, "commit", "-q", "-F", msg)
 	})
 	note := "landed by trailer only; branches kept, remove them with `mill clean g1/d` after checking"
-	if out := syncOK(); !strings.Contains(out, "Goals landed: g1") || !strings.Contains(out, "g1/d  trailer in "+short(mainTip)+": "+note) {
+	if out := syncOK(); !strings.Contains(out, "Goals landed: g1") || !strings.Contains(out, "g1/d  trailer in "+strx.ShortN(mainTip, 10)+": "+note) {
 		t.Errorf("last sync output:\n%s", out)
 	}
 	wantLanded("g1/d", "trailer", mainTip)

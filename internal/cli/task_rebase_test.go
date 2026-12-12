@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 const chainPlan = `{
@@ -76,7 +77,7 @@ func TestTaskRebaseMovesOwnCommitsOntoMovedBase(t *testing.T) {
 	tip := commitOnMain(t, root, "m.txt", "m\n")
 
 	r := run(t, root, nil, "task", "rebase", "solo")
-	if r.code != ExitOK || !strings.Contains(r.stdout, short(before.StartSHA)) || !strings.Contains(r.stdout, short(tip)) ||
+	if r.code != ExitOK || !strings.Contains(r.stdout, strx.ShortN(before.StartSHA, 10)) || !strings.Contains(r.stdout, strx.ShortN(tip, 10)) ||
 		!strings.Contains(r.stdout, "mill task run --file <file> --retry") {
 		t.Fatalf("rebase: %+v", r)
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // BaseChanges are the changes made on a task's base since the task started that concern the
@@ -37,7 +38,7 @@ func FindBaseChanges(ctx context.Context, root string, cfg config.Config, t stor
 	}
 	to, err := currentBaseTip(ctx, root, cfg, br.Base)
 	if err != nil {
-		return BaseChanges{}, fmt.Errorf("find the base changes of task %s since %s: resolve the tip of %s; restore or fetch that branch and retry: %w", t.ID, short(from), br.Base, err)
+		return BaseChanges{}, fmt.Errorf("find the base changes of task %s since %s: resolve the tip of %s; restore or fetch that branch and retry: %w", t.ID, strx.ShortN(from, 10), br.Base, err)
 	}
 	res.To = to
 	if from == to {

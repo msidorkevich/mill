@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -154,7 +155,7 @@ func (e *ksmEnv) ksmAssertUntouched(t *testing.T, before store.Branch, wtHead, p
 	if got := git(t, before.Worktree, "rev-parse", "HEAD"); got != wtHead {
 		t.Errorf("child worktree head = %s, want %s", got, wtHead)
 	}
-	if in, err := rebaseInProgress(ctx, before.Worktree); err != nil || in {
+	if in, err := gitx.RebaseInProgress(ctx, before.Worktree); err != nil || in {
 		t.Errorf("rebase in progress = %v, %v", in, err)
 	}
 	if n := e.ksmRebased(t); n != 0 {
