@@ -2297,7 +2297,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
 | `x` | reject the task, with a reason (`mill review reject`) |
-| `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`); a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
+| `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`), then it starts `mill run <goal>` in the background with its log in `.mill/runs/<goal>-run.log`, the way `R` does. It starts nothing when a scheduler already runs (the status line says that scheduler picks the task up), when the retry fails, or when `mill task retry` handled a flaky-held task whose gate passed. A task without a goal works as before; a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |

@@ -1093,6 +1093,11 @@ regenerated only for an intentional change.
 A `task-status` event that `mill review changes` writes when it sends a task back carries
 `data.sent_back: true`; other status changes omit the field.
 
+**`mill task retry` and the goal status.** Retrying a task of a `blocked` goal puts the goal back to
+`approved` with an empty reason and writes a `goal-status` event with `data.status` `approved`.
+Goals in other statuses are unchanged. The scheduler sets `running` or `blocked` again when it
+runs.
+
 Two kinds record a flaky gate (a command that failed and then passed). Both have the scope `task`:
 
 - `gate-flaky` says a command was flaky. Its data: `attempt` (the task gate's attempt, omitted
