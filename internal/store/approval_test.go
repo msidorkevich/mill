@@ -240,11 +240,6 @@ func TestNewCodeOrPendingClearsApproval(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"StartAttempt fixer": func(t *testing.T, s *Store, id string) {
-			if _, err := s.StartAttempt(ctx, id, 2, "fixer"); err != nil {
-				t.Fatal(err)
-			}
-		},
 		"RecoverInterrupted": func(t *testing.T, s *Store, id string) {
 			if err := s.SetTaskStatus(ctx, id, TaskRunning, PhaseImplement, ""); err != nil {
 				t.Fatal(err)

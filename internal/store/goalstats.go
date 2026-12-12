@@ -53,7 +53,7 @@ func (g *GoalStat) finish() {
 
 // GoalStats returns one row per goal that has attempts, ordered by goal id (g2 before g10),
 // and a totals row (goal "total") summing them. Attempts started by the pipeline (origin
-// run) count as implementer (roles implementer and fixer) or verifier (role verifier); every
+// run) count as implementer (role implementer) or verifier (role verifier); every
 // attempt with another origin counts as keeper. The usage columns already include the usage
 // of earlier runs of a reused row (the prior_ columns), so they are summed as they are.
 // restacks counts task-restacked events, ci_fixes ci-fix-started events and combined_checks
@@ -62,12 +62,12 @@ func (s *Store) GoalStats(ctx context.Context) (rows []GoalStat, total GoalStat,
 	byGoal := map[string]*GoalStat{}
 	r, err := s.db.QueryContext(ctx, `SELECT t.goal_id,
 		CASE WHEN a.origin <> ? THEN 'keeper' WHEN a.role = 'verifier' THEN 'verifier'
-			WHEN a.role IN (?, ?) THEN 'implementer' ELSE '' END,
+			WHEN a.role = ? THEN 'implementer' ELSE '' END,
 		COALESCE(SUM(a.input_tokens + a.output_tokens + a.cache_write_tokens + a.cache_read_tokens), 0),
 		COALESCE(SUM(a.cost_usd), 0)
 		FROM attempts a JOIN tasks t ON t.id = a.task_id
 		WHERE t.goal_id IS NOT NULL AND t.goal_id <> '' AND `+s.repoCond("t.repo_root")+`
-		GROUP BY 1, 2`, s.withRepo(OriginRun, RoleImplementer, RoleFixer)...)
+		GROUP BY 1, 2`, s.withRepo(OriginRun, RoleImplementer)...)
 	if err != nil {
 		return nil, GoalStat{}, fmt.Errorf("read goal stats: %w", err)
 	}

@@ -243,7 +243,7 @@ func (p *Pipeline) previousNotes(ctx context.Context, taskID string) (string, er
 	return "", nil
 }
 
-// attemptImplementerModel is the model recorded for the latest implementer (or fixer) up to
+// attemptImplementerModel is the model recorded for the latest implementer up to
 // attempt n (verifier re-runs take attempt numbers without one), or, when none was recorded,
 // the model the implementer of attempt n would run on.
 func (p *Pipeline) attemptImplementerModel(ctx context.Context, t store.Task, n int) (model, why string, err error) {
@@ -252,7 +252,7 @@ func (p *Pipeline) attemptImplementerModel(ctx context.Context, t store.Task, n 
 		return "", "", fmt.Errorf("read the attempts of %s: %w", t.ID, err)
 	}
 	for _, a := range attempts {
-		if a.N <= n && (a.Role == store.RoleImplementer || a.Role == store.RoleFixer) && a.Model != "" {
+		if a.N <= n && a.Role == store.RoleImplementer && a.Model != "" {
 			model = a.Model
 		}
 	}

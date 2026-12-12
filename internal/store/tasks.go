@@ -1,6 +1,7 @@
 package store
 
 import (
+	"container/heap"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -104,13 +105,22 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 		cols += `, repo_root, repo_remote`
 		args = append(args, s.repo.Root, s.repo.Remote)
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO tasks (`+cols+`)
-		VALUES (?`+strings.Repeat(", ?", len(args)-1)+`)`, args...)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("create task %s: %w", spec.ID, err)
 	}
-	_, err = s.AppendEvent(ctx, "task-created", "", spec.ID, map[string]string{"title": spec.Title, "status": TaskPending})
-	return err
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tasks (`+cols+`)
+		VALUES (?`+strings.Repeat(", ?", len(args)-1)+`)`, args...); err != nil {
+		return fmt.Errorf("create task %s: %w", spec.ID, err)
+	}
+	if err := s.appendEventTx(ctx, tx, "task-created", "", spec.ID, map[string]string{"title": spec.Title, "status": TaskPending}); err != nil {
+		return fmt.Errorf("create task %s: %w", spec.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("create task %s: %w", spec.ID, err)
+	}
+	return nil
 }
 
 // taskCols are the columns scanTask reads, in its order.
@@ -383,49 +393,84 @@ func (s *Store) ApprovedTasks(ctx context.Context) ([]Task, error) {
 	}
 	drows.Close()
 
-	// ancestors[id] is every task id depends on, directly or transitively.
-	ancestors := map[string]map[string]bool{}
-	for _, id := range ids {
+	// Kahn's algorithm over the approved tasks. rank is a task's place in created_at, id
+	// order, the tie-break: of the tasks whose approved ancestors are all listed, the one
+	// with the lowest rank comes next. An approved task waits for the nearest approved tasks
+	// above it on every path through deps; paths through unapproved tasks count as well.
+	rank := make(map[string]int, len(ids))
+	for i, id := range ids {
+		rank[id] = i
+	}
+	children := make([][]int, len(ids))
+	indegree := make([]int, len(ids))
+	for i, id := range ids {
 		seen := map[string]bool{}
-		queue := append([]string{}, parents[id]...)
-		for len(queue) > 0 {
-			p := queue[0]
-			queue = queue[1:]
-			if seen[p] {
+		stack := append([]string{}, parents[id]...)
+		for len(stack) > 0 {
+			p := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen[p] || p == id {
 				continue
 			}
 			seen[p] = true
-			queue = append(queue, parents[p]...)
+			if r, ok := rank[p]; ok {
+				children[r] = append(children[r], i)
+				indegree[i]++
+				continue
+			}
+			stack = append(stack, parents[p]...)
 		}
-		ancestors[id] = seen
 	}
-	// Repeatedly take the first task (in created_at, id order) that depends on none of the
-	// remaining tasks. A dependency cycle cannot block the loop: it falls back to the first.
-	var out []Task
-	remaining := ids
-	for len(remaining) > 0 {
-		pick := 0
-		for i, c := range remaining {
-			ready := true
-			for j, o := range remaining {
-				if i != j && ancestors[c][o] {
-					ready = false
-					break
-				}
-			}
-			if ready {
-				pick = i
-				break
-			}
+	ready := &rankHeap{}
+	for i := range ids {
+		if indegree[i] == 0 {
+			heap.Push(ready, i)
 		}
-		t, err := s.GetTask(ctx, remaining[pick])
+	}
+	listed := make([]bool, len(ids))
+	var out []Task
+	for next := 0; len(out) < len(ids); {
+		var pick int
+		if ready.Len() > 0 {
+			pick = heap.Pop(ready).(int)
+		} else {
+			// Only a dependency cycle (AddDeps refuses them) leaves no task ready: take the
+			// first task not yet listed, so the cycle cannot block the list.
+			for listed[next] {
+				next++
+			}
+			pick = next
+		}
+		if listed[pick] {
+			continue
+		}
+		listed[pick] = true
+		t, err := s.GetTask(ctx, ids[pick])
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, t)
-		remaining = append(append([]string{}, remaining[:pick]...), remaining[pick+1:]...)
+		for _, c := range children[pick] {
+			if indegree[c]--; indegree[c] == 0 && !listed[c] {
+				heap.Push(ready, c)
+			}
+		}
 	}
 	return out, nil
+}
+
+// rankHeap is a min-heap of task ranks, the ready set of ApprovedTasks.
+type rankHeap []int
+
+func (h rankHeap) Len() int           { return len(h) }
+func (h rankHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h rankHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *rankHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *rankHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
 }
 
 // SetTaskReason changes a task's reason only; its status and phase are left as they are.
@@ -608,7 +653,7 @@ func (s *Store) startAttemptTx(ctx context.Context, tx *sql.Tx, taskID string, n
 			return 0, fmt.Errorf("start attempt %s #%d %s: clear process groups of row %d: %w", taskID, n, role, id, err)
 		}
 	}
-	if role == RoleImplementer || role == RoleFixer {
+	if role == RoleImplementer {
 		var g string
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(goal_id, '') FROM tasks WHERE id = ?`, taskID).Scan(&g); err != nil {
 			return 0, fmt.Errorf("start attempt %s #%d %s: %w", taskID, n, role, err)
@@ -636,12 +681,10 @@ func unfinishedAttemptStatus(status string) bool {
 	return false
 }
 
-// Attempt roles that give a task new code; they match runner.RoleImplementer and
-// runner.RoleFixer, which the pipeline passes to StartAttempt.
-const (
-	RoleImplementer = "implementer"
-	RoleFixer       = "fixer"
-)
+// RoleImplementer is the attempt role that gives a task new code; it matches
+// runner.RoleImplementer, which the pipeline passes to StartAttempt. Keeper fixes run as
+// implementer attempts too, told apart by their origin.
+const RoleImplementer = "implementer"
 
 // usageFromPrior sets an attempt's usage columns to the usage of its earlier runs (the
 // prior_ columns, zero unless StartAttempt reused the row) plus the five bound values: input,
@@ -995,15 +1038,29 @@ func (s *Store) GetBranch(ctx context.Context, taskID string) (Branch, error) {
 // MarkTaskCleaned clears a task's worktree path (the branch row and its history stay) and
 // records a task-cleaned event.
 func (s *Store) MarkTaskCleaned(ctx context.Context, taskID string, data map[string]string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE branches SET worktree = '', updated_at = ? WHERE task_id = ?`, s.ts(), taskID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("clear worktree of %s: %w", taskID, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE branches SET worktree = '', updated_at = ? WHERE task_id = ?`, s.ts(), taskID)
+	if err != nil {
+		return fmt.Errorf("clear worktree of %s: %w", taskID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("clear worktree of %s: %w", taskID, err)
+	}
+	if n == 0 {
 		return fmt.Errorf("branch for %s: %w", taskID, ErrNotFound)
 	}
-	_, err = s.AppendEvent(ctx, "task-cleaned", "", taskID, data)
-	return err
+	if err := s.appendEventTx(ctx, tx, "task-cleaned", "", taskID, data); err != nil {
+		return fmt.Errorf("clear worktree of %s: %w", taskID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("clear worktree of %s: %w", taskID, err)
+	}
+	return nil
 }
 
 // TaskEvents returns a task's events in seq order.
@@ -1018,18 +1075,32 @@ func (s *Store) UpdateTaskSpec(ctx context.Context, spec taskspec.Spec) error {
 	acc, _ := json.Marshal(spec.Acceptance)
 	chk, _ := json.Marshal(spec.Checks)
 	own, _ := json.Marshal(spec.Owns)
-	res, err := s.db.ExecContext(ctx, `UPDATE tasks SET title = ?, kind = ?, spec = ?, acceptance = ?,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE tasks SET title = ?, kind = ?, spec = ?, acceptance = ?,
 		checks = ?, owns = ?, size = ?, complexity = ?, complexity_reason = ?, model = ?, updated_at = ? WHERE id = ?`,
 		spec.Title, spec.Kind, spec.Spec, string(acc), string(chk), string(own), spec.Size,
 		spec.Complexity, spec.ComplexityReason, spec.Model, s.ts(), spec.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
+	}
+	if n == 0 {
 		return fmt.Errorf("task %s: %w", spec.ID, ErrNotFound)
 	}
-	_, err = s.AppendEvent(ctx, "task-spec-updated", "", spec.ID, nil)
-	return err
+	if err := s.appendEventTx(ctx, tx, "task-spec-updated", "", spec.ID, nil); err != nil {
+		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
+	}
+	return nil
 }
 
 // AbandonedUsage is the usage recovered for an attempt abandoned by RecoverInterrupted.
@@ -1043,7 +1114,8 @@ type AbandonedUsage struct {
 // status (verified or published) with their approval kept, and running attempts become abandoned, in one transaction, recording the usage
 // given per attempt id (attempts not in usage keep the usage recorded while they ran), and task claims of dead
 // processes are deleted. It records a task-recovered event
-// per task. A task whose claim is held by a live process (say `mill keep` fixing it) is
+// per task. A running goal none of whose tasks is still running or held by a live claim goes
+// back to approved, with a goal-status event. A task whose claim is held by a live process (say `mill keep` fixing it) is
 // not interrupted: it and its running attempts are left alone, as RecoverableAttempts
 // leaves them out. A store scoped to a repository recovers only its own tasks, attempts and
 // claims; another repository's are left alone even when their holder is dead. Only call it
@@ -1172,6 +1244,9 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		}
 	}
 	n := len(aids)
+	if err := s.recoverRunningGoalsTx(ctx, tx, held, reason); err != nil {
+		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
+	}
 	if err := s.deleteDeadClaimsTx(ctx, tx, dead); err != nil {
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
@@ -1179,6 +1254,72 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		return 0, 0, fmt.Errorf("recover interrupted run: %w", err)
 	}
 	return len(ids), n, nil
+}
+
+// recoverRunningGoalsTx sets every running goal back to approved, recording a goal-status
+// event with reason, when none of its tasks is still running and none is held by a live
+// claim (held, from liveClaimHeldTx): a killed run leaves its goals running. A store scoped
+// to a repository recovers only its own goals.
+func (s *Store) recoverRunningGoalsTx(ctx context.Context, tx *sql.Tx, held map[string]bool, reason string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM goals WHERE status = ? AND `+s.repoCond("repo_root")+` ORDER BY id`,
+		s.withRepo(GoalRunning)...)
+	if err != nil {
+		return fmt.Errorf("list running goals: %w", err)
+	}
+	var goals []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return fmt.Errorf("list running goals: %w", err)
+		}
+		goals = append(goals, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("list running goals: %w", err)
+	}
+	rows.Close()
+	for _, g := range goals {
+		busy, err := s.goalBusyTx(ctx, tx, g, held)
+		if err != nil {
+			return err
+		}
+		if busy {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, reason = ?, updated_at = ? WHERE id = ?`,
+			GoalApproved, reason, s.ts(), g); err != nil {
+			return fmt.Errorf("set goal %s approved: %w", g, err)
+		}
+		if err := s.appendEventTx(ctx, tx, "goal-status", g, "",
+			map[string]string{"status": GoalApproved, "reason": reason}); err != nil {
+			return fmt.Errorf("set goal %s approved: %w", g, err)
+		}
+	}
+	return nil
+}
+
+// goalBusyTx reports whether one of goal g's tasks is running or held by a live claim.
+func (s *Store) goalBusyTx(ctx context.Context, tx *sql.Tx, g string, held map[string]bool) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, status FROM tasks WHERE goal_id = ?`, g)
+	if err != nil {
+		return false, fmt.Errorf("list the tasks of goal %s: %w", g, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			return false, fmt.Errorf("list the tasks of goal %s: %w", g, err)
+		}
+		if status == TaskRunning || held[id] {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("list the tasks of goal %s: %w", g, err)
+	}
+	return false, nil
 }
 
 // HoldsClaim reports whether c holds the claim on task id.
