@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // Run executes git in dir and returns trimmed stdout. Errors include git's stderr.
@@ -40,20 +42,52 @@ func runEnv(ctx context.Context, dir, stdin string, env []string, args ...string
 // runRaw is runEnv with stdout returned as git wrote it, for output whose leading spaces
 // matter (such as status --porcelain -z).
 func runRaw(ctx context.Context, dir, stdin string, env []string, args ...string) (string, error) {
-	cmd := Command(ctx, args...)
-	cmd.Dir = dir
-	cmd.Env = append(cleanEnv(), env...)
-	if stdin != "" {
-		cmd.Stdin = strings.NewReader(stdin)
-	}
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	started(ctx)
-	if err := cmd.Run(); err != nil {
-		failed(ctx, dir)
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
+	var err error
+	for try := 0; ; try++ {
+		stdout.Reset()
+		stderr.Reset()
+		cmd := Command(ctx, args...)
+		cmd.Dir = dir
+		cmd.Env = append(cleanEnv(), env...)
+		if stdin != "" {
+			cmd.Stdin = strings.NewReader(stdin)
+		}
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		started(ctx)
+		if err = cmd.Run(); err == nil {
+			return stdout.String(), nil
+		}
+		if try >= spawnRetries || !spawnExhausted(err) || ctx.Err() != nil {
+			break
+		}
+		// git never started: the machine is out of processes or descriptors for a moment.
+		// Nothing ran, so starting it again is safe.
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(try+1) * spawnBackoff):
+		}
 	}
-	return stdout.String(), nil
+	failed(ctx, dir)
+	return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
+}
+
+// spawnRetries and spawnBackoff bound how often runRaw starts git again when the operating
+// system could not start it.
+const (
+	spawnRetries = 6
+	spawnBackoff = 100 * time.Millisecond
+)
+
+// spawnExhausted reports whether err says the operating system could not start the process
+// for lack of processes, memory or file descriptors, which passes by itself.
+func spawnExhausted(err error) bool {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return false
+	}
+	return errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ENOMEM) ||
+		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE)
 }
 
 // redirectVars are the variables cleanEnv drops: each changes which repository, worktree,
