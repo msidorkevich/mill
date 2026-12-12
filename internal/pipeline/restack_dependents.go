@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/fanin"
+	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/restack/restore"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -17,6 +19,23 @@ import (
 // RestackedDependentEvent is the kind of the event recording that a verified dependent was
 // restacked onto its parent's new head after the parent was verified again.
 const RestackedDependentEvent = "task-restacked"
+
+// RestackGatePhase is the gate phase of a dependent the resolver changed while it was
+// restacked: its log directory (runs/<id>/restack) and the mark on its task-gate event.
+const RestackGatePhase = "restack"
+
+// RestackGate runs the gate of dependent t at br's head in phase, for pipeline p. Package
+// publish sets it to publish.GateAtHead with options built from p (package pipeline cannot
+// import publish). A gate that passed only on a re-run returns an error with a Hold method
+// (publish.FlakyGateError). Left nil, a restack the resolver changed fails its check.
+var RestackGate func(ctx context.Context, p *Pipeline, t store.Task, br store.Branch, phase string) (gate.Result, error)
+
+// flakyHold is a gate that passed only on a re-run (publish.FlakyGateError): Hold holds the
+// task for it from status from.
+type flakyHold interface {
+	error
+	Hold(ctx context.Context, s *store.Store, from string) error
+}
 
 // restackDependents runs once task t is verified at br.HeadSHA for good; t is the task as it
 // was when the run started. When t had been sent back by `mill review changes` after an
@@ -241,9 +260,16 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 	if tg.Wait != "" {
 		return tg.Wait
 	}
-	lctx, unlock, err := gitx.LockWorktree(ctx, br.Worktree)
+	lctx, unlockWT, err := gitx.LockWorktree(ctx, br.Worktree)
 	if err != nil {
 		return fmt.Sprintf("its worktree %s could not be locked: %v", br.Worktree, err)
+	}
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			unlockWT()
+		}
 	}
 	defer unlock()
 	if reason, err := restackDepsPreflight(lctx, br); err != nil || reason != "" {
@@ -291,6 +317,16 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 	case fr.Rerere > 0:
 		by = "rerere"
 	}
+	var held flakyHold
+	if fr.Resolved {
+		// The agent changed code: the gate and the verifier check it, without the lock.
+		unlock()
+		f, flaky := p.restackDepsCheck(ctx, dt, br)
+		if f != nil {
+			return p.restackDepsUndo(ctx, parent, dt, old, tg, *f)
+		}
+		held = flaky
+	}
 	goalID, _ := store.SplitTaskID(id)
 	data := map[string]string{"onto": tg.Onto, "onto_sha": tg.BaseSHA, "old_start": old.StartSHA, "old_head": old.HeadSHA,
 		"new_start": fr.StartSHA, "new_head": fr.Head, "resolved_by": by, "after_verified": parent.ID}
@@ -298,7 +334,82 @@ func (p *Pipeline) restackDepsClaimed(ctx context.Context, parent store.Task, id
 		p.logf("%s: restacked to %s but recording the event failed: %v", id, strx.ShortN(fr.Head, 10), err)
 	}
 	p.logf("%s restacked onto %s (%s) after it was verified again", id, parent.ID, strx.ShortN(tg.BaseSHA, 10))
+	switch {
+	case held != nil:
+		// The restack stands; only its flaky gate holds the task.
+		if err := held.Hold(ctx, p.Store, dt.Status); err != nil {
+			p.logf("%s: holding it for its flaky gate failed: %v; run `mill keep` to check it again", id, err)
+		} else {
+			p.logf("%s: held for its flaky gate: %v", id, held)
+		}
+	case fr.Resolved:
+		if err := p.Store.SetBranchGate(ctx, id, br.HeadSHA); err != nil {
+			p.logf("%s: recording its gate pass at %s failed: %v; the next publish runs the gate again", id, strx.ShortN(br.HeadSHA, 10), err)
+		}
+	}
 	return ""
+}
+
+// restackDepsFailure is a failed step of the check of a restack the resolver changed.
+type restackDepsFailure struct {
+	step, detail string
+}
+
+// restackDepsCheck runs the gate of dependent dt at br's head (its new, recorded head), then
+// the verifier, as restack checks a resolution. It returns the failed step, or a flaky gate
+// that holds the task when the verifier passed. A check that cannot run fails.
+func (p *Pipeline) restackDepsCheck(ctx context.Context, dt store.Task, br store.Branch) (*restackDepsFailure, flakyHold) {
+	if RestackGate == nil {
+		return &restackDepsFailure{step: "the gate", detail: "no gate is set up to check the resolution"}, nil
+	}
+	var flaky flakyHold
+	g, err := RestackGate(ctx, p, dt, br, RestackGatePhase)
+	if err != nil && !errors.As(err, &flaky) {
+		return &restackDepsFailure{step: "the gate", detail: err.Error()}, nil
+	}
+	if flaky == nil && !g.Passed {
+		return &restackDepsFailure{step: "the gate", detail: "it failed after the resolution: " + restackDepsFailedCommands(g)}, nil
+	}
+	v, stop, err := p.Verify(WithAttemptOrigin(ctx, store.OriginResolve), dt.ID)
+	switch {
+	case err != nil:
+		return &restackDepsFailure{step: "the verifier", detail: err.Error()}, nil
+	case stop != "":
+		return &restackDepsFailure{step: "the verifier", detail: "it stopped: " + stop}, nil
+	case v.Verdict != "pass":
+		return &restackDepsFailure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}, nil
+	}
+	return nil, flaky
+}
+
+// restackDepsFailedCommands names the failed commands of gate g, or its reason when none ran.
+func restackDepsFailedCommands(g gate.Result) string {
+	var failed []string
+	for _, c := range g.Commands {
+		if !c.Passed() && !c.Skipped {
+			failed = append(failed, fmt.Sprintf("`%s` (exit %d)", c.Cmd, c.Exit))
+		}
+	}
+	if len(failed) == 0 {
+		return strx.OneLine(g.Reason)
+	}
+	return strings.Join(failed, ", ")
+}
+
+// restackDepsUndo puts dependent dt's branch back at old (in git and the store) after step f
+// of the check of its restack onto tg failed, and blocks it as a restack block. It returns
+// why the dependent was not restacked, which the caller logs.
+func (p *Pipeline) restackDepsUndo(ctx context.Context, parent, dt store.Task, old store.Branch, tg fanin.Target, f restackDepsFailure) string {
+	if err := restore.Worktree(context.WithoutCancel(ctx), old, restore.Options{Store: p.Store}); err != nil {
+		return fmt.Sprintf("the restack failed its check at %s (%s) and putting the branch back at %s failed: %v; reset %s to %s by hand and run `mill task rebase %s`",
+			f.step, f.detail, strx.ShortN(old.HeadSHA, 10), err, old.Name, strx.ShortN(old.HeadSHA, 10), dt.ID)
+	}
+	reason := fmt.Sprintf("run: restacking onto %s (%s) after it was verified again failed at %s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
+		parent.ID, strx.ShortN(tg.BaseSHA, 10), f.step, f.detail)
+	if err := p.Store.BlockRestack(context.WithoutCancel(ctx), dt.ID, dt.Status, reason); err != nil {
+		return fmt.Sprintf("%s; blocking it failed: %v", reason, err)
+	}
+	return "it is blocked: " + reason
 }
 
 // restackDepsTarget works out what dependent dt is restacked onto: fanin.Plan for a fan-in
