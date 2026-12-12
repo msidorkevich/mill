@@ -369,8 +369,7 @@ func TestUpdateGoalTaskSpecChangesRowPlanAndRecordsEvent(t *testing.T) {
 	if tk.Spec.Spec != "new body" {
 		t.Errorf("task = %+v", tk)
 	}
-	got, _ := s.GetGoal(ctx, g.ID)
-	p, err := plan.Parse(got.Plan)
+	p, err := s.GoalGraph(ctx, g.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

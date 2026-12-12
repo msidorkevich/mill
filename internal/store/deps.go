@@ -3,21 +3,17 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/msidorkevich/mill/internal/plan"
 )
 
 // AddTaskDeps adds dependencies (full task ids) to a goal task whose status is pending,
-// blocked or failed, in one transaction: the deps rows go after the existing ones, the
-// goal's stored plan lists them after the task's existing depends_on, and a task-deps-added
-// event is recorded. Each dependency must be another task of the same goal that the task does
+// blocked or failed, in one transaction: the deps rows go after the existing ones and a
+// task-deps-added event is recorded. The goal's stored plan is neither read nor changed. Each dependency must be another task of the same goal that the task does
 // not depend on yet, and the new edges must not create a cycle. Removal is not supported.
 func (s *Store) AddTaskDeps(ctx context.Context, taskID string, add []string) error {
-	goalID, local := SplitTaskID(taskID)
+	goalID, _ := SplitTaskID(taskID)
 	if goalID == "" {
 		return fmt.Errorf("task %s is not a goal task: only goal tasks have dependencies", taskID)
 	}
@@ -110,17 +106,6 @@ func (s *Store) AddTaskDeps(ctx context.Context, taskID string, add []string) er
 			taskID, strings.Join(cyc, " -> "))
 	}
 
-	var raw string
-	if err := tx.QueryRowContext(ctx, `SELECT plan FROM goals WHERE id = ?`, goalID).Scan(&raw); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("goal %s: %w", goalID, ErrNotFound)
-		}
-		return fmt.Errorf("add dependencies to %s: %w", taskID, err)
-	}
-	p, err := plan.Parse([]byte(raw))
-	if err != nil {
-		return fmt.Errorf("stored plan of %s is unreadable: %w", goalID, err)
-	}
 	var addedLocal, dependsOn []string
 	for _, d := range graph[taskID] {
 		_, l := SplitTaskID(d)
@@ -130,21 +115,6 @@ func (s *Store) AddTaskDeps(ctx context.Context, taskID string, add []string) er
 		_, l := SplitTaskID(d)
 		addedLocal = append(addedLocal, l)
 	}
-	found := false
-	for i := range p.Tasks {
-		if p.Tasks[i].ID == local {
-			p.Tasks[i].DependsOn = dependsOn
-			found = true
-		}
-	}
-	if !found {
-		return fmt.Errorf("task %s is not in the stored plan of %s: %w", taskID, goalID, ErrNotFound)
-	}
-	planJSON, err := json.Marshal(p)
-	if err != nil {
-		return fmt.Errorf("marshal plan: %w", err)
-	}
-
 	for _, d := range add {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO deps (task_id, depends_on) VALUES (?, ?)`, taskID, d); err != nil {
 			return fmt.Errorf("add dependency %s -> %s: %w", taskID, d, err)
@@ -154,8 +124,7 @@ func (s *Store) AddTaskDeps(ctx context.Context, taskID string, add []string) er
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated_at = ? WHERE id = ?`, now, taskID); err != nil {
 		return fmt.Errorf("add dependencies to %s: %w", taskID, err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE goals SET plan = ?, updated_at = ? WHERE id = ?`,
-		string(planJSON), now, goalID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE goals SET updated_at = ? WHERE id = ?`, now, goalID); err != nil {
 		return fmt.Errorf("add dependencies to %s: %w", taskID, err)
 	}
 	if err := s.appendEventTx(ctx, tx, "task-deps-added", goalID, taskID,

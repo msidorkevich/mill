@@ -337,8 +337,9 @@ type AddedTask struct {
 }
 
 // AddGoalTask adds spec as a new pending task of an approved, running, done or blocked goal, in
-// one transaction: it validates the extended plan, inserts the task, its dependencies and
-// events, stores the extended plan and puts a done goal back to approved. checkCmd is the
+// one transaction: it validates the goal's task graph (GoalGraph) extended by spec, inserts
+// the task, its dependencies and events and puts a done goal back to approved. The goal's
+// stored plan is neither read nor changed. checkCmd is the
 // project's check command and tc its toolchain rules, both used only for warnings.
 func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Spec, checkCmd string, tc plan.Toolchain) (AddedTask, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -347,8 +348,8 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 	}
 	defer tx.Rollback()
 
-	var status, raw string
-	err = tx.QueryRowContext(ctx, `SELECT status, plan FROM goals WHERE id = ?`, goalID).Scan(&status, &raw)
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, goalID).Scan(&status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AddedTask{}, fmt.Errorf("goal %s: %w", goalID, ErrNotFound)
 	}
@@ -365,10 +366,13 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 		return AddedTask{}, fmt.Errorf("goal %s has status %q: tasks can only be added to an approved, running, done or blocked goal", goalID, status)
 	}
 
-	p, err := plan.Parse([]byte(raw))
+	p, err := goalGraphTx(ctx, tx, goalID)
 	if err != nil {
-		return AddedTask{}, fmt.Errorf("stored plan of %s is unreadable: %w", goalID, err)
+		return AddedTask{}, err
 	}
+	// The graph from the rows has no goal text; the approved plan had one, so Validate must
+	// not report it missing.
+	p.Goal = goalID
 	spec.ApplyDefaults()
 	p.Tasks = append(p.Tasks, spec)
 	if err := p.Validate(plan.Options{MaxTasks: max(len(p.Tasks), 12)}); err != nil {
@@ -425,13 +429,8 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 	if err := s.appendEventTx(ctx, tx, "task-added", goalID, full, map[string]string{"title": spec.Title, "status": TaskPending}); err != nil {
 		return AddedTask{}, err
 	}
-	planJSON, err := json.Marshal(p)
-	if err != nil {
-		return AddedTask{}, fmt.Errorf("marshal plan: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE goals SET plan = ?, updated_at = ? WHERE id = ?`,
-		string(planJSON), now, goalID); err != nil {
-		return AddedTask{}, fmt.Errorf("store the plan of %s: %w", goalID, err)
+	if _, err := tx.ExecContext(ctx, `UPDATE goals SET updated_at = ? WHERE id = ?`, now, goalID); err != nil {
+		return AddedTask{}, fmt.Errorf("update goal %s: %w", goalID, err)
 	}
 	if status == GoalDone {
 		if _, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, reason = '', updated_at = ? WHERE id = ?`,
@@ -583,9 +582,9 @@ func (s *Store) ResetGoalTasks(ctx context.Context, goalID string, statuses []st
 	return ids, nil
 }
 
-// UpdateGoalTaskSpec replaces a goal task's spec in the task row and in the goal's stored plan,
-// and records task-spec-updated, all in one transaction. The id and the dependencies of the
-// task are not changed: the plan's depends_on for the task is kept as stored.
+// UpdateGoalTaskSpec replaces a goal task's spec in the task row and records
+// task-spec-updated, in one transaction. The id and the dependencies of the task are not
+// changed: its deps rows are kept. The goal's stored plan is neither read nor changed.
 func (s *Store) UpdateGoalTaskSpec(ctx context.Context, taskID string, spec taskspec.Spec) error {
 	goalID, local := SplitTaskID(taskID)
 	if goalID == "" {
@@ -597,35 +596,33 @@ func (s *Store) UpdateGoalTaskSpec(ctx context.Context, taskID string, spec task
 	}
 	defer tx.Rollback()
 
-	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT plan FROM goals WHERE id = ?`, goalID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM goals WHERE id = ?`, goalID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
 		return fmt.Errorf("goal %s: %w", goalID, ErrNotFound)
 	}
+	deps, err := tx.QueryContext(ctx, `SELECT depends_on FROM deps WHERE task_id = ? ORDER BY rowid`, taskID)
 	if err != nil {
 		return err
 	}
-	p, err := plan.Parse([]byte(raw))
-	if err != nil {
-		return fmt.Errorf("stored plan of %s is unreadable: %w", goalID, err)
-	}
-	found := false
-	for i := range p.Tasks {
-		if p.Tasks[i].ID != local {
-			continue
+	spec.ID = local
+	spec.DependsOn = nil
+	for deps.Next() {
+		var d string
+		if err := deps.Scan(&d); err != nil {
+			deps.Close()
+			return err
 		}
-		spec.ID = local
-		spec.DependsOn = p.Tasks[i].DependsOn
-		p.Tasks[i] = spec
-		found = true
+		_, l := SplitTaskID(d)
+		spec.DependsOn = append(spec.DependsOn, l)
 	}
-	if !found {
-		return fmt.Errorf("task %s is not in the stored plan of %s: %w", taskID, goalID, ErrNotFound)
+	if err := deps.Err(); err != nil {
+		deps.Close()
+		return err
 	}
-	planJSON, err := json.Marshal(p)
-	if err != nil {
-		return fmt.Errorf("marshal plan: %w", err)
-	}
+	deps.Close()
 	now := s.ts()
 	set, args, err := setSpecColumns(spec, now)
 	if err != nil {
@@ -638,8 +635,7 @@ func (s *Store) UpdateGoalTaskSpec(ctx context.Context, taskID string, spec task
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("task %s: %w", taskID, ErrNotFound)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE goals SET plan = ?, updated_at = ? WHERE id = ?`,
-		string(planJSON), now, goalID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE goals SET updated_at = ? WHERE id = ?`, now, goalID); err != nil {
 		return err
 	}
 	if err := s.appendEventTx(ctx, tx, "task-spec-updated", goalID, taskID, nil); err != nil {

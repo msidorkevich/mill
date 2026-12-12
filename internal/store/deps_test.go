@@ -7,8 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/msidorkevich/mill/internal/plan"
 )
 
 // depsGoal approves a goal with a, b <- a, c <- b, a and an independent d.
@@ -75,16 +73,15 @@ func TestAddTaskDepsAppendsRowsPlanAndEvent(t *testing.T) {
 	if want := []string{TaskID(g, "b"), TaskID(g, "a"), TaskID(g, "d")}; !reflect.DeepEqual(deps, want) {
 		t.Errorf("deps = %v, want %v", deps, want)
 	}
-	goal, _ := s.GetGoal(ctx, g)
-	p, err := plan.Parse(goal.Plan)
+	p, err := s.GoalGraph(ctx, g)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := p.Tasks[2].DependsOn; !reflect.DeepEqual(got, []string{"b", "a", "d"}) {
-		t.Errorf("plan depends_on of c = %v", got)
+		t.Errorf("graph depends_on of c = %v", got)
 	}
 	if got := p.Tasks[1].DependsOn; !reflect.DeepEqual(got, []string{"a"}) {
-		t.Errorf("plan depends_on of b = %v", got)
+		t.Errorf("graph depends_on of b = %v", got)
 	}
 	evs, err := s.TaskEvents(ctx, id)
 	if err != nil {

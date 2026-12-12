@@ -81,8 +81,12 @@ func TestGoalAddTaskToApprovedGoalPrintsTaskDepsWarningsAndNext(t *testing.T) {
 	if g := run(t, root, nil, "goal", "graph", "g1"); g.code != ExitOK || !strings.Contains(g.stdout, "○ d  pending") {
 		t.Errorf("goal graph lacks d: %+v", g)
 	}
-	if p := run(t, root, nil, "plan", "show", "g1"); p.code != ExitOK || !strings.Contains(p.stdout, "Task d") {
-		t.Errorf("plan show lacks d: %+v", p)
+	p, err := openTestStore(t, root).GoalGraph(context.Background(), "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := p.Tasks[len(p.Tasks)-1]; last.ID != "d" || last.Title != "Task d" {
+		t.Errorf("task graph lacks d: %+v", p.Tasks)
 	}
 }
 

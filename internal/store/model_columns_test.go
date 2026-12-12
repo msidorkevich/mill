@@ -166,12 +166,12 @@ func TestUpdateGoalTaskSpecPersistsTaskModelAndComplexity(t *testing.T) {
 	if got.Complexity != "high" || got.ComplexityReason != "needs a migration" || got.Model != "opus" {
 		t.Fatalf("task = %+v", got)
 	}
-	goal, err := s.GetGoal(ctx, g.ID)
+	p, err := s.GoalGraph(ctx, g.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(goal.Plan), `"model":"opus"`) {
-		t.Fatalf("stored plan lacks the new model: %s", goal.Plan)
+	if p.Tasks[1].Model != "opus" || p.Tasks[1].Complexity != "high" {
+		t.Fatalf("task graph lacks the new model: %+v", p.Tasks[1])
 	}
 }
 
