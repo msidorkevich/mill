@@ -194,7 +194,7 @@ func (e *Executor) Republish(ctx context.Context, a reconcile.Action) error {
 		if err != nil || !stale {
 			return err
 		}
-		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.republish(ctx, t) })
+		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.ops().Republish(ctx, t, ts.republishing()) })
 	})
 }
 
