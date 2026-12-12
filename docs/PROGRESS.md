@@ -3112,6 +3112,14 @@ The decisions and notes that close the audit, and the docs of the new features.
 - The rest of §5.5 (the coordination mechanisms, `context.Context` values, the combined check)
   stays a description.
 
+## Retry starts the run: done (goal `g101`)
+
+- [x] Finding 173: `r` on the blocked `g99/merge-other-duplicates` (blocked for a flaky test whose
+  fix goal `g100` had landed) started nothing, and the goal kept showing blocked with "its fix is
+  proposed as g100; merge it, then retry this task". Now `r` on a blocked or failed goal task
+  retries it and starts `mill run <goal>` in the background, and a retry puts a `blocked` goal back
+  to `approved`. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+
 ## Consolidation C6, the audit: in progress
 
 - [x] C6.1: no deletion on a weak landing proof (`AUDIT.md` §4.1, goal `g85`). Every database has a
