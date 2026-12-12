@@ -1028,61 +1028,28 @@ func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 	if err := s.w.Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
-	if s.Pipeline != nil {
-		return s.move(ctx, t, br, onto, ontoSHA, landed)
-	}
-	oldStart := br.StartSHA
-	if oldStart == "" {
-		oldStart = br.BaseSHA
-	}
-	// The body records its outcome: an error LockWorktree returns is the lock's.
-	var ok bool
-	var newHead string
-	var perr, err error
-	if lerr := claimwork.LockWorktree(ctx, br.Worktree, br.Name, func(lctx context.Context) error {
-		if ok, perr = s.w.Preflight(lctx, t, br, onto); perr != nil || !ok {
-			return nil
-		}
-		newHead, err = gitx.ReplayOnto(lctx, br.Worktree, t.ID, ontoSHA, oldStart)
-		return nil
-	}); lerr != nil {
-		return fmt.Errorf("restack %s onto %s: %w", t.ID, onto, lerr)
-	}
-	if perr != nil || !ok {
-		return perr
-	}
-	var ce *gitx.RebaseConflictError
-	if errors.As(err, &ce) {
-		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking onto %s (%s) conflicts in %s; the branch is unchanged. %s",
-			onto, strx.Short(ontoSHA), strings.Join(ce.Files, ", "), conflictAdvice))
-	}
-	if err != nil {
-		return fmt.Errorf("restack %s onto %s: %w", t.ID, onto, err)
-	}
-
-	old := br
-	if landed {
-		br.Base = s.Cfg.BaseBranch
-	}
-	br.BaseSHA, br.StartSHA, br.HeadSHA = ontoSHA, ontoSHA, newHead
-	return s.finish(ctx, t, old, br, onto, oldStart)
+	return s.move(ctx, t, br, onto, ontoSHA, landed)
 }
 
 // conflictAdvice ends the reason a restack conflict blocks a task with when no resolver runs.
 const conflictAdvice = "Run `mill keep` or `mill run --retry-blocked` to resolve it"
 
 // move moves the claimed task t onto ontoSHA with the restack engine, which runs the resolver
-// on a conflict and blocks the task when the move fails. A moved task is settled as finish
+// on a conflict when there is a pipeline and blocks the task when the move fails. A moved task is settled as finish
 // settles it.
 func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, landed bool) error {
 	origin := s.ResolveOrigin
 	if origin == "" {
 		origin = store.OriginResolve
 	}
-	ro := restack.Options{Pipeline: s.Pipeline, Store: s.Store, Cfg: s.Cfg, Claims: s.w, Origin: origin, Verify: true,
-		Gate: func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error) {
+	ro := restack.Options{Pipeline: s.Pipeline, Store: s.Store, Cfg: s.Cfg, Claims: s.w, Origin: origin}
+	if s.Pipeline != nil {
+		// The gate and the verifier check an agent's resolution; without a pipeline none runs.
+		ro.Verify = true
+		ro.Gate = func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error) {
 			return publish.GateAtHead(ctx, s.w.PublishOptions(t.ID), t, br, "sync")
-		}}
+		}
+	}
 	res, err := restack.Move(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed})
 	if err != nil {
 		return s.ops().MoveFailed(ctx, t, br, "restacking", onto, ontoSHA, err)
