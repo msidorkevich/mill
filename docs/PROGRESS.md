@@ -3074,6 +3074,21 @@ The open findings `AUDIT.md` §4.10, §4.11 and §4.13, six bullets of §4.18 an
   `restack.rebase`, the opencode prompt as an argv element, `execHandle.Wait` and the stale
   comments.
 
+## Audit close-out, part three: done (goal `g98`)
+
+The rest of `AUDIT.md` §4.18 and the smaller improvements of §8.
+
+- Sync lands a merged published commit whatever the task's status; store writes that change a row and
+  append its event are one transaction; the opencode prompt is off argv; `execHandle.Wait`, the
+  `restack.rebase` clock and `gate.tail` are fixed.
+- Git hooks are off in mill's worktrees except `pre-push`; the preflight message for a hand-added
+  commit names the commands to keep or drop it; a green combined check clears the pair reason.
+- The deny list has seven more entries (`git stash`, `git cherry-pick`, `git revert`, `git am`,
+  `git pull`, `git clean`, `sqlite3`). `RoleFixer` was removed.
+- Open on purpose (§5.1): `HOME`, the setting sources and the credential barrier need worker
+  sandboxing; the change-under-`.claude` finding is covered by `owns`.
+- `docs/GUIDE.md`: `git fetch --prune`, hooks, the deny list.
+
 ## Audit close-out, part two: done (goal `g97`)
 
 The decisions and notes that close the audit, and the docs of the new features.

@@ -572,6 +572,12 @@ detection checks every task with a published commit); non-atomic writes (`Create
 comments (`publish.go:4`, `max_attempts` in `DefaultTOML`, the `RoleFixer` comment in
 `store/tasks.go`).
 
+Fixed in goal `g98`: merge detection by status (sync lands a merged published commit whatever the
+status of the task, `failed`, pending and running included); non-atomic store writes (the row and
+its event are written in one transaction); the opencode prompt (it is no longer an argv element);
+`execHandle.Wait` (it checks that the process group still has members before it signals it, and
+reports the error); the `restack.rebase` clock (it is injected).
+
 ## 5. Design problems
 
 ### 5.1 Only one runner honours the role limits (high) [C]
@@ -621,6 +627,13 @@ Fixed in goal `g88` (C6.4): partly. Done: the codex verifier and planner run wit
 after-verifier check (§4.6) catches any change on every runner. Still open for the post-C6
 re-check: the claude deny-list holes, `HOME`, the setting sources, the credential barrier and the
 `.claude/CLAUDE.md` finding.
+
+Fixed in goal `g98`: the deny list was extended with `git stash`, `git cherry-pick`, `git revert`,
+`git am`, `git pull`, `git clean` and `sqlite3`, for the claude and the opencode runner. Still
+open, on purpose: `HOME`, the setting sources and the credential barrier need their own design
+(worker sandboxing), because the deny list is a guard rail and cannot contain them. The
+change-under-`.claude` finding needs no new work: `owns` already covers it, since a task cannot
+change a file it does not own.
 
 ### 5.2 The event log is used as state [C]
 
@@ -822,6 +835,8 @@ keep the JSON as the approved original. That also removes the "one bad plan" fai
 - `docs/PROGRESS.md`: 2,426 lines. It is a changelog; git already is one.
 - Three roles are named, four exist in code: `RoleFixer` is compared against in several places
   but no attempt is ever started with it. Delete it or use it.
+
+  Fixed in goal `g98`: `RoleFixer` was removed.
 - `run`, `sync`, `keep`, `task rebase`, `review approve` each do part of "bring the task graph
   up to date". Many error messages end in "run `mill sync` or `mill keep`". That is the user
   doing the scheduler's work (see §9, item 3).
@@ -900,24 +915,32 @@ copies differ most.
   use `--no-verify`, which still runs `post-commit`, `post-merge` and `post-checkout` hooks of
   the user's repository inside mill's worktrees. `push --no-verify` skips `pre-push`, which is
   where Git LFS uploads objects [U].
+  Fixed in goal `g98`: one place (`gitx.hooksOff`) switches hooks off for every mill git command except a push; the push runs the repository's `pre-push` hook, so Git LFS uploads. The `--no-verify` on push was removed.
 - `gitx.Fetch` uses `--prune`, which deletes remote-tracking refs in the operator's
   repository. Say so in the README or fetch into `refs/mill/remotes/*`.
 - `Preflight` blocks a task when a human added a commit to its branch. A message that names
   `mill review changes` (or the adopt command of §9) would be kinder than "recorded head
   differs".
+  Fixed in goal `g98`: the message names the first commit added by hand and the commands to keep it (`mill task retry`) or drop it (`git reset`, then `mill task rebase`). `--prune` of the fetch stays; GUIDE.md says so.
 - `gate.tail` reads the whole log into memory to return 40 lines. Seek from the end.
+  Fixed in goal `g98`: `gate.tail` reads from the end of the file.
 - `ApprovedTasks` is cubic in the number of approved tasks. A Kahn ordering is shorter.
+  Fixed in goal `g98`: `ApprovedTasks` no longer is cubic.
 - Index `events(kind, seq)`; `LatestEvent` scans the table.
+  Fixed in goal `g98`: the index exists.
 - Record the runner name on each attempt row. Recovery, stats and the run log all guess it.
 - `GateAtHead.OnWait` writes task status rows while it waits for a slot, which adds
   `task-status` events that are not status changes.
 - `recordPair` (`keeper/combined.go:746`) writes a reason onto verified and published tasks;
   check that a later green combined check clears it.
+  Fixed in goal `g98`: a green combined check clears the reason.
 - The scheduler leaves a goal `running` when mill dies by SIGKILL. Recovery could set goals
   with no running task back to `approved`.
+  Fixed in goal `g98`: recovery sets a goal with no running task back to `approved`.
 - Gate slots are polled without a queue, so a waiter can starve under load.
 - Add `git stash`, `git cherry-pick`, `git revert`, `git am`, `git pull`, `git clean` and
   `sqlite3` to the denied commands, knowing it stays a guard rail.
+  Fixed in goal `g98`: the seven entries are on the deny list (see §5.1).
 - `cistatus.Poll`, `watch` and several CLI paths call `time.Now` where a clock is injected
   elsewhere; harmless, but it makes those paths harder to test.
 
