@@ -529,6 +529,8 @@ Fixed in goal `g87` (C6.3): `doctor.MinGit` is 2.40.
 - **One unreadable plan stops everything.** `restackGoal`, `keeper.goal` and `readyBranches`
   unmarshal `goals.plan` for every goal, landed ones included. One bad row fails every sync,
   keep and combined check. Skip landed goals and report the bad goal without aborting.
+  Fixed in goal `<g>`: this no longer applies to approved goals; after approval these readers use
+  the task and dependency rows, so an unreadable `goals.plan` stops nothing (§5.11).
 - **One failing task stops the CI poll.** `cistatus.Poll` returns on the first `GetBranch` or
   `hook.Build` error; tasks after it are not polled in that pass.
 - **Merge detection skips some statuses.** Sync looks for a merge of published tasks, blocked
@@ -835,6 +837,11 @@ A goal's plan lives as JSON in `goals.plan` and as rows in `tasks` and `deps`. `
 the JSON for task order and the deepest parent; everything else reads the rows. Dropping a task
 changes only the row. Make the rows the truth after approval (add an `ordinal` column) and
 keep the JSON as the approved original. That also removes the "one bad plan" failure of §4.18.
+
+Fixed in goal `<g>`: after approval the `tasks` and `deps` rows are the truth and `goals.plan`
+stays the approved original; it is no longer rewritten by `AddGoalTask`, `UpdateGoalTaskSpec` or
+`AddTaskDeps`. The syncer, the keeper, publish and `mill plan show` of a non-draft goal read the
+rows, so an unreadable plan no longer stops an approved goal (§4.18).
 
 ### 5.12 Scope keeps growing [C]
 
