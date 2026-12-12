@@ -3098,6 +3098,20 @@ The decisions and notes that close the audit, and the docs of the new features.
 - `DefaultTOML` says `max_attempts` is per run. This is the only code change.
 - `docs/CONFIG.md`, `docs/GUIDE.md` and `docs/REFERENCE.md`: `commit_message` and `pr_description`, the gate reuse rule, the narrowed rerun from test reports and the out-of-scope entry in Needs you.
 
+## Audit refactors, part one: done (goal `g99`)
+
+`AUDIT.md` §5.5 (bent APIs) and §6.2 (small duplicates), with no behaviour change.
+
+- `gate.WithSlot` holds a gate slot while a function runs (the merge check uses it); the pipeline
+  hands the keeper's step router the task id with each progress line; `plan` returns warnings as
+  values, so `AddGoalTask` no longer parses text.
+- One `strx` (`OneLine`, `Short`, `NonEmpty`), `gitx.RebaseInProgress`, `gitx.GitPathExists`,
+  the restore in `internal/restack/restore`, `globx`, `store.specColumns`, `gitx.flockExclusive` (`runlock` stays
+  separate), and gate names that do not say Go.
+- Each Appendix A reproduction has a regression test; two were added, none reported a finding.
+- The rest of §5.5 (the coordination mechanisms, `context.Context` values, the combined check)
+  stays a description.
+
 ## Consolidation C6, the audit: in progress
 
 - [x] C6.1: no deletion on a weak landing proof (`AUDIT.md` §4.1, goal `g85`). Every database has a

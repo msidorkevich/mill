@@ -732,6 +732,17 @@ Two places bend an API to fit:
   `Pipeline.Out` for the length of a goal) recover structure from formatted strings. Return
   structured values and format at the edge.
 
+Fixed in goal `g99`: the two bent APIs and the warning regexes. The merge check holds its gate
+slot with `gate.WithSlot(ctx, slot, load, fn)` (`internal/gate/slot.go`); `Check` shares its
+`hold` helper, and the sentinel error and the index-based unpicking are gone. The pipeline hands
+each progress line to the keeper together with the task id, so `keeper.stepRouter.progress` takes
+the id and no longer parses the first word of a line. `plan` returns its warnings as values
+(`Plan.WarningValues`, `OwnsOverlapWarningValues`, `TestOverlapWarningValues`), and `AddGoalTask`
+uses the values instead of four regular expressions over text; `Plan.Warnings` formats them at
+the edge. The rest of §5.5 stays as a description and is not changed: the many coordination
+mechanisms and locks, the values carried in `context.Context`, and the claim that the combined
+check holds every ready task for the whole bisect.
+
 `context.Context` also carries the agent slot, the attempt origin, the git lookup cache and the
 ownership of a worktree lock. A function's behaviour then depends on values no signature
 shows. §4.14 is this kind of bug.
@@ -881,15 +892,35 @@ copies differ most.
 - `rebaseInProgress` three times (`gitx`, `keeper`, `restack`); the restore-after-failure logic
   three times (`keeper.restoreLocked`, `restack.restoreLocked`, `fanin.restore`), one of them
   with the context bug of §4.14.
+
+  Fixed in goal `g99`: one `gitx.RebaseInProgress`; one restore, in
+  `internal/restack/restore`, which `restack` and `fanin` call (`keeper` calls `restack.Restore`).
 - Two glob matchers with `**`: `plan.MatchOwns` and `gate/globs.go`. One has the character
   class bug (§4.15), the other does not.
+
+  Fixed in goal `g99`: one matcher, `internal/globx` (`Match`, `Overlap`, `HasWildcard`); `plan`
+  and `gate` delegate to it.
 - `oneLine` in five packages (some truncate, some do not), `short(sha)` in four,
   `gitPathExists` in two, `nonEmpty` in two.
+
+  Fixed in goal `g99`: the new package `internal/strx` (`OneLine`, `OneLineMax`, `Short`,
+  `ShortN`, `NonEmpty`) holds the first, second and fourth; `gitx.GitPathExists` is the one
+  path-exists helper.
 - Three flock loops: `flockGit`, `flockFile` and the run lock.
+
+  Fixed in goal `g99`: `flockGit` and `flockFile` share one loop, `gitx.flockExclusive`
+  (`internal/gitx/flock.go`). The run lock stays separate in `internal/runlock`, unchanged.
 - `insertGoalTaskTx`, `CreateTask`, `UpdateTaskSpec` and `UpdateGoalTaskSpec` each marshal the
   same three JSON lists and spell out the column list.
+
+  Fixed in goal `g99`: `store.specColumns` (`internal/store/tasks.go`) writes the lists and the
+  column list once, and all four functions use it.
 - Go-specific names in a gate that claims to be language-neutral: `GoTests`,
   `GoTestComparison`, `goTestFinding`, `gate/gotest.go`.
+
+  Fixed in goal `g99`: `GoTestComparison` is now `gate.TestComparison`, and `compareTests`,
+  `disjointTests` and the triage finding use neutral names. `gate/gotest.go` and its `GoTest*`
+  functions keep their names because they parse the `go test` format.
 
 ## 7. Requirements that the code does not meet
 
@@ -999,22 +1030,26 @@ Ordered by how directly they follow from what the code already has.
 
 All tests were named `TestAudit...` in files `zz_audit_test.go` inside a scratch copy at
 `/private/tmp/claude-501/s/445424548496/scratchpad/millcopy` (temporary; not in the
-repository). Each passes when the bug is present.
+repository). Each passes when the bug is present. The last column names the regression test in the
+repository (goal `g99`, task `appendix-a-regression-tests`); it fails if the bug comes back.
+Two rows (§4.6, §4.7) had no matching test and got one in `regressions_test.go`; the other ten
+were already covered. The task reported no findings: all twelve tests pass, so none of the bugs
+reproduces any more.
 
-| § | Package | Test | Setup | Observed |
-|---|---|---|---|---|
-| 4.1 | `syncer` | `TestAuditTrailerOfAnotherDatabaseLandsUnmergedTask` | Task `t` published as `review/t`; an unrelated commit with `Mill-Task: t` on the remote base; `clean_on_land = "all"`; `Sync` | Landed by `trailer`; published commit not in `origin/main`; worktree, local branch and remote `review/t` gone |
-| 4.1 | `gitx` | `TestAuditFindTrailerSearchesWholeHistory` | Trailer in the root commit, many commits later | Found |
-| 4.2 | `pipeline` | `TestAuditInterruptDuringMergeCheck` | Context cancelled while the merge check runs | `failed`, reason `mill error: merge check of g1/b interrupted: context canceled`; a pass verdict event exists |
-| 4.3 | `pipeline` | `TestAuditVerifierErrorRunsImplementerAgain` | Fake verifier fails once with "API Error: 500" | Runs: implementer, verifier, implementer, verifier |
-| 4.4 | `gitx` | `TestAuditMarkersFlagSetextHeading` | Committed `README.md` with `Install\n=======\n` | `HasConflictMarkers` returns `[README.md]` |
-| 4.6 | `pipeline` | `TestAuditVerifiedWithDirtyWorktree` | `check_cmd` writes `coverage.out`; fake verifier edits `pkg/a.go` | `verified`; `git status`: `M pkg/a.go`, `?? coverage.out` |
-| 4.7 | `store` | `TestAuditClaimLiveness` | `runsClaimer("/usr/local/bin/mill keep --watch", ..., "run")` and `("mill task show run", "mill", "run")` | false; true |
-| 4.8 | `store` | `TestAuditRecoveryZeroesLiveUsage` | `UpdateAttemptUsage` with $1.25, then `RecoverInterrupted` with an empty map | Task usage $0.00, 0 tokens |
-| 4.9 | `runner` | `TestAuditErrorTextClassifiedAsAuthOrLimit` | The three texts in §4.9 | auth, rate limited, rate limited |
-| 4.15 | `gitx` | `TestAuditChangedFilesHidesRenameSource` | `git mv other/owned.go mine/owned.go` | `ChangedFiles`: `[mine/owned.go]`; `ChangedPaths`: both |
-| 4.15 | `plan` | `TestAuditOverlapMissesCharacterClass` | `src/[ab].go` and `src/a.go` | `MatchOwns` true for both, `GlobsOverlap` false |
-| 4.16 | `gitx` | `TestAuditCleanEnvDropsGitConfigEnv` | `GIT_CONFIG_COUNT/KEY/VALUE`, `GIT_SSH_COMMAND` set | Not in the environment of mill's git |
+| § | Package | Test | Setup | Observed | Regression test |
+|---|---|---|---|---|---|
+| 4.1 | `syncer` | `TestAuditTrailerOfAnotherDatabaseLandsUnmergedTask` | Task `t` published as `review/t`; an unrelated commit with `Mill-Task: t` on the remote base; `clean_on_land = "all"`; `Sync` | Landed by `trailer`; published commit not in `origin/main`; worktree, local branch and remote `review/t` gone | `TestSyncDoesNotLandOnUnrelatedTrailerInBaseHistory` |
+| 4.1 | `gitx` | `TestAuditFindTrailerSearchesWholeHistory` | Trailer in the root commit, many commits later | Found | `TestFindTrailerIgnoresCommitsBeforeRangeStart` |
+| 4.2 | `pipeline` | `TestAuditInterruptDuringMergeCheck` | Context cancelled while the merge check runs | `failed`, reason `mill error: merge check of g1/b interrupted: context canceled`; a pass verdict event exists | `TestMergeCheckInterruptBlocksAndResumesAtMergeCheck` |
+| 4.3 | `pipeline` | `TestAuditVerifierErrorRunsImplementerAgain` | Fake verifier fails once with "API Error: 500" | Runs: implementer, verifier, implementer, verifier | `TestVerifierErrorRerunsVerifierAlone` |
+| 4.4 | `gitx` | `TestAuditMarkersFlagSetextHeading` | Committed `README.md` with `Install\n=======\n` | `HasConflictMarkers` returns `[README.md]` | `TestConflictMarkersIgnoreSetextUnderline` |
+| 4.6 | `pipeline` | `TestAuditVerifiedWithDirtyWorktree` | `check_cmd` writes `coverage.out`; fake verifier edits `pkg/a.go` | `verified`; `git status`: `M pkg/a.go`, `?? coverage.out` | `TestVerifiedTaskWorktreeIsCleanAfterWritingGateAndEditingVerifier` |
+| 4.7 | `store` | `TestAuditClaimLiveness` | `runsClaimer("/usr/local/bin/mill keep --watch", ..., "run")` and `("mill task show run", "mill", "run")` | false; true | `TestClaimOfRunRoleInsideMillKeepIsAliveAndTaskShowIsNotRun` |
+| 4.8 | `store` | `TestAuditRecoveryZeroesLiveUsage` | `UpdateAttemptUsage` with $1.25, then `RecoverInterrupted` with an empty map | Task usage $0.00, 0 tokens | `TestRecoverInterruptedWithoutRecoveredUsageKeepsRecordedSpend` |
+| 4.9 | `runner` | `TestAuditErrorTextClassifiedAsAuthOrLimit` | The three texts in §4.9 | auth, rate limited, rate limited | `TestClassifyAuditTextsAreOrdinaryErrors` |
+| 4.15 | `gitx` | `TestAuditChangedFilesHidesRenameSource` | `git mv other/owned.go mine/owned.go` | `ChangedFiles`: `[mine/owned.go]`; `ChangedPaths`: both | `TestChangedFilesReportsBothPathsOfRename` |
+| 4.15 | `plan` | `TestAuditOverlapMissesCharacterClass` | `src/[ab].go` and `src/a.go` | `MatchOwns` true for both, `GlobsOverlap` false | `TestGlobsOverlapBracketClass` |
+| 4.16 | `gitx` | `TestAuditCleanEnvDropsGitConfigEnv` | `GIT_CONFIG_COUNT/KEY/VALUE`, `GIT_SSH_COMMAND` set | Not in the environment of mill's git | `TestGitChildReceivesSSHCommand` |
 
 ## Appendix B: changes against the first pass
 
