@@ -1206,10 +1206,14 @@ the worktree, and opencode reads it through the `OPENCODE_CONFIG` environment va
   opencode's read tool, so the agent cannot read mill's state through it.
 - `bash`: allowed, except these patterns, each denied alone and with arguments: `git push`,
   `git commit`, `git reset`, `git checkout`, `git switch`, `git rebase`, `git merge`, `git branch`,
-  `git worktree`, `git tag`, `git remote`, `git config`, `sudo`, `pkill`, `killall`, `pgrep` and
-  `mill`. Any command that touches `.mill/` is denied too, and so is any command that contains a
+  `git worktree`, `git tag`, `git remote`, `git config`, `git stash`, `git cherry-pick`,
+  `git revert`, `git am`, `git pull`, `git clean`, `sudo`, `pkill`, `killall`, `pgrep`, `sqlite3`
+  and `mill`. Any command that touches `.mill/` is denied too, and so is any command that contains a
   protected path of the run (the pattern `*<path>*`).
 - `webfetch`: denied.
+
+The list is a guard rail against mistakes, not a security boundary: a wrapper script or another
+spelling of a command passes it.
 
 A denied call fails at once and is never held for approval, because the config sets no approval
 option. mill reports each denied call as a warning in the attempt's log line, as `denied: <tool>:
@@ -2681,3 +2685,10 @@ also only when something was killed:
 
 On macOS mill reads each process's environment with `ps -E`; on Linux it reads
 `/proc/<pid>/environ`. A process whose environment cannot be read is left alone.
+
+## Git in the operator's repository
+
+- mill's `git fetch --prune` removes the remote-tracking refs of branches deleted on the remote in
+  your repository (for example `origin/review/...` after a merge).
+- Git hooks do not run in mill's worktrees: mill switches them off for every git command it runs.
+  The exception is `pre-push`, which runs on mill's push, so Git LFS uploads its objects as usual.
