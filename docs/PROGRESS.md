@@ -3131,6 +3131,17 @@ The decisions and notes that close the audit, and the docs of the new features.
 - [x] `S` starts `mill run` without a goal, the all-goals scheduler, in the background (log
   `.mill/runs/run.log`). Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
 
+## Shared restack helpers: done (goal `g104`)
+
+- [x] `AUDIT.md` §6.1: `moveFailed`, `unchanged`, `failedParent`, `republish`,
+  `deletedReviewBranch` and the restore-status step now have one implementation in
+  `internal/syncer`, used by the syncer and the keeper. The keeper's `deletedReviewBranch` marks a
+  task landed when its published commit reached the base, its `republish` leaves a task published
+  when the parent check cannot decide, and both `moveFailed` copies check `Gone` first. The goal
+  walkers are already one reconcile pass (`internal/reconcile`). Left: `gitx.ReplayOnto`, the
+  non-pipeline sync and `mill task rebase` paths, `pipeline/restack_dependents.go`, the
+  `fanin.Restack` callers and the keeper's `gateAndPublish`.
+
 ## The rows are the truth after approval: done (goal `<g>`)
 
 - [x] AUDIT §5.11: after approval the task and dependency rows are the truth and `goals.plan`
