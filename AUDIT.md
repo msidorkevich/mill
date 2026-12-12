@@ -893,9 +893,21 @@ in. Three differences were resolved toward the more careful copy: the keeper's
 keeper's `republish` now leaves a task published when the parent check cannot decide; and both
 `moveFailed` copies check `Gone` first. The goal walkers the audit names (`restackSteps`,
 `goalSteps`) no longer exist: the syncer and the keeper already share one reconcile pass
-(`internal/reconcile`). Left for a later goal: dropping `gitx.ReplayOnto`, the non-pipeline sync
-and `mill task rebase` paths, `pipeline/restack_dependents.go`, the `fanin.Restack` callers and the
-keeper's own `gateAndPublish` (fixer, verifier after the resolver, CI deferral).
+(`internal/reconcile`).
+
+Fixed in goal `g105`: partly, the single restack engine. `restack.Move` without a pipeline now
+serves the sync without a pipeline and `mill task rebase` without the resolver (`--no-resolve`),
+so the first bullet's two-branch code is gone and `gitx.ReplayOnto` is deleted.
+`pipeline/restack_dependents.go` re-gates and re-verifies a dependent the resolver changed, as the
+keeper does (§4.7 and the third bullet). Behaviour changes: both paths now get rerere and the
+stale `index.lock` cleanup; the sync's conflict reason changed from `sync: restacking onto <base>
+(<sha>) conflicts in <files>; the branch is unchanged. ...` to `sync: moving onto <base> (<sha>)
+failed at <step> in <files>: <detail>; the branch is unchanged; run `mill keep` or `mill run
+--retry-blocked` to try again`; and `mill task rebase` may now also record a `task-restacked`
+event if that task did so. Left as they are: the `fanin.Restack` callers, which restack several
+dependencies by merging them again rather than moving one branch, a shape `restack.Move` does not
+cover; and the keeper's `gateAndPublish` (fixer, verifier after the resolver, CI deferral), which
+carries keeper-only steps around the move that the syncer does not have.
 
 Copies between `syncer` and `keeper`: the goal walkers (`restackSteps`, `goalSteps`),
 `moveFailed`, `unchanged`, `settle`, `gateAndPublish`, `republish`, `deletedReviewBranch`,
