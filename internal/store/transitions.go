@@ -16,12 +16,14 @@ var taskTransitions = map[string][]string{
 		TaskRunning, // a run starts
 		TaskBlocked, // the scheduler blocks it before it runs; a rejected dependency holds it
 		TaskDropped, // dropped before it ever ran
+		TaskLanded,  // sync found its published commit merged (it was sent back or retried after publishing)
 	},
 	TaskRunning: {
 		TaskPending,  // interrupted, recovered, paused for a limit or an expired login
 		TaskVerified, // the pipeline verified it
 		TaskFailed,   // the pipeline failed
 		TaskBlocked,  // the pipeline blocked it; a rejected dependency holds it
+		TaskLanded,   // sync found its published commit merged while none of its attempts runs
 	},
 	TaskVerified: {
 		TaskRunning,   // a fixer runs on it again
@@ -50,6 +52,7 @@ var taskTransitions = map[string][]string{
 		TaskPending, // retried
 		TaskRunning, // run again
 		TaskBlocked, // a rejected dependency holds it
+		TaskLanded,  // sync found the commit it was once published at merged
 	},
 	TaskLanded:  nil,
 	TaskDropped: nil,

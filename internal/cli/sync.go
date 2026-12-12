@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -72,9 +73,10 @@ func runSync(ctx context.Context, env Env, args []string) int {
 	return ExitOK
 }
 
-// syncGoals lists the goals a sync acts on: those with a published task or a task that ended
-// verified or blocked without landing. Only the command records them, never the reconcile
-// code the keeper and the watch share.
+// syncGoals lists the goals a sync acts on: those with a published task, a task that ended
+// verified or blocked without landing, or a failed, pending or running task with a published
+// commit (its merge is detected too). Only the command records them, never the reconcile code
+// the keeper and the watch share.
 func syncGoals(ctx context.Context, s *store.Store) ([]string, error) {
 	goals, err := s.ListGoals(ctx)
 	if err != nil {
@@ -87,13 +89,37 @@ func syncGoals(ctx context.Context, s *store.Store) ([]string, error) {
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
 		}
 		for _, t := range tasks {
-			if t.Status == store.TaskPublished || t.Status == store.TaskVerified || t.Status == store.TaskBlocked {
+			acts, err := syncActsOn(ctx, s, t)
+			if err != nil {
+				return nil, err
+			}
+			if acts {
 				out = append(out, g.ID)
 				break
 			}
 		}
 	}
 	return out, nil
+}
+
+// syncActsOn reports whether a sync acts on task t: it is published, verified or blocked, or
+// failed, pending or running with a published commit.
+func syncActsOn(ctx context.Context, s *store.Store, t store.Task) (bool, error) {
+	switch t.Status {
+	case store.TaskPublished, store.TaskVerified, store.TaskBlocked:
+		return true, nil
+	case store.TaskFailed, store.TaskPending, store.TaskRunning:
+	default:
+		return false, nil
+	}
+	br, err := s.GetBranch(ctx, t.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load the branch of %s: %w", t.ID, err)
+	}
+	return br.PublishedSHA != "", nil
 }
 
 func printSync(w io.Writer, r syncer.Result) {

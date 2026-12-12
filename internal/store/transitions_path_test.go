@@ -8,7 +8,7 @@ import (
 
 func TestNextTaskStatusesListsPendingAndLanded(t *testing.T) {
 	t.Parallel()
-	want := []string{TaskRunning, TaskBlocked, TaskDropped}
+	want := []string{TaskRunning, TaskBlocked, TaskDropped, TaskLanded}
 	if got := NextTaskStatuses(TaskPending); !reflect.DeepEqual(got, want) {
 		t.Fatalf("NextTaskStatuses(pending) = %v, want %v", got, want)
 	}
@@ -22,7 +22,7 @@ func TestNextTaskStatusesReturnsCopy(t *testing.T) {
 	got := NextTaskStatuses(TaskPending)
 	got[0] = "mutated"
 	_ = append(got[:1], "appended")
-	if again := NextTaskStatuses(TaskPending); again[0] != TaskRunning || len(again) != 3 {
+	if again := NextTaskStatuses(TaskPending); again[0] != TaskRunning || len(again) != 4 {
 		t.Fatalf("NextTaskStatuses(pending) after mutation = %v; the table changed", again)
 	}
 }
@@ -36,10 +36,10 @@ func TestTaskStatusPathFindsShortestPath(t *testing.T) {
 		{TaskPending, TaskRunning, []string{TaskRunning}},
 		{TaskPending, TaskFailed, []string{TaskRunning, TaskFailed}},
 		{TaskPending, TaskVerified, []string{TaskRunning, TaskVerified}},
-		{TaskPending, TaskLanded, []string{TaskBlocked, TaskLanded}},
+		{TaskPending, TaskLanded, []string{TaskLanded}},
 		{TaskPending, TaskPublished, []string{TaskBlocked, TaskPublished}},
 		{TaskRunning, TaskDropped, []string{TaskPending, TaskDropped}},
-		{TaskFailed, TaskLanded, []string{TaskBlocked, TaskLanded}},
+		{TaskFailed, TaskLanded, []string{TaskLanded}},
 	}
 	for _, c := range cases {
 		got, err := TaskStatusPath(c.from, c.to)

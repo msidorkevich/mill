@@ -66,7 +66,7 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 	if a.Kind == Land {
 		return Proceed, nil
 	}
-	if t.Status == store.TaskPublished || t.Status == store.TaskVerified || (t.Status == store.TaskBlocked && br.PublishedSHA != "") {
+	if mergeChecked(t.Status, br.PublishedSHA) {
 		method, commit, err := d.DetectMerge(ctx, a.TaskID)
 		if err != nil {
 			return Verdict{}, fmt.Errorf("check whether %s merged before its %s: %w; check the remote and run the pass again", a.TaskID, a.Kind, err)

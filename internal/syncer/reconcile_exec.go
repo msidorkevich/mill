@@ -94,7 +94,9 @@ func (e *Executor) step(ctx context.Context, id string, fn func(ts *syncer, t st
 	return err
 }
 
-// Land records the task landed, with the merge detection of the sync.
+// Land records the task landed, with the merge detection of the sync. A running task cannot be
+// claimed: it is landed only while none of its attempts runs and no live claim holds it
+// (store.LandInterruptedRun); otherwise it is left to a later sync.
 func (e *Executor) Land(ctx context.Context, a reconcile.Action) error {
 	s := e.s
 	method, commit, err := s.detectMerge(ctx, a.TaskID)
@@ -109,9 +111,55 @@ func (e *Executor) Land(ctx context.Context, a reconcile.Action) error {
 	if a.Expect.Status == store.TaskVerified {
 		data = map[string]string{"head_sha": br.HeadSHA}
 	}
+	if a.Expect.Status == store.TaskRunning {
+		return s.landRunning(ctx, a.TaskID, method, commit, data)
+	}
 	return s.w.WithClaim(ctx, a.TaskID, a.Expect.Status, func() error {
 		return s.land(ctx, a.TaskID, method, commit, data)
 	})
+}
+
+// landRunning lands running task id, merged in commit by method, when none of its attempts
+// runs and no live claim holds it. A task with a running attempt, or held, is left running and
+// reported busy; a task no longer running is left to the next sync.
+func (s *syncer) landRunning(ctx context.Context, id, method, commit string, data map[string]string) error {
+	running, err := attemptRunning(ctx, s.Store, id)
+	if err != nil {
+		return fmt.Errorf("%s merged in %s, but whether an attempt of it runs cannot be told: %w; run `mill sync` again", id, claimwork.Short(commit), err)
+	}
+	if running != "" {
+		s.w.Logf("%s: merged in %s, but %s; landed by a later sync once it ends", id, claimwork.Short(commit), running)
+		s.res.Busy = append(s.res.Busy, Busy{TaskID: id, Doing: running})
+		return nil
+	}
+	ok, err := s.Store.LandInterruptedRun(ctx, id, s.landReason())
+	var be *store.BusyError
+	if errors.As(err, &be) {
+		s.w.Logf("%s: busy (%s); left unchanged", id, be.Doing)
+		s.res.Busy = append(s.res.Busy, Busy{TaskID: id, Doing: be.Doing})
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s merged in %s but recording it as landed failed: %w", id, claimwork.Short(commit), err)
+	}
+	if !ok {
+		return nil // recovered or run since it was read: left to the next sync
+	}
+	return s.landed(ctx, id, method, commit, data)
+}
+
+// attemptRunning describes the running attempt of task id, "" when none of its attempts runs.
+func attemptRunning(ctx context.Context, st *store.Store, id string) (string, error) {
+	as, err := st.Attempts(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	for i := len(as) - 1; i >= 0; i-- {
+		if as[i].Status == store.AttemptRunning {
+			return fmt.Sprintf("attempt %d (%s) running", as[i].N, as[i].Role), nil
+		}
+	}
+	return "", nil
 }
 
 // Restack rebases the task onto a.OntoSHA, re-gates and re-publishes it.
@@ -249,21 +297,20 @@ func (e *Executor) Skip(ctx context.Context, a reconcile.Action) error {
 }
 
 // detectMerge is the merge detection of task id for reconcile: a published task by its
-// published commit, a verified one by its branch head, a blocked one by the commit it was once
-// published at. Both are "" when it has not merged or has another status.
+// published commit, a verified one by its branch head, and a task of any other status but
+// landed and dropped (blocked, failed, pending, running) by the commit it was once published
+// at. Both are "" when it has not merged, has no published commit or is landed or dropped.
 func (s *syncer) detectMerge(ctx context.Context, id string) (method, commit string, err error) {
 	t, err := s.Store.GetTask(ctx, id)
 	if err != nil {
 		return "", "", err
 	}
-	switch t.Status {
-	case store.TaskPublished, store.TaskVerified, store.TaskBlocked:
-	default:
+	if t.Status == store.TaskLanded || t.Status == store.TaskDropped {
 		return "", "", nil
 	}
 	br, err := s.Store.GetBranch(ctx, id)
-	if errors.Is(err, store.ErrNotFound) && t.Status == store.TaskBlocked {
-		return "", "", nil
+	if errors.Is(err, store.ErrNotFound) && t.Status != store.TaskPublished && t.Status != store.TaskVerified {
+		return "", "", nil // never ran, so never published
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)

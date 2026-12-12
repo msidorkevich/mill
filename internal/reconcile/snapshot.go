@@ -166,19 +166,29 @@ func loadTask(ctx context.Context, st *store.Store, tasks map[string]Task, id st
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("load the branch of %s: %w", id, err)
 	}
+	running := false
+	if t.Status == store.TaskRunning {
+		as, err := st.Attempts(ctx, id)
+		if err != nil {
+			return fmt.Errorf("load the attempts of %s: %w", id, err)
+		}
+		running = slices.ContainsFunc(as, func(a store.Attempt) bool { return a.Status == store.AttemptRunning })
+	}
 	tasks[id] = Task{ID: id, Status: t.Status, RestackBlockedFrom: t.RestackBlockedFrom, Approved: t.Approved, Deps: deps,
 		Branch: Branch{Name: br.Name, Base: br.Base, BaseSHA: br.BaseSHA, HeadSHA: br.HeadSHA, GateSHA: br.GateSHA,
-			PublishedRef: br.PublishedRef, PublishedSHA: br.PublishedSHA, PublishedOnto: br.PublishedOnto, FlakySHA: br.FlakySHA}}
+			PublishedRef: br.PublishedRef, PublishedSHA: br.PublishedSHA, PublishedOnto: br.PublishedOnto, FlakySHA: br.FlakySHA},
+		AttemptRunning: running}
 	return nil
 }
 
 // readRepo sets what the repo, the remote and the merge detection say of t: its ancestry,
 // conflicts, published parent commit, review merges, parents' forge states and its own merge.
+// Of a failed or pending task it reads only its merge, and only once it was published.
 func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
 	switch t.Status {
 	case store.TaskVerified, store.TaskPublished, store.TaskBlocked, store.TaskRunning:
 	default:
-		return nil
+		return d.readMerge(ctx, t)
 	}
 	root := d.Paths.Root
 	head := t.Branch.HeadSHA
@@ -213,7 +223,7 @@ func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
 		}
 	}
 	if t.Status == store.TaskRunning {
-		return nil
+		return d.readMerge(ctx, t)
 	}
 	if pub := t.Branch.PublishedSHA; pub != "" {
 		on, err := gitx.RevParse(ctx, root, pub+"^")
@@ -245,13 +255,19 @@ func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
 	if err := d.readParents(ctx, s, t); err != nil {
 		return err
 	}
-	if t.Status == store.TaskPublished || t.Status == store.TaskVerified || (t.Status == store.TaskBlocked && t.Branch.PublishedSHA != "") {
-		method, commit, err := d.DetectMerge(ctx, t.ID)
-		if err != nil {
-			return fmt.Errorf("merge detection for %s: %w", t.ID, err)
-		}
-		t.Merge = Merge{Method: method, Commit: commit}
+	return d.readMerge(ctx, t)
+}
+
+// readMerge sets t.Merge when the merge detection runs on t (mergeChecked).
+func (d Deps) readMerge(ctx context.Context, t *Task) error {
+	if !mergeChecked(t.Status, t.Branch.PublishedSHA) {
+		return nil
 	}
+	method, commit, err := d.DetectMerge(ctx, t.ID)
+	if err != nil {
+		return fmt.Errorf("merge detection for %s: %w", t.ID, err)
+	}
+	t.Merge = Merge{Method: method, Commit: commit}
 	return nil
 }
 

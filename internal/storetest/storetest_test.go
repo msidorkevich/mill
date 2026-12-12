@@ -106,9 +106,9 @@ func TestSetStatusWalksShortestPathToLanded(t *testing.T) {
 	if got := eventStatuses(t, s, "t1"); !reflect.DeepEqual(got, wantEvents) {
 		t.Fatalf("events = %v, want %v", got, wantEvents)
 	}
-	// The shortest legal path from pending to landed goes through blocked.
-	if !reflect.DeepEqual(want, []string{store.TaskBlocked, store.TaskLanded}) {
-		t.Fatalf("path = %v, want [blocked landed]", want)
+	// Pending goes to landed directly (sync lands a pending task whose published commit merged).
+	if !reflect.DeepEqual(want, []string{store.TaskLanded}) {
+		t.Fatalf("path = %v, want [landed]", want)
 	}
 }
 

@@ -60,16 +60,18 @@ func Run(ctx context.Context, d Deps, ex Executor) (Report, error) {
 	return p.rep, nil
 }
 
-// addLooseTasks adds to s, when d selects every goal, the published, verified and blocked tasks
-// that belong to no goal, as one more goal walked last. A pass only lands them: they are not
-// part of a stack to restack. It returns them.
+// addLooseTasks adds to s, when d selects every goal, the tasks that belong to no goal and that
+// the merge detection runs on (published and verified ones, and blocked, failed, pending or
+// running ones with a published commit), as one more goal walked last. A pass only lands them:
+// they are not part of a stack to restack. It returns them.
 func addLooseTasks(ctx context.Context, d Deps, s *Snapshot) (map[string]bool, error) {
 	loose := map[string]bool{}
 	if d.Goal != "" || len(d.Tasks) > 0 {
 		return loose, nil
 	}
 	var g Goal
-	for _, status := range []string{store.TaskPublished, store.TaskVerified, store.TaskBlocked} {
+	for _, status := range []string{store.TaskPublished, store.TaskVerified, store.TaskBlocked,
+		store.TaskFailed, store.TaskPending, store.TaskRunning} {
 		ts, err := d.Store.TaskSummaries(ctx, status)
 		if err != nil {
 			return nil, fmt.Errorf("list the %s tasks: %w", status, err)
@@ -85,6 +87,10 @@ func addLooseTasks(ctx context.Context, d Deps, s *Snapshot) (map[string]bool, e
 				return nil, err
 			}
 			t := s.Tasks[ts.ID]
+			if !mergeChecked(t.Status, t.Branch.PublishedSHA) {
+				delete(s.Tasks, ts.ID)
+				continue
+			}
 			if err := d.readRepo(ctx, *s, &t); err != nil {
 				return nil, err
 			}
