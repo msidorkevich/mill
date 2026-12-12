@@ -3120,6 +3120,17 @@ The decisions and notes that close the audit, and the docs of the new features.
   retries it and starts `mill run <goal>` in the background, and a retry puts a `blocked` goal back
   to `approved`. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
 
+## What R and r say while a run holds the lock: done (goal `g103`)
+
+- [x] Finding 174: `R` showed `started` while another goal's run held the run lock, so nothing
+  ran. `R` now reads the lock holder: it says `mill run (pid <pid>) already runs <goal>` when a run
+  covers the goal, and names the holder and what it runs when it is another goal or task.
+- [x] Finding 174: `r` (after `g101`) said the running scheduler picks the task up when that
+  scheduler ran only another goal. `r` now says so only for a covering run, and otherwise names the
+  holder.
+- [x] `S` starts `mill run` without a goal, the all-goals scheduler, in the background (log
+  `.mill/runs/run.log`). Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+
 ## The rows are the truth after approval: done (goal `<g>`)
 
 - [x] AUDIT §5.11: after approval the task and dependency rows are the truth and `goals.plan`
