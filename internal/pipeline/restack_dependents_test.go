@@ -18,7 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
-	_ "github.com/msidorkevich/mill/internal/publish" // sets pipeline.RestackGate
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
@@ -99,7 +99,7 @@ func restackDepsSetup(t *testing.T, order []string, deps map[string][]string, sc
 	fake := runner.NewFake(runner.FakeScript{Tasks: tasks})
 	out := &mergeCheckBuf{}
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	p := &pipeline.Pipeline{Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(),
+	p := &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(),
 		Out: out, Now: func() time.Time { return clock }, GateSlotPoll: time.Millisecond, ReapPoll: time.Millisecond}
 	return &restackDepsEnv{p: p, s: s, fake: fake, out: out, root: root, goal: g.ID}
 }
@@ -568,5 +568,38 @@ func TestRestackDepsResolvedChildBlockedWhenVerifierFails(t *testing.T) {
 	}
 	if want := e.id("b") + ": not restacked onto " + e.id("a") + " after it was verified again: it is blocked: "; !strings.Contains(e.out.String(), want) {
 		t.Errorf("log lacks %q:\n%s", want, e.out)
+	}
+}
+
+func TestRestackDepsResolvedChildFailsClosedWithoutRestackGate(t *testing.T) {
+	t.Parallel()
+	e := restackDepsCheckSetup(t, mcPass())
+	e.p.RestackGate = nil
+	e.run(t, "a")
+	e.run(t, "b")
+	oldB := e.branch(t, "b")
+	e.sendBack(t, "a")
+	if out := e.run(t, "a"); out.Status != store.TaskVerified {
+		t.Errorf("a = %s, want verified despite b's unchecked restack", out.Status)
+	}
+
+	if heads := restackDepsCheckGates(t, e, "b"); len(heads) != 0 {
+		t.Errorf("b restack gates at %v, want none without a restack gate", heads)
+	}
+	if n := restackDepsCheckVerifies(t, e, "b"); n != 0 {
+		t.Errorf("b verifier attempts of origin %s = %d, want 0", store.OriginResolve, n)
+	}
+	if evs := e.restackEvents(t, "b"); len(evs) != 0 {
+		t.Errorf("b restack events = %v, want none: the resolution was not checked", evs)
+	}
+	if got := e.branch(t, "b"); got.HeadSHA != oldB.HeadSHA || got.GateSHA != oldB.GateSHA {
+		t.Errorf("b branch = %+v, want back at %+v", got, oldB)
+	}
+	tk, err := e.s.GetTask(context.Background(), e.id("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Status != store.TaskBlocked || !strings.Contains(tk.Reason, "no gate is set up to check the resolution") {
+		t.Errorf("b = %s (%q), want blocked because no gate checks the resolution\nlog:\n%s", tk.Status, tk.Reason, e.out)
 	}
 }

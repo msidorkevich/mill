@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/pipeline"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -56,7 +57,7 @@ func TestGateSlotCombinedCheckWaitsForASlot(t *testing.T) {
 	e := combinedSetup(t, "touch '"+marker+"'", []string{"a", "b"}, nil)
 	out := &gateSlotPipelineWriter{}
 	e.o.Out = out
-	e.o.Pipeline = &pipeline.Pipeline{Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Home: t.TempDir(),
+	e.o.Pipeline = &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Home: t.TempDir(),
 		MaxParallelGates: e.o.Cfg.MaxParallelGates, GateSlotPoll: gateSlotPipelinePoll}
 
 	release := gateSlotPipelineHold(t, e.o.Store)
@@ -112,7 +113,7 @@ func TestGateSlotCombinedCheckWaitEndsWhenCancelled(t *testing.T) {
 	e := combinedSetup(t, "true", []string{"a", "b"}, nil)
 	out := &gateSlotPipelineWriter{}
 	e.o.Out = out
-	e.o.Pipeline = &pipeline.Pipeline{Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Home: t.TempDir(), GateSlotPoll: gateSlotPipelinePoll}
+	e.o.Pipeline = &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Home: t.TempDir(), GateSlotPoll: gateSlotPipelinePoll}
 	release := gateSlotPipelineHold(t, e.o.Store)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

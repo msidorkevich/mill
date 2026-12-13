@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
@@ -234,7 +235,7 @@ func pipelinedRestackKeep(t *testing.T, maxGates int, script runner.Script) *pip
 	h := &pipelinedRestackHost{inner: host.NewExec(), hold: map[string]func(context.Context){}, fail: map[string]bool{}}
 	fake := runner.NewFake(script)
 	out := &gateSlotPipelineWriter{}
-	p := &pipeline.Pipeline{Store: s, Runner: fake, Host: h, Cfg: cfg, Paths: paths, Home: t.TempDir(),
+	p := &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: s, Runner: fake, Host: h, Cfg: cfg, Paths: paths, Home: t.TempDir(),
 		Out: out, MaxParallelGates: maxGates, GateSlotPoll: pipelinedRestackPoll}
 	return &pipelinedRestackEnv{
 		o: Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Pipeline: p, Out: out,

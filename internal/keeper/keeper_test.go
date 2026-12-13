@@ -142,7 +142,7 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 	fake := runner.NewFake(script)
 	out := &bytes.Buffer{}
 	h := host.NewExec()
-	p := &pipeline.Pipeline{Store: s, Runner: fake, Host: h, Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out}
+	p := &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: s, Runner: fake, Host: h, Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out}
 	return &env{
 		o:    Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Pipeline: p, Out: out},
 		fake: fake, out: out, root: root, bare: bare, wt: wt, base: base, head: head,

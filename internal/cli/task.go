@@ -23,6 +23,7 @@ import (
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/scheduler"
@@ -487,7 +488,7 @@ func newPipelineAllow(env Env, name string, paths project.Paths, cfg config.Conf
 	}
 	return &pipeline.Pipeline{
 		Store: s, Runner: r, Host: h, Cfg: cfg, Paths: paths, Home: home,
-		Out: out, AgentEnvAllow: unionEnvAllow(allow),
+		Out: out, AgentEnvAllow: unionEnvAllow(allow), RestackGate: publish.RestackGate,
 	}, allow, nil
 }
 
