@@ -748,7 +748,19 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			}
 		}
 
-		// verify
+		// verify: a tree the verifier already failed is not reviewed again.
+		same, err := p.sameTreeAsFailedVerdict(ctx, t.ID, br.Worktree, br.HeadSHA)
+		if err != nil {
+			return out, fmt.Errorf("compare attempt %d with the last failed verdict: %w", n, err)
+		}
+		if same {
+			p.logf("%s a%d verify    skipped: the tree is the one the verifier last failed", t.ID, n)
+			findings = []prompt.Finding{{Source: "mill", Issue: fmt.Sprintf("attempt %d changed nothing since the last failed verdict", n)}}
+			if err := p.recordFindings(ctx, t.ID, n, findings); err != nil {
+				return out, err
+			}
+			continue
+		}
 		if err := p.acquire(ctx, slot, runner.RoleVerifier); err != nil {
 			if ctx.Err() != nil {
 				return p.block(ctx, t.ID, store.PhaseVerify, "interrupted", out, nil)
@@ -822,6 +834,49 @@ func (p *Pipeline) outsideOwns(ctx context.Context, t store.Task, wt, startSHA s
 		return nil, fmt.Errorf("list changed files for attempt %d: %w", n, err)
 	}
 	return plan.OutsideOwns(t.Owns, files), nil
+}
+
+// sameTreeAsFailedVerdict reports whether head's tree in dir is the tree of the head the
+// last fail verdict of the task was given on. It is false when the task has no fail verdict
+// or that verdict's head can no longer be read.
+func (p *Pipeline) sameTreeAsFailedVerdict(ctx context.Context, taskID, dir, head string) (bool, error) {
+	evs, err := p.Store.TaskEvents(ctx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s: %w", taskID, err)
+	}
+	failed := ""
+	for i := len(evs) - 1; i >= 0 && failed == ""; i-- {
+		if evs[i].Kind != "task-verdict" {
+			continue
+		}
+		var d struct {
+			Head    string                `json:"head"`
+			Verdict prompt.VerifierOutput `json:"verdict"`
+		}
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return false, fmt.Errorf("read the verdict event %d of %s: %w", evs[i].Seq, taskID, err)
+		}
+		if d.Verdict.Verdict == "fail" && d.Head != "" {
+			failed = d.Head
+		}
+	}
+	if failed == "" {
+		return false, nil
+	}
+	if failed == head {
+		return true, nil
+	}
+	tree, err := gitx.TreeOf(ctx, dir, head)
+	if err != nil {
+		return false, fmt.Errorf("read the tree of %s: %w", head, err)
+	}
+	failedTree, err := gitx.TreeOf(ctx, dir, failed)
+	if err != nil {
+		// The commit is gone (e.g. collected after a restack): nothing to compare, so verify.
+		p.logf("%s the tree of %s, which the verifier last failed, cannot be read (%v); verifying", taskID, strx.ShortN(failed, 10), err)
+		return false, nil
+	}
+	return tree == failedTree, nil
 }
 
 // verifyStep is what the verifier of attempt n reviews: the branch at br.HeadSHA against
