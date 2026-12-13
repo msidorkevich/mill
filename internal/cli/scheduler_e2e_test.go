@@ -24,8 +24,9 @@ import (
 // when each task ends instead of sleeping.
 
 // gates hands out barrier checks and releases them. Each check waits in its own process
-// group, killed when the test ends, and gives up on its own once dir is gone or after a
-// minute.
+// group, killed when the test ends, and gives up on its own once dir is gone. It has no time
+// limit: a task can be held across other tasks' whole runs, which under -race on a loaded
+// machine take minutes, and a barrier that gave up on its own would fail its gate.
 type gates struct {
 	dir    string
 	groups *testenv.Groups
@@ -41,11 +42,10 @@ func newGates(t *testing.T) *gates {
 }
 
 // hold is a task check that waits until name (or every barrier) is released. When the wait
-// gives up (after testenv.WaitLimitSeconds or once dir is gone) or is killed, the check exits
-// 1 at once, so whatever the check runs after it (joined with "; ") never passes a gate the
-// test did not release.
+// gives up (once dir is gone) or is killed, the check exits 1 at once, so whatever the check
+// runs after it (joined with "; ") never passes a gate the test did not release.
 func (g *gates) hold(name string) string {
-	return "{ " + g.groups.Script(testenv.WaitForFileScript(g.dir, name, "all")) + "; } || exit 1"
+	return "{ " + g.groups.Script(testenv.WaitForFileUntilGoneScript(g.dir, name, "all")) + "; } || exit 1"
 }
 
 func (g *gates) release(t *testing.T, names ...string) {

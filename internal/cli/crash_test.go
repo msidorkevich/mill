@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,16 +16,45 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// crashScript is the fan-in script where b's implementer waits bDelayMS before finishing.
-func crashScript(bDelayMS string) string {
+// crashScript is the fan-in script. With holdDir set, b's implementer is a shell that waits
+// until holdDir is gone, so it is still running whenever the test kills mill, however slowly
+// g1/a gets verified; with holdDir "" it finishes at once.
+func crashScript(t *testing.T, holdDir string) string {
+	t.Helper()
+	hold := ""
+	if holdDir != "" {
+		shell, err := json.Marshal(testenv.WaitForFileUntilGoneScript(holdDir, "never"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hold = `"shell": ` + string(shell) + `, `
+	}
 	return `{"tasks": {
   "g1/a": ` + taskSteps(`{"a.txt": "a\n"}`) + `,
-  "g1/b": {"implementer": [{"delay_ms": ` + bDelayMS + `, "output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"b.txt": "b\n"}}],
+  "g1/b": {"implementer": [{` + hold + `"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"b.txt": "b\n"}}],
            "verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]},
   "g1/c": ` + taskSteps(`{"c.txt": "c\n"}`) + `
 }}`
+}
+
+// flkWaitFor polls cond every poll until it holds. The hang limit only guards against a hung
+// run; it never decides the outcome of a run that gets there.
+func flkWaitFor(t *testing.T, what string, out *syncBuffer, poll time.Duration, cond func() bool) {
+	t.Helper()
+	hang := time.NewTimer(schedHangLimit)
+	defer hang.Stop()
+	tick := time.NewTicker(poll)
+	defer tick.Stop()
+	for !cond() {
+		select {
+		case <-hang.C:
+			t.Fatalf("timed out waiting for %s; output:\n%s", what, out)
+		case <-tick.C:
+		}
+	}
 }
 
 func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
@@ -37,14 +67,14 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 
-	root := goalRepo(t, crashScript("60000"), "")
+	root := goalRepo(t, crashScript(t, t.TempDir()), "")
 	paths := project.PathsAt(root)
 	ctx := context.Background()
 
-	var firstOut bytes.Buffer
+	firstOut := &syncBuffer{}
 	first := exec.Command(bin, "run", "g1")
 	first.Dir = root
-	first.Stdout, first.Stderr = &firstOut, &firstOut
+	first.Stdout, first.Stderr = firstOut, firstOut
 	if err := first.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -62,28 +92,22 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 	}
 	defer s.Close()
 
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
+	// Kill mill while b's implementer (held until the test ends) runs and a is verified.
+	flkWaitFor(t, "g1/b's implementer to run with g1/a verified", firstOut, groupBPoll, func() bool {
 		atts, err := s.Attempts(ctx, "g1/b")
 		if err != nil {
 			t.Fatal(err)
 		}
 		running := false
 		for _, a := range atts {
-			running = running || a.Status == store.AttemptRunning
+			running = running || (a.Role == "implementer" && a.Status == store.AttemptRunning)
 		}
 		ta, err := s.GetTask(ctx, "g1/a")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if running && ta.Status == store.TaskVerified {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("g1/b never had a running attempt; output:\n%s", firstOut.String())
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return running && ta.Status == store.TaskVerified
+	})
 
 	if err := first.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
@@ -102,7 +126,7 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 		t.Fatalf("g1/b after kill = %+v, %v; want running", tk, err)
 	}
 
-	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(crashScript("0")), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(crashScript(t, "")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	second := exec.Command(bin, "run", "g1")

@@ -133,6 +133,20 @@ func WaitForFileScript(dir string, names ...string) string {
 		"if sleep 0.01; then testenv_slept=$((testenv_slept + 1)); fi; done"
 }
 
+// WaitForFileUntilGoneScript is WaitForFileScript without the time limit: it polls every 10ms
+// until any of the files names in dir exists, then continues with the rest of the script, and
+// exits with status 1 only once dir is gone. Use it for a barrier whose release the test
+// decides however long the machine takes to get there, in a shell the test kills or whose
+// dir its cleanup removes; a time limit there would end the barrier on its own under load.
+func WaitForFileUntilGoneScript(dir string, names ...string) string {
+	var conds []string
+	for _, n := range names {
+		conds = append(conds, "[ ! -e "+Quote(filepath.Join(dir, n))+" ]")
+	}
+	return "while " + strings.Join(conds, " && ") + "; do " +
+		"if [ ! -d " + Quote(dir) + " ]; then exit 1; fi; sleep 0.01; done"
+}
+
 // Quote quotes s for a POSIX shell.
 func Quote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
