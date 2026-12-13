@@ -437,6 +437,26 @@ ALTER TABLE branches ADD COLUMN flaky_sha TEXT NOT NULL DEFAULT '';
 	{Additive: true, SQL: `
 CREATE INDEX IF NOT EXISTS events_kind_seq ON events(kind, seq);
 `},
+	// 37: goal run requests: `mill run <goal>` asking the running scheduler (the run with
+	// run_id) to take a goal into its run, and the run IDs whose run has closed, so a request
+	// made while a run ends is never lost (see RequestGoalRun, CloseGoalRun). An older mill
+	// ignores both tables.
+	{Additive: true, SQL: `
+CREATE TABLE IF NOT EXISTS goal_run_requests (
+	id           INTEGER PRIMARY KEY,
+	repo_root    TEXT NOT NULL,
+	goal_id      TEXT NOT NULL,
+	run_id       TEXT NOT NULL,
+	requested_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS goal_run_requests_repo ON goal_run_requests(repo_root);
+CREATE TABLE IF NOT EXISTS goal_run_closed (
+	repo_root TEXT NOT NULL,
+	run_id    TEXT NOT NULL,
+	closed_at TEXT NOT NULL,
+	PRIMARY KEY (repo_root, run_id)
+);
+`},
 }
 
 // addReserveColumns adds the reserve columns of attempts (migration 35) that are missing: a
