@@ -102,6 +102,16 @@ type Options struct {
 	// BeforeAct is a test seam (reconcile.Deps.BeforeAct): it runs between the decision on a
 	// task and the re-check before acting on it. nil in production.
 	BeforeAct func(reconcile.Action)
+	// Goal limits the sync to that goal's tasks: the reconcile pass (reconcile.Deps.Goal), the
+	// goal landing check, the approval queue drain (DrainQueue) and the cleanup of landed tasks
+	// cover only it. "" covers every goal.
+	Goal string
+	// TryAgent, when set, is asked for an agent slot before the resolver (Pipeline) starts on a
+	// restack that stopped on a conflict. ok false leaves the task as it was before the move (not
+	// blocked, branch unchanged) and lists it in Result.Skipped; the next sync moves it again.
+	// With ok true, release is called once the resolver and its verifier have finished, on
+	// success or failure. nil starts the resolver without asking (agents unlimited by the sync).
+	TryAgent func() (release func(), ok bool)
 }
 
 // Skipped is a task the sync decided to act on but left alone because it changed before the
@@ -462,7 +472,8 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	// One reconcile pass decides what to land, restack, gate, re-publish and block; the
 	// executor carries it out, pipelining each goal's restacks.
 	d := reconcile.Deps{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, DetectMerge: s.detectMerge,
-		Now: o.Now, Fetch: o.Fetch, MergeRecheckInterval: o.MergeRecheckInterval, Fetched: &reconcile.Fetched{}, BeforeAct: o.BeforeAct}
+		Now: o.Now, Fetch: o.Fetch, MergeRecheckInterval: o.MergeRecheckInterval, Fetched: &reconcile.Fetched{}, BeforeAct: o.BeforeAct,
+		Goal: o.Goal}
 	var ex PassExecutor = newExecutor(s)
 	if o.Executor != nil {
 		ex = o.Executor(ex.(*Executor), d)
@@ -481,7 +492,7 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 			break
 		}
 	}
-	goals, err := o.Store.ListGoals(ctx)
+	goals, err := s.goals(ctx)
 	if err != nil {
 		return res, err
 	}
@@ -498,7 +509,7 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	if o.DrainQueue {
 		// After the landings and restacks, so a child whose parent landed in this sync
 		// publishes now.
-		q, err := approvalq.Drain(ctx, approvalq.Options{Store: o.Store, Cfg: o.Cfg, Worker: s.w, Out: o.Out})
+		q, err := approvalq.Drain(ctx, approvalq.Options{Store: o.Store, Cfg: o.Cfg, Worker: s.w, Out: o.Out, Goal: o.Goal})
 		res.Queue.Published = append(res.Queue.Published, q.Published...)
 		res.Queue.Waiting = append(res.Queue.Waiting, q.Waiting...)
 		if err != nil {
@@ -540,6 +551,18 @@ func Restore(ctx context.Context, o Options, id, onto string) (Result, error) {
 	return res, s.settle(ctx, t, br, onto)
 }
 
+// goals are the goals the sync covers: Options.Goal alone when set, else every goal.
+func (s *syncer) goals(ctx context.Context) ([]store.Goal, error) {
+	if s.Goal == "" {
+		return s.Store.ListGoals(ctx)
+	}
+	g, err := s.Store.GetGoal(ctx, s.Goal)
+	if err != nil {
+		return nil, fmt.Errorf("goal %s: %w", s.Goal, err)
+	}
+	return []store.Goal{g}, nil
+}
+
 // cleanLanded removes what the tasks landed in this sync, and earlier ones that still have a
 // branch (landedDependents), leave behind, as clean_on_land says.
 // A dirty worktree is kept; failures are reported in the result and never stop the sync.
@@ -551,6 +574,9 @@ func (s *syncer) cleanLanded(ctx context.Context) {
 	var candidates []string
 	methods := map[string]string{}
 	for _, l := range s.res.Landed {
+		if g, _ := store.SplitTaskID(l.TaskID); s.Goal != "" && g != s.Goal {
+			continue
+		}
 		candidates = append(candidates, l.TaskID)
 		methods[l.TaskID] = l.Method
 	}
@@ -703,7 +729,7 @@ func (s *syncer) landedDependents(ctx context.Context, landedNow []string) (map[
 	for _, b := range s.res.Busy {
 		busy[b.TaskID] = true
 	}
-	goals, err := s.Store.ListGoals(ctx)
+	goals, err := s.goals(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1050,7 +1076,18 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 			return publish.GateAtHead(ctx, s.w.PublishOptions(t.ID), t, br, "sync")
 		}
 	}
-	res, err := restack.Move(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed})
+	tg := restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed}
+	var res restack.Result
+	var err error
+	if s.Pipeline != nil && s.TryAgent != nil {
+		var skipped bool
+		res, skipped, err = s.moveWithSlot(ctx, ro, t, br, tg)
+		if err == nil && skipped {
+			return nil
+		}
+	} else {
+		res, err = restack.Move(ctx, ro, t, br, tg)
+	}
 	if err != nil {
 		return s.ops().MoveFailed(ctx, t, br, "restacking", onto, ontoSHA, err)
 	}
@@ -1073,6 +1110,30 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 	}
 	// The engine recorded the branch and the task-restacked event.
 	return s.restacked(ctx, t, res.Old, res.New, onto)
+}
+
+// noAgentSlot is why a restack that needs the resolver was left for the next check.
+const noAgentSlot = "no agent slot is free (max_parallel) to resolve the restack conflict; it is moved at the next check"
+
+// moveWithSlot moves t without an agent first; a move that stops is left untouched, and done
+// again with the resolver only when TryAgent hands out a slot. skipped reports a task left as
+// it was (listed in Result.Skipped) because no slot was free.
+func (s *syncer) moveWithSlot(ctx context.Context, ro restack.Options, t store.Task, br store.Branch, tg restack.Target) (_ restack.Result, skipped bool, _ error) {
+	probe := ro
+	probe.Pipeline, probe.Verify, probe.Gate, probe.ReturnConflict = nil, false, nil, true
+	res, err := restack.Move(ctx, probe, t, br, tg)
+	if err != nil || res.Conflict == nil {
+		return res, false, err
+	}
+	release, ok := s.TryAgent()
+	if !ok {
+		s.res.Skipped = append(s.res.Skipped, Skipped{TaskID: t.ID, Reason: noAgentSlot})
+		s.w.Logf("%s: skipped: %s", t.ID, noAgentSlot)
+		return res, true, nil
+	}
+	defer release()
+	res, err = restack.Move(ctx, ro, t, br, tg)
+	return res, false, err
 }
 
 // finish records a restacked branch (br, formerly old), re-gates and re-publishes it.
