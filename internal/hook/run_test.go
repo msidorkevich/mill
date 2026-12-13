@@ -279,18 +279,51 @@ func TestRunTimeoutKillsHookChildren(t *testing.T) {
 	pidFile := f.path("child.pid")
 	cfg.OnPublish = "sleep 30 & echo $! > '" + pidFile + ".tmp'; mv '" + pidFile + ".tmp' '" + pidFile + "'; wait"
 
-	res, err := f.runner(cfg, 0).Run(context.Background(), "publish", "g1", "g1/a", struct{}{})
-	if err != nil {
-		t.Fatal(err)
+	// The test fires the timeout itself, once the hook has recorded its child's pid.
+	expire := make(chan time.Time, 1)
+	r := f.runner(cfg, 0)
+	r.After = func(time.Duration) <-chan time.Time { return expire }
+	type ran struct {
+		res Result
+		err error
 	}
-	if !res.TimedOut {
-		t.Fatalf("result = %+v, want timed out", res)
+	done := make(chan ran, 1)
+	go func() {
+		res, err := r.Run(context.Background(), "publish", "g1", "g1/a", struct{}{})
+		done <- ran{res, err}
+	}()
+
+	var pid int
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err = strconv.Atoi(strings.TrimSpace(string(b))); err != nil {
+				t.Fatal(err)
+			}
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("hook ended before recording its child's pid: result = %+v, err = %v", got.res, got.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the hook did not record its child's pid")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(read(t, pidFile)))
-	if err != nil {
-		t.Fatal(err)
+	expire <- time.Time{}
+
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	if !got.res.TimedOut {
+		t.Fatalf("result = %+v, want timed out", got.res)
+	}
+	deadline = time.Now().Add(5 * time.Second)
 	for {
 		err := syscall.Kill(pid, 0)
 		if errors.Is(err, syscall.ESRCH) {

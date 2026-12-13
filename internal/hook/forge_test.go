@@ -89,7 +89,7 @@ func TestFreshHookScriptsRunConcurrentlyFinishWithinTheHookTimeout(t *testing.T)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				outs[i] = run(context.Background(), f.dir, cmd, nil, []byte("{}"), timeout, true)
+				outs[i] = run(context.Background(), f.dir, cmd, nil, []byte("{}"), timeout, nil, true)
 			}()
 		}
 		wg.Wait()

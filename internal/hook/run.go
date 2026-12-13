@@ -61,6 +61,9 @@ type Runner struct {
 	Root   string
 	Stderr io.Writer
 	Now    func() time.Time
+	// After starts the hook's timeout; the returned channel fires when it expires. Nil means
+	// time.After. Tests inject it to time a hook out at a moment they choose.
+	After func(time.Duration) <-chan time.Time
 }
 
 // Run runs the hook configured for event ("publish", "update", "status", "pr-state",
@@ -112,7 +115,7 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 
 	env := append(host.WorkerEnv(r.Cfg.HookEnv...), "MILL_HOOK_EVENT="+event)
 	start := now()
-	out := run(ctx, r.Root, command, env, stdin, r.Cfg.HookTimeout.Duration, event == EventStatus || query)
+	out := run(ctx, r.Root, command, env, stdin, r.Cfg.HookTimeout.Duration, r.After, event == EventStatus || query)
 	res := Result{
 		ExitCode: out.exitCode,
 		TimedOut: out.timedOut,
@@ -198,7 +201,7 @@ func CheckEvent(ctx context.Context, cfg config.Config, root, cmd, event string)
 
 func check(ctx context.Context, cfg config.Config, root, cmd string, env []string) (string, error) {
 	env = append(env, "MILL_HOOK_CHECK=1")
-	out := run(ctx, root, cmd, env, nil, cfg.HookTimeout.Duration, false)
+	out := run(ctx, root, cmd, env, nil, cfg.HookTimeout.Duration, nil, false)
 	switch {
 	case out.timedOut:
 		return out.tail, fmt.Errorf("hook check %q timed out after %s", cmd, cfg.HookTimeout.Duration)
@@ -217,9 +220,22 @@ type outcome struct {
 
 // run executes `sh -c command` in its own process group, killing the group after timeout.
 // A nil stdin gives the command no input. With splitStdout, stdout is also kept on its own.
-func run(ctx context.Context, dir, command string, env []string, stdin []byte, timeout time.Duration, splitStdout bool) outcome {
-	tctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+// after starts the timeout; nil means time.After.
+func run(ctx context.Context, dir, command string, env []string, stdin []byte, timeout time.Duration, after func(time.Duration) <-chan time.Time, splitStdout bool) outcome {
+	if after == nil {
+		after = time.After
+	}
+	// tctx ends with cause DeadlineExceeded when the timeout fires or ctx's own deadline passes.
+	tctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	expired := after(timeout)
+	go func() {
+		select {
+		case <-expired:
+			cancel(context.DeadlineExceeded)
+		case <-tctx.Done():
+		}
+	}()
 
 	cmd := exec.CommandContext(tctx, "sh", "-c", command)
 	cmd.Dir = dir
@@ -242,7 +258,7 @@ func run(ctx context.Context, dir, command string, env []string, stdin []byte, t
 
 	if err := cmd.Start(); err != nil {
 		// A deadline (the hook's or ctx's) that passed before or during Start is a timeout.
-		if errors.Is(tctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(context.Cause(tctx), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 			return outcome{exitCode: -1, timedOut: true}
 		}
 		return outcome{exitCode: -1, tail: tail(fmt.Sprintf("start sh -c: %v", err))}
@@ -255,7 +271,7 @@ func run(ctx context.Context, dir, command string, env []string, stdin []byte, t
 	if stdout != nil {
 		out.stdout = stdout.String()
 	}
-	if errors.Is(tctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+	if errors.Is(context.Cause(tctx), context.DeadlineExceeded) && ctx.Err() == nil {
 		out.exitCode = -1
 		out.timedOut = true
 		return out
