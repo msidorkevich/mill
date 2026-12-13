@@ -1118,6 +1118,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			if rerr := s.Store.ReleaseClaims(bg, st.claimer, []string{t.ID}); rerr != nil || err != nil {
 				return waiting, errors.Join(err, rerr)
 			}
+			// This poll's view of the dependency is stale and it skipped the dependency as
+			// done: report waiting so the goal is not ended on that view (endIdleGoals reads
+			// the store again) and the next poll starts the dependency.
+			waiting = true
 			continue
 		}
 		heads, err := s.depHeadsOf(bg, sch.Deps[t.ID])
