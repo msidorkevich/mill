@@ -501,6 +501,19 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 		return c
 	}
 	interrupted := func(last map[string]watchGoalPass) int {
+		// The merge timer lands goals between passes, so a goal still recorded may have landed
+		// since the last refresh: it is reported as landed, not as still unlanded. The store is
+		// read without ctx, which is cancelled here.
+		for _, g := range slices.Sorted(maps.Keys(records)) {
+			gl, err := s.GetGoal(context.WithoutCancel(ctx), g)
+			if err != nil || gl.Status != store.GoalLanded {
+				continue
+			}
+			fmt.Fprintf(env.Stdout, "Landed: %s\n", g)
+			if !endRecord(g, last, watchLanded) {
+				code = ExitError
+			}
+		}
 		if ids := slices.Sorted(maps.Keys(records)); len(ids) > 0 {
 			fmt.Fprintf(env.Stdout, "Stopped watching %s; %s not landed yet. Run `mill run` or `mill keep --watch` to watch %s again.\n",
 				strings.Join(ids, ", "), pick(len(ids), "it has", "they have"), pick(len(ids), "it", "them"))
