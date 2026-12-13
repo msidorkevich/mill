@@ -342,7 +342,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   base, re-run the gate, and push if published.
 - **KP3.** After a parent gets a new attempt: restack its descendants top-down and re-run their
   gates. The verifier is not re-run after a clean restack.
-- **KP4.** Lazy rebasing: rebase only on a real conflict or before publishing.
+- **KP4.** Stacked tasks (tasks with a dependency) are restacked eagerly when their parent's head
+  moves, because publishing needs it anyway. Tasks without dependencies are rebased lazily: only
+  on a real conflict or before publishing.
 - **KP5.** Conflicts are detected with `git merge-tree --write-tree <base> <branch>`, with no
   checkout.
 - **KP6.** Conflict handling:
@@ -543,7 +545,7 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 ### CLI (CL)
 
 - **CL1.** Commands: `init`, `doctor`, `plan`, `plan show|edit|approve`, `run`, `status`,
-  `task show|retry|skip|cancel`, `review approve|changes|reject`, `keeper`.
+  `task show|retry|drop`, `review approve|changes|reject`, `keep`.
 - **CL2.** A `--json` flag on read commands, and stable exit codes.
 - **CL3. Event stream (M8).** `mill events [--follow] [--since <seq>] [--goal <g>] [--task <id>]`
   prints the event log (ST2) as JSON lines, one `mill/event@1` document per event: sequence
