@@ -12,6 +12,13 @@ Every finding carries one of three marks:
 
 ## 1. Summary
 
+Status: as of goal `g106`, every finding in §4 to §8 is closed by a named goal or stays open with
+a reason, and each one ends with a status note. What stays: the `HOME`, setting-source and
+credential-barrier points of §5.1 (they need a worker-sandboxing design), the CI-fix round count
+and the model-escalation count of §5.7, the `publish.go:4` comment of §4.18, and the small items
+of §8 and §5.12 listed there. The findings below are the state at the audit; the notes at the end
+of each finding say what changed.
+
 The structure is sound. All SQL is in `internal/store`, the status transition table is enforced,
 errors name the next step, and `go build` and `go vet` are clean. Most P0/P1 items of the earlier
 `docs/REVIEW.md` are fixed (§3).
@@ -530,7 +537,7 @@ Fixed in goal `g87` (C6.3): `doctor.MinGit` is 2.40.
 - **One unreadable plan stops everything.** `restackGoal`, `keeper.goal` and `readyBranches`
   unmarshal `goals.plan` for every goal, landed ones included. One bad row fails every sync,
   keep and combined check. Skip landed goals and report the bad goal without aborting.
-  Fixed in goal `<g>`: this no longer applies to approved goals; after approval these readers use
+  Fixed in goal `g102`: this no longer applies to approved goals; after approval these readers use
   the task and dependency rows, so an unreadable `goals.plan` stops nothing (§5.11).
 - **One failing task stops the CI poll.** `cistatus.Poll` returns on the first `GetBranch` or
   `hook.Build` error; tasks after it are not polled in that pass.
@@ -580,6 +587,14 @@ status of the task, `failed`, pending and running included); non-atomic store wr
 its event are written in one transaction); the opencode prompt (it is no longer an argv element);
 `execHandle.Wait` (it checks that the process group still has members before it signals it, and
 reports the error); the `restack.rebase` clock (it is injected).
+
+Status of §4.18: the pushed commit, the `running` attempt, the CI poll, the timestamps and the
+byte slicing were fixed in `g96`. The unreadable plan was fixed in `g96` and no longer applies to
+approved goals since `g102`. Merge detection, the non-atomic writes, the `restack.rebase` clock,
+the opencode prompt and `execHandle.Wait` were fixed in `g98`. Of the stale comments, the
+`max_attempts` text in `DefaultTOML` says "per run" since `g97`, and the `RoleFixer` comment went
+with `RoleFixer` in `g98`. The `publish.go:4` comment ("The caller holds the run lock") stays. No
+goal recorded a fix or a decision for it, and it is a comment, not behaviour.
 
 ## 5. Design problems
 
@@ -637,6 +652,11 @@ open, on purpose: `HOME`, the setting sources and the credential barrier need th
 (worker sandboxing), because the deny list is a guard rail and cannot contain them. The
 change-under-`.claude` finding needs no new work: `owns` already covers it, since a task cannot
 change a file it does not own.
+
+Status of §5.1: the codex and opencode role limits and the after-verifier check were fixed in
+`g88`, and the deny-list holes in `g98`. The `.claude`/`CLAUDE.md` finding is covered by `owns`.
+`HOME`, the setting sources and the credential barrier stay open for a worker-sandboxing design,
+as the `g98` note says.
 
 ### 5.2 The event log is used as state [C]
 
@@ -753,6 +773,10 @@ shows. §4.14 is this kind of bug.
 The combined check claims every ready task for the whole bisect, which can be many gate runs.
 During that time `mill run` and `mill review approve` see those tasks as busy.
 
+Status of §5.5: the two bent APIs and the warning regexes were fixed in `g99`. The coordination
+mechanisms, the values carried in `context.Context` and the combined check's claims stay as a
+description and are not changed, as the `g99` note says.
+
 ### 5.6 Sync is eager, keep is lazy, and keep runs sync first [C]
 
 KP4 says: rebase only on a real conflict or before publishing. `syncer.restack` restacks a
@@ -761,6 +785,11 @@ applies the lazy rule, but a keeper pass starts with a full sync, so the lazy ru
 reaches tasks without dependencies. Either change KP4 for stacked tasks (eager is simpler and
 publish needs it anyway) or make sync lazy. Today the code and the requirement disagree, and
 two walkers implement two policies with two engines (§6.1).
+
+Fixed in goal `g106`: the requirement changed, not the code. `docs/REQUIREMENTS.md` KP4 now says
+stacked tasks are restacked eagerly when their parent's head moves, because publishing needs it
+anyway, and tasks without dependencies are rebased lazily. The sync and the keeper already do this;
+the two engines were merged in §6.1 (goals `g104`, `g105`).
 
 ### 5.7 The attempt cap and the retry loop do not bound what they claim to [C]
 
@@ -772,16 +801,27 @@ two walkers implement two policies with two engines (§6.1).
   `max_attempts` text in `DefaultTOML` now say so.
 - With `ci_fix = true` (off by default), every CI failure at a new published head starts a new
   `Pipeline.Run`. There is no count of CI-fix rounds; only the budgets end the loop.
+
+  Stays, by the operator's choice: there is no round cap. `ci_fix` is off by default and the
+  budgets bound the loop.
 - A retry that changes nothing asks the verifier again. The "no changes" check compares the
   head with the task's start, not with the previous attempt's head (`pipeline.go:368`). The
   gate result is reused and the verifier runs on the same diff. A verifier that is not
   deterministic may pass what it failed a minute ago.
+
+  Fixed in goal `g106`: a retry whose tree equals the tree of the last failed verdict skips the
+  verifier and records the finding `attempt N changed nothing since the last failed verdict`.
 - Model escalation counts attempt numbers that have findings, including operator and CI
   findings recorded at `prev+1` (`pipeline/models.go`).
+
+  Stays, by the operator's choice: such findings also mean the task needs a stronger model.
 
 Suggested: count attempts per task since the last human action (approve, changes, edit), cap
 CI-fix rounds with a key, and when the tree equals the tree of the last failed verdict, record
 "attempt N changed nothing" and stop instead of asking again.
+
+Status of §5.7: the cap stays per run (`g97`); a retry that changes nothing skips the verifier
+(`g106`); the CI-fix round cap and the model-escalation count stay, for the reasons above.
 
 ### 5.8 "All findings are out of scope" passes the task [C]
 
@@ -795,6 +835,9 @@ out-of-scope entry (see docs/GUIDE.md), so the operator decides.
 
 Suggested: keep the split, but show such a task in "Needs you" instead of verifying it, or ask
 the verifier to say for each finding whether the fix belongs in this task's diff.
+
+Status of §5.8: fixed in goal `g97`. The split stays, and a task whose findings are all out of
+scope goes to "Needs you" for the operator to decide.
 
 ### 5.9 The gate can pass what it should not [C]
 
@@ -819,6 +862,9 @@ the verifier to say for each finding whether the fix belongs in this task's diff
 
   Fixed in goal `g97`: the narrowed rerun takes the failing tests from the test reports.
 
+Status of §5.9: all three bullets are fixed: the flaky pass in `g95`, and the cache key and the
+narrowed rerun in `g97`.
+
 ### 5.10 Automatic deletion rests on a heuristic [C]
 
 `clean_on_land = "all"` is the default, and it deletes a remote branch as soon as any of three
@@ -831,6 +877,9 @@ landing.
 Decision in goal `g97`: the operator keeps `clean_on_land = "all"` as the default, because it
 is already a key.
 
+Status of §5.10: the default stays `all` by the operator's decision (`g97`). The trailer-only
+landing was fixed in `g85` (§4.1): it marks the task landed and deletes no branch.
+
 ### 5.11 The plan is stored twice [C]
 
 A goal's plan lives as JSON in `goals.plan` and as rows in `tasks` and `deps`. `AddGoalTask`,
@@ -839,7 +888,7 @@ the JSON for task order and the deepest parent; everything else reads the rows. 
 changes only the row. Make the rows the truth after approval (add an `ordinal` column) and
 keep the JSON as the approved original. That also removes the "one bad plan" failure of §4.18.
 
-Fixed in goal `<g>`: after approval the `tasks` and `deps` rows are the truth and `goals.plan`
+Fixed in goal `g102`: after approval the `tasks` and `deps` rows are the truth and `goals.plan`
 stays the approved original; it is no longer rewritten by `AddGoalTask`, `UpdateGoalTaskSpec` or
 `AddTaskDeps`. The syncer, the keeper, publish and `mill plan show` of a non-draft goal read the
 rows, so an unreadable plan no longer stops an approved goal (§4.18).
@@ -859,6 +908,11 @@ rows, so an unreadable plan no longer stops an approved goal (§4.18).
 - `run`, `sync`, `keep`, `task rebase`, `review approve` each do part of "bring the task graph
   up to date". Many error messages end in "run `mill sync` or `mill keep`". That is the user
   doing the scheduler's work (see §9, item 3).
+
+Status of §5.12: `RoleFixer` was removed in goal `g98`. The README is 111 lines and the config keys
+went from 97 to 89 in C5.4 (`docs/PROGRESS.md`). The rest stays: no goal changed the length of
+`docs/PROGRESS.md`, the rule that a new key replaces one, or the commands that bring the task graph
+up to date.
 
 ### 5.13 What mill writes into the commit message [C]
 
@@ -909,6 +963,12 @@ dependencies by merging them again rather than moving one branch, a shape `resta
 cover; and the keeper's `gateAndPublish` (fixer, verifier after the resolver, CI deferral), which
 carries keeper-only steps around the move that the syncer does not have.
 
+Fixed in goal `g106`: the `RestackGate` that `pipeline/restack_dependents.go` used for the
+re-gate of the third bullet was a package variable that `internal/publish` set in an `init()`.
+It is now a field of `pipeline.Pipeline`, set where the Pipeline is built (`internal/cli/task.go`),
+and the `init()` is deleted. With the field nil, a dependent the resolver changed is not recorded
+as checked.
+
 Copies between `syncer` and `keeper`: the goal walkers (`restackSteps`, `goalSteps`),
 `moveFailed`, `unchanged`, `settle`, `gateAndPublish`, `republish`, `deletedReviewBranch`,
 `failedParent`.
@@ -918,6 +978,13 @@ function. "sync" is that reconciler without agents, "keep" the same with a pipel
 `task rebase` the same for one task. The `Options.Pipeline != nil` switch in the syncer
 already points that way. Do this after §5.3, because restoring the former status is where the
 copies differ most.
+
+Status of §6.1: the copies between `syncer` and `keeper` were merged in `g104`, the single restack
+engine and the re-verify of the third bullet came in `g105`, and the `RestackGate` `init()` was
+replaced by a `Pipeline` field in `g106`. The `fanin.Restack` callers and the keeper's
+`gateAndPublish` stay as they are, for the reasons in the `g105` note: fan-in merges several
+dependencies again, which `restack.Move` does not cover, and `gateAndPublish` carries keeper-only
+steps.
 
 ### 6.2 Smaller duplicates
 
@@ -954,23 +1021,40 @@ copies differ most.
   `disjointTests` and the triage finding use neutral names. `gate/gotest.go` and its `GoTest*`
   functions keep their names because they parse the `go test` format.
 
+Status of §6.2: every bullet was fixed in goal `g99`. The run lock stays separate in
+`internal/runlock`, and `gate/gotest.go` keeps its Go names because it parses `go test` output.
+
 ## 7. Requirements that the code does not meet
 
 - **GT7** (state can be rebuilt from git alone): no command, no code. Implement `mill rebuild`
   from branches and trailers or move it to non-goals. With a repository id in the trailers
   (§4.1) a rebuild becomes safe.
+  Closed in goal `g97`: GT7 moved to the non-goals; the database is the state and git trailers
+  only prove landing.
 - **P2** (independent, read-only verifier): true only on the claude runner (§5.1).
+  Fixed in goal `g88` for the codex and opencode verifier (read-only modes, and the
+  after-verifier check of §4.6) and in `g98` for the claude deny-list holes. `HOME`, the setting
+  sources and the credential barrier stay open for a worker-sandboxing design (§5.1).
 - **BG2** says the scheduler enforces budgets before dispatch; the pipeline does, per attempt,
   without a reservation (§4.11).
+  Fixed in goal `g96`: running attempts reserve what is left of their limit (§4.11).
 - **BG3** calls the attempt cap hard and per task; it is per run (§5.7).
+  Decided in goal `g97`: BG3 says the cap is per run.
 - **GR4** (tasks with overlapping files do not run together) holds only within one process and
   only as far as `owns` is filled in and free of character classes (§4.15, §5.5).
+  Fixed in goal `g87` for character classes (§4.15). The rest of §5.5 stays a description (`g99`).
 - **GR8** (spend is never lost): lost on crash recovery (§4.8) and when the output file cannot
   be written (§4.18).
+  Fixed in goal `g89` for crash recovery (§4.8) and in `g96` for the output file (§4.18).
 - **KP4** (lazy rebasing) is not what sync does (§5.6).
+  Closed in goal `g106`: the requirement changed. KP4 says stacked tasks are restacked eagerly and
+  independent tasks are rebased lazily.
 - **TC1/TC3** call mill language-neutral; the triage path has Go names and `integrate` parses
   only Go output (§5.9).
+  Partly fixed: the gate names are neutral since goal `g99` (§6.2), and goal `g97` changed the
+  gate reuse key and the narrowed rerun (§5.9).
 - **CL1** lists `task skip|cancel` and `keeper`; the code has `task drop` and `keep`.
+  Fixed in goal `g106`: `docs/REQUIREMENTS.md` CL1 now lists `task show|retry|drop` and `keep`.
 
 ## 8. Smaller improvements
 
@@ -981,6 +1065,7 @@ copies differ most.
   Fixed in goal `g98`: one place (`gitx.hooksOff`) switches hooks off for every mill git command except a push; the push runs the repository's `pre-push` hook, so Git LFS uploads. The `--no-verify` on push was removed.
 - `gitx.Fetch` uses `--prune`, which deletes remote-tracking refs in the operator's
   repository. Say so in the README or fetch into `refs/mill/remotes/*`.
+  Stays (goal `g98`): `--prune` is kept and `docs/GUIDE.md` says so.
 - `Preflight` blocks a task when a human added a commit to its branch. A message that names
   `mill review changes` (or the adopt command of §9) would be kinder than "recorded head
   differs".
@@ -992,8 +1077,10 @@ copies differ most.
 - Index `events(kind, seq)`; `LatestEvent` scans the table.
   Fixed in goal `g98`: the index exists.
 - Record the runner name on each attempt row. Recovery, stats and the run log all guess it.
+  Stays: small, and not a correctness problem.
 - `GateAtHead.OnWait` writes task status rows while it waits for a slot, which adds
   `task-status` events that are not status changes.
+  Stays: small, and not a correctness problem.
 - `recordPair` (`keeper/combined.go:746`) writes a reason onto verified and published tasks;
   check that a later green combined check clears it.
   Fixed in goal `g98`: a green combined check clears the reason.
@@ -1001,11 +1088,13 @@ copies differ most.
   with no running task back to `approved`.
   Fixed in goal `g98`: recovery sets a goal with no running task back to `approved`.
 - Gate slots are polled without a queue, so a waiter can starve under load.
+  Stays: small, and not a correctness problem.
 - Add `git stash`, `git cherry-pick`, `git revert`, `git am`, `git pull`, `git clean` and
   `sqlite3` to the denied commands, knowing it stays a guard rail.
   Fixed in goal `g98`: the seven entries are on the deny list (see §5.1).
 - `cistatus.Poll`, `watch` and several CLI paths call `time.Now` where a clock is injected
   elsewhere; harmless, but it makes those paths harder to test.
+  Stays: small, and not a correctness problem.
 
 ## 9. Future features worth considering
 
