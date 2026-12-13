@@ -187,3 +187,23 @@ func TestRunningSchedulerRetriesRequestedTasks(t *testing.T) {
 		t.Errorf("retry requests = %+v, want none left", reqs)
 	}
 }
+
+func TestRetryRequestReachesARunTheGoalJoined(t *testing.T) {
+	t.Parallel()
+	root := goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), "")
+	s := openTestStore(t, root)
+	storetest.SetStatus(t, s, "g1/a", store.TaskBlocked)
+	l, err := runlock.AcquireScoped(project.PathsAt(root).RunLock, runlock.Scope{Goal: "g9", Joined: []string{"g1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+
+	r := run(t, root, nil, "run", "g1", "--retry-blocked")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "retry requested:") {
+		t.Fatalf("run g1 --retry-blocked while a run joined g1: %+v", r)
+	}
+	if reqs := retryRequestsOf(t, s); len(reqs) != 1 || reqs[0].GoalID != "g1" {
+		t.Fatalf("retry requests = %+v, want one for g1", reqs)
+	}
+}

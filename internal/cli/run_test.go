@@ -214,10 +214,14 @@ func TestRunGoalRefusedWhileRunLockHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Release()
-	want := fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d); it picks up newly approved goals and queued tasks, follow it with `mill watch`", os.Getpid())
+	head := fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d); ", os.Getpid())
+	wants := map[string]string{
+		"g1": head + "it runs every approved goal, so it already covers goal g1, and picks up newly approved goals and queued tasks, follow it with `mill watch`",
+		"":   head + "it picks up newly approved goals and queued tasks, follow it with `mill watch`",
+	}
 	for _, args := range [][]string{{"run", "g1"}, {"run"}} {
 		r := run(t, root, nil, args...)
-		if r.code != ExitError || !strings.Contains(r.stderr, want) {
+		if want := wants[strings.Join(args[1:], "")]; r.code != ExitError || !strings.Contains(r.stderr, want) {
 			t.Fatalf("%v while locked: %+v", args, r)
 		}
 		if strings.Contains(r.stdout, "started") {
@@ -476,7 +480,8 @@ func TestRunGoalWhileGoalScopedSchedulerRunningNamesItsGoal(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"run", "g2"}, fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d) for goal g1 only; goal g2 runs after it ends (or start `mill run` without a goal then, which runs every approved goal); follow it with `mill watch`", pid)},
+		// An unknown goal is refused as `mill run g2` refuses it without a running scheduler.
+		{[]string{"run", "g2"}, "mill run: goal g2: not found"},
 		{[]string{"run"}, fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d) for goal g1 only; this run starts after it ends; follow it with `mill watch`", pid)},
 		{[]string{"run", "g1"}, fmt.Sprintf("mill run: a scheduler is already running for this repository (pid %d) for goal g1; it is already running this goal and picks up its new tasks, follow it with `mill watch`", pid)},
 	}
@@ -518,7 +523,7 @@ func TestRunLockRecordsSchedulerScope(t *testing.T) {
 	var out, errb bytes.Buffer
 	env := Env{Stdout: &out, Stderr: &errb, Dir: root}
 
-	release, code := acquireScheduler(ctx, env, "g1", paths, s, nil, "", 0)
+	release, _, code := acquireScheduler(ctx, env, "g1", paths, s, nil, "", 0)
 	if release == nil {
 		t.Fatalf("acquireScheduler: code %d, stderr %s", code, errb.String())
 	}
