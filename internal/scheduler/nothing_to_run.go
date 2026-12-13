@@ -33,10 +33,15 @@ func (b StoppedBy) Line(retry string) string {
 	return line + "; " + retry
 }
 
-// GoalReader is what NothingToRun reads from the store.
+// GoalReader is what CheckGoal reads from the store. *store.Store satisfies it.
 type GoalReader interface {
 	GetGoal(ctx context.Context, id string) (store.Goal, error)
 	GoalTasks(ctx context.Context, goalID string) ([]store.Task, error)
+}
+
+// NothingToRunReader is what NothingToRun reads from the store.
+type NothingToRunReader interface {
+	GoalReader
 	GetTask(ctx context.Context, id string) (store.Task, error)
 	TaskDeps(ctx context.Context, taskID string) ([]string, error)
 	RetryRequests(ctx context.Context) ([]store.RetryRequest, error)
@@ -46,7 +51,7 @@ type GoalReader interface {
 // would start nothing: the first blocked or failed task in plan order, one that can be retried
 // before a rejected or held one. It returns nil when the run may have something to do, and for
 // a draft or finished goal, about which the run itself says why. It changes nothing.
-func NothingToRun(ctx context.Context, s GoalReader, goalID string) (*StoppedBy, error) {
+func NothingToRun(ctx context.Context, s NothingToRunReader, goalID string) (*StoppedBy, error) {
 	g, err := s.GetGoal(ctx, goalID)
 	if err != nil {
 		return nil, err
@@ -119,7 +124,7 @@ func NothingToRun(ctx context.Context, s GoalReader, goalID string) (*StoppedBy,
 
 // pendingReady reports whether every dependency of pending task id is done. status holds the
 // statuses of the goal's tasks; a dependency outside it is read from the store and added.
-func pendingReady(ctx context.Context, s GoalReader, id string, status map[string]string) (bool, error) {
+func pendingReady(ctx context.Context, s NothingToRunReader, id string, status map[string]string) (bool, error) {
 	deps, err := s.TaskDeps(ctx, id)
 	if err != nil {
 		return false, fmt.Errorf("task %s: read its dependencies: %w", id, err)
