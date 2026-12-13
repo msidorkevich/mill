@@ -24,12 +24,6 @@ const RestackedDependentEvent = "task-restacked"
 // restacked: its log directory (runs/<id>/restack) and the mark on its task-gate event.
 const RestackGatePhase = "restack"
 
-// RestackGate runs the gate of dependent t at br's head in phase, for pipeline p. Package
-// publish sets it to publish.GateAtHead with options built from p (package pipeline cannot
-// import publish). A gate that passed only on a re-run returns an error with a Hold method
-// (publish.FlakyGateError). Left nil, a restack the resolver changed fails its check.
-var RestackGate func(ctx context.Context, p *Pipeline, t store.Task, br store.Branch, phase string) (gate.Result, error)
-
 // flakyHold is a gate that passed only on a re-run (publish.FlakyGateError): Hold holds the
 // task for it from status from.
 type flakyHold interface {
@@ -359,11 +353,11 @@ type restackDepsFailure struct {
 // the verifier, as restack checks a resolution. It returns the failed step, or a flaky gate
 // that holds the task when the verifier passed. A check that cannot run fails.
 func (p *Pipeline) restackDepsCheck(ctx context.Context, dt store.Task, br store.Branch) (*restackDepsFailure, flakyHold) {
-	if RestackGate == nil {
+	if p.RestackGate == nil {
 		return &restackDepsFailure{step: "the gate", detail: "no gate is set up to check the resolution"}, nil
 	}
 	var flaky flakyHold
-	g, err := RestackGate(ctx, p, dt, br, RestackGatePhase)
+	g, err := p.RestackGate(ctx, p, dt, br, RestackGatePhase)
 	if err != nil && !errors.As(err, &flaky) {
 		return &restackDepsFailure{step: "the gate", detail: err.Error()}, nil
 	}

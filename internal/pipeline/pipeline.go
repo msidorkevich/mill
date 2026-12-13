@@ -75,6 +75,13 @@ type Pipeline struct {
 	// LoadPoll is how often a gate waiting for the load to drop reads it again; zero means
 	// DefaultLoadPoll.
 	LoadPoll time.Duration
+	// RestackGate runs the gate of dependent t at br's head in phase, for pipeline p, when
+	// the resolver changed t while restacking it onto its parent's new head; callers set it
+	// to publish.RestackGate (package pipeline cannot import publish). A gate that passed
+	// only on a re-run returns an error with a Hold method (publish.FlakyGateError). Nil
+	// means a restack the resolver changed fails its check: the dependent is not counted
+	// as checked.
+	RestackGate func(ctx context.Context, p *Pipeline, t store.Task, br store.Branch, phase string) (gate.Result, error)
 	// ReapGrace and ReapPoll time the killing of the processes an agent attempt left
 	// running; zero means host.ReapGrace and host.ReapPoll.
 	ReapGrace time.Duration

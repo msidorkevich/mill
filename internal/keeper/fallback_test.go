@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/pipeline"
+	"github.com/msidorkevich/mill/internal/publish"
 )
 
 func TestFallbackCombinedCheckRunsOnExecWithNote(t *testing.T) {
@@ -16,7 +17,7 @@ func TestFallbackCombinedCheckRunsOnExecWithNote(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "ran")
 	e := combinedSetup(t, "echo ran > '"+marker+"'", []string{"a", "b"}, nil)
 	e.o.Host = failingHost{}
-	e.o.Pipeline = &pipeline.Pipeline{Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Home: t.TempDir(),
+	e.o.Pipeline = &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Home: t.TempDir(),
 		GateSlotPoll: time.Millisecond}
 
 	res, err := Combined(context.Background(), e.o)

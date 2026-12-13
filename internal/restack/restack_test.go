@@ -21,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
@@ -127,7 +128,7 @@ func restackEngSetup(t *testing.T, script runner.Script, gatePasses bool) *resta
 	cfg.Budget.Goal = budget.Limits{}
 	fake := runner.NewFake(script)
 	out := &bytes.Buffer{}
-	p := &pipeline.Pipeline{Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out}
+	p := &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out}
 	e := &restackEngEnv{fake: fake, out: out, root: root, wt: wt, base: base, head: head}
 	e.o = Options{Pipeline: p, Store: s, Cfg: cfg, Origin: store.OriginResolve, Verify: true,
 		Claims: &claimwork.Worker{Store: s, Out: out, Cfg: cfg, Paths: paths, Who: "restack", Verb: "restacked"},

@@ -170,7 +170,7 @@ func scnWorld(t *testing.T) *world {
 
 	w.fake = runner.NewFake(runner.Script{})
 	w.host = host.NewExec()
-	w.pipe = &pipeline.Pipeline{Store: w.s, Runner: w.fake, Host: w.host, Cfg: w.cfg, Paths: w.paths, Home: w.home, Out: &w.out}
+	w.pipe = &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: w.s, Runner: w.fake, Host: w.host, Cfg: w.cfg, Paths: w.paths, Home: w.home, Out: &w.out}
 
 	w.scnBranches(t, base)
 	for _, tk := range scnTasks {
