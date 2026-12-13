@@ -15,10 +15,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var (
@@ -27,15 +29,55 @@ var (
 )
 
 // Scope is what the scheduler holding the lock was started for: one goal, one task, or
-// everything (both empty).
+// everything (both empty). Joined lists goals added to the run after it started, in join
+// order. RunID identifies the holder; AcquireScoped sets it.
 type Scope struct {
 	Goal, Task string
+	Joined     []string
+	RunID      string
+}
+
+// Goals returns Goal followed by Joined. It is empty for a run of every goal or of a task.
+func (sc Scope) Goals() []string {
+	if sc.Goal == "" {
+		return nil
+	}
+	return append([]string{sc.Goal}, sc.Joined...)
+}
+
+// Covers reports whether the run works on goal: a run of every goal covers all goals, a
+// goal run covers its goal and the joined ones, and a task-limited run covers none.
+func (sc Scope) Covers(goal string) bool {
+	if sc.Task != "" {
+		return false
+	}
+	if sc.Goal == "" {
+		return true
+	}
+	return goal == sc.Goal || slices.Contains(sc.Joined, goal)
+}
+
+// content is the lock file body for sc held by pid.
+func (sc Scope) content(pid int) string {
+	content := strconv.Itoa(pid) + "\n"
+	if sc.Goal != "" {
+		content += "goal=" + sc.Goal + "\n"
+	}
+	if sc.Task != "" {
+		content += "task=" + sc.Task + "\n"
+	}
+	content += "run=" + sc.RunID + "\n"
+	for _, g := range sc.Joined {
+		content += "joined=" + g + "\n"
+	}
+	return content
 }
 
 // Lock is a held run lock.
 type Lock struct {
 	f    *os.File
 	path string
+	sc   Scope
 }
 
 func setLock(f *os.File, typ int16) error {
@@ -50,7 +92,9 @@ func Acquire(path string) (*Lock, error) {
 }
 
 // AcquireScoped is Acquire that also records the scope in the lock file: the pid on the
-// first line, then `goal=<id>` and/or `task=<id>` lines.
+// first line, then `goal=<id>` and/or `task=<id>` lines, a `run=<id>` line and one
+// `joined=<goal>` line per joined goal. The RunID is generated here as
+// `<pid>-<unix nanos>`; any RunID in sc is ignored.
 func AcquireScoped(path string, sc Scope) (*Lock, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -86,19 +130,46 @@ func AcquireScoped(path string, sc Scope) (*Lock, error) {
 		f.Close()
 		return nil, fmt.Errorf("write pid to run lock %s: %w", abs, err)
 	}
-	content := strconv.Itoa(os.Getpid()) + "\n"
-	if sc.Goal != "" {
-		content += "goal=" + sc.Goal + "\n"
-	}
-	if sc.Task != "" {
-		content += "task=" + sc.Task + "\n"
-	}
-	if _, err := f.WriteAt([]byte(content), 0); err != nil {
+	sc.Joined = slices.Clone(sc.Joined)
+	sc.RunID = strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if _, err := f.WriteAt([]byte(sc.content(os.Getpid())), 0); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("write pid to run lock %s: %w", abs, err)
 	}
 	held[abs] = sc
-	return &Lock{f: f, path: abs}, nil
+	return &Lock{f: f, path: abs, sc: sc}, nil
+}
+
+// RunID returns the identifier AcquireScoped generated for this holder.
+func (l *Lock) RunID() string {
+	return l.sc.RunID
+}
+
+// Join adds goal to the run's joined goals and records it in the lock file; a goal the run
+// already covers by name is a no-op. The file is rewritten through the open descriptor: the
+// full content at offset 0, then a truncate to its length, so a concurrent Holder never
+// reads an empty file and the fcntl lock is never dropped by a close.
+func (l *Lock) Join(goal string) error {
+	if l == nil || l.f == nil {
+		return fmt.Errorf("join goal %s to run lock: the lock is not held; start a run first", goal)
+	}
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if goal == l.sc.Goal || slices.Contains(l.sc.Joined, goal) {
+		return nil
+	}
+	sc := l.sc
+	sc.Joined = append(slices.Clone(l.sc.Joined), goal)
+	content := sc.content(os.Getpid())
+	if _, err := l.f.WriteAt([]byte(content), 0); err != nil {
+		return fmt.Errorf("write joined goal %s to run lock %s: %w", goal, l.path, err)
+	}
+	if err := l.f.Truncate(int64(len(content))); err != nil {
+		return fmt.Errorf("truncate run lock %s after joining goal %s: %w", l.path, goal, err)
+	}
+	l.sc = sc
+	held[l.path] = sc
+	return nil
 }
 
 // Release unlocks, closes the lock file and forgets it in the registry.
@@ -165,6 +236,7 @@ func Holder(path string) (pid int, sc Scope, isHeld bool, err error) {
 	heldMu.Lock()
 	defer heldMu.Unlock()
 	if own, ok := held[abs]; ok {
+		own.Joined = slices.Clone(own.Joined)
 		return os.Getpid(), own, true, nil
 	}
 	f, err := os.OpenFile(abs, os.O_RDONLY, 0)
@@ -191,6 +263,12 @@ func Holder(path string) (pid int, sc Scope, isHeld bool, err error) {
 			sc.Goal = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(line, "task="); ok {
 			sc.Task = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(line, "run="); ok {
+			sc.RunID = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(line, "joined="); ok {
+			if g := strings.TrimSpace(v); g != "" {
+				sc.Joined = append(sc.Joined, g)
+			}
 		}
 	}
 	return int(fl.Pid), sc, true, nil

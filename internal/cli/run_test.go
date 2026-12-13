@@ -526,7 +526,11 @@ func TestRunLockRecordsSchedulerScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("%d\ngoal=g1\n", os.Getpid()); string(data) != want {
+	_, sc, held, err := runlock.Holder(paths.RunLock)
+	if err != nil || !held || sc.RunID == "" {
+		t.Fatalf("Holder for mill run g1: scope %+v, held %v, err %v", sc, held, err)
+	}
+	if want := fmt.Sprintf("%d\ngoal=g1\nrun=%s\n", os.Getpid(), sc.RunID); string(data) != want {
 		t.Errorf("lock file for mill run g1 = %q, want %q", data, want)
 	}
 	release()
@@ -539,7 +543,11 @@ func TestRunLockRecordsSchedulerScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("%d\ntask=adhoc/t\n", os.Getpid()); string(data) != want {
+	_, sc, held, err = runlock.Holder(paths.RunLock)
+	if err != nil || !held || sc.RunID == "" {
+		t.Fatalf("Holder for mill task run: scope %+v, held %v, err %v", sc, held, err)
+	}
+	if want := fmt.Sprintf("%d\ntask=adhoc/t\nrun=%s\n", os.Getpid(), sc.RunID); string(data) != want {
 		t.Errorf("lock file for mill task run = %q, want %q", data, want)
 	}
 	release()
