@@ -21,9 +21,10 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// grReadyEnv turns the test binary into `sleep 300`: it creates the file named in the
-// variable, then sleeps. macOS hides the environment of Apple platform binaries such as
-// /bin/sleep, so the tests run a copy of the test binary named sleep instead.
+// grReadyEnv turns the test binary into `sleep 300`: it writes a line to the file (or named
+// pipe) named in the variable and keeps it open while it sleeps. macOS hides the environment
+// of Apple platform binaries such as /bin/sleep, so the tests run a copy of the test binary
+// named sleep instead.
 const grReadyEnv = "MILL_TEST_GR_READY"
 
 func init() {
@@ -31,7 +32,14 @@ func init() {
 	if ready == "" {
 		return
 	}
-	if err := os.WriteFile(ready, nil, 0o644); err != nil {
+	// The write end stays open until the process ends: a reader of the pipe gets the line
+	// whenever its open returns, and never depends on catching a writer that opens and
+	// closes at once, which a loaded macOS can miss and leave the reader blocked.
+	f, err := os.OpenFile(ready, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err == nil {
+		_, err = f.WriteString("ready\n")
+	}
+	if err != nil {
 		os.Stderr.WriteString("gr helper: " + err.Error() + "\n")
 		os.Exit(127)
 	}
@@ -68,9 +76,9 @@ func grFifo(t *testing.T, path string) {
 	}
 }
 
-// grRead returns a script line that blocks on the named pipe at path until its writer closes
-// it. It uses only shell builtins and forks nothing, so the reaper has no short-lived process
-// of the wait to catch.
+// grRead returns a script line that blocks on the named pipe at path until it reads a line or
+// its writer closes it. It uses only shell builtins and forks nothing, so the reaper has no
+// short-lived process of the wait to catch.
 func grRead(path string) string {
 	return "read -r _ < " + testenv.Quote(path) + " || :"
 }
@@ -79,7 +87,7 @@ func grRead(path string) string {
 // its output redirected, and waits until it runs. Its pid is written to <dir>/pid.
 func grLeave(t *testing.T, bin, dir string) string {
 	t.Helper()
-	// The sleeper's write of the ready file ends the script's read of it.
+	// The line the sleeper writes to the ready pipe ends the script's read of it.
 	ready := filepath.Join(dir, "ready")
 	grFifo(t, ready)
 	return grReadyEnv + "=" + testenv.Quote(ready) + " " + testenv.PgrunPrefix() + " " +

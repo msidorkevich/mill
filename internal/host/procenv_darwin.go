@@ -57,7 +57,9 @@ func markedProcessesFrom(ps, marker string) ([]Leftover, error) {
 		if err != nil {
 			return nil, fmt.Errorf("list process names with ps -x: unexpected output %q", line)
 		}
-		if strings.HasPrefix(f[1], "Z") {
+		// A zombie (state Z) or a process on its way out (flag E) is no longer a leftover:
+		// counting it would report a process as killed that was exiting on its own.
+		if strings.HasPrefix(f[1], "Z") || strings.Contains(f[1], "E") {
 			continue
 		}
 		// comm is the executable path, which may hold spaces.
