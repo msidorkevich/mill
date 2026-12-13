@@ -70,6 +70,10 @@ type Scheduler struct {
 	// (--wait-on-limit). The wait compares wall-clock time after each slice, so a machine
 	// that slept resumes within one slice. Defaults to DefaultLimitPollInterval when zero.
 	LimitPollInterval time.Duration
+	// Slots, when set, are the agent slots Run uses instead of making its own, so other work
+	// in the same process that takes a slot (AgentSlots.TryTake) counts against MaxParallel.
+	// They must have been made with NewAgentSlots(MaxParallel).
+	Slots *AgentSlots
 
 	outMu sync.Mutex
 }
@@ -265,6 +269,32 @@ func (a *agentSlots) untake() {
 	close(a.free)
 	a.free = make(chan struct{})
 	a.mu.Unlock()
+}
+
+// AgentSlots are a run's max_parallel agent slots, shared with other work in the same process
+// that runs an agent: a slot it holds is one the scheduler cannot give a task.
+type AgentSlots struct {
+	a *agentSlots
+}
+
+// NewAgentSlots returns n agent slots, all free. Pass them as Scheduler.Slots with
+// MaxParallel n.
+func NewAgentSlots(n int) *AgentSlots { return &AgentSlots{a: newAgentSlots(n)} }
+
+// TryTake takes a free slot without waiting. It fails (ok false) when every slot is held,
+// including one held by a task paused for its runner's login, or when a running task waits
+// for a slot. release gives the slot back and wakes the scheduler to start another task; it
+// is safe to call more than once.
+func (s *AgentSlots) TryTake() (release func(), ok bool) {
+	a := s.a
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.held >= a.max || a.waiting > 0 {
+		return nil, false
+	}
+	a.held++
+	var once sync.Once
+	return func() { once.Do(a.release) }, true
 }
 
 // taskSlot is one running task's pipeline.AgentSlot.
@@ -560,6 +590,13 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	if s.MaxInFlight != 0 && s.MaxInFlight < s.MaxParallel {
 		return RunResult{}, fmt.Errorf("max_in_flight must be >= max_parallel (%d), got %d", s.MaxParallel, s.MaxInFlight)
 	}
+	slots := newAgentSlots(s.MaxParallel)
+	if s.Slots != nil {
+		if s.Slots.a.max != s.MaxParallel {
+			return RunResult{}, fmt.Errorf("the shared agent slots number %d but max_parallel is %d: make them with NewAgentSlots(%d)", s.Slots.a.max, s.MaxParallel, s.MaxParallel)
+		}
+		slots = s.Slots.a
+	}
 	if o.PollInterval <= 0 {
 		o.PollInterval = DefaultPollInterval
 	}
@@ -568,7 +605,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
-		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, slots: newAgentSlots(s.MaxParallel),
+		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, slots: slots,
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
 	if st.claimer.Owner == "" {
 		st.claimer = store.NewClaimer("run")
