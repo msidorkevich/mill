@@ -3150,12 +3150,31 @@ The decisions and notes that close the audit, and the docs of the new features.
   at <step> in <files>: <detail>; ...`, and `mill task rebase` may record a `task-restacked`
   event. The `fanin.Restack` callers and the keeper's `gateAndPublish` stay as they are.
 
-## The rows are the truth after approval: done (goal `<g>`)
+## The rows are the truth after approval: done (goal `g102`)
 
 - [x] AUDIT §5.11: after approval the task and dependency rows are the truth and `goals.plan`
   stays the approved original. `mill task edit` updates the task row only, and `mill plan show` of
   an approved goal shows tasks and dependencies added later. An unreadable plan (AUDIT §4.18) no
   longer stops approved goals. Documented in `AUDIT.md`, `docs/REFERENCE.md` and `docs/GUIDE.md`.
+
+## Audit status sweep: done (goal `g106`)
+
+- [x] `AUDIT.md` §6.1: `RestackGate` is a field of `pipeline.Pipeline`, set in
+  `internal/cli/task.go`; the `init()` in `internal/publish` that set a package variable is deleted.
+  With the field nil, a dependent the resolver changed is not recorded as checked.
+- [x] `AUDIT.md` §5.7: a retry whose tree equals the tree of the last failed verdict skips the
+  verifier and records the finding `attempt N changed nothing since the last failed verdict`.
+- [x] `AUDIT.md` §5.6 and §7 (KP4): the requirement changed, not the code. `docs/REQUIREMENTS.md`
+  KP4 says stacked tasks are restacked eagerly and independent tasks are rebased lazily. CL1 now
+  lists `task show|retry|drop` and `keep`.
+- [x] The sweep: every `###` subsection of §4, §5 and §6 and every bullet of §7 and §8 ends with a
+  status note naming the goal that fixed it, or saying it stays and why; §1 opens with a Status
+  paragraph. Stays: the CI-fix round cap and the model-escalation count (§5.7, by the operator's
+  choice), `HOME`, the setting sources and the credential barrier (§5.1, for a worker-sandboxing
+  design), and the small items of §8 (`GateAtHead.OnWait` events, the runner name on attempt rows,
+  the gate-slot queue, `time.Now` in `cistatus`, `watch` and the CLI; `gitx.Fetch --prune`, which
+  `docs/GUIDE.md` says), and the `publish.go:4` comment of §4.18, which no goal changed. The
+  `<g>` placeholders of §4.18, §5.11 and the entry above now name goal `g102`.
 
 ## Consolidation C6, the audit: in progress
 
