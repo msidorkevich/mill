@@ -222,6 +222,53 @@ func TestWaitScriptGivesUpAtItsLimit(t *testing.T) {
 	}
 }
 
+func TestUntilGoneWaitKeepsWaitingPastTheLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// sleep returns at once and releases only after more sleeps than WaitForFileScript allows.
+	n := strconv.Itoa(100*WaitLimitSeconds + 10)
+	err := waitExit(t, startShell(t, "n=0; sleep() { n=$((n + 1)); if [ $n -ge "+n+" ]; then : > "+
+		Quote(filepath.Join(dir, "release"))+"; fi; }\n"+WaitForFileUntilGoneScript(dir, "release")), "it started")
+	if err != nil {
+		t.Fatalf("exit = %v, want the wait to last until the file appeared", err)
+	}
+}
+
+func TestUntilGoneWaitExitsWhenDirectoryRemoved(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "latch")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	done := startShell(t, WaitForFileUntilGoneScript(dir, "release")+"; echo released")
+	stillRunning(t, done)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	err := waitExit(t, done, "its directory was removed")
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+		t.Fatalf("exit = %v, want status 1 (gave up)", err)
+	}
+}
+
+func TestUntilGoneWaitContinuesWhenAnyFileAppears(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	out := filepath.Join(t.TempDir(), "out")
+	done := startShell(t, WaitForFileUntilGoneScript(dir, "one", "all")+"; echo released > "+Quote(out))
+	stillRunning(t, done)
+	if err := os.WriteFile(filepath.Join(dir, "all"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitExit(t, done, "the file appeared"); err != nil {
+		t.Fatalf("exit = %v, want success", err)
+	}
+	if b, err := os.ReadFile(out); err != nil || string(b) != "released\n" {
+		t.Fatalf("output = %q (%v), want the rest of the script to run", b, err)
+	}
+}
+
 func TestGroupsKillTheirShellsAtCleanup(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
