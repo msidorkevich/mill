@@ -1016,12 +1016,35 @@ which are regenerated only for an intentional change, with
 | `R` | `mill run <goal>` | `.mill/runs/<goal>-run.log` |
 | `r` | `mill task retry <id>`, then `mill run <goal>` | `.mill/runs/<goal>-run.log` |
 
-`S` starts nothing while any run holds the run lock (`.mill/run.lock`). `R` and `r` start nothing
-when a run that covers the goal holds it (`mill run <goal>`, or `mill run` of every goal): the
-notice is `mill run (pid <pid>) already runs <goal>` for `R`, and `retried <task>; the running mill
-run picks it up` for `r`. When a run of another goal or `mill task run <task>` holds it, the notice is
-`<command> (pid <pid>) holds the run lock and runs only <what>: <goal> starts when it ends, or stop it
-and press S to run every goal`. See the Guide, "Running several goals at once".
+`S` starts nothing while any run holds the run lock (`.mill/run.lock`). `R` while a goal-limited run
+of another goal holds it asks that run to take the goal up, as `mill run <goal>` does (below). `R`
+and `r` start nothing when a run that covers the goal holds it (`mill run <goal>`, or `mill run` of
+every goal): the notice is `mill run (pid <pid>) already runs <goal>` for `R`, and `retried <task>;
+the running mill run picks it up` for `r`. When `mill task run <task>` holds it, the notice is
+`<command> (pid <pid>) holds the run lock and runs only <what>: <goal> starts when it ends`. When
+the run is finishing, `R` says it takes no more goals and to press `R` again once it has exited.
+See the Guide, "Running several goals at once".
+
+### `mill run <goal>` while the run lock is held
+
+The lock file `.mill/run.lock` holds the pid on its first line, then `goal=<id>` or `task=<id>`,
+`run=<run id>` (`<pid>-<unix nanos>`) and one `joined=<goal>` line per goal taken into the run.
+`mill run <goal>` reads it and acts by the holder:
+
+| Holder | Result | Exit |
+| --- | --- | --- |
+| none | takes the lock and runs the goal | as a run |
+| goal-limited run of another goal | a request for the holder's run ID is recorded; prints `goal <goal> requested: the running mill run <holder goals> (pid <pid>) takes it up and runs it with its own goals; follow it with mill watch` | 0 |
+| run that covers the goal (same goal, a joined goal, or every goal) | refused, naming the holder | 1 |
+| `mill task run <task>` | refused, naming the holder | 1 |
+| goal-limited run that is finishing | nothing recorded; `the running mill run <goal> (pid <pid>) is finishing and takes no more goals; run mill run <goal> (or press R) again once it has exited` | 1 |
+| any goal-limited run, goal not runnable (not approved, nothing to run) | refused with the reason; nothing recorded | 1 |
+
+The holder takes the request up, adds the goal to its run and rereads `joined=` into the lock
+file. Joined goals share the run's `max_parallel`, gate slots, owns and dependency checks. The run
+ends when all its goals have ended. A request for a run that ended before taking it is dropped,
+and the run logs `goal <goal>: requested, but this run ended before taking it; run mill run
+<goal>`.
 
 ## Disk use: `mill gc`
 
