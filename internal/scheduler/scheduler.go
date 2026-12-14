@@ -74,6 +74,11 @@ type Scheduler struct {
 	// in the same process that takes a slot (AgentSlots.TryTake) counts against MaxParallel.
 	// They must have been made with NewAgentSlots(MaxParallel).
 	Slots *AgentSlots
+	// LoadHold, when set, reports whether a gate waits for the machine load. While it does,
+	// the run starts no agent: no new task, and no next agent phase of a running task. Running
+	// agents and gates continue; the run asks again at its poll interval. An error is printed
+	// and holds the start too. Nil holds nothing.
+	LoadHold func(ctx context.Context) (bool, error)
 
 	outMu sync.Mutex
 }
@@ -300,8 +305,11 @@ func (s *AgentSlots) TryTake() (release func(), ok bool) {
 // taskSlot is one running task's pipeline.AgentSlot.
 type taskSlot struct {
 	slots *agentSlots
-	mu    sync.Mutex
-	held  bool
+	// hold, when set, waits until the run's load hold ends; it is called before a slot is
+	// taken again for the task's next agent phase.
+	hold func(ctx context.Context) error
+	mu   sync.Mutex
+	held bool
 }
 
 func (t *taskSlot) Acquire(ctx context.Context) error { return t.AcquireFor(ctx, "") }
@@ -312,6 +320,11 @@ func (t *taskSlot) AcquireFor(ctx context.Context, runnerName string) error {
 	defer t.mu.Unlock()
 	if t.held {
 		return nil
+	}
+	if t.hold != nil {
+		if err := t.hold(ctx); err != nil {
+			return err
+		}
 	}
 	if err := t.slots.take(ctx, runnerName); err != nil {
 		return err
@@ -498,6 +511,8 @@ type runState struct {
 	singles []string        // single tasks started, in start order
 	busy    map[string]bool // busy tasks already logged
 	slots   *agentSlots
+	// load is where the run stands with Scheduler.LoadHold.
+	load loadHold
 }
 
 // holding reports whether some runner is limited or logged out.
@@ -986,6 +1001,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	if err := s.resetReopenedVerified(bg, st, sch, status); err != nil {
 		return false, err
 	}
+	// loadAsked and loadHeld are the answer of Scheduler.LoadHold, asked once per poll and only
+	// when a task could start.
+	loadAsked, loadHeld := false, false
 	for _, t := range sch.Tasks {
 		if t.Status != store.TaskPending {
 			delete(st.upToDate, t.ID)
@@ -1024,7 +1042,15 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			// Its next agent runs on a limited or logged-out runner.
 			continue
 		}
-		if len(st.running) >= s.maxInFlight() || overlapsRunning(t, st.running) || !st.slots.tryTake(next) {
+		if len(st.running) >= s.maxInFlight() || overlapsRunning(t, st.running) {
+			waiting = true
+			continue
+		}
+		if !loadAsked {
+			loadAsked, loadHeld = true, s.loadHeld(bg, &st.load)
+		}
+		if loadHeld || !st.slots.tryTake(next) {
+			// A gate waits for the machine load, or no agent slot is free: look again later.
 			waiting = true
 			continue
 		}
@@ -1139,6 +1165,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			st.upToDate[t.ID] = true
 		}
 		slot := &taskSlot{slots: st.slots, held: true}
+		if s.LoadHold != nil {
+			slot.hold = func(ctx context.Context) error { return s.waitLoadHold(ctx, &st.load, st.o.PollInterval) }
+		}
 		if ok, err := claim(); err != nil || !ok {
 			st.slots.untake()
 			if err != nil {
