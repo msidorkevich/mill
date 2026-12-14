@@ -2,7 +2,6 @@
 package gitx
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -42,21 +41,19 @@ func runEnv(ctx context.Context, dir, stdin string, env []string, args ...string
 // runRaw is runEnv with stdout returned as git wrote it, for output whose leading spaces
 // matter (such as status --porcelain -z).
 func runRaw(ctx context.Context, dir, stdin string, env []string, args ...string) (string, error) {
-	var stdout, stderr bytes.Buffer
+	var stderr string
 	var err error
 	for try := 0; ; try++ {
-		stdout.Reset()
-		stderr.Reset()
 		cmd := Command(ctx, args...)
 		cmd.Dir = dir
 		cmd.Env = append(cleanEnv(), env...)
 		if stdin != "" {
 			cmd.Stdin = strings.NewReader(stdin)
 		}
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		started(ctx)
-		if err = cmd.Run(); err == nil {
-			return stdout.String(), nil
+		var stdout string
+		if stdout, stderr, err = runCaptured(cmd); err == nil {
+			return stdout, nil
 		}
 		if try >= spawnRetries || !spawnExhausted(err) || ctx.Err() != nil {
 			break
@@ -69,7 +66,7 @@ func runRaw(ctx context.Context, dir, stdin string, env []string, args ...string
 		}
 	}
 	failed(ctx, dir)
-	return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
+	return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr))
 }
 
 // spawnRetries and spawnBackoff bound how often runRaw starts git again when the operating
@@ -314,10 +311,8 @@ func IsAncestor(ctx context.Context, dir, ancestor, descendant string) (bool, er
 	cmd := Command(ctx, "merge-base", "--is-ancestor", ancestor, descendant)
 	cmd.Dir = dir
 	cmd.Env = cleanEnv()
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
 	started(ctx)
-	err := cmd.Run()
+	_, stderr, err := runCaptured(cmd)
 	if err == nil {
 		return true, nil
 	}
@@ -326,7 +321,7 @@ func IsAncestor(ctx context.Context, dir, ancestor, descendant string) (bool, er
 		return false, nil
 	}
 	failed(ctx, dir)
-	return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %w: %s", ancestor, descendant, withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
+	return false, fmt.Errorf("git merge-base --is-ancestor %s %s: %w: %s", ancestor, descendant, withCtxErr(ctx, err), strings.TrimSpace(stderr))
 }
 
 // SquashOwn replaces the own commits of the branch checked out in dir (the commits after
@@ -417,14 +412,12 @@ func runExit(ctx context.Context, dir string, args ...string) (string, int, erro
 	cmd := Command(ctx, args...)
 	cmd.Dir = dir
 	cmd.Env = cleanEnv()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	started(ctx)
-	err := cmd.Run()
+	stdout, stderr, err := runCaptured(cmd)
 	var ee *exec.ExitError
 	if err != nil && (!errors.As(err, &ee) || ee.ExitCode() < 0 || ctx.Err() != nil) {
 		failed(ctx, dir)
-		return "", -1, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
+		return "", -1, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr))
 	}
 	code := 0
 	if ee != nil {
@@ -432,9 +425,9 @@ func runExit(ctx context.Context, dir string, args ...string) (string, int, erro
 	}
 	if code != 0 && code != 1 {
 		failed(ctx, dir)
-		return "", code, fmt.Errorf("git %s: exit status %d: %s", strings.Join(args, " "), code, strings.TrimSpace(stderr.String()))
+		return "", code, fmt.Errorf("git %s: exit status %d: %s", strings.Join(args, " "), code, strings.TrimSpace(stderr))
 	}
-	return strings.TrimSpace(stdout.String()), code, nil
+	return strings.TrimSpace(stdout), code, nil
 }
 
 // identity returns the -c options for a commit without signing (Command switches hooks off), adding mill's own

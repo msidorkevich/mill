@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -166,5 +168,24 @@ func TestCommandSetsGracePeriod(t *testing.T) {
 	}
 	if cmd.Args[0] != Bin() {
 		t.Errorf("Args[0] = %q, want %q", cmd.Args[0], Bin())
+	}
+}
+
+// TestRunSucceedsWhileAProcessOfGitHoldsItsOutput proves a git that exited zero is a success
+// although a process it left behind still holds its output descriptors: a pipe would make Wait
+// fail with "WaitDelay expired before I/O complete" once the grace period passed.
+func TestRunSucceedsWhileAProcessOfGitHoldsItsOutput(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cancelFakeGit(t, "sleep 30 &\necho $! > "+pidFile+"\necho result\n", 100*time.Millisecond)
+	t.Cleanup(func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+	out, err := Run(context.Background(), cancelRepo(t), "diff")
+	if err != nil || out != "result" {
+		t.Fatalf("Run = %q, %v; want \"result\", nil", out, err)
 	}
 }

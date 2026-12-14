@@ -1,10 +1,10 @@
 package gitx
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -90,10 +90,8 @@ func runNetwork(ctx context.Context, dir, remote string, args ...string) (string
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	started(ctx)
-	err := cmd.Run()
+	stdout, stderr, err := runCaptured(cmd)
 	if nctx.Err() != nil && cmd.Process != nil {
 		// git is gone (it exited on SIGTERM or was killed); kill what it left behind.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -103,7 +101,53 @@ func runNetwork(ctx context.Context, dir, remote string, args ...string) (string
 		if ctx.Err() == nil && errors.Is(nctx.Err(), context.DeadlineExceeded) {
 			return "", fmt.Errorf("git %s against remote %q timed out after %v and was killed: %w; check the network and run again", args[0], remote, networkTimeout, context.DeadlineExceeded)
 		}
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), withCtxErr(ctx, err), strings.TrimSpace(stderr))
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimSpace(stdout), nil
+}
+
+// runCaptured runs cmd with its stdout and stderr going to temporary files, and returns
+// what it wrote. A pipe would end only when every process holding its write end had closed
+// it, so a process forked at the wrong moment, or a child git left behind, would make Wait
+// give up with exec.ErrWaitDelay after gracePeriod although git had exited and succeeded.
+// A file has no such end: Wait returns when git does. An error to create or read the files
+// is returned as err; a failed run returns what git wrote up to then.
+func runCaptured(cmd *exec.Cmd) (stdout, stderr string, err error) {
+	outF, err := os.CreateTemp("", "mill-git-out-*")
+	if err != nil {
+		return "", "", fmt.Errorf("create a file for the output of git: %w; check that the temporary directory is writable and has space", err)
+	}
+	defer discard(outF)
+	errF, err := os.CreateTemp("", "mill-git-err-*")
+	if err != nil {
+		return "", "", fmt.Errorf("create a file for the errors of git: %w; check that the temporary directory is writable and has space", err)
+	}
+	defer discard(errF)
+	cmd.Stdout, cmd.Stderr = outF, errF
+	runErr := cmd.Run()
+	stdout, rerr := readBack(outF)
+	if rerr != nil && runErr == nil {
+		return "", "", rerr
+	}
+	stderr, rerr = readBack(errF)
+	if rerr != nil && runErr == nil {
+		return "", "", rerr
+	}
+	return stdout, stderr, runErr
+}
+
+// discard closes and removes a file made by runCaptured. A failure leaves only an empty
+// temporary file behind, which the operating system's cleanup of the temporary directory removes.
+func discard(f *os.File) {
+	_ = f.Close()
+	_ = os.Remove(f.Name())
+}
+
+// readBack returns everything written to f, which git wrote through its own descriptor.
+func readBack(f *os.File) (string, error) {
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		return "", fmt.Errorf("read the output of git back from %s: %w; check that the temporary directory is intact", f.Name(), err)
+	}
+	return string(b), nil
 }
