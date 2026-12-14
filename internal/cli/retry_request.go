@@ -48,12 +48,9 @@ func requestRetryWhileHeld(ctx context.Context, env Env, s *store.Store, paths p
 }
 
 // retryCovered reports whether a scheduler limited to sc runs goal ("" for every goal): one
-// started for that goal, or one started for every goal.
+// started for that goal or that joined it, or one started for every goal.
 func retryCovered(sc runlock.Scope, goal string) bool {
-	if sc.Goal == "" && sc.Task == "" {
-		return true
-	}
-	return goal != "" && sc.Goal == goal
+	return sc.Covers(goal)
 }
 
 // retryRequestedLine says that the scheduler pid takes up the retry of goal.
@@ -85,10 +82,10 @@ func retryRefusedMessage(pid int, sc runlock.Scope, goal string) string {
 	return fmt.Sprintf("%s for task %s only; it does not retry %s: run %s after it ends; follow it with `mill watch`", head, sc.Task, what, again)
 }
 
-// requestedRetryGoals lists the goals of the pending retry requests a scheduler run of goal
-// ("" for every goal) consumes, as the scheduler matches them; "" in the list stands for every
-// goal.
-func requestedRetryGoals(ctx context.Context, s *store.Store, goal string) ([]string, error) {
+// requestedRetryGoals lists the goals of the pending retry requests a scheduler run of goals
+// (nil for every goal) consumes, as the scheduler matches them; "" in the list stands for
+// every goal.
+func requestedRetryGoals(ctx context.Context, s *store.Store, goals []string) ([]string, error) {
 	reqs, err := s.RetryRequests(ctx)
 	if err != nil {
 		return nil, err
@@ -96,7 +93,7 @@ func requestedRetryGoals(ctx context.Context, s *store.Store, goal string) ([]st
 	var out []string
 	seen := map[string]bool{}
 	for _, r := range reqs {
-		if goal != "" && r.GoalID != goal {
+		if goals != nil && !slices.Contains(goals, r.GoalID) {
 			continue
 		}
 		if !seen[r.GoalID] {

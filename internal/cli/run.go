@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
@@ -87,21 +88,39 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		if handled, code := requestRetryWhileHeld(ctx, env, s, paths, id); handled {
 			return code
 		}
+	} else if id != "" {
+		// A running run limited to other goals takes this goal into its run.
+		o, err := joinrun.Request(ctx, s, paths, id)
+		if err != nil {
+			return fail(err)
+		}
+		switch o.Kind {
+		case joinrun.Requested:
+			fmt.Fprintln(env.Stdout, joinrun.RequestedLine(o, id))
+			return ExitOK
+		case joinrun.Refused:
+			return fail(errors.New(o.Reason))
+		case joinrun.Ending:
+			return fail(errors.New(joinrun.EndingLine(o, id)))
+		}
+		// Free, Covered and TaskHeld: acquireScheduler takes the lock or says what holds it.
 	}
-	release, code := acquireScheduler(ctx, env, id, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
+	release, lock, code := acquireScheduler(ctx, env, id, paths, s, cfg.Prices, cfg.Host.TmuxBin, cfg.Runner.AttemptTimeout.Duration)
 	if release == nil {
 		return code
 	}
 	defer release()
 	// The goals this run acts on: recorded as started (or retried) now, and as killed when a
-	// signal ends the run.
-	acting := runOpsGoals(ctx, env, s, "run", id, unfinishedWork)
+	// signal ends the run. Goals joined to the run are added as it takes them.
+	scope := &runScope{env: env, s: s, lock: lock, goal: id, acting: runOpsGoals(ctx, env, s, "run", id, unfinishedWork)}
 	if *retry {
 		recordRunOps(ctx, env, s, "run", store.OpRetry, runOpsGoals(ctx, env, s, "run", id, retryWork(id)))
 	} else {
-		recordRunOps(ctx, env, s, "run", store.OpRunStart, acting)
+		recordRunOps(ctx, env, s, "run", store.OpRunStart, scope.acting)
 	}
-	defer recordKilled(ctx, env, s, "run", acting)
+	defer func() { recordKilled(ctx, env, s, "run", scope.acting) }()
+	// Runs before the lock is released: no request is left open for this run.
+	defer scope.abandon(ctx)
 
 	// The run watches the goals it covers from its start: its record is live while the process
 	// lives, the merge timer records its checks as passes, and the watch after the run keeps it.
@@ -123,7 +142,10 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec)
 		defer stop()
 	}
-	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit, record: record}
+	// Without a watch after it, the scheduler phase is the end of the run: it closes the run to
+	// goal requests before it returns. With one, the watch does.
+	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit, record: record,
+		scope: scope, closing: !watch}
 
 	if id != "" && watch {
 		watching, err := watchPublishedGoal(ctx, s, id)
@@ -361,6 +383,156 @@ type runScheduler struct {
 	host             string
 	retry, waitLimit bool
 	record           *runRecord // the run's own watch record, from its start; nil records none
+	scope            *runScope  // the lock and goals of the run; nil runs goal alone
+	// closing makes run close a goal-limited run to goal requests before it returns, running
+	// the requests that arrived meanwhile first: no watch follows the run.
+	closing bool
+}
+
+// runCloseHook, when set (by tests only), is called right before a goal-limited run closes
+// itself to goal requests (store.CloseGoalRun), with the run's ID.
+var runCloseHook func(runID string)
+
+// runScope is what a `mill run` holds while it runs, shared by its scheduler phase and its
+// watch phase: the run lock and, for a run limited to a goal, the goals joined to it by
+// `mill run <goal>` requests (joinrun.Request).
+type runScope struct {
+	env    Env
+	s      *store.Store
+	lock   *runlock.Lock
+	goal   string   // the goal the run was started for; "" for every goal
+	joined []string // goals taken into the run, in join order
+	acting []string // the goals recorded as started: reported as killed when a signal ends the run
+}
+
+// limited reports whether the run is limited to goals: only such a run takes goal requests.
+func (sc *runScope) limited() bool {
+	return sc != nil && sc.goal != "" && sc.lock != nil
+}
+
+// goals lists the goals of a limited run (its goal, then the joined ones); nil for a run of
+// every goal.
+func (sc *runScope) goals() []string {
+	if !sc.limited() {
+		return nil
+	}
+	return append([]string{sc.goal}, sc.joined...)
+}
+
+// take consumes the goal requests made for this run and takes their goals into it: each is
+// recorded in the lock (Lock.Join), added to the scope and recorded as a run start. Requests
+// made for an earlier run are logged and not taken. It returns the goals taken.
+func (sc *runScope) take(ctx context.Context) ([]string, error) {
+	if !sc.limited() {
+		return nil, nil
+	}
+	taken, stale, err := sc.s.TakeGoalRunRequests(ctx, sc.lock.RunID())
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range stale {
+		fmt.Fprintf(sc.env.Stdout, "goal %s: request made for an earlier run, not taken; run mill run %s\n", r.GoalID, r.GoalID)
+	}
+	var out []string
+	for _, r := range taken {
+		g := r.GoalID
+		if slices.Contains(out, g) {
+			continue
+		}
+		if err := sc.lock.Join(g); err != nil {
+			return out, fmt.Errorf("take goal %s into the run: %w; run `mill run %s` once this run has ended", g, err, g)
+		}
+		if g != sc.goal && !slices.Contains(sc.joined, g) {
+			sc.joined = append(sc.joined, g)
+		}
+		recordRunOps(ctx, sc.env, sc.s, "run", store.OpRunStart, []string{g})
+		if !slices.Contains(sc.acting, g) {
+			sc.acting = append(sc.acting, g)
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+// close closes a limited run to goal requests (store.CloseGoalRun) right before it would
+// end. When requests are still open it closes nothing and takes them instead: it returns the
+// goals taken, which the run runs before it tries to end again.
+func (sc *runScope) close(ctx context.Context) ([]string, error) {
+	if !sc.limited() {
+		return nil, nil
+	}
+	for {
+		if runCloseHook != nil {
+			runCloseHook(sc.lock.RunID())
+		}
+		pending, err := sc.s.CloseGoalRun(ctx, sc.lock.RunID())
+		if err != nil || len(pending) == 0 {
+			return nil, err
+		}
+		taken, err := sc.take(ctx)
+		if err != nil || len(taken) > 0 {
+			return taken, err
+		}
+	}
+}
+
+// abandon closes a limited run that ends without close (it failed, was interrupted or its
+// login expired), so no request is left open for it: a request that arrived too late to run
+// is consumed and printed with the command that runs its goal.
+func (sc *runScope) abandon(ctx context.Context) {
+	if !sc.limited() {
+		return
+	}
+	bg := context.WithoutCancel(ctx)
+	for {
+		pending, err := sc.s.CloseGoalRun(bg, sc.lock.RunID())
+		if err != nil {
+			fmt.Fprintf(sc.env.Stderr, "mill run: %v\n", err)
+			return
+		}
+		if len(pending) == 0 {
+			return
+		}
+		taken, stale, err := sc.s.TakeGoalRunRequests(bg, sc.lock.RunID())
+		if err != nil {
+			fmt.Fprintf(sc.env.Stderr, "mill run: %v\n", err)
+			return
+		}
+		for _, r := range append(taken, stale...) {
+			fmt.Fprintf(sc.env.Stdout, "goal %s: requested, but this run ended before taking it; run mill run %s\n", r.GoalID, r.GoalID)
+		}
+	}
+}
+
+// activeGoals lists the goals of the limited run that can run (scheduler.CheckGoal), its
+// goal first when it can. When none can it returns every goal of the run, so the scheduler
+// reports why the run's goal cannot run.
+func (sc *runScope) activeGoals(ctx context.Context) []string {
+	all := sc.goals()
+	var out []string
+	for _, g := range all {
+		if scheduler.CheckGoal(ctx, sc.s, g) == nil {
+			out = append(out, g)
+		}
+	}
+	if len(out) == 0 {
+		return all
+	}
+	return out
+}
+
+// mergeRunResults adds the results of a later scheduler run to those of an earlier one: a
+// goal both ran is reported as the later run left it.
+func mergeRunResults(a, b scheduler.RunResult) scheduler.RunResult {
+	for _, g := range b.Goals {
+		if i := slices.IndexFunc(a.Goals, func(r scheduler.Result) bool { return r.GoalID == g.GoalID }); i >= 0 {
+			a.Goals[i] = g
+		} else {
+			a.Goals = append(a.Goals, g)
+		}
+	}
+	a.Tasks = append(a.Tasks, b.Tasks...)
+	return a
 }
 
 // runRecord is the keeper watch record `mill run` writes from its start (the record of its goal,
@@ -394,7 +566,39 @@ func (r *runRecord) end(ctx context.Context) {
 const watchRunEnded = "run ended"
 
 // run runs goal, "" for every approved goal and queued task, as the repository's scheduler.
+// A run limited to goals (r.scope) runs every goal of its scope that can run, and takes the
+// goals requested meanwhile into it. With r.closing it then closes the run to goal requests,
+// running those that arrived after the scheduler's last poll before it returns.
 func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult, error) {
+	if !r.scope.limited() {
+		return r.runOnce(ctx, goal, nil)
+	}
+	var res scheduler.RunResult
+	for {
+		if _, err := r.scope.take(context.WithoutCancel(ctx)); err != nil {
+			return res, err
+		}
+		goals := r.scope.activeGoals(context.WithoutCancel(ctx))
+		one, err := r.runOnce(ctx, goals[0], goals[1:])
+		res = mergeRunResults(res, one)
+		if err != nil || ctx.Err() != nil || !r.closing {
+			return res, err
+		}
+		taken, err := r.scope.close(context.WithoutCancel(ctx))
+		if err != nil || len(taken) == 0 {
+			return res, err
+		}
+		for _, g := range taken {
+			fmt.Fprintf(r.env.Stdout, "Goal %s requested; running it.\n", g)
+		}
+		// The retry this run was started with has been applied.
+		r.retry = false
+	}
+}
+
+// runOnce runs the scheduler once: goal and goals, or every approved goal and queued task when
+// goal is "".
+func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) (scheduler.RunResult, error) {
 	env, paths, cfg, s, out := r.env, r.paths, r.cfg, r.s, r.env.Stdout
 	p, err := newPipeline(env, "run", paths, cfg, r.host, s, out)
 	if err != nil {
@@ -422,6 +626,10 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 	bc := retryBaseCheck{env: env, s: s, cfg: cfg, paths: paths, p: p, claimer: claimer, out: out, landParent: landParent}
 	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out,
 		NextRunner: p.NextRunner}
+	var takeGoals func(context.Context) ([]string, error)
+	if r.scope.limited() {
+		takeGoals = r.scope.take
+	}
 	return sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
 			// A retried task whose dependencies moved is first moved onto them, as
@@ -433,6 +641,8 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 			BringUpToDate: bc.bringUpToDate,
 			RepoDir:       paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
 		Goal:         goal,
+		Goals:        goals,
+		TakeGoals:    takeGoals,
 		PollInterval: env.SchedulerPoll,
 	})
 }
@@ -461,8 +671,11 @@ func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool,
 // (runWatchedGoals), as `mill keep --watch` does, until no such goal is left or ctx is cancelled.
 // The goals are listed again each pass, so goals published meanwhile are watched too. A goal
 // whose pass fails is reported and watching goes on. Ready pending tasks are run with rs:
-// goal's only when goal is set (the run's goal argument), otherwise those of every approved
-// goal. The caller keeps holding the run lock. It returns ExitNotVerified when a goal blocked
+// those of the goals in the run's scope (rs.scope: goal and the goals joined to it) when goal
+// is set (the run's goal argument), otherwise those of every approved goal. A goal requested
+// for the run (`mill run <goal>` while it holds the lock) is run as it arrives, and a run
+// limited to goals closes itself to requests before it stops: one that arrived meanwhile is
+// run first. The caller keeps holding the run lock. It returns ExitNotVerified when a goal blocked
 // while its tasks ran or the login expired, ExitError when the watch failed and ExitOK
 // otherwise.
 func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time.Duration) int {
@@ -569,6 +782,53 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 		fmt.Fprintln(env.Stdout, "Nothing left to watch: no goal of this repository is published and unlanded.")
 		return code
 	}
+	// runAdded runs the tasks found while watching; stop is true when the watch ends with c.
+	runAdded := func() (c int, stop bool) {
+		c, goOn := runAddedTasks(ctx, rs, goal)
+		if c != ExitOK {
+			code = c
+		}
+		if !goOn {
+			reason := watchPassFailed
+			if ctx.Err() != nil {
+				reason = watchInterrupted
+			}
+			return stopAll(nil, reason, code), true
+		}
+		if ctx.Err() != nil {
+			return interrupted(nil), true
+		}
+		shown = nil // the run printed its own lines: say again what is watched
+		return 0, false
+	}
+	// endWatch ends the watch once nothing is left to watch. A goal of the run's scope with ready
+	// tasks is run first; a run limited to goals then closes itself to goal requests, and runs
+	// those that arrived meanwhile instead of ending. stop is false when the watch goes on.
+	endWatch := func() (c int, stop bool) {
+		if !rs.scope.limited() {
+			return done(), true
+		}
+		ready, err := readyGoals(ctx, s, rs.scope.goals())
+		if err != nil {
+			return failed(nil, "list the ready tasks", err), true
+		}
+		if len(ready) > 0 {
+			fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
+				strings.Join(ready, ", "), pick(len(ready), "has", "have"))
+			return runAdded()
+		}
+		taken, err := rs.scope.close(ctx)
+		if err != nil {
+			return failed(nil, "close the run to goal requests", err), true
+		}
+		if len(taken) == 0 {
+			return done(), true
+		}
+		for _, g := range taken {
+			fmt.Fprintf(env.Stdout, "Goal %s requested; running it.\n", g)
+		}
+		return runAdded()
+	}
 	rushed := false // the last pass ran at once for a goal not marked landed yet
 	for {
 		ids, _, ok, err := refresh(nil)
@@ -579,7 +839,10 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 			return failed(nil, "list the watched goals", err)
 		}
 		if len(ids) == 0 {
-			return done()
+			if c, stop := endWatch(); stop {
+				return c
+			}
+			continue
 		}
 		if !slices.Equal(ids, shown) {
 			fmt.Fprintln(env.Stdout)
@@ -612,15 +875,28 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 		if ctx.Err() != nil {
 			return interrupted(last)
 		}
-		ready, err := readyGoals(ctx, s, goal)
+		ready, err := readyGoals(ctx, s, rs.scope.goals())
 		if err != nil {
 			return failed(last, "list the ready tasks", err)
 		}
 		// A retry request (`mill run --retry-blocked` while this run holds the lock) is
 		// applied by the run of ready tasks below: the scheduler consumes it as it starts.
-		retries, err := requestedRetryGoals(ctx, s, goal)
+		retries, err := requestedRetryGoals(ctx, s, rs.scope.goals())
 		if err != nil {
 			return failed(last, "read the retry requests", err)
+		}
+		// So is a goal requested for this run (`mill run <goal>`): the run takes it into its scope.
+		var requested []string
+		if rs.scope.limited() {
+			reqs, err := s.GoalRunRequests(ctx, rs.scope.lock.RunID())
+			if err != nil {
+				return failed(last, "read the goal run requests", err)
+			}
+			for _, r := range reqs {
+				if !slices.Contains(requested, r.GoalID) {
+					requested = append(requested, r.GoalID)
+				}
+			}
 		}
 		left, landing, ok, err := refresh(last)
 		if !ok {
@@ -632,7 +908,7 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 		// The pass after a run of ready tasks follows it, at a time not known yet.
 		end, next := env.now(), time.Time{}
 		rush := landing && !rushed
-		if len(ready) == 0 && len(retries) == 0 && !rush {
+		if len(ready) == 0 && len(retries) == 0 && len(requested) == 0 && !rush {
 			next = end.Add(interval)
 		}
 		for _, g := range slices.Sorted(maps.Keys(records)) {
@@ -641,7 +917,7 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 			}
 		}
 		deliverPass(ctx, env, s, rs.paths.Root, "mill run")
-		if len(ready) > 0 || len(retries) > 0 {
+		if len(ready) > 0 || len(retries) > 0 || len(requested) > 0 {
 			if len(ready) > 0 {
 				fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
 					strings.Join(ready, ", "), pick(len(ready), "has", "have"))
@@ -649,25 +925,19 @@ func watchGoals(ctx context.Context, rs runScheduler, goal string, interval time
 			if len(retries) > 0 {
 				fmt.Fprintf(env.Stdout, "Retry requested for %s; putting the blocked and failed tasks back to pending and running them.\n", retryRequestTargets(retries))
 			}
-			c, goOn := runAddedTasks(ctx, rs, goal)
-			if c != ExitOK {
-				code = c
+			for _, g := range requested {
+				fmt.Fprintf(env.Stdout, "Goal %s requested; running it.\n", g)
 			}
-			if !goOn {
-				reason := watchPassFailed
-				if ctx.Err() != nil {
-					reason = watchInterrupted
-				}
-				return stopAll(nil, reason, code)
+			if c, stop := runAdded(); stop {
+				return c
 			}
-			if ctx.Err() != nil {
-				return interrupted(nil)
-			}
-			shown = nil // the run printed its own lines: say again what is watched
 			continue
 		}
 		if len(left) == 0 {
-			return done()
+			if c, stop := endWatch(); stop {
+				return c
+			}
+			continue
 		}
 		if rushed = rush; rush {
 			continue
@@ -727,10 +997,11 @@ func pick(n int, one, many string) string {
 }
 
 // readyGoals lists the goals with a pending task the scheduler would start (readyPendingTasks):
-// goal itself when it is set, otherwise every goal the scheduler runs.
-func readyGoals(ctx context.Context, s *store.Store, goal string) ([]string, error) {
-	ids := []string{goal}
-	if goal == "" {
+// among goals when it is set (the scope of a run limited to goals), otherwise among every goal
+// the scheduler runs.
+func readyGoals(ctx context.Context, s *store.Store, goals []string) ([]string, error) {
+	ids := goals
+	if goals == nil {
 		sch, err := s.ScheduleCandidates(ctx)
 		if err != nil {
 			return nil, err
@@ -753,8 +1024,8 @@ func readyGoals(ctx context.Context, s *store.Store, goal string) ([]string, err
 	return out, nil
 }
 
-// runAddedTasks runs the ready pending tasks found while watching: goal's, or with goal "" those
-// of every approved goal. A goal that ends blocked is reported with what to do next and code is
+// runAddedTasks runs the ready pending tasks found while watching: those of the run's scope
+// (goal and the goals joined to it), or with goal "" those of every approved goal. A goal that ends blocked is reported with what to do next and code is
 // ExitNotVerified; watching goes on. again is false when the run failed or the login expired;
 // code is then the exit code of the run.
 func runAddedTasks(ctx context.Context, rs runScheduler, goal string) (code int, again bool) {
@@ -984,45 +1255,52 @@ func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Conf
 }
 
 // alreadyRunningMessage says what the scheduler holding the lock (pid, limited to sc) does
-// for a run asking for goal ("" for every approved goal), and what to do instead.
+// for a run asking for goal ("" for every approved goal), and what to do instead. A goal
+// joined to a goal-limited run counts as one it runs.
 func alreadyRunningMessage(pid int, sc runlock.Scope, goal string) string {
 	head := fmt.Sprintf("a scheduler is already running for this repository (pid %d)", pid)
+	goals := sc.Goals()
+	what := pick(len(goals), "goal ", "goals ") + strings.Join(goals, ", ")
 	switch {
-	case sc.Goal != "" && sc.Goal == goal:
-		return fmt.Sprintf("%s for goal %s; it is already running this goal and picks up its new tasks, follow it with `mill watch`", head, sc.Goal)
+	case sc.Goal != "" && goal != "" && sc.Covers(goal):
+		return fmt.Sprintf("%s for %s; it is already running this goal and picks up its new tasks, follow it with `mill watch`", head, what)
 	case sc.Goal != "" && goal != "":
-		return fmt.Sprintf("%s for goal %s only; goal %s runs after it ends (or start `mill run` without a goal then, which runs every approved goal); follow it with `mill watch`", head, sc.Goal, goal)
+		return fmt.Sprintf("%s for %s only; goal %s runs after it ends (or start `mill run` without a goal then, which runs every approved goal); follow it with `mill watch`", head, what, goal)
 	case sc.Goal != "":
-		return fmt.Sprintf("%s for goal %s only; this run starts after it ends; follow it with `mill watch`", head, sc.Goal)
+		return fmt.Sprintf("%s for %s only; this run starts after it ends; follow it with `mill watch`", head, what)
 	case sc.Task != "":
 		return fmt.Sprintf("%s for task %s only; other work runs after it ends; follow it with `mill watch`", head, sc.Task)
+	case goal != "":
+		return fmt.Sprintf("%s; it runs every approved goal, so it already covers goal %s, and picks up newly approved goals and queued tasks, follow it with `mill watch`", head, goal)
 	}
 	return head + "; it picks up newly approved goals and queued tasks, follow it with `mill watch`"
 }
 
 // acquireScheduler makes this process the repository's single scheduler: it takes the run
 // lock, then repairs what a killed run left behind. When it fails it prints why and returns a
-// nil release with the exit code; otherwise call release when the run ends. goal is the goal
-// this run is limited to, "" for every approved goal; the lock records it.
-func acquireScheduler(ctx context.Context, env Env, goal string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), code int) {
-	lock, err := runlock.AcquireScoped(paths.RunLock, runlock.Scope{Goal: goal})
+// nil release with the exit code; otherwise call release when the run ends, and lock is the
+// held lock (to join goals to the run). goal is the goal this run is limited to, "" for every
+// approved goal; the lock records it.
+func acquireScheduler(ctx context.Context, env Env, goal string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), lock *runlock.Lock, code int) {
+	var err error
+	lock, err = runlock.AcquireScoped(paths.RunLock, runlock.Scope{Goal: goal})
 	if err != nil {
 		if pid, sc, held, herr := runlock.Holder(paths.RunLock); herr == nil && held {
 			fmt.Fprintf(env.Stderr, "mill run: %s\n", alreadyRunningMessage(pid, sc, goal))
 		} else {
 			fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
 		}
-		return nil, ExitError
+		return nil, nil, ExitError
 	}
 	release = func() {
 		if err := lock.Release(); err != nil {
 			fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
 		}
 	}
-	fail := func(err error) (func(), int) {
+	fail := func(err error) (func(), *runlock.Lock, int) {
 		release()
 		fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
-		return nil, ExitError
+		return nil, nil, ExitError
 	}
 	if err := killLeftoverWorkers(ctx, env.Stdout, s, hostWindows{runs: paths.Runs, lookPath: env.lookPath, tmuxBin: tmuxBin, attemptTimeout: attemptTimeout}); err != nil {
 		return fail(err)
@@ -1038,7 +1316,7 @@ func acquireScheduler(ctx context.Context, env Env, goal string, paths project.P
 	if tasks > 0 || attempts > 0 {
 		fmt.Fprintf(env.Stdout, "recovered %d interrupted task(s) and %d running attempt(s) from a previous run\n", tasks, attempts)
 	}
-	return release, ExitOK
+	return release, lock, ExitOK
 }
 
 // hookEnvPreflight refuses a command when a hook_env variable is unset in this shell, one
