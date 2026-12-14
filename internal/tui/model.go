@@ -621,6 +621,8 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     c                request changes on the selected task ($EDITOR)
     x                reject the selected task
     r                retry the selected task (blocked, failed or sent back)
+    b                grant the selected task one more attempt when its task budget blocks it
+                     (mill task grant), and retry it
     o                open worktree
     l                show the log of its latest attempt (task detail)
     g                on the combined check row: show its newest gate log (esc returns)
@@ -640,6 +642,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     x                ignore the ticked comments (mill review comments --ignore)
   Task detail and review queue
     a c x r o l      act on the shown task; esc goes back
+    b                in the task detail of a task its task budget blocks: grant budget
   An action the selection does not allow is refused on the status line with the reason.`
 
 // View renders the TUI: the dashboard (which holds the output panel), or an overlay or help

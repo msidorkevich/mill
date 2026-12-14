@@ -62,6 +62,13 @@ mill/task@1 .findings[].gate_required bool,omitempty
 mill/task@1 .findings[].issue string
 mill/task@1 .findings[].line number,omitempty
 mill/task@1 .findings[].source string
+mill/task@1 .grants array,omitempty
+mill/task@1 .grants[] object
+mill/task@1 .grants[].at string
+mill/task@1 .grants[].granted_by string
+mill/task@1 .grants[].origin string
+mill/task@1 .grants[].tokens number
+mill/task@1 .grants[].usd number
 mill/task@1 .hooks map,omitempty
 mill/task@1 .hooks{} object
 mill/task@1 .hooks{}.at string

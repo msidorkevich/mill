@@ -41,36 +41,65 @@ func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	switch {
-	case t.HeldBy == id:
-		return fail(fmt.Errorf("task %s was rejected (%s): run `mill review reopen %s` to put it back to pending and release the tasks it holds; nothing was changed", id, t.Reason, id))
-	case t.HeldBy != "":
-		return fail(fmt.Errorf("task %s is on hold because its dependency %s was rejected: run `mill review reopen %s` to release it; nothing was changed", id, t.HeldBy, t.HeldBy))
-	case t.Status != store.TaskBlocked && t.Status != store.TaskFailed:
-		return fail(fmt.Errorf("task %s is %s: only a blocked or failed task is retried; nothing was changed", id, t.Status))
-	}
-	br, err := s.GetBranch(ctx, id)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := retryable(t); err != nil {
 		return fail(err)
 	}
-	recordTaskOps(ctx, env, s, "task retry", store.OpRetry, id, "")
+	line, err := retryClaimed(ctx, env, s, cfg, paths, t, "task retry")
+	if err != nil {
+		return fail(err)
+	}
+	if line == "" {
+		line = fmt.Sprintf("Retrying %s: back to pending. Next: %s", id, retryNext(id))
+	}
+	fmt.Fprintln(env.Stdout, line)
+	return ExitOK
+}
+
+// retryable says why task t cannot be retried, nil when it can. A rejected task, or one held
+// by a rejected dependency, is refused with the `mill review reopen` that releases it.
+func retryable(t store.Task) error {
+	id := t.ID
+	switch {
+	case t.HeldBy == id:
+		return fmt.Errorf("task %s was rejected (%s): run `mill review reopen %s` to put it back to pending and release the tasks it holds; nothing was changed", id, t.Reason, id)
+	case t.HeldBy != "":
+		return fmt.Errorf("task %s is on hold because its dependency %s was rejected: run `mill review reopen %s` to release it; nothing was changed", id, t.HeldBy, t.HeldBy)
+	case t.Status != store.TaskBlocked && t.Status != store.TaskFailed:
+		return fmt.Errorf("task %s is %s: only a blocked or failed task is retried; nothing was changed", id, t.Status)
+	}
+	return nil
+}
+
+// retryClaimed retries task t, which retryable allows and whose claim the caller holds, as
+// `mill task retry` does: it records the retry under command and puts the task back to pending,
+// or, for a task held for a flaky gate, checks it again at once (retryHeld). line is what to
+// print for a held task, "" when the task is pending again.
+func retryClaimed(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, command string) (line string, err error) {
+	id := t.ID
+	br, err := s.GetBranch(ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	recordTaskOps(ctx, env, s, command, store.OpRetry, id, "")
 	if claimwork.FlakyHeld(t, br) {
 		status, err := retryHeld(ctx, env, s, cfg, paths, t)
 		if err != nil {
-			return fail(err)
+			return "", err
 		}
-		fmt.Fprintf(env.Stdout, "%s is %s again: its gate passed.\n", id, status)
-		return ExitOK
+		return fmt.Sprintf("%s is %s again: its gate passed.", id, status), nil
 	}
 	if err := s.RetryTask(ctx, id); err != nil {
-		return fail(err)
+		return "", err
 	}
-	next := "mill task run --file <file> --retry"
+	return "", nil
+}
+
+// retryNext is the command that runs task id once it is pending again.
+func retryNext(id string) string {
 	if goalID, _ := store.SplitTaskID(id); goalID != "" {
-		next = "mill run " + goalID
+		return "mill run " + goalID
 	}
-	fmt.Fprintf(env.Stdout, "Retrying %s: back to pending. Next: %s\n", id, next)
-	return ExitOK
+	return "mill task run --file <file> --retry"
 }
 
 // retryHeld retries task t, held for a flaky gate, as `mill run --retry-blocked` does
