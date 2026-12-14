@@ -1800,7 +1800,9 @@ command prints `Nothing to run: no approved goal or queued task is ready.` and e
 `watch_after_run = false`) checks for merges on its own timer from the moment it starts, not only
 once the goal is published: every minute it fetches the remote once and lands each
 published task of every watched goal whose review reached the base branch, printing
-`<task>: merged on the forge; landed`. The combined check of each keeper pass covers every watched
+`<task>: merged on the forge; landed`. Each check also lands every watched goal whose tasks have
+all landed (or been dropped), printing `<goal>: every task landed; goal landed`, including a goal
+an interrupted earlier check left unlanded. The combined check of each keeper pass covers every watched
 goal too. A PR you merge while other tasks are still running or in their gates is landed at once,
 and its children are published, without
 `mill sync`. A check that fails prints `merge check failed: <reason>; checking again in 1m` and

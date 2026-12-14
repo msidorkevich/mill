@@ -57,7 +57,9 @@ type Landed struct {
 type Result struct {
 	Landed []Landed      `json:"landed"`
 	Busy   []syncer.Busy `json:"busy"` // claimed elsewhere; left for the next check
-	// GoalsLanded lists the goals whose last unfinished task this check landed.
+	// GoalsLanded lists the goals this check landed, each once: the goals whose last unfinished
+	// task it landed and any goal in scope it found with every task landed or dropped (left
+	// unlanded by an earlier check that was interrupted, or by a crash).
 	GoalsLanded []string `json:"goals_landed"`
 }
 
@@ -70,9 +72,14 @@ func (o Options) now() time.Time {
 
 // Check fetches the remote once and lands every task in scope with a recorded published commit
 // (whatever its status, except landed or dropped) whose review reached the base branch, each
-// under its claim, then each goal those landings finished. A busy task (its claim held live,
-// e.g. by a running fixer) is listed in Result.Busy and left unchanged. When every task was
-// checked, the time of the check is recorded.
+// under its claim, then each goal those landings finished, then every other goal in scope (o.Goal,
+// or every goal) whose tasks have all landed or been dropped, at least one landed. A busy task
+// (its claim held live, e.g. by a running fixer) is listed in Result.Busy and left unchanged.
+//
+// A cancel of ctx stops the task loop but not the goal landings, which run under a context the
+// cancel does not reach, so no goal is left done after its last task landed. Check then returns
+// the ctx error and does not record the check. When every task was checked without error, the
+// time of the check is recorded.
 func Check(ctx context.Context, o Options) (Result, error) {
 	res := Result{Landed: []Landed{}, Busy: []syncer.Busy{}, GoalsLanded: []string{}}
 	if o.Claimer.Owner == "" {
@@ -96,11 +103,12 @@ func Check(ctx context.Context, o Options) (Result, error) {
 		res.Busy = append(res.Busy, syncer.Busy{TaskID: id, Doing: doing})
 	}}
 	var errs []error
-	var goals []string // of the landed tasks, each once
+	var stopped error // the ctx error that stopped the task loop
 	for _, t := range ts {
 		id := t.ID
 		if err := ctx.Err(); err != nil {
-			return res, err
+			stopped = err
+			break
 		}
 		if t.Status == store.TaskRunning {
 			// A running task cannot be claimed: one held live (a fixer running on it) is
@@ -128,8 +136,12 @@ func Check(ctx context.Context, o Options) (Result, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 		}
 	}
+	// The goals land under a context a cancel cannot end: a cancel between landing a goal's last
+	// task and landing the goal would otherwise leave the goal done.
+	bg := context.WithoutCancel(ctx)
+	var goals []string // of the landed tasks, each once
 	for _, l := range res.Landed {
-		t, err := o.Store.GetTask(ctx, l.TaskID)
+		t, err := o.Store.GetTask(bg, l.TaskID)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: find its goal: %w", l.TaskID, err))
 			continue
@@ -138,14 +150,49 @@ func Check(ctx context.Context, o Options) (Result, error) {
 			goals = append(goals, t.GoalID)
 		}
 	}
-	for _, goal := range goals {
-		landed, err := syncer.LandGoalIfFinished(ctx, o.Store, goal)
+	landGoal := func(goal string) {
+		landed, err := syncer.LandGoalIfFinished(bg, o.Store, goal)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("goal %s: %w", goal, err))
 		}
 		if landed {
 			res.GoalsLanded = append(res.GoalsLanded, goal)
 		}
+	}
+	for _, goal := range goals {
+		landGoal(goal)
+	}
+	// Sweep the goals in scope: one an earlier check or a crash left done with every task
+	// landed lands now.
+	var scope []string
+	if o.Goal != "" {
+		g, err := o.Store.GetGoal(bg, o.Goal)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("goal %s: %w", o.Goal, err))
+		} else {
+			scope = append(scope, g.ID)
+		}
+	} else {
+		gs, err := o.Store.ListGoals(bg)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list the goals: %w", err))
+		}
+		for _, g := range gs {
+			scope = append(scope, g.ID)
+		}
+	}
+	for _, goal := range scope {
+		if !slices.Contains(goals, goal) {
+			goals = append(goals, goal)
+			landGoal(goal)
+		}
+	}
+	if stopped != nil {
+		// Not every task was checked, so the check is not recorded.
+		if len(errs) > 0 {
+			return res, errors.Join(append([]error{stopped}, errs...)...)
+		}
+		return res, stopped
 	}
 	if len(errs) > 0 {
 		return res, fmt.Errorf("merge check: %w; fix the cause and run `mill sync`", errors.Join(errs...))
