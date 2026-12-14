@@ -29,11 +29,15 @@ type Store interface {
 	GetGoal(ctx context.Context, id string) (store.Goal, error)
 	GetTask(ctx context.Context, id string) (store.Task, error)
 	RetryRequests(ctx context.Context) ([]store.RetryRequest, error)
-	GoalUsage(ctx context.Context, goalID string) (budget.Usage, error)
 	GoalTasks(ctx context.Context, goalID string) ([]store.Task, error)
+	// TaskDeps stays for joinrun.Store and scheduler.NothingToRunReader; the full read does not use it.
 	TaskDeps(ctx context.Context, taskID string) ([]string, error)
-	TaskUsage(ctx context.Context, taskID string) (budget.Usage, error)
-	MaxAttemptN(ctx context.Context, taskID string) (int, error)
+	// AllTaskDeps, TaskAttemptStats and GoalUsages are the bulk reads a full read makes once
+	// each, whatever the number of goals and tasks.
+	AllTaskDeps(ctx context.Context) (map[string][]string, error)
+	TaskAttemptStats(ctx context.Context) (map[string]store.TaskAttemptStat, error)
+	GoalUsages(ctx context.Context) (map[string]budget.Usage, error)
+	GoalTaskStamps(ctx context.Context) (map[string]store.GoalTaskStamp, error)
 	ReviewTasks(ctx context.Context) ([]store.ReviewTask, error)
 	RunningAttempts(ctx context.Context) ([]store.Attempt, error)
 	RunningStages(ctx context.Context) ([]store.RunningStage, error)
@@ -466,32 +470,29 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 		return err
 	}
 	slices.Reverse(goals) // newest first
+	allDeps, err := opts.Store.AllTaskDeps(ctx)
+	if err != nil {
+		return err
+	}
+	stats, err := opts.Store.TaskAttemptStats(ctx)
+	if err != nil {
+		return err
+	}
+	usages, err := opts.Store.GoalUsages(ctx)
+	if err != nil {
+		return err
+	}
 	tasks := map[string][]goalTask{}
 	spend := map[string]float64{}
 	for _, g := range goals {
-		u, err := opts.Store.GoalUsage(ctx, g.ID)
-		if err != nil {
-			return err
-		}
-		spend[g.ID] = u.CostUSD
+		spend[g.ID] = usages[g.ID].CostUSD
 		ts, err := opts.Store.GoalTasks(ctx, g.ID)
 		if err != nil {
 			return err
 		}
 		for _, t := range ts {
-			deps, err := opts.Store.TaskDeps(ctx, t.ID)
-			if err != nil {
-				return err
-			}
-			n, err := opts.Store.MaxAttemptN(ctx, t.ID)
-			if err != nil {
-				return err
-			}
-			tu, err := opts.Store.TaskUsage(ctx, t.ID)
-			if err != nil {
-				return err
-			}
-			tasks[g.ID] = append(tasks[g.ID], goalTask{Task: t, Deps: deps, Attempt: n, Cost: tu.CostUSD})
+			st := stats[t.ID]
+			tasks[g.ID] = append(tasks[g.ID], goalTask{Task: t, Deps: allDeps[t.ID], Attempt: st.MaxN, Cost: st.Usage.CostUSD})
 		}
 	}
 	if err := readWaiting(ctx, opts, tasks); err != nil {

@@ -33,29 +33,29 @@ func (s *idleStore) ListGoals(ctx context.Context) ([]store.Goal, error) {
 	return s.Store.ListGoals(ctx)
 }
 
-func (s *idleStore) GoalUsage(ctx context.Context, id string) (budget.Usage, error) {
+func (s *idleStore) AllTaskDeps(ctx context.Context) (map[string][]string, error) {
 	s.queries++
-	return s.Store.GoalUsage(ctx, id)
+	return s.Store.AllTaskDeps(ctx)
+}
+
+func (s *idleStore) TaskAttemptStats(ctx context.Context) (map[string]store.TaskAttemptStat, error) {
+	s.queries++
+	return s.Store.TaskAttemptStats(ctx)
+}
+
+func (s *idleStore) GoalUsages(ctx context.Context) (map[string]budget.Usage, error) {
+	s.queries++
+	return s.Store.GoalUsages(ctx)
+}
+
+func (s *idleStore) GoalTaskStamps(ctx context.Context) (map[string]store.GoalTaskStamp, error) {
+	s.queries++
+	return s.Store.GoalTaskStamps(ctx)
 }
 
 func (s *idleStore) GoalTasks(ctx context.Context, id string) ([]store.Task, error) {
 	s.queries++
 	return s.Store.GoalTasks(ctx, id)
-}
-
-func (s *idleStore) TaskDeps(ctx context.Context, id string) ([]string, error) {
-	s.queries++
-	return s.Store.TaskDeps(ctx, id)
-}
-
-func (s *idleStore) TaskUsage(ctx context.Context, id string) (budget.Usage, error) {
-	s.queries++
-	return s.Store.TaskUsage(ctx, id)
-}
-
-func (s *idleStore) MaxAttemptN(ctx context.Context, id string) (int, error) {
-	s.queries++
-	return s.Store.MaxAttemptN(ctx, id)
 }
 
 func (s *idleStore) ReviewTasks(ctx context.Context) ([]store.ReviewTask, error) {
