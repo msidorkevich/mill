@@ -82,8 +82,8 @@ type Options struct {
 	MergeRecheckInterval time.Duration
 	// Fetch fetches remote in dir for that check; nil means gitx.Fetch.
 	Fetch func(ctx context.Context, dir, remote string) error
-	// TryAgent, when set, is asked for an agent slot before the gate fixer or the CI fixer
-	// starts on taskID. ok false starts no agent and leaves the task as it was (no claim held,
+	// TryAgent, when set, is asked for an agent slot before the gate fixer, the CI fixer or the
+	// conflict resolver starts on taskID (Pass hands it to the sync's resolver too). ok false starts no agent and leaves the task as it was (no claim held,
 	// status and branch unchanged) and lists it in Result.Skipped; the next pass tries again.
 	// With ok true, release is called once the fixer has finished, on success or failure. nil
 	// starts the fixers without asking (agents unlimited by the pass).
@@ -415,6 +415,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	sr, err := syncer.Sync(ctx, syncer.Options{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, Host: o.Host, Out: o.Out, Stderr: o.Stderr, Now: o.Now, SkipCIStatus: true,
 		ReportRedGate: true, LeaveFanIn: true, Claimer: o.Claimer, MaxParallelGates: o.MaxParallelGates, GateSlotPoll: o.GateSlotPoll,
 		Pipeline: o.Pipeline, ResolveOrigin: store.OriginKeepResolve, Fetch: o.Fetch, MergeRecheckInterval: o.MergeRecheckInterval,
+		TryAgent: o.TryAgent,
 		Executor: func(sx *syncer.Executor, d reconcile.Deps) syncer.PassExecutor {
 			kx = newExecutor(k, sx, d)
 			return kx
@@ -585,9 +586,20 @@ func (k *keeper) baseCommits(ctx context.Context, from string, tips ...string) (
 	return out, nil
 }
 
+// noSlotStep is the failed step of a resolve that had no agent slot; undo then puts the branch
+// back without blocking the task (agentSlot listed it as skipped).
+const noSlotStep = "waiting for an agent slot"
+
 // resolve asks the resolver agent to resolve the conflicted files in wt and checks no
-// conflict markers are left. The returned step and detail say what failed.
+// conflict markers are left. The returned step and detail say what failed. The agent runs
+// only with a slot from TryAgent, released once it has finished; without one the step is
+// noSlotStep.
 func (k *keeper) resolve(ctx context.Context, t store.Task, wt, onto string, baseCommits []prompt.BaseCommit, files []string) (step string, marked []string, detail string) {
+	release, ok := k.agentSlot(t.ID)
+	if !ok {
+		return noSlotStep, files, noAgentSlot
+	}
+	defer release()
 	in := prompt.ResolverInput{Task: t.Spec, BaseCommits: baseCommits, Onto: onto,
 		NarrowCheck: k.Pipeline.Cfg.NarrowCheck, VerifyHint: k.Pipeline.Cfg.VerifyHint}
 	for _, f := range files {
@@ -630,9 +642,12 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		return err
 	}
 	ro := restack.Options{Pipeline: k.Pipeline, Store: k.Store, Cfg: k.Cfg, Claims: k.claims(), Origin: store.OriginKeepResolve, Verify: false}
-	res, err := restack.Move(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: tip, Landed: landed})
+	res, skipped, err := k.moveWithSlot(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: tip, Landed: landed})
 	if err != nil {
 		return k.ops().MoveFailed(ctx, t, br, "moving", onto, tip, err)
+	}
+	if skipped {
+		return nil // no agent slot for the resolver: the task is as it was
 	}
 	if res.Blocked {
 		return nil // the engine blocked the task and said why
@@ -662,6 +677,30 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		})
 }
 
+// moveWithSlot moves t; with a TryAgent it first moves without an agent, and a move that
+// stopped on a conflict (left untouched) is done again with the resolver only when TryAgent
+// hands out a slot, released once the move has finished. skipped reports a task left as it
+// was (listed in Result.Skipped) because no slot was free.
+func (k *keeper) moveWithSlot(ctx context.Context, ro restack.Options, t store.Task, br store.Branch, tg restack.Target) (_ restack.Result, skipped bool, _ error) {
+	if k.TryAgent == nil || ro.Pipeline == nil {
+		res, err := restack.Move(ctx, ro, t, br, tg)
+		return res, false, err
+	}
+	probe := ro
+	probe.Pipeline, probe.Verify, probe.Gate, probe.ReturnConflict = nil, false, nil, true
+	res, err := restack.Move(ctx, probe, t, br, tg)
+	if err != nil || res.Conflict == nil {
+		return res, false, err
+	}
+	release, ok := k.agentSlot(t.ID)
+	if !ok {
+		return res, true, nil
+	}
+	defer release()
+	res, err = restack.Move(ctx, ro, t, br, tg)
+	return res, false, err
+}
+
 // retryAdvice ends the reason a failed restack blocks a task with.
 const retryAdvice = "run `mill keep` or `mill run --retry-blocked` to try again"
 
@@ -675,6 +714,9 @@ func (k *keeper) undo(ctx context.Context, t store.Task, old store.Branch, inRes
 	}
 	if err := restack.Restore(ctx, k.Store, old); err != nil {
 		return fmt.Errorf("%s: %s failed (%s: %s) and the branch could not be restored: %w", t.ID, what, step, detail, err)
+	}
+	if strings.HasPrefix(step, noSlotStep) {
+		return nil // no agent slot for the resolver: the task stays as it was, skipped
 	}
 	where := ""
 	if len(files) > 0 {
