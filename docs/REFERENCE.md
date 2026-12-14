@@ -978,6 +978,12 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
 | `mill/status@1` | stdout of the [status hook](#ci-status) |
 
+**Base conflicts.** `mill sync --json` carries `conflicting` and `mill keep --json` carries it as
+`keeper.sync.conflicting`: a list, omitted when empty, of the published tasks that conflict with
+the base branch with no restack planned. Each is `{"task_id", "base", "files", "command"}`: the
+task, the base branch it conflicts with, the conflicting files, and the command that restacks it
+(`mill task rebase <id>`, or `mill keep`).
+
 **Plan and rows.** Before approval a goal's plan is the draft in `goals.plan`. After approval the
 task and dependency rows are the truth: `goals.plan` stays the approved plan, as it was
 approved, and is not rewritten when a task is added, edited or dropped. `mill plan show` of a

@@ -3138,6 +3138,13 @@ The decisions and notes that close the audit, and the docs of the new features.
   joins the running run (shared `max_parallel`, gate slots, owns and dependencies; the run ends when
   all its goals have ended), a finishing run says so, and a task-limited run still makes you wait.
   Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+- [x] Finding 186: a fan-in task whose dependencies had all landed, and a published task that
+  conflicted with the base, were skipped without a word. Now the fan-in task is kept on the base
+  branch like a task without dependencies (`mill keep` restacks it with the resolver, gates,
+  verifies and re-publishes it), every keeper skip is listed with its reason, `mill sync` and
+  `mill keep` print `Conflicts with the base branch (no restack planned)` with `mill task rebase <id>`,
+  and `mill needs` shows the conflict on the merge item. Documented in `docs/GUIDE.md` and
+  `docs/REFERENCE.md` (the `conflicting` field).
 
 ## Shared restack helpers: done (goal `g104`)
 
