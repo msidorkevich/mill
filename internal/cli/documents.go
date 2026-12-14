@@ -68,11 +68,13 @@ func jsonDocuments() []jsonDocument {
 
 // taskView is the document of mill task show --json.
 type taskView struct {
-	Schema   string           `json:"schema"`
-	Task     store.Task       `json:"task"`
-	Branch   *store.Branch    `json:"branch,omitempty"`
-	Attempts []store.Attempt  `json:"attempts"`
-	Usage    budget.Usage     `json:"usage"`
+	Schema   string          `json:"schema"`
+	Task     store.Task      `json:"task"`
+	Branch   *store.Branch   `json:"branch,omitempty"`
+	Attempts []store.Attempt `json:"attempts"`
+	Usage    budget.Usage    `json:"usage"`
+	// Grants are the budget grants of the task, oldest first.
+	Grants   []grantView      `json:"grants,omitempty"`
 	Findings []prompt.Finding `json:"findings,omitempty"` // last failed attempt's findings
 	Verdict  json.RawMessage  `json:"verdict,omitempty"`  // last verifier verdict
 	RunsDir  string           `json:"runs_dir"`

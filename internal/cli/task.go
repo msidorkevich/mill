@@ -47,6 +47,7 @@ func runTask(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintln(w, "  mill task edit <id> [--file spec.json]     change the spec of a pending, blocked or failed task (opens $EDITOR without --file)")
 		fmt.Fprintln(w, "  mill task rebase [--no-resolve] <id>       move a pending, blocked or failed task's own commits onto its base's current tip; a conflict runs the resolver (--no-resolve: abort and list the conflicting files)")
 		fmt.Fprintln(w, "  mill task retry <id>                       put one blocked or failed task back to pending; the rest of its goal stays as it is")
+		fmt.Fprintln(w, "  mill task grant <id>                       grant a task its budget blocks one more attempt of its size and retry it")
 		fmt.Fprintln(w, "  mill task drop <id> -m \"<why>\"   drop a blocked task, or a pending one that never ran; its goal can land without it")
 		return code
 	}
@@ -65,6 +66,8 @@ func runTask(ctx context.Context, env Env, args []string) int {
 		return runTaskDrop(ctx, env, args[1:])
 	case "retry":
 		return runTaskRetry(ctx, env, args[1:])
+	case "grant":
+		return runTaskGrant(ctx, env, args[1:])
 	}
 	fmt.Fprintf(env.Stderr, "mill task: unknown subcommand %q\n", args[0])
 	return ExitUsage
@@ -724,6 +727,9 @@ func runTaskShow(ctx context.Context, env Env, args []string) int {
 	if v.Usage, err = s.TaskUsage(ctx, id); err != nil {
 		return fail(err)
 	}
+	if v.Grants, err = grantViews(ctx, s, id); err != nil {
+		return fail(err)
+	}
 	if !store.Done(v.Task.Status) {
 		if v.Findings, err = pipeline.LastFindings(ctx, s, id); err != nil {
 			return fail(err)
@@ -1019,6 +1025,9 @@ func printTask(env Env, v taskView) {
 		total = " (includes estimated costs, marked ~)"
 	}
 	fmt.Fprintf(w, "  spend     %s tokens (billable), $%.2f%s\n", fmtInt(v.Usage.Tokens(budget.CountBillable)), v.Usage.CostUSD, total)
+	for _, g := range v.Grants {
+		fmt.Fprintf(w, "  grant     %s by %s (%s) at %s\n", fmtGrantLimits(budget.Limits{USD: g.USD, Tokens: g.Tokens}), g.GrantedBy, g.Origin, g.At.Local().Format("2006-01-02 15:04"))
+	}
 	fmt.Fprintf(w, "  runs      %s\n", v.RunsDir)
 	printHookRuns(w, v.Hooks)
 

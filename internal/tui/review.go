@@ -105,6 +105,12 @@ func (a *taskActions) changes(id string) tea.Cmd {
 	return a.edit(editor, path, func(err error) tea.Msg { return editedMsg{task: id, path: path, err: err} })
 }
 
+// grant runs `mill task grant <id>` (origin dashboard, as every started command): one more
+// attempt of the task's size on top of its task budget, and the task back to pending.
+func (a *taskActions) grant(id string) tea.Cmd {
+	return a.start(id, "grant budget", "task", "grant", id)
+}
+
 // retry retries a goal task alone (`mill task retry <id>`, which for a task held for a flaky
 // gate runs that gate and takes as long), or prepares the spec of a standalone task.
 func (a *taskActions) retry(id string) tea.Cmd {

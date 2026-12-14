@@ -106,6 +106,11 @@ func (v *detailView) Update(msg tea.Msg) tea.Cmd {
 			return cmd
 		}
 		switch msg.String() {
+		case "b":
+			if v.budgetBlocked() {
+				return v.acts.grant(v.task)
+			}
+			v.acts.cmds.note("grant budget %s: only a task its task budget blocks can be granted budget", v.task)
 		case "esc":
 			return func() tea.Msg { return backToReviewMsg{} }
 		case "enter":
@@ -128,6 +133,11 @@ func (v *detailView) Update(msg tea.Msg) tea.Cmd {
 	}
 	cmd, _ := v.acts.handle(msg)
 	return cmd
+}
+
+// budgetBlocked reports whether the shown task, as last read, is blocked by its task budget.
+func (v *detailView) budgetBlocked() bool {
+	return v.data != nil && v.data.showErr == "" && budgetBlocked(v.data.show.Task.Status, v.data.show.Task.Reason)
 }
 
 // refresh returns the command that reads the task through the CLI.
@@ -257,6 +267,9 @@ func (v *detailView) View(width, height int) string {
 		b.WriteString("\nDiff (↑/↓ pgup/pgdn scroll):\n")
 	}
 	keys := "enter refresh  esc back  a approve  c changes  x reject  r retry  l log"
+	if v.budgetBlocked() {
+		keys += "  b grant budget"
+	}
 	used := strings.Count(b.String(), "\n") + 1
 	if d.diffErr == "" {
 		v.vp.Width = max(1, width)
