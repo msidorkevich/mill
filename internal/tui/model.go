@@ -482,10 +482,25 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 	if err != nil {
 		return err
 	}
+	stamps, err := opts.Store.GoalTaskStamps(ctx)
+	if err != nil {
+		return err
+	}
+	prevGoals := map[string]store.Goal{}
+	for _, g := range s.Goals {
+		prevGoals[g.ID] = g
+	}
 	tasks := map[string][]goalTask{}
 	spend := map[string]float64{}
 	for _, g := range goals {
 		spend[g.ID] = usages[g.ID].CostUSD
+		if pg, ok := prevGoals[g.ID]; ok && reusableGoal(g, pg, stamps[g.ID], s.goalStamps) {
+			// Unchanged and finished: share the previous snapshot's slice; it is never written to.
+			if pts, ok := s.Tasks[g.ID]; ok {
+				tasks[g.ID] = pts
+			}
+			continue
+		}
 		ts, err := opts.Store.GoalTasks(ctx, g.ID)
 		if err != nil {
 			return err
@@ -520,7 +535,19 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 	}
 	s.Goals, s.Tasks, s.Review, s.Running, s.Stages, s.Spend = goals, tasks, review, running, stages, spend
 	s.Claims, s.Combined = claims, combined
+	s.goalStamps = stamps
 	return nil
+}
+
+// reusableGoal says whether g, a goal of the new read, can keep the tasks of the previous
+// snapshot: it is landed or dropped, and neither the goal (status, updated_at) nor its task
+// stamp changed since the previous read. A goal without a recorded stamp is never reusable.
+func reusableGoal(g, prev store.Goal, stamp store.GoalTaskStamp, prevStamps map[string]store.GoalTaskStamp) bool {
+	if g.Status != store.GoalLanded && g.Status != store.TaskDropped {
+		return false
+	}
+	old, ok := prevStamps[g.ID]
+	return ok && prev.Status == g.Status && prev.UpdatedAt.Equal(g.UpdatedAt) && old == stamp
 }
 
 // readWaiting sets the waiting reason of every verified, approved task in tasks. It reads them
@@ -541,10 +568,23 @@ func readWaiting(ctx context.Context, opts Options, tasks map[string][]goalTask)
 	if err != nil {
 		return fmt.Errorf("read why approved tasks wait: %w", err)
 	}
-	for _, ts := range tasks {
+	for id, ts := range tasks {
+		changed := false
+		for _, t := range ts {
+			if t.Waiting != reasons[t.ID] {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			continue
+		}
+		// ts may be shared with the previous snapshot: write into a copy.
+		ts = slices.Clone(ts)
 		for i := range ts {
 			ts[i].Waiting = reasons[ts[i].ID]
 		}
+		tasks[id] = ts
 	}
 	return nil
 }

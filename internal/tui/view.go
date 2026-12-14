@@ -46,6 +46,9 @@ type snapshot struct {
 	// KeeperErr is why the last read of them failed (Keeper then keeps the previous watches).
 	Keeper    []store.KeeperWatch
 	KeeperErr error
+	// goalStamps are the task stamps of the last full read, by goal id; the next read compares
+	// them to decide which landed or dropped goals keep their tasks.
+	goalStamps map[string]store.GoalTaskStamp
 }
 
 // goalTask is a goal's task with its dependencies (full task ids).
