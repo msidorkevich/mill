@@ -57,7 +57,7 @@ attempt = { usd = 1.0, tokens = 200_000 }
 attempt = { usd = 3.0, tokens = 600_000 }
 
 [budget.task]
-usd = 8.0
+usd = 12.0
 
 [budget.goal]
 tokens = 6_000_000
