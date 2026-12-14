@@ -70,14 +70,21 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		} else if landed {
 			continue
 		}
-		if err := k.claims().WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
-			// Read again under the claim: another process may have acted on it meanwhile.
-			rec, due, err := k.ciFailure(ctx, ts.ID)
-			if err != nil || !due {
-				return err
-			}
-			return k.ciFix(ctx, ts.ID, rec)
-		}); err != nil {
+		release, ok := k.agentSlot(ts.ID)
+		if !ok {
+			continue
+		}
+		if err := func() error {
+			defer release()
+			return k.claims().WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
+				// Read again under the claim: another process may have acted on it meanwhile.
+				rec, due, err := k.ciFailure(ctx, ts.ID)
+				if err != nil || !due {
+					return err
+				}
+				return k.ciFix(ctx, ts.ID, rec)
+			})
+		}(); err != nil {
 			return err
 		}
 	}

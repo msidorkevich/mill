@@ -82,7 +82,16 @@ type Options struct {
 	MergeRecheckInterval time.Duration
 	// Fetch fetches remote in dir for that check; nil means gitx.Fetch.
 	Fetch func(ctx context.Context, dir, remote string) error
+	// TryAgent, when set, is asked for an agent slot before the gate fixer or the CI fixer
+	// starts on taskID. ok false starts no agent and leaves the task as it was (no claim held,
+	// status and branch unchanged) and lists it in Result.Skipped; the next pass tries again.
+	// With ok true, release is called once the fixer has finished, on success or failure. nil
+	// starts the fixers without asking (agents unlimited by the pass).
+	TryAgent func(taskID string) (release func(), ok bool)
 }
+
+// noAgentSlot is why a pass skipped a task whose fixer had no agent slot.
+const noAgentSlot = "no agent slot free (max_parallel); tried again at the next pass"
 
 // DefaultMergeRecheckInterval is how often, at most, a pass fetches the base again to check
 // whether a task merged before acting on it. The fetch of the pass's sync counts.
@@ -442,10 +451,17 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		} else if landed {
 			continue
 		}
-		if err := k.withClaim(ctx, t.ID, t.Status, func() error {
-			_, err := k.fix(ctx, t, gr.Gate, t.Status == store.TaskPublished)
-			return err
-		}); err != nil {
+		release, ok := k.agentSlot(t.ID)
+		if !ok {
+			continue
+		}
+		if err := func() error {
+			defer release()
+			return k.withClaim(ctx, t.ID, t.Status, func() error {
+				_, err := k.fix(ctx, t, gr.Gate, t.Status == store.TaskPublished)
+				return err
+			})
+		}(); err != nil {
 			return res, err
 		}
 	}
@@ -527,6 +543,21 @@ func (k *keeper) skipGone(id string, err error) error {
 	// Another task (a parent, a child) that landed meanwhile is skipped the same way.
 	k.skip(gone.TaskID, gone.Status+" during the pass")
 	return nil
+}
+
+// agentSlot asks TryAgent for an agent slot for task id; a nil TryAgent always grants one.
+// Without a slot the task is listed as skipped and ok is false. release is called exactly once.
+func (k *keeper) agentSlot(id string) (release func(), ok bool) {
+	if k.TryAgent == nil {
+		return func() {}, true
+	}
+	rel, ok := k.TryAgent(id)
+	if !ok {
+		k.skip(id, noAgentSlot)
+		return nil, false
+	}
+	var once sync.Once
+	return func() { once.Do(rel) }, true
 }
 
 func (k *keeper) skip(id, reason string) {
@@ -846,7 +877,13 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		}
 		if !g.Passed {
 			// A fixed task is green again (at a new head, which its stale children are
-			// restacked onto in another round).
+			// restacked onto in another round). Without an agent slot the fixer does not
+			// start: the task is skipped, not green.
+			release, ok := k.agentSlot(t.ID)
+			if !ok {
+				return false, nil
+			}
+			defer release()
 			return k.fix(ctx, t, g, wasPublished)
 		}
 		br.GateSHA = newHead
