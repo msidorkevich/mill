@@ -164,7 +164,7 @@ func TestPlanSchemaRequiresEveryField(t *testing.T) {
 func TestPromptIncludesProblemsOnlyWhenGiven(t *testing.T) {
 	t.Parallel()
 	p := Prompt("add a greeting", "SURVEY-TEXT", nil)
-	for _, want := range []string{"add a greeting", "SURVEY-TEXT", "1 to 12", "S", "M", "at least one check", "globs", "disjoint"} {
+	for _, want := range []string{"add a greeting", "SURVEY-TEXT", "1 to 20", "S", "M", "at least one check", "globs", "disjoint"} {
 		if !strings.Contains(p, want) {
 			t.Errorf("prompt missing %q", want)
 		}

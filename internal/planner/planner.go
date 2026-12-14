@@ -116,7 +116,7 @@ var PlanSchema = json.RawMessage(`{
     "tasks": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 12,
+      "maxItems": 20,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -160,8 +160,16 @@ func PromptFor(goal, survey string, problems []string, tc Toolchain) string {
 implement one at a time, each on its own branch, each reviewed independently.
 
 Rules for the plan:
-- 1 to 12 tasks. Each task is one reviewable change of size S (small) or M (medium); split
-  anything larger.
+- 1 to 20 tasks; prefer size S (small), and use M (medium) only for a change that cannot be
+  split into S tasks that each pass the gate on their own.
+- One concern per task: a new mechanism, its wiring into a caller, and end-to-end tests that
+  exercise several pieces are separate tasks, and the e2e test task depends on the others.
+- A task rated complexity high is size S: split concurrency, crash-recovery and cross-cutting
+  state work into the smallest steps that each pass the gate (e.g. a store method with its
+  unit tests; then the code that calls it; then the e2e test).
+- A task's acceptance criteria are about one change; more than 6 acceptance items means it
+  should be split. A task that is M with complexity high, or has more than 6 acceptance items,
+  is flagged as too big and sent back to be split.
 - size is the amount of code; complexity is how hard the change is to get right. Rate each
   task's complexity as "high", "medium" or "low".
   Concurrency, crash recovery, security and cross-cutting state are high.
