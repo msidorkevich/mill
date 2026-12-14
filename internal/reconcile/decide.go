@@ -128,8 +128,11 @@ type Action struct {
 	Onto    string // the branch a Restack or Gate targets
 	OntoSHA string // the commit of Onto a Restack rebases onto
 	Landed  bool   // a Restack moves the task off the branch of its landed parent
-	Reason  string
-	Expect  Expect
+	// Conflicts are the files that conflict with Onto, for a Restack decided because the branch
+	// conflicts with its target.
+	Conflicts []string
+	Reason    string
+	Expect    Expect
 }
 
 // Expect is the state an Action was decided on; the executor re-checks it before acting.
@@ -382,6 +385,7 @@ func (d *decider) ontoBase(t Task, blocked bool) (Action, bool) {
 	case len(t.Conflicts) > 0:
 		a = d.action(t, Restack, fmt.Sprintf("conflicts with %s in %s", d.s.Base, strings.Join(t.Conflicts, ", ")))
 		a.OntoSHA = d.s.BaseTip
+		a.Conflicts = t.Conflicts
 	default:
 		return Action{}, false
 	}

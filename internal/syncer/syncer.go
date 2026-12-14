@@ -198,6 +198,15 @@ type NotCleaned struct {
 	Reason string `json:"reason"`
 }
 
+// BaseConflict is a published task whose branch conflicts with the base branch; rebase it
+// with Command.
+type BaseConflict struct {
+	TaskID  string   `json:"task_id"`
+	Base    string   `json:"base"`
+	Files   []string `json:"files"`
+	Command string   `json:"command"`
+}
+
 // Result is what one sync did.
 type Result struct {
 	Remote      string        `json:"remote"`
@@ -219,6 +228,9 @@ type Result struct {
 	// NotCleaned lists the cleanup steps that were skipped or failed.
 	Cleaned    []Cleaned    `json:"cleaned"`
 	NotCleaned []NotCleaned `json:"not_cleaned"`
+	// Conflicting lists published tasks that conflict with the base branch and were left
+	// unchanged: they get no restack from a sync.
+	Conflicting []BaseConflict `json:"conflicting,omitempty"`
 	// Busy lists tasks left unchanged because they are being worked on; run sync again later.
 	Busy []Busy `json:"busy"`
 	// Skipped lists tasks that changed between the decision and the action; run sync again.
@@ -253,6 +265,7 @@ func (r *Result) add(o *Result) {
 	r.GateRed = append(r.GateRed, o.GateRed...)
 	r.Cleaned = append(r.Cleaned, o.Cleaned...)
 	r.NotCleaned = append(r.NotCleaned, o.NotCleaned...)
+	r.Conflicting = append(r.Conflicting, o.Conflicting...)
 	r.Busy = append(r.Busy, o.Busy...)
 	r.Skipped = append(r.Skipped, o.Skipped...)
 }
