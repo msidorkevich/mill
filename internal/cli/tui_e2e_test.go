@@ -360,13 +360,13 @@ func planAndApproveViaTUI(t *testing.T, d *tuiDriver) {
 	d.keys("greet the user")
 	d.press(tea.KeyEnter)
 	d.waitSuccess("plan greet the user")
-	d.waitFor("goal g1 in the Goals view", func(s string) bool { return strings.Contains(s, "> g1") })
+	d.waitFor("g1 as a draft in the Goals pane", func(s string) bool { return tuiGoalRow(d.root, "draft").MatchString(s) })
 	d.keys("A")
 	d.waitSuccess("plan approve g1")
 	// The goal row names its repository (the base name of the repository root) and shows the
 	// grey pending mark and status, coloured as in the Tasks pane.
 	d.waitFor("the approved goal's tasks", func(s string) bool {
-		return strings.Contains(s, "> g1    "+filepath.Base(d.root)+" \x1b[90m○ approved\x1b[0m")
+		return tuiGoalRow(d.root, "approved").MatchString(s)
 	})
 }
 
@@ -374,6 +374,7 @@ func planAndApproveViaTUI(t *testing.T, d *tuiDriver) {
 func runGoalViaTUI(t *testing.T, d *tuiDriver, root string) {
 	t.Helper()
 	tuiManualPublish(t, root) // verified tasks stay verified instead of publishing
+	d.waitFor("g1 as approved in the Goals pane", func(s string) bool { return tuiGoalRow(root, "approved").MatchString(s) })
 	d.keys("R")
 	s := openTestStore(t, root)
 	d.waitFor("every task of g1 to be verified", func(string) bool {
@@ -419,6 +420,19 @@ func goalResults(t *testing.T, root string) map[string]string {
 // tuiTaskRowVerified matches lib's row in the Tasks pane once it is verified; the status may be
 // coloured.
 var tuiTaskRowVerified = regexp.MustCompile(`lib +(\x1b\[[0-9;]*m)?verified`)
+
+// tuiGoalRow matches the selected Goals row of g1: "> g1", the repository base name of root and
+// the status (the status mark and colour codes may sit between). A Needs row ("> g1 — ...") does
+// not match.
+func tuiGoalRow(root, status string) *regexp.Regexp {
+	return regexp.MustCompile(`> g1 +` + regexp.QuoteMeta(filepath.Base(root)) + ` +(\x1b\[[0-9;]*m)?(\S+ )?` + status + `\b`)
+}
+
+// tuiReviewRowLibPublished matches the Review row of g1/lib once it is published.
+var tuiReviewRowLibPublished = regexp.MustCompile(`g1/lib +(\x1b\[[0-9;]*m)?published`)
+
+// tuiReviewRowAppSelected matches the selected Review row of g1/app.
+var tuiReviewRowAppSelected = regexp.MustCompile(`> g1/app `)
 
 func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	t.Parallel()
@@ -477,9 +491,9 @@ func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 
 	// x with a reason rejects app.
 	d.press(tea.KeyEsc)
-	d.waitFor("Review with g1/lib published", func(s string) bool { return strings.Contains(s, "> g1/lib") && strings.Contains(s, "published") })
+	d.waitFor("Review with g1/lib published", func(s string) bool { return tuiReviewRowLibPublished.MatchString(s) })
 	d.press(tea.KeyDown)
-	d.waitFor("g1/app selected", func(s string) bool { return strings.Contains(s, "> g1/app") })
+	d.waitFor("g1/app selected", func(s string) bool { return tuiReviewRowAppSelected.MatchString(s) })
 	d.keys("x")
 	d.keys("wrong greeting")
 	d.press(tea.KeyEnter)
@@ -564,6 +578,7 @@ func TestTUIRunWithHerdrHostOutsideHerdrShowsError(t *testing.T) {
 	// Planning needs a host too, so host.kind = herdr is set only before the run.
 	useHostKind(t, root, "herdr")
 
+	d.waitFor("g1 as approved in the Goals pane", func(s string) bool { return tuiGoalRow(root, "approved").MatchString(s) })
 	d.keys("R")
 	d.waitFor("the background start of mill run g1", func(s string) bool {
 		return strings.Contains(s, "started mill run g1 in the background; log .mill/runs/g1-run.log")
