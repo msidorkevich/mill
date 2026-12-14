@@ -630,7 +630,10 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	// One retried after a flaky gate is only brought up to date.
 	bc := retryBaseCheck{env: env, s: s, cfg: cfg, paths: paths, p: p, claimer: claimer, out: out, landParent: landParent}
 	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out,
-		NextRunner: p.NextRunner}
+		NextRunner: p.NextRunner,
+		// A gate waiting for the machine load, in this or another mill process (publish,
+		// keep), holds the start of every agent until the load drops.
+		LoadHold: s.GateWaitingForLoad}
 	var takeGoals func(context.Context) ([]string, error)
 	if r.scope.limited() {
 		takeGoals = r.scope.take
