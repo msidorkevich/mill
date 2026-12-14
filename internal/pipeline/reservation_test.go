@@ -336,8 +336,11 @@ func TestBudgetBlockReasonBeginsWithWhatFailed(t *testing.T) {
 				if key == "goal" {
 					want = tc.want + "goal budget exhausted for g1: spent "
 				}
-				if out.Status != store.TaskBlocked || !strings.HasPrefix(out.Reason, want) ||
-					!strings.HasSuffix(out.Reason, "; raise [budget."+key+"] in .mill/config.toml") {
+				suffix := "; run `mill task grant g1/a` or press b on it in the dashboard to grant one more attempt"
+				if key == "goal" {
+					suffix = "; raise [budget.goal] in .mill/config.toml (a task grant does not raise the goal budget)"
+				}
+				if out.Status != store.TaskBlocked || !strings.HasPrefix(out.Reason, want) || !strings.HasSuffix(out.Reason, suffix) {
 					t.Fatalf("outcome = %+v, want a reason that begins %q\n%s", out, want, e.out)
 				}
 			})

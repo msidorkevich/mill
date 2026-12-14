@@ -457,6 +457,21 @@ CREATE TABLE IF NOT EXISTS goal_run_closed (
 	PRIMARY KEY (repo_root, run_id)
 );
 `},
+	// 38: budget the operator granted a task on top of [budget.task] (see GrantTaskBudget);
+	// the budget check adds a task's grants to its task budget. origin is the OpOrigin the
+	// grant came from. An older mill ignores the table and checks the configured budget alone.
+	{Additive: true, SQL: `
+CREATE TABLE IF NOT EXISTS task_budget_grants (
+	id         INTEGER PRIMARY KEY,
+	task_id    TEXT NOT NULL REFERENCES tasks(id),
+	usd        REAL NOT NULL DEFAULT 0,
+	tokens     INTEGER NOT NULL DEFAULT 0,
+	granted_by TEXT NOT NULL DEFAULT '',
+	origin     TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_budget_grants_task ON task_budget_grants(task_id);
+`},
 }
 
 // addReserveColumns adds the reserve columns of attempts (migration 35) that are missing: a

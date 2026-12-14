@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -217,6 +218,11 @@ func TestOpsEveryInterventionKindCountsOnce(t *testing.T) {
 	// send_back and reject.
 	opsE2ERun(t, root, cli, "review", "changes", "g1/b", "-m", "rename it")
 	opsE2ERun(t, root, cli, "review", "reject", "g1/c", "-m", "wrong approach")
+
+	// grant: budget granted to task b; it has no CLI command yet, so it goes to the store.
+	if err := openTestStore(t, root).GrantTaskBudget(context.Background(), "g1/b", budget.Limits{USD: 1}, "operator", store.OpOriginCLI); err != nil {
+		t.Fatal(err)
+	}
 
 	want := map[string]int{}
 	for _, k := range store.OpKinds {

@@ -177,7 +177,7 @@ var opsHeaders = map[string]string{
 	store.OpSync: "SYNC", store.OpRetry: "RETRY", store.OpEdit: "EDIT", store.OpPlanEdit: "PLAN",
 	store.OpAddTask: "ADD", store.OpDrop: "DROP", store.OpRebase: "REBASE", store.OpHookRun: "HOOK",
 	store.OpSendBack: "BACK", store.OpReject: "REJECT", store.OpRunStart: "RUN",
-	store.OpWatchStart: "WATCH", store.OpKilled: "KILLED",
+	store.OpWatchStart: "WATCH", store.OpKilled: "KILLED", store.OpGrant: "GRANT",
 }
 
 // opsNotRecordedNote explains the `-` counts and the interventions missing from a goal

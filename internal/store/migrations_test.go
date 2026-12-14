@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/budget"
 )
 
 // openWith opens path with an injected migration list.
@@ -328,5 +330,38 @@ func TestMigrationAddsGoalRunRequestTablesAdditively(t *testing.T) {
 		if err := s.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&n); err != nil {
 			t.Fatalf("table %s missing after migrating an older database: %v", table, err)
 		}
+	}
+}
+
+func TestMigrationAddsTaskBudgetGrantsToAnExistingDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	i := -1
+	for n, m := range migrations[:LatestVersion] {
+		if strings.Contains(m.SQL, "CREATE TABLE IF NOT EXISTS task_budget_grants") {
+			i = n
+		}
+	}
+	if i < 0 || !migrations[i].Additive {
+		t.Fatalf("no additive migration creates task_budget_grants (found at index %d)", i)
+	}
+	old, err := openWith(ctx, path, migrations[:i])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserveGoal(t, old, 1)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t, path)
+	if _, err := s.GetTask(ctx, "g1/t0"); err != nil {
+		t.Fatalf("task from before the migration: %v", err)
+	}
+	if err := s.GrantTaskBudget(ctx, "g1/t0", budget.Limits{USD: 1}, "me", OpOriginCLI); err != nil {
+		t.Fatal(err)
+	}
+	if gs, err := s.TaskBudgetGrants(ctx, "g1/t0"); err != nil || len(gs) != 1 {
+		t.Fatalf("grants = %+v, %v; want one", gs, err)
 	}
 }
