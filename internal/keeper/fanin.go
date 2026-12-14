@@ -47,6 +47,7 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 			// The dependencies are back where the task starts: nothing to restack.
 			return k.withClaim(ctx, t.ID, t.Status, func() error { return k.unblock(ctx, t) })
 		}
+		k.skip(t.ID, "fan-in task: its dependencies have not moved since its last restack")
 		return nil
 	}
 	landed := tg.Landed || tg.Upstream != nil
@@ -73,6 +74,7 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		case blocked:
 			k.claims().Logf("%s: blocked by a restack; restacking onto %s (%s) again", t.ID, tg.Onto, strx.Short(tg.BaseSHA))
 		default:
+			k.skip(t.ID, "fan-in task: merges cleanly with every dependency")
 			return nil
 		}
 	}

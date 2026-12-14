@@ -73,7 +73,8 @@ func (e *executor) emit(p *syncer.Step[*Result]) {
 }
 
 // step runs fn for task id as a step of its goal's stack, with a keeper that records into the
-// step's result and writes to the step's buffer. A task without a branch is left alone.
+// step's result and writes to the step's buffer. A task without a branch is left alone and
+// listed as skipped.
 func (e *executor) step(ctx context.Context, id string, fn func(tk *keeper, t store.Task, br store.Branch) error) error {
 	k := e.k
 	goal, _ := store.SplitTaskID(id)
@@ -96,12 +97,14 @@ func (e *executor) step(ctx context.Context, id string, fn func(tk *keeper, t st
 	}
 	br, err := k.Store.GetBranch(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
+		k.skip(id, "no branch recorded for the task")
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
 	}
 	if br.Name == "" {
+		k.skip(id, "the task's recorded branch has no name")
 		return nil
 	}
 	p := st.Add(id, deps, &Result{})
