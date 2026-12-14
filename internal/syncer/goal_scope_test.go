@@ -182,7 +182,7 @@ func TestSyncWithoutFreeAgentSlotLeavesConflictingTaskForNextCheck(t *testing.T)
 	t.Parallel()
 	o, fake := gsConflicting(t, runner.Script{runner.RoleResolver: {{Error: "agent crashed"}}})
 	asked := 0
-	o.TryAgent = func() (func(), bool) {
+	o.TryAgent = func(string) (func(), bool) {
 		asked++
 		return nil, false
 	}
@@ -235,7 +235,7 @@ func TestSyncTryAgentReleasesSlotOnceAfterResolverEnds(t *testing.T) {
 	t.Parallel()
 	o, fake := gsConflicting(t, runner.Script{runner.RoleResolver: {{Error: "agent crashed"}}})
 	released, callsAtRelease := 0, -1
-	o.TryAgent = func() (func(), bool) {
+	o.TryAgent = func(string) (func(), bool) {
 		return func() {
 			released++
 			callsAtRelease = len(fake.Calls())

@@ -330,6 +330,7 @@ mill/sync@1 .queue.published[].sha string
 mill/sync@1 .queue.published[].task_id string
 mill/sync@1 .queue.waiting array
 mill/sync@1 .queue.waiting[] object
+mill/sync@1 .queue.waiting[].move_onto string,omitempty
 mill/sync@1 .queue.waiting[].reason string
 mill/sync@1 .queue.waiting[].task_id string
 mill/sync@1 .remote string
@@ -647,6 +648,7 @@ mill/keep@1 .keeper.queue.published[].sha string
 mill/keep@1 .keeper.queue.published[].task_id string
 mill/keep@1 .keeper.queue.waiting array
 mill/keep@1 .keeper.queue.waiting[] object
+mill/keep@1 .keeper.queue.waiting[].move_onto string,omitempty
 mill/keep@1 .keeper.queue.waiting[].reason string
 mill/keep@1 .keeper.queue.waiting[].task_id string
 mill/keep@1 .keeper.rebased array
@@ -768,6 +770,7 @@ mill/keep@1 .keeper.sync.queue.published[].sha string
 mill/keep@1 .keeper.sync.queue.published[].task_id string
 mill/keep@1 .keeper.sync.queue.waiting array
 mill/keep@1 .keeper.sync.queue.waiting[] object
+mill/keep@1 .keeper.sync.queue.waiting[].move_onto string,omitempty
 mill/keep@1 .keeper.sync.queue.waiting[].reason string
 mill/keep@1 .keeper.sync.queue.waiting[].task_id string
 mill/keep@1 .keeper.sync.remote string

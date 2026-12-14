@@ -107,11 +107,11 @@ type Options struct {
 	// cover only it. "" covers every goal.
 	Goal string
 	// TryAgent, when set, is asked for an agent slot before the resolver (Pipeline) starts on a
-	// restack that stopped on a conflict. ok false leaves the task as it was before the move (not
+	// restack of taskID that stopped on a conflict. ok false leaves the task as it was before the move (not
 	// blocked, branch unchanged) and lists it in Result.Skipped; the next sync moves it again.
 	// With ok true, release is called once the resolver and its verifier have finished, on
 	// success or failure. nil starts the resolver without asking (agents unlimited by the sync).
-	TryAgent func() (release func(), ok bool)
+	TryAgent func(taskID string) (release func(), ok bool)
 }
 
 // Skipped is a task the sync decided to act on but left alone because it changed before the
@@ -1138,7 +1138,7 @@ func (s *syncer) moveWithSlot(ctx context.Context, ro restack.Options, t store.T
 	if err != nil || res.Conflict == nil {
 		return res, false, err
 	}
-	release, ok := s.TryAgent()
+	release, ok := s.TryAgent(t.ID)
 	if !ok {
 		s.res.Skipped = append(s.res.Skipped, Skipped{TaskID: t.ID, Reason: noAgentSlot})
 		s.w.Logf("%s: skipped: %s", t.ID, noAgentSlot)
