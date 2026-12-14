@@ -266,6 +266,13 @@ mill/sync@1 .cleaned[].branch string,omitempty
 mill/sync@1 .cleaned[].remote_branch string,omitempty
 mill/sync@1 .cleaned[].task_id string
 mill/sync@1 .cleaned[].worktree string,omitempty
+mill/sync@1 .conflicting array,omitempty
+mill/sync@1 .conflicting[] object
+mill/sync@1 .conflicting[].base string
+mill/sync@1 .conflicting[].command string
+mill/sync@1 .conflicting[].files array
+mill/sync@1 .conflicting[].files[] string
+mill/sync@1 .conflicting[].task_id string
 mill/sync@1 .gate_red array,omitempty
 mill/sync@1 .gate_red[] object
 mill/sync@1 .gate_red[].gate object
@@ -697,6 +704,13 @@ mill/keep@1 .keeper.sync.cleaned[].branch string,omitempty
 mill/keep@1 .keeper.sync.cleaned[].remote_branch string,omitempty
 mill/keep@1 .keeper.sync.cleaned[].task_id string
 mill/keep@1 .keeper.sync.cleaned[].worktree string,omitempty
+mill/keep@1 .keeper.sync.conflicting array,omitempty
+mill/keep@1 .keeper.sync.conflicting[] object
+mill/keep@1 .keeper.sync.conflicting[].base string
+mill/keep@1 .keeper.sync.conflicting[].command string
+mill/keep@1 .keeper.sync.conflicting[].files array
+mill/keep@1 .keeper.sync.conflicting[].files[] string
+mill/keep@1 .keeper.sync.conflicting[].task_id string
 mill/keep@1 .keeper.sync.gate_red array,omitempty
 mill/keep@1 .keeper.sync.gate_red[] object
 mill/keep@1 .keeper.sync.gate_red[].gate object

@@ -169,7 +169,13 @@ func (e *Executor) Restack(ctx context.Context, a reconcile.Action) error {
 		if a.Onto == ts.Cfg.BaseBranch && !a.Landed && !claimwork.RestackBlocked(t) {
 			// A branch that only conflicts with the moved base branch is the keeper's to
 			// rebase (with conflict resolution): a sync moves a task onto the base branch only
-			// off a landed parent or to retry a restack that blocked it.
+			// off a landed parent or to retry a restack that blocked it. A published task is
+			// reported with `mill keep`, which rebases it (`mill task rebase` refuses it).
+			if t.Status == store.TaskPublished {
+				ts.res.Conflicting = append(ts.res.Conflicting, BaseConflict{
+					TaskID: t.ID, Base: a.Onto, Files: a.Conflicts, Command: "mill keep",
+				})
+			}
 			return nil
 		}
 		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.rebase(ctx, t, br, a.Onto, a.OntoSHA, a.Landed) })
