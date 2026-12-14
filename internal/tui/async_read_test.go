@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,5 +163,126 @@ func TestReadInFlightTicksOnlyAdvanceTimeAndForcedPollRunsOnceAfter(t *testing.T
 	asyncSettle(m, m.poll())
 	if m.snap.Err == nil || len(m.snap.Goals) != goals {
 		t.Errorf("a failed read: err %v, %d goals, want the error and the previous %d goals", m.snap.Err, len(m.snap.Goals), goals)
+	}
+}
+
+// asyncReadWait waits for a signal on ch, failing the test after a deadline.
+func asyncReadWait(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not happen within 5s", what)
+	}
+}
+
+// asyncReadMsg waits for the message of a read started in a goroutine.
+func asyncReadMsg(t *testing.T, done <-chan tea.Msg) tea.Msg {
+	t.Helper()
+	select {
+	case msg := <-done:
+		return msg
+	case <-time.After(5 * time.Second):
+		t.Fatal("the read did not finish within 5s")
+		return nil
+	}
+}
+
+func TestAsyncKeyHandledWhileReadBlocked(t *testing.T) {
+	t.Parallel()
+	base := seed(t)
+	s := &gatedStore{Store: base}
+	opts := dashOptions(t, s)
+	m := New(opts)
+	m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
+	asyncTick(m, clock) // the first settled read
+	before, _ := m.goals.selected()
+	if before.Title != "Polish the docs" {
+		t.Fatalf("selected goal = %q, want the newest goal", before.Title)
+	}
+
+	// A write moves the change token, so the next tick reads in full.
+	if _, err := base.CreateGoal(context.Background(), "Ship the release", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.gate, s.entered = make(chan struct{}), make(chan struct{}, 4)
+	callsBefore := s.calls.Load()
+	_, cmd := m.Update(tickMsg(clock.Add(time.Second)))
+	rest, _ := splitTick(t, cmd)
+	if len(rest) != 1 {
+		t.Fatalf("a tick returned %d read commands, want 1", len(rest))
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- rest[0]() }()
+	asyncReadWait(t, s.entered, "the read reaching ListGoals")
+
+	// The key is handled at once, with the read still blocked.
+	press(m, "down")
+	after, _ := m.goals.selected()
+	cursor := m.goals.cursor
+	if after.ID == before.ID || cursor != 1 {
+		t.Fatalf("selection stayed on %s (cursor %d) after down during a blocked read", before.ID, cursor)
+	}
+
+	// Another tick starts no second read.
+	_, cmd = m.Update(tickMsg(clock.Add(2 * time.Second)))
+	more, _ := splitTick(t, cmd)
+	for _, c := range more {
+		runAsync(t, c) // a read here would block on the gate and miss the deadline
+	}
+	if n := s.calls.Load() - callsBefore; n != 1 {
+		t.Fatalf("ListGoals calls while one read was in flight = %d, want 1", n)
+	}
+
+	close(s.gate)
+	_, cmd = m.Update(asyncReadMsg(t, done))
+	asyncSettle(m, cmd)
+	if m.goals.cursor != cursor {
+		t.Errorf("cursor after the read = %d, want %d kept", m.goals.cursor, cursor)
+	}
+	if !strings.Contains(screen(m), "Ship the release") {
+		t.Errorf("the goal written during the read is not on screen:\n%s", screen(m))
+	}
+}
+
+func TestAsyncForcedPollWhileReadingRunsAfter(t *testing.T) {
+	t.Parallel()
+	base := seed(t)
+	s := &gatedStore{Store: base}
+	m := New(dashOptions(t, s))
+	m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
+	asyncTick(m, clock)
+
+	if _, err := base.CreateGoal(context.Background(), "Ship the release", nil); err != nil {
+		t.Fatal(err)
+	}
+	s.gate, s.entered = make(chan struct{}), make(chan struct{}, 4)
+	callsBefore := s.calls.Load()
+	_, cmd := m.Update(tickMsg(clock.Add(time.Second)))
+	rest, _ := splitTick(t, cmd)
+	if len(rest) != 1 {
+		t.Fatalf("a tick returned %d read commands, want 1", len(rest))
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- rest[0]() }()
+	asyncReadWait(t, s.entered, "the read reaching ListGoals")
+
+	if m.poll() != nil || m.poll() != nil {
+		t.Fatal("a forced poll during a read started a read")
+	}
+	if n := s.calls.Load() - callsBefore; n != 1 {
+		t.Fatalf("ListGoals calls during the blocked read = %d, want 1", n)
+	}
+
+	// The first read is applied; the forced poll's read follows, and only one.
+	s.gate <- struct{}{} // release the first read alone; later reads pass ungated
+	s.gate = nil
+	_, cmd = m.Update(asyncReadMsg(t, done))
+	asyncSettle(m, cmd)
+	if n := s.calls.Load() - callsBefore; n != 2 {
+		t.Errorf("ListGoals calls after the first read = %d, want 2 (one forced read after)", n)
+	}
+	if m.reading || m.pendingForce {
+		t.Errorf("reading %v, pendingForce %v after settling, want both false", m.reading, m.pendingForce)
 	}
 }
