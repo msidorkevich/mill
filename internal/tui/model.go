@@ -250,56 +250,86 @@ func (m *Model) poll() tea.Cmd { return m.refresh(true) }
 // elapsed times keep moving. It never takes the run lock or a task claim.
 func (m *Model) refresh(force bool) tea.Cmd {
 	ctx := context.Background()
-	now := m.opts.Now()
-	full := force || !m.read
-	tok, err := m.opts.Store.ChangeToken(ctx)
-	if err != nil || tok != m.token {
+	return m.applySnapshot(ctx, readSnapshot(ctx, m.opts, m.snap, m.token, m.read, m.needsAt, force, m.opts.Now()))
+}
+
+// snapshotMsg is the outcome of readSnapshot: the next snapshot and what the Model must
+// remember of the read that produced it.
+type snapshotMsg struct {
+	snap snapshot
+	// token is the change token the read saw; read says it and the full read were good.
+	token int64
+	read  bool
+	// full says the store was read (not just the snapshot's time advanced).
+	full bool
+	// needsRan says KeeperWatches and Options.Needs were due and ran, at needsAt.
+	needsRan bool
+	needsAt  time.Time
+}
+
+// readSnapshot reads the store's change token and does the full read and Options.Needs as
+// refresh describes. It takes every input by value, treats prev's maps and slices as
+// read-only and reads or writes no Model field, so it can run off the Update goroutine.
+func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64, read bool, needsAt time.Time, force bool, now time.Time) snapshotMsg {
+	msg := snapshotMsg{token: token, read: read, needsAt: needsAt}
+	full := force || !read
+	tok, err := opts.Store.ChangeToken(ctx)
+	if err != nil || tok != token {
 		full = true // a token that cannot be read decides nothing: read everything
 	}
-	next := m.snap
+	next := prev
 	next.At = now
 	if full {
 		next.Err = nil
-		readErr := m.readStore(ctx, &next)
+		readErr := readStore(ctx, opts, &next)
 		if readErr != nil {
-			next = m.snap
+			next = prev
 			next.At = now
 			next.Err = readErr
 		}
 		// Remember the token only when it and the read are good; otherwise read again next tick.
-		m.token, m.read = tok, readErr == nil && err == nil
+		msg.token, msg.read = tok, readErr == nil && err == nil
 	}
-	needsDue := full || now.Sub(m.needsAt) >= m.opts.NeedsRefresh
+	needsDue := full || now.Sub(needsAt) >= opts.NeedsRefresh
 	if needsDue {
 		// Liveness of a watch's process changes without a store change: read the watches
 		// again at least every NeedsRefresh, so a dead watch shows as stopped.
-		ws, err := m.opts.Store.KeeperWatches(ctx)
+		ws, err := opts.Store.KeeperWatches(ctx)
 		next.KeeperErr = err
 		if err == nil {
 			next.Keeper = ws
 		}
 	}
-	if needsDue && m.opts.Needs != nil {
-		items, err := m.opts.Needs(ctx)
+	if needsDue && opts.Needs != nil {
+		items, err := opts.Needs(ctx)
 		next.NeedsErr = err
 		if err == nil {
 			next.Needs = items
 		}
 	}
 	if needsDue {
-		m.needsAt = now
+		msg.needsRan, msg.needsAt = true, now
 	}
+	msg.snap, msg.full = next, full
+	return msg
+}
+
+// applySnapshot takes a readSnapshot result into the Model and hands the snapshot to every
+// pane and overlay. It runs on the Update goroutine.
+func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
+	next := msg.snap
+	m.token, m.read, m.needsAt = msg.token, msg.read, msg.needsAt
 	m.snap = next
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
-	if m.overlay == overlayMerge && (full || needsDue) {
+	if m.overlay == overlayMerge && (msg.full || msg.needsRan) {
 		m.merge.refresh(ctx, m.opts.Waves, next.Needs)
 	}
 	if m.overlay == overlayGateLog && m.gateLog != nil {
 		m.gateLog.read()
 	}
-	if full || needsDue {
-		m.autoWatches(now)
+	if msg.full || msg.needsRan {
+		m.autoWatches(next.At)
 	}
 	m.syncGoal()
 	return tea.Batch(cmds...)
@@ -312,8 +342,10 @@ func (m *Model) syncGoal() {
 	m.tasks.set(m.snap, g.ID)
 }
 
-func (m *Model) readStore(ctx context.Context, s *snapshot) error {
-	goals, err := m.opts.Store.ListGoals(ctx)
+// readStore does the full read into s, replacing its maps and slices with new ones: it never
+// writes into those s held before, which may be shared with the Model's snapshot.
+func readStore(ctx context.Context, opts Options, s *snapshot) error {
+	goals, err := opts.Store.ListGoals(ctx)
 	if err != nil {
 		return err
 	}
@@ -321,51 +353,51 @@ func (m *Model) readStore(ctx context.Context, s *snapshot) error {
 	tasks := map[string][]goalTask{}
 	spend := map[string]float64{}
 	for _, g := range goals {
-		u, err := m.opts.Store.GoalUsage(ctx, g.ID)
+		u, err := opts.Store.GoalUsage(ctx, g.ID)
 		if err != nil {
 			return err
 		}
 		spend[g.ID] = u.CostUSD
-		ts, err := m.opts.Store.GoalTasks(ctx, g.ID)
+		ts, err := opts.Store.GoalTasks(ctx, g.ID)
 		if err != nil {
 			return err
 		}
 		for _, t := range ts {
-			deps, err := m.opts.Store.TaskDeps(ctx, t.ID)
+			deps, err := opts.Store.TaskDeps(ctx, t.ID)
 			if err != nil {
 				return err
 			}
-			n, err := m.opts.Store.MaxAttemptN(ctx, t.ID)
+			n, err := opts.Store.MaxAttemptN(ctx, t.ID)
 			if err != nil {
 				return err
 			}
-			tu, err := m.opts.Store.TaskUsage(ctx, t.ID)
+			tu, err := opts.Store.TaskUsage(ctx, t.ID)
 			if err != nil {
 				return err
 			}
 			tasks[g.ID] = append(tasks[g.ID], goalTask{Task: t, Deps: deps, Attempt: n, Cost: tu.CostUSD})
 		}
 	}
-	if err := m.readWaiting(ctx, tasks); err != nil {
+	if err := readWaiting(ctx, opts, tasks); err != nil {
 		return err
 	}
-	review, err := m.opts.Store.ReviewTasks(ctx)
+	review, err := opts.Store.ReviewTasks(ctx)
 	if err != nil {
 		return err
 	}
-	running, err := m.opts.Store.RunningAttempts(ctx)
+	running, err := opts.Store.RunningAttempts(ctx)
 	if err != nil {
 		return err
 	}
-	stages, err := m.opts.Store.RunningStages(ctx)
+	stages, err := opts.Store.RunningStages(ctx)
 	if err != nil {
 		return err
 	}
-	claims, err := m.opts.Store.ClaimedTasks(ctx)
+	claims, err := opts.Store.ClaimedTasks(ctx)
 	if err != nil {
 		return err
 	}
-	combined, err := readCombined(ctx, m.opts.Store, claims)
+	combined, err := readCombined(ctx, opts.Store, claims)
 	if err != nil {
 		return err
 	}
@@ -376,7 +408,7 @@ func (m *Model) readStore(ctx context.Context, s *snapshot) error {
 
 // readWaiting sets the waiting reason of every verified, approved task in tasks. It reads them
 // for all goals, not just the selected one: selecting another goal does not read the store.
-func (m *Model) readWaiting(ctx context.Context, tasks map[string][]goalTask) error {
+func readWaiting(ctx context.Context, opts Options, tasks map[string][]goalTask) error {
 	var ids []string
 	for _, ts := range tasks {
 		for _, t := range ts {
@@ -388,7 +420,7 @@ func (m *Model) readWaiting(ctx context.Context, tasks map[string][]goalTask) er
 	if len(ids) == 0 {
 		return nil
 	}
-	reasons, err := m.opts.Store.ApprovalWaitingReasons(ctx, ids)
+	reasons, err := opts.Store.ApprovalWaitingReasons(ctx, ids)
 	if err != nil {
 		return fmt.Errorf("read why approved tasks wait: %w", err)
 	}
