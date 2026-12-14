@@ -48,6 +48,9 @@ type Store interface {
 	// ChangeToken is a cheap token that moves whenever the store changes; each tick reads only
 	// it and does the full read when it moved.
 	ChangeToken(ctx context.Context) (int64, error)
+	// RequestGoalRun records that the running goal-limited run runID take goal up (R while
+	// such a run holds the run lock; see joinrun.Request).
+	RequestGoalRun(ctx context.Context, goal, runID string) (store.GoalRunRequest, error)
 }
 
 // Options build a Model.

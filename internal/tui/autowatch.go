@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
@@ -152,8 +154,8 @@ type lockScope struct {
 }
 
 // runLockScope reads the holder of the run lock of paths and says whether it is free, held
-// by a run that covers goal (its own `mill run goal`, or `mill run` of every goal), or held by
-// another run. goal "" asks for every goal: only a run of every goal covers it. A holder that
+// by a run that covers goal (its own `mill run goal`, a goal run goal joined, or `mill run` of
+// every goal), or held by another run. goal "" asks for every goal: only a run of every goal covers it. A holder that
 // cannot be read is an error, never a free lock.
 func runLockScope(paths project.Paths, goal string) (lockScope, error) {
 	pid, sc, held, err := runlock.Holder(paths.RunLock)
@@ -163,31 +165,25 @@ func runLockScope(paths project.Paths, goal string) (lockScope, error) {
 	switch {
 	case !held:
 		return lockScope{state: lockFree}, nil
-	case sc.Task == "" && (sc.Goal == "" || sc.Goal == goal):
+	case sc.Covers(goal):
 		return lockScope{state: lockCovered, pid: pid, scope: sc}, nil
 	}
 	return lockScope{state: lockOther, pid: pid, scope: sc}, nil
 }
 
-// holderCmd names the command holding the lock: `mill run g99`, `mill task run g99/a` or
-// `mill run`.
+// holderCmd names the command holding the lock: `mill run g99 + g100`, `mill task run g99/a`
+// or `mill run`.
 func (l lockScope) holderCmd() string {
-	switch {
-	case l.scope.Task != "":
-		return "mill task run " + l.scope.Task
-	case l.scope.Goal != "":
-		return "mill run " + l.scope.Goal
-	}
-	return "mill run"
+	return joinrun.HolderCmd(l.scope)
 }
 
-// what names what the holder runs: one goal, one task or every goal.
+// what names what the holder runs: its goals, one task or every goal.
 func (l lockScope) what() string {
 	switch {
 	case l.scope.Task != "":
 		return l.scope.Task
 	case l.scope.Goal != "":
-		return l.scope.Goal
+		return strings.Join(l.scope.Goals(), ", ")
 	}
 	return "every goal"
 }
