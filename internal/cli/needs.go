@@ -174,6 +174,9 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 	opts.Watch = func(goalID string) (store.KeeperWatch, bool) {
 		return store.WatchForGoal(watches, paths.Root, goalID)
 	}
+	opts.BaseConflicts = func(ctx context.Context, id string) ([]string, error) {
+		return needsBaseConflicts(ctx, s, paths.Root, cfg, id)
+	}
 	opts.Forge = remoteForge(ctx, paths.Root, cfg.Remote)
 	prs, _, _, err := s.NotesPRs(ctx, paths.Root)
 	if err != nil {
@@ -262,4 +265,29 @@ func printNeeds(w io.Writer, items []needs.Item) {
 			fmt.Fprintf(w, "%-6s %s\n", "", it.PRURL)
 		}
 	}
+}
+
+// needsBaseConflicts returns the files in which the published head of task id conflicts with the
+// base tip: the remote-tracking ref <remote>/<base> when it resolves, otherwise the local base
+// branch. A task without a published sha has nothing to check.
+func needsBaseConflicts(ctx context.Context, s *store.Store, root string, cfg config.Config, id string) ([]string, error) {
+	br, err := s.GetBranch(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("read the branch of %s: %w", id, err)
+	}
+	if br.PublishedSHA == "" {
+		return nil, nil
+	}
+	// A published sha this repository does not hold (a fetched-away or foreign branch) cannot be
+	// compared; the item then shows its CI state as before.
+	if _, err := gitx.RevParse(ctx, root, br.PublishedSHA); err != nil {
+		return nil, nil
+	}
+	base := cfg.BaseBranch
+	if cfg.Remote != "" {
+		if _, err := gitx.RevParse(ctx, root, cfg.Remote+"/"+base); err == nil {
+			base = cfg.Remote + "/" + base
+		}
+	}
+	return gitx.MergeConflicts(ctx, root, base, br.PublishedSHA)
 }

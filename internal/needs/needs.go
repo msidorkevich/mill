@@ -141,6 +141,9 @@ type Options struct {
 	// lock for that goal or for the whole repository. Such a goal has no no-watch item; nil means
 	// no scheduler runs.
 	Scheduler func(goalID string) bool
+	// BaseConflicts returns the files in which the published head of the task conflicts with
+	// the tip of the base branch; nil means that is not checked.
+	BaseConflicts func(ctx context.Context, taskID string) ([]string, error)
 	// Forge names where PRs are merged: "GitHub", "Bitbucket", or "" when unknown.
 	Forge string
 	// NotesPRs are the open notes PRs, listed after the goal items.
@@ -659,8 +662,20 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 	if round > 1 && len(after) > 0 {
 		what += " after " + strings.Join(after, ", ")
 	}
+	command := forgeMerge(opts.Forge, waves.PRNumber(t.PRURL))
+	if opts.BaseConflicts != nil && t.TargetBranch == opts.Base {
+		files, err := opts.BaseConflicts(ctx, t.TaskID)
+		if err != nil {
+			return Item{}, fmt.Errorf("check %s against %s: %w; fix the repository and retry", t.TaskID, opts.Base, err)
+		}
+		if len(files) > 0 {
+			// A published task cannot be rebased with `mill task rebase`; the keeper restacks it.
+			what = "conflicts with " + opts.Base + " in " + strings.Join(files, ", ") + "; rebase it"
+			command = "mill keep"
+		}
+	}
 	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what + note,
-		Command: forgeMerge(opts.Forge, waves.PRNumber(t.PRURL)), Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
+		Command: command, Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
 		Mergeable: true}, nil
 }
 
