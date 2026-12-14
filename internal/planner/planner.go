@@ -379,10 +379,14 @@ func Generate(ctx context.Context, o Options) (Result, error) {
 }
 
 // revise sends res.Plan back to the planner once when it has broad task checks under
-// o.PlanRules or parallel tasks owning test files of the same package. A valid revised plan replaces it; an invalid or failed revision keeps it.
+// o.PlanRules, parallel tasks owning test files of the same package, or tasks that are too
+// big (size M with complexity high, or too many acceptance items). It is one revision call: a
+// valid revised plan replaces the first even if it is still too big; an invalid or failed
+// revision keeps it.
 // Only a cancelled ctx is an error.
 func revise(ctx context.Context, o Options, survey string, res Result) (Result, error) {
 	warnings := append(res.Plan.BroadCheckWarnings(o.CheckCmd, o.PlanRules), res.Plan.ParallelTestPackageWarnings()...)
+	warnings = append(warnings, res.Plan.TooBigTaskWarnings()...)
 	if len(warnings) == 0 {
 		return res, nil
 	}

@@ -17,7 +17,7 @@ const (
 )
 
 // revisePrompt returns the instructions that send a plan with warnings (broad task checks,
-// parallel tasks sharing a test package) back to the planner once: the planner prompt for
+// parallel tasks sharing a test package, too-big tasks) back to the planner once: the planner prompt for
 // goal, the first plan raw and its warnings, with the request to fix only those.
 func revisePrompt(goal, survey string, raw json.RawMessage, warnings []string, narrowCheck string) string {
 	var b strings.Builder
@@ -28,7 +28,9 @@ func revisePrompt(goal, survey string, raw json.RawMessage, warnings []string, n
 		fmt.Fprintf(&b, "- %s\n", w)
 	}
 	b.WriteString("\nFix only those problems: narrow a broad check so that it runs only its own task's tests, and\n")
-	b.WriteString("make one of two parallel tasks sharing a test package depend on the other.\n")
+	b.WriteString("make one of two parallel tasks sharing a test package depend on the other, and split each task flagged\n")
+	b.WriteString("as too big into smaller tasks of one concern each (S where possible, complexity high only on S tasks,\n")
+	b.WriteString("at most 6 acceptance items), give the new tasks unique ids, and update depends_on, owns and checks to match.\n")
 	b.WriteString("Change nothing else in the plan, and return the whole plan as JSON matching the schema.\n\n## Your plan\n")
 	b.WriteString(strings.TrimSpace(string(raw)))
 	b.WriteString("\n")
