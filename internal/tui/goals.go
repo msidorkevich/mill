@@ -25,6 +25,7 @@ type goalsView struct {
 	cursor   int
 	input    textinput.Model
 	inputing bool
+	loading  bool // a read is in flight or pending: a missing goal may not be listed yet
 	color    bool // draw the status column in its status colour
 }
 
@@ -110,7 +111,7 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 	case "R":
 		g, ok := v.selected()
 		if !ok {
-			v.cmds.note("run: no goal selected")
+			v.noGoal("run", "no goal selected")
 			return nil
 		}
 		dir, ok := v.dir("run", g)
@@ -122,12 +123,20 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 	case "k":
 		g, ok := v.selected()
 		if !ok {
-			v.cmds.note("keep: no goal selected")
+			v.noGoal("keep", "no goal selected")
 			return nil
 		}
 		return toggleKeepWatch(v.cmds, v.dir, g)
 	}
 	return nil
+}
+
+// noGoal notes why verb found no goal: the dashboard still loading, or text.
+func (v *goalsView) noGoal(verb, text string) {
+	if v.loading {
+		text = loadingText
+	}
+	v.cmds.note("%s: %s", verb, text)
 }
 
 // toggleKeepWatch is k on goal g: it starts `mill keep <goal> --watch` in the goal's repository,

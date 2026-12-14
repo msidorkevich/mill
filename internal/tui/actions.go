@@ -47,6 +47,9 @@ type selection struct {
 	// goal is the goal plan actions act on; ok is false when there is none.
 	goal   store.Goal
 	goalOK bool
+	// loading is set while a read is in flight or pending, or when the selected Needs item names
+	// a goal the snapshot lacks: the goal may just not be listed yet.
+	loading bool
 	// item is the selected Needs-you item, nil outside that pane or when it is empty.
 	item *needs.Item
 	// combined is set when the Tasks pane's combined check row is selected.
@@ -71,6 +74,7 @@ func (m *Model) selection() selection {
 			sel.goal, sel.goalOK = m.findGoal(it.GoalID)
 		}
 	}
+	sel.loading = m.reading || m.pendingForce || (sel.item != nil && sel.item.GoalID != "" && !sel.goalOK)
 	if sel.task != "" {
 		sel.known, sel.status, sel.reason, sel.sentBack, sel.attempt = m.taskState(sel.task)
 	}
@@ -104,6 +108,9 @@ func (m *Model) taskState(id string) (known bool, status, reason string, sentBac
 	return false, "", "", false, 0
 }
 
+// loadingText is the refusal of an action on a goal the dashboard has not listed yet.
+const loadingText = "the dashboard is still loading; try again in a moment"
+
 // allowed reports whether the action key may act on sel; when not, why says why and what to do
 // instead. target names what was selected ("" when nothing is).
 func allowed(key string, sel selection) (ok bool, target, why string) {
@@ -112,6 +119,9 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 			return false, sel.item.GoalID, "the selected item is not a plan to approve; select an \"approve the plan\" item or the goal in Goals"
 		}
 		if !sel.goalOK {
+			if sel.loading {
+				return false, "", loadingText
+			}
 			return false, "", "no goal selected; select a goal in the Goals pane"
 		}
 		if sel.goal.Status != store.GoalDraft {
@@ -139,6 +149,9 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 			return false, sel.item.GoalID, "the selected item is not a goal to run; select a \"run the goal\" or stuck item, or the goal in Goals"
 		}
 		if !sel.goalOK {
+			if sel.loading {
+				return false, "", loadingText
+			}
 			return false, "", "no goal selected"
 		}
 		return true, sel.goal.ID, ""
@@ -148,6 +161,9 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 			return false, sel.item.GoalID, "the selected item is not a goal without a watch; select a no-watch item or the goal in Goals"
 		}
 		if !sel.goalOK {
+			if sel.loading {
+				return false, "", loadingText
+			}
 			return false, "", "no goal selected; select a no-watch item or the goal in Goals"
 		}
 		return true, sel.goal.ID, ""
@@ -234,6 +250,7 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		return nil, false
 	}
 	if key == "k" && m.focus == paneGoals {
+		m.goals.loading = m.reading || m.pendingForce
 		return nil, false // the Goals pane handles its own k
 	}
 	sel := m.selection()
