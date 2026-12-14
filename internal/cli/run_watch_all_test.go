@@ -366,7 +366,8 @@ func TestRunMergeTimerLandsMergesOfOtherGoalsWithGoalArgument(t *testing.T) {
 		if waits == 1 {
 			m.merge("g2/a")
 		}
-		if st, _ := statusOf(t, s, "g2/a"); st == store.TaskLanded || waits > 3000 {
+		// Cancel only once goal g2 itself has landed, not merely its task.
+		if g, err := s.GetGoal(context.Background(), "g2"); (err == nil && g.Status == store.GoalLanded) || waits > 3000 {
 			cancel()
 		}
 		return rwSleep(ctx)
