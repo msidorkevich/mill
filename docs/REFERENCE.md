@@ -470,6 +470,30 @@ waited), and the hook retargets the child's PR. Merge the next PR only after tha
 parent's review branch. Merge it only once its PR targets the base branch. Mill retargets the
 child on the next `mill sync` or `mill keep`, so wait for that retarget before you merge the child.
 
+**Merge check restack step.** While the scheduler of `mill run` works (from its start to its
+stop), each merge check of the run's merge timer lands the merged reviews and then restacks and
+publishes the tasks of the goals the run covers (its goal and goals joined to it, or every goal for
+`mill run` without a goal) that a landing unblocked: verified approved tasks queued behind a landed
+parent, and published tasks whose parent landed. A verified task refused by auto-publish only
+because it is still based on a landed parent is moved onto the base and published in the same step.
+Limits:
+
+- A task the scheduler is working on, or another live process claims, is skipped and reported once.
+- Gates re-run after a restack take `max_parallel_gates` slots; agents take the run's
+  `max_parallel` slots. A step that finds no free slot leaves the task for a later check.
+- CI polls, hook retries and fixers are not part of the step; they run only in the keeper passes of
+  the watch after the run. Outside the scheduler's work the step does nothing.
+
+Output lines (stdout), besides the `<task>: merged on the forge; landed` of the check itself and
+the lines of the restack and publish:
+
+- `<task>: busy (<what it does>); restacked at a later merge check`: the task was skipped; printed
+  once while it stays busy.
+- `restack after merge check failed: <reason>; checking again in <interval>`: the step failed; the
+  run goes on and the next check tries again.
+
+A line the previous step printed is not printed again.
+
 <a id="the-forge-parent-check-on-publish"></a>
 **The forge parent check on publish.** With a status hook that answers
 [`pr-state`](#forge-queries-pr-state-and-pr-list), a publish by `mill run` (auto-publish) or by a

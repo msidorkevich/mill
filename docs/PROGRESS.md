@@ -3318,3 +3318,13 @@ Five more tests failed now and then under load. Four tasks fixed them and one wr
 - [x] Finding 180: a budget-blocked task needed an edit of `[budget.task]` for one more attempt. Now
   `mill task grant <goal/task>` (dashboard key `b`) grants one more attempt and retries it; a task
   the goal budget blocks is refused. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+
+## A working run restacks and publishes: done (goal `g111`)
+
+- [x] Finding 176: a `mill run` that was still working left tasks unpublished after a parent landed
+  until the watch after the run began. Every merge check of the run now lands merged reviews, then
+  restacks and publishes the tasks a landing unblocked (verified approved tasks queued behind a
+  landed parent, published tasks whose parent landed), and auto-publish moves a verified task
+  refused only because it is based on a landed parent onto the base and publishes it at once. Busy
+  tasks are skipped; `max_parallel_gates` and `max_parallel` hold. CI polls, hook retries and fixers
+  stay in the watch after the run. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.

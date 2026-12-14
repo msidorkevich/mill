@@ -1810,6 +1810,18 @@ does not stop the run. Each check also refreshes the [notes PRs](#needs-you-mill
 Needs you, and records its time, which Needs you uses to flag merges not checked for more than
 5 minutes. Each `mill keep` pass checks for merges the same way before it retries publish hooks.
 
+**Restack and publish during the run.** While the scheduler works, every merge check first lands the
+merged reviews, then restacks and publishes the tasks of the run's goals that a landing unblocked:
+verified approved tasks queued behind a landed parent, and published tasks whose parent landed. A
+verified task that auto-publish refused only because it is still based on a landed parent is moved
+onto the base and published at once, without waiting for `mill sync`. Tasks the scheduler is
+working on are skipped (`<task>: busy (<what it does>); restacked at a later merge check`, once per
+task), and the gates and agents the step starts stay within `max_parallel_gates` and
+`max_parallel`. A step that fails prints
+`restack after merge check failed: <reason>; checking again in <interval>`, and the next check
+tries again. CI polls, hook retries and fixers stay in the watch after the run: they run in its
+keeper passes, not in the merge checks.
+
 A failed keeper pass for one goal does not stop the watch: it is printed as
 ``mill run: <goal>: <error>; the watch goes on with the other goals; fix the cause or run `mill run <goal>` ``,
 and the other goals are still checked and kept. Apart from Ctrl-C and having nothing left to watch,
