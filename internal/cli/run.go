@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/joinrun"
+	"github.com/msidorkevich/mill/internal/liveconfig"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
@@ -82,6 +84,8 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	// Agents, auto-publish, keeper passes and the merge timer print from several goroutines.
 	out := &lockedWriter{w: env.Stdout}
 	env.Stdout = out
+	// A config change applies to the task attempts started after it (newLiveConfig).
+	env.liveConfig = newLiveConfig(env, paths.Config, cfg)
 
 	if *retry {
 		// A running scheduler that covers the goal takes the retry up itself.
@@ -144,7 +148,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	}
 	// Without a watch after it, the scheduler phase is the end of the run: it closes the run to
 	// goal requests before it returns. With one, the watch does.
-	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit, record: record,
+	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit, record: record, live: env.liveConfig,
 		scope: scope, closing: !watch}
 
 	if id != "" && watch {
@@ -389,9 +393,103 @@ type runScheduler struct {
 	retry, waitLimit bool
 	record           *runRecord // the run's own watch record, from its start; nil records none
 	scope            *runScope  // the lock and goals of the run; nil runs goal alone
+	// live, when set, gives the current config: each scheduler run starts with it, every task
+	// attempt snapshots it and the scheduler reads its limits before each round of starts.
+	live func() config.Config
 	// closing makes run close a goal-limited run to goal requests before it returns, running
 	// the requests that arrived meanwhile first: no watch follows the run.
 	closing bool
+}
+
+// newLiveConfig returns the config of a run that reloads path when it changes (liveconfig): it
+// starts as cfg and, when live keys changed, prints which apply from now on. The reloader
+// prints the changes of fixed keys, which keep their old values, and a file that fails to
+// load, which keeps the last good config, once per change of the file. The runners of a run
+// are built once from its start config, so the settings they are built from (fixedRunnerKeys)
+// are fixed for the run too: a change keeps the old values and prints one line naming them.
+// env.Stdout must be safe for concurrent writes.
+func newLiveConfig(env Env, path string, cfg config.Config) func() config.Config {
+	r := liveconfig.New(path, func(path string) (config.Config, error) { return loadConfig(env, path) }, cfg, nil, env.Stdout)
+	var mu sync.Mutex
+	prevRaw, prev := cfg, cfg
+	return func() config.Config {
+		mu.Lock()
+		defer mu.Unlock()
+		c, keys := r.Current()
+		if len(keys) == 0 {
+			return prev
+		}
+		var fixed []string
+		for _, k := range fixedRunnerKeys {
+			if !reflect.DeepEqual(k.get(prevRaw), k.get(c)) {
+				fixed = append(fixed, k.name)
+			}
+		}
+		prevRaw = c
+		next := c
+		for _, k := range fixedRunnerKeys {
+			k.keep(&next, cfg)
+		}
+		if len(fixed) > 0 {
+			fmt.Fprintf(env.Stdout, "config: %s change only after mill restarts; keeping the old values\n", strings.Join(fixed, ", "))
+		}
+		// Keep the changed keys whose value the run applies: a runner section whose only
+		// change is a fixed setting is not reloaded.
+		var live []string
+		for _, key := range keys {
+			if sec, ok := runnerSections[key]; ok && reflect.DeepEqual(sec(prev), sec(next)) {
+				continue
+			}
+			live = append(live, key)
+		}
+		prev = next
+		if len(live) > 0 {
+			fmt.Fprintf(env.Stdout, "config reloaded: %s apply to attempts started from now\n", strings.Join(live, ", "))
+		}
+		return next
+	}
+}
+
+// fixedRunnerKey is a runner setting the runners of a run are built from: get reads it, keep
+// copies the run's start value into a reloaded config.
+type fixedRunnerKey struct {
+	name string
+	get  func(c config.Config) any
+	keep func(next *config.Config, start config.Config)
+}
+
+// fixedRunnerKeys are the runner settings that apply only after mill restarts: the runner
+// kind of each role and how each runner is started. Models and attempt_timeout stay live.
+var fixedRunnerKeys = []fixedRunnerKey{
+	{"runner.kind", func(c config.Config) any { return c.Runner.Kind },
+		func(n *config.Config, s config.Config) { n.Runner.Kind = s.Runner.Kind }},
+	{"runner.roles", func(c config.Config) any { return c.Runner.Roles },
+		func(n *config.Config, s config.Config) { n.Runner.Roles = s.Runner.Roles }},
+	{"runner.fake_script", func(c config.Config) any { return c.Runner.FakeScript },
+		func(n *config.Config, s config.Config) { n.Runner.FakeScript = s.Runner.FakeScript }},
+	{"runner.claude_bin", func(c config.Config) any { return c.Runner.ClaudeBin },
+		func(n *config.Config, s config.Config) { n.Runner.ClaudeBin = s.Runner.ClaudeBin }},
+	{"runner.opencode.bin", func(c config.Config) any { return c.Runner.Opencode.Bin },
+		func(n *config.Config, s config.Config) { n.Runner.Opencode.Bin = s.Runner.Opencode.Bin }},
+	{"runner.opencode.data_dir", func(c config.Config) any { return c.Runner.Opencode.DataDir },
+		func(n *config.Config, s config.Config) { n.Runner.Opencode.DataDir = s.Runner.Opencode.DataDir }},
+	{"runner.codex.codex_bin", func(c config.Config) any { return c.Runner.Codex.Bin },
+		func(n *config.Config, s config.Config) { n.Runner.Codex.Bin = s.Runner.Codex.Bin }},
+	{"runner.codex.sandbox", func(c config.Config) any { return c.Runner.Codex.Sandbox },
+		func(n *config.Config, s config.Config) { n.Runner.Codex.Sandbox = s.Runner.Codex.Sandbox }},
+	{"runner.codex.add_dirs", func(c config.Config) any { return c.Runner.Codex.AddDirs },
+		func(n *config.Config, s config.Config) { n.Runner.Codex.AddDirs = s.Runner.Codex.AddDirs }},
+}
+
+// runnerSections gives, per changed key liveconfig reports for the runner, its value after
+// the fixed runner settings are kept.
+var runnerSections = map[string]func(c config.Config) any{
+	"runner.kind":        func(c config.Config) any { return c.Runner.Kind },
+	"runner.roles":       func(c config.Config) any { return c.Runner.Roles },
+	"runner.fake_script": func(c config.Config) any { return c.Runner.FakeScript },
+	"runner.claude_bin":  func(c config.Config) any { return c.Runner.ClaudeBin },
+	"runner.opencode":    func(c config.Config) any { return c.Runner.Opencode },
+	"runner.codex":       func(c config.Config) any { return c.Runner.Codex },
 }
 
 // runCloseHook, when set (by tests only), is called right before a goal-limited run closes
@@ -605,13 +703,18 @@ func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult
 // goal is "".
 func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) (scheduler.RunResult, error) {
 	env, paths, cfg, s, out := r.env, r.paths, r.cfg, r.s, r.env.Stdout
+	if r.live != nil {
+		cfg = r.live()
+	}
 	p, err := newPipeline(env, "run", paths, cfg, r.host, s, out)
 	if err != nil {
 		return scheduler.RunResult{}, err
 	}
 	// Agents run up to max_parallel at once; their gates take turns in max_parallel_gates slots
-	// and hold no agent slot. At most max_in_flight tasks are started and unfinished.
-	p.MaxParallelGates = cfg.MaxParallelGates
+	// and hold no agent slot. At most max_in_flight tasks are started and unfinished. Each task
+	// takes max_parallel_gates, with the rest of its config, from the config of its start
+	// (Pipeline.Config).
+	p.Config = r.live
 	// The scheduler holds each task's claim while RunTask runs; the auto-publish works under
 	// the same claimer, so it takes the claim the pipeline has just finished with instead of
 	// racing the scheduler for it.
@@ -637,6 +740,13 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	var takeGoals func(context.Context) ([]string, error)
 	if r.scope.limited() {
 		takeGoals = r.scope.take
+	}
+	if r.live != nil {
+		// A changed max_parallel or max_in_flight applies to the next start.
+		sch.Limits = func() (int, int, int) {
+			c := r.live()
+			return c.MaxParallel, c.MaxInFlight, c.MaxParallelGates
+		}
 	}
 	return sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,

@@ -70,9 +70,23 @@ type Scheduler struct {
 	// (--wait-on-limit). The wait compares wall-clock time after each slice, so a machine
 	// that slept resumes within one slice. Defaults to DefaultLimitPollInterval when zero.
 	LimitPollInterval time.Duration
+	// Limits, when set, gives the live max_parallel, max_in_flight (zero means max_parallel)
+	// and max_parallel_gates; Run reads it before each round of starts. A raised limit lets
+	// more tasks start at once; a lowered one only stops new starts: running agents and gates
+	// go on. The agent slots, shared ones (Slots) too, are resized to max_parallel. Gates are
+	// bounded by the pipeline, which takes max_parallel_gates from the config it snapshots
+	// for each task, so Run does not use that value. Limits that are not valid are printed
+	// and the previous ones kept. MaxParallel and MaxInFlight are the limits Run starts with.
+	Limits func() (maxParallel, maxInFlight, maxParallelGates int)
+	// liveInFlight is the in-flight bound Limits last gave (max_parallel when max_in_flight
+	// is unset); zero until then. badLimits are the last limits Limits gave that were not
+	// valid, printed once. Run resets both.
+	liveInFlight int
+	badLimits    *[2]int
 	// Slots, when set, are the agent slots Run uses instead of making its own, so other work
 	// in the same process that takes a slot (AgentSlots.TryTake) counts against MaxParallel.
-	// They must have been made with NewAgentSlots(MaxParallel).
+	// They must have been made with NewAgentSlots(MaxParallel), unless Limits is set: Run
+	// then resizes them to MaxParallel and later to each live max_parallel.
 	Slots *AgentSlots
 	// LoadHold, when set, reports whether a gate waits for the machine load. While it does,
 	// the run starts no agent: no new task, and no next agent phase of a running task. Running
@@ -195,6 +209,13 @@ func (a *agentSlots) isPaused(name string) bool {
 	return a.pausedLocked(name)
 }
 
+// size is the number of slots.
+func (a *agentSlots) size() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.max
+}
+
 // anyPaused reports whether some runner is paused.
 func (a *agentSlots) anyPaused() bool {
 	a.mu.Lock()
@@ -241,6 +262,22 @@ func (a *agentSlots) take(ctx context.Context, name string) error {
 	a.held++
 	a.mu.Unlock()
 	return nil
+}
+
+// setMax resizes the slots to n. A slot held above the new size stays held until it is
+// released; only new takes wait for it. Growing wakes the takes that wait.
+func (a *agentSlots) setMax(n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if n == a.max {
+		return
+	}
+	grow := n > a.max
+	a.max = n
+	if grow {
+		close(a.free)
+		a.free = make(chan struct{})
+	}
 }
 
 // pause stops every later start of an agent of the named runner ("" for every runner): tryTake
@@ -605,10 +642,15 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	if s.MaxInFlight != 0 && s.MaxInFlight < s.MaxParallel {
 		return RunResult{}, fmt.Errorf("max_in_flight must be >= max_parallel (%d), got %d", s.MaxParallel, s.MaxInFlight)
 	}
+	s.liveInFlight, s.badLimits = 0, nil
 	slots := newAgentSlots(s.MaxParallel)
 	if s.Slots != nil {
-		if s.Slots.a.max != s.MaxParallel {
-			return RunResult{}, fmt.Errorf("the shared agent slots number %d but max_parallel is %d: make them with NewAgentSlots(%d)", s.Slots.a.max, s.MaxParallel, s.MaxParallel)
+		if s.Limits != nil {
+			// A live max_parallel change resizes the shared slots; an earlier run may have
+			// left them at another size.
+			s.Slots.a.setMax(s.MaxParallel)
+		} else if s.Slots.a.size() != s.MaxParallel {
+			return RunResult{}, fmt.Errorf("the shared agent slots number %d but max_parallel is %d: make them with NewAgentSlots(%d)", s.Slots.a.size(), s.MaxParallel, s.MaxParallel)
 		}
 		slots = s.Slots.a
 	}
@@ -702,9 +744,10 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			continue
 		}
 		var f finished
-		if loopErr == nil && ctx.Err() == nil && len(st.running) < s.maxInFlight() {
+		if loopErr == nil && ctx.Err() == nil && (len(st.running) < s.maxInFlight() || s.Limits != nil) {
 			// There is room: new work found by the next poll could start before a task ends, or
-			// once a task enters its gate and frees an agent slot.
+			// once a task enters its gate and frees an agent slot. With live limits the run
+			// polls even when full: a raised limit makes room.
 			var ok bool
 			if f, ok = s.waitOrPoll(ctx, st.done, st.slots.wake, o.PollInterval); !ok {
 				continue
@@ -857,7 +900,32 @@ func CheckGoal(ctx context.Context, s GoalReader, goalID string) error {
 	return nil
 }
 
+// applyLimits reads Scheduler.Limits, when set, and applies them to the run's agent slots and
+// in-flight bound. Limits that are not valid are printed once and the previous ones kept.
+func (s *Scheduler) applyLimits(st *runState) {
+	if s.Limits == nil {
+		return
+	}
+	mp, mif, _ := s.Limits()
+	if mp < 1 || (mif != 0 && mif < mp) {
+		if bad := [2]int{mp, mif}; s.badLimits == nil || *s.badLimits != bad {
+			s.badLimits = &bad
+			s.logf("config: max_parallel %d with max_in_flight %d is not valid (max_parallel >= 1, max_in_flight 0 or >= max_parallel); keeping max_parallel %d and max_in_flight %d", mp, mif, st.slots.size(), s.maxInFlight())
+		}
+		return
+	}
+	s.badLimits = nil
+	if mif == 0 {
+		mif = mp
+	}
+	s.liveInFlight = mif
+	st.slots.setMax(mp)
+}
+
 func (s *Scheduler) maxInFlight() int {
+	if s.liveInFlight > 0 {
+		return s.liveInFlight
+	}
 	if s.MaxInFlight > 0 {
 		return s.MaxInFlight
 	}
@@ -987,6 +1055,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	if err != nil {
 		return false, err
 	}
+	s.applyLimits(st)
 	status := map[string]string{}
 	for _, t := range sch.Tasks {
 		status[t.ID] = t.Status

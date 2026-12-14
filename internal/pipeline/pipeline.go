@@ -46,6 +46,12 @@ type Pipeline struct {
 	Runner runner.Runner
 	Host   host.Host
 	Cfg    config.Config
+	// Config, when set, gives the current config (a run that reloads it while it runs). Run
+	// asks for it as each task run starts and runs the whole task with that snapshot in Cfg
+	// (budgets, model mapping, gate and verify settings, max_parallel_gates, gate_max_load and
+	// the gate load wait), so a running task never sees a later change. NextRunner reads it
+	// too. Nil runs with Cfg.
+	Config func() config.Config
 	Paths  project.Paths
 	Home   string    // user home, for the default worktree root
 	Out    io.Writer // progress lines; nil discards
@@ -101,6 +107,27 @@ type Pipeline struct {
 	// whole. Git needs no lock here, since gitx locks the worktree administration, the fetches
 	// and pushes of the repository, and each worktree.
 	outMu sync.Mutex
+	// parent is the pipeline a snapshot was made from: its outMu keeps the lines of every
+	// snapshot whole.
+	parent *Pipeline
+}
+
+// snapshot returns a copy of p that runs with cfg and no Config, writing its progress lines
+// under p's lock. Every field but the lock is copied: add a field here when adding one to
+// Pipeline.
+func (p *Pipeline) snapshot(cfg config.Config) *Pipeline {
+	root := p
+	if p.parent != nil {
+		root = p.parent
+	}
+	return &Pipeline{
+		Store: p.Store, Runner: p.Runner, Host: p.Host, Cfg: cfg, Paths: p.Paths, Home: p.Home, Out: p.Out,
+		Progress: p.Progress, AgentEnvAllow: p.AgentEnvAllow, Now: p.Now, LiveUsageInterval: p.LiveUsageInterval,
+		MaxParallelGates: p.MaxParallelGates, GateSlotPoll: p.GateSlotPoll, BudgetPoll: p.BudgetPoll,
+		LoadProbe: p.LoadProbe, LoadPoll: p.LoadPoll, RestackGate: p.RestackGate, ReapGrace: p.ReapGrace,
+		ReapPoll: p.ReapPoll, reap: p.reap, reapGroups: p.reapGroups, GroupSampleInterval: p.GroupSampleInterval,
+		onGroupSeen: p.onGroupSeen, parent: root,
+	}
 }
 
 // Outcome is how a run ended.
@@ -218,8 +245,12 @@ func (p *Pipeline) logf(format string, a ...any) {
 		return
 	}
 	line := fmt.Sprintf(format+"\n", a...)
-	p.outMu.Lock()
-	defer p.outMu.Unlock()
+	mu := &p.outMu
+	if p.parent != nil {
+		mu = &p.parent.outMu
+	}
+	mu.Lock()
+	defer mu.Unlock()
 	if p.Progress != nil {
 		var taskID string
 		if len(a) > 0 {
@@ -242,6 +273,9 @@ func (p *Pipeline) now() time.Time {
 // the task may run (status pending, or a retry). A returned error means mill itself failed;
 // the task is then marked failed when possible.
 func (p *Pipeline) Run(ctx context.Context, taskID string) (Outcome, error) {
+	if p.Config != nil {
+		return p.snapshot(p.Config()).Run(ctx, taskID)
+	}
 	t, err := p.Store.GetTask(ctx, taskID)
 	if err != nil {
 		return Outcome{}, err
@@ -1974,6 +2008,9 @@ func (p *Pipeline) runnerName(role runner.Role) string {
 // since), else the implementer's. A task whose worktree is gone is prepared again and starts
 // with the implementer.
 func (p *Pipeline) NextRunner(ctx context.Context, taskID string) (string, error) {
+	if p.Config != nil {
+		return p.snapshot(p.Config()).NextRunner(ctx, taskID)
+	}
 	impl := p.runnerName(runner.RoleImplementer)
 	br, err := p.Store.GetBranch(ctx, taskID)
 	if errors.Is(err, store.ErrNotFound) {
