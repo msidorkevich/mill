@@ -134,7 +134,7 @@ func syncActsOn(ctx context.Context, s *store.Store, t store.Task) (bool, error)
 
 func printSync(w io.Writer, r syncer.Result) {
 	fmt.Fprintf(w, "\nSynced with %s/%s at %s.\n", r.Remote, r.BaseBranch, strx.ShortN(r.BaseSHA, 10))
-	if len(r.Landed)+len(r.Restacked)+len(r.Republished)+len(r.NeedsRepublish)+len(r.Blocked)+len(r.GoalsLanded)+len(r.Cleaned)+len(r.NotCleaned)+len(r.Busy)+len(r.CI)+len(r.Queue.Published)+len(r.Queue.Waiting) == 0 {
+	if len(r.Landed)+len(r.Restacked)+len(r.Republished)+len(r.NeedsRepublish)+len(r.Blocked)+len(r.GoalsLanded)+len(r.Cleaned)+len(r.NotCleaned)+len(r.Busy)+len(r.Conflicting)+len(r.CI)+len(r.Queue.Published)+len(r.Queue.Waiting) == 0 {
 		fmt.Fprintln(w, "Nothing changed.")
 		return
 	}
@@ -211,10 +211,28 @@ func printSync(w io.Writer, r syncer.Result) {
 			fmt.Fprintf(w, "  %s  %s\n", id, n.Reason)
 		}
 	}
+	printConflicting(w, r.Conflicting)
 	printCI(w, r.CI)
 	printBusy(w, r.Busy, "mill sync")
 	if len(r.Blocked) > 0 {
 		fmt.Fprintln(w, "\nNext: inspect blocked tasks with `mill task show <id>`.")
+	}
+}
+
+// printConflicting lists the published tasks that conflict with the moved base branch. A sync
+// plans no restack for them; the command each carries (`mill keep`) restacks them, since
+// `mill task rebase` refuses published tasks.
+func printConflicting(w io.Writer, conflicts []syncer.BaseConflict) {
+	if len(conflicts) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "Conflicts with the base branch (no restack planned):")
+	for _, c := range conflicts {
+		cmd := c.Command
+		if cmd == "" {
+			cmd = "mill keep"
+		}
+		fmt.Fprintf(w, "  %s  conflicts with %s in %s: run `%s`\n", c.TaskID, c.Base, strings.Join(c.Files, ", "), cmd)
 	}
 }
 

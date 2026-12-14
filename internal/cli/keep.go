@@ -506,6 +506,10 @@ func printKeeperSections(w io.Writer, r *keeper.Result) (empty, blocked bool) {
 		empty = false
 		fmt.Fprintln(w, keepHookRetryLine(h))
 	}
+	if len(r.Sync.Conflicting) > 0 {
+		empty = false
+		printConflicting(w, r.Sync.Conflicting)
+	}
 	if ci := append(append([]cistatus.Change{}, r.Sync.CI...), r.CI...); len(ci) > 0 {
 		empty = false
 		printCI(w, ci)
