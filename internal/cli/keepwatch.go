@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -50,6 +51,25 @@ func startKeepWatch(ctx context.Context, env Env, s *store.Store, command, root,
 	return w
 }
 
+// openKeepProject is openProject for a keeper pass: in `mill run` (env.liveConfig set) the
+// pass takes the run's current config, asked for before each pass, instead of loading the
+// file, so a broken file keeps the last good config there too.
+func openKeepProject(ctx context.Context, env Env) (project.Paths, config.Config, *store.Store, error) {
+	if env.liveConfig == nil {
+		return openProject(ctx, env)
+	}
+	paths, err := project.FindContext(ctx, env.Dir)
+	if err != nil {
+		return paths, config.Config{}, nil, err
+	}
+	cfg := env.liveConfig()
+	s, err := openStore(ctx, env, paths, cfg)
+	if err != nil {
+		return paths, cfg, nil, err
+	}
+	return paths, cfg, s, nil
+}
+
 // failed prints a failed record write and what to do next.
 func (w *keepWatch) failed(err error) {
 	fmt.Fprintf(w.env.Stderr, "%s: record the keeper watch: %v; the watch stopped, run `%s` again\n", w.name, err, w.again)
@@ -89,7 +109,13 @@ func (w *keepWatch) passEnded(ctx context.Context, end time.Time, actions []stri
 // goes on and the next pass tries again.
 func (w *keepWatch) retryLandedFlakyHolds(ctx context.Context) {
 	paths := project.PathsAt(w.root)
-	cfg, err := loadConfig(w.env, paths.Config)
+	var cfg config.Config
+	var err error
+	if w.env.liveConfig != nil {
+		cfg = w.env.liveConfig()
+	} else {
+		cfg, err = loadConfig(w.env, paths.Config)
+	}
 	if err == nil {
 		out := w.progress
 		if out == nil {

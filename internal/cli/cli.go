@@ -61,8 +61,11 @@ type Env struct {
 	// KeepWait blocks for d or until ctx is done and reports whether the wait completed
 	// (keep --watch between passes); nil = a real timer.
 	// warned dedupes config warnings within one Run; set by Run.
-	warned   *warnedSet
-	KeepWait func(ctx context.Context, d time.Duration) bool
+	warned *warnedSet
+	// liveConfig, when set (by `mill run`), gives the run's current config: the keeper passes
+	// of its watch phase use it instead of loading the file (openKeepProject).
+	liveConfig func() config.Config
+	KeepWait   func(ctx context.Context, d time.Duration) bool
 	// MergeWait blocks for d or until ctx is done and reports whether the wait completed
 	// (between the merge checks `mill run` makes on a timer); nil = a real timer.
 	MergeWait func(ctx context.Context, d time.Duration) bool

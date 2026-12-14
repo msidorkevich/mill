@@ -234,7 +234,7 @@ type keepSession struct {
 // of command who ("keep"), sending progress to progress. On failure it prints what failed and
 // returns the error; the caller closes the session's store otherwise.
 func openKeepSession(ctx context.Context, env Env, who string, progress io.Writer) (*keepSession, error) {
-	paths, cfg, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openKeepProject(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill %s: %v\n", who, err)
 		return nil, err
