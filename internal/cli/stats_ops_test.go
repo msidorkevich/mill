@@ -165,7 +165,7 @@ func TestStatsOpsTablePerKind(t *testing.T) {
 		t.Fatalf("stats ops: %+v", r)
 	}
 	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
-	if got, want := fields(lines[0]), "GOAL SYNC RETRY EDIT PLAN ADD DROP REBASE HOOK BACK REJECT RUN WATCH KILLED TOTAL"; got != want {
+	if got, want := fields(lines[0]), "GOAL SYNC RETRY EDIT PLAN ADD DROP REBASE HOOK BACK REJECT RUN WATCH KILLED GRANT TOTAL"; got != want {
 		t.Errorf("header = %q, want %q", got, want)
 	}
 	if len(lines) != 12 {
@@ -177,9 +177,9 @@ func TestStatsOpsTablePerKind(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ line, want string }{
-		{lines[2], "g2 2 0 0 0 0 0 0 0 0 0 0 0 0 2"},
-		{lines[10], "g10 0 0 0 0 0 1 0 0 0 0 0 0 1 2"},
-		{lines[11], "total 2 0 0 0 0 1 0 0 0 0 0 0 1 4"},
+		{lines[2], "g2 2 0 0 0 0 0 0 0 0 0 0 0 0 0 2"},
+		{lines[10], "g10 0 0 0 0 0 1 0 0 0 0 0 0 1 0 2"},
+		{lines[11], "total 2 0 0 0 0 1 0 0 0 0 0 0 1 0 4"},
 	} {
 		if got := fields(c.line); got != c.want {
 			t.Errorf("row = %q, want %q", got, c.want)
@@ -294,9 +294,9 @@ func TestStatsOpsMarksLegacyGoalsNotRecorded(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
 	want := []string{
-		legacy + " - 0 0 0 0 1 - - - - - - - 1",
-		recorded + " 1 0 0 0 0 0 0 0 0 0 0 0 0 1",
-		"total 1 0 0 0 0 1 0 0 0 0 0 0 0 2",
+		legacy + " - 0 0 0 0 1 - - - - - - - - 1",
+		recorded + " 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1",
+		"total 1 0 0 0 0 1 0 0 0 0 0 0 0 0 2",
 		"",
 		opsNotRecordedNote,
 	}

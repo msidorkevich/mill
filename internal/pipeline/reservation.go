@@ -192,7 +192,8 @@ func (p *Pipeline) budgetWaitReason(d store.BudgetDecision) string {
 }
 
 // budgetBlockReason says why the budget of d blocks t before an agent of role: what failed in
-// the last attempt, the budget and the config key that raises it.
+// the last attempt, the budget and what raises it: a task grant for the task budget, the
+// config key for the goal budget.
 func (p *Pipeline) budgetBlockReason(ctx context.Context, t store.Task, role runner.Role, d store.BudgetDecision) (string, error) {
 	failed, err := p.lastFailure(ctx, t.ID)
 	if err != nil {
@@ -203,11 +204,11 @@ func (p *Pipeline) budgetBlockReason(ctx context.Context, t store.Task, role run
 	}
 	need, what, user := p.reserve(role, t.Size)
 	if d.Goal != "" {
-		return fmt.Sprintf("%sgoal budget exhausted for %s: spent %s of %s, %s may use %s; raise [budget.goal] in .mill/config.toml",
+		return fmt.Sprintf("%sgoal budget exhausted for %s: spent %s of %s, %s may use %s; raise [budget.goal] in .mill/config.toml (a task grant does not raise the goal budget)",
 			failed, d.Goal, fmtUsage(d.Spent), fmtLimits(p.Cfg.Budget.Goal), user, fmtLimits(need)), nil
 	}
-	return fmt.Sprintf("%stask budget cannot cover %s: spent %s of %s, %s may use %s; raise [budget.task] in .mill/config.toml",
-		failed, what, fmtUsage(d.Spent), fmtLimits(p.Cfg.Budget.Task), user, fmtLimits(need)), nil
+	return fmt.Sprintf("%stask budget cannot cover %s: spent %s of %s, %s may use %s; run `mill task grant %s` or press b on it in the dashboard to grant one more attempt",
+		failed, what, fmtUsage(d.Spent), fmtLimits(p.Cfg.Budget.Task), user, fmtLimits(need), t.ID), nil
 }
 
 // lastFailure says in a few words which check failed the task's last attempt: the gate, the

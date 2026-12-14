@@ -102,7 +102,9 @@ type budgetSum struct {
 }
 
 // decideBudget checks b against the budgets of its task and goal; dead are the claims judged
-// dead by liveClaimSplit.
+// dead by liveClaimSplit. The task budget is b.Task plus the task's grants (see
+// GrantTaskBudget), read through q so the check sees the grants of its own transaction; the
+// goal budget is b.Goal alone.
 func (s *Store) decideBudget(ctx context.Context, q budgetQueryer, b BudgetStart, dead []TaskClaim) (BudgetDecision, error) {
 	fail := func(err error) (BudgetDecision, error) {
 		return BudgetDecision{}, fmt.Errorf("check the budget of %s: %w", b.TaskID, err)
@@ -110,6 +112,18 @@ func (s *Store) decideBudget(ctx context.Context, q budgetQueryer, b BudgetStart
 	var goal string
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(goal_id, '') FROM tasks WHERE id = ?`, b.TaskID).Scan(&goal); err != nil {
 		return fail(err)
+	}
+	// The task's grants raise its task budget, in the units that have a limit (0 = none).
+	grant, err := s.TaskGrantTotal(ctx, q, b.TaskID)
+	if err != nil {
+		return fail(err)
+	}
+	taskLimit := b.Task
+	if taskLimit.USD > 0 {
+		taskLimit.USD += grant.USD
+	}
+	if taskLimit.Tokens > 0 {
+		taskLimit.Tokens += grant.Tokens
 	}
 	// A dead claim that was replaced since it was judged is live.
 	deadOwner := map[string]string{}
@@ -177,7 +191,7 @@ func (s *Store) decideBudget(ctx context.Context, q budgetQueryer, b BudgetStart
 	if err := rows.Err(); err != nil {
 		return fail(err)
 	}
-	if d := task.decide(b.Task, b); d.Verdict != BudgetFits || goal == "" {
+	if d := task.decide(taskLimit, b); d.Verdict != BudgetFits || goal == "" {
 		return d, nil
 	}
 	d := all.decide(b.Goal, b)

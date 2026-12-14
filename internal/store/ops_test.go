@@ -8,6 +8,12 @@ import (
 	"testing"
 )
 
+// A goal created before ops_recorded counts no operator-action events, so it has no source
+// for grants either: grant is one of the legacyKinds the opsstats tests expect as null.
+func init() {
+	legacyKinds = append(legacyKinds, OpGrant)
+}
+
 func operatorActionEvents(t *testing.T, s *Store) []Event {
 	t.Helper()
 	evs, err := s.Events(context.Background(), 0, 0)
