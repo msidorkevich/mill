@@ -368,7 +368,7 @@ type Toolchain struct {
 
 // WarningsFor is Warnings plus a warning for every task check that matches a broad rule of
 // tc while checkCmd matches a covering rule of tc (the gate already runs it), the acceptance
-// warnings and the ParallelTestPackageWarnings.
+// warnings, the ParallelTestPackageWarnings and the TooBigTaskWarnings.
 func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
 	return texts(p.WarningValuesFor(checkCmd, tc))
 }
@@ -377,7 +377,39 @@ func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
 func (p Plan) WarningValuesFor(checkCmd string, tc Toolchain) []Warning {
 	out := append(p.WarningValues(), p.BroadCheckWarningValues(checkCmd, tc)...)
 	out = append(out, p.AcceptanceWarningValues()...)
-	return append(out, p.ParallelTestPackageWarningValues()...)
+	out = append(out, p.ParallelTestPackageWarningValues()...)
+	return append(out, p.TooBigTaskWarningValues()...)
+}
+
+// MaxAcceptance is the most acceptance items a task may have before TooBigTaskWarnings
+// warns about it.
+const MaxAcceptance = 6
+
+// TooBigTaskWarnings warns about every task that is size M with complexity high or has more
+// than MaxAcceptance acceptance items, in plan order. It is part of WarningsFor.
+func (p Plan) TooBigTaskWarnings() []string {
+	return texts(p.TooBigTaskWarningValues())
+}
+
+// TooBigTaskWarningValues is TooBigTaskWarnings as values.
+func (p Plan) TooBigTaskWarningValues() []Warning {
+	var out []Warning
+	for _, t := range p.Tasks {
+		var reasons []string
+		if t.Size == "M" && t.Complexity == "high" {
+			reasons = append(reasons, "size M with complexity high")
+		}
+		if n := len(t.Acceptance); n > MaxAcceptance {
+			reasons = append(reasons, fmt.Sprintf("%d acceptance items, more than %d", n, MaxAcceptance))
+		}
+		if len(reasons) == 0 {
+			continue
+		}
+		out = append(out, Warning{Kind: TooBigTask, Tasks: []string{t.ID},
+			Text: fmt.Sprintf("task %q is too big (%s): split it into smaller tasks of one concern each",
+				t.ID, strings.Join(reasons, "; "))})
+	}
+	return out
 }
 
 // ParallelTestPackageWarnings warns about every pair of tasks with no dependency path between

@@ -15,6 +15,8 @@ const (
 	Acceptance WarningKind = "acceptance"
 	// ParallelTestPackage: two tasks can run in parallel and own test files of one package.
 	ParallelTestPackage WarningKind = "parallel-test-package"
+	// TooBigTask: a task is size M with complexity high, or has more than 6 acceptance items.
+	TooBigTask WarningKind = "too-big-task"
 )
 
 // Warning is one plan warning: its kind, the ids of the tasks it is about and the text shown

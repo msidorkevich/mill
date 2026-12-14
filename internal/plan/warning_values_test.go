@@ -21,7 +21,9 @@ func TestWarningValuesNameTheTasksInvolved(t *testing.T) {
 	e.Owns = []string{"internal/z/z_test.go"}
 	f := task("f")
 	f.Owns = []string{"internal/z/extra_test.go"}
-	p := mk(a, b, c, d, e, f)
+	g := task("g")
+	g.Size, g.Complexity = "M", "high"
+	p := mk(a, b, c, d, e, f, g)
 
 	want := []struct {
 		kind  WarningKind
@@ -32,6 +34,7 @@ func TestWarningValuesNameTheTasksInvolved(t *testing.T) {
 		{BroadCheck, []string{"a"}},
 		{Acceptance, []string{"a", "d"}},
 		{ParallelTestPackage, []string{"e", "f"}},
+		{TooBigTask, []string{"g"}},
 	}
 	got := p.WarningValuesFor("make check", goToolchain)
 	texts := p.WarningsFor("make check", goToolchain)
