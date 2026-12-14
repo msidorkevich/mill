@@ -1295,10 +1295,11 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 			p.logf("%s a%d gate      waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
 		}),
 		Load: p.gateLoad(func(load, maxLoad float64) {
-			if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseLoadWait, ""); err != nil && waitErr == nil {
+			reason := fmt.Sprintf("waiting for load (%.2f > gate_max_load %g)", load, maxLoad)
+			if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseLoadWait, reason); err != nil && waitErr == nil {
 				waitErr = err
 			}
-			p.logf("%s a%d gate      waiting for load (1m load %.2f > gate_max_load %g)", t.ID, n, load, maxLoad)
+			p.logf("%s a%d gate      %s", t.ID, n, reason)
 		}),
 		OnAcquired: func() error {
 			if waitErr != nil {

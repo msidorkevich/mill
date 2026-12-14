@@ -1436,13 +1436,13 @@ func TestGateMaxLoadNegativeIsRejected(t *testing.T) {
 	}
 }
 
-func TestGateLoadWaitIsFiveMinutes(t *testing.T) {
+func TestGateLoadWaitIsSixtyMinutes(t *testing.T) {
 	t.Parallel()
 	cfg, err := Parse("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.GateLoadWait.Duration != 5*time.Minute {
-		t.Fatalf("gate_load_wait by default = %v, want 5m", cfg.GateLoadWait)
+	if cfg.GateLoadWait.Duration != 60*time.Minute {
+		t.Fatalf("gate_load_wait by default = %v, want 60m", cfg.GateLoadWait)
 	}
 }

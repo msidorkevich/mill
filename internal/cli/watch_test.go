@@ -316,3 +316,28 @@ func TestWatchDoesNotRepeatClaimOfRunningTask(t *testing.T) {
 		t.Errorf("running task should be listed once, without its claim:\n%s", out)
 	}
 }
+
+func TestWatchShowsTheLoadAGateWaitsFor(t *testing.T) {
+	t.Parallel()
+	root, at := stageRepo(t, store.PhaseLoadWait)
+	paths := project.PathsAt(root)
+	s, err := store.Open(context.Background(), paths.DB, store.Options{Now: func() time.Time { return at }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	why := "waiting for load (9.50 > gate_max_load 2)"
+	if err := s.SetTaskStatus(context.Background(), "g1/a", store.TaskRunning, store.PhaseLoadWait, why); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := renderWatch(context.Background(), &b, paths, s, "", at.Add(6*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{"g1/a", why, "6m00s"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}

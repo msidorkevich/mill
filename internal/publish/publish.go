@@ -1013,7 +1013,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 			waitErr = err
 		}
 		if o.Out != nil {
-			fmt.Fprintf(o.Out, "%s: waiting for load (1m load %.2f > gate_max_load %g)\n", t.ID, l, load.Max)
+			fmt.Fprintf(o.Out, "%s: waiting for load (%.2f > gate_max_load %g)\n", t.ID, l, load.Max)
 		}
 	}
 	var triage *gate.Triage
