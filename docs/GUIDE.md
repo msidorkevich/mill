@@ -536,6 +536,17 @@ blocks the task with the summary or the failing commands, leaving its branch as 
 dependencies that have not landed merged again); a conflict runs the resolver once, as described
 under Conflicts with the base. A goal whose tasks have all landed becomes `landed`.
 
+A fan-in task whose dependencies have all landed is kept on the base branch like a task without
+dependencies: `mill keep` restacks it onto `<remote>/<base_branch>` with the resolver when it
+conflicts with the base, then gates, verifies and re-publishes it.
+
+A published task that conflicts with the base branch but has no restack planned is not left
+silent. `mill sync` prints `Conflicts with the base branch (no restack planned):` followed by one
+line per task, `<task>  conflicts with <base> in <files>: run `<command>``, where the command is
+`mill task rebase <id>` for a task that can be rebased and `mill keep` otherwise. `mill keep`
+prints the same list, and `mill needs` shows the conflict on the task's merge item
+(`conflicts with <base> in <files>; rebase it`). The JSON documents carry it as `conflicting`.
+
 A task that changed after the sync decided its action (it landed, moved, or a dependency changed)
 is left alone for that pass. The sync prints `<id>: skipped: <reason>` for it, and the next sync
 decides it again. `mill sync --json` lists these tasks as `skipped`, each `{"task_id", "reason"}`
@@ -2043,6 +2054,11 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
   acted on. So a merge made during a pass is noticed without waiting for the next pass.
 - **Rebases lazily.** Only branches that would conflict with their base are rebased; the others
   are left alone. Fan-in tasks are restacked onto their moved dependencies.
+  A fan-in task whose dependencies have all landed is kept on the base branch like a task without
+  dependencies: it is restacked with the resolver when it conflicts with the base, then gated,
+  verified and re-published. A published task that conflicts with the base and has no restack
+  planned is printed under `Conflicts with the base branch (no restack planned):` with
+  `mill task rebase <id>` (or `mill keep`).
 - **Pipelines restacks**, as `mill sync` does. In a goal, a child is restacked while its
   parent's gate is still running; the gates take turns in `max_parallel_gates` slots. A
   restacked tree that already passed the same gate is reused (see gate reuse above).
@@ -2060,6 +2076,10 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
   ready branches are merged onto `<remote>/<base_branch>` in a throwaway worktree and the gate
   runs there. A red run is re-run once before it counts (see Combined check below). When it still
   fails, mill reports the culprit and its partner with the failed commands. Neither task is blocked.
+
+**Every keeper skip is listed with its reason**, for fan-in tasks too (a fan-in task that waits for
+a dependency, or whose dependencies moved, names that as the reason; see below for tasks that
+land during a pass).
 
 **A task that lands during a pass is skipped.** When a merge on the forge lands a task while a keeper
 pass runs, the pass re-reads the task's status before it restacks, fixes, re-publishes or publishes
@@ -2454,6 +2474,10 @@ No `mill needs` item points at `mill sync`: `mill run` lands what you merged on 
 **Stuck tasks.** A task that is `running` while no live process claims it (the run that worked on
 it died or was stopped) is listed as `stuck: no run is working on it`, with `mill run <goal>`,
 which recovers the interrupted task.
+
+**Conflicts with the base.** A merge item whose published branch conflicts with the base branch
+says `conflicts with <base> in <files>; rebase it` and names the command that restacks it
+(`mill keep`, or `mill task rebase <id>`), instead of `merge on <forge>`.
 
 **Stale merge checks.** Mill records when it last checked the forge for merges in the repository
 (each check of `mill run`'s merge timer and of each `mill keep` pass). A goal with open PRs whose
