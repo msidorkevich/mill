@@ -712,20 +712,19 @@ keeper fixer or `mill task rebase` passes on a flake.
 To release the task:
 
 1. Approve the fix goal (`mill plan approve <goal>`), run it and merge it.
-2. Retry the blocked task: press `r` and then `R` in the dashboard, or run
-   `mill run <goal> --retry-blocked`.
+2. Nothing more: mill retries the task by itself once the fix goals have landed.
 
-The retry moves the task onto the current base, which now has the fix. Then a gate-only attempt
-runs: the gate runs again, with no implementer. You may retry earlier, before the fix has landed.
-The gate then runs on the old base, and the task blocks again if the test is still flaky.
-
-A fix that has already landed is picked up by itself. When mill finds that the goals fixing
-everything flaky have landed and the branch lacks them, it moves the task onto the base and runs
-its gate again, with no retry.
+**Automatic retry.** The run's merge check, `mill sync` and `mill keep` look for flaky-held tasks
+whose fix goals have all landed. They move such a task onto the base, which now has the fix, and
+run a gate-only attempt: the gate runs again, with no implementer. The retry is recorded as a
+`retry` operator action with the origin `auto`, which `mill stats ops` does not count as an
+intervention. You need not press `r` or run `mill run <goal> --retry-blocked`. You may still retry
+earlier, before the fix has landed: the gate then runs on the old base, and the task blocks again
+if the test is still flaky.
 
 A verified or published task whose publish, sync or keep gate was flaky is held, not blocked. It
-keeps its status, approval, published commit and pull request. `r` or `--retry-blocked` gives it
-its status back after the gate passes. A sync or keep pass tries the gate again when the task's
+keeps its status, approval, published commit and pull request, and the same automatic retry gives
+it its status back after the gate passes. A sync or keep pass tries the gate again when the task's
 base has moved.
 
 **Retrying a base-failing block.** A task blocked with `gate-base-failing` is not retried until the
@@ -812,7 +811,11 @@ prints `<task>: waiting for a free gate slot (max_parallel_gates = N)` instead. 
 **Machine load and memory.** Gates and agents' test runs can overload a busy machine, so before a
 gate command starts, mill checks the 1-minute load average against `gate_max_load` in
 `.mill/config.toml`. Above it, the gate holds its slot and waits, polling the load every second, for
-at most 5 minutes. Then it starts anyway and logs that the load was still high. `gate_max_load`
+at most 60 minutes. Then it starts anyway and logs that the load was still high. While any gate
+waits for the load, the scheduler starts no agent, so agents do not add to the load: it prints
+`waiting for load: a gate waits for the machine load; starting no agent` when the hold begins and
+`load wait over: no gate waits for the machine load; starting agents again` when it ends. Running
+agents and gates are not stopped. `gate_max_load`
 defaults to 2 x the CPU count, and 0 disables the load check (see [CONFIG.md](CONFIG.md#gate)).
 
 The environment variable `MILL_GATE_MAX_LOAD` overrides `gate_max_load` for the `mill` process
@@ -823,6 +826,16 @@ While a gate waits, `mill watch` and the dashboard show the task's stage as `wai
 (the task tree and `mill goal graph` use the same label). The merge check and `mill keep`'s combined
 check wait for the load the same way and print
 `waiting for load (1m load <x> > gate_max_load <y>)`.
+
+**Changing the config during a run.** A running `mill run` reloads `.mill/config.toml` when its
+modification time or size changed, and applies the new values to the attempts, gates and keeper
+passes that start afterwards; running attempts keep the values they started with. It prints
+`config reloaded: <keys> apply to attempts started from now`. You can raise `[budget.task]` or
+`max_parallel` without stopping the run. A few settings (the store location, `base_branch`,
+`remote`, `host`, and the runner kinds and binaries) need a restart: the run prints
+`config: <keys> change only after mill restarts; keeping the old values`. A file that fails to
+load is ignored with a warning, and the run keeps the previous config. See
+[CONFIG.md](CONFIG.md#live-and-restart-only-settings).
 
 Each gate log starts with a line recording the load and memory at the start, for example
 `mill: at start: load (1 min) <x> on <n> CPUs, swap used <bytes> / RAM <bytes> (<bytes> available)`.
@@ -1509,9 +1522,15 @@ running attempts may use $1.50`, until it fits or none of them runs. When nothin
 and the budget still does not cover it, the task is blocked. The reason begins with what failed
 in the last attempt and ends with the key that raises the limit, for example `the gate failed
 attempt 2; task budget cannot cover another attempt: spent $0.90 of $1.00, an attempt may use
-$0.50; raise [budget.task] in .mill/config.toml` (`[budget.goal]` for the goal budget). The
-first part is `the gate`, `the verifier` or `the owns check` followed by `failed attempt <n>`, and
+$0.50; run `mill task grant g1/a` or press b on it in the dashboard to grant one more attempt`.
+The goal budget's reason ends with `raise [budget.goal] in .mill/config.toml (a task grant does not
+raise the goal budget)`. The first part is `the gate`, `the verifier` or `the owns check` followed by `failed attempt <n>`, and
 is left out when the last attempt failed otherwise.
+
+**Granting one more attempt.** `mill task grant <goal/task>` gives a task its task budget blocks
+one more attempt of its size and retries it, so you need not edit `[budget.task]`. In the
+dashboard, press `b` on the task. A task the goal budget blocks is refused: raise `[budget.goal]`
+instead. See [REFERENCE.md](REFERENCE.md#mill-task-grant).
 
 **Resuming at the verifier.** A task blocked in verify (for example by the verifier budget above)
 after its gate passed resumes there when you retry it: `mill run g1 --retry-blocked` or

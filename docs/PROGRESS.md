@@ -3301,3 +3301,20 @@ Five more tests failed now and then under load. Four tasks fixed them and one wr
 - `TestGateReapsLeftoverProcessAndSparesOthers`: not reproduced; one hang was caught in the sibling `TestGateReapsAfterEveryOutcome/fail`, which uses the same `grLeave` helper. The sleeper opened the ready pipe and closed it at once, so on a loaded macOS the shell's `read` could stay blocked until the gate timed out. The sleeper now writes `ready` and keeps the pipe open. Also, a hardening fix in mill: on macOS `MarkedProcesses` skipped zombies but counted exiting (`E`) processes as leftovers; it now skips both.
 - `TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded`: not reproduced (`-race -count=50 -parallel 16` passed), so the test's check script was hardened. It waited for its sleeper with `WaitForFileScript`, which forks every 10 ms; a failed fork made the check fail with the sleeper running, and the gate re-run left a second sleeper and a second event. The script now waits on a named pipe with shell builtins only and forks nothing more once the sleeper runs.
 - `TestCrashKilledRunRecoversWithoutDuplicates`: the test's own timer; mill's code is unchanged. g1/b's fake implementer ended by itself after `delay_ms: 60000`. On a loaded gate machine it could end before g1/a was verified, so the kill landed in b's verifier and recovery found no abandoned implementer. The implementer now waits until a temp dir is gone, so only the kill, recovery or cleanup ends it. The test waits for b's implementer attempt with a polling helper, and the first run's output goes to a locked buffer.
+
+## Unattended runs: done (goal `g113`)
+
+- [x] Finding 177: a task blocked for a flaky test stayed blocked after its fix goals landed until
+  you pressed `r`. Now the run's merge check, `mill sync` and `mill keep` retry it themselves,
+  recorded as a `retry` operator action with the origin `auto`. Documented in `docs/GUIDE.md` and
+  `docs/REFERENCE.md`.
+- [x] Finding 178: gates that waited for the load gave up after 5 minutes while agents kept
+  starting. Now a gate waits up to 60 minutes and the scheduler starts no agent meanwhile; the status
+  reads `waiting for load (L > gate_max_load M)`. Documented in `docs/GUIDE.md`, `docs/REFERENCE.md`
+  and `docs/CONFIG.md`.
+- [x] Finding 179: a running `mill run` kept the config it started with. Now it reloads
+  `.mill/config.toml` for new attempts, keeps restart-only settings and warns about a broken file.
+  Documented in `docs/GUIDE.md`, `docs/REFERENCE.md` and `docs/CONFIG.md`.
+- [x] Finding 180: a budget-blocked task needed an edit of `[budget.task]` for one more attempt. Now
+  `mill task grant <goal/task>` (dashboard key `b`) grants one more attempt and retries it; a task
+  the goal budget blocks is refused. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
