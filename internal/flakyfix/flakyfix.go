@@ -308,9 +308,9 @@ func specText(seen Seen, names []store.FlakyName, earlier map[store.FlakyName]in
 func (p Proposal) BlockReason(runs []gate.FlakyRun) string {
 	names := slices.DeleteFunc(allNames(runs), func(n store.FlakyName) bool { return slices.Contains(p.landed, n) })
 	if len(p.Goals) == 0 {
-		return namesLabel(names) + ": mill could not propose its fix; plan it by hand, merge it, then retry this task"
+		return namesLabel(names) + ": mill could not propose its fix; plan it by hand and merge it, then retry this task"
 	}
-	return fmt.Sprintf("%s: its fix is proposed as %s; merge it, then retry this task", namesLabel(names), strings.Join(p.Goals, ", "))
+	return fmt.Sprintf("%s: its fix is proposed as %s; merge it and mill retries this task when it lands", namesLabel(names), strings.Join(p.Goals, ", "))
 }
 
 // LandedReason says that what was flaky in runs is fixed on base already (AllLanded), and what

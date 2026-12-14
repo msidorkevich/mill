@@ -99,7 +99,7 @@ func TestLandedFixTheBranchLacksCreatesNoGoal(t *testing.T) {
 	if mixed.AllLanded() || mixed.New != "g2" || !reflect.DeepEqual(mixed.Goals, []string{"g2"}) || mixed.Title != "Fix the flaky test TestB" {
 		t.Fatalf("mixed proposal = %+v, want a goal for TestB only", mixed)
 	}
-	if got, want := mixed.BlockReason([]gate.FlakyRun{flakyGoalRun("TestA", "TestB")}), "flaky test TestB: its fix is proposed as g2; merge it, then retry this task"; got != want {
+	if got, want := mixed.BlockReason([]gate.FlakyRun{flakyGoalRun("TestA", "TestB")}), "flaky test TestB: its fix is proposed as g2; merge it and mill retries this task when it lands"; got != want {
 		t.Errorf("reason = %q, want %q", got, want)
 	}
 }
