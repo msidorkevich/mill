@@ -27,6 +27,9 @@ type keepOpts struct {
 	goal     string
 	combined bool
 	asJSON   bool
+	// retryHeld retries the tasks whose flaky fix landed after the pass
+	// (retryLandedFlakyHolds); a watch does it when each pass ends instead.
+	retryHeld bool
 }
 
 func runKeep(ctx context.Context, env Env, args []string) int {
@@ -58,6 +61,8 @@ func runKeep(ctx context.Context, env Env, args []string) int {
 	}
 	o := keepOpts{goal: goal, combined: *combined, asJSON: *asJSON}
 	if !*watch {
+		// A watch retries the tasks whose flaky fix landed when each pass ends (passEnded).
+		o.retryHeld = true
 		// Each pass looks git up afresh: remotes and identities may change between passes.
 		code, busy, _, _ := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
 		if code == ExitOK && busy {
@@ -132,6 +137,9 @@ func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Durat
 		return code
 	}
 	defer w.s.Close()
+	if o.asJSON {
+		w.progress = env.Stderr // stdout holds only the JSON documents
+	}
 	for {
 		if stop, code := schedulerTookOver(ctx, env, paths, w, nil); stop {
 			return code
@@ -340,6 +348,12 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 		return fail(err)
 	}
 	cres = &c
+	if o.retryHeld {
+		// A fix goal the pass landed releases the tasks held for its flake.
+		if err := retryLandedFlakyHolds(ctx, env, k.s, k.cfg, k.paths, "keep", progress); err != nil {
+			return fail(err)
+		}
+	}
 	if o.asJSON {
 		if code := encodeJSON(env, "mill keep", keepDoc{Schema: schemaKeep, Keeper: kres, Combined: cres}); code != ExitOK {
 			return code, busy, keepActions(k.cfg, kres, cres), errors.New("encode the mill keep JSON document failed")

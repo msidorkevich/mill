@@ -202,6 +202,9 @@ func (s *Store) opEntries(ctx context.Context, goalID string, recorded map[strin
 			if _, own := opActionsWithEvent[d.Action]; own {
 				continue // counted from its own event kind
 			}
+			if d.Origin == OpOriginAuto {
+				continue // mill acting on its own, not an operator intervention
+			}
 			if task == "" {
 				task = d.Task
 			}

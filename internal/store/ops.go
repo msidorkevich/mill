@@ -19,7 +19,7 @@ const (
 	OpOriginCLI       = "cli"
 	OpOriginDashboard = "dashboard"
 	OpOriginForge     = "forge" // the forge marked the pull request comments as confirmed
-	OpOriginAuto      = "auto"  // mill acting on its own; never recorded as an operator action
+	OpOriginAuto      = "auto"  // mill acting on its own; recorded only for OpRetry, never counted
 )
 
 // Operator actions recorded as operator-action events.
@@ -46,7 +46,9 @@ var OpKinds = []string{
 }
 
 // RecordOperatorAction appends one operator-action event for goalID (and taskID, which may
-// be empty). The action must be one of OpKinds and the origin cli, dashboard or forge.
+// be empty). The action must be one of OpKinds and the origin cli, dashboard or forge; origin
+// auto is accepted for OpRetry only (mill retrying a task held for a flaky gate once its fix
+// landed), and such events are not counted as interventions (see GoalOps).
 func (s *Store) RecordOperatorAction(ctx context.Context, goalID, action, origin, taskID, detail string) error {
 	if goalID == "" {
 		return fmt.Errorf("record operator action %q: goal id is empty; pass the goal the action was taken on", action)
@@ -58,8 +60,10 @@ func (s *Store) RecordOperatorAction(ctx context.Context, goalID, action, origin
 	switch origin {
 	case OpOriginCLI, OpOriginDashboard, OpOriginForge:
 	case OpOriginAuto:
-		return fmt.Errorf("record operator action %s on goal %s: origin %q is mill acting on its own, not an operator; record only %s, %s or %s actions",
-			action, goalID, origin, OpOriginCLI, OpOriginDashboard, OpOriginForge)
+		if action != OpRetry {
+			return fmt.Errorf("record operator action %s on goal %s: origin %q is mill acting on its own, which is recorded only for %s; record %s actions with origin %s, %s or %s",
+				action, goalID, origin, OpRetry, action, OpOriginCLI, OpOriginDashboard, OpOriginForge)
+		}
 	default:
 		return fmt.Errorf("record operator action %s on goal %s: unknown origin %q; use %s, %s or %s",
 			action, goalID, origin, OpOriginCLI, OpOriginDashboard, OpOriginForge)

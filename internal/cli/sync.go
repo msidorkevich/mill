@@ -61,6 +61,15 @@ func runSync(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	// A fix goal the sync landed releases the tasks held for its flake; with --json, its lines
+	// go to stderr.
+	rout := io.Writer(pout)
+	if *asJSON {
+		rout = env.Stderr
+	}
+	if err := retryLandedFlakyHolds(ctx, env, s, cfg, paths, "sync", rout); err != nil {
+		return fail(err)
+	}
 	if *asJSON {
 		if code := encodeJSON(env, "mill sync", syncDoc{schemaSync, res}); code != ExitOK || len(res.Busy) == 0 {
 			return code
