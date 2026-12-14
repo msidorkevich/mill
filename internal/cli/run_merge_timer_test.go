@@ -66,9 +66,11 @@ func TestRunMergeTimerLandsMergeWhileAnotherTaskIsInItsGate(t *testing.T) {
 	waitStatus(t, s, r, "g1/p", store.TaskPublished)
 	mergeReview(t, forge(t, bare), "g1/p")
 	waitStatus(t, s, r, "g1/p", store.TaskLanded)
-	// The timer prints its line once the landing is stored.
+	// The timer prints its line once the landing is stored. When p merges between a check and
+	// its restack step, the step's sync, which fetches too, lands p and prints the line instead.
 	waitSched(t, r, "the timer to report g1/p landed", func() bool {
-		return strings.Contains(r.stdout.String(), "g1/p: merged on the forge; landed")
+		out := r.stdout.String()
+		return strings.Contains(out, "g1/p: merged on the forge; landed") || strings.Contains(out, "g1/p: landed in ")
 	})
 	// The timer landed p while q's gate still runs: the run has not reached its summary.
 	if st, ph := statusOf(t, s, "g1/q"); st != store.TaskRunning || ph != store.PhaseGate {

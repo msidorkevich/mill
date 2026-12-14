@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -506,5 +507,49 @@ func TestCheckReturnsAFailureToRecordTheLandedGoal(t *testing.T) {
 	}
 	if at, ok := lastCheck(t, o); ok {
 		t.Errorf("merge check recorded at %v", at)
+	}
+}
+
+func TestLoopCallsAfterCheckAfterEveryCheckWithItsResult(t *testing.T) {
+	t.Parallel()
+	o, bare := fixture(t, "t")
+	mergeOnForge(t, bare, "t")
+	var events []string
+	o.AfterCheck = func(_ context.Context, res Result) {
+		ids := []string{}
+		for _, l := range res.Landed {
+			ids = append(ids, l.TaskID)
+		}
+		events = append(events, "after["+strings.Join(ids, ",")+"]:"+string(status(t, o, "t")))
+	}
+	waits := 0
+	Loop(context.Background(), o, time.Minute, func(context.Context, time.Duration) bool {
+		events = append(events, "wait")
+		waits++
+		return waits < 2
+	})
+
+	want := []string{"after[t]:" + string(store.TaskLanded), "wait", "after[]:" + string(store.TaskLanded), "wait"}
+	if !slices.Equal(events, want) {
+		t.Errorf("events = %q, want %q", events, want)
+	}
+}
+
+func TestLoopCallsAfterCheckAfterAFailedCheck(t *testing.T) {
+	t.Parallel()
+	o, _ := fixture(t, "t")
+	o.Cfg.Remote = "missing"
+	var out bytes.Buffer
+	o.Out = &out
+	calls := 0
+	o.AfterCheck = func(context.Context, Result) {
+		calls++
+		if !strings.Contains(out.String(), "merge check failed:") {
+			t.Errorf("AfterCheck ran before the failed check was reported: %q", out.String())
+		}
+	}
+	Loop(context.Background(), o, time.Minute, func(context.Context, time.Duration) bool { return false })
+	if calls != 1 {
+		t.Errorf("AfterCheck called %d times after one failed check, want 1", calls)
 	}
 }

@@ -3,7 +3,9 @@
 // those landings finished, and Loop runs that pass on a timer. It also keeps the open notes PRs
 // of the repository up to date (RefreshNotes).
 //
-// A pass only lands: it does no restacks, gates, CI polls or hook retries; `mill sync` does.
+// A pass lands: by itself it does no restacks, gates, CI polls or hook retries; `mill sync`
+// does. A caller of Loop may add a step after each pass through Options.AfterCheck (`mill run`
+// restacks and publishes the tasks in its scope there).
 package mergewatch
 
 import (
@@ -40,6 +42,9 @@ type Options struct {
 	Out io.Writer
 	// Now is the clock the merge check and the notes PRs are recorded with; nil means time.Now.
 	Now func() time.Time
+	// AfterCheck, when set, is called by Loop after every Check, a failed one too, with what it
+	// did, and before RefreshNotes. Loop waits for it to return.
+	AfterCheck func(ctx context.Context, res Result)
 }
 
 // Landed is a task a check found merged and landed.
@@ -177,7 +182,7 @@ func RefreshNotes(ctx context.Context, o Options) error {
 	return o.Store.SetNotesPRs(ctx, o.Paths.Root, prs, o.now())
 }
 
-// Loop runs Check, then RefreshNotes, at once and again each time wait returns true. wait gets
+// Loop runs Check, then AfterCheck (when set), then RefreshNotes, at once and again each time wait returns true. wait gets
 // interval and blocks until the next check is due; it returns false to stop the loop. Loop
 // prints one line per landed task and per landed goal, and one line per failed Check or RefreshNotes, which does
 // not stop it. It returns when ctx ends or wait returns false.
@@ -205,6 +210,12 @@ func Loop(ctx context.Context, o Options, interval time.Duration, wait func(ctx 
 		}
 		if err != nil {
 			fmt.Fprintf(out, "merge check failed: %s; checking again in %s\n", oneLine(err), interval)
+		}
+		if o.AfterCheck != nil {
+			o.AfterCheck(ctx, res)
+			if ctx.Err() != nil {
+				return
+			}
 		}
 		if err := RefreshNotes(ctx, o); err != nil && ctx.Err() == nil {
 			fmt.Fprintf(out, "notes PRs not refreshed: %s; trying again in %s\n", oneLine(err), interval)
