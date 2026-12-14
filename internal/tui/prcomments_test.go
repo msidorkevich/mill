@@ -27,7 +27,7 @@ func prcTUIRig(t *testing.T) *actRig {
 	items := append(actItems(), needs.Item{Kind: needs.KindPRComments, GoalID: "g1", TaskID: "g1/v",
 		Title: "V", What: "3 new PR comments", PRURL: "https://example.test/pr/1"})
 	r.items.Store(&items)
-	r.m.poll()
+	asyncSettle(r.m, r.m.poll())
 	return r
 }
 
@@ -56,7 +56,7 @@ func prcTUIDrain(m *Model, cmd tea.Cmd) {
 		for _, c := range msg {
 			prcTUIDrain(m, c)
 		}
-	case prCommentsMsg, procDoneMsg:
+	case prCommentsMsg, procDoneMsg, snapshotMsg:
 		_, next := m.Update(msg)
 		prcTUIDrain(m, next)
 	}

@@ -66,7 +66,7 @@ func (fx *tklFixture) tklOpen(t *testing.T, st Store) *Model {
 	opts.NeedsRefresh = 30 * time.Second
 	fx.m = New(opts)
 	fx.m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
-	fx.m.Update(tickMsg(fx.now))
+	asyncTick(fx.m, fx.now)
 	press(fx.m, "down", "tab") // goals are newest first: select g1, then focus Tasks
 	if fx.m.tasks.goal != "g1" {
 		t.Fatalf("Tasks shows %q, want g1:\n%s", fx.m.tasks.goal, screen(fx.m))
@@ -77,7 +77,7 @@ func (fx *tklFixture) tklOpen(t *testing.T, st Store) *Model {
 // tklTick advances the clock by d and delivers a tick.
 func (fx *tklFixture) tklTick(d time.Duration) {
 	fx.now = fx.now.Add(d)
-	fx.m.Update(tickMsg(fx.now))
+	asyncTick(fx.m, fx.now)
 }
 
 // tklWatch starts a watch of goal owned by owner, started at at.

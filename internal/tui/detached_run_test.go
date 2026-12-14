@@ -61,7 +61,7 @@ func TestStuckItemRunKeyStartsDetachedRun(t *testing.T) {
 	items := append(actItems(), needs.Item{Kind: needs.KindStuck, GoalID: "g1", TaskID: "g1/run", Title: "RUN",
 		What: "no live run works on it; run the goal", Command: "mill run g1", Key: "R"})
 	r.items.Store(&items)
-	r.m.poll()
+	asyncSettle(r.m, r.m.poll())
 	press(r.m, "tab", "tab")
 	for range len(r.m.needs.items) {
 		if _, it := r.m.needs.selected(); it.Kind == needs.KindStuck {

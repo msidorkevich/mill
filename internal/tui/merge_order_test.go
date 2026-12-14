@@ -72,7 +72,7 @@ func movModel(t *testing.T, s *store.Store, items []needs.Item) *Model {
 		},
 	})
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
-	m.Update(tickMsg(clock))
+	asyncTick(m, clock)
 	return m
 }
 
