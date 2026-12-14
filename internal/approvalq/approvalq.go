@@ -33,6 +33,9 @@ type Published struct {
 type Waiting struct {
 	TaskID string `json:"task_id"`
 	Reason string `json:"reason"`
+	// MoveOnto is set when the task waits only because a landed dependency's branch is still
+	// its base (NeedsMove): moving it onto MoveOnto, as `mill sync` does, lets it publish.
+	MoveOnto string `json:"move_onto,omitempty"`
 }
 
 // Result is what the drain did with the approval queue.
@@ -50,6 +53,9 @@ type Options struct {
 	// TaskIDs, when set, limits the drain to these tasks.
 	TaskIDs []string
 	Out     io.Writer // one progress line per action and the hook reports; nil discards
+	// CallerMoves leaves out the progress line of a task that waits only to be moved onto its
+	// base (Waiting.MoveOnto set): the caller moves it and reports what became of it.
+	CallerMoves bool
 }
 
 type drainer struct {
@@ -217,8 +223,11 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	pr, err := r.Result, r.Err
 	if r.Outcome == publish.WaitingForParent {
 		reason := WaitingReason(err)
-		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: t.ID, Reason: reason})
-		d.logf("%s: approved, %s", t.ID, reason)
+		onto, _ := NeedsMove(err)
+		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: t.ID, Reason: reason, MoveOnto: onto})
+		if onto == "" || !d.CallerMoves {
+			d.logf("%s: approved, %s", t.ID, reason)
+		}
 		// approveLatest above renewed a stale approval to the latest attempt.
 		attempt := max(t.ApprovedAttempt, n)
 		if _, err := d.Store.RecordApprovalWaiting(ctx, t.ID, attempt, reason, WaitsFor(err)...); err != nil {
@@ -315,6 +324,19 @@ func WaitingReason(err error) string {
 		return fmt.Sprintf("publishes when %s lands; run `mill sync` after merging it", re.Parent)
 	}
 	return fmt.Sprintf("publishes when %s is published or lands", re.Parent)
+}
+
+// NeedsMove reports whether err is a refusal by the dependency rule only because a landed
+// dependency's branch is still the task's base ("its branch is still based on ...; run `mill
+// sync` to move it onto X first"), and returns X, the branch to move it onto.
+func NeedsMove(err error) (base string, ok bool) {
+	var re *publish.RefusedError
+	if !errors.As(err, &re) || re.Parent == "" || re.RestackParent ||
+		strings.Contains(re.Msg, "has no net change against") || !strings.Contains(re.Msg, "its branch is still based on") {
+		return "", false
+	}
+	base = between(re.Msg, "to move it onto ", " first")
+	return base, base != ""
 }
 
 // WaitsFor lists the tasks WaitingReason(err) names, whose publish or landing ends that reason;

@@ -469,7 +469,7 @@ func (r *runRestack) afterCheck(ctx context.Context, _ mergewatch.Result) {
 		if ctx.Err() != nil {
 			return
 		}
-		res, err := restackScope(ctx, env, r.s, r.cfg, r.paths, r.p, r.slots, r.claimer, g)
+		res, err := restackScope(ctx, env, r.s, r.cfg, r.paths, r.p, func(string) (func(), bool) { return r.slots.TryTake() }, r.claimer, g, true)
 		for _, b := range res.Busy {
 			if !busy[b.TaskID] && !r.busy[b.TaskID] {
 				fmt.Fprintf(r.env.Stdout, "%s: busy (%s); restacked at a later merge check\n", b.TaskID, b.Doing)
@@ -509,19 +509,19 @@ func (r *runRestack) scopeGoals() ([]string, error) {
 	return sc.Goals(), nil
 }
 
-// restackScope restacks onto their moved parents or the base branch, and publishes, the tasks
-// of goal ("" for every goal), as a sync does: syncer.Sync with the approval queue drained and
-// no CI status query. It works under claimer, which must not be the scheduler's, so a task the
-// scheduler holds is listed busy and left alone. A move that stops on a conflict runs its
-// resolver and verifier through p only when slots has a free agent slot (shared with the
-// scheduler, so they count against max_parallel); otherwise the task is left for a later call.
-// Gates re-run after a restack take cross-process max_parallel_gates slots.
+// restackScope restacks onto their moved parents or the base branch, and with drain publishes,
+// the tasks of goal ("" for every goal), as a sync does: syncer.Sync with the approval queue
+// drained when drain is set and no CI status query. It works under claimer; the merge checks'
+// step uses its own, so a task the scheduler holds is listed busy and left alone. A move that
+// stops on a conflict runs its resolver and verifier through p only when tryAgent hands out an
+// agent slot for the task (the scheduler's, so they count against max_parallel); otherwise the
+// task is left for a later call. Gates re-run after a restack take cross-process max_parallel_gates slots.
 func restackScope(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, p *pipeline.Pipeline,
-	slots *scheduler.AgentSlots, claimer store.Claimer, goal string) (syncer.Result, error) {
+	tryAgent func(taskID string) (func(), bool), claimer store.Claimer, goal string, drain bool) (syncer.Result, error) {
 	return syncer.Sync(ctx, syncer.Options{
 		Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: env.Stdout, Stderr: env.Stderr, Now: env.now,
-		Home: env.Home, Claimer: claimer, Goal: goal, DrainQueue: true, SkipCIStatus: true,
-		MaxParallelGates: cfg.MaxParallelGates, Pipeline: p, TryAgent: slots.TryTake,
+		Home: env.Home, Claimer: claimer, Goal: goal, DrainQueue: drain, SkipCIStatus: true,
+		MaxParallelGates: cfg.MaxParallelGates, Pipeline: p, TryAgent: tryAgent,
 	})
 }
 
@@ -870,7 +870,7 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	so := syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: out, Stderr: env.Stderr, Claimer: claimer}
 	landParent := syncer.LandParent(so)
 	if cfg.AutoPublish() {
-		ap := &runPublisher{run: p.Run, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
+		ap := &runPublisher{run: p.Run, env: env, p: p, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
 			Host: p.Host, MaxParallelGates: cfg.MaxParallelGates, Who: "run", Verb: "rebased",
 			LandParent: landParent, DetectLanding: syncer.DetectLanding(so)}}
 		runTask = ap.runTask
@@ -1365,14 +1365,22 @@ func readyPendingTasks(ctx context.Context, s *store.Store, goal string) (bool, 
 // runPublisher runs a task with the pipeline and, when it ends verified, drains the approval
 // queue for it (publish = "auto"): the task publishes at once when its dependencies allow it
 // and otherwise stays approved and queued. Its approved dependents queued behind it are
-// drained too, so a republished parent lets them follow.
+// drained too, so a republished parent lets them follow. A task the drain leaves waiting only
+// because a landed dependency's branch is still its base is moved onto the base at once, as
+// `mill sync` does, and drained again.
 type runPublisher struct {
 	run    func(ctx context.Context, taskID string) (pipeline.Outcome, error)
-	worker claimwork.Worker // under the scheduler's claimer, which holds the task's claim
+	env    Env
+	p      *pipeline.Pipeline // runs the resolver of a move that stops on a conflict
+	worker claimwork.Worker   // under the scheduler's claimer, which holds the task's claim
 	// mu lets one drain run at a time: drains share the claimer, so claims do not keep two
 	// drains of one dependent apart.
 	mu sync.Mutex
 }
+
+// runMoveHook, when set (by tests only), is called before runTask moves task id onto its
+// base; an error it returns is the move's.
+var runMoveHook func(id string) error
 
 func (r *runPublisher) runTask(ctx context.Context, id string) (pipeline.Outcome, error) {
 	out, err := r.run(ctx, id)
@@ -1394,18 +1402,145 @@ func (r *runPublisher) runTask(ctx context.Context, id string) (pipeline.Outcome
 		return out, nil
 	}
 	goal, _ := store.SplitTaskID(id)
-	res, err := approvalq.Drain(ctx, approvalq.Options{Store: w.Store, Cfg: w.Cfg, Worker: &w, Goal: goal,
-		TaskIDs: append([]string{id}, ids...), Out: w.Out})
+	drain := func(ids []string) (approvalq.Result, error) {
+		return approvalq.Drain(ctx, approvalq.Options{Store: w.Store, Cfg: w.Cfg, Worker: &w, Goal: goal,
+			TaskIDs: ids, Out: w.Out, CallerMoves: true})
+	}
+	res, err := drain(append([]string{id}, ids...))
 	for _, p := range res.Published {
 		logf("published %s as %s (draft PR)", p.TaskID, p.Ref)
 	}
+	var moves []approvalq.Waiting
 	for _, q := range res.Waiting {
+		if q.MoveOnto != "" {
+			moves = append(moves, q)
+			continue
+		}
 		logf("queued %s; %s", q.TaskID, q.Reason)
 	}
 	if err != nil {
 		logf("%s: auto-publish failed: %v; run `mill sync` to publish it", id, err)
 	}
+	if len(moves) > 0 && err == nil {
+		r.moveAndPublish(ctx, w, id, goal, moves, drain)
+		// The move may have blocked the task (a conflict its resolver could not settle).
+		if t, gerr := w.Store.GetTask(ctx, id); gerr == nil && t.Status == store.TaskBlocked {
+			out.Status, out.Reason = t.Status, t.Reason
+		}
+	}
 	return out, nil
+}
+
+// moveAndPublish moves the tasks of goal in moves onto their base, as `mill sync` does, and
+// drains them again so they publish now. It runs under the scheduler's claimer, which holds
+// task id runTask runs; a resolver id's move needs runs in the agent slot id holds, so it
+// takes no other and never waits for one. A failed move leaves the tasks approved and queued
+// for the next merge check.
+func (r *runPublisher) moveAndPublish(ctx context.Context, w claimwork.Worker, id, goal string, moves []approvalq.Waiting,
+	drain func([]string) (approvalq.Result, error)) {
+	logf := w.Logf
+	onto := map[string]string{}
+	var ids []string
+	for _, m := range moves {
+		onto[m.TaskID] = m.MoveOnto
+		ids = append(ids, m.TaskID)
+	}
+	failed := func(id, what string) {
+		logf("%s: moving it onto %s failed: %s; the next merge check retries, it stays approved and queued", id, onto[id], what)
+	}
+	var err error
+	if runMoveHook != nil {
+		for _, id := range ids {
+			err = errors.Join(err, runMoveHook(id))
+		}
+	}
+	var sr syncer.Result
+	if err == nil {
+		env := r.env
+		env.Stdout = w.Out
+		// runTask runs inside the scheduler's agent slot of id, held again by its verifier after
+		// the gate, so id holds it now. A resolver id's move needs runs in that slot, handed out
+		// once without waiting; the scheduler releases it when runTask returns. Every other
+		// request (another task of the goal, or a second one) gets none: the syncer skips it and
+		// the next merge check moves it. Waiting here, under r.mu, could deadlock with
+		// max_parallel=1.
+		slot := pipeline.AgentSlotFrom(ctx)
+		handed := false
+		inSlot := func(taskID string) (func(), bool) {
+			if taskID != id || handed || !holdsSlot(slot) {
+				return nil, false
+			}
+			handed = true
+			return func() {}, true
+		}
+		mctx := pipeline.WithAgentSlot(ctx, keptSlot{slot})
+		sr, err = restackScope(mctx, env, w.Store, w.Cfg, w.Paths, r.p, inSlot, w.Claimer, goal, false)
+	}
+	if err != nil {
+		msg := strings.Join(strings.Fields(err.Error()), " ")
+		for _, id := range ids {
+			failed(id, msg)
+		}
+		return
+	}
+	left := map[string]string{}
+	for _, b := range sr.Busy {
+		left[b.TaskID] = "busy (" + b.Doing + ")"
+	}
+	for _, sk := range sr.Skipped {
+		left[sk.TaskID] = sk.Reason
+	}
+	res, err := drain(ids)
+	for _, p := range res.Published {
+		logf("moved %s onto %s; published as %s (draft PR)", p.TaskID, onto[p.TaskID], p.Ref)
+	}
+	for _, q := range res.Waiting {
+		if q.MoveOnto != "" {
+			why := left[q.TaskID]
+			if why == "" {
+				why = "its branch is still based on a landed dependency's"
+			}
+			failed(q.TaskID, why)
+			continue
+		}
+		logf("moved %s onto %s; queued %s; %s", q.TaskID, onto[q.TaskID], q.TaskID, q.Reason)
+	}
+	if err != nil {
+		logf("%s: auto-publish after the move failed: %v; run `mill sync` to publish it", strings.Join(ids, ", "), err)
+	}
+}
+
+// holdsSlot reports whether slot is held, without waiting: Acquire returns at once for a held
+// slot, and with a done context it does not wait for a free one (it takes one only if free).
+func holdsSlot(slot pipeline.AgentSlot) bool {
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	return slot.Acquire(done) == nil
+}
+
+// keptSlot is the agent slot of a move runTask runs: the task holds slot throughout, so the
+// move's resolver and verifier neither give it up (to wait for a budget or a gate) nor wait
+// to take it back. Pauses reach the scheduler's slots.
+type keptSlot struct{ slot pipeline.AgentSlot }
+
+func (keptSlot) Acquire(context.Context) error { return nil }
+func (keptSlot) Release()                      {}
+
+// PauseAgents implements pipeline.AgentPauser.
+func (k keptSlot) PauseAgents() {
+	if p, ok := k.slot.(pipeline.AgentPauser); ok {
+		p.PauseAgents()
+	}
+}
+
+// PauseRunner implements pipeline.RunnerPauser.
+func (k keptSlot) PauseRunner(name string) {
+	switch p := k.slot.(type) {
+	case pipeline.RunnerPauser:
+		p.PauseRunner(name)
+	case pipeline.AgentPauser:
+		p.PauseAgents()
+	}
 }
 
 // queuedDependents returns the approved verified tasks of id's goal that depend on id,
