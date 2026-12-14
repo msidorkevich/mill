@@ -375,7 +375,7 @@ func (s *Store) AddGoalTask(ctx context.Context, goalID string, spec taskspec.Sp
 	p.Goal = goalID
 	spec.ApplyDefaults()
 	p.Tasks = append(p.Tasks, spec)
-	if err := p.Validate(plan.Options{MaxTasks: max(len(p.Tasks), 12)}); err != nil {
+	if err := p.Validate(plan.Options{MaxTasks: max(len(p.Tasks), plan.DefaultMaxTasks)}); err != nil {
 		return AddedTask{}, fmt.Errorf("cannot add task %q to goal %s:\n%w", spec.ID, goalID, err)
 	}
 	full := TaskID(goalID, spec.ID)

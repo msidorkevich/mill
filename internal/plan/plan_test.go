@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -98,11 +99,11 @@ func TestValidateTaskCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var many []taskspec.Spec
-	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"} {
-		many = append(many, task(id))
+	for i := range DefaultMaxTasks + 1 {
+		many = append(many, task(fmt.Sprintf("t%d", i)))
 	}
 	if err := mk(many...).Validate(Options{}); err == nil {
-		t.Fatal("13 tasks should exceed the default of 12")
+		t.Fatal("21 tasks should exceed the default of 20")
 	}
 }
 

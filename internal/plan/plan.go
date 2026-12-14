@@ -22,7 +22,10 @@ type Plan struct {
 	Tasks       []taskspec.Spec `json:"tasks"`
 }
 
-// Options tune validation. MaxTasks 0 means 12.
+// DefaultMaxTasks is the task limit Validate applies when Options.MaxTasks is 0.
+const DefaultMaxTasks = 20
+
+// Options tune validation. MaxTasks 0 means DefaultMaxTasks.
 type Options struct {
 	MaxTasks int
 }
@@ -54,7 +57,7 @@ func Parse(data []byte) (Plan, error) {
 func (p Plan) Validate(o Options) error {
 	max := o.MaxTasks
 	if max == 0 {
-		max = 12
+		max = DefaultMaxTasks
 	}
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
