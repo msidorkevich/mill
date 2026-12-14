@@ -3131,6 +3131,14 @@ The decisions and notes that close the audit, and the docs of the new features.
 - [x] `S` starts `mill run` without a goal, the all-goals scheduler, in the background (log
   `.mill/runs/run.log`). Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
 
+## Joining a running run: done (goal `g108`)
+
+- [x] Finding 175: `R` or `mill run <goal>` for goal g107 while a goal-limited run of another goal held
+  the run lock only said g107 starts when that run ends, so the run had to be stopped. Now the goal
+  joins the running run (shared `max_parallel`, gate slots, owns and dependencies; the run ends when
+  all its goals have ended), a finishing run says so, and a task-limited run still makes you wait.
+  Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+
 ## Shared restack helpers: done (goal `g104`)
 
 - [x] `AUDIT.md` §6.1: `moveFailed`, `unchanged`, `failedParent`, `republish`,
