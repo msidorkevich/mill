@@ -314,3 +314,31 @@ func TestGoalOpsListOrdersAndNamesOrigin(t *testing.T) {
 		t.Fatalf("GoalOpsList(g99) err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestGoalOpsDoesNotCountAutoOriginRetries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	g := depsGoal(t, s)
+	if err := s.RecordOperatorAction(ctx, g, OpRetry, OpOriginAuto, TaskID(g, "a"), "flaky fix landed: g2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordOperatorAction(ctx, g, OpRetry, OpOriginCLI, TaskID(g, "b"), ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, total, err := s.GoalOps(ctx)
+	if err != nil {
+		t.Fatalf("GoalOps: %v", err)
+	}
+	if len(rows) != 1 || *rows[0].Counts[OpRetry] != 1 || rows[0].Total != 1 || *total.Counts[OpRetry] != 1 || total.Total != 1 {
+		t.Fatalf("GoalOps = %s (total %d), totals %s (%d); want the one operator retry counted",
+			opsCounts(rows[0]), rows[0].Total, opsCounts(total), total.Total)
+	}
+	list, _, err := s.GoalOpsList(ctx, g)
+	if err != nil {
+		t.Fatalf("GoalOpsList: %v", err)
+	}
+	if len(list) != 1 || list[0].Origin != OpOriginCLI || list[0].Task != TaskID(g, "b") {
+		t.Fatalf("GoalOpsList = %+v, want only the operator retry of b", list)
+	}
+}

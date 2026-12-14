@@ -219,3 +219,40 @@ func TestProposeFlakyFixIsPerRepository(t *testing.T) {
 	flakyGoalPropose(t, s, []FlakyName{a}, a)
 	flakyGoalPropose(t, other, []FlakyName{a}, a)
 }
+
+func TestFlakyHeldForReadsTheLatestHoldOfTheTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	if names, goals, err := s.FlakyHeldFor(ctx, "t1"); err != nil || names != nil || goals != nil {
+		t.Fatalf("FlakyHeldFor without a hold = %v, %v, %v; want nothing", names, goals, err)
+	}
+	old := GateFlakyBlockedData{Commands: []string{"make old"}, Tests: map[string][]string{}, Goals: []string{"g1"}}
+	if _, err := s.AppendEvent(ctx, "gate-flaky-blocked", "", "t1", old); err != nil {
+		t.Fatal(err)
+	}
+	d := GateFlakyBlockedData{
+		Commands: []string{"go test ./a", "go test ./b", "make lint"},
+		Tests: map[string][]string{
+			"go test ./a": {"TestX/sub", "TestX", "pkg:example.com/a"},
+			"go test ./b": {"pkg:example.com/b"},
+		},
+		Goals:  []string{"g2"},
+		Landed: []string{"g3"},
+	}
+	if _, err := s.AppendEvent(ctx, "gate-flaky-blocked", "", "t1", d); err != nil {
+		t.Fatal(err)
+	}
+	// Another task's hold is not read.
+	if _, err := s.AppendEvent(ctx, "gate-flaky-blocked", "", "t2", old); err != nil {
+		t.Fatal(err)
+	}
+	names, goals, err := s.FlakyHeldFor(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNames := []FlakyName{flakyGoalTest("TestX"), {Kind: FlakyCommand, Name: "go test ./b"}, {Kind: FlakyCommand, Name: "make lint"}}
+	if !reflect.DeepEqual(names, wantNames) || !reflect.DeepEqual(goals, []string{"g2", "g3"}) {
+		t.Fatalf("FlakyHeldFor = %v, %v; want %v, [g2 g3]", names, goals, wantNames)
+	}
+}

@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -29,6 +32,8 @@ type keepWatch struct {
 	// delivers by default; the per-goal records of a watch of every goal, and the records of
 	// `mill run` (whose watch loop delivers once per pass), do not.
 	delivers bool
+	// progress receives the lines of the retries after each pass; nil is env.Stdout.
+	progress io.Writer
 }
 
 // startKeepWatch records that this process starts watching goal ("" for every goal) of the
@@ -61,7 +66,8 @@ func (w *keepWatch) passStarted(ctx context.Context) bool {
 
 // passEnded records that the pass ended at end with actions and passErr, and that the next
 // pass is due at next (zero when the watch ends); false when the record failed (it is printed).
-// When w delivers, it then delivers the pending on_event events (a failure is printed).
+// When w delivers, it then retries the tasks whose flaky fix landed and delivers the pending
+// on_event events (a failure is printed).
 func (w *keepWatch) passEnded(ctx context.Context, end time.Time, actions []string, passErr error, next time.Time) bool {
 	msg := ""
 	if passErr != nil {
@@ -72,9 +78,28 @@ func (w *keepWatch) passEnded(ctx context.Context, end time.Time, actions []stri
 		return false
 	}
 	if w.delivers {
+		w.retryLandedFlakyHolds(ctx)
 		deliverPass(ctx, w.env, w.s, w.root, w.name)
 	}
 	return true
+}
+
+// retryLandedFlakyHolds retries the tasks of the watched repository whose flaky fix landed
+// (see the function of the same name), after a keep pass. A failure is printed; the watch
+// goes on and the next pass tries again.
+func (w *keepWatch) retryLandedFlakyHolds(ctx context.Context) {
+	paths := project.PathsAt(w.root)
+	cfg, err := loadConfig(w.env, paths.Config)
+	if err == nil {
+		out := w.progress
+		if out == nil {
+			out = w.env.Stdout
+		}
+		err = retryLandedFlakyHolds(ctx, w.env, w.s, cfg, paths, strings.TrimPrefix(w.name, "mill "), out)
+	}
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintf(w.env.Stderr, "%s: retry the tasks whose flaky fix landed: %v; the watch goes on and the next pass tries again\n", w.name, err)
+	}
 }
 
 // stop records that the watch stopped now for reason; false when the record failed (it is

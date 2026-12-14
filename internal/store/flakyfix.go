@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // Kinds of a FlakyName.
@@ -160,4 +162,48 @@ func (s *Store) CountGateFlaky(ctx context.Context, n FlakyName, beforeSeq int64
 		return 0, fmt.Errorf("count the gates in which %s %s was flaky: %w", n.Kind, n.Name, err)
 	}
 	return count, nil
+}
+
+// FlakyHeldFor returns what task taskID is held for, read from its latest gate-flaky-blocked
+// event: the flaky tests (without their subtest part) and the commands whose tests are not
+// known, in the order of the event's commands, and the goals that fix them. Both are empty
+// when the task has no such event.
+func (s *Store) FlakyHeldFor(ctx context.Context, taskID string) (names []FlakyName, goals []string, err error) {
+	evs, err := s.TaskEvents(ctx, taskID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the events of %s to find what it is held for: %w", taskID, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != "gate-flaky-blocked" {
+			continue
+		}
+		var d GateFlakyBlockedData
+		if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+			return nil, nil, fmt.Errorf("task %s: corrupt gate-flaky-blocked event %d: %w; check the mill database", taskID, evs[i].Seq, err)
+		}
+		add := func(n FlakyName) {
+			if !slices.Contains(names, n) {
+				names = append(names, n)
+			}
+		}
+		for _, c := range d.Commands {
+			known := false
+			for _, t := range d.Tests[c] {
+				if strings.HasPrefix(t, "pkg:") {
+					continue // a package that failed without a failing test
+				}
+				top, _, _ := strings.Cut(t, "/")
+				if top == "" {
+					top = t
+				}
+				add(FlakyName{Kind: FlakyTest, Name: top})
+				known = true
+			}
+			if !known {
+				add(FlakyName{Kind: FlakyCommand, Name: c})
+			}
+		}
+		return names, append(d.Goals, d.Landed...), nil
+	}
+	return nil, nil, nil
 }
