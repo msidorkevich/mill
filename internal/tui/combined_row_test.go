@@ -84,7 +84,7 @@ func tcrModel(t *testing.T, s *store.Store, now time.Time) *Model {
 	opts.Now = func() time.Time { return now }
 	m := New(opts)
 	m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
-	m.Update(tickMsg(now))
+	asyncTick(m, now)
 	press(m, "down", "tab") // goals are newest first: select g1, then focus Tasks
 	if m.tasks.goal != "g1" {
 		t.Fatalf("Tasks shows %q, want g1:\n%s", m.tasks.goal, screen(m))

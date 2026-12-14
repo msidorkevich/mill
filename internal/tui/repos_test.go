@@ -158,7 +158,8 @@ func tuiReposTick(t *testing.T, m *Model) {
 	go func() { got <- m.tick()() }()
 	select {
 	case msg := <-got:
-		m.Update(msg)
+		_, cmd := m.Update(msg)
+		asyncSettle(m, cmd)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no poll tick within 5s")
 	}
@@ -166,21 +167,7 @@ func tuiReposTick(t *testing.T, m *Model) {
 
 // tuiReposRun runs cmd and the commands its messages lead to, feeding every message to the
 // model, as the Bubble Tea loop would. Ticks are not followed.
-func tuiReposRun(m *Model, cmd tea.Cmd) {
-	if cmd == nil {
-		return
-	}
-	switch msg := cmd().(type) {
-	case tea.BatchMsg:
-		for _, c := range msg {
-			tuiReposRun(m, c)
-		}
-	case tickMsg, nil:
-	default:
-		_, next := m.Update(msg)
-		tuiReposRun(m, next)
-	}
-}
+func tuiReposRun(m *Model, cmd tea.Cmd) { asyncSettle(m, cmd) }
 
 // tuiReposSelectGoal selects goal id in the Goals pane (focused).
 func tuiReposSelectGoal(t *testing.T, r *tuiReposRig, id string) {

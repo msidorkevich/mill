@@ -50,7 +50,7 @@ func wrdModel(t *testing.T, s Store, width int) *Model {
 	t.Helper()
 	m := New(dashOptions(t, s))
 	m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
-	m.Update(tickMsg(clock))
+	asyncTick(m, clock)
 	return m
 }
 

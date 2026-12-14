@@ -153,6 +153,10 @@ type Model struct {
 	token   int64
 	read    bool
 	needsAt time.Time
+	// reading says a snapshot read is in flight; pendingForce says a forced read was asked
+	// for meanwhile and starts once that read's snapshot is applied.
+	reading      bool
+	pendingForce bool
 	// autos is what the dashboard knows of the watches it started, by repository root.
 	autos map[string]*autoWatch
 }
@@ -240,17 +244,44 @@ func (m *Model) Init() tea.Cmd {
 	return func() tea.Msg { return tickMsg(m.opts.Now()) }
 }
 
-// poll does a full refresh: the store and Needs are read again whatever the change token says.
+// poll starts a full refresh: the store and Needs are read again whatever the change token
+// says. While a read is in flight it only asks for one forced read after it.
 func (m *Model) poll() tea.Cmd { return m.refresh(true) }
 
-// refresh refreshes the snapshot and hands it to every pane and overlay. It reads the store's
-// change token and does the full read (read methods only) and Options.Needs only when the
-// token moved, when force is set (a process finished) or before the first successful read;
-// Needs and the keeper watches also when Options.NeedsRefresh passed. Otherwise only the snapshot's time advances, so
-// elapsed times keep moving. It never takes the run lock or a task claim.
+// refresh returns the command that reads the snapshot in the background; Update applies the
+// snapshotMsg it returns. The read checks the store's change token and does the full read
+// (read methods only) and Options.Needs only when the token moved, when force is set (a
+// process finished) or before the first successful read; Needs and the keeper watches also
+// when Options.NeedsRefresh passed. Otherwise only the snapshot's time advances, so elapsed
+// times keep moving. It never takes the run lock or a task claim.
+//
+// At most one read is in flight. While one is, refresh starts none: an unforced one only
+// advances the snapshot's time and re-renders the panes; a forced one starts right after the
+// in-flight snapshot is applied.
 func (m *Model) refresh(force bool) tea.Cmd {
-	ctx := context.Background()
-	return m.applySnapshot(ctx, readSnapshot(ctx, m.opts, m.snap, m.token, m.read, m.needsAt, force, m.opts.Now()))
+	now := m.opts.Now()
+	if m.reading {
+		if force {
+			m.pendingForce = true
+			return nil
+		}
+		m.snap.At = now
+		return m.render()
+	}
+	m.reading = true
+	// Captured by value: the goroutine reads or writes no Model field.
+	opts, prev, token, read, needsAt := m.opts, m.snap, m.token, m.read, m.needsAt
+	return func() tea.Msg {
+		return readSnapshot(context.Background(), opts, prev, token, read, needsAt, force, now)
+	}
+}
+
+// render hands the current snapshot to the panes again, so elapsed times move.
+func (m *Model) render() tea.Cmd {
+	cmds := []tea.Cmd{m.goals.Update(m.snap), m.review.Update(m.snap), m.detail.Update(m.snap)}
+	m.needs.set(m.snap)
+	m.syncGoal()
+	return tea.Batch(cmds...)
 }
 
 // snapshotMsg is the outcome of readSnapshot: the next snapshot and what the Model must
@@ -332,6 +363,11 @@ func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 		m.autoWatches(next.At)
 	}
 	m.syncGoal()
+	m.reading = false
+	if m.pendingForce {
+		m.pendingForce = false
+		cmds = append(cmds, m.refresh(true))
+	}
 	return tea.Batch(cmds...)
 }
 
@@ -437,6 +473,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tickMsg:
 		return m, tea.Batch(m.refresh(false), m.tick())
+	case snapshotMsg:
+		return m, m.applySnapshot(context.Background(), msg)
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil

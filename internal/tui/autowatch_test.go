@@ -70,7 +70,7 @@ func (fx *tawFixture) open(t *testing.T) *Model {
 	}
 	fx.m = New(opts)
 	fx.m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
-	fx.m.Update(tickMsg(fx.now))
+	asyncTick(fx.m, fx.now)
 	if fx.m.tasks.goal != "g1" {
 		t.Fatalf("Tasks shows %q, want g1:\n%s", fx.m.tasks.goal, screen(fx.m))
 	}
@@ -80,7 +80,7 @@ func (fx *tawFixture) open(t *testing.T) *Model {
 // tick advances the clock by d and delivers a tick; past NeedsRefresh it re-reads the watches.
 func (fx *tawFixture) tick(d time.Duration) {
 	fx.now = fx.now.Add(d)
-	fx.m.Update(tickMsg(fx.now))
+	asyncTick(fx.m, fx.now)
 }
 
 // starts returns the StartDetached calls so far.

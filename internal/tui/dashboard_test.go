@@ -42,7 +42,7 @@ func dashModel(t *testing.T, opts Options, width int) *Model {
 	t.Helper()
 	m := New(opts)
 	m.Update(tea.WindowSizeMsg{Width: width, Height: 50})
-	m.Update(tickMsg(clock))
+	asyncTick(m, clock)
 	return m
 }
 
@@ -317,7 +317,8 @@ func TestRefreshShowsStoreChangeAfterNextTick(t *testing.T) {
 	if _, ok := msg.(tickMsg); !ok {
 		t.Fatalf("tick produced %T, want tickMsg", msg)
 	}
-	m.Update(msg)
+	_, cmd := m.Update(msg)
+	asyncSettle(m, cmd)
 	if !strings.Contains(screen(m), "Third thing") {
 		t.Errorf("the new goal is missing after the tick:\n%s", screen(m))
 	}

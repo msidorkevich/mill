@@ -65,7 +65,7 @@ func tcaRow(t *testing.T, s *store.Store, now time.Time, label string) string {
 	opts.Now = func() time.Time { return now }
 	m := New(opts)
 	m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
-	m.Update(tickMsg(now))
+	asyncTick(m, now)
 	lines := dashLines(m)
 	i := dashLineWith(lines, "$0.00", " "+label+" ")
 	if i < 0 {

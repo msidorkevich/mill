@@ -118,7 +118,7 @@ func actModel(t *testing.T, s Store) *actRig {
 		PollInterval: time.Hour, // polls come from the actions under test, not the ticker
 	})
 	r.m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
-	r.m.Update(tickMsg(clock))
+	asyncTick(r.m, clock)
 	return r
 }
 
@@ -378,7 +378,7 @@ func TestRefusedActionWithEmptyPanes(t *testing.T) {
 			r := actModel(t, s)
 			empty := []needs.Item{}
 			r.items.Store(&empty)
-			r.m.poll() // Needs changed without a store write: a tick would not recompute it
+			asyncSettle(r.m, r.m.poll()) // Needs changed without a store write: a tick would not recompute it
 			if tc.tabs != "" {
 				press(r.m, strings.Fields(tc.tabs)...)
 			}

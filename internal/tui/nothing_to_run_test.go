@@ -36,7 +36,7 @@ func nothingToRunFocus(t *testing.T, s Store, kind string) (*Model, *FakeRunner)
 	}
 	r := actModel(t, s)
 	r.items.Store(&[]needs.Item{{Kind: kind, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "run the goal", Command: "mill run g1", Key: "R"}})
-	r.m.poll()
+	asyncSettle(r.m, r.m.poll())
 	press(r.m, "tab", "tab")
 	if _, it := r.m.needs.selected(); it.Kind != kind {
 		t.Fatalf("selected item is %q, want %q", it.Kind, kind)

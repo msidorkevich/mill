@@ -114,7 +114,7 @@ func idleSetup(t *testing.T, s *store.Store, needsRefresh time.Duration) *idleFi
 // idleTick advances the fake clock by d and delivers a tick.
 func (fx *idleFixture) idleTick(d time.Duration) {
 	fx.now = fx.now.Add(d)
-	fx.m.Update(tickMsg(fx.now))
+	asyncTick(fx.m, fx.now)
 }
 
 func TestIdleTicksReadOnlyTheChangeToken(t *testing.T) {

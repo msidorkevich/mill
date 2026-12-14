@@ -61,7 +61,7 @@ func newModelWith(t *testing.T, s Store, env map[string]string, edit EditFunc) (
 		TempDir:  t.TempDir(),
 	})
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
-	m.Update(tickMsg(clock))
+	asyncTick(m, clock)
 	return m, f
 }
 
@@ -76,7 +76,7 @@ func drain(m *Model, cmd tea.Cmd) {
 		for _, c := range msg {
 			drain(m, c)
 		}
-	case procDoneMsg, openDetailMsg, backToReviewMsg, detailMsg, editedMsg, retryReadyMsg:
+	case procDoneMsg, openDetailMsg, backToReviewMsg, detailMsg, editedMsg, retryReadyMsg, snapshotMsg:
 		_, next := m.Update(msg)
 		drain(m, next)
 	}
@@ -304,7 +304,7 @@ func TestChangesWritesCommentFileInTempDir(t *testing.T) {
 	})
 	f := m.opts.Runner.(*FakeRunner)
 	m.Update(tea.WindowSizeMsg{Width: 160, Height: 50})
-	m.Update(tickMsg(clock))
+	asyncTick(m, clock)
 	toReview(m)
 	drain(m, press(m, "c"))
 	args := lastStarted(t, f)

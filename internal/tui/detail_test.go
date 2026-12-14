@@ -234,7 +234,7 @@ func TestDetailLogTailsLatestAttemptActions(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	m.Update(tickMsg(clock))
+	asyncTick(m, clock)
 	if v := screen(m); !strings.Contains(v, "  Edit m_test.go\n") {
 		t.Errorf("tick did not re-read the log:\n%s", v)
 	}

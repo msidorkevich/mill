@@ -67,7 +67,7 @@ func newModel(t *testing.T, s Store) (*Model, *FakeRunner) {
 		LookPath: func(string) (string, error) { return "", errors.New("not found") },
 	})
 	m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
-	m.Update(tickMsg(clock))
+	asyncTick(m, clock)
 	press(m, "down") // goals are newest first: select g1, the approved goal with tasks
 	return m, f
 }
@@ -157,7 +157,7 @@ func TestTickPicksUpNewGoals(t *testing.T) {
 	if strings.Contains(screen(m), "Third thing") {
 		t.Fatal("goal shown before the tick")
 	}
-	m.Update(tickMsg(clock.Add(time.Second)))
+	asyncTick(m, clock.Add(time.Second))
 	if !strings.Contains(screen(m), "Third thing") {
 		t.Errorf("goal missing after the tick:\n%s", screen(m))
 	}
