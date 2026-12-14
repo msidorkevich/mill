@@ -96,7 +96,7 @@ func (p *Pipeline) mergeCheckSlot(ctx context.Context, t store.Task, br store.Br
 	err = gate.WithSlot(ctx, p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
 		p.logf("%s a%d merge check waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
 	}), p.gateLoad(func(load, maxLoad float64) {
-		p.logf("%s a%d merge check waiting for load (1m load %.2f > gate_max_load %g)", t.ID, n, load, maxLoad)
+		p.logf("%s a%d merge check waiting for load (%.2f > gate_max_load %g)", t.ID, n, load, maxLoad)
 	}), func(ctx context.Context) error {
 		acquired = true
 		reopened, reason, err = p.mergeCheckInSlot(ctx, t, br.HeadSHA, n, sibs)

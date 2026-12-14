@@ -58,7 +58,7 @@ func TestLoadWaitPublishGateWaitsForTheLoadThenRuns(t *testing.T) {
 	if got := strings.Join(steps, ","); got != "waiting for gate,waiting for load,gate" {
 		t.Fatalf("gate activity = %q, want the slot wait, waiting for load, then gate", got)
 	}
-	if want := "t1: waiting for load (1m load 9.50 > gate_max_load 2)"; !strings.Contains(out, want) {
+	if want := "t1: waiting for load (9.50 > gate_max_load 2)"; !strings.Contains(out, want) {
 		t.Fatalf("output lacks %q:\n%s", want, out)
 	}
 	if len(logs) == 0 {

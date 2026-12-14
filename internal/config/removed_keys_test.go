@@ -12,7 +12,7 @@ import (
 const fixedValues = `start_children_on = "verified"
 gate_rerun = true
 gate_check_base = true
-gate_load_wait = "5m"
+gate_load_wait = "60m"
 merge_check_interval = "1m"
 watch_interval = "1m"
 [runner]
@@ -73,7 +73,8 @@ func TestRemovedKeyWithOtherValueFails(t *testing.T) {
 		{"gate_check_base", "gate_check_base = 1", "starting point"},
 		{"budget.count", "[budget]\ncount = \"all\"", "billable tokens"},
 		{"runner.api_timeout", "[runner]\napi_timeout = \"2m\"", "bounded by 15m"},
-		{"gate_load_wait", `gate_load_wait = "90s"`, "waits up to 5m"},
+		{"gate_load_wait", `gate_load_wait = "90s"`, "waits up to 1h for the load"},
+		{"gate_load_wait", `gate_load_wait = "5m"`, "waits up to 1h for the load"},
 		{"merge_check_interval", `merge_check_interval = "10s"`, "1m apart"},
 		{"watch_interval", `watch_interval = "soon"`, "1m apart"},
 	}

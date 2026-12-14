@@ -171,7 +171,7 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 	for _, r := range p.rows {
 		status[r.Label] = r.Status
 	}
-	acts := activities(p.paths, p.snap.Running, p.snap.Stages, p.snap.Claims)
+	acts := activities(p.paths, p.snap.Running, p.snap.Stages, p.snap.Claims, func(id string) string { return p.tasks[id].Reason })
 	anc, desc := p.related()
 	var rows []string
 	cursorRow := 0 // the last line of the selected task; waits-for lists may wrap

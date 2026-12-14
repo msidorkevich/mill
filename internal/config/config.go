@@ -542,7 +542,7 @@ const (
 	// APITimeout bounds one API request of a claude run.
 	APITimeout = 15 * time.Minute
 	// GateLoadWait bounds how long a gate waits for the load to drop below gate_max_load.
-	GateLoadWait = 5 * time.Minute
+	GateLoadWait = 60 * time.Minute
 	// MergeCheckInterval is the time between checks for merged tasks.
 	MergeCheckInterval = time.Minute
 	// WatchInterval is the time between keeper passes while `mill run` watches the goals.

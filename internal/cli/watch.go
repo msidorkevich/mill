@@ -163,9 +163,20 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, s *store
 	}
 	var stages []store.RunningStage
 	for _, r := range allStages {
-		if _, ok := statuses[r.TaskID]; ok {
-			stages = append(stages, r)
+		if _, ok := statuses[r.TaskID]; !ok {
+			continue
 		}
+		// A gate waiting for the load shows the load it waits on, which its reason holds.
+		if r.Phase == store.PhaseLoadWait {
+			t, err := s.GetTask(ctx, r.TaskID)
+			if err != nil {
+				return err
+			}
+			if strings.HasPrefix(t.Reason, store.PhaseLoadWait+" (") {
+				r.Phase = t.Reason
+			}
+		}
+		stages = append(stages, r)
 	}
 	shown := map[string]bool{}
 	for _, a := range running {
@@ -243,7 +254,7 @@ func renderRunning(w io.Writer, paths project.Paths, running []store.Attempt, st
 
 // stageDetail describes a stage mill runs itself. For a gate it is the newest gate log's last
 // non-empty line and its path; a task waiting for a gate slot (stage "waiting for gate") or
-// for the load to drop (stage "waiting for load") has no detail.
+// for the load to drop (stage "waiting for load (<L> > gate_max_load <M>)") has no detail.
 func stageDetail(paths project.Paths, r store.RunningStage) string {
 	if r.Phase != store.PhaseGate {
 		return "-"

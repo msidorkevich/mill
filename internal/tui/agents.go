@@ -29,7 +29,9 @@ type activity struct {
 
 // activities maps each running or claimed task to its activity: running attempts first, then
 // the stages mill runs itself (gate, prepare, ...), then the claims on the other tasks.
-func activities(paths project.Paths, running []store.Attempt, stages []store.RunningStage, claims map[string]store.TaskClaim) map[string]activity {
+// reason (if not nil) is a task's reason: a gate waiting for the load shows the load it waits
+// on, "waiting for load (<L> > gate_max_load <M>)".
+func activities(paths project.Paths, running []store.Attempt, stages []store.RunningStage, claims map[string]store.TaskClaim, reason func(id string) string) map[string]activity {
 	out := map[string]activity{}
 	for _, a := range running {
 		out[a.TaskID] = activity{N: a.N, Step: a.Role, Since: a.StartedAt, Detail: latestAction(paths, a)}
@@ -41,6 +43,11 @@ func activities(paths project.Paths, running []store.Attempt, stages []store.Run
 		step := r.Phase
 		if step == "" {
 			step = "running"
+		}
+		if r.Phase == store.PhaseLoadWait && reason != nil {
+			if why := reason(r.TaskID); strings.HasPrefix(why, store.PhaseLoadWait+" (") {
+				step = why
+			}
 		}
 		out[r.TaskID] = activity{N: r.N, Step: step, Since: r.Since, Detail: stageDetail(paths, r)}
 	}

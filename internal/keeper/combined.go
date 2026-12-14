@@ -88,6 +88,9 @@ type combined struct {
 	res    *CombinedResult
 	n      int // the number of the current probe, counting from 1
 	ready  []readyBranch
+	// claimer holds the ready branches' tasks; while a gate waits for the load their claim
+	// activity is store.PhaseLoadWait.
+	claimer store.Claimer
 
 	// lastFetch is when the remote was last fetched; the caller fetched before the check. mu
 	// guards it: a probe's merge watcher fetches from its own goroutine.
@@ -98,6 +101,9 @@ type combined struct {
 	baseRes   probeResult
 	baseErr   error
 	baseFails []string // the base's failing tests when it is red with known ones
+
+	loadWaited  bool  // the current gate waited for the load
+	loadWaitErr error // the failure to record the load wait on the claims
 }
 
 // probeResult is the outcome of the gate on one merged state.
@@ -258,8 +264,8 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	}
 	c := &combined{
 		Options: o, wt: wt, dir: dir, base: base, host: h, res: &res, ready: ready, lastFetch: combinedNow(o),
-		logDir: logDir,
-		env:    host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
+		logDir: logDir, claimer: claimer,
+		env: host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 	}
 	c.logf("combined check: merging %d ready branches onto %s (%s)", len(ready), upstream, strx.Short(base))
 	startedAt = combinedNow(o)
@@ -612,15 +618,21 @@ func claimReady(ctx context.Context, o Options, c store.Claimer, ready []readyBr
 			return claimed, fmt.Errorf("combined check: %w", err)
 		}
 		claimed = append(claimed, id)
-		label := c.Role
-		if label == "" {
-			label = c.Command
-		}
-		if err := o.Store.SetClaimActivity(ctx, c, id, label+": combined check"); err != nil {
+		if err := o.Store.SetClaimActivity(ctx, c, id, combinedActivity(c)); err != nil {
 			return claimed, fmt.Errorf("combined check: %s: record step %q on its claim: %w", id, "combined check", err)
 		}
 	}
 	return claimed, nil
+}
+
+// combinedActivity is c's claim activity during a combined check: "<role>: combined check",
+// or its command when it has no role.
+func combinedActivity(c store.Claimer) string {
+	label := c.Role
+	if label == "" {
+		label = c.Command
+	}
+	return label + ": combined check"
 }
 
 // fingerprint identifies what a combined check covers: the base tip and the ready branch heads.
@@ -707,6 +719,7 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 	req := c.gateRequest(opts)
 	req.Slot = c.gateSlot()
 	req.Load, opts.Probe = c.gateLoad()
+	req.OnAcquired = c.loadWaitDone
 	req.Options = opts
 	// A failure counts only when it repeats: integrate.Run re-runs the failing commands once,
 	// in the same slot and the same worktree, after this.
@@ -845,9 +858,38 @@ func (c *combined) gateLoad() (*gate.LoadWait, sysload.Probe) {
 		lw.Max = 0
 	}
 	lw.OnWait = func(load float64) {
-		c.logf("combined check: waiting for load (1m load %.2f > gate_max_load %g)", load, lw.Max)
+		c.loadWaitErr = c.claimActivity(store.PhaseLoadWait)
+		c.loadWaited = true
+		c.logf("combined check: waiting for load (%.2f > gate_max_load %g)", load, lw.Max)
 	}
 	return lw, probe
+}
+
+// claimActivity records activity on the claims of the ready branches' tasks.
+func (c *combined) claimActivity(activity string) error {
+	if c.Store == nil || c.claimer.Owner == "" {
+		return nil
+	}
+	for _, r := range c.ready {
+		if err := c.Store.SetClaimActivity(context.Background(), c.claimer, r.task.ID, activity); err != nil {
+			return fmt.Errorf("combined check: %s: record step %q on its claim: %w", r.task.ID, activity, err)
+		}
+	}
+	return nil
+}
+
+// loadWaitDone runs when the gate starts: after a load wait it gives the ready branches'
+// tasks their "<role>: combined check" activity back.
+func (c *combined) loadWaitDone() error {
+	if !c.loadWaited {
+		return nil
+	}
+	c.loadWaited = false
+	if err := c.loadWaitErr; err != nil {
+		c.loadWaitErr = nil
+		return err
+	}
+	return c.claimActivity(combinedActivity(c.claimer))
 }
 
 func (c *combined) notes(g gate.Result) {
