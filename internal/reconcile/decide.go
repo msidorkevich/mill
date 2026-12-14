@@ -286,19 +286,21 @@ func (d *decider) task(t Task) (Action, bool) {
 				return w, true
 			}
 		}
+		if d.allLanded(t.Deps) && t.Branch.Base == d.s.Base {
+			// Every dependency landed and the branch no longer sits on one of theirs: its target
+			// is the base branch, as for a task without dependencies.
+			if a, ok := d.mergedIntoLanded(t); ok {
+				return a, true
+			}
+			return d.ontoBase(t, blocked)
+		}
 		return d.action(t, Skip, "fan-in task: its restack is planned from all its dependencies"), true
 	}
 
 	p := t.Deps[0]
 	pt := d.s.Tasks[p]
-	if t.Status == store.TaskPublished || t.RestackBlockedFrom == store.TaskPublished {
-		for _, on := range slices.Sorted(maps.Keys(t.ReviewMergedInto)) {
-			if d.status(on) == store.TaskLanded {
-				// Its review sits on a branch that already landed: restacking and pushing it
-				// would publish changes the review already carried. Wait for a human.
-				return d.action(t, Block, MergedIntoLandedParentReason(t.ID, t.ReviewMergedInto[on], d.s.Base)), true
-			}
-		}
+	if a, ok := d.mergedIntoLanded(t); ok {
+		return a, true
 	}
 	if d.status(p) == store.TaskLanded {
 		if t.Branch.Base == pt.Branch.Name {
@@ -331,6 +333,32 @@ func (d *decider) task(t Task) (Action, bool) {
 		return a, true
 	}
 	return d.republish(t, p)
+}
+
+// mergedIntoLanded returns a Block action when t, published or restack-blocked from published,
+// has its review on the review branch of a task that already landed.
+func (d *decider) mergedIntoLanded(t Task) (Action, bool) {
+	if t.Status != store.TaskPublished && t.RestackBlockedFrom != store.TaskPublished {
+		return Action{}, false
+	}
+	for _, on := range slices.Sorted(maps.Keys(t.ReviewMergedInto)) {
+		if d.status(on) == store.TaskLanded {
+			// Its review sits on a branch that already landed: restacking and pushing it
+			// would publish changes the review already carried. Wait for a human.
+			return d.action(t, Block, MergedIntoLandedParentReason(t.ID, t.ReviewMergedInto[on], d.s.Base)), true
+		}
+	}
+	return Action{}, false
+}
+
+// allLanded reports whether every task of ids is landed once the snapshot's Land actions ran.
+func (d *decider) allLanded(ids []string) bool {
+	for _, id := range ids {
+		if d.status(id) != store.TaskLanded {
+			return false
+		}
+	}
+	return true
 }
 
 // skipHeld is why a held task that holds its target is skipped.
