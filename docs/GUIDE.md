@@ -2368,7 +2368,8 @@ A goal still waits in these cases:
 status line says why and what to do instead. For example, `a` on a running task reads
 `approve t1: task is running; wait for it to be verified`, and `r` on a pending task that has
 not been sent back reads that it runs with the next run of its goal (`R` in Goals). `s` (skip)
-is **not available**: mill has no skip operation, and the help says so.
+is **not available**: mill has no skip operation, and the help says so. An action key pressed
+before the dashboard has read the selected goal shows `the dashboard is still loading; try again in a moment`, because the Needs you pane only lists items of goals shown in Goals.
 
 **Refresh and locks.** The dashboard checks the store every second with one cheap read of the
 store's change token. It re-reads the whole store only when that token moved (or a mill process
