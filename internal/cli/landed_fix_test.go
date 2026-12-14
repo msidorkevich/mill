@@ -170,7 +170,7 @@ func TestLandedFixThatDoesNotHelpIsFollowedByANewGoal(t *testing.T) {
 	e.script(t, flakyRetryFiles("one\n"), "", "")
 	r := groupBRun(t, e.root, "run", "g1")
 	tk := e.task(t, "g1/a")
-	if r.code != ExitNotVerified || tk.Status != store.TaskBlocked || tk.Reason != "flaky test TestX: its fix is proposed as g3; merge it, then retry this task" {
+	if r.code != ExitNotVerified || tk.Status != store.TaskBlocked || tk.Reason != "flaky test TestX: its fix is proposed as g3; merge it and mill retries this task when it lands" {
 		t.Fatalf("g1/a = %s (%s), want blocked: %+v", tk.Status, tk.Reason, r)
 	}
 	e.landedFixWantGoals(t, "g1/a", 3)
@@ -194,7 +194,7 @@ func TestLandedFixOfOneOfTwoFlakyTestsBlocksOnTheOther(t *testing.T) {
 	e.script(t, flakyRetryFiles("one\n"), "", "")
 	r := groupBRun(t, e.root, "run", "g1")
 	tk := e.task(t, "g1/a")
-	if r.code != ExitNotVerified || tk.Status != store.TaskBlocked || tk.Reason != "flaky test TestY: its fix is proposed as g3; merge it, then retry this task" {
+	if r.code != ExitNotVerified || tk.Status != store.TaskBlocked || tk.Reason != "flaky test TestY: its fix is proposed as g3; merge it and mill retries this task when it lands" {
 		t.Fatalf("g1/a = %s (%s), want blocked: %+v", tk.Status, tk.Reason, r)
 	}
 	e.landedFixWantGoals(t, "g1/a", 3)

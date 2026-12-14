@@ -56,7 +56,7 @@ func TestSyncFlakyGateHoldsTheRestackedTask(t *testing.T) {
 		if err != nil || br.FlakyAtHead() != (status == store.TaskBlocked) || (br.GateSHA == br.HeadSHA) != (status == store.TaskVerified) {
 			t.Fatalf("branch = %+v, %v for a %s task", br, err, status)
 		}
-		if status == store.TaskBlocked && (tk.RestackBlockedFrom != store.TaskVerified || !strings.Contains(tk.Reason, "its fix is proposed as g2; merge it, then retry this task")) {
+		if status == store.TaskBlocked && (tk.RestackBlockedFrom != store.TaskVerified || !strings.Contains(tk.Reason, "its fix is proposed as g2; merge it and mill retries this task when it lands")) {
 			t.Fatalf("g1/b is blocked from %q: %s", tk.RestackBlockedFrom, tk.Reason)
 		}
 		if n := flakyGateRuns(t, runs); n != gates {

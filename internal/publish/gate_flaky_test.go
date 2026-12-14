@@ -84,7 +84,7 @@ func TestGateAtHeadFlakyGateIsNeitherPassNorFailure(t *testing.T) {
 	if !errors.As(err, &fe) || g.Passed {
 		t.Fatalf("gate = %+v, %v; want a flaky gate", g, err)
 	}
-	if fe.Phase != "sync" || fe.Head != br.HeadSHA || len(fe.Goals) != 1 || !strings.HasSuffix(fe.Reason, "merge it, then retry this task") {
+	if fe.Phase != "sync" || fe.Head != br.HeadSHA || len(fe.Goals) != 1 || !strings.HasSuffix(fe.Reason, "merge it and mill retries this task when it lands") {
 		t.Errorf("flaky gate = %+v", fe)
 	}
 	if got := flakyArgv(t, argv); len(got) != 1 || got[0] != "test -run ^(TestA)$ example.com/a" {

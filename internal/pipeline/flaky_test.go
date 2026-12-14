@@ -118,7 +118,7 @@ func TestFlakyGateBlocksTheTaskAndProposesAFix(t *testing.T) {
 	if len(goals) != 1 || goals[0].Status != store.GoalDraft || !strings.Contains(goals[0].Title, "TestX") {
 		t.Fatalf("goals = %+v, want one draft naming TestX\n%s", goals, e.out)
 	}
-	flakyBlockWant(t, e, "one", out, "flaky test TestX: its fix is proposed as "+goals[0].ID+"; merge it, then retry this task")
+	flakyBlockWant(t, e, "one", out, "flaky test TestX: its fix is proposed as "+goals[0].ID+"; merge it and mill retries this task when it lands")
 	if i, v := len(prompts(e.fake, runner.RoleImplementer)), len(prompts(e.fake, runner.RoleVerifier)); i != 1 || v != 0 {
 		t.Errorf("implementer ran %d time(s), verifier %d; want 1 and 0", i, v)
 	}
@@ -159,7 +159,7 @@ func TestFlakyGateBlocksASecondTaskOnTheSameGoalUntilItIsDiscarded(t *testing.T)
 			t.Fatalf("goals after task %s = %+v, want one", id, goals)
 		}
 		ids = append(ids, goals[0].ID)
-		flakyBlockWant(t, e, id, out, "flaky test TestX: its fix is proposed as "+goals[0].ID+"; merge it, then retry this task")
+		flakyBlockWant(t, e, id, out, "flaky test TestX: its fix is proposed as "+goals[0].ID+"; merge it and mill retries this task when it lands")
 		if err := os.Remove(marker); err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +175,7 @@ func TestFlakyGateReasonNamesUnnamedCommandsSeveralTestsAndSeveralGoals(t *testi
 	e := setup(t, unnamed, flakyBlockScript(1), nil)
 	e.task(t, "one")
 	out := e.run(t, "one")
-	flakyBlockWant(t, e, "one", out, "flaky `"+strx.OneLineMax(unnamed, 160)+"`: its fix is proposed as "+flakyBlockGoals(t, e)[0].ID+"; merge it, then retry this task")
+	flakyBlockWant(t, e, "one", out, "flaky `"+strx.OneLineMax(unnamed, 160)+"`: its fix is proposed as "+flakyBlockGoals(t, e)[0].ID+"; merge it and mill retries this task when it lands")
 
 	cmd, _ := flakyBlockCmd(t, "TestX", "TestY", "TestZ")
 	e = setup(t, cmd, flakyBlockScript(1), nil)
@@ -185,7 +185,7 @@ func TestFlakyGateReasonNamesUnnamedCommandsSeveralTestsAndSeveralGoals(t *testi
 	out = e.run(t, "many")
 	for _, g := range flakyBlockGoals(t, e) {
 		if g.ID != first {
-			flakyBlockWant(t, e, "many", out, "flaky test TestX and 2 more: its fix is proposed as "+first+", "+g.ID+"; merge it, then retry this task")
+			flakyBlockWant(t, e, "many", out, "flaky test TestX and 2 more: its fix is proposed as "+first+", "+g.ID+"; merge it and mill retries this task when it lands")
 		}
 	}
 	if n := len(flakyBlockGoals(t, e)); n != 2 {
@@ -339,7 +339,7 @@ func TestFlakyGateBlocksEvenWhenItsFixCannotBeProposed(t *testing.T) {
 		t.Fatal(err)
 	}
 	flakyBlockWant(t, e, "one", e.run(t, "one"),
-		"flaky test TestX: mill could not propose its fix; plan it by hand, merge it, then retry this task")
+		"flaky test TestX: mill could not propose its fix; plan it by hand and merge it, then retry this task")
 	if !strings.Contains(e.out.String(), "no such table: flaky_fixes") {
 		t.Errorf("the error is not logged:\n%s", e.out)
 	}
