@@ -157,6 +157,10 @@ type Model struct {
 	// for meanwhile and starts once that read's snapshot is applied.
 	reading      bool
 	pendingForce bool
+	// tornForced says a torn read already asked for its forced follow-up; a follow-up that
+	// is torn again asks for none, so a goal Needs names but the store never lists does not
+	// keep the dashboard reading. An untorn read clears it.
+	tornForced bool
 	// autos is what the dashboard knows of the watches it started, by repository root.
 	autos map[string]*autoWatch
 }
@@ -257,7 +261,9 @@ func (m *Model) poll() tea.Cmd { return m.refresh(true) }
 //
 // At most one read is in flight. While one is, refresh starts none: an unforced one only
 // advances the snapshot's time and re-renders the panes; a forced one starts right after the
-// in-flight snapshot is applied.
+// in-flight snapshot is applied. A torn read (Needs named a goal its Goals lacked, see
+// readSnapshot) also asks for one forced read after it is applied, unless it was itself
+// that follow-up.
 func (m *Model) refresh(force bool) tea.Cmd {
 	now := m.opts.Now()
 	if m.reading {
@@ -296,11 +302,18 @@ type snapshotMsg struct {
 	// needsRan says KeeperWatches and Options.Needs were due and ran, at needsAt.
 	needsRan bool
 	needsAt  time.Time
+	// torn says Options.Needs named a goal the Goals read before it lacked: the Goals were
+	// read again, items still naming an unknown goal were dropped, and a forced read follows.
+	torn bool
 }
 
 // readSnapshot reads the store's change token and does the full read and Options.Needs as
 // refresh describes. It takes every input by value, treats prev's maps and slices as
 // read-only and reads or writes no Model field, so it can run off the Update goroutine.
+//
+// The snapshot it returns never has a Needs item with a non-empty GoalID missing from its
+// Goals: when Options.Needs names an unknown goal (a goal created between the two reads), the
+// Goals are read again, items that still name an unknown goal are dropped and msg.torn is set.
 func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64, read bool, needsAt time.Time, force bool, now time.Time) snapshotMsg {
 	msg := snapshotMsg{token: token, read: read, needsAt: needsAt}
 	full := force || !read
@@ -336,7 +349,15 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 		next.NeedsErr = err
 		if err == nil {
 			next.Needs = items
+			if tornUnknown(next) {
+				msg.torn = true
+				next = tornReread(ctx, opts, prev, next, now, &msg)
+			}
 		}
+	}
+	if tornUnknown(next) {
+		// Also covers Needs kept from prev after Options.Needs failed.
+		next.Needs = tornKnownOnly(next)
 	}
 	if needsDue {
 		msg.needsRan, msg.needsAt = true, now
@@ -346,7 +367,9 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 }
 
 // applySnapshot takes a readSnapshot result into the Model and hands the snapshot to every
-// pane and overlay. It runs on the Update goroutine.
+// pane and overlay. It runs on the Update goroutine. A forced poll that arrived during the
+// read, or a torn read (msg.torn), starts exactly one forced read right after the apply. A
+// torn read that is itself the follow-up of a torn read asks for none.
 func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 	next := msg.snap
 	m.token, m.read, m.needsAt = msg.token, msg.read, msg.needsAt
@@ -364,11 +387,68 @@ func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 	}
 	m.syncGoal()
 	m.reading = false
+	switch {
+	case !msg.torn:
+		m.tornForced = false
+	case !m.tornForced:
+		m.tornForced = true
+		m.pendingForce = true
+	}
 	if m.pendingForce {
 		m.pendingForce = false
 		cmds = append(cmds, m.refresh(true))
 	}
 	return tea.Batch(cmds...)
+}
+
+// tornReread does the full read once more into a copy of next, after Options.Needs named
+// a goal next lacked. On an error it keeps prev's store fields, sets Err and marks the read
+// not good, like the first full read; the Needs and keeper fields of next are kept.
+func tornReread(ctx context.Context, opts Options, prev, next snapshot, now time.Time, msg *snapshotMsg) snapshot {
+	again := next
+	again.Err = nil
+	if err := readStore(ctx, opts, &again); err != nil {
+		again = prev
+		again.At = now
+		again.Err = err
+		again.Keeper, again.KeeperErr = next.Keeper, next.KeeperErr
+		again.Needs, again.NeedsErr = next.Needs, next.NeedsErr
+		msg.read = false
+	}
+	return again
+}
+
+// tornGoalIDs returns the ids of s.Goals.
+func tornGoalIDs(s snapshot) map[string]bool {
+	ids := make(map[string]bool, len(s.Goals))
+	for _, g := range s.Goals {
+		ids[g.ID] = true
+	}
+	return ids
+}
+
+// tornUnknown reports whether a Needs item of s names a goal missing from s.Goals.
+func tornUnknown(s snapshot) bool {
+	ids := tornGoalIDs(s)
+	for _, it := range s.Needs {
+		if it.GoalID != "" && !ids[it.GoalID] {
+			return true
+		}
+	}
+	return false
+}
+
+// tornKnownOnly returns the Needs items of s that name no goal or a goal in s.Goals, in a new
+// slice.
+func tornKnownOnly(s snapshot) []needs.Item {
+	ids := tornGoalIDs(s)
+	var kept []needs.Item
+	for _, it := range s.Needs {
+		if it.GoalID == "" || ids[it.GoalID] {
+			kept = append(kept, it)
+		}
+	}
+	return kept
 }
 
 // syncGoal shows the selected goal's tasks in the Tasks pane.
