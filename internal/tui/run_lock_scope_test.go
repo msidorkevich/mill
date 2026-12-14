@@ -90,13 +90,13 @@ func scopeRetry(t *testing.T, r *actRig) {
 	}
 }
 
-func TestRunLockScopeRStartsNothingWhileAnotherGoalRuns(t *testing.T) {
+func TestRunLockScopeRRequestsGoalFromAnotherGoalRun(t *testing.T) {
 	t.Parallel()
 	r := scopeSetup(t)
 	scopeHold(t, r, runlock.Scope{Goal: "g99"})
 	drain(r.m, press(r.m, "R"))
 	scopeNoDetached(t, r.f)
-	scopeWantLine(t, r.m, fmt.Sprintf("mill run g99 (pid %d) holds the run lock and runs only g99: g1 starts when it ends, or stop it and press S to run every goal", os.Getpid()))
+	scopeWantLine(t, r.m, fmt.Sprintf("goal g1 requested: the running mill run g99 (pid %d) takes it up and runs it with its own goals; follow it with mill watch", os.Getpid()))
 }
 
 func TestRunLockScopeRNamesTaskHolder(t *testing.T) {
@@ -110,7 +110,7 @@ func TestRunLockScopeRNamesTaskHolder(t *testing.T) {
 
 func TestRunLockScopeRStartsNothingWhileItsGoalRuns(t *testing.T) {
 	t.Parallel()
-	for name, sc := range map[string]runlock.Scope{"same goal": {Goal: "g1"}, "every goal": {}} {
+	for name, sc := range map[string]runlock.Scope{"same goal": {Goal: "g1"}, "joined goal": {Goal: "g99", Joined: []string{"g1"}}, "every goal": {}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := scopeSetup(t)
@@ -144,7 +144,7 @@ func TestRunLockScopeRShowsUnreadableLock(t *testing.T) {
 	}
 	drain(r.m, press(r.m, "R"))
 	scopeNoDetached(t, r.f)
-	if s := actStatus(r.m); !strings.HasPrefix(s, "✗ run g1: cannot tell whether mill run holds the run lock: ") {
+	if s := actStatus(r.m); !strings.HasPrefix(s, "✗ run g1: read the run lock ") {
 		t.Errorf("status line = %q, want the lock error\n%s", s, screen(r.m))
 	}
 }
@@ -160,7 +160,7 @@ func TestRunLockScopeRetryStartsNothingWhileAnotherGoalRuns(t *testing.T) {
 
 func TestRunLockScopeRetryLeavesTaskToCoveringRun(t *testing.T) {
 	t.Parallel()
-	for name, sc := range map[string]runlock.Scope{"same goal": {Goal: "g1"}, "every goal": {}} {
+	for name, sc := range map[string]runlock.Scope{"same goal": {Goal: "g1"}, "joined goal": {Goal: "g99", Joined: []string{"g1"}}, "every goal": {}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := scopeSetup(t)
@@ -202,6 +202,7 @@ func TestRunLockScopeSStartsNothingWhileLockIsHeld(t *testing.T) {
 		want string
 	}{
 		"one goal":   {runlock.Scope{Goal: "g99"}, fmt.Sprintf("mill run g99 (pid %d) holds the run lock: stop it, or wait for it to end, then press S to run every goal", pid)},
+		"joined":     {runlock.Scope{Goal: "g99", Joined: []string{"g1"}}, fmt.Sprintf("mill run g99 + g1 (pid %d) holds the run lock: stop it, or wait for it to end, then press S to run every goal", pid)},
 		"one task":   {runlock.Scope{Task: "g99/a"}, fmt.Sprintf("mill task run g99/a (pid %d) holds the run lock: stop it, or wait for it to end, then press S to run every goal", pid)},
 		"every goal": {runlock.Scope{}, fmt.Sprintf("mill run (pid %d) already runs every goal", pid)},
 	} {

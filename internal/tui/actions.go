@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/scheduler"
@@ -282,24 +283,38 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 	return cmd, true
 }
 
-// runGoal starts a detached run of goal in dir. When the run would start nothing, the status
-// line says why instead; a run is not started either when that cannot be told.
+// runGoal starts a detached run of goal in dir, or, while a goal-limited run holds the run
+// lock, asks that run to take goal up (joinrun.Request, as `mill run <goal>` does). When
+// nothing would start, the status line says why instead; nothing is started either when that
+// cannot be told.
 func (m *Model) runGoal(dir, goal string) {
-	lock, lerr := runLockScope(project.PathsAt(dir), goal)
-	stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)
-	switch {
-	case lerr != nil:
-		m.refuse("R", goal, fmt.Sprintf("%v; nothing was started: press R to try again", lerr))
-	case lock.state == lockCovered:
+	o, err := joinrun.Request(context.Background(), m.opts.Store, project.PathsAt(dir), goal)
+	if err != nil {
+		m.refuse("R", goal, fmt.Sprintf("%v; nothing was started: press R to try again", err))
+		return
+	}
+	lock := lockScope{pid: o.Pid, scope: o.Scope}
+	switch o.Kind {
+	case joinrun.Covered:
 		m.notice = lock.coveredLine(goal)
-	case lock.state == lockOther:
+	case joinrun.TaskHeld:
 		m.notice = lock.otherLine(goal)
-	case err != nil:
-		m.refuse("R", goal, fmt.Sprintf("cannot tell whether there is something to run: %v; press R to try again", err))
-	case stop != nil:
-		m.notice = stop.Line("press r on it to retry")
+	case joinrun.Requested:
+		m.notice = joinrun.RequestedLine(o, goal)
+	case joinrun.Refused:
+		m.refuse("R", goal, o.Reason)
+	case joinrun.Ending:
+		m.refuse("R", goal, joinrun.EndingLine(o, goal))
 	default:
-		m.cmds.runDetached(dir, goal)
+		stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)
+		switch {
+		case err != nil:
+			m.refuse("R", goal, fmt.Sprintf("cannot tell whether there is something to run: %v; press R to try again", err))
+		case stop != nil:
+			m.notice = stop.Line("press r on it to retry")
+		default:
+			m.cmds.runDetached(dir, goal)
+		}
 	}
 }
 
