@@ -42,7 +42,7 @@ of values (a command, a path, a model name, a regexp or a glob; the notes say wh
 | `check_cmd` | `""` | free-form shell command, run with `sh -c` in the task's worktree | The project gate. Empty means every gate fails, because a gate with no checks is not a pass. | Always: set it when you set mill up, e.g. `make check`. |
 | `gate_timeout` | `"20m"` | duration > 0 | Bound on each gate command. | When the gate legitimately takes longer, or you want hangs cut off sooner. |
 | `gate_nice` | `10` on macOS and Linux, `0` elsewhere | integer >= 0; `0` disables | Runs gate commands under `nice -n <value>` so they yield the CPU to interactive work. | `0` when `nice` is unavailable or you want gates at full priority. |
-| `gate_max_load` | unset (2 x CPU count); the `MILL_GATE_MAX_LOAD` environment variable overrides the file | number >= 0; `0` disables the check | Load average above which mill holds back a new gate command. | Lower it to protect a busy machine; `0` to run gates regardless of load. |
+| `gate_max_load` | unset (2 x CPU count); the `MILL_GATE_MAX_LOAD` environment variable overrides the file | number >= 0; `0` disables the check | Load average above which mill holds back a new gate command. A gate waits up to 60 minutes for the load to fall to this value; while any gate waits, the scheduler starts no agent. | Lower it to protect a busy machine; `0` to run gates regardless of load. |
 | `implementer_runs_check` | `false` | `true`, `false` | `true` tells implementer, fixer and resolver agents to run `check_cmd` themselves before they finish; `false` leaves `check_cmd` to the gate and agents run the task's checks and the tests of the packages they changed. | `true` when `check_cmd` is cheap and you want agents to catch failures before the gate. |
 | `env_allow` | `[]` | list of environment variable names (letters, digits, underscores, not starting with a digit) | Extra environment variables passed to workers and gate commands, on top of the built-in allowlist. | When a build needs a variable such as `GOPROXY` or a token. |
 | `gate_env` | `[]` | list of `NAME=VALUE` entries | Variables set for gate commands. | To set build flags only for gates, e.g. `CGO_ENABLED=0`. |
@@ -209,6 +209,22 @@ line to delete.
 | `gate_check_base` | `true` | The gate always runs still-failing commands on the task's starting point, so a check that is already broken there blocks the task instead of becoming a finding. |
 | `budget.count` | `"billable"` | Budget limits always count billable tokens (input, output and cache writes). |
 | `runner.api_timeout` | `"15m"` | Each API request of a claude run is bounded by 15 minutes. |
-| `gate_load_wait` | `"5m"` | A gate waits up to 5 minutes for the load to drop below `gate_max_load`. |
+| `gate_load_wait` | `"60m"` | A gate waits up to 60 minutes for the load to drop below `gate_max_load`; meanwhile the scheduler starts no agent. |
 | `merge_check_interval` | `"1m"` | Checks for merged tasks run one minute apart. |
 | `watch_interval` | `"1m"` | Keeper passes run one minute apart. |
+
+## Live and restart-only settings
+
+A running `mill run` reloads `.mill/config.toml` when its modification time or size changes, and
+applies it to the attempts, gates and keeper passes that start afterwards. Running attempts keep
+their values.
+
+- Live: every setting except the ones below, including `check_cmd`, `max_parallel`, `max_attempts`,
+  `gate_*`, `budget.*` and the models and `attempt_timeout` of the runners.
+- Restart only: `worktree_root`, `base_branch`, `remote`, `host.*`, `runner.kind`, `runner.roles`,
+  `runner.fake_script`, `runner.claude_bin`, `runner.opencode.bin`, `runner.opencode.data_dir`,
+  `runner.codex.codex_bin`, `runner.codex.sandbox` and `runner.codex.add_dirs`. A change prints a
+  warning and the run keeps the old values.
+
+A file that fails to load prints a warning and the run keeps the previous config. Other commands
+read the file each time they start. See [REFERENCE.md](REFERENCE.md#config-reload-during-mill-run).

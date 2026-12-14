@@ -1008,6 +1008,58 @@ needs a new `@2` schema. The field sets are pinned by the golden files
 which are regenerated only for an intentional change, with
 `go test -run TestJSONDocumentFields -update`.
 
+## `mill task grant`
+
+`mill task grant <goal/task>` gives a task that its task budget blocks one more attempt and retries
+it, as `mill task retry` does. The grant is the attempt budget of the task's size
+(`[budget.attempt]`): the budget check adds it to the task budget for that task alone, and
+`mill task show` lists the grants (`usd`, `tokens`, `granted_by`, `origin`, `at`). It records a
+`grant` operator action. The command refuses, changing nothing, when:
+
+- the task is not blocked, or is blocked but not by its budget (the message names
+  `mill task retry`);
+- the goal budget blocks it: a grant does not raise `[budget.goal]`; the message says to raise it in
+  `.mill/config.toml`;
+- the attempt budget of the task's size is unlimited, so there is nothing to grant.
+
+On success it prints `Granted <task> <limits> (one more <size> attempt); ...` followed by what the
+retry did (for example `retrying: back to pending. Next: ...`) and exits 0. When the grant was
+recorded but the retry failed, the error says so and to run `mill task retry <task>`.
+
+The dashboard key `b` runs it (origin `dashboard`) for the selected task, or in the task detail.
+Its key help reads `b  grant the selected task one more attempt when its task budget blocks it
+(mill task grant), and retry it`. On any other task the notice says only a task its task budget
+blocks can be granted budget.
+
+## Config reload during `mill run`
+
+A running `mill run` (including its keeper passes) checks `.mill/config.toml` when a task attempt,
+gate or keeper pass starts. When the file's modification time or size changed, it loads the file
+again; the new values apply to the attempts and gates that start afterwards, and a running attempt
+keeps its values. A reload prints `config reloaded: <keys> apply to attempts started from now`.
+
+- Live: budgets (`budget.*`), `max_parallel`, `max_attempts`, gate settings, models and
+  `attempt_timeout` of the runners, and the other settings not listed below.
+- Restart only: `worktree_root` (the store location), `base_branch`, `remote`, `host`, and the
+  runner kinds and how runners start (`runner.kind`, `runner.roles`, `runner.fake_script`,
+  `runner.claude_bin`, `runner.opencode.bin`, `runner.opencode.data_dir`, `runner.codex.codex_bin`,
+  `runner.codex.sandbox`, `runner.codex.add_dirs`). A change prints
+  `config: <keys> change only after mill restarts; keeping the old values` and the old values stay.
+- A file that fails to read or parse prints
+  `config: .mill/config.toml failed to load, keeping the previous config: <error>` once per change,
+  and the run keeps the previous config.
+
+## Gate load wait
+
+Before a gate command starts, mill waits for the 1-minute load to fall to `gate_max_load` or below,
+polling every second, for at most 60 minutes; then it starts the gate and logs that the load was
+still high. While any gate waits, the scheduler starts no agent and prints
+`waiting for load: a gate waits for the machine load; starting no agent`; when no gate waits it
+prints `load wait over: no gate waits for the machine load; starting agents again`. If the hold
+cannot be checked, it prints `load hold: <error>; starting no agent until it can be checked`.
+The task's phase is `waiting for load` and its status text is `waiting for load (L > gate_max_load M)`,
+for example `waiting for load (5.20 > gate_max_load 4)`.
+
 ## Dashboard run keys
 
 | Key | Command it starts | Log |
@@ -1015,6 +1067,7 @@ which are regenerated only for an intentional change, with
 | `S` | `mill run` (every goal of the repository of the selection) | `.mill/runs/run.log` |
 | `R` | `mill run <goal>` | `.mill/runs/<goal>-run.log` |
 | `r` | `mill task retry <id>`, then `mill run <goal>` | `.mill/runs/<goal>-run.log` |
+| `b` | `mill task grant <id>` (a task its task budget blocks) | none: the output shows in the output panel |
 
 `S` starts nothing while any run holds the run lock (`.mill/run.lock`). `R` while a goal-limited run
 of another goal holds it asks that run to take the goal up, as `mill run <goal>` does (below). `R`
@@ -1154,6 +1207,13 @@ Two kinds record a flaky gate (a command that failed and then passed). Both have
   lacks: the task is moved onto its base instead of waiting for `goals`; omitted when none), and
   `phase` and `head` (the gate that held a verified or published task and the branch head, omitted
   for a task gate).
+
+The kind `operator-action` records what the operator (or mill) did to a goal or task. Its data:
+`action`, `origin` (`cli`, `dashboard` or `forge`), `task` and `detail`. The action `grant` is
+recorded by `mill task grant` (and the dashboard key `b`); its `detail` is the granted limits. The
+origin `auto` appears only on the action `retry`: mill retried a task held for a flaky gate once
+its fix goals landed (by the run's merge check, `mill sync` or `mill keep`). Such an event is not
+counted as an intervention by `mill stats ops`.
 
 Flags:
 
