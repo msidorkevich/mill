@@ -15,6 +15,11 @@ import (
 // Tests lower it.
 var gracePeriod = 2 * time.Second
 
+// binArgs go between Bin() and the arguments of every git command. They are empty in
+// production; tests that fake git set Bin() to an interpreter and binArgs to the script, so
+// the script is read and never exec'd.
+var binArgs []string
+
 // noAutoMaintenance goes before the subcommand of every git command mill runs: it switches
 // off automatic gc and maintenance, which would otherwise fork and outlive the command.
 var noAutoMaintenance = []string{"-c", "gc.auto=0", "-c", "maintenance.auto=false"}
@@ -42,7 +47,7 @@ func commandWithHooks(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 func command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, Bin(), append(append([]string{}, noAutoMaintenance...), args...)...)
+	cmd := exec.CommandContext(ctx, Bin(), append(append(append([]string{}, binArgs...), noAutoMaintenance...), args...)...)
 	cmd.Cancel = func() error {
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}

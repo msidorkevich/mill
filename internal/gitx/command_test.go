@@ -8,19 +8,22 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // cancelFakeGit installs a shell script as the git binary for the test and restores the real
-// one and the grace period afterwards.
+// one and the grace period afterwards. The script is run as `/bin/sh <script>`, never exec'd:
+// on macOS the first exec of a newly written file waits for a syspolicyd assessment that is
+// queued machine-wide, so under a parallel `make check` the fake git did not start within
+// the test's 10s wait.
 func cancelFakeGit(t *testing.T, script string, grace time.Duration) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "git")
-	testenv.WriteExecutable(t, path, []byte(script))
-	prevBin, prevGrace := Bin(), gracePeriod
-	binPath, gracePeriod = path, grace
-	t.Cleanup(func() { binPath, gracePeriod = prevBin, prevGrace })
+	path := filepath.Join(t.TempDir(), "git.sh")
+	if err := os.WriteFile(path, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prevBin, prevArgs, prevGrace := Bin(), binArgs, gracePeriod
+	binPath, binArgs, gracePeriod = "/bin/sh", []string{path}, grace
+	t.Cleanup(func() { binPath, binArgs, gracePeriod = prevBin, prevArgs, prevGrace })
 }
 
 // cancelRepo returns a temp dir with a .git directory for the fake git to lock.
