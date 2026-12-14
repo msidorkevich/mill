@@ -84,7 +84,9 @@ func TestRecordOperatorActionRejectsUnknownActionAndAutoOrigin(t *testing.T) {
 		{"unknown action", g.ID, "explode", OpOriginCLI, `unknown action "explode"`},
 		{"unknown origin", g.ID, OpSync, "cron", `unknown origin "cron"`},
 		{"empty origin", g.ID, OpSync, "", `unknown origin ""`},
-		{"auto origin", g.ID, OpSync, OpOriginAuto, `origin "auto"`},
+		{"auto origin of a sync", g.ID, OpSync, OpOriginAuto, `origin "auto"`},
+		{"auto origin of a drop", g.ID, OpDrop, OpOriginAuto, `origin "auto"`},
+		{"auto origin of a send back", g.ID, OpSendBack, OpOriginAuto, `origin "auto"`},
 		{"empty goal", "", OpSync, OpOriginCLI, "goal id is empty"},
 	}
 	for _, c := range cases {
@@ -156,5 +158,30 @@ func TestRecordOperatorActionAcceptsForgeOrigin(t *testing.T) {
 	evs := operatorActionEvents(t, s)
 	if len(evs) != 1 || !strings.Contains(string(evs[0].Data), `"origin":"forge"`) {
 		t.Fatalf("operator-action events = %+v, want one with origin forge", evs)
+	}
+}
+
+func TestRecordOperatorActionAcceptsAutoOriginForRetryOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	g, err := s.CreateGoal(ctx, "goal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordOperatorAction(ctx, g.ID, OpRetry, OpOriginAuto, TaskID(g.ID, "a"), "flaky fix landed: g2"); err != nil {
+		t.Fatalf("RecordOperatorAction retry with origin auto: %v", err)
+	}
+	for _, action := range OpKinds {
+		if action == OpRetry {
+			continue
+		}
+		if err := s.RecordOperatorAction(ctx, g.ID, action, OpOriginAuto, "", ""); err == nil || !strings.Contains(err.Error(), `origin "auto"`) {
+			t.Errorf("%s with origin auto: err = %v, want a refusal", action, err)
+		}
+	}
+	evs := operatorActionEvents(t, s)
+	if len(evs) != 1 || string(evs[0].Data) != `{"action":"retry","origin":"auto","task":"`+TaskID(g.ID, "a")+`","detail":"flaky fix landed: g2"}` {
+		t.Fatalf("operator-action events = %+v, want the one auto retry", evs)
 	}
 }

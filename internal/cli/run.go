@@ -343,8 +343,9 @@ func recordKilled(ctx context.Context, env Env, s *store.Store, command string, 
 
 // startMergeTimer runs merge checks (mergewatch.Loop) for goal, "" for every goal, every
 // merge_check_interval in a goroutine until stop is called; stop waits for it to end.
-// Each finished check is recorded as a pass of rec (nil records none), with the next check due
-// one interval later.
+// After each check it retries the tasks held for a flaky gate whose fix landed
+// (retryLandedFlakyHolds). Each finished check is recorded as a pass of rec (nil records none),
+// with the next check due one interval later.
 func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, goal string, rec *keepWatch) (stop func()) {
 	tctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -356,6 +357,10 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 		defer close(done)
 		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout},
 			cfg.MergeCheckInterval.Duration, func(ctx context.Context, d time.Duration) bool {
+				// A fix goal the check landed releases the tasks held for its flake.
+				if err := retryLandedFlakyHolds(ctx, env, s, cfg, paths, "run", env.Stdout); err != nil && ctx.Err() == nil {
+					fmt.Fprintf(env.Stderr, "mill run: %v; the next merge check tries again\n", err)
+				}
 				// Loop waits right after each check: that is when the check ended.
 				if rec != nil {
 					end := env.now()
