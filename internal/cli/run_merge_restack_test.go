@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -49,12 +51,18 @@ func rmrRepo(t *testing.T, g *gates, script, parallel string) (root, bare string
 // waited for.
 func rmrStart(t *testing.T, root string, g *gates, mergeWait func(context.Context, time.Duration) bool) *asyncRun {
 	t.Helper()
+	return rmrStartArgs(t, root, g, mergeWait, "run")
+}
+
+// rmrStartArgs is rmrStart running `mill <args>`.
+func rmrStartArgs(t *testing.T, root string, g *gates, mergeWait func(context.Context, time.Duration) bool, args ...string) *asyncRun {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
 	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
 		KeepWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, MergeWait: mergeWait, RunWatch: true}
 	go func() {
-		r.done <- Run(ctx, env, []string{"run"})
+		r.done <- Run(ctx, env, args)
 	}()
 	t.Cleanup(func() {
 		g.release(t, "all")
@@ -80,6 +88,8 @@ func TestRunMergeCheckPublishesQueuedChildOfLandedParentWhileOtherTaskRuns(t *te
 	script := schedScript(map[string]string{"g1/p": "p.txt", "g1/c": "c.txt", "g2/q": "q.txt"})
 	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
 	hook := ciPollConfigure(t, root, "1ms")
+	hook.ciPollScript(t, "g1/p", "pending", "")
+	hook.ciPollScript(t, "g1/c", "pending", "")
 	approvePlan(t, root, "g2", schedPlan(t, g, "Other", schedTask{id: "q", file: "q.txt", barrier: "g2-q"}))
 	s := openTestStore(t, root)
 	// p merges on the forge before the run, so c is still queued when the run starts and the
@@ -90,7 +100,12 @@ func TestRunMergeCheckPublishesQueuedChildOfLandedParentWhileOtherTaskRuns(t *te
 	waitStatus(t, s, r, "g1/p", store.TaskLanded)
 	waitStatus(t, s, r, "g1/c", store.TaskPublished)
 
-	// The scheduler still runs q: c published at a merge check, not after the run.
+	// The merge checks' keeper pass also queries the CI status of the c it published.
+	waitSched(t, r, "the status hook to be asked about g1/c", func() bool {
+		return slices.Contains(hook.ciPollCalls(t), "g1/c")
+	})
+
+	// The scheduler still runs q: c published and was queried at a merge check, not after the run.
 	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
 		t.Fatalf("g2/q = %s/%s after g1/c published, want running in its gate", st, ph)
 	}
@@ -109,10 +124,6 @@ func TestRunMergeCheckPublishesQueuedChildOfLandedParentWhileOtherTaskRuns(t *te
 	main := gitC(t, root, "rev-parse", "origin/main")
 	if parent := gitC(t, root, "rev-parse", b.PublishedSHA+"^"); parent != main {
 		t.Errorf("published g1/c parent = %s, want origin/main %s", parent, main)
-	}
-	// The step ran no CI status query: the status hook was asked about no task.
-	if calls := hook.ciPollCalls(t); len(calls) != 0 {
-		t.Errorf("the status hook ran for %v while the scheduler worked, want none", calls)
 	}
 }
 
@@ -159,9 +170,9 @@ func TestRunMergeCheckLeavesTaskTheSchedulerHoldsAlone(t *testing.T) {
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g1/c"]; ok {
 		t.Error("the step published g1/c, which the scheduler holds")
 	}
-	// The step saw c and left it alone because the scheduler's claim made it busy.
-	if out := r.stdout.String(); !strings.Contains(out, "g1/c: busy (") || !strings.Contains(out, "restacked at a later merge check") {
-		t.Errorf("the step did not list g1/c busy:\n%s", out)
+	// The step's keeper pass of g1 landed p and left c, which the scheduler holds, alone.
+	if out := r.stdout.String(); !strings.Contains(out, "\nGoal g1:\n") || strings.Contains(out, "g1/c: restacked") {
+		t.Errorf("the step did not keep g1 around the held g1/c:\n%s", out)
 	}
 }
 
@@ -312,5 +323,241 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
 	}
 	if most, _ := rmrMaxConcurrent(t, log); most > 1 {
 		t.Errorf("at most %d agents ran at once across the run, want at most max_parallel = 1", most)
+	}
+}
+
+func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
+	t.Parallel()
+	g := newGates(t)
+	done := `"output": {"summary": "s", "files_changed": [], "notes": ""}`
+	pass := `"verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]`
+	script := `{"tasks": {
+  "g1/p": ` + taskSteps(`{"p.txt": "x\n"}`) + `,
+  "g1/c": {"implementer": [{` + done + `, "files": {"c.txt": "x\n"}}], ` + pass + `,
+           "resolver": [{"output": {"summary": "kept both sides", "resolved": ["c.txt"]}, "files": {"c.txt": "resolved\n"}}]},
+  "g2/q": ` + taskSteps(`{"q.txt": "x\n"}`) + `
+}}`
+	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	approvePlan(t, root, "g2", schedPlan(t, g, "Other", schedTask{id: "q", file: "q.txt", barrier: "g2-q"}))
+	s := openTestStore(t, root)
+	// main on the forge gets a commit that conflicts with c's c.txt.
+	f := forge(t, bare)
+	forgeCommit(t, f, "c.txt", "forge\n", "conflicting c.txt")
+	gitC(t, f, "push", "-q", "origin", "main")
+	r := rmrStartArgs(t, root, g, func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, "run", "g2")
+
+	// While g2/q holds its gate, a merge check publishes goal g1's verified (queued) task c
+	// onto p's review.
+	waitHeld(t, s, r, "g2/q")
+	waitStatus(t, s, r, "g1/c", store.TaskPublished)
+	headBefore, _ := rmrHead(t, s, "g1/c")
+	// p merges on the forge: a later check lands it and restacks the published c onto main
+	// past the conflict (the resolver runs), and re-publishes it.
+	mergeReview(t, f, "g1/p")
+	waitStatus(t, s, r, "g1/p", store.TaskLanded)
+	waitSched(t, r, "g1/c to be re-published, moved onto main past the conflict", func() bool {
+		st, _ := statusOf(t, s, "g1/c")
+		h, b := rmrHead(t, s, "g1/c")
+		if st != store.TaskPublished || b != "main" || h == headBefore {
+			return false
+		}
+		ref := remoteRefs(t, bare)["refs/heads/review/g1/c"]
+		return ref != "" && gitC(t, bare, "merge-base", "main", ref) == gitC(t, bare, "rev-parse", "main")
+	})
+	// The run's own goal still runs: g1 was kept by a merge check, not after the run.
+	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+		t.Fatalf("g2/q = %s/%s after g1/c published, want running in its gate", st, ph)
+	}
+	b, err := s.GetBranch(context.Background(), "g1/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := remoteRefs(t, bare)["refs/heads/review/g1/c"]; got != b.PublishedSHA {
+		t.Errorf("remote review/g1/c = %q, want the published commit %q", got, b.PublishedSHA)
+	}
+	// Each check's work is printed as `mill keep --watch` prints it: below the goal's header,
+	// also at the later check, although an earlier one printed that header too.
+	const restacked = "\ng1/c: restacked onto main ("
+	var blocks []string
+	isRestack := func(b string) bool { return strings.Contains(b, restacked) }
+	waitSched(t, r, "the output of the check that restacked g1/c", func() bool {
+		out := r.stdout.String()
+		blocks = rmrGoalBlocks(out, "g1")
+		return strings.Contains(out, restacked)
+	})
+	i := slices.IndexFunc(blocks, isRestack)
+	if i < 1 {
+		t.Fatalf("the restack of g1/c is in block %d of goal g1, want it below the header of a later check:\n%s", i, r.stdout)
+	}
+	if want := "\ng1/c: republished review/g1/c at "; !strings.Contains(blocks[i], want) {
+		t.Errorf("the block of the check that restacked g1/c lacks %q:\n%s", want, blocks[i])
+	}
+	if want := "\nPublished from queue:\n  g1/c  review/g1/c at "; !strings.Contains(strings.Join(blocks[:i], ""), want) {
+		t.Errorf("the blocks of the checks before lack %q:\n%s", want, r.stdout)
+	}
+}
+
+// The steps run in a fixed order: the scheduler runs whole tasks of g2 while a merge check's
+// keeper pass of g1 is held in its resolver. Under -race it covers what both share.
+func TestRunMergeCheckKeeperPassOverlapsRunningSchedulerTasks(t *testing.T) {
+	t.Parallel()
+	g := newGates(t)
+	log := filepath.Join(t.TempDir(), "resolver")
+	done := `"output": {"summary": "s", "files_changed": [], "notes": ""}`
+	pass := `"verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]`
+	script := `{"tasks": {
+  "g1/p": ` + taskSteps(`{"p.txt": "x\n"}`) + `,
+  "g1/c": {"implementer": [{` + done + `, "files": {"c.txt": "x\n"}}], ` + pass + `,
+           "resolver": [{"shell": ` + rmrShell(t, log, g.dir, "c-resolver") + `, "output": {"summary": "kept both sides", "resolved": ["c.txt"]}, "files": {"c.txt": "resolved\n"}}]},
+  "g2/q1": ` + taskSteps(`{"q1.txt": "x\n"}`) + `,
+  "g2/q2": ` + taskSteps(`{"q2.txt": "x\n"}`) + `,
+  "g2/q3": ` + taskSteps(`{"q3.txt": "x\n"}`) + `
+}}`
+	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	approvePlan(t, root, "g2", schedPlan(t, g, "Other",
+		schedTask{id: "q1", file: "q1.txt", barrier: "g2-q1"},
+		schedTask{id: "q2", file: "q2.txt", deps: []string{"q1"}},
+		schedTask{id: "q3", file: "q3.txt", barrier: "g2-q3", deps: []string{"q2"}}))
+	s := openTestStore(t, root)
+	f := forge(t, bare)
+	forgeCommit(t, f, "c.txt", "forge\n", "conflicting c.txt")
+	gitC(t, f, "push", "-q", "origin", "main")
+	r := rmrStartArgs(t, root, g, func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, "run", "g2")
+
+	waitHeld(t, s, r, "g2/q1")
+	waitStatus(t, s, r, "g1/c", store.TaskPublished)
+	headBefore, _ := rmrHead(t, s, "g1/c")
+	mergeReview(t, f, "g1/p")
+	waitSched(t, r, "a merge check's pass to start g1/c's resolver", func() bool {
+		_, started := rmrMaxConcurrent(t, log)
+		return started == 1
+	})
+
+	// The pass is held in the resolver: q1 ends, q2 runs from start to end and q3 starts.
+	g.release(t, "g2-q1")
+	waitStatus(t, s, r, "g2/q2", store.TaskVerified)
+	waitHeld(t, s, r, "g2/q3")
+	if h, _ := rmrHead(t, s, "g1/c"); h != headBefore {
+		t.Fatalf("g1/c moved to %s while its resolver was held, want %s", h, headBefore)
+	}
+
+	// The pass ends while q3 still runs: g1/c is moved onto main and re-published.
+	g.release(t, "c-resolver")
+	waitSched(t, r, "g1/c to be re-published on main", func() bool {
+		st, _ := statusOf(t, s, "g1/c")
+		h, b := rmrHead(t, s, "g1/c")
+		if st != store.TaskPublished || b != "main" || h == headBefore {
+			return false
+		}
+		ref := remoteRefs(t, bare)["refs/heads/review/g1/c"]
+		return ref != "" && gitC(t, bare, "merge-base", "main", ref) == gitC(t, bare, "rev-parse", "main")
+	})
+	if st, ph := statusOf(t, s, "g2/q3"); st != store.TaskRunning || ph != store.PhaseGate {
+		t.Errorf("g2/q3 = %s/%s after the pass, want running in its gate", st, ph)
+	}
+	g.release(t, "g2-q3")
+	waitStatus(t, s, r, "g2/q3", store.TaskVerified)
+}
+
+// A keeper pass routes its pipeline's progress lines to itself while it runs (Progress): the
+// scheduler's tasks that start meanwhile must not write there.
+//
+// Not parallel: it replaces keeperPassFn, which parallel tests only read after it is restored.
+func TestRunMergeCheckKeeperPassTakesNoProgressOfSchedulerTasks(t *testing.T) {
+	g := newGates(t)
+	root, _ := rmrRepo(t, g, schedScript(map[string]string{"g1/p": "p.txt", "g1/c": "c.txt", "g2/q1": "q1.txt", "g2/q2": "q2.txt"}),
+		"max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	approvePlan(t, root, "g2", schedPlan(t, g, "Other",
+		schedTask{id: "q1", file: "q1.txt", barrier: "g2-q1"},
+		schedTask{id: "q2", file: "q2.txt", deps: []string{"q1"}}))
+	s := openTestStore(t, root)
+
+	// The first pass of g1 is held with its progress routed to routed.
+	routed := &syncBuffer{}
+	held, proceed := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	orig := keeperPassFn
+	keeperPassFn = func(ctx context.Context, o keeper.Options) (keeper.Result, error) {
+		if o.Goal == "g1" && once.CompareAndSwap(false, true) {
+			o.Pipeline.Progress = func(_, line string) { routed.Write([]byte(line)) }
+			close(held)
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+			}
+			o.Pipeline.Progress = nil
+		}
+		return orig(ctx, o)
+	}
+	t.Cleanup(func() { keeperPassFn = orig })
+	r := rmrStartArgs(t, root, g, func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, "run", "g2")
+	waitHeld(t, s, r, "g2/q1")
+	waitSched(t, r, "a merge check's keeper pass of g1", func() bool {
+		select {
+		case <-held:
+			return true
+		default:
+			return false
+		}
+	})
+
+	g.release(t, "g2-q1")
+	waitStatus(t, s, r, "g2/q2", store.TaskVerified)
+	close(proceed)
+	if got := routed.String(); got != "" {
+		t.Errorf("the keeper pass received progress lines of the scheduler's tasks:\n%s", got)
+	}
+	if out := r.stdout.String(); !strings.Contains(out, "g2/q2 a1 implementer") {
+		t.Errorf("the run did not print g2/q2's progress:\n%s", out)
+	}
+}
+
+// rmrGoalBlocks returns the blocks of goal in out, in order: each from its `Goal <id>:` header
+// to the next blank line.
+func rmrGoalBlocks(out, goal string) []string {
+	var blocks []string
+	header := "Goal " + goal + ":\n"
+	for _, b := range strings.Split(out, "\n\n") {
+		if strings.HasPrefix(b, header) {
+			blocks = append(blocks, b+"\n")
+		} else if i := strings.Index(b, "\n"+header); i >= 0 {
+			blocks = append(blocks, b[i+1:]+"\n")
+		}
+	}
+	return blocks
+}
+
+func TestRunMergeCheckPrintsNewKeeperLinesUnderTheirGoalAndSection(t *testing.T) {
+	t.Parallel()
+	const tail = "\nCombined check: not run (fewer than two branches are ready).\n"
+	// Each pass is what keepPass printed at one merge check; want is what the run shows of it.
+	var last map[string]bool
+	for _, tc := range []struct{ name, pass, want string }{
+		{"first check shows everything",
+			"\nGoal g1:\nRebased:\n  g1/a  onto main (1)\n\nGoal g2:\nNothing to do.\n" + tail,
+			"\nGoal g1:\nRebased:\n  g1/a  onto main (1)\n\nGoal g2:\nNothing to do.\n" + tail},
+		{"nothing new shows nothing",
+			"\nGoal g1:\nRebased:\n  g1/a  onto main (1)\n\nGoal g2:\nNothing to do.\n" + tail, ""},
+		{"a section another goal had too keeps its header and title",
+			"\nGoal g1:\nRebased:\n  g1/a  onto main (1)\n\nGoal g2:\nRebased:\n  g2/x  onto main (1)\n" + tail,
+			"\nGoal g2:\nRebased:\n  g2/x  onto main (1)\n"},
+		{"a new entry of a repeated section keeps its header and title",
+			"\nGoal g1:\nRebased:\n  g1/a  onto main (1)\n  g1/b  onto main (1)\n\nGoal g2:\nNothing to do.\n" + tail,
+			"\nGoal g1:\nRebased:\n  g1/b  onto main (1)\n\nGoal g2:\nNothing to do.\n"},
+		{"a changed reason is shown with its task, and the next step with its blank line",
+			"\nGoal g1:\nBlocked:\n  g1/a  gate failed\n    see log\n\nNext: inspect blocked tasks with `mill task show <id>`.\n" + tail,
+			"\nGoal g1:\nBlocked:\n  g1/a  gate failed\n    see log\n\nNext: inspect blocked tasks with `mill task show <id>`.\n"},
+		{"only the combined check changed",
+			"\nGoal g1:\nBlocked:\n  g1/a  gate failed\n    see log\n\nNext: inspect blocked tasks with `mill task show <id>`.\n\nCombined check: failed.\n  culprit: g1/b\n",
+			"\nCombined check: failed.\n  culprit: g1/b\n"},
+		{"a goal whose pass failed shows its header",
+			"\nGoal g3:\n\nCombined check: failed.\n  culprit: g1/b\n", "\nGoal g3:\n"},
+	} {
+		// The cases run in order: each check is compared with the one before it.
+		var got string
+		got, last = newKeepLines(tc.pass, last)
+		if got != tc.want {
+			t.Errorf("%s: shown:\n%q\nwant:\n%q", tc.name, got, tc.want)
+		}
 	}
 }
