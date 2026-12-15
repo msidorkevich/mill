@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -368,25 +367,11 @@ func TestStoreErrorIsShownNotHidden(t *testing.T) {
 // TestPackageHasNoStoreWritesOrSQL checks the package source: the TUI only reads the store.
 func TestPackageHasNoStoreWritesOrSQL(t *testing.T) {
 	t.Parallel()
-	files, err := filepath.Glob("*.go")
+	problems, err := srcCheckScan(srcCheckFiles)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writes := regexp.MustCompile(`\.(Create|Approve|Set|Update[A-Z]|Start[A-Z]|Finish|Append|Reject|Request|Reset|Save|Mark|Recover|Clear)\w*\(ctx`)
-	sql := regexp.MustCompile(`(?i)\b(SELECT\s.+\sFROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b|database/sql|\.DB\(\)`)
-	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if loc := writes.FindIndex(b); loc != nil {
-			t.Errorf("%s calls a store write method: %s", f, b[loc[0]:loc[1]])
-		}
-		if loc := sql.FindIndex(b); loc != nil {
-			t.Errorf("%s contains SQL: %s", f, b[loc[0]:loc[1]])
-		}
+	for _, p := range problems {
+		t.Error(p)
 	}
 }
