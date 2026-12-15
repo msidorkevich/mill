@@ -289,6 +289,19 @@ func (s *Store) blockRestack(ctx context.Context, id, from, reason string, more 
 // SetTaskStatus changes a task's status, phase and reason and records a task-status event.
 // Setting a task pending clears its approval in the same transaction.
 func (s *Store) SetTaskStatus(ctx context.Context, id, status, phase, reason string) error {
+	return s.setTaskStatusAndEvents(ctx, id, status, phase, reason, "", nil)
+}
+
+// SetTaskStatusWithEvent does what SetTaskStatus does and, in the same transaction, appends
+// a second event of the given kind with data for the task. A reader never sees the status
+// without the event: if any step fails, nothing is committed.
+func (s *Store) SetTaskStatusWithEvent(ctx context.Context, id, status, phase, reason, kind string, data any) error {
+	return s.setTaskStatusAndEvents(ctx, id, status, phase, reason, kind, data)
+}
+
+// setTaskStatusAndEvents implements SetTaskStatus and SetTaskStatusWithEvent. When kind is
+// empty no extra event is appended.
+func (s *Store) setTaskStatusAndEvents(ctx context.Context, id, status, phase, reason, kind string, data any) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("set status of task %s: %w", id, err)
@@ -302,6 +315,11 @@ func (s *Store) SetTaskStatus(ctx context.Context, id, status, phase, reason str
 	if err := s.appendEventTx(ctx, tx, "task-status", g, id,
 		map[string]string{"status": status, "phase": phase, "reason": reason}); err != nil {
 		return err
+	}
+	if kind != "" {
+		if err := s.appendEventTx(ctx, tx, kind, g, id, data); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

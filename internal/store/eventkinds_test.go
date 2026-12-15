@@ -72,6 +72,8 @@ var kindsNonLiteral = map[string]string{
 var kindsWriters = map[string]bool{
 	"store.AppendEvent":   true,
 	"store.appendEventTx": true,
+	// setTaskStatusAndEvents passes its kind on; SetTaskStatusWithEvent calls are checked below.
+	"store.setTaskStatusAndEvents": true,
 }
 
 // kindsSite is one event write found in the sources.
@@ -83,7 +85,8 @@ type kindsSite struct {
 }
 
 // kindsSites returns the event writes of the parsed files of one package directory dir:
-// the kind arguments of AppendEvent and appendEventTx calls and of raw events INSERTs.
+// the kind arguments of AppendEvent, appendEventTx and SetTaskStatusWithEvent calls and of
+// raw events INSERTs.
 func kindsSites(fset *token.FileSet, dir string, files []*ast.File) []kindsSite {
 	var out []kindsSite
 	for _, f := range files {
@@ -113,6 +116,8 @@ func kindsSites(fset *token.FileSet, dir string, files []*ast.File) []kindsSite 
 					add(c.Args[1])
 				case name == "appendEventTx" && len(c.Args) == 6:
 					add(c.Args[2])
+				case name == "SetTaskStatusWithEvent" && len(c.Args) == 7:
+					add(c.Args[5])
 				}
 				for i, a := range c.Args {
 					if s, ok := kindsString(a); ok && strings.Contains(s, "INSERT INTO events") {
