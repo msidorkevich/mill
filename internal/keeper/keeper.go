@@ -819,6 +819,20 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 	if err := k.claims().Gone(ctx, t.ID); err != nil {
 		return false, err
 	}
+	// Its review may have merged since the pass's sync: it is landed, not gated and re-published.
+	if wasPublished {
+		landed, err := k.landedMeanwhile(ctx, t.ID, "re-gating it after the restack")
+		if err != nil {
+			return false, err
+		}
+		if landed {
+			if k.step != nil {
+				// Its children were restacked onto a head that is gone: restack them again.
+				k.step.MarkStale()
+			}
+			return true, nil
+		}
+	}
 	po, actErr := k.gateOptions(ctx, t.ID)
 	var flaky *publish.FlakyGateError // the gate was flaky: the task is held
 	if r.agent {
@@ -1191,6 +1205,20 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 	t, err := k.Store.GetTask(ctx, id)
 	if err != nil {
 		return fmt.Errorf("load %s to re-publish it: %w", id, err)
+	}
+	// Its review may have merged since the pass's sync: it is landed, not gated and re-published.
+	// A re-publish that skips the gate runs no gate and is left alone.
+	if t.Status == store.TaskPublished && !skipGate {
+		landed, err := k.landedMeanwhile(ctx, id, "re-gating and re-publishing it")
+		if err != nil {
+			return err
+		}
+		if landed {
+			if k.step != nil {
+				k.step.MarkStale()
+			}
+			return nil
+		}
 	}
 	var serialize func(func())
 	if k.step != nil {

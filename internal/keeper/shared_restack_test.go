@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
@@ -77,7 +78,7 @@ func TestKeeperLandsTaskWhoseDeletedReviewBranchReachedBase(t *testing.T) {
 	}
 }
 
-// The remote cannot be reached, so the parent check of the keeper's re-publish cannot decide:
+// The remote cannot be reached, so the merged check of the keeper's re-publish cannot decide:
 // as in the syncer, the task stays published and the error is returned (and ends the pass)
 // instead of blocking the task.
 func TestKeeperLeavesTaskPublishedWhenParentCheckCannotDecide(t *testing.T) {
@@ -102,9 +103,9 @@ func TestKeeperLeavesTaskPublishedWhenParentCheckCannotDecide(t *testing.T) {
 	err = k.claims().WithClaim(ctx, ksmChild, store.TaskPublished, func() error {
 		return k.republish(ctx, ksmChild)
 	})
-	var ce *publish.ParentCheckError
-	if !errors.As(err, &ce) {
-		t.Fatalf("republish = %v, want a ParentCheckError\n%s", err, e.out)
+	// The merged check fetches first: the failed fetch is the error, and it says what to do next.
+	if err == nil || !strings.Contains(err.Error(), "fetch origin") || !strings.Contains(err.Error(), "run keep again") {
+		t.Fatalf("republish = %v, want the failed fetch of origin and the next step\n%s", err, e.out)
 	}
 	tk, _ := e.o.Store.GetTask(ctx, ksmChild)
 	if tk.Status != store.TaskPublished {
