@@ -41,6 +41,7 @@ func cmsSetup(t *testing.T, checkCmd string, fetchErr error) *cmsEnv {
 		return now
 	}
 	e.o.MergeRecheckInterval = time.Millisecond
+	e.o.Sleep = func(context.Context, time.Duration) error { return nil }
 	e.o.Fetch = func(ctx context.Context, dir, remote string) error {
 		e.fetches.Add(1)
 		if fetchErr != nil {
@@ -187,8 +188,8 @@ func TestCombinedCheckFetchFailureIsAnError(t *testing.T) {
 	e := cmsSetup(t, cmsRedGate, errors.New("remote unreachable"))
 	res, err := Combined(context.Background(), e.o)
 	if err == nil || !strings.Contains(err.Error(), "fetch origin") || !strings.Contains(err.Error(), "remote unreachable") ||
-		!strings.Contains(err.Error(), "run keep again") {
-		t.Fatalf("Combined = %+v, %v; want the failed fetch of origin with a next step\n%s", res, err, e.out)
+		!strings.Contains(err.Error(), "next pass retries") {
+		t.Fatalf("Combined = %+v, %v; want the failed fetch of origin with the retry wording\n%s", res, err, e.out)
 	}
 	if len(res.Stopped) != 0 || res.Verdict != "" {
 		t.Fatalf("result = %+v, want neither stopped nor a verdict", res)

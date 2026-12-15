@@ -46,6 +46,7 @@ func mergeRecheckCISetup(t *testing.T, merge bool, advance time.Duration, fetchE
 		}
 		return start
 	}
+	e.o.Sleep = func(context.Context, time.Duration) error { return nil }
 	e.o.Fetch = func(ctx context.Context, dir, remote string) error {
 		e.fetches.Add(1)
 		if fetchErr != nil {

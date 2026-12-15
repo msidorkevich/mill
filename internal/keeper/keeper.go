@@ -82,6 +82,8 @@ type Options struct {
 	MergeRecheckInterval time.Duration
 	// Fetch fetches remote in dir for that check; nil means gitx.Fetch.
 	Fetch func(ctx context.Context, dir, remote string) error
+	// Sleep waits between the attempts of a failed fetch; nil means gitx.SleepContext.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// TryAgent, when set, is asked for an agent slot before the gate fixer, the CI fixer or the
 	// conflict resolver starts on taskID (Pass hands it to the sync's resolver too). ok false starts no agent and leaves the task as it was (no claim held,
 	// status and branch unchanged) and lists it in Result.Skipped; the next pass tries again.
@@ -177,12 +179,8 @@ func (k *keeper) fetchBase(ctx context.Context, id, action string) error {
 	if interval > 0 && !k.recheck.last.IsZero() && now.Sub(k.recheck.last) < interval {
 		return nil
 	}
-	fetch := k.Fetch
-	if fetch == nil {
-		fetch = gitx.Fetch
-	}
-	if err := fetch(ctx, k.Paths.Root, k.Cfg.Remote); err != nil {
-		return fmt.Errorf("fetch %s to check whether %s merged before %s: %w; check the remote and run keep again", k.Cfg.Remote, id, action, err)
+	if err := gitx.FetchRetry(ctx, k.Fetch, k.Sleep, k.Paths.Root, k.Cfg.Remote); err != nil {
+		return fmt.Errorf("check whether %s merged before %s: %w", id, action, err)
 	}
 	k.recheck.last = now
 	return nil
@@ -414,7 +412,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	var kx *executor
 	sr, err := syncer.Sync(ctx, syncer.Options{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, Host: o.Host, Out: o.Out, Stderr: o.Stderr, Now: o.Now, SkipCIStatus: true,
 		ReportRedGate: true, LeaveFanIn: true, Claimer: o.Claimer, MaxParallelGates: o.MaxParallelGates, GateSlotPoll: o.GateSlotPoll,
-		Pipeline: o.Pipeline, ResolveOrigin: store.OriginKeepResolve, Fetch: o.Fetch, MergeRecheckInterval: o.MergeRecheckInterval,
+		Pipeline: o.Pipeline, ResolveOrigin: store.OriginKeepResolve, Fetch: o.Fetch, Sleep: o.Sleep, MergeRecheckInterval: o.MergeRecheckInterval,
 		TryAgent: o.TryAgent,
 		Executor: func(sx *syncer.Executor, d reconcile.Deps) syncer.PassExecutor {
 			kx = newExecutor(k, sx, d)

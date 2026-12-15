@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -98,13 +99,14 @@ func TestKeeperLeavesTaskPublishedWhenParentCheckCannotDecide(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, e.root, "remote", "set-url", "origin", e.bare+".gone")
+	e.o.Sleep = func(context.Context, time.Duration) error { return nil }
 	k, res := sharedRestackKeeper(e)
 
 	err = k.claims().WithClaim(ctx, ksmChild, store.TaskPublished, func() error {
 		return k.republish(ctx, ksmChild)
 	})
 	// The merged check fetches first: the failed fetch is the error, and it says what to do next.
-	if err == nil || !strings.Contains(err.Error(), "fetch origin") || !strings.Contains(err.Error(), "run keep again") {
+	if err == nil || !strings.Contains(err.Error(), "fetch origin") || !strings.Contains(err.Error(), "the next pass retries") {
 		t.Fatalf("republish = %v, want the failed fetch of origin and the next step\n%s", err, e.out)
 	}
 	tk, _ := e.o.Store.GetTask(ctx, ksmChild)

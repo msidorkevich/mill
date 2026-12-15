@@ -168,8 +168,8 @@ func TestCombinedCheckFetchFailureDuringProbeIsAnError(t *testing.T) {
 		t.Fatalf("the check did not fail within %s of the failed fetch\n%s", probeMergeDeadline, e.out)
 	}
 	if err == nil || !strings.Contains(err.Error(), "fetch origin") || !strings.Contains(err.Error(), "remote unreachable") ||
-		!strings.Contains(err.Error(), "run keep again") {
-		t.Fatalf("Combined = %+v, %v; want the failed fetch of origin with a next step\n%s", res, err, e.out)
+		!strings.Contains(err.Error(), "next pass retries") {
+		t.Fatalf("Combined = %+v, %v; want the failed fetch of origin with the retry wording\n%s", res, err, e.out)
 	}
 	if len(res.Stopped) != 0 || res.Verdict != "" {
 		t.Fatalf("result = %+v, want neither stopped nor a verdict", res)

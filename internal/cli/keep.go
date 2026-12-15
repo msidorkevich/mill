@@ -252,7 +252,7 @@ func openKeepSession(ctx context.Context, env Env, who string, progress io.Write
 	}
 	p.MaxParallelGates = cfg.MaxParallelGates
 	return &keepSession{paths: paths, cfg: cfg, s: s, ko: keeper.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Pipeline: p,
-		Out: out, Stderr: env.Stderr, MaxParallelGates: cfg.MaxParallelGates}}, nil
+		Out: out, Stderr: env.Stderr, MaxParallelGates: cfg.MaxParallelGates, Sleep: env.FetchSleep}}, nil
 }
 
 // keeperPassFn runs a keeper pass; tests replace it to make one goal's pass fail.

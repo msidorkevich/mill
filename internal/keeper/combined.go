@@ -466,12 +466,8 @@ func (c *combined) mergedReady(ctx context.Context) ([]string, error) {
 	if recent {
 		return nil, nil
 	}
-	fetch := c.Fetch
-	if fetch == nil {
-		fetch = gitx.Fetch
-	}
-	if err := fetch(ctx, c.Paths.Root, c.Cfg.Remote); err != nil {
-		return nil, fmt.Errorf("combined check: fetch %s to check whether a ready branch merged during the check: %w; check the remote and run keep again", c.Cfg.Remote, err)
+	if err := gitx.FetchRetry(ctx, c.Fetch, c.Sleep, c.Paths.Root, c.Cfg.Remote); err != nil {
+		return nil, fmt.Errorf("combined check: checking whether a ready branch merged during the check: %w", err)
 	}
 	c.mu.Lock()
 	c.lastFetch = now
