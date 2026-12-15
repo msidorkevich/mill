@@ -247,7 +247,9 @@ func TestMakeGitConfigEnvironmentIsIndependentOfTheCheckoutPath(t *testing.T) {
 		var gitConfig []string
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.Contains(line, "GIT_CONFIG_") {
-				gitConfig = append(gitConfig, line)
+				// export -p quotes values with ' in dash (Linux /bin/sh) and with " in
+				// macOS sh; compare them in one form.
+				gitConfig = append(gitConfig, strings.ReplaceAll(line, "'", "\""))
 			}
 			if strings.Contains(line, dir) && !strings.HasPrefix(line, "export FAKE_LOG=") &&
 				!strings.HasPrefix(line, "export HOME=") && !strings.HasPrefix(line, "export PWD=") &&
