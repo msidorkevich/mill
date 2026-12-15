@@ -130,7 +130,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	defer scope.abandon(ctx)
 
 	// The run watches the goals it covers from its start: its record is live while the process
-	// lives, the merge timer records its checks as passes, and the watch after the run keeps it.
+	// lives, the merge timer records its checks as passes, and the run's loop keeps it once the work is done.
 	again := "mill run"
 	if id != "" {
 		again += " " + id
@@ -150,12 +150,12 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	if watch {
 		step = &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, host: *hostFlag, claimer: store.NewClaimer("run-sync")}
 		// Merges on the forge are landed from the start of the run, while tasks still run, for
-		// every goal: the watch after the run keeps every goal of the repository.
+		// every goal: the run's loop keeps every goal of the repository.
 		stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec, step.afterCheck)
 		defer stop()
 	}
-	// Without a watch after it, the scheduler phase is the end of the run: it closes the run to
-	// goal requests before it returns. With one, the watch does.
+	// Without the keeping loop, the scheduler phase is the end of the run: it closes the run to
+	// goal requests before it returns. With it, the loop does.
 	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit, record: record, live: env.liveConfig,
 		scope: scope, closing: !watch}
 
@@ -165,7 +165,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 			return fail(err)
 		}
 		if watching {
-			fmt.Fprintf(env.Stdout, "Goal %s is published; watching it until it lands.\n", id)
+			fmt.Fprintf(env.Stdout, "Goal %s is published; the run keeps it until it lands.\n", id)
 			return watchGoals(ctx, rs, id, cfg.WatchInterval.Duration)
 		}
 	}
@@ -396,7 +396,7 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 // runKeeperStep is the keeper step of the merge checks of `mill run`: while the run's scheduler
 // works (from start to stop), each merge check is followed by the keeper pass of `mill keep
 // --watch` (keepPass) over every goal with unlanded work (watchedGoals), whatever the run's
-// scope. Outside that window the step does nothing, so the watch after the run keeps its own
+// scope. Outside that window the step does nothing, so the run's loop keeps its own
 // keeper passes.
 type runKeeperStep struct {
 	env   Env
@@ -818,7 +818,7 @@ func mergeRunResults(a, b scheduler.RunResult) scheduler.RunResult {
 }
 
 // runRecord is the keeper watch record `mill run` writes from its start (the record of its goal,
-// or of every goal without one). The watch after the run keeps using it as the record of the run's
+// or of every goal without one). The run's loop keeps using it as the record of the run's
 // goal, instead of adding a second one.
 type runRecord struct {
 	*keepWatch
@@ -972,7 +972,7 @@ func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool,
 	return publishedOrQueued(ctx, s, goal)
 }
 
-// watchGoals is the watch of `mill run` after its work: every interval it runs a keeper pass
+// watchGoals is the loop of `mill run` once its work is done: every interval it runs a keeper pass
 // over every unlanded goal of the repository with a published or queued task
 // (runWatchedGoals), as `mill keep --watch` does, until no such goal is left or ctx is cancelled.
 // The goals are listed again each pass, so goals published meanwhile are watched too. A goal
