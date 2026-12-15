@@ -9,17 +9,12 @@ import (
 	"testing"
 )
 
-const reportFixtures = "testdata/reports"
-
 // reportDir returns a temporary directory holding copies of the named fixtures.
 func reportDir(t *testing.T, fixtures ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, f := range fixtures {
-		b, err := os.ReadFile(filepath.Join(reportFixtures, f))
-		if err != nil {
-			t.Fatal(err)
-		}
+		b := reportEmbedRead(t, f)
 		if err := os.WriteFile(filepath.Join(dir, f), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -103,10 +98,7 @@ func TestReportFailedKeysMatchGoTestFailuresOnRecordedText(t *testing.T) {
 	if rep == nil {
 		t.Fatalf("report is nil, notes: %v", notes)
 	}
-	text, err := os.ReadFile(filepath.Join(reportFixtures, "go-test.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	text := reportEmbedRead(t, "go-test.txt")
 	want, ok := GoTestFailures(string(text))
 	if !ok {
 		t.Fatal("GoTestFailures found no failures in the recorded text output")
@@ -259,7 +251,7 @@ func TestReadReportsNilForDirWithoutReports(t *testing.T) {
 
 func TestReadReportsCombinesFilesAndNotesBadOnes(t *testing.T) {
 	t.Parallel()
-	rep, notes := ReadReports(reportFixtures)
+	rep, notes := ReadReports(reportDir(t, reportEmbedNames(t)...))
 	if rep == nil {
 		t.Fatalf("report is nil, notes: %v", notes)
 	}

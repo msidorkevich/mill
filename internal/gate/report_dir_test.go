@@ -18,14 +18,10 @@ func reportDirOpts(t *testing.T, cmds ...string) Options {
 	return o
 }
 
-// reportDirFixture returns the absolute path of a report fixture.
+// reportDirFixture returns the absolute path of a copy of a report fixture in a temporary directory.
 func reportDirFixture(t *testing.T, name string) string {
 	t.Helper()
-	p, err := filepath.Abs(filepath.Join(reportFixtures, name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
+	return filepath.Join(reportDir(t, name), name)
 }
 
 // reportDirShellQuote quotes s for /bin/sh.
