@@ -1,0 +1,74 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// TestKeepWatchStartsNoTaskButFixesFailingCI: with a ready pending task in the repository,
+// `mill keep --watch` starts no implementer or verifier for it, and still starts the fixer of
+// a published task whose CI fails.
+func TestKeepWatchStartsNoTaskButFixesFailingCI(t *testing.T) {
+	t.Parallel()
+	root, _, h := ciE2ESetup(t)
+	ctx := context.Background()
+	s := openTestStore(t, root)
+	old := ciPollPublishedSHA(t, s, ciE2ETask)
+
+	// g2: approved, with one ready pending task the fake script could implement and verify.
+	if r := run(t, root, nil, "plan", "--file", writePlan(t, rwPlan)); r.code != ExitOK {
+		t.Fatalf("plan: %+v", r)
+	}
+	if r := run(t, root, nil, "plan", "approve", "g2"); r.code != ExitOK {
+		t.Fatalf("approve g2: %+v", r)
+	}
+	script := `{"tasks": {"g1/a": ` + taskSteps(`{"a.txt": "fixed\n"}`) + `, "g2/a": ` + taskSteps(`{"w.txt": "w\n"}`) + `}}`
+	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ciE2EStatus(t, h, "failure", hook.StatusCheck{Name: "unit", State: "failure", URL: "https://example.test/checks/unit", Summary: "FAIL TestA"})
+
+	runCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	waits := 0
+	wait := func(ctx context.Context, _ time.Duration) bool {
+		if waits++; waits == 3 {
+			cancel()
+		}
+		return rwSleep(ctx)
+	}
+	var out, errb bytes.Buffer
+	env := Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}
+	if code := Run(runCtx, env, []string{"keep", "--watch", "--interval", keepMinInterval.String()}); code != ExitOK {
+		t.Fatalf("keep --watch = %d\nstdout:\n%s\nstderr:\n%s", code, &out, &errb)
+	}
+	if waits != 3 {
+		t.Errorf("waits = %d, want 3 passes before the interrupt", waits)
+	}
+
+	if got := ciPollPublishedSHA(t, s, ciE2ETask); got == old || !strings.Contains(out.String(), "running the fixer") {
+		t.Errorf("the failing CI of %s started no fixer (head %s, was %s):\n%s", ciE2ETask, got, old, &out)
+	}
+	task, err := s.GetTask(ctx, "g2/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != store.TaskPending {
+		t.Errorf("g2/a is %s after the watch, want pending: the watch starts no task", task.Status)
+	}
+	if _, err := os.Stat(filepath.Join(project.PathsAt(root).Root, "w.txt")); err == nil {
+		t.Errorf("w.txt exists: the watch ran the implementer of g2/a")
+	}
+	if br, err := s.GetBranch(ctx, "g2/a"); err == nil && br.HeadSHA != "" {
+		t.Errorf("g2/a has a branch %+v: the watch ran its implementer", br)
+	}
+}
