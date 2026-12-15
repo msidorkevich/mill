@@ -1350,10 +1350,8 @@ func (s *Scheduler) interruptReopened(bg context.Context, st *runState, sch stor
 // it starts again.
 func (s *Scheduler) requeueReopened(bg context.Context, st *runState, goalID, id, dep string) error {
 	reason := "requeued: dependency " + dep + " was reopened"
-	if err := s.Store.SetTaskStatus(bg, id, store.TaskPending, "", reason); err != nil {
-		return err
-	}
-	if _, err := s.Store.AppendEvent(bg, EventTaskRequeued, goalID, id, map[string]string{"dependency": dep}); err != nil {
+	if err := s.Store.SetTaskStatusWithEvent(bg, id, store.TaskPending, "", reason,
+		EventTaskRequeued, map[string]string{"dependency": dep}); err != nil {
 		return err
 	}
 	st.rebase[id] = true
