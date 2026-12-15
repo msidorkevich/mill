@@ -2,11 +2,15 @@ package graph
 
 import (
 	"bytes"
+	"embed"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+//go:embed testdata/*.golden
+var goldens embed.FS
 
 // renderG55 is the g55 goal: all tasks pending but restack-engine, which landed.
 func renderG55() Graph {
@@ -54,10 +58,10 @@ func renderString(t *testing.T, g Graph, color bool) string {
 	return b.String()
 }
 
-// renderGolden compares got with testdata/name.
+// renderGolden compares got with testdata/name, read from the embedded goldens.
 func renderGolden(t *testing.T, name, got string) {
 	t.Helper()
-	want, err := os.ReadFile(filepath.Join("testdata", name))
+	want, err := goldens.ReadFile("testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
