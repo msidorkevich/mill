@@ -60,10 +60,11 @@ func TestRunWatchStartsAddedTasksAndKeepsWatching(t *testing.T) {
 		t.Errorf("the added task did not run while the goal was watched:\n%s", r.stdout)
 	}
 	rest := r.stdout[added:]
-	for _, s := range []string{"Watching g2 until it lands", "Stopped watching g2"} {
-		if !strings.Contains(rest, s) {
-			t.Errorf("output after the added task lacks %q:\n%s", s, r.stdout)
-		}
+	if !strings.Contains(rest, "Stopped watching g2") {
+		t.Errorf("the run did not go on after the added task:\n%s", r.stdout)
+	}
+	if strings.Contains(rest, "Watching g2") {
+		t.Errorf("the run announces again that it keeps g2, which it never stopped doing:\n%s", r.stdout)
 	}
 	if waitsAfterB != 2 {
 		t.Errorf("keep waits after g2/b was published = %d, want 2", waitsAfterB)

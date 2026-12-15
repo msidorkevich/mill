@@ -113,8 +113,8 @@ func TestRunKeepsWatchingGoalWhenTaskLandsDuringKeeperPass(t *testing.T) {
 		}
 	}
 	// The watch went on after the pass: another pass marked the goal landed.
-	if n := strings.Count(r.stdout, "\nGoal g2:\n"); n < 2 || !strings.Contains(r.stdout, "Landed: g2") {
-		t.Errorf("keeper passes of g2 = %d (keep waits %d), want the watch to go on after the pass until g2 lands:\n%s", n, waits, r.stdout)
+	if !strings.Contains(r.stdout, "Landed: g2") {
+		t.Errorf("the run ended after %d keep waits, want it to go on after the pass until g2 lands:\n%s", waits, r.stdout)
 	}
 	if !strings.Contains(r.stdout, "g2/a: skipped: landed during the pass") {
 		t.Errorf("output lacks the skip of g2/a:\n%s", r.stdout)

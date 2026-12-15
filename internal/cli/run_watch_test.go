@@ -103,6 +103,10 @@ func TestRunWatchesUntilGoalLands(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", s, r.stdout)
 		}
 	}
+	// The goal is kept from its publish on: the end of the work changes nothing.
+	if w, d := strings.LastIndex(r.stdout, "Watching g2"), strings.Index(r.stdout, "Done: all tasks"); w > d {
+		t.Errorf("the run announces a watch after its work:\n%s", r.stdout)
+	}
 	if len(intervals) == 0 || intervals[0] != time.Minute {
 		t.Errorf("keep waits = %v, want waits of watch_interval 1m", intervals)
 	}
@@ -205,7 +209,7 @@ func TestWatchPublishedGoalRunWatchesUntilLanded(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("run of published goal: %+v", r)
 	}
-	for _, s := range []string{"Goal g2 is published; the run keeps it until it lands.", "Landed: g2"} {
+	for _, s := range []string{"Watching g2 until it lands (every 1m0s); Ctrl-C to stop.", "Landed: g2"} {
 		if !strings.Contains(r.stdout, s) {
 			t.Errorf("output lacks %q:\n%s", s, r.stdout)
 		}
