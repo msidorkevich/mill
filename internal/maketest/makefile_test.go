@@ -276,3 +276,169 @@ func TestMakeGitConfigEnvironmentIsIndependentOfTheCheckoutPath(t *testing.T) {
 		}
 	}
 }
+
+// fakeCacheCheck records its exported variables and exits with $FAKE_EXIT. It stands in for
+// scripts/cachecheck.sh.
+const fakeCacheCheck = `#!/bin/sh
+export -p > "$FAKE_LOG.cachecheck"
+exit "$FAKE_EXIT"
+`
+
+// fakeGo records its exported variables and exits 0, so make check and make test can run.
+const fakeGo = `#!/bin/sh
+export -p > "$FAKE_LOG.go-env"
+exit 0
+`
+
+// cacheCheckRun is the outcome of one make run in a copy of the Makefile with a fake
+// scripts/cachecheck.sh.
+type cacheCheckRun struct {
+	ran    bool   // whether the fake scripts/cachecheck.sh ran
+	script string // the variables it exported, with single quotes turned into double quotes
+	goEnv  string // the variables the fake go tool exported, normalized the same way
+	output string
+	err    error
+}
+
+// runCacheCheck runs make with args in a copy of the Makefile, next to a fake
+// scripts/cachecheck.sh that exits with exit. Only the fake go, gofmt and gotestsum tools are on
+// PATH. extraEnv is added to the environment of make.
+func runCacheCheck(t *testing.T, exit string, extraEnv []string, args ...string) cacheCheckRun {
+	t.Helper()
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testenv.WriteExecutable(t, filepath.Join(dir, "scripts", "cachecheck.sh"), []byte(fakeCacheCheck))
+	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(fakeGo))
+	testenv.WriteExecutable(t, filepath.Join(bin, "gofmt"), []byte("#!/bin/sh\nexit 0\n"))
+
+	log := filepath.Join(dir, "argv.log")
+	cmd := exec.Command(makeBin, args...)
+	cmd.Dir = dir
+	cmd.Env = append([]string{"PATH=" + bin, "HOME=" + dir, "FAKE_LOG=" + log, "FAKE_EXIT=" + exit,
+		"MILL_TEST_REPORT_DIR="}, extraEnv...)
+	out, runErr := cmd.CombinedOutput()
+	res := cacheCheckRun{output: string(out), err: runErr}
+	script, err := os.ReadFile(log + ".cachecheck")
+	switch {
+	case err == nil:
+		res.ran = true
+		res.script = normalizeExports(string(script))
+	case !errors.Is(err, os.ErrNotExist):
+		t.Fatal(err)
+	}
+	goEnv, err := os.ReadFile(log + ".go-env")
+	switch {
+	case err == nil:
+		res.goEnv = normalizeExports(string(goEnv))
+	case !errors.Is(err, os.ErrNotExist):
+		t.Fatal(err)
+	}
+	return res
+}
+
+// normalizeExports quotes an `export -p` listing the same way in every shell: dash prints single
+// quotes and macOS sh double quotes.
+func normalizeExports(listing string) string {
+	return strings.ReplaceAll(listing, "'", "\"")
+}
+
+// gitConfigLines returns the GIT_CONFIG_* lines of a normalized listing, sorted.
+func gitConfigLines(listing string) []string {
+	var lines []string
+	for _, line := range strings.Split(listing, "\n") {
+		if strings.Contains(line, "GIT_CONFIG_") {
+			lines = append(lines, line)
+		}
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+func TestMakeCacheCheckRunsTheScript(t *testing.T) {
+	res := runCacheCheck(t, "0", nil, "cache-check")
+	if res.err != nil {
+		t.Fatalf("make cache-check: %v\n%s", res.err, res.output)
+	}
+	if !res.ran {
+		t.Fatalf("make cache-check did not run scripts/cachecheck.sh:\n%s", res.output)
+	}
+}
+
+func TestMakeCacheCheckFailsWhenTheScriptFails(t *testing.T) {
+	res := runCacheCheck(t, "3", nil, "cache-check")
+	var exitErr *exec.ExitError
+	if !errors.As(res.err, &exitErr) {
+		t.Fatalf("make cache-check: err = %v, want a failure\n%s", res.err, res.output)
+	}
+	if !strings.Contains(res.output, "Error 3") {
+		t.Errorf("make cache-check lost the script's status 3:\n%s", res.output)
+	}
+}
+
+func TestMakeCacheCheckPassesTOUCHAsVariableAndEnvironment(t *testing.T) {
+	tests := []struct {
+		name     string
+		extraEnv []string
+		args     []string
+		want     bool // whether the script sees TOUCH=1 in its environment
+	}{
+		{"make variable", nil, []string{"cache-check", "TOUCH=1"}, true},
+		{"environment", []string{"TOUCH=1"}, []string{"cache-check"}, true},
+		{"unset", nil, []string{"cache-check"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := runCacheCheck(t, "0", tt.extraEnv, tt.args...)
+			if res.err != nil {
+				t.Fatalf("make %v: %v\n%s", tt.args, res.err, res.output)
+			}
+			if !res.ran {
+				t.Fatalf("make %v did not run the script:\n%s", tt.args, res.output)
+			}
+			if got := strings.Contains(res.script, "export TOUCH=\"1\"\n"); got != tt.want {
+				t.Errorf("script sees TOUCH=1 = %v, want %v; exports:\n%s", got, tt.want, res.script)
+			}
+		})
+	}
+}
+
+func TestMakeCacheCheckGetsTheGitConfigOfTheTests(t *testing.T) {
+	cacheCheck := runCacheCheck(t, "0", nil, "cache-check")
+	if cacheCheck.err != nil {
+		t.Fatalf("make cache-check: %v\n%s", cacheCheck.err, cacheCheck.output)
+	}
+	test := runCacheCheck(t, "0", nil, "test")
+	if test.err != nil {
+		t.Fatalf("make test: %v\n%s", test.err, test.output)
+	}
+	want := gitConfigLines(test.goEnv)
+	if len(want) == 0 {
+		t.Fatalf("make test exported no GIT_CONFIG_* variable:\n%s", test.goEnv)
+	}
+	if got := gitConfigLines(cacheCheck.script); !slices.Equal(got, want) {
+		t.Errorf("cache-check GIT_CONFIG_* = %q, want the same as make test: %q", got, want)
+	}
+}
+
+func TestMakeCheckDoesNotRunCacheCheck(t *testing.T) {
+	res := runCacheCheck(t, "0", nil, "check")
+	if res.err != nil {
+		t.Fatalf("make check: %v\n%s", res.err, res.output)
+	}
+	if res.ran {
+		t.Errorf("make check ran scripts/cachecheck.sh:\n%s", res.output)
+	}
+}

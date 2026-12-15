@@ -42,6 +42,21 @@ ubuntu-latest and macos-latest (`.github/workflows/check.yml`). The `flaky` CI j
 `make flaky` (`go test -count=3 -race ./...`) on ubuntu-latest to repeat the tests under the race
 detector and expose flaky tests; it is not part of `make check`.
 
+`make cache-check` runs `scripts/cachecheck.sh`, which checks that `go test` results are reused. It
+runs the whole suite in the checkout to warm the test cache, then runs the same `go test ./...` in a
+temporary worktree of HEAD. Every package that reruns there reads something outside the cache key
+(its own path, a file's modification time, an environment variable); the script prints the reason
+for each. A package may rerun only if it is listed in `scripts/cachecheck-allowed.txt` (one import
+path per line); any other rerun fails the check. The worktree holds HEAD, not your working tree, so
+commit first: uncommitted changes are not tested, and the script warns about them. `TOUCH=1` gives
+every tracked file of the worktree an old modification time before the run, which finds tests that
+depend on file times: `make cache-check TOUCH=1` and `TOUCH=1 make cache-check` both pass it on. The
+check runs the whole suite at least once, so it is slow. It is not part of `make check`.
+
+New tests follow two rules so that they reuse the cache. A test that needs a fixture embeds it with
+`go:embed` instead of reading it from the repository. A test that reads other repository files
+belongs in `internal/repotest`, the one package on the allowed list: it always reruns.
+
 ## Setup and tasks
 
 ```sh
