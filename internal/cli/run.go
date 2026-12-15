@@ -146,9 +146,9 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	// While the scheduler works, each merge check is followed by the keeper pass of every goal
 	// with unlanded work (step), so a dependent queued behind a parent that landed publishes, and
 	// another goal's tasks are restacked and re-published, without waiting for the run to end.
-	var step *runRestack
+	var step *runKeeperStep
 	if watch {
-		step = &runRestack{env: env, s: s, cfg: cfg, paths: paths, host: *hostFlag, claimer: store.NewClaimer("run-sync")}
+		step = &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, host: *hostFlag, claimer: store.NewClaimer("run-sync")}
 		// Merges on the forge are landed from the start of the run, while tasks still run, for
 		// every goal: the watch after the run keeps every goal of the repository.
 		stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec, step.afterCheck)
@@ -172,7 +172,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 
 	rs.retry = *retry
 	main := rs
-	main.restack = step
+	main.keep = step
 	res, err := main.run(ctx, id)
 	rs.retry = false
 	// An expired login stops the run with every task it reached pending: print the summary,
@@ -393,12 +393,12 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 	}
 }
 
-// runRestack is the keeper step of the merge checks of `mill run`: while the run's scheduler
+// runKeeperStep is the keeper step of the merge checks of `mill run`: while the run's scheduler
 // works (from start to stop), each merge check is followed by the keeper pass of `mill keep
 // --watch` (keepPass) over every goal with unlanded work (watchedGoals), whatever the run's
 // scope. Outside that window the step does nothing, so the watch after the run keeps its own
 // keeper passes.
-type runRestack struct {
+type runKeeperStep struct {
 	env   Env
 	s     *store.Store
 	cfg   config.Config
@@ -417,7 +417,7 @@ type runRestack struct {
 }
 
 // start lets the step run with the scheduler's agent slots, on a pipeline of its own.
-func (r *runRestack) start(slots *scheduler.AgentSlots) error {
+func (r *runKeeperStep) start(slots *scheduler.AgentSlots) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.p == nil {
@@ -435,7 +435,7 @@ func (r *runRestack) start(slots *scheduler.AgentSlots) error {
 }
 
 // stop ends the step until the next start, waiting for a running one to finish.
-func (r *runRestack) stop() {
+func (r *runKeeperStep) stop() {
 	r.active.Store(false)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -444,7 +444,7 @@ func (r *runRestack) stop() {
 
 // afterCheck is the step, run after each merge check. A failure prints one line and leaves the
 // next check to try again.
-func (r *runRestack) afterCheck(ctx context.Context, _ mergewatch.Result) {
+func (r *runKeeperStep) afterCheck(ctx context.Context, _ mergewatch.Result) {
 	if !r.active.Load() {
 		return
 	}
@@ -557,21 +557,6 @@ func newKeepLines(text string, said map[string]bool) (fresh string, now map[stri
 	return out.String(), now
 }
 
-// restackScope restacks onto their moved parents or the base branch, and with drain publishes,
-// the tasks of goal ("" for every goal), as a sync does: syncer.Sync with the approval queue
-// drained when drain is set and no CI status query. It works under claimer. A move that
-// stops on a conflict runs its resolver and verifier through p only when tryAgent hands out an
-// agent slot for the task (the scheduler's, so they count against max_parallel); otherwise the
-// task is left for a later call. Gates re-run after a restack take cross-process max_parallel_gates slots.
-func restackScope(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, p *pipeline.Pipeline,
-	tryAgent func(taskID string) (func(), bool), claimer store.Claimer, goal string, drain bool) (syncer.Result, error) {
-	return syncer.Sync(ctx, syncer.Options{
-		Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: env.Stdout, Stderr: env.Stderr, Now: env.now,
-		Home: env.Home, Claimer: claimer, Goal: goal, DrainQueue: drain, SkipCIStatus: true,
-		MaxParallelGates: cfg.MaxParallelGates, Pipeline: p, TryAgent: tryAgent,
-	})
-}
-
 // runScheduler is the scheduler setup of `mill run`: agents, gates and, with publish =
 // "auto", the auto-publish of each verified task. env.Stdout must be safe for concurrent
 // writes.
@@ -590,9 +575,9 @@ type runScheduler struct {
 	// closing makes run close a goal-limited run to goal requests before it returns, running
 	// the requests that arrived meanwhile first: no watch follows the run.
 	closing bool
-	// restack, when set, is started with the run's agent slots while the
-	// scheduler runs, and stopped when it returns.
-	restack *runRestack
+	// keep, when set, is started with the run's agent slots while the scheduler runs, and
+	// stopped when it returns.
+	keep *runKeeperStep
 }
 
 // newLiveConfig returns the config of a run that reloads path when it changes (liveconfig): it
@@ -942,14 +927,14 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 			return c.MaxParallel, c.MaxInFlight, c.MaxParallelGates
 		}
 	}
-	if r.restack != nil && cfg.MaxParallel >= 1 {
+	if r.keep != nil && cfg.MaxParallel >= 1 {
 		// The merge checks' keeper step shares the agent slots, not the pipeline: its resolver
 		// counts against max_parallel together with the scheduler's agents.
 		sch.Slots = scheduler.NewAgentSlots(cfg.MaxParallel)
-		if err := r.restack.start(sch.Slots); err != nil {
+		if err := r.keep.start(sch.Slots); err != nil {
 			return scheduler.RunResult{}, err
 		}
-		defer r.restack.stop()
+		defer r.keep.stop()
 	}
 	return sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
@@ -1505,8 +1490,6 @@ func (r *runPublisher) moveAndPublish(ctx context.Context, w claimwork.Worker, i
 	}
 	var sr syncer.Result
 	if err == nil {
-		env := r.env
-		env.Stdout = w.Out
 		// runTask runs inside the scheduler's agent slot of id, held again by its verifier after
 		// the gate, so id holds it now. A resolver id's move needs runs in that slot, handed out
 		// once without waiting; the scheduler releases it when runTask returns. Every other
@@ -1523,7 +1506,12 @@ func (r *runPublisher) moveAndPublish(ctx context.Context, w claimwork.Worker, i
 			return func() {}, true
 		}
 		mctx := pipeline.WithAgentSlot(ctx, keptSlot{slot})
-		sr, err = restackScope(mctx, env, w.Store, w.Cfg, w.Paths, r.p, inSlot, w.Claimer, goal, false)
+		// No drain of the approval queue and no CI status query: the caller's drain publishes.
+		sr, err = syncer.Sync(mctx, syncer.Options{
+			Store: w.Store, Cfg: w.Cfg, Paths: w.Paths, Host: r.p.Host, Out: w.Out, Stderr: r.env.Stderr, Now: r.env.now,
+			Home: r.env.Home, Claimer: w.Claimer, Goal: goal, SkipCIStatus: true,
+			MaxParallelGates: w.Cfg.MaxParallelGates, Pipeline: r.p, TryAgent: inSlot,
+		})
 	}
 	if err != nil {
 		msg := strings.Join(strings.Fields(err.Error()), " ")
