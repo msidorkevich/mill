@@ -32,7 +32,8 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 // stack is a repo with a bare remote and goal whose verified task b is stacked on verified
-// task a, with Deps reading it on an injected clock and a counting fetch.
+// task a, with Deps reading it on an injected clock, a counting fetch and a counting sleep that
+// does not wait.
 type stack struct {
 	d        reconcile.Deps
 	root     string
@@ -40,6 +41,7 @@ type stack struct {
 	a, b     store.Branch
 	now      time.Time
 	fetches  int
+	sleeps   int
 	fetchErr error
 }
 
@@ -111,6 +113,10 @@ func newStack(t *testing.T) *stack {
 				return f.fetchErr
 			}
 			return gitx.Fetch(ctx, dir, remote)
+		},
+		Sleep: func(ctx context.Context, d time.Duration) error {
+			f.sleeps++
+			return nil
 		}}
 	return f
 }

@@ -57,7 +57,7 @@ func runSync(ctx context.Context, env Env, args []string) int {
 	}
 	p.MaxParallelGates = cfg.MaxParallelGates
 	res, err := syncer.Sync(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: out, Stderr: env.Stderr, Home: env.Home, MaxParallelGates: cfg.MaxParallelGates,
-		Pipeline: p, ResolveOrigin: store.OriginResolve, DrainQueue: true})
+		Pipeline: p, ResolveOrigin: store.OriginResolve, DrainQueue: true, Sleep: env.FetchSleep})
 	if err != nil {
 		return fail(err)
 	}

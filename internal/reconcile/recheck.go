@@ -176,12 +176,8 @@ func (d Deps) fetch(ctx context.Context, a Action) error {
 	if interval > 0 && !f.last.IsZero() && now.Sub(f.last) < interval {
 		return nil
 	}
-	fetch := d.Fetch
-	if fetch == nil {
-		fetch = gitx.Fetch
-	}
-	if err := fetch(ctx, d.Paths.Root, d.Cfg.Remote); err != nil {
-		return fmt.Errorf("fetch %s to re-check %s before its %s: %w; check the remote and run the pass again", d.Cfg.Remote, a.TaskID, a.Kind, err)
+	if err := gitx.FetchRetry(ctx, d.Fetch, d.Sleep, d.Paths.Root, d.Cfg.Remote); err != nil {
+		return fmt.Errorf("fetch %s to re-check %s before its %s: %w", d.Cfg.Remote, a.TaskID, a.Kind, err)
 	}
 	f.last = now
 	return nil

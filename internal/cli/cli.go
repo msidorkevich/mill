@@ -66,6 +66,8 @@ type Env struct {
 	// of its watch phase use it instead of loading the file (openKeepProject).
 	liveConfig func() config.Config
 	KeepWait   func(ctx context.Context, d time.Duration) bool
+	// FetchSleep waits between the attempts of a failed fetch; nil = gitx.SleepContext.
+	FetchSleep func(ctx context.Context, d time.Duration) error
 	// MergeWait blocks for d or until ctx is done and reports whether the wait completed
 	// (between the merge checks `mill run` makes on a timer); nil = a real timer.
 	MergeWait func(ctx context.Context, d time.Duration) bool

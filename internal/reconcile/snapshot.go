@@ -31,6 +31,8 @@ type Deps struct {
 	DetectMerge func(ctx context.Context, id string) (method, commit string, err error)
 	// Fetch fetches remote in dir before a re-check; nil means gitx.Fetch.
 	Fetch func(ctx context.Context, dir, remote string) error
+	// Sleep waits between fetch attempts; nil means gitx.SleepContext.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// Now is the clock the fetch freshness runs on; nil means time.Now.
 	Now func() time.Time
 	// MergeRecheckInterval is how long a fetch stays fresh for Recheck; zero means
