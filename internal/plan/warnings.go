@@ -15,6 +15,8 @@ const (
 	Acceptance WarningKind = "acceptance"
 	// ParallelTestPackage: two tasks can run in parallel and own test files of one package.
 	ParallelTestPackage WarningKind = "parallel-test-package"
+	// GoldenOwner: a task owns a golden file of a package but depends on a task changing it.
+	GoldenOwner WarningKind = "golden-owner"
 	// TooBigTask: a task is size M with complexity high, or has more than 6 acceptance items.
 	TooBigTask WarningKind = "too-big-task"
 )

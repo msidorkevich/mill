@@ -378,6 +378,7 @@ func (p Plan) WarningValuesFor(checkCmd string, tc Toolchain) []Warning {
 	out := append(p.WarningValues(), p.BroadCheckWarningValues(checkCmd, tc)...)
 	out = append(out, p.AcceptanceWarningValues()...)
 	out = append(out, p.ParallelTestPackageWarningValues()...)
+	out = append(out, p.GoldenOwnerWarningValues()...)
 	return append(out, p.TooBigTaskWarningValues()...)
 }
 
@@ -438,6 +439,80 @@ func (p Plan) ParallelTestPackageWarningValues() []Warning {
 		}
 	}
 	return out
+}
+
+// GoldenOwnerWarnings warns about every task that owns a golden file or testdata path pinning
+// the output of a package while depending on a task that changes that package: the golden
+// belongs with the task that changes the output. It is part of WarningsFor.
+func (p Plan) GoldenOwnerWarnings() []string {
+	return texts(p.GoldenOwnerWarningValues())
+}
+
+// GoldenOwnerWarningValues is GoldenOwnerWarnings as values. Tasks holds the golden owner,
+// then the task it depends on.
+func (p Plan) GoldenOwnerWarningValues() []Warning {
+	var out []Warning
+	for _, a := range p.Tasks {
+		for _, glob := range a.Owns {
+			pkg, ok := goldenPackage(glob)
+			if !ok {
+				continue
+			}
+			for _, b := range p.Tasks {
+				if b.ID == a.ID || !p.DependsOn(a.ID, b.ID) || !ownsPackageSource(b.Owns, pkg) || ownsGlob(b.Owns, glob) {
+					continue
+				}
+				out = append(out, Warning{Kind: GoldenOwner, Tasks: []string{a.ID, b.ID},
+					Text: fmt.Sprintf("task %q owns %s, which pins the output of package %s, but depends on task %q that changes %s; give %s to %q",
+						a.ID, glob, pkg, b.ID, pkg, glob, b.ID)})
+			}
+		}
+	}
+	return out
+}
+
+// goldenPackage returns the package a golden glob pins: the directory before `/testdata/` for a
+// path under testdata, or the directory of a `.golden` file. It reports false for other globs.
+func goldenPackage(glob string) (string, bool) {
+	lit := glob
+	if i := strings.IndexAny(glob, "*?[{"); i >= 0 {
+		lit = glob[:i]
+	}
+	if i := strings.Index(lit, "/testdata/"); i > 0 {
+		return lit[:i], true
+	}
+	if strings.HasSuffix(glob, ".golden") {
+		if dir := path.Dir(glob); dir != "." && !globx.HasWildcard(dir) {
+			return dir, true
+		}
+	}
+	return "", false
+}
+
+// ownsGlob reports whether owns has a glob overlapping glob.
+func ownsGlob(owns []string, glob string) bool {
+	return slices.ContainsFunc(owns, func(o string) bool { return GlobsOverlap(o, glob) })
+}
+
+// ownsPackageSource reports whether owns has a glob that changes a non-test file of pkg: a
+// glob directly in pkg that is not a test file, or a recursive glob covering pkg.
+func ownsPackageSource(owns []string, pkg string) bool {
+	for _, o := range owns {
+		if strings.Contains(o, "/testdata/") || strings.HasSuffix(o, "_test.go") {
+			continue
+		}
+		if i := strings.Index(o, "**"); i >= 0 {
+			base := strings.TrimSuffix(o[:i], "/")
+			if base == "" || pkg == base || strings.HasPrefix(pkg, base+"/") {
+				return true
+			}
+			continue
+		}
+		if path.Dir(o) == pkg {
+			return true
+		}
+	}
+	return false
 }
 
 // testPackages returns the distinct packages of the test globs in owns, in owns order.
