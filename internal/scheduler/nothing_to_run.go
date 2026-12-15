@@ -66,7 +66,7 @@ func NothingToRun(ctx context.Context, s NothingToRunReader, goalID string) (*St
 		return nil, fmt.Errorf("list the tasks of goal %s: %w", goalID, err)
 	}
 	status := map[string]string{}
-	// The watch after the run keeps a goal with a published task or one queued to publish, and
+	// The run's loop keeps a goal with a published task or one queued to publish, and
 	// its passes retry the restack of blocked tasks, also of one held for a flaky gate once the
 	// base moved (its fix landed).
 	watched := false

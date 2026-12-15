@@ -205,7 +205,7 @@ func TestWatchPublishedGoalRunWatchesUntilLanded(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("run of published goal: %+v", r)
 	}
-	for _, s := range []string{"Goal g2 is published; watching it until it lands.", "Landed: g2"} {
+	for _, s := range []string{"Goal g2 is published; the run keeps it until it lands.", "Landed: g2"} {
 		if !strings.Contains(r.stdout, s) {
 			t.Errorf("output lacks %q:\n%s", s, r.stdout)
 		}
