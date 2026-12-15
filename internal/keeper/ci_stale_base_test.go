@@ -102,15 +102,15 @@ func TestCIStaleBaseEventMarksFailureAsActedOn(t *testing.T) {
 	if res := e.pass(t); len(res.CI) != 1 || res.CI[0].SHA != pub {
 		t.Fatalf("CI changes = %+v\n%s", res.CI, e.out)
 	}
+	// The failure stays the latest record of the published head, on a base behind main; the
+	// event records the current tip as the target, so it is acted on for that tip.
+	tip := e.moveMain(t, "other.txt", "other\n")
 	rec := staleBaseLatest(t, e)
 	goalID, _ := store.SplitTaskID(taskID)
 	if _, err := e.o.Store.AppendEvent(context.Background(), CIStaleBaseEvent, goalID, taskID,
-		map[string]any{"seq": rec.Seq, "sha": rec.SHA, "target": e.base}); err != nil {
+		map[string]any{"seq": rec.Seq, "sha": rec.SHA, "target": tip}); err != nil {
 		t.Fatal(err)
 	}
-
-	// The failure stays the latest record of the published head, on a base behind main.
-	e.moveMain(t, "other.txt", "other\n")
 	if err := os.Remove(e.script); err != nil {
 		t.Fatal(err)
 	}
