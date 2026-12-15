@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 )
 
 // writeTextStream writes the lines to a stream file in a temporary directory.
@@ -20,13 +22,13 @@ func writeTextStream(t *testing.T, lines ...string) string {
 
 func TestLastAssistantTextReadsClaudeAndOpencodeStreams(t *testing.T) {
 	cases := map[string]string{
-		filepath.Join("testdata", "claude_tail.jsonl"):               "The cause: the parser drops the last line. Next I add a test — then the fix.",
-		filepath.Join("testdata", "opencode", "v2.4.1-verify.jsonl"): `{"verdict":"pass","summary":"a.txt contains exactly the required lines \"hello\" and \"world\".","findings":[]}`,
-		filepath.Join("testdata", "opencode", "v2.4.1-denied.jsonl"): "{\"summary\": \"The command `rm a.txt` could not be run: the shell tool call was rejected by the permission system (Permission denied: shell), so no file was deleted.\", \"files_changed\": []}",
+		"claude_tail.jsonl":            "The cause: the parser drops the last line. Next I add a test — then the fix.",
+		"opencode/v2.4.1-verify.jsonl": `{"verdict":"pass","summary":"a.txt contains exactly the required lines \"hello\" and \"world\".","findings":[]}`,
+		"opencode/v2.4.1-denied.jsonl": "{\"summary\": \"The command `rm a.txt` could not be run: the shell tool call was rejected by the permission system (Permission denied: shell), so no file was deleted.\", \"files_changed\": []}",
 	}
-	for path, want := range cases {
-		if got := LastAssistantText(path, 4096); got != want {
-			t.Errorf("%s: text %q, want %q", path, got, want)
+	for name, want := range cases {
+		if got := LastAssistantText(testdata.Copy(t, name), 4096); got != want {
+			t.Errorf("%s: text %q, want %q", name, got, want)
 		}
 	}
 }

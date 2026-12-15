@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -30,10 +31,7 @@ func ocdWriteFake(t *testing.T) ocdFake {
 		probeEnv: filepath.Join(dir, "probe-env"),
 		runEnv:   filepath.Join(dir, "run-env"),
 	}
-	fixture, err := filepath.Abs(filepath.Join("testdata", "opencode", "v2.4.1-edit.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := testdata.Copy(t, "opencode/v2.4.1-edit.jsonl")
 	script := "#!/bin/sh\n" +
 		`if [ "$1" = --version ]; then env > ` + testenv.Quote(f.probeEnv) + "; echo 2.4.1; exit 0; fi\n" +
 		"env > " + testenv.Quote(f.runEnv) + "\n" +

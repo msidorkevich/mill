@@ -2,11 +2,13 @@ package runner
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 )
 
 const codexFixture = "exec-with-schema.jsonl"
@@ -16,7 +18,7 @@ const codexVerdict = `{"verdict":"pass","summary":"The worktree is clean; nothin
 // codexFixtureLines returns the lines of a recorded codex fixture, without newlines.
 func codexFixtureLines(t *testing.T, name string) [][]byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "codex", name))
+	data, err := fs.ReadFile(testdata.FS, "codex/"+name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +48,7 @@ func codexWriteStream(t *testing.T, lines [][]byte) string {
 }
 
 func TestCodexFixtureHoldsSevenEvents(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "codex", codexFixture))
+	data, err := fs.ReadFile(testdata.FS, "codex/"+codexFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +125,7 @@ func TestCodexStreamSkipsPartialLines(t *testing.T) {
 }
 
 func TestCodexLastActionOnFixtureIsLastAgentMessage(t *testing.T) {
-	got, err := LastAction(filepath.Join("testdata", "codex", codexFixture))
+	got, err := LastAction(testdata.Copy(t, "codex/"+codexFixture))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +146,11 @@ func TestCodexLastActionWhileCommandRunsDescribesBash(t *testing.T) {
 }
 
 func TestCodexLastAssistantTextOnFixture(t *testing.T) {
-	if got := LastAssistantText(filepath.Join("testdata", "codex", codexFixture), 1000); got != codexVerdict {
+	path := testdata.Copy(t, "codex/"+codexFixture)
+	if got := LastAssistantText(path, 1000); got != codexVerdict {
 		t.Fatalf("LastAssistantText = %q, want %q", got, codexVerdict)
 	}
-	if got := LastAssistantText(filepath.Join("testdata", "codex", codexFixture), 10); got != codexVerdict[len(codexVerdict)-10:] {
+	if got := LastAssistantText(path, 10); got != codexVerdict[len(codexVerdict)-10:] {
 		t.Fatalf("truncated LastAssistantText = %q", got)
 	}
 }

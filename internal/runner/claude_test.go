@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/price"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -432,7 +434,7 @@ func TestClaudeReportedCostIsNotEstimated(t *testing.T) {
 // twoResults reads a stream with two result events: an error one, then a successful one.
 func twoResults(t *testing.T) []string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "two_results.jsonl"))
+	b, err := fs.ReadFile(testdata.FS, "two_results.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}

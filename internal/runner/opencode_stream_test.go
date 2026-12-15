@@ -10,13 +10,14 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 )
 
 // replayOpencode feeds a recorded fixture through the parser line by line and returns the
 // parser and the usage deltas it reported.
 func replayOpencode(t *testing.T, name string) (*opencodeStream, []budget.Usage) {
 	t.Helper()
-	f, err := os.Open(filepath.Join("testdata", "opencode", name))
+	f, err := testdata.FS.Open("opencode/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestClassifyOpencodeError(t *testing.T) {
 }
 
 func TestLastOpencodeTextReturnsLastTextTruncatedFromEnd(t *testing.T) {
-	path := filepath.Join("testdata", "opencode", "v2.4.1-verify.jsonl")
+	path := testdata.Copy(t, "opencode/v2.4.1-verify.jsonl")
 	want := `{"verdict":"pass","summary":"a.txt contains exactly the required lines \"hello\" and \"world\".","findings":[]}`
 	if got := LastOpencodeText(path, 10000); got != want {
 		t.Errorf("full text %q, want %q", got, want)

@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/price"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -53,7 +54,8 @@ func (f fakeOpencode) env(t *testing.T, key string) string {
 
 // writeFakeOpencode writes an executable that answers --version with 2.4.1; otherwise it
 // records its argv, environment and stdin, replays
-// fixture (a file under testdata/opencode, or "" for none), prints lines, then runs tail.
+// fixture (a fixture under opencode/ in the testdata package, or "" for none), prints lines, then
+// runs tail.
 func writeFakeOpencode(t *testing.T, fixture string, lines []string, tail string) fakeOpencode {
 	t.Helper()
 	dir := t.TempDir()
@@ -66,11 +68,7 @@ func writeFakeOpencode(t *testing.T, fixture string, lines []string, tail string
 	b.WriteString("env > " + testenv.Quote(f.envFile) + "\n")
 	b.WriteString("cat > " + testenv.Quote(f.stdinFile) + "\n")
 	if fixture != "" {
-		abs, err := filepath.Abs(filepath.Join("testdata", "opencode", fixture))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b.WriteString("cat " + testenv.Quote(abs) + "\n")
+		b.WriteString("cat " + testenv.Quote(testdata.Copy(t, "opencode/"+fixture)) + "\n")
 	}
 	for _, l := range lines {
 		b.WriteString("printf '%s\\n' " + testenv.Quote(l) + "\n")
