@@ -90,6 +90,7 @@ func (e *Executor) step(ctx context.Context, id string, fn func(ts *syncer, t st
 	so.Out = &p.Out
 	ts := newSyncer(so, p.Res, p)
 	ts.fanInBad = e.s.fanInBad
+	ts.fetchedAt = e.s.fetchedAt
 	err = ts.skipGone(fn(ts, t, br))
 	p.Finish()
 	return err
@@ -200,7 +201,14 @@ func (e *Executor) Republish(ctx context.Context, a reconcile.Action) error {
 		if err != nil || !stale {
 			return err
 		}
-		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.ops().Republish(ctx, t, ts.republishing()) })
+		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error {
+			// Its review may have merged since the sync's fetch: it is landed, not re-gated and re-published.
+			landed, err := ts.landedMeanwhile(ctx, t.ID)
+			if err != nil || landed {
+				return err
+			}
+			return ts.ops().Republish(ctx, t, ts.republishing())
+		})
 	})
 }
 

@@ -251,6 +251,70 @@ type syncer struct {
 	w      *claimwork.Worker
 	// fanInBad are the fan-in tasks keepGoingFanIn reported; shared by the steps of a sync.
 	fanInBad map[string]bool
+	// fetchedAt is when the sync last fetched; shared by the steps of a sync.
+	fetchedAt *fetchClock
+}
+
+// fetchClock is when a sync last fetched the remote.
+type fetchClock struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+// landedMeanwhile checks, before task id is re-gated or re-published, whether its review merged
+// since the sync's fetch (fetching again once that is older than MergeRecheckInterval), and
+// lands it if so. A failed fetch is an error: the task is not taken for unmerged. The caller
+// holds the task's claim.
+func (s *syncer) landedMeanwhile(ctx context.Context, id string) (bool, error) {
+	interval := s.MergeRecheckInterval
+	if interval == 0 {
+		interval = reconcile.DefaultMergeRecheckInterval
+	}
+	if s.fetchedAt == nil {
+		s.fetchedAt = &fetchClock{}
+	}
+	if err := func() error {
+		s.fetchedAt.mu.Lock()
+		defer s.fetchedAt.mu.Unlock()
+		now := time.Now()
+		if s.Now != nil {
+			now = s.Now()
+		}
+		if interval > 0 && !s.fetchedAt.last.IsZero() && now.Sub(s.fetchedAt.last) < interval {
+			return nil
+		}
+		fetch := s.Fetch
+		if fetch == nil {
+			fetch = gitx.Fetch
+		}
+		if err := fetch(ctx, s.Paths.Root, s.Cfg.Remote); err != nil {
+			return fmt.Errorf("fetch %s to check whether %s merged before re-gating it: %w; check the remote and run `mill sync` again", s.Cfg.Remote, id, err)
+		}
+		s.fetchedAt.last = now
+		return nil
+	}(); err != nil {
+		return false, err
+	}
+	method, commit, err := s.detectMerge(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("check whether %s merged before re-gating it: %w", id, err)
+	}
+	if method == "" {
+		return false, nil
+	}
+	br, err := s.Store.GetBranch(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("load the branch of %s, which merged: %w", id, err)
+	}
+	return true, s.land(ctx, id, method, commit, map[string]string{"published_sha": br.PublishedSHA})
+}
+
+// nowTime is the current time of the sync.
+func (s *syncer) nowTime() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 // add appends the lists of o to r.
@@ -475,6 +539,7 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("fetch %s: %w", o.Cfg.Remote, err)
 	}
 	s := newSyncer(o, &res, nil)
+	s.fetchedAt = &fetchClock{last: s.nowTime()}
 	tip, err := gitx.RevParse(ctx, root, "refs/remotes/"+s.upstream)
 	if err != nil {
 		return res, fmt.Errorf("remote %s has no branch %s, so merges cannot be detected; push %s to %s first",
@@ -1220,6 +1285,19 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 	// Another step of the pass may have landed it since it was restacked.
 	if err := s.w.Gone(ctx, t.ID); err != nil {
 		return false, err
+	}
+	// Its review may have merged since the sync's fetch: it is landed, not gated and re-published.
+	if t.Status == store.TaskPublished {
+		landed, err := s.landedMeanwhile(ctx, t.ID)
+		if err != nil {
+			return false, err
+		}
+		if landed {
+			if s.step != nil {
+				s.step.MarkStale()
+			}
+			return true, nil
+		}
 	}
 	if err := s.w.Activity(ctx, t.ID, "waiting for gate"); err != nil {
 		return false, err
