@@ -415,9 +415,10 @@ func (m *Model) everyGoalRoot(sel selection) (root string, ok bool) {
 
 // retryStartsRun follows a finished `mill task retry <id>` of a goal task (r on a blocked or
 // failed task) with a run of its goal, so the retried task runs without a second key: as R
-// does, unless a scheduler already runs in the task's repository and picks the task up, or
-// the retry failed or got a task held for a flaky gate back without running it again. The
-// status line says what happened, in one line.
+// does (a running goal-limited run is asked to take the goal up), unless a scheduler that
+// covers the goal already runs in the task's repository and picks the task up, or the retry
+// failed or got a task held for a flaky gate back without running it again. The status line
+// says what happened, in one line.
 func (m *Model) retryStartsRun(msg procDoneMsg) {
 	var e *entry
 	for _, x := range m.cmds.entries {
@@ -443,17 +444,26 @@ func (m *Model) retryStartsRun(msg procDoneMsg) {
 	if !ok {
 		return
 	}
-	lock, err := runLockScope(project.PathsAt(dir), goal)
+	o, err := joinrun.Request(context.Background(), m.opts.Store, project.PathsAt(dir), goal)
 	if err != nil {
 		m.status, m.notice = fmt.Sprintf("retry %s: retried, but %v; no run was started: press R on %s to run it", id, err, goal), ""
 		return
 	}
-	switch lock.state {
-	case lockCovered:
+	switch o.Kind {
+	case joinrun.Requested:
+		m.status, m.notice = "", "retried "+id+"; "+joinrun.RequestedLine(o, goal)
+		return
+	case joinrun.Refused:
+		m.status, m.notice = "", "retried "+id+"; "+o.Reason
+		return
+	case joinrun.Ending:
+		m.status, m.notice = fmt.Sprintf("retry %s: retried, but %s", id, joinrun.EndingLine(o, goal)), ""
+		return
+	case joinrun.Covered:
 		m.status, m.notice = "", fmt.Sprintf("retried %s; the running mill run picks it up", id)
 		return
-	case lockOther:
-		m.status, m.notice = "", "retried "+id+"; "+lock.otherLine(goal)
+	case joinrun.TaskHeld:
+		m.status, m.notice = "", "retried "+id+"; "+lockScope{pid: o.Pid, scope: o.Scope}.otherLine(goal)
 		return
 	}
 	stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)

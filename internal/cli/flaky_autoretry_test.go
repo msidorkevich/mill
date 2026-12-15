@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -27,8 +28,23 @@ type autoRetryRepo struct {
 
 func newAutoRetryRepo(t *testing.T, tests ...string) autoRetryRepo {
 	t.Helper()
+	return autoRetryRepoOf(t, newRetryHeldRepo(t, store.TaskVerified), tests...)
+}
+
+// newUnapprovedAutoRetryRepo is newAutoRetryRepo with g1/a held from verified and not approved.
+func newUnapprovedAutoRetryRepo(t *testing.T, tests ...string) autoRetryRepo {
+	t.Helper()
+	held := newRetryHeldRepo(t, store.TaskVerified)
+	if err := held.s.ClearApproval(context.Background(), "g1/a", "test"); err != nil {
+		t.Fatal(err)
+	}
+	return autoRetryRepoOf(t, held, tests...)
+}
+
+func autoRetryRepoOf(t *testing.T, held retryHeldRepo, tests ...string) autoRetryRepo {
+	t.Helper()
 	ctx := context.Background()
-	h := autoRetryRepo{retryHeldRepo: newRetryHeldRepo(t, store.TaskVerified), fixes: map[string]string{}}
+	h := autoRetryRepo{retryHeldRepo: held, fixes: map[string]string{}}
 	rs, err := store.Open(ctx, project.PathsAt(h.root).DB, store.Options{Repo: store.Repo{Root: h.root}})
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +216,145 @@ func TestFlakyAutoRetryKeepsATaskHeldUntilEveryFixLands(t *testing.T) {
 	want := "g1/a: its flaky fix " + h.fixes["TestX"] + ", " + h.fixes["TestY"] + " landed; retried: " + h.from
 	if !strings.Contains(r.stdout, want) {
 		t.Errorf("sync output lacks %q:\n%s", want, r.stdout)
+	}
+}
+
+func TestFlakyAutoRetryInARunLimitedToAnotherGoal(t *testing.T) {
+	t.Parallel()
+	h := newAutoRetryRepo(t, "TestX", "TestY")
+	h.land(t, "TestX")
+	other := h.fixes["TestY"]
+	// The run is limited to the goal of TestY's fix, which is published and only kept.
+	storetest.SetStatus(t, h.rs, other+"/fix", store.TaskPublished)
+	if err := h.rs.SetGoalStatus(context.Background(), other, store.GoalDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waits := 0
+	r := rwRun(t, ctx, h.root, func(ctx context.Context, _ time.Duration) bool {
+		if waits++; waits == 1 {
+			h.land(t, "TestY")
+		}
+		if h.task(t, "g1/a").Status != store.TaskBlocked || waits > 500 {
+			cancel()
+		}
+		return rwSleep(ctx)
+	}, "run", other)
+	if want := "g1/a: its flaky fix " + h.fixes["TestX"] + ", " + other + " landed; retried: "; !strings.Contains(r.stdout, want) {
+		t.Fatalf("output lacks %q: %+v", want, r)
+	}
+}
+
+// retriedHook is an output that calls onRetried once the line of a finished flaky retry is
+// printed, before the run looks for what to do next.
+type retriedHook struct {
+	bytes.Buffer
+	onRetried func()
+}
+
+func (o *retriedHook) Write(p []byte) (int, error) {
+	if o.onRetried != nil && bytes.Contains(p, []byte("landed; retried: ")) {
+		f := o.onRetried
+		o.onRetried = nil
+		f()
+	}
+	return o.Buffer.Write(p)
+}
+
+// runUntilNothingIsWatched runs a plain `mill run` while the fix goal of TestX, the only goal
+// watched, is published; the fix lands while the run waits and its merge timer is idle. g1/a must not be
+// approved, so nothing is watched once it is verified again. onRetried, when set, is
+// called as the retry ends. The run must end by itself, successfully.
+func (h autoRetryRepo) runUntilNothingIsWatched(t *testing.T, onRetried func()) result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	fix := h.fixes["TestX"]
+	storetest.SetStatus(t, h.rs, fix+"/fix", store.TaskPublished)
+	if err := h.rs.SetGoalStatus(ctx, fix, store.GoalDone, ""); err != nil {
+		t.Fatal(err)
+	}
+	out := &retriedHook{onRetried: onRetried}
+	var errb bytes.Buffer
+	var idle atomic.Bool // the merge timer's only check, with its keeper pass, ended
+	settled, landed := false, false
+	code := Run(ctx, Env{Stdout: out, Stderr: &errb, Dir: h.root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, RunWatch: true,
+		KeepWait: func(ctx context.Context, _ time.Duration) bool {
+			// A whole round without a pass of the merge timer went by: no pass follows the landing.
+			if settled && !landed {
+				h.land(t, "TestX")
+				landed = true
+			}
+			settled = idle.Load()
+			return rwSleep(ctx)
+		},
+		MergeWait: func(ctx context.Context, _ time.Duration) bool {
+			idle.Store(true)
+			<-ctx.Done()
+			return false
+		}}, []string{"run"})
+	r := result{code: code, stdout: out.String(), stderr: errb.String()}
+	if ctx.Err() != nil || code != ExitOK || !strings.Contains(r.stdout, "Nothing left to watch") {
+		t.Fatalf("the run did not end by itself: %+v", r)
+	}
+	if want := "g1/a: its flaky fix " + fix + " landed; retried: verified"; !strings.Contains(r.stdout, want) {
+		t.Fatalf("output lacks %q: %+v", want, r)
+	}
+	return r
+}
+
+func TestFlakyAutoRetryAfterTheLastGoalLandedRunsTheDependents(t *testing.T) {
+	t.Parallel()
+	h := newUnapprovedAutoRetryRepo(t, "TestX")
+	b := taskspec.Spec{ID: "b", Title: "B", Kind: "implement", Spec: "write b.txt", Acceptance: []string{"b.txt exists"},
+		Checks: []string{"test -f b.txt"}, Owns: []string{}, DependsOn: []string{"a"}, Size: "S"}
+	if _, err := h.rs.AddGoalTask(context.Background(), "g1", b, "", plan.Toolchain{}); err != nil {
+		t.Fatal(err)
+	}
+	h.script(t, strings.Replace(flakyRetryFiles("b\n"), "a.txt", "b.txt", 1), flakyRetryPass, "")
+	r := h.runUntilNothingIsWatched(t, nil)
+	if tk := h.task(t, "g1/b"); tk.Status != store.TaskVerified {
+		t.Fatalf("g1/b = %s (%s), want it run once g1/a was verified again\n%s%s", tk.Status, tk.Reason, r.stdout, r.stderr)
+	}
+}
+
+func TestFlakyAutoRetryAfterTheLastGoalLandedRunsAGoalApprovedMeanwhile(t *testing.T) {
+	t.Parallel()
+	h := newUnapprovedAutoRetryRepo(t, "TestX")
+	pl := `{"goal": "Late", "assumptions": [], "tasks": [` + strings.Replace(flakyRetryTask, "ID", "late", 1) + `]}`
+	if r := run(t, h.root, nil, "plan", "--file", writePlan(t, pl)); r.code != ExitOK {
+		t.Fatalf("plan: %+v", r)
+	}
+	h.script(t, flakyRetryFiles("late\n"), flakyRetryPass, "")
+	r := h.runUntilNothingIsWatched(t, func() {
+		if r := run(t, h.root, nil, "plan", "approve", "g3"); r.code != ExitOK {
+			t.Errorf("approve: %+v", r)
+		}
+	})
+	if tk := h.task(t, "g3/late"); tk.Status != store.TaskVerified {
+		t.Fatalf("g3/late = %s (%s), want it run by the live run\n%s%s", tk.Status, tk.Reason, r.stdout, r.stderr)
+	}
+}
+
+func TestFlakyAutoRetryAfterTheLastGoalLandedTakesARetryRequestedMeanwhile(t *testing.T) {
+	t.Parallel()
+	h := newUnapprovedAutoRetryRepo(t, "TestX")
+	pl := `{"goal": "Late", "assumptions": [], "tasks": [` + strings.Replace(flakyRetryTask, "ID", "late", 1) + `]}`
+	for _, args := range [][]string{{"plan", "--file", writePlan(t, pl)}, {"plan", "approve", "g3"}} {
+		if r := run(t, h.root, nil, args...); r.code != ExitOK {
+			t.Fatalf("%v: %+v", args, r)
+		}
+	}
+	storetest.SetStatus(t, h.rs, "g3/late", store.TaskBlocked)
+	h.script(t, flakyRetryFiles("late\n"), flakyRetryPass, "")
+	r := h.runUntilNothingIsWatched(t, func() {
+		if r := run(t, h.root, nil, "run", "g3", "--retry-blocked"); r.code != ExitOK || !strings.Contains(r.stdout, "retry requested:") {
+			t.Errorf("run g3 --retry-blocked: %+v", r)
+		}
+	})
+	if tk := h.task(t, "g3/late"); tk.Status != store.TaskVerified {
+		t.Fatalf("g3/late = %s (%s), want it retried by the live run\n%s%s", tk.Status, tk.Reason, r.stdout, r.stderr)
 	}
 }
 

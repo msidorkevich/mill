@@ -306,7 +306,7 @@ func TestRunWithoutGoalStartsGoalApprovedDuringWatchAndWatchesIt(t *testing.T) {
 	rwaWantGoal(t, s, "g3", store.GoalLanded)
 }
 
-func TestRunWithGoalLeavesGoalApprovedDuringWatchPending(t *testing.T) {
+func TestRunWithGoalTakesInGoalApprovedDuringWatch(t *testing.T) {
 	t.Parallel()
 	root, bare := rwaRepo(t, false)
 	rwaApproveRun(t, root, "g3")
@@ -315,16 +315,15 @@ func TestRunWithGoalLeavesGoalApprovedDuringWatchPending(t *testing.T) {
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
-		switch waits {
-		case 1:
+		if waits == 1 {
 			if r := run(t, root, nil, "plan", "approve", "g2"); r.code != ExitOK {
 				t.Errorf("approve g2: %+v", r)
 			}
-		case 3:
-			m.merge("g3/a")
+		} else if st, _ := statusOf(t, s, "g2/b"); st == store.TaskPublished || st == store.TaskLanded {
+			m.merge("g3/a", "g2/a", "g2/b")
 		}
 		if waits > 300 {
-			t.Error("the run kept watching after g3/a was merged")
+			t.Error("the run kept watching after every review was merged")
 			return false
 		}
 		return rwSleep(ctx)
@@ -333,10 +332,14 @@ func TestRunWithGoalLeavesGoalApprovedDuringWatchPending(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("run g3: %+v", r)
 	}
-	if !strings.Contains(r.stdout, "Landed: g3") || strings.Contains(r.stdout, "new tasks; running them") {
-		t.Errorf("output does not show g3 landing without running other tasks:\n%s", r.stdout)
+	for _, want := range []string{"goal g2: approved while this run is alive; it joins the run", "Landed: g2", "Landed: g3"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("output lacks %q:\n%s", want, r.stdout)
+		}
 	}
-	rwaWantStatus(t, s, store.TaskPending, r.stdout, "g2/a", "g2/b", "g1/a", "g1/b", "g1/c")
+	rwaWantStatus(t, s, store.TaskLanded, r.stdout, "g3/a", "g2/a", "g2/b")
+	// A goal nobody approved is left alone.
+	rwaWantStatus(t, s, store.TaskPending, r.stdout, "g1/a", "g1/b", "g1/c")
 }
 
 // rwaFailKeeperPass makes the keeper pass of every goal for which fail reports true fail. Tests

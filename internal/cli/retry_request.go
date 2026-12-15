@@ -2,19 +2,22 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
 // requestRetryWhileHeld handles `mill run [<goal>] --retry-blocked` while another scheduler
-// holds the repository's run lock. When the holder's scope covers goal ("" for every goal) it
-// records a retry request the running scheduler applies (store.RequestRetry) and prints so;
-// when it does not, it refuses, saying the retry runs after that scheduler ends. handled is
+// holds the repository's run lock. It records a retry request the running scheduler applies
+// (store.RequestRetry) and prints so; a goal outside the holder's goals also joins its run
+// (joinrun.Request). It refuses when the holder runs one task or is finishing, and a retry of
+// every goal when the holder is limited to goals. handled is
 // false when no scheduler holds the lock: the run then goes on as usual.
 func requestRetryWhileHeld(ctx context.Context, env Env, s *store.Store, paths project.Paths, goal string) (handled bool, code int) {
 	pid, sc, held, err := runlock.Holder(paths.RunLock)
@@ -25,7 +28,8 @@ func requestRetryWhileHeld(ctx context.Context, env Env, s *store.Store, paths p
 	if !held {
 		return false, ExitOK
 	}
-	if !retryCovered(sc, goal) {
+	covered := retryCovered(sc, goal)
+	if !covered && (goal == "" || sc.Task != "") {
 		fmt.Fprintf(env.Stderr, "mill run: %s\n", retryRefusedMessage(pid, sc, goal))
 		return true, ExitError
 	}
@@ -37,9 +41,33 @@ func requestRetryWhileHeld(ctx context.Context, env Env, s *store.Store, paths p
 		}
 	}
 	retried := runOpsGoals(ctx, env, s, "run", goal, retryWork(goal))
-	if _, err := s.RequestRetry(ctx, goal); err != nil {
+	req, err := s.RequestRetry(ctx, goal)
+	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
 		return true, ExitError
+	}
+	if !covered {
+		// The run takes the goal up too. The retry is recorded first, so the run finds it when
+		// it takes the goal; it is withdrawn when the run does not.
+		o, err := joinrun.Request(ctx, s, paths, goal)
+		if err != nil || (o.Kind != joinrun.Requested && o.Kind != joinrun.Covered) {
+			_, werr := s.TakeRetryRequests(context.WithoutCancel(ctx), func(r store.RetryRequest) bool { return r.ID == req.ID })
+			switch {
+			case err != nil || werr != nil:
+				err = errors.Join(err, werr)
+			case o.Kind == joinrun.Free:
+				return false, ExitOK // the run ended meanwhile
+			case o.Kind == joinrun.Ending:
+				err = fmt.Errorf("%s; add --retry-blocked to retry its tasks", joinrun.EndingLine(o, goal))
+			case o.Kind == joinrun.TaskHeld:
+				err = errors.New(retryRefusedMessage(o.Pid, o.Scope, goal))
+			default:
+				err = errors.New(o.Reason)
+			}
+			fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
+			return true, ExitError
+		}
+		pid = o.Pid
 	}
 	// The retry is recorded here, once; the scheduler applying the request records nothing.
 	recordRunOps(ctx, env, s, "run", store.OpRetry, retried)
@@ -75,9 +103,6 @@ func retryRefusedMessage(pid int, sc runlock.Scope, goal string) string {
 	if sc.Goal != "" && goal == "" {
 		return fmt.Sprintf("%s for goal %s only; it does not retry %s: run %s after it ends (or `mill run %s --retry-blocked` now to retry goal %s); follow it with `mill watch`",
 			head, sc.Goal, what, again, sc.Goal, sc.Goal)
-	}
-	if sc.Goal != "" {
-		return fmt.Sprintf("%s for goal %s only; it does not retry %s: run %s after it ends; follow it with `mill watch`", head, sc.Goal, what, again)
 	}
 	return fmt.Sprintf("%s for task %s only; it does not retry %s: run %s after it ends; follow it with `mill watch`", head, sc.Task, what, again)
 }

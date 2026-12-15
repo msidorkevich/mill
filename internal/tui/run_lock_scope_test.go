@@ -149,13 +149,13 @@ func TestRunLockScopeRShowsUnreadableLock(t *testing.T) {
 	}
 }
 
-func TestRunLockScopeRetryStartsNothingWhileAnotherGoalRuns(t *testing.T) {
+func TestRunLockScopeRetryJoinsAnotherGoalsRun(t *testing.T) {
 	t.Parallel()
 	r := scopeSetup(t)
 	scopeHold(t, r, runlock.Scope{Goal: "g99"})
 	scopeRetry(t, r)
 	scopeNoDetached(t, r.f)
-	scopeWantLine(t, r.m, fmt.Sprintf("retried g1/b; mill run g99 (pid %d) holds the run lock and runs only g99: g1 starts when it ends, or stop it and press S to run every goal", os.Getpid()))
+	scopeWantLine(t, r.m, fmt.Sprintf("retried g1/b; goal g1 requested: the running mill run g99 (pid %d) takes it up and runs it with its own goals; follow it with mill watch", os.Getpid()))
 }
 
 func TestRunLockScopeRetryLeavesTaskToCoveringRun(t *testing.T) {

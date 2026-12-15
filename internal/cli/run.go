@@ -126,6 +126,9 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		recordRunOps(ctx, env, s, "run", store.OpRunStart, scope.acting)
 	}
 	defer func() { recordKilled(ctx, env, s, "run", scope.acting) }()
+	if err := scope.start(ctx); err != nil {
+		return fail(err)
+	}
 	// Runs before the lock is released: no request is left open for this run.
 	defer scope.abandon(ctx)
 
@@ -173,7 +176,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	rs.keep = step
-	stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec, step.afterCheck)
+	stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec, step)
 	defer stop()
 	return runLoop(ctx, rs, id, cfg.WatchInterval.Duration, own)
 }
@@ -359,12 +362,12 @@ func recordKilled(ctx context.Context, env Env, s *store.Store, command string, 
 
 // startMergeTimer runs merge checks (mergewatch.Loop) for goal, "" for every goal, every
 // merge_check_interval in a goroutine until stop is called; stop waits for it to end.
-// afterCheck (nil for none) runs after every check (mergewatch.Options.AfterCheck). After each
+// step.afterCheck runs after every check (mergewatch.Options.AfterCheck). After each
 // check it also retries the tasks held for a flaky gate whose fix landed
-// (retryLandedFlakyHolds). Each finished check is recorded as a pass of rec (nil records none),
+// (step.retryHolds). Each finished check is recorded as a pass of rec (nil records none),
 // with the next check due one interval later.
 func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, goal string, rec *keepWatch,
-	afterCheck func(context.Context, mergewatch.Result)) (stop func()) {
+	step *runKeeperStep) (stop func()) {
 	tctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	wait := env.mergeWait
@@ -373,10 +376,10 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 	}
 	go func() {
 		defer close(done)
-		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout, AfterCheck: afterCheck},
+		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout, AfterCheck: step.afterCheck},
 			cfg.MergeCheckInterval.Duration, func(ctx context.Context, d time.Duration) bool {
 				// A fix goal the check landed releases the tasks held for its flake.
-				if err := retryLandedFlakyHolds(ctx, env, s, cfg, paths, "run", env.Stdout); err != nil && ctx.Err() == nil {
+				if err := step.retryHolds(ctx); err != nil && ctx.Err() == nil {
 					fmt.Fprintf(env.Stderr, "mill run: %v; the next merge check tries again\n", err)
 				}
 				// Loop waits right after each check: that is when the check ended.
@@ -425,6 +428,8 @@ type runKeeperStep struct {
 	// failed is the error that ended the last pass for every goal (the combined check, an
 	// interrupt), already printed; nil when the pass went through.
 	failed error
+
+	holds sync.Mutex // held while the tasks whose flaky fix landed are retried (retryHolds)
 }
 
 // start lets the step run with the run's agent slots, on a pipeline of its own.
@@ -473,6 +478,15 @@ func (r *runKeeperStep) afterCheck(ctx context.Context, _ mergewatch.Result) {
 	if r.active.Load() {
 		r.pass(ctx, nil)
 	}
+}
+
+// retryHolds retries the tasks of the repository held for a flaky gate whose fix landed
+// (retryLandedFlakyHolds), whatever the run's scope. It waits for a retry the merge timer has
+// running, so the run can end without cancelling it.
+func (r *runKeeperStep) retryHolds(ctx context.Context) error {
+	r.holds.Lock()
+	defer r.holds.Unlock()
+	return retryLandedFlakyHolds(ctx, r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
 }
 
 // passSince makes sure a pass ended since the step had done seen passes: it waits for a running
@@ -747,6 +761,41 @@ type runScope struct {
 	goal   string   // the goal the run was started for; "" for every goal
 	joined []string // goals taken into the run, in join order
 	acting []string // the goals recorded as started: reported as killed when a signal ends the run
+	// known are the goals approved before a limited run started: only a request takes them.
+	known  map[string]bool
+	closed bool // the run closed itself to requests
+}
+
+// start notes the goals already approved as a limited run starts: one approved later joins it.
+func (sc *runScope) start(ctx context.Context) error {
+	goals, err := sc.s.ListGoals(ctx)
+	if err != nil {
+		return fmt.Errorf("list the goals approved before the run: %w; check that the mill database is readable and retry", err)
+	}
+	sc.known = map[string]bool{}
+	for _, g := range goals {
+		sc.known[g.ID] = g.Status != store.GoalDraft
+	}
+	return nil
+}
+
+// newlyApproved lists the goals approved since a limited run started that can run and are not
+// in the run yet.
+func (sc *runScope) newlyApproved(ctx context.Context) ([]string, error) {
+	if !sc.limited() {
+		return nil, nil
+	}
+	goals, err := sc.s.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the goals approved during the run: %w; check that the mill database is readable and retry", err)
+	}
+	var out []string
+	for _, g := range goals {
+		if g.Status != store.GoalDraft && !sc.known[g.ID] && !slices.Contains(sc.goals(), g.ID) && scheduler.CheckGoal(ctx, sc.s, g.ID) == nil {
+			out = append(out, g.ID)
+		}
+	}
+	return out, nil
 }
 
 // limited reports whether the run is limited to goals: only such a run takes goal requests.
@@ -777,9 +826,19 @@ func (sc *runScope) take(ctx context.Context) ([]string, error) {
 	for _, r := range stale {
 		fmt.Fprintf(sc.env.Stdout, "goal %s: request made for an earlier run, not taken; run mill run %s\n", r.GoalID, r.GoalID)
 	}
-	var out []string
+	// A goal approved since the run started joins it without a request.
+	goals, err := sc.newlyApproved(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range goals {
+		fmt.Fprintf(sc.env.Stdout, "goal %s: approved while this run is alive; it joins the run\n", g)
+	}
 	for _, r := range taken {
-		g := r.GoalID
+		goals = append(goals, r.GoalID)
+	}
+	var out []string
+	for _, g := range goals {
 		if slices.Contains(out, g) {
 			continue
 		}
@@ -809,9 +868,16 @@ func (sc *runScope) close(ctx context.Context) ([]string, error) {
 		if runCloseHook != nil {
 			runCloseHook(sc.lock.RunID())
 		}
-		pending, err := sc.s.CloseGoalRun(ctx, sc.lock.RunID())
-		if err != nil || len(pending) == 0 {
+		approved, err := sc.newlyApproved(ctx)
+		if err != nil {
 			return nil, err
+		}
+		if len(approved) == 0 {
+			pending, err := sc.s.CloseGoalRun(ctx, sc.lock.RunID())
+			if err != nil || len(pending) == 0 {
+				sc.closed = err == nil
+				return nil, err
+			}
 		}
 		taken, err := sc.take(ctx)
 		if err != nil || len(taken) > 0 {
@@ -822,12 +888,25 @@ func (sc *runScope) close(ctx context.Context) ([]string, error) {
 
 // abandon closes a limited run that ends without close (it failed, was interrupted or its
 // login expired), so no request is left open for it: a request that arrived too late to run
-// is consumed and printed with the command that runs its goal.
+// is consumed and printed with the command that runs its goal. A request made before the run was
+// stopped is told apart from one that arrived after it.
 func (sc *runScope) abandon(ctx context.Context) {
-	if !sc.limited() {
+	if !sc.limited() || sc.closed {
 		return
 	}
 	bg := context.WithoutCancel(ctx)
+	open, err := sc.s.GoalRunRequests(bg, sc.lock.RunID())
+	if err != nil {
+		fmt.Fprintf(sc.env.Stderr, "mill run: %v\n", err)
+		return
+	}
+	inTime := map[int64]bool{}
+	for _, r := range open {
+		inTime[r.ID] = true
+	}
+	if runCloseHook != nil {
+		runCloseHook(sc.lock.RunID())
+	}
 	for {
 		pending, err := sc.s.CloseGoalRun(bg, sc.lock.RunID())
 		if err != nil {
@@ -843,6 +922,10 @@ func (sc *runScope) abandon(ctx context.Context) {
 			return
 		}
 		for _, r := range append(taken, stale...) {
+			if inTime[r.ID] {
+				fmt.Fprintf(sc.env.Stdout, "goal %s: requested, but this run was stopped before it could start the goal; run mill run %s\n", r.GoalID, r.GoalID)
+				continue
+			}
 			fmt.Fprintf(sc.env.Stdout, "goal %s: requested, but this run ended before taking it; run mill run %s\n", r.GoalID, r.GoalID)
 		}
 	}
@@ -1044,7 +1127,8 @@ func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool,
 // whose pass fails is reported and the run goes on. Ready pending tasks are run with rs:
 // those of the goals in the run's scope (rs.scope: goal and the goals joined to it) when goal
 // is set (the run's goal argument), otherwise those of every approved goal. A goal requested
-// for the run (`mill run <goal>` while it holds the lock) is run as it arrives, and a run
+// for the run (`mill run <goal>` while it holds the lock), or approved since a run limited to
+// goals started, is run as it arrives, and a run
 // limited to goals closes itself to requests before it stops: one that arrived meanwhile is
 // run first. The caller keeps holding the run lock. It returns ExitNotVerified when a goal blocked
 // while its tasks ran or the login expired, ExitError when the run failed and ExitOK
@@ -1224,29 +1308,57 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		seen = step.passes.Load()
 		return 0, false
 	}
-	// endRun ends the run once nothing is left to keep and the running keeper pass ended. A goal
-	// of the run's scope with ready tasks is run first; a run limited to goals then closes itself
-	// to goal requests, and runs those that arrived meanwhile instead of ending. stop is false when
-	// the run goes on.
+	// The ready tasks, and the goals with a retry request, endRun ran since goals were last watched.
+	offered, offeredRetry := map[string]bool{}, map[string]bool{}
+	// endRun ends the run once nothing is left to keep and the running keeper pass ended. The
+	// tasks whose flaky fix landed last are retried first: no later merge check does. A goal
+	// the run takes with ready tasks (released by such a retry, or approved while it ran) is run
+	// first, but a task still ready after that is one the scheduler cannot start: it does not
+	// keep the run alive. Retry requests are treated the same. A run limited to goals then closes itself to goal requests, and runs
+	// those that arrived meanwhile instead of ending. stop is false when the run goes on.
 	endRun := func() (c int, stop bool) {
 		step.stop()
 		defer step.resume()
+		if err := step.retryHolds(ctx); err != nil {
+			return failed(nil, "retry the tasks whose flaky fix landed", err), true
+		}
 		if goals, err := listGoals(ctx, s); err != nil {
 			return failed(nil, "list the watched goals", err), true
 		} else if len(goals) > 0 {
-			return 0, false // the pass that just ended published
+			clear(offered)
+			clear(offeredRetry)
+			return 0, false // the pass or the retry that just ended published
 		}
-		// A run of every goal has run all it could, unless a pass changed something since.
-		if !rs.scope.limited() && step.passes.Load() == seen {
-			return done(), true
-		}
-		ready, err := readyGoals(ctx, s, rs.scope.goals())
+		tasks, err := readyTasks(ctx, s, rs.scope.goals())
 		if err != nil {
 			return failed(nil, "list the ready tasks", err), true
 		}
-		if len(ready) > 0 {
-			fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
-				strings.Join(ready, ", "), pick(len(ready), "has", "have"))
+		var ready []string
+		for _, t := range tasks {
+			if offered[t.ID] {
+				continue
+			}
+			offered[t.ID] = true
+			if !slices.Contains(ready, t.GoalID) {
+				ready = append(ready, t.GoalID)
+			}
+		}
+		retries, err := requestedRetryGoals(ctx, s, rs.scope.goals())
+		if err != nil {
+			return failed(nil, "read the retry requests", err), true
+		}
+		retries = slices.DeleteFunc(retries, func(g string) bool { return offeredRetry[g] })
+		for _, g := range retries {
+			offeredRetry[g] = true
+		}
+		if len(ready) > 0 || len(retries) > 0 {
+			if len(ready) > 0 {
+				fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
+					strings.Join(ready, ", "), pick(len(ready), "has", "have"))
+			}
+			if len(retries) > 0 {
+				fmt.Fprintf(env.Stdout, "Retry requested for %s; putting the blocked and failed tasks back to pending and running them.\n", retryRequestTargets(retries))
+			}
 			step.resume()
 			return runAdded()
 		}
@@ -1342,6 +1454,11 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				}
 			}
 		}
+		// And a goal approved since the run started.
+		approved, err := rs.scope.newlyApproved(ctx)
+		if err != nil {
+			return failed(last, "list the newly approved goals", err)
+		}
 		left, landing, ok, err := refresh(last)
 		if !ok {
 			return ExitError
@@ -1352,7 +1469,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		// The pass after a run of ready tasks follows it, at a time not known yet.
 		end, next := env.now(), time.Time{}
 		rush := landing && !rushed && !noStarts
-		if len(ready) == 0 && len(retries) == 0 && len(requested) == 0 && !rush {
+		if len(ready) == 0 && len(retries) == 0 && len(requested) == 0 && len(approved) == 0 && !rush {
 			next = end.Add(interval)
 		}
 		for _, g := range slices.Sorted(maps.Keys(records)) {
@@ -1375,7 +1492,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		} else {
 			deliverPass(ctx, env, s, rs.paths.Root, "mill run")
 		}
-		if len(ready) > 0 || len(retries) > 0 || len(requested) > 0 {
+		if len(ready) > 0 || len(retries) > 0 || len(requested) > 0 || len(approved) > 0 {
 			if len(ready) > 0 {
 				fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
 					strings.Join(ready, ", "), pick(len(ready), "has", "have"))
@@ -1455,10 +1572,25 @@ func pick(n int, one, many string) string {
 	return many
 }
 
-// readyGoals lists the goals with a pending task the scheduler would start (readyPendingTasks):
-// among goals when it is set (the scope of a run limited to goals), otherwise among every goal
-// the scheduler runs.
+// readyGoals lists the goals with a pending task the scheduler would start (readyTasks).
 func readyGoals(ctx context.Context, s *store.Store, goals []string) ([]string, error) {
+	tasks, err := readyTasks(ctx, s, goals)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, t := range tasks {
+		if !slices.Contains(out, t.GoalID) {
+			out = append(out, t.GoalID)
+		}
+	}
+	return out, nil
+}
+
+// readyTasks lists the pending tasks the scheduler would start (readyPendingTasks): those of
+// goals when it is set (the scope of a run limited to goals), otherwise those of every goal the
+// scheduler runs.
+func readyTasks(ctx context.Context, s *store.Store, goals []string) ([]store.Task, error) {
 	ids := goals
 	if goals == nil {
 		sch, err := s.ScheduleCandidates(ctx)
@@ -1470,15 +1602,13 @@ func readyGoals(ctx context.Context, s *store.Store, goals []string) ([]string, 
 			ids = append(ids, g.ID)
 		}
 	}
-	var out []string
+	var out []store.Task
 	for _, id := range ids {
 		ready, err := readyPendingTasks(ctx, s, id)
 		if err != nil {
 			return nil, err
 		}
-		if ready {
-			out = append(out, id)
-		}
+		out = append(out, ready...)
 	}
 	return out, nil
 }
@@ -1517,13 +1647,14 @@ func runAddedTasks(ctx context.Context, rs runScheduler, goal string) (code int,
 	return code, true
 }
 
-// readyPendingTasks reports whether goal has a pending task whose dependencies are all done:
-// one the scheduler would start.
-func readyPendingTasks(ctx context.Context, s *store.Store, goal string) (bool, error) {
+// readyPendingTasks lists the pending tasks of goal whose dependencies are all done: those the
+// scheduler would start.
+func readyPendingTasks(ctx context.Context, s *store.Store, goal string) ([]store.Task, error) {
 	tasks, err := s.GoalTasks(ctx, goal)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	var out []store.Task
 	status := map[string]string{}
 	for _, t := range tasks {
 		status[t.ID] = t.Status
@@ -1534,7 +1665,7 @@ func readyPendingTasks(ctx context.Context, s *store.Store, goal string) (bool, 
 		}
 		deps, err := s.TaskDeps(ctx, t.ID)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		ready := true
 		for _, d := range deps {
@@ -1543,10 +1674,10 @@ func readyPendingTasks(ctx context.Context, s *store.Store, goal string) (bool, 
 			}
 		}
 		if ready {
-			return true, nil
+			out = append(out, t)
 		}
 	}
-	return false, nil
+	return out, nil
 }
 
 // runPublisher runs a task with the pipeline and, when it ends verified, drains the approval
