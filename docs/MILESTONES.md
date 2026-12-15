@@ -7,7 +7,8 @@ CLI. M4 makes parallel work safe at scale, M5 makes it pleasant to use, M6 conne
 agent runners and Java + Gradle projects, M7 turns the TUI into a one-screen operator
 dashboard, C5 brings reconciliation back to one path before more surface is added, C6 works
 through the second-pass audit, M8 opens mill to other tools, M9 lets mill watch and steer
-itself so the operator only decides, and M10 makes a task show that its tests prove it.
+itself so the operator only decides, M10 makes a task show that its tests prove it, and M11 makes
+mill's own gate faster.
 
 ## Dogfood gate
 
@@ -446,3 +447,40 @@ missing or weak tests does not fall, it is tried next, on bug fixes first.
 - first-pass rate, cost per task and the share of failed verdicts about missing or weak tests are
   compared before and after the test-first prompt, and again after the three checks; the result
   decides whether the prompt stays and whether the separate test writer is tried.
+
+## M11. A faster gate
+
+This milestone is about mill's own gate, `make check`, and does not depend on M9 or M10. Over the
+319 most recent gate logs up to 2026-12-15 the median test step took just under 7 minutes. Go's
+test cache already picks the affected packages (typically 36 cached, 15 run), so a separate tool
+for that would gain little. The time goes to packages that rerun without need, and to
+`internal/cli`, which takes about 5.5 minutes and depends on nearly every package.
+
+- **The cache works across worktrees.** Go's cache tracks a repository file that a test opens by
+  its size and modification time, and a fresh worktree gives every file a new time. So a package
+  whose tests walk the repository or read fixtures from disk reruns in every new worktree:
+  `internal/cli`, `internal/gate` and `internal/testenv` ran in all 67 docs-only gates measured.
+  The tests that scan the repository move to one small package that always runs, and fixtures
+  are loaded with `go:embed`, which is tracked by content, from the package that owns them. This
+  helps the gates that have no reason to run `internal/cli`, about 16% of them.
+- **CI keeps running everything uncached.** It already does (`-count=1`), and stays the check on
+  a cached result that is wrong.
+- **Logic is tested in its own package.** Cases in `internal/cli` that test the keeper, sync or
+  CI handling move to the package with that logic, and `internal/cli` keeps a few end-to-end
+  tests per command. Splitting the end-to-end tests into more packages is not the plan: each
+  would still depend on everything. `internal/cli` is not dropped from the gate either: 38 of 136
+  failed `make check` runs failed only there.
+- **Tests do not really wait.** The slowest 100 of about 740 `internal/cli` tests take 39% of its
+  summed test time (one gate, 2026-12-15). They are profiled on a quiet machine first, to tell
+  waiting from work; then waits are replaced by injected clocks and events.
+
+**Requirements:** none; this changes mill's tests, not its behaviour.
+**Exit criteria:**
+
+- in a fresh worktree with a warm cache, the gate of a docs-only change runs only the
+  repository-scanning package and the packages whose tests check the docs, and its test step
+  takes under a minute;
+- changing only the modification times of files makes no other package rerun;
+- every case moved out of `internal/cli` is still covered in the package it moved to;
+- the median time of `internal/cli` and of the test step is measured before and after on the same
+  quiet machine, and recorded in PROGRESS.md.
