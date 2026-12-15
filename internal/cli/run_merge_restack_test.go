@@ -326,6 +326,89 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
 	}
 }
 
+func TestRunMergeCheckCIFixerWaitsForAFreeAgentSlot(t *testing.T) {
+	t.Parallel()
+	g := newGates(t)
+	log := filepath.Join(t.TempDir(), "agents")
+	done := `"output": {"summary": "s", "files_changed": [], "notes": ""}`
+	verdict := `{"output": {"verdict": "pass", "summary": "ok", "findings": []}}`
+	// Each mill process plays the script from its first step: p's implementer writes p.txt, and
+	// run again as the fixer it finds the file, logs itself and fixes it.
+	var fixer string
+	if err := json.Unmarshal([]byte(rmrShell(t, log, g.dir, "p-fixer")), &fixer); err != nil {
+		t.Fatal(err)
+	}
+	pShell, err := json.Marshal("if [ -f p.txt ]; then " + fixer + "; echo fixed > p.txt; else echo x > p.txt; fi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `{"tasks": {
+  "g1/p": {"implementer": [{"shell": ` + string(pShell) + `, ` + done + `}], "verifier": [` + verdict + `]},
+  "g2/q": {"implementer": [{"shell": ` + rmrShell(t, log, g.dir, "q-agent") + `, ` + done + `, "files": {"q.txt": "x\n"}}], "verifier": [` + verdict + `]}
+}}`
+	// One agent slot, held by q's agent from the start of the run.
+	root := schedRepoCfg(t, script, "ci_fix = true\nmax_parallel = 1\nmax_parallel_gates = 2\nmax_in_flight = 1\n")
+	approvePlan(t, root, "g1", schedPlan(t, g, "Published", schedTask{id: "p", file: "p.txt"}))
+	if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
+		t.Fatalf("run g1: %+v", r)
+	}
+	bare := addRemote(t, root)
+	if r := run(t, root, nil, "review", "approve", "g1/p"); r.code != ExitOK {
+		t.Fatalf("approve g1/p: %+v", r)
+	}
+	hook := ciPollConfigure(t, root, "1ms")
+	// The hook answers only CI status queries: it exits 64 (unsupported) for every other one.
+	testenv.WriteExecutable(t, filepath.Join(hook.dir, "status.sh"), []byte(`id=$(sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p')
+f='`+hook.dir+`'/$(echo "$id" | tr / _).json
+[ -n "$id" ] || exit 64
+cat "$f"
+`))
+	hook.ciPollScript(t, "g1/p", "pending", "")
+	approvePlan(t, root, "g2", schedPlan(t, g, "Agent", schedTask{id: "q", file: "q.txt", barrier: "g2-q"}))
+	s := openTestStore(t, root)
+	headBefore, _ := rmrHead(t, s, "g1/p")
+	r := rmrStartArgs(t, root, g, func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, "run", "g2")
+	waitSched(t, r, "g2/q's agent to start", func() bool {
+		_, started := rmrMaxConcurrent(t, log)
+		return started == 1
+	})
+
+	// p's CI fails while q's agent holds the only slot: the fix is skipped with its reason.
+	failure := `{"schema": "mill/status@1", "state": "failure", "url": "", "checks": [{"name": "unit", "state": "failure", "summary": "p.txt is wrong"}]}`
+	if err := os.WriteFile(filepath.Join(hook.dir, "g1_p.json"), []byte(failure), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitSched(t, r, "the skipped CI fix of g1/p", func() bool {
+		return strings.Contains(r.stdout.String(), "g1/p: skipped: no agent slot free (max_parallel); tried again at the next pass")
+	})
+	if _, started := rmrMaxConcurrent(t, log); started != 1 {
+		t.Fatalf("agents started = %d while q's agent held the only slot, want 1 (no fixer)", started)
+	}
+	if h, _ := rmrHead(t, s, "g1/p"); h != headBefore {
+		t.Errorf("g1/p moved to %s while no agent slot was free, want %s", h, headBefore)
+	}
+
+	// q's agent ends (its gate stays held, which takes no agent slot): a later check runs the
+	// fixer and publishes the fix. The status turns pending first, so the fix is not fixed again.
+	g.release(t, "q-agent")
+	waitSched(t, r, "the fixer to start once the slot is free", func() bool {
+		_, started := rmrMaxConcurrent(t, log)
+		return started == 2
+	})
+	hook.ciPollScript(t, "g1/p", "pending", "")
+	g.release(t, "p-fixer")
+	waitSched(t, r, "the fix of g1/p to be published", func() bool {
+		ref := remoteRefs(t, bare)["refs/heads/review/g1/p"]
+		return ref != "" && gitC(t, bare, "show", ref+":p.txt") == "fixed"
+	})
+	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+		t.Errorf("g2/q = %s/%s after the fix, want running in its gate", st, ph)
+	}
+	if most, _ := rmrMaxConcurrent(t, log); most > 1 {
+		t.Errorf("at most %d agents ran at once, want at most max_parallel = 1", most)
+	}
+}
+
 func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
 	t.Parallel()
 	g := newGates(t)
