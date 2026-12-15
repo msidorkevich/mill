@@ -7,10 +7,11 @@ import (
 	"slices"
 	"time"
 
-	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
+	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -154,7 +155,8 @@ func addKeeperResult(all *keeper.Result, r keeper.Result) {
 // interval until interrupted. A goal whose pass fails does not end the watch. It records the
 // watch of every goal, and one watch per watched goal holding that goal's own outcome.
 func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
-	paths, _, s, err := openProject(ctx, env)
+	const again = "mill keep --watch"
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
 		return ExitError
@@ -172,100 +174,33 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 		fmt.Fprintf(env.Stdout, "already watched by mill %s (pid %d)\n", by.Command, by.PID)
 		return ExitOK
 	}
-	const again = "mill keep --watch"
+	if hookEnvPreflight(env, "keep", cfg) {
+		return ExitError
+	}
 	w := startKeepWatch(ctx, env, s, "keep", paths.Root, "", again)
 	if w == nil {
 		return ExitError
 	}
-	perGoal := map[string]*keepWatch{}
-	// finish ends the last pass of every record and stops them for reason; actions and passErr
-	// are those of the whole pass, goals' own outcomes those of passes.
-	finish := func(passes []watchGoalPass, actions []string, passErr error, reason string, code int) int {
-		own := map[string]watchGoalPass{}
-		for _, p := range passes {
-			own[p.goal] = p
-		}
-		for _, g := range slices.Sorted(maps.Keys(perGoal)) {
-			p, ok := own[g]
-			if !ok {
-				p.err = passErr
-			}
-			if perGoal[g].finish(ctx, p.actions, p.err, reason, code) != code {
-				code = ExitError
-			}
-		}
-		if w.finish(ctx, actions, passErr, reason, code) != code {
-			return ExitError
-		}
-		return code
+	return keepLoop(ctx, env, paths, cfg, s, w, interval)
+}
+
+// keepLoop is the loop of `mill run` with task starts disabled (runScheduler.noStarts): every
+// interval a keeper pass over watchedGoals, with the resolvers and fixers it starts sharing
+// max_parallel agent slots. No agent implements or verifies a pending task. w is the record of
+// the watch of every goal; the loop stops it.
+func keepLoop(ctx context.Context, env Env, paths project.Paths, cfg config.Config, s *store.Store, w *keepWatch, interval time.Duration) int {
+	out := &lockedWriter{w: env.Stdout}
+	env.Stdout = out
+	env.liveConfig = newLiveConfig(env, paths.Config, cfg)
+	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, claimer: store.NewClaimer("keep"), who: "keep", verbatim: true}
+	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel)); err != nil {
+		w.stop(ctx, watchPassFailed)
+		fmt.Fprintf(env.Stderr, "mill keep: %v; fix the cause and run `mill keep --watch` again\n", err)
+		return ExitError
 	}
-	for {
-		if stop, code := schedulerTookOver(ctx, env, paths, w, perGoal); stop {
-			return code
-		}
-		if !w.passStarted(ctx) {
-			return ExitError
-		}
-		goals, err := watchedGoals(ctx, s)
-		if err != nil {
-			if ctx.Err() != nil {
-				return finish(nil, nil, nil, watchInterrupted, ExitOK)
-			}
-			fmt.Fprintf(env.Stderr, "mill keep: %v; run `%s` again\n", err, again)
-			return finish(nil, nil, err, watchPassFailed, ExitError)
-		}
-		ids := make([]string, 0, len(goals))
-		for _, g := range goals {
-			ids = append(ids, g.ID)
-		}
-		for _, g := range slices.Sorted(maps.Keys(perGoal)) {
-			if slices.Contains(ids, g) {
-				continue
-			}
-			reason := watchNotWatched
-			if gl, err := s.GetGoal(ctx, g); err == nil && gl.Status == store.GoalLanded {
-				reason = watchLanded
-			}
-			if !perGoal[g].stop(ctx, reason) {
-				return ExitError
-			}
-			delete(perGoal, g)
-		}
-		for _, g := range ids {
-			gw := perGoal[g]
-			if gw == nil {
-				if gw = startKeepWatch(ctx, env, s, "keep", paths.Root, g, again); gw == nil {
-					return finish(nil, nil, nil, watchPassFailed, ExitError)
-				}
-				gw.delivers = false // the watch of every goal delivers once per pass
-				perGoal[g] = gw
-			}
-			if !gw.passStarted(ctx) {
-				return ExitError
-			}
-		}
-		// Each pass looks git up afresh: remotes and identities may change between passes.
-		passes, actions, passErr := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: "keep"})
-		if passErr != nil {
-			if ctx.Err() != nil {
-				return finish(passes, actions, passErr, watchInterrupted, ExitOK)
-			}
-			return finish(passes, actions, passErr, watchPassFailed, ExitError)
-		}
-		end := env.now()
-		next := end.Add(interval)
-		for _, p := range passes {
-			if !perGoal[p.goal].passEnded(ctx, end, p.actions, p.err, next) {
-				return ExitError
-			}
-		}
-		if !w.passEnded(ctx, end, actions, nil, next) {
-			return ExitError
-		}
-		if !env.keepWait(ctx, interval) || ctx.Err() != nil {
-			return finishStop(ctx, w, perGoal)
-		}
-	}
+	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, live: env.liveConfig, keep: step,
+		noStarts: true, all: w, again: "mill keep --watch"}
+	return runLoop(ctx, rs, "", interval, nil)
 }
 
 // watchedBy returns a live watch in ws that covers every watched goal of the repository at
