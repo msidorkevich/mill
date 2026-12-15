@@ -67,16 +67,18 @@ func cancelResult(t *testing.T, done <-chan error) error {
 	}
 }
 
+// The fake git waits in a loop of short foreground sleeps, not in `wait` on a background
+// child: a SIGTERM that arrives between the `started` mark and the shell blocking in `wait`
+// is not delivered to the trap until that child ends, so the trap never ran within the grace
+// period and git was killed with its lock left behind. A trap runs when the current sleep ends.
 func TestCancelSendsSigtermAndGitRemovesItsLock(t *testing.T) {
 	marks := t.TempDir()
 	started, termed := filepath.Join(marks, "started"), filepath.Join(marks, "termed")
 	cancelFakeGit(t, `#!/bin/sh
-trap 'echo term > "`+termed+`"; rm -f .git/index.lock; kill $pid; exit 143' TERM
+trap 'echo term > "`+termed+`"; rm -f .git/index.lock; exit 143' TERM
 : > .git/index.lock
-sleep 60 </dev/null >/dev/null 2>&1 &
-pid=$!
 : > "`+started+`"
-wait $pid
+while :; do sleep 0.05 </dev/null >/dev/null 2>&1; done
 `, 5*time.Second)
 	repo := cancelRepo(t)
 
