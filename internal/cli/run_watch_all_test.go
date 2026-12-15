@@ -185,6 +185,53 @@ func TestRunWithGoalWatchesOtherPublishedGoalUntilItLands(t *testing.T) {
 	rwaWantStatus(t, s, store.TaskPending, r.stdout, "g2/a", "g2/b")
 }
 
+func TestRunMergeTimerLandsAndRestacksAfterTheWorkWithoutPhaseChange(t *testing.T) {
+	t.Parallel()
+	// g1/a and g1/b publish; g1/c, on top of both, waits in the queue until they land.
+	root, bare := rwaRepo(t, true)
+	s := openTestStore(t, root)
+	m := newRwaMerger(t, root, bare)
+	await := func(what string, ok func() bool) {
+		for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("%s did not happen while the run's loop waited", what)
+				return
+			}
+		}
+	}
+	waits := 0
+	wait := func(ctx context.Context, _ time.Duration) bool {
+		// The loop itself is held here in its first wait: only the merge timer can act.
+		if waits++; waits == 1 {
+			m.merge("g1/a", "g1/b")
+			await("the restack of g1/c onto main", func() bool {
+				st, _ := statusOf(t, s, "g1/c")
+				_, base := rmrHead(t, s, "g1/c")
+				return st == store.TaskPublished && base == "main"
+			})
+			m.merge("g1/c")
+			await("the landing of g1", func() bool {
+				g, err := s.GetGoal(context.Background(), "g1")
+				return err == nil && g.Status == store.GoalLanded
+			})
+		}
+		return waits < 50 && rwSleep(ctx)
+	}
+	r := rwaRun(t, context.Background(), root, wait, "run", "g1")
+	if r.code != ExitOK {
+		t.Fatalf("run g1: %+v", r)
+	}
+	rwaWantStatus(t, s, store.TaskLanded, r.stdout, "g1/a", "g1/b", "g1/c")
+	_, after, ok := strings.Cut(r.stdout, "Done: all tasks are published or queued to publish")
+	// The merge timer's own lines may come between the last two.
+	if !ok || strings.Contains(after, "Watching") || !strings.Contains(after, "Landed: g1\n") || !strings.Contains(after, "Nothing left to watch") {
+		t.Errorf("want the summary, then g1 landing and the end of the run without a phase change:\n%s", r.stdout)
+	}
+	if waits != 1 {
+		t.Errorf("keep waits = %d, want the run to end once g1 landed in the first", waits)
+	}
+}
+
 func TestRunWithNothingToRunWatchesPublishedGoalsUntilAllLand(t *testing.T) {
 	t.Parallel()
 	root, bare := rwaRepo(t, true)
