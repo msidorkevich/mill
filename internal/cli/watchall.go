@@ -52,21 +52,52 @@ type watchGoalPass struct {
 	err     error
 }
 
-// keepWatchPass runs one watch pass of command who ("keep") over goals: a keeper pass scoped
+// keepPassOpts are the inputs of keepPass.
+type keepPassOpts struct {
+	// Goals are the goals to pass over, in order.
+	Goals []string
+	// Who is the command name ("keep", "run") in messages and claims.
+	Who string
+	// TryAgent, when set, is the agent-slot hook handed to keeper.Options.TryAgent.
+	TryAgent func(taskID string) (release func(), ok bool)
+	// Claimer, when it names a role, is handed to keeper.Options.Claimer; the zero value
+	// leaves the keeper's default.
+	Claimer store.Claimer
+	// Session, when set, is the opened project (pipeline and store) the pass reuses; the caller
+	// keeps it open. Otherwise the pass opens one and closes it.
+	Session *keepSession
+}
+
+// keepWatchPass is keepPass without slots or a claimer over goals, for command who.
+func keepWatchPass(ctx context.Context, env Env, goals []string, who string) ([]watchGoalPass, []string, error) {
+	return keepPass(ctx, env, keepPassOpts{Goals: goals, Who: who})
+}
+
+// keepPass runs one pass of command o.Who over o.Goals: a keeper pass scoped
 // to each goal, printed as `mill keep <goal>` prints it, then one combined check over every
 // ready branch. A goal whose pass fails is printed with what to do next and the pass goes on
 // with the next goal. passes holds each goal's outcome, in the order of goals; actions is what
 // the whole pass did. err (already printed) is returned only for a failure that affects every
 // goal: opening the project, the hook_env preflight or the combined check, or an interrupt.
-func keepWatchPass(ctx context.Context, env Env, goals []string, who string) (passes []watchGoalPass, actions []string, err error) {
-	k, err := openKeepSession(ctx, env, who, env.Stdout)
-	if err != nil {
-		return nil, nil, err
+func keepPass(ctx context.Context, env Env, o keepPassOpts) (passes []watchGoalPass, actions []string, err error) {
+	who := o.Who
+	k := o.Session
+	if k == nil {
+		k, err = openKeepSession(ctx, env, who, env.Stdout)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer k.s.Close()
 	}
-	defer k.s.Close()
+	kc := *k
+	kc.ko.TryAgent = o.TryAgent
+	if o.Claimer != (store.Claimer{}) {
+		kc.ko.Claimer = o.Claimer
+	}
+	k = &kc
 	var all keeper.Result
 	results := map[string]*keeper.Result{}
-	for _, g := range goals {
+	for _, g := range o.Goals {
 		fmt.Fprintf(env.Stdout, "\nGoal %s:\n", g)
 		r, err := k.pass(ctx, g)
 		hint := ""
@@ -214,7 +245,7 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 			}
 		}
 		// Each pass looks git up afresh: remotes and identities may change between passes.
-		passes, actions, passErr := keepWatchPass(gitx.WithCache(ctx, gitx.NewCache()), env, ids, "keep")
+		passes, actions, passErr := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: "keep"})
 		if passErr != nil {
 			if ctx.Err() != nil {
 				return finish(passes, actions, passErr, watchInterrupted, ExitOK)
