@@ -641,7 +641,7 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 	if err := k.claims().Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
-	ro := restack.Options{Pipeline: k.Pipeline, Store: k.Store, Cfg: k.Cfg, Claims: k.claims(), Origin: store.OriginKeepResolve, Verify: false}
+	ro := restack.Options{Pipeline: k.Pipeline, Store: k.Store, Cfg: k.Cfg, Claims: k.claims(), Origin: store.OriginKeepResolve, Verify: false, Now: k.Now}
 	res, skipped, err := k.moveWithSlot(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: tip, Landed: landed})
 	if err != nil {
 		return k.ops().MoveFailed(ctx, t, br, "moving", onto, tip, err)
