@@ -6,8 +6,8 @@ Requirement IDs refer to [REQUIREMENTS.md](REQUIREMENTS.md).
 CLI. M4 makes parallel work safe at scale, M5 makes it pleasant to use, M6 connects forges, more
 agent runners and Java + Gradle projects, M7 turns the TUI into a one-screen operator
 dashboard, C5 brings reconciliation back to one path before more surface is added, C6 works
-through the second-pass audit, M8 opens mill to other tools, and M9 lets mill watch and steer
-itself so the operator only decides.
+through the second-pass audit, M8 opens mill to other tools, M9 lets mill watch and steer
+itself so the operator only decides, and M10 makes a task show that its tests prove it.
 
 ## Dogfood gate
 
@@ -403,3 +403,39 @@ never merges, and every goal it proposes waits for the operator's approval.
   hook scripts, a goal made from each lands, and the script marks the issue done;
 - after a run of goals, `mill stats` proposes a model mapping change backed by its numbers, and
   a finding that recurred in earlier tasks is in the prompts of later ones.
+
+## M10. Test evidence
+
+Built after M9. A green gate says that the tests pass, not that they prove the task. Of 158
+failed verdicts up to 2026-12-15, very roughly a third were about missing or weak tests (a
+keyword count), each found only because the verifier read closely. Three checks give it
+evidence instead, with no extra agent run:
+
+- **Every criterion names its proof.** The implementer reports, for each acceptance criterion,
+  the tests that prove it, or why no test can (a docs change, for example). The gate fails when
+  a criterion has neither, or when a named test does not exist or did not run. The verifier
+  judges the reasons.
+- **New tests run against the old code.** mill runs the named tests, with the task's test files,
+  on the code the task started from. A test that passes there may prove nothing, so the verifier
+  is told. It is not a gate failure: a test that pins existing behaviour rightly passes there. A
+  test that does not compile there is reported as undecided, never as failing as expected.
+- **Edits to existing tests are listed.** The verifier gets every existing test that the task
+  changed or deleted, and fails each edit that the spec, the acceptance criteria or a request
+  does not justify.
+
+A separate agent that writes the failing tests before the implementer starts was considered and
+deferred: 229 of 662 implement tasks edited an existing test, so locking the tests would block
+legitimate work, and it adds agent runs to every task. If the share of failed verdicts about
+missing or weak tests does not fall, it is tried next, on bug fixes first.
+
+**Requirements:** written into REQUIREMENTS.md when M10 is planned.
+**Exit criteria:**
+
+- a task with a criterion that names no test and gives no reason fails the gate, and so does one
+  that names a test that does not exist or did not run;
+- a new test that also passes on the old code, and one that does not compile there, reach the
+  verifier by name, each with its result;
+- a changed or deleted existing test reaches the verifier by name, and an edit that nothing
+  justifies fails the verdict;
+- the share of failed verdicts about missing or weak tests is compared before and after, and the
+  result decides whether the separate test writer is tried.
