@@ -389,6 +389,15 @@ depend on the other`. Their tests would be changed side by side and can break ea
 the dependency, or narrow `owns` so one task does not own the other's test files. This warning is
 built in and needs no profile key.
 
+It also warns when a task owns a golden file (a `.golden` file, or a path under `testdata/`) that
+pins the output of a package while it depends on a task that changes that package. The golden
+belongs with the task that changes the output, because the dependency's change would break the
+golden before its owner runs. The warning reads `task "<owner>" owns <glob>, which pins the output
+of package <pkg>, but depends on task "<dep>" that changes <pkg>; give <glob> to "<dep>"`. Move the
+golden glob into the `owns` of the task that changes the package. Like the others it is built in,
+needs no profile key, and is sent back to the planner once together with the other warnings (see
+below).
+
 When a plan has such broad-check warnings, `mill plan` sends them back to the planner once, asking
 it to narrow only those checks. The revised plan is kept if it validates; otherwise the first plan
 is kept. Planning cost counts both planner calls. `mill plan` prints `The plan was revised once for
@@ -535,7 +544,12 @@ flowchart TD
   class d pending
 ```
 
-`mill sync` fetches the remote and marks each published task landed when its published commit
+`mill sync` (and every `mill keep` pass) fetches the remote; a failed fetch is retried 3 times in
+all, with a short backoff (2 s, then 4 s). When it still fails, the pass reports `could not reach
+remote <remote> after 3 attempts: <error>; the next pass retries` and changes nothing, and the next
+pass tries again.
+
+`mill sync` marks each published task landed when its published commit
 is in `<remote>/<base_branch>` (method `ancestor`), a commit there has the same patch (`patch`,
 after a squash or rebase), or a commit there carries its `Mill-Task: <id>` trailer (`trailer`).
 A verified or published single-dependency task whose parent landed is rebased onto
