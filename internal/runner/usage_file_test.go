@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 )
 
 // liveUsage feeds every line of the fixture to handle, as the live runner does, and
@@ -27,7 +28,7 @@ func liveUsage(t *testing.T, path string, handle func(line []byte) budget.Usage)
 }
 
 func TestUsageFromCodexStreamMatchesLiveHandler(t *testing.T) {
-	path := filepath.Join("testdata", "codex", "exec-with-schema.jsonl")
+	path := testdata.Copy(t, "codex/exec-with-schema.jsonl")
 	u, model, finished, err := UsageFromCodexStream(path)
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +47,7 @@ func TestUsageFromCodexStreamMatchesLiveHandler(t *testing.T) {
 }
 
 func TestUsageFromOpencodeStreamMatchesLiveHandler(t *testing.T) {
-	path := filepath.Join("testdata", "opencode", "v2.4.1-edit.jsonl")
+	path := testdata.Copy(t, "opencode/v2.4.1-edit.jsonl")
 	u, _, finished, err := UsageFromOpencodeStream(path)
 	if err != nil {
 		t.Fatal(err)

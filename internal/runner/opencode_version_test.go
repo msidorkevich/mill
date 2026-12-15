@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -29,10 +30,7 @@ func ocvWriteFake(t *testing.T, version string) ocvFake {
 		pwdFile:  filepath.Join(dir, "pwd"),
 		probes:   filepath.Join(dir, "probes"),
 	}
-	fixture, err := filepath.Abs(filepath.Join("testdata", "opencode", "v2.4.1-edit.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := testdata.Copy(t, "opencode/v2.4.1-edit.jsonl")
 	script := "#!/bin/sh\n" +
 		`if [ "$1" = --version ]; then echo probe >> ` + testenv.Quote(f.probes) + "; echo " + testenv.Quote(version) + "; exit 0; fi\n" +
 		`printf '%s\0' "$@" > ` + testenv.Quote(f.argsFile) + "\n" +

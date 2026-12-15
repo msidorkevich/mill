@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/price"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -38,7 +39,7 @@ func (f codexFake) args(t *testing.T) []string {
 
 // codexFakeSpec says what the fake codex does after recording its argv and stdin.
 type codexFakeSpec struct {
-	fixture string   // file under testdata/codex to print, or "" for none
+	fixture string   // fixture under codex/ in the testdata package to print, or "" for none
 	lines   []string // extra stdout lines after the fixture
 	last    string   // written to the -o file when non-empty
 	tail    string   // shell run last, e.g. "exit 3"
@@ -56,11 +57,7 @@ func codexWriteFake(t *testing.T, spec codexFakeSpec) codexFake {
 	b.WriteString("cat > " + testenv.Quote(f.stdinFile) + "\n")
 	b.WriteString("out=\nprev=\nfor a in \"$@\"; do if [ \"$prev\" = -o ]; then out=$a; fi; prev=$a; done\n")
 	if spec.fixture != "" {
-		abs, err := filepath.Abs(filepath.Join("testdata", "codex", spec.fixture))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b.WriteString("cat " + testenv.Quote(abs) + "\n")
+		b.WriteString("cat " + testenv.Quote(testdata.Copy(t, "codex/"+spec.fixture)) + "\n")
 	}
 	for _, l := range spec.lines {
 		b.WriteString("printf '%s\\n' " + testenv.Quote(l) + "\n")

@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -62,10 +63,7 @@ func ocveWriteFake(t *testing.T, v ocveVersion, kind string) ocveFake {
 		probeEnv: filepath.Join(dir, "probe-env"),
 		probes:   filepath.Join(dir, "probes"),
 	}
-	fixture, err := filepath.Abs(filepath.Join("testdata", "opencode", "v"+v.version+"-"+kind+".jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := testdata.Copy(t, "opencode/v"+v.version+"-"+kind+".jsonl")
 	script := "#!/bin/sh\n" +
 		`if [ "$1" = --version ]; then echo probe >> ` + testenv.Quote(f.probes) +
 		"; env > " + testenv.Quote(f.probeEnv) + "; echo " + v.version + "; exit 0; fi\n" +
