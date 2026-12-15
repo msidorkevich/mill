@@ -989,6 +989,18 @@ task and dependency rows are the truth: `goals.plan` stays the approved plan, as
 approved, and is not rewritten when a task is added, edited or dropped. `mill plan show` of a
 non-draft goal (and `mill/plan@1`) shows the rows, including tasks and dependencies added later.
 
+**Plan warnings and limits.** `mill plan show` prints each plan warning as a `warning:` line, and
+`mill/plan@1` lists their texts in `warnings`, an array of strings. A warning never stops a plan
+from being created or approved. The kinds are `owns-overlap`, `test-file-overlap`, `broad-check`,
+`acceptance`, `parallel-test-package` and `too-big-task`. `too-big-task` fires for a task that is
+size `M` with complexity `high`, or that has more than 6 acceptance items (exactly 6 is fine; size
+`S` with complexity `high` does not fire). Its text is
+`task "<id>" is too big (<reason>): split it into smaller tasks of one concern each`, where
+`<reason>` is `size M with complexity high`, `<n> acceptance items, more than 6`, or both joined by
+`; ` (`size M with complexity high; 8 acceptance items, more than 6`). The planner is sent such a
+plan back once to split it (see [GUIDE.md](GUIDE.md#plans-and-goals)); the warning stays when the
+revised plan is still too big. A plan has at most 20 tasks by default; a plan with more is refused.
+
 The task object of `mill/task@1` and `mill/review@1` carries the hold state of a rejection:
 `held_by` is the rejected task that holds it (its own id when the task itself was rejected, the
 rejected dependency's id when it is on hold) and `return_status` is the status (`verified` or

@@ -397,6 +397,17 @@ was rejected; kept the first plan:` followed by the reasons when it is not, and 
 warnings that remain. No revision happens when the plan has no broad-check warnings, or when the
 toolchain keys (`broad_checks` and `covering_checks`) are unset.
 
+**Small tasks.** The planner prefers tasks of size `S` with one concern each, and a plan has at most
+20 tasks by default. Small tasks are cheaper: a gate run costs CPU, and a failed big attempt costs
+tokens, because the whole attempt is thrown away and redone. A task of size `M` with complexity
+`high`, or with more than 6 acceptance items, is sent back to the planner once to be split. If a
+task is still that big after the revision, `mill plan` and `mill plan show` print a line like
+`warning: task "x" is too big (size M with complexity high): split it into smaller tasks of one
+concern each`, and `mill plan show --json` lists its text in `warnings` (see
+[Plan warnings and limits](REFERENCE.md#versioned-json-documents)). The warning does not stop the plan.
+Before you approve, split the task yourself or lower its size, complexity or acceptance items with
+`mill plan edit <goal>`; approving as it is runs the task as planned.
+
 `mill plan` and `mill plan show` also warn when a task depends on another task and their `owns`
 overlap only on test files, for example `b depends on a but they share only test files (...)`:
 consider moving the shared test into its own task. The warning does not stop the plan. This check
