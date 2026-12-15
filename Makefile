@@ -35,16 +35,22 @@ check: fmt vet test
 
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
 # detached process behind (the same settings internal/testenv.DisableGitMaintenance adds).
-check test flaky: export GIT_CONFIG_COUNT = 2
+check test flaky: export GIT_CONFIG_COUNT = 3
 check test flaky: export GIT_CONFIG_KEY_0 = maintenance.auto
 check test flaky: export GIT_CONFIG_VALUE_0 = false
 check test flaky: export GIT_CONFIG_KEY_1 = gc.auto
 check test flaky: export GIT_CONFIG_VALUE_1 = 0
+check test flaky: export GIT_CONFIG_KEY_2 = user.useConfigOnly
+check test flaky: export GIT_CONFIG_VALUE_2 = true
 
 # The tests see no git identity of the machine, like CI: a test that commits without setting a
-# name and an email fails here too.
+# name and an email fails here too. user.useConfigOnly (the third GIT_CONFIG_* entry) keeps git
+# from guessing an identity from the user and host names. No exported value may contain
+# $(CURDIR): Go records the environment variables a test reads as test inputs, so a path that
+# differs per checkout or worktree would make those tests miss the test cache every time. For
+# the same reason the global config is /dev/null, not a file of the repository.
 check test flaky: export GIT_CONFIG_NOSYSTEM = 1
-check test flaky: export GIT_CONFIG_GLOBAL = $(CURDIR)/internal/testenv/gitconfig
+check test flaky: export GIT_CONFIG_GLOBAL = /dev/null
 
 fmt:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi

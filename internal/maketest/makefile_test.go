@@ -101,8 +101,8 @@ func runMake(t *testing.T, r run) result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gitConfig) != "2" {
-		t.Errorf("GIT_CONFIG_COUNT = %q, want 2", gitConfig)
+	if string(gitConfig) != "3" {
+		t.Errorf("GIT_CONFIG_COUNT = %q, want 3", gitConfig)
 	}
 	return result{
 		argv:      strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n"),
@@ -208,6 +208,69 @@ func TestMakeTestTimeoutDefaultsTo20mAndIsReplacedByGOTESTFLAGS(t *testing.T) {
 			if !slices.Equal(res.argv, want) {
 				t.Errorf("make test (gotestsum=%v defaults=%v) ran %q, want %q", gotestsum, defaults, res.argv, want)
 			}
+		}
+	}
+}
+
+// TestMakeGitConfigEnvironmentIsIndependentOfTheCheckoutPath runs the check target from two
+// directories and wants the same GIT_CONFIG_* environment, with no checkout path in it.
+func TestMakeGitConfigEnvironmentIsIndependentOfTheCheckoutPath(t *testing.T) {
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fake tool prints every exported variable; sh -c "export -p" is not on PATH.
+	const dumper = "#!/bin/sh\nexport -p > \"$FAKE_LOG\"\nexit 0\n"
+	envOf := func() (string, string) {
+		dir, bin := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"go", "gofmt", "gotestsum"} {
+			testenv.WriteExecutable(t, filepath.Join(bin, name), []byte(dumper))
+		}
+		log := filepath.Join(dir, "env.log")
+		cmd := exec.Command(makeBin, "test", "GOTESTFLAGS=-count=1")
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + bin, "HOME=" + dir, "FAKE_LOG=" + log, "MILL_TEST_REPORT_DIR="}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("make test: %v\n%s", err, out)
+		}
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var gitConfig []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.Contains(line, "GIT_CONFIG_") {
+				gitConfig = append(gitConfig, line)
+			}
+			if strings.Contains(line, dir) && !strings.HasPrefix(line, "export FAKE_LOG=") &&
+				!strings.HasPrefix(line, "export HOME=") && !strings.HasPrefix(line, "export PWD=") &&
+				!strings.HasPrefix(line, "export OLDPWD=") {
+				t.Errorf("exported variable contains the checkout path: %s", line)
+			}
+		}
+		slices.Sort(gitConfig)
+		return strings.Join(gitConfig, "\n"), dir
+	}
+	first, _ := envOf()
+	second, _ := envOf()
+	if first == "" {
+		t.Fatal("no GIT_CONFIG_* variable was exported")
+	}
+	if first != second {
+		t.Errorf("GIT_CONFIG_* differs between directories:\n%s\n---\n%s", first, second)
+	}
+	for _, want := range []string{"GIT_CONFIG_GLOBAL=\"/dev/null\"", "GIT_CONFIG_NOSYSTEM=\"1\"",
+		"GIT_CONFIG_KEY_2=\"user.useConfigOnly\"", "GIT_CONFIG_VALUE_2=\"true\"",
+		"GIT_CONFIG_KEY_0=\"maintenance.auto\"", "GIT_CONFIG_KEY_1=\"gc.auto\""} {
+		if !strings.Contains(first, want) {
+			t.Errorf("GIT_CONFIG_* lacks %s:\n%s", want, first)
 		}
 	}
 }
