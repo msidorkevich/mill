@@ -408,9 +408,15 @@ never merges, and every goal it proposes waits for the operator's approval.
 
 Built after M9. A green gate says that the tests pass, not that they prove the task. Of 158
 failed verdicts up to 2026-12-15, very roughly a third were about missing or weak tests (a
-keyword count), each found only because the verifier read closely. Three checks give it
-evidence instead, with no extra agent run:
+keyword count), each found only because the verifier read closely. One prompt change and three
+checks give it evidence instead, with no extra agent run:
 
+- **The implementer works test-first.** Its prompt says only to add or update tests that prove
+  each criterion, not when. It will say: for each criterion, write the test from the spec, see
+  it fail for the expected reason, then implement. A test written after the code can end up
+  describing what the code does, and the checks below cannot see that. mill cannot prove the
+  order was followed, so this is an instruction, not a check. It is tried first, on its own, so
+  its effect can be measured.
 - **Every criterion names its proof.** The implementer reports, for each acceptance criterion,
   the tests that prove it, or why no test can (a docs change, for example). The gate fails when
   a criterion has neither, or when a named test does not exist or did not run. The verifier
@@ -437,5 +443,6 @@ missing or weak tests does not fall, it is tried next, on bug fixes first.
   verifier by name, each with its result;
 - a changed or deleted existing test reaches the verifier by name, and an edit that nothing
   justifies fails the verdict;
-- the share of failed verdicts about missing or weak tests is compared before and after, and the
-  result decides whether the separate test writer is tried.
+- first-pass rate, cost per task and the share of failed verdicts about missing or weak tests are
+  compared before and after the test-first prompt, and again after the three checks; the result
+  decides whether the prompt stays and whether the separate test writer is tried.
