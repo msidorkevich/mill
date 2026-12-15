@@ -721,7 +721,10 @@ as nothing to fix. Two cases do not run the fixer:
   tip when its dependencies have landed or it has none, otherwise its parent's head), the failure may
   come from the old base. mill restacks the task and re-publishes it, logs `<task>: CI failed at
   <sha> on a stale base; restacking onto <tip> and waiting for the new CI result`, and records a
-  `ci-stale-base` event. The task stays published and waits for CI on the new head.
+  `ci-stale-base` event. The task stays published and waits for CI on the new head. The fetch of the base that precedes
+  the restack is retried 3 times with a short backoff; when the remote stays unreachable the pass
+  reports `could not reach remote <remote> ...; the next pass retries`, and the CI failure is
+  handled again by the next pass.
 - **Tree differs.** When the tree of the commit CI tested differs from the tree a publish would build
   now from the gated head (the published commit was built on a parent that lacked something, or the
   parent moved), mill re-publishes the task instead of running the fixer, and records `ci-republished`.
@@ -992,7 +995,7 @@ non-draft goal (and `mill/plan@1`) shows the rows, including tasks and dependenc
 **Plan warnings and limits.** `mill plan show` prints each plan warning as a `warning:` line, and
 `mill/plan@1` lists their texts in `warnings`, an array of strings. A warning never stops a plan
 from being created or approved. The kinds are `owns-overlap`, `test-file-overlap`, `broad-check`,
-`acceptance`, `parallel-test-package` and `too-big-task`. `too-big-task` fires for a task that is
+`acceptance`, `parallel-test-package`, `golden-owner` and `too-big-task`. `too-big-task` fires for a task that is
 size `M` with complexity `high`, or that has more than 6 acceptance items (exactly 6 is fine; size
 `S` with complexity `high` does not fire). Its text is
 `task "<id>" is too big (<reason>): split it into smaller tasks of one concern each`, where
