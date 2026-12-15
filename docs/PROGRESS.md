@@ -3347,6 +3347,23 @@ Five more tests failed now and then under load. Four tasks fixed them and one wr
   broad-check and parallel-test-package warnings. A revised plan that still has such tasks is
   accepted, and `mill plan show` lists the remaining warnings before approval.
 
+## Red CI, fetches and golden files: done (goal `g124`)
+
+- [x] Finding 188: the keeper handled a red CI once. When the CI fixer found nothing, the task
+  stayed red even after the base moved, and the operator had to check and merge by hand (#899,
+  #900). Now a red CI on a commit whose base has moved since is restacked onto the new base and
+  published again (a `ci-stale-base` event), so CI runs again before a fixer is started.
+- [x] Finding 189: one failed `git fetch` (an ssh outage) failed a whole keeper pass. Now the fetches
+  of `mill sync`, the reconcile re-check, the keeper and the combined check are retried 3 times in
+  all with a short backoff (2 s, then 4 s). When the remote stays unreachable the pass reports
+  `could not reach remote <remote> after 3 attempts: ...; the next pass retries` and changes
+  nothing.
+- [x] Finding 190: the planner gave a golden file to a later task than the one that changes the
+  output it pins, so the earlier task failed its gate on the golden. Now the plan check warns
+  (`golden-owner`) when a task owns a golden file of a package while it depends on a task that
+  changes that package, the warning goes back to the planner once with the others, and the planner
+  prompt says to give the golden to the task that changes the output.
+
 ## Open findings
 
 Problems found while running mill on itself that are not fixed yet. When a goal fixes one, its
@@ -3364,8 +3381,6 @@ docs task ticks it and moves it into the goal's section.
   own goals and only after its work ends. Until then a run in its watch ignores new approvals and
   `R`, a goal-limited run does not keep other goals' leftovers, and `r` on a task of a goal outside
   the run resets the task but does not join its goal. Being fixed: goal `g123` (one loop).
-- [ ] Finding 189: one failed `git fetch` (an ssh outage) failed a whole keeper pass. Being fixed:
-  goal `g124` (`sync` retries; `keep` and the combined check are next).
 - [ ] Finding 191: after a verified task is moved onto a new base, its gate runs again from the
   merge tick, but the task stays `verified`, its phase is cleared when the gate gets its slot, and
   only the claim says `run: gate`. The dashboard shows neither the gate nor its log line; `mill
@@ -3389,3 +3404,16 @@ docs task ticks it and moves it into the goal's section.
 - [ ] Finding 196: the single gate slot is the bottleneck. With `max_parallel_gates = 1` a gate
   takes about 8 minutes and waits for the load (`gate_max_load`), and a task queued for the gate
   holds one of the run's `max_in_flight` slots.
+- [ ] Finding 197: a task blocked for a flaky test was not retried when its fix goal landed while a
+  run was active: `g123/run-tick-slots` (fix `g127`) and `g124/keeper-fetch-retry` (fix `g128`)
+  stayed blocked until the operator pressed `r`.
+- [ ] Finding 198: a `mill run` hung. Its merge tick restacked `g123/run-tick-full-pass` onto master
+  while its PR (#927) was being merged. The run then held the claims of that task and of its
+  dependent for minutes without any event, so the PR was never marked landed and no task started,
+  until the run was killed. The run was older than `g123/keeper-skip-gate-merged`.
+- [ ] Finding 199: after the operator killed a hung run from the dashboard, `S` started nothing and
+  said nothing. `mill run` started from a shell got the run lock at once.
+- [ ] Finding 200: after the small-tasks rule (finding 184), size-S tasks of high complexity run on
+  opus and an implementer attempt costs about $0.70-1.10, but `[budget.size.S]` allowed $1.00 an
+  attempt. `g123/run-one-loop` was stopped at the limit twice before any commit ($2.13), and `b`
+  granted another attempt at the same limit.
