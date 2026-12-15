@@ -294,9 +294,14 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
 		if st != store.TaskPublished || b != "main" || h == headBefore {
 			return false
 		}
-		// Re-published: the remote review holds the forge's main (p and the conflicting c.txt).
+		// Re-published: the remote review holds the forge's main (p and the conflicting c.txt),
+		// and the store has recorded that push (it records after the push, so the remote moves first).
 		ref := remoteRefs(t, bare)["refs/heads/review/g1/c"]
-		return ref != "" && gitC(t, bare, "merge-base", "main", ref) == gitC(t, bare, "rev-parse", "main")
+		if ref == "" || gitC(t, bare, "merge-base", "main", ref) != gitC(t, bare, "rev-parse", "main") {
+			return false
+		}
+		pub, err := s.GetBranch(context.Background(), "g1/c")
+		return err == nil && pub.PublishedSHA == ref
 	})
 	b, err := s.GetBranch(context.Background(), "g1/c")
 	if err != nil {
