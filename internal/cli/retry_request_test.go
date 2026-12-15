@@ -73,8 +73,6 @@ func TestRetryRequestOutsideSchedulerScopeIsRefused(t *testing.T) {
 		args  []string
 		want  string
 	}{
-		{runlock.Scope{Goal: "g9"}, []string{"run", "g1", "--retry-blocked"},
-			fmt.Sprintf("a scheduler is already running for this repository (pid %d) for goal g9 only; it does not retry goal g1: run `mill run g1 --retry-blocked` after it ends", pid)},
 		{runlock.Scope{Goal: "g9"}, []string{"run", "--retry-blocked"},
 			fmt.Sprintf("(pid %d) for goal g9 only; it does not retry every goal: run `mill run --retry-blocked` after it ends (or `mill run g9 --retry-blocked` now to retry goal g9)", pid)},
 		{runlock.Scope{Task: "adhoc/t"}, []string{"run", "g1", "--retry-blocked"},

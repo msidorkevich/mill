@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // joinRepo makes a repo with the fan-in goal g1 approved and the one-task goal g2 (rwPlan),
@@ -222,6 +223,102 @@ func TestRunGoalJoinRequestArrivingBeforeTheEndIsRun(t *testing.T) {
 	}
 	if _, err := s.RequestGoalRun(context.Background(), "g2", runID); !errors.Is(err, store.ErrGoalRunClosed) {
 		t.Errorf("request for the ended run: %v, want ErrGoalRunClosed", err)
+	}
+}
+
+// joinWhileWatching runs `mill run g2`, calls act once g2 is published and only watched, and
+// stops the run once g1/b is published by it.
+func joinWhileWatching(t *testing.T, root string, act func()) result {
+	t.Helper()
+	s := openTestStore(t, root)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waits := 0
+	r := rwRun(t, ctx, root, func(ctx context.Context, _ time.Duration) bool {
+		if waits++; waits == 1 {
+			act()
+		}
+		if st, _ := statusOf(t, s, "g1/b"); st == store.TaskPublished {
+			cancel()
+		}
+		if waits > 200 {
+			t.Error("g1 did not join the run")
+			return false
+		}
+		return rwSleep(ctx)
+	}, "run", "g2")
+	if st, _ := statusOf(t, s, "g1/b"); r.code != ExitOK || st != store.TaskPublished {
+		t.Fatalf("g1/b = %s, want published by the g2 run: %+v", st, r)
+	}
+	return r
+}
+
+func TestRunJoinTakesAGoalApprovedAfterTheWorkEnded(t *testing.T) {
+	t.Parallel()
+	root := joinRepo(t, "publish = \"auto\"\n", true)
+	addRemote(t, root)
+	s := openTestStore(t, root)
+	// g1 is a draft until the g2 run has nothing left to run.
+	if err := s.SetGoalStatus(context.Background(), "g1", store.GoalDraft, ""); err != nil {
+		t.Fatal(err)
+	}
+	r := joinWhileWatching(t, root, func() {
+		if err := s.SetGoalStatus(context.Background(), "g1", store.GoalApproved, ""); err != nil {
+			t.Error(err)
+		}
+	})
+	if want := "goal g1: approved while this run is alive; it joins the run"; !strings.Contains(r.stdout, want) {
+		t.Errorf("output lacks %q:\n%s", want, r.stdout)
+	}
+}
+
+func TestRetryRequestOfAGoalOutsideTheRunJoinsIt(t *testing.T) {
+	t.Parallel()
+	root := joinRepo(t, "publish = \"auto\"\n", true)
+	addRemote(t, root)
+	s := openTestStore(t, root)
+	storetest.SetStatus(t, s, "g1/b", store.TaskBlocked)
+	joinWhileWatching(t, root, func() {
+		r := run(t, root, nil, "run", "g1", "--retry-blocked")
+		if r.code != ExitOK || !strings.Contains(r.stdout, "retry requested:") {
+			t.Errorf("run g1 --retry-blocked while a g2 run is alive: %+v", r)
+		}
+	})
+	if reqs := retryRequestsOf(t, s); len(reqs) != 0 {
+		t.Errorf("retry requests = %+v, want none left", reqs)
+	}
+}
+
+// Not parallel: it sets runCloseHook, which parallel tests never set.
+func TestRunJoinEndedLineIsOnlyForRequestsAfterTheStop(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		root := joinRepo(t, "publish = \"auto\"\n", true)
+		addRemote(t, root)
+		request := func() {
+			o, err := joinrun.Request(context.Background(), openTestStore(t, root), project.PathsAt(root), "g1")
+			if err != nil || o.Kind != joinrun.Requested {
+				t.Errorf("request g1: %+v, %v", o, err)
+			}
+		}
+		if late {
+			runCloseHook = func(string) { request() }
+			t.Cleanup(func() { runCloseHook = nil })
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		r := rwRun(t, ctx, root, func(context.Context, time.Duration) bool {
+			if !late {
+				request()
+			}
+			cancel()
+			return false
+		}, "run", "g2")
+		cancel()
+		if got := strings.Contains(r.stdout, "goal g1: requested, but this run ended before taking it; run mill run g1"); got != late {
+			t.Errorf("late %v: ended line printed = %v:\n%s", late, got, r.stdout)
+		}
+		if got := strings.Contains(r.stdout, "goal g1: requested, but this run was stopped before it could start the goal"); got == late {
+			t.Errorf("late %v: stopped line printed = %v:\n%s", late, got, r.stdout)
+		}
 	}
 }
 
