@@ -3417,3 +3417,20 @@ docs task ticks it and moves it into the goal's section.
   opus and an implementer attempt costs about $0.70-1.10, but `[budget.size.S]` allowed $1.00 an
   attempt. `g123/run-one-loop` was stopped at the limit twice before any commit ($2.13), and `b`
   granted another attempt at the same limit.
+- [ ] Finding 201: the dashboard's keeper line said `keeper: no watch running (last pass 3h54m ago);
+  press k to start one` for goals the running `mill run` covers. Its watch record names only the
+  goal the run was started with, so a goal that joined later, or one the run's merge tick checks
+  because it has unlanded work, looks unwatched, and `k` would start a second keeper.
+- [ ] Finding 202: the scheduler starts ready tasks goal by goal in the order the goals were
+  created, so a flaky-fix goal waits behind every ready task of older goals. On 2026-12-15 `g130`
+  (the fix that `g123/docs-one-loop` waited for) did not start for over an hour while `g129` took
+  every slot; the run had to be restarted with `g130` first and `max_in_flight` raised.
+- [ ] Finding 203: a run stopped while a task's verifier was finishing left the task `failed` with
+  "mill error: read HEAD of worktree ... context canceled" instead of interrupted, so it needed
+  `mill task retry` instead of continuing with the run.
+- [ ] Finding 204: macOS `fseventsd` ran at 100% CPU for days while mill was running (seen
+  2026-12-15, 8 worktrees, 186 MB). The likely source is the file churn of gates (temporary git
+  repositories created by tests, the build cache), not yet confirmed. It adds to the machine load
+  that gates wait on (`gate_max_load`).
+- [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
+  during a run). Its periodic store reads or redraws cost more than they should.
