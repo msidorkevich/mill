@@ -27,6 +27,9 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - **P7. Your checkout stays yours.** All work happens in mill-owned worktrees.
 - **P8. Tests cost nothing.** A fake runner and a local bare remote let the full test suite run
   with zero tokens and no network.
+- **P9. Small tasks.** mill prefers more, smaller tasks over fewer, bigger ones: a gate run costs
+  CPU, a failed attempt of a big task costs model tokens, and tokens are the scarcer resource. The
+  planner splits work until each task is one concern.
 
 ## 3. Functional requirements
 
@@ -45,10 +48,14 @@ agent, and delivers each task as its own branch for a human to review and merge 
   - every `implement` task has at least one acceptance item and at least one check;
   - acceptance items are checkable (vague ones are rejected);
   - no task is size `L` (it must be split);
-  - at most K tasks per goal;
+  - at most K tasks per goal (the default is 20; configurable through the validation options);
   - overlapping `owns` between tasks with no dependency path between them is reported.
 - **PL4.** A failed validation goes back to the planner once, with the errors. A second failure
   goes to the operator.
+- **PL4a.** A valid plan that has a task of size `M` and complexity `high`, or a task with more than
+  6 acceptance items, goes back to the planner once to be split, with the broad-check and
+  parallel-test-package warnings. A revised plan that still has such tasks is accepted, and
+  `mill plan show` lists the remaining warnings before approval.
 - **PL5.** The operator reviews, edits and approves the plan before anything runs. `checks`
   proposed by the planner are untrusted until approved.
 - **PL6.** `size` decides the model and budget, e.g. S → smaller model with a small budget,

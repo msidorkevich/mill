@@ -3335,3 +3335,14 @@ Five more tests failed now and then under load. Four tasks fixed them and one wr
   refused only because it is based on a landed parent onto the base and publishes it at once. Busy
   tasks are skipped; `max_parallel_gates` and `max_parallel` hold. CI polls, hook retries and fixers
   stay in the watch after the run. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+
+## Smaller tasks: done (goal `g116`)
+
+- [x] Finding 184: an operator decision of 2026-12-14 to prefer smaller tasks. Tasks such as
+  `g111/run-merge-check-restacks` were too big: each attempt cost about 25 minutes and $2-3, and
+  two rejections cost $5.5 more. A gate run costs CPU, but a failed attempt of a big task costs
+  model tokens, which are scarcer. Now `docs/REQUIREMENTS.md` has the principle P9 (small tasks)
+  and PL3 names 20 as the default task limit. A valid plan with a task of size M and complexity
+  high, or with more than 6 acceptance items, goes back to the planner once to be split, with the
+  broad-check and parallel-test-package warnings. A revised plan that still has such tasks is
+  accepted, and `mill plan show` lists the remaining warnings before approval.
