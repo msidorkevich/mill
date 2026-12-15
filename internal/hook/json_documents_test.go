@@ -1,6 +1,7 @@
 package hook_test
 
 import (
+	_ "embed"
 	"flag"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,11 @@ import (
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/json-documents.golden with the current JSON document field sets")
+
+// jsonDocumentsGolden is the golden file embedded at build time: the comparison reads it, not the disk.
+//
+//go:embed testdata/json-documents.golden
+var jsonDocumentsGolden []byte
 
 // TestJSONDocumentFields pins the field sets of the versioned hook documents: a change
 // needs a new schema version, or, when compatible, a regenerated golden file.
@@ -21,5 +27,5 @@ func TestJSONDocumentFields(t *testing.T) {
 	lines = append(lines, jsondoc.Fields(hook.PRStateSchema, hook.PRStateDocument{})...)
 	lines = append(lines, jsondoc.Fields(hook.PRListSchema, hook.PRListDocument{})...)
 	lines = append(lines, jsondoc.Fields(hook.PRCommentsSchema, hook.PRCommentsDocument{})...)
-	jsondoc.CompareGolden(t, filepath.Join("testdata", "json-documents.golden"), lines, *update)
+	jsondoc.CompareGolden(t, filepath.Join("testdata", "json-documents.golden"), jsonDocumentsGolden, lines, *update)
 }
