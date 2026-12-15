@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/reconcile"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
@@ -109,6 +110,32 @@ func TestRecheckErrorsWhenFetchFails(t *testing.T) {
 	v, err := reconcile.Recheck(context.Background(), f.d, a)
 	if err == nil || !strings.Contains(err.Error(), "remote unreachable") || v == reconcile.Proceed {
 		t.Fatalf("Recheck = %+v, %v; want an error naming the fetch failure", v, err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "could not reach remote origin") || !strings.Contains(msg, "the next pass retries") || strings.Contains(msg, "check the remote") {
+		t.Errorf("error = %q, want it to say the remote could not be reached and the next pass retries", msg)
+	}
+	if f.fetches != gitx.FetchAttempts || f.sleeps != gitx.FetchAttempts-1 {
+		t.Errorf("fetches = %d, sleeps = %d, want %d and %d", f.fetches, f.sleeps, gitx.FetchAttempts, gitx.FetchAttempts-1)
+	}
+}
+
+func TestRecheckRetriesFetchThatFailsOnce(t *testing.T) {
+	f := newStack(t)
+	a := republishB(t, f)
+	f.d.MergeRecheckInterval = -1
+	fetch := f.d.Fetch
+	f.d.Fetch = func(ctx context.Context, dir, remote string) error {
+		f.fetchErr = nil
+		if f.fetches == 0 {
+			f.fetchErr = errors.New("connection reset")
+		}
+		return fetch(ctx, dir, remote)
+	}
+	if v := recheck(t, f, a, nil); v != reconcile.Proceed {
+		t.Fatalf("verdict = %+v, want Proceed", v)
+	}
+	if f.fetches != 2 || f.sleeps != 1 {
+		t.Errorf("fetches = %d, sleeps = %d, want 2 and 1", f.fetches, f.sleeps)
 	}
 }
 

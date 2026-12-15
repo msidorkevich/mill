@@ -214,8 +214,16 @@ func TestLookupCacheDoesNotServeChangedRemoteToNextCommand(t *testing.T) {
 
 	// Its URL changes: the next command uses the new one.
 	gitC(t, root, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
-	if r := groupBRun(t, root, "sync"); r.code == ExitOK || !strings.Contains(r.stderr, "gone.git") {
+	sleeps := 0
+	env := Env{FetchSleep: func(context.Context, time.Duration) error {
+		sleeps++
+		return nil
+	}}
+	if r := runEnv(t, root, env, "sync"); r.code == ExitOK || !strings.Contains(r.stderr, "gone.git") {
 		t.Fatalf("sync after the remote URL changed: %+v", r)
+	}
+	if sleeps != gitx.FetchAttempts-1 {
+		t.Errorf("sync slept %d times through FetchSleep, want %d", sleeps, gitx.FetchAttempts-1)
 	}
 }
 

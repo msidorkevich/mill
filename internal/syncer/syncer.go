@@ -96,6 +96,11 @@ type Options struct {
 	Executor func(sx *Executor, d reconcile.Deps) PassExecutor
 	// Fetch fetches remote in dir before a re-check (reconcile.Deps.Fetch); nil means gitx.Fetch.
 	Fetch func(ctx context.Context, dir, remote string) error
+	// PassFetch fetches remote in dir at the start of the sync; nil means gitx.Fetch. It is
+	// separate from Fetch so callers that observe the re-check fetches (keep) do not see it.
+	PassFetch func(ctx context.Context, dir, remote string) error
+	// Sleep waits between fetch attempts; nil means gitx.SleepContext.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// MergeRecheckInterval is how long the sync's fetch stays fresh for the re-checks
 	// (reconcile.Deps.MergeRecheckInterval); zero means reconcile.DefaultMergeRecheckInterval.
 	MergeRecheckInterval time.Duration
@@ -535,8 +540,8 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("remote %q is not configured in git; add it with `git remote add %s <url>` or set `remote` in %s to an existing remote",
 			o.Cfg.Remote, o.Cfg.Remote, o.Paths.Config)
 	}
-	if err := gitx.Fetch(ctx, root, o.Cfg.Remote); err != nil {
-		return res, fmt.Errorf("fetch %s: %w", o.Cfg.Remote, err)
+	if err := gitx.FetchRetry(ctx, o.PassFetch, o.Sleep, root, o.Cfg.Remote); err != nil {
+		return res, err
 	}
 	s := newSyncer(o, &res, nil)
 	s.fetchedAt = &fetchClock{last: s.nowTime()}
@@ -550,7 +555,7 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	// One reconcile pass decides what to land, restack, gate, re-publish and block; the
 	// executor carries it out, pipelining each goal's restacks.
 	d := reconcile.Deps{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, DetectMerge: s.detectMerge,
-		Now: o.Now, Fetch: o.Fetch, MergeRecheckInterval: o.MergeRecheckInterval, Fetched: &reconcile.Fetched{}, BeforeAct: o.BeforeAct,
+		Now: o.Now, Fetch: o.Fetch, Sleep: o.Sleep, MergeRecheckInterval: o.MergeRecheckInterval, Fetched: &reconcile.Fetched{}, BeforeAct: o.BeforeAct,
 		Goal: o.Goal}
 	var ex PassExecutor = newExecutor(s)
 	if o.Executor != nil {
