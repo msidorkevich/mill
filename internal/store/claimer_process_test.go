@@ -64,7 +64,7 @@ func TestClaimInsideMillRunOfGoneProcessIsTakenOver(t *testing.T) {
 	ctx := context.Background()
 	ps := millRunPS()
 	s := batchPSStore(t, ps, "a")
-	holder := NewClaimerFor("keep", millRunArgs)
+	holder := ofEarlierProcess(NewClaimerFor("keep", millRunArgs))
 	if err := s.ClaimTasks(ctx, holder, []string{"a"}); err != nil {
 		t.Fatalf("ClaimTasks: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestOlderKeepClaimUnderMillRunStaysDead(t *testing.T) {
 	ctx := context.Background()
 	s := batchPSStore(t, millRunPS(), "a")
 	// An older binary stored the role as the command: "keep" under a `mill run` process.
-	older := NewClaimerFor("keep", []string{"/x/mill"})
+	older := ofEarlierProcess(NewClaimerFor("keep", []string{"/x/mill"}))
 	if older.Command != "keep" {
 		t.Fatalf("older claimer command = %q, want %q", older.Command, "keep")
 	}

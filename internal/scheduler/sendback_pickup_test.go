@@ -23,6 +23,21 @@ func sendBackTask(t *testing.T, s *store.Store, id string) {
 	}
 }
 
+// verifiedAndFree reports whether task id is verified and the scheduler has released its claim
+// on it, which it does a moment later: until then a send-back is refused because id is busy.
+func verifiedAndFree(t *testing.T, s *store.Store, id string) bool {
+	t.Helper()
+	if !addedTaskIs(t, s, id, store.TaskVerified)() {
+		return false
+	}
+	claims, err := s.ClaimedTasks(context.Background())
+	if err != nil {
+		t.Fatalf("ClaimedTasks: %v", err)
+	}
+	_, held := claims[id]
+	return !held
+}
+
 // starts counts the runs of task id the fake recorded.
 func (f *fake) starts(id string) int {
 	f.mu.Lock()
@@ -44,7 +59,7 @@ func TestSchedulerPicksUpSentBackTaskOfItsGoal(t *testing.T) {
 	f := newFake(s, b)
 	ch := runAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
 	addedTaskAwait(t, "a verified while b is held", func() bool {
-		return addedTaskIs(t, s, a, store.TaskVerified)() && addedTaskIs(t, s, b, store.TaskRunning)()
+		return verifiedAndFree(t, s, a) && addedTaskIs(t, s, b, store.TaskRunning)()
 	})
 	sendBackTask(t, s, a)
 	addedTaskAwait(t, "a to run again and verify", func() bool {
@@ -77,7 +92,7 @@ func TestSchedulerPicksUpSentBackTaskInRunOfEveryGoal(t *testing.T) {
 	f := newFake(s, b)
 	ch := runAll(ctx, addedTaskScheduler(s, f), RunOptions{PollInterval: time.Millisecond})
 	addedTaskAwait(t, "a verified while b is held", func() bool {
-		return addedTaskIs(t, s, a, store.TaskVerified)() && addedTaskIs(t, s, b, store.TaskRunning)()
+		return verifiedAndFree(t, s, a) && addedTaskIs(t, s, b, store.TaskRunning)()
 	})
 	sendBackTask(t, s, a)
 	addedTaskAwait(t, "a to run again and verify", func() bool {

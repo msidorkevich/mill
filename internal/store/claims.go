@@ -19,13 +19,27 @@ import (
 // short-lived: the command releases them when it is done, and a claim whose process has
 // died is taken over.
 type Claimer struct {
-	Owner      string // unique per claimer: pid and a random nonce
+	Owner      string // unique per claimer: pid, a nonce of the process and one of the claimer
 	PID        int
 	Command    string // mill subcommand the process runs, e.g. "run": what liveness is checked against
 	Executable string // argv[0] of the claiming process, to tell a reused pid apart
 	// Role is only a label for what the caller is, e.g. "keep" inside `mill run`. It is
 	// not stored with the claim and never used to judge liveness.
 	Role string
+}
+
+// processOwner starts the Owner of every claimer this process makes: its pid and a nonce drawn
+// once per process, so that a claim left by an earlier process with the same pid differs.
+var processOwner = fmt.Sprintf("%d-%s-", os.Getpid(), claimNonce())
+
+// claimNonce returns a random nonce for a claim owner.
+func claimNonce() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail on supported platforms; fall back to the clock.
+		copy(b[:], strconv.FormatInt(time.Now().UnixNano(), 16))
+	}
+	return hex.EncodeToString(b[:])
 }
 
 // NewClaimer returns a Claimer labelled role for this process, as NewClaimerFor(role,
@@ -38,12 +52,6 @@ func NewClaimer(role string) Claimer {
 // Command, which liveness is checked against, is the mill subcommand args name; it falls
 // back to role only when args name none. Executable is args[0].
 func NewClaimerFor(role string, args []string) Claimer {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		// crypto/rand does not fail on supported platforms; fall back to the clock.
-		copy(b[:], strconv.FormatInt(time.Now().UnixNano(), 16))
-	}
-	pid := os.Getpid()
 	exe := ""
 	if len(args) > 0 {
 		exe = args[0]
@@ -53,8 +61,8 @@ func NewClaimerFor(role string, args []string) Claimer {
 		command = role
 	}
 	return Claimer{
-		Owner:      fmt.Sprintf("%d-%s", pid, hex.EncodeToString(b[:])),
-		PID:        pid,
+		Owner:      processOwner + claimNonce(),
+		PID:        os.Getpid(),
 		Command:    command,
 		Executable: exe,
 		Role:       role,
@@ -450,9 +458,10 @@ func scanClaim(r rowScanner) (TaskClaim, error) {
 
 // claimsAlive reports, for each claim in cs, whether its process is still alive and runs
 // the claiming mill command. A pid reused by an unrelated process counts as dead. With an
-// injected ClaimAlive it asks that per claim. Otherwise it runs kill -0 per pid to skip
-// gone pids, then one batched command lookup (ps) for the pids that remain, whatever the
-// number of claims.
+// injected ClaimAlive it asks that per claim. Otherwise a claim made by any claimer of this
+// process (processOwner) is alive, whatever its command line says: this process runs. For
+// the other claims it runs kill -0 per pid to skip gone pids, then one batched command
+// lookup (ps) for the pids that remain, whatever the number of claims.
 func (s *Store) claimsAlive(cs []TaskClaim) ([]bool, error) {
 	alive := make([]bool, len(cs))
 	if s.alive != nil {
@@ -468,7 +477,11 @@ func (s *Store) claimsAlive(cs []TaskClaim) ([]bool, error) {
 	checked := map[int]bool{}
 	exists := map[int]bool{}
 	var pids []int
-	for _, c := range cs {
+	for i, c := range cs {
+		if strings.HasPrefix(c.Owner, processOwner) {
+			alive[i] = true
+			continue
+		}
 		if c.PID <= 0 || checked[c.PID] {
 			continue
 		}
@@ -490,6 +503,9 @@ func (s *Store) claimsAlive(cs []TaskClaim) ([]bool, error) {
 		return nil, fmt.Errorf("ps failed for pids %s: %w; check that ps works on this machine and retry", joinPIDs(pids), err)
 	}
 	for i, c := range cs {
+		if alive[i] {
+			continue // of this process
+		}
 		line, ok := cmds[c.PID]
 		alive[i] = exists[c.PID] && ok && line != "" && runsClaimer(line, c.Executable, c.Command)
 	}

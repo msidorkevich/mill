@@ -534,3 +534,52 @@ func TestWaitsForListsTasksTheWaitingReasonNames(t *testing.T) {
 		}
 	}
 }
+
+// A second drain of this process, as the merge check's keeper pass next to the scheduler's
+// auto-publish, runs while the first one is publishing b: the claim keeps it out, so b is
+// published once and not blocked.
+func TestRivalDrainDuringPublishLeavesClaimedTaskAlone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t, "auto")
+	a, b := e.id("a"), e.id("b")
+	if res := e.drain(t, a); len(res.Published) != 1 {
+		t.Fatalf("published = %+v, want a\nlog:\n%s", res.Published, e.out)
+	}
+
+	drain := func(out *bytes.Buffer, role string, detect func(context.Context, string) (string, string, error)) (Result, error) {
+		w := &claimwork.Worker{Store: e.s, Claimer: store.NewClaimer(role), Out: out, Cfg: e.cfg, Paths: e.paths,
+			Host: host.NewExec(), Who: "test", Verb: "rebased", DetectLanding: detect}
+		if detect != nil {
+			// The publish checks the parent only when it could land it.
+			w.LandParent = func(context.Context, string) (bool, error) { return false, errors.New("a has not landed") }
+		}
+		return Drain(ctx, Options{Store: e.s, Cfg: e.cfg, Worker: w, Goal: e.goal, TaskIDs: []string{b}, Out: out})
+	}
+	var rivalOut, out bytes.Buffer
+	var rival Result
+	var rivalErr error
+	rivals := 0
+	// The publish of b looks whether its parent landed: the rival drains at that moment.
+	res, err := drain(&out, "run", func(context.Context, string) (string, string, error) {
+		if rivals++; rivals == 1 {
+			rival, rivalErr = drain(&rivalOut, "run-sync", nil)
+		}
+		return "", "", nil
+	})
+	if err != nil {
+		t.Fatalf("Drain: %v\nlog:\n%s", err, &out)
+	}
+	if rivals == 0 {
+		t.Fatalf("the rival never ran during the publish\nlog:\n%s", &out)
+	}
+	if rivalErr != nil || len(rival.Published) != 0 || !strings.Contains(rivalOut.String(), b+": busy (claimed by mill ") {
+		t.Errorf("rival drain = %+v, %v; want b left alone as busy\nlog:\n%s", rival, rivalErr, &rivalOut)
+	}
+	if len(res.Published) != 1 || res.Published[0].TaskID != b {
+		t.Errorf("published = %+v, want b\nlog:\n%s", res.Published, &out)
+	}
+	if tk := e.task(t, "b"); tk.Status != store.TaskPublished {
+		t.Errorf("b = %s (%q), want published", tk.Status, tk.Reason)
+	}
+}
