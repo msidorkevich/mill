@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/joinrun"
+	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/liveconfig"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
@@ -143,12 +143,12 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	defer record.end(ctx)
 
 	watch := env.RunWatch && cfg.WatchAfterRun && !*noWatch
-	// While the scheduler works, each merge check is followed by a restack and publish of the
-	// tasks in the run's scope (step), so a dependent queued behind a parent that landed
-	// publishes without waiting for the run to end.
+	// While the scheduler works, each merge check is followed by the keeper pass of every goal
+	// with unlanded work (step), so a dependent queued behind a parent that landed publishes, and
+	// another goal's tasks are restacked and re-published, without waiting for the run to end.
 	var step *runRestack
 	if watch {
-		step = &runRestack{env: env, s: s, cfg: cfg, paths: paths, goal: id, claimer: store.NewClaimer("run-sync")}
+		step = &runRestack{env: env, s: s, cfg: cfg, paths: paths, host: *hostFlag, claimer: store.NewClaimer("run-sync")}
 		// Merges on the forge are landed from the start of the run, while tasks still run, for
 		// every goal: the watch after the run keeps every goal of the repository.
 		stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec, step.afterCheck)
@@ -393,41 +393,53 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 	}
 }
 
-// runRestack is the restack step of the merge checks of `mill run`: while the run's scheduler
-// works (from start to stop), each merge check is followed by restackScope for every goal the
-// run covers at that time. Outside that window the step does nothing, so the watch after the
-// run keeps its own keeper passes.
+// runRestack is the keeper step of the merge checks of `mill run`: while the run's scheduler
+// works (from start to stop), each merge check is followed by the keeper pass of `mill keep
+// --watch` (keepPass) over every goal with unlanded work (watchedGoals), whatever the run's
+// scope. Outside that window the step does nothing, so the watch after the run keeps its own
+// keeper passes.
 type runRestack struct {
 	env   Env
 	s     *store.Store
 	cfg   config.Config
 	paths project.Paths
-	goal  string // the run's goal, "" for every goal
+	host  string // the run's --host, "" for the config's
 	// claimer is the step's own, not the scheduler's: a task the scheduler holds is busy.
 	claimer store.Claimer
 
 	active atomic.Bool
 	mu     sync.Mutex // held by a running step; stop takes it to wait for one to end
-	p      *pipeline.Pipeline
-	slots  *scheduler.AgentSlots
-	busy   map[string]bool // the tasks the last step left busy, each reported once
-	said   map[string]bool // the lines the last step printed; a step repeats none of them
+	// p is the step's own pipeline, built by the first start: a keeper pass sets and clears its
+	// Progress, which the tasks of the scheduler's pipeline read without a lock.
+	p     *pipeline.Pipeline
+	slots *scheduler.AgentSlots // the running scheduler's; nil when none runs
+	said  map[string]bool       // what the last step's pass reported (newKeepLines); a step repeats none of it
 }
 
-// start lets the step run with the scheduler's pipeline and agent slots.
-func (r *runRestack) start(p *pipeline.Pipeline, slots *scheduler.AgentSlots) {
+// start lets the step run with the scheduler's agent slots, on a pipeline of its own.
+func (r *runRestack) start(slots *scheduler.AgentSlots) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.p, r.slots = p, slots
+	if r.p == nil {
+		p, err := newPipeline(r.env, "run", r.paths, r.cfg, r.host, r.s, r.env.Stdout)
+		if err != nil {
+			return fmt.Errorf("build the pipeline of the merge checks' keeper pass: %w", err)
+		}
+		p.Config = r.env.liveConfig
+		p.MaxParallelGates = r.cfg.MaxParallelGates
+		r.p = p
+	}
+	r.slots = slots
 	r.active.Store(true)
+	return nil
 }
 
-// stop ends the step for good, waiting for a running one to finish.
+// stop ends the step until the next start, waiting for a running one to finish.
 func (r *runRestack) stop() {
 	r.active.Store(false)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.p, r.slots = nil, nil
+	r.slots = nil
 }
 
 // afterCheck is the step, run after each merge check. A failure prints one line and leaves the
@@ -438,81 +450,116 @@ func (r *runRestack) afterCheck(ctx context.Context, _ mergewatch.Result) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.active.Load() || r.p == nil {
+	if !r.active.Load() || r.slots == nil {
 		return
 	}
-	goals, err := r.scopeGoals()
+	// The pass prints into buf: only what the last step did not report too is shown.
+	var buf bytes.Buffer
+	out := &lockedWriter{w: &buf}
+	env := r.env
+	env.Stdout = out
 	var errs []error
+	goals, err := watchedGoals(ctx, r.s)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	busy := map[string]bool{}
-	// The sync's lines are printed once: a line the last step printed too (e.g. a landed
-	// task kept for its running dependents) is not repeated at every check.
-	var buf bytes.Buffer
-	env := r.env
-	env.Stdout = &buf
-	defer func() {
-		said := map[string]bool{}
-		for _, line := range strings.SplitAfter(buf.String(), "\n") {
-			if line == "" {
-				continue
-			}
-			if !r.said[line] {
-				fmt.Fprint(r.env.Stdout, line)
-			}
-			said[line] = true
+	if len(goals) > 0 {
+		ids := make([]string, 0, len(goals))
+		for _, g := range goals {
+			ids = append(ids, g.ID)
 		}
-		r.said = said
-	}()
-	for _, g := range goals {
-		if ctx.Err() != nil {
-			return
-		}
-		res, err := restackScope(ctx, env, r.s, r.cfg, r.paths, r.p, func(string) (func(), bool) { return r.slots.TryTake() }, r.claimer, g, true)
-		for _, b := range res.Busy {
-			if !busy[b.TaskID] && !r.busy[b.TaskID] {
-				fmt.Fprintf(r.env.Stdout, "%s: busy (%s); restacked at a later merge check\n", b.TaskID, b.Doing)
+		k := &keepSession{paths: r.paths, cfg: r.cfg, s: r.s, ko: keeper.Options{Store: r.s, Cfg: r.cfg, Paths: r.paths,
+			Host: r.p.Host, Pipeline: r.p, Out: out, Stderr: r.env.Stderr, Now: r.env.now, MaxParallelGates: r.cfg.MaxParallelGates}}
+		passes, _, err := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: "run",
+			TryAgent: func(string) (func(), bool) { return r.slots.TryTake() }, Claimer: r.claimer, Session: k})
+		for _, ps := range passes {
+			if ps.err != nil {
+				errs = append(errs, fmt.Errorf("goal %s: %w", ps.goal, ps.err))
 			}
-			busy[b.TaskID] = true
 		}
 		if err != nil {
-			if g != "" {
-				err = fmt.Errorf("goal %s: %w", g, err)
-			}
 			errs = append(errs, err)
 		}
 	}
-	r.busy = busy
+	out.mu.Lock()
+	text := buf.String()
+	out.mu.Unlock()
+	var fresh string
+	fresh, r.said = newKeepLines(text, r.said)
+	if fresh != "" {
+		fmt.Fprint(r.env.Stdout, fresh)
+	}
 	if len(errs) > 0 && ctx.Err() == nil {
 		msg := strings.Join(strings.Fields(errors.Join(errs...).Error()), " ")
-		fmt.Fprintf(r.env.Stdout, "restack after merge check failed: %s; checking again in %s\n", msg, r.cfg.MergeCheckInterval.Duration)
+		fmt.Fprintf(r.env.Stdout, "keeper pass after merge check failed: %s; checking again in %s\n", msg, r.cfg.MergeCheckInterval.Duration)
 	}
 }
 
-// scopeGoals lists the goals the run covers now: its goal and the goals joined to it since,
-// or "" alone for a run of every goal.
-func (r *runRestack) scopeGoals() ([]string, error) {
-	pid, sc, held, err := runlock.Holder(r.paths.RunLock)
-	if err != nil {
-		return nil, fmt.Errorf("read the run's scope: %w", err)
+// newKeepLines returns the part of text, the output of a keepPass, that is not in said, what
+// the pass before it reported, and what text reports, for the next call. It compares goal by
+// goal (the combined check after the goals is a block of its own): a block with nothing new is
+// left out, and a new line is printed below its block's `Goal <id>:` header and its section's
+// title, as keepPass prints it. A section's entry is compared with its continuation lines.
+func newKeepLines(text string, said map[string]bool) (fresh string, now map[string]bool) {
+	now = map[string]bool{}
+	var out strings.Builder
+	var block, title string // the lines the next lines belong to; block starts with its blank line
+	var blockOut, titleOut bool
+	// show prints part, under the headers not printed yet, when key is new in its block.
+	show := func(key, part string) {
+		key = block + "\x00" + key
+		now[key] = true
+		if said[key] {
+			return
+		}
+		if !blockOut {
+			out.WriteString(block)
+			blockOut = true
+		}
+		if !titleOut {
+			out.WriteString(title)
+			titleOut = true
+		}
+		out.WriteString(part)
 	}
-	if !held || pid != os.Getpid() {
-		return []string{r.goal}, nil
+	lines := strings.SplitAfter(text, "\n")
+	indented := func(i int, by string) bool { return i < len(lines) && strings.HasPrefix(lines[i], by) }
+	blank := "" // a blank line not printed yet: it goes with the line after it
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		switch {
+		case line == "":
+		case line == "\n":
+			blank = line
+		case blank != "" && strings.HasPrefix(line, "Goal ") && strings.HasSuffix(line, ":\n"):
+			block, title, blockOut, titleOut = blank+line, "", false, true
+			blank = ""
+			show("", "") // a goal the last pass did not cover is shown even without lines
+		case indented(i, "  "):
+			entry := line
+			for indented(i+1, "    ") {
+				i++
+				entry += lines[i]
+			}
+			show(title+entry, entry)
+		default:
+			if blank != "" && strings.HasPrefix(line, "Combined check: ") {
+				block, blockOut = blank, false
+				blank = ""
+			}
+			title, titleOut = blank+line, false
+			blank = ""
+			if !indented(i+1, "  ") {
+				show(title, "")
+			}
+		}
 	}
-	if sc.Task != "" {
-		return nil, nil
-	}
-	if sc.Goal == "" {
-		return []string{""}, nil
-	}
-	return sc.Goals(), nil
+	return out.String(), now
 }
 
 // restackScope restacks onto their moved parents or the base branch, and with drain publishes,
 // the tasks of goal ("" for every goal), as a sync does: syncer.Sync with the approval queue
-// drained when drain is set and no CI status query. It works under claimer; the merge checks'
-// step uses its own, so a task the scheduler holds is listed busy and left alone. A move that
+// drained when drain is set and no CI status query. It works under claimer. A move that
 // stops on a conflict runs its resolver and verifier through p only when tryAgent hands out an
 // agent slot for the task (the scheduler's, so they count against max_parallel); otherwise the
 // task is left for a later call. Gates re-run after a restack take cross-process max_parallel_gates slots.
@@ -543,7 +590,7 @@ type runScheduler struct {
 	// closing makes run close a goal-limited run to goal requests before it returns, running
 	// the requests that arrived meanwhile first: no watch follows the run.
 	closing bool
-	// restack, when set, is started with the run's pipeline and agent slots while the
+	// restack, when set, is started with the run's agent slots while the
 	// scheduler runs, and stopped when it returns.
 	restack *runRestack
 }
@@ -896,10 +943,12 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		}
 	}
 	if r.restack != nil && cfg.MaxParallel >= 1 {
-		// The merge checks' restack step shares the pipeline and the agent slots: its resolver
+		// The merge checks' keeper step shares the agent slots, not the pipeline: its resolver
 		// counts against max_parallel together with the scheduler's agents.
 		sch.Slots = scheduler.NewAgentSlots(cfg.MaxParallel)
-		r.restack.start(p, sch.Slots)
+		if err := r.restack.start(sch.Slots); err != nil {
+			return scheduler.RunResult{}, err
+		}
 		defer r.restack.stop()
 	}
 	return sch.Run(ctx, scheduler.RunOptions{
