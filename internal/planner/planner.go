@@ -205,6 +205,7 @@ Rules for the plan:
   fields), search the repository's tests for that output (the format string or a distinctive
   part of it). Add the matching test files to the task's owns, or make the task depend on the
   task that owns them. Matching tests outside the goal belong to the task.
+- A task that adds or changes a --json field, a config key or other pinned output owns the golden or doc file that pins it (for example a testdata/*.golden file or docs/CONFIG.md); never leave it to a later task.
 - Test helpers added to a package shared with sibling tasks get a task-specific prefix, to
   avoid clashing declarations; say so in the spec of each such task.
 - Put tests that span several tasks' features in their own test task that depends on those
@@ -380,13 +381,15 @@ func Generate(ctx context.Context, o Options) (Result, error) {
 
 // revise sends res.Plan back to the planner once when it has broad task checks under
 // o.PlanRules, parallel tasks owning test files of the same package, or tasks that are too
-// big (size M with complexity high, or too many acceptance items). It is one revision call: a
+// big (size M with complexity high, or too many acceptance items), or a golden file owned by a
+// task that depends on a task changing the package it pins. It is one revision call: a
 // valid revised plan replaces the first even if it is still too big; an invalid or failed
 // revision keeps it.
 // Only a cancelled ctx is an error.
 func revise(ctx context.Context, o Options, survey string, res Result) (Result, error) {
 	warnings := append(res.Plan.BroadCheckWarnings(o.CheckCmd, o.PlanRules), res.Plan.ParallelTestPackageWarnings()...)
 	warnings = append(warnings, res.Plan.TooBigTaskWarnings()...)
+	warnings = append(warnings, res.Plan.GoldenOwnerWarnings()...)
 	if len(warnings) == 0 {
 		return res, nil
 	}
