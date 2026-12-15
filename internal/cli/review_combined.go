@@ -52,7 +52,7 @@ func combinedHoldBack(ctx context.Context, env Env, paths project.Paths, cfg con
 	for len(set) >= 2 {
 		res, err := keeper.Combined(ctx, keeper.Options{
 			Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Pipeline: p, Goal: goalID, Tasks: set,
-			Out: out, Claimer: claimer, MaxParallelGates: cfg.MaxParallelGates, GateSlotPoll: approveGateSlotPoll,
+			Out: out, Claimer: claimer, MaxParallelGates: cfg.MaxParallelGates, GateSlotPoll: approveGateSlotPoll, Sleep: env.FetchSleep,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("%w%s", err, skip)

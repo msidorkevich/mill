@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // siblingsPlan has three independent tasks: a and b each add func Helper to package p, c adds
@@ -176,7 +177,14 @@ func TestApproveGoalStopsWhenCombinedCannotDecide(t *testing.T) {
 			root, bare := siblingsRepo(t)
 			tc.breakIt(t, root, bare)
 
-			r := groupBRun(t, root, "review", "approve", "--goal", "g1")
+			getenv := func(k string) string {
+				if k == store.OpOriginEnv {
+					return store.OpOriginAuto
+				}
+				return os.Getenv(k)
+			}
+			r := runEnv(t, root, Env{SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, Getenv: getenv,
+				FetchSleep: func(context.Context, time.Duration) error { return nil }}, "review", "approve", "--goal", "g1")
 			if r.code == ExitOK {
 				t.Fatalf("approve --goal exited 0 though the combined check could not run: %+v", r)
 			}

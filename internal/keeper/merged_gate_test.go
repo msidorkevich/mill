@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -90,12 +91,13 @@ func TestPassFetchFailureBeforeGateStopsInsteadOfGating(t *testing.T) {
 		}
 		return nil
 	})
+	e.o.Sleep = func(context.Context, time.Duration) error { return nil }
 
 	_, err := Pass(context.Background(), e.o)
 	if err == nil || !strings.Contains(err.Error(), "fetch origin") || !strings.Contains(err.Error(), "remote unreachable") {
 		t.Fatalf("Pass error = %v, want the failed fetch of origin\n%s", err, e.out)
 	}
-	if !strings.Contains(err.Error(), "run keep again") {
+	if !strings.Contains(err.Error(), "the next pass retries") {
 		t.Errorf("error %q does not say what to do next", err)
 	}
 	if _, serr := os.Stat(marker); serr == nil {
