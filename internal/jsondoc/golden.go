@@ -1,8 +1,6 @@
 package jsondoc
 
 import (
-	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,9 +11,11 @@ import (
 const changedMessage = "JSON document field set changed: a changed field set needs a new @2 schema (keep @1 as is), " +
 	"or, if the change is intentional and compatible, regenerate with go test -run TestJSONDocumentFields -update"
 
-// CompareGolden compares lines with the golden file at path. With update it rewrites the
-// file instead; without it, it never writes and fails the test with a diff on a mismatch.
-func CompareGolden(t testing.TB, path string, lines []string, update bool) {
+// CompareGolden compares lines with golden, the golden content embedded by the caller, and
+// names path, the golden file's source path, in its messages. With update it writes lines to
+// path instead and does not compare; without it, it never writes and fails the test with a
+// diff on a mismatch. A nil golden means the golden file is missing.
+func CompareGolden(t testing.TB, path string, golden []byte, lines []string, update bool) {
 	t.Helper()
 	got := strings.Join(lines, "\n") + "\n"
 	if update {
@@ -28,16 +28,11 @@ func CompareGolden(t testing.TB, path string, lines []string, update bool) {
 		}
 		return
 	}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if golden == nil {
 		t.Errorf("golden file %s is missing\n%s", path, changedMessage)
 		return
 	}
-	if err != nil {
-		t.Fatalf("read golden file %s: %v", path, err)
-		return
-	}
-	want := string(b)
+	want := string(golden)
 	if got == want {
 		return
 	}

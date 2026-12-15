@@ -332,13 +332,8 @@ func TestOpsSignalEndedRunCounted(t *testing.T) {
 // opsE2EGoldenFields returns the field paths of schema in the golden documents file.
 func opsE2EGoldenFields(t *testing.T, schema string) map[string]bool {
 	t.Helper()
-	f, err := os.Open(jdGolden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
 	out := map[string]bool{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(bytes.NewReader(jdGoldenBytes))
 	for sc.Scan() {
 		parts := strings.Fields(sc.Text())
 		if len(parts) >= 3 && parts[0] == schema {

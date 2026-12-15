@@ -249,24 +249,22 @@ const wantMessage = "JSON document field set changed: a changed field set needs 
 
 func TestCompareGoldenPassesOnAMatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "g.golden")
-	if err := os.WriteFile(path, []byte("s@1 .a string\ns@1 .b number\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	golden := []byte("s@1 .a string\ns@1 .b number\n")
 	f := &fakeTB{TB: t}
-	jsondoc.CompareGolden(f, path, []string{"s@1 .a string", "s@1 .b number"}, false)
+	jsondoc.CompareGolden(f, path, golden, []string{"s@1 .a string", "s@1 .b number"}, false)
 	if len(f.failures) != 0 {
 		t.Errorf("failures = %q, want none", f.failures)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("golden file was written without update: %v", err)
 	}
 }
 
 func TestCompareGoldenFailsWithDiffOnAMismatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "g.golden")
-	old := "s@1 .a string\ns@1 .b number\n"
-	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	golden := []byte("s@1 .a string\ns@1 .b number\n")
 	f := &fakeTB{TB: t}
-	jsondoc.CompareGolden(f, path, []string{"s@1 .a string", "s@1 .c bool"}, false)
+	jsondoc.CompareGolden(f, path, golden, []string{"s@1 .a string", "s@1 .c bool"}, false)
 	if len(f.failures) != 1 {
 		t.Fatalf("failures = %q, want one", f.failures)
 	}
@@ -276,15 +274,15 @@ func TestCompareGoldenFailsWithDiffOnAMismatch(t *testing.T) {
 			t.Errorf("failure %q does not contain %q", msg, want)
 		}
 	}
-	if b, err := os.ReadFile(path); err != nil || string(b) != old {
-		t.Errorf("golden file = %q, %v; want it unchanged", b, err)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("golden file was written without update: %v", err)
 	}
 }
 
 func TestCompareGoldenFailsWhenTheFileIsMissing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing.golden")
 	f := &fakeTB{TB: t}
-	jsondoc.CompareGolden(f, path, []string{"s@1 .a string"}, false)
+	jsondoc.CompareGolden(f, path, nil, []string{"s@1 .a string"}, false)
 	if len(f.failures) != 1 || !strings.Contains(f.failures[0], wantMessage) {
 		t.Errorf("failures = %q, want one with the @2/-update message", f.failures)
 	}
@@ -296,7 +294,7 @@ func TestCompareGoldenFailsWhenTheFileIsMissing(t *testing.T) {
 func TestCompareGoldenUpdateRewritesTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "testdata", "g.golden")
 	f := &fakeTB{TB: t}
-	jsondoc.CompareGolden(f, path, []string{"s@1 .a string", "s@1 .b bool"}, true)
+	jsondoc.CompareGolden(f, path, nil, []string{"s@1 .a string", "s@1 .b bool"}, true)
 	if len(f.failures) != 0 {
 		t.Fatalf("failures = %q, want none", f.failures)
 	}
@@ -307,8 +305,20 @@ func TestCompareGoldenUpdateRewritesTheFile(t *testing.T) {
 	if want := "s@1 .a string\ns@1 .b bool\n"; string(b) != want {
 		t.Errorf("golden file = %q, want %q", b, want)
 	}
-	jsondoc.CompareGolden(f, path, []string{"s@1 .a string", "s@1 .b bool"}, false)
+	jsondoc.CompareGolden(f, path, b, []string{"s@1 .a string", "s@1 .b bool"}, false)
 	if len(f.failures) != 0 {
 		t.Errorf("failures after update = %q, want none", f.failures)
+	}
+}
+
+func TestCompareGoldenUpdateDoesNotCompare(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "g.golden")
+	f := &fakeTB{TB: t}
+	jsondoc.CompareGolden(f, path, []byte("s@1 .old bool\n"), []string{"s@1 .a string"}, true)
+	if len(f.failures) != 0 {
+		t.Errorf("failures = %q, want none: update compares nothing", f.failures)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "s@1 .a string\n" {
+		t.Errorf("golden file = %q, %v; want the current lines", b, err)
 	}
 }

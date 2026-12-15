@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	_ "embed"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -20,8 +21,14 @@ import (
 
 var kindsUpdate = flag.Bool("update", false, "rewrite golden files")
 
-// kindsGolden is the golden file pinning every event kind's scope, status flag and data fields.
+// kindsGolden is the source path of the golden file pinning every event kind's scope, status
+// flag and data fields: -update writes it there.
 var kindsGolden = filepath.Join("testdata", "event-kinds.golden")
+
+// kindsGoldenBytes is the golden file embedded at build time: the comparison reads it, not the disk.
+//
+//go:embed testdata/event-kinds.golden
+var kindsGoldenBytes []byte
 
 func TestEventKindFields(t *testing.T) {
 	var lines []string
@@ -46,7 +53,7 @@ func TestEventKindFields(t *testing.T) {
 			t.Errorf("event kind %s must be declared as a status kind", k)
 		}
 	}
-	jsondoc.CompareGolden(t, kindsGolden, lines, *kindsUpdate)
+	jsondoc.CompareGolden(t, kindsGolden, kindsGoldenBytes, lines, *kindsUpdate)
 }
 
 // kindsNonLiteral resolves the event writes whose kind is not a string literal. The key is

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"path/filepath"
@@ -13,15 +14,21 @@ import (
 
 var update = flag.Bool("update", false, "rewrite golden files")
 
-// jdGolden is the golden file pinning the field sets of the --json documents.
+// jdGolden is the source path of the golden file pinning the field sets of the --json
+// documents: -update writes it there.
 var jdGolden = filepath.Join("testdata", "json-documents.golden")
+
+// jdGoldenBytes is the golden file embedded at build time: the comparison reads it, not the disk.
+//
+//go:embed testdata/json-documents.golden
+var jdGoldenBytes []byte
 
 func TestJSONDocumentFields(t *testing.T) {
 	var lines []string
 	for _, d := range pinnedJSONDocuments() {
 		lines = append(lines, jsondoc.Fields(d.Schema, d.Doc)...)
 	}
-	jsondoc.CompareGolden(t, jdGolden, lines, *update)
+	jsondoc.CompareGolden(t, jdGolden, jdGoldenBytes, lines, *update)
 }
 
 // pinnedJSONDocuments is every --json document the golden pins: jsonDocuments and the
