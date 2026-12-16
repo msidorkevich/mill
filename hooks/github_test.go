@@ -286,10 +286,7 @@ type ghResult struct {
 // ghRunHook runs the script with stdin, a minimal environment plus env, in dir.
 func ghRunHook(t *testing.T, dir, stdin string, env ...string) ghResult {
 	t.Helper()
-	script, err := filepath.Abs(ghScript)
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := embeddedScriptFile(t, ghScript)
 	cmd := exec.Command("sh", script)
 	cmd.Dir = dir
 	cmd.Env = append([]string{
@@ -353,22 +350,8 @@ func ghExpectSuccess(t *testing.T, res ghResult, wantURL string) {
 	}
 }
 
-func TestGitHubScriptIsExecutable(t *testing.T) {
-	info, err := os.Stat(ghScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode()&0o111 == 0 {
-		t.Fatalf("%s mode %v: want executable", ghScript, info.Mode())
-	}
-}
-
 func TestGitHubScriptUsesOnlyGitCurlAndJq(t *testing.T) {
-	data, err := os.ReadFile(ghScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(data)
+	src := string(embeddedScript(t, ghScript))
 	if !strings.HasPrefix(src, "#!/bin/sh\n") {
 		t.Fatalf("%s must start with #!/bin/sh", ghScript)
 	}
@@ -611,10 +594,7 @@ func TestGitHubCheckModeFailsWithoutTools(t *testing.T) {
 	if err := os.Symlink(sh, filepath.Join(bin, "sh")); err != nil {
 		t.Fatal(err)
 	}
-	script, err := filepath.Abs(ghScript)
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := embeddedScriptFile(t, ghScript)
 	cmd := exec.Command(sh, script)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=" + bin, "GITHUB_TOKEN=test-token", "MILL_HOOK_CHECK=1", "TMPDIR=" + t.TempDir()}
@@ -632,7 +612,9 @@ func TestGitHubScriptPassesShellcheck(t *testing.T) {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		t.Skip("shellcheck not found on PATH")
 	}
-	out, err := exec.Command("shellcheck", "-s", "sh", ghScript).CombinedOutput()
+	cmd := exec.Command("shellcheck", "-s", "sh", ghScript)
+	cmd.Dir = embeddedScriptDir(t, ghScript)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("shellcheck -s sh %s: %v\n%s", ghScript, err, out)
 	}
@@ -1576,18 +1558,6 @@ func ghcPage(r *http.Request, list []map[string]any) []map[string]any {
 	return out
 }
 
-// ghcFixture decodes testdata/github/pr-comments/<name> into v.
-func ghcFixture(t *testing.T, name string, v any) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "github", "pr-comments", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, v); err != nil {
-		t.Fatalf("decode fixture %s: %v", name, err)
-	}
-}
-
 // ghcFixtureServer is a fake GitHub API where alice is authenticated and PR 42 holds the
 // review and conversation comments of the fixtures.
 func ghcFixtureServer(t *testing.T) *ghServer {
@@ -1595,9 +1565,9 @@ func ghcFixtureServer(t *testing.T) *ghServer {
 	s := ghNewServer(t, "acme", "widgets")
 	var review, issue []map[string]any
 	var reactions map[string][]map[string]any
-	ghcFixture(t, "review.json", &review)
-	ghcFixture(t, "issue.json", &issue)
-	ghcFixture(t, "reactions.json", &reactions)
+	embeddedFixture(t, "github", "review.json", &review)
+	embeddedFixture(t, "github", "issue.json", &issue)
+	embeddedFixture(t, "github", "reactions.json", &reactions)
 	s.ghLocked(func() {
 		s.ghcUser = "alice"
 		s.ghcReview = map[int][]map[string]any{42: review}
@@ -1657,7 +1627,7 @@ func TestGitHubPRCommentsListsReviewAndConversationComments(t *testing.T) {
 	s := ghcFixtureServer(t)
 	got := ghcRun(t, s, map[string]any{"pr": 42})
 	var want ghcDoc
-	ghcFixture(t, "want.json", &want)
+	embeddedFixture(t, "github", "want.json", &want)
 	if !slices.Equal(*got.Comments, *want.Comments) {
 		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
 	}
@@ -1729,7 +1699,7 @@ func TestGitHubPRCommentsFindsOpenPROfBranch(t *testing.T) {
 	s.ghLocked(func() { s.open["mill/g1/a"] = 42 })
 	got := ghcRun(t, s, map[string]any{"branch": "mill/g1/a"})
 	var want ghcDoc
-	ghcFixture(t, "want.json", &want)
+	embeddedFixture(t, "github", "want.json", &want)
 	if !slices.Equal(*got.Comments, *want.Comments) {
 		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
 	}

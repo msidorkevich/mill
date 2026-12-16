@@ -388,10 +388,7 @@ type bbResult struct {
 // bbRunHook runs the script with stdin, a minimal environment plus env, in dir.
 func bbRunHook(t *testing.T, dir, stdin string, env ...string) bbResult {
 	t.Helper()
-	script, err := filepath.Abs(bbScript)
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := embeddedScriptFile(t, bbScript)
 	cmd := exec.Command("sh", script)
 	cmd.Dir = dir
 	cmd.Env = append([]string{
@@ -467,22 +464,8 @@ func bbDig(v any, keys ...string) any {
 	return v
 }
 
-func TestBitbucketScriptIsExecutable(t *testing.T) {
-	info, err := os.Stat(bbScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode()&0o111 == 0 {
-		t.Fatalf("%s mode %v: want executable", bbScript, info.Mode())
-	}
-}
-
 func TestBitbucketScriptUsesOnlyGitCurlAndJq(t *testing.T) {
-	data, err := os.ReadFile(bbScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := string(data)
+	src := string(embeddedScript(t, bbScript))
 	if !strings.HasPrefix(src, "#!/bin/sh\n") {
 		t.Fatalf("%s must start with #!/bin/sh", bbScript)
 	}
@@ -830,10 +813,7 @@ func TestBitbucketCheckModeFailsWithoutTools(t *testing.T) {
 	if err := os.Symlink(sh, filepath.Join(bin, "sh")); err != nil {
 		t.Fatal(err)
 	}
-	script, err := filepath.Abs(bbScript)
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := embeddedScriptFile(t, bbScript)
 	cmd := exec.Command(sh, script)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=" + bin, "BITBUCKET_TOKEN=test-token", "MILL_HOOK_CHECK=1", "TMPDIR=" + t.TempDir()}
@@ -851,7 +831,9 @@ func TestBitbucketScriptPassesShellcheck(t *testing.T) {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		t.Skip("shellcheck not found on PATH")
 	}
-	out, err := exec.Command("shellcheck", "-s", "sh", bbScript).CombinedOutput()
+	cmd := exec.Command("shellcheck", "-s", "sh", bbScript)
+	cmd.Dir = embeddedScriptDir(t, bbScript)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("shellcheck -s sh %s: %v\n%s", bbScript, err, out)
 	}
@@ -1658,18 +1640,6 @@ func TestBbStatusFailedStepLogFetchKeepsCheckWithoutLog(t *testing.T) {
 	}
 }
 
-// bbcFixture decodes testdata/bitbucket/pr-comments/<name> into v.
-func bbcFixture(t *testing.T, name string, v any) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "bitbucket", "pr-comments", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, v); err != nil {
-		t.Fatalf("decode fixture %s: %v", name, err)
-	}
-}
-
 // bbcFixtureServer is a fake Bitbucket API where Alice is authenticated and PR 42 holds the
 // comments of the fixtures.
 func bbcFixtureServer(t *testing.T) *bbServer {
@@ -1677,8 +1647,8 @@ func bbcFixtureServer(t *testing.T) *bbServer {
 	s := bbNewServer(t, "acme", "widgets")
 	var user map[string]any
 	var comments []map[string]any
-	bbcFixture(t, "user.json", &user)
-	bbcFixture(t, "comments.json", &comments)
+	embeddedFixture(t, "bitbucket", "user.json", &user)
+	embeddedFixture(t, "bitbucket", "comments.json", &comments)
 	s.bbLocked(func() {
 		s.bbcUser = user
 		s.bbcComments = map[int][]map[string]any{42: comments}
@@ -1736,12 +1706,12 @@ func TestBitbucketPRCommentsListsFixtureCommentsWithInlinePathAndLine(t *testing
 	s := bbcFixtureServer(t)
 	got := bbcRun(t, s, map[string]any{"pr": 42})
 	var want bbcDoc
-	bbcFixture(t, "want.json", &want)
+	embeddedFixture(t, "bitbucket", "want.json", &want)
 	if !slices.Equal(*got.Comments, *want.Comments) {
 		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
 	}
 	var raw []map[string]any
-	bbcFixture(t, "comments.json", &raw)
+	embeddedFixture(t, "bitbucket", "comments.json", &raw)
 	inline := map[string]bool{}
 	for _, c := range raw {
 		inline[fmt.Sprint(c["id"])] = c["inline"] != nil
@@ -1832,7 +1802,7 @@ func TestBitbucketPRCommentsFindsOpenPROfBranch(t *testing.T) {
 	s.bbLocked(func() { s.open["mill/g1/a"] = 42 })
 	got := bbcRun(t, s, map[string]any{"branch": "mill/g1/a"})
 	var want bbcDoc
-	bbcFixture(t, "want.json", &want)
+	embeddedFixture(t, "bitbucket", "want.json", &want)
 	if !slices.Equal(*got.Comments, *want.Comments) {
 		t.Fatalf("comments:\n got  %+v\n want %+v", *got.Comments, *want.Comments)
 	}
