@@ -343,6 +343,10 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 
 ### Keeper (KP)
 
+- **KP0.** The keeper runs inside `mill run`: every tick of the run is a full keeper pass over
+  every goal with unlanded verified or published work, and its agents (resolver, fixers) share the
+  run's `max_parallel` slots with the tasks. `mill keep` and `mill keep --watch` run the same
+  pass without starting tasks.
 - **KP1.** A reconcile loop over all open task branches. Desired state: the branch contains its
   base's tip, has no conflicts, and its gate is green.
 - **KP2.** After a parent lands: rebase the children onto `main` via `base_sha`, update their
@@ -417,10 +421,11 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
     the PR targets a dependency's review branch, success once it targets the base branch.
   - Drafts: a stacked PR is created as a draft, and the hook never changes the draft flag after
     that. Marking it ready for review is the operator's step; mill does not do it.
-  - Watching after run: when `mill run` finishes a goal with every task published or queued, it
-    keeps keeper passes running every `watch_interval` until the goal lands (`watch_after_run`;
-    `--no-watch` exits instead). So a merge is noticed and the queued PRs publish without another
-    command (RV7, KP2).
+  - One loop: `mill run` is one loop. Each tick (`merge_check_interval`) lands merged PRs and
+    runs a keeper pass over every goal with unlanded verified or published work, while it starts
+    tasks only for the run's goals. It exits when its work is done and no goal is published and
+    unlanded (`watch_after_run = false` or `--no-watch`: when its own work is done, without merge checks or keeper passes). So a merge is
+    noticed and the queued PRs publish without another command (RV7, KP2).
   - The README recommends the forge setting that deletes a branch when its PR merges (GitHub:
     "Automatically delete head branches"; Bitbucket: "Delete source branch after merging"), so
     the forge retargets open child PRs to `main`, and warns that a PR cannot be opened against

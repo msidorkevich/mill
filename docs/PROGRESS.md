@@ -2550,8 +2550,8 @@ passed in one attempt.
       done: all its tasks are verified". With watch-after-run, running it again on a goal whose
       tasks are all published could watch it until it lands; today that takes `mill keep <goal>
       --watch`, which also keeps running after the goal landed.
-- [x] **128. Merges are noticed late during a run.** The watch starts only after the run has
-      published every task, and a pass checks for merges only at its start, so a merge waits
+- [x] **128. Merges are noticed late during a run.** The watch started only after the run had
+      published every task, and a pass checked for merges only at its start, so a merge waited
       behind gates and CI polling: #599 was merged at 19:20 and landed at 20:12 on 2026-12-06.
       Watch from the start of a run, check the forge for merges on a short timer independent of
       gates, and check again right before publishing a stacked PR (125 recurred three times in
@@ -2688,7 +2688,7 @@ passed in one attempt.
 - [x] **150. The operator has to press k to start the keeper's watch (operator request).** (Fixed in `g75`: the dashboard starts `mill keep --watch` itself for a repository with a published or verified task and no live watch, logs it under `.mill/runs/keep-watch-*.log`, backs off after a failed watch, and `auto_watch = false` turns it off; `mill keep --watch` without a goal exits with `already watched by ...` when a live watch covers the repository.) A goal-scoped run left g72's PRs unwatched (see 149), and the no-watch warning still needed a key press.
 - [x] **151. The merge check lands a goal's last task but not the goal.** (Fixed in `g78`: one goal-landing function in `internal/syncer` (`LandGoalIfFinished`) is shared by sync and the merge check (`mergewatch.Check`), so the goal is landed without a sync.) In g77 the watch's merge check saw #699 and #700 merged and landed both tasks, but only `mill sync` (and the keeper pass built on it) marked the goal landed. With no published or verified task left, the watch dropped g77 and no later pass ran, so all eight tasks were landed and the goal stayed `done` until a manual `mill sync`. g70–g76 did not hit it because a keeper pass happened to see their last merges.
 - [x] **152. The dashboard shows `? help  q quit` twice.** (Fixed in `g78`: the dashboard folds the status and notice onto one line, so a multi-line error no longer makes the frame taller than the terminal.) The line above the footer holds the error or notice, and `View` only cut it to the terminal's width. An error with a line break (git, hook or command output) made the frame taller than the terminal: at 160x40 it drew 41 lines, the terminal scrolled and the previous frame's footer stayed on screen.
-- [x] **153. Retrying a blocked task waits for the run lock, and the message lies.** (Fixed in `g78` (`retry-while-scheduler-runs`): `r` and `mill run <goal> --retry-blocked` now store a retry request when the running scheduler covers the goal; the running scheduler takes the request on its next poll while tasks run, or on its next watch pass while it only watches PRs, and puts the blocked and failed tasks back to pending, so they run without a restart. A run that does not cover the goal is refused and says to retry after it ends.) Retrying a blocked task needed the run lock, so `r` and `mill run <goal> --retry-blocked` failed while another `mill run` held it, even one only watching PRs. The message claimed the running scheduler picks the task up; it did not, and the operator had to kill the run.
+- [x] **153. Retrying a blocked task waits for the run lock, and the message lies.** (Fixed in `g78` (`retry-while-scheduler-runs`): `r` and `mill run <goal> --retry-blocked` now store a retry request when the running scheduler covers the goal; the running scheduler takes the request on its next poll while tasks run, or after its next keeper pass when none run, and puts the blocked and failed tasks back to pending, so they run without a restart. A run that does not cover the goal is refused and says to retry after it ends.) Retrying a blocked task needed the run lock, so `r` and `mill run <goal> --retry-blocked` failed while another `mill run` held it, even one only watching PRs. The message claimed the running scheduler picks the task up; it did not, and the operator had to kill the run.
 - [x] **154. Two watchers on one repository overwrote each other's branch rows.** (Fixed in `g80` (`one-watcher-per-repo`), one watcher per repository: a running `mill run` is the repository's watcher (`runningScheduler` in `internal/cli/watchall.go`), and `mill keep --watch` does not start while one runs, prints `already watched by mill run`, and stops when a scheduler starts during its watch. The branch row is written by field-scoped updates (`internal/store/branch_update.go`), so a process holding an old copy cannot erase `published_sha`. A publish from the approval queue re-reads the task under its claim and leaves a task alone when it is already published with no new changes. `auto_watch` was set to false for `g80` as a stopgap.) In `g79`, `mill run g79` and the dashboard's auto-started `mill keep --watch` both watched the repository, and both gated and published `g79/ops-e2e-tests` from the approval queue at once. The run opened PR #716. The keep process then overwrote the branch row from a stale copy, which erased `published_sha` and blocked the published task, so neither a merge nor a retry could recover it until the operator deleted the remote branch.
 - [x] **155. A task that changes a file another unfinished task of its goal owns is always stacked on it, even when the two changes merge cleanly (task-stacked, cause owns).** (Fixed in `g83` (`stack-on-conflict`): a task is stacked on the sibling that owns its files only when a test merge (`git merge-tree`) of the two branches conflicts; a clean overlap or a sibling with no commits yet is left to the keeper's restack, the rebase resolver and the combined check. The owns-outside event records which case it was in its `stack` field: `conflict`, `clean` or `sibling-not-started`.) In `g80`, the one-watcher-per-repo change (154) touched a few lines of `README.md`, which `doc-link-check` owns. After 17 minutes of work it was made to wait for `config-docs` and `doc-link-check`, which added 20 to 30 minutes and one more stacked PR to merge in order. Real conflicts are rare: across all goals so far, 193 owns-outside events led to 2 stacks, and the combined check found 2 conflicts. Proposed fix: test-merge the two branches (`git merge-tree`) and stack only on a real conflict; otherwise let both go on and rely on the combined check and the rebase resolver. Ordering stays right for a task that rewrites a whole file, such as `readme-move`.
 - [x] **156. Needs you and the dashboard warn that no keeper watch runs while `mill run` is watching.** (Fixed in `g81` (`run-covers-watch`): `mill run` records its watch from the start and counts its merge checks as passes; Needs you and the keeper line treat a live scheduler as the watch of the goals it covers and show `keeper: mill run (pid N) is watching`.) Since `g80` a running scheduler is the repository's watcher and `mill keep --watch` is refused while it runs, but `noWatch` in `internal/needs/needs.go` and the keeper line in `internal/tui/keeper.go` read only keeper watch records. During `g81` the dashboard said `keeper: no watch running (last pass 1h44m ago); press k to start one`, and pressing `k` would have been refused.
@@ -3275,8 +3275,8 @@ The decisions and notes that close the audit, and the docs of the new features.
   `docs/REFERENCE.md` and the workflow in `docs/GUIDE.md`.
 - [x] HK5: the `on_event` hook (goal `g84`). `on_event` runs for the events `blocked`, `failed`,
   `verified`, `landed` and `needs_you`, with the `mill/hook@1` fields `status`, `reason` and
-  `item`. Mill delivers them from a per-repository cursor at the end of state-changing commands and
-  on each watch pass of `mill run` and `mill keep --watch`, at least once and with no replay of
+  `item`. Mill delivers them from a per-repository cursor at the end of state-changing commands,
+  after each pass of `mill keep --watch` and after a keeper pass of `mill run`'s loop, at least once and with no replay of
   history. `mill hook run <id> --event <event>` re-runs it, `mill doctor` checks it, and
   `hooks/examples/notify.sh` is the example. Documented in `docs/REFERENCE.md` and the
   Notifications section of `docs/GUIDE.md`.
@@ -3329,12 +3329,12 @@ Five more tests failed now and then under load. Four tasks fixed them and one wr
 ## A working run restacks and publishes: done (goal `g111`)
 
 - [x] Finding 176: a `mill run` that was still working left tasks unpublished after a parent landed
-  until the watch after the run began. Every merge check of the run now lands merged reviews, then
+  until all its work had ended. Every merge check of the run now lands merged reviews, then
   restacks and publishes the tasks a landing unblocked (verified approved tasks queued behind a
   landed parent, published tasks whose parent landed), and auto-publish moves a verified task
   refused only because it is based on a landed parent onto the base and publishes it at once. Busy
   tasks are skipped; `max_parallel_gates` and `max_parallel` hold. CI polls, hook retries and fixers
-  stay in the watch after the run. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+  were not part of this step; finding 185 (goal `g123`) added them. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
 
 ## Smaller tasks: done (goal `g116`)
 
@@ -3364,6 +3364,18 @@ Five more tests failed now and then under load. Four tasks fixed them and one wr
   changes that package, the warning goes back to the planner once with the others, and the planner
   prompt says to give the golden to the task that changes the output.
 
+## One loop for run and keep: done (goal `g123`)
+
+- [x] Finding 185: `mill run` restacked, re-published, fixed CI and resolved conflicts only for its
+  own goals and only after its work ended. An operator decision of 2026-12-14: `mill run` is one
+  loop. Each tick lands merged PRs and runs a full keeper pass over every goal with unlanded
+  verified or published work, while task starts stay limited to the run's goals. The keeper's
+  agents share `max_parallel` with the tasks (a pass with no free slot skips the task with
+  `no agent slot free (max_parallel); tried again at the next pass`). There is no separate watch
+  phase. With `watch_after_run = false` or `--no-watch` the run exits when its own work is done,
+  without keeper passes, even if published goals have not landed.
+  Documented in `docs/GUIDE.md`, `docs/REFERENCE.md`, `docs/CONFIG.md` and `docs/REQUIREMENTS.md`.
+
 ## Open findings
 
 Problems found while running mill on itself that are not fixed yet. When a goal fixes one, its
@@ -3377,10 +3389,6 @@ docs task ticks it and moves it into the goal's section.
   stress`, stress checks for flaky-fix goals, a sweep of all tests).
 - [ ] Finding 183: the scheduler skips a ready task that cannot start (shared files, no agent slot,
   `max_in_flight`) without saying why; every view shows plain `pending`. Planned: goal `g115`.
-- [ ] Finding 185: `mill run` restacks, re-publishes, fixes CI and resolves conflicts only for its
-  own goals and only after its work ends. Until then a run in its watch ignores new approvals and
-  `R`, a goal-limited run does not keep other goals' leftovers, and `r` on a task of a goal outside
-  the run resets the task but does not join its goal. Being fixed: goal `g123` (one loop).
 - [ ] Finding 191: after a verified task is moved onto a new base, its gate runs again from the
   merge tick, but the task stays `verified`, its phase is cleared when the gate gets its slot, and
   only the claim says `run: gate`. The dashboard shows neither the gate nor its log line; `mill
