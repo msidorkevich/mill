@@ -30,6 +30,7 @@ import (
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
+	"github.com/msidorkevich/mill/internal/taskmove"
 )
 
 // lockedWriter makes whole-line writes from several goroutines safe.
@@ -1088,7 +1089,7 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 			// A retried task whose dependencies moved is first moved onto them, as
 			// `mill task rebase` does, resolving a conflict.
 			Reprepare: func(ctx context.Context, t store.Task) error {
-				return reprepareTask(ctx, env, s, cfg, paths, &moveResolver{Pipeline: p, Out: out, Who: "run"}, t)
+				return reprepareTask(ctx, env, s, cfg, paths, &taskmove.Resolver{Pipeline: p, Out: out, Who: "run"}, t)
 			},
 			BaseCheck:     bc.check,
 			BringUpToDate: bc.bringUpToDate,
@@ -1928,14 +1929,14 @@ func publishedOrQueued(ctx context.Context, s *store.Store, goal string) (bool, 
 
 // reprepareTask moves task t, put back to pending by --retry-blocked or held for a flaky gate
 // (claimwork.FlakyHeld) and retried, onto its current base with the resolver
-// (moveTaskOntoBase). A task a restack blocked (t.RestackBlockedFrom) gets the status it had
+// (taskmove.Move). A task a restack blocked (t.RestackBlockedFrom) gets the status it had
 // back, a published one re-published (as `mill task rebase` does), instead of staying pending;
 // when that fails it stays a restack block (a held task stays held, at the head it was moved
 // to), so a later keep or retry tries again. The caller holds the task's claim.
-func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, rv *moveResolver, t store.Task) error {
+func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, rv *taskmove.Resolver, t store.Task) error {
 	from := t.RestackBlockedFrom
 	if from == "" {
-		_, err := moveTaskOntoBase(ctx, s, cfg, paths, t, rv)
+		_, err := taskmove.Move(ctx, s, cfg, paths, t, rv)
 		return err
 	}
 	block := s.BlockRestack
@@ -1957,8 +1958,8 @@ func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Conf
 	if err != nil {
 		return err
 	}
-	mr, err := moveTaskOntoBase(ctx, s, cfg, paths, t, rv)
-	var be *moveBlockedError
+	mr, err := taskmove.Move(ctx, s, cfg, paths, t, rv)
+	var be *taskmove.BlockedError
 	if errors.As(err, &be) {
 		return err
 	}

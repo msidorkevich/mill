@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
+	"github.com/msidorkevich/mill/internal/taskmove"
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
@@ -306,9 +307,9 @@ func moveAfterAddedDeps(ctx context.Context, env Env, s *store.Store, cfg config
 		return fail(fmt.Errorf("dependencies %s were added to %s but it cannot be reloaded: %w; run `mill task rebase %s` to move its branch", ids, id, err, id))
 	}
 
-	mr, err := moveTaskOntoBase(ctx, s, cfg, paths, t, nil)
-	var dn *depNotReadyError
-	var ce *moveConflictError
+	mr, err := taskmove.Move(ctx, s, cfg, paths, t, nil)
+	var dn *taskmove.NotReadyError
+	var ce *taskmove.ConflictError
 	switch {
 	case errors.As(err, &dn):
 		fmt.Fprintf(env.Stdout, "The dependency was recorded, but the branch was not moved: %v.\nThe branch moves when you run `mill task rebase %s` after %s is verified.\n", err, id, ids)

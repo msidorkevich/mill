@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
+	"github.com/msidorkevich/mill/internal/taskmove"
 )
 
 // retryBaseCheck brings a blocked task up to date with the base branch before `mill run` retries
@@ -86,7 +87,7 @@ func (c retryBaseCheck) move(ctx context.Context, t store.Task, then func(contex
 		}
 	}()
 
-	rv := &moveResolver{Pipeline: c.p, Out: c.out, Who: "run"}
+	rv := &taskmove.Resolver{Pipeline: c.p, Out: c.out, Who: "run"}
 	if reason, err := c.restackParents(ctx, t, ancestors, rv); reason != "" || err != nil {
 		return reason, err
 	}
@@ -94,7 +95,7 @@ func (c retryBaseCheck) move(ctx context.Context, t store.Task, then func(contex
 	if err != nil {
 		return "", err
 	}
-	mr, err := moveTaskOntoBase(ctx, c.s, c.cfg, c.paths, now, rv)
+	mr, err := taskmove.Move(ctx, c.s, c.cfg, c.paths, now, rv)
 	if err != nil {
 		onto := mr.Onto
 		if onto == "" {
@@ -156,7 +157,7 @@ func (c retryBaseCheck) landMerged(ctx context.Context, ancestors []string) erro
 // contain the current base tip or its own unlanded dependencies onto them, with reprepareTask,
 // which gives each its status back. It returns a reason naming the step and the dependency
 // when one cannot be moved.
-func (c retryBaseCheck) restackParents(ctx context.Context, t store.Task, ancestors []string, rv *moveResolver) (string, error) {
+func (c retryBaseCheck) restackParents(ctx context.Context, t store.Task, ancestors []string, rv *taskmove.Resolver) (string, error) {
 	tip := ""
 	for _, id := range ancestors {
 		dt, err := c.s.GetTask(ctx, id)
@@ -171,7 +172,7 @@ func (c retryBaseCheck) restackParents(ctx context.Context, t store.Task, ancest
 				id, t.ID, dt.Status, c.cfg.BaseBranch, retryBaseGoalArg(t)), nil
 		}
 		if tip == "" {
-			if tip, err = currentBaseTip(ctx, c.cfg, c.paths.Root); err != nil {
+			if tip, err = taskmove.CurrentBaseTip(ctx, c.cfg, c.paths.Root); err != nil {
 				return "", err
 			}
 		}
