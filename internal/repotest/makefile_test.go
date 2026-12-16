@@ -1,5 +1,4 @@
-// Package maketest tests the repository's Makefile against fake tools.
-package maketest
+package repotest
 
 import (
 	"errors"
@@ -13,9 +12,9 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// fakeTool records its name, argv and git maintenance setting, prints one line of
+// mkFakeTool records its name, argv and git maintenance setting, prints one line of
 // output and exits with $FAKE_EXIT. It uses shell builtins only: PATH holds nothing else.
-const fakeTool = `#!/bin/sh
+const mkFakeTool = `#!/bin/sh
 {
 	printf '%s\n' "${0##*/}"
 	for a in "$@"; do printf '%s\n' "$a"; done
@@ -25,13 +24,13 @@ echo '{"Action":"fake"}'
 exit "$FAKE_EXIT"
 `
 
-// targets maps each make target to the go test arguments it must pass.
-var targets = map[string][]string{
+// mkTargets maps each make target to the go test arguments it must pass.
+var mkTargets = map[string][]string{
 	"test":  {"-count=1", "./..."},
 	"flaky": {"-count=3", "-race", "-timeout", "30m", "./..."},
 }
 
-type run struct {
+type mkRun struct {
 	target    string
 	gotestsum bool   // whether gotestsum is on PATH
 	reportDir bool   // whether MILL_TEST_REPORT_DIR is set
@@ -40,21 +39,21 @@ type run struct {
 	exit      string // exit status of the fake tools
 }
 
-type result struct {
+type mkResult struct {
 	argv      []string // tool name followed by its arguments
 	output    string
 	reportDir string
 	err       error
 }
 
-// runMake runs a target of a copy of the Makefile with only the fake tools on PATH.
-func runMake(t *testing.T, r run) result {
+// mkRunMake runs a target of a copy of the Makefile with only the fake tools on PATH.
+func mkRunMake(t *testing.T, r mkRun) mkResult {
 	t.Helper()
 	makeBin, err := exec.LookPath("make")
 	if err != nil {
 		t.Skip("make is not installed")
 	}
-	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +70,7 @@ func runMake(t *testing.T, r run) result {
 		tools = append(tools, "gotestsum")
 	}
 	for _, name := range tools {
-		testenv.WriteExecutable(t, filepath.Join(bin, name), []byte(fakeTool))
+		testenv.WriteExecutable(t, filepath.Join(bin, name), []byte(mkFakeTool))
 	}
 
 	args := []string{r.target}
@@ -104,7 +103,7 @@ func runMake(t *testing.T, r run) result {
 	if string(gitConfig) != "3" {
 		t.Errorf("GIT_CONFIG_COUNT = %q, want 3", gitConfig)
 	}
-	return result{
+	return mkResult{
 		argv:      strings.Split(strings.TrimSuffix(string(recorded), "\n"), "\n"),
 		output:    string(out),
 		reportDir: reports,
@@ -113,10 +112,10 @@ func runMake(t *testing.T, r run) result {
 }
 
 func TestMakeRunsGotestsumWithRequestedReports(t *testing.T) {
-	for target, testArgs := range targets {
+	for target, testArgs := range mkTargets {
 		for _, reportDir := range []bool{false, true} {
 			for _, junit := range []string{"", "junit report.xml"} {
-				res := runMake(t, run{target: target, gotestsum: true, reportDir: reportDir, junitFile: junit, exit: "0"})
+				res := mkRunMake(t, mkRun{target: target, gotestsum: true, reportDir: reportDir, junitFile: junit, exit: "0"})
 				if res.err != nil {
 					t.Fatalf("make %s: %v\n%s", target, res.err, res.output)
 				}
@@ -138,8 +137,8 @@ func TestMakeRunsGotestsumWithRequestedReports(t *testing.T) {
 }
 
 func TestMakeFallsBackToGoTestWithoutGotestsum(t *testing.T) {
-	for target, testArgs := range targets {
-		res := runMake(t, run{target: target, exit: "0"})
+	for target, testArgs := range mkTargets {
+		res := mkRunMake(t, mkRun{target: target, exit: "0"})
 		if res.err != nil {
 			t.Fatalf("make %s: %v\n%s", target, res.err, res.output)
 		}
@@ -153,8 +152,8 @@ func TestMakeFallsBackToGoTestWithoutGotestsum(t *testing.T) {
 }
 
 func TestMakeFallbackWritesJSONReport(t *testing.T) {
-	for target, testArgs := range targets {
-		res := runMake(t, run{target: target, reportDir: true, exit: "0"})
+	for target, testArgs := range mkTargets {
+		res := mkRunMake(t, mkRun{target: target, reportDir: true, exit: "0"})
 		if res.err != nil {
 			t.Fatalf("make %s: %v\n%s", target, res.err, res.output)
 		}
@@ -176,10 +175,10 @@ func TestMakeFallbackWritesJSONReport(t *testing.T) {
 }
 
 func TestMakeFailsWithTheTestRunStatus(t *testing.T) {
-	for target := range targets {
+	for target := range mkTargets {
 		for _, gotestsum := range []bool{false, true} {
 			for _, reportDir := range []bool{false, true} {
-				res := runMake(t, run{target: target, gotestsum: gotestsum, reportDir: reportDir, exit: "7"})
+				res := mkRunMake(t, mkRun{target: target, gotestsum: gotestsum, reportDir: reportDir, exit: "7"})
 				var exitErr *exec.ExitError
 				if !errors.As(res.err, &exitErr) {
 					t.Fatalf("make %s (gotestsum=%v reportDir=%v): err = %v, want a failure\n%s",
@@ -197,7 +196,7 @@ func TestMakeFailsWithTheTestRunStatus(t *testing.T) {
 func TestMakeTestTimeoutDefaultsTo20mAndIsReplacedByGOTESTFLAGS(t *testing.T) {
 	for _, gotestsum := range []bool{false, true} {
 		for defaults, flag := range map[bool]string{true: "-timeout=20m", false: "-count=1"} {
-			res := runMake(t, run{target: "test", gotestsum: gotestsum, defaults: defaults, exit: "0"})
+			res := mkRunMake(t, mkRun{target: "test", gotestsum: gotestsum, defaults: defaults, exit: "0"})
 			if res.err != nil {
 				t.Fatalf("make test: %v\n%s", res.err, res.output)
 			}
@@ -219,7 +218,7 @@ func TestMakeGitConfigEnvironmentIsIndependentOfTheCheckoutPath(t *testing.T) {
 	if err != nil {
 		t.Skip("make is not installed")
 	}
-	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,22 +276,22 @@ func TestMakeGitConfigEnvironmentIsIndependentOfTheCheckoutPath(t *testing.T) {
 	}
 }
 
-// fakeCacheCheck records its exported variables and exits with $FAKE_EXIT. It stands in for
+// mkFakeCacheCheck records its exported variables and exits with $FAKE_EXIT. It stands in for
 // scripts/cachecheck.sh.
-const fakeCacheCheck = `#!/bin/sh
+const mkFakeCacheCheck = `#!/bin/sh
 export -p > "$FAKE_LOG.cachecheck"
 exit "$FAKE_EXIT"
 `
 
-// fakeGo records its exported variables and exits 0, so make check and make test can run.
-const fakeGo = `#!/bin/sh
+// mkFakeGo records its exported variables and exits 0, so make check and make test can run.
+const mkFakeGo = `#!/bin/sh
 export -p > "$FAKE_LOG.go-env"
 exit 0
 `
 
-// cacheCheckRun is the outcome of one make run in a copy of the Makefile with a fake
+// mkCacheCheckRun is the outcome of one make run in a copy of the Makefile with a fake
 // scripts/cachecheck.sh.
-type cacheCheckRun struct {
+type mkCacheCheckRun struct {
 	ran    bool   // whether the fake scripts/cachecheck.sh ran
 	script string // the variables it exported, with single quotes turned into double quotes
 	goEnv  string // the variables the fake go tool exported, normalized the same way
@@ -300,16 +299,16 @@ type cacheCheckRun struct {
 	err    error
 }
 
-// runCacheCheck runs make with args in a copy of the Makefile, next to a fake
+// mkRunCacheCheck runs make with args in a copy of the Makefile, next to a fake
 // scripts/cachecheck.sh that exits with exit. Only the fake go, gofmt and gotestsum tools are on
 // PATH. extraEnv is added to the environment of make.
-func runCacheCheck(t *testing.T, exit string, extraEnv []string, args ...string) cacheCheckRun {
+func mkRunCacheCheck(t *testing.T, exit string, extraEnv []string, args ...string) mkCacheCheckRun {
 	t.Helper()
 	makeBin, err := exec.LookPath("make")
 	if err != nil {
 		t.Skip("make is not installed")
 	}
-	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,8 +319,8 @@ func runCacheCheck(t *testing.T, exit string, extraEnv []string, args ...string)
 	if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	testenv.WriteExecutable(t, filepath.Join(dir, "scripts", "cachecheck.sh"), []byte(fakeCacheCheck))
-	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(fakeGo))
+	testenv.WriteExecutable(t, filepath.Join(dir, "scripts", "cachecheck.sh"), []byte(mkFakeCacheCheck))
+	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(mkFakeGo))
 	testenv.WriteExecutable(t, filepath.Join(bin, "gofmt"), []byte("#!/bin/sh\nexit 0\n"))
 
 	log := filepath.Join(dir, "argv.log")
@@ -330,33 +329,33 @@ func runCacheCheck(t *testing.T, exit string, extraEnv []string, args ...string)
 	cmd.Env = append([]string{"PATH=" + bin, "HOME=" + dir, "FAKE_LOG=" + log, "FAKE_EXIT=" + exit,
 		"MILL_TEST_REPORT_DIR="}, extraEnv...)
 	out, runErr := cmd.CombinedOutput()
-	res := cacheCheckRun{output: string(out), err: runErr}
+	res := mkCacheCheckRun{output: string(out), err: runErr}
 	script, err := os.ReadFile(log + ".cachecheck")
 	switch {
 	case err == nil:
 		res.ran = true
-		res.script = normalizeExports(string(script))
+		res.script = mkNormalizeExports(string(script))
 	case !errors.Is(err, os.ErrNotExist):
 		t.Fatal(err)
 	}
 	goEnv, err := os.ReadFile(log + ".go-env")
 	switch {
 	case err == nil:
-		res.goEnv = normalizeExports(string(goEnv))
+		res.goEnv = mkNormalizeExports(string(goEnv))
 	case !errors.Is(err, os.ErrNotExist):
 		t.Fatal(err)
 	}
 	return res
 }
 
-// normalizeExports quotes an `export -p` listing the same way in every shell: dash prints single
+// mkNormalizeExports quotes an `export -p` listing the same way in every shell: dash prints single
 // quotes and macOS sh double quotes.
-func normalizeExports(listing string) string {
+func mkNormalizeExports(listing string) string {
 	return strings.ReplaceAll(listing, "'", "\"")
 }
 
-// gitConfigLines returns the GIT_CONFIG_* lines of a normalized listing, sorted.
-func gitConfigLines(listing string) []string {
+// mkGitConfigLines returns the GIT_CONFIG_* lines of a normalized listing, sorted.
+func mkGitConfigLines(listing string) []string {
 	var lines []string
 	for _, line := range strings.Split(listing, "\n") {
 		if strings.Contains(line, "GIT_CONFIG_") {
@@ -368,7 +367,7 @@ func gitConfigLines(listing string) []string {
 }
 
 func TestMakeCacheCheckRunsTheScript(t *testing.T) {
-	res := runCacheCheck(t, "0", nil, "cache-check")
+	res := mkRunCacheCheck(t, "0", nil, "cache-check")
 	if res.err != nil {
 		t.Fatalf("make cache-check: %v\n%s", res.err, res.output)
 	}
@@ -378,7 +377,7 @@ func TestMakeCacheCheckRunsTheScript(t *testing.T) {
 }
 
 func TestMakeCacheCheckFailsWhenTheScriptFails(t *testing.T) {
-	res := runCacheCheck(t, "3", nil, "cache-check")
+	res := mkRunCacheCheck(t, "3", nil, "cache-check")
 	var exitErr *exec.ExitError
 	if !errors.As(res.err, &exitErr) {
 		t.Fatalf("make cache-check: err = %v, want a failure\n%s", res.err, res.output)
@@ -401,7 +400,7 @@ func TestMakeCacheCheckPassesTOUCHAsVariableAndEnvironment(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := runCacheCheck(t, "0", tt.extraEnv, tt.args...)
+			res := mkRunCacheCheck(t, "0", tt.extraEnv, tt.args...)
 			if res.err != nil {
 				t.Fatalf("make %v: %v\n%s", tt.args, res.err, res.output)
 			}
@@ -416,25 +415,25 @@ func TestMakeCacheCheckPassesTOUCHAsVariableAndEnvironment(t *testing.T) {
 }
 
 func TestMakeCacheCheckGetsTheGitConfigOfTheTests(t *testing.T) {
-	cacheCheck := runCacheCheck(t, "0", nil, "cache-check")
+	cacheCheck := mkRunCacheCheck(t, "0", nil, "cache-check")
 	if cacheCheck.err != nil {
 		t.Fatalf("make cache-check: %v\n%s", cacheCheck.err, cacheCheck.output)
 	}
-	test := runCacheCheck(t, "0", nil, "test")
+	test := mkRunCacheCheck(t, "0", nil, "test")
 	if test.err != nil {
 		t.Fatalf("make test: %v\n%s", test.err, test.output)
 	}
-	want := gitConfigLines(test.goEnv)
+	want := mkGitConfigLines(test.goEnv)
 	if len(want) == 0 {
 		t.Fatalf("make test exported no GIT_CONFIG_* variable:\n%s", test.goEnv)
 	}
-	if got := gitConfigLines(cacheCheck.script); !slices.Equal(got, want) {
+	if got := mkGitConfigLines(cacheCheck.script); !slices.Equal(got, want) {
 		t.Errorf("cache-check GIT_CONFIG_* = %q, want the same as make test: %q", got, want)
 	}
 }
 
 func TestMakeCheckDoesNotRunCacheCheck(t *testing.T) {
-	res := runCacheCheck(t, "0", nil, "check")
+	res := mkRunCacheCheck(t, "0", nil, "check")
 	if res.err != nil {
 		t.Fatalf("make check: %v\n%s", res.err, res.output)
 	}
