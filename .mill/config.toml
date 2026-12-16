@@ -2,6 +2,7 @@
 
 # The gate: run with "sh -c" in each task's worktree. Required: an empty gate fails every task.
 check_cmd = "make check"
+gate_max_load = 0         # off: the macOS load average overstates CPU use, and gates run one at a time anyway
 
 base_branch = "master"
 remote = "origin"
