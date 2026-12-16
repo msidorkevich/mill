@@ -52,7 +52,7 @@ usd = 2.0
 tokens = 400_000
 
 [budget.size.S]
-attempt = { usd = 1.0, tokens = 200_000 }
+attempt = { usd = 2.0, tokens = 400_000 }
 [budget.size.M]
 attempt = { usd = 3.0, tokens = 600_000 }
 
