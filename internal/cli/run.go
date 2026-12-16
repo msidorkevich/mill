@@ -29,6 +29,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
 	"github.com/msidorkevich/mill/internal/taskmove"
 )
@@ -1088,8 +1089,13 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
 			// A retried task whose dependencies moved is first moved onto them, as
 			// `mill task rebase` does, resolving a conflict.
+			// One blocked by a failed publish is moved and published.
 			Reprepare: func(ctx context.Context, t store.Task) error {
-				return reprepareTask(ctx, env, s, cfg, paths, &taskmove.Resolver{Pipeline: p, Out: out, Who: "run"}, t)
+				rv := &taskmove.Resolver{Pipeline: p, Out: out, Who: "run"}
+				if publishBlocked(t) {
+					return republishBlocked(ctx, env, s, cfg, paths, claimer, rv, t)
+				}
+				return reprepareTask(ctx, env, s, cfg, paths, rv, t)
 			},
 			BaseCheck:     bc.check,
 			BringUpToDate: bc.bringUpToDate,
@@ -1979,6 +1985,60 @@ func reprepareTask(ctx context.Context, env Env, s *store.Store, cfg config.Conf
 	reason := fmt.Sprintf("%s: rebasing onto its current base failed: %v; run `mill run --retry-blocked` to try again", rv.Who, err)
 	if berr := block(ctx, t.ID, from, reason); berr != nil {
 		return errors.Join(err, berr)
+	}
+	return err
+}
+
+// publishBlocked reports whether t is blocked because publishing its approved attempt failed
+// (store.BlockPublish).
+func publishBlocked(t store.Task) bool {
+	return t.Status == store.TaskBlocked && t.PublishBlocked > 0 && t.HeldBy == ""
+}
+
+// republishBlocked retries the publish-blocked task t without a new attempt: it moves it onto
+// its current base with the resolver (taskmove.Move), gives it its approval back and drains the
+// approval queue for it (publishRestored), as `mill task rebase` does. It returns nil when the
+// task was published, landed or is queued behind a dependency. After a failed move or publish
+// the task stays publish-blocked with the new reason. The caller holds the task's claim as
+// claimer.
+func republishBlocked(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer, rv *taskmove.Resolver, t store.Task) error {
+	mr, err := taskmove.Move(ctx, s, cfg, paths, t, rv)
+	if err != nil {
+		keepPublishBlock(ctx, env, s, t, err)
+		return fmt.Errorf("moving %s to publish it failed: %w; run `mill task retry %s` to try again", t.ID, err, t.ID)
+	}
+	if !mr.UpToDate {
+		fmt.Fprintf(env.Stdout, "%s: moved onto %s (%s) to publish it\n", t.ID, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
+	}
+	// publishRestored prints why it failed as its last message: keep that for the error.
+	var errb bytes.Buffer
+	penv := env
+	penv.Stderr = &errb
+	code := publishRestored(ctx, penv, s, cfg, paths, claimer, rv.Who, t)
+	warnings, msg := errb.String(), ""
+	if code != ExitOK {
+		prefix := "mill " + rv.Who + ": "
+		if i := strings.LastIndex("\n"+warnings, "\n"+prefix); i >= 0 {
+			warnings, msg = warnings[:i], strings.TrimSpace(warnings[i+len(prefix):])
+		}
+	}
+	if warnings != "" {
+		fmt.Fprint(env.Stderr, warnings)
+	}
+	if code == ExitOK {
+		return nil
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("publishing %s failed; run `mill task show %s`", t.ID, t.ID)
+	}
+	err = errors.New(msg)
+	now, gerr := s.GetTask(context.WithoutCancel(ctx), t.ID)
+	if gerr != nil {
+		return errors.Join(err, gerr)
+	}
+	// A failure before the drain, e.g. no host, leaves the old reason.
+	if publishBlocked(now) && !strings.Contains(msg, strings.TrimSpace(now.Reason)) {
+		return errors.Join(err, s.BlockPublish(context.WithoutCancel(ctx), t.ID, t.PublishBlocked, msg))
 	}
 	return err
 }

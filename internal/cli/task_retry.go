@@ -16,7 +16,8 @@ const taskRetryUsage = "mill task retry <id>"
 // runTaskRetry puts one blocked or failed task back to pending, leaving every other task of
 // its goal as it is. A rejected task, or one held by a rejected dependency, is refused with
 // the `mill review reopen` that releases it. A task held for a flaky gate never becomes pending:
-// it is checked again at once (retryHeld).
+// it is checked again at once (retryHeld), and one blocked by a failed publish is moved and
+// published (republishBlocked).
 func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "task retry")
 	id, code, ok := goalArg(env, "task retry", taskRetryUsage, fs, args)
@@ -32,7 +33,8 @@ func runTaskRetry(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
-	release, err := claimTasks(ctx, env, s, "task retry", id)
+	claimer := store.NewClaimer("task retry")
+	release, err := claimTasksAs(ctx, env, s, claimer, id)
 	if err != nil {
 		return fail(err)
 	}
@@ -44,7 +46,7 @@ func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	if err := retryable(t); err != nil {
 		return fail(err)
 	}
-	line, err := retryClaimed(ctx, env, s, cfg, paths, t, "task retry")
+	line, err := retryClaimed(ctx, env, s, cfg, paths, claimer, t, "task retry")
 	if err != nil {
 		return fail(err)
 	}
@@ -70,17 +72,21 @@ func retryable(t store.Task) error {
 	return nil
 }
 
-// retryClaimed retries task t, which retryable allows and whose claim the caller holds, as
-// `mill task retry` does: it records the retry under command and puts the task back to pending,
-// or, for a task held for a flaky gate, checks it again at once (retryHeld). line is what to
-// print for a held task, "" when the task is pending again.
-func retryClaimed(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, command string) (line string, err error) {
+// retryClaimed retries task t, which retryable allows and whose claim the caller holds as
+// claimer, as `mill task retry` does: it records the retry under command and puts the task back
+// to pending, or, for a task held for a flaky gate, checks it again at once (retryHeld), or, for
+// one blocked by a failed publish, moves and publishes it (retryPublishBlocked). line is what to
+// print for a task retried at once, "" when the task is pending again.
+func retryClaimed(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer, t store.Task, command string) (line string, err error) {
 	id := t.ID
 	br, err := s.GetBranch(ctx, id)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
 	recordTaskOps(ctx, env, s, command, store.OpRetry, id, "")
+	if publishBlocked(t) {
+		return retryPublishBlocked(ctx, env, s, cfg, paths, claimer, t)
+	}
 	if claimwork.FlakyHeld(t, br) {
 		status, err := retryHeld(ctx, env, s, cfg, paths, t)
 		if err != nil {
@@ -92,6 +98,28 @@ func retryClaimed(ctx context.Context, env Env, s *store.Store, cfg config.Confi
 		return "", err
 	}
 	return "", nil
+}
+
+// retryPublishBlocked retries the publish-blocked task t as `mill run --retry-blocked` does
+// (republishBlocked) and returns the line that says what became of it. The caller holds the
+// task's claim as claimer.
+func retryPublishBlocked(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer, t store.Task) (string, error) {
+	rv, err := newMoveResolver(env, "task retry", paths, cfg, s, env.Stdout)
+	if err != nil {
+		return "", err
+	}
+	if err := republishBlocked(ctx, env, s, cfg, paths, claimer, rv, t); err != nil {
+		return "", err
+	}
+	now, err := s.GetTask(ctx, t.ID)
+	if err != nil {
+		return "", err
+	}
+	what := now.Status
+	if now.Status == store.TaskVerified {
+		what = "verified and approved, queued to publish"
+	}
+	return fmt.Sprintf("Retried %s without a new attempt: it is %s.", t.ID, what), nil
 }
 
 // retryNext is the command that runs task id once it is pending again.
