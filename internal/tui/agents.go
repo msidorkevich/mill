@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,7 +20,8 @@ const maxActionWidth = 80
 // activity is what a running or claimed task is doing, as the old Agents view and `mill watch` read it:
 // the step (the running attempt's role, or the stage mill runs itself), when the step
 // started, the attempt number and the latest action. For a claimed task the step is what the
-// claiming command says it is doing.
+// claiming command says it is doing. While mill moves a claimed task (rebase, gate,
+// re-publish) the step is the claim's move phase.
 type activity struct {
 	N      int
 	Step   string
@@ -29,6 +31,7 @@ type activity struct {
 
 // activities maps each running or claimed task to its activity: running attempts first, then
 // the stages mill runs itself (gate, prepare, ...), then the claims on the other tasks.
+// A claim's move phase replaces the step of any of these, whatever the task's status.
 // reason (if not nil) is a task's reason: a gate waiting for the load shows the load it waits
 // on, "waiting for load (<L> > gate_max_load <M>)".
 func activities(paths project.Paths, running []store.Attempt, stages []store.RunningStage, claims map[string]store.TaskClaim, reason func(id string) string) map[string]activity {
@@ -65,7 +68,29 @@ func activities(paths project.Paths, running []store.Attempt, stages []store.Run
 		}
 		out[id] = activity{Step: step, Since: since}
 	}
+	for id, c := range claims {
+		if c.MovePhase == "" {
+			continue
+		}
+		a := out[id] // the loop above gave every claim an entry
+		a.Step = c.MovePhase
+		if c.MovePhase == store.MovePhaseGating {
+			a.Detail = moveDetail(paths, c)
+		} else if !slices.ContainsFunc(running, func(r store.Attempt) bool { return r.TaskID == id }) {
+			a.Detail = "" // a stage's gate log is from before the move
+		}
+		out[id] = a
+	}
 	return out
+}
+
+// moveDetail describes the gate of a move: the newest gate log in the claim's MoveLogDir,
+// as stageDetail does for a gate stage.
+func moveDetail(paths project.Paths, c store.TaskClaim) string {
+	if c.MoveLogDir == "" {
+		return "(no gate log yet)"
+	}
+	return gateLogDetail(inRepo(paths, c.MoveLogDir))
 }
 
 // stageDetail describes a stage mill runs itself. For a gate it is the newest gate log's last non-empty line and its path.
@@ -73,7 +98,11 @@ func stageDetail(paths project.Paths, r store.RunningStage) string {
 	if r.Phase != store.PhaseGate {
 		return "-"
 	}
-	dir := filepath.Join(paths.Runs, r.TaskID, fmt.Sprintf("a%d", r.N))
+	return gateLogDetail(filepath.Join(paths.Runs, r.TaskID, fmt.Sprintf("a%d", r.N)))
+}
+
+// gateLogDetail is the newest gate log in dir: its last non-empty line and its path.
+func gateLogDetail(dir string) string {
 	logs, _ := filepath.Glob(filepath.Join(dir, "gate-*.log"))
 	if len(logs) == 0 {
 		return "(no gate log yet)"

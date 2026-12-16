@@ -205,8 +205,8 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 		}
 		lead := fmt.Sprintf("%s %-3s %6s  ", mark, attempt, fmt.Sprintf("$%.2f", t.Cost))
 		row := lead + line
-		if t.Waiting != "" {
-			if note := waitingNote(p.goal, t.Waiting, width-lipgloss.Width(row)-3); note != "" {
+		if why := rowWaiting(t); why != "" {
+			if note := waitingNote(p.goal, why, width-lipgloss.Width(row)-3); note != "" {
 				row += " · " + note
 			}
 		}

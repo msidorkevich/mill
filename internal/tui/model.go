@@ -240,6 +240,7 @@ func New(opts Options) *Model {
 		root := m.taskRoot(task)
 		return m.repoPaths(root), repoGone(root)
 	})
+	m.detail.snap = func() snapshot { return m.snap }
 	return m
 }
 
