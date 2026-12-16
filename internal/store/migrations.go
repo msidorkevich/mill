@@ -478,6 +478,25 @@ CREATE INDEX IF NOT EXISTS task_budget_grants_task ON task_budget_grants(task_id
 	// 40: the approved attempt of a task blocked because publishing it failed (see
 	// BlockPublish), 0 when none. An older mill ignores it.
 	{Additive: true, Backfill: addPublishBlockedColumn},
+	// 41: why a ready pending task does not start (see SetWaitReason), '' when nothing is
+	// recorded. An older mill ignores it.
+	{Additive: true, Backfill: addWaitReasonColumn},
+}
+
+// addWaitReasonColumn adds tasks.wait_reason (migration 41) when it is missing: a database
+// set back to an earlier version may still have it.
+func addWaitReasonColumn(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'wait_reason'`).Scan(&n); err != nil {
+		return fmt.Errorf("read the columns of tasks: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN wait_reason TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add column wait_reason to tasks: %w", err)
+	}
+	return nil
 }
 
 // addPublishBlockedColumn adds tasks.publish_blocked (migration 40) when it is missing: a

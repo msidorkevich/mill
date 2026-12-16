@@ -118,6 +118,7 @@ mill/task@1 .task.spec string
 mill/task@1 .task.status string
 mill/task@1 .task.title string
 mill/task@1 .task.updated_at string
+mill/task@1 .task.wait_reason string,omitempty
 mill/task@1 .usage object
 mill/task@1 .usage.cache_read_tokens number
 mill/task@1 .usage.cache_write_tokens number
@@ -148,6 +149,7 @@ mill/task-list@1 .tasks[].usage.cache_write_tokens number
 mill/task-list@1 .tasks[].usage.cost_usd number
 mill/task-list@1 .tasks[].usage.input_tokens number
 mill/task-list@1 .tasks[].usage.output_tokens number
+mill/task-list@1 .tasks[].wait_reason string,omitempty
 mill/plan@1 .goal object
 mill/plan@1 .goal.created_at string
 mill/plan@1 .goal.id string
@@ -231,6 +233,7 @@ mill/goal@1 .tasks[].usage.cache_write_tokens number
 mill/goal@1 .tasks[].usage.cost_usd number
 mill/goal@1 .tasks[].usage.input_tokens number
 mill/goal@1 .tasks[].usage.output_tokens number
+mill/goal@1 .tasks[].wait_reason string,omitempty
 mill/goal@1 .usage object
 mill/goal@1 .usage.cache_read_tokens number
 mill/goal@1 .usage.cache_write_tokens number
@@ -389,6 +392,7 @@ mill/review-list@1 .tasks[].usage.cache_write_tokens number
 mill/review-list@1 .tasks[].usage.cost_usd number
 mill/review-list@1 .tasks[].usage.input_tokens number
 mill/review-list@1 .tasks[].usage.output_tokens number
+mill/review-list@1 .tasks[].wait_reason string,omitempty
 mill/review-list@1 .tasks[].waiting string,omitempty
 mill/review@1 .approval string,omitempty
 mill/review@1 .attempts number
@@ -487,6 +491,7 @@ mill/review@1 .task.spec string
 mill/review@1 .task.status string
 mill/review@1 .task.title string
 mill/review@1 .task.updated_at string
+mill/review@1 .task.wait_reason string,omitempty
 mill/review@1 .usage object
 mill/review@1 .usage.cache_read_tokens number
 mill/review@1 .usage.cache_write_tokens number
