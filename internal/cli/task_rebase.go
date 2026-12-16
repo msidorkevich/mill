@@ -7,9 +7,12 @@ import (
 	"io"
 	"strings"
 
+	"github.com/msidorkevich/mill/internal/approvalq"
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
@@ -33,7 +36,8 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 	}
 	defer s.Close()
 
-	release, err := claimTasks(ctx, env, s, "task rebase", id)
+	claimer := store.NewClaimer("task rebase")
+	release, err := claimTasksAs(ctx, env, s, claimer, id)
 	if err != nil {
 		return fail(err)
 	}
@@ -57,8 +61,11 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 		}
 	}
 	mr, err := taskmove.Move(ctx, s, cfg, paths, t, rv)
+	if err != nil {
+		keepPublishBlock(ctx, env, s, t, err)
+	}
 	if mr.Restacked {
-		return rebaseFanIn(ctx, env, s, cfg, paths, t, mr, err)
+		return rebaseFanIn(ctx, env, s, cfg, paths, claimer, t, mr, err)
 	}
 	var ce *taskmove.ConflictError
 	if errors.As(err, &ce) {
@@ -79,7 +86,12 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 	}
 	if mr.UpToDate {
 		if err := checkBaseNotMoved(ctx, s, cfg, paths, t, mr); err != nil {
+			keepPublishBlock(ctx, env, s, t, err)
 			return fail(err)
+		}
+		if t.PublishBlocked > 0 {
+			fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains %s (%s).\n", id, mr.Branch, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
+			return publishRestored(ctx, env, s, cfg, paths, claimer, "task rebase", t)
 		}
 		fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains %s (%s). Nothing changed.\n", id, mr.Branch, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
 		if t.RestackBlockedFrom != "" {
@@ -95,6 +107,9 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 	if t.RestackBlockedFrom != "" {
 		return restoreAfterRebase(ctx, env, s, cfg, paths, t, mr.Onto)
 	}
+	if t.PublishBlocked > 0 {
+		return publishRestored(ctx, env, s, cfg, paths, claimer, "task rebase", t)
+	}
 	goalID, _ := store.SplitTaskID(id)
 	if goalID != "" {
 		fmt.Fprintf(env.Stdout, "Next: mill run %s --retry-blocked\n", goalID)
@@ -106,7 +121,7 @@ func runTaskRebase(ctx context.Context, env Env, args []string) int {
 
 // rebaseFanIn reports the outcome of restacking a task with several dependencies, done by
 // taskmove.Move, with the messages `mill task rebase` prints for it.
-func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, mr taskmove.Result, err error) int {
+func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer, t store.Task, mr taskmove.Result, err error) int {
 	id := t.ID
 	var ce *taskmove.ConflictError
 	if errors.As(err, &ce) {
@@ -123,8 +138,13 @@ func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config
 	}
 	if mr.UpToDate {
 		if err := checkBaseNotMoved(ctx, s, cfg, paths, t, mr); err != nil {
+			keepPublishBlock(ctx, env, s, t, err)
 			fmt.Fprintf(env.Stderr, "mill task rebase: %v\n", err)
 			return ExitError
+		}
+		if t.PublishBlocked > 0 {
+			fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains its dependencies.\n", id, mr.Branch)
+			return publishRestored(ctx, env, s, cfg, paths, claimer, "task rebase", t)
 		}
 		fmt.Fprintf(env.Stdout, "%s is already up to date: %s already contains its dependencies. Nothing changed.\n", id, mr.Branch)
 		if t.RestackBlockedFrom != "" {
@@ -142,8 +162,97 @@ func rebaseFanIn(ctx context.Context, env Env, s *store.Store, cfg config.Config
 	if t.RestackBlockedFrom != "" {
 		return restoreAfterRebase(ctx, env, s, cfg, paths, t, mr.Onto)
 	}
+	if t.PublishBlocked > 0 {
+		return publishRestored(ctx, env, s, cfg, paths, claimer, "task rebase", t)
+	}
 	if goalID, _ := store.SplitTaskID(id); goalID != "" {
 		fmt.Fprintf(env.Stdout, "Next: mill run %s --retry-blocked\n", goalID)
+	}
+	return ExitOK
+}
+
+// keepPublishBlock records moveErr, why moving the publish-blocked task t failed, as the
+// reason of its publish block: a failed resolution or gate blocks the task plainly. It does
+// nothing for a task that was not publish-blocked.
+func keepPublishBlock(ctx context.Context, env Env, s *store.Store, t store.Task, moveErr error) {
+	if t.PublishBlocked <= 0 {
+		return
+	}
+	reason := fmt.Sprintf("rebasing it to publish it failed: %v", moveErr)
+	var be *taskmove.BlockedError
+	if errors.As(moveErr, &be) {
+		reason = be.Reason
+	}
+	if err := s.BlockPublish(context.WithoutCancel(ctx), t.ID, t.PublishBlocked, reason); err != nil {
+		fmt.Fprintf(env.Stderr, "mill task rebase: %v\n", err)
+	}
+}
+
+// publishRestored gives the publish-blocked task t, as it was read before its branch was
+// brought up to date, back its verified and approved state and drains the approval queue for
+// it: the publish gates a head that no gate has passed. It prints whether the task was
+// published, is queued or is blocked again, and returns the exit code of command. The caller
+// holds the task's claim as claimer. A conflict with the base branch blocks the task again
+// instead of moving it, so that this cannot loop.
+func publishRestored(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer, command string, t store.Task) int {
+	id := t.ID
+	fail := func(err error) int {
+		fmt.Fprintf(env.Stderr, "mill %s: %v\n", command, err)
+		return ExitError
+	}
+	// Selected first: without a host the task stays publish-blocked.
+	h, err := selectGateHost(env, paths, cfg)
+	if err != nil {
+		return fail(fmt.Errorf("%s cannot be published: %w; fix the host config ([host] in the project config), then run `mill task rebase %s` again", id, err, id))
+	}
+	now, err := s.GetTask(ctx, id)
+	if err != nil {
+		return fail(err)
+	}
+	// A gate that waited for a slot during the move rewrote the status, dropping the mark.
+	if now.Status == store.TaskBlocked && now.PublishBlocked == 0 {
+		if err := s.BlockPublish(ctx, id, t.PublishBlocked, t.Reason); err != nil {
+			return fail(err)
+		}
+	}
+	if err := s.RestorePublishBlocked(ctx, id); err != nil {
+		return fail(err)
+	}
+	so := syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: env.Stdout, Stderr: env.Stderr, Now: env.now,
+		Home: env.Home, Claimer: claimer, MaxParallelGates: cfg.MaxParallelGates}
+	w := &claimwork.Worker{Store: s, Claimer: claimer, Out: env.Stdout, Cfg: cfg, Paths: paths, Host: h,
+		MaxParallelGates: cfg.MaxParallelGates, Who: command, Verb: "rebased",
+		LandParent: syncer.LandParent(so), DetectLanding: syncer.DetectLanding(so)}
+	// No Move: a second conflict with the base branch blocks the task.
+	res, derr := approvalq.Drain(ctx, approvalq.Options{Store: s, Cfg: cfg, Worker: w, TaskIDs: []string{id}, Out: env.Stdout})
+	now, err = s.GetTask(context.WithoutCancel(ctx), id)
+	if err != nil {
+		return fail(errors.Join(derr, err))
+	}
+	if derr != nil {
+		return fail(fmt.Errorf("publishing %s failed: %w; it is %s, run `mill sync` to publish it", id, derr, now.Status))
+	}
+	// The drain blocks a red gate plainly; here it stays a publish block. A hold for a flaky
+	// gate (RestackBlockedFrom) is left as it is.
+	if now.Status == store.TaskBlocked && now.PublishBlocked == 0 && now.RestackBlockedFrom == "" {
+		if err := s.BlockPublish(ctx, id, t.PublishBlocked, now.Reason); err != nil {
+			return fail(err)
+		}
+	}
+	switch now.Status {
+	case store.TaskPublished:
+		fmt.Fprintf(env.Stdout, "%s is published as %s.\n", id, publish.ReviewRef(id))
+	case store.TaskLanded:
+		fmt.Fprintf(env.Stdout, "%s landed without a pull request: no net change (empty).\n", id)
+	case store.TaskVerified:
+		// Without a waiting entry, only a missing remote leaves an approved task unpublished.
+		reason := "publishes when a remote is configured; run `mill sync` then"
+		for _, q := range res.Waiting {
+			reason = q.Reason
+		}
+		fmt.Fprintf(env.Stdout, "%s is verified and approved, queued: %s\n", id, reason)
+	default:
+		return fail(fmt.Errorf("%s is %s: %s", id, now.Status, now.Reason))
 	}
 	return ExitOK
 }
