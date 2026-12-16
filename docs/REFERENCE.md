@@ -308,8 +308,10 @@ For an item that belongs to a goal rather than a task (for example a plan to app
 is empty and `goal_id` is set.
 
 **Delivery.** Mill keeps a cursor per repository: the last event it delivered. Delivery runs once
-at the end of every state-changing command, and on each watch pass of `mill run` and `mill keep
---watch`. The hook does not poll and is not a daemon: it is started once per new event, in event
+at the end of every state-changing command, after each pass of `mill keep --watch`, and after a
+keeper pass of `mill run`'s loop, once every `watch_interval` (one minute). While the run's tasks
+are working, the merge checks' keeper passes deliver nothing: the events wait until the tasks end.
+The hook does not poll and is not a daemon: it is started once per new event, in event
 order. Read-only commands (`mill doctor`, `needs`, `events`, `stats`, `task show` and the other
 `show` and `list` forms) deliver nothing. A failing hook is recorded and reported on stderr with the command that
 re-runs it; it does not stop delivery of the later events.
@@ -470,34 +472,46 @@ waited), and the hook retargets the child's PR. Merge the next PR only after tha
 parent's review branch. Merge it only once its PR targets the base branch. Mill retargets the
 child on the next `mill sync` or `mill keep`, so wait for that retarget before you merge the child.
 
-**Merge check restack step.** While the scheduler of `mill run` works (from its start to its
-stop), each merge check of the run's merge timer lands the merged reviews and then restacks and
-publishes the tasks of the goals the run covers (its goal and goals joined to it, or every goal for
-`mill run` without a goal) that a landing unblocked: verified approved tasks queued behind a landed
-parent, and published tasks whose parent landed. A verified task refused by auto-publish only
-because it is still based on a landed parent is moved onto the base and published in the same step.
-Limits:
+**Run and keep contract: the keeper pass of each merge check.** `mill run` is one loop. Every
+merge check of its timer (every `merge_check_interval`, from the run's start to its end) lands the
+merged reviews and then runs a full keeper pass, the pass of `mill keep`, over every goal of the
+repository with unlanded verified or published work. The pass restacks and publishes the tasks a
+landing unblocked (verified approved tasks queued behind a landed parent, published tasks whose
+parent landed), and also runs the resolver, the gate and CI fixers, hook retries and CI polls. A
+verified task refused by auto-publish only because it is still based on a landed parent is moved
+onto the base and published in the same pass. Task starts are limited to the run's goals (its goal
+and goals joined to it, or every approved goal for `mill run` without a goal); the keeper pass is
+not. `mill keep` and `mill keep --watch` run the same pass but start no task. With `--no-watch` or
+`watch_after_run = false` the run does no merge checks and no keeper passes, and exits when its own
+work is done. Limits:
 
 - A task the scheduler is working on, or another live process claims, is skipped and reported once.
-- Gates re-run after a restack take `max_parallel_gates` slots; agents take the run's
-  `max_parallel` slots. A step that finds no free slot leaves the task for a later check.
-- CI polls, hook retries and fixers are not part of the step; they run only in the keeper passes of
-  the watch after the run. Outside the scheduler's work the step does nothing.
+- The keeper pass shares the run's `max_parallel` agent slots with the tasks; its gates take
+  `max_parallel_gates` slots. A pass that finds no free agent slot leaves the task as it was and
+  lists it as skipped with the reason `no agent slot free (max_parallel); tried again at the next
+  pass`; the next pass tries again.
 
 Output lines (stdout), besides the `<task>: merged on the forge; landed` of the check itself and
-the lines of the restack and publish:
+the lines of the keeper pass:
 
-- `<task>: busy (<what it does>); restacked at a later merge check`: the task was skipped; printed
-  once while it stays busy.
-- `restack after merge check failed: <reason>; checking again in <interval>`: the step failed; the
-  run goes on and the next check tries again.
+- `<task>: busy (<what it does>); left unchanged`: the task was skipped; the next pass looks at it
+  again.
+- `<task>: skipped: no agent slot free (max_parallel); tried again at the next pass`: a fixer or
+  resolver found no free agent slot. When the restack after a landing needs the resolver, the reason
+  is `no agent slot is free (max_parallel) to resolve the restack conflict; it is moved at the next
+  check`.
+- `merge check failed: <reason>; checking again in <interval>`: the check could not fetch or land
+  merges; the run goes on and the next check tries again.
+- `keeper pass after merge check failed: <reason>; checking again in <interval>`: the keeper pass
+  of the check failed (this replaces the earlier `restack after merge check failed` line); the run
+  goes on and the next check tries again.
 
-A line the previous step printed is not printed again.
+A line the previous pass printed is not printed again.
 
 <a id="the-forge-parent-check-on-publish"></a>
 **The forge parent check on publish.** With a status hook that answers
 [`pr-state`](#forge-queries-pr-state-and-pr-list), a publish by `mill run` (auto-publish) or by a
-`mill keep` pass (including the watch after `mill run`) of a task stacked on `review/<parent>`
+`mill keep` pass (including the passes of `mill run`) of a task stacked on `review/<parent>`
 first asks the forge for the state of the parent's PR:
 
 - Merged: mill lands the parent the way `mill sync` does (it fetches the remote and lands the

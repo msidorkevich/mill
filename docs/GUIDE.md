@@ -299,7 +299,7 @@ mill run g1                     # same scheduler, only goal g1's tasks, in depen
 mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tasks go back to pending
                                 # (a running scheduler of g1 takes the retry up instead)
 mill run g1 --wait-on-limit     # on a usage limit, wait for the reset (wall clock, polled every 30s) and continue instead of stopping
-mill run g1 --no-watch          # exit after the summary; by default every mill run watches all unlanded goals with published or approved verified tasks until they land (watch_after_run)
+mill run g1 --no-watch          # exit when the run's own work is done, even if published goals have not landed; by default the run's loop goes on, with a full keeper pass over every goal with unlanded work on each merge check, until they land (watch_after_run)
 mill watch [g1|g1/a]            # running attempts: task, attempt, role, elapsed, tokens, cost, latest action; tasks a command holds a claim on; redraws every 2s (--once, --interval 5s)
 mill review                     # verified and published tasks, oldest first: ID, STATUS, ATTEMPTS, COST, TITLE, BRANCH, CI (--json)
 mill review show g1/a           # spec, acceptance, last verdict and gate, attempts, cost, branch, CI, diff stat, skipped tests added (--diff, --json)
@@ -1488,12 +1488,12 @@ see **Loop blocks** in the gate notes above) names the `mill task edit` fix in i
 survives `--retry-blocked`.
 
 **Retry while a scheduler runs.** When another `mill run` holds the repository's run lock (running
-tasks, or only watching published goals until they land) and its scope covers the goal (it was
+tasks, or only keeping published goals until they land) and its scope covers the goal (it was
 started for that goal, or for every goal), `mill run g1 --retry-blocked` does not fail: it records
 a retry request and exits 0 with `retry requested: the running scheduler (pid N) puts the blocked
 and failed tasks of g1 back to pending and runs them; follow it with mill watch`. Without a goal,
 `mill run --retry-blocked` asks a scheduler of every goal to retry every goal it runs. The running
-scheduler takes each request up once, on its next poll while tasks run or its next watch pass,
+scheduler takes each request up once, on its next poll while tasks run or after its next keeper pass,
 with the same retry as above (parents first, re-preparation, the base check), and starts the tasks
 it put back to pending; a request whose goal has no blocked or failed task left is dropped with a
 log line. A scheduler started for another goal or a single task does not retry the goal: the
@@ -1814,77 +1814,98 @@ The recommended loop for a stack: `mill review approve --goal g1` publishes what
 queues the rest, then `mill keep --watch` publishes each queued child as soon as you merge its
 parent on the forge.
 
-**Watch after run.** Every `mill run`, with or without a goal, watches all unlanded goals of the
-repository with published tasks or approved verified tasks queued to publish (a goal whose only
-verified tasks wait for review, `publish = "manual"`, is not watched), including goals approved
-later. It does not exit after its work: it runs keeper passes every minute, over every
-watched goal, until the goal lands. It prints
-`Watching <goals> until it lands (every <interval>); Ctrl-C to stop.` (or `until they land` for
-several goals) and, when a goal lands, `Landed: <goal>`, so a merge on the forge is noticed, and
-the next queued PRs are published, without another command. The watch exits when no such goal is
-left, printing `Nothing left to watch: no goal of this repository is published and unlanded.`
-Ctrl-C stops it and prints
+**One loop: `mill run`.** `mill run`, with or without a goal, is one loop, not a run followed by a
+watch. It starts tasks and keeps the repository's goals in the same process, from its start until
+nothing is left to do. Every tick (a merge check, every `merge_check_interval`, one minute by
+default) does the following:
+
+- fetches the remote once and lands each published task of every goal whose review reached the base
+  branch (`<task>: merged on the forge; landed`), and each goal whose tasks have all landed;
+- runs a full keeper pass over every goal of the repository with unlanded verified or published
+  work (the same pass as `mill keep`: restacks, resolver, fixers, CI, hook retries, re-publish, the
+  approval queue and the combined check), including goals the run was not started for and goals
+  approved later;
+- starts the pending tasks whose dependencies are done, but only those of the run's goals: with a
+  goal argument (`mill run g1`) that goal and the goals joined to it, without one every approved
+  goal.
+
+The run's agents (task attempts, resolver and fixers of the keeper pass) share the one
+`max_parallel` limit, and gates share `max_parallel_gates`. A keeper pass that finds no free agent
+slot leaves the task as it was and lists it as skipped with the reason, for example
+`no agent slot free (max_parallel); tried again at the next pass`; the next pass tries again.
+
+The run prints `Watching <goals> until it lands (every <interval>); Ctrl-C to stop.` (or `until
+they land` for several goals) once a goal has published work, and `Landed: <goal>` when it lands.
+The run exits when its work is done and no goal of the repository has published or queued work left,
+printing `Nothing left to watch: no goal of this repository is published and unlanded.` (a goal whose only
+verified tasks wait for review, `publish = "manual"`, does not keep it going). Ctrl-C stops it and prints
 ``Stopped watching <goals>; <it has|they have> not landed yet. Run `mill run` or `mill keep --watch` to watch <it|them> again.``
-`--no-watch` exits after the summary instead.
+With `--no-watch`, or with `watch_after_run = false`, the run exits when its own work is done, even
+if goals are published and not landed yet. Such a run does no merge checks and no keeper passes:
+keep the published goals with `mill keep` or `mill keep --watch`.
 
-A goal argument (`mill run g1`) only limits whose pending tasks are started; the watch still covers
-every unlanded goal, and goals approved later are picked up.
+**`mill keep`, `mill keep --watch` and `mill run`.**
 
-**Tasks added while watching.** A task added to a watched goal (for example with
-`mill goal add-task`) is started: after each keeper pass, when a pending task's dependencies are
-all done, the run prints `Goal <goal> has new tasks; running them.` (`Goals <goals> have new
-tasks; running them.` for several), runs and publishes them as a run does, prints the `Watching
-... until it lands` line again and goes back to watching. With a goal argument, only that goal's
-pending tasks are started; without one, those of every approved goal. A goal that ends blocked
-this way is reported with the usual `Blocked:` and `Next:` lines; the watch goes on, and the
-command exits non-zero when it ends. An expired login stops the watch with a non-zero exit.
+| Command | What it does |
+| --- | --- |
+| `mill keep` | one keeper pass over verified and published work, then exits; starts no tasks |
+| `mill keep --watch` | the same pass every `--interval` (default 5m) until you press Ctrl-C (with a `<goal>`, also until that goal lands) or a `mill run` takes over; starts no tasks |
+| `mill run` | starts tasks and runs the keeper pass of every goal with unlanded work on every merge check, in one loop |
+
+Use `mill run` to do the work; use `mill keep --watch` on its own when nothing has to run, for
+example while you review and merge published PRs. `mill keep --watch`, with or without a goal, does
+not start while a `mill run` already covers the repository, and stops when one starts.
+
+**Tasks added while the run is going.** A task added to a goal of the run (for example with
+`mill goal add-task`) is started when its dependencies are all done; the run prints `Goal <goal>
+has new tasks; running them.` (`Goals <goals> have new tasks; running them.` for several) and
+runs and publishes them as usual. A goal that ends blocked this way is reported with the usual
+`Blocked:` and `Next:` lines, and the command exits non-zero when it ends. An expired login stops
+the run with a non-zero exit.
 
 **Running a published goal.** `mill run <goal>` on a goal that is already published (every task
-is published, landed, queued or dropped, and at least one is published, landed or queued) does not run anything:
-it prints `Goal <goal> is published; watching it until it lands.` and watches the goal as above.
-With `--no-watch`, or with `watch_after_run = false`, nothing is watched and nothing runs: the
-command prints `Nothing to run: no approved goal or queued task is ready.` and exits.
-`watch_after_run` is in [CONFIG.md](CONFIG.md#keeper); keeper passes run one minute apart.
+is published, landed, queued or dropped, and at least one is published, landed or queued) runs no
+task: it prints the usual `Watching <goal> until it lands (every 1m0s); Ctrl-C to stop.` line (which
+lists every published goal of the repository) and keeps the goal until it lands. With `--no-watch`,
+or with `watch_after_run = false`, nothing runs: the command fails with
+`goal <goal> is already done: all its tasks are verified` and exits with code 1.
+`watch_after_run` and `merge_check_interval` are in [CONFIG.md](CONFIG.md#keeper).
 
 <a id="merge-detection-on-its-own-timer"></a>
-**Merge detection on its own timer.** A watching `mill run` (unless `--no-watch` or
+**Merge detection on its own timer.** A `mill run` that keeps its goals (not `--no-watch` or
 `watch_after_run = false`) checks for merges on its own timer from the moment it starts, not only
-once the goal is published: every minute it fetches the remote once and lands each
-published task of every watched goal whose review reached the base branch, printing
-`<task>: merged on the forge; landed`. Each check also lands every watched goal whose tasks have
+once the goal is published: every `merge_check_interval` it fetches the remote once and lands each
+published task of every goal whose review reached the base branch, printing
+`<task>: merged on the forge; landed`. Each check also lands every goal whose tasks have
 all landed (or been dropped), printing `<goal>: every task landed; goal landed`, including a goal
-an interrupted earlier check left unlanded. The combined check of each keeper pass covers every watched
-goal too. A PR you merge while other tasks are still running or in their gates is landed at once,
-and its children are published, without
-`mill sync`. A check that fails prints `merge check failed: <reason>; checking again in 1m` and
+an interrupted earlier check left unlanded. A PR you merge while other tasks are still running or in
+their gates is landed at once, and its children are published, without
+`mill sync`. A check whose landing step fails prints `merge check failed: <reason>; checking again in 1m` and
 does not stop the run. Each check also refreshes the [notes PRs](#needs-you-mill-needs) listed in
 Needs you, and records its time, which Needs you uses to flag merges not checked for more than
 5 minutes. Each `mill keep` pass checks for merges the same way before it retries publish hooks.
 
-**Restack and publish during the run.** While the scheduler works, every merge check first lands the
-merged reviews, then restacks and publishes the tasks of the run's goals that a landing unblocked:
-verified approved tasks queued behind a landed parent, and published tasks whose parent landed. A
-verified task that auto-publish refused only because it is still based on a landed parent is moved
-onto the base and published at once, without waiting for `mill sync`. Tasks the scheduler is
-working on are skipped (`<task>: busy (<what it does>); restacked at a later merge check`, once per
-task), and the gates and agents the step starts stay within `max_parallel_gates` and
-`max_parallel`. A step that fails prints
-`restack after merge check failed: <reason>; checking again in <interval>`, and the next check
-tries again. CI polls, hook retries and fixers stay in the watch after the run: they run in its
-keeper passes, not in the merge checks.
+**The keeper pass of each tick.** After the merges are landed, each tick runs the full keeper pass
+over every goal with unlanded verified or published work, while tasks are running and after. A
+task the scheduler is working on is skipped (`<task>: busy (<what it does>); left unchanged`)
+and looked at again on the next tick. The gates and agents the pass starts stay within `max_parallel_gates`
+and `max_parallel`. A pass that fails prints
+`keeper pass after merge check failed: <reason>; checking again in <interval>` (the interval is
+`merge_check_interval`), and the next tick tries again. A line the previous pass printed is not
+printed again.
 
-A failed keeper pass for one goal does not stop the watch: it is printed as
+A failed keeper pass for one goal does not stop the run: it is printed as
 ``mill run: <goal>: <error>; the watch goes on with the other goals; fix the cause or run `mill run <goal>` ``,
-and the other goals are still checked and kept. Apart from Ctrl-C and having nothing left to watch,
-the watch stops early, with a non-zero exit, in these cases:
+and the other goals are still kept. Apart from Ctrl-C and having nothing left to do,
+the run stops early, with a non-zero exit, in these cases:
 
-- it cannot list the watched goals or their ready tasks:
+- it cannot list its goals or their ready tasks:
   ``mill run: watching: <step>: <error>; fix the cause, then run `mill run` or `mill keep --watch` to watch again``;
 - running newly added tasks fails:
   ``mill run: running the new tasks of <goal|the approved goals> failed: <error>; fix the cause, then run `mill run` ``
   (`mill run <goal>` when the run has a goal argument);
 - the login has expired while running newly added tasks;
-- a record of the watch cannot be written.
+- a record of the run cannot be written.
 
 **Merge order: `mill review waves`.** It lists the open review branches (published, not yet
 landed) in merge rounds, with each PR and the branch it merges into:
@@ -2222,7 +2243,7 @@ Flags:
   without ending the watch. Without a goal but with `--combined` or `--json`, the watch is the
   single-scope one and a failing pass ends it. The lock is released between passes.
   Without a goal, when a live watch already covers the repository (a goal-less `mill keep --watch`,
-  or a `mill run` watch), the command prints `already watched by mill <command> (pid <pid>)` and
+  or a `mill run` in progress), the command prints `already watched by mill <command> (pid <pid>)` and
   exits 0 without starting a second watch. The dashboard's auto-watch (see
   [the dashboard](#tui)) starts this same command; `auto_watch = false` turns that off.
 - `--interval <duration>`: time between passes with `--watch` (default `5m`, at least `10s`).
@@ -2292,7 +2313,7 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   partner, or `stopped`. Its gate log opens with `g`. The footer counts the tasks by status.
   Above the task tree, the **keeper line** shows the goal's keeper watch (see
   [Keeping branches mergeable](#keeping-branches-mergeable-mill-keep)). It covers whichever process
-  runs the watch: `mill run` after publishing, `mill keep --watch`, the dashboard's `k`, or the
+  keeps the goal: `mill run` while it has published work, `mill keep --watch`, the dashboard's `k`, or the
   dashboard's auto-watch (below). Its forms:
   - `keeper: pass running 40s`: a keeper pass is working now, for how long;
   - `keeper: <what the last pass did> 2m ago, next pass in 4m`: the watch is live; what its last pass
@@ -2309,8 +2330,10 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   watches in two ways: on its own (see Auto-watch below), and with `k`, which runs
   `mill keep <goal> --watch`. Pressing `k` again stops that watch. `k` stops only a watch this
   dashboard started with `k`: it does not stop the detached auto-watch, or a watch run by
-  `mill run` or from a terminal. While one of those runs, `k` still starts a watch of the goal
-  beside it.
+  `mill run` or from a terminal. While the auto-watch or a `mill keep --watch` from a terminal runs,
+  `k` still starts a watch of the goal beside it. While a `mill run` is in progress in the
+  repository, no second watch starts: `k` only prints `already watched by mill run (pid <pid>)` in
+  the Output panel.
 - **Needs you**: the items across all goals that wait for you, and nothing else. Each
   row reads `<task> #<PR> — <what>` (the goal id for a goal-level item) and in brackets the
   key that does it; the task's title is in its detail view. The pane says `nothing needs you`
@@ -2471,8 +2494,9 @@ Export the variable in the shell that runs mill. The lines look like
 `mill: blocked g1/a: Add retries (blocked: gate failed)` and
 `mill: needs you: Approve plan g1 -> mill plan approve g1`.
 
-Mill delivers events at the end of each state-changing command and on each watch pass of
-`mill run` and `mill keep --watch`. Delivery is at least once, so a script must be idempotent, and
+Mill delivers events at the end of each state-changing command, after each pass of
+`mill keep --watch`, and after a keeper pass of `mill run`'s loop, once a minute (while the run's
+tasks are working, the events wait until they end). Delivery is at least once, so a script must be idempotent, and
 setting `on_event` later does not replay earlier events. To try the hook on a task, run
 `mill hook run g1/a --event blocked` (also `failed`, `verified`, `landed`). `mill doctor` runs the
 hook with `MILL_HOOK_CHECK=1`. The contract is in
