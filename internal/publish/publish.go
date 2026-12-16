@@ -148,6 +148,9 @@ type RefusedError struct {
 	PublishedSHA string
 	// Held is set when the gate was flaky: the publish held the task for it (see FlakyHeld).
 	Held *FlakyGateError
+	// BaseConflict is set when the task's branch conflicts with the base branch: which branch
+	// conflicts with what, and in which files (see BaseConflict).
+	BaseConflict string
 }
 
 func (e *RefusedError) Error() string { return fmt.Sprintf("refused (%s): %s", e.Rule, e.Msg) }
@@ -459,8 +462,13 @@ func checkConflicts(ctx context.Context, root string, cfg config.Config, id stri
 	if goalID != "" {
 		next = "mill run " + goalID
 	}
-	return refuse(ruleConflict, "%s conflicts with %s in %s; send it back with `mill review changes %s -m \"<why>\"`, then run `mill task rebase %s`, then `%s`",
-		br.Name, conflictTo, strings.Join(files, ", "), id, id, next)
+	what := fmt.Sprintf("%s conflicts with %s in %s", br.Name, conflictTo, strings.Join(files, ", "))
+	re := &RefusedError{Rule: ruleConflict,
+		Msg: fmt.Sprintf("%s; send it back with `mill review changes %s -m \"<why>\"`, then run `mill task rebase %s`, then `%s`", what, id, id, next)}
+	if st.conflictTo == "" { // the base branch, not a parent's
+		re.BaseConflict = what
+	}
+	return re
 }
 
 // netChange builds the published tree of task id (ownTree) and reports whether it is empty:
