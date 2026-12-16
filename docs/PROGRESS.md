@@ -3580,4 +3580,18 @@ docs task ticks it and moves it into the goal's section.
   the single gate slot (17:31-17:53), so #975 and #976 again sat merged and unlanded. Merge
   detection and landing should run on their own timer, apart from the keeper's slow work: a
   keeper gate or fixer becomes queued work the scheduler runs like a task, not something the pass
-  waits on.
+  waits on. Worse later the same day: one pass ran from about 17:32 to 18:33. It restacked two
+  tasks and waited for the gate slot and the load, landed #975 and #976, published #981, then ran
+  a combined check that waited for the load twice (109 and 84 > 16) before its probes; #981,
+  merged at 18:31, landed only when that pass ended.
+- [ ] Finding 217: a keeper pass reads the config once, when it starts, and keeps it to its end.
+  `gate_max_load = 0` was set at about 17:48 on 2026-12-16 and the run printed `config reloaded:
+  gate_max_load apply to attempts started from now`, yet the pass that had started at about 17:32
+  went on waiting for the load (`gate_max_load 16`) in its keeper gate and combined check until
+  18:33. A live setting should apply to the pass's next wait or gate, not to the next pass.
+- [ ] Finding 218: nothing shows what a keeper pass or the combined check is doing. During the
+  17:32-18:33 pass above no process ran while it waited for the load and the gate slot; the
+  dashboard and `mill needs` showed the tasks as `published`/`verified` and only `merges last
+  checked 20 minutes ago`, so the operator saw an idle mill. The run's log said `combined check:
+  waiting for load`; the dashboard and `mill needs` should show the pass's current step (combined
+  check, keeper gate, CI fixer) and what it waits on. Finding 193 covers the same gap for tasks.
