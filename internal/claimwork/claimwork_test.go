@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -195,6 +196,44 @@ func TestWithClaimLeavesBusyTaskAndReportsIt(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "g1/a: busy") {
 		t.Fatalf("output %q; want it to say g1/a is busy", out.String())
+	}
+}
+
+func TestBlockPublishBlocksApprovedTaskAndReportsIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := tempStore(t, "g1/a")
+	storetest.SetStatus(t, s, "g1/a", store.TaskVerified)
+	if err := s.ApproveTask(ctx, "g1/a", 2); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	var blocked []string
+	w := &Worker{Store: s, Out: &out, OnBlocked: func(id, reason string) { blocked = append(blocked, id+": "+reason) }}
+	if err := w.BlockPublish(ctx, "g1/a", 2, "push failed"); err != nil {
+		t.Fatal(err)
+	}
+	tk, err := s.GetTask(ctx, "g1/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Status != store.TaskBlocked || tk.PublishBlocked != 2 || tk.Reason != "push failed" || !tk.Approved {
+		t.Errorf("task = %+v, want an approved publish block of attempt 2", tk)
+	}
+	if len(blocked) != 1 || blocked[0] != "g1/a: push failed" || out.String() != "g1/a: blocked: push failed\n" {
+		t.Errorf("OnBlocked got %q, log %q; want the block reported once in each", blocked, out.String())
+	}
+}
+
+func TestBlockPublishLeavesLandedTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := tempStore(t, "g1/a")
+	storetest.SetStatus(t, s, "g1/a", store.TaskLanded)
+	w := &Worker{Store: s, OnBlocked: func(id, _ string) { t.Errorf("OnBlocked called for %s", id) }}
+	var gone *GoneError
+	if err := w.BlockPublish(ctx, "g1/a", 1, "push failed"); !errors.As(err, &gone) || gone.Status != store.TaskLanded {
+		t.Errorf("BlockPublish = %v, want a GoneError of a landed task", err)
 	}
 }
 

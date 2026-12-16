@@ -18,8 +18,10 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
+	"github.com/msidorkevich/mill/internal/taskmove"
 )
 
 // Published is a queued approval the drain published.
@@ -56,7 +58,22 @@ type Options struct {
 	// CallerMoves leaves out the progress line of a task that waits only to be moved onto its
 	// base (Waiting.MoveOnto set): the caller moves it and reports what became of it.
 	CallerMoves bool
+	// Move, when set, moves a queued task whose publish was refused because it conflicts with
+	// the base branch onto the base's current tip, resolving the conflict. It runs at most once
+	// per task and drain, under the task's claim, and returns
+	//   - nil when the task was moved (the gate and the verifier passed a resolution) or was
+	//     already up to date: it is published again;
+	//   - taskmove.ErrNoAgentSlot when no agent slot was free: the task is unchanged and stays
+	//     queued for the next drain;
+	//   - a *taskmove.BlockedError when the resolver, the gate or the verifier failed, or a
+	//     *taskmove.ConflictError when nothing resolved the conflict: it blocks the task;
+	//   - any other error when the move could not be done: it blocks the task too.
+	// With a nil Move such a conflict blocks the task.
+	Move func(ctx context.Context, task store.Task) error
 }
+
+// waitingForSlot is why a task that conflicts with the base waits when Move found no agent slot.
+const waitingForSlot = "conflicts with the base branch and waits for a free agent slot (max_parallel) to resolve it"
 
 type drainer struct {
 	Options
@@ -65,10 +82,14 @@ type drainer struct {
 }
 
 // Drain publishes the approved verified tasks in scope, dependencies first. A refusal by the
-// dependency rule leaves the approval queued (Result.Waiting); any other failure blocks the
-// task. An approval of an attempt older than the task's latest one is cleared in manual mode
-// and replaced by one of the latest attempt in auto mode. In auto mode every verified task in
-// scope is approved first; without a usable remote it is approved but not published.
+// dependency rule leaves the approval queued (Result.Waiting). A task that conflicts with the
+// base branch is moved onto it (Options.Move) and published; without a free agent slot it
+// stays queued too. Any other failure blocks the task, as a publish block (store.BlockPublish)
+// unless its gate is red; a cancelled ctx leaves it queued and is returned.
+//
+// An approval of an attempt older than the task's latest one is cleared in manual mode and
+// replaced by one of the latest attempt in auto mode. In auto mode every verified task in scope
+// is approved first; without a usable remote it is approved but not published.
 func Drain(ctx context.Context, o Options) (Result, error) {
 	d := &drainer{Options: o, auto: o.Cfg.AutoPublish(),
 		res: Result{Published: []Published{}, Waiting: []Waiting{}}}
@@ -219,7 +240,16 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	}
 	po := d.Worker.PublishOptions(t.ID)
 	po.Out = nil // the drain logs the publish itself
+	// approveLatest above renewed a stale approval to the latest attempt.
+	attempt := max(t.ApprovedAttempt, n)
 	r := publish.Republish(ctx, po, nil)
+	moved := false
+	if _, ok := publish.BaseConflict(r.Err); ok && d.Move != nil && ctx.Err() == nil {
+		if attempt, moved, err = d.moveOntoBase(ctx, t.ID, attempt); err != nil || !moved {
+			return err
+		}
+		r = publish.Republish(ctx, po, nil)
+	}
 	pr, err := r.Result, r.Err
 	if r.Outcome == publish.WaitingForParent {
 		reason := WaitingReason(err)
@@ -228,8 +258,6 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		if onto == "" || !d.CallerMoves {
 			d.logf("%s: approved, %s", t.ID, reason)
 		}
-		// approveLatest above renewed a stale approval to the latest attempt.
-		attempt := max(t.ApprovedAttempt, n)
 		if _, err := d.Store.RecordApprovalWaiting(ctx, t.ID, attempt, reason, WaitsFor(err)...); err != nil {
 			return fmt.Errorf("record why %s waits: %w", t.ID, err)
 		}
@@ -240,7 +268,17 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		return nil
 	}
 	if r.Outcome != publish.Published {
-		return d.Worker.Block(ctx, t.ID, fmt.Sprintf("publishing the approved task failed: %v", err))
+		if cerr := ctx.Err(); cerr != nil {
+			return fmt.Errorf("publishing %s from the queue was interrupted: %w", t.ID, cerr)
+		}
+		reason := fmt.Sprintf("publishing the approved task failed: %v", err)
+		if publish.RedGate(err) {
+			return d.Worker.Block(ctx, t.ID, reason)
+		}
+		if what, ok := publish.BaseConflict(err); ok && moved {
+			reason = fmt.Sprintf("publishing the approved task failed: %s, also after it was moved onto the base branch once; run `mill task rebase %s` to move it again", what, t.ID)
+		}
+		return d.blockPublish(ctx, t.ID, attempt, reason)
 	}
 	if r.Empty {
 		d.logf("%s: approved, landed without a pull request: no net change (empty)", t.ID)
@@ -250,6 +288,118 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	d.logf("%s: published from the queue as %s at %s", t.ID, pr.Ref, strx.Short(pr.SHA))
 	publish.PrintHookReport(d.Out, os.Stderr, pr)
 	return nil
+}
+
+// moveOntoBase moves the claimed task id, approved at attempt, onto the base branch it
+// conflicts with (Options.Move). moved reports whether it is to be published again, approved
+// at latest. Otherwise it was left queued, for want of an agent slot or because ctx is done
+// (the error), or blocked with why the move failed.
+func (d *drainer) moveOntoBase(ctx context.Context, id string, attempt int) (latest int, moved bool, err error) {
+	t, err := d.Store.GetTask(ctx, id)
+	if err != nil {
+		return attempt, false, err
+	}
+	old, err := d.Store.GetBranch(ctx, id)
+	if err != nil {
+		return attempt, false, fmt.Errorf("read the branch of %s: %w", id, err)
+	}
+	d.logf("%s: conflicts with the base branch; moving it", id)
+	merr := d.Move(ctx, t)
+	if cerr := ctx.Err(); cerr != nil {
+		return attempt, false, d.moveInterrupted(context.WithoutCancel(ctx), old, attempt, merr, cerr)
+	}
+	if errors.Is(merr, taskmove.ErrNoAgentSlot) {
+		d.res.Waiting = append(d.res.Waiting, Waiting{TaskID: id, Reason: waitingForSlot})
+		d.logf("%s: approved, %s", id, waitingForSlot)
+		if _, err := d.Store.RecordApprovalWaiting(ctx, id, attempt, waitingForSlot); err != nil {
+			return attempt, false, fmt.Errorf("record why %s waits: %w", id, err)
+		}
+		return attempt, false, nil
+	}
+	if merr != nil {
+		reason := fmt.Sprintf("publishing the approved task failed: it conflicts with the base branch and moving it failed: %v", merr)
+		var be *taskmove.BlockedError
+		if errors.As(merr, &be) {
+			reason = be.Reason
+		}
+		return attempt, false, d.blockPublish(ctx, id, attempt, reason)
+	}
+	// A cancel from here on must not leave the approval behind the attempts of the move.
+	if latest, err = d.keepApproval(context.WithoutCancel(ctx), id, attempt, "moved onto the base branch to publish it"); err != nil {
+		return attempt, false, err
+	}
+	return latest, true, nil
+}
+
+// keepApproval keeps the approval of task id, given at attempt, at the task's latest attempt,
+// which it returns: the resolver and the verifier of a move may have added some.
+func (d *drainer) keepApproval(ctx context.Context, id string, attempt int, reason string) (int, error) {
+	t, err := d.Store.GetTask(ctx, id)
+	if err != nil {
+		return attempt, err
+	}
+	n, err := d.Store.MaxAttemptN(ctx, id)
+	if err != nil {
+		return attempt, fmt.Errorf("read the latest attempt of %s: %w", id, err)
+	}
+	latest := max(attempt, n)
+	if !t.Approved || t.ApprovedAttempt != latest {
+		if err := d.Store.KeepApproval(ctx, id, latest, reason); err != nil {
+			return attempt, err
+		}
+	}
+	return latest, nil
+}
+
+// moveInterrupted is the error of a move that ended with merr when the drain was cancelled
+// (cerr); old is the task's branch before the move. The task stays queued, approved at its
+// latest attempt, unless the move had already blocked it: that failure is recorded as any
+// failed move's. ctx is not the cancelled one.
+func (d *drainer) moveInterrupted(ctx context.Context, old store.Branch, attempt int, merr, cerr error) error {
+	id := old.TaskID
+	interrupted := fmt.Errorf("moving %s onto the base branch was interrupted: %w", id, cerr)
+	t, err := d.Store.GetTask(ctx, id)
+	if err != nil {
+		return errors.Join(interrupted, err)
+	}
+	var be *taskmove.BlockedError
+	if t.Status == store.TaskBlocked && errors.As(merr, &be) {
+		return errors.Join(interrupted, d.blockPublish(ctx, id, attempt, be.Reason))
+	}
+	if t.Status != store.TaskVerified || !t.Approved {
+		return interrupted
+	}
+	if merr != nil {
+		// The move records a resolution before the gate and the verifier check it: an approval
+		// kept on an unchecked one would publish it.
+		br, err := d.Store.GetBranch(ctx, id)
+		if err != nil {
+			return errors.Join(interrupted, fmt.Errorf("read the branch of %s: %w", id, err))
+		}
+		if br.HeadSHA != old.HeadSHA {
+			if err := restack.Restore(ctx, d.Store, old); err != nil {
+				return errors.Join(interrupted, fmt.Errorf("put the branch of %s back at %s: %w; its approval is not kept, review it again", id, strx.Short(old.HeadSHA), err))
+			}
+		}
+	}
+	if _, err := d.keepApproval(ctx, id, attempt, "its move onto the base branch was interrupted"); err != nil {
+		return errors.Join(interrupted, err)
+	}
+	return interrupted
+}
+
+// blockPublish blocks task id, approved at attempt, as a publish block. A task that is not a
+// queued one any more (recording its publish failed), or that has no attempt to record, is
+// blocked plainly.
+func (d *drainer) blockPublish(ctx context.Context, id string, attempt int, reason string) error {
+	t, err := d.Store.GetTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	if attempt <= 0 || !t.Approved || t.Status == store.TaskPublished {
+		return d.Worker.Block(ctx, id, reason)
+	}
+	return d.Worker.BlockPublish(ctx, id, attempt, reason)
 }
 
 // alreadyPublished reports whether the branch of task id has a published commit that already

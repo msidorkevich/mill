@@ -61,7 +61,7 @@ type Worker struct {
 
 	// OnBusy is called for a task WithClaim leaves unchanged because it is busy.
 	OnBusy func(id, doing string)
-	// OnBlocked is called for a task Block or BlockRestack blocked.
+	// OnBlocked is called for a task Block, BlockPublish or BlockRestack blocked.
 	OnBlocked func(id, reason string)
 	// Step is the pipelined step of the task; nil runs everything inline.
 	Step Background
@@ -190,6 +190,23 @@ func (w *Worker) Block(ctx context.Context, id, reason string) error {
 		return err
 	}
 	if err := w.Store.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
+		if gerr := w.Gone(ctx, id); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("block %s (%s): %w", id, reason, err)
+	}
+	w.blocked(id, reason)
+	return nil
+}
+
+// BlockPublish blocks task id with reason because publishing its approved, verified attempt
+// failed, keeping the approval (store.BlockPublish). attempt is the approved attempt. A task
+// that landed or was dropped meanwhile is not blocked: BlockPublish returns a *GoneError.
+func (w *Worker) BlockPublish(ctx context.Context, id string, attempt int, reason string) error {
+	if err := w.Gone(ctx, id); err != nil {
+		return err
+	}
+	if err := w.Store.BlockPublish(ctx, id, attempt, reason); err != nil {
 		if gerr := w.Gone(ctx, id); gerr != nil {
 			return gerr
 		}
