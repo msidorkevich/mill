@@ -3434,3 +3434,14 @@ docs task ticks it and moves it into the goal's section.
   that gates wait on (`gate_max_load`).
 - [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
   during a run). Its periodic store reads or redraws cost more than they should.
+- [ ] Finding 206: a task stacked on a published but unlanded parent merged master into its branch
+  ("merge origin/master (landed dependencies)") past the parent's review branch, which was still on
+  the older master. Its publish was then refused: on top of the parent's branch its commit would also
+  change the files master had gained since (`internal/approvalq/approvalq_test.go` and others it does
+  not own). Seen 2026-12-16 with `g129/repotest-toolchain-scans` on `g129/cli-runner-fixtures`
+  (#957, based before #954); the task was blocked and its dependent requeued until the parent landed.
+- [ ] Finding 207: the keeper finds a published task on a stale base, or a published commit whose
+  tree differs from what Publish would build now, only after its CI failed (`ci-stale-base`,
+  `ci-republished`). It then restacks or re-publishes, so one CI run is wasted and the PR shows red
+  in the meantime. It should restack or re-publish such a task as soon as master or its gated head
+  moves, before CI reports.
