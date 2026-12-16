@@ -165,15 +165,15 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 	// only when BlockRestack blocks); verified, published, landed and dropped clear both; any
 	// other status (a reset to pending, a run) keeps blocked_phase and clears restack_from.
 	// sent_back is set only when RequestChanges sends the task back and cleared otherwise,
-	// and publish_blocked likewise only when BlockPublish blocks.
-	q := `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, sent_back = ?, publish_blocked = ? WHERE id = ?`
+	// and publish_blocked likewise only when BlockPublish blocks. Every status write clears wait_reason.
+	q := `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, sent_back = ?, publish_blocked = ?, wait_reason = '' WHERE id = ?`
 	args := []any{to, phase, reason, s.ts(), opts.restackFrom, opts.sentBack, opts.publishBlocked, id}
 	switch {
 	case to == TaskBlocked:
-		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, blocked_phase = ?, sent_back = ?, publish_blocked = ? WHERE id = ?`
+		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, blocked_phase = ?, sent_back = ?, publish_blocked = ?, wait_reason = '' WHERE id = ?`
 		args = []any{to, phase, reason, s.ts(), opts.restackFrom, phase, opts.sentBack, opts.publishBlocked, id}
 	case Done(to) || to == TaskDropped:
-		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = '', blocked_phase = '', sent_back = ?, publish_blocked = ? WHERE id = ?`
+		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = '', blocked_phase = '', sent_back = ?, publish_blocked = ?, wait_reason = '' WHERE id = ?`
 		args = []any{to, phase, reason, s.ts(), opts.sentBack, opts.publishBlocked, id}
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {

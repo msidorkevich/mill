@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -547,7 +548,10 @@ type runState struct {
 	marked  map[string]bool // goals set running by this run since they were last ended
 	singles []string        // single tasks started, in start order
 	busy    map[string]bool // busy tasks already logged
-	slots   *agentSlots
+	// waits are the wait reasons this run last recorded, per task; a task without one has no
+	// entry.
+	waits map[string]string
+	slots *agentSlots
 	// load is where the run stands with Scheduler.LoadHold.
 	load loadHold
 }
@@ -662,7 +666,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
-		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, slots: slots,
+		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
 	if st.claimer.Owner == "" {
 		st.claimer = store.NewClaimer("run")
@@ -758,6 +762,10 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 		if err := s.finish(bg, st, f); err != nil {
 			loopErr = errors.Join(loopErr, err)
 		}
+	}
+	// Nothing starts any more: no task waits for this run.
+	if err := s.clearWaitReasons(bg, st); err != nil {
+		loopErr = errors.Join(loopErr, err)
 	}
 	if loopErr != nil {
 		return RunResult{}, loopErr
@@ -1073,9 +1081,13 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	// loadAsked and loadHeld are the answer of Scheduler.LoadHold, asked once per poll and only
 	// when a task could start.
 	loadAsked, loadHeld := false, false
+	// slotsFull is set once a ready task found no free agent slot. A slot released later in
+	// this poll is left to the next one, so no later task takes it before that task.
+	slotsFull := false
 	for _, t := range sch.Tasks {
 		if t.Status != store.TaskPending {
 			delete(st.upToDate, t.ID)
+			delete(st.waits, t.ID) // the status change cleared it
 		}
 		if !st.selected(t) || t.Status != store.TaskPending {
 			continue
@@ -1101,6 +1113,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if !ready {
 			// A dependency that is to change again moves the task's base too.
 			delete(st.upToDate, t.ID)
+			if err := s.setWaitReason(bg, st, t, ""); err != nil {
+				return waiting, err
+			}
 			continue
 		}
 		next, err := s.nextRunner(bg, st, t.ID)
@@ -1109,19 +1124,43 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}
 		if st.heldRunner(next) || st.slots.isPaused(next) {
 			// Its next agent runs on a limited or logged-out runner.
+			if err := s.setWaitReason(bg, st, t, ""); err != nil {
+				return waiting, err
+			}
 			continue
 		}
-		if len(st.running) >= s.maxInFlight() || overlapsRunning(t, st.running) {
+		reason := ""
+		if glob, with := overlapsRunning(t, st.running); with != "" {
+			reason = fmt.Sprintf("waiting: shares %s with %s (running)", glob, with)
+		} else if n := s.maxInFlight(); len(st.running) >= n {
+			reason = fmt.Sprintf("waiting: max_in_flight = %d tasks started", n)
+		}
+		if reason != "" {
 			waiting = true
+			if err := s.setWaitReason(bg, st, t, reason); err != nil {
+				return waiting, err
+			}
 			continue
 		}
 		if !loadAsked {
 			loadAsked, loadHeld = true, s.loadHeld(bg, &st.load)
 		}
-		if loadHeld || !st.slots.tryTake(next) {
+		if loadHeld || slotsFull || !st.slots.tryTake(next) {
 			// A gate waits for the machine load, or no agent slot is free: look again later.
 			waiting = true
+			if !loadHeld && !st.slots.isPaused(next) {
+				slotsFull = true
+				reason = fmt.Sprintf("waiting for a free agent slot (max_parallel = %d)", st.slots.size())
+			}
+			if err := s.setWaitReason(bg, st, t, reason); err != nil {
+				return waiting, err
+			}
 			continue
+		}
+		// It has a slot: nothing a wait reason names holds it any more.
+		if err := s.setWaitReason(bg, st, t, ""); err != nil {
+			st.slots.untake()
+			return waiting, err
 		}
 		if sib := st.stackedOn[t.ID]; sib != "" && st.o.Reprepare == nil {
 			st.slots.untake()
@@ -1990,17 +2029,52 @@ func (s *Scheduler) limitReason(goalID string, l limitHit) string {
 	return head + "; resets at " + pipeline.FormatResetTime(l.resetsAt, s.now()) + "; run " + retry + " after that"
 }
 
-func overlapsRunning(t store.Task, running map[string]store.Task) bool {
-	for _, r := range running {
+// overlapsRunning returns the first of t's owns patterns that overlaps one of a running task,
+// and that task's id; both are empty when none does. Running tasks are looked at in id order,
+// so the answer stays the same while they run.
+func overlapsRunning(t store.Task, running map[string]store.Task) (glob, with string) {
+	for _, id := range slices.Sorted(maps.Keys(running)) {
 		for _, x := range t.Owns {
-			for _, y := range r.Owns {
+			for _, y := range running[id].Owns {
 				if plan.GlobsOverlap(x, y) {
-					return true
+					return x, id
 				}
 			}
 		}
 	}
-	return false
+	return "", ""
+}
+
+// setWaitReason records why ready task t, as this poll read it, does not start; "" clears what
+// this run recorded. A reason that has not changed since an earlier poll causes no store call,
+// unless the stored one was cleared meanwhile (a status change, another run's recovery).
+func (s *Scheduler) setWaitReason(bg context.Context, st *runState, t store.Task, reason string) error {
+	if st.waits[t.ID] == reason && (reason == "" || t.WaitReason != "") {
+		return nil
+	}
+	if err := s.Store.SetWaitReason(bg, t.ID, reason); err != nil {
+		return err
+	}
+	if reason == "" {
+		delete(st.waits, t.ID)
+	} else {
+		st.waits[t.ID] = reason
+	}
+	return nil
+}
+
+// clearWaitReasons clears every wait reason this run recorded and did not clear yet. It tries
+// each one, also after a failure.
+func (s *Scheduler) clearWaitReasons(bg context.Context, st *runState) error {
+	var errs []error
+	for _, id := range slices.Sorted(maps.Keys(st.waits)) {
+		if err := s.Store.SetWaitReason(bg, id, ""); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		delete(st.waits, id)
+	}
+	return errors.Join(errs...)
 }
 
 // blockedReason lists the tasks that stopped (blocked, failed or left in another state) and
