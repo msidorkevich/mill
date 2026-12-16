@@ -945,6 +945,9 @@ func checkLandedDeps(ctx context.Context, s *store.Store, cfg config.Config, roo
 //
 // A gate that passes only because its failures passed on a re-run is a *FlakyGateError, for
 // which the caller holds the task. In phase PhaseRebase it passes.
+//
+// The gate of a task that is being moved (its claim has a move phase) advances that phase as
+// it waits and runs; a gate never starts a move phase.
 func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, phase string) (gate.Result, error) {
 	tree, err := headTree(ctx, br, t)
 	if err != nil {
@@ -989,6 +992,14 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		}
 		return nil
 	}
+	logDir := filepath.Join(o.Paths.Runs, t.ID, phase)
+	// advance changes the move phase of a task being moved; it records nothing for another.
+	advance := func(step, dir string) error {
+		if err := o.Store.AdvanceMovePhase(ctx, t.ID, step, dir); err != nil {
+			return fmt.Errorf("%s: record move phase %q on its claim: %w", t.ID, step, err)
+		}
+		return nil
+	}
 	probe := o.LoadProbe
 	if probe == nil {
 		probe = LoadWaitSystem()
@@ -1010,6 +1021,9 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 	}
 	load.OnWait = func(l float64) {
 		if err := gateActivity(o, store.PhaseLoadWait); err != nil && waitErr == nil {
+			waitErr = err
+		}
+		if err := advance(store.MovePhaseGating, logDir); err != nil && waitErr == nil {
 			waitErr = err
 		}
 		if o.Out != nil {
@@ -1045,7 +1059,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 	out, err := gate.Check(ctx, gate.Request{
 		Options: gate.Options{
 			Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: strx.NonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
-			LogDir:         filepath.Join(o.Paths.Runs, t.ID, phase),
+			LogDir:         logDir,
 			Env:            host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
 			ExtraEnv:       o.Cfg.GateEnv,
 			SpareProcesses: o.Cfg.SpareProcessRegexps(),
@@ -1067,6 +1081,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 					return
 				}
 				waited = true
+				waitErr = advance(store.MovePhaseWaitingForSlot, "")
 				if o.Out != nil {
 					fmt.Fprintf(o.Out, "%s: waiting for a free gate slot (max_parallel_gates = %d)\n", t.ID, max)
 				}
@@ -1075,6 +1090,9 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		OnAcquired: func() error {
 			acquired = true
 			if err := errors.Join(waitErr, phaseBack()); err != nil {
+				return err
+			}
+			if err := advance(store.MovePhaseGating, logDir); err != nil {
 				return err
 			}
 			return gateActivity(o, "gate")
