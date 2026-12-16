@@ -584,6 +584,18 @@ func (k *keeper) baseCommits(ctx context.Context, from string, tips ...string) (
 	return out, nil
 }
 
+// approvalCurrent reports whether t's approval is of its latest attempt.
+func (k *keeper) approvalCurrent(ctx context.Context, t store.Task) (bool, error) {
+	if !t.Approved {
+		return false, nil
+	}
+	n, err := k.Store.MaxAttemptN(ctx, t.ID)
+	if err != nil {
+		return false, fmt.Errorf("%s: read its latest attempt: %w", t.ID, err)
+	}
+	return t.ApprovedAttempt >= n, nil
+}
+
 // noSlotStep is the failed step of a resolve that had no agent slot; undo then puts the branch
 // back without blocking the task (agentSlot listed it as skipped).
 const noSlotStep = "waiting for an agent slot"
@@ -640,6 +652,11 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		return err
 	}
 	ro := restack.Options{Pipeline: k.Pipeline, Store: k.Store, Cfg: k.Cfg, Claims: k.claims(), Origin: store.OriginKeepResolve, Verify: false, Now: k.Now}
+	// Read before the move, whose resolver and verifier add attempts.
+	current, err := k.approvalCurrent(ctx, t)
+	if err != nil {
+		return err
+	}
 	res, skipped, err := k.moveWithSlot(ctx, ro, t, br, restack.Target{Onto: onto, OntoSHA: tip, Landed: landed})
 	if err != nil {
 		return k.ops().MoveFailed(ctx, t, br, "moving", onto, tip, err)
@@ -669,7 +686,7 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		return k.unblock(ctx, t)
 	}
 	old := res.Old
-	return k.settle(ctx, t, old, res.New, restacked{onto: onto, tip: tip, oldStart: res.OldStart, agent: res.Agent, rerere: res.Rerere, recorded: true},
+	return k.settle(ctx, t, old, res.New, restacked{onto: onto, tip: tip, oldStart: res.OldStart, agent: res.Agent, rerere: res.Rerere, recorded: true, keepApproval: current},
 		func(step string, files []string, detail string) error {
 			return k.undo(ctx, t, old, false, "rebasing onto "+onto, tip, step, files, detail)
 		})
@@ -758,6 +775,7 @@ type restacked struct {
 	agent               bool // the resolver agent resolved at least one stop
 	rerere              int  // stops rerere resolved
 	recorded            bool // the restack engine recorded the task-restacked event
+	keepApproval        bool // the approval was of the latest attempt before the move
 }
 
 // settle records the restacked branch br (formerly old) and checks it: after the resolver the
@@ -869,6 +887,15 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		}
 		if v.Verdict != "pass" {
 			return false, fail("the verifier", nil, fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary)))
+		}
+		if r.keepApproval && t.Status == store.TaskVerified {
+			n, err := k.Store.MaxAttemptN(ctx, t.ID)
+			if err != nil {
+				return false, fmt.Errorf("%s: read its latest attempt to keep its approval: %w", t.ID, err)
+			}
+			if err := k.Store.KeepApproval(ctx, t.ID, n, "keeper: its conflict with the base was resolved and passed the gate and the verifier"); err != nil {
+				return false, fmt.Errorf("%s: %w; approve it again with `mill review approve %s`", t.ID, err, t.ID)
+			}
 		}
 		if flaky == nil {
 			br.GateSHA = newHead
