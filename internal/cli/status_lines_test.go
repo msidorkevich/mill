@@ -1,0 +1,221 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
+)
+
+// cslClaim claims task id for this process, which is alive, and sets its move phase.
+func cslClaim(t *testing.T, s *store.Store, id, phase, logDir string) {
+	t.Helper()
+	ctx := context.Background()
+	c := store.NewClaimer("sync")
+	if err := s.ClaimTasks(ctx, c, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetClaimActivity(ctx, c, id, "moving it"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMovePhase(ctx, id, phase, logDir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// cslRender renders mill watch with s.
+func cslRender(t *testing.T, paths project.Paths, s *store.Store) string {
+	t.Helper()
+	var b strings.Builder
+	if err := renderWatch(context.Background(), &b, paths, s, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func TestGoalShowAndWatchPrintMovePhaseOfBlockedTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := watchRepo(t)
+	paths := project.PathsAt(root)
+	s := wrdStore(t, root)
+	if err := s.SetTaskStatus(ctx, "g1/b", store.TaskBlocked, "oldphase", "old block reason"); err != nil {
+		t.Fatal(err)
+	}
+	phase := store.MovePhaseResolving([]string{"a.txt"})
+	cslClaim(t, s, "g1/b", phase, "")
+
+	r := run(t, root, nil, "goal", "show", "g1")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "blocked (resolving conflicts in a.txt)") {
+		t.Fatalf("goal show: %+v", r)
+	}
+	if strings.Contains(r.stdout, "old block reason") || strings.Contains(r.stdout, "oldphase") {
+		t.Errorf("goal show prints the old state: %+v", r)
+	}
+	out := cslRender(t, paths, s)
+	if !strings.Contains(out, "claimed by sync") || !strings.Contains(out, ": "+phase+"  held ") || strings.Contains(out, "moving it") {
+		t.Errorf("watch:\n%s", out)
+	}
+}
+
+func TestWatchPrintsMovePhaseNextToRunningAttempt(t *testing.T) {
+	t.Parallel()
+	root := watchRepo(t)
+	s := wrdStore(t, root)
+	storetest.SetStatus(t, s, "g1/b", store.TaskVerified)
+	cslClaim(t, s, "g1/b", store.MovePhaseVerifying, "")
+	if _, err := s.StartAttempt(context.Background(), "g1/b", 1, "verifier"); err != nil {
+		t.Fatal(err)
+	}
+	out := cslRender(t, project.PathsAt(root), s)
+	if !strings.Contains(out, "verifier") || !strings.Contains(out, store.MovePhaseVerifying) || strings.Contains(out, "claimed by") {
+		t.Errorf("watch:\n%s", out)
+	}
+}
+
+func TestWatchPrintsGateLogOfGateAfterRebase(t *testing.T) {
+	t.Parallel()
+	root := watchRepo(t)
+	s := wrdStore(t, root)
+	storetest.SetStatus(t, s, "g1/b", store.TaskVerified)
+	dir := t.TempDir()
+	log := filepath.Join(dir, "gate-0.log")
+	if err := os.WriteFile(log, []byte("compiling\nok  pkg 0.3s\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cslClaim(t, s, "g1/b", store.MovePhaseGating, dir)
+	out := cslRender(t, project.PathsAt(root), s)
+	if want := "gating after rebase: ok  pkg 0.3s (" + log + ")  held "; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+}
+
+func TestGoalShowAndWatchHideMovePhaseOfDeadProcess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := watchRepo(t)
+	s := wrdStore(t, root)
+	storetest.SetStatus(t, s, "g1/b", store.TaskBlocked)
+	// No process has this pid, so the claim is dead.
+	c := store.Claimer{Owner: "gone", PID: 1 << 30, Command: "sync"}
+	if err := s.ClaimTasks(ctx, c, []string{"g1/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMovePhase(ctx, "g1/b", store.MovePhaseRepublishing, ""); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, root, nil, "goal", "show", "g1")
+	if r.code != ExitOK || strings.Contains(r.stdout, store.MovePhaseRepublishing) {
+		t.Errorf("goal show: %+v", r)
+	}
+	if out := cslRender(t, project.PathsAt(root), s); strings.Contains(out, store.MovePhaseRepublishing) {
+		t.Errorf("watch:\n%s", out)
+	}
+}
+
+func TestGoalShowAndWatchPrintWaitReasonOfPendingTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := watchRepo(t)
+	s := wrdStore(t, root)
+	const reason = "no free agent slot"
+	if err := s.SetWaitReason(ctx, "g1/b", reason); err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, root, nil, "goal", "show", "g1")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "\n\nb: "+reason+"\n") {
+		t.Errorf("goal show: %+v", r)
+	}
+	// Once with something running, once with nothing running.
+	paths := project.PathsAt(root)
+	want := "\n\ng1/b  waiting: " + reason + "\n"
+	if out := cslRender(t, paths, s); !strings.Contains(out, want) {
+		t.Errorf("watch lacks %q:\n%s", want, out)
+	}
+	attempts, err := s.RunningAttempts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range attempts {
+		if err := s.FinishAttempt(ctx, a.ID, "failed", a.Usage, false, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storetest.SetStatus(t, s, "g1/a", store.TaskFailed)
+	if out := cslRender(t, paths, s); !strings.Contains(out, "nothing running"+want) {
+		t.Errorf("idle watch:\n%s", out)
+	}
+}
+
+func TestGoalShowAndWatchOutputUnchangedWithoutMovePhaseOrWaitReason(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := watchRepo(t)
+	paths := project.PathsAt(root)
+	attempts, err := wrdStore(t, root).RunningAttempts(ctx)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("running attempts %+v, %v; want one", attempts, err)
+	}
+	started := attempts[0].StartedAt
+	s, err := store.Open(ctx, paths.DB, store.Options{Now: func() time.Time { return started.Add(5 * time.Second) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if err := s.SetTaskStatus(ctx, "g1/b", store.TaskBlocked, "checks", "the checks failed"); err != nil {
+		t.Fatal(err)
+	}
+	c := store.NewClaimer("sync")
+	if err := s.ClaimTasks(ctx, c, []string{"g1/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetClaimActivity(ctx, c, "g1/b", "moving it"); err != nil {
+		t.Fatal(err)
+	}
+	watch := func(want string) {
+		t.Helper()
+		var b strings.Builder
+		if err := renderWatch(ctx, &b, paths, s, "", started.Add(65*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got := b.String(); got != want {
+			t.Errorf("watch:\n%q\nwant:\n%q", got, want)
+		}
+	}
+
+	r := run(t, root, nil, "goal", "show", "g1")
+	wantShow := `g1: goal
+  status    approved
+  spend     1,234 tokens (billable), $0.50
+
+ID  STATUS               DEPENDS ON  ATTEMPTS  TOKENS  COST
+a   running (implement)              2         1,234   0.50
+b   blocked (checks)                 0         0       0.00
+`
+	if r.code != ExitOK || r.stdout != wantShow {
+		t.Errorf("goal show: exit %d\n%q\nwant:\n%q", r.code, r.stdout, wantShow)
+	}
+	watch(`all tasks: 1 running, 1 blocked
+
+TASK  ATTEMPT  ROLE       ELAPSED  TOKENS  COST    LATEST ACTION
+g1/a  #2       implement  1m05s    1,234   ~$0.50  Bash go test ./...
+
+` + fmt.Sprintf("g1/b  claimed by %s (pid %d): moving it  held 1m00s\n", c.Command, c.PID))
+
+	// Nothing running, with a pending task that has no waiting reason.
+	if err := s.ReleaseClaims(ctx, c, []string{"g1/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishAttempt(ctx, attempts[0].ID, "failed", attempts[0].Usage, false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	storetest.SetStatus(t, s, "g1/a", store.TaskPending)
+	watch("all tasks: 1 pending, 1 blocked\n\nnothing running\n")
+}
