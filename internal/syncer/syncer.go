@@ -1160,16 +1160,11 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 		}
 	}
 	tg := restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed}
-	var res restack.Result
-	var err error
-	if s.Pipeline != nil && s.TryAgent != nil {
-		var skipped bool
-		res, skipped, err = s.moveWithSlot(ctx, ro, t, br, tg)
-		if err == nil && skipped {
-			return nil
-		}
-	} else {
-		res, err = restack.Move(ctx, ro, t, br, tg)
+	res, noSlot, err := restack.MoveWithSlot(ctx, ro, t, br, tg, s.TryAgent)
+	if err == nil && noSlot {
+		s.res.Skipped = append(s.res.Skipped, Skipped{TaskID: t.ID, Reason: noAgentSlot})
+		s.w.Logf("%s: skipped: %s", t.ID, noAgentSlot)
+		return nil
 	}
 	if err != nil {
 		return s.ops().MoveFailed(ctx, t, br, "restacking", onto, ontoSHA, err)
@@ -1197,27 +1192,6 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 
 // noAgentSlot is why a restack that needs the resolver was left for the next check.
 const noAgentSlot = "no agent slot is free (max_parallel) to resolve the restack conflict; it is moved at the next check"
-
-// moveWithSlot moves t without an agent first; a move that stops is left untouched, and done
-// again with the resolver only when TryAgent hands out a slot. skipped reports a task left as
-// it was (listed in Result.Skipped) because no slot was free.
-func (s *syncer) moveWithSlot(ctx context.Context, ro restack.Options, t store.Task, br store.Branch, tg restack.Target) (_ restack.Result, skipped bool, _ error) {
-	probe := ro
-	probe.Pipeline, probe.Verify, probe.Gate, probe.ReturnConflict = nil, false, nil, true
-	res, err := restack.Move(ctx, probe, t, br, tg)
-	if err != nil || res.Conflict == nil {
-		return res, false, err
-	}
-	release, ok := s.TryAgent(t.ID)
-	if !ok {
-		s.res.Skipped = append(s.res.Skipped, Skipped{TaskID: t.ID, Reason: noAgentSlot})
-		s.w.Logf("%s: skipped: %s", t.ID, noAgentSlot)
-		return res, true, nil
-	}
-	defer release()
-	res, err = restack.Move(ctx, ro, t, br, tg)
-	return res, false, err
-}
 
 // finish records a restacked branch (br, formerly old), re-gates and re-publishes it.
 func (s *syncer) finish(ctx context.Context, t store.Task, old, br store.Branch, onto, oldStart string) error {
