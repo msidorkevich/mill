@@ -3512,8 +3512,14 @@ docs task ticks it and moves it into the goal's section.
   the Go build cache was 69 GB (58 GB of disk free); `$TMPDIR` held 329 `go-build*` and `Test*`
   directories older than a day (271 MB, none open), left by gates that were killed or timed out;
   Time Machine backs up `~/.cache`, so the task worktrees are in every backup.
-  Proposed: a config setting for the gates' `TMPDIR` (for example a separate APFS volume whose
-  `.fseventsd/no_log` turns off change logging, with Spotlight off), checked by `mill doctor`;
+  Measured with `fs_usage -f pathname` for 20 seconds while g115 ran: about 640,000 file system
+  calls under `~/.cache/mill/worktrees`, 265,000 in `$TMPDIR` (the tests' temporary repositories),
+  59,000 under `~/.local/share/mise` (gate tools reached through mise shims) and 8,000 in the Go
+  build cache. The worktrees and the tests' temporary directories are the source; the build cache
+  is not.
+  Proposed: put `worktree_root` and the gates' `TMPDIR` (a new config setting) on a separate APFS
+  volume whose `.fseventsd/no_log` turns off change logging, with Spotlight off, checked by
+  `mill doctor`;
   `mill gc` removing temporary directories left by gates that no running process holds; and
   `mill doctor` warning when the worktree root is in Time Machine backups or Spotlight's index.
 - [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
