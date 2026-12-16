@@ -189,19 +189,34 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, s *store
 	if err != nil {
 		return err
 	}
+	moves := map[string]store.TaskClaim{} // the claims with a move phase
 	var claims []store.TaskClaim
 	for id, c := range allClaims {
+		if c.MovePhase != "" {
+			moves[id] = c
+		}
 		if _, ok := statuses[id]; ok && !shown[id] {
 			claims = append(claims, c)
 		}
 	}
 	sort.Slice(claims, func(i, j int) bool { return claims[i].TaskID < claims[j].TaskID })
+	pending, err := s.TaskSummaries(ctx, store.TaskPending)
+	if err != nil {
+		return err
+	}
+	var waiting []store.TaskSummary
+	for _, t := range pending {
+		if _, ok := statuses[t.ID]; ok && t.WaitReason != "" {
+			waiting = append(waiting, t)
+		}
+	}
 	if len(running) == 0 && len(stages) == 0 && len(claims) == 0 {
 		fmt.Fprintln(w, "nothing running")
+		renderWaiting(w, waiting)
 		return nil
 	}
 	if len(running) > 0 || len(stages) > 0 {
-		if err := renderRunning(w, paths, running, stages, now); err != nil {
+		if err := renderRunning(w, paths, running, stages, moves, now); err != nil {
 			return err
 		}
 	}
@@ -211,11 +226,50 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, s *store
 		}
 		renderClaims(w, claims, now)
 	}
+	renderWaiting(w, waiting)
 	return nil
 }
 
-// renderClaims lists tasks a mill command holds a claim on without running them, with what
-// the holder says it is doing and how long it has held the claim.
+// renderWaiting lists the pending tasks a run does not start yet, with why, after a blank
+// line; it prints nothing when there is none.
+func renderWaiting(w io.Writer, waiting []store.TaskSummary) {
+	if len(waiting) == 0 {
+		return
+	}
+	fmt.Fprintln(w)
+	for _, t := range waiting {
+		fmt.Fprintf(w, "%s  waiting: %s\n", t.ID, t.WaitReason)
+	}
+}
+
+// moveDetail describes the move phase of claim c; while it gates after a rebase, the newest
+// gate log of the move follows, as for any gate.
+func moveDetail(c store.TaskClaim) string {
+	phase := c.MovePhase
+	if r := []rune(phase); len(r) > maxActionWidth {
+		phase = string(r[:maxActionWidth-1]) + "…"
+	}
+	if c.MovePhase == store.MovePhaseGating && c.MoveLogDir != "" {
+		phase += ": " + gateLogDetail(c.MoveLogDir)
+	}
+	return phase
+}
+
+// withMovePhase puts the move phase of claim c before detail; without a move phase it
+// returns detail as it is.
+func withMovePhase(c store.TaskClaim, detail string) string {
+	switch {
+	case c.MovePhase == "":
+		return detail
+	case detail == "-":
+		return moveDetail(c)
+	}
+	return moveDetail(c) + ": " + detail
+}
+
+// renderClaims lists tasks a mill command holds a claim on without running them, with the
+// move phase of the task, or else what the holder says it is doing, and how long it has held
+// the claim.
 func renderClaims(w io.Writer, claims []store.TaskClaim, now time.Time) {
 	for _, c := range claims {
 		activity := c.Activity
@@ -225,12 +279,16 @@ func renderClaims(w io.Writer, claims []store.TaskClaim, now time.Time) {
 		if r := []rune(activity); len(r) > maxActionWidth {
 			activity = string(r[:maxActionWidth-1]) + "…"
 		}
+		if c.MovePhase != "" {
+			activity = moveDetail(c)
+		}
 		fmt.Fprintf(w, "%s  claimed by %s (pid %d): %s  held %s\n", c.TaskID, c.Command, c.PID, activity,
 			fmtElapsed(now.Sub(c.ClaimedAt)))
 	}
 }
 
-func renderRunning(w io.Writer, paths project.Paths, running []store.Attempt, stages []store.RunningStage, now time.Time) error {
+func renderRunning(w io.Writer, paths project.Paths, running []store.Attempt, stages []store.RunningStage,
+	moves map[string]store.TaskClaim, now time.Time) error {
 	tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "TASK\tATTEMPT\tROLE\tELAPSED\tTOKENS\tCOST\tLATEST ACTION")
 	for _, a := range running {
@@ -239,7 +297,8 @@ func renderRunning(w io.Writer, paths project.Paths, running []store.Attempt, st
 			cost = "~" + cost
 		}
 		fmt.Fprintf(tw, "%s\t#%d\t%s\t%s\t%s\t%s\t%s\n", a.TaskID, a.N, a.Role,
-			fmtElapsed(now.Sub(a.StartedAt)), fmtInt(a.Usage.Tokens(budget.CountBillable)), cost, latestAction(a))
+			fmtElapsed(now.Sub(a.StartedAt)), fmtInt(a.Usage.Tokens(budget.CountBillable)), cost,
+			withMovePhase(moves[a.TaskID], latestAction(a)))
 	}
 	for _, r := range stages {
 		stage := r.Phase
@@ -247,7 +306,7 @@ func renderRunning(w io.Writer, paths project.Paths, running []store.Attempt, st
 			stage = "running"
 		}
 		fmt.Fprintf(tw, "%s\t#%d\t%s\t%s\t-\t-\t%s\n", r.TaskID, r.N, stage,
-			fmtElapsed(now.Sub(r.Since)), stageDetail(paths, r))
+			fmtElapsed(now.Sub(r.Since)), withMovePhase(moves[r.TaskID], stageDetail(paths, r)))
 	}
 	return tw.Flush()
 }
@@ -259,7 +318,11 @@ func stageDetail(paths project.Paths, r store.RunningStage) string {
 	if r.Phase != store.PhaseGate {
 		return "-"
 	}
-	dir := filepath.Join(paths.Runs, r.TaskID, fmt.Sprintf("a%d", r.N))
+	return gateLogDetail(filepath.Join(paths.Runs, r.TaskID, fmt.Sprintf("a%d", r.N)))
+}
+
+// gateLogDetail is the last non-empty line of the newest gate log in dir and its path.
+func gateLogDetail(dir string) string {
 	logs, _ := filepath.Glob(filepath.Join(dir, "gate-*.log"))
 	if len(logs) == 0 {
 		return "(no gate log yet)"

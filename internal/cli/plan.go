@@ -977,6 +977,14 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 	if v.Waiting, err = s.ApprovalWaitingReasons(ctx, ids); err != nil {
 		return fail(fmt.Errorf("read why the approved tasks of %s wait: %w", id, err))
 	}
+	claims, err := s.ClaimedTasks(ctx)
+	if err != nil {
+		return fail(fmt.Errorf("read what mill does with the tasks of %s: %w", id, err))
+	}
+	v.Moving = map[string]string{}
+	for taskID, c := range claims {
+		v.Moving[taskID] = c.MovePhase
+	}
 	printGoalView(env.Stdout, v)
 	return ExitOK
 }
@@ -989,6 +997,9 @@ type goalView struct {
 	// Waiting is why each verified, approved task waits in the approval queue, by full task
 	// id; only `mill goal show` (text) reads it.
 	Waiting map[string]string
+	// Moving is the move phase of each task a live process has claimed ("" when it moves
+	// none), by full task id; only `mill goal show` (text) reads it.
+	Moving map[string]string
 }
 
 func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, error) {
@@ -1046,8 +1057,12 @@ func printGoalView(w io.Writer, v goalView) {
 	fmt.Fprintln(tw, "ID\tSTATUS\tDEPENDS ON\tATTEMPTS\tTOKENS\tCOST")
 	for _, r := range v.Tasks {
 		st := r.Status
-		if r.Phase != "" {
-			st += " (" + r.Phase + ")"
+		phase := r.Phase
+		if move := v.Moving[r.ID]; move != "" {
+			phase = move
+		}
+		if phase != "" {
+			st += " (" + phase + ")"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%.2f\n", r.LocalID, st, depsColumn(r.DependsOn),
 			r.Attempts, fmtInt(r.Usage.Tokens(budget.CountBillable)), r.Usage.CostUSD)
@@ -1056,6 +1071,9 @@ func printGoalView(w io.Writer, v goalView) {
 	first := true
 	for _, r := range v.Tasks {
 		reason := v.Waiting[r.ID]
+		if r.Status == store.TaskPending && r.WaitReason != "" {
+			reason = r.WaitReason
+		}
 		if reason == "" {
 			continue
 		}
