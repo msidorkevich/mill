@@ -3453,3 +3453,16 @@ docs task ticks it and moves it into the goal's section.
   `ci-republished`). It then restacks or re-publishes, so one CI run is wasted and the PR shows red
   in the meantime. It should restack or re-publish such a task as soon as master or its gated head
   moves, before CI reports.
+- [ ] Finding 208: since `g123`, `mill run` does the full keeper pass of every goal with unlanded
+  work on each merge tick and, with `watch_after_run`, runs until every published goal lands, so
+  `mill keep --watch` only adds a second long-running process that excludes the run (a keeper the
+  dashboard started held the gate slot while a run waited, 2026-12-16) and cannot start the tasks
+  that red CI will send back to the implementer (`g131`). Operator decision (2026-12-16): `mill run`
+  is the only long-running command; remove `mill keep --watch`.
+- [ ] Finding 209: the dashboard's `k` starts a keeper watch and its keeper line says `no watch
+  running ... press k`. Operator decision (2026-12-16): `k` goes away and `R` (which starts or joins
+  the run) does it; the "no watch" warnings in the dashboard and `mill needs` say that no `mill run`
+  covers the goal instead (replaces the `k` feedback asked for in findings 193 and 201).
+- [ ] Finding 210: one-shot `mill keep` (one keeper pass, then exit) and `mill sync` (land merged
+  reviews, restack, re-publish) overlap. Operator decision (2026-12-16): keep a one-pass command for
+  scripts, either `mill keep` without `--watch` or folded into `mill sync`.
