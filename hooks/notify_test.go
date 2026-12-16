@@ -26,10 +26,7 @@ func notifyRequireJQ(t *testing.T) {
 // for why it is not exec'd) with stdin and a minimal environment plus env.
 func notifyRun(t *testing.T, stdin string, env ...string) (string, int) {
 	t.Helper()
-	script, err := filepath.Abs(notifyScript)
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := embeddedScriptFile(t, notifyScript)
 	cmd := exec.Command("sh", script)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir()}, env...)
@@ -183,7 +180,9 @@ func TestNotifyScriptPassesShellcheck(t *testing.T) {
 	if _, err := exec.LookPath("shellcheck"); err != nil {
 		t.Skip("shellcheck not found on PATH")
 	}
-	out, err := exec.Command("shellcheck", "-s", "sh", notifyScript).CombinedOutput()
+	cmd := exec.Command("shellcheck", "-s", "sh", notifyScript)
+	cmd.Dir = embeddedScriptDir(t, notifyScript)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("shellcheck -s sh %s: %v\n%s", notifyScript, err, out)
 	}
