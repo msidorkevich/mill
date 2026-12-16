@@ -3517,8 +3517,8 @@ docs task ticks it and moves it into the goal's section.
   59,000 under `~/.local/share/mise` (gate tools reached through mise shims) and 8,000 in the Go
   build cache. The worktrees and the tests' temporary directories are the source; the build cache
   is not.
-  Proposed: `mill gc` removes temporary directories left by gates that no running process holds,
-  and `mill doctor` warns when the worktree root is in Time Machine backups or Spotlight's index.
+  Proposed: when a goal lands, mill removes on its own the temporary directories its gates left
+  behind that no running process holds (no `mill gc` needed), and `mill doctor` warns when the worktree root is in Time Machine backups or Spotlight's index.
 - [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
   during a run). Its periodic store reads or redraws cost more than they should.
 - [ ] Finding 206: a task stacked on a published but unlanded parent merged master into its branch
