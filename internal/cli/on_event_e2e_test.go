@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/hooks"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -35,18 +36,20 @@ const onEventScript = `{"tasks": {
            "verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]}
 }}`
 
-// notifyScript is the path of the example on_event hook in the module root. It needs jq.
+// notifyScript writes the example on_event hook, hooks/examples/notify.sh as embedded by package
+// hooks, to a temp dir and returns its path. It needs jq.
 func notifyScript(t *testing.T) string {
 	t.Helper()
-	p, err := filepath.Abs(filepath.Join("..", "..", "hooks", "examples", "notify.sh"))
+	body, err := hooks.Scripts.ReadFile("examples/notify.sh")
 	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(p); err != nil {
-		t.Fatalf("the example hook is missing: %v", err)
+		t.Fatalf("the example hook is not embedded: %v", err)
 	}
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Fatalf("hooks/examples/notify.sh needs jq, which is not on PATH: install jq to run this test (%v)", err)
+	}
+	p := filepath.Join(t.TempDir(), "notify.sh")
+	if err := os.WriteFile(p, body, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	return p
 }

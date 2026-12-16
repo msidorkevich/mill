@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,16 @@ import (
 
 // tuiDeadline bounds every wait of the TUI end-to-end tests.
 const tuiDeadline = 2 * time.Minute
+
+// tuiPlan is testdata/tui/plan.json, embedded at build time.
+//
+//go:embed testdata/tui/plan.json
+var tuiPlan string
+
+// tuiHerdr is testdata/tui/herdr, the fake herdr program, embedded at build time.
+//
+//go:embed testdata/tui/herdr
+var tuiHerdr []byte
 
 // tuiTasks are the tasks of testdata/tui/plan.json: app depends on lib.
 var tuiTasks = []string{"g1/lib", "g1/app"}
@@ -309,10 +320,6 @@ func tuiManualPublish(t *testing.T, root string) {
 // workers scripted for testdata/tui/plan.json) and host.kind set to hostKind ("" leaves it unset).
 func tuiRepo(t *testing.T, hostKind string) string {
 	t.Helper()
-	plan, err := os.ReadFile(filepath.Join("testdata", "tui", "plan.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := gitRepo(t)
 	ctx := context.Background()
 	if _, err := gitx.Run(ctx, root, "checkout", "-q", "-b", "main"); err != nil {
@@ -337,7 +344,7 @@ usd = 0.0
 	if err := os.WriteFile(project.PathsAt(root).Config, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := `{"planner": [{"output": ` + string(plan) + `}],
+	script := `{"planner": [{"output": ` + tuiPlan + `}],
 "tasks": {
   "g1/lib": ` + taskSteps(`{"lib.txt": "hello\n"}`) + `,
   "g1/app": ` + taskSteps(`{"app.txt": "app\n"}`) + `
@@ -507,17 +514,13 @@ func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	}
 }
 
-// fakeHerdr copies testdata/tui/herdr to a temp dir and returns an Env.LookPath that finds it
+// fakeHerdr writes the embedded fake herdr to a temp dir and returns an Env.LookPath that finds it
 // as herdr (other programs come from PATH) and its log file. It is the only fake herdr of
 // package cli; callers inject HERDR_ENV (and HERDR_WORKSPACE_ID) through Env.Getenv.
 func fakeHerdr(t *testing.T) (lookPath func(string) (string, error), log string) {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("testdata", "tui", "herdr"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	testenv.WriteExecutable(t, filepath.Join(dir, "herdr"), body)
+	testenv.WriteExecutable(t, filepath.Join(dir, "herdr"), tuiHerdr)
 	lookPath = func(file string) (string, error) {
 		if file == "herdr" {
 			return filepath.Join(dir, "herdr"), nil
