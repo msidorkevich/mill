@@ -3507,6 +3507,15 @@ docs task ticks it and moves it into the goal's section.
   2026-12-15, 8 worktrees, 186 MB). The likely source is the file churn of gates (temporary git
   repositories created by tests, the build cache), not yet confirmed. It adds to the machine load
   that gates wait on (`gate_max_load`).
+  Seen again 2026-12-16 during `g115`: `fseventsd` at 100-120% CPU, up 9 days; load averages up to
+  99 on 8 cores, and g115 gates waited for load (28-60 > 16) for 15 minutes at a time. On the machine:
+  the Go build cache was 69 GB (58 GB of disk free); `$TMPDIR` held 329 `go-build*` and `Test*`
+  directories older than a day (271 MB, none open), left by gates that were killed or timed out;
+  Time Machine backs up `~/.cache`, so the task worktrees are in every backup.
+  Proposed: a config setting for the gates' `TMPDIR` (for example a separate APFS volume whose
+  `.fseventsd/no_log` turns off change logging, with Spotlight off), checked by `mill doctor`;
+  `mill gc` removing temporary directories left by gates that no running process holds; and
+  `mill doctor` warning when the worktree root is in Time Machine backups or Spotlight's index.
 - [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
   during a run). Its periodic store reads or redraws cost more than they should.
 - [ ] Finding 206: a task stacked on a published but unlanded parent merged master into its branch
