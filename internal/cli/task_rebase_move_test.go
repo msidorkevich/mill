@@ -12,10 +12,11 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/taskmove"
 )
 
-// moveTask runs moveTaskOntoBase, without the resolver, for task id in the repository at root.
-func moveTask(t *testing.T, root, id string) (moveResult, error) {
+// moveTask runs taskmove.Move, without the resolver, for task id in the repository at root.
+func moveTask(t *testing.T, root, id string) (taskmove.Result, error) {
 	t.Helper()
 	ctx := context.Background()
 	paths := project.PathsAt(root)
@@ -28,7 +29,7 @@ func moveTask(t *testing.T, root, id string) (moveResult, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return moveTaskOntoBase(ctx, s, cfg, paths, task, nil)
+	return taskmove.Move(ctx, s, cfg, paths, task, nil)
 }
 
 func TestMoveTaskOntoBaseReportsMovedCommits(t *testing.T) {
@@ -64,7 +65,7 @@ func TestMoveTaskOntoBaseConflictIsTypedAndLeavesBranchUnchanged(t *testing.T) {
 	commitOnMain(t, root, "clash.txt", "main\n")
 
 	mr, err := moveTask(t, root, "solo")
-	var ce *moveConflictError
+	var ce *taskmove.ConflictError
 	if !errors.As(err, &ce) || !reflect.DeepEqual(ce.Files, []string{"clash.txt"}) || !reflect.DeepEqual(mr.ConflictFiles, ce.Files) {
 		t.Fatalf("move = %+v, %v; want a conflict in clash.txt", mr, err)
 	}
@@ -94,7 +95,7 @@ func TestMoveTaskOntoBaseFanInConflictCarriesStep(t *testing.T) {
 	gitC(t, b.Worktree, "commit", "-q", "-m", "b writes c.txt")
 
 	mr, err := moveTask(t, root, "g1/c")
-	var ce *moveConflictError
+	var ce *taskmove.ConflictError
 	if !errors.As(err, &ce) || !mr.Restacked || ce.Step == "" || mr.ConflictStep != ce.Step || !reflect.DeepEqual(ce.Files, []string{"c.txt"}) {
 		t.Fatalf("move = %+v, %v; want a fan-in conflict in c.txt", mr, err)
 	}
@@ -121,11 +122,11 @@ func TestMoveTaskOntoBaseReportsDependencyNotReady(t *testing.T) {
 	setStatus(t, root, "g2/a", store.TaskPending)
 
 	_, err := moveTask(t, root, "g2/b")
-	var dn *depNotReadyError
+	var dn *taskmove.NotReadyError
 	if !errors.As(err, &dn) || !strings.Contains(err.Error(), "not verified, published or landed; run it first") {
 		t.Fatalf("err = %v; want a dependency-not-ready error", err)
 	}
-	var ce *moveConflictError
+	var ce *taskmove.ConflictError
 	if errors.As(err, &ce) {
 		t.Errorf("not-ready error is also a conflict: %v", err)
 	}
@@ -140,7 +141,7 @@ func TestMoveTaskOntoBaseFanInReportsDependencyNotReady(t *testing.T) {
 	setStatus(t, root, "g1/a", store.TaskPending)
 
 	_, err := moveTask(t, root, "g1/c")
-	var dn *depNotReadyError
+	var dn *taskmove.NotReadyError
 	if !errors.As(err, &dn) || !strings.Contains(err.Error(), "cannot be rebased yet") {
 		t.Fatalf("err = %v; want a dependency-not-ready error", err)
 	}
