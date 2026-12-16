@@ -3376,6 +3376,73 @@ Five more tests failed now and then under load. Four tasks fixed them and one wr
   without keeper passes, even if published goals have not landed.
   Documented in `docs/GUIDE.md`, `docs/REFERENCE.md`, `docs/CONFIG.md` and `docs/REQUIREMENTS.md`.
 
+## M11 part 1, the test cache across worktrees (goal `g129`)
+
+Part 1 of [M11](MILESTONES.md#m11-a-faster-gate) makes Go's test cache reuse results in a fresh
+worktree. The other parts of M11 are still open (see the last paragraph).
+
+**Causes found.** Go's test cache key includes what a test reads from outside the package, so
+three things made the key differ between worktrees:
+
+- A test that reads a file of the module hashes the file's absolute path, size and modification
+  time. A fresh worktree gives every file a new modification time, so every package whose tests
+  walked the repository or read fixtures from disk reran in each new worktree (`internal/cli`,
+  `internal/gate` and `internal/testenv` among them, per [M11](MILESTONES.md#m11-a-faster-gate)).
+- `GIT_CONFIG_GLOBAL` held a path in the checkout, so the value differed per worktree.
+- A test that reads `PWD`, through `os.Getwd` or `filepath.Abs`, hashes the checkout's path. The
+  last one was in `internal/host`: its wrapper reached `os.Getwd` in `wrapper_unix.go` when a
+  process started without a `Dir`. `g129/residual-cache-misses` gave the processes that the
+  `internal/host` tests start a temporary `Dir`.
+
+**Changes.**
+
+- [internal/repotest](../internal/repotest/) is a new package for the tests that read the
+  repository from disk: its documents, scripts, Makefile and sources. It is the one package
+  allowed to rerun in the cache check, so it always runs.
+- Fixtures are embedded with `go:embed`, which tracks content rather than path or time. Golden
+  files, recorded runner streams, the shipped hook scripts, report fixtures and the TUI sources
+  are embedded by the package that owns them (for example `internal/graph/render_test.go`,
+  `internal/runner/testdata/testdata.go`, `hooks/scripts.go`, `internal/tui/source_check_test.go`).
+- The [Makefile](../Makefile) exports `GIT_CONFIG_*` for `check`, `test`, `flaky` and `cache-check`:
+  no maintenance or gc, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, and
+  `user.useConfigOnly`, so a test that commits without an identity fails locally too. No exported
+  value contains `$(CURDIR)`.
+- The [Makefile](../Makefile)'s `cache-check` target runs [scripts/cachecheck.sh](../scripts/cachecheck.sh).
+  It is not part of `make check`.
+- The comment in [check.yml](../.github/workflows/check.yml) says why CI keeps running every test
+  uncached (`-count=1`): the gate uses Go's test cache across worktrees, so CI is the check on a
+  wrong cached result.
+
+- `g129/residual-cache-misses` also fixed two failures. `scripts/cachecheck.sh` passed `TOUCH` on
+  to the tests it runs, so `make cache-check TOUCH=1` failed in its own `internal/repotest` tests;
+  the script now unsets `TOUCH`, and a test checks it. Two `internal/cli` tests failed when
+  `TMPDIR` contained a role name such as `implementer`; they now ignore the
+  `Review: git -C <dir>` line.
+
+**How to check.**
+
+- `make cache-check` warms the cache in the checkout, runs the same `go test` in a temporary
+  detached worktree of HEAD, and prints each package that reran with the reason. A package that
+  is not listed in [scripts/cachecheck-allowed.txt](../scripts/cachecheck-allowed.txt) fails the
+  check. It tests committed HEAD only, so commit first, and it runs the whole suite at least once.
+- `make cache-check TOUCH=1` (or `TOUCH=1` in the environment) gives every tracked file of the
+  worktree an old modification time first, which finds tests that depend on file times.
+- [scripts/cachecheck-allowed.txt](../scripts/cachecheck-allowed.txt) lists the packages that may
+  rerun: today only `internal/repotest`. A new test that reads repository files belongs in
+  `internal/repotest`, or embeds its input.
+- The warm run and the checked run need the same flags and GODEBUG. The script sets `GODEBUG`,
+  `GOFLAGS` (`-trimpath`) and the test flags (`-json -timeout=20m`) once for both runs, because Go
+  puts them in the cache key. A difference between the two runs makes every package miss.
+
+**Result.** The gate of `g129/residual-cache-misses` ran `make cache-check` and
+`make cache-check TOUCH=1` on the committed result. Both passed, and only `internal/repotest`
+reran. No timings are recorded yet.
+
+**Still open in M11.** Moving the logic tests out of `internal/cli` into the packages that hold the
+logic (the keeper, sync and CI cases), removing the real waits from the slowest `internal/cli`
+tests, and the before and after timings of `internal/cli` and of the test step on the same quiet
+machine, which go here once measured. [M11](MILESTONES.md#m11-a-faster-gate) has the exit criteria.
+
 ## Open findings
 
 Problems found while running mill on itself that are not fixed yet. When a goal fixes one, its
