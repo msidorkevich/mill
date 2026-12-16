@@ -3466,3 +3466,18 @@ docs task ticks it and moves it into the goal's section.
 - [ ] Finding 210: one-shot `mill keep` (one keeper pass, then exit) and `mill sync` (land merged
   reviews, restack, re-publish) overlap. Operator decision (2026-12-16): keep a one-pass command for
   scripts, either `mill keep` without `--watch` or folded into `mill sync`.
+- [ ] Finding 211: mill counts its own `mill/merge-order` commit status as CI. It reported #964 green
+  while the GitHub Actions check was still running (2026-12-16). Only the repository's own checks
+  should decide CI green or red; mill's statuses must not.
+- [ ] Finding 212: two tests of the run's merge tick fail by timing: in
+  `TestRunAutoPublishMoveHandsTheSlotOnlyToItsOwnTask` the keeper pass restacks `c1` itself (#965
+  CI), and `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` finds `review/g1/c` at a commit
+  other than the published one (#966 CI). Neither PR changed that code; #965 passed on its next
+  CI run.
+- [ ] Finding 213: the CI failure excerpt that the status hook records, and the CI fixer reads, is the
+  end of the job log (artifact upload and cleanup), not the failing test. On #965 the fixer could not
+  see `--- FAIL` and committed an unrelated change. The excerpt should hold the failing tests' output.
+- [ ] Finding 214: when CI fails and the keeper calls it a stale base, it restacks; if the published
+  commit is already on the new base, nothing is pushed, CI does not rerun and the task stays red with
+  `Nothing to do` (#966, 2026-12-16). After a restack that pushes nothing, the failure should go to the
+  CI fixer (or CI should be rerun) like any other red CI. Related to finding 207.
