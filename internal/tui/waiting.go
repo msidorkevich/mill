@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // waitingNote is the short form of a verified, approved task's waiting reason shown on its
@@ -34,6 +36,18 @@ func waitingNote(goal, reason string, maxW int) string {
 		w += rw
 	}
 	return b.String() + "…"
+}
+
+// rowWaiting is why t waits, for its Tasks pane row: an approved task's wait in the approval
+// queue, or why a pending task does not start; "" if neither.
+func rowWaiting(t goalTask) string {
+	if t.Waiting != "" {
+		return t.Waiting
+	}
+	if t.Status == store.TaskPending {
+		return t.WaitReason
+	}
+	return ""
 }
 
 // wrdShortenIDs replaces each "<goal>/" that starts a word of s with "", so the same goal's

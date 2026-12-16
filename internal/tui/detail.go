@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gate"
@@ -55,7 +56,9 @@ type detailView struct {
 	acts  *taskActions
 	store Store
 	// repo returns the paths of the task's repository, and why it cannot be used when it is gone.
-	repo   func(task string) (project.Paths, error)
+	repo func(task string) (project.Paths, error)
+	// snap returns the latest snapshot, for what mill does with the task now.
+	snap   func() snapshot
 	task   string
 	seq    int
 	data   *detailMsg // nil until the first refresh of task arrives
@@ -230,6 +233,7 @@ func (v *detailView) View(width, height int) string {
 			fmt.Fprintf(&b, "%s dropped: %s (it never runs again)\n", graph.Mark(t.Status), strx.OneLine(reason))
 		}
 		b.WriteString(repoLine)
+		v.writeNow(&b, paths, width)
 		fmt.Fprintf(&b, "attempts: %d  cost: $%.2f\n", len(d.show.Attempts), d.show.Usage.CostUSD)
 		b.WriteString("\nSpec:\n")
 		for _, l := range strings.Split(strings.TrimRight(t.Spec.Spec, "\n"), "\n") {
@@ -279,6 +283,31 @@ func (v *detailView) View(width, height int) string {
 	}
 	b.WriteString(keys)
 	return clip(b.String(), width, height)
+}
+
+// writeNow renders, in full, what mill does with the task now: the move phase of its claim
+// (with the newest gate log while it gates) and why a pending task does not start.
+func (v *detailView) writeNow(b *strings.Builder, paths project.Paths, width int) {
+	if v.snap == nil {
+		return
+	}
+	snap := v.snap()
+	line := func(s string) {
+		b.WriteString(lipgloss.NewStyle().Width(max(1, width)).Render(s) + "\n")
+	}
+	if c := snap.Claims[v.task]; c.MovePhase != "" {
+		line("now: " + c.MovePhase)
+		if c.MovePhase == store.MovePhaseGating {
+			line("  " + moveDetail(paths, c))
+		}
+	}
+	for _, ts := range snap.Tasks {
+		for _, t := range ts {
+			if t.ID == v.task && t.Status == store.TaskPending && t.WaitReason != "" {
+				line("waiting: " + t.WaitReason)
+			}
+		}
+	}
 }
 
 // writeReview renders the last verdict, its findings and the last gate result.
