@@ -20,7 +20,8 @@ type Queue = approvalq.Result
 
 // queue drains the approval queue through approvalq: it publishes the approved verified
 // tasks, dependencies first (with publish = "auto" approving the verified ones first), and
-// records the ones a dependency holds back.
+// records the ones a dependency holds back. With a Pipeline, a task whose publish conflicts
+// with the base branch is moved onto it, resolving the conflict (moveQueued).
 func (k *keeper) queue(ctx context.Context) error {
 	var out io.Writer
 	var lw *waitingLines
@@ -28,7 +29,11 @@ func (k *keeper) queue(ctx context.Context) error {
 		lw = &waitingLines{w: k.Out}
 		out = lw
 	}
-	res, err := approvalq.Drain(ctx, approvalq.Options{Store: k.Store, Cfg: k.Cfg, Worker: k.claims(), Goal: k.Goal, Out: out})
+	o := approvalq.Options{Store: k.Store, Cfg: k.Cfg, Worker: k.claims(), Goal: k.Goal, Out: out}
+	if k.Pipeline != nil {
+		o.Move = k.moveQueued
+	}
+	res, err := approvalq.Drain(ctx, o)
 	if lw != nil {
 		if ferr := lw.flush(); ferr != nil && err == nil {
 			err = ferr
@@ -39,8 +44,9 @@ func (k *keeper) queue(ctx context.Context) error {
 	return err
 }
 
-// waitingRe matches the drain's line for an approval a dependency holds back.
-var waitingRe = regexp.MustCompile(`^(\S+): approved, (publishes .*)$`)
+// waitingRe matches the drain's line for an approval that stays queued: a dependency holds it
+// back, or its conflict with the base branch waits for an agent slot.
+var waitingRe = regexp.MustCompile(`^(\S+): approved, ((?:publishes|conflicts with the base branch and waits) .*)$`)
 
 // waitingLines passes the drain's log through to w, writing its waiting lines as
 // "<id>: approved, waiting: <reason>".
