@@ -3572,3 +3572,12 @@ docs task ticks it and moves it into the goal's section.
   (interrupted, timed out, killed, over budget), mill saves the uncommitted changes as a patch in
   the attempt's run directory, records it in an event, and resets the worktree to the branch
   head. A prepare that still finds a dirty worktree does the same instead of blocking.
+- [ ] Finding 216: the run's merge check waits for whatever its keeper pass is doing, so merges go
+  unnoticed for as long as the pass takes. On 2026-12-16 during `g115`: the pass ran the CI fixer
+  for `g115/scheduler-wait-reason` inside itself (implement, wait for load and the gate slot,
+  gate, verify; 16:41-17:29), so #973 and #974, merged at 16:53, landed only at 17:29-17:31 and
+  their dependents waited; later the pass restacked `g115/drain-moves-conflict` and waited for
+  the single gate slot (17:31-17:53), so #975 and #976 again sat merged and unlanded. Merge
+  detection and landing should run on their own timer, apart from the keeper's slow work: a
+  keeper gate or fixer becomes queued work the scheduler runs like a task, not something the pass
+  waits on.
