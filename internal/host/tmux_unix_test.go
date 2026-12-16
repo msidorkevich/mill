@@ -152,7 +152,7 @@ func TestTmuxSocketIsPassedOnEveryCall(t *testing.T) {
 	t.Parallel()
 	tm, log, fake := fakeTmux(t)
 	tm.Socket = "mill-sock"
-	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: t.TempDir()})
+	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestTmuxKillStopsProcessGroupAndKillsWindow(t *testing.T) {
 	pidFile := filepath.Join(dir, "child.pid")
 	h, err := tm.Start(context.Background(), ProcSpec{
 		Argv: []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile + "; wait"},
-		Env:  []string{"PATH=/usr/bin:/bin"}, StdoutPath: filepath.Join(dir, "out"),
+		Env:  []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestTmuxInsideTmuxUsesTheCurrentSession(t *testing.T) {
 	t.Parallel()
 	tm, log, fake := fakeTmux(t)
 	tm.Getenv = fakeTmuxEnv(map[string]string{"TMUX": "/tmp/tmux-1/default,1,0", "TMUX_PANE": "%5"})
-	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: t.TempDir()})
+	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestTmuxOutsideTmuxCreatesThenReusesRepoSessionAndHintsOnce(t *testing.T) {
 		t.Fatalf("TmuxSessionName = %q", got)
 	}
 	for i := 0; i < 2; i++ {
-		h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: t.TempDir()})
+		h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +265,7 @@ func TestTmuxReusesExistingRepoSessionAndStillHints(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fake, "sessions"), []byte("mill-my-repo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: t.TempDir()})
+	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestTmuxWorkerWritesTmuxNamedWrapperFiles(t *testing.T) {
 	t.Parallel()
 	tm, _, fake := fakeTmux(t)
 	logs := t.TempDir()
-	h, err := tm.Start(context.Background(), ProcSpec{Name: "g1/x", Argv: []string{"/bin/sh", "-c", "exit 0"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: logs})
+	h, err := tm.Start(context.Background(), ProcSpec{Name: "g1/x", Argv: []string{"/bin/sh", "-c", "exit 0"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestTmuxRecordsWindowFileAndRemovesItOnClose(t *testing.T) {
 	logs := filepath.Join(dir, "a1")
 	h, err := tm.Start(context.Background(), ProcSpec{
 		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
-		StdoutPath: filepath.Join(dir, "out"), LogDir: logs,
+		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"), LogDir: logs,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -560,7 +560,7 @@ func TestTmuxWaitReportsClosedWindow(t *testing.T) {
 	t.Parallel()
 	tm, _, fake := fakeTmux(t)
 	logs := t.TempDir()
-	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: logs})
+	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +613,7 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 		return string(out)
 	}
 
-	h, err := tm.Start(context.Background(), ProcSpec{Name: "t a1 implementer", Argv: []string{"/bin/sh", "-c", "exit 3"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: t.TempDir()})
+	h, err := tm.Start(context.Background(), ProcSpec{Name: "t a1 implementer", Argv: []string{"/bin/sh", "-c", "exit 3"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,7 +623,7 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 	waitHandleExited(t, h)
 
 	logs := t.TempDir()
-	h, err = tm.Start(context.Background(), ProcSpec{Name: "t a1 gate 1", Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, LogDir: logs})
+	h, err = tm.Start(context.Background(), ProcSpec{Name: "t a1 gate 1", Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,6 +28,10 @@ GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
 export GODEBUG GOFLAGS
 test_flags='-json -timeout=20m'
 
+# Keep TOUCH out of the tests: those of this script run it themselves and would inherit it.
+touch=${TOUCH:-}
+unset TOUCH
+
 # gocachehash output is very large; keep only the lines needed while it streams.
 keep='^(testcache:|HASH\[testInputs\])'
 
@@ -85,7 +89,7 @@ git worktree add --detach "$wt" HEAD >/dev/null 2>&1 || {
 	fail "cannot create a worktree of HEAD: does the repository have a commit?"
 }
 
-if [ "${TOUCH:-}" = 1 ]; then
+if [ "$touch" = 1 ]; then
 	git -C "$wt" ls-files | while IFS= read -r f; do
 		touch -h -t 200001010000 "$wt/$f" || exit 1
 	done || fail "cannot change modification times in $wt"

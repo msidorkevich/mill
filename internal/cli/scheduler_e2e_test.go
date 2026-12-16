@@ -491,7 +491,7 @@ func TestTaskRunDuringRunJoinsScheduler(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, "will run it") || !strings.Contains(out, "hello: verified at ") {
 		t.Fatalf("task run: code %d\nstdout: %s\nstderr: %s", code, out, tr.stderr)
 	}
-	if strings.Contains(out, "implementer") || strings.Contains(out, "running it here") {
+	if strings.Contains(withoutReviewLine(out), "implementer") || strings.Contains(out, "running it here") {
 		t.Errorf("task run ran the task itself:\n%s", out)
 	}
 	if !strings.Contains(r.stdout.String(), "hello: started") {

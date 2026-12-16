@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -417,7 +418,7 @@ func TestTaskRunWaitsForSchedulerHoldingRunLock(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, "hello: verified at ") || !strings.Contains(out, "Review: git -C") {
 		t.Fatalf("task run: code %d\nstdout: %s\nstderr: %s", code, out, r.stderr)
 	}
-	if strings.Contains(out, "implementer") {
+	if strings.Contains(withoutReviewLine(out), "implementer") {
 		t.Fatalf("task run ran the task itself:\n%s", out)
 	}
 	atts, err := s.Attempts(ctx, "hello")
@@ -721,4 +722,11 @@ func TestTaskRunRateLimitedExitsBlockedWithReason(t *testing.T) {
 	if strings.Contains(r.stdout, "hello a2") {
 		t.Errorf("a second attempt ran after the rate limit:\n%s", r.stdout)
 	}
+}
+
+// withoutReviewLine drops the "Review: git -C <dir>" line of task run output. The directory
+// is under TMPDIR, whose path may itself contain a role name.
+func withoutReviewLine(out string) string {
+	lines := strings.Split(out, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "Review: git -C ") }), "\n")
 }
