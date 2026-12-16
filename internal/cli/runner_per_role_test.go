@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -35,7 +37,7 @@ const rprPlan = `{
 // implementer schema requires.
 func rprFakeOpencode(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "runner", "testdata", "opencode", "v2.4.1-edit.jsonl"))
+	raw, err := fs.ReadFile(testdata.FS, "opencode/v2.4.1-edit.jsonl")
 	if err != nil {
 		t.Fatal(err)
 	}
