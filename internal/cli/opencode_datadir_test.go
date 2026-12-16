@@ -12,15 +12,13 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func TestOpencodeRunnerGetsXDGDirectoriesFromConfiguredDataDir(t *testing.T) {
 	t.Parallel()
-	fixture, err := filepath.Abs(filepath.Join("..", "runner", "testdata", "opencode", "v2.4.1-edit.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	fixture := testdata.Copy(t, "opencode/v2.4.1-edit.jsonl")
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "opencode")
 	envFile := filepath.Join(dir, "run-env")

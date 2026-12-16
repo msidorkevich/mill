@@ -3,28 +3,19 @@ package cli
 import (
 	"bytes"
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// rruCopyStream copies a runner testdata stream into dir and returns the copy's path.
-func rruCopyStream(t *testing.T, dir, rel string) string {
+// rruCopyStream copies a runner testdata stream into a temporary file and returns its path.
+func rruCopyStream(t *testing.T, rel string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "runner", "testdata", rel))
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, filepath.Base(rel))
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return testdata.Copy(t, rel)
 }
 
 // rruRecover starts a running attempt of task t1 recorded as run by runnerName (none when
@@ -34,7 +25,7 @@ func rruRecover(t *testing.T, runnerName, rel string) (store.Attempt, string) {
 	t.Helper()
 	ctx := context.Background()
 	s, id := recoverStore(t)
-	stream := rruCopyStream(t, t.TempDir(), rel)
+	stream := rruCopyStream(t, rel)
 	if err := s.SetAttemptModel(ctx, id, "test-model", "test"); err != nil {
 		t.Fatal(err)
 	}
