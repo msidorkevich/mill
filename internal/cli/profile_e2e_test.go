@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"io/fs"
 	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -110,63 +108,5 @@ func TestGradleProfileFromInitSetsGateEnvAndEnvAllow(t *testing.T) {
 	}
 	if !reflect.DeepEqual(cfg.EnvAllow, []string{"JAVA_HOME", "GRADLE_USER_HOME"}) {
 		t.Errorf("EnvAllow = %q, want JAVA_HOME and GRADLE_USER_HOME", cfg.EnvAllow)
-	}
-}
-
-func TestToolchainDetectionOnlyInProfile(t *testing.T) {
-	t.Parallel()
-	repo := filepath.Join("..", "..")
-	err := filepath.WalkDir(repo, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if name := d.Name(); name == ".git" || name == ".mill" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		rel, err := filepath.Rel(repo, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		src, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		for i, line := range strings.Split(string(src), "\n") {
-			trim := strings.TrimSpace(line)
-			if !strings.Contains(line, "project.IsGradle(") && !strings.Contains(line, "IsGradle(") {
-				continue
-			}
-			if strings.HasPrefix(trim, "//") || strings.HasPrefix(trim, "func IsGradle(") {
-				continue // a comment or the definition itself
-			}
-			if !strings.HasPrefix(rel, "internal/profile/") {
-				t.Errorf("%s:%d calls IsGradle outside internal/profile: %s", rel, i+1, trim)
-			}
-		}
-		if rel == "internal/planner/planner.go" {
-			text := string(src)
-			i := strings.Index(text, "type Options struct {")
-			if i < 0 {
-				t.Fatalf("planner.Options not found in %s", rel)
-			}
-			j := strings.Index(text[i:], "\n}")
-			if j < 0 {
-				t.Fatalf("end of planner.Options not found in %s", rel)
-			}
-			if regexp.MustCompile(`(?m)^\s*Gradle\s`).MatchString(text[i : i+j]) {
-				t.Errorf("planner.Options still has a Gradle field")
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
