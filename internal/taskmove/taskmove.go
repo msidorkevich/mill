@@ -52,7 +52,15 @@ type Resolver struct {
 	Pipeline *pipeline.Pipeline
 	Out      io.Writer
 	Who      string // prefixes the reasons the move blocks the task with
+	// TryAgent, when set, is asked for an agent slot before the resolver starts on a conflict;
+	// the returned release frees it. Without a free slot the task is left as it is and the move
+	// returns ErrNoAgentSlot. A nil TryAgent always grants a slot.
+	TryAgent func(taskID string) (release func(), ok bool)
 }
+
+// ErrNoAgentSlot reports a conflicting move left undone because no agent slot was free to run
+// the resolver.
+var ErrNoAgentSlot = errors.New("no agent slot is free (max_parallel)")
 
 // BlockedError reports that a move with the resolver failed: the branch is unchanged and
 // the task was blocked with Reason.
@@ -99,7 +107,8 @@ func (e *NotReadyError) Error() string { return e.msg }
 // task's claim and checks its status.
 //
 // With rv set, a conflict of a linear move is resolved instead (MoveResolving): a move that
-// fails blocks the task and returns a *BlockedError. A fan-in restack never resolves.
+// fails blocks the task and returns a *BlockedError, and one that finds no agent slot returns
+// ErrNoAgentSlot. A fan-in restack never resolves.
 func Move(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, rv *Resolver) (Result, error) {
 	id := t.ID
 	var mr Result
@@ -244,7 +253,9 @@ func Move(ctx context.Context, s *store.Store, cfg config.Config, paths project.
 // resolver once, and a resolution must pass the publish gate at the new head and the verifier.
 // It records the branch as a plain rebase does and appends a task-rebased event. A failed move
 // leaves the branch unchanged, blocks the task and returns a *BlockedError; a task that was
-// not blocked by a restack is blocked plainly, so that sync never restores it. It is the
+// not blocked by a restack is blocked plainly, so that sync never restores it. Without a free
+// agent slot (Resolver.TryAgent) a conflicting move changes nothing and returns
+// ErrNoAgentSlot. It is the
 // conflict-resolving step of Move, which fills mr; call Move instead.
 func MoveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, rv *Resolver, t store.Task, br store.Branch, mr Result, landed bool) (Result, error) {
 	id := t.ID
@@ -265,9 +276,13 @@ func MoveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths
 			return publish.GateAtHead(ctx, po, t, br, "rebase")
 		},
 	}
-	res, err := restack.Move(ctx, o, mt, br, restack.Target{Onto: mr.Onto, OntoSHA: mr.OntoSHA, Landed: landed})
+	res, noSlot, err := restack.MoveWithSlot(ctx, o, mt, br, restack.Target{Onto: mr.Onto, OntoSHA: mr.OntoSHA, Landed: landed}, rv.TryAgent)
 	if err != nil {
 		return mr, err
+	}
+	if noSlot {
+		mr.ConflictFiles = res.Conflict
+		return mr, fmt.Errorf("moving %s onto %s needs the resolver, but %w; the task is unchanged, move it again when a slot is free", id, mr.Onto, ErrNoAgentSlot)
 	}
 	if res.Blocked {
 		if !restackBlocked {
@@ -328,7 +343,7 @@ func LandedBaseTip(ctx context.Context, cfg config.Config, root string) (string,
 // dependency (or the remote base branch when that one landed), merges the other dependencies
 // that have not landed and replays the task's own commits. A conflict aborts and leaves the
 // branch unchanged. It is the fan-in step of Move, which fills mr; call Move instead.
-func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, br store.Branch, mr Result) (Result, error) {
+func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, br store.Branch, mr Result) (_ Result, err error) {
 	id := t.ID
 	root := paths.Root
 	tg, err := fanin.Plan(ctx, s, cfg, root, t)
@@ -374,6 +389,15 @@ func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths proje
 		return mr, nil
 	}
 
+	// The fan-in restack does not go through restack.Move, so it names its move phase itself.
+	defer func() {
+		if perr := s.SetMovePhase(context.WithoutCancel(ctx), id, "", ""); perr != nil {
+			err = errors.Join(err, fmt.Errorf("%s: clear the move phase on its claim: %w", id, perr))
+		}
+	}()
+	if err := s.SetMovePhase(ctx, id, store.MovePhaseRebasing(tg.Onto), ""); err != nil {
+		return mr, fmt.Errorf("%s: record the move phase on its claim: %w", id, err)
+	}
 	fr, err := fanin.Restack(ctx, fanin.Options{Branch: br, Target: tg})
 	var ce *fanin.ConflictError
 	if errors.As(err, &ce) {
