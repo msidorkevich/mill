@@ -86,6 +86,9 @@ type Task struct {
 	// SentBack is true while the task is pending because `mill review changes` sent it back;
 	// any later status change clears it.
 	SentBack bool `json:"-"`
+	// PublishBlocked is the approved attempt of a task blocked because publishing it failed
+	// (see BlockPublish), 0 when none; any other status change clears it.
+	PublishBlocked int `json:"publish_blocked,omitempty"`
 }
 
 func (s *Store) ts() string { return s.now().UTC().Format(timeLayout) }
@@ -162,7 +165,7 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 // taskCols are the columns scanTask reads, in its order.
 const taskCols = `id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
 	model, status, phase, reason, created_at, updated_at, approved_at, approved_attempt, repo_root, repo_remote,
-	held_by, return_status, restack_from, sent_back`
+	held_by, return_status, restack_from, sent_back, publish_blocked`
 
 // scanTask reads one row of taskCols into a Task. A store scoped to a repository returns
 // *OtherRepoError for a task of another repository.
@@ -173,7 +176,7 @@ func (s *Store) scanTask(r rowScanner) (Task, error) {
 	var acc, chk, own, created, updated string
 	if err := r.Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 		&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
-		&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack); err != nil {
+		&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack, &t.PublishBlocked); err != nil {
 		return Task{}, err
 	}
 	if err := s.otherRepo("task", t.ID, t.Repo); err != nil {

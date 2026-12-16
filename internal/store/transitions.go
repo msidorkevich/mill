@@ -134,6 +134,9 @@ type statusOpts struct {
 	// sentBack, set only by RequestChanges, marks the task sent back (sent_back = 1); every
 	// other status change clears the mark.
 	sentBack bool
+	// publishBlocked, set only by BlockPublish, is the approved attempt of a task whose
+	// publish failed; every other status change clears the mark.
+	publishBlocked int
 }
 
 // setTaskStatusTx changes task id's status, phase and reason inside tx, after checking that
@@ -161,16 +164,17 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 	// The block state moves with the status: a block records its phase (and restack_from
 	// only when BlockRestack blocks); verified, published, landed and dropped clear both; any
 	// other status (a reset to pending, a run) keeps blocked_phase and clears restack_from.
-	// sent_back is set only when RequestChanges sends the task back and cleared otherwise.
-	q := `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, sent_back = ? WHERE id = ?`
-	args := []any{to, phase, reason, s.ts(), opts.restackFrom, opts.sentBack, id}
+	// sent_back is set only when RequestChanges sends the task back and cleared otherwise,
+	// and publish_blocked likewise only when BlockPublish blocks.
+	q := `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, sent_back = ?, publish_blocked = ? WHERE id = ?`
+	args := []any{to, phase, reason, s.ts(), opts.restackFrom, opts.sentBack, opts.publishBlocked, id}
 	switch {
 	case to == TaskBlocked:
-		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, blocked_phase = ?, sent_back = ? WHERE id = ?`
-		args = []any{to, phase, reason, s.ts(), opts.restackFrom, phase, opts.sentBack, id}
+		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, blocked_phase = ?, sent_back = ?, publish_blocked = ? WHERE id = ?`
+		args = []any{to, phase, reason, s.ts(), opts.restackFrom, phase, opts.sentBack, opts.publishBlocked, id}
 	case Done(to) || to == TaskDropped:
-		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = '', blocked_phase = '', sent_back = ? WHERE id = ?`
-		args = []any{to, phase, reason, s.ts(), opts.sentBack, id}
+		q = `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = '', blocked_phase = '', sent_back = ?, publish_blocked = ? WHERE id = ?`
+		args = []any{to, phase, reason, s.ts(), opts.sentBack, opts.publishBlocked, id}
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return from, goalID, fmt.Errorf("task %s: set status %s: %w", id, to, err)

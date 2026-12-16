@@ -107,6 +107,7 @@ mill/task@1 .task.model string,omitempty
 mill/task@1 .task.owns array
 mill/task@1 .task.owns[] string
 mill/task@1 .task.phase string,omitempty
+mill/task@1 .task.publish_blocked number,omitempty
 mill/task@1 .task.reason string,omitempty
 mill/task@1 .task.repo_remote string,omitempty
 mill/task@1 .task.repo_root string,omitempty
@@ -475,6 +476,7 @@ mill/review@1 .task.model string,omitempty
 mill/review@1 .task.owns array
 mill/review@1 .task.owns[] string
 mill/review@1 .task.phase string,omitempty
+mill/review@1 .task.publish_blocked number,omitempty
 mill/review@1 .task.reason string,omitempty
 mill/review@1 .task.repo_remote string,omitempty
 mill/review@1 .task.repo_root string,omitempty
