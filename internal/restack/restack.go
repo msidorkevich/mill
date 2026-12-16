@@ -8,6 +8,9 @@
 // is a failure, and a move never runs the gate or the verifier. With Options.ReturnConflict a
 // failure still restores the branch, but the task is left as it is and the Result carries the
 // failed step's files and the reason instead.
+//
+// A move says what it is doing through the move phase of the task's claim
+// (store.SetMovePhase) and clears it when it returns.
 package restack
 
 import (
@@ -97,8 +100,13 @@ type failure struct {
 // agent; any failure restores the branch to its old head and blocks the task
 // (claimwork.BlockRestack). A resolution whose gate was flaky and that the verifier passed
 // stays, and the task is held (claimwork.Hold). A returned error means mill itself failed.
-func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target) (Result, error) {
-	res := Result{Old: br, New: br}
+func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target) (res Result, err error) {
+	defer func() {
+		if perr := setPhase(context.WithoutCancel(ctx), o, t.ID, ""); perr != nil {
+			err = errors.Join(err, perr)
+		}
+	}()
+	res = Result{Old: br, New: br}
 	if br.HeadSHA != "" && tg.OntoSHA != "" {
 		in, err := gitx.IsAncestor(ctx, br.Worktree, tg.OntoSHA, br.HeadSHA)
 		if err != nil {
@@ -129,6 +137,9 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		if !ok {
 			preflightBlocked = true
 			return nil
+		}
+		if err := setPhase(lctx, o, t.ID, store.MovePhaseRebasing(tg.Onto)); err != nil {
+			return err
 		}
 		fail, err = rebase(lctx, o, t, br, tg, oldStart, oldBase, &res)
 		if err != nil {
@@ -211,6 +222,14 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 	return res, nil
 }
 
+// setPhase records phase as the move phase of task id; "" clears it.
+func setPhase(ctx context.Context, o Options, id, phase string) error {
+	if err := o.Store.SetMovePhase(ctx, id, phase, ""); err != nil {
+		return fmt.Errorf("%s: record move phase %q on its claim: %w", id, phase, err)
+	}
+	return nil
+}
+
 // rebase squashes the task's own commits and rebases them onto tg, running the resolver on
 // the first stop. ctx holds the worktree. On success it sets res.New.HeadSHA, res.Agent and
 // res.Rerere; a failed step is returned for the caller to restore and block.
@@ -235,6 +254,9 @@ func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Ta
 			return &failure{step: "the rebase", files: files, detail: "conflicts rerere did not resolve; no resolver runs"}, nil
 		}
 		o.Claims.Logf("%s: stopped at %s on conflicts in %s; running the resolver", t.ID, strx.Short(st.Stopped), strings.Join(files, ", "))
+		if err := setPhase(ctx, o, t.ID, store.MovePhaseResolving(files)); err != nil {
+			return nil, err
+		}
 		f, err := resolve(ctx, o, t, wt, tg, oldBase, files)
 		if err != nil || f != nil {
 			return f, err
@@ -298,6 +320,9 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 	if err := o.Claims.Activity(ctx, t.ID, "waiting for gate"); err != nil {
 		return nil, nil, err
 	}
+	if err := setPhase(ctx, o, t.ID, store.MovePhaseGating); err != nil {
+		return nil, nil, err
+	}
 	g, err := o.Gate(ctx, t, br)
 	if err != nil && !errors.As(err, &flaky) {
 		return &failure{step: "the gate", detail: err.Error()}, nil, nil
@@ -306,6 +331,9 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 		return &failure{step: "the gate", detail: "it failed after the resolution:\n" + publish.FailedCommands(g)}, nil, nil
 	}
 	if err := o.Claims.Activity(ctx, t.ID, "verify"); err != nil {
+		return nil, nil, err
+	}
+	if err := setPhase(ctx, o, t.ID, store.MovePhaseVerifying); err != nil {
 		return nil, nil, err
 	}
 	v, stop, err := o.Pipeline.Verify(pipeline.WithAttemptOrigin(ctx, o.Origin), t.ID)
