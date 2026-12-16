@@ -472,6 +472,27 @@ CREATE TABLE IF NOT EXISTS task_budget_grants (
 );
 CREATE INDEX IF NOT EXISTS task_budget_grants_task ON task_budget_grants(task_id);
 `},
+	// 39: the step of the move of a claimed task and the directory of its gate logs (see
+	// SetMovePhase), '' when none. An older mill ignores both.
+	{Additive: true, Backfill: addMovePhaseColumns},
+}
+
+// addMovePhaseColumns adds the move phase columns of task_claims (migration 39) that are
+// missing: a database set back to an earlier version may still have them.
+func addMovePhaseColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, name := range []string{"move_phase", "move_log_dir"} {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('task_claims') WHERE name = ?`, name).Scan(&n); err != nil {
+			return fmt.Errorf("read the columns of task_claims: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE task_claims ADD COLUMN `+name+` TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add column %s to task_claims: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // addReserveColumns adds the reserve columns of attempts (migration 35) that are missing: a

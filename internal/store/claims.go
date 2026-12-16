@@ -81,6 +81,11 @@ type TaskClaim struct {
 	// is when it last set Activity (zero until then).
 	Activity      string    `json:"activity,omitempty"`
 	ActivitySince time.Time `json:"activity_since,omitempty"`
+	// MovePhase is the step of the move of the task the holder is in ("" when none, see
+	// SetMovePhase); MoveLogDir is the directory of the gate logs of that move. Only the
+	// reads of all claims, such as ClaimedTasks, fill them.
+	MovePhase  string `json:"-"`
+	MoveLogDir string `json:"-"`
 }
 
 // BusyError is returned by ClaimTasks when a task is already being worked on.
@@ -313,6 +318,34 @@ func (s *Store) SetClaimActivity(ctx context.Context, c Claimer, id, activity st
 	return nil
 }
 
+// SetMovePhase records phase as the step of the move of task id, with logDir as the directory
+// of its gate logs; an empty phase clears both. It addresses the claim by task id, whoever
+// holds it: the caller holds it, possibly through another Claimer value. A task without a
+// claim (a landed task loses its claim) records nothing.
+func (s *Store) SetMovePhase(ctx context.Context, id, phase, logDir string) error {
+	if phase == "" {
+		logDir = ""
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE task_claims SET move_phase = ?, move_log_dir = ?
+		WHERE task_id = ?`, phase, logDir, id); err != nil {
+		return fmt.Errorf("set move phase of claim on %s: %w", id, err)
+	}
+	return nil
+}
+
+// AdvanceMovePhase is SetMovePhase for a claim that already has a move phase; it changes
+// nothing when none is set.
+func (s *Store) AdvanceMovePhase(ctx context.Context, id, phase, logDir string) error {
+	if phase == "" {
+		logDir = ""
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE task_claims SET move_phase = ?, move_log_dir = ?
+		WHERE task_id = ? AND move_phase != ''`, phase, logDir, id); err != nil {
+		return fmt.Errorf("advance move phase of claim on %s: %w", id, err)
+	}
+	return nil
+}
+
 // ClaimedTasks lists the claims whose process is still alive, by task id; a store scoped to a
 // repository lists only the claims on its tasks.
 func (s *Store) ClaimedTasks(ctx context.Context) (map[string]TaskClaim, error) {
@@ -338,7 +371,8 @@ type queryer interface {
 }
 
 func (s *Store) allClaims(ctx context.Context, q queryer) ([]TaskClaim, error) {
-	rows, err := q.QueryContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
+	rows, err := q.QueryContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since,
+		move_phase, move_log_dir
 		FROM task_claims WHERE `+s.repoTaskCond("task_id")+` ORDER BY task_id`, s.repoArgs()...)
 	if err != nil {
 		return nil, err
@@ -346,10 +380,12 @@ func (s *Store) allClaims(ctx context.Context, q queryer) ([]TaskClaim, error) {
 	defer rows.Close()
 	var out []TaskClaim
 	for rows.Next() {
-		c, err := scanClaim(rows)
+		var phase, logDir string
+		c, err := scanClaim(rows, &phase, &logDir)
 		if err != nil {
 			return nil, err
 		}
+		c.MovePhase, c.MoveLogDir = phase, logDir
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -437,11 +473,13 @@ func (s *Store) liveClaimHeldTx(ctx context.Context, tx *sql.Tx, dead []TaskClai
 	return held, nil
 }
 
-func scanClaim(r rowScanner) (TaskClaim, error) {
+// scanClaim reads a claim from r; extra receives the columns selected after activity_since.
+func scanClaim(r rowScanner, extra ...any) (TaskClaim, error) {
 	var c TaskClaim
 	var at string
 	var since sql.NullString
-	if err := r.Scan(&c.TaskID, &c.Owner, &c.PID, &c.Command, &c.Executable, &at, &c.Activity, &since); err != nil {
+	dest := []any{&c.TaskID, &c.Owner, &c.PID, &c.Command, &c.Executable, &at, &c.Activity, &since}
+	if err := r.Scan(append(dest, extra...)...); err != nil {
 		return TaskClaim{}, err
 	}
 	var err error
