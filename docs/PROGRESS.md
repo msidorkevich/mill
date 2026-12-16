@@ -3560,3 +3560,15 @@ docs task ticks it and moves it into the goal's section.
   commit is already on the new base, nothing is pushed, CI does not rerun and the task stays red with
   `Nothing to do` (#966, 2026-12-16). After a restack that pushes nothing, the failure should go to the
   CI fixer (or CI should be rerun) like any other red CI. Related to finding 207.
+- [ ] Finding 215: an attempt that ends without committing leaves its changes in the task's
+  worktree, and the next prepare refuses to rebase over them and blocks the task. On 2026-12-16
+  the CI fixer reopened `g115/scheduler-wait-reason`; its dependent `g115/cli-status-lines` was
+  interrupted mid-implement (16:41) and requeued, which the guide says rebases it onto the new
+  head. Its agent's uncommitted edits (two files, a new test, 362-line patch) stayed in the
+  worktree, so when it restarted at 17:30 the rebase failed ("has uncommitted changes; commit or
+  discard them") and it blocked until an operator saved the diff, cleaned the worktree and
+  retried. A timed-out attempt left the same state in g68. The worktree belongs to mill and the
+  next attempt starts from the branch head, so whenever an attempt ends without a commit
+  (interrupted, timed out, killed, over budget), mill saves the uncommitted changes as a patch in
+  the attempt's run directory, records it in an event, and resets the worktree to the branch
+  head. A prepare that still finds a dirty worktree does the same instead of blocking.
