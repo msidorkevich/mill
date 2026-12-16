@@ -109,7 +109,9 @@ type Options struct {
 	// (or base) before it runs, as `mill task rebase` does. It is called, with the task
 	// claimed, only for a task whose branch no longer contains a dependency's branch head (or,
 	// without dependencies, the tip of BaseBranch; for a landed dependency, the tip of
-	// BaseBranch on Remote). RepoDir is the repository the branches are read from.
+	// BaseBranch on Remote). A task held for a flaky gate, or blocked by a failed publish
+	// (Task.PublishBlocked), is always passed, still blocked: Reprepare gives it its status back
+	// or publishes it. RepoDir is the repository the branches are read from.
 	Reprepare  func(ctx context.Context, t store.Task) error
 	RepoDir    string
 	BaseBranch string
@@ -517,9 +519,9 @@ type runState struct {
 	// not finished, with the RestackBlockedFrom they had: they are re-prepared right before
 	// they start, once every dependency is verified again.
 	deferred map[string]string
-	// held are tasks held for a flaky gate (claimwork.FlakyHeld) that --retry-blocked left
-	// blocked because a dependency of theirs was not finished, parents first: poll retries
-	// them once every dependency is verified again.
+	// held are tasks that keep their approval when retried (see keepsApproval) and that
+	// --retry-blocked left blocked because a dependency of theirs was not finished, parents
+	// first: poll retries them once every dependency is verified again.
 	held []string
 	// baseCheck are tasks --retry-blocked put back to pending whose last block came from the
 	// gate failing on their starting point: Options.BaseCheck is called once before they start.
@@ -2149,10 +2151,10 @@ func (s *Scheduler) retryGoalIDs(bg context.Context, goal string) ([]string, err
 // children; a task whose dependency is not finished is re-prepared only right before it starts
 // (st.deferred), the others at once; a task whose last block was its gate failing on its
 // starting point gets a base check before it starts (st.baseCheck), and one whose last block
-// was a flaky gate is moved only then (Options.BringUpToDate). A verified or published task held
-// for a flaky gate (claimwork.FlakyHeld) does not become pending: it stays blocked, with its
-// approval, until it is re-prepared (reprepareHeld). The goal is taken up by the run when a
-// task was retried; the count includes the held ones.
+// was a flaky gate is moved only then (Options.BringUpToDate). A task held for a flaky gate or
+// blocked by a failed publish (see keepsApproval) does not become pending: it stays blocked,
+// with its approval, until it is re-prepared (reprepareHeld). The goal is taken up by the run
+// when a task was retried; the count includes the held ones.
 func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, error) {
 	// A task a restack blocked loses that mark when it is put back to pending; keep it
 	// for reprepare, which gives such a task its former status back.
@@ -2166,9 +2168,9 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 	for _, t := range tasks {
 		if t.Status == store.TaskBlocked && t.RestackBlockedFrom != "" {
 			restackFrom[t.ID] = t.RestackBlockedFrom
-			if held[t.ID], err = s.flakyHeld(bg, t); err != nil {
-				return 0, err
-			}
+		}
+		if held[t.ID], err = s.keepsApproval(bg, t); err != nil {
+			return 0, err
 		}
 		if !held[t.ID] && (t.Status == store.TaskBlocked || t.Status == store.TaskFailed) {
 			retry = append(retry, t.ID)
@@ -2248,8 +2250,22 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 	return n, nil
 }
 
-// flakyHeld reports whether blocked task t is held for a flaky gate (claimwork.FlakyHeld).
-func (s *Scheduler) flakyHeld(bg context.Context, t store.Task) (bool, error) {
+// publishBlocked reports whether t is blocked because publishing its approved attempt failed
+// (store.BlockPublish).
+func publishBlocked(t store.Task) bool {
+	return t.Status == store.TaskBlocked && t.PublishBlocked > 0 && t.HeldBy == ""
+}
+
+// keepsApproval reports whether a retry of task t moves it and gives it its status back, with
+// its approval, instead of running it again: t is blocked by a failed publish, or held for a
+// flaky gate (claimwork.FlakyHeld).
+func (s *Scheduler) keepsApproval(bg context.Context, t store.Task) (bool, error) {
+	if publishBlocked(t) {
+		return true, nil
+	}
+	if !claimwork.RestackBlocked(t) {
+		return false, nil
+	}
 	br, err := s.Store.GetBranch(bg, t.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -2285,10 +2301,11 @@ func (s *Scheduler) retryDeferredHeld(bg context.Context, st *runState) error {
 	return nil
 }
 
-// reprepareHeld retries task id, held for a flaky gate: with its claim held, Reprepare moves it
-// onto its current base, re-runs its gate and gives it the status it had back, or leaves it
-// blocked with the reason. A task that is busy, or no longer held, is left as it is. A returned
-// error means mill itself failed.
+// reprepareHeld retries task id, which keeps its approval (see keepsApproval): with its claim
+// held, Reprepare moves it onto its current base and gives it the status it had back, or
+// publishes it when a failed publish blocked it, or leaves it blocked with the reason. A task
+// that is busy, or no longer blocked that way, is left as it is. A returned error means mill
+// itself failed.
 func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) error {
 	if st.o.Reprepare == nil {
 		s.logf("%s: still blocked: no rebase is available in this run; run `mill task retry %s`", id, id)
@@ -2305,7 +2322,7 @@ func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) e
 	t, err := s.Store.GetTask(bg, id)
 	held := false
 	if err == nil {
-		held, err = s.flakyHeld(bg, t)
+		held, err = s.keepsApproval(bg, t)
 	}
 	var rerr error
 	if held {
@@ -2326,6 +2343,8 @@ func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) e
 		s.logf("%s: %s: %s", id, store.TaskBlocked, now.Reason)
 	case rerr != nil:
 		s.logf("%s: %s again, but its retry failed: %v", id, now.Status, rerr)
+	case publishBlocked(t):
+		s.logf("%s: %s; retried without a new attempt", id, now.Status)
 	default:
 		s.logf("%s: %s again: its gate passed", id, now.Status)
 	}

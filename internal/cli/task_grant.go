@@ -57,7 +57,8 @@ func runTaskGrant(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	defer s.Close()
-	release, err := claimTasks(ctx, env, s, "task grant", id)
+	claimer := store.NewClaimer("task grant")
+	release, err := claimTasksAs(ctx, env, s, claimer, id)
 	if err != nil {
 		return fail(err)
 	}
@@ -114,7 +115,7 @@ func runTaskGrant(ctx context.Context, env Env, args []string) int {
 	if err := s.GrantTaskBudget(ctx, id, grant, by, grantOrigin(env)); err != nil {
 		return fail(err)
 	}
-	line, err := retryClaimed(ctx, env, s, cfg, paths, t, "task grant")
+	line, err := retryClaimed(ctx, env, s, cfg, paths, claimer, t, "task grant")
 	if err != nil {
 		return fail(fmt.Errorf("granted %s, but the retry failed: %w; run `mill task retry %s`", fmtGrantLimits(grant), err, id))
 	}
