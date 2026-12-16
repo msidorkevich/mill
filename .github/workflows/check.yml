@@ -38,6 +38,8 @@ jobs:
           go-version-file: go.mod
       - name: install gotestsum
         run: go install gotest.tools/gotestsum@v1.13.0
+      # -count=1 is the check on a wrong cached result and must stay. mill's gate uses Go's test cache,
+      # also across worktrees, so CI runs every test uncached to catch a stale or wrong cached pass.
       - name: make check
         run: make check GOTESTFLAGS="-count=1 -timeout=20m" JUNITFILE=${{ runner.temp }}/junit.xml
       - name: upload JUnit XML
