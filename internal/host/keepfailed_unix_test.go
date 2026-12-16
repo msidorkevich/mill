@@ -36,6 +36,7 @@ func keepFailedStart(t *testing.T, keep time.Duration, script string) (hh *Herdr
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Argv:       []string{"/bin/sh", "-c", script},
 		Env:        []string{"PATH=/usr/bin:/bin"},
+		Dir:        t.TempDir(),
 		StdoutPath: filepath.Join(logs, "out"),
 	})
 	if err != nil {
@@ -148,6 +149,7 @@ func TestKeepFailedReportsDelayedCloseError(t *testing.T) {
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Argv:       []string{"/bin/sh", "-c", "exit 3"},
 		Env:        []string{"PATH=/usr/bin:/bin"},
+		Dir:        t.TempDir(),
 		StdoutPath: filepath.Join(t.TempDir(), "out"),
 	})
 	if err != nil {

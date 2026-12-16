@@ -150,7 +150,7 @@ func TestHerdrCapturesOutputExitCodeAndExactEnv(t *testing.T) {
 	// The environment is exactly spec.Env.
 	envOut := filepath.Join(dir, "env")
 	env := []string{"PATH=/usr/bin:/bin", "MILL_A=has space", "MILL_B=it's"}
-	h, err = hh.Start(context.Background(), ProcSpec{Argv: []string{"/usr/bin/env"}, Env: env, StdoutPath: envOut})
+	h, err = hh.Start(context.Background(), ProcSpec{Argv: []string{"/usr/bin/env"}, Env: env, Dir: t.TempDir(), StdoutPath: envOut})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +209,7 @@ func TestHerdrKillStopsProcessGroupAndClosesPane(t *testing.T) {
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Argv:       []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile + "; wait"},
 		Env:        []string{"PATH=/usr/bin:/bin"},
+		Dir:        t.TempDir(),
 		StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
@@ -234,7 +235,7 @@ func TestHerdrContextCancelKills(t *testing.T) {
 	t.Parallel()
 	hh, log, fake := fakeHerdr(t, "")
 	ctx, cancel := context.WithCancel(context.Background())
-	h, err := hh.Start(ctx, ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}})
+	h, err := hh.Start(ctx, ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestHerdrStartErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hh, _, _ := fakeHerdr(t, tc.create)
-			_, err := hh.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, StdoutPath: filepath.Join(t.TempDir(), "out")})
+			_, err := hh.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Dir: t.TempDir(), StdoutPath: filepath.Join(t.TempDir(), "out")})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
 			}
@@ -280,7 +281,7 @@ func TestHerdrStartFailsWhenPidNeverAppears(t *testing.T) {
 	script := "#!/bin/sh\necho \"$*\" >> " + shQuote(log) + "\n[ \"$2\" = create ] && echo '" + realTabCreate + "'\nexit 0\n"
 	testenv.WriteExecutable(t, hh.Bin, []byte(script))
 	hh.StartTimeout = 200 * time.Millisecond
-	_, err := hh.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, StdoutPath: filepath.Join(t.TempDir(), "out")})
+	_, err := hh.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Dir: t.TempDir(), StdoutPath: filepath.Join(t.TempDir(), "out")})
 	if err == nil || !strings.Contains(err.Error(), "pid") {
 		t.Fatalf("err = %v, want a pid timeout", err)
 	}
@@ -413,6 +414,7 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Argv:       []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + childFile + "; wait"},
 		Env:        []string{"PATH=/usr/bin:/bin"},
+		Dir:        t.TempDir(),
 		StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
@@ -474,7 +476,7 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	testenv.WriteExecutable(t, hh.Bin, []byte(script))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h, err := hh.Start(ctx, ProcSpec{Argv: []string{"/bin/true"}, StdoutPath: filepath.Join(t.TempDir(), "out")})
+	h, err := hh.Start(ctx, ProcSpec{Argv: []string{"/bin/true"}, Dir: t.TempDir(), StdoutPath: filepath.Join(t.TempDir(), "out")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +513,7 @@ func TestHerdrStartRecordsTabFileWithMillPidInLogDir(t *testing.T) {
 	logs := filepath.Join(dir, "a1")
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
-		StdoutPath: filepath.Join(dir, "out"), LogDir: logs,
+		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"), LogDir: logs,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -542,7 +544,7 @@ func TestHerdrStartRecordsTabFileWithMillPidInLogDir(t *testing.T) {
 	logs2 := filepath.Join(dir, "a2")
 	h, err = hh.Start(context.Background(), ProcSpec{
 		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
-		StdoutPath: filepath.Join(dir, "out2"), LogDir: logs2,
+		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out2"), LogDir: logs2,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -565,7 +567,7 @@ func TestHerdrStartFailsAndClosesTabWhenTabFileCannotBeWritten(t *testing.T) {
 	logs := filepath.Join(t.TempDir(), "logs")
 	// tab create puts a directory where the tab file goes.
 	hh, log, _ := fakeHerdr(t, `for f in `+shQuote(logs)+`/herdr-*.sh; do mkdir "${f%.sh}.tab"; done; echo '`+realTabCreate+`'`)
-	_, err := hh.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, LogDir: logs})
+	_, err := hh.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Dir: t.TempDir(), LogDir: logs})
 	if err == nil || !strings.Contains(err.Error(), "tab file "+logs) || !strings.Contains(err.Error(), ".tab") {
 		t.Fatalf("err = %v, want it to name the tab file", err)
 	}
@@ -716,7 +718,7 @@ func TestHerdrWrapperUnderDashLeadsItsOwnGroupAndKillStopsIt(t *testing.T) {
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Name: "dash worker",
 		Argv: []string{"/bin/sh", "-c", "echo $$ > " + workerFile + "; echo worker output; sleep 30 & echo $! > " + childFile + "; wait"},
-		Env:  []string{"PATH=/usr/bin:/bin"}, StdoutPath: filepath.Join(dir, "out"),
+		Env:  []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -777,7 +779,7 @@ func TestHerdrWrapperUnderDashRecordsExitWithoutJobControlNoise(t *testing.T) {
 	dir := t.TempDir()
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Argv: []string{"/bin/sh", "-c", "echo done; exit 4"},
-		Env:  []string{"PATH=/usr/bin:/bin"}, StdoutPath: filepath.Join(dir, "out"),
+		Env:  []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -835,7 +837,7 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	term := &fakeTerminal{}
 	h, err := startWrapped(context.Background(), term, cfg, ProcSpec{
 		Argv: []string{"/bin/sh", "-c", "echo hi; exit 5"}, Env: []string{"PATH=/usr/bin:/bin"},
-		StdoutPath: filepath.Join(dir, "out"),
+		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -855,7 +857,7 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	term = &fakeTerminal{}
 	h, err = startWrapped(context.Background(), term, cfg, ProcSpec{
 		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
-		StdoutPath: filepath.Join(dir, "out2"),
+		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out2"),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -25,7 +25,7 @@ if [ "$last" = "./..." ]; then kind=all; else kind=one.$(printf '%s' "$last" | t
 if [ "$PWD" = "$CC_CHECKOUT" ]; then tree=checkout; else tree=tree; fi
 old=no
 if [ -n "$(find data.txt -mtime +365 2>/dev/null)" ]; then old=yes; fi
-echo "$kind $tree args=$* GODEBUG=$GODEBUG GOFLAGS=$GOFLAGS old=$old" >>"$CC_DIR/calls.log"
+echo "$kind $tree args=$* GODEBUG=$GODEBUG GOFLAGS=$GOFLAGS TOUCH=${TOUCH-unset} old=$old" >>"$CC_DIR/calls.log"
 if [ -e "$CC_DIR/hang.$kind.$tree" ]; then
 	: >"$CC_DIR/started"
 	exec sleep 120
@@ -130,7 +130,8 @@ func (e *ccEnv) cmd(env ...string) *exec.Cmd {
 	cmd := exec.Command("sh", "scripts/cachecheck.sh")
 	cmd.Dir = e.repo
 	cmd.Env = append(ccGitEnv(), "PATH="+e.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"CC_DIR="+e.dir, "CC_CHECKOUT="+e.repo, "TMPDIR="+e.tmpdir, "GOFLAGS=-mod=mod")
+		"CC_DIR="+e.dir, "CC_CHECKOUT="+e.repo, "TMPDIR="+e.tmpdir, "GOFLAGS=-mod=mod",
+		"TOUCH=") // not the TOUCH=1 of a caller
 	cmd.Env = append(cmd.Env, env...)
 	return cmd
 }
@@ -324,6 +325,11 @@ func TestCacheCheckTouchChangesModTimesInTheWorktreeOnly(t *testing.T) {
 	}
 	if c := e.ccCall("all", "tree"); !strings.HasSuffix(c, "old=yes") {
 		t.Errorf("the worktree's files were not touched: %s", c)
+	}
+	for _, c := range e.calls() {
+		if !strings.Contains(c, " TOUCH=unset ") {
+			t.Errorf("TOUCH reaches the tests the script runs: %s", c)
+		}
 	}
 }
 
