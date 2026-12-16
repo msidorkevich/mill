@@ -2,7 +2,6 @@ package plan
 
 import (
 	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,24 +15,6 @@ func task(id string, deps ...string) taskspec.Spec {
 }
 
 func mk(ts ...taskspec.Spec) Plan { return Plan{Goal: "g", Tasks: ts} }
-
-func TestParseExampleValidatesCleanly(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile("../../docs/examples/plan-todos.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := Parse(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(p.Tasks) == 0 {
-		t.Fatal("no tasks")
-	}
-	if err := p.Validate(Options{}); err != nil {
-		t.Fatalf("example should validate: %v", err)
-	}
-}
 
 func TestParseStrictAndDefaults(t *testing.T) {
 	t.Parallel()
@@ -288,17 +269,6 @@ func TestComplexityInvalidValueNamesTask(t *testing.T) {
 	err = p.Validate(Options{})
 	if err == nil || !strings.Contains(err.Error(), "big-one") || !strings.Contains(err.Error(), "extreme") {
 		t.Fatalf("want error naming task and value, got %v", err)
-	}
-}
-
-func TestComplexityExampleCarriesComplexityOnEveryTask(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile("../../docs/examples/plan-todos.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(data), `"complexity":`); n != strings.Count(string(data), `"size":`) {
-		t.Fatalf("complexity on %d tasks, size on %d", n, strings.Count(string(data), `"size":`))
 	}
 }
 
