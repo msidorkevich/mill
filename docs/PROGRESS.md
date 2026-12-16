@@ -3584,11 +3584,16 @@ docs task ticks it and moves it into the goal's section.
   tasks and waited for the gate slot and the load, landed #975 and #976, published #981, then ran
   a combined check that waited for the load twice (109 and 84 > 16) before its probes; #981,
   merged at 18:31, landed only when that pass ended.
-- [ ] Finding 217: a keeper pass reads the config once, when it starts, and keeps it to its end.
-  `gate_max_load = 0` was set at about 17:48 on 2026-12-16 and the run printed `config reloaded:
-  gate_max_load apply to attempts started from now`, yet the pass that had started at about 17:32
-  went on waiting for the load (`gate_max_load 16`) in its keeper gate and combined check until
-  18:33. A live setting should apply to the pass's next wait or gate, not to the next pass.
+- [ ] Finding 217: gates that run outside an attempt keep the `gate_max_load` the run started with.
+  `runScheduler.runOnce` (`internal/cli/run.go`) reads the config once and builds the run's syncer
+  and publisher with it, and the publish gate's load wait (`internal/publish/publish.go`) reads
+  that copy (`o.Cfg`); only attempts (`Pipeline.Run` snapshots the live config) and each keeper
+  pass get the current one. `gate_max_load = 0` was in `.mill/config.toml` from about 18:00 on
+  2026-12-16 and the run printed `config reloaded: gate_max_load apply to attempts started from
+  now`, yet the run's move of the approved `g115/cli-status-lines` onto master before its publish
+  held the gate slot from 18:32 to 18:40 `waiting for load (212.70 > gate_max_load 16)`, and its
+  dependent could not start meanwhile. Every load wait (and every other live setting) should read
+  the live config, and the reload message should not suggest a setting applies where it does not.
 - [ ] Finding 218: nothing shows what a keeper pass or the combined check is doing. During the
   17:32-18:33 pass above no process ran while it waited for the load and the gate slot; the
   dashboard and `mill needs` showed the tasks as `published`/`verified` and only `merges last
