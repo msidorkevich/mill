@@ -37,24 +37,13 @@ func cbmEventCount(t *testing.T, e *ciFixEnv) int {
 }
 
 // cbmHandled publishes g1/a with ci_fix on, makes CI fail at its published head and runs a pass
-// in which the fixer commits nothing. It returns the env and the published head.
+// that sends it back, then makes it published at the same head again. It returns the env and
+// the published head.
 func cbmHandled(t *testing.T) (*ciFixEnv, string) {
 	t.Helper()
-	e := ciFixSetup(t, "true", runner.Script{
-		runner.RoleImplementer: {implStep(nil)},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
-	e.o.Cfg.MaxAttempts = 1
-	e.o.Pipeline.Cfg.MaxAttempts = 1
-	e.ciFixScript(t, "failure", ciFixChecks...)
-	pub := e.ciFixPublished(t)
-	e.pass(t)
-	if n := len(fixNothingEvents(t, e, CIFixNothingEvent)); n != 1 || e.ciFixPublished(t) != pub {
-		t.Fatalf("ci-fix-nothing events = %d, published %s; want 1 at %s\n%s", n, e.ciFixPublished(t), pub, e.out)
-	}
-	if n := len(e.ciFixImplPrompts()); n != 1 {
-		t.Fatalf("implementer runs = %d, want 1\n%s", n, e.out)
-	}
+	e := ciFixSetup(t, "true", runner.Script{}, true)
+	pub := rsbPass(t, e)
+	storetest.SetStatus(t, e.o.Store, taskID, store.TaskPublished)
 	return e, pub
 }
 
@@ -64,8 +53,8 @@ func TestCIFailureHandledIsRestackedOnceBaseMoved(t *testing.T) {
 	tip := e.moveMain(t, "other.txt", "other\n")
 
 	res := e.pass(t)
-	if n := len(e.ciFixImplPrompts()); n != 1 || len(res.Fixed) != 0 || len(res.Blocked) != 0 {
-		t.Fatalf("implementer runs = %d, result = %+v; want the fixer not run again\n%s", n, res, e.out)
+	if n := len(e.ciFixImplPrompts()); n != 0 || ciFixStatus(t, e).Status != store.TaskPublished || len(res.Blocked) != 0 {
+		t.Fatalf("implementer runs = %d, result = %+v; want the task not sent back again\n%s", n, res, e.out)
 	}
 	if len(res.Rebased) != 1 || res.Rebased[0].OntoSHA != tip || len(res.Republished) != 1 {
 		t.Fatalf("result = %+v; want restacked onto %s and republished\n%s", res, tip, e.out)
@@ -107,8 +96,8 @@ func TestCIFailureHandledWithBaseUnchangedIsLeftAlone(t *testing.T) {
 	if got := e.ciFixPublished(t); got != pub {
 		t.Fatalf("published = %s, want %s", got, pub)
 	}
-	if n := len(e.ciFixImplPrompts()); n != 1 {
-		t.Fatalf("implementer runs = %d, want 1", n)
+	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIRed {
+		t.Fatalf("status = %s (%s), want ci-red", tk.Status, tk.Reason)
 	}
 }
 
@@ -181,10 +170,7 @@ func cbmBranch(t *testing.T, e *ciFixEnv, id string) store.Branch {
 // for a branch's PR state.
 func cbmStackedSetup(t *testing.T) *ciFixEnv {
 	t.Helper()
-	e := &ciFixEnv{env: setupWith(t, "true", runner.Script{
-		runner.RoleImplementer: {implStep(nil)},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, taskspec.Spec{ID: "c", Title: "Task c", Kind: "implement", Spec: "add c",
+	e := &ciFixEnv{env: setupWith(t, "true", runner.Script{}, taskspec.Spec{ID: "c", Title: "Task c", Kind: "implement", Spec: "add c",
 		Acceptance: []string{"c exists"}, Owns: []string{}, Size: "S", DependsOn: []string{"a"}}), now: time.Unix(0, 0)}
 	ctx := context.Background()
 	wt := filepath.Join(t.TempDir(), "c")
@@ -228,12 +214,10 @@ func TestCIFailureOfStackedTaskIsRestackedOnceParentHeadMovedNotBaseMoved(t *tes
 	e.ciFixScript(t, "failure", ciFixChecks...)
 	old := cbmBranch(t, e, cbmChild).PublishedSHA
 	e.pass(t)
-	if n := len(cbmEvents(t, e, cbmChild, CIFixNothingEvent)); n != 1 || cbmBranch(t, e, cbmChild).PublishedSHA != old {
-		t.Fatalf("ci-fix-nothing events of %s = %d; want 1 at %s\n%s", cbmChild, n, old, e.out)
+	if n := len(cbmEvents(t, e, cbmChild, CIFixStartedEvent)); n != 1 || cbmBranch(t, e, cbmChild).PublishedSHA != old {
+		t.Fatalf("ci-fix-started events of %s = %d; want 1 at %s\n%s", cbmChild, n, old, e.out)
 	}
-	if n := len(e.ciFixImplPrompts()); n != 1 {
-		t.Fatalf("implementer runs = %d, want 1\n%s", n, e.out)
-	}
+	storetest.SetStatus(t, e.o.Store, cbmChild, store.TaskPublished)
 
 	// The remote base moves; the child's restack target is its parent's head, which did not.
 	e.moveMain(t, "other.txt", "other\n")
@@ -267,8 +251,8 @@ func TestCIFailureOfStackedTaskIsRestackedOnceParentHeadMovedNotBaseMoved(t *tes
 	if err := k.fixCI(ctx); err != nil {
 		t.Fatalf("fixCI: %v\n%s", err, e.out)
 	}
-	if n := len(e.ciFixImplPrompts()); n != 1 {
-		t.Fatalf("implementer runs = %d, want the fixer not run again\n%s", n, e.out)
+	if n := len(e.ciFixImplPrompts()); n != 0 {
+		t.Fatalf("implementer runs = %d, want none\n%s", n, e.out)
 	}
 	var rebased bool
 	for _, r := range res.Rebased {

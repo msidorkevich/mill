@@ -56,16 +56,11 @@ func TestCIRerunOfAnOutdatedPublishedTreeIsReported(t *testing.T) {
 	tkfWantReruns(t, e, e.pass(t), taskID)
 }
 
-func TestCIFixerRepublishIsNoCIRerun(t *testing.T) {
+func TestCISendBackIsNoCIRerun(t *testing.T) {
 	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
+	e := ciFixSetup(t, "true", runner.Script{}, true)
 	e.ciFixScript(t, "failure", ciFixChecks...)
-	res := e.pass(t)
-	if len(res.Fixed) != 1 {
-		t.Fatalf("result = %+v, want fixed\n%s", res, e.out)
+	if res := e.pass(t); len(res.CIReruns) != 0 || len(res.Republished) != 0 || ciFixStatus(t, e).Status != "pending" {
+		t.Errorf("result = %+v, want a send-back and no CI re-run\n%s", res, e.out)
 	}
-	tkfWantReruns(t, e, res)
 }

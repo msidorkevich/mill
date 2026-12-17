@@ -326,24 +326,14 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
 	}
 }
 
-func TestRunMergeCheckCIFixerWaitsForAFreeAgentSlot(t *testing.T) {
+func TestRunMergeCheckSendsFailedCIBackWithoutAFreeAgentSlot(t *testing.T) {
 	t.Parallel()
 	g := newGates(t)
 	log := filepath.Join(t.TempDir(), "agents")
 	done := `"output": {"summary": "s", "files_changed": [], "notes": ""}`
 	verdict := `{"output": {"verdict": "pass", "summary": "ok", "findings": []}}`
-	// Each mill process plays the script from its first step: p's implementer writes p.txt, and
-	// run again as the fixer it finds the file, logs itself and fixes it.
-	var fixer string
-	if err := json.Unmarshal([]byte(rmrShell(t, log, g.dir, "p-fixer")), &fixer); err != nil {
-		t.Fatal(err)
-	}
-	pShell, err := json.Marshal("if [ -f p.txt ]; then " + fixer + "; echo fixed > p.txt; else echo x > p.txt; fi")
-	if err != nil {
-		t.Fatal(err)
-	}
 	script := `{"tasks": {
-  "g1/p": {"implementer": [{"shell": ` + string(pShell) + `, ` + done + `}], "verifier": [` + verdict + `]},
+  "g1/p": ` + taskSteps(`{"p.txt": "x\n"}`) + `,
   "g2/q": {"implementer": [{"shell": ` + rmrShell(t, log, g.dir, "q-agent") + `, ` + done + `, "files": {"q.txt": "x\n"}}], "verifier": [` + verdict + `]}
 }}`
 	// One agent slot, held by q's agent from the start of the run.
@@ -352,7 +342,7 @@ func TestRunMergeCheckCIFixerWaitsForAFreeAgentSlot(t *testing.T) {
 	if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
 		t.Fatalf("run g1: %+v", r)
 	}
-	bare := addRemote(t, root)
+	addRemote(t, root)
 	if r := run(t, root, nil, "review", "approve", "g1/p"); r.code != ExitOK {
 		t.Fatalf("approve g1/p: %+v", r)
 	}
@@ -373,39 +363,24 @@ cat "$f"
 		return started == 1
 	})
 
-	// p's CI fails while q's agent holds the only slot: the fix is skipped with its reason.
+	// p's CI fails while q's agent holds the only slot: p is sent back without an agent run.
+	published := ciPollPublishedSHA(t, s, "g1/p")
 	failure := `{"schema": "mill/status@1", "state": "failure", "url": "", "checks": [{"name": "unit", "state": "failure", "summary": "p.txt is wrong"}]}`
 	if err := os.WriteFile(filepath.Join(hook.dir, "g1_p.json"), []byte(failure), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	waitSched(t, r, "the skipped CI fix of g1/p", func() bool {
-		return strings.Contains(r.stdout.String(), "g1/p: skipped: no agent slot free (max_parallel); tried again at the next pass")
+	waitSched(t, r, "g1/p to be sent back", func() bool {
+		return strings.Contains(r.stdout.String(), "g1/p: CI failed at "+published[:8]+" (unit); sent back to the implementer")
 	})
+	rsbWantSentBack(t, s, "g1/p", published, "unit")
 	if _, started := rmrMaxConcurrent(t, log); started != 1 {
-		t.Fatalf("agents started = %d while q's agent held the only slot, want 1 (no fixer)", started)
+		t.Errorf("agents started = %d, want only q's, which holds the only slot", started)
 	}
 	if h, _ := rmrHead(t, s, "g1/p"); h != headBefore {
-		t.Errorf("g1/p moved to %s while no agent slot was free, want %s", h, headBefore)
+		t.Errorf("g1/p moved to %s with the send-back, want %s", h, headBefore)
 	}
-
-	// q's agent ends (its gate stays held, which takes no agent slot): a later check runs the
-	// fixer and publishes the fix. The status turns pending first, so the fix is not fixed again.
-	g.release(t, "q-agent")
-	waitSched(t, r, "the fixer to start once the slot is free", func() bool {
-		_, started := rmrMaxConcurrent(t, log)
-		return started == 2
-	})
-	hook.ciPollScript(t, "g1/p", "pending", "")
-	g.release(t, "p-fixer")
-	waitSched(t, r, "the fix of g1/p to be published", func() bool {
-		ref := remoteRefs(t, bare)["refs/heads/review/g1/p"]
-		return ref != "" && gitC(t, bare, "show", ref+":p.txt") == "fixed"
-	})
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
-		t.Errorf("g2/q = %s/%s after the fix, want running in its gate", st, ph)
-	}
-	if most, _ := rmrMaxConcurrent(t, log); most > 1 {
-		t.Errorf("at most %d agents ran at once, want at most max_parallel = 1", most)
+	if st, _ := statusOf(t, s, "g2/q"); st != store.TaskRunning {
+		t.Errorf("g2/q = %s after the send-back, want running", st)
 	}
 }
 

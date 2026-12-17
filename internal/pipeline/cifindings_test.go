@@ -48,7 +48,7 @@ func TestCIFindingsWithoutFailingCheckIsEmpty(t *testing.T) {
 	}
 }
 
-func TestRecordCIFailureFindingsReachNextImplementerPrompt(t *testing.T) {
+func TestCIFindingsOfSendBackReachNextImplementerPrompt(t *testing.T) {
 	t.Parallel()
 	e := setup(t, "grep -q hello hello.txt", runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"}), impl(map[string]string{"hello.txt": "hello again\n"})},
@@ -58,19 +58,12 @@ func TestRecordCIFailureFindingsReachNextImplementerPrompt(t *testing.T) {
 	if out := e.run(t, "keep"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	ctx := context.Background()
 	checks := []CICheck{
 		{Name: "lint", State: "success", URL: "https://ci.example/lint"},
 		{Name: "unit", State: "failure", URL: "https://ci.example/unit", Summary: "FAIL TestHello"},
 		{Name: "e2e", State: "failure", URL: "https://ci.example/e2e", Summary: "timeout in login"},
 	}
-	if err := e.p.RecordCIFailure(ctx, "keep", "0123456789abcdef", checks); err != nil {
-		t.Fatal(err)
-	}
-	evs := e.events(t, "keep", "attempt-findings")
-	if len(evs) != 1 || evs[0]["attempt"] != float64(2) {
-		t.Fatalf("attempt-findings events = %+v", evs)
-	}
+	rsbSendBack(t, e, "keep", "0123456789abcdef", checks)
 	if out := e.run(t, "keep"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
@@ -89,16 +82,15 @@ func TestRecordCIFailureFindingsReachNextImplementerPrompt(t *testing.T) {
 	}
 }
 
-func TestRecordCIFailureWithoutFailingCheckFails(t *testing.T) {
-	t.Parallel()
-	e := setup(t, "true", runner.Script{}, nil)
-	e.task(t, "keep")
+// rsbSendBack sends the task back with the CI findings of checks, as the keeper does.
+func rsbSendBack(t *testing.T, e *env, taskID, commit string, checks []CICheck) {
+	t.Helper()
 	ctx := context.Background()
-	err := e.p.RecordCIFailure(ctx, "keep", "0123456789abcdef", []CICheck{{Name: "lint", State: "success"}})
-	if err == nil || !strings.Contains(err.Error(), "no failing check") {
-		t.Fatalf("RecordCIFailure = %v, want an error about no failing check", err)
+	n, err := e.p.Store.MaxAttemptN(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if evs := e.events(t, "keep", "attempt-findings"); len(evs) != 0 {
-		t.Fatalf("attempt-findings events = %+v, want none", evs)
+	if err := e.p.Store.RequestChanges(ctx, taskID, n, CIFindings(commit, checks), "CI failed"); err != nil {
+		t.Fatal(err)
 	}
 }

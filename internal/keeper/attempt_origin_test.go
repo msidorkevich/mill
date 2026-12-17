@@ -50,21 +50,6 @@ func originWant(t *testing.T, e *env, want map[string]string) {
 	}
 }
 
-func TestOriginKeeperCIFixRecordsKeepCIFix(t *testing.T) {
-	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
-	e.o.GateSlotPoll = originPoll
-	e.ciFixScript(t, "failure", ciFixChecks...)
-
-	if res := e.pass(t); len(res.Fixed) != 1 || len(res.Blocked) != 0 {
-		t.Fatalf("result = %+v\n%s", res, e.out)
-	}
-	originWant(t, e.env, map[string]string{"implementer": store.OriginKeepCIFix, "verifier": store.OriginKeepCIFix})
-}
-
 func TestOriginKeeperRestackFixerRecordsKeepFix(t *testing.T) {
 	t.Parallel()
 	e := setup(t, "grep -q fixed shared.txt", runner.Script{

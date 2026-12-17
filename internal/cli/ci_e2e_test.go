@@ -13,6 +13,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -25,24 +26,8 @@ const (
 	ciE2EInterval = time.Hour
 )
 
-// ciE2EOutput is the stdout of keep --watch. It calls onFixer once, when the keeper announces
-// the fixer: the only moment the failure is recorded for the head that is still published.
-type ciE2EOutput struct {
-	bytes.Buffer
-	onFixer func()
-}
-
-func (o *ciE2EOutput) Write(p []byte) (int, error) {
-	if o.onFixer != nil && bytes.Contains(p, []byte("running the fixer")) {
-		f := o.onFixer
-		o.onFixer = nil
-		f()
-	}
-	return o.Buffer.Write(p)
-}
-
 // ciE2ESetup publishes g1/a to a bare remote with the fake runner, configures the scripted
-// status hook with ci_fix, and leaves the fake script set up for one fixer run and verdict.
+// status hook with ci_fix, and leaves the fake script set up for one fixing run of g1/a.
 func ciE2ESetup(t *testing.T) (root, bare string, h *ciPollHook) {
 	t.Helper()
 	root, bare = publishedGoal(t)
@@ -59,7 +44,7 @@ func ciE2ESetup(t *testing.T) (root, bare string, h *ciPollHook) {
 		t.Fatal(err)
 	}
 	tuiManualPublish(t, root)
-	// Every keep pass loads the script afresh, so these are the fixer's first steps.
+	// Every mill process loads the script afresh, so these are the first steps of the next run.
 	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(fanInScript(`{"a.txt": "fixed\n"}`)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +64,38 @@ func ciE2EStatus(t *testing.T, h *ciPollHook, state string, checks ...hook.Statu
 	if err := os.WriteFile(filepath.Join(h.dir, strings.ReplaceAll(ciE2ETask, "/", "_")+".json"), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// rsbWantSentBack fails unless task id is pending and marked sent back for the failure of check
+// at the commit sha, with one ci-fix-started event.
+func rsbWantSentBack(t *testing.T, s *store.Store, id, sha, check string) {
+	t.Helper()
+	ctx := context.Background()
+	tk, err := s.GetTask(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "CI failed at " + sha[:8] + ": " + check; tk.Status != store.TaskPending || !tk.SentBack || tk.Reason != want {
+		t.Errorf("%s = %s %q, sent back %v; want pending, sent back with %q", id, tk.Status, tk.Reason, tk.SentBack, want)
+	}
+	if n := rsbStarted(t, s, id); n != 1 {
+		t.Errorf("%s has %d %s events, want 1", id, n, keeper.CIFixStartedEvent)
+	}
+}
+
+// rsbStarted is the number of ci-fix-started events of task id.
+func rsbStarted(t *testing.T, s *store.Store, id string) (n int) {
+	t.Helper()
+	evs, err := s.TaskEvents(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Kind == keeper.CIFixStartedEvent {
+			n++
+		}
+	}
+	return n
 }
 
 // ciE2EColumn is the CI column of g1/a in `mill review`.
@@ -101,7 +118,7 @@ func ciE2EShows(t *testing.T, root, state, sha string) {
 	}
 }
 
-func TestCIEndToEndKeepWatchShowsAndFixesAFailure(t *testing.T) {
+func TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix(t *testing.T) {
 	t.Parallel()
 	root, bare, h := ciE2ESetup(t)
 	s := openTestStore(t, root)
@@ -109,11 +126,8 @@ func TestCIEndToEndKeepWatchShowsAndFixesAFailure(t *testing.T) {
 	ciE2EStatus(t, h, "pending")
 	h.ciPollCalls(t)
 
-	out := &ciE2EOutput{}
-	var atFixer string
-	out.onFixer = func() { atFixer = ciE2EColumn(t, root) }
-
-	var fixed string // the head published by the fix
+	out := &bytes.Buffer{}
+	var fixed string // the head published after the fix
 	var queries []int
 	passes := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
@@ -126,7 +140,17 @@ func TestCIEndToEndKeepWatchShowsAndFixesAFailure(t *testing.T) {
 			}
 			ciE2EStatus(t, h, "failure",
 				hook.StatusCheck{Name: "unit", State: "failure", URL: "https://example.test/checks/unit", Summary: "FAIL TestA"})
-		case 2: // failure was fixed and re-published; the new head is due but not queried yet
+		case 2: // the failure sent the task back; the next run fixes it and its approval publishes it
+			rsbWantSentBack(t, s, ciE2ETask, old, "unit")
+			if got := ciPollPublishedSHA(t, s, ciE2ETask); got != old {
+				t.Errorf("published head = %s after the send-back, want unchanged %s", got, old)
+			}
+			if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
+				t.Fatalf("run g1 after the send-back: %+v", r)
+			}
+			if r := run(t, root, nil, "review", "approve", ciE2ETask); r.code != ExitOK {
+				t.Fatalf("approve the fix: %+v", r)
+			}
 			fixed = ciPollPublishedSHA(t, s, ciE2ETask)
 			if fixed == old {
 				t.Fatalf("%s was not re-published after the failure:\n%s", ciE2ETask, out)
@@ -165,31 +189,21 @@ func TestCIEndToEndKeepWatchShowsAndFixesAFailure(t *testing.T) {
 	if want := []int{1, 1, 1, 0}; !reflect.DeepEqual(queries, want) {
 		t.Errorf("status hook runs per pass = %v, want %v", queries, want)
 	}
-	if atFixer != "failure" {
-		t.Errorf("review CI when the fixer started = %q, want failure", atFixer)
-	}
 
 	// The CI lines and the per-pass summaries, in the order printed.
 	var lines []string
 	for _, l := range strings.Split(out.String(), "\n") {
 		summary := strings.HasPrefix(l, "  "+ciE2ETask+"  pending at ") ||
 			strings.HasPrefix(l, "  "+ciE2ETask+"  failure at ") || strings.HasPrefix(l, "  "+ciE2ETask+"  success at ")
-		if summary || strings.Contains(l, ": CI ") || strings.HasPrefix(l, ciE2ETask+": republished ") {
+		if summary || strings.Contains(l, ": CI ") {
 			lines = append(lines, l)
-		}
-	}
-	republished := ciE2ETask + ": republished "
-	for i, l := range lines {
-		if strings.HasPrefix(l, republished) {
-			lines[i] = republished
 		}
 	}
 	want := []string{
 		"g1/a: CI pending at " + old[:8] + " " + ciE2EURL,
 		"  g1/a  pending at " + old[:8],
 		"g1/a: CI failure at " + old[:8] + ": unit " + ciE2EURL,
-		"g1/a: CI failed at " + old[:8] + " (unit); running the fixer",
-		republished,
+		"g1/a: CI failed at " + old[:8] + " (unit); sent back to the implementer",
 		"  g1/a  failure at " + old[:8],
 		"g1/a: CI success at " + fixed[:8] + " " + ciE2EURL,
 		"  g1/a  success at " + fixed[:8],
@@ -215,6 +229,10 @@ func TestCIEndToEndKeepWatchShowsAndFixesAFailure(t *testing.T) {
 	}
 	if want := []string{"pending " + old, "failure " + old, "success " + fixed}; !reflect.DeepEqual(recorded, want) {
 		t.Errorf("%s events = %v, want %v", cistatus.Event, recorded, want)
+	}
+
+	if n := rsbStarted(t, s, ciE2ETask); n != 1 {
+		t.Errorf("%s has %d %s events after the fix, want 1", ciE2ETask, n, keeper.CIFixStartedEvent)
 	}
 
 	// The fix went through the fake implementer and verifier and reached the remote.

@@ -74,7 +74,7 @@ func TestScopeRequestsKeepsCIRequestOfAnotherTaskRestack(t *testing.T) {
 	}
 }
 
-func TestCIRequestRecordedByRecordCIFailureNamesTestedCommit(t *testing.T) {
+func TestCIRequestOfSendBackNamesTestedCommit(t *testing.T) {
 	t.Parallel()
 	e := setup(t, "grep -q hello hello.txt", runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"}), impl(map[string]string{"hello.txt": "hello again\n"})},
@@ -84,11 +84,8 @@ func TestCIRequestRecordedByRecordCIFailureNamesTestedCommit(t *testing.T) {
 	if out := e.run(t, "named"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	ctx := context.Background()
 	sha := "0123456789abcdef0123456789abcdef01234567"
-	if err := e.p.RecordCIFailure(ctx, "named", sha, []CICheck{{Name: "unit", State: "failure"}, {Name: "e2e", State: "failure"}}); err != nil {
-		t.Fatal(err)
-	}
+	rsbSendBack(t, e, "named", sha, []CICheck{{Name: "unit", State: "failure"}, {Name: "e2e", State: "failure"}})
 	got := crsRequests(t, e, "named")
 	if len(got) != 2 {
 		t.Fatalf("ScopeRequests = %+v, want the two ci findings", got)

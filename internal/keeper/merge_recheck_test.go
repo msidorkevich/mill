@@ -105,8 +105,8 @@ func TestMergeRecheckFetchesAtMostOncePerMinute(t *testing.T) {
 	if n := e.fetches.Load(); n != 0 {
 		t.Fatalf("re-check fetches = %d, want none within a minute of the sync's fetch", n)
 	}
-	if len(res.Fixed) != 1 || res.Fixed[0] != taskID || mergeRecheckLanded(res, taskID) {
-		t.Fatalf("result = %+v, want the unmerged task fixed\n%s", res, e.out)
+	if !mergeRecheckStatus(t, e.o.Store, taskID).SentBack || mergeRecheckLanded(res, taskID) {
+		t.Fatalf("result = %+v, want the unmerged task sent back\n%s", res, e.out)
 	}
 }
 

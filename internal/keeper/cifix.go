@@ -12,40 +12,47 @@ import (
 	"github.com/msidorkevich/mill/internal/fanin"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
+	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/sendback"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
 
-// CIFixStartedEvent records that the keeper started the fixer for a CI failure; its seq is the
-// ci-status event acted on, so each failure record is fixed once.
+// CIFixStartedEvent records that the keeper sent a task back to its implementer for a CI
+// failure, in the same transaction as the send-back; its seq is the ci-status event acted on,
+// so each failure record is sent back once.
 const CIFixStartedEvent = "ci-fix-started"
 
 // CIStaleBaseEvent records that a CI failure ran on a base behind the task's restack target:
-// the keeper restacked and re-published the task instead of running the fixer. Its seq is the
+// the keeper restacked and re-published the task instead of sending it back. Its seq is the
 // ci-status event acted on.
 const CIStaleBaseEvent = "ci-stale-base"
 
-// CIFixNothingEvent records that the fixer committed nothing for a CI failure: the task stays
-// published. Its seq is the ci-status event acted on.
+// CIFixNothingEvent is the event of older versions, whose CI fixer ran in the keeper: it
+// committed nothing for a CI failure and the task stayed published. Nothing writes it any more;
+// databases that hold it are still read. Its seq is the ci-status event acted on.
 const CIFixNothingEvent = "ci-fix-nothing"
 
 // CIRepublishedEvent records that a CI failure ran on a published commit whose tree differs
 // from the tree Publish would build now from the task's gated head: the keeper re-published
-// the task instead of running the fixer. Its seq is the ci-status event acted on.
+// the task instead of sending it back. Its seq is the ci-status event acted on.
 const CIRepublishedEvent = "ci-republished"
 
-// fixCI runs the fixer (KP7) for every published task whose latest CI status is a failure of
-// its current published head that no earlier pass acted on. It does nothing unless ci_fix is
-// set. A failure of an older head is ignored: the next poll queries the current one. A task
-// the pass's poll failed for is left to a later pass.
+// fixCI acts on every published task whose latest CI status is a failure of its current
+// published head that no earlier pass acted on: it restacks or re-publishes the task when the
+// failure may not be the task's, and sends it back to its implementer otherwise (KP7). It does
+// nothing unless ci_fix is set. A failure of an older head is ignored: the next poll queries
+// the current one. A task the pass's poll failed for is left to a later pass. A send-back runs
+// no agent and needs no agent slot; a restack of a stale base, whose resolver or gate fixer may
+// run, takes one first.
 func (k *keeper) fixCI(ctx context.Context) error {
 	if !k.Cfg.CIFix {
 		return nil
 	}
 	tasks, err := k.Store.PublishedSummaries(ctx)
 	if err != nil {
-		return fmt.Errorf("list the published tasks to fix their CI failures: %w", err)
+		return fmt.Errorf("list the published tasks to act on their CI failures: %w", err)
 	}
 	for _, ts := range tasks {
 		if g, _ := store.SplitTaskID(ts.ID); k.Goal != "" && g != k.Goal {
@@ -64,31 +71,24 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		if due == ciNotDue {
 			continue
 		}
-		// A task merged since the pass's sync is landed, not fixed.
-		if landed, err := k.landedMeanwhile(ctx, ts.ID, "running the CI fixer"); err != nil {
+		// A task merged since the pass's sync is landed, not sent back.
+		if landed, err := k.landedMeanwhile(ctx, ts.ID, "acting on its CI failure"); err != nil {
 			return err
 		} else if landed {
 			continue
 		}
-		release, ok := k.agentSlot(ts.ID)
-		if !ok {
-			continue
-		}
-		if err := func() error {
-			defer release()
-			return k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
-				// Read again under the claim: another process may have acted on it meanwhile.
-				rec, due, err := k.ciFailure(ctx, ts.ID)
-				if err != nil || due == ciNotDue {
-					return err
-				}
-				if due == ciDueBaseMoved {
-					_, err := k.ciStaleBase(ctx, ts.ID, rec, true)
-					return err
-				}
-				return k.ciFix(ctx, ts.ID, rec)
-			})
-		}(); err != nil {
+		if err := k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
+			// Read again under the claim: another process may have acted on it meanwhile.
+			rec, due, err := k.ciFailure(ctx, ts.ID)
+			if err != nil || due == ciNotDue {
+				return err
+			}
+			if due == ciDueBaseMoved {
+				_, err := k.ciStaleBase(ctx, ts.ID, rec, true)
+				return err
+			}
+			return k.ciFix(ctx, ts.ID, rec)
+		}); err != nil {
 			return err
 		}
 	}
@@ -101,15 +101,15 @@ type ciDue int
 const (
 	// ciNotDue: nothing to do.
 	ciNotDue ciDue = iota
-	// ciDueFix: a failure no pass acted on; ciFix handles it (stale base, tree, fixer).
+	// ciDueFix: a failure no pass acted on; ciFix handles it (stale base, tree, send-back).
 	ciDueFix
 	// ciDueBaseMoved: a failure already acted on whose restack target moved since; only
-	// ciStaleBase handles it, never the fixer.
+	// ciStaleBase handles it, never a send-back.
 	ciDueBaseMoved
 )
 
 // ciFailure returns the latest ci-status record of task id and what is due for it. Only a
-// failure of the task's current published head is due: for the fixer when no ci-fix-started,
+// failure of the task's current published head is due: for ciFix when no ci-fix-started,
 // ci-stale-base or ci-republished event names it, otherwise for a restack when the task's
 // restack target tip is not in the failing commit and no ci-stale-base event records that tip
 // for it.
@@ -175,11 +175,10 @@ func (k *keeper) ciFailure(ctx context.Context, id string) (cistatus.Record, ciD
 	return rec, ciDueBaseMoved, nil
 }
 
-// ciFix runs the fixer on the claimed published task id for the CI failure rec: the failing
-// checks become the findings of an implement attempt; once verified (the pipeline's gate at
-// the new head and its verifier passed) the task is re-published, so the next poll queries CI
-// at the new head. A task the fixer does not get verified is blocked. A fixer that committed
-// nothing leaves the task published, whatever the outcome.
+// ciFix acts on the CI failure rec of the claimed published task id: a failure on a stale base
+// or an outdated published tree restacks or re-publishes the task, any other sends it back to
+// its implementer with the failing checks as findings. The ci-fix-started event that marks rec
+// as acted on is recorded in the transaction of the send-back.
 func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) error {
 	if stale, err := k.ciStaleBase(ctx, id, rec, false); err != nil || stale {
 		return err
@@ -187,95 +186,60 @@ func (k *keeper) ciFix(ctx context.Context, id string, rec cistatus.Record) erro
 	if differs, err := k.ciTreeDiffers(ctx, id, rec); err != nil || differs {
 		return err
 	}
-	failing := cistatus.FailingChecks(rec)
-	names := make([]string, len(failing))
-	checks := make([]pipeline.CICheck, len(failing))
-	for i, c := range failing {
-		names[i] = c.Name
-		checks[i] = pipeline.CICheck(c)
+	findings, names := ciFailureFindings(rec)
+	res, err := sendback.Send(ctx, sendback.Options{Store: k.Store, TaskID: id, Findings: findings,
+		Reason:  fmt.Sprintf("CI failed at %s: %s", strx.Short(rec.SHA), names),
+		Claimer: &k.Claimer, Origin: store.OpOriginAuto, Command: "keep", Out: k.Stderr,
+		EventKind: CIFixStartedEvent, EventData: map[string]any{"seq": rec.Seq, "sha": rec.SHA}})
+	if res.Sent {
+		k.claims().Logf("%s: CI failed at %s (%s); sent back to the implementer", id, strx.Short(rec.SHA), names)
 	}
-	// The fixer works on the task branch, not on the published squash: tell it which commit
-	// CI tested, so a failure it cannot reproduce at its head is not taken as nothing to fix.
-	if len(checks) > 0 {
-		note := fmt.Sprintf("CI tested the published commit %s (this task's own change squashed onto its parent); its tree is the one the task's gated head publishes to now, so the local head differs from it only by the parent.", rec.SHA)
-		if s := strings.TrimSpace(checks[0].Summary); s != "" {
-			note += "\n" + s
-		}
-		checks[0].Summary = note
-	}
-	what := fmt.Sprintf("keeper: CI failed at %s: %s", strx.Short(rec.SHA), strings.Join(names, ", "))
-	goalID, _ := store.SplitTaskID(id)
-	if _, err := k.Store.AppendEvent(ctx, CIFixStartedEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA}); err != nil {
-		return fmt.Errorf("record that the fixer starts on the CI failure of %s: %w", id, err)
-	}
-	if err := k.Pipeline.RecordCIFailure(ctx, id, rec.SHA, checks); err != nil {
-		return k.claims().Block(ctx, id, fmt.Sprintf("%s; the failure could not be recorded for the fixer: %v", what, err))
-	}
-	if err := k.claims().Activity(ctx, id, "fix"); err != nil {
-		return err
-	}
-	k.claims().Logf("%s: CI failed at %s (%s); running the fixer", id, strx.Short(rec.SHA), strings.Join(names, ", "))
-	// The published commit is a squash, so whether the fixer committed anything shows in the
-	// task branch's head before and after its run.
-	br, err := k.Store.GetBranch(ctx, id)
 	if err != nil {
-		return fmt.Errorf("load the branch of %s before the CI fixer: %w", id, err)
+		return fmt.Errorf("send %s back for its CI failure at %s: %w", id, strx.Short(rec.SHA), err)
 	}
-	var out pipeline.Outcome
-	var before, after string
-	if err := k.lockTask(ctx, id, func(lctx context.Context) (err error) {
-		head := func() (string, error) {
-			sha, err := gitx.RevParse(lctx, k.Paths.Root, "refs/heads/"+br.Name)
-			if err != nil {
-				return "", fmt.Errorf("read the head of %s to see whether the CI fixer changed %s; restore the branch and retry: %w", br.Name, id, err)
-			}
-			return sha, nil
-		}
-		if before, err = head(); err != nil {
-			return err
-		}
-		if out, err = k.Pipeline.Run(pipeline.WithAttemptOrigin(lctx, store.OriginKeepCIFix), id); err != nil {
-			return fmt.Errorf("fixer for %s: %w", id, err)
-		}
-		after, err = head()
-		return err
-	}); err != nil {
-		return err
+	if res.ReopenedGoal != "" {
+		k.claims().Logf("%s: goal %s was %s; reopened (approved)", id, res.ReopenedGoal, res.GoalWas)
 	}
-	if after == before {
-		if err := k.Store.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
-			return fmt.Errorf("record %s as published again after the CI fixer changed nothing: %w", id, err)
-		}
-		if _, err := k.Store.AppendEvent(ctx, CIFixNothingEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA}); err != nil {
-			return fmt.Errorf("record that the CI fixer found nothing to change in %s: %w", id, err)
-		}
-		k.claims().Logf("%s: CI fixer found nothing to change; left published", id)
-		return nil
-	}
-	if out.Status != store.TaskVerified {
-		return k.claims().Block(ctx, id, fmt.Sprintf("%s; the fixer did not get it verified: %s", what, out.Reason))
-	}
-	// The fixer kept the approval while it ran (for recovery should it be killed); its
-	// commits are new code.
-	if err := k.Store.ClearApproval(ctx, id, "keeper: the CI fixer changed the published task"); err != nil {
-		return fmt.Errorf("%s: %w", id, err)
-	}
-	k.res.Fixed = append(k.res.Fixed, id)
-	k.claims().Logf("%s: fixed at %s", id, strx.Short(out.HeadSHA))
-	// The review branch still holds the old head: the task stays published, so that the
-	// re-publish is an update (on_update runs) rather than a first publish.
-	if err := k.Store.SetTaskStatus(ctx, id, store.TaskPublished, "", ""); err != nil {
-		return fmt.Errorf("record %s as published again after the CI fix: %w", id, err)
-	}
-	return k.republish(ctx, id)
+	return nil
 }
 
-// ciTreeDiffers re-publishes the claimed published task id instead of fixing the CI failure
-// rec when the tree of the commit CI tested differs from the tree Publish would build now from
-// the task's gated head: the published commit was built on a parent that lacked something, or
-// the parent moved, so the failure may not be the task's. A publish refusal (such as a parent
-// lacking a landed dependency) is reported by the re-publish, never turned into a fixer run. It
-// reports whether it re-published; the next poll queries CI at the new head.
+// ciFailureFindings returns the findings the CI failure rec sends a task back with, one per
+// failing check, and the names of those checks for the reason. A failure that names no failing
+// check gives one finding that says so.
+func ciFailureFindings(rec cistatus.Record) (findings []prompt.Finding, names string) {
+	failing := cistatus.FailingChecks(rec)
+	if len(failing) == 0 {
+		issue := fmt.Sprintf("CI failed at the published commit %s, but the status hook reported no failing check", rec.SHA)
+		if rec.URL != "" {
+			issue += "; read the CI results at " + rec.URL
+		} else {
+			issue += " and no CI URL"
+		}
+		return []prompt.Finding{{Source: "ci", Issue: issue + ".", Commit: rec.SHA}}, "no failing check reported"
+	}
+	list := make([]string, len(failing))
+	checks := make([]pipeline.CICheck, len(failing))
+	for i, c := range failing {
+		list[i] = c.Name
+		checks[i] = pipeline.CICheck(c)
+	}
+	// The implementer works on the task branch, not on the published squash: tell it which
+	// commit CI tested, so a failure it cannot reproduce at its head is not taken as nothing to
+	// fix.
+	note := fmt.Sprintf("CI tested the published commit %s (this task's own change squashed onto its parent); its tree is the one the task's gated head publishes to now, so the local head differs from it only by the parent.", rec.SHA)
+	if s := strings.TrimSpace(checks[0].Summary); s != "" {
+		note += "\n" + s
+	}
+	checks[0].Summary = note
+	return pipeline.CIFindings(rec.SHA, checks), strings.Join(list, ", ")
+}
+
+// ciTreeDiffers re-publishes the claimed published task id instead of sending it back for the
+// CI failure rec when the tree of the commit CI tested differs from the tree Publish would build
+// now from the task's gated head: the published commit was built on a parent that lacked
+// something, or the parent moved, so the failure may not be the task's. A publish refusal (such
+// as a parent lacking a landed dependency) is reported by the re-publish, never turned into a
+// send-back. It reports whether it re-published; the next poll queries CI at the new head.
 func (k *keeper) ciTreeDiffers(ctx context.Context, id string, rec cistatus.Record) (bool, error) {
 	root := k.Paths.Root
 	tested, err := gitx.TreeOf(ctx, root, rec.SHA)
@@ -385,11 +349,12 @@ func (k *keeper) ciRestackTarget(ctx context.Context, id string) (ciTarget, erro
 	return c, nil
 }
 
-// ciStaleBase restacks the claimed published task id instead of fixing the CI failure rec when
-// the failing run's base is behind the task's restack target (the remote base tip when its
-// dependencies landed or it has none, otherwise its parent's head): the failure may come from
-// the old base. moved says the failure was already acted on and the target moved since. It
-// reports whether it restacked; the next poll queries CI at the new head.
+// ciStaleBase restacks the claimed published task id instead of sending it back for the CI
+// failure rec when the failing run's base is behind the task's restack target (the remote base
+// tip when its dependencies landed or it has none, otherwise its parent's head): the failure may
+// come from the old base. moved says the failure was already acted on and the target moved
+// since. It reports whether the failure is of a stale base: the task was restacked, and the next
+// poll queries CI at the new head, or no agent slot was free and a later pass restacks it.
 func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record, moved bool) (bool, error) {
 	t, err := k.Store.GetTask(ctx, id)
 	if err != nil {
@@ -401,7 +366,7 @@ func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record
 	}
 	c, err := k.ciRestackTarget(ctx, id)
 	if pe := (*fanInPlanError)(nil); errors.As(err, &pe) {
-		// Whether the base is stale cannot be told: neither restacked nor fixed.
+		// Whether the base is stale cannot be told: neither restacked nor sent back.
 		return true, k.keepGoingFanIn(ctx, id, pe.err)
 	}
 	if err != nil || c.wait {
@@ -416,6 +381,18 @@ func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record
 	if in {
 		return false, nil
 	}
+
+	// The restack may need the resolver or the gate fixer. One agent slot for both is taken
+	// before anything is recorded or moved: without one the task stays as it is and the failure
+	// stays due, so the next pass tries again.
+	release, ok := k.agentSlot(id)
+	if !ok {
+		return true, nil
+	}
+	defer release()
+	try := k.TryAgent
+	k.TryAgent = nil // the restack's agents run in the slot held here
+	defer func() { k.TryAgent = try }()
 
 	goalID, _ := store.SplitTaskID(id)
 	if _, err := k.Store.AppendEvent(ctx, CIStaleBaseEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA, "target": tip}); err != nil {

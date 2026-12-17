@@ -98,28 +98,10 @@ func TestCIFailureOnPublishedTreeThatDiffersRepublishesWithoutFixer(t *testing.T
 	}
 }
 
-func TestCIFailureOnMatchingPublishedTreeRunsFixerNamingTestedCommit(t *testing.T) {
+func TestCIFailureOnMatchingPublishedTreeIsSentBack(t *testing.T) {
 	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
-	e.ciFixScript(t, "failure", ciFixChecks...)
-	pub := e.ciFixPublished(t)
-
-	res := e.pass(t)
-	if len(res.Fixed) != 1 || len(res.Republished) != 1 || len(res.Blocked) != 0 {
-		t.Fatalf("result = %+v\n%s", res, e.out)
-	}
-	ip := e.ciFixImplPrompts()
-	if len(ip) != 1 {
-		t.Fatalf("implementer prompts = %d, want 1\n%s", len(ip), e.out)
-	}
-	for _, want := range []string{"CI tested the published commit " + pub, "differs from it only by the parent", "FAIL TestHello", "timeout in login"} {
-		if !strings.Contains(ip[0], want) {
-			t.Fatalf("fixer prompt lacks %q:\n%s", want, ip[0])
-		}
-	}
+	e := ciFixSetup(t, "true", runner.Script{}, true)
+	rsbPass(t, e)
 	if evs := republishedEvents(t, e); len(evs) != 0 {
 		t.Fatalf("ci-republished events = %v, want none", evs)
 	}
