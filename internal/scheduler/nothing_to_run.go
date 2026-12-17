@@ -72,7 +72,7 @@ func NothingToRun(ctx context.Context, s NothingToRunReader, goalID string) (*St
 	watched := false
 	for _, t := range tasks {
 		status[t.ID] = t.Status
-		if t.Status == store.TaskPublished || (t.Status == store.TaskVerified && t.Approved) {
+		if store.IsPublished(t.Status) || (t.Status == store.TaskVerified && t.Approved) {
 			watched = true
 		}
 	}

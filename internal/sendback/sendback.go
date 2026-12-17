@@ -195,14 +195,14 @@ func CommentFinding(c store.PRComment) prompt.Finding {
 	return prompt.Finding{Source: SourcePRComment, Issue: issue}
 }
 
-// Reviewable returns task id when it is verified or published, the states in which it can be
+// Reviewable returns task id when it is verified or published (see store.IsPublished), the states in which it can be
 // reviewed; verb says what was refused in the error.
 func Reviewable(ctx context.Context, s *store.Store, id, verb string) (store.Task, error) {
 	t, err := s.GetTask(ctx, id)
 	if err != nil {
 		return t, err
 	}
-	if t.Status != store.TaskVerified && t.Status != store.TaskPublished {
+	if t.Status != store.TaskVerified && !store.IsPublished(t.Status) {
 		return t, fmt.Errorf("task %s is %s: only a verified or published task can be %s; see `mill task show %s`", id, t.Status, verb, id)
 	}
 	return t, nil

@@ -261,3 +261,26 @@ func TestComputeKeepsPRURLAfterFailedRun(t *testing.T) {
 		t.Fatalf("Compute = %+v; want g1/a with PR https://example.test/pr/1", doc.Rounds)
 	}
 }
+
+func TestComputeRoundsIncludeCIGreenAndCIRedTasks(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.goal([]string{"a"}, []string{"b", "a"})
+	f.publish("g1/a", "main", "")
+	f.publish("g1/b", "review/g1/a", "")
+	want := Doc{Rounds: []Round{
+		{Round: 1, Tasks: []Task{task("g1/a", "", "main")}},
+		{Round: 2, Tasks: []Task{task("g1/b", "", "review/g1/a", "g1/a")}},
+	}, Queued: []Queued{}}
+	for _, statuses := range [][2]string{{store.TaskCIGreen, store.TaskCIRed}, {store.TaskCIRed, store.TaskCIGreen}} {
+		storetest.SetStatus(t, f.s, "g1/a", statuses[0])
+		storetest.SetStatus(t, f.s, "g1/b", statuses[1])
+		got, err := Compute(f.ctx, f.s, "main", "")
+		if err != nil {
+			t.Fatalf("Compute: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("a %s, b %s: Compute = %+v, want %+v", statuses[0], statuses[1], got, want)
+		}
+	}
+}
