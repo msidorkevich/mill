@@ -9,7 +9,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 )
 
-// ReviewTask is a task awaiting review (verified) or a merge (published).
+// ReviewTask is a task awaiting review (verified) or a merge (published, see IsPublished).
 type ReviewTask struct {
 	TaskSummary
 	PublishedRef    string `json:"published_ref,omitempty"`
@@ -18,7 +18,7 @@ type ReviewTask struct {
 	ApprovedAttempt int    `json:"approved_attempt,omitempty"`
 }
 
-// ReviewTasks lists verified and published tasks, oldest first (created_at, then id).
+// ReviewTasks lists verified and published (see IsPublished) tasks, oldest first (created_at, then id).
 func (s *Store) ReviewTasks(ctx context.Context) ([]ReviewTask, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.status, t.phase,
 		COALESCE(MAX(a.n), 0), COALESCE(SUM(a.input_tokens), 0), COALESCE(SUM(a.output_tokens), 0),
@@ -26,8 +26,8 @@ func (s *Store) ReviewTasks(ctx context.Context) ([]ReviewTask, error) {
 		COALESCE((SELECT b.published_ref FROM branches b WHERE b.task_id = t.id), ''),
 		t.approved_at, t.approved_attempt
 		FROM tasks t LEFT JOIN attempts a ON a.task_id = t.id
-		WHERE t.status IN (?, ?) AND `+s.repoCond("t.repo_root")+`
-		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(TaskVerified, TaskPublished)...)
+		WHERE t.status IN (?, ?, ?, ?) AND `+s.repoCond("t.repo_root")+`
+		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed)...)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func onHoldReason(id string) string {
 // RejectTask rejects a task: it is blocked with reason (display only) and held by itself
 // (held_by = id). Every descendant that is not landed or dropped is put on hold: blocked,
 // held by id, with the status it goes back to on release (return_status: its status when
-// verified or published, else empty) and the display reason "on hold: dependency <id> was
+// verified or published, see IsPublished, else empty) and the display reason "on hold: dependency <id> was
 // rejected". A descendant already held by another rejected task keeps its return status; a
 // descendant that was itself rejected stays held by its own rejection. A descendant running
 // under a live claim of a process other than c is skipped and left unchanged. The descendants
@@ -177,7 +177,7 @@ func (s *Store) RejectTask(ctx context.Context, c Claimer, id, reason string) (R
 		}
 		if heldBy == "" {
 			returnStatus = ""
-			if status == TaskVerified || status == TaskPublished {
+			if status == TaskVerified || IsPublished(status) {
 				returnStatus = status
 			}
 		}

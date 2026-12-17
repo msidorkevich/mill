@@ -82,7 +82,7 @@ func (s *Store) ModelStats(ctx context.Context) ([]ModelStat, error) {
 		g.attempts += attempts
 		g.cost += cost
 		switch status {
-		case TaskVerified, TaskPublished, TaskLanded:
+		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskLanded:
 			if attempts == 1 && firstN == 1 {
 				g.passed++
 			}
@@ -136,7 +136,7 @@ func (s *Store) ModelStats(ctx context.Context) ([]ModelStat, error) {
 }
 
 // GroupTaskCosts returns the total cost (all attempts, retries included) of each finished
-// task (verified, published, landed, failed or blocked; dropped tasks are left out) with at least one implementer attempt
+// task (verified, published in any CI state, landed, failed or blocked; dropped tasks are left out) with at least one implementer attempt
 // in the (size, complexity, model) group, grouped as ModelStats groups them: model is the
 // model of the task's first implementer attempt ("-" when unrecorded) and a task without a
 // stored complexity counts as medium. Costs are in ascending order. It changes nothing.
@@ -146,11 +146,11 @@ func (s *Store) GroupTaskCosts(ctx context.Context, size, complexity, model stri
 			ORDER BY a.n, a.id LIMIT 1), ''),
 		(SELECT COALESCE(SUM(a.cost_usd), 0) FROM attempts a WHERE a.task_id = t.id)
 		FROM tasks t
-		WHERE t.size = ? AND t.status IN (?, ?, ?, ?, ?)
+		WHERE t.size = ? AND t.status IN (?, ?, ?, ?, ?, ?, ?)
 		AND EXISTS (SELECT 1 FROM attempts a WHERE a.task_id = t.id AND a.role = ?)
 		AND `+s.repoCond("t.repo_root"),
-		s.withRepo(RoleImplementer, size, TaskVerified, TaskPublished, TaskLanded, TaskFailed, TaskBlocked,
-			RoleImplementer)...)
+		s.withRepo(RoleImplementer, size, TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskLanded,
+			TaskFailed, TaskBlocked, RoleImplementer)...)
 	if err != nil {
 		return nil, fmt.Errorf("read task costs of %s/%s/%s: %w", size, complexity, model, err)
 	}

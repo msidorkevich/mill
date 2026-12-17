@@ -42,7 +42,7 @@ func (s *Store) DropTask(ctx context.Context, id, reason string) error {
 		}
 	case TaskRunning:
 		return fmt.Errorf("cannot drop %s: it is running; stop it first, then drop it", id)
-	case TaskVerified, TaskPublished:
+	case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed:
 		return fmt.Errorf("cannot drop %s: it is %s; request changes on it or merge it instead", id, status)
 	case TaskLanded:
 		return fmt.Errorf("cannot drop %s: it has landed, so there is nothing to drop", id)

@@ -143,15 +143,15 @@ type statusOpts struct {
 	clearApprovalOnPending bool
 	approvalReason         string
 	// startRun, when the task becomes running, sets its return_status: the status it had
-	// when fixer is set and it was verified or published (what a fixer run goes back to when
-	// its process is killed, see RecoverInterrupted), otherwise empty.
+	// when fixer is set and it was verified or published (see IsPublished; what a fixer run
+	// goes back to when its process is killed, see RecoverInterrupted), otherwise empty.
 	startRun bool
 	fixer    bool
 	// clearReturn, when the task leaves running, clears its return_status: the fixer run
 	// ended. A held task is blocked, never running, so its return_status is not touched.
 	clearReturn bool
-	// restackFrom, set only by BlockRestack, is the status (verified or published) a task
-	// blocked by a restack had; it is written to restack_from with the block.
+	// restackFrom, set only by BlockRestack, is the exact status (verified or published, see
+	// IsPublished) a task blocked by a restack had; it is written to restack_from with the block.
 	restackFrom string
 	// sentBack, set only by RequestChanges, marks the task sent back (sent_back = 1); every
 	// other status change clears the mark.
@@ -204,7 +204,7 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 	switch {
 	case opts.startRun && to == TaskRunning && from != TaskRunning:
 		ret := ""
-		if opts.fixer && (from == TaskVerified || from == TaskPublished) {
+		if opts.fixer && (from == TaskVerified || IsPublished(from)) {
 			ret = from
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET return_status = ? WHERE id = ?`, ret, id); err != nil {
