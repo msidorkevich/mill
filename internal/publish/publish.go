@@ -344,6 +344,10 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		if err := s.SetBranchGate(ctx, br.TaskID, br.GateSHA); err != nil {
 			return res, fmt.Errorf("record the gate result at %s: %w", strx.Short(br.HeadSHA), err)
 		}
+		// The gate left its own step on the claim of a task being moved: the push is next.
+		if err := s.AdvanceMovePhase(ctx, id, store.MovePhaseRepublishing, ""); err != nil {
+			return res, fmt.Errorf("%s: record move phase %q on its claim: %w", id, store.MovePhaseRepublishing, err)
+		}
 	}
 
 	tree, empty, err := netChange(ctx, root, cfg, id, br, st)

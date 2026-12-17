@@ -95,6 +95,24 @@ func (o RestackOps) RestoreStatus(ctx context.Context, t store.Task) (_ store.Ta
 	return t, true, nil
 }
 
+// SetMovePhase records phase as the move phase of the claimed task id (store.SetMovePhase).
+// The step that sets it clears it on every path, with a deferred ClearMovePhase.
+func (o RestackOps) SetMovePhase(ctx context.Context, id, phase string) error {
+	if err := o.Store.SetMovePhase(ctx, id, phase, ""); err != nil {
+		return fmt.Errorf("%s: record move phase %q on its claim: %w", id, phase, err)
+	}
+	return nil
+}
+
+// ClearMovePhase clears the move phase of task id, also when ctx is cancelled, and returns err,
+// how the step ended, joined with a failure to clear.
+func (o RestackOps) ClearMovePhase(ctx context.Context, id string, err error) error {
+	if perr := o.SetMovePhase(context.WithoutCancel(ctx), id, ""); perr != nil {
+		return errors.Join(err, perr)
+	}
+	return err
+}
+
 // Republishing configures one Republish.
 type Republishing struct {
 	Activity string // the claim activity while it publishes, e.g. "push"
@@ -117,13 +135,20 @@ type Republishing struct {
 // Republish pushes the published task t again. A refusal by the dependency rule leaves it
 // published and reports it as waiting for its parent; a parent check that cannot decide returns
 // its error and leaves it published; a deleted review branch goes to DeletedReviewBranch; any
-// other failure blocks it with "<Prefix> <Failed>: <err>".
-func (o RestackOps) Republish(ctx context.Context, t store.Task, rp Republishing) error {
+// other failure blocks it with "<Prefix> <Failed>: <err>". The claim's move phase reads
+// "re-publishing" meanwhile (a gate the publish runs advances it) and is cleared at the end.
+func (o RestackOps) Republish(ctx context.Context, t store.Task, rp Republishing) (err error) {
 	// Never push onto the review branch of a task that landed since it was read.
 	if err := o.Worker.Gone(ctx, t.ID); err != nil {
 		return err
 	}
 	if err := o.Worker.Activity(ctx, t.ID, rp.Activity); err != nil {
+		return err
+	}
+	defer func() {
+		err = o.ClearMovePhase(ctx, t.ID, err)
+	}()
+	if err := o.SetMovePhase(ctx, t.ID, store.MovePhaseRepublishing); err != nil {
 		return err
 	}
 	prevURL := ""

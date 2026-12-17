@@ -101,15 +101,23 @@ func (k *keeper) keepGoingFanIn(ctx context.Context, id string, err error) error
 // restack rebuilds the fan-in task on tg with the resolver for conflicts, then settles it.
 // The worktree is held exclusively from the preflight through the merges, the replay and
 // their conflict resolution or abort; the gate runs once it is released.
-func (k *keeper) restack(ctx context.Context, t store.Task, br store.Branch, tg fanin.Target) error {
+func (k *keeper) restack(ctx context.Context, t store.Task, br store.Branch, tg fanin.Target) (err error) {
 	// settle gates and publishes the result; it is set once the restack succeeded.
 	var settle func() error
 	// Another step of the pass may have landed it since it was read.
 	if err := k.claims().Gone(ctx, t.ID); err != nil {
 		return err
 	}
-	err := k.lockRestack(ctx, t, br, func(lctx context.Context) error {
+	// Gates and publishes deferred to the background start only once this returned, and set
+	// their own phase.
+	defer func() {
+		err = k.ops().ClearMovePhase(ctx, t.ID, err)
+	}()
+	err = k.lockRestack(ctx, t, br, func(lctx context.Context) error {
 		if ok, err := k.claims().Preflight(lctx, t, br, tg.Onto); err != nil || !ok {
+			return err
+		}
+		if err := k.ops().SetMovePhase(lctx, t.ID, store.MovePhaseRebasing(tg.Onto)); err != nil {
 			return err
 		}
 		oldStart := br.StartSHA

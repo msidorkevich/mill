@@ -1097,19 +1097,26 @@ func (s *syncer) keepGoingFanIn(ctx context.Context, id string, err error) error
 }
 
 // restackFanInClaimed restacks the claimed fan-in task t onto tg.
-func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store.Branch, tg fanin.Target) error {
+func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store.Branch, tg fanin.Target) (err error) {
 	if err := s.w.Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
+	// The background gate and publish start only once this returned, and set their own phase.
+	defer func() {
+		err = s.ops().ClearMovePhase(ctx, t.ID, err)
+	}()
 	// The body records its outcome: an error LockWorktree returns is the lock's.
 	var ok bool
 	var fr fanin.Result
-	var perr, err error
+	var perr, rerr error
 	if lerr := claimwork.LockWorktree(ctx, br.Worktree, br.Name, func(lctx context.Context) error {
 		if ok, perr = s.w.Preflight(lctx, t, br, tg.Onto); perr != nil || !ok {
 			return nil
 		}
-		fr, err = fanin.Restack(lctx, fanin.Options{Branch: br, Target: tg})
+		if perr = s.ops().SetMovePhase(lctx, t.ID, store.MovePhaseRebasing(tg.Onto)); perr != nil {
+			return nil
+		}
+		fr, rerr = fanin.Restack(lctx, fanin.Options{Branch: br, Target: tg})
 		return nil
 	}); lerr != nil {
 		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, lerr)
@@ -1118,12 +1125,12 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 		return perr
 	}
 	var ce *fanin.ConflictError
-	if errors.As(err, &ce) {
+	if errors.As(rerr, &ce) {
 		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking fan-in task onto %s (%s) conflicts at %s in %s; the branch is unchanged. %s",
 			tg.Onto, strx.Short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), conflictAdvice))
 	}
-	if err != nil {
-		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, err)
+	if rerr != nil {
+		return fmt.Errorf("restack %s onto %s: %w", t.ID, tg.Onto, rerr)
 	}
 	oldStart := br.StartSHA
 	if oldStart == "" {
@@ -1282,8 +1289,11 @@ func (s *syncer) skipGone(err error) error {
 // a parent's gate fails) and re-publishes a published task. ok reports whether the gate
 // passed, so that its children may be published. A task whose parent's gate failed is
 // neither gated nor published: it is blocked for later syncs to retry. A task whose gate was
-// flaky is held.
-func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
+// flaky is held. The claim's move phase says what is being done and is cleared at the end.
+func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br store.Branch, onto string) (_ bool, err error) {
+	defer func() {
+		err = s.ops().ClearMovePhase(ctx, t.ID, err)
+	}()
 	newHead := br.HeadSHA
 	// Another step of the pass may have landed it since it was restacked.
 	if err := s.w.Gone(ctx, t.ID); err != nil {
@@ -1303,6 +1313,9 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 		}
 	}
 	if err := s.w.Activity(ctx, t.ID, "waiting for gate"); err != nil {
+		return false, err
+	}
+	if err := s.ops().SetMovePhase(ctx, t.ID, store.MovePhaseGating); err != nil {
 		return false, err
 	}
 	// KP3: the gate is re-run, the verifier is not. The claim reads "waiting for gate" until
