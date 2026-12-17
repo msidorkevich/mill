@@ -831,6 +831,7 @@ mill/needs@1 .items[] object
 mill/needs@1 .items[].ci string,omitempty
 mill/needs@1 .items[].command string
 mill/needs@1 .items[].goal_id string
+mill/needs@1 .items[].info bool,omitempty
 mill/needs@1 .items[].key string
 mill/needs@1 .items[].kind string
 mill/needs@1 .items[].mergeable bool,omitempty

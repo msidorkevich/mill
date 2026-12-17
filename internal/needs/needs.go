@@ -8,8 +8,9 @@
 // to review and merge on the forge in stack order (or, when a task's publish hook failed, the
 // hook to re-run because no PR was opened), and open notes PRs to merge. It only reads the
 // store; the caller reports which goals a live `mill run` works on, which tasks a live run
-// claims, which published tasks are already merged, when merges were last checked, the keeper
-// watches, the forge and the open notes PRs.
+// claims, which tasks are being moved, which published tasks are already merged, when merges were last checked, the keeper
+// watches, the forge and the open notes PRs. Informational items (Item.Info) say what mill is
+// already handling: a task being moved, and pending tasks a running `mill run` covers.
 package needs
 
 import (
@@ -54,13 +55,20 @@ const (
 	// KindOutOfScope is one verifier finding about a file another task owns, left to that task
 	// when the verified, not yet approved task passed; one item per finding.
 	KindOutOfScope = "out-of-scope"
+	// KindMoving is an informational item: a task being moved, in place of its decide, stuck,
+	// approve-task and merge items.
+	KindMoving = "moving"
+	// KindRunCovers is an informational item: a goal with pending tasks that a running `mill run`
+	// covers.
+	KindRunCovers = "run-covers"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
 const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4, KindOutOfScope: 4,
-	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8}
+	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
+	KindMoving: 9, KindRunCovers: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -92,6 +100,9 @@ type Item struct {
 	WaitsFor  []string `json:"waits_for,omitempty"`
 	Repo      string   `json:"repo,omitempty"`      // the repository root; set by ComputeAll only
 	PRNumber  int      `json:"pr_number,omitempty"` // the task's own PR; 0 when none is known
+	// Info is true for an item that needs nothing from the operator: its Command and Key are
+	// empty.
+	Info bool `json:"info,omitempty"`
 	// NoPR is true for a task item whose task has no PR; a hook-failed item says so itself.
 	NoPR bool `json:"-"`
 }
@@ -121,6 +132,11 @@ type Options struct {
 	AutoPublish bool
 	// RunGoals reports whether a live `mill run` works on the goal; nil means none does.
 	RunGoals func(goalID string) bool
+	// RunPID is the process of that `mill run`.
+	RunPID int
+	// Moving returns the live move phase of the task, "" when it is not being moved; nil means
+	// no task is.
+	Moving func(taskID string) string
 	// Merged reports whether the PR of a published task is already merged although mill has
 	// not landed the task; nil means that is not checked.
 	Merged func(ctx context.Context, taskID string) (bool, error)
@@ -138,8 +154,8 @@ type Options struct {
 	// watches are not checked and no no-watch items are listed.
 	Watch func(goalID string) (store.KeeperWatch, bool)
 	// Scheduler reports whether a live scheduler (`mill run`) watches the goal: it holds the run
-	// lock for that goal or for the whole repository. Such a goal has no no-watch item; nil means
-	// no scheduler runs.
+	// lock and is not limited to one task. Such a goal has no no-watch or stale-merges item; nil
+	// means no scheduler runs.
 	Scheduler func(goalID string) bool
 	// BaseConflicts returns the files in which the published head of the task conflicts with
 	// the tip of the base branch; nil means that is not checked.
@@ -160,7 +176,8 @@ type NotesPR struct {
 
 // Compute lists the items that wait for an operator decision: goals newest first, then by
 // kind (approve-plan, decide, stuck, run-goal, approve-task, stale-merges or
-// no-watch, merge or hook-failed, pr-comments), then by round and task id; notes PR items come last.
+// no-watch, merge or hook-failed, pr-comments, then the informational moving and run-covers),
+// then by round and task id; notes PR items come last.
 // Informational states (running, queued behind a dependency, paused at a usage limit,
 // approved and queued, landed, dropped) are not listed. Compute only reads the store.
 func Compute(ctx context.Context, s *store.Store, opts Options) ([]Item, error) {
@@ -261,6 +278,7 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			return nil, fmt.Errorf("list the tasks of %s: %w", g.ID, err)
 		}
 		titles := map[string]string{}
+		moving := map[string]bool{}
 		pending := 0
 		published := false
 		for _, t := range tasks {
@@ -269,7 +287,14 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			if t.Status == store.TaskPending && !t.SentBack {
 				pending++
 			}
-			if t.Status == store.TaskRunning && opts.LiveClaim != nil && !opts.LiveClaim(t.ID) {
+			if opts.Moving != nil {
+				if phase := opts.Moving(t.ID); phase != "" {
+					moving[t.ID] = true
+					items = append(items, Item{Kind: KindMoving, GoalID: g.ID, TaskID: t.ID, Title: t.Title,
+						What: phase, Info: true})
+				}
+			}
+			if t.Status == store.TaskRunning && opts.LiveClaim != nil && !opts.LiveClaim(t.ID) && !moving[t.ID] {
 				items = append(items, Item{Kind: KindStuck, GoalID: g.ID, TaskID: t.ID, Title: t.Title,
 					What: "stuck: no run is working on it", Command: "mill run " + g.ID, Key: "R"})
 			}
@@ -277,7 +302,7 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			if err != nil {
 				return nil, err
 			}
-			if ok {
+			if ok && !moving[t.ID] {
 				items = append(items, it)
 			}
 			oos, err := outOfScopeItems(ctx, s, g.ID, t)
@@ -293,13 +318,8 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 				items = append(items, pc)
 			}
 		}
-		if pending > 0 && runnable(g.Status) && (opts.RunGoals == nil || !opts.RunGoals(g.ID)) {
-			what := fmt.Sprintf("%d tasks wait for a run", pending)
-			if pending == 1 {
-				what = "1 task waits for a run"
-			}
-			items = append(items, Item{Kind: KindRunGoal, GoalID: g.ID, Title: g.Title,
-				What: what, Command: "mill run " + g.ID, Key: "R"})
+		if pending > 0 && runnable(g.Status) {
+			items = append(items, pendingItem(opts, g, pending))
 		}
 		unwatched := false
 		if published && g.Status != store.GoalLanded {
@@ -309,11 +329,14 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			}
 		}
 		// A no-watch item already says that merges are not checked.
-		if what, ok := staleMerges(opts); ok && !unwatched && len(merges[g.ID]) > 0 {
+		if what, ok := staleMerges(opts); ok && !unwatched && !scheduled(opts, g.ID) && len(merges[g.ID]) > 0 {
 			items = append(items, Item{Kind: KindStaleMerges, GoalID: g.ID, Title: g.Title,
 				What: what, Command: "mill run " + g.ID, Key: "R"})
 		}
 		for _, it := range merges[g.ID] {
+			if moving[it.TaskID] {
+				continue
+			}
 			it.Title = titles[it.TaskID]
 			items = append(items, it)
 		}
@@ -333,6 +356,26 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			Command: forgeMerge(opts.Forge, n.Number), PRURL: n.URL, PRNumber: n.Number})
 	}
 	return out, nil
+}
+
+// pendingItem is the item of goal g with pending tasks: informational when a live `mill run`
+// covers the goal, else the run-goal item.
+func pendingItem(opts Options, g store.Goal, pending int) Item {
+	tasks := fmt.Sprintf("%d tasks wait", pending)
+	if pending == 1 {
+		tasks = "1 task waits"
+	}
+	if opts.RunGoals != nil && opts.RunGoals(g.ID) {
+		return Item{Kind: KindRunCovers, GoalID: g.ID, Title: g.Title, Info: true,
+			What: fmt.Sprintf("%s; the running mill run (pid %d) covers this goal", tasks, opts.RunPID)}
+	}
+	return Item{Kind: KindRunGoal, GoalID: g.ID, Title: g.Title,
+		What: tasks + " for a run", Command: "mill run " + g.ID, Key: "R"}
+}
+
+// scheduled reports whether a live scheduler watches the goal.
+func scheduled(opts Options, goalID string) bool {
+	return opts.Scheduler != nil && opts.Scheduler(goalID)
 }
 
 // staleMerges is the What of a stale-merges item when the merge check is more than
@@ -357,7 +400,7 @@ func noWatch(opts Options, g store.Goal) (it Item, ok bool) {
 	if opts.Watch == nil {
 		return Item{}, false
 	}
-	if opts.Scheduler != nil && opts.Scheduler(g.ID) {
+	if scheduled(opts, g.ID) {
 		return Item{}, false // mill run keeps the goal
 	}
 	w, found := opts.Watch(g.ID) // w is zero when none covers the goal

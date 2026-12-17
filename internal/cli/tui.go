@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -79,7 +80,7 @@ func tuiNeeds(s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
 // tuiNeedsEnv is tuiNeeds with the invocation env, so config warnings reach its stderr.
 func tuiNeedsEnv(env Env, s *store.Store) func(ctx context.Context) ([]needs.Item, error) {
 	return func(ctx context.Context) ([]needs.Item, error) {
-		return needs.ComputeAll(ctx, s, func(r store.Repo) (needs.Options, error) {
+		items, err := needs.ComputeAll(ctx, s, func(r store.Repo) (needs.Options, error) {
 			if _, err := os.Stat(r.Root); errors.Is(err, os.ErrNotExist) {
 				return needs.Options{}, needs.ErrSkipRepo
 			}
@@ -97,6 +98,8 @@ func tuiNeedsEnv(env Env, s *store.Store) func(ctx context.Context) ([]needs.Ite
 			}
 			return opts, nil
 		})
+		// The TUI's Needs you pane counts every item it gets: leave out the informational ones.
+		return slices.DeleteFunc(items, func(it needs.Item) bool { return it.Info }), err
 	}
 }
 

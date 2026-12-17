@@ -27,8 +27,8 @@ func TestNeedsNoWatchItemHiddenWhileSchedulerRuns(t *testing.T) {
 		"the goal":         func(g string) bool { return g == "g1" },
 	} {
 		got := nnwKinds(nwsCompute(f, sched))
-		if got[KindNoWatch] != 0 || got[KindStaleMerges] != 1 {
-			t.Errorf("%s: kinds = %v, want no no-watch item (the stale merge check is still listed)", name, got)
+		if got[KindNoWatch] != 0 || got[KindStaleMerges] != 0 {
+			t.Errorf("%s: kinds = %v, want no no-watch item and no stale merge check", name, got)
 		}
 	}
 }
