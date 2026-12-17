@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -62,7 +63,7 @@ func runNeeds(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		return encodeJSON(env, "mill needs", needsDoc{Schema: schemaNeeds, Items: items})
 	}
-	printNeeds(env.Stdout, items)
+	printNeeds(env.Stdout, items, needsColor(env))
 	return ExitOK
 }
 
@@ -133,10 +134,10 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 	}
 	if skipped > 0 && !needsOperator(items) {
 		fmt.Fprintf(env.Stdout, "Nothing needs you in the repositories read; %d skipped (see the warnings).\n", skipped)
-		printRepoItems(env.Stdout, items)
+		printRepoItems(env.Stdout, items, needsColor(env))
 		return ExitOK
 	}
-	printNeedsAll(env.Stdout, items)
+	printNeedsAll(env.Stdout, items, needsColor(env))
 	return ExitOK
 }
 
@@ -144,9 +145,11 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 // the merge detection of a sync (on what was last fetched), the goals a live `mill run` works
 // on, from a probe of the run lock (runlock.Scope.Covers; a run not limited to one task keeps
 // every goal), the tasks a live process claims and is moving, the last merge check with env's clock to age it, the keeper
-// watches, the forge of the remote and the stored notes PRs.
+// watches, whether a CI status hook is configured, the forge of the remote and the stored notes
+// PRs.
 func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
-	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now}
+	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now,
+		CIHook: strings.TrimSpace(cfg.Status) != ""}
 	opts.Merged = func(ctx context.Context, id string) (bool, error) {
 		method, err := syncer.Merged(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths}, id)
 		return method != "", err
@@ -236,15 +239,15 @@ func forgeOfURL(raw string) string {
 
 // printNeedsAll prints the items grouped by repository: a header line with the repository root,
 // then the items as printNeeds prints them, with a blank line between repositories.
-func printNeedsAll(w io.Writer, items []needs.Item) {
+func printNeedsAll(w io.Writer, items []needs.Item, color bool) {
 	if !needsOperator(items) {
 		fmt.Fprintln(w, "Nothing needs you.")
 	}
-	printRepoItems(w, items)
+	printRepoItems(w, items, color)
 }
 
 // printRepoItems prints the repository groups of printNeedsAll.
-func printRepoItems(w io.Writer, items []needs.Item) {
+func printRepoItems(w io.Writer, items []needs.Item, color bool) {
 	for i := 0; i < len(items); {
 		j := i
 		for j < len(items) && items[j].Repo == items[i].Repo {
@@ -254,9 +257,14 @@ func printRepoItems(w io.Writer, items []needs.Item) {
 			fmt.Fprintln(w)
 		}
 		fmt.Fprintf(w, "Repository %s\n", items[i].Repo)
-		printItems(w, items[i:j])
+		printItems(w, items[i:j], color)
 		i = j
 	}
+}
+
+// needsColor reports whether the listing on env's stdout is coloured.
+func needsColor(env Env) bool {
+	return graph.UseColor(env.Stdout, env.getenv("NO_COLOR"), false)
 }
 
 // needsOperator reports whether any item is more than informational.
@@ -266,19 +274,23 @@ func needsOperator(items []needs.Item) bool {
 
 // printNeeds prints the items as printItems does, after "Nothing needs you." when none of them
 // needs the operator.
-func printNeeds(w io.Writer, items []needs.Item) {
+func printNeeds(w io.Writer, items []needs.Item, color bool) {
 	if !needsOperator(items) {
 		fmt.Fprintln(w, "Nothing needs you.")
 	}
-	printItems(w, items)
+	printItems(w, items, color)
 }
 
-// printItems prints one line per item: the goal, then "<task> #<PR> — <what>" (needs.Item.Subject), the reason when there is one, and the command that does it (an informational item has none). The
+// printItems prints one line per item: the goal, then "<task> #<PR> — <what>" (needs.Item.Subject), with the CI state of a merge item that has one (needs.Item.CILabel) before the dash, the reason when there is one, and the command that does it (an informational item has none). The
 // PR URL of a merge item goes on the line under it. The title is left out. A notes PR item has
 // no goal: "       notes PR #N — merge when ready  ->  merge #N on GitHub".
-func printItems(w io.Writer, items []needs.Item) {
+func printItems(w io.Writer, items []needs.Item, color bool) {
 	for _, it := range items {
-		line := it.Subject() + " — " + it.What
+		line := it.Subject()
+		if it.CILabel != "" {
+			line += " " + graph.PaintStatus(it.CILabel, it.CILabel, color)
+		}
+		line += " — " + it.What
 		if it.Reason != "" {
 			line += " (reason: " + it.Reason + ")"
 		}
