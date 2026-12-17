@@ -3600,3 +3600,16 @@ docs task ticks it and moves it into the goal's section.
   checked 20 minutes ago`, so the operator saw an idle mill. The run's log said `combined check:
   waiting for load`; the dashboard and `mill needs` should show the pass's current step (combined
   check, keeper gate, CI fixer) and what it waits on. Finding 193 covers the same gap for tasks.
+- [ ] Finding 219: idle sleep freezes a run. On 2026-12-16 the Mac went to idle sleep at 19:28 UTC
+  while `g115/retry-publish-block` was in its gate and woke only when the operator touched it at
+  20:32, so the gate took an hour; from 21:35 it slept again (short maintenance wakes only) while
+  `g115/sync-approve-resolve` ran, and its third attempt died mid-response (finding 220). Nothing
+  in mill prevented or reported it. While `mill run` has work in flight (an agent, a gate or a
+  keeper pass) it should hold a macOS sleep assertion as `caffeinate -i` does, release it when
+  idle or on exit, and `mill doctor` should warn when idle sleep is on.
+- [ ] Finding 220: an agent run cut off by sleep uses an attempt. The third implementer attempt of
+  `g115/sync-approve-resolve` ended with `claude error: API Error: Your computer went to sleep
+  mid-response` (2026-12-17 01:04 UTC); mill counted it against `max_attempts = 3` and blocked the
+  task and, through its dependents, the goal. Transient API errors (timeouts, overloads) are
+  already retried without using an attempt (`internal/runner/classify.go`); errors from sleep or
+  a dropped connection should be classified the same way.
