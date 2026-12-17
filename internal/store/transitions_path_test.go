@@ -2,6 +2,7 @@ package store
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,5 +88,21 @@ func TestTaskStatusPathUnreachableIsError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "landed") || !strings.Contains(err.Error(), "verified") ||
 		!strings.Contains(err.Error(), "no chain of allowed transitions") {
 		t.Fatalf("TaskStatusPath(landed, verified) error = %v, want one naming both and saying no chain connects them", err)
+	}
+}
+
+func TestTaskStatusPathBetweenEarlierStatusesAvoidsCIStatuses(t *testing.T) {
+	t.Parallel()
+	earlier := []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
+	for _, from := range earlier {
+		for _, to := range earlier {
+			path, err := TaskStatusPath(from, to)
+			if err != nil {
+				continue // landed and dropped lead nowhere
+			}
+			if slices.Contains(path, TaskCIGreen) || slices.Contains(path, TaskCIRed) {
+				t.Errorf("TaskStatusPath(%s, %s) = %v, goes through a CI status", from, to, path)
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -673,9 +674,32 @@ func TestMigrateFromV6AddsBranchPublishAndGateSHA(t *testing.T) {
 func TestDoneMeansVerifiedPublishedOrLanded(t *testing.T) {
 	t.Parallel()
 	for _, st := range TaskStatuses {
-		want := st == TaskVerified || st == TaskPublished || st == TaskLanded
+		want := st == TaskVerified || st == TaskPublished || st == TaskCIGreen || st == TaskCIRed || st == TaskLanded
 		if Done(st) != want {
 			t.Errorf("Done(%q) = %v, want %v", st, !want, want)
+		}
+	}
+}
+
+func TestIsPublishedMeansPublishedCIGreenOrCIRed(t *testing.T) {
+	t.Parallel()
+	for _, st := range TaskStatuses {
+		want := st == "published" || st == "ci-green" || st == "ci-red"
+		if IsPublished(st) != want {
+			t.Errorf("IsPublished(%q) = %v, want %v", st, !want, want)
+		}
+	}
+}
+
+func TestSameStatusTreatsPublishedStatusesAsEqual(t *testing.T) {
+	t.Parallel()
+	published := []string{TaskPublished, TaskCIGreen, TaskCIRed}
+	for _, a := range TaskStatuses {
+		for _, b := range TaskStatuses {
+			want := a == b || slices.Contains(published, a) && slices.Contains(published, b)
+			if got := SameStatus(a, b); got != want {
+				t.Errorf("SameStatus(%q, %q) = %v, want %v", a, b, got, want)
+			}
 		}
 	}
 }

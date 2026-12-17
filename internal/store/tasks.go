@@ -20,7 +20,9 @@ const (
 	TaskPending   = "pending"
 	TaskRunning   = "running"
 	TaskVerified  = "verified"
-	TaskPublished = "published"
+	TaskPublished = "published" // published, with CI running or not recorded yet
+	TaskCIGreen   = "ci-green"  // published; the latest final CI result for the published head is success
+	TaskCIRed     = "ci-red"    // published; the latest final CI result for the published head is failure
 	TaskLanded    = "landed"
 	TaskBlocked   = "blocked"
 	TaskFailed    = "failed"
@@ -28,13 +30,29 @@ const (
 )
 
 // Done reports whether status is a finished task whose code later tasks may build on:
-// verified, published or landed.
+// verified, published (see IsPublished) or landed.
 func Done(status string) bool {
 	switch status {
-	case TaskVerified, TaskPublished, TaskLanded:
+	case TaskVerified, TaskLanded:
+		return true
+	}
+	return IsPublished(status)
+}
+
+// IsPublished reports whether status is one of the published statuses: published, ci-green or
+// ci-red.
+func IsPublished(status string) bool {
+	switch status {
+	case TaskPublished, TaskCIGreen, TaskCIRed:
 		return true
 	}
 	return false
+}
+
+// SameStatus reports whether a and b are the same status, counting all published statuses
+// (see IsPublished) as one.
+func SameStatus(a, b string) bool {
+	return a == b || IsPublished(a) && IsPublished(b)
 }
 
 // Finished reports whether status ends a task for good: landed or dropped. Dependents of a
@@ -991,7 +1009,7 @@ func (s *Store) MaxAttemptN(ctx context.Context, taskID string) (int, error) {
 }
 
 // TaskStatuses lists every valid task status.
-var TaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
+var TaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
 
 // TaskSummary is a task with its aggregated attempts and spend.
 type TaskSummary struct {
