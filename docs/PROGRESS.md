@@ -3613,3 +3613,12 @@ docs task ticks it and moves it into the goal's section.
   task and, through its dependents, the goal. Transient API errors (timeouts, overloads) are
   already retried without using an attempt (`internal/runner/classify.go`); errors from sleep or
   a dropped connection should be classified the same way.
+- [ ] Finding 221: agents that write code have no language server. Implementers, resolvers and CI
+  fixers get `Bash`, `Read`, `Edit`, `Write`, `Glob` and `Grep` only (`ImplementerTools`), run with
+  `--setting-sources project` and `--strict-mcp-config`, and `gopls` is not on the non-interactive
+  `PATH` (it sits in `~/go/bin`). In g115's 22 implementer attempts (151 agent minutes) the agents
+  navigated with 141 shell `grep`/`sed`/`cat` calls and checked edits by building and running
+  tests. Every agent that implements (implementer, resolver, CI fixer) should get the LSP tool
+  with the repository's language server (`gopls` for mill), for definitions, references and
+  diagnostics after each edit; `mill doctor` should check that the server is installed and found
+  on the agents' `PATH`.
