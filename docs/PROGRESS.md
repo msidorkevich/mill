@@ -3681,3 +3681,16 @@ docs task ticks it and moves it into the goal's section.
   gate a restack onto a parent that is about to change; and until a child is re-published its
   `mill/merge-order` status should be failure ("stale base: wait for mill to re-publish"), not
   pending.
+- [ ] Finding 226: a flaky-fix goal mill drafts itself waits for the operator to approve and run
+  it. On 2026-12-17 at 15:14 UTC the keeper's re-gate of `g131/graph-ci-statuses` failed in
+  `TestMovePhaseShowsTheGateThenThePushWhenTheRepublishGates` (already on master, unrelated to the
+  task); mill blocked the task and drafted `g134` (one S task, est. $0.23-$1.06) to fix the test.
+  The draft sat until the operator ran `mill plan approve g134` and `mill run g134`, and `g131`
+  would have stalled at `needs-merge-by-ci` until then; once approved, `g134` was implemented,
+  gated, verified and published (#1012) in minutes for $0.32. These drafts come from a fixed
+  template (one task, the failing test as its check, no skip, retry or raised limit), and the fix
+  still goes through gate, verifier, CI and the operator's merge, so approving the plan adds
+  little. Add a setting (for example `auto_approve_flaky_fix = true`) under which mill approves a
+  flaky-fix draft it created, unedited and within the S budget, and runs it in the current run;
+  anything else still waits for approval. While the fix runs, mill could also retry the blocked
+  task once, since a flaky failure often passes the second time.
