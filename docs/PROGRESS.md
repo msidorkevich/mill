@@ -3590,6 +3590,10 @@ docs task ticks it and moves it into the goal's section.
   tasks and waited for the gate slot and the load, landed #975 and #976, published #981, then ran
   a combined check that waited for the load twice (109 and 84 > 16) before its probes; #981,
   merged at 18:31, landed only when that pass ended.
+  It also holds up task starts: on 2026-12-17 the pass ran the CI fixer for
+  `g131/store-send-back-with-event` from 12:31 to 12:49 UTC, and the scheduler's poll loop
+  started nothing in that time, so `g131/poll-published-statuses`, put back to pending with
+  `mill task retry` at 12:35 with both dependencies published, waited until the pass ended.
 - [ ] Finding 217: gates that run outside an attempt keep the `gate_max_load` the run started with.
   `runScheduler.runOnce` (`internal/cli/run.go`) reads the config once and builds the run's syncer
   and publisher with it, and the publish gate's load wait (`internal/publish/publish.go`) reads
@@ -3650,3 +3654,14 @@ docs task ticks it and moves it into the goal's section.
   published, and adding the dependency makes no cycle, mill should add it, move the branch and
   retry once by itself, and tell the operator only if that attempt fails too. The planner should
   also order a task after the task that owns the files its new tests go through.
+- [ ] Finding 224: a PR whose CI failed on a flaky test stays red until the operator re-runs it.
+  #1006 (`g131/store-send-back-with-event`) failed CI on 2026-12-17 at 12:23 UTC in
+  `TestRateLimitStopsNewStartsLetsRunningFinishAndBlocksGoal` (`internal/scheduler`; task `c`
+  started after the rate limit), a test that passed in the task's gate. The CI fixer found
+  nothing to change (12:49, `ci-fix-nothing`), so mill left the task published with a red
+  check and nothing more happened: the PR, and every PR stacked on it, could not be merged
+  until someone re-ran the failed job by hand. After `ci-fix-nothing`, mill should re-run the
+  failed CI jobs once through the status hook (a new `rerun` event; the GitHub hook needs a token
+  with Actions write, which the token used here lacked); green goes on as usual, and red again at
+  the same head blocks the task with both runs' failing tests named. A test that failed in CI and
+  passed on the re-run should be recorded as flaky (with its name) for a flaky-fix goal.
