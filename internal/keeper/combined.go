@@ -956,7 +956,7 @@ func (c *combined) clearPairReasons(ctx context.Context, ready []readyBranch) er
 		if err != nil {
 			return fmt.Errorf("combined check: read %s to clear its combined conflict reason: %w", rb.task.ID, err)
 		}
-		if !strings.HasPrefix(t.Reason, pairReasonPrefix) || (t.Status != store.TaskVerified && t.Status != store.TaskPublished) {
+		if !strings.HasPrefix(t.Reason, pairReasonPrefix) || (t.Status != store.TaskVerified && !store.IsPublished(t.Status)) {
 			continue
 		}
 		if err := c.Store.SetTaskReason(ctx, t.ID, ""); err != nil {
@@ -1036,7 +1036,7 @@ func readyBranches(ctx context.Context, o Options, badGoals map[string]bool) ([]
 		}
 		for _, l := range locals {
 			t, ok := byID[store.TaskID(g.ID, l)]
-			if !ok || (t.Status != store.TaskVerified && t.Status != store.TaskPublished) {
+			if !ok || (t.Status != store.TaskVerified && !store.IsPublished(t.Status)) {
 				continue
 			}
 			if len(o.Tasks) > 0 && !slices.Contains(o.Tasks, t.ID) {
