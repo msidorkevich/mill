@@ -82,7 +82,7 @@ func runReviewList(ctx context.Context, env Env, args []string) int {
 			}
 		}
 		published := ""
-		if t.Status == store.TaskPublished {
+		if store.IsPublished(t.Status) {
 			br, err := s.GetBranch(ctx, t.ID)
 			if err != nil {
 				return fail(err)
@@ -106,7 +106,7 @@ func runReviewList(ctx context.Context, env Env, args []string) int {
 	fmt.Fprintln(tw, "ID\tSTATUS\tATTEMPTS\tCOST\tTITLE\tBRANCH\tCI\tWAITING FOR")
 	for _, t := range rows {
 		branch := "-"
-		if t.Status == store.TaskPublished && t.PublishedRef != "" {
+		if store.IsPublished(t.Status) && t.PublishedRef != "" {
 			branch = t.PublishedRef
 		}
 		waiting := "-"
@@ -117,7 +117,7 @@ func runReviewList(ctx context.Context, env Env, args []string) int {
 		}
 		// An unpublished task has no CI to show.
 		ci := "-"
-		if t.Status == store.TaskPublished && t.CI != nil {
+		if store.IsPublished(t.Status) && t.CI != nil {
 			ci = t.CI.display
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%.2f\t%s\t%s\t%s\t%s\n", t.ID, t.Status, t.Attempts, t.Usage.CostUSD, t.Title, branch, ci, waiting)
@@ -382,7 +382,7 @@ func printReview(env Env, v reviewView) {
 		for _, f := range v.BaseChanged {
 			fmt.Fprintf(w, "  %s\n", f)
 		}
-		if t.Status == store.TaskPublished {
+		if store.IsPublished(t.Status) {
 			fmt.Fprintln(w, "Hint: `mill keep` restacks published tasks.")
 		} else {
 			fmt.Fprintf(w, "Hint: `mill task rebase %s`\n", t.ID)
@@ -485,7 +485,7 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	t := res.Task
-	if t.Status == store.TaskPublished {
+	if store.IsPublished(t.Status) {
 		fmt.Fprintf(env.Stdout, "Note: %s stays published on its remote branch until it is republished.\n", id)
 	}
 	fmt.Fprintf(env.Stdout, "\n%s\n", res.Next)
@@ -935,7 +935,7 @@ func goalReviewOrder(ctx context.Context, s *store.Store, goalID string) ([]stri
 	}
 	ids := out[:0]
 	for _, id := range out {
-		if st := status[id]; st == store.TaskVerified || st == store.TaskPublished {
+		if st := status[id]; st == store.TaskVerified || store.IsPublished(st) {
 			ids = append(ids, id)
 		}
 	}

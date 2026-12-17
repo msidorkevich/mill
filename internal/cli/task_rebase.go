@@ -239,12 +239,12 @@ func publishRestored(ctx context.Context, env Env, s *store.Store, cfg config.Co
 			return fail(err)
 		}
 	}
-	switch now.Status {
-	case store.TaskPublished:
+	switch {
+	case store.IsPublished(now.Status):
 		fmt.Fprintf(env.Stdout, "%s is published as %s.\n", id, publish.ReviewRef(id))
-	case store.TaskLanded:
+	case now.Status == store.TaskLanded:
 		fmt.Fprintf(env.Stdout, "%s landed without a pull request: no net change (empty).\n", id)
-	case store.TaskVerified:
+	case now.Status == store.TaskVerified:
 		// Without a waiting entry, only a missing remote leaves an approved task unpublished.
 		reason := "publishes when a remote is configured; run `mill sync` then"
 		for _, q := range res.Waiting {

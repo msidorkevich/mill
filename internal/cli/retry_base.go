@@ -125,12 +125,12 @@ func (c retryBaseCheck) landMerged(ctx context.Context, ancestors []string) erro
 		if err != nil {
 			return err
 		}
-		if dt.Status != store.TaskPublished {
+		if !store.IsPublished(dt.Status) {
 			continue
 		}
 		db, err := c.s.GetBranch(ctx, id)
 		if err != nil {
-			return fmt.Errorf("dependency %s is published but its branch cannot be loaded: %w", id, err)
+			return fmt.Errorf("dependency %s is %s but its branch cannot be loaded: %w", id, dt.Status, err)
 		}
 		if db.PublishedRef == "" {
 			continue

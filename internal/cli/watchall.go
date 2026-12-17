@@ -37,7 +37,7 @@ func watchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
 		}
 		if slices.ContainsFunc(tasks, func(t store.Task) bool {
-			return t.Status == store.TaskPublished || t.Status == store.TaskVerified
+			return store.IsPublished(t.Status) || t.Status == store.TaskVerified
 		}) {
 			out = append(out, g)
 		}

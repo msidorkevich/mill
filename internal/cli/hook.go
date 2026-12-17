@@ -64,7 +64,7 @@ func runHookRun(ctx context.Context, env Env, args []string) int {
 	if onEvent {
 		return runOnEventHook(ctx, env, s, cfg, paths.Root, t, *event)
 	}
-	if t.Status != store.TaskPublished {
+	if !store.IsPublished(t.Status) {
 		return fail(fmt.Errorf("task %s is %s, not published: a hook runs only for a published task; publish it first with `mill review approve %s`",
 			id, t.Status, id))
 	}
