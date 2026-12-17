@@ -827,8 +827,12 @@ func parentFailedReason(onto, parent string) string {
 // gateAndPublish checks the restacked branch br (formerly old), with gctx for its gate
 // (cancelled when a parent's gate fails), and re-publishes a published task. ok reports
 // whether it ended green, so that its children may be published. A task whose parent's gate
-// failed is neither gated nor published; one whose gate was flaky is held.
-func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br store.Branch, r restacked, by string, fail func(step string, files []string, detail string) error) (bool, error) {
+// failed is neither gated nor published; one whose gate was flaky is held. The claim's move
+// phase says what is being done and is cleared at the end.
+func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br store.Branch, r restacked, by string, fail func(step string, files []string, detail string) error) (_ bool, err error) {
+	defer func() {
+		err = k.ops().ClearMovePhase(ctx, t.ID, err)
+	}()
 	newHead := br.HeadSHA
 	wasPublished := t.Status == store.TaskPublished
 	// Another step of the pass may have landed it since it was restacked.
@@ -856,6 +860,9 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		if err := k.claims().Activity(ctx, t.ID, "waiting for gate"); err != nil {
 			return false, err
 		}
+		if err := k.ops().SetMovePhase(ctx, t.ID, store.MovePhaseGating); err != nil {
+			return false, err
+		}
 		g, err := k.gateAtHead(ctx, gctx, po, t, br)
 		if *actErr != nil {
 			return false, *actErr
@@ -876,6 +883,9 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 			return false, fail("the gate", nil, "it failed after the resolution:\n"+publish.FailedCommands(g))
 		}
 		if err := k.claims().Activity(ctx, t.ID, "verify"); err != nil {
+			return false, err
+		}
+		if err := k.ops().SetMovePhase(ctx, t.ID, store.MovePhaseVerifying); err != nil {
 			return false, err
 		}
 		v, stop, err := k.Pipeline.Verify(pipeline.WithAttemptOrigin(ctx, store.OriginKeepResolve), t.ID)
@@ -935,6 +945,9 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 	if !r.agent {
 		// KP3: after a rebase without the agent the gate is re-run, the verifier is not.
 		if err := k.claims().Activity(ctx, t.ID, "waiting for gate"); err != nil {
+			return false, err
+		}
+		if err := k.ops().SetMovePhase(ctx, t.ID, store.MovePhaseGating); err != nil {
 			return false, err
 		}
 		g, err := k.gateAtHead(ctx, gctx, po, t, br)
@@ -1070,6 +1083,10 @@ func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublis
 		return false, k.claims().Block(ctx, t.ID, fmt.Sprintf("keeper: the gate failed after the restack and its failure could not be recorded for the fixer: %v", err))
 	}
 	if err := k.claims().Activity(ctx, t.ID, "fix"); err != nil {
+		return false, err
+	}
+	// The gate of the move is over: the fixer is not a step of it.
+	if err := k.ops().ClearMovePhase(ctx, t.ID, nil); err != nil {
 		return false, err
 	}
 	k.claims().Logf("%s: the gate failed after the restack; running the fixer", t.ID)
