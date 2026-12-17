@@ -104,7 +104,7 @@ func (r skmRun) Kill() error              { return nil }
 func skmDuring(t *testing.T, o Options, l claimActivityLatch, id string) store.TaskClaim {
 	t.Helper()
 	done := claimActivitySync(o)
-	l.wait(t)
+	l.wait(t, done)
 	c := claimOf(t, o, id)
 	l.open(t)
 	if err := <-done; err != nil {

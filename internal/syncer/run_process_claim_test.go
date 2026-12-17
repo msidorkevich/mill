@@ -45,7 +45,7 @@ func TestRunProcessClaimSyncerIsAlive(t *testing.T) {
 	o.Cfg.CheckCmd = l.script()
 	done := claimActivitySync(o)
 
-	l.wait(t)
+	l.wait(t, done)
 	observer := rpcStore(t, o.Paths.DB)
 	claims, claimsErr := observer.ClaimedTasks(ctx)
 	busyErr := observer.ClaimTasks(ctx, store.NewClaimerFor("run", rpcArgs), []string{"g1/b"})
