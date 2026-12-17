@@ -82,11 +82,12 @@ func (w *Worker) Logf(format string, a ...any) {
 }
 
 // WithClaim claims task id, runs fn and releases the claim, also when fn fails. fn runs only
-// when the task still has status once claimed. A busy task is reported to OnBusy and fn does
-// not run. When fn succeeded and deferred work on Step, that work keeps the claim and
-// releases it when done. A claim the claimer already held (the scheduler's, while its
-// auto-publish drains the task it has just run) is kept: releasing it would let another
-// process take the task between two steps of its holder.
+// when the task still has status once claimed, counting all published statuses as one
+// (store.SameStatus). A busy task is reported to OnBusy and fn does not run. When fn
+// succeeded and deferred work on Step, that work keeps the claim and releases it when done. A
+// claim the claimer already held (the scheduler's, while its auto-publish drains the task it
+// has just run) is kept: releasing it would let another process take the task between two
+// steps of its holder.
 func (w *Worker) WithClaim(ctx context.Context, id, status string, fn func() error) error {
 	had := false
 	if w.Claimer.Owner != "" {
@@ -109,7 +110,7 @@ func (w *Worker) WithClaim(ctx context.Context, id, status string, fn func() err
 	}
 	ferr := func() error {
 		t, err := w.Store.GetTask(ctx, id)
-		if err != nil || t.Status != status {
+		if err != nil || !store.SameStatus(t.Status, status) {
 			return err // changed since it was read: leave it to the next pass
 		}
 		return fn()

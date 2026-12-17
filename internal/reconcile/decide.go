@@ -209,8 +209,11 @@ func landable(t Task) bool {
 	if t.Merge.Method == "" {
 		return false
 	}
+	if store.IsPublished(t.Status) {
+		return true
+	}
 	switch t.Status {
-	case store.TaskPublished, store.TaskVerified:
+	case store.TaskVerified:
 		return true
 	case store.TaskBlocked, store.TaskFailed, store.TaskPending:
 		return t.Branch.PublishedSHA != ""
@@ -224,8 +227,11 @@ func landable(t Task) bool {
 // commit published: published and verified tasks always, any other status but landed and
 // dropped once it was published.
 func mergeChecked(status, published string) bool {
+	if store.IsPublished(status) {
+		return true
+	}
 	switch status {
-	case store.TaskPublished, store.TaskVerified:
+	case store.TaskVerified:
 		return true
 	case store.TaskLanded, store.TaskDropped:
 		return false
@@ -268,7 +274,7 @@ func (d *decider) task(t Task) (Action, bool) {
 	if t.Status == store.TaskRunning {
 		return d.running(t)
 	}
-	if t.Status != store.TaskVerified && t.Status != store.TaskPublished && !blocked {
+	if t.Status != store.TaskVerified && !store.IsPublished(t.Status) && !blocked {
 		return Action{}, false
 	}
 	for _, p := range t.Deps {
@@ -341,7 +347,7 @@ func (d *decider) task(t Task) (Action, bool) {
 // mergedIntoLanded returns a Block action when t, published or restack-blocked from published,
 // has its review on the review branch of a task that already landed.
 func (d *decider) mergedIntoLanded(t Task) (Action, bool) {
-	if t.Status != store.TaskPublished && t.RestackBlockedFrom != store.TaskPublished {
+	if !store.IsPublished(t.Status) && !store.IsPublished(t.RestackBlockedFrom) {
 		return Action{}, false
 	}
 	for _, on := range slices.Sorted(maps.Keys(t.ReviewMergedInto)) {
@@ -410,7 +416,7 @@ func (d *decider) waitFor(t Task, p string) (Action, bool) {
 // (after the parent's own re-publish in this pass), is re-published into the parent's review
 // branch while that branch is open.
 func (d *decider) republish(t Task, p string) (Action, bool) {
-	if t.Status != store.TaskPublished || t.Branch.PublishedSHA == "" {
+	if !store.IsPublished(t.Status) || t.Branch.PublishedSHA == "" {
 		return Action{}, false
 	}
 	onto := d.s.Tasks[p].Branch.Name
@@ -419,7 +425,7 @@ func (d *decider) republish(t Task, p string) (Action, bool) {
 	}
 	pt := d.s.Tasks[p]
 	parentPub := ""
-	if pt.Status == store.TaskPublished {
+	if store.IsPublished(pt.Status) {
 		parentPub = pt.Branch.PublishedSHA
 		if d.kinds[p] == Republish {
 			parentPub = pt.Branch.HeadSHA
@@ -429,7 +435,7 @@ func (d *decider) republish(t Task, p string) (Action, bool) {
 	if !changed {
 		return Action{}, false
 	}
-	if pt.Status == store.TaskPublished {
+	if store.IsPublished(pt.Status) {
 		switch f := t.Parents[p]; f {
 		case ForgeOpen:
 		case ForgeMerged, ForgeGone:

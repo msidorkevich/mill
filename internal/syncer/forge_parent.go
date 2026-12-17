@@ -46,7 +46,7 @@ func (s *syncer) landParent(ctx context.Context, parentID string) (bool, error) 
 	if dt.Status == store.TaskLanded {
 		return true, nil
 	}
-	if dt.Status != store.TaskPublished && dt.Status != store.TaskBlocked {
+	if !store.IsPublished(dt.Status) && dt.Status != store.TaskBlocked {
 		s.w.Logf("%s: the forge reports its review merged, but it is %s, so it is not landed yet; run `mill sync` once it settles", parentID, dt.Status)
 		return false, nil
 	}

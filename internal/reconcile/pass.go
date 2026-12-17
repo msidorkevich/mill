@@ -70,8 +70,8 @@ func addLooseTasks(ctx context.Context, d Deps, s *Snapshot) (map[string]bool, e
 		return loose, nil
 	}
 	var g Goal
-	for _, status := range []string{store.TaskPublished, store.TaskVerified, store.TaskBlocked,
-		store.TaskFailed, store.TaskPending, store.TaskRunning} {
+	for _, status := range []string{store.TaskPublished, store.TaskCIGreen, store.TaskCIRed,
+		store.TaskVerified, store.TaskBlocked, store.TaskFailed, store.TaskPending, store.TaskRunning} {
 		ts, err := d.Store.TaskSummaries(ctx, status)
 		if err != nil {
 			return nil, fmt.Errorf("list the %s tasks: %w", status, err)
@@ -158,7 +158,8 @@ func (p *pass) run(ctx context.Context, a Action) error {
 	return nil
 }
 
-// changed reports whether a's task has another status or head than a was decided on.
+// changed reports whether a's task has another status (store.SameStatus) or head than a was
+// decided on.
 func (p *pass) changed(ctx context.Context, a Action) (bool, error) {
 	t, err := p.d.Store.GetTask(ctx, a.TaskID)
 	if err != nil {
@@ -168,7 +169,7 @@ func (p *pass) changed(ctx context.Context, a Action) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("reload the branch of %s after its %s: %w", a.TaskID, a.Kind, err)
 	}
-	return t.Status != a.Expect.Status || br.HeadSHA != a.Expect.HeadSHA, nil
+	return !store.SameStatus(t.Status, a.Expect.Status) || br.HeadSHA != a.Expect.HeadSHA, nil
 }
 
 func (p *pass) exec(ctx context.Context, a Action) error {
