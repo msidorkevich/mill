@@ -69,8 +69,11 @@ agent, and delivers each task as its own branch for a human to review and merge 
 - **GR3.** Up to N tasks run in parallel (configurable).
 - **GR4.** Two tasks with overlapping `owns` never run at the same time.
 - **GR5.** Task statuses:
-  `pending → ready → running(implement|gate|verify) → verified → draft → published → landed`,
-  with side exits `blocked`, `failed` and `cancelled`. Only the harness changes status.
+  `pending → running(implement|gate|verify) → verified → published → landed`,
+  with side exits `blocked`, `failed` and `dropped`. A published task is `published` until CI
+  reports on its head, then `ci-green` (the latest final CI result for its published head is a
+  success) or `ci-red` (a failure); both are published statuses, and a red or green task that is
+  restacked or re-published is `published` again. Only the harness changes status.
 - **GR6.** Crash recovery: after a restart, interrupted attempts are re-queued, and nothing is
   pushed twice.
 - **GR7.** Crash recovery runs under the run lock (one mill run per repository, held with a
@@ -366,10 +369,12 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 - **KP7.** A gate that turns red after a restack starts a **fixer agent** with the failure log.
   This counts toward the task's attempt cap.
 - **KP7a. CI failures:** a CI failure on a stale base (the base is behind the task's restack target)
-  restacks and re-publishes the task and waits for the new CI result, without the fixer. A failure
-  whose tested tree differs from the tree the gated head publishes now is re-published, without the
-  fixer. Otherwise the fixer starts from the commit CI tested. A fixer that commits nothing leaves
-  the task published with the note `CI fixer found nothing to change`; it is not blocked.
+  restacks and re-publishes the task and waits for the new CI result, without a send-back. A failure
+  whose tested tree differs from the tree the gated head publishes now is re-published, without a
+  send-back. Any other failure sends the published task back to its implementer: it goes back to
+  pending with its approval cleared, the reason `CI failed at <sha>: <checks>`, and the failing checks
+  as findings. Each failure is sent back once. No fixer agent runs in the keeper for CI; the
+  implementer's attempts are capped by `max_attempts`, and a task it does not get verified is blocked.
 - **KP8. Combined check:** merge `main` plus all ready branches onto a throwaway worktree and
   run the gate. If it's red, bisect to find the conflicting pair and flag both tasks.
 - **KP9.** An optional external CI signal comes only through the `status` hook.
@@ -498,8 +503,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   starts: it starts only if the remaining task and goal budget, less what the other running
   attempts may still use, covers that attempt's limit.
 - **BG3.** A hard cap on attempts per run, including resolver and fixer runs. A run is one
-  `mill run`; each `--retry-blocked`, each keeper fix and each CI fix starts a new count. The cap
-  is not per task.
+  `mill run`; each `--retry-blocked` and each keeper fix starts a new count. A CI send-back
+  (`ci_fix`) runs no agent itself: the implementer attempts it leads to are made when a run takes
+  the task up again, and are counted afresh like any such run. The cap is not per task.
 - **BG4.** Spend is shown per attempt, task and goal, in both USD and tokens (broken down into
   input, output, cache write, cache read).
 - **BG5. Reaching a limit.** The attempt ends as `budget_exceeded` and the task becomes `blocked`
@@ -617,7 +623,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   - verified tasks to approve for publishing (`review approve`), and tasks sent back that need a
     retry decision;
   - published tasks with an open PR to merge, in stack order ("merge #246 first"), with the CI
-    state from the status hook;
+    state from the status hook (with a status hook, listed once any CI status has been recorded
+    for the task, as `CI running` until CI reports a final result for the current head; without
+    one, listed with no CI state);
   - published tasks with new review comments from the forge (HK6), with the command that sends
     them back (`review changes --comments`);
   - blocked or failed tasks, with the reason and the suggested fix (`task edit`,
@@ -626,9 +634,10 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   An item disappears as soon as its condition clears. The count is shown in the dashboard's
   title so it is visible from a glance.
 - **UI7. Colours.** Status colours are consistent across panes and commands: done/landed green,
-  running yellow, blocked/failed red, published/in review blue, pending grey; "Needs you" items
-  are highlighted. Colour is never the only signal: every status keeps its mark
-  (✔ ● ✖ ◆ ○). `NO_COLOR` and non-terminal output disable colours.
+  running yellow, blocked/failed red, published/in review blue, `ci-green` (published, CI passed)
+  green, `ci-red` (published, CI failed) red, pending grey; `ci-green` and `ci-red` keep the ◆ mark
+  of published tasks. "Needs you" items are highlighted. Colour is never the only signal: every
+  status keeps its mark (✔ ● ✖ ◆ ○). `NO_COLOR` and non-terminal output disable colours.
 - **UI8. Actions from the dashboard.** The UI3 keys act on the selected task or "Needs you"
   item (approve, request changes, reject, retry, open worktree, log), so every item can be
   resolved without leaving the screen.

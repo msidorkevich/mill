@@ -97,7 +97,7 @@ profile.
 | `status` | `""` (no hook) | free-form shell command, run with `sh -c`, that prints a `mill/status@1` JSON document | Reads a published task's review status. | To let mill see review and CI state. |
 | `status_interval` | `"2m"` | duration > 0 | How often the status hook runs for a published task. | Shorter for faster reaction; longer to ease API rate limits. |
 | `ci_probe_timeout` | `"30m"` | duration > 0 | How long `mill review approve --ci-probe` waits for CI on the probe branch to report. | When your CI takes longer than 30 minutes. |
-| `ci_fix` | `false` | `true`, `false` | Lets mill act on failing review checks reported by the status hook. | `true` when you want mill to fix failing CI itself. |
+| `ci_fix` | `false` | `true`, `false` | Lets mill send a published task back to its implementer when CI fails on its published head: the failing checks the status hook reports become its findings. Needs a `status` hook. | `true` when you want a red CI to send the task back to be fixed. |
 
 ## Keeper
 

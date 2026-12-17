@@ -301,7 +301,7 @@ mill run g1 --retry-blocked     # after fixing the cause: blocked and failed tas
 mill run g1 --wait-on-limit     # on a usage limit, wait for the reset (wall clock, polled every 30s) and continue instead of stopping
 mill run g1 --no-watch          # exit when the run's own work is done, even if published goals have not landed; by default the run's loop goes on, with a full keeper pass over every goal with unlanded work on each merge check, until they land (watch_after_run)
 mill watch [g1|g1/a]            # running attempts: task, attempt, role, elapsed, tokens, cost, latest action; tasks a command holds a claim on; redraws every 2s (--once, --interval 5s)
-mill review                     # verified and published tasks, oldest first: ID, STATUS, ATTEMPTS, COST, TITLE, BRANCH, CI (--json)
+mill review                     # verified, published, ci-green and ci-red tasks, oldest first: ID, STATUS, ATTEMPTS, COST, TITLE, BRANCH, CI (--json)
 mill review show g1/a           # spec, acceptance, last verdict and gate, attempts, cost, branch, CI, diff stat, skipped tests added (--diff, --json)
 mill review changes g1/a -m "text"   # operator comments (blank line = one finding) for the next attempt; task goes pending (or --file)
 mill review reject g1/a -m "why"     # block the task; its non-landed descendants go on hold (those running in a live pipeline are listed and left alone)
@@ -452,8 +452,11 @@ duration. `--json` carries it as `longest_chain` (`ids`, `estimate_ms`, `null` w
 
 `mill goal graph g1` draws the task graph as a tree, one row per task: tree art, the status mark,
 the task id and its status, then any `⇐ joins` or `+ waits for` note, and the counts by status
-after the tree. The statuses are `pending`, `running`, `verified`, `published`, `landed`, `blocked`,
-`failed` and `dropped`; a dropped task is one `mill task drop` gave up for good.
+after the tree. The statuses are `pending`, `running`, `verified`, `published`, `ci-green`, `ci-red`,
+`landed`, `blocked`, `failed` and `dropped`; a dropped task is one `mill task drop` gave up for good.
+`published`, `ci-green` and `ci-red` are all published tasks: `ci-green` means the latest final CI
+result for the published head is a success, `ci-red` that it is a failure, and `published` that no
+final result is recorded for it yet (or that CI runs again on a new head).
 
 A running task shows its phase: `running (prepare)`, `running (implement)`, `running (gate)`,
 `running (waiting for gate)` or `running (verify)`. The implement, gate and verify phases have
@@ -482,6 +485,8 @@ The mark and status are coloured by status, and the marks are:
 |------|--------|--------|
 | `✔` | `landed` | green |
 | `◆` | `published`, `verified` | blue |
+| `◆` | `ci-green` | green |
+| `◆` | `ci-red` | red |
 | `●` | `running` | yellow |
 | `○` | `pending` | grey |
 | `✖` | `blocked`, `failed` | red |
@@ -527,12 +532,14 @@ both statuses, and the task is left unchanged.
 
 | From | Allowed to |
 |------|------------|
-| `pending` | `running`, `blocked`, `dropped` |
-| `running` | `pending`, `verified`, `failed`, `blocked` |
+| `pending` | `running`, `blocked`, `dropped`, `landed` |
+| `running` | `pending`, `verified`, `failed`, `blocked`, `landed` |
 | `verified` | `running`, `published`, `landed`, `blocked`, `pending` |
-| `published` | `running`, `verified`, `landed`, `blocked`, `pending` |
-| `blocked` | `pending`, `running`, `verified`, `published`, `failed`, `dropped`, `landed` |
-| `failed` | `pending`, `running`, `blocked` |
+| `published` | `running`, `verified`, `landed`, `blocked`, `pending`, `ci-green`, `ci-red` |
+| `ci-green` | `running`, `verified`, `landed`, `blocked`, `pending`, `ci-red`, `published` |
+| `ci-red` | `running`, `verified`, `landed`, `blocked`, `pending`, `ci-green`, `published` |
+| `blocked` | `pending`, `running`, `verified`, `published`, `failed`, `dropped`, `landed`, `ci-green`, `ci-red` |
+| `failed` | `pending`, `running`, `blocked`, `landed` |
 | `landed` | none |
 | `dropped` | none |
 
@@ -570,6 +577,8 @@ after a squash or rebase), or a commit there carries its `Mill-Task: <id>` trail
 A verified or published single-dependency task whose parent landed is rebased onto
 `<remote>/<base_branch>`; one whose parent got new commits is rebased onto the parent's new
 head. The gate is re-run (not the verifier) and published tasks are re-published with the lease.
+`ci-green` and `ci-red` tasks are published tasks too: one that lands is marked landed, and one that is
+restacked is re-published as a published task (status `published`) until CI reports its new head.
 A conflict runs the resolver once (see Conflicts with the base). A failed resolution or a red gate
 blocks the task with the summary or the failing commands, leaving its branch as it was. A fan-in task whose dependencies moved or landed is restacked like `mill task rebase` does
 (onto its deepest dependency, or the remote base branch once that landed, with the other
@@ -1062,7 +1071,8 @@ and end with a `total` row. The table columns are:
 - `RESTACKS`: `task-restacked` events for the goal's tasks.
 - `COMBINED`: `combined-checked` events naming a branch of one of the goal's tasks. Each event
   counts once per goal.
-- `CI FIXES`: `ci-fix-started` events for the goal's tasks.
+- `CI FIXES`: `ci-fix-started` events for the goal's tasks, one per red CI result that mill sent back
+  to its implementer (see [Fixing CI failures](REFERENCE.md#ci-status)).
 - `OPS`: the goal's operator interventions, counted by [`mill stats ops`](#operator-interventions-mill-stats-ops).
   A `*` after the count marks a goal created before interventions were recorded, so the count
   may be short.
@@ -1072,7 +1082,9 @@ Tokens are input, output, cache-write and cache-read tokens together. Costs are 
 
 Keeper cost is the attempts whose origin is not `run`:
 
-- `keep-ci-fix`: the keeper's CI fixer.
+- `keep-ci-fix`: the keeper's CI fixer of older versions, and its verifier. A CI send-back no longer
+  runs a fixer in the keeper: its implementer attempt is an ordinary `run` attempt, so it counts as
+  implementer cost.
 - `keep-fix`: the fixer the keeper runs after a red gate on a restack.
 - `keep-resolve`: the keeper's conflict resolver, and the verifier that checks its result.
 - `resolve`: the conflict resolver that `mill run` runs.
@@ -1670,7 +1682,7 @@ other value fails at load. The default is `"auto"`.
 - `publish = "manual"`: verified tasks wait as local drafts until you run
   `mill review approve`, as described below.
 
-- `mill review` lists verified and published tasks. `mill review show g1/a` prints the spec,
+- `mill review` lists `verified`, `published`, `ci-green` and `ci-red` tasks. `mill review show g1/a` prints the spec,
   acceptance, last verdict and gate, attempts, cost, branch and diff stat (`--diff` for the full
   diff). It also lists the files changed on the base since the task started that the task owns or
   changed, under `Changed on the base since this task started:`, with the hint
@@ -1689,7 +1701,7 @@ other value fails at load. The default is `"auto"`.
   rejection and the holds are state, not only a reason text: the rejected task and each held
   descendant record who holds them. `mill review reopen g1/a` undoes the rejection: the task goes
   back to pending (its branch is kept and the next run starts a new attempt) and every task it
-  held goes back to the status it had (pending, verified or published).
+  held goes back to the status it had (pending, verified, published, ci-green or ci-red).
   `mill task retry <id>` puts one blocked or failed task back to pending.
   `mill run <goal> --retry-blocked` does not retry a rejected task or a task on hold.
   When the task's branch conflicts with its base, `approve` does not send it back: it queues the
@@ -1705,7 +1717,7 @@ other value fails at load. The default is `"auto"`.
   its pull request still contains the parent's commits, and it is restacked onto the base only
   after that ancestor has landed. When the parent changes so that the task is no longer empty,
   the task is published and its children go on its review branch.
-- Findings from `mill review changes -m` or `--file`, the merge check and the CI fixer are requests
+- Findings from `mill review changes -m` or `--file`, the merge check and a red CI are requests
   that stay in the task's scope until the task lands. The implementer and the verifier see them
   under `Requests made after planning` on every attempt, and the verifier fails a change that does
   not address one. Files a request names are exempt from the owns refusal: they are recorded as
@@ -1714,11 +1726,11 @@ other value fails at load. The default is `"auto"`.
   implementer and verifier prompts of the next attempt, their files are exempt from the owns
   refusal the same way, and the verifier treats changes and tests that address them as in scope.
   They stop counting once an attempt passes verification.
-- A **CI request** (from `ci_fix`, see [Fixing CI failures](REFERENCE.md#ci-status)) names the commit CI tested,
-  and the verifier is told that commit. It is retired when the task is restacked, rebased or
-  re-published, because the commit it names no longer exists on the task's branch; a later restack
-  may also have resolved the failure. A CI request that remains gives the implementer the failing
-  log lines, not only the job URL.
+- A **CI request** (the send-back of a red CI with `ci_fix`, see [Fixing CI failures](REFERENCE.md#ci-status))
+  names the commit CI tested, and the verifier is told that commit. Its reason is `CI failed at <sha8>:
+  <failing checks>`. It is retired when the task is restacked, rebased or re-published, because the
+  commit it names no longer exists on the task's branch; a later restack may also have resolved the
+  failure. A CI request that remains gives the implementer the failing log lines, not only the job URL.
 
 When `mill review changes` sends a verified task back and it is verified again, mill restacks its
 verified dependents (and any fan-in tasks stacked on it) onto the task's new head, so they build on
@@ -1817,8 +1829,10 @@ changes no file and the gate passes on its re-run, the approval stands and mill 
 changes files, the approval is cleared with the reason "review it again", the task is listed under
 **Needs approval** in the `mill keep` summary (and `keeper.needs_approval` in `--json`), and the
 task is not published until you approve it again with `mill review approve <id>`. A fix to an
-already published task, after a red restacked gate or a failing CI check (`ci_fix`), is
-re-published without a new approval.
+already published task, after a red restacked gate, is re-published without a new approval. A failing
+CI check (`ci_fix`) is a send-back instead: the task goes back to pending with its approval cleared,
+its implementer fixes it, and it is published again once verified (with `publish = "auto"`, the
+default) or after you approve it again.
 
 `mill review approve --goal g1` first runs the combined check over the verified branches it would
 publish (the same check as `mill keep`, see below). Pairs that clash are held back and not
@@ -2191,6 +2205,10 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
 - **Fixes red gates.** When a restacked branch's gate turns red, the fixer agent runs. With
   `restack_gate = "ci"`, published tasks that the keeper's own restack step moved are checked by
   CI instead (see Restack gate above).
+- **Sends back red CI** (with `ci_fix`). A published task whose published head fails CI is sent back to
+  its implementer with the failing checks as findings, unless the failure is on a stale base or its
+  tree differs from the one it publishes now (then it is restacked or re-published instead). Each
+  failure is sent back once. See [Fixing CI failures](REFERENCE.md#ci-status).
 - **Re-publishes** published tasks whose branch changed, so `review/*` follows.
 - **Publishes the approval queue** last, dependencies first: each approved task is published as
   `mill review approve` would. One still refused only because of a dependency stays queued and
@@ -2624,6 +2642,19 @@ remote's URL (`remote`): `github.com` is GitHub, `bitbucket.org` or any host con
 `bitbucket` is Bitbucket, and any other host (or a remote that is not set) says `on the forge`.
 No `mill needs` item points at `mill sync`: `mill run` lands what you merged on its own (see
 [merge detection](#merge-detection-on-its-own-timer)).
+
+**CI on merge items.** A merge item carries the CI state of its published head, printed as a label
+before the dash: `ci-green` when the task is `ci-green`, `ci-red` when it is `ci-red`, and
+`CI running` otherwise (CI has not reported a final result for that head yet, or the record is for an
+older head). The JSON item carries the CI state as `ci`: the recorded state (`success`, `failure`,
+`pending` or `none`), `pending` for a record of an older head, and `unknown` when no status is
+recorded. With a status hook (`status` set), the merge item of a published task is left out only
+while no CI status at all has been recorded for it. Once any status is recorded, the task is
+listed, also when that status is `pending` or `none`, or is for an older head after a restack or a
+re-publish: the item then says `CI running` until CI reports a final result for the current head.
+Without a status hook, every open review branch is listed at once with no CI label and `ci` set to
+`unknown`, and nothing waits for CI. `CI fixer found nothing to change` is added to the item only
+for a task whose CI fixer of an older version left nothing to change.
 
 **Stuck tasks.** A task that is `running` while no live process claims it (the run that worked on
 it died or was stopped) is listed as `stuck: no run is working on it`, with `mill run <goal>`,

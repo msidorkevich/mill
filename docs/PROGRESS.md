@@ -3468,6 +3468,22 @@ machine, which go here once measured. [M11](MILESTONES.md#m11-a-faster-gate) has
   repository (`keeper: mill run (pid N) is watching`), and `k` says the run keeps the goal instead of
   starting another keeper. Documented in `docs/GUIDE.md`.
 
+## CI results and Needs you merges: in progress (goal `g131`)
+
+- [x] A red CI on a published task is sent back to its implementer with the failing checks as its
+  findings and the reason `CI failed at <sha>: <checks>` (`ci_fix`), instead of a separate CI fixer
+  run in the keeper. A stale base, or a tree that differs from the one published now, still restacks
+  or re-publishes the task without a send-back, and each failure is sent back once. Documented in
+  `docs/GUIDE.md`, `docs/REFERENCE.md`, `docs/CONFIG.md` and `docs/REQUIREMENTS.md`.
+- [x] `ci-green` and `ci-red` are documented as published statuses: in the status lists, the marks and
+  colours table, the transitions table (matching `internal/store/transitions.go`), and sync and keep,
+  which land, restack and re-publish them as published tasks.
+- [x] Needs you says which merge items are listed by CI state (with a status hook, once any CI
+  status has been recorded for the task, as `CI running` until CI reports a final result for the
+  current head) and what happens without a status hook (listed with no CI state).
+- [x] Already published tasks get their status from the CI result already recorded for their published
+  head, so `ci-green` or `ci-red` follows that result without a new status hook query.
+
 ## Open findings
 
 Problems found while running mill on itself that are not fixed yet. When a goal fixes one, its
