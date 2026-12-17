@@ -132,8 +132,11 @@ func syncGoals(ctx context.Context, s *store.Store) ([]string, error) {
 // syncActsOn reports whether a sync acts on task t: it is published, verified or blocked, or
 // failed, pending or running with a published commit.
 func syncActsOn(ctx context.Context, s *store.Store, t store.Task) (bool, error) {
+	if store.IsPublished(t.Status) {
+		return true, nil
+	}
 	switch t.Status {
-	case store.TaskPublished, store.TaskVerified, store.TaskBlocked:
+	case store.TaskVerified, store.TaskBlocked:
 		return true, nil
 	case store.TaskFailed, store.TaskPending, store.TaskRunning:
 	default:

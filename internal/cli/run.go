@@ -1547,7 +1547,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	}
 }
 
-// runWatchedGoals lists the goals watchedGoals lists that have a published task or one queued
+// runWatchedGoals lists the goals watchedGoals lists that have a task in a published status or one queued
 // to publish (approved and verified). A goal with only verified tasks that wait for review
 // (publish = "manual") lands only once someone publishes it, so `mill run` does not wait for it.
 func runWatchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
@@ -1562,7 +1562,7 @@ func runWatchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) 
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
 		}
 		if slices.ContainsFunc(tasks, func(t store.Task) bool {
-			return t.Status == store.TaskPublished || (t.Status == store.TaskVerified && t.Approved)
+			return store.IsPublished(t.Status) || (t.Status == store.TaskVerified && t.Approved)
 		}) {
 			out = append(out, g)
 		}
@@ -1965,7 +1965,7 @@ func publishedOrQueued(ctx context.Context, s *store.Store, goal string) (bool, 
 	some := false
 	for _, t := range tasks {
 		switch {
-		case t.Status == store.TaskPublished || t.Status == store.TaskLanded ||
+		case store.IsPublished(t.Status) || t.Status == store.TaskLanded ||
 			(t.Status == store.TaskVerified && t.Approved):
 			some = true
 		case t.Status == store.TaskDropped:
