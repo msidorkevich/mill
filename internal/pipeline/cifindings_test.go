@@ -9,6 +9,45 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
+func TestCIFindingsReturnsOneFindingPerFailingCheck(t *testing.T) {
+	t.Parallel()
+	checks := []CICheck{
+		{Name: "lint", State: "success", URL: "https://ci.example/lint"},
+		{Name: "unit", State: "failure", URL: "https://ci.example/unit", Summary: "FAIL TestHello", Log: "unit.go:9: boom\n"},
+		{Name: "e2e", State: "failure", URL: "https://ci.example/e2e", Summary: "timeout in login"},
+	}
+	got := CIFindings("0123456789abcdef", checks)
+	if len(got) != 2 {
+		t.Fatalf("CIFindings = %d findings, want 2: %+v", len(got), got)
+	}
+	for i, want := range []string{"unit", "e2e"} {
+		if got[i].Source != "ci" || got[i].Commit != "0123456789abcdef" {
+			t.Fatalf("finding %d = %+v, want source ci and the tested commit", i, got[i])
+		}
+		if !strings.Contains(got[i].Issue, "CI check `"+want+"` failed") {
+			t.Fatalf("finding %d lacks check %q: %q", i, want, got[i].Issue)
+		}
+	}
+	for _, want := range []string{"https://ci.example/unit", "FAIL TestHello", "unit.go:9: boom"} {
+		if !strings.Contains(got[0].Issue, want) {
+			t.Fatalf("unit finding lacks %q: %q", want, got[0].Issue)
+		}
+	}
+	if strings.Contains(got[0].Issue, "lint") || strings.Contains(got[1].Issue, "lint") {
+		t.Fatalf("findings mention the passing check: %+v", got)
+	}
+}
+
+func TestCIFindingsWithoutFailingCheckIsEmpty(t *testing.T) {
+	t.Parallel()
+	if got := CIFindings("0123456789abcdef", []CICheck{{Name: "lint", State: "success"}}); len(got) != 0 {
+		t.Fatalf("CIFindings = %+v, want none", got)
+	}
+	if got := CIFindings("0123456789abcdef", nil); len(got) != 0 {
+		t.Fatalf("CIFindings(nil) = %+v, want none", got)
+	}
+}
+
 func TestRecordCIFailureFindingsReachNextImplementerPrompt(t *testing.T) {
 	t.Parallel()
 	e := setup(t, "grep -q hello hello.txt", runner.Script{

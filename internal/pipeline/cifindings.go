@@ -23,14 +23,7 @@ type CICheck struct {
 // Checks whose state is not failure are left out; with no failing check it fails. Every
 // finding names commit, the commit CI tested.
 func (p *Pipeline) RecordCIFailure(ctx context.Context, taskID, commit string, checks []CICheck) error {
-	var findings []prompt.Finding
-	for _, c := range checks {
-		if c.State == "failure" {
-			f := ciFinding(c)
-			f.Commit = commit
-			findings = append(findings, f)
-		}
-	}
+	findings := CIFindings(commit, checks)
 	if len(findings) == 0 {
 		return fmt.Errorf("CI result for %s has no failing check to record", taskID)
 	}
@@ -39,6 +32,21 @@ func (p *Pipeline) RecordCIFailure(ctx context.Context, taskID, commit string, c
 		return err
 	}
 	return p.recordFindings(ctx, taskID, prev+1, findings)
+}
+
+// CIFindings returns one finding per failing check (state failure) of a CI run, in the order
+// of checks, each naming commit, the commit CI tested. Checks that did not fail are left out;
+// with no failing check it returns an empty list. It writes nothing.
+func CIFindings(commit string, checks []CICheck) []prompt.Finding {
+	var findings []prompt.Finding
+	for _, c := range checks {
+		if c.State == "failure" {
+			f := ciFinding(c)
+			f.Commit = commit
+			findings = append(findings, f)
+		}
+	}
+	return findings
 }
 
 // ciFinding describes one failing CI check.
