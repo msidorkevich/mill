@@ -14,8 +14,6 @@ when either fails. Each verified task becomes a branch, published as a pull requ
 parent when it continues one), that you review and merge in your forge; `mill sync` and `mill keep`
 then keep the remaining branches mergeable until the whole goal has landed.
 
-Status: **M6 (extensions) in progress**: the single-task pipeline, goals, review, publishing, `mill keep`, `mill tui`, the herdr host, forge hooks and CI status. See [docs/PROGRESS.md](docs/PROGRESS.md).
-
 ## Requirements
 
 - Go 1.27+ (to build mill)
