@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -985,5 +986,39 @@ func TestApplyTreeCarriesOnlyTheChangeOntoTheTarget(t *testing.T) {
 	}
 	if got, _ := RevParse(ctx, r, "HEAD"); got != mainTip {
 		t.Error("HEAD moved")
+	}
+}
+
+func TestChangesConflictIgnoresCommitsOnlyOneStartContains(t *testing.T) {
+	t.Parallel()
+	const lines = "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+	for _, tc := range []struct {
+		name, file, body string // the change of the branch that starts at the new main
+		want             []string
+	}{
+		{"another file", "b.txt", "b\n", nil},
+		{"a file only the new main has", "new.txt", "new\nb\n", nil},
+		{"far lines of the same file", "a.txt", "main\n2\n3\n4\n5\n6\n7\n8\nb\n", nil},
+		{"far lines that main changed too", "a.txt", "main\n2\n3\n4\nb\n6\n7\n8\n9\n", nil},
+		{"the same line", "a.txt", "b\n2\n3\n4\nmain\n6\n7\n8\n9\n", []string{"a.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			r := repo(t)
+			old := commitFile(t, r, "a.txt", lines, "a.txt")
+			mustRun(t, ctx, r, "checkout", "-q", "-b", "a")
+			a := commitFile(t, r, "a.txt", strings.Replace(lines, "1", "a", 1), "a")
+			mustRun(t, ctx, r, "checkout", "-q", "main")
+			commitFile(t, r, "new.txt", "new\n", "main gains new.txt")
+			tip := commitFile(t, r, "a.txt", "main\n2\n3\n4\nmain\n6\n7\n8\n9\n", "main changes a.txt")
+			b := commitFile(t, r, tc.file, tc.body, "b")
+			ca, cb := Change{Start: old, Head: a}, Change{Start: tip, Head: b}
+			for _, pair := range [][2]Change{{ca, cb}, {cb, ca}} {
+				if got, err := ChangesConflict(ctx, r, pair[0], pair[1]); err != nil || !slices.Equal(got, tc.want) {
+					t.Errorf("ChangesConflict = %v, %v; want %v", got, err, tc.want)
+				}
+			}
+		})
 	}
 }

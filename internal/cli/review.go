@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/approvalq"
+	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
@@ -21,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/sendback"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
+	"github.com/msidorkevich/mill/internal/taskmove"
 )
 
 const reviewUsage = "Usage: mill review [--json] | show <id> [--diff] [--json] | changes <id> (-m <text> | --file <path> | --comments <id,id> [-m <text> | --file <path>]) | comments <id> [--json] [--ignore <id,id>] | reject <id> -m <reason> | reopen <id> | approve (<id>... | --goal <g> [--no-combined] [--ci-probe]) | waves [--goal <g>] [--json]"
@@ -752,7 +754,7 @@ func approveClaimed(ctx context.Context, env Env, s *store.Store, o publish.Opti
 		return publish.Result{}, err
 	}
 	o.GateActivity = activity
-	return approveOne(ctx, env, s, o)
+	return approveOne(ctx, env, s, c, o)
 }
 
 // approveGateSlotPoll is how often an approval's gate waiting for a slot checks again; zero
@@ -784,16 +786,18 @@ func claimTasksAs(ctx context.Context, env Env, s *store.Store, c store.Claimer,
 }
 
 // approveOne publishes one task, or queues its approval when only an unpublished dependency
-// stands in the way. The result is that of the publish when it pushed a review branch, the
-// zero Result otherwise.
-func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options) (publish.Result, error) {
+// stands in the way. A verified task that conflicts with the base branch is moved onto it and
+// published (approveMoving). The result is that of the publish when it pushed a review branch,
+// the zero Result otherwise. The caller holds the task's claim as c.
+func approveOne(ctx context.Context, env Env, s *store.Store, c store.Claimer, o publish.Options) (publish.Result, error) {
 	id := o.TaskID
 	res, err := publish.Publish(ctx, o)
 	if res.GateRerun != nil && err == nil {
 		fmt.Fprintf(env.Stdout, "Gate re-run at the head: passed (%d command(s)).\n", len(res.GateRerun.Commands))
 	}
 	if err != nil {
-		if _, ok := publish.ParentRefusal(err); !ok {
+		_, conflict := publish.BaseConflict(err)
+		if _, ok := publish.ParentRefusal(err); !ok && !conflict {
 			return publish.Result{}, err
 		}
 		t, terr := s.GetTask(ctx, id)
@@ -801,11 +805,14 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 			return publish.Result{}, fmt.Errorf("%v; and the task cannot be loaded to queue its approval: %w", err, terr)
 		}
 		if t.Status != store.TaskVerified {
-			return publish.Result{}, err
+			return publish.Result{}, err // the keeper restacks a published task that conflicts
 		}
 		n, nerr := s.MaxAttemptN(ctx, id)
 		if nerr != nil {
 			return publish.Result{}, fmt.Errorf("%v; and its latest attempt cannot be read to queue its approval: %w", err, nerr)
+		}
+		if conflict {
+			return approveMoving(ctx, env, s, c, o, n, err)
 		}
 		reason := approvalq.WaitingReason(err)
 		if err := s.ApproveTask(ctx, id, n); err != nil {
@@ -831,6 +838,63 @@ func approveOne(ctx context.Context, env Env, s *store.Store, o publish.Options)
 		fmt.Fprintf(env.Stdout, "\nNext: open a pull request from %s into %s.\n", res.Ref, res.Onto)
 	}
 	return res, nil
+}
+
+// approveMoving approves the verified task o.TaskID at attempt n, its latest, although its
+// publish was refused because it conflicts with the base branch (refusal), and drains it from
+// the approval queue: the drain moves it onto the base branch with the resolver and publishes
+// it. It reports the task as published, landed or queued; a blocked task is an error. The
+// caller holds the task's claim as c, which the drain keeps, and sets o.GateActivity.
+func approveMoving(ctx context.Context, env Env, s *store.Store, c store.Claimer, o publish.Options, n int, refusal error) (publish.Result, error) {
+	id := o.TaskID
+	rv, err := newMoveResolver(env, "review approve", o.Paths, o.Cfg, s, env.Stdout)
+	if err != nil {
+		return publish.Result{}, fmt.Errorf("%v; and the resolver cannot run: %w; %s was not approved", refusal, err, id)
+	}
+	if err := s.ApproveTask(ctx, id, n); err != nil {
+		return publish.Result{}, err
+	}
+	w := &claimwork.Worker{Store: s, Claimer: c, Out: env.Stdout, Cfg: o.Cfg, Paths: o.Paths, Host: rv.Pipeline.Host,
+		MaxParallelGates: o.Cfg.MaxParallelGates, GateSlotPoll: o.GateSlotPoll, Who: "review approve", Verb: "rebased"}
+	res, derr := approvalq.Drain(ctx, approvalq.Options{Store: s, Cfg: o.Cfg, Worker: w, TaskIDs: []string{id}, Out: env.Stdout,
+		Move: func(ctx context.Context, t store.Task) error {
+			// The drain claimed the task again, which cleared the activity on its claim.
+			if err := o.GateActivity("move onto " + o.Cfg.BaseBranch); err != nil {
+				return err
+			}
+			if _, err := taskmove.Move(ctx, s, o.Cfg, o.Paths, t, rv); err != nil {
+				return err
+			}
+			return o.GateActivity("push")
+		}})
+	t, err := s.GetTask(context.WithoutCancel(ctx), id)
+	if err != nil {
+		return publish.Result{}, errors.Join(derr, err)
+	}
+	if derr != nil {
+		return publish.Result{}, fmt.Errorf("publishing %s failed: %w; it is %s, see `mill task show %s`", id, derr, t.Status, id)
+	}
+	switch {
+	case len(res.Published) > 0:
+		br, err := s.GetBranch(ctx, id)
+		if err != nil {
+			return publish.Result{}, fmt.Errorf("%s is published but its branch cannot be read: %w", id, err)
+		}
+		p := res.Published[0]
+		fmt.Fprintf(env.Stdout, "Published %s as %s on %s at %s, moved onto %s.\n", id, p.Ref, o.Cfg.Remote, strx.ShortN(p.SHA, 10), o.Cfg.BaseBranch)
+		if br.PRURL == "" {
+			fmt.Fprintf(env.Stdout, "\nNext: open a pull request from %s into %s.\n", p.Ref, br.PublishedOnto)
+		}
+		return publish.Result{Ref: p.Ref, SHA: p.SHA}, nil
+	case len(res.Waiting) > 0:
+		fmt.Fprintf(env.Stdout, "approved %s: queued; %s\n", id, res.Waiting[0].Reason)
+		return publish.Result{}, nil
+	case t.Status == store.TaskLanded:
+		return publish.Result{}, nil // the drain said so
+	case t.Status == store.TaskBlocked:
+		return publish.Result{}, fmt.Errorf("%s is blocked: %s\nRun `mill task retry %s` to try again", id, t.Reason, id)
+	}
+	return publish.Result{}, fmt.Errorf("%s was not published: it is %s; see `mill task show %s`", id, t.Status, id)
 }
 
 // goalReviewOrder lists a goal's verified and published tasks, dependencies before

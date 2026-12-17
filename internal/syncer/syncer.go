@@ -83,6 +83,10 @@ type Options struct {
 	// Pipeline runs the resolver and the verifier when a restack onto a single parent or the
 	// base branch stops on a conflict (restack.Move); nil blocks the task on a conflict.
 	Pipeline *pipeline.Pipeline
+	// NewPipeline, used when Pipeline is nil, returns the pipeline of a restack that stopped on
+	// a conflict, so a sync without one builds none. Restacks of one goal may call it at the
+	// same time. An error ends the sync and leaves the task as it was.
+	NewPipeline func() (*pipeline.Pipeline, error)
 	// ResolveOrigin is recorded on the attempts the resolver and the verifier make; ""
 	// means store.OriginResolve.
 	ResolveOrigin string
@@ -90,6 +94,9 @@ type Options struct {
 	// restacks, so a queued child publishes in the sync that lands its parent. Off (the
 	// keeper, which drains the queue in its own step), the queue is left alone.
 	DrainQueue bool
+	// DrainMove moves a queued task whose publish conflicts with the base branch
+	// (approvalq.Options.Move); nil blocks such a task.
+	DrainMove func(ctx context.Context, task store.Task) error
 	// Executor, when set, builds the executor of the sync's reconcile pass from the sync's
 	// own (for the actions it leaves to it) and the pass's reconcile.Deps (the keeper). nil
 	// uses the sync's executor.
@@ -592,7 +599,7 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	if o.DrainQueue {
 		// After the landings and restacks, so a child whose parent landed in this sync
 		// publishes now.
-		q, err := approvalq.Drain(ctx, approvalq.Options{Store: o.Store, Cfg: o.Cfg, Worker: s.w, Out: o.Out, Goal: o.Goal})
+		q, err := approvalq.Drain(ctx, approvalq.Options{Store: o.Store, Cfg: o.Cfg, Worker: s.w, Out: o.Out, Goal: o.Goal, Move: o.DrainMove})
 		res.Queue.Published = append(res.Queue.Published, q.Published...)
 		res.Queue.Waiting = append(res.Queue.Waiting, q.Waiting...)
 		if err != nil {
@@ -1144,23 +1151,40 @@ func (s *syncer) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 const conflictAdvice = "Run `mill keep` or `mill run --retry-blocked` to resolve it"
 
 // move moves the claimed task t onto ontoSHA with the restack engine, which runs the resolver
-// on a conflict when there is a pipeline and blocks the task when the move fails. A moved task is settled as finish
-// settles it.
+// on a conflict when there is a pipeline (Pipeline, or NewPipeline's) and blocks the task when
+// the move fails. A moved task is settled as finish settles it.
 func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, ontoSHA string, landed bool) error {
 	origin := s.ResolveOrigin
 	if origin == "" {
 		origin = store.OriginResolve
 	}
 	ro := restack.Options{Pipeline: s.Pipeline, Store: s.Store, Cfg: s.Cfg, Claims: s.w, Origin: origin}
-	if s.Pipeline != nil {
+	tg := restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed}
+	var res restack.Result
+	var noSlot bool
+	var err error
+	moved := false
+	if s.Pipeline == nil && s.NewPipeline != nil {
+		// Move without an agent first: only a move that stopped, left untouched, needs the pipeline.
+		probe := ro
+		probe.ReturnConflict = true
+		res, err = restack.Move(ctx, probe, t, br, tg)
+		if moved = err != nil || res.Conflict == nil; !moved {
+			if ro.Pipeline, err = s.NewPipeline(); err != nil {
+				return fmt.Errorf("%s: moving it onto %s needs the resolver, which cannot run: %w; the task is unchanged, fix the cause and run again", t.ID, onto, err)
+			}
+		}
+	}
+	if ro.Pipeline != nil {
 		// The gate and the verifier check an agent's resolution; without a pipeline none runs.
 		ro.Verify = true
 		ro.Gate = func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error) {
 			return publish.GateAtHead(ctx, s.w.PublishOptions(t.ID), t, br, "sync")
 		}
 	}
-	tg := restack.Target{Onto: onto, OntoSHA: ontoSHA, Landed: landed}
-	res, noSlot, err := restack.MoveWithSlot(ctx, ro, t, br, tg, s.TryAgent)
+	if !moved {
+		res, noSlot, err = restack.MoveWithSlot(ctx, ro, t, br, tg, s.TryAgent)
+	}
 	if err == nil && noSlot {
 		s.res.Skipped = append(s.res.Skipped, Skipped{TaskID: t.ID, Reason: noAgentSlot})
 		s.w.Logf("%s: skipped: %s", t.ID, noAgentSlot)

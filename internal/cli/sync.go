@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
+	"github.com/msidorkevich/mill/internal/taskmove"
 )
 
 func runSync(ctx context.Context, env Env, args []string) int {
@@ -50,14 +53,28 @@ func runSync(ctx context.Context, env Env, args []string) int {
 		pout.w = env.Stdout
 		out = pout
 	}
-	// The pipeline runs the resolver on a restack conflict, as `mill keep` does.
-	p, err := newPipeline(env, "sync", paths, cfg, "", s, pout)
-	if err != nil {
-		return fail(err)
-	}
-	p.MaxParallelGates = cfg.MaxParallelGates
+	// The resolver runs on a conflict of a restack or of a queued task's publish, as under
+	// `mill keep`. Its pipeline is built at the first conflict: a plain sync needs no runner.
+	resolver := sync.OnceValues(func() (*taskmove.Resolver, error) {
+		return newMoveResolver(env, "sync", paths, cfg, s, pout)
+	})
 	res, err := syncer.Sync(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: h, Out: out, Stderr: env.Stderr, Home: env.Home, MaxParallelGates: cfg.MaxParallelGates,
-		Pipeline: p, ResolveOrigin: store.OriginResolve, DrainQueue: true, Sleep: env.FetchSleep})
+		NewPipeline: func() (*pipeline.Pipeline, error) {
+			rv, err := resolver()
+			if err != nil {
+				return nil, err
+			}
+			return rv.Pipeline, nil
+		},
+		ResolveOrigin: store.OriginResolve, DrainQueue: true, Sleep: env.FetchSleep,
+		DrainMove: func(ctx context.Context, t store.Task) error {
+			rv, err := resolver()
+			if err != nil {
+				return err
+			}
+			_, err = taskmove.Move(ctx, s, cfg, paths, t, rv)
+			return err
+		}})
 	if err != nil {
 		return fail(err)
 	}

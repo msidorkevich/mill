@@ -3,12 +3,64 @@ package syncer
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
 )
+
+func TestSyncDrainMoveRunsOnlyForATaskThatConflictsWithTheBase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		conflict bool
+		moved    []string
+		status   string
+	}{
+		{"conflict", true, []string{"g1/a"}, store.TaskBlocked},
+		{"no conflict", false, nil, store.TaskPublished},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o, _, out := queueGoal(t, true)
+			ctx := context.Background()
+			if _, err := o.Store.AppendEvent(ctx, "task-verdict", "g1", "g1/a", map[string]any{"verdict": prompt.VerifierOutput{Verdict: "pass", Summary: "fine"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := o.Store.ApproveTask(ctx, "g1/a", 0); err != nil {
+				t.Fatal(err)
+			}
+			if tc.conflict {
+				if err := os.WriteFile(filepath.Join(o.Paths.Root, "a.txt"), []byte("someone else's a\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				git(t, o.Paths.Root, "add", "a.txt")
+				git(t, o.Paths.Root, "commit", "-q", "-m", "main: a.txt")
+				git(t, o.Paths.Root, "push", "-q", "origin", "HEAD:main")
+			}
+			var moved []string
+			o.DrainMove = func(_ context.Context, tk store.Task) error {
+				moved = append(moved, tk.ID)
+				return errors.New("the move gave up")
+			}
+			if _, err := Sync(ctx, o); err != nil {
+				t.Fatal(err)
+			}
+			tk, err := o.Store.GetTask(ctx, "g1/a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(moved, tc.moved) || tk.Status != tc.status || strings.Contains(tk.Reason, "the move gave up") != tc.conflict {
+				t.Errorf("moved %v, g1/a = %s (%s); want %v and %s\n%s", moved, tk.Status, tk.Reason, tc.moved, tc.status, out)
+			}
+		})
+	}
+}
 
 // queueGoal is stackedGoal with a green gate, manual publishing and the child g1/b approved,
 // so it sits in the approval queue behind its unpublished parent g1/a.

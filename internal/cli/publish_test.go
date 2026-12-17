@@ -280,9 +280,13 @@ func TestApproveRefusesWhenGateRerunFails(t *testing.T) {
 	assertOnlyReviewRefsMoved(t, bare, before)
 }
 
-func TestApproveRefusesConflictWithBase(t *testing.T) {
+func TestApproveRefusesPublishedTaskThatConflictsWithBase(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t)
+	if r := run(t, root, nil, "review", "approve", "g1/a"); r.code != ExitOK {
+		t.Fatalf("first approve: %+v", r)
+	}
+	commitInWorktree(t, openTestStore(t, root), "g1/a", "more.txt", "m\n")
 	commitOnMain(t, root, "a.txt", "other\n")
 	gitC(t, root, "push", "-q", "origin", "main")
 	before := remoteRefs(t, bare)
@@ -293,10 +297,10 @@ func TestApproveRefusesConflictWithBase(t *testing.T) {
 		!strings.Contains(r.stderr, "mill task rebase g1/a") || !strings.Contains(r.stderr, "mill run g1") {
 		t.Fatalf("approve: %+v", r)
 	}
-	if _, ok := remoteRefs(t, bare)["refs/heads/review/g1/a"]; ok {
-		t.Error("conflicting task pushed a branch")
+	if got := remoteRefs(t, bare)["refs/heads/review/g1/a"]; got != before["refs/heads/review/g1/a"] {
+		t.Error("conflicting task pushed its branch")
 	}
-	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskVerified {
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskPublished {
 		t.Errorf("status = %s", tk.Status)
 	}
 	assertOnlyReviewRefsMoved(t, bare, before)
