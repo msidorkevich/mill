@@ -3622,3 +3622,12 @@ docs task ticks it and moves it into the goal's section.
   with the repository's language server (`gopls` for mill), for definitions, references and
   diagnostics after each edit; `mill doctor` should check that the server is installed and found
   on the agents' `PATH`.
+- [ ] Finding 222: `max_attempts` blocks a task that is converging. `g115/docs-conflicts-and-waits`
+  (docs, S) failed verification three times on 2026-12-17 (08:26-08:40 UTC, $3.15) and was blocked,
+  which blocked the goal at its last task. Each attempt fixed every finding of the one before: the
+  verifier named four gaps in `docs/REFERENCE.md`, then two other gaps there, then two stale
+  paragraphs in `docs/GUIDE.md`, and never repeated a finding; it reported a few gaps per pass
+  instead of sweeping every affected document. An attempt that fixes all findings of the attempt
+  before it should not count toward `max_attempts` (block only when a finding repeats or the
+  budget runs out), and the verifier of a docs task should check every document the change
+  affects in one pass.
