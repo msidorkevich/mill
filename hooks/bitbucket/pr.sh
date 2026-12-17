@@ -37,9 +37,16 @@
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html link,
 #    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
-# For a failing Bitbucket Pipelines status (url .../results/<build number>) "log" holds the last
-# 60 lines of the logs of the pipeline's failed steps, cut to 4096 bytes on a line boundary;
-# when a log cannot be fetched the check has no "log" and the hook only warns on stderr.
+# "checks" leaves out the build statuses mill posts itself (key mill-... or name mill/...):
+# mill/merge-order says nothing about CI, and right after a push it is the only status, so counting
+# it would report success before CI has started. A head with only mill's statuses has state none.
+# For a failing Bitbucket Pipelines status (url .../results/<build number>) "log" holds the parts
+# of the logs of the pipeline's failed steps that name a failure: for each line containing
+# "--- FAIL", "panic:", "FAIL<tab>" or "##[error]", the 15 lines before it and the 5 after,
+# overlapping parts merged, in log order with a line "..." where lines are left out, cut to 4096
+# bytes on a line boundary keeping the first lines. When no line matches it holds the last 60 lines
+# of those logs, cut to 4096 bytes keeping the last lines. When a log cannot be fetched the check
+# has no "log" and the hook only warns on stderr.
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
@@ -478,7 +485,9 @@ if [ "$event" = status ]; then
 			if . == "FAILED" or . == "STOPPED" then "failure"
 			elif . == "SUCCESSFUL" then "success"
 			else "pending" end;
+		# The statuses mill posts itself are not CI: they never count as checks.
 		[$statuses[]
+			| select(((.key // "") | startswith("mill-")) or ((.name // "") | startswith("mill/")) | not)
 			| (.state | status_state) as $s
 			| {name: (.name // .key // ""), url: (.url // ""), state: $s}
 			+ (if $s == "failure" then {summary: ((.description // "") | cut(2048))} else {} end)
@@ -498,19 +507,35 @@ if [ "$event" = status ]; then
 		}
 		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' >"$tmp/status.json" ||
 		die "unexpected response reading the statuses of $head_sha"
-	# The failing log lines of each failing pipeline: the last 60 lines of its failed steps'
-	# logs, cut to 4096 bytes on a line boundary. A log that cannot be fetched is left out with
-	# a warning.
+	# The failing log lines of each failing pipeline: the lines around each failure the
+	# logs of its failed steps name, else their last 60 lines, cut to 4096 bytes on a line
+	# boundary. A log that cannot be fetched is left out with a warning.
 	jq -r '.checks | to_entries[] | select(.value._build != null) | "\(.key) \(.value._build)"' \
 		"$tmp/status.json" >"$tmp/builds" || die "cannot list the failing pipelines of $head_sha"
 	while read -r index build; do
 		if pipeline_log "$build" && jq -Rs --argjson i "$index" --slurpfile doc "$tmp/status.json" '
-			(split("\n") | if .[-1] == "" then .[:-1] else . end | .[-60:]) as $lines
-			| (reduce range($lines | length - 1; -1; -1) as $k ({len: 0, out: [], full: false};
-				if .full then .
-				else ($lines[$k] | utf8bytelength + 1) as $w
-					| if .len + $w > 4096 then .full = true else .len += $w | .out = [$lines[$k]] + .out end
-				end) | .out | join("\n")) as $log
+			# cut_lines: the first lines of the input array that fit in 4096 bytes.
+			def cut_lines:
+				reduce .[] as $line ({len: 0, out: [], full: false};
+					if .full then .
+					else ($line | utf8bytelength + 1) as $w
+						| if .len + $w > 4096 then .full = true else .len += $w | .out += [$line] end
+					end)
+				| .out;
+			def names_failure: contains("--- FAIL") or contains("panic:") or contains("FAIL\t") or contains("##[error]");
+			(split("\n") | if .[-1] == "" then .[:-1] else . end) as $lines
+			| [range($lines | length) | select($lines[.] | names_failure)] as $hits
+			| (if ($hits | length) > 0 then
+					# next is the first line after the windows so far; an overlapping window starts there.
+					[foreach $hits[] as $hit ({next: 0};
+						.next as $prev
+						| .from = ([$prev, $hit - 15] | max)
+						| .gap = ($prev > 0 and .from > $prev)
+						| .next = ([$hit + 6, ($lines | length)] | min);
+						(if .gap then "..." else empty end), $lines[.from:.next][])]
+					| cut_lines
+				else $lines[-60:] | reverse | cut_lines | reverse end
+				| join("\n")) as $log
 			| $doc[0] | if $log != "" then .checks[$i].log = $log else . end' \
 			"$tmp/joblog" >"$tmp/status.next"; then
 			mv "$tmp/status.next" "$tmp/status.json" || die "cannot update the status document"
