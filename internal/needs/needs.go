@@ -283,7 +283,7 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 		published := false
 		for _, t := range tasks {
 			titles[t.ID] = t.Title
-			published = published || t.Status == store.TaskPublished
+			published = published || store.IsPublished(t.Status)
 			if t.Status == store.TaskPending && !t.SentBack {
 				pending++
 			}
@@ -599,7 +599,7 @@ func OutOfScopeLine(f prompt.Finding, owners []string) string {
 // prCommentsItem is the pr-comments item of t: one item for the new PR comments of a published
 // task. Confirmed, sent and ignored comments need nothing; ok is false when t has no new comment.
 func prCommentsItem(ctx context.Context, s *store.Store, goalID string, t store.Task) (Item, bool, error) {
-	if t.Status != store.TaskPublished {
+	if !store.IsPublished(t.Status) {
 		return Item{}, false, nil
 	}
 	comments, err := s.ListPRComments(ctx, t.ID)
@@ -776,7 +776,7 @@ func mfgWaitsFor(ctx context.Context, s *store.Store, opts Options, t waves.Task
 			if err != nil {
 				return "", 0, fmt.Errorf("read dependency %s: %w", p, err)
 			}
-			if pt.Status == store.TaskPublished {
+			if store.IsPublished(pt.Status) {
 				ok, err := opts.Merged(ctx, p)
 				if err != nil {
 					return "", 0, fmt.Errorf("check whether %s merged: %w; run `mill sync`", p, err)

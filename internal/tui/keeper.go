@@ -25,7 +25,7 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 	}
 	published := false
 	for _, t := range snap.Tasks[goal] {
-		if t.Status == store.TaskPublished {
+		if store.IsPublished(t.Status) {
 			published = true
 		}
 	}

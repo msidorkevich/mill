@@ -183,18 +183,18 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 	state := "task is " + sel.status
 	switch key {
 	case "a", "c", "x":
-		switch sel.status {
-		case store.TaskVerified, store.TaskPublished:
+		switch {
+		case sel.status == store.TaskVerified, store.IsPublished(sel.status):
 			return true, sel.task, ""
-		case store.TaskRunning:
+		case sel.status == store.TaskRunning:
 			return false, sel.task, state + "; wait for it to be verified"
-		case store.TaskPending:
+		case sel.status == store.TaskPending:
 			return false, sel.task, state + "; it has to run and be verified first"
-		case store.TaskBlocked, store.TaskFailed:
+		case sel.status == store.TaskBlocked, sel.status == store.TaskFailed:
 			return false, sel.task, state + "; retry it (r) or drop it first"
-		case store.TaskLanded:
+		case sel.status == store.TaskLanded:
 			return false, sel.task, state + "; it is already on the base branch"
-		case store.TaskDropped:
+		case sel.status == store.TaskDropped:
 			return false, sel.task, state + "; it never runs again"
 		}
 		return false, sel.task, state + "; only a verified or published task can be reviewed"
@@ -208,7 +208,7 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 			return false, sel.task, state + "; it runs with the next run of its goal (R in Goals)"
 		case sel.status == store.TaskRunning:
 			return false, sel.task, state + "; wait for it to finish"
-		case sel.status == store.TaskVerified, sel.status == store.TaskPublished:
+		case sel.status == store.TaskVerified, store.IsPublished(sel.status):
 			return false, sel.task, state + "; review it instead (a approve, c changes, x reject)"
 		}
 		return false, sel.task, state + "; only a blocked, failed or sent-back task can be retried"
