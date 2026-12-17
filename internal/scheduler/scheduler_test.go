@@ -596,11 +596,20 @@ func TestRateLimitStopsNewStartsLetsRunningFinishAndBlocksGoal(t *testing.T) {
 	ch := runAsync(ctx, sch, g, Options{})
 	f.waitStart(t)
 	f.waitStart(t)
-	// a ended rate limited at once; b is still running and must be allowed to finish.
+	// a ended rate limited at once; b is still running and must be allowed to finish. The
+	// scheduler releases a's claim when it takes a's result: releasing b before that could
+	// deliver b's result first, and c would rightly start.
 	deadline := time.Now().Add(hangGuard)
-	for f.index("end "+a) < 0 {
+	for {
+		claims, err := s.ClaimedTasks(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, held := claims[a]; !held {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("a did not end")
+			t.Fatal("the scheduler did not take a's result")
 		}
 		time.Sleep(time.Millisecond)
 	}

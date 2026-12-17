@@ -44,6 +44,8 @@ var kindsWriters = map[string]bool{
 	"store.setTaskStatusAndEvents": true,
 	// requestChanges passes its kind on; RequestChangesWithEvent calls are checked below.
 	"store.requestChanges": true,
+	// Send passes Options.EventKind on; the places that set an EventKind field are checked below.
+	"sendback.Send": true,
 }
 
 // kindsSite is one event write found in the sources.
@@ -56,7 +58,8 @@ type kindsSite struct {
 
 // kindsSites returns the event writes of the parsed files of one package directory dir:
 // the kind arguments of AppendEvent, appendEventTx, SetTaskStatusWithEvent and
-// RequestChangesWithEvent calls and of raw events INSERTs.
+// RequestChangesWithEvent calls and of raw events INSERTs, and the values given to an EventKind
+// field (sendback.Options), in a literal or by assignment.
 func kindsSites(fset *token.FileSet, dir string, files []*ast.File) []kindsSite {
 	var out []kindsSite
 	for _, f := range files {
@@ -67,12 +70,25 @@ func kindsSites(fset *token.FileSet, dir string, files []*ast.File) []kindsSite 
 			}
 			fn := dir + "." + fd.Name.Name
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				add := func(e ast.Expr) {
+					out = append(out, kindsSite{pos: fset.Position(e.Pos()), expr: e, fn: fn, key: dir + "." + kindsSource(fset, e)})
+				}
+				switch n := n.(type) {
+				case *ast.KeyValueExpr:
+					if k, ok := n.Key.(*ast.Ident); ok && k.Name == "EventKind" {
+						add(n.Value)
+					}
+				case *ast.AssignStmt:
+					for i, l := range n.Lhs {
+						if sel, ok := l.(*ast.SelectorExpr); ok && sel.Sel.Name == "EventKind" {
+							// A multi-value call on the right is reported as an unresolvable kind.
+							add(n.Rhs[min(i, len(n.Rhs)-1)])
+						}
+					}
+				}
 				c, ok := n.(*ast.CallExpr)
 				if !ok {
 					return true
-				}
-				add := func(e ast.Expr) {
-					out = append(out, kindsSite{pos: fset.Position(e.Pos()), expr: e, fn: fn, key: dir + "." + kindsSource(fset, e)})
 				}
 				name := ""
 				switch f := c.Fun.(type) {
@@ -247,6 +263,8 @@ func f(s, tx any) {
 	tx.ExecContext(ctx, ` + "`INSERT INTO events (at, kind) VALUES (?, ?)`" + `, now, "raw-undeclared")
 	s.AppendEvent(ctx, someEvent, "", "", nil)
 	s.RequestChangesWithEvent(ctx, "", 1, nil, "", "send-back-undeclared", nil)
+	o := sendback.Options{EventKind: "option-undeclared"}
+	o.EventKind, o.EventData = "assigned-undeclared", nil
 }
 `
 		fset := token.NewFileSet()
@@ -256,15 +274,16 @@ func f(s, tx any) {
 		}
 		got := kindsProblems(fset, "demo", []*ast.File{f}, map[string]bool{})
 		want := []string{"demo.go:7:", "no-such-kind", "demo.go:8:", "another-undeclared", "demo.go:9:", "raw-undeclared",
-			"demo.go:10:", "someEvent", "demo.go:11:", "send-back-undeclared"}
+			"demo.go:10:", "someEvent", "demo.go:11:", "send-back-undeclared",
+			"demo.go:12:", "option-undeclared", "demo.go:13:", "assigned-undeclared"}
 		joined := strings.Join(got, "\n")
 		for _, w := range want {
 			if !strings.Contains(joined, w) {
 				t.Errorf("problems do not mention %q:\n%s", w, joined)
 			}
 		}
-		if len(got) != 5 {
-			t.Errorf("got %d problems, want 5 (the declared literal passes):\n%s", len(got), joined)
+		if len(got) != 7 {
+			t.Errorf("got %d problems, want 7 (the declared literal passes):\n%s", len(got), joined)
 		}
 	})
 }

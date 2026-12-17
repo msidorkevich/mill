@@ -20,8 +20,9 @@ const (
 	SourcePRComment = "pr-comment"
 )
 
-// reason is the status reason of a task that was sent back.
-const reason = "changes requested"
+// defaultReason is the status reason of a task that was sent back, unless Options.Reason says
+// otherwise.
+const defaultReason = "changes requested"
 
 // Options says what to send back.
 type Options struct {
@@ -29,6 +30,18 @@ type Options struct {
 	TaskID string
 	// Notes are the operator's findings, one per note.
 	Notes []string
+	// Findings are recorded as they are, after those made from Notes. Not used with Comments.
+	Findings []prompt.Finding
+	// Reason is the status reason, also given when the goal is reopened; "" means "changes
+	// requested". Not used with Comments.
+	Reason string
+	// Claimer, when set, says the caller already holds the task's claim: Send neither takes
+	// nor releases one.
+	Claimer *store.Claimer
+	// EventKind, when set, is recorded with EventData in the same transaction as the
+	// send-back. It cannot be combined with Comments.
+	EventKind string
+	EventData any
 	// Comments sends every confirmed pull request comment of the task along with the notes.
 	Comments bool
 	// Origin is where the send-back came from: cli, dashboard, forge, or auto (mill itself,
@@ -63,26 +76,31 @@ type Result struct {
 	Next string
 }
 
-// Send claims the task, checks it can be sent back, records the findings, sends it back to
-// pending, reopens its goal when the goal is done or landed and says in Result.Next how the
-// task runs again. An error with Result.Sent set means the task was sent back but its goal
-// could not be reopened or the run lock could not be probed.
+// Send claims the task (unless Options.Claimer holds it), checks it can be sent back, records
+// the findings, sends it back to pending, reopens its goal when the goal is done or landed and
+// says in Result.Next how the task runs again. An error with Result.Sent set means the task was
+// sent back but its goal could not be reopened or the run lock could not be probed.
 func Send(ctx context.Context, o Options) (Result, error) {
 	var res Result
 	s, id := o.Store, o.TaskID
-	if len(o.Notes) == 0 && !o.Comments {
+	if len(o.Notes) == 0 && len(o.Findings) == 0 && !o.Comments {
 		return res, errors.New("nothing to send back: give at least one comment")
 	}
-	c := store.NewClaimer(o.Command)
-	if err := s.ClaimTasks(ctx, c, []string{id}); err != nil {
-		return res, err
+	if o.EventKind != "" && o.Comments {
+		return res, fmt.Errorf("an event (%s) cannot be recorded when sending pull request comments: send back without Comments or without EventKind", o.EventKind)
 	}
-	defer func() {
-		// Release even when ctx was cancelled, or the claim would outlive the command.
-		if err := s.ReleaseClaims(context.WithoutCancel(ctx), c, []string{id}); err != nil {
-			fmt.Fprintf(o.Out, "mill %s: %v; the claim is dropped once this process exits\n", o.Command, err)
+	if o.Claimer == nil {
+		c := store.NewClaimer(o.Command)
+		if err := s.ClaimTasks(ctx, c, []string{id}); err != nil {
+			return res, err
 		}
-	}()
+		defer func() {
+			// Release even when ctx was cancelled, or the claim would outlive the command.
+			if err := s.ReleaseClaims(context.WithoutCancel(ctx), c, []string{id}); err != nil {
+				fmt.Fprintf(o.Out, "mill %s: %v; the claim is dropped once this process exits\n", o.Command, err)
+			}
+		}()
+	}
 	t, err := Reviewable(ctx, s, id, "sent back for changes")
 	if err != nil {
 		return res, err
@@ -93,6 +111,7 @@ func Send(ctx context.Context, o Options) (Result, error) {
 		findings = append(findings, prompt.Finding{Source: SourceOperator, Issue: p})
 	}
 	goalID, _ := store.SplitTaskID(id)
+	reason := defaultReason
 	if o.Comments {
 		list, err := s.ListPRComments(ctx, id)
 		if err != nil {
@@ -117,6 +136,10 @@ func Send(ctx context.Context, o Options) (Result, error) {
 		}
 		res.SentComments = ids
 	} else {
+		findings = append(findings, o.Findings...)
+		if o.Reason != "" {
+			reason = o.Reason
+		}
 		if goalID != "" && o.Origin != store.OpOriginAuto {
 			if err := s.RecordOperatorAction(ctx, goalID, store.OpSendBack, o.Origin, id, ""); err != nil {
 				fmt.Fprintf(o.Out, "mill %s: the %s intervention was not recorded, the command still runs: %v; run `mill doctor` to check the store\n",
@@ -127,7 +150,12 @@ func Send(ctx context.Context, o Options) (Result, error) {
 		if err != nil {
 			return res, err
 		}
-		if err := s.RequestChanges(ctx, id, n, findings, reason); err != nil {
+		if kind := o.EventKind; kind != "" {
+			err = s.RequestChangesWithEvent(ctx, id, n, findings, reason, kind, o.EventData)
+		} else {
+			err = s.RequestChanges(ctx, id, n, findings, reason)
+		}
+		if err != nil {
 			return res, err
 		}
 	}
