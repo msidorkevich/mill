@@ -25,9 +25,9 @@ func Finished(status string) bool {
 }
 
 // waitDone reports whether a task with status needs no waiting for: verified, published,
-// landed or dropped. A task waiting on one of these is not listed in WaitsFor.
+// ci-green, ci-red, landed or dropped. A task waiting on one of these is not listed in WaitsFor.
 func waitDone(status string) bool {
-	return status == "verified" || status == "published" || Finished(status)
+	return status == "verified" || status == "published" || status == "ci-green" || status == "ci-red" || Finished(status)
 }
 
 // Tree returns the rows of g's task tree in display order. Edges implied by a longer path

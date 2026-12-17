@@ -10,6 +10,8 @@ import (
 // colors maps a status to its SGR colour code.
 var colors = map[string]string{
 	"landed":    "32",
+	"ci-green":  "32",
+	"ci-red":    "31",
 	"published": "34",
 	"verified":  "34",
 	"running":   "33",
@@ -65,8 +67,8 @@ func paint(s, status string, color bool) string {
 // RenderTree writes rows (from Tree) one per line: tree art, status mark, label and a
 // status column aligned across rows (a running task with a phase shows "running (<phase>)"
 // with the phase's own mark and colour), then "⇐ joins …" for a join and "+ waits for …" for
-// a task with extra dependencies not yet verified (verified, published, landed and dropped
-// ones are left out). With color, the mark and status are drawn in the status colour and a
+// a task with extra dependencies not yet verified (verified, published, ci-green, ci-red,
+// landed and dropped ones are left out). With color, the mark and status are drawn in the status colour and a
 // waits-for entry that is blocked or failed is red. It writes no
 // counts line; callers add Counts.
 func RenderTree(w io.Writer, rows []Row, color bool) error {
