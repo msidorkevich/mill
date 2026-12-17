@@ -950,6 +950,191 @@ retry it.
 
 There is no transition from `verified` to `failed`.
 
+## Block, wait and move reasons
+
+Each reason below is the text the code writes, with the parts in `<...>` filled in.
+
+### Block reasons
+
+A blocked task keeps its `reason` (`mill task show`, `mill/task@1`) and its `blocked_phase`. The
+reasons that mill writes most often:
+
+| Reason, as printed | Written when | How to continue |
+|---|---|---|
+| `interrupted` | a run stopped or was cancelled during the task | `mill run <goal>` resumes it at its phase |
+| `rate limited: <...>` | a runner reported a usage limit (a run paused at the limit) | wait for the reset, or `mill run <goal> --wait-on-limit` |
+| `publishing the approved task failed: <cause>` | publishing an approved task was refused or failed. With `publish_blocked` set it is a publish block (the approval is kept); a red gate at the head is a plain block | `mill task retry <id>` or `mill run <goal> --retry-blocked` |
+| `publishing the approved task failed: it conflicts with the base branch and moving it failed: <error>` | the drain could not move a task that conflicts with the base | `mill task retry <id>` |
+| ``publishing the approved task failed: <what>, also after it was moved onto the base branch once; run `mill task rebase <id>` to move it again`` | the task was moved onto the base once and still conflicts; `<what>` names the branch, the base and the files | `mill task rebase <id>` |
+| `rebasing it to publish it failed: <error>` | a retry's move of a publish block failed | `mill task retry <id>` |
+| ``stacked on <sib> but it could not be rebased onto <sib>: no rebase is available in this run; run `mill task rebase <id>` `` | a stacked task was about to start in a run that cannot rebase | `mill task rebase <id>` |
+| `the resolver run failed: <error>` or `the resolver's answer was unusable: <error>` | the resolver agent failed or answered with nothing usable | `mill run <goal> --retry-blocked` |
+| `the verifier gave no verdict in <n> run(s), the last: <error>` | the verifier gave no usable verdict in its retries | `mill run <goal> --retry-blocked` |
+| `the verifier changed the worktree in 2 runs ...` | the verifier's checks left files behind | fix the checks, or name their outputs in `build_outputs`, then `--retry-blocked` |
+| `merge check failed against sibling task(s) <ids>` | the merge check with the verified siblings failed | `mill run <goal> --retry-blocked` |
+| `changed <files>, which task <id> owns` | the task changed files that another task owns | edit the task's `owns`, or leave the change to its owner |
+| `gate interrupted` | a gate was cancelled | retry the task |
+
+A failed gate blocks the task with its own failure text. The `reason` of a rejected task (`rejected:
+...`) and of a task on hold (`on hold: dependency ... was rejected`) is for display only; see
+[`mill review reopen`](GUIDE.md#reviewing-publishing-and-syncing).
+
+### Wait reasons (`wait_reason`)
+
+`wait_reason` is set on a ready pending task (all its dependencies are done: verified, published or
+landed) that a scheduler poll looked at and did not start. The scheduler clears it when the task
+starts or its status changes. The texts are:
+
+- `waiting: shares <glob> with <task> (running)`: the task's `owns` overlap a running task's files.
+- `waiting: max_in_flight = <n> tasks started`: the run has started `max_in_flight` tasks.
+- `waiting for a free agent slot (max_parallel = <n>)`: every agent slot is taken.
+
+A pending task whose dependencies are not done records no reason: the task tree shows `+ waits for
+<dep>`. A task whose next agent runs on a runner held by a usage limit or an expired login records no
+reason either. While a gate waits for the machine load the scheduler starts no agent and records no
+reason; the gate's phase is `waiting for load` (see [Gate load wait](#gate-load-wait)).
+
+`wait_reason` is shown by `mill watch` (`<task>  waiting: <reason>`), by `mill goal show` (the task's
+`waiting` text, or the reason of its approval when it is approved), by the dashboard's Tasks row and
+detail (`waiting: <reason>`), and in the JSON as `wait_reason`.
+
+### Queue waits (`waiting`)
+
+An approved, verified task that a publish did not publish waits for one of these texts. The queue
+stores it with the task (`mill review` shows it as `waiting`, `mill review show` with the attempt it was
+approved at):
+
+- ``publishes when <dep> lands; run `mill sync` after merging it``
+- ``publishes when <dep>, <dep> land; run `mill sync` after merging them`` (a fan-in task)
+- ``publishes when `mill sync` moves it onto <base>``: its only wait is a landed dependency's branch
+  that is still its base (`move_onto` is set)
+- `publishes when <parent> is published`, `publishes when <parent> is published or lands`,
+  `publishes when <parent> publishes its new changes`
+- `publishes after <parent> is restacked onto the base branch and published again (...)`
+- ``publishes after `mill sync` or `mill keep` restacks it onto <parent>``
+- `lands when <parent> lands: it has no net change`
+- ``publishes when a remote is configured; run `mill sync` then``
+- `conflicts with the base branch and waits for a free agent slot (max_parallel) to resolve it`: the
+  drain found no agent slot for the resolver of a conflict with the base; the next drain tries again
+- ``publishes when its other dependencies land; run `mill sync` after merging them``: a fan-in task
+  was refused and the refusal names no dependency ids
+- `publishes when its dependencies are published or landed`: the fallback when the refusal is not
+  recognised
+
+Two more texts are derived when the task is read. They replace the stored reason once a task that it
+names is published or landed, or once the approved task was restacked or its gate ran, until a publish
+refuses it again, its approval changes or its status changes:
+
+- `publishes after its restacked branch is re-checked`: the gate has not passed at the branch's
+  current head
+- ``publishes when a keeper pass or `mill sync` next reaches it``: the gate has passed at the head
+
+`mill review`, `mill review show` and `mill goal show` print them.
+
+The JSON carries the same text, derived ones included, as `waiting` in `mill/review-list@1`
+(`tasks[]`) and `mill/review@1`. The reason a publish was refused with is also the `reason` in
+`queue.waiting[]` of `mill/sync@1`, and in `keeper.queue.waiting[]` and `keeper.sync.queue.waiting[]` of
+`mill/keep@1` (with `task_id` and, when set, `move_onto`).
+
+### Move phases
+
+While mill moves a claimed task (a sync or keep restack, a run's merge tick, the approval drain, `mill
+task rebase`, a retry of a publish block), the claim carries the move phase. It is cleared when the move
+ends, whatever its outcome. The phases, as printed:
+
+- `rebasing onto <base>`: the task's commits are replayed onto the base or a dependency's branch.
+- `resolving conflicts in <file>, <file>`: the resolver agent works on the conflicting files.
+- `waiting for a free gate slot`: the move's gate waits for a gate slot (`max_parallel_gates`).
+- `gating after rebase`: the gate runs at the new head. `mill watch` adds the gate's log line.
+- `verifying after rebase`: the verifier checks the moved or resolved task.
+- `re-publishing`: the task is published again on its review branch.
+
+They are shown by `mill watch` (the claim's step of the task row), by `mill needs` (the informational
+`moving` item, see below), by `mill goal show` (the task's row), and by the dashboard (the task's current
+step, `now: <phase>` in the detail pane, and the agents pane).
+
+### Informational items of `mill needs`
+
+`mill needs --json` (`mill/needs@1`) lists two kinds that need nothing from you. Their `info` field is
+`true`, and their `command` and `key` are empty strings:
+
+- `moving`: a claimed task that mill is moving. Its `what` is the move phase above.
+- `run-covers`: a goal with pending tasks that a live `mill run` covers. Its `what` reads `<n> tasks wait;
+  the running mill run (pid <pid>) covers this goal`.
+
+Every other item has `info` omitted, and its `command` and `key` name what to do.
+
+### `mill task rebase` and the retry of a publish block
+
+`mill task rebase <id>` prints these lines. A task with several dependencies prints `Restacked`
+instead of `Rebased`.
+
+- Moved: `Rebased <id> onto <base>.`, then `  starting point  <old> -> <new>` and `  head  <old> -> <new>`
+  with short commits. When the resolver ran: `The resolver resolved the conflicts; the gate and the
+  verifier passed.` Then `Next: mill run <goal> --retry-blocked`, or `Next: mill task run --file <file>
+  --retry` for a task without a goal. Exit 0. A task blocked by a restack conflict, and a publish
+  block, print no `Next:` line (see below).
+- Restacked (several dependencies): `Restacked <id> onto <base> and merged <deps>.` (`none` when no
+  dependency was merged), then the same starting point and head lines. A goal task then gets `Next:
+  mill run <goal> --retry-blocked`; a restacked task without a goal gets no `Next:` line, and neither
+  does a task blocked by a restack conflict or a publish block (see below).
+- Already on the base: `<id> is already up to date: <branch> already contains <base> (<sha>). Nothing
+  changed.` Exit 0. A task with several dependencies prints `<id> is already up to date: <branch>
+  already contains its dependencies. Nothing changed.` For a publish block both lines end without
+  `Nothing changed.`, and the publish outcome follows (see below).
+- Already up to date, but the base moved: when the branch already contains what it is stacked on, some
+  dependencies have not landed and the base tip is not on the branch, the command fails on stderr with
+  ``mill task rebase: <id> contains its dependencies, but <base> moved to <sha> and its unlanded
+  dependencies <deps> are not on it yet; run `mill run <goal> --retry-blocked` to restack them onto
+  <base> and retry``. Exit 1. A publish-blocked task keeps its block, with this text in its reason.
+- A task blocked by a restack conflict: after a move, a restack or an already-up-to-date result, the
+  command restores the status the task had (`verified` or `published`) as a sync does after a restack
+  (the gate runs again and a published task is published again). It then prints `<id> is <status>
+  again; it was blocked only because a restack conflicted.` and no `Next:` line. Exit 0. When the
+  restore fails, it exits 1 with one of these on stderr, after `mill task rebase: `:
+  - ``<id> was rebased but its status <status> could not be restored: <error>; fix the host config
+    ([host] in the project config), then run `mill task rebase <id>` again``
+  - ``<id> was rebased but restoring its status <status> failed: <error>; run `mill task rebase <id>`
+    again``
+  - `<id> was rebased but is blocked again: <reason>`
+- A publish block (`publish_blocked`): the task is moved and published at once, and the command prints
+  one of `<id> is published as <ref>.`, `<id> landed without a pull request: no net change (empty).`,
+  or `<id> is verified and approved, queued: <reason>`. Exit 0. The same follows when the branch was
+  already up to date: the first line is then `<id> is already up to date: <branch> already contains <base>
+  (<sha>).`, or `... already contains its dependencies.` for several dependencies.
+  When the publish fails, the lines about the move are already on stdout and the command exits 1 with
+  one of these on stderr, after `mill task rebase: `:
+  - `<id> is blocked: <reason>`: the publish was refused or failed, for example because the gate is red or
+    the branch conflicts with the base again after the move (it is not moved a second time). The task
+    stays publish-blocked with this reason. A task held because its gate was flaky prints the same
+    line, but is held as a restack block instead.
+  - ``<id> cannot be published: <error>; fix the host config ([host] in the project config), then run
+    `mill task rebase <id>` again``: no host could be selected. The task stays publish-blocked.
+  - ``publishing <id> failed: <error>; it is <status>, run `mill sync` to publish it``: the approval
+    drain stopped with an error. `<status>` is the task's status now, normally `verified` with its
+    approval kept.
+- A conflict with `--no-resolve`: on stderr, `mill task rebase: rebasing <id> onto <base> (<sha>)
+  conflicts; the rebase was aborted and the branch is unchanged.`, then `Conflicting files:` and one
+  indented line per file, then ``Run `mill task rebase <id>` without --no-resolve to let the resolver try,
+  or edit the task and run it again from scratch.`` Exit 1. A restack that conflicts prints `restacking
+  ... conflicts at <step>` and `Edit the task and run it again from scratch.` instead.
+- Blocked by the move: on stderr, `mill task rebase: <id> is blocked: <reason>`. Exit 1. A publish block
+  stays one, with this reason.
+- A status other than pending, blocked or failed: `task <id> is <status>: only a pending, blocked or
+  failed task can be rebased`. Exit 1, nothing changed.
+
+A retry of a publish-blocked task does not start a new attempt. `mill task retry <id>` and `mill run
+<goal> --retry-blocked` move it onto its base and drain the approval queue for it. The move prints
+`<id>: moved onto <base> (<sha>) to publish it` when it moved the branch, and the publish prints one of
+the outcomes listed above. `mill task retry` then prints `Retried <id> without a new attempt: it is
+<status>.`, where a verified task reads `verified and approved, queued to publish`. When the move fails,
+the task stays publish-blocked with the new reason and the command exits 1 with ``moving <id> to publish it
+failed: <error>; run `mill task retry <id>` to try again``. When the publish after the move fails, the
+command exits 1 with the same publish failure texts as `mill task rebase` above.
+
+A task is publish-blocked when its `publish_blocked` is set: the number of its approved attempt. The
+field is omitted when it is 0. Any other status change clears it.
+
 ## Scope requests
 
 A scope request is a finding that asks for work after planning: an `operator` request (`mill review
@@ -994,6 +1179,21 @@ names its version as `mill/<cmd>@1`. Scripts can check that field before they re
 | `mill/gc@1` | [`mill gc --json`](#disk-use-mill-gc) |
 | `mill/hook@1` | stdin of the [forge hooks](#publish-hooks) |
 | `mill/status@1` | stdout of the [status hook](#ci-status) |
+
+**Wait, block and info fields.** These fields are added to the documents above; the golden files pin
+them:
+
+- `wait_reason` (string, omitted when empty) on a task object of `mill/task@1`, `mill/task-list@1`
+  (`tasks[]`), `mill/goal@1` (`tasks[]`), `mill/review-list@1` (`tasks[]`) and `mill/review@1`: the
+  [wait reason](#block-wait-and-move-reasons) of a ready pending task.
+- `publish_blocked` (number, omitted when 0) on the task object of `mill/task@1` and `mill/review@1`: the
+  approved attempt of a [publish block](#mill-task-rebase-and-the-retry-of-a-publish-block).
+- `waiting` (string, omitted when empty) on each `tasks[]` of `mill/review-list@1` and at the top level of
+  `mill/review@1`: why an approved task waits in the queue.
+- `move_onto` (string, omitted when empty) on each `queue.waiting[]` of `mill/sync@1`, and on each
+  `keeper.queue.waiting[]` and `keeper.sync.queue.waiting[]` of `mill/keep@1`: the base to move the task onto.
+- `info` (boolean, omitted when false) on `mill/needs@1` `items[]`: `true` for the informational `moving`
+  and `run-covers` items, whose `command` and `key` are then empty strings.
 
 **Base conflicts.** `mill sync --json` carries `conflicting` and `mill keep --json` carries it as
 `keeper.sync.conflicting`: a list, omitted when empty, of the published tasks that conflict with

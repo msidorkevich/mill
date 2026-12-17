@@ -1692,10 +1692,9 @@ other value fails at load. The default is `"auto"`.
   held goes back to the status it had (pending, verified or published).
   `mill task retry <id>` puts one blocked or failed task back to pending.
   `mill run <goal> --retry-blocked` does not retry a rejected task or a task on hold.
-  When the task's branch conflicts with its base, `approve` refuses and suggests the remedy, three
-  steps run in order: first `mill review changes <id> -m "<why>"`, then `mill task rebase <id>`,
-  then `mill run <goal>`. For a task without a goal, the last step is
-  `mill task run --file <file> --retry`.
+  When the task's branch conflicts with its base, `approve` does not send it back: it queues the
+  approval, and the drain moves the task onto the base, resolves the conflict and publishes it, as
+  described under **A publish that conflicts with the base** below.
 - A task whose squashed change is empty (nothing is left to publish) is landed when it is first
   published, by `mill review approve` or by a `mill keep` publishing a queued approval, with
   method `empty`. No review branch is pushed, so no pull request is opened, no `on_publish` hook
@@ -1733,6 +1732,28 @@ that differs from the gated one: when the tree it would push differs from the ga
 path that the parent's own unlanded change does not touch, nothing is pushed and the refusal says
 that the tree "was never gated".
 
+**Why a task waits.** Each reason a task waits is shown where its status is:
+
+- *A pending task whose dependencies are not done yet* records no reason: it is not ready. The task
+  tree shows `+ waits for <dep>`. A dependency is done when it is verified, published or landed.
+- *A ready pending task that does not start in this poll* records its reason in `wait_reason`, which
+  the dashboard, `mill watch` and `mill goal show` show as `waiting: ...`:
+  - `waiting: shares <glob> with <task> (running)`: its `owns` globs overlap a running task's.
+  - `waiting: max_in_flight = N tasks started`: the run already started `max_in_flight` tasks.
+  - `waiting for a free agent slot (max_parallel = N)`: every agent slot is taken. A gate that waits
+    for the machine load does not record this reason: it holds the agents back instead (see
+    **Machine load and memory** below).
+  The reason is cleared when the task starts or its status changes. A task whose next agent runs on
+  a runner held by a usage limit or an expired login records no reason; the runner's hold is the
+  reason (see [Runner errors, holds and attempt runners](REFERENCE.md#runner-errors-holds-and-attempt-runners)).
+- *An approved, verified task in the approval queue* waits for the reason the queue recorded. Those
+  are the texts in the **Approval queue** paragraph below and `waiting for a free agent slot` for a
+  conflict with the base (see **A publish that conflicts with the base**). `mill review` shows them as
+  `waiting`.
+
+The full list of these texts, with the JSON fields that carry them, is in
+[REFERENCE.md](REFERENCE.md#block-wait-and-move-reasons).
+
 **What a waiting reason shows.** When a publish is refused, the reason is recorded with the tasks it
 names. It stays until the task is restacked or gated, or a named task is published or lands. Then
 `mill review`, `mill review show` and `mill goal show` show a derived reason: `publishes after its
@@ -1742,15 +1763,45 @@ so a ready task still waits for the gates of its restacked siblings. A publish t
 refused as `refused (must not conflict with the base): ...`; a branch not based on its publish
 target is checked by its own change, so a parent landed as another commit causes no false conflict.
 
+**A publish that conflicts with the base.** A verified task whose branch conflicts with its base
+is refused by the publish rule `must not conflict with the base`. Nothing is sent back: the
+approval is queued and the drain (the same one `mill run`, `mill keep`, `mill sync` and `mill review
+approve` run for the approval queue) moves the task, as `mill task rebase` does:
+
+1. **Move.** The task's own commits are replayed onto the base branch's current tip. A conflict runs
+   the resolver agent once (role `resolve`, or `keep-resolve` under `mill keep`). While the move
+   runs, the task's claim shows its move phase (see [Move phases](REFERENCE.md#move-phases)).
+2. **Gate.** The publish gate runs at the new head. A red gate blocks the task.
+3. **Verify.** The verifier checks the resolution. A verifier that rejects it blocks the task.
+4. **Publish.** The task is published again, with its approval kept at its latest attempt. A move
+   that leaves no net change lands the task without a pull request, as an empty publish does.
+
+**Waiting for an agent slot.** The resolver needs a free agent slot (`max_parallel`). When none is
+free, the task is left unchanged and stays approved in the queue, with the reason `conflicts with the
+base branch and waits for a free agent slot (max_parallel) to resolve it`. The next drain (each `mill
+run` merge tick, `mill keep` pass or `mill sync`) tries again. Nothing else holds the task meanwhile.
+
+**What blocks it, and how to continue.** A failed resolution, a red gate at the new head or a
+rejecting verifier blocks the task, and its reason names the step that failed. `publish_blocked` tells
+a publish block apart: the task keeps its approval. A conflict that still exists after the move blocks it with
+``... also after it was moved onto the base branch once; run `mill task rebase <id>` to move it
+again``. A publish block starts no new attempt. To continue, fix what the reason names, then run
+`mill task retry <id>` or `mill run <goal> --retry-blocked`: each moves the task onto the base again
+and publishes it. `mill task rebase <id>` does the same and prints what became of it (see
+[`mill task rebase`](REFERENCE.md#mill-task-rebase-and-the-retry-of-a-publish-block)). A blocked task
+cannot be sent back with `mill review changes`, which takes verified or published tasks only.
+
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
 `approved g1/b: queued; publishes when g1/a is published or lands` (exit 0). The text names what
 the task waits for: `publishes when g1/a lands; run `mill sync` after merging it`, `publishes
 when g1/a and g1/c land; run `mill sync` after merging them` (a fan-in task), or `publishes when
 `mill sync` moves it onto <base>`. With `publish = "auto"`, `mill run` queues verified tasks the
-same way. Other
-refusals (red gate, conflict, wrong status) still fail and record nothing. `mill review` shows
-a queued task with status `approved` and what it waits for (WAITING FOR, `waiting` in JSON);
+same way. A verified task that conflicts with the base is approved too, and moved onto it (see
+**A publish that conflicts with the base** above). Other refusals (red gate, wrong status, an
+already published task that conflicts with the base, which a restack moves) still fail and record
+nothing. `mill review` shows a queued task with status `approved` and what it waits for (WAITING
+FOR, `waiting` in JSON);
 `mill review show` prints when and at which attempt it was approved. Each `mill keep` pass
 publishes queued tasks whose dependencies now allow it, and so does `mill sync` (see Syncing). An approval covers the code it was given
 for, so it is cleared when the task changes: `mill review changes`, `mill review reject`, a task
@@ -2313,8 +2364,11 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   partner, or `stopped`. Its gate log opens with `g`. The footer counts the tasks by status.
   Above the task tree, the **keeper line** shows the goal's keeper watch (see
   [Keeping branches mergeable](#keeping-branches-mergeable-mill-keep)). It covers whichever process
-  keeps the goal: `mill run` while it has published work, `mill keep --watch`, the dashboard's `k`, or the
-  dashboard's auto-watch (below). Its forms:
+  keeps the goal: a live `mill run` (which keeps every goal of its repository), `mill keep --watch`, the
+  dashboard's `k`, or the dashboard's auto-watch (below). Its forms:
+  - `keeper: mill run (pid N) is watching; last check 3m ago, next check in 2m` (or `next check due`):
+    a `mill run` is live in the repository. This form replaces all the others while it runs, and
+    has no times before the first check;
   - `keeper: pass running 40s`: a keeper pass is working now, for how long;
   - `keeper: <what the last pass did> 2m ago, next pass in 4m`: the watch is live; what its last pass
     did, when that pass ended, and when the next one is due (or `next pass due`);
@@ -2325,15 +2379,15 @@ and exits with code 2. It has three panes, and the output panel that shows the r
     watch is live): the last pass failed and the watch stopped with it.
 
   The line is shown when a watch covers the goal or the goal has published tasks. The `⚠` warning
-  (drawn in yellow) appears when the goal has published tasks but no watch is running, or when the
-  last pass failed. The line is drawn from what the watching process records. The dashboard starts
-  watches in two ways: on its own (see Auto-watch below), and with `k`, which runs
+  (drawn in yellow) appears when no `mill run` is live and either the goal has published tasks but no
+  watch is running, or the last pass failed. The line is drawn from what the watching process
+  records. The dashboard starts watches in two ways: on its own (see Auto-watch below), and with `k`, which runs
   `mill keep <goal> --watch`. Pressing `k` again stops that watch. `k` stops only a watch this
   dashboard started with `k`: it does not stop the detached auto-watch, or a watch run by
   `mill run` or from a terminal. While the auto-watch or a `mill keep --watch` from a terminal runs,
   `k` still starts a watch of the goal beside it. While a `mill run` is in progress in the
-  repository, no second watch starts: `k` only prints `already watched by mill run (pid <pid>)` in
-  the Output panel.
+  repository, `k` starts nothing, and the status line says that the run already keeps the goal (see
+  **Waits and the keeper line** below).
 - **Needs you**: the items across all goals that wait for you, and nothing else. Each
   row reads `<task> #<PR> — <what>` (the goal id for a goal-level item) and in brackets the
   key that does it; the task's title is in its detail view. The pane says `nothing needs you`
@@ -2461,6 +2515,29 @@ A goal still waits in these cases:
 - When mill cannot read the holder, the status line says so and nothing starts: `...; nothing was
   started: press R to try again` (or `S`).
 
+**Waits and the keeper line.** A pending task with a `wait_reason` shows `waiting: <reason>` under
+its row and in the detail pane. A task being moved shows its move phase as its current step, and the
+detail pane prints it as `now: <phase>`.
+
+The Tasks pane has one keeper line per goal, which says who keeps the goal:
+
+- **A live `mill run` keeps every goal of its repository.** Its merge tick runs the keeper passes, so
+  the line reads `keeper: mill run (pid N) is watching; last check 3m ago, next check in 2m` for each
+  goal of the repository, not `no watch running`. `k` does not start a second keeper: it says that
+  the run keeps the goal, for example `mill run (pid N) already keeps g1: it watches every goal of the
+  repository, so no second watch was started`.
+- **No live run and a watch of the goal.** A live `mill keep <goal> --watch` shows `keeper: pass
+  running 40s` during a pass and `keeper: <what the last pass did> 4m ago, next pass in 10m` between
+  passes.
+- **No watch, with published tasks.** The line is a `⚠` warning: `keeper: no watch running (last
+  pass 3h ago); press k to start one`.
+
+After `k` on a goal with no live run, the dashboard starts `mill keep <goal> --watch` in the goal's
+repository and says `started a keeper watch of <goal>; the output panel shows what each pass did`.
+The output panel then gets one line per pass: `keep <goal>: <what it did>`, or `nothing to do` when
+the pass only checked merges, polled CI or passed the combined check, and `✗ keep <goal>: the pass
+failed: <error>` when it failed. `k` on a goal whose watch the dashboard runs stops that watch.
+
 **Refused actions.** An action the selection does not allow is refused: nothing runs, and the
 status line says why and what to do instead. For example, `a` on a running task reads
 `approve t1: task is running; wait for it to be verified`, and `r` on a pending task that has
@@ -2551,6 +2628,13 @@ No `mill needs` item points at `mill sync`: `mill run` lands what you merged on 
 **Stuck tasks.** A task that is `running` while no live process claims it (the run that worked on
 it died or was stopped) is listed as `stuck: no run is working on it`, with `mill run <goal>`,
 which recovers the interrupted task.
+
+**Informational items.** Two kinds of item need nothing from you, so they have `info: true` in the
+JSON and no command or key: `moving`, a claimed task that mill is moving right now (its text is the
+move phase, for example `rebasing onto master`), and `run-covers`, a goal with pending tasks that a
+live `mill run` covers (`2 tasks wait; the running mill run (pid 4242) covers this goal`). They are
+listed so that a task being moved is not taken for a stuck one; the merge and decide items of that
+task are left out while it moves.
 
 **Conflicts with the base.** A merge item whose published branch conflicts with the base branch
 says `conflicts with <base> in <files>; rebase it` and names the command that restacks it
