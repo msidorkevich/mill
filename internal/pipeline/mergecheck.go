@@ -337,7 +337,7 @@ func (p *Pipeline) mergeSiblings(ctx context.Context, t store.Task, startSHA, he
 	}
 	var out []mergeSibling
 	for _, s := range tasks {
-		if s.ID == t.ID || (s.Status != store.TaskVerified && s.Status != store.TaskPublished) {
+		if s.ID == t.ID || (s.Status != store.TaskVerified && !store.IsPublished(s.Status)) {
 			continue
 		}
 		sb, err := p.Store.GetBranch(ctx, s.ID)

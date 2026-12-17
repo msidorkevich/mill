@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/storetest"
 )
 
 // flakyGoalApproved approves t1 and returns its row.
@@ -91,14 +92,17 @@ func TestGateAtHeadFlakyTestGetsOneDraftFixGoal(t *testing.T) {
 func TestPublishFlakyGateHoldsTheTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, status := range []string{store.TaskVerified, store.TaskPublished} {
+	for _, status := range []string{store.TaskVerified, store.TaskPublished, store.TaskCIGreen, store.TaskCIRed} {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
 			o, bare, br, _ := flakyHoldFixture(t)
 			flakyGoalApproved(t, o)
-			if status == store.TaskPublished {
+			if status != store.TaskVerified {
 				if _, err := Publish(ctx, o); err != nil {
 					t.Fatal(err)
+				}
+				if status != store.TaskPublished {
+					storetest.SetStatus(t, o.Store, "t1", status)
 				}
 				if err := os.WriteFile(filepath.Join(br.Worktree, "more.txt"), []byte("more\n"), 0o644); err != nil {
 					t.Fatal(err)
