@@ -2,6 +2,7 @@ package cistatus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/msidorkevich/mill/internal/hook"
@@ -9,8 +10,10 @@ import (
 )
 
 // RecordIfChanged records st, the status a status hook reported for taskID at published head
-// sha, as a ci-status event when its state or sha differs from the task's latest record. It
-// reports whether it recorded an event; an unchanged status records nothing.
+// sha, as a ci-status event when its state or sha differs from the task's latest record, and
+// makes the task ci-green or ci-red when the recorded state is final and sha is still its
+// published head. It reports whether it recorded an event, also when setting the task's status
+// then failed; an unchanged status records nothing.
 func RecordIfChanged(ctx context.Context, s *store.Store, taskID, sha string, st hook.Status) (bool, error) {
 	rec, found, err := Latest(ctx, s, taskID)
 	if err != nil {
@@ -28,5 +31,70 @@ func RecordIfChanged(ctx context.Context, s *store.Store, taskID, sha string, st
 		map[string]any{"sha": sha, "state": st.State, "url": st.URL, "checks": checks}); err != nil {
 		return false, fmt.Errorf("record the CI status %s of %s: %w", st.State, taskID, err)
 	}
+	if _, err := setStatus(ctx, s, taskID, sha, st.State); err != nil {
+		return true, err
+	}
 	return true, nil
+}
+
+// setStatus makes taskID ci-green or ci-red from the recorded CI state of commit sha and
+// reports whether its status changed. The store leaves the task alone when state is not final
+// or sha is not its published head.
+func setStatus(ctx context.Context, s *store.Store, taskID, sha, state string) (bool, error) {
+	changed, err := s.SetCIStatus(ctx, taskID, sha, state)
+	if err != nil {
+		return false, fmt.Errorf("set the status of %s from its recorded CI %s: %w", taskID, state, err)
+	}
+	return changed, nil
+}
+
+// ApplyRecorded makes every published task (of goal when set) ci-green or ci-red from the
+// newest final CI result already recorded for its published head, in publish order, and returns
+// the tasks whose status changed. It runs no hook. It goes on after a task it cannot read or
+// set: the changed tasks are returned with the joined *TaskErrors (see ReportFailures). A
+// cancelled ctx ends it at once.
+func ApplyRecorded(ctx context.Context, s *store.Store, goal string) (changed []string, err error) {
+	ids, errs, err := publishedTasks(ctx, s, goal)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		ok, err := applyRecorded(ctx, s, id)
+		if err != nil {
+			errs = append(errs, &TaskError{TaskID: id, Err: err})
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		if ok {
+			changed = append(changed, id)
+		}
+	}
+	return changed, errors.Join(errs...)
+}
+
+// applyRecorded is ApplyRecorded for published task id.
+func applyRecorded(ctx context.Context, s *store.Store, id string) (bool, error) {
+	br, err := s.GetBranch(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("task %s is published but its branch cannot be loaded: %w", id, err)
+	}
+	evs, err := s.TaskEvents(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s for its CI status: %w", id, err)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind != Event {
+			continue
+		}
+		rec, err := decode(evs[i], id)
+		if err != nil {
+			return false, err
+		}
+		if rec.SHA == br.PublishedSHA && final(rec.State) {
+			return setStatus(ctx, s, id, rec.SHA, rec.State)
+		}
+	}
+	return false, nil
 }

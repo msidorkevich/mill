@@ -203,9 +203,9 @@ func TestCIPollSyncHookFailureIsReportedAndChangesNoTaskState(t *testing.T) {
 	if n := ciPollEventCount(t, s, "g2/a"); n != 0 {
 		t.Errorf("g2/a has %d %s events after a failed hook", n, cistatus.Event)
 	}
-	for _, id := range []string{"g2/a", "g2/b"} {
-		if tk, _ := s.GetTask(context.Background(), id); tk.Status != store.TaskPublished {
-			t.Errorf("%s status = %s, want published", id, tk.Status)
+	for id, want := range map[string]string{"g2/a": store.TaskPublished, "g2/b": store.TaskCIGreen} {
+		if tk, _ := s.GetTask(context.Background(), id); tk.Status != want {
+			t.Errorf("%s status = %s, want %s", id, tk.Status, want)
 		}
 	}
 }

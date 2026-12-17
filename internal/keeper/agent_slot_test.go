@@ -149,8 +149,8 @@ func TestPassSkipsCIFixerWhenNoAgentSlot(t *testing.T) {
 	if !kslotSkippedForSlot(res) || len(res.Fixed) != 0 || len(res.Blocked) != 0 || len(res.Republished) != 0 {
 		t.Fatalf("result = %+v; want %s skipped for max_parallel\n%s", res, taskID, e.out)
 	}
-	if tk := ciFixStatus(t, e); tk.Status != store.TaskPublished {
-		t.Fatalf("status = %s (%s), want published", tk.Status, tk.Reason)
+	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIRed {
+		t.Fatalf("status = %s (%s), want ci-red", tk.Status, tk.Reason)
 	}
 	after, err := e.o.Store.GetBranch(ctx, taskID)
 	if err != nil {

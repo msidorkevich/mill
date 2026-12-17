@@ -126,8 +126,8 @@ func TestCIFixDisabledRecordsFailureWithoutFixer(t *testing.T) {
 	if n := len(e.fake.Calls()); n != 0 || len(res.Fixed) != 0 || len(res.Blocked) != 0 || len(res.Republished) != 0 {
 		t.Fatalf("agent calls = %d, result = %+v; want no fixer", n, res)
 	}
-	if tk := ciFixStatus(t, e); tk.Status != store.TaskPublished {
-		t.Fatalf("status = %s (%s), want published", tk.Status, tk.Reason)
+	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIRed {
+		t.Fatalf("status = %s (%s), want ci-red", tk.Status, tk.Reason)
 	}
 }
 

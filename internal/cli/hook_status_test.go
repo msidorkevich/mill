@@ -10,6 +10,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 const hookStatusPending = `{"schema":"mill/status@1","state":"pending","url":"https://ci.example/run/1","checks":[{"name":"build","state":"pending","summary":"running"}]}`
@@ -185,5 +186,23 @@ func TestHookRunStatusUnknownEventListsStatus(t *testing.T) {
 	r := run(t, root, nil, "hook", "run", "g1/a", "--event", "foo")
 	if r.code != ExitUsage || !strings.Contains(r.stderr, "publish|update|status") {
 		t.Fatalf("unknown event: %+v", r)
+	}
+}
+
+func TestHookRunStatusSetsStatusOfTheTask(t *testing.T) {
+	t.Parallel()
+	root, dir := hookStatusRepo(t, true)
+	for _, step := range []struct{ doc, want string }{
+		{hookStatusPending, store.TaskPublished},
+		{hookStatusSuccess, store.TaskCIGreen},
+		{strings.ReplaceAll(hookStatusSuccess, `"success"`, `"failure"`), store.TaskCIRed},
+	} {
+		hookStatusWrite(t, dir, step.doc)
+		if r := run(t, root, nil, "hook", "run", "g1/a", "--event", "status"); r.code != ExitOK {
+			t.Fatalf("hook run --event status: %+v", r)
+		}
+		if st := taskStatuses(t, root, "g1/a")["g1/a"]; st != step.want {
+			t.Errorf("task status = %s after %s, want %s", st, step.doc, step.want)
+		}
 	}
 }

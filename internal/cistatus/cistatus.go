@@ -79,16 +79,10 @@ func latest(evs []store.Event, taskID string) (Record, bool, error) {
 		e := evs[i]
 		switch {
 		case e.Kind == Event && !found:
-			var d struct {
-				SHA    string             `json:"sha"`
-				State  string             `json:"state"`
-				URL    string             `json:"url"`
-				Checks []hook.StatusCheck `json:"checks"`
+			var err error
+			if rec, err = decode(e, taskID); err != nil {
+				return Record{}, false, err
 			}
-			if err := json.Unmarshal(e.Data, &d); err != nil {
-				return Record{}, false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", Event, e.Seq, taskID, err)
-			}
-			rec = Record{Seq: e.Seq, At: e.At, SHA: d.SHA, State: d.State, URL: d.URL, Checks: d.Checks}
 			found = true
 		case e.Kind == hook.RunEvent && !ran:
 			var d struct {
@@ -107,6 +101,20 @@ func latest(evs []store.Event, taskID string) (Record, bool, error) {
 		rec.LastQuery = ranAt
 	}
 	return rec, found, nil
+}
+
+// decode reads ci-status event e of taskID. It leaves LastQuery unset.
+func decode(e store.Event, taskID string) (Record, error) {
+	var d struct {
+		SHA    string             `json:"sha"`
+		State  string             `json:"state"`
+		URL    string             `json:"url"`
+		Checks []hook.StatusCheck `json:"checks"`
+	}
+	if err := json.Unmarshal(e.Data, &d); err != nil {
+		return Record{}, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", Event, e.Seq, taskID, err)
+	}
+	return Record{Seq: e.Seq, At: e.At, SHA: d.SHA, State: d.State, URL: d.URL, Checks: d.Checks}, nil
 }
 
 // Due reports whether the status hook should run for a task whose published head is
@@ -150,7 +158,8 @@ func FailingChecks(rec Record) []hook.StatusCheck {
 
 // Poll runs the status hook for every due published task (of o.Goal when set), in publish
 // order, and records each changed state or head as a ci-status event, printing one line per
-// change to o.Out. A failing hook is reported on o.Stderr and recorded by the hook runner;
+// change to o.Out. A recorded final result of the published head also makes the task ci-green or
+// ci-red. A failing hook is reported on o.Stderr and recorded by the hook runner;
 // it changes nothing and Poll goes on with the next task. It also goes on after a task it
 // cannot query or record: the changes are returned with the joined *TaskErrors (see
 // ReportFailures). A cancelled ctx ends it at once. With no status hook configured Poll does
@@ -175,23 +184,23 @@ func Poll(ctx context.Context, o Options) ([]Change, error) {
 	var changes []Change
 	for _, id := range ids {
 		c, err := pollTask(ctx, o, runner, id, now)
+		if c != nil {
+			changes = append(changes, *c)
+			fmt.Fprintln(out, line(*c))
+		}
 		if err != nil {
 			errs = append(errs, &TaskError{TaskID: id, Err: err})
 			if ctx.Err() != nil {
 				break
 			}
-			continue
-		}
-		if c != nil {
-			changes = append(changes, *c)
-			fmt.Fprintln(out, line(*c))
 		}
 	}
 	return changes, errors.Join(errs...)
 }
 
 // pollTask runs the status hook for published task id when it is due and records its changed
-// state or head, which it returns; nil when there is none.
+// state or head, which it returns; nil when there is none. It returns the recorded change
+// together with the error when only setting the task's status failed.
 func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now func() time.Time) (*Change, error) {
 	br, err := o.Store.GetBranch(ctx, id)
 	if err != nil {
@@ -232,10 +241,14 @@ func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now
 		map[string]any{"sha": c.SHA, "state": c.State, "url": c.URL, "checks": c.Checks}); err != nil {
 		return nil, fmt.Errorf("record the CI status %s of %s: %w", c.State, id, err)
 	}
+	if _, err := setStatus(ctx, o.Store, id, c.SHA, c.State); err != nil {
+		return &c, err
+	}
 	return &c, nil
 }
 
-// TaskError is why Poll could not query or record the CI status of one task. Err names it.
+// TaskError is why Poll could not query or record the CI status of one task, or ApplyRecorded
+// could not apply it. Err names the task.
 type TaskError struct {
 	TaskID string
 	Err    error

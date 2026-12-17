@@ -224,7 +224,7 @@ func TestCIEndToEndKeepWatchShowsAndFixesAFailure(t *testing.T) {
 	if got := gitC(t, bare, "show", fixed+":a.txt"); strings.TrimSpace(got) != "fixed" {
 		t.Errorf("a.txt on the review branch = %q, want fixed", got)
 	}
-	if tk, err := s.GetTask(context.Background(), ciE2ETask); err != nil || tk.Status != store.TaskPublished {
-		t.Errorf("%s = %+v, %v; want published", ciE2ETask, tk, err)
+	if tk, err := s.GetTask(context.Background(), ciE2ETask); err != nil || tk.Status != store.TaskCIGreen {
+		t.Errorf("%s = %+v, %v; want ci-green", ciE2ETask, tk, err)
 	}
 }
