@@ -3443,35 +3443,45 @@ logic (the keeper, sync and CI cases), removing the real waits from the slowest 
 tests, and the before and after timings of `internal/cli` and of the test step on the same quiet
 machine, which go here once measured. [M11](MILESTONES.md#m11-a-faster-gate) has the exit criteria.
 
+## Conflicts, waits and move phases: done (goal `g115`)
+
+- [x] Finding 181: when the approval-queue drain was refused because a task conflicted with the base,
+  the task was blocked with a send-back recipe. Now the drain moves it onto the base with the
+  resolver, gates and verifies the result, and publishes it; without a free agent slot it stays
+  queued with the reason `conflicts with the base branch and waits for a free agent slot`.
+  Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+- [x] Finding 183: the scheduler skipped a ready task that could not start without saying why. Now the
+  task records `wait_reason` (`waiting: shares <glob> with <task> (running)`, `waiting: max_in_flight =
+  N tasks started`, `waiting for a free agent slot (max_parallel = N)`), cleared when it starts, and
+  the views and the task JSON show it. Documented in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+- [x] Finding 191: after a verified task was moved onto a new base, its gate and verifier ran with
+  nothing on the task that said so. Now the move records a move phase on the claim (`rebasing onto
+  <base>`, `gating after rebase`, `verifying after rebase`, `re-publishing`, and others), which
+  `mill watch`, the `moving` item of `mill needs`, `mill goal show` and the dashboard show. Documented
+  in `docs/GUIDE.md` and `docs/REFERENCE.md`.
+- [x] Finding 193: mill waited on something and the dashboard did not say what. Now the wait
+  reasons, move phases and the `moving` and `run-covers` items of `mill needs` say what mill does and
+  what it waits on, and `k` reports each keeper pass in the output panel. Documented in
+  `docs/GUIDE.md` and `docs/REFERENCE.md`.
+- [x] Finding 201: the dashboard's keeper line said `no watch running` for goals the running `mill run`
+  covers, so `k` would start a second keeper. Now a live run's watch record counts for every goal of its
+  repository (`keeper: mill run (pid N) is watching`), and `k` says the run keeps the goal instead of
+  starting another keeper. Documented in `docs/GUIDE.md`.
+
 ## Open findings
 
 Problems found while running mill on itself that are not fixed yet. When a goal fixes one, its
 docs task ticks it and moves it into the goal's section.
 
-- [ ] Finding 181: when the approval-queue drain is refused because a task conflicts with the base,
-  the task is blocked with a send-back recipe. The drain should move it onto the base with the
-  resolver, as `mill task rebase` does, and publish it. Planned: goal `g115`.
 - [ ] Finding 182: tests whose outcome depends on real time fail on an overloaded machine. Operator
   decision: a test passes however slow the machine is. Planned: goal `g114` (the rule, `make
   stress`, stress checks for flaky-fix goals, a sweep of all tests).
-- [ ] Finding 183: the scheduler skips a ready task that cannot start (shared files, no agent slot,
-  `max_in_flight`) without saying why; every view shows plain `pending`. Planned: goal `g115`.
-- [ ] Finding 191: after a verified task is moved onto a new base, its gate runs again from the
-  merge tick, but the task stays `verified`, its phase is cleared when the gate gets its slot, and
-  only the claim says `run: gate`. The dashboard shows neither the gate nor its log line; `mill
-  watch --once` shows the claim. Planned: goal `g115`.
 - [ ] Finding 192: on the Linux CI of PR #927 (`g123/run-tick-full-pass`),
   `TestRunAutoPublishMoveHandsTheSlotOnlyToItsOwnTask` and
   `TestRunAutoPublishMovesWithResolverInTheTasksSlot` failed: the parent was published from the
   run's approval queue, then reopened; a second publish was refused with "already published ...
   nothing to publish" and blocked it. The merge tick's new keeper pass is the likely second
   publisher. Not reproduced locally (34 runs). Being fixed in `g123`.
-- [ ] Finding 193: mill waits on something and the dashboard does not say what. `k` started a
-  keeper watch, but nothing showed that it started or what its pass did. That pass found a red CI
-  on an old base, moved the PR onto master and re-ran CI instead of starting the CI fixer (finding
-  188); the task row only said `published`. `mill needs` said `2 tasks wait for a run -> mill run
-  g124` while g124 had joined the running run, and `no keeper watch` while the run's merge tick
-  handled the goal. Planned: goal `g115`.
 - [ ] Finding 194: the dashboard does not wait for a `mill run` it started, so the exited process
   stays `<defunct>`.
 - [ ] Finding 195: `r` with no run active starts a goal-limited run, which holds the run lock for
@@ -3492,10 +3502,6 @@ docs task ticks it and moves it into the goal's section.
   opus and an implementer attempt costs about $0.70-1.10, but `[budget.size.S]` allowed $1.00 an
   attempt. `g123/run-one-loop` was stopped at the limit twice before any commit ($2.13), and `b`
   granted another attempt at the same limit.
-- [ ] Finding 201: the dashboard's keeper line said `keeper: no watch running (last pass 3h54m ago);
-  press k to start one` for goals the running `mill run` covers. Its watch record names only the
-  goal the run was started with, so a goal that joined later, or one the run's merge tick checks
-  because it has unlanded work, looks unwatched, and `k` would start a second keeper.
 - [ ] Finding 202: the scheduler starts ready tasks goal by goal in the order the goals were
   created, so a flaky-fix goal waits behind every ready task of older goals. On 2026-12-15 `g130`
   (the fix that `g123/docs-one-loop` waited for) did not start for over an hour while `g129` took
