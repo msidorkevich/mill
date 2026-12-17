@@ -300,7 +300,7 @@ to a task (`goal_id`, `task_id`, `title`, and so on) plus:
 
 | field | meaning |
 |---|---|
-| `status` | the task's status when the event was recorded (for example `blocked`) |
+| `status` | the task's status when the event was recorded (for example `blocked`, or `ci-red` for a published task whose CI failed, see [CI task statuses](#task-status-from-ci)) |
 | `reason` | why: the blocked or failed reason; empty when there is none |
 | `item` | for `needs_you` only: `{"kind", "text", "command", "key", "pr_url"}`: the kind of Needs-you item, its one-line text, the command that resolves it, its stable key and the pull request URL when it has one |
 
@@ -477,7 +477,8 @@ merge check of its timer (every `merge_check_interval`, from the run's start to 
 merged reviews and then runs a full keeper pass, the pass of `mill keep`, over every goal of the
 repository with unlanded verified or published work. The pass restacks and publishes the tasks a
 landing unblocked (verified approved tasks queued behind a landed parent, published tasks whose
-parent landed), and also runs the resolver, the gate and CI fixers, hook retries and CI polls. A
+parent landed). It also runs the resolver and the gate fixer, sends red CI back to the implementer
+(`ci_fix`), and does hook retries and CI polls. A
 verified task refused by auto-publish only because it is still based on a landed parent is moved
 onto the base and published in the same pass. Task starts are limited to the run's goals (its goal
 and goals joined to it, or every approved goal for `mill run` without a goal); the keeper pass is
@@ -595,7 +596,8 @@ ci_fix          = false                  # act on failing checks the status hook
   statuses has the state `none`.
 - `log` is optional: the failing log lines of the check, at most 4096 bytes. From a longer `log` mill
   keeps only the last 4096 bytes, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill
-  it, so a CI fixer is given the lines that failed, not only the job URL. For each line of the job's
+  it, so the implementer that a red CI sends the task back to (`ci_fix`) is given the lines that
+  failed, not only the job URL. For each line of the job's
   log that contains `--- FAIL`, `panic:`, `FAIL` followed by a tab, or `##[error]`, they take the 15
   lines before it and the 5 after. Overlapping parts are merged, and a line `...` stands where lines
   are left out. The hooks cut the result to 4096 bytes themselves and keep its first lines, because
@@ -721,6 +723,22 @@ CI:
   g1/a  failure at 1a2b3c4d
 ```
 
+<a id="task-status-from-ci"></a>
+**The task status.** A published task has one of three statuses, and all three count as published
+(the task lands, restacks and is published again the same way in each):
+
+| status | meaning |
+|---|---|
+| `published` | no final CI result has set the status since the task was last published |
+| `ci-green` | the latest final CI result for the current published head is `success` |
+| `ci-red` | the latest final CI result for the current published head is `failure` |
+
+Recording a `success` or `failure` for the current published head sets the status and writes a
+`task-status` event; the approval is kept. `pending`, `none` and a result for an older head do not
+change the status. Publishing the task again sets it back to `published`. Each `mill keep` pass also
+applies results recorded earlier for the published head, without running the status hook, and prints
+`<task>: <status> (CI result recorded earlier)` for each task it changes.
+
 **Where it shows.** `mill review` has a CI column: the state of the latest record when it is for
 the published head, `-` when nothing is recorded, and `stale (<sha8>)` when it is for an older
 head (the branch was published again and the forge has not reported on the new head yet).
@@ -730,14 +748,16 @@ the URL, and the failing checks with their URLs. It is omitted when nothing is r
 
 **Fixing CI failures (`ci_fix`).** With `ci_fix = true`, each `mill keep` pass looks for published
 tasks whose latest status is `failure` at their current published head that no earlier pass has
-acted on. For each one, mill runs the fixer: the failing checks become findings with the source
-`ci`, and the fixer makes a new implement attempt on the task's branch. When the fixer's result
-is verified (the gate and the verifier pass), mill publishes it again, which runs `on_update`,
-and the next query checks the new head. Each failure is fixed once.
+acted on. For each one, mill sends the task back to its implementer: the task goes back to
+`pending`, its approval is cleared, and the failing checks become findings with the source `ci`
+for the implementer's next implement attempt on the task's branch. When that attempt's result is
+verified (the gate and the verifier pass), mill publishes it again, which runs `on_update`, and the
+next query checks the new head. Each failure is sent back once: the `ci-fix-started` event that
+records it is written in the same transaction as the send-back.
 
-Before it runs the fixer, mill checks whether the failure can be the task's own. The fixer is told
-the commit CI tested (the published SHA), so a failure it cannot reproduce at its head is not taken
-as nothing to fix. Two cases do not run the fixer:
+Before it sends the task back, mill checks whether the failure can be the task's own. The
+implementer is told the commit CI tested (the published SHA), so a failure it cannot reproduce at its
+head is not taken as nothing to fix. Two cases do not send it back:
 
 - **Stale base.** When the failing run's base is behind the task's restack target (the remote base
   tip when its dependencies have landed or it has none, otherwise its parent's head), the failure may
@@ -749,18 +769,27 @@ as nothing to fix. Two cases do not run the fixer:
   handled again by the next pass.
 - **Tree differs.** When the tree of the commit CI tested differs from the tree a publish would build
   now from the gated head (the published commit was built on a parent that lacked something, or the
-  parent moved), mill re-publishes the task instead of running the fixer, and records `ci-republished`.
-  A publish refusal is reported by that re-publish; the fixer does not run.
+  parent moved), mill re-publishes the task instead of sending it back, and records `ci-republished`.
+  A publish refusal is reported by that re-publish; the send-back does not happen.
 
-**Nothing to change.** When the fixer commits nothing, the task is not blocked: it stays published,
-mill logs `<task>: CI fixer found nothing to change; left published` and records `ci-fix-nothing`.
-`mill needs` shows the note `CI fixer found nothing to change` on that task.
+**The send-back.** Any other failure sends the task back to its implementer. The task's status
+becomes `pending` with the reason `CI failed at <sha8>: <failing checks>` (for example
+`CI failed at 1a2b3c4d: test`; `no failing check reported` when the hook names none), its approval
+is cleared, and the failing checks are findings, one per check, with the source `ci`. The first
+finding says which commit CI tested and that its tree is the one the gated head publishes now, so
+the implementer knows a failure it cannot reproduce at its own head may still be the task's. The
+log is `<task>: CI failed at <sha8> (<checks>); sent back to the implementer`, and the event
+`ci-fix-started` records the send-back with the status-event sequence (`seq`) and commit (`sha`) it
+acted on.
 
-The fixer is an ordinary implement attempt, so `max_attempts` (default 3) caps it. When the fixer
-does not get the task verified, or the failure cannot be recorded for it, the task is blocked, and
-its reason says what happened, for example `keeper: CI failed at 1a2b3c4d: test; the fixer did not
-get it verified: <reason>`. Fix the cause, then unblock the task as for any blocked task. `ci_fix`
-does nothing without a status hook.
+The implementer's attempt is an ordinary `run` attempt, so `max_attempts` (default 3) caps it. When
+the implementer does not get the task verified, the task is blocked with the usual reason for that
+outcome (its last verdict, the gate failure, or the attempts used up). Fix the cause, then unblock the
+task as for any blocked task. `ci_fix` does nothing without a status hook.
+
+`ci-fix-nothing` and `CI fixer found nothing to change` are from older versions, whose CI fixer ran in
+the keeper and could commit nothing: such a task stayed published. Nothing writes them any more, and
+`mill needs` still shows the note for a task whose latest CI result an older fixer left alone.
 
 **Restack gate (`restack_gate`).** `restack_gate` in `.mill/config.toml` says what gates a published
 task that `mill keep` restacked onto a moved base. Only the keeper's own restack step defers to
@@ -774,7 +803,8 @@ restack_gate = "local"   # "local" (default) or "ci"
 - `"local"`: mill rebases the child, runs the gate on the new head and then re-publishes it.
 - `"ci"` with a status hook (`status` set): the keeper re-publishes the restacked child without a
   local gate run, and records a `gate-deferred-to-ci` event for it. The review's CI checks the new
-  head: the CI status is the check, and a failure there starts the fixer with `ci_fix` (see above).
+  head: the CI status is the check, and a failure there sends the task back to its implementer with
+  `ci_fix` (see above).
   A gate that already passed on the same tree is still reused, so no gate runs. Restacks that
   needed the resolver agent still gate locally, whatever the value.
 - `"ci"` without a status hook: mill falls back to `"local"` and gates restacked tasks itself.
@@ -1096,8 +1126,9 @@ instead of `Rebased`.
   dependencies <deps> are not on it yet; run `mill run <goal> --retry-blocked` to restack them onto
   <base> and retry``. Exit 1. A publish-blocked task keeps its block, with this text in its reason.
 - A task blocked by a restack conflict: after a move, a restack or an already-up-to-date result, the
-  command restores the status the task had (`verified` or `published`) as a sync does after a restack
-  (the gate runs again and a published task is published again). It then prints `<id> is <status>
+  command restores the status the task had (`verified`, `published`, `ci-green` or `ci-red`, see
+  [CI task statuses](#task-status-from-ci)) as a sync does after a restack (the gate runs again and a
+  published task is published again). It then prints `<id> is <status>
   again; it was blocked only because a restack conflicted.` and no `Next:` line. Exit 0. When the
   restore fails, it exits 1 with one of these on stderr, after `mill task rebase: `:
   - ``<id> was rebased but its status <status> could not be restored: <error>; fix the host config
@@ -1228,9 +1259,10 @@ revised plan is still too big. A plan has at most 20 tasks by default; a plan wi
 
 The task object of `mill/task@1` and `mill/review@1` carries the hold state of a rejection:
 `held_by` is the rejected task that holds it (its own id when the task itself was rejected, the
-rejected dependency's id when it is on hold) and `return_status` is the status (`verified` or
-`published`) a held task goes back to when the rejection is undone. Both are omitted when empty.
-A running task also carries `return_status` while the keeper's fixer or CI fixer works on it: the
+rejected dependency's id when it is on hold) and `return_status` is the status (`verified`,
+`published`, `ci-green` or `ci-red`, see [CI task statuses](#task-status-from-ci)) a held task goes back to
+when the rejection is undone. Both are omitted when empty.
+A running task also carries `return_status` while the keeper's fixer works on it: the
 status it had when the fixer started. The field is cleared when the fixer ends. If the fixer's
 process is killed, recovery puts the task back to that status with its approval and published
 commit kept. A running task without it recovers to `pending`.
@@ -1241,15 +1273,16 @@ marked landed when its pull request merges. The store keeps both fields as the `
 Other state that used to be read back from events is stored as columns too. Task JSON is
 unchanged: none of these fields appears in `mill/task@1` or `mill/review@1`.
 
-- `tasks.restack_from` is the status (`verified` or `published`) a task blocked by a restack goes
-  back to when a restack retry succeeds; empty means the block is not a restack block. It is a
+- `tasks.restack_from` is the status (`verified`, `published`, `ci-green` or `ci-red`, see
+  [CI task statuses](#task-status-from-ci)) a task blocked by a restack goes back to when a restack retry
+  succeeds; empty means the block is not a restack block. It is a
   column of its own and does not reuse `return_status`: a held task is blocked with
   `return_status` set (the status its release restores), so a blocked task with `return_status`
   could not tell a hold from a restack block, and the hold and fixer paths write and clear
   `return_status` by their own rules.
 - `tasks.blocked_phase` is the phase of the task's latest block. It survives a reset to pending
   (what `--retry-blocked` resumes from) and is cleared when the task reaches `verified`,
-  `published`, `landed` or `dropped`.
+  `published`, `ci-green`, `ci-red` (see [CI task statuses](#task-status-from-ci)), `landed` or `dropped`.
 - `tasks.sent_back` is 1 while a task that `mill review changes` sent back is pending. It is set by
   that command and cleared by every other status change.
 - `branches.published_onto` is the base the branch was last published onto (empty before one was
@@ -1449,6 +1482,7 @@ event.
 
 The status kinds carry the new status in `data.status`: `goal-created`, `goal-status`,
 `goal-deleted`, `task-created`, `task-added`, `task-status`, `task-dropped` and `task-recovered`.
+A task's `data.status` can be `ci-green` or `ci-red` (see [CI task statuses](#task-status-from-ci)).
 Replaying these lines in `seq` order rebuilds every goal's and every task's status. The kinds, their
 `scope` (goal, task or none), their status flag and their data fields are declared in
 `internal/store/eventkinds.go` and pinned by `internal/store/testdata/event-kinds.golden`, which is
