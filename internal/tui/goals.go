@@ -20,7 +20,8 @@ type goalsView struct {
 	// dir returns the directory a command on the goal runs in; ok is false when its repository
 	// is gone (the status line then says why).
 	dir      func(verb string, g store.Goal) (dir string, ok bool)
-	run      func(dir, goal string) // runs the goal (Model.runGoal)
+	run      func(dir, goal string)     // runs the goal (Model.runGoal)
+	keep     func(g store.Goal) tea.Cmd // starts or stops the goal's watch (Model.toggleKeepWatch)
 	snap     snapshot
 	cursor   int
 	input    textinput.Model
@@ -126,7 +127,7 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 			v.noGoal("keep", "no goal selected")
 			return nil
 		}
-		return toggleKeepWatch(v.cmds, v.dir, g)
+		return v.keep(g)
 	}
 	return nil
 }
@@ -137,21 +138,6 @@ func (v *goalsView) noGoal(verb, text string) {
 		text = loadingText
 	}
 	v.cmds.note("%s: %s", verb, text)
-}
-
-// toggleKeepWatch is k on goal g: it starts `mill keep <goal> --watch` in the goal's repository,
-// or interrupts it when this dashboard already runs it.
-func toggleKeepWatch(cmds *commands, dir func(string, store.Goal) (string, bool), g store.Goal) tea.Cmd {
-	args := []string{"keep", g.ID, "--watch"}
-	if e := cmds.latestRunning(isArgs(args...)); e != nil {
-		cmds.interrupt(e, "keep "+g.ID)
-		return nil
-	}
-	d, ok := dir("keep", g)
-	if !ok {
-		return nil
-	}
-	return cmds.start(d, args...)
 }
 
 func (v *goalsView) View(width, height int) string {

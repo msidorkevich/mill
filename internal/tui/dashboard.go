@@ -236,7 +236,8 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 
 // keeperHeader returns the selected goal's keeper line (see keeperLine) and a newline, or "".
 func (p *tasksPane) keeperHeader(now time.Time) string {
-	line, warn, ok := keeperLine(p.snap, p.goal, p.root, now)
+	// The watches record the repository's root; p.root is "" for the start repository.
+	line, warn, ok := keeperLine(p.snap, p.goal, p.paths.Root, now)
 	if p.auto != nil {
 		if note := p.auto(p.root, now); note != "" && p.snap.KeeperErr == nil {
 			line, warn, ok = note, true, true
@@ -310,7 +311,7 @@ func (p *needsPane) View(width, height int) string {
 			id += fmt.Sprintf(" (round %d)", it.Round) // first: the narrow pane truncates the end
 		}
 		row := mark + id + " — " + it.What
-		if it.Key != "" {
+		if it.Key != "" && !it.Info {
 			row += " [" + it.Key + "]"
 		}
 		if i == p.cursor {

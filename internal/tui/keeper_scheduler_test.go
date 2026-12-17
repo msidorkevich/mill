@@ -34,10 +34,14 @@ func TestKeeperLineShowsRunningScheduler(t *testing.T) {
 	if !strings.Contains(line, "mill run (pid 77) is watching") || warn {
 		t.Errorf("goal-scoped scheduler: line = %q (warn %v), want it named as the watcher", line, warn)
 	}
+	// So does a scheduler started for another goal: its merge tick keeps every goal.
+	line, warn, _ = keeperLine(snap(old, run("g2", true)), "g1", "/repo", now)
+	if !strings.Contains(line, "mill run (pid 77) is watching") || warn {
+		t.Errorf("scheduler of another goal: line = %q (warn %v), want it named as the watcher", line, warn)
+	}
 	other := run("", true)
 	other.RepoRoot = "/other"
 	for name, ws := range map[string][]store.KeeperWatch{
-		"other goal":       {run("g2", true)},
 		"other repository": {other},
 		"dead process":     {run("", false)},
 		"none":             nil,
