@@ -40,6 +40,9 @@ type Step struct {
 	// returns when the shell exits even if it started background jobs. A non-zero exit ends the
 	// run with StatusError.
 	Shell string `json:"shell,omitempty"`
+	// SavePrompt, when set, is a file Request.Prompt is written to before anything else, so a
+	// test that drives a command can read what the agent was asked.
+	SavePrompt string `json:"save_prompt,omitempty"`
 }
 
 // RateLimit describes the usage limit a scripted run hits.
@@ -137,6 +140,11 @@ func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	step := steps[i]
 	f.mu.Unlock()
 
+	if step.SavePrompt != "" {
+		if err := os.WriteFile(step.SavePrompt, []byte(req.Prompt), 0o644); err != nil {
+			return Result{}, fmt.Errorf("fake runner: save the prompt: %w; give save_prompt a writable path", err)
+		}
+	}
 	if step.DelayMS > 0 {
 		timer := time.NewTimer(time.Duration(step.DelayMS) * time.Millisecond)
 		select {
