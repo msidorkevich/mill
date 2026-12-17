@@ -121,8 +121,8 @@ func TestMergeRecheckFetchFailureStopsTheFixer(t *testing.T) {
 	if n := len(e.fake.Calls()); n != 0 {
 		t.Fatalf("agent calls = %d, want no fixer after a failed fetch", n)
 	}
-	if tk := mergeRecheckStatus(t, e.o.Store, taskID); tk.Status != store.TaskPublished {
-		t.Fatalf("status = %s (%s), want published", tk.Status, tk.Reason)
+	if tk := mergeRecheckStatus(t, e.o.Store, taskID); tk.Status != store.TaskCIRed {
+		t.Fatalf("status = %s (%s), want ci-red", tk.Status, tk.Reason)
 	}
 }
 

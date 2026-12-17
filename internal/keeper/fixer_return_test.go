@@ -178,10 +178,10 @@ func TestCIFixerRecordsReturnStatusAndRecoveryRestoresIt(t *testing.T) {
 	}
 
 	Pass(context.Background(), e.o) // the run after the simulated kill is not what is checked
-	if during.status != store.TaskRunning || during.returnStatus != store.TaskPublished {
-		t.Errorf("while the CI fixer runs: %+v; want running with return_status published", during)
+	if during.status != store.TaskRunning || during.returnStatus != store.TaskCIRed {
+		t.Errorf("while the CI fixer runs: %+v; want running with return_status ci-red", during)
 	}
-	want := fixerReturnState{status: store.TaskPublished, publishedSHA: published, approved: true}
+	want := fixerReturnState{status: store.TaskCIRed, publishedSHA: published, approved: true}
 	if published == "" || *after != want {
 		t.Errorf("after recovery: %+v; want %+v\n%s", *after, want, e.out)
 	}
