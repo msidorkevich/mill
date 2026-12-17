@@ -63,7 +63,7 @@ func rejectedAncestorTx(ctx context.Context, tx *sql.Tx, id string) (string, err
 
 // ReopenRejected undoes the rejection of task id, in one transaction: the task goes back to
 // pending (its branch is kept) and every task it held is released, back to the status it
-// had (verified or published) or else pending. A released task that still has another
+// had (verified or published, see IsPublished) or else pending. A released task that still has another
 // rejected dependency is held by that one instead. Each change records a task-status event.
 // It returns the released ids. A task that is not rejected (blocked and held by itself) is
 // refused and nothing changes.
@@ -121,7 +121,7 @@ func (s *Store) ReopenRejected(ctx context.Context, id string) ([]string, error)
 		to, why, holder, ret := TaskPending, fmt.Sprintf("released: dependency %s was reopened", id), "", ""
 		if anc != "" {
 			to, why, holder, ret = TaskBlocked, onHoldReason(anc), anc, h.returnStatus
-		} else if h.returnStatus == TaskVerified || h.returnStatus == TaskPublished {
+		} else if h.returnStatus == TaskVerified || IsPublished(h.returnStatus) {
 			to = h.returnStatus
 		}
 		_, g, err := s.setTaskStatusTx(ctx, tx, h.id, to, "", why, statusOpts{})

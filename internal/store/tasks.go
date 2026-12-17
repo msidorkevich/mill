@@ -243,9 +243,9 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	return t, nil
 }
 
-// BlockRestack blocks a verified or published task whose restack conflicted, recording reason
-// and the status it had (from) in restack_from, so that a later successful restack can restore
-// it. The task's approval is kept.
+// BlockRestack blocks a verified or published (see IsPublished) task whose restack conflicted,
+// recording reason and the exact status it had (from) in restack_from, so that a later
+// successful restack can restore it. The task's approval is kept.
 func (s *Store) BlockRestack(ctx context.Context, id, from, reason string) error {
 	return s.blockRestack(ctx, id, from, reason, nil)
 }
@@ -284,7 +284,7 @@ func (s *Store) HoldAgain(ctx context.Context, id, from, reason string) error {
 
 // blockRestack is BlockRestack; more, when set, runs in its transaction.
 func (s *Store) blockRestack(ctx context.Context, id, from, reason string, more func(tx *sql.Tx, goalID string) error) error {
-	if from != TaskVerified && from != TaskPublished {
+	if from != TaskVerified && !IsPublished(from) {
 		return fmt.Errorf("block %s after a restack: it was %s, but only a verified or published task is restacked", id, from)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -365,10 +365,10 @@ func (s *Store) ApproveTask(ctx context.Context, id string, attempt int) error {
 	if err != nil {
 		return fmt.Errorf("approve task %s: %w", id, err)
 	}
-	switch status {
-	case TaskVerified:
-	case TaskPublished:
-		return fmt.Errorf("task %s is published, not verified: published tasks are never queued, merge or reject its pull request instead", id)
+	switch {
+	case status == TaskVerified:
+	case IsPublished(status):
+		return fmt.Errorf("task %s is %s, not verified: published tasks are never queued, merge or reject its pull request instead", id, status)
 	default:
 		return fmt.Errorf("task %s is %s, not verified: only a verified task can be approved", id, status)
 	}
@@ -1027,12 +1027,24 @@ type TaskSummary struct {
 // TaskSummaries lists tasks oldest first (created_at, then id) in one query. A non-empty
 // status keeps only tasks with that status. A store scoped to a repository lists only its tasks.
 func (s *Store) TaskSummaries(ctx context.Context, status string) ([]TaskSummary, error) {
+	return s.taskSummaries(ctx, `(? = '' OR t.status = ?)`, status, status)
+}
+
+// PublishedSummaries lists the tasks in any published status (see IsPublished) as
+// TaskSummaries lists them.
+func (s *Store) PublishedSummaries(ctx context.Context) ([]TaskSummary, error) {
+	return s.taskSummaries(ctx, `t.status IN (?, ?, ?)`, TaskPublished, TaskCIGreen, TaskCIRed)
+}
+
+// taskSummaries lists the tasks t of the store's repository that match the SQL condition cond
+// with its arguments args, oldest first.
+func (s *Store) taskSummaries(ctx context.Context, cond string, args ...any) ([]TaskSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT t.id, t.title, t.status, t.phase, t.wait_reason,
 		COALESCE(MAX(a.n), 0), COALESCE(SUM(a.input_tokens), 0), COALESCE(SUM(a.output_tokens), 0),
 		COALESCE(SUM(a.cache_write_tokens), 0), COALESCE(SUM(a.cache_read_tokens), 0), COALESCE(SUM(a.cost_usd), 0)
 		FROM tasks t LEFT JOIN attempts a ON a.task_id = t.id
-		WHERE (? = '' OR t.status = ?) AND `+s.repoCond("t.repo_root")+`
-		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(status, status)...)
+		WHERE `+cond+` AND `+s.repoCond("t.repo_root")+`
+		GROUP BY t.id ORDER BY t.created_at, t.id`, s.withRepo(args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1191,7 +1203,7 @@ type AbandonedUsage struct {
 
 // RecoverInterrupted repairs the state a killed run left behind: running tasks go back to
 // pending (approval cleared), or, when a killed fixer recorded a return_status, back to that
-// status (verified or published) with their approval kept, and running attempts become abandoned, in one transaction, recording the usage
+// status (verified, published, ci-green or ci-red) with their approval kept, and running attempts become abandoned, in one transaction, recording the usage
 // given per attempt id (attempts not in usage keep the usage recorded while they ran), and task claims of dead
 // processes are deleted. It records a task-recovered event
 // per task. A running goal none of whose tasks is still running or held by a live claim goes
@@ -1248,12 +1260,16 @@ func (s *Store) RecoverInterrupted(ctx context.Context, usage map[int64]Abandone
 		// approval, branch and published commit kept; any other task becomes pending.
 		to := TaskPending
 		steps := []string{TaskPending}
-		switch returnTo[id] {
-		case TaskVerified:
+		switch ret := returnTo[id]; {
+		case ret == TaskVerified:
 			to, steps = TaskVerified, []string{TaskVerified}
-		case TaskPublished:
-			// running goes to published through verified, as a fixer that succeeds does.
-			to, steps = TaskPublished, []string{TaskVerified, TaskPublished}
+		case IsPublished(ret):
+			// running goes to published through verified, as a fixer that succeeds does, and
+			// from there to the CI status it had.
+			to, steps = ret, []string{TaskVerified, TaskPublished}
+			if ret != TaskPublished {
+				steps = append(steps, ret)
+			}
 		}
 		var g string
 		for _, step := range steps {
