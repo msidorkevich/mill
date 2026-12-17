@@ -192,10 +192,11 @@ func TestNeedsTextShowsTaskDashWhat(t *testing.T) {
 
 func TestNeedsEmptyPrintsNothingNeedsYou(t *testing.T) {
 	t.Parallel()
-	// Goal g1 is approved and a run for all goals holds the run lock: its tasks are queued, so
-	// nothing needs the operator.
-	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
-	holdScopedRunLock(t, root, runlock.Scope{})
+	// The tasks of g1 are verified and publish automatically: nothing needs the operator.
+	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `publish = "auto"`)
+	for _, id := range []string{"g1/a", "g1/b", "g1/c"} {
+		setStatus(t, root, id, store.TaskVerified)
+	}
 	r := run(t, root, nil, "needs")
 	if r.code != ExitOK || r.stdout != "Nothing needs you.\n" {
 		t.Fatalf("needs: %+v", r)
@@ -299,8 +300,9 @@ func TestNeedsRunGoalOnlyWithoutALiveRunOnTheGoal(t *testing.T) {
 		want  []string
 	}{
 		{name: "no run lock", want: []string{needs.KindRunGoal}},
-		{name: "run lock for all goals", scope: &runlock.Scope{}, want: []string{}},
-		{name: "run lock for the goal", scope: &runlock.Scope{Goal: "g1"}, want: []string{}},
+		{name: "run lock for all goals", scope: &runlock.Scope{}, want: []string{needs.KindRunCovers}},
+		{name: "run lock for the goal", scope: &runlock.Scope{Goal: "g1"}, want: []string{needs.KindRunCovers}},
+		{name: "run lock for one task", scope: &runlock.Scope{Task: "g1/a"}, want: []string{needs.KindRunGoal}},
 		{name: "run lock for another goal", scope: &runlock.Scope{Goal: "g7"}, want: []string{needs.KindRunGoal}},
 	}
 	for _, tc := range cases {

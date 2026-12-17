@@ -132,6 +132,9 @@ func deliverNeeds(ctx context.Context, s *store.Store, cfg config.Config, root s
 	}
 	keys := make([]string, 0, len(items))
 	for _, it := range items {
+		if it.Info {
+			continue // mill is handling it: nothing to tell the operator
+		}
 		k := Key(it)
 		if slices.Contains(keys, k) {
 			continue

@@ -206,6 +206,8 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.status("g1/a", store.TaskRunning)
 			},
 			opts: Options{RunGoals: func(string) bool { return true }},
+			want: []Item{{Kind: KindRunCovers, GoalID: "g1", Title: "goal", Info: true,
+				What: "1 task waits; the running mill run (pid 0) covers this goal"}},
 		},
 		{
 			name:  "RunGoal: an approved goal with pending tasks and no live run",
@@ -217,6 +219,8 @@ func TestComputeNeedsItems(t *testing.T) {
 			name:  "RunGoal: excluded while a run works on the goal",
 			setup: func(f *fixture) { f.goal([]string{"a"}) },
 			opts:  Options{RunGoals: func(g string) bool { return g == "g1" }},
+			want: []Item{{Kind: KindRunCovers, GoalID: "g1", Title: "goal", Info: true,
+				What: "1 task waits; the running mill run (pid 0) covers this goal"}},
 		},
 		{
 			name: "RunGoal: only the goals no run works on",
@@ -225,8 +229,10 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.goal([]string{"b"})
 			},
 			opts: Options{RunGoals: func(g string) bool { return g == "g2" }},
-			want: []Item{{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "1 task waits for a run",
-				Command: "mill run g1", Key: "R"}},
+			want: []Item{{Kind: KindRunCovers, GoalID: "g2", Title: "goal", Info: true,
+				What: "1 task waits; the running mill run (pid 0) covers this goal"},
+				{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "1 task waits for a run",
+					Command: "mill run g1", Key: "R"}},
 		},
 		{
 			name: "RunGoal: excluded when the only pending task was sent back",
@@ -565,7 +571,7 @@ func TestComputeRunGoalUnlessARunWorksOnTheGoal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
 	}
-	if len(got) != 0 {
-		t.Fatalf("with a run on g1 Compute = %+v, want no items", got)
+	if len(got) != 1 || got[0].Kind != KindRunCovers || got[0].Command != "" {
+		t.Fatalf("with a run on g1 Compute = %+v, want only the run-covers item", got)
 	}
 }

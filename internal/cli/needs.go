@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/config"
@@ -130,14 +131,19 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 		fmt.Fprintf(env.Stdout, "Nothing needs you in the repositories read; %d skipped (see the warnings).\n", skipped)
 		return ExitOK
 	}
+	if skipped > 0 && !needsOperator(items) {
+		fmt.Fprintf(env.Stdout, "Nothing needs you in the repositories read; %d skipped (see the warnings).\n", skipped)
+		printRepoItems(env.Stdout, items)
+		return ExitOK
+	}
 	printNeedsAll(env.Stdout, items)
 	return ExitOK
 }
 
 // needsOptions returns the needs.Options of the project: the base branch, the publish mode,
 // the merge detection of a sync (on what was last fetched), the goals a live `mill run` works
-// on, from a probe of the run lock (a lock held with an empty goal scope covers every goal),
-// the tasks a live process claims, the last merge check with env's clock to age it, the keeper
+// on, from a probe of the run lock (runlock.Scope.Covers; a run not limited to one task keeps
+// every goal), the tasks a live process claims and is moving, the last merge check with env's clock to age it, the keeper
 // watches, the forge of the remote and the stored notes PRs.
 func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
 	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now}
@@ -145,14 +151,15 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 		method, err := syncer.Merged(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths}, id)
 		return method != "", err
 	}
-	_, sc, held, err := runlock.Holder(paths.RunLock)
+	pid, sc, held, err := runlock.Holder(paths.RunLock)
 	if err != nil {
 		return opts, fmt.Errorf("%w; retry, or check who holds %s", err, paths.RunLock)
 	}
 	if held {
-		opts.RunGoals = func(goalID string) bool { return sc.Goal == "" || sc.Goal == goalID }
+		opts.RunGoals, opts.RunPID = sc.Covers, pid
 		if sc.Task == "" { // a lock held for one task (`mill task run`) watches nothing
-			opts.Scheduler = opts.RunGoals
+			// The run's merge tick keeps every goal with unlanded work, not only the covered ones.
+			opts.Scheduler = func(string) bool { return true }
 		}
 	}
 	// ClaimedTasks keeps only the claims whose process is alive.
@@ -164,6 +171,7 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 		_, ok := claims[id]
 		return ok
 	}
+	opts.Moving = func(id string) string { return claims[id].MovePhase }
 	if opts.MergeCheckedAt, opts.MergeChecked, err = s.LastMergeCheck(ctx, paths.Root); err != nil {
 		return opts, err
 	}
@@ -229,10 +237,14 @@ func forgeOfURL(raw string) string {
 // printNeedsAll prints the items grouped by repository: a header line with the repository root,
 // then the items as printNeeds prints them, with a blank line between repositories.
 func printNeedsAll(w io.Writer, items []needs.Item) {
-	if len(items) == 0 {
-		printNeeds(w, items)
-		return
+	if !needsOperator(items) {
+		fmt.Fprintln(w, "Nothing needs you.")
 	}
+	printRepoItems(w, items)
+}
+
+// printRepoItems prints the repository groups of printNeedsAll.
+func printRepoItems(w io.Writer, items []needs.Item) {
 	for i := 0; i < len(items); {
 		j := i
 		for j < len(items) && items[j].Repo == items[i].Repo {
@@ -242,25 +254,38 @@ func printNeedsAll(w io.Writer, items []needs.Item) {
 			fmt.Fprintln(w)
 		}
 		fmt.Fprintf(w, "Repository %s\n", items[i].Repo)
-		printNeeds(w, items[i:j])
+		printItems(w, items[i:j])
 		i = j
 	}
 }
 
-// printNeeds prints one line per item: the goal, then "<task> #<PR> — <what>" (needs.Item.Subject), the reason when there is one, and the command that does it. The
+// needsOperator reports whether any item is more than informational.
+func needsOperator(items []needs.Item) bool {
+	return slices.ContainsFunc(items, func(it needs.Item) bool { return !it.Info })
+}
+
+// printNeeds prints the items as printItems does, after "Nothing needs you." when none of them
+// needs the operator.
+func printNeeds(w io.Writer, items []needs.Item) {
+	if !needsOperator(items) {
+		fmt.Fprintln(w, "Nothing needs you.")
+	}
+	printItems(w, items)
+}
+
+// printItems prints one line per item: the goal, then "<task> #<PR> — <what>" (needs.Item.Subject), the reason when there is one, and the command that does it (an informational item has none). The
 // PR URL of a merge item goes on the line under it. The title is left out. A notes PR item has
 // no goal: "       notes PR #N — merge when ready  ->  merge #N on GitHub".
-func printNeeds(w io.Writer, items []needs.Item) {
-	if len(items) == 0 {
-		fmt.Fprintln(w, "Nothing needs you.")
-		return
-	}
+func printItems(w io.Writer, items []needs.Item) {
 	for _, it := range items {
 		line := it.Subject() + " — " + it.What
 		if it.Reason != "" {
 			line += " (reason: " + it.Reason + ")"
 		}
-		fmt.Fprintf(w, "%-6s %s  ->  %s\n", it.GoalID, line, it.Command)
+		if !it.Info {
+			line += "  ->  " + it.Command
+		}
+		fmt.Fprintf(w, "%-6s %s\n", it.GoalID, line)
 		if it.PRURL != "" {
 			fmt.Fprintf(w, "%-6s %s\n", "", it.PRURL)
 		}
