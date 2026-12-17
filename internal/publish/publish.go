@@ -265,9 +265,9 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	switch t.Status {
-	case store.TaskVerified:
-	case store.TaskPublished:
+	switch {
+	case t.Status == store.TaskVerified:
+	case store.IsPublished(t.Status):
 		res.Republish = true
 	default:
 		return res, refuse(ruleStatus, "task %s is %s: only a verified task (or a published one with new changes) can be published", id, t.Status)
@@ -324,7 +324,7 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 			// A task published before gets that status back, also when a fixer left it
 			// verified: re-publishing it is what was asked for.
 			from := t.Status
-			if br.PublishedSHA != "" {
+			if br.PublishedSHA != "" && !store.IsPublished(from) {
 				from = store.TaskPublished
 			}
 			if err := flaky.Hold(ctx, s, from); err != nil {
@@ -782,8 +782,8 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 	if err != nil {
 		return stack{}, err
 	}
-	switch pt.Status {
-	case store.TaskVerified:
+	switch {
+	case pt.Status == store.TaskVerified:
 		st, ok, err := emptyParentStack(ctx, s, cfg, root, t, br, deps, pt)
 		if err != nil {
 			return stack{}, err
@@ -791,7 +791,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 		if ok {
 			return st, nil
 		}
-	case store.TaskPublished:
+	case store.IsPublished(pt.Status):
 		pb, err := s.GetBranch(ctx, parent)
 		if err != nil {
 			return stack{}, fmt.Errorf("parent %s is published but its branch cannot be loaded: %w", parent, err)
@@ -829,7 +829,7 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 			return stack{}, err
 		}
 		return stack{parentSHA: pb.PublishedSHA, onto: pb.PublishedRef, conflictTo: pb.Name, desc: "on " + pb.PublishedRef, parentTask: parent}, nil
-	case store.TaskLanded:
+	case pt.Status == store.TaskLanded:
 		if br.Base != cfg.BaseBranch && baseTip != "" {
 			return stack{parentSHA: baseTip, onto: cfg.BaseBranch, desc: fmt.Sprintf("on %s @%s", cfg.BaseBranch, strx.Short(baseTip))}, nil
 		}

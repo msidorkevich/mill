@@ -296,7 +296,7 @@ func mergedChildrenOnly(ctx context.Context, o Options, b store.Branch, sha stri
 				continue
 			}
 			for _, s := range h.SHAs {
-				if h.Status == store.TaskLanded || (h.Status == store.TaskPublished && h.PublishedSHA != s) {
+				if h.Status == store.TaskLanded || (store.IsPublished(h.Status) && h.PublishedSHA != s) {
 					heads[s] = h.TaskID
 				}
 			}

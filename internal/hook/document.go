@@ -137,7 +137,7 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 	if err != nil {
 		return Document{}, fmt.Errorf("build the hook document of %s: %w", taskID, err)
 	}
-	if t.Status != store.TaskPublished {
+	if !store.IsPublished(t.Status) {
 		return Document{}, fmt.Errorf("task %s is %s, not published, so there is nothing for a hook to describe; publish it first with `mill review approve %s`",
 			taskID, t.Status, taskID)
 	}
@@ -201,7 +201,7 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 		if err != nil {
 			return Document{}, fmt.Errorf("load %s, an ancestor of %s: %w", p, taskID, err)
 		}
-		if pt.Status != store.TaskPublished {
+		if !store.IsPublished(pt.Status) {
 			break
 		}
 		if first {
@@ -424,7 +424,7 @@ func mergeFirst(ctx context.Context, s *store.Store, taskID string) ([]MergeFirs
 		if err != nil {
 			return nil, fmt.Errorf("load %s, a dependency of %s: %w", dep, taskID, err)
 		}
-		if dt.Status != store.TaskPublished && dt.Status != store.TaskLanded {
+		if !store.IsPublished(dt.Status) && dt.Status != store.TaskLanded {
 			continue
 		}
 		db, err := s.GetBranch(ctx, dep)
@@ -453,7 +453,7 @@ func reviewParent(ctx context.Context, s *store.Store, id, dep string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("load %s, a dependency of %s: %w", dep, id, err)
 	}
-	if dt.Status == store.TaskPublished || dt.Status == store.TaskLanded {
+	if store.IsPublished(dt.Status) || dt.Status == store.TaskLanded {
 		return dep, nil
 	}
 	br, err := s.GetBranch(ctx, id)
@@ -474,7 +474,7 @@ func reviewParent(ctx context.Context, s *store.Store, id, dep string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("load %s, which %s is published on: %w", on, id, err)
 	}
-	if ot.Status != store.TaskPublished {
+	if !store.IsPublished(ot.Status) {
 		return dep, nil
 	}
 	return on, nil
