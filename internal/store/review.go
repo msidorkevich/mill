@@ -197,17 +197,30 @@ func (s *Store) RejectTask(ctx context.Context, c Claimer, id, reason string) (R
 // reason, marked sent back, in one transaction. The task-status event carries sent_back: true,
 // so the send-back is still found after later status changes clear the task's flag.
 func (s *Store) RequestChanges(ctx context.Context, id string, attempt int, findings any, reason string) error {
-	return s.requestChanges(ctx, id, attempt, findings, reason, true)
+	return s.requestChanges(ctx, id, attempt, findings, reason, true, nil)
+}
+
+// RequestChangesWithEvent is RequestChanges with one more event of the given kind with data for
+// the task, in the same transaction, so neither the send-back nor the event exists without the
+// other.
+func (s *Store) RequestChangesWithEvent(ctx context.Context, id string, attempt int, findings any, reason, kind string, data any) error {
+	return s.requestChanges(ctx, id, attempt, findings, reason, true, &extraEvent{kind, data})
 }
 
 // CheckRequestChanges is RequestChanges for mill's own checks (the merge check): the task goes
 // back to pending with the findings of attempt recorded and its approval cleared, but it is not
 // marked sent back, since no operator sent it back.
 func (s *Store) CheckRequestChanges(ctx context.Context, id string, attempt int, findings any, reason string) error {
-	return s.requestChanges(ctx, id, attempt, findings, reason, false)
+	return s.requestChanges(ctx, id, attempt, findings, reason, false, nil)
 }
 
-func (s *Store) requestChanges(ctx context.Context, id string, attempt int, findings any, reason string, sentBack bool) error {
+// extraEvent is an event that requestChanges appends after those of the send-back.
+type extraEvent struct {
+	kind string
+	data any
+}
+
+func (s *Store) requestChanges(ctx context.Context, id string, attempt int, findings any, reason string, sentBack bool, extra *extraEvent) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("request changes on %s: %w", id, err)
@@ -230,6 +243,12 @@ func (s *Store) requestChanges(ctx context.Context, id string, attempt int, find
 	}
 	if err := s.clearApprovalTx(ctx, tx, g, id, "changes requested: "+reason); err != nil {
 		return err
+	}
+	if extra != nil {
+		kind := extra.kind
+		if err := s.appendEventTx(ctx, tx, kind, g, id, extra.data); err != nil {
+			return fmt.Errorf("request changes on %s: %w", id, err)
+		}
 	}
 	return tx.Commit()
 }

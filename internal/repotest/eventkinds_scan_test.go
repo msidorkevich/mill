@@ -42,6 +42,8 @@ var kindsWriters = map[string]bool{
 	"store.appendEventTx": true,
 	// setTaskStatusAndEvents passes its kind on; SetTaskStatusWithEvent calls are checked below.
 	"store.setTaskStatusAndEvents": true,
+	// requestChanges passes its kind on; RequestChangesWithEvent calls are checked below.
+	"store.requestChanges": true,
 }
 
 // kindsSite is one event write found in the sources.
@@ -53,8 +55,8 @@ type kindsSite struct {
 }
 
 // kindsSites returns the event writes of the parsed files of one package directory dir:
-// the kind arguments of AppendEvent, appendEventTx and SetTaskStatusWithEvent calls and of
-// raw events INSERTs.
+// the kind arguments of AppendEvent, appendEventTx, SetTaskStatusWithEvent and
+// RequestChangesWithEvent calls and of raw events INSERTs.
 func kindsSites(fset *token.FileSet, dir string, files []*ast.File) []kindsSite {
 	var out []kindsSite
 	for _, f := range files {
@@ -85,6 +87,8 @@ func kindsSites(fset *token.FileSet, dir string, files []*ast.File) []kindsSite 
 				case name == "appendEventTx" && len(c.Args) == 6:
 					add(c.Args[2])
 				case name == "SetTaskStatusWithEvent" && len(c.Args) == 7:
+					add(c.Args[5])
+				case name == "RequestChangesWithEvent" && len(c.Args) == 7:
 					add(c.Args[5])
 				}
 				for i, a := range c.Args {
@@ -242,6 +246,7 @@ func f(s, tx any) {
 	s.appendEventTx(ctx, tx, "another-undeclared", "", "", nil)
 	tx.ExecContext(ctx, ` + "`INSERT INTO events (at, kind) VALUES (?, ?)`" + `, now, "raw-undeclared")
 	s.AppendEvent(ctx, someEvent, "", "", nil)
+	s.RequestChangesWithEvent(ctx, "", 1, nil, "", "send-back-undeclared", nil)
 }
 `
 		fset := token.NewFileSet()
@@ -251,15 +256,15 @@ func f(s, tx any) {
 		}
 		got := kindsProblems(fset, "demo", []*ast.File{f}, map[string]bool{})
 		want := []string{"demo.go:7:", "no-such-kind", "demo.go:8:", "another-undeclared", "demo.go:9:", "raw-undeclared",
-			"demo.go:10:", "someEvent"}
+			"demo.go:10:", "someEvent", "demo.go:11:", "send-back-undeclared"}
 		joined := strings.Join(got, "\n")
 		for _, w := range want {
 			if !strings.Contains(joined, w) {
 				t.Errorf("problems do not mention %q:\n%s", w, joined)
 			}
 		}
-		if len(got) != 4 {
-			t.Errorf("got %d problems, want 4 (the declared literal passes):\n%s", len(got), joined)
+		if len(got) != 5 {
+			t.Errorf("got %d problems, want 5 (the declared literal passes):\n%s", len(got), joined)
 		}
 	})
 }
