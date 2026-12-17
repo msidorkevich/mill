@@ -3637,3 +3637,16 @@ docs task ticks it and moves it into the goal's section.
   before it should not count toward `max_attempts` (block only when a finding repeats or the
   budget runs out), and the verifier of a docs task should check every document the change
   affects in one pass.
+- [ ] Finding 223: a loop block that one added dependency would fix waits for the operator.
+  `g131/poll-published-statuses` was blocked on 2026-12-17 (11:52 UTC) after two gates failed the
+  same way: its new test polls `ci-green` and `ci-red` tasks through `hook.Build`, and
+  `internal/hook/document.go` still accepted only `published`. The sibling task
+  `g131/publish-published-statuses` owns `internal/hook/**`, had already made that change and was
+  published; the plan made the two siblings on `store-published-statuses`. The second
+  implementer named the file, its owner and the dependency to add, and the block reason names the
+  same two fixes, but the task waited about 1h40m until the operator ran `mill task edit` (add
+  the dependency) and `mill task retry`; on the moved branch the check passed at once. When a
+  loop block's failing file is owned by another task of the same goal that is verified or
+  published, and adding the dependency makes no cycle, mill should add it, move the branch and
+  retry once by itself, and tell the operator only if that attempt fails too. The planner should
+  also order a task after the task that owns the files its new tests go through.
