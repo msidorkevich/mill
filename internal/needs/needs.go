@@ -11,6 +11,9 @@
 // claims, which tasks are being moved, which published tasks are already merged, when merges were last checked, the keeper
 // watches, the forge and the open notes PRs. Informational items (Item.Info) say what mill is
 // already handling: a task being moved, and pending tasks a running `mill run` covers.
+//
+// With a CI status hook (Options.CIHook), a published task is listed for merging only once a CI
+// status is recorded for it.
 package needs
 
 import (
@@ -105,6 +108,12 @@ type Item struct {
 	Info bool `json:"info,omitempty"`
 	// NoPR is true for a task item whose task has no PR; a hook-failed item says so itself.
 	NoPR bool `json:"-"`
+	// CILabel is what listings print for the CI state of a merge item: "ci-green" or "ci-red"
+	// when the task has that status, else "CI running"; "" when no CI status is recorded.
+	CILabel string `json:"-"`
+	// hidden is true for a merge item that is not listed because CI has not reported yet. It
+	// still counts as an open PR of its goal.
+	hidden bool
 }
 
 // Subject names what the item is about, as listings print it before What: the task id with
@@ -160,6 +169,9 @@ type Options struct {
 	// BaseConflicts returns the files in which the published head of the task conflicts with
 	// the tip of the base branch; nil means that is not checked.
 	BaseConflicts func(ctx context.Context, taskID string) ([]string, error)
+	// CIHook is true when a CI status hook is configured, so CI results can be recorded; then a
+	// merge item is listed only when its task has a CI status record.
+	CIHook bool
 	// Forge names where PRs are merged: "GitHub", "Bitbucket", or "" when unknown.
 	Forge string
 	// NotesPRs are the open notes PRs, listed after the goal items.
@@ -334,7 +346,7 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 				What: what, Command: "mill run " + g.ID, Key: "R"})
 		}
 		for _, it := range merges[g.ID] {
-			if moving[it.TaskID] {
+			if moving[it.TaskID] || it.hidden {
 				continue
 			}
 			it.Title = titles[it.TaskID]
@@ -673,11 +685,30 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 	if err != nil {
 		return Item{}, err
 	}
-	if found && rec.State != "" {
-		ci = rec.State
+	if !found && opts.CIHook {
+		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, hidden: true}, nil
+	}
+	label, stale := "", false
+	if found {
+		br, err := s.GetBranch(ctx, t.TaskID)
+		if err != nil {
+			return Item{}, fmt.Errorf("read the branch of %s: %w", t.TaskID, err)
+		}
+		// A record of an older head says nothing about this one: its CI is still due.
+		stale = rec.SHA != br.PublishedSHA
+		if stale {
+			ci = "pending"
+		} else if rec.State != "" {
+			ci = rec.State
+		}
+		task, err := s.GetTask(ctx, t.TaskID)
+		if err != nil {
+			return Item{}, fmt.Errorf("read task %s: %w", t.TaskID, err)
+		}
+		label = ciLabel(task.Status, ci)
 	}
 	note := ""
-	if found {
+	if found && !stale {
 		nothing, err := ciFixFoundNothing(evs, t.TaskID, rec.Seq)
 		if err != nil {
 			return Item{}, err
@@ -692,7 +723,7 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 			return Item{}, err
 		}
 		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what + note,
-			Command: forgeMerge(opts.Forge, first) + " first", Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
+			Command: forgeMerge(opts.Forge, first) + " first", Key: "m", PRURL: t.PRURL, CI: ci, CILabel: label, Round: round,
 			WaitsFor: append([]string{}, t.WaitFor...)}, nil
 	}
 	what := "review and merge"
@@ -718,8 +749,20 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 		}
 	}
 	return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: what + note,
-		Command: command, Key: "m", PRURL: t.PRURL, CI: ci, Round: round,
+		Command: command, Key: "m", PRURL: t.PRURL, CI: ci, CILabel: label, Round: round,
 		Mergeable: true}, nil
+}
+
+// ciLabel is the CILabel of a merge item whose task has status and whose published head has CI
+// state ci.
+func ciLabel(status, ci string) string {
+	switch {
+	case status == store.TaskCIGreen && ci == "success":
+		return store.TaskCIGreen
+	case status == store.TaskCIRed && ci == "failure":
+		return store.TaskCIRed
+	}
+	return "CI running"
 }
 
 // ciFixFoundNothing reports whether the latest CI fix of task id acted on the ci-status event

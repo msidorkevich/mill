@@ -257,6 +257,7 @@ type needsPane struct {
 	items  []needs.Item
 	err    error
 	cursor int
+	color  bool
 }
 
 func (p *needsPane) set(snap snapshot) {
@@ -309,6 +310,9 @@ func (p *needsPane) View(width, height int) string {
 		id := it.Subject()
 		if it.Kind == needs.KindMerge && it.Round > 0 {
 			id += fmt.Sprintf(" (round %d)", it.Round) // first: the narrow pane truncates the end
+		}
+		if it.CILabel != "" {
+			id += " " + graph.PaintStatus(it.CILabel, it.CILabel, p.color)
 		}
 		row := mark + id + " — " + it.What
 		if it.Key != "" && !it.Info {

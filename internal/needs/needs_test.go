@@ -315,7 +315,7 @@ func TestComputeNeedsItems(t *testing.T) {
 			},
 			want: []Item{
 				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge #514 on the forge", Key: "m",
-					PRURL: "https://github.com/o/r/pull/514", PRNumber: 514, CI: "success", Round: 1, Mergeable: true},
+					PRURL: "https://github.com/o/r/pull/514", PRNumber: 514, CI: "success", CILabel: "CI running", Round: 1, Mergeable: true},
 				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "waits for #514 (g1/a)", Command: "merge #514 on the forge first", Key: "m",
 					PRURL: "https://github.com/o/r/pull/515", PRNumber: 515, CI: CINone, Round: 2, WaitsFor: []string{"g1/a"}},
 			},
@@ -328,7 +328,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.ci("g1/a", "failure")
 			},
 			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge the PR on the forge", Key: "m",
-				CI: "failure", Round: 1, Mergeable: true, NoPR: true}},
+				CI: "failure", CILabel: "CI running", Round: 1, Mergeable: true, NoPR: true}},
 		},
 		{
 			name: "Needs ordered by goal newest first, then kind, then task id",

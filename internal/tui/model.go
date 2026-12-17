@@ -226,7 +226,7 @@ func New(opts Options) *Model {
 		cmds:   cmds,
 		frames: newFrameStyles(opts.Renderer),
 		tasks:  newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
-		needs:  &needsPane{},
+		needs:  &needsPane{color: opts.Getenv("NO_COLOR") == ""},
 		merge:  &mergeOrderView{},
 		width:  100,
 		height: 30,
