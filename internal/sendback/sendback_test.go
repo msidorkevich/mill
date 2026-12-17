@@ -274,3 +274,47 @@ func TestSendSaysWhetherTheRunningSchedulerTakesTheTaskUp(t *testing.T) {
 		})
 	}
 }
+
+func TestSendSendsBackCIRedTask(t *testing.T) {
+	ctx := context.Background()
+	s, id := newGoalTask(t, store.TaskCIRed)
+	var out bytes.Buffer
+	res, err := Send(ctx, Options{Store: s, TaskID: id, Notes: []string{"fix the build"},
+		Origin: store.OpOriginCLI, Command: "review changes", Out: &out})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !res.Sent || res.Findings != 1 || res.Task.Status != store.TaskCIRed {
+		t.Fatalf("result = %+v", res)
+	}
+	got, err := s.GetTask(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.TaskPending {
+		t.Fatalf("status = %s, want pending", got.Status)
+	}
+}
+
+func TestSendRefusesTaskOutsideVerifiedAndPublishedStatus(t *testing.T) {
+	for _, status := range []string{store.TaskLanded, store.TaskPending} {
+		t.Run(status, func(t *testing.T) {
+			ctx := context.Background()
+			s, id := newGoalTask(t, status)
+			var out bytes.Buffer
+			res, err := Send(ctx, Options{Store: s, TaskID: id, Notes: []string{"note"},
+				Origin: store.OpOriginCLI, Command: "review changes", Out: &out})
+			want := "task " + id + " is " + status + ": only a verified or published task can be sent back for changes; see `mill task show " + id + "`"
+			if err == nil || err.Error() != want {
+				t.Fatalf("Send error = %v, want %q", err, want)
+			}
+			got, err := s.GetTask(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Sent || got.Status != status {
+				t.Fatalf("result = %+v, status = %s, want nothing sent", res, got.Status)
+			}
+		})
+	}
+}

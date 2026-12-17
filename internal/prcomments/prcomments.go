@@ -224,9 +224,9 @@ func sendConfirmed(ctx context.Context, s *store.Store, id string, out, stderr i
 	return Sent{TaskID: id, Comments: res.SentComments}, true, err
 }
 
-// publishedTasks lists the published tasks, of goal when set, by id.
+// publishedTasks lists the tasks in any published status, of goal when set, by id.
 func publishedTasks(ctx context.Context, s *store.Store, goal string) ([]string, error) {
-	tasks, err := s.TaskSummaries(ctx, store.TaskPublished)
+	tasks, err := s.PublishedSummaries(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list the published tasks: %w", err)
 	}

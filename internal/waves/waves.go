@@ -90,7 +90,7 @@ func Compute(ctx context.Context, s *store.Store, base, goalID string) (Doc, err
 	var order []string
 	for _, t := range tasks {
 		statuses[t.ID] = t.Status
-		if t.Status != store.TaskPublished {
+		if !store.IsPublished(t.Status) {
 			continue
 		}
 		w := &Task{TaskID: t.ID, ReviewBranch: t.PublishedRef}

@@ -447,3 +447,22 @@ func TestCIStatusDisplayAndDue(t *testing.T) {
 		}
 	}
 }
+
+func TestCIStatusPollQueriesDueCIGreenAndCIRedTasks(t *testing.T) {
+	t.Parallel()
+	e := ciSetup(t)
+	e.ciPublish("g1/a")
+	e.ciPublish("g1/b")
+	storetest.SetStatus(t, e.s, "g1/a", store.TaskCIGreen)
+	storetest.SetStatus(t, e.s, "g1/b", store.TaskCIRed)
+	e.ciScript("g1/a", "success", "")
+	e.ciScript("g1/b", "failure", "")
+	want := []string{"g1/a", "g1/b"}
+	if _, calls := e.ciPoll(""); !reflect.DeepEqual(calls, want) {
+		t.Errorf("hook ran for %v, want %v (stderr %q)", calls, want, e.errOut.String())
+	}
+	e.advance(interval)
+	if _, calls := e.ciPoll(""); !reflect.DeepEqual(calls, want) {
+		t.Errorf("after the interval the hook ran for %v, want %v (stderr %q)", calls, want, e.errOut.String())
+	}
+}

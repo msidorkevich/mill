@@ -143,6 +143,21 @@ func TestNothingToRunLeavesARestackBlockToTheWatchOfTheGoal(t *testing.T) {
 	}
 }
 
+func TestNothingToRunCountsCIGreenAndCIRedAsPublished(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{store.TaskCIGreen, store.TaskCIRed} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			s, g := newGoal(t, task{id: "a"}, task{id: "b"})
+			retryHeldTask(t, s, g+"/a") // held for a flaky gate
+			storetest.SetStatus(t, s, g+"/b", status)
+			if got := nothingToRunLine(t, s, g); got != "" {
+				t.Errorf("line = %q, want none: the watch restacks the task", got)
+			}
+		})
+	}
+}
+
 func TestNothingToRunIsSilentOnADraftOrFinishedGoal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

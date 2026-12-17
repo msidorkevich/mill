@@ -294,10 +294,10 @@ func line(c Change) string {
 	return b.String()
 }
 
-// publishedTasks lists the published (so not landed) tasks, of goal when set, ordered by
+// publishedTasks lists the tasks in any published status (so not landed), of goal when set, ordered by
 // their first task-published event. bad holds a *TaskError for each one that cannot be ordered.
 func publishedTasks(ctx context.Context, s *store.Store, goal string) (ids []string, bad []error, err error) {
-	tasks, err := s.TaskSummaries(ctx, store.TaskPublished)
+	tasks, err := s.PublishedSummaries(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list the published tasks: %w", err)
 	}

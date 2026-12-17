@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -387,5 +388,25 @@ func TestPollReportsFailingHookAndGoesOn(t *testing.T) {
 	}
 	if st := e.prcPollStatus("g1/a"); st != store.TaskPublished {
 		t.Fatalf("g1/a is %s, want published", st)
+	}
+}
+
+func TestPollSendsBackConfirmedCommentOfCIGreenTask(t *testing.T) {
+	e := prcPollSetup(t)
+	storetest.SetStatus(t, e.s, "g1/a", store.TaskCIGreen)
+	e.prcPollScript("g1/a", []hook.PRComment{prcPollComment("c1", true)})
+	e.prcPollScript("g1/b", []hook.PRComment{})
+	branch := e.prcPollBranch("g1/a")
+	if calls := e.prcPoll(); !slices.Contains(calls, branch) {
+		t.Fatalf("hook calls = %v, want one for %s", calls, branch)
+	}
+	if want := "g1/a: sent back with 1 confirmed PR comment(s)\n"; e.out.String() != want {
+		t.Fatalf("out = %q, want %q (stderr %q)", e.out.String(), want, e.errOut.String())
+	}
+	if st := e.prcPollStatus("g1/a"); st != store.TaskPending {
+		t.Fatalf("g1/a is %s, want pending", st)
+	}
+	if c := e.prcPollComments("g1/a")["c1"]; c.State != store.PRCommentSent {
+		t.Fatalf("c1 is %s, want sent", c.State)
 	}
 }
