@@ -95,13 +95,13 @@ func detectLanding(ctx context.Context, o Options, id string) (landing, error) {
 		return landing{}, nil
 	}
 	br, err := o.Store.GetBranch(ctx, id)
-	if errors.Is(err, store.ErrNotFound) && t.Status != store.TaskPublished && t.Status != store.TaskVerified {
+	if errors.Is(err, store.ErrNotFound) && !store.IsPublished(t.Status) && t.Status != store.TaskVerified {
 		return landing{}, nil // never ran, so never published
 	}
 	if err != nil {
 		return landing{}, fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
 	}
-	if br.PublishedSHA == "" && t.Status != store.TaskPublished && t.Status != store.TaskVerified {
+	if br.PublishedSHA == "" && !store.IsPublished(t.Status) && t.Status != store.TaskVerified {
 		return landing{}, nil
 	}
 	res := newResult(o)
@@ -110,7 +110,7 @@ func detectLanding(ctx context.Context, o Options, id string) (landing, error) {
 		s.upstream = o.Cfg.BaseBranch
 	}
 	l := landing{s: s, res: &res, status: t.Status}
-	if br.PublishedSHA != "" || t.Status == store.TaskPublished {
+	if br.PublishedSHA != "" || store.IsPublished(t.Status) {
 		if l.method, l.commit, err = s.publishedLanding(ctx, id, br); err != nil {
 			return landing{}, err
 		}

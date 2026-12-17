@@ -172,7 +172,7 @@ func (e *Executor) Restack(ctx context.Context, a reconcile.Action) error {
 			// rebase (with conflict resolution): a sync moves a task onto the base branch only
 			// off a landed parent or to retry a restack that blocked it. A published task is
 			// reported with `mill keep`, which rebases it (`mill task rebase` refuses it).
-			if t.Status == store.TaskPublished {
+			if store.IsPublished(t.Status) {
 				ts.res.Conflicting = append(ts.res.Conflicting, BaseConflict{
 					TaskID: t.ID, Base: a.Onto, Files: a.Conflicts, Command: "mill keep",
 				})
@@ -217,7 +217,7 @@ func (e *Executor) Republish(ctx context.Context, a reconcile.Action) error {
 // its tree is not the tree of the head. The published commit is rebuilt on the parent's, so it
 // differs from the head even when there is nothing new to push.
 func (s *syncer) publishedStale(ctx context.Context, t store.Task, br store.Branch) (bool, error) {
-	if t.Status != store.TaskPublished || br.PublishedSHA == "" {
+	if !store.IsPublished(t.Status) || br.PublishedSHA == "" {
 		return false, nil
 	}
 	root := s.Paths.Root
@@ -248,7 +248,7 @@ func (s *syncer) publishedStale(ctx context.Context, t store.Task, br store.Bran
 		if err != nil {
 			return false, fmt.Errorf("dependency %s of %s has no branch: %w", dep, t.ID, err)
 		}
-		if dt.Status == store.TaskPublished && db.PublishedSHA != "" {
+		if store.IsPublished(dt.Status) && db.PublishedSHA != "" {
 			parent, err := gitx.RevParse(ctx, root, br.PublishedSHA+"^")
 			if err != nil {
 				return false, fmt.Errorf("read the parent of %s's published commit %s: %w", t.ID, strx.Short(br.PublishedSHA), err)
@@ -292,7 +292,7 @@ func (e *Executor) Skip(ctx context.Context, a reconcile.Action) error {
 	if t.Status == store.TaskRunning {
 		return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return nil })
 	}
-	if t.Status == store.TaskPublished && strings.HasPrefix(a.Reason, "not re-published:") {
+	if store.IsPublished(t.Status) && strings.HasPrefix(a.Reason, "not re-published:") {
 		// Whether its parent's review is open could not be told: the re-publish asks again,
 		// and waits for the parent when the dependency rule refuses it.
 		return e.Republish(ctx, a)
@@ -324,16 +324,16 @@ func (s *syncer) detectMerge(ctx context.Context, id string) (method, commit str
 		return "", "", nil
 	}
 	br, err := s.Store.GetBranch(ctx, id)
-	if errors.Is(err, store.ErrNotFound) && t.Status != store.TaskPublished && t.Status != store.TaskVerified {
+	if errors.Is(err, store.ErrNotFound) && !store.IsPublished(t.Status) && t.Status != store.TaskVerified {
 		return "", "", nil // never ran, so never published
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", id, t.Status, err)
 	}
-	switch t.Status {
-	case store.TaskPublished:
+	switch {
+	case store.IsPublished(t.Status):
 		return s.publishedLanding(ctx, id, br)
-	case store.TaskVerified:
+	case t.Status == store.TaskVerified:
 		return s.mergedLanding(ctx, id, br)
 	}
 	if br.PublishedSHA == "" {

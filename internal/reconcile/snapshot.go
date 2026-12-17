@@ -188,8 +188,9 @@ func loadTask(ctx context.Context, st *store.Store, tasks map[string]Task, id st
 // conflicts, published parent commit, review merges, parents' forge states and its own merge.
 // Of a failed or pending task it reads only its merge, and only once it was published.
 func (d Deps) readRepo(ctx context.Context, s Snapshot, t *Task) error {
-	switch t.Status {
-	case store.TaskVerified, store.TaskPublished, store.TaskBlocked, store.TaskRunning:
+	switch {
+	case store.IsPublished(t.Status):
+	case t.Status == store.TaskVerified, t.Status == store.TaskBlocked, t.Status == store.TaskRunning:
 	default:
 		return d.readMerge(ctx, t)
 	}
@@ -307,7 +308,7 @@ func (d Deps) reviewParents(ctx context.Context, s Snapshot, t *Task) ([]string,
 // readParents sets t.Parents from publish.ParentState when a parent of t, or the task it is
 // stacked on through an empty parent, is published.
 func (d Deps) readParents(ctx context.Context, s Snapshot, t *Task) error {
-	if t.StackedOn == "" && !slices.ContainsFunc(t.Deps, func(p string) bool { return s.Tasks[p].Status == store.TaskPublished }) {
+	if t.StackedOn == "" && !slices.ContainsFunc(t.Deps, func(p string) bool { return store.IsPublished(s.Tasks[p].Status) }) {
 		return nil
 	}
 	ps, err := publish.ParentState(ctx, d.publishOptions(), t.ID)

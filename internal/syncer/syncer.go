@@ -186,7 +186,7 @@ type Blocked struct {
 // Restored is a task blocked by a restack conflict that got its status back.
 type Restored struct {
 	TaskID string `json:"task_id"`
-	Status string `json:"status"` // verified or published
+	Status string `json:"status"` // verified, published, ci-green or ci-red
 }
 
 // GateRed is a restacked task whose gate failed, left unblocked because ReportRedGate is set.
@@ -1300,7 +1300,7 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 		return false, err
 	}
 	// Its review may have merged since the sync's fetch: it is landed, not gated and re-published.
-	if t.Status == store.TaskPublished {
+	if store.IsPublished(t.Status) {
 		landed, err := s.landedMeanwhile(ctx, t.ID)
 		if err != nil {
 			return false, err
@@ -1358,7 +1358,7 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 		return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(newHead), err)
 	}
 
-	if t.Status != store.TaskPublished {
+	if !store.IsPublished(t.Status) {
 		return true, nil
 	}
 	return true, s.ops().Republish(ctx, t, s.republishing())

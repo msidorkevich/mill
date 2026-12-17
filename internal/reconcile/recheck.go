@@ -32,8 +32,9 @@ func (v Verdict) Stale() bool { return !v.Proceed && v.Reason != "" }
 // since the snapshot (for any action but Land), when a parent's status or head changed, or
 // when the forge state of its published parent (publish.ParentState) differs from the one the
 // action was decided on; a parent whose forge state was unknown is stale once it merged or
-// vanished. A changed task is never an error: an error is a check that cannot decide (the
-// store, the fetch, the remote or the forge failed), and never comes with Proceed.
+// vanished. A change among the published statuses (store.SameStatus), e.g. a CI result recorded
+// meanwhile, is no change. A changed task is never an error: an error is a check that cannot
+// decide (the store, the fetch, the remote or the forge failed), and never comes with Proceed.
 //
 // It calls d.BeforeAct first, and fetches the remote when the pass's last fetch is older than
 // d.MergeRecheckInterval.
@@ -54,7 +55,7 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, fmt.Errorf("reload %s before its %s: %w", a.TaskID, a.Kind, err)
 	}
-	if t.Status != a.Expect.Status {
+	if !store.SameStatus(t.Status, a.Expect.Status) {
 		return Stale(fmt.Sprintf("its status changed from %s to %s since the snapshot", a.Expect.Status, t.Status)), nil
 	}
 	br, err := d.branch(ctx, a.TaskID)
@@ -86,7 +87,7 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 		if err != nil {
 			return Verdict{}, fmt.Errorf("reload %s, a dependency of %s: %w", pe.ID, a.TaskID, err)
 		}
-		if pt.Status != pe.Status {
+		if !store.SameStatus(pt.Status, pe.Status) {
 			return Stale(fmt.Sprintf("its dependency %s changed from %s to %s since the snapshot", pe.ID, pe.Status, pt.Status)), nil
 		}
 		pb, err := d.branch(ctx, pe.ID)
@@ -96,7 +97,7 @@ func Recheck(ctx context.Context, d Deps, a Action) (Verdict, error) {
 		if pb.HeadSHA != pe.HeadSHA {
 			return Stale(fmt.Sprintf("the head of its dependency %s moved from %s to %s since the snapshot", pe.ID, strx.ShortN(pe.HeadSHA, 7), strx.ShortN(pb.HeadSHA, 7))), nil
 		}
-		published = published || pt.Status == store.TaskPublished
+		published = published || store.IsPublished(pt.Status)
 	}
 	if !published {
 		return Proceed, nil
