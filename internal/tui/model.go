@@ -167,6 +167,8 @@ type Model struct {
 	tornForced bool
 	// autos is what the dashboard knows of the watches it started, by repository root.
 	autos map[string]*autoWatch
+	// keeps are the watches k started, by goal id.
+	keeps map[string]*startedKeep
 }
 
 // New returns a Model. Call Init (tea.NewProgram does) to start polling.
@@ -232,6 +234,7 @@ func New(opts Options) *Model {
 	m.acts = newTaskActions(cmds, m.taskDir, opts.Getenv, opts.Edit, opts.TempDir)
 	m.goals = newGoalsView(cmds, m.goalDir)
 	m.goals.run = m.runGoal
+	m.goals.keep = m.toggleKeepWatch
 	m.goals.color = m.tasks.color
 	m.tasks.auto = m.autoWatchLine
 	m.review = newReviewView(m.acts)
@@ -379,6 +382,7 @@ func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 	next := msg.snap
 	m.token, m.read, m.needsAt = msg.token, msg.read, msg.needsAt
 	m.snap = next
+	m.reportPasses()
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
 	if m.overlay == overlayMerge && (msg.full || msg.needsRan) {
@@ -723,7 +727,11 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 			return m.prc.open(id)
 		}
 		if id == "" && it.GoalID != "" && msg.String() == "enter" {
-			m.cmds.note("%s — %s (%s)", it.GoalID, it.What, it.Command)
+			line := it.GoalID + " — " + it.What
+			if it.Command != "" { // an informational item has none
+				line += " (" + it.Command + ")"
+			}
+			m.cmds.note("%s", line)
 			return nil
 		}
 		return m.paneKey(id, m.needs.move, msg)

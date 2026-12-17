@@ -383,11 +383,20 @@ func keepActions(cfg config.Config, r *keeper.Result, c *keeper.CombinedResult) 
 		if len(r.CI)+len(r.Sync.CI) > 0 || strings.TrimSpace(cfg.Status) != "" {
 			actions = append(actions, "polled CI")
 		}
-		if n := len(r.Rebased); n > 0 {
-			actions = append(actions, fmt.Sprintf("restacked %d", n))
-		}
-		if n := len(r.Sync.Republished) + len(r.Republished) + len(r.Queue.Published); n > 0 {
-			actions = append(actions, fmt.Sprintf("published %d", n))
+		for _, a := range []struct {
+			did string
+			n   int
+		}{
+			{"restacked", len(r.Sync.Restacked) + len(r.Rebased)},
+			{"resolved", len(r.ResolvedRerere) + len(r.ResolvedAgent)},
+			{"fixed", len(r.Fixed)},
+			{"re-published", len(r.Sync.Republished) + len(r.Republished)},
+			{"published", len(r.Queue.Published)},
+			{"re-ran CI", len(r.CIReruns)},
+		} {
+			if a.n > 0 {
+				actions = append(actions, fmt.Sprintf("%s %d", a.did, a.n))
+			}
 		}
 	}
 	if c != nil && c.Ran {

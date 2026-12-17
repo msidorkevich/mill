@@ -29,6 +29,7 @@ type keepWatch struct {
 	name  string // "mill keep" or "mill run", for error lines
 	again string // the command that starts the watch again
 	root  string // the repository watched
+	goal  string // the goal watched, "" for every goal
 	// delivers makes each ended pass deliver the pending on_event events. A `mill keep` watch
 	// delivers by default; the per-goal records of a watch of every goal, and the records of
 	// `mill run` (whose watch loop delivers once per pass), do not.
@@ -41,7 +42,7 @@ type keepWatch struct {
 // repository at root as command ("keep" or "run"). again is the command to run when a record
 // fails. On failure it prints what failed and returns nil.
 func startKeepWatch(ctx context.Context, env Env, s *store.Store, command, root, goal, again string) *keepWatch {
-	w := &keepWatch{env: env, s: s, name: "mill " + command, again: again, root: root, delivers: command == "keep"}
+	w := &keepWatch{env: env, s: s, name: "mill " + command, again: again, root: root, goal: goal, delivers: command == "keep"}
 	id, err := s.StartKeeperWatch(context.WithoutCancel(ctx), store.NewClaimer(command), root, goal, env.now())
 	if err != nil {
 		w.failed(err)

@@ -144,6 +144,9 @@ type Result struct {
 	CI []cistatus.Change `json:"ci"`
 	// HookRetries lists the failed publish hooks the pass ran again, once each.
 	HookRetries []HookRetry `json:"hook_retries"`
+	// CIReruns lists the tasks whose failed CI runs again because the pass re-published them.
+	// It is for the record of a watch, not part of the JSON document.
+	CIReruns []string `json:"-"`
 }
 
 type keeper struct {
@@ -488,6 +491,9 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	if err := k.fixCI(ctx); err != nil {
+		return res, err
+	}
+	if res.CIReruns, err = k.ciReruns(ctx); err != nil {
 		return res, err
 	}
 	return res, nil

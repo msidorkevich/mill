@@ -96,7 +96,7 @@ func keepPass(ctx context.Context, env Env, o keepPassOpts) (passes []watchGoalP
 		kc.ko.Claimer = o.Claimer
 	}
 	k = &kc
-	var all keeper.Result
+	var all *keeper.Result // nil until a goal's pass succeeded
 	results := map[string]*keeper.Result{}
 	for _, g := range o.Goals {
 		fmt.Fprintf(env.Stdout, "\nGoal %s:\n", g)
@@ -115,7 +115,7 @@ func keepPass(ctx context.Context, env Env, o keepPassOpts) (passes []watchGoalP
 		if err != nil {
 			if ctx.Err() != nil {
 				fmt.Fprintf(env.Stderr, "mill %s: %s: %v\n", who, g, err)
-				return passes, keepActions(k.cfg, &all, nil), err
+				return passes, keepActions(k.cfg, all, nil), err
 			}
 			fmt.Fprintf(env.Stderr, "mill %s: %s: %v; the watch goes on with the other goals; fix the cause or run `mill %s %s`\n", who, g, err, who, g)
 			passes = append(passes, watchGoalPass{goal: g, err: err})
@@ -126,26 +126,34 @@ func keepPass(ctx context.Context, env Env, o keepPassOpts) (passes []watchGoalP
 		}
 		results[g] = &r
 		passes = append(passes, watchGoalPass{goal: g})
-		addKeeperResult(&all, r)
+		if all == nil {
+			all = &keeper.Result{}
+		}
+		addKeeperResult(all, r)
 	}
 	c, err := k.combined(ctx, false)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill %s: combined check: %v\n", who, err)
-		return passes, keepActions(k.cfg, &all, nil), err
+		return passes, keepActions(k.cfg, all, nil), err
 	}
 	fmt.Fprintln(env.Stdout)
 	printKeepTail(env.Stdout, c, false, false)
 	for i, p := range passes {
 		passes[i].actions = keepActions(k.cfg, results[p.goal], &c)
 	}
-	return passes, keepActions(k.cfg, &all, &c), nil
+	return passes, keepActions(k.cfg, all, &c), nil
 }
 
 // addKeeperResult adds what keeper pass r did to all, as far as keepActions counts it.
 func addKeeperResult(all *keeper.Result, r keeper.Result) {
 	all.CI = append(all.CI, r.CI...)
+	all.CIReruns = append(all.CIReruns, r.CIReruns...)
 	all.Sync.CI = append(all.Sync.CI, r.Sync.CI...)
+	all.Sync.Restacked = append(all.Sync.Restacked, r.Sync.Restacked...)
 	all.Rebased = append(all.Rebased, r.Rebased...)
+	all.ResolvedRerere = append(all.ResolvedRerere, r.ResolvedRerere...)
+	all.ResolvedAgent = append(all.ResolvedAgent, r.ResolvedAgent...)
+	all.Fixed = append(all.Fixed, r.Fixed...)
 	all.Republished = append(all.Republished, r.Republished...)
 	all.Sync.Republished = append(all.Sync.Republished, r.Sync.Republished...)
 	all.Queue.Published = append(all.Queue.Published, r.Queue.Published...)

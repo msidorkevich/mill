@@ -271,7 +271,7 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		m.runGoal(dir, sel.goal.ID)
 		return nil, true
 	case "k":
-		return toggleKeepWatch(m.cmds, m.goalDir, sel.goal), true
+		return m.toggleKeepWatch(sel.goal), true
 	case "S":
 		m.runEveryGoal(sel)
 		return nil, true

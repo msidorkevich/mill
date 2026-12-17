@@ -5,9 +5,12 @@ import (
 	"strings"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // warningStyle draws the ⚠ keeper line.
@@ -27,7 +30,7 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 		}
 	}
 	w, ok := store.WatchForGoal(snap.Keeper, root, goal)
-	if r, held := schedulerWatch(snap.Keeper, root, goal); held {
+	if r, held := schedulerWatch(snap.Keeper, root); held {
 		line = fmt.Sprintf("keeper: mill run (pid %d) is watching", r.PID)
 		if last := lastPass(r); !last.IsZero() {
 			line += "; last check " + keeperDur(now.Sub(last)) + " ago"
@@ -83,15 +86,16 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 	return line, false, true
 }
 
-// schedulerWatch returns the record of a live scheduler (`mill run`) covering goal of the
-// repository at root: `mill run` records its watch from its start, for its goal or for every
-// goal of the repository, and the record is live only while its process runs. A run scoped to
-// another goal does not cover goal. Of several, the one that checked last is returned.
-func schedulerWatch(ws []store.KeeperWatch, root, goal string) (store.KeeperWatch, bool) {
+// schedulerWatch returns the record of a live scheduler (`mill run`) of the repository
+// at root: `mill run` records its watch from its start, and the record is live only while its
+// process runs. Its merge tick keeps every goal of the repository, so the record counts for
+// all of them, whatever goal the run was started with. Of several, the one that checked last is
+// returned.
+func schedulerWatch(ws []store.KeeperWatch, root string) (store.KeeperWatch, bool) {
 	var best store.KeeperWatch
 	found := false
 	for _, w := range ws {
-		if w.Command != "run" || !w.Live || w.RepoRoot != root || (w.GoalID != "" && w.GoalID != goal) {
+		if w.Command != "run" || !w.Live || w.RepoRoot != root {
 			continue
 		}
 		if !found || lastPass(w).After(lastPass(best)) {
@@ -107,6 +111,89 @@ func lastPass(w store.KeeperWatch) time.Time {
 		return w.PassStartedAt
 	}
 	return w.PassEndedAt
+}
+
+// startedKeep is the `mill keep <goal> --watch` k started for a goal.
+type startedKeep struct {
+	started time.Time // when k started it: its watch record is not older
+	watch   int64     // the id of its watch record; 0 until the record is seen
+	// reported is the end of the last pass reported in the output panel; zero before any.
+	reported time.Time
+}
+
+// toggleKeepWatch is k on goal g: it interrupts the goal's `mill keep <goal> --watch` when this
+// dashboard runs it, and otherwise starts it in the goal's repository. While a `mill run` that
+// is not limited to one task holds the run lock it starts nothing and says that the run keeps
+// the goal; nothing is started either when the holder cannot be read.
+func (m *Model) toggleKeepWatch(g store.Goal) tea.Cmd {
+	args := []string{"keep", g.ID, "--watch"}
+	if e := m.cmds.latestRunning(isArgs(args...)); e != nil {
+		m.cmds.interrupt(e, "keep "+g.ID)
+		return nil
+	}
+	dir, ok := m.goalDir("keep", g)
+	if !ok {
+		return nil
+	}
+	lock, err := runLockScope(project.PathsAt(dir), g.ID)
+	switch {
+	case err != nil:
+		m.refuse("k", g.ID, fmt.Sprintf("%v; nothing was started: press k to try again", err))
+		return nil
+	case lock.state != lockFree && lock.scope.Task == "":
+		m.notice = fmt.Sprintf("%s (pid %d) already keeps %s: it watches every goal of the repository, so no second watch was started", lock.holderCmd(), lock.pid, g.ID)
+		return nil
+	}
+	now := m.opts.Now()
+	cmd := m.cmds.start(dir, args...)
+	if m.cmds.latestRunning(isArgs(args...)) != nil { // nil when it could not start
+		if m.keeps == nil {
+			m.keeps = map[string]*startedKeep{}
+		}
+		m.keeps[g.ID] = &startedKeep{started: now}
+		m.notice = fmt.Sprintf("started a keeper watch of %s; the output panel shows what each pass did", g.ID)
+	}
+	return cmd
+}
+
+// reportPasses adds one line to the output panel for each pass that ended since the last
+// refresh in a watch k started.
+func (m *Model) reportPasses() {
+	for _, w := range m.snap.Keeper {
+		k := m.keeps[w.GoalID]
+		if k == nil || w.Command != "keep" || w.StartedAt.Before(k.started) {
+			continue
+		}
+		if k.watch == 0 {
+			k.watch = w.ID
+		}
+		if w.ID != k.watch || !w.PassEndedAt.After(k.reported) {
+			continue
+		}
+		k.reported = w.PassEndedAt
+		if w.PassError != "" {
+			m.cmds.note("✗ keep %s: the pass failed: %s", w.GoalID, strx.OneLine(w.PassError))
+			continue
+		}
+		m.cmds.note("keep %s: %s", w.GoalID, passDid(w.Actions))
+	}
+}
+
+// passDid names what a keeper pass with the recorded actions changed, or "nothing to do" when
+// it only checked.
+func passDid(actions []string) string {
+	var did []string
+	for _, a := range actions {
+		switch a {
+		case "checked merges", "polled CI", "combined check passed":
+		default:
+			did = append(did, a)
+		}
+	}
+	if len(did) == 0 {
+		return "nothing to do"
+	}
+	return strings.Join(did, ", ")
 }
 
 // keeperDur is fmtElapsed without its zero parts: "40s", "4m", "4m05s", "2h", "1h05m".
