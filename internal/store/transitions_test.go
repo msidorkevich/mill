@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-var allTaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskLanded,
-	TaskBlocked, TaskFailed, TaskDropped}
+var allTaskStatuses = []string{TaskPending, TaskRunning, TaskVerified, TaskPublished, TaskCIGreen,
+	TaskCIRed, TaskLanded, TaskBlocked, TaskFailed, TaskDropped}
 
 func TestLegalTaskTransitionAcceptsSameStatus(t *testing.T) {
 	for _, st := range allTaskStatuses {
@@ -57,6 +57,36 @@ func TestLegalTaskTransitionFollowsHarnessFlows(t *testing.T) {
 		{TaskFailed, TaskVerified, false},
 		{TaskVerified, TaskFailed, false},
 		{TaskPending, "nonsense", false},
+		{TaskPublished, TaskCIGreen, true},
+		{TaskPublished, TaskCIRed, true},
+		{TaskCIGreen, TaskCIRed, true},
+		{TaskCIRed, TaskCIGreen, true},
+		{TaskCIGreen, TaskPublished, true},
+		{TaskCIGreen, TaskRunning, true},
+		{TaskCIGreen, TaskVerified, true},
+		{TaskCIGreen, TaskLanded, true},
+		{TaskCIGreen, TaskBlocked, true},
+		{TaskCIGreen, TaskPending, true},
+		{TaskCIRed, TaskPublished, true},
+		{TaskCIRed, TaskRunning, true},
+		{TaskCIRed, TaskVerified, true},
+		{TaskCIRed, TaskLanded, true},
+		{TaskCIRed, TaskBlocked, true},
+		{TaskCIRed, TaskPending, true},
+		{TaskBlocked, TaskCIGreen, true},
+		{TaskBlocked, TaskCIRed, true},
+		{TaskPending, TaskCIGreen, false},
+		{TaskPending, TaskCIRed, false},
+		{TaskRunning, TaskCIGreen, false},
+		{TaskRunning, TaskCIRed, false},
+		{TaskVerified, TaskCIGreen, false},
+		{TaskVerified, TaskCIRed, false},
+		{TaskFailed, TaskCIGreen, false},
+		{TaskFailed, TaskCIRed, false},
+		{TaskLanded, TaskCIGreen, false},
+		{TaskLanded, TaskCIRed, false},
+		{TaskDropped, TaskCIGreen, false},
+		{TaskDropped, TaskCIRed, false},
 	} {
 		if got := LegalTaskTransition(c.from, c.to); got != c.want {
 			t.Errorf("LegalTaskTransition(%s, %s) = %v, want %v", c.from, c.to, got, c.want)

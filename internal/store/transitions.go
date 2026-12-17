@@ -38,6 +38,26 @@ var taskTransitions = map[string][]string{
 		TaskLanded,   // landing detected
 		TaskBlocked,  // a restack conflicted; rejected; a rejected dependency holds it
 		TaskPending,  // changes requested; retried
+		TaskCIGreen,  // CI passed on the published head
+		TaskCIRed,    // CI failed on the published head
+	},
+	TaskCIGreen: {
+		TaskRunning,   // a fixer runs on it
+		TaskVerified,  // a fixer verified its new code, before it is published again
+		TaskLanded,    // landing detected
+		TaskBlocked,   // a restack conflicted; rejected; a rejected dependency holds it
+		TaskPending,   // changes requested; retried
+		TaskCIRed,     // a later CI result failed
+		TaskPublished, // CI runs again, or a new head was published
+	},
+	TaskCIRed: {
+		TaskRunning,   // the CI fixer runs on it
+		TaskVerified,  // a fixer verified its new code, before it is published again
+		TaskLanded,    // landing detected
+		TaskBlocked,   // a restack conflicted; rejected; a rejected dependency holds it
+		TaskPending,   // changes requested; retried
+		TaskCIGreen,   // a later CI result passed
+		TaskPublished, // CI runs again, or a new head was published
 	},
 	TaskBlocked: {
 		TaskPending,   // retried
@@ -47,6 +67,8 @@ var taskTransitions = map[string][]string{
 		TaskFailed,    // a run on it failed
 		TaskDropped,   // dropped by the operator
 		TaskLanded,    // sync found the published branch of a restack-blocked task merged
+		TaskCIGreen,   // a restack succeeded, restoring the status it had
+		TaskCIRed,     // a restack succeeded, restoring the status it had
 	},
 	TaskFailed: {
 		TaskPending, // retried
