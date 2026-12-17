@@ -33,18 +33,26 @@ func (l claimActivityLatch) script() string {
 	return l.groups.Script("touch " + testenv.Quote(l.started) + "; " + testenv.WaitForFileScript(l.dir, "release"))
 }
 
-// wait polls until the latch's holder started, failing the test after a deadline.
-func (l claimActivityLatch) wait(t *testing.T) {
+// wait polls until the latch's holder started. It fails the test as soon as the sync reporting
+// on done ends without it. How long the sync takes to get there depends on the machine's load,
+// so the only time bound is the test binary's own deadline, less a margin to report in.
+func (l claimActivityLatch) wait(t *testing.T, done <-chan error) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	var expired <-chan time.Time
+	if deadline, ok := t.Deadline(); ok {
+		expired = time.After(time.Until(deadline) - 10*time.Second)
+	}
 	for {
 		if _, err := os.Stat(l.started); err == nil {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the latched step never started")
+		select {
+		case err := <-done:
+			t.Fatalf("the sync ended before the latched step started: %v", err)
+		case <-expired:
+			t.Fatal("the latched step never started and the sync is still running")
+		case <-time.After(time.Millisecond):
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -93,7 +101,7 @@ func TestSyncClaimActivityShowsGateWhileTheGateRuns(t *testing.T) {
 	o.Cfg.CheckCmd = l.script()
 	done := claimActivitySync(o)
 
-	l.wait(t)
+	l.wait(t, done)
 	c := claimOf(t, o, "g1/b")
 	l.open(t)
 	if err := <-done; err != nil {
@@ -119,7 +127,7 @@ func TestSyncClaimActivityShowsPushWhileRepublishing(t *testing.T) {
 	l := pushLatch(t, bare)
 	done := claimActivitySync(o)
 
-	l.wait(t)
+	l.wait(t, done)
 	c := claimOf(t, o, "g1/b")
 	l.open(t)
 	if err := <-done; err != nil {
@@ -139,7 +147,7 @@ func TestSyncClaimActivityErrorStopsTheSyncNamingTaskAndStep(t *testing.T) {
 	done := claimActivitySync(o)
 
 	// The claim is lost while the gate runs: recording the next step must fail.
-	l.wait(t)
+	l.wait(t, done)
 	if err := o.Store.ReleaseClaims(context.Background(), o.Claimer, []string{"g1/b"}); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +215,7 @@ func TestSyncClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testing.T) {
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	l.wait(t)
+	l.wait(t, done)
 	c = claimOf(t, o, "g1/b")
 	l.open(t)
 	if err := <-done; err != nil {
