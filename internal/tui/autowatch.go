@@ -67,7 +67,7 @@ func (m *Model) autoWatches(now time.Time) {
 			continue
 		}
 		if slices.ContainsFunc(m.snap.Tasks[g.ID], func(t goalTask) bool {
-			return t.Status == store.TaskPublished || t.Status == store.TaskVerified
+			return store.IsPublished(t.Status) || t.Status == store.TaskVerified
 		}) {
 			watched[g.Repo.Root] = append(watched[g.Repo.Root], g.ID)
 		}
