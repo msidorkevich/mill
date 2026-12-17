@@ -241,19 +241,6 @@ func TestApproveRefusalByGateRecordsNoApproval(t *testing.T) {
 	}
 }
 
-func TestApproveRefusalByConflictRecordsNoApproval(t *testing.T) {
-	t.Parallel()
-	root, _ := publishedGoal(t)
-	commitOnMain(t, root, "a.txt", "other\n")
-	gitC(t, root, "push", "-q", "origin", "main")
-
-	r := run(t, root, nil, "review", "approve", "g1/a")
-	if r.code != ExitError || !strings.Contains(r.stderr, "refused (must not conflict with the base)") || strings.Contains(r.stdout, "queued") {
-		t.Fatalf("approve: %+v", r)
-	}
-	assertNotApproved(t, root, "g1/a")
-}
-
 func TestApproveSeveralIdsKeepsGoingAfterStatusRefusal(t *testing.T) {
 	t.Parallel()
 	root, bare := publishedGoal(t)

@@ -530,6 +530,16 @@ func ApplyTree(ctx context.Context, dir, from, to, onto string) (tree string, co
 		}
 		return tree, nil, nil
 	}
+	tree, conflicts, err = applyTree(ctx, dir, from, to, onto)
+	if len(conflicts) > 0 {
+		tree = ""
+	}
+	return tree, conflicts, err
+}
+
+// applyTree is the three-way merge of ApplyTree. On conflicts it returns the conflicted paths
+// and the tree git wrote, whose conflicted files hold conflict markers.
+func applyTree(ctx context.Context, dir, from, to, onto string) (tree string, conflicts []string, err error) {
 	out, code, err := runExit(ctx, dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "--merge-base="+from, onto, to)
 	if err != nil {
 		return "", nil, err
@@ -550,9 +560,40 @@ func ApplyTree(ctx context.Context, dir, from, to, onto string) (tree string, co
 		if len(conflicts) == 0 {
 			return "", nil, fmt.Errorf("git merge-tree --merge-base=%s %s %s reported a conflict but listed no paths", from, onto, to)
 		}
-		return "", conflicts, nil
+		return parts[0], conflicts, nil
 	}
 	return "", nil, fmt.Errorf("git merge-tree --merge-base=%s %s %s failed (exit %d): %s", from, onto, to, code, strings.TrimSpace(out))
+}
+
+// Change is the net change from commit Start to commit Head.
+type Change struct{ Start, Head string }
+
+// ChangesConflict reports the paths in which the changes a and b conflict with each other,
+// without touching any work tree or ref; nil when they merge cleanly. Commits that only one
+// Start contains belong to neither change: both are carried back onto the merge base of the two
+// starts and merged there. Where a change builds on such commits and cannot be carried back, the
+// conflict markers stand for it, so it still conflicts with a change of the same lines.
+func ChangesConflict(ctx context.Context, dir string, a, b Change) ([]string, error) {
+	base, err := Run(ctx, dir, "merge-base", a.Start, b.Start)
+	if err != nil {
+		return nil, fmt.Errorf("find the common ancestor of %s and %s: %w", a.Start, b.Start, err)
+	}
+	var carried [2]string
+	for i, c := range []Change{a, b} {
+		if c.Start == base {
+			carried[i] = c.Head
+			continue
+		}
+		tree, _, err := applyTree(ctx, dir, c.Start, c.Head, base)
+		if err != nil {
+			return nil, err
+		}
+		if carried[i], err = CommitTree(ctx, dir, tree, base, "mill: own change for a conflict check"); err != nil {
+			return nil, fmt.Errorf("commit the change %s..%s on %s: %w", c.Start, c.Head, base, err)
+		}
+	}
+	_, conflicts, err := applyTree(ctx, dir, base, carried[1], carried[0])
+	return conflicts, err
 }
 
 // ChangedPaths lists, sorted, the paths that differ between the trees of from and to, without
