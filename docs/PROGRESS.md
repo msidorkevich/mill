@@ -3578,6 +3578,13 @@ docs task ticks it and moves it into the goal's section.
   (interrupted, timed out, killed, over budget), mill saves the uncommitted changes as a patch in
   the attempt's run directory, records it in an event, and resets the worktree to the branch
   head. A prepare that still finds a dirty worktree does the same instead of blocking.
+  Again on 2026-12-17: `g131/red-ci-sends-back` attempt 3 hit the S budget at 16:38 UTC with 16
+  files of correct test updates uncommitted; a dependency was reopened the same second, and the
+  rebase blocked on the dirty worktree. Committing the work by hand was refused next
+  ("branch is at 9f684cbe but mill recorded head e026dbfa; reset it to the recorded head"), so
+  the only way to keep it was a patch outside `.mill/` (agents cannot read `.mill/**`) plus a note
+  in the task spec; attempt 4 applied it and finished. The saved patch should also be offered to
+  the next attempt, in its prompt, instead of being lost.
 - [ ] Finding 216: the run's merge check waits for whatever its keeper pass is doing, so merges go
   unnoticed for as long as the pass takes. On 2026-12-16 during `g115`: the pass ran the CI fixer
   for `g115/scheduler-wait-reason` inside itself (implement, wait for load and the gate slot,
@@ -3641,6 +3648,11 @@ docs task ticks it and moves it into the goal's section.
   before it should not count toward `max_attempts` (block only when a finding repeats or the
   budget runs out), and the verifier of a docs task should check every document the change
   affects in one pass.
+  Again on 2026-12-17: `g131/docs-ci-statuses` (S/low) was blocked at 20:09 UTC after three
+  attempts ($2.25): five stale passages, then three new wrong sentences about when merge items
+  appear, then one status list in REQUIREMENTS UI7; the last verdict said almost everything was
+  correct. `g131/red-ci-sends-back` came close the same day: its third attempt in the run passed
+  only after each verifier found a new real issue.
 - [ ] Finding 223: a loop block that one added dependency would fix waits for the operator.
   `g131/poll-published-statuses` was blocked on 2026-12-17 (11:52 UTC) after two gates failed the
   same way: its new test polls `ci-green` and `ci-red` tasks through `hook.Build`, and
