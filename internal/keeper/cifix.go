@@ -43,7 +43,7 @@ func (k *keeper) fixCI(ctx context.Context) error {
 	if !k.Cfg.CIFix {
 		return nil
 	}
-	tasks, err := k.Store.TaskSummaries(ctx, store.TaskPublished)
+	tasks, err := k.Store.PublishedSummaries(ctx)
 	if err != nil {
 		return fmt.Errorf("list the published tasks to fix their CI failures: %w", err)
 	}
@@ -76,7 +76,7 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		}
 		if err := func() error {
 			defer release()
-			return k.claims().WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
+			return k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
 				// Read again under the claim: another process may have acted on it meanwhile.
 				rec, due, err := k.ciFailure(ctx, ts.ID)
 				if err != nil || due == ciNotDue {
@@ -443,7 +443,7 @@ func (k *keeper) ciStaleBase(ctx context.Context, id string, rec cistatus.Record
 	if br, err = k.Store.GetBranch(ctx, id); err != nil {
 		return true, fmt.Errorf("task %s was restacked but its branch cannot be loaded: %w", id, err)
 	}
-	if t.Status != store.TaskPublished || br.PublishedSHA != published {
+	if !store.IsPublished(t.Status) || br.PublishedSHA != published {
 		return true, nil
 	}
 	return true, k.republish(ctx, id)

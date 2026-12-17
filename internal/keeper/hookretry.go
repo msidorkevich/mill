@@ -30,7 +30,7 @@ type HookRetry struct {
 // only reported in Out. The pass detects merges first, so a landed task is no longer listed.
 func (k *keeper) hookRetryFailed(ctx context.Context) error {
 	ran := k.hookRetryRanThisPass()
-	tasks, err := k.Store.TaskSummaries(ctx, store.TaskPublished)
+	tasks, err := k.Store.PublishedSummaries(ctx)
 	if err != nil {
 		return fmt.Errorf("list the published tasks to retry their failed publish hooks: %w", err)
 	}
@@ -53,7 +53,7 @@ func (k *keeper) hookRetryFailed(ctx context.Context) error {
 				ts.ID, b.failures, b.next().Local().Format("15:04:05"))
 			continue
 		}
-		if err := k.claims().WithClaim(ctx, ts.ID, store.TaskPublished, func() error {
+		if err := k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
 			// Read again under the claim: another process may have re-run it meanwhile.
 			if b, err := k.hookRetryPending(ctx, ts.ID); err != nil || !b.failed || !b.due(k.now()) {
 				return err

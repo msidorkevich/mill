@@ -460,7 +460,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		if err := func() error {
 			defer release()
 			return k.withClaim(ctx, t.ID, t.Status, func() error {
-				_, err := k.fix(ctx, t, gr.Gate, t.Status == store.TaskPublished)
+				_, err := k.fix(ctx, t, gr.Gate, store.IsPublished(t.Status))
 				return err
 			})
 		}(); err != nil {
@@ -769,7 +769,7 @@ func (k *keeper) ops() syncer.RestackOps {
 // published task is re-published (its gate re-run first when it did not pass at the head).
 func (k *keeper) unblock(ctx context.Context, t store.Task) error {
 	t, _, err := k.ops().RestoreStatus(ctx, t)
-	if err != nil || t.Status != store.TaskPublished {
+	if err != nil || !store.IsPublished(t.Status) {
 		return err
 	}
 	return k.republish(ctx, t.ID)
@@ -840,7 +840,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		err = k.ops().ClearMovePhase(ctx, t.ID, err)
 	}()
 	newHead := br.HeadSHA
-	wasPublished := t.Status == store.TaskPublished
+	wasPublished := store.IsPublished(t.Status)
 	// Another step of the pass may have landed it since it was restacked.
 	if err := k.claims().Gone(ctx, t.ID); err != nil {
 		return false, err
@@ -1256,7 +1256,7 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 	}
 	// Its review may have merged since the pass's sync: it is landed, not gated and re-published.
 	// A re-publish that skips the gate runs no gate and is left alone.
-	if t.Status == store.TaskPublished && !skipGate {
+	if store.IsPublished(t.Status) && !skipGate {
 		landed, err := k.landedMeanwhile(ctx, id, "re-gating and re-publishing it")
 		if err != nil {
 			return err
