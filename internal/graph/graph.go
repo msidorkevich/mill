@@ -16,7 +16,7 @@ import (
 type Node struct {
 	ID     string // unique within the graph; edges refer to it
 	Label  string // what is shown for the node (for tasks: the local id)
-	Status string // task status: landed, published, verified, running, pending, blocked, failed, dropped
+	Status string // task status: landed, ci-green, ci-red, published, verified, running, pending, blocked, failed, dropped
 	Phase  string // what a running task is doing (implement, gate, verify, …); "" when not known
 }
 
@@ -33,10 +33,12 @@ type Graph struct {
 }
 
 // statusOrder is the order statuses are counted and styled in.
-var statusOrder = []string{"landed", "published", "verified", "running", "pending", "blocked", "failed", "dropped"}
+var statusOrder = []string{"landed", "ci-green", "ci-red", "published", "verified", "running", "pending", "blocked", "failed", "dropped"}
 
 var marks = map[string]string{
 	"landed":    "✔",
+	"ci-green":  "◆",
+	"ci-red":    "◆",
 	"published": "◆",
 	"verified":  "◆",
 	"running":   "●",
@@ -158,6 +160,8 @@ func statuses(count map[string]int) []string {
 
 var classDefs = map[string]string{
 	"landed":    "fill:#2da44e,stroke:#1a7f37,color:#ffffff",
+	"ci-green":  "fill:#8ddb8c,stroke:#2da44e,color:#000000",
+	"ci-red":    "fill:#ff8182,stroke:#cf222e,color:#000000",
 	"published": "fill:#0969da,stroke:#0550ae,color:#ffffff",
 	"verified":  "fill:#1b998b,stroke:#137a6f,color:#ffffff",
 	"running":   "fill:#f2cc60,stroke:#bf8700,color:#000000",
@@ -186,6 +190,12 @@ func mermaidIDs(nodes []Node) map[string]string {
 		out[n.ID] = id
 	}
 	return out
+}
+
+// mermaidClass returns the Mermaid class name of status: Mermaid class names take no dash, so
+// "ci-green" becomes "ci_green". The node text keeps the status itself.
+func mermaidClass(status string) string {
+	return strings.ReplaceAll(status, "-", "_")
 }
 
 // Mermaid writes a `flowchart TD` with one node per task labelled with its label and status,
@@ -218,12 +228,12 @@ func Mermaid(w io.Writer, g Graph) error {
 	}
 	for _, s := range statuses(count) {
 		if def, ok := classDefs[s]; ok {
-			fmt.Fprintf(&b, "  classDef %s %s\n", s, def)
+			fmt.Fprintf(&b, "  classDef %s %s\n", mermaidClass(s), def)
 		}
 	}
 	for _, s := range statuses(count) {
 		if _, ok := classDefs[s]; ok {
-			fmt.Fprintf(&b, "  class %s %s\n", strings.Join(byStatus[s], ","), s)
+			fmt.Fprintf(&b, "  class %s %s\n", strings.Join(byStatus[s], ","), mermaidClass(s))
 		}
 	}
 	_, err = io.WriteString(w, b.String())

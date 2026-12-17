@@ -92,7 +92,7 @@ func TestRenderTreeTrimsTrailingSpaces(t *testing.T) {
 func TestRenderTreeColoursMarkAndStatus(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
-		"landed": "32", "published": "34", "verified": "34", "running": "33",
+		"landed": "32", "ci-green": "32", "ci-red": "31", "published": "34", "verified": "34", "running": "33",
 		"pending": "90", "blocked": "31", "failed": "31", "dropped": "2",
 	}
 	var g Graph
@@ -147,7 +147,7 @@ func TestRenderTreeWithoutColourHasNoEscapes(t *testing.T) {
 func TestRenderMarksPerStatus(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
-		"landed": "✔", "published": "◆", "verified": "◆", "running": "●",
+		"landed": "✔", "ci-green": "◆", "ci-red": "◆", "published": "◆", "verified": "◆", "running": "●",
 		"pending": "○", "blocked": "✖", "failed": "✖", "dropped": "–",
 	}
 	for s, m := range want {
