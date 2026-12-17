@@ -251,7 +251,8 @@ func TestCIFixAttemptCapBlocksWithCIReasonAndSameFailureIsNotFixedTwice(t *testi
 	if n := len(e.ciFixImplPrompts()); n != 1 || len(res.Blocked) != 0 || len(res.Fixed) != 0 || len(res.CI) != 0 {
 		t.Fatalf("implementer runs = %d, result = %+v; want the failure not fixed twice", n, res)
 	}
-	if tk := ciFixStatus(t, e); tk.Status != store.TaskPublished {
-		t.Fatalf("status = %s (%s), want published", tk.Status, tk.Reason)
+	// The status follows the recorded failure again.
+	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIRed {
+		t.Fatalf("status = %s (%s), want ci-red", tk.Status, tk.Reason)
 	}
 }
