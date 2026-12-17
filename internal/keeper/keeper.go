@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -486,6 +487,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	if k.pollFailed, err = cistatus.ReportFailures(ctx, err, o.Stderr, o.Out); err != nil {
 		return res, err
 	}
+	// Results recorded earlier set the status of tasks the poll did not ask about.
+	if err := k.applyRecordedCI(ctx); err != nil {
+		return res, err
+	}
 	// Confirmed PR comments send their task back; new ones are only stored.
 	if _, err := prcomments.Poll(ctx, prcomments.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now}); err != nil {
 		return res, err
@@ -497,6 +502,36 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	return res, nil
+}
+
+// applyRecordedCI makes the published tasks ci-green or ci-red from the CI results already
+// recorded for their published heads, printing one line per changed task. The tasks it fails
+// for are reported and added to k.pollFailed.
+func (k *keeper) applyRecordedCI(ctx context.Context) error {
+	changed, applyErr := cistatus.ApplyRecorded(ctx, k.Store, k.Goal)
+	for _, id := range changed {
+		t, err := k.Store.GetTask(ctx, id)
+		if err != nil {
+			return fmt.Errorf("read the status of %s set from its recorded CI result: %w", id, err)
+		}
+		if k.Out != nil {
+			fmt.Fprintf(k.Out, "%s: %s (CI result recorded earlier)\n", id, t.Status)
+		}
+	}
+	// A task the poll failed for is reported already.
+	if joined, ok := applyErr.(interface{ Unwrap() []error }); ok {
+		var rest []error
+		for _, e := range joined.Unwrap() {
+			var te *cistatus.TaskError
+			if !errors.As(e, &te) || !slices.Contains(k.pollFailed, te.TaskID) {
+				rest = append(rest, e)
+			}
+		}
+		applyErr = errors.Join(rest...)
+	}
+	failed, err := cistatus.ReportFailures(ctx, applyErr, k.Stderr, k.Out)
+	k.pollFailed = append(k.pollFailed, failed...)
+	return err
 }
 
 // stepRouter sends the pipeline's progress lines of a task restacked in a pipelined goal to the
