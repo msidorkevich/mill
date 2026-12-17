@@ -1583,7 +1583,7 @@ func TestBbStatusFailingPipelineStepCarriesItsLogLines(t *testing.T) {
 	for i := 1; i <= 80; i++ {
 		lines = append(lines, fmt.Sprintf("+ go test ./... line %03d", i))
 	}
-	lines = append(lines, "--- FAIL: TestHello (0.00s)")
+	lines = append(lines, "make: *** [test] Error 1")
 	s.bbLocked(func() {
 		s.statuses[bbHeadSHA] = []map[string]any{
 			bbStatus("SUCCESSFUL", "lint", "Lint", "https://bitbucket.example/acme/widgets/pipelines/results/41", "ok"),
@@ -1607,12 +1607,63 @@ func TestBbStatusFailingPipelineStepCarriesItsLogLines(t *testing.T) {
 		t.Fatalf("failing check = %+v, want failure with a log", c)
 	}
 	got := strings.Split(*c.Log, "\n")
-	if len(got) != 60 || got[0] != lines[len(lines)-60] || got[59] != "--- FAIL: TestHello (0.00s)" {
+	if len(got) != 60 || got[0] != lines[len(lines)-60] || got[59] != "make: *** [test] Error 1" {
 		t.Fatalf("log has %d lines (first %q), want the last 60 lines of the failed step's log", len(got), got[0])
 	}
 	if strings.Contains(*c.Log, "should not appear") || len(*c.Log) > 4096 {
 		t.Fatalf("log = %q, want only the failed step's lines within 4096 bytes", *c.Log)
 	}
+}
+
+func TestBbStatusLeavesOutMillsOwnStatuses(t *testing.T) {
+	bbRequireTools(t)
+	mergeOrder := bbStatus("SUCCESSFUL", "mill-merge-order", "mill/merge-order", "https://bitbucket.example/pr/1", "")
+	for _, tc := range []struct {
+		name     string
+		statuses []map[string]any
+		want     string
+		checks   int
+	}{
+		{"only mill's status is none", []map[string]any{mergeOrder}, "none", 0},
+		{"mill's key alone is left out", []map[string]any{bbStatus("SUCCESSFUL", "mill-merge-order", "", "", "")}, "none", 0},
+		{"mill's name alone is left out", []map[string]any{bbStatus("SUCCESSFUL", "other", "mill/merge-order", "", "")}, "none", 0},
+		{"a running build is pending", []map[string]any{mergeOrder, bbStatus("INPROGRESS", "unit", "Unit", "", "")}, "pending", 1},
+		{"a passed build is success", []map[string]any{mergeOrder, bbStatus("SUCCESSFUL", "unit", "Unit", "", "")}, "success", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := bbNewServer(t, "acme", "widgets")
+			s.bbLocked(func() { s.statuses[bbHeadSHA] = tc.statuses })
+			out := bbRunStatus(t, s)
+			if out.State != tc.want || out.Checks == nil || len(out.Checks) != tc.checks {
+				t.Fatalf("status = %+v, want state %s with %d checks", out, tc.want, tc.checks)
+			}
+			if len(out.Checks) == 1 && out.Checks[0].Name != "Unit" {
+				t.Fatalf("checks = %+v, want only Unit", out.Checks)
+			}
+		})
+	}
+}
+
+func TestBbStatusLogShowsTheLinesAroundEachFailure(t *testing.T) {
+	bbRequireTools(t)
+	checkFailureLogs(t, func(t *testing.T, log string) string {
+		s := bbNewServer(t, "acme", "widgets")
+		s.bbLocked(func() {
+			s.statuses[bbHeadSHA] = []map[string]any{
+				bbStatus("FAILED", "unit", "Unit tests", "https://bitbucket.example/acme/widgets/pipelines/results/42", "failed"),
+			}
+			s.pipelines = map[string]bbPipeline{"42": {
+				uuid:  "{p-42}",
+				steps: []map[string]any{bbFailedStep("{s-fail}", "FAILED")},
+				logs:  map[string]string{"{s-fail}": log},
+			}}
+		})
+		out := bbRunStatus(t, s)
+		if len(out.Checks) != 1 || out.Checks[0].Log == nil {
+			t.Fatalf("checks = %+v, want one with a log", out.Checks)
+		}
+		return *out.Checks[0].Log
+	})
 }
 
 func TestBbStatusFailedStepLogFetchKeepsCheckWithoutLog(t *testing.T) {

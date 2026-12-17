@@ -589,10 +589,18 @@ ci_fix          = false                  # act on failing checks the status hook
 - `url` is optional: a link to the review.
 - `checks` lists the review's checks (such as CI jobs). Each has a `name` (required), a `state`
   (required), and optional `url`, `summary` and `log`. A `summary` longer than 2 KB (2048 bytes) is cut
-  at a character boundary.
-- `log` is optional: the failing log lines of the check, at most 4096 bytes. Only the last 4096
-  bytes are kept, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill it, so a CI
-  fixer is given the lines that failed, not only the job URL.
+  at a character boundary. The bundled GitHub and Bitbucket hooks leave out the statuses mill posts
+  itself (`mill/merge-order`): they say nothing about CI, and right after a push they are the only
+  ones, so counting them would report `success` before CI has started. A head with only mill's
+  statuses has the state `none`.
+- `log` is optional: the failing log lines of the check, at most 4096 bytes. From a longer `log` mill
+  keeps only the last 4096 bytes, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill
+  it, so a CI fixer is given the lines that failed, not only the job URL. For each line of the job's
+  log that contains `--- FAIL`, `panic:`, `FAIL` followed by a tab, or `##[error]`, they take the 15
+  lines before it and the 5 after. Overlapping parts are merged, and a line `...` stands where lines
+  are left out. The hooks cut the result to 4096 bytes themselves and keep its first lines, because
+  the earliest failure matters most. When no line matches, they send the last 60 lines of the log,
+  cut to the last 4096 bytes.
 
 mill reads the last JSON object that starts a line on stdout. Invalid output is a failed run: a
 hook that exits non-zero, times out, prints no such object, or has a wrong `schema`, a state

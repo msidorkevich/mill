@@ -1428,7 +1428,7 @@ func TestGhStatusFailingActionsJobCarriesItsLogLines(t *testing.T) {
 	for i := 1; i <= 100; i++ {
 		lines = append(lines, fmt.Sprintf("2026-12-08T10:00:00Z step line %03d", i))
 	}
-	lines = append(lines, "--- FAIL: TestHello (0.00s)", "FAIL")
+	lines = append(lines, "make: *** [test] Error 1", "FAIL")
 	s.ghLocked(func() {
 		s.jobLogs = map[string]string{"555": strings.Join(lines, "\n") + "\n"}
 		s.checkRuns = []map[string]any{
@@ -1478,6 +1478,108 @@ func TestGhStatusLongJobLogIsCutOnLineBoundary(t *testing.T) {
 			t.Fatalf("log line %q is not a whole line of the job log", l)
 		}
 	}
+}
+
+func TestGhStatusLeavesOutMillsOwnStatuses(t *testing.T) {
+	ghRequireTools(t)
+	for _, tc := range []struct {
+		name string
+		runs []map[string]any
+		want string
+	}{
+		{"only mill's status is none", nil, "none"},
+		{"a running job is pending", []map[string]any{{"name": "test", "status": "in_progress", "conclusion": nil}}, "pending"},
+		{"a passed job is success", []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}, "success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() {
+				s.statuses = []map[string]any{{"context": "mill/merge-order", "state": "success"}}
+				s.checkRuns = tc.runs
+			})
+			doc := ghRunStatus(t, s)
+			if doc.State != tc.want || doc.Checks == nil || len(doc.Checks) != len(tc.runs) {
+				t.Fatalf("status = %+v, want state %s with %d checks", doc, tc.want, len(tc.runs))
+			}
+			if len(doc.Checks) == 1 && doc.Checks[0].Name != "test" {
+				t.Fatalf("checks = %+v, want only test", doc.Checks)
+			}
+		})
+	}
+}
+
+// failureLogLines is n numbered job log lines that name no failure.
+func failureLogLines(what string, n int) []string {
+	var lines []string
+	for i := 1; i <= n; i++ {
+		lines = append(lines, fmt.Sprintf("2026-12-08T10:00:00Z %s %03d", what, i))
+	}
+	return lines
+}
+
+// checkFailureLogs checks which lines of a failed job's log a status hook reports; run gives the
+// hook a job log and returns the check's log.
+func checkFailureLogs(t *testing.T, run func(t *testing.T, log string) string) {
+	t.Helper()
+	before, after := failureLogLines("test output", 40), failureLogLines("upload and cleanup", 100)
+	first := []string{"2026-12-08T10:00:00Z --- FAIL: TestFirst (0.00s)"}
+	second := []string{"2026-12-08T10:00:00Z --- FAIL: TestSecond (0.00s)"}
+	errorLine := []string{"2026-12-08T10:00:00Z     first_test.go:12: got 1, want 2"}
+	type logCase struct {
+		name        string
+		lines, want []string
+	}
+	cases := []logCase{
+		{"distant failures are separated", slices.Concat(before, first, after, second, after),
+			slices.Concat(before[25:], first, after[:5], []string{"..."}, after[85:], second, after[:5])},
+		{"one line between windows is left out", slices.Concat(first, after[:21], second),
+			slices.Concat(first, after[:5], []string{"..."}, after[6:21], second)},
+		{"adjacent windows are joined", slices.Concat(first, after[:20], second),
+			slices.Concat(first, after[:20], second)},
+		{"overlapping windows are merged", slices.Concat(before, first, after[:3], second, after),
+			slices.Concat(before[25:], first, after[:3], second, after[:5])},
+		{"no failure line gives the last 60 lines", after, after[40:]},
+	}
+	for _, marker := range []string{"--- FAIL: TestFirst (0.00s)", "panic: boom", "FAIL\tacme/widgets\t0.1s", "##[error]exit code 1"} {
+		failure := slices.Concat(errorLine, []string{"2026-12-08T10:00:00Z " + marker})
+		cases = append(cases, logCase{"cleanup after " + marker, slices.Concat(before, failure, after),
+			slices.Concat(before[26:], failure, after[:5])})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, want := run(t, strings.Join(tc.lines, "\n")+"\n"), strings.Join(tc.want, "\n")
+			if got != want {
+				t.Fatalf("log =\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+	t.Run("windows over 4096 bytes keep the first", func(t *testing.T) {
+		long := failureLogLines(strings.Repeat("é", 60), 50)
+		got := run(t, strings.Join(slices.Concat(long, first, long, second, long), "\n"))
+		windows := slices.Concat(long[35:], first, long[:5], []string{"..."}, long[35:], second, long[:5])
+		if len(got) > 4096 || len(got) < 3900 {
+			t.Fatalf("log is %d bytes, want it cut to just under 4096", len(got))
+		}
+		if !strings.HasPrefix(strings.Join(windows, "\n"), got+"\n") || !strings.Contains(got, first[0]) {
+			t.Fatalf("log =\n%s\nwant the first whole lines of the windows", got)
+		}
+	})
+}
+
+func TestGhStatusLogShowsTheLinesAroundEachFailure(t *testing.T) {
+	ghRequireTools(t)
+	checkFailureLogs(t, func(t *testing.T, log string) string {
+		s := ghNewServer(t, "acme", "widgets")
+		s.ghLocked(func() {
+			s.jobLogs = map[string]string{"555": log}
+			s.checkRuns = []map[string]any{ghFailingJobRun("test", "555")}
+		})
+		doc := ghRunStatus(t, s)
+		if len(doc.Checks) != 1 || doc.Checks[0].Log == nil {
+			t.Fatalf("checks = %+v, want one with a log", doc.Checks)
+		}
+		return *doc.Checks[0].Log
+	})
 }
 
 func TestGhStatusFailedLogFetchKeepsCheckWithoutLog(t *testing.T) {
