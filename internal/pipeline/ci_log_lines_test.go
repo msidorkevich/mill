@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -21,9 +20,7 @@ func cllNextImplementerPrompt(t *testing.T, checks []CICheck) string {
 	if out := e.run(t, "keep"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	if err := e.p.RecordCIFailure(context.Background(), "keep", "0123456789abcdef", checks); err != nil {
-		t.Fatal(err)
-	}
+	rsbSendBack(t, e, "keep", "0123456789abcdef", checks)
 	if out := e.run(t, "keep"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}

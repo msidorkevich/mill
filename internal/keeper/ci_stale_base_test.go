@@ -124,19 +124,11 @@ func TestCIStaleBaseEventMarksFailureAsActedOn(t *testing.T) {
 	}
 }
 
-func TestCIFailureWithoutStaleBaseStillRunsFixer(t *testing.T) {
+func TestCIFailureWithoutStaleBaseIsSentBack(t *testing.T) {
 	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
-	e.ciFixScript(t, "failure", ciFixChecks...)
-
-	res := e.pass(t)
-	if len(res.Fixed) != 1 || len(res.Rebased) != 0 || len(res.Republished) != 1 || len(res.Blocked) != 0 {
-		t.Fatalf("result = %+v\n%s", res, e.out)
-	}
-	if len(e.ciFixImplPrompts()) != 1 || len(staleBaseEvents(t, e)) != 0 {
-		t.Fatalf("implementer runs = %d, ci-stale-base events %v", len(e.ciFixImplPrompts()), staleBaseEvents(t, e))
+	e := ciFixSetup(t, "true", runner.Script{}, true)
+	rsbPass(t, e)
+	if evs := staleBaseEvents(t, e); len(evs) != 0 {
+		t.Fatalf("ci-stale-base events = %v, want none", evs)
 	}
 }

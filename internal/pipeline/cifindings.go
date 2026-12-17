@@ -1,7 +1,6 @@
 package pipeline
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -16,22 +15,6 @@ type CICheck struct {
 	URL     string
 	Summary string
 	Log     string
-}
-
-// RecordCIFailure records the failing checks of a CI run (as reported by the status hook) as
-// the findings of a new attempt number, so the next Run starts its implementer with them.
-// Checks whose state is not failure are left out; with no failing check it fails. Every
-// finding names commit, the commit CI tested.
-func (p *Pipeline) RecordCIFailure(ctx context.Context, taskID, commit string, checks []CICheck) error {
-	findings := CIFindings(commit, checks)
-	if len(findings) == 0 {
-		return fmt.Errorf("CI result for %s has no failing check to record", taskID)
-	}
-	prev, err := p.Store.MaxAttemptN(ctx, taskID)
-	if err != nil {
-		return err
-	}
-	return p.recordFindings(ctx, taskID, prev+1, findings)
 }
 
 // CIFindings returns one finding per failing check (state failure) of a CI run, in the order

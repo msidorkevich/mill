@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/runner"
-	"github.com/msidorkevich/mill/internal/store"
 )
 
 // kslotGate counts the slots a pass asks for and releases, and the agent calls made before
@@ -108,29 +107,7 @@ func TestPassSkipsGateFixerWhenNoAgentSlot(t *testing.T) {
 	}
 }
 
-func TestPassRunsCIFixerOnlyWithAgentSlotAndReleasesItOnce(t *testing.T) {
-	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
-	g := &kslotGate{free: true}
-	kslotInstall(e.env, g)
-	e.ciFixScript(t, "failure", ciFixChecks...)
-
-	res := e.pass(t)
-	if len(res.Fixed) != 1 || res.Fixed[0] != taskID || len(res.Blocked) != 0 {
-		t.Fatalf("result = %+v\n%s", res, e.out)
-	}
-	if len(g.asked) != 1 || g.asked[0] != taskID || g.before[0] != 0 {
-		t.Fatalf("slots asked for %v with %v agent calls made before; want one for %s before any agent", g.asked, g.before, taskID)
-	}
-	if g.released != 1 {
-		t.Fatalf("slot released %d times, want 1", g.released)
-	}
-}
-
-func TestPassSkipsCIFixerWhenNoAgentSlot(t *testing.T) {
+func TestPassSendsCIFailureBackWhenNoAgentSlot(t *testing.T) {
 	t.Parallel()
 	e := ciFixSetup(t, "true", runner.Script{}, true)
 	g := &kslotGate{}
@@ -143,14 +120,9 @@ func TestPassSkipsCIFixerWhenNoAgentSlot(t *testing.T) {
 	}
 
 	res := e.pass(t)
-	if n := len(e.fake.Calls()); n != 0 {
-		t.Fatalf("agent calls = %d, want none\n%s", n, e.out)
-	}
-	if !kslotSkippedForSlot(res) || len(res.Fixed) != 0 || len(res.Blocked) != 0 || len(res.Republished) != 0 {
-		t.Fatalf("result = %+v; want %s skipped for max_parallel\n%s", res, taskID, e.out)
-	}
-	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIRed {
-		t.Fatalf("status = %s (%s), want ci-red", tk.Status, tk.Reason)
+	rsbWantSentBack(t, e, res, before.PublishedSHA)
+	if len(g.asked) != 0 || len(res.Republished) != 0 {
+		t.Fatalf("slots asked for %v, result = %+v; want no slot asked for", g.asked, res)
 	}
 	after, err := e.o.Store.GetBranch(ctx, taskID)
 	if err != nil {
@@ -158,14 +130,5 @@ func TestPassSkipsCIFixerWhenNoAgentSlot(t *testing.T) {
 	}
 	if after.HeadSHA != before.HeadSHA || after.PublishedSHA != before.PublishedSHA || after.GateSHA != before.GateSHA {
 		t.Fatalf("branch = %+v, was %+v", after, before)
-	}
-	evs, err := e.o.Store.TaskEvents(ctx, taskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ev := range evs {
-		if ev.Kind == CIFixStartedEvent {
-			t.Fatalf("%s recorded without an agent slot", CIFixStartedEvent)
-		}
 	}
 }

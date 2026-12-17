@@ -85,9 +85,10 @@ type Options struct {
 	Fetch func(ctx context.Context, dir, remote string) error
 	// Sleep waits between the attempts of a failed fetch; nil means gitx.SleepContext.
 	Sleep func(ctx context.Context, d time.Duration) error
-	// TryAgent, when set, is asked for an agent slot before the gate fixer, the CI fixer or the
-	// conflict resolver starts on taskID (Pass hands it to the sync's resolver too). ok false starts no agent and leaves the task as it was (no claim held,
-	// status and branch unchanged) and lists it in Result.Skipped; the next pass tries again.
+	// TryAgent, when set, is asked for an agent slot before the gate fixer or the conflict
+	// resolver starts on taskID (Pass hands it to the sync's resolver too). ok false starts no
+	// agent and leaves the task as it was (no claim held, status and branch unchanged) and lists
+	// it in Result.Skipped; the next pass tries again.
 	// With ok true, release is called once the fixer has finished, on success or failure. nil
 	// starts the fixers without asking (agents unlimited by the pass).
 	TryAgent func(taskID string) (release func(), ok bool)
@@ -390,8 +391,8 @@ func (k *keeper) clearStaleIndexLock(ctx context.Context, id, wt string) error {
 
 // Pass runs one reconcile pass (through syncer.Sync, with the keeper's executor), then the
 // fixer for red gates the sync reported, the approval queue, merge watching, hook retries, the
-// CI status query and the CI fixer. Problems with one task block that task and are reported in
-// the result; an error means the pass itself could not continue.
+// CI status query and the send-back of failed CI (ci_fix). Problems with one task block that
+// task and are reported in the result; an error means the pass itself could not continue.
 func Pass(ctx context.Context, o Options) (Result, error) {
 	res := Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
 		Blocked: []Blocked{}, Republished: []syncer.Republished{}, NeedsRepublish: []syncer.NeedsRepublish{}, Skipped: []Skipped{},
@@ -1038,7 +1039,7 @@ const GateDeferredToCIEvent = "gate-deferred-to-ci"
 
 // deferGateToCI re-publishes the published task t, restacked without the resolver to br's
 // head, without running the gate locally: the status hook reads the review's CI at the new
-// head, and a failure there goes to the fixer when ci_fix is on (fixCI). A gate that already
+// head, and a failure there sends the task back when ci_fix is on (fixCI). A gate that already
 // passed on the same tree is reused first; gate_sha is set only then.
 func (k *keeper) deferGateToCI(ctx context.Context, t store.Task, br store.Branch, r restacked, po publish.Options) (bool, error) {
 	newHead := br.HeadSHA

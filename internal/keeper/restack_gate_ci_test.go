@@ -153,12 +153,9 @@ func TestCIGateRestackedPublishedTaskIsRepublishedWithoutLocalGate(t *testing.T)
 	}
 }
 
-func TestCIGateFailureOfDeferredHeadStartsFixerWhenCIFixIsOn(t *testing.T) {
+func TestCIGateFailureOfDeferredHeadIsSentBackWhenCIFixIsOn(t *testing.T) {
 	t.Parallel()
-	e := ciGateSetup(t, "true", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": resolved + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, "ci", true)
+	e := ciGateSetup(t, "true", runner.Script{}, "ci", true)
 	e.ciGateRestackByRerere(t)
 	e.ciFixScript(t, "failure", ciFixChecks...)
 
@@ -170,16 +167,7 @@ func TestCIGateFailureOfDeferredHeadStartsFixerWhenCIFixIsOn(t *testing.T) {
 	if len(deferred) != 1 || res.Rebased[0].NewHead != deferred[0] {
 		t.Fatalf("gate-deferred-to-ci events name %v, rebased %+v", deferred, res.Rebased)
 	}
-	ip := e.ciFixImplPrompts()
-	if len(ip) != 1 || !strings.Contains(ip[0], "[ci] CI check `unit` failed") {
-		t.Fatalf("implementer prompts = %q, want one fixer run on the CI failure\n%s", ip, e.out)
-	}
-	if len(res.Fixed) != 1 || res.Fixed[0] != taskID || len(res.Blocked) != 0 {
-		t.Fatalf("result = %+v\n%s", res, e.out)
-	}
-	if tk := ciFixStatus(t, e.ciFixEnv); tk.Status != store.TaskPublished {
-		t.Fatalf("status = %s (%s), want published", tk.Status, tk.Reason)
-	}
+	rsbWantSentBack(t, e.ciFixEnv, res, e.ciFixPublished(t))
 }
 
 func TestCIGateFailureOfDeferredHeadIsShownWhenCIFixIsOff(t *testing.T) {

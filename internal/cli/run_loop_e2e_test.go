@@ -159,7 +159,7 @@ func TestRunLoopRestacksPublishedConflictWhileAnotherGoalsTaskRuns(t *testing.T)
 	}
 }
 
-func TestRunLoopStartsCIFixerAlongsideRunningTaskWithinMaxParallel(t *testing.T) {
+func TestRunLoopRerunsTaskSentBackForFailedCIAlongsideRunningTaskWithinMaxParallel(t *testing.T) {
 	t.Parallel()
 	g := newGates(t)
 	log := filepath.Join(t.TempDir(), "agents")
@@ -167,13 +167,13 @@ func TestRunLoopStartsCIFixerAlongsideRunningTaskWithinMaxParallel(t *testing.T)
 	verdict := `{"output": {"verdict": "pass", "summary": "ok", "findings": []}}`
 	// The fake-runner steps of the two agents append "s" to log when they start and "e" when
 	// they end: rmrMaxConcurrent replays that counter. Each mill process plays the script from
-	// its first step: p's implementer writes p.txt, and run again as the fixer it finds the
-	// file, logs itself and fixes it.
-	var fixer string
-	if err := json.Unmarshal([]byte(rmrShell(t, log, g.dir, "p-fixer")), &fixer); err != nil {
+	// its first step: p's implementer writes p.txt, and run again after
+	// the send-back it finds the file, logs itself and fixes it.
+	var again string
+	if err := json.Unmarshal([]byte(rmrShell(t, log, g.dir, "p-again")), &again); err != nil {
 		t.Fatal(err)
 	}
-	pShell, err := json.Marshal("if [ -f p.txt ]; then " + fixer + "; echo fixed > p.txt; else echo x > p.txt; fi")
+	pShell, err := json.Marshal("if [ -f p.txt ]; then " + again + "; echo fixed > p.txt; else echo x > p.txt; fi")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestRunLoopStartsCIFixerAlongsideRunningTaskWithinMaxParallel(t *testing.T)
 	if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
 		t.Fatalf("run g1: %+v", r)
 	}
-	bare := addRemote(t, root)
+	addRemote(t, root)
 	if r := run(t, root, nil, "review", "approve", "g1/p"); r.code != ExitOK {
 		t.Fatalf("approve g1/p: %+v", r)
 	}
@@ -205,7 +205,8 @@ cat "$f"
 	headBefore, _ := rmrHead(t, s, "g1/p")
 	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "run")
 
-	// q's agent runs (held in its fake-runner step); p's CI fails, so a fixer starts beside it.
+	// q's agent runs (held in its fake-runner step); p's CI fails, so p is sent back and its
+	// implementer starts beside q's agent.
 	waitSched(t, r, "g2/q's agent to start", func() bool {
 		_, started := rmrMaxConcurrent(t, log)
 		return started == 1
@@ -214,22 +215,20 @@ cat "$f"
 	if err := os.WriteFile(filepath.Join(hook.dir, "g1_p.json"), []byte(failure), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	waitSched(t, r, "the fixer to start while q's agent still runs", func() bool {
+	waitSched(t, r, "p's implementer to start again while q's agent still runs", func() bool {
 		most, started := rmrMaxConcurrent(t, log)
 		return started == 2 && most == 2
 	})
 	if st, _ := statusOf(t, s, "g2/q"); st != store.TaskRunning {
-		t.Errorf("g2/q = %s while the fixer runs, want running", st)
+		t.Errorf("g2/q = %s while p's implementer runs, want running", st)
 	}
-	// The status turns pending first, so the fix is not fixed again; then both agents end.
-	hook.ciPollScript(t, "g1/p", "pending", "")
-	g.release(t, "p-fixer", "q-agent")
-	waitSched(t, r, "the fix of g1/p to be published", func() bool {
-		ref := remoteRefs(t, bare)["refs/heads/review/g1/p"]
-		return ref != "" && gitC(t, bare, "show", ref+":p.txt") == "fixed"
-	})
-	if h, _ := rmrHead(t, s, "g1/p"); h == headBefore {
-		t.Errorf("g1/p head is still %s after its fix", h)
+	if n := rsbStarted(t, s, "g1/p"); n != 1 {
+		t.Errorf("g1/p has %d ci-fix-started events, want 1", n)
+	}
+	g.release(t, "p-again", "q-agent")
+	waitStatus(t, s, r, "g1/p", store.TaskVerified)
+	if h, _ := rmrHead(t, s, "g1/p"); h == headBefore || gitC(t, root, "show", h+":p.txt") != "fixed" {
+		t.Errorf("g1/p head = %s (was %s), want a new head with the fix", h, headBefore)
 	}
 	if most, started := rmrMaxConcurrent(t, log); most > maxParallel || started != 2 {
 		t.Errorf("most agents at once = %d (started %d), want at most max_parallel = %d and 2 started", most, started, maxParallel)

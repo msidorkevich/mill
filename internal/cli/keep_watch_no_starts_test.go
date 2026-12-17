@@ -5,7 +5,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,10 +13,10 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// TestKeepWatchStartsNoTaskButFixesFailingCI: with a ready pending task in the repository,
-// `mill keep --watch` starts no implementer or verifier for it, and still starts the fixer of
-// a published task whose CI fails.
-func TestKeepWatchStartsNoTaskButFixesFailingCI(t *testing.T) {
+// TestKeepWatchStartsNoTaskAndSendsFailingCIBack: with a ready pending task in the repository,
+// `mill keep --watch` starts no implementer or verifier for it. A published task whose CI fails
+// is sent back once, and the watch does not start it either.
+func TestKeepWatchStartsNoTaskAndSendsFailingCIBack(t *testing.T) {
 	t.Parallel()
 	root, _, h := ciE2ESetup(t)
 	ctx := context.Background()
@@ -55,9 +54,10 @@ func TestKeepWatchStartsNoTaskButFixesFailingCI(t *testing.T) {
 		t.Errorf("waits = %d, want 3 passes before the interrupt", waits)
 	}
 
-	if got := ciPollPublishedSHA(t, s, ciE2ETask); got == old || !strings.Contains(out.String(), "running the fixer") {
-		t.Errorf("the failing CI of %s started no fixer (head %s, was %s):\n%s", ciE2ETask, got, old, &out)
+	if got := ciPollPublishedSHA(t, s, ciE2ETask); got != old {
+		t.Errorf("published head of %s = %s after the watch, want unchanged %s: the watch started a fix\n%s", ciE2ETask, got, old, &out)
 	}
+	rsbWantSentBack(t, s, ciE2ETask, old, "unit")
 	task, err := s.GetTask(ctx, "g2/a")
 	if err != nil {
 		t.Fatal(err)

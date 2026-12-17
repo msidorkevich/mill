@@ -305,19 +305,9 @@ func TestCombinedIncludesPublishedStatusTasksAndClearsTheirPairReason(t *testing
 
 func TestCIFixActsOnCIRedTask(t *testing.T) {
 	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
+	e := ciFixSetup(t, "true", runner.Script{}, true)
 	storetest.SetStatus(t, e.o.Store, taskID, store.TaskCIRed)
-	e.ciFixScript(t, "failure", ciFixChecks...)
-	old := e.ciFixPublished(t)
-
-	res := e.pass(t)
-	if !slices.Equal(res.Fixed, []string{taskID}) || len(e.ciFixImplPrompts()) != 1 {
-		t.Fatalf("result = %+v, want one fixer run\n%s", res, e.out)
-	}
-	kpsAssertRepublished(t, e.env, res, old, e.base)
+	rsbPass(t, e)
 }
 
 // The branch already holds the base; only the review lags behind, so the stale-base restack

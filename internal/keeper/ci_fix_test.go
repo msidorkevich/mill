@@ -131,62 +131,6 @@ func TestCIFixDisabledRecordsFailureWithoutFixer(t *testing.T) {
 	}
 }
 
-func TestCIFixFailureAtCurrentHeadIsFixedRepublishedAndQueriedAgain(t *testing.T) {
-	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
-	e.ciFixScript(t, "failure", ciFixChecks...)
-	old := e.ciFixPublished(t)
-
-	res := e.pass(t)
-	if len(res.Fixed) != 1 || res.Fixed[0] != taskID || len(res.Republished) != 1 || len(res.Blocked) != 0 {
-		t.Fatalf("result = %+v\n%s", res, e.out)
-	}
-	ip := e.ciFixImplPrompts()
-	if len(ip) != 1 {
-		t.Fatalf("implementer prompts = %d, want 1\n%s", len(ip), e.out)
-	}
-	for _, want := range []string{"[ci] CI check `unit` failed", "https://ci.example/unit", "FAIL TestHello",
-		"[ci] CI check `e2e` failed", "https://ci.example/e2e", "timeout in login"} {
-		if !strings.Contains(ip[0], want) {
-			t.Fatalf("fixer prompt lacks %q:\n%s", want, ip[0])
-		}
-	}
-	if strings.Contains(ip[0], "ci.example/lint") {
-		t.Fatalf("fixer prompt carries the passing check:\n%s", ip[0])
-	}
-	if e.roleCalls(runner.RoleVerifier) != 1 {
-		t.Fatalf("verifier runs = %d, want 1", e.roleCalls(runner.RoleVerifier))
-	}
-
-	ctx := context.Background()
-	br, _ := e.o.Store.GetBranch(ctx, taskID)
-	head := git(t, e.wt, "rev-parse", "HEAD")
-	if br.HeadSHA != head || br.GateSHA != head || head == e.head {
-		t.Fatalf("branch = %+v, worktree head %s; want gated at the fixed head", br, head)
-	}
-	remote := git(t, e.bare, "rev-parse", "refs/heads/"+publish.ReviewRef(taskID))
-	if remote == old || remote != br.PublishedSHA || remote != res.Republished[0].SHA {
-		t.Fatalf("review branch = %s, old %s, recorded %s", remote, old, br.PublishedSHA)
-	}
-	if tk := ciFixStatus(t, e); tk.Status != store.TaskPublished {
-		t.Fatalf("status = %s (%s), want published", tk.Status, tk.Reason)
-	}
-	hookOrderAfter(t, e.out.String(), taskID+": republished ", "hook on_update for "+taskID+": https://example.test/pr/1\n")
-
-	// The next pass queries CI at the new published head, without waiting for the interval.
-	e.ciFixScript(t, "success")
-	res = e.pass(t)
-	if q := e.ciFixQueried(t); len(q) != 2 || q[0] != old || q[1] != br.PublishedSHA {
-		t.Fatalf("status hook queried %v, want %s then %s", q, old, br.PublishedSHA)
-	}
-	if len(res.CI) != 1 || res.CI[0].State != "success" || res.CI[0].SHA != br.PublishedSHA || len(e.ciFixImplPrompts()) != 1 {
-		t.Fatalf("second pass CI = %+v, implementer runs %d", res.CI, len(e.ciFixImplPrompts()))
-	}
-}
-
 func TestCIFixIgnoresFailureOfOlderHead(t *testing.T) {
 	t.Parallel()
 	e := ciFixSetup(t, "true", runner.Script{}, false)
@@ -215,41 +159,21 @@ func TestCIFixIgnoresFailureOfOlderHead(t *testing.T) {
 	}
 }
 
-func TestCIFixAttemptCapBlocksWithCIReasonAndSameFailureIsNotFixedTwice(t *testing.T) {
+func TestCIFixSameFailureIsNotSentBackTwice(t *testing.T) {
 	t.Parallel()
-	e := ciFixSetup(t, "test -f fixed.txt || ! test -f broken.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"broken.txt": "still broken\n"})},
-	}, true)
-	e.o.Cfg.MaxAttempts = 1
-	e.o.Pipeline.Cfg.MaxAttempts = 1
-	e.ciFixScript(t, "failure", ciFixChecks...)
-	pub := e.ciFixPublished(t)
-
-	res := e.pass(t)
-	want := "keeper: CI failed at " + short(pub) + ": unit, e2e"
-	if len(res.Blocked) != 1 || !strings.HasPrefix(res.Blocked[0].Reason, want) || len(res.Fixed) != 0 || len(res.Republished) != 0 {
-		t.Fatalf("result = %+v, want blocked with %q\n%s", res, want, e.out)
-	}
-	tk := ciFixStatus(t, e)
-	if tk.Status != store.TaskBlocked || !strings.HasPrefix(tk.Reason, want) || !strings.Contains(tk.Reason, "not verified after 1 attempt(s)") {
-		t.Fatalf("task = %s %q", tk.Status, tk.Reason)
-	}
-	if n := len(e.ciFixImplPrompts()); n != 1 {
-		t.Fatalf("implementer runs = %d, want 1 (the attempt cap)", n)
-	}
+	e := ciFixSetup(t, "true", runner.Script{}, true)
+	pub := rsbPass(t, e)
 
 	// Put back as published at the same head: the same failure record is not acted on again,
 	// even when the hook is queried again and reports it unchanged.
 	storetest.SetStatus(t, e.o.Store, taskID, store.TaskPublished)
-	git(t, e.wt, "reset", "-q", "--hard", e.head)
-	git(t, e.wt, "clean", "-fdq")
 	e.now = e.now.Add(ciFixInterval)
-	res = e.pass(t)
+	res := e.pass(t)
 	if q := e.ciFixQueried(t); len(q) != 2 || q[1] != pub {
 		t.Fatalf("status hook queried %v, want %s twice", q, pub)
 	}
-	if n := len(e.ciFixImplPrompts()); n != 1 || len(res.Blocked) != 0 || len(res.Fixed) != 0 || len(res.CI) != 0 {
-		t.Fatalf("implementer runs = %d, result = %+v; want the failure not fixed twice", n, res)
+	if n := len(e.ciFixImplPrompts()); n != 0 || len(res.Blocked) != 0 || len(res.CI) != 0 || len(fixNothingEvents(t, e, CIFixStartedEvent)) != 1 {
+		t.Fatalf("implementer runs = %d, result = %+v; want the failure not acted on twice", n, res)
 	}
 	// The status follows the recorded failure again.
 	if tk := ciFixStatus(t, e); tk.Status != store.TaskCIRed {

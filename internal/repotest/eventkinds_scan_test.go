@@ -23,7 +23,6 @@ import (
 var kindsNonLiteral = map[string]string{
 	"cistatus.Event":                   "ci-status",
 	"keeper.CIFixStartedEvent":         "ci-fix-started",
-	"keeper.CIFixNothingEvent":         "ci-fix-nothing",
 	"keeper.CIRepublishedEvent":        "ci-republished",
 	"keeper.CIStaleBaseEvent":          "ci-stale-base",
 	"keeper.GateDeferredToCIEvent":     "gate-deferred-to-ci",

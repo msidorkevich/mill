@@ -160,35 +160,20 @@ func TestRecoverInterruptedRestoresFixerReturnStatusOfVerifiedTask(t *testing.T)
 	}
 }
 
-func TestCIFixerRecordsReturnStatusAndRecoveryRestoresIt(t *testing.T) {
+func TestCISendBackClearsApprovalAndSetsNoReturnStatus(t *testing.T) {
 	t.Parallel()
 	e := fixerReturnCISetup(t)
-	e.ciFixScript(t, "failure", ciFixChecks...)
-	e.o.Claimer = store.NewClaimer("keep")
-	published := e.ciFixPublished(t)
 	if !fixerReturnRead(t, e.env).approved {
-		t.Fatal("g1/a is not approved before the CI fixer runs")
+		t.Fatal("g1/a is not approved before the send-back")
 	}
-	var during fixerReturnState
-	after := fixerReturnKill(t, e.env)
-	kill := e.o.Pipeline.Runner.(*fixerReturnRunner).onFixer
-	e.o.Pipeline.Runner.(*fixerReturnRunner).onFixer = func(ctx context.Context) {
-		during = fixerReturnRead(t, e.env)
-		kill(ctx)
-	}
-
-	Pass(context.Background(), e.o) // the run after the simulated kill is not what is checked
-	if during.status != store.TaskRunning || during.returnStatus != store.TaskCIRed {
-		t.Errorf("while the CI fixer runs: %+v; want running with return_status ci-red", during)
-	}
-	want := fixerReturnState{status: store.TaskCIRed, publishedSHA: published, approved: true}
-	if published == "" || *after != want {
-		t.Errorf("after recovery: %+v; want %+v\n%s", *after, want, e.out)
+	want := fixerReturnState{status: store.TaskPending, publishedSHA: rsbPass(t, e)}
+	if got := fixerReturnRead(t, e.env); got != want {
+		t.Errorf("after the send-back: %+v; want %+v\n%s", got, want, e.out)
 	}
 }
 
 // fixerReturnCISetup is ciFixSetup with g1/a approved before it is published (a published task
-// cannot be approved), so the CI fixer runs on an approved task.
+// cannot be approved), so its failing CI sends back an approved task.
 func fixerReturnCISetup(t *testing.T) *ciFixEnv {
 	t.Helper()
 	e := &ciFixEnv{env: setup(t, "grep -q 'b task' shared.txt", runner.Script{
@@ -210,20 +195,4 @@ func fixerReturnCISetup(t *testing.T) *ciFixEnv {
 	e.o.Cfg.CIFix = true
 	e.o.Now = func() time.Time { return e.now }
 	return e
-}
-
-func TestCIFixerClearsReturnStatusWhenItEnds(t *testing.T) {
-	t.Parallel()
-	e := ciFixSetup(t, "grep -q 'b task' shared.txt", runner.Script{
-		runner.RoleImplementer: {implStep(map[string]string{"shared.txt": taskSide + "fixed\n"})},
-		runner.RoleVerifier:    {verdictStep("pass")},
-	}, true)
-	e.ciFixScript(t, "failure", ciFixChecks...)
-	res := e.pass(t)
-	if len(res.Fixed) != 1 {
-		t.Fatalf("result = %+v\n%s", res, e.out)
-	}
-	if got := fixerReturnRead(t, e.env); got.status != store.TaskPublished || got.returnStatus != "" {
-		t.Errorf("after the CI fixer: %+v; want published with no return_status", got)
-	}
 }
