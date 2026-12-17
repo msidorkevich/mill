@@ -3665,3 +3665,19 @@ docs task ticks it and moves it into the goal's section.
   with Actions write, which the token used here lacked); green goes on as usual, and red again at
   the same head blocks the task with both runs' failing tests named. A test that failed in CI and
   passed on the re-run should be recorded as flaky (with its name) for a flaky-fix goal.
+- [ ] Finding 225: after its parent lands, a stacked PR keeps a stale head that looks mergeable for
+  an hour. On 2026-12-17 (`g131`), #1001 merged at about 13:20 UTC and #1004 at about 13:40;
+  GitHub retargeted their children #1002 (`sync-published-statuses`) and #1006
+  (`store-send-back-with-event`) to master. mill had restacked both onto their parents at 13:10
+  and waited for the single gate slot; when the gates passed (13:22, 13:40) the re-publish was
+  refused because the parent had landed or changed meanwhile ("dependencies must be published or
+  landed ... run `mill sync` ... first"), so nothing was pushed. The next keeper pass restacked
+  both onto master at 14:07, and they waited for the gate slot again behind task gates. All that
+  time each PR targeted master with a green check from its old base while carrying a superseded
+  copy of its parent's commit (one extra commit in #1002, two in #1006); only the non-required
+  `mill/merge-order` status (pending) hinted that it was not ready, and a merge would have put
+  old code onto master. When a parent lands, mill should move its children onto the base and push
+  them in the same pass, deferring the check to CI as `restack_gate = "ci"` allows; it should not
+  gate a restack onto a parent that is about to change; and until a child is re-published its
+  `mill/merge-order` status should be failure ("stale base: wait for mill to re-publish"), not
+  pending.
