@@ -189,7 +189,9 @@ func TestRunAutoPublishMovesWithResolverInTheTasksSlot(t *testing.T) {
 			t.Fatalf("g1/c was blocked by the move\n%s", r.stdout)
 		}
 		h, b := rmrHead(t, s, "g1/c")
-		return st == store.TaskPublished && b == "main" && h != head
+		// The publish is in the store before the run logs it: wait for the line too.
+		return st == store.TaskPublished && b == "main" && h != head &&
+			strings.Contains(r.stdout.String(), "moved g1/c onto main; published as review/g1/c (draft PR)")
 	})
 	ramAssertPublishedOnMain(t, s, root, bare)
 	if most, started := rmrMaxConcurrent(t, log); started != 2 || most != 1 {
@@ -271,7 +273,9 @@ func TestRunAutoPublishMoveHandsTheSlotOnlyToItsOwnTask(t *testing.T) {
 			t.Fatalf("g1/c1 was blocked by the move\n%s", r.stdout)
 		}
 		h, b := rmrHead(t, s, "g1/c1")
-		return st == store.TaskPublished && b == "main" && h != c1head
+		// The publish is in the store before the run logs it: wait for the line too.
+		return st == store.TaskPublished && b == "main" && h != c1head &&
+			strings.Contains(r.stdout.String(), "moved g1/c1 onto main; published as review/g1/c1 (draft PR)")
 	})
 	out := r.stdout.String()
 	if !strings.Contains(out, "moved g1/c1 onto main; published as review/g1/c1 (draft PR)") {
