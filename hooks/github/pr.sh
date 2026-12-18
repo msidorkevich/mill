@@ -1,7 +1,8 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the GitHub pull request
-# for a task's review branch, reports the CI state of its head commit, or answers the forge
-# queries pr-state, pr-list and pr-comments. POSIX sh; needs only git, curl and jq.
+# for a task's review branch, reports the CI state of its head commit, marks the PR ready for
+# review, flags its stale base, or answers the forge queries pr-state, pr-list and pr-comments.
+# POSIX sh; needs only git, curl and jq.
 #
 # Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state, pr-list and
 # pr-comments).
@@ -12,8 +13,8 @@
 #                     and only warns
 #   MILL_GITHUB_API   API base URL (default https://api.github.com; GitHub Enterprise, tests)
 #   MILL_GITHUB_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT   the event (publish, update, status, pr-state, pr-list, pr-comments);
-#                     overrides the document's event
+#   MILL_HOOK_EVENT   the event (publish, update, status, ready, stale, pr-state, pr-list,
+#                     pr-comments); overrides the document's event
 #   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor); it also probes
 #                     commit status write by posting to the all-zero SHA, which creates no status
 #                     (422 means allowed), and only warns on stderr when that is refused
@@ -44,6 +45,13 @@
 # hook only warns on stderr.
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
+# On ready it finds the open PR from review_branch and, when it is a draft, marks it ready for
+# review with the GraphQL mutation markPullRequestReadyForReview (the PR's node_id from the REST
+# API; GraphQL at $MILL_GITHUB_API/graphql, or .../api/graphql for an .../api/v3 base); a PR
+# that is already ready is left alone. Either way it prints the PR's html_url. No open PR is an
+# error.
+# On stale it posts the mill/merge-order commit status failure ("stale base: wait for mill to
+# re-publish") on head_sha and prints nothing; a refused status only warns, as on update.
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
 # object: {"schema", "number", "state": "open|merged|closed|none", "target": base.ref, "url"};
 # merged when merged_at is set, closed when closed unmerged, none with number 0 when no PR exists.
@@ -501,6 +509,59 @@ if [ "$event" = status ]; then
 		fi
 	done <"$tmp/jobs"
 	jq 'del(.checks[]._job)' "$tmp/status.json" || die "cannot print the status document"
+	exit 0
+fi
+
+if [ "$event" = ready ]; then
+	[ -n "$remote_url" ] || die "remote_url missing from the hook input"
+	[ -n "$branch" ] || die "review_branch missing from the hook input"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse owner/repo from remote URL $remote_url"
+	owner=${repo%%/*}
+	number=$(find_pr "$branch")
+	[ -n "$number" ] || die "no open pull request from $branch to mark ready for review: publish the task first"
+	pr=$(api_call GET "/repos/$repo/pulls/$number")
+	draft=$(printf '%s' "$pr" | jq -r '.draft == true') || die "unexpected response reading pull request #$number"
+	pr_url=$(printf '%s' "$pr" | jq -r '.html_url // empty') || die "unexpected response reading pull request #$number"
+	if [ "$draft" = true ]; then
+		node_id=$(printf '%s' "$pr" | jq -r '.node_id // empty') || die "unexpected response reading pull request #$number"
+		[ -n "$node_id" ] || die "GET /repos/$repo/pulls/$number did not name the pull request's node_id"
+		payload=$(jq -n --arg id "$node_id" '{
+			query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
+			variables: {id: $id}}') || die "cannot build the markPullRequestReadyForReview request"
+		# GraphQL lives at /graphql next to the REST API: /api/graphql on GitHub Enterprise.
+		case $api in
+		*/api/v3) graphql_api=${api%/v3} ;;
+		*) graphql_api=$api ;;
+		esac
+		resp=$(
+			api=$graphql_api
+			api_call POST /graphql "$payload"
+		)
+		# GraphQL reports a refused mutation as errors in a 200 answer.
+		errors=$(printf '%s' "$resp" | jq -r '(.errors // []) | map(.message // tostring) | join("; ")') ||
+			die "unexpected response marking pull request #$number ready for review"
+		[ -z "$errors" ] || die "marking pull request #$number ready for review failed: $errors: give the token Pull requests: Read and write on $repo"
+	fi
+	[ -z "$pr_url" ] || printf '%s\n' "$pr_url"
+	exit 0
+fi
+
+if [ "$event" = stale ]; then
+	head_sha=$(field head_sha)
+	[ -n "$remote_url" ] || die "remote_url missing from the hook input"
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse owner/repo from remote URL $remote_url"
+	# A refused status only warns, as on update.
+	api_request POST "/repos/$repo/statuses/$head_sha" \
+		'{"state":"failure","context":"mill/merge-order","description":"stale base: wait for mill to re-publish"}'
+	case $status in
+	2??) ;;
+	*)
+		msg=$(jq -r '.message // empty' "$out" 2>/dev/null) || msg=""
+		[ -n "$msg" ] || msg=$(cat "$out")
+		echo "github hook: warning: could not set the mill/merge-order status on $head_sha (HTTP $status: $msg): give the token Commit statuses: Read and write on $repo" >&2
+		;;
+	esac
 	exit 0
 fi
 

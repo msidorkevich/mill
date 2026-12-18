@@ -70,6 +70,8 @@ type ghServer struct {
 	ghcReactions map[string][]map[string]any
 	// hmpLookupStatus, when set, answers the state=all lookup with this code.
 	hmpLookupStatus int
+	// readyPRs holds the PR numbers GET pulls/{n} reports as not drafts; every other PR is a draft.
+	readyPRs map[int]bool
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -218,7 +220,11 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 			reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
 			return
 		}
-		reply(http.StatusOK, map[string]any{"number": n, "html_url": html(n), "body": s.bodies[n], "draft": true})
+		reply(http.StatusOK, map[string]any{"number": n, "html_url": html(n), "body": s.bodies[n], "draft": !s.readyPRs[n],
+			"node_id": fmt.Sprintf("PR_node%d", n)})
+	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
+		reply(http.StatusOK, map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{
+			"pullRequest": map[string]any{"isDraft": false}}}})
 	case r.Method == http.MethodPost && r.URL.Path == repoPath+"/statuses/"+ghZeroSHA:
 		code := s.statusProbeStatus
 		if code == 0 {
@@ -1947,5 +1953,119 @@ func TestGitHubUpdateFailsWhenMergedLookupFails(t *testing.T) {
 	}
 	if posts := s.ghOnly("POST"); len(posts) != 0 {
 		t.Errorf("posts = %+v, want none", posts)
+	}
+}
+
+// ghGraphQLPosts returns the GraphQL requests the hook sent.
+func ghGraphQLPosts(s *ghServer) []ghRequest {
+	var out []ghRequest
+	for _, r := range s.ghOnly(http.MethodPost) {
+		if r.Path == "/graphql" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestGitHubHookReadyMarksDraftPRReadyForReview(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.open["mill/g1/feature"] = 7 })
+	in := ghInput(t, map[string]any{"event": "ready"})
+	ghExpectSuccess(t, ghRunHook(t, t.TempDir(), in, ghEnv(s)...), "https://github.example/acme/widgets/pull/7")
+	posts := ghGraphQLPosts(s)
+	if len(posts) != 1 {
+		t.Fatalf("GraphQL POSTs = %+v, want one", posts)
+	}
+	query, _ := posts[0].Body["query"].(string)
+	if !strings.Contains(query, "markPullRequestReadyForReview") {
+		t.Fatalf("GraphQL query = %q, want the markPullRequestReadyForReview mutation", query)
+	}
+	vars, _ := posts[0].Body["variables"].(map[string]any)
+	if vars["id"] != "PR_node7" {
+		t.Fatalf("GraphQL variables = %v, want id PR_node7 (the PR's node_id)", posts[0].Body["variables"])
+	}
+	if len(s.ghOnly(http.MethodPatch)) != 0 || len(ghStatusPosts(s)) != 0 {
+		t.Fatalf("requests = %+v, want no PATCH and no status", s.recorded())
+	}
+}
+
+func TestGitHubHookReadyEventFromEnvironment(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.open["mill/g1/feature"] = 7 })
+	res := ghRunHook(t, t.TempDir(), ghInput(t, nil), append(ghEnv(s), "MILL_HOOK_EVENT=ready")...)
+	ghExpectSuccess(t, res, "https://github.example/acme/widgets/pull/7")
+	if posts := ghGraphQLPosts(s); len(posts) != 1 {
+		t.Fatalf("GraphQL POSTs = %+v, want one", posts)
+	}
+}
+
+func TestGitHubHookReadyLeavesReadyPRAlone(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.readyPRs = map[int]bool{7: true}
+	})
+	in := ghInput(t, map[string]any{"event": "ready"})
+	ghExpectSuccess(t, ghRunHook(t, t.TempDir(), in, ghEnv(s)...), "https://github.example/acme/widgets/pull/7")
+	if posts := ghGraphQLPosts(s); len(posts) != 0 {
+		t.Fatalf("GraphQL POSTs = %+v, want none for a PR that is already ready", posts)
+	}
+	if len(s.ghOnly(http.MethodPatch)) != 0 || len(s.ghOnly(http.MethodPost)) != 0 {
+		t.Fatalf("requests = %+v, want no writes", s.recorded())
+	}
+}
+
+func TestGitHubHookReadyWithoutPRFails(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "ready"}), ghEnv(s)...)
+	if res.Code == 0 {
+		t.Fatalf("exit 0, want a failure when the branch has no PR\nstdout: %s", res.Stdout)
+	}
+	for _, want := range []string{"github hook:", "no open pull request", "mill/g1/feature"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
+	}
+	if posts := ghGraphQLPosts(s); len(posts) != 0 {
+		t.Fatalf("GraphQL POSTs = %+v, want none", posts)
+	}
+}
+
+func TestGitHubHookStalePostsFailedMergeOrderStatus(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "stale"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	posts := ghStatusPosts(s)
+	if len(posts) != 1 || posts[0].Path != "/repos/acme/widgets/statuses/"+ghSHA {
+		t.Fatalf("status POSTs = %+v, want one to /repos/acme/widgets/statuses/%s", posts, ghSHA)
+	}
+	if b := posts[0].Body; b["context"] != "mill/merge-order" || b["state"] != "failure" ||
+		b["description"] != "stale base: wait for mill to re-publish" {
+		t.Fatalf("stale status = %v, want mill/merge-order failure \"stale base: wait for mill to re-publish\"", b)
+	}
+}
+
+func TestGitHubHookStaleWarnsWhenStatusRefused(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.statusPostStatus = http.StatusForbidden })
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "stale"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0 when GitHub refuses the status\nstderr: %s", res.Code, res.Stderr)
+	}
+	if posts := ghStatusPosts(s); len(posts) != 1 {
+		t.Fatalf("status POSTs = %+v, want one", posts)
+	}
+	for _, want := range []string{"github hook: warning:", "mill/merge-order", ghSHA, "403", "Commit statuses: Read and write"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
 	}
 }
