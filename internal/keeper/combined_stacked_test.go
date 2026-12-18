@@ -98,8 +98,8 @@ func cstSetup(t *testing.T, checkCmd string, tasks []cstTask) *combinedEnv {
 	cfg := config.Default()
 	cfg.CheckCmd = checkCmd
 	cfg.WorktreeRoot = e.wtRoot
-	// The timeout only guards against a hang.
-	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
+	cfg.GateTimeout = config.Duration{Duration: commandTimeout}
+	cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	e.o = Options{Store: s, Cfg: cfg, Paths: paths, Host: host.NewExec(), Out: e.out}
 	return e
 }

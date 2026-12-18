@@ -20,6 +20,11 @@ import (
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
+// commandTimeout is the gate_timeout and hook_timeout of the commands the tests expect to
+// finish: no loaded machine reaches it, so a slow machine never turns a command into a
+// timeout. A hung command ends with the test binary's deadline.
+const commandTimeout = 1000 * time.Hour
+
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := gitx.Run(context.Background(), dir, append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
@@ -78,6 +83,8 @@ func fixture(t *testing.T, ids ...string) (Options, string) {
 	}
 	cfg := config.Default()
 	cfg.CheckCmd = "true"
+	cfg.GateTimeout = config.Duration{Duration: commandTimeout}
+	cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	return Options{Store: s, Cfg: cfg, Paths: paths}, bare
 }
 

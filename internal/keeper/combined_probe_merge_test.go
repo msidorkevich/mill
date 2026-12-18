@@ -3,65 +3,74 @@ package keeper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// probeMergeDeadline is how long a stopped check may take: far shorter than
-// probeMergeGateSeconds, the runtime of the blocking gate.
-const (
-	probeMergeDeadline    = 20 * time.Second
-	probeMergeGateSeconds = 600
-)
-
-// probeMergeBlockingGate is a gate command that writes its pid to a file and then blocks until
-// it is killed.
+// probeMergeBlockingGate is a gate command that writes its pid to a file and then blocks
+// until it is killed: it reads a FIFO that nobody writes to, with shell builtins only, so it
+// cannot end by itself however long the test takes. A gate that is gone was stopped.
 func probeMergeBlockingGate(t *testing.T) (cmd, pidFile string) {
 	t.Helper()
-	pidFile = filepath.Join(t.TempDir(), "gate.pid")
-	return "echo $$ > '" + pidFile + ".tmp' && mv '" + pidFile + ".tmp' '" + pidFile + "' && exec sleep " +
-		strconv.Itoa(probeMergeGateSeconds), pidFile
+	dir := t.TempDir()
+	pidFile = filepath.Join(dir, "gate.pid")
+	fifo := filepath.Join(dir, "never")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo %s: %v", fifo, err)
+	}
+	return "echo $$ > " + testenv.Quote(pidFile+".tmp") + " && mv " + testenv.Quote(pidFile+".tmp") + " " + testenv.Quote(pidFile) +
+		" && exec 9<> " + testenv.Quote(fifo) + " && read -r _ <&9", pidFile
 }
 
-// probeMergeWaitPID polls, with a deadline, for the gate's pid file and returns the pid.
+// probeMergeWaitPID waits for the gate's pid file and returns the pid. It fails the test as
+// soon as done is closed first.
 func probeMergeWaitPID(t *testing.T, pidFile string, done <-chan struct{}) int {
 	t.Helper()
-	deadline := time.Now().Add(probeMergeDeadline)
-	for time.Now().Before(deadline) {
+	var raw []byte
+	ended := false
+	testenv.Eventually(t, "the start of the gate", func() bool {
 		if b, err := os.ReadFile(pidFile); err == nil {
-			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-			if err != nil {
-				t.Fatalf("pid file %s: %v", pidFile, err)
-			}
-			return pid
+			raw = b
+			return true
 		}
 		select {
 		case <-done:
-			t.Fatal("the check ended before its gate started")
-		case <-time.After(5 * time.Millisecond):
+			ended = true
+			return true
+		default:
+			return false
 		}
+	})
+	if ended {
+		t.Fatal("the check ended before its gate started")
 	}
-	t.Fatal("the gate did not start within the deadline")
-	return 0
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("pid file %s: %v", pidFile, err)
+	}
+	return pid
 }
 
-// probeMergeGone polls, with a deadline, until process pid no longer exists.
+// probeMergeGone waits until process pid no longer exists. The gate cannot end by itself, so
+// that proves it was stopped. One still running when the wait gives up is killed.
 func probeMergeGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(probeMergeDeadline)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			return
+	gone := func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
+	defer func() {
+		if !gone() {
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Errorf("kill gate process %d: %v", pid, err)
+			}
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	t.Fatalf("gate process %d still runs after the check stopped", pid)
+	}()
+	testenv.Eventually(t, fmt.Sprintf("the gate process %d to be stopped", pid), gone)
 }
 
 func TestCombinedCheckStopsWhenBranchMergesDuringSingleProbe(t *testing.T) {
@@ -78,7 +87,6 @@ func TestCombinedCheckStopsWhenBranchMergesDuringSingleProbe(t *testing.T) {
 	}
 	done := make(chan struct{})
 	got := make(chan outcome, 1)
-	start := time.Now()
 	go func() {
 		defer close(done)
 		res, err := Combined(context.Background(), e.o)
@@ -88,16 +96,16 @@ func TestCombinedCheckStopsWhenBranchMergesDuringSingleProbe(t *testing.T) {
 	// Someone merges a into the remote base while the only probe's gate runs.
 	git(t, e.root, "--git-dir="+e.bare, "update-ref", "refs/heads/main", head)
 
-	var o outcome
-	select {
-	case o = <-got:
-	case <-time.After(probeMergeDeadline):
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-		t.Fatalf("the check did not stop within %s of the merge\n%s", probeMergeDeadline, e.out)
-	}
-	if took := time.Since(start); took >= probeMergeGateSeconds*time.Second {
-		t.Fatalf("the check took %s, as long as the gate", took)
-	}
+	// The gate cannot end by itself: the check returns only once it stopped the gate.
+	t.Cleanup(func() {
+		if !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Errorf("kill gate process %d: %v", pid, err)
+			}
+		}
+	})
+	o := testenv.Receive(t, "the end of the check after the merge", got)
+	probeMergeGone(t, pid)
 	if o.err != nil {
 		t.Fatalf("Combined: %v\n%s", o.err, e.out)
 	}
@@ -125,7 +133,6 @@ func TestCombinedCheckStopsWhenBranchMergesDuringSingleProbe(t *testing.T) {
 	if claims := e.liveClaims(t); len(claims) != 0 {
 		t.Fatalf("claims left after the stop: %+v", claims)
 	}
-	probeMergeGone(t, pid)
 	e.assertNoThrowaway(t)
 }
 
@@ -162,11 +169,7 @@ func TestCombinedCheckFetchFailureDuringProbeIsAnError(t *testing.T) {
 		res, err = Combined(context.Background(), e.o)
 	}()
 	// The first check fails within a millisecond, maybe before the gate wrote its pid.
-	select {
-	case <-done:
-	case <-time.After(probeMergeDeadline):
-		t.Fatalf("the check did not fail within %s of the failed fetch\n%s", probeMergeDeadline, e.out)
-	}
+	testenv.Receive(t, "the end of the check after the failed fetch", done)
 	if err == nil || !strings.Contains(err.Error(), "fetch origin") || !strings.Contains(err.Error(), "remote unreachable") ||
 		!strings.Contains(err.Error(), "next pass retries") {
 		t.Fatalf("Combined = %+v, %v; want the failed fetch of origin with the retry wording\n%s", res, err, e.out)

@@ -17,7 +17,8 @@ import (
 
 // claimActivityLatch is a gate command or git hook that creates started and waits until
 // release exists. The waiting shell runs in its own process group, killed when the test
-// ends, and gives up on its own once the latch directory is gone or after a minute.
+// ends, and gives up on its own once the latch directory is gone; it has no time limit, so
+// however slow the machine is, only the test releases it.
 type claimActivityLatch struct {
 	dir, started, release string
 	groups                *testenv.Groups
@@ -30,29 +31,28 @@ func newClaimActivityLatch(t *testing.T) claimActivityLatch {
 }
 
 func (l claimActivityLatch) script() string {
-	return l.groups.Script("touch " + testenv.Quote(l.started) + "; " + testenv.WaitForFileScript(l.dir, "release"))
+	return l.groups.Script("touch " + testenv.Quote(l.started) + "; " + testenv.WaitForFileUntilGoneScript(l.dir, "release"))
 }
 
-// wait polls until the latch's holder started. It fails the test as soon as the sync reporting
-// on done ends without it. How long the sync takes to get there depends on the machine's load,
-// so the only time bound is the test binary's own deadline, less a margin to report in.
+// wait waits until the latch's holder started (testenv.Eventually). It fails the test as soon
+// as the sync reporting on done ends without it.
 func (l claimActivityLatch) wait(t *testing.T, done <-chan error) {
 	t.Helper()
-	var expired <-chan time.Time
-	if deadline, ok := t.Deadline(); ok {
-		expired = time.After(time.Until(deadline) - 10*time.Second)
-	}
-	for {
+	ended, endErr := false, error(nil)
+	testenv.Eventually(t, "the start of the latched step", func() bool {
 		if _, err := os.Stat(l.started); err == nil {
-			return
+			return true
 		}
 		select {
-		case err := <-done:
-			t.Fatalf("the sync ended before the latched step started: %v", err)
-		case <-expired:
-			t.Fatal("the latched step never started and the sync is still running")
-		case <-time.After(time.Millisecond):
+		case endErr = <-done:
+			ended = true
+			return true
+		default:
+			return false
 		}
+	})
+	if ended {
+		t.Fatalf("the sync ended before the latched step started: %v", endErr)
 	}
 }
 
@@ -162,8 +162,8 @@ func TestSyncClaimActivityErrorStopsTheSyncNamingTaskAndStep(t *testing.T) {
 	}
 }
 
-// claimUntil polls the live claim on task id until want reports true, failing the test after
-// a deadline. It returns the claim that matched.
+// claimUntil polls the live claim on task id until want reports true (testenv.Eventually). It
+// returns the claim that matched.
 func claimUntil(t *testing.T, o Options, id, what string, want func(store.TaskClaim) bool) store.TaskClaim {
 	t.Helper()
 	ctx := context.Background()
@@ -172,20 +172,22 @@ func claimUntil(t *testing.T, o Options, id, what string, want func(store.TaskCl
 		t.Fatal(err)
 	}
 	defer s.Close()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
+	var got store.TaskClaim
+	var readErr error
+	testenv.Eventually(t, "the claim on "+id+" to show "+what, func() bool {
 		claims, err := s.ClaimedTasks(ctx)
 		if err != nil {
-			t.Fatal(err)
+			readErr = err
+			return true
 		}
-		if c, ok := claims[id]; ok && want(c) {
-			return c
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the claim on %s never showed %s; claims = %+v", id, what, claims)
-		}
-		time.Sleep(time.Millisecond)
+		c, ok := claims[id]
+		got = c
+		return ok && want(c)
+	})
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
+	return got
 }
 
 func TestSyncClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testing.T) {

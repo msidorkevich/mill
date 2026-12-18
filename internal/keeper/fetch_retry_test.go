@@ -11,11 +11,8 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
-
-// kfrTimeout ends a combined check whose gate would otherwise wait forever because the expected
-// fetch never came. It only bounds a broken run; a passing one never waits for it.
-const kfrTimeout = time.Minute
 
 // kfrWaitingGate is a gate command that stays running until fetched exists. The fetch under test
 // comes from the merge watcher, which runs only while the gate does, so the gate must outlast it.
@@ -51,8 +48,9 @@ func TestKeeperFetchRetryCombinedCheckSucceedsAfterOneFailure(t *testing.T) {
 	gateCmd, fetched := kfrWaitingGate(t)
 	e := cmsSetup(t, gateCmd, nil)
 	sleeps := kfrFlaky(e, 1, fetched)
-	ctx, cancel := context.WithTimeout(context.Background(), kfrTimeout)
-	defer cancel()
+	// The context ends a combined check whose gate would otherwise wait forever because the
+	// expected fetch never came; only the test binary's deadline bounds it.
+	ctx := testenv.HangContext(t)
 	res, err := Combined(ctx, e.o)
 	if err != nil || !res.Passed {
 		t.Fatalf("Combined = %+v, %v; want a green check after the retried fetch\n%s", res, err, e.out)
@@ -68,8 +66,9 @@ func TestKeeperFetchRetryCombinedCheckReportsUnreachableRemote(t *testing.T) {
 	gateCmd, _ := probeMergeBlockingGate(t)
 	e := cmsSetup(t, gateCmd, nil)
 	sleeps := kfrFlaky(e, 1000, "")
-	ctx, cancel := context.WithTimeout(context.Background(), kfrTimeout)
-	defer cancel()
+	// The context ends a combined check whose gate would otherwise wait forever because the
+	// expected fetch never came; only the test binary's deadline bounds it.
+	ctx := testenv.HangContext(t)
 	_, err := Combined(ctx, e.o)
 	if err == nil {
 		t.Fatalf("Combined succeeded though the remote was unreachable\n%s", e.out)

@@ -91,10 +91,10 @@ func (h *lcpHost) Start(ctx context.Context, spec host.ProcSpec) (host.Handle, e
 
 // lcpLandChildren waits until every child was restacked, merges each child's review on the
 // forge and lands it under the pass's claimer.
-func lcpLandChildren(e *ksmEnv) error {
+func lcpLandChildren(t *testing.T, e *ksmEnv) error {
 	ctx := context.Background()
 	for _, id := range lcpChildren {
-		if !pipelinedRestackWaitEvent(ctx, e.o.Store, id, "task-restacked") {
+		if !pipelinedRestackWaitEvent(t, ctx, e.o.Store, id, "task-restacked") {
 			return fmt.Errorf("%s was never restacked", id)
 		}
 	}
@@ -134,7 +134,7 @@ func TestKeepPassSkipsLandedChildrenOfLandedParent(t *testing.T) {
 	writeCommit(t, e.forge, "other.txt", "main moves on\n", "main moves on")
 	git(t, e.forge, "push", "-q", "origin", "main")
 	pushes := e.ksmPushLog(t)
-	h := &lcpHost{Host: e.o.Host, wts: map[string]bool{}, land: func() error { return lcpLandChildren(e) }}
+	h := &lcpHost{Host: e.o.Host, wts: map[string]bool{}, land: func() error { return lcpLandChildren(t, e) }}
 	for _, wt := range wts {
 		h.wts[wt] = true
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -74,10 +75,10 @@ func krlLeave(t *testing.T, dir string) string {
 		" & echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "; read -r _ < " + testenv.Quote(ready)
 }
 
-// krlAssertGone polls until the process krlLeave started no longer exists; a killed orphan
-// may take a moment to be collected. It checks every poll until a deadline; one still there
-// at the deadline is killed.
-func krlAssertGone(t *testing.T, dir string, poll time.Duration) {
+// krlAssertGone waits until the process krlLeave started no longer exists; a killed orphan
+// may take a moment to be collected (testenv.Eventually). One still there when the wait gives
+// up is killed.
+func krlAssertGone(t *testing.T, dir string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "pid"))
 	if err != nil {
@@ -85,22 +86,18 @@ func krlAssertGone(t *testing.T, dir string, poll time.Duration) {
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	if err != nil || pid <= 1 {
-		t.Fatalf("pid file holds %q", raw)
+		t.Fatalf("pid file %s holds %q", filepath.Join(dir, "pid"), raw)
 	}
-	deadline := time.Now().Add(2 * time.Minute)
-	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		if time.Now().After(deadline) {
+	gone := func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
+	defer func() {
+		if !gone() {
 			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
 				t.Errorf("kill process group %d: %v", pid, err)
 			}
-			t.Fatalf("leftover process %d is still alive", pid)
 		}
-		time.Sleep(poll)
-	}
+	}()
+	testenv.Eventually(t, fmt.Sprintf("the leftover process %d to be gone", pid), gone)
 }
-
-// krlPoll is how often krlAssertGone checks for the leftover process.
-const krlPoll = 5 * time.Millisecond
 
 func TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded(t *testing.T) {
 	t.Parallel()
@@ -114,7 +111,7 @@ func TestRestackLeftoverOfTheKeeperGateIsLoggedAndRecorded(t *testing.T) {
 	if len(res.Rebased) != 1 || len(res.Blocked) != 0 || e.keeperGates(t) != 1 {
 		t.Fatalf("result = %+v\n%s", res, e.out)
 	}
-	krlAssertGone(t, dir, krlPoll)
+	krlAssertGone(t, dir)
 	line := taskID + " keeper: killed 1 leftover process(es) started by the gate: sleep\n"
 	if !strings.Contains(e.out.String(), line) {
 		t.Fatalf("log lacks %q:\n%s", line, e.out)

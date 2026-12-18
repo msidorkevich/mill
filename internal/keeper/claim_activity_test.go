@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -16,10 +15,6 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
-
-// claimActivityDeadline bounds each wait for the pass to reach a step. It only ends a hung
-// test, so it is far longer than a step takes on a loaded machine.
-const claimActivityDeadline = time.Minute
 
 // claimActivityGate is a process host with a scripted gate: it starts no process, holds the
 // gate until open and then reports success, so load cannot turn the gate red.
@@ -36,8 +31,8 @@ func (e *env) scriptGate(t *testing.T) *claimActivityGate {
 	g.open = sync.OnceFunc(func() { close(g.release) })
 	t.Cleanup(g.open)
 	e.o.Host, e.o.Pipeline.Host = g, g
-	e.o.Cfg.GateTimeout.Duration = time.Hour
-	e.o.Pipeline.Cfg.GateTimeout.Duration = time.Hour
+	e.o.Cfg.GateTimeout.Duration = commandTimeout
+	e.o.Pipeline.Cfg.GateTimeout.Duration = commandTimeout
 	return g
 }
 
@@ -57,16 +52,10 @@ func (g *claimActivityGate) hasStarted() bool {
 	}
 }
 
-// wait polls until the gate started, failing the test after a deadline.
+// wait waits until the gate started (testenv.Receive).
 func (g *claimActivityGate) wait(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(claimActivityDeadline)
-	for !g.hasStarted() {
-		if time.Now().After(deadline) {
-			t.Fatal("the gate never started")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Receive(t, "the start of the gate", g.started)
 }
 
 type claimActivityGateRun struct {
@@ -89,7 +78,8 @@ func (r claimActivityGateRun) Kill() error { return nil }
 
 // claimActivityLatch is a git hook that creates started and waits until
 // release exists. The waiting shell runs in its own process group, killed when the test
-// ends, and gives up on its own once the latch directory is gone or after a minute.
+// ends, and gives up on its own once the latch directory is gone; it has no time limit, so
+// however slow the machine is, only the test releases it.
 type claimActivityLatch struct {
 	dir, started, release string
 	groups                *testenv.Groups
@@ -102,22 +92,16 @@ func newClaimActivityLatch(t *testing.T) claimActivityLatch {
 }
 
 func (l claimActivityLatch) script() string {
-	return l.groups.Script("touch " + testenv.Quote(l.started) + "; " + testenv.WaitForFileScript(l.dir, "release"))
+	return l.groups.Script("touch " + testenv.Quote(l.started) + "; " + testenv.WaitForFileUntilGoneScript(l.dir, "release"))
 }
 
-// wait polls until the latch's holder started, failing the test after a deadline.
+// wait waits until the latch's holder started (testenv.Eventually).
 func (l claimActivityLatch) wait(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(claimActivityDeadline)
-	for {
-		if _, err := os.Stat(l.started); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the latched step never started")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, "the start of the latched step", func() bool {
+		_, err := os.Stat(l.started)
+		return err == nil
+	})
 }
 
 func (l claimActivityLatch) open(t *testing.T) {
@@ -242,8 +226,8 @@ func TestKeepClaimActivityErrorStopsThePassNamingTaskAndStep(t *testing.T) {
 	}
 }
 
-// claimActivityUntil polls the live claim on task id until want reports true, failing the
-// test after a deadline. It returns the claim that matched.
+// claimActivityUntil polls the live claim on task id until want reports true
+// (testenv.Eventually). It returns the claim that matched.
 func (e *env) claimActivityUntil(t *testing.T, id string, what string, want func(store.TaskClaim) bool) store.TaskClaim {
 	t.Helper()
 	ctx := context.Background()
@@ -252,20 +236,22 @@ func (e *env) claimActivityUntil(t *testing.T, id string, what string, want func
 		t.Fatal(err)
 	}
 	defer s.Close()
-	deadline := time.Now().Add(claimActivityDeadline)
-	for {
+	var got store.TaskClaim
+	var readErr error
+	testenv.Eventually(t, "the claim on "+id+" to show "+what, func() bool {
 		claims, err := s.ClaimedTasks(ctx)
 		if err != nil {
-			t.Fatal(err)
+			readErr = err
+			return true
 		}
-		if c, ok := claims[id]; ok && want(c) {
-			return c
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the claim on %s never showed %s; claims = %+v\n%s", id, what, claims, e.out)
-		}
-		time.Sleep(time.Millisecond)
+		c, ok := claims[id]
+		got = c
+		return ok && want(c)
+	})
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
+	return got
 }
 
 func TestKeepClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -91,12 +90,14 @@ func TestStepOutputOfPipelinedSyncIsGroupedInStackOrder(t *testing.T) {
 	var once sync.Once
 	h.hold[wts["g1/t2"]] = func(context.Context) { once.Do(func() { close(t2Gating) }) }
 	h.hold[wts["g1/t1"]] = func(ctx context.Context) {
-		select {
-		case <-t2Gating:
-		case <-ctx.Done():
-		case <-time.After(20 * time.Second):
-			t.Error("t2's gate did not start while t1's gate was running")
-		}
+		pipelinedRestackUntil(t, ctx, "the start of t2's gate while t1's gate was running", func() bool {
+			select {
+			case <-t2Gating:
+				return true
+			default:
+				return false
+			}
+		})
 	}
 	out := &stepOutWriter{}
 	o.Out = out

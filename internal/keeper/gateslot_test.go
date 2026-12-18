@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const gateSlotPipelinePoll = time.Millisecond
@@ -70,23 +71,14 @@ func TestGateSlotCombinedCheckWaitsForASlot(t *testing.T) {
 		res, err := Combined(context.Background(), e.o)
 		done <- result{res, err}
 	}()
-	deadline := time.Now().Add(2 * time.Minute)
-	for !strings.Contains(out.String(), "waits for a free gate slot") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the combined check never waited for a gate slot:\n%s", out)
-		}
-		time.Sleep(gateSlotPipelinePoll)
-	}
+	testenv.Eventually(t, "the combined check to wait for a gate slot", func() bool {
+		return strings.Contains(out.String(), "waits for a free gate slot")
+	})
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the combined gate ran while every slot was held (stat: %v)", err)
 	}
 	release()
-	var r result
-	select {
-	case r = <-done:
-	case <-time.After(2 * time.Minute):
-		t.Fatalf("the combined check did not end:\n%s", out)
-	}
+	r := testenv.Receive(t, "the end of the combined check", done)
 	if r.err != nil || !r.res.Ran || !r.res.Passed {
 		t.Fatalf("Combined = %+v, %v\n%s", r.res, r.err, out)
 	}
@@ -122,21 +114,12 @@ func TestGateSlotCombinedCheckWaitEndsWhenCancelled(t *testing.T) {
 		_, err := Combined(ctx, e.o)
 		done <- err
 	}()
-	deadline := time.Now().Add(2 * time.Minute)
-	for !strings.Contains(out.String(), "waits for a free gate slot") {
-		if time.Now().After(deadline) {
-			t.Fatalf("the combined check never waited for a gate slot:\n%s", out)
-		}
-		time.Sleep(gateSlotPipelinePoll)
-	}
+	testenv.Eventually(t, "the combined check to wait for a gate slot", func() bool {
+		return strings.Contains(out.String(), "waits for a free gate slot")
+	})
 	cancel()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "gate slot") {
-			t.Fatalf("Combined err = %v, want the cancelled wait for a gate slot", err)
-		}
-	case <-time.After(2 * time.Minute):
-		t.Fatal("the combined check kept waiting after cancellation")
+	if err := testenv.Receive(t, "the end of the cancelled combined check", done); err == nil || !strings.Contains(err.Error(), "gate slot") {
+		t.Fatalf("Combined err = %v, want the cancelled wait for a gate slot", err)
 	}
 	release()
 	gateSlotPipelineHold(t, e.o.Store)()
