@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,8 +15,10 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/sysload"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -317,5 +320,76 @@ func TestLiveConfigWatchKeeperPassTakesTheRunsCurrentConfig(t *testing.T) {
 	defer s.Close()
 	if asked != 1 || cfg.MaxParallel != 3 {
 		t.Fatalf("asked %d times, max_parallel %d: want the run's current config, asked once", asked, cfg.MaxParallel)
+	}
+}
+
+// loadHigh is a probe that always reports a load above any limit; read is set at each reading
+// once armed is.
+type loadHigh struct {
+	sysload.Probe
+	armed, read *atomic.Bool
+}
+
+func (l loadHigh) Load1() (float64, error) {
+	if l.armed.Load() {
+		l.read.Store(true)
+	}
+	return 99, nil
+}
+
+// TestRunMoveGateReadsReloadedMaxLoad: the gate of a move before publish waits for the load; it
+// proceeds once gate_max_load = 0 is written to the config. Not parallel: it sets runMoveHook,
+// publish.LoadWaitSystem and publish.DefaultLoadPoll, which every run reads.
+func TestRunMoveGateReadsReloadedMaxLoad(t *testing.T) {
+	t.Setenv(config.MaxLoadEnv, "") // the config's limit applies, not TestMain's override
+	origSystem, origPoll := publish.LoadWaitSystem, publish.DefaultLoadPoll
+	var armed, read atomic.Bool
+	publish.LoadWaitSystem = func() sysload.Probe {
+		return loadHigh{sysload.NewFake(0, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4), &armed, &read}
+	}
+	publish.DefaultLoadPoll = time.Millisecond
+	t.Cleanup(func() { publish.LoadWaitSystem, publish.DefaultLoadPoll = origSystem, origPoll })
+	t.Cleanup(func() { runMoveHook = nil }) // after the run ended (cleanups run last first)
+
+	g := newGates(t)
+	script := schedScript(map[string]string{"g1/p": "p.txt", "g1/c": "c.txt"})
+	root, bare := ramRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	base, err := os.ReadFile(project.PathsAt(root).Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withLoad := func(settings string) { liveConfigWrite(t, root, settings+string(base)) }
+	withLoad("gate_max_load = 0\n") // no gate of the run waits until the move
+	// The move's gate starts after the config sets a limit the machine exceeds.
+	runMoveHook = func(id string) error {
+		if id == "g1/c" {
+			withLoad("gate_max_load = 1\n")
+			armed.Store(true)
+		}
+		return nil
+	}
+	s := openTestStore(t, root)
+	r, parked := ramStart(t, root, g, s)
+	// A commit on the forge's main changes the tree c is moved onto, so its gate runs again.
+	f := forge(t, bare)
+	gitC(t, f, "pull", "-q", "--ff-only", "origin", "main")
+	forgeCommit(t, f, "other.txt", "forge\n", "unrelated commit")
+	ramLandParent(t, s, r, f, parked, false)
+	g.release(t, "g1-c")
+	// The run started with gate_max_load = 0: from the move on, only a gate that reads the
+	// current config probes the load.
+	waitSched(t, r, "the move's gate to wait for the load", func() bool {
+		return read.Load()
+	})
+	if st, _ := statusOf(t, s, "g1/c"); st == store.TaskPublished {
+		t.Fatalf("g1/c published while the load was above gate_max_load\n%s", r.stdout)
+	}
+	withLoad("gate_max_load = 0\n")
+	waitStatus(t, s, r, "g1/c", store.TaskPublished)
+	if want := "g1/c: waiting for load (99.00 > gate_max_load 1)"; !strings.Contains(r.stdout.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, r.stdout)
+	}
+	if want := "config reloaded: gate_max_load applies to gates waiting or started from now"; !strings.Contains(r.stdout.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, r.stdout)
 	}
 }

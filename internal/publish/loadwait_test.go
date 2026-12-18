@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,5 +81,82 @@ func TestLoadWaitPublishGateZeroMaxLoadNeverWaits(t *testing.T) {
 	}
 	if strings.Contains(out, "waiting for load") {
 		t.Fatalf("gate_max_load = 0 waited:\n%s", out)
+	}
+}
+
+// TestPublishLoadWaitReadsLiveConfig: a gate waiting for the load ends on the poll after the
+// live config sets gate_max_load = 0, though the options' own Cfg keeps the old limit.
+func TestPublishLoadWaitReadsLiveConfig(t *testing.T) {
+	t.Setenv(config.MaxLoadEnv, "") // the explicit limit applies, not TestMain's override
+	ctx := context.Background()
+	o, _, br := fixture(t)
+	limit := 2.0
+	o.Cfg.GateMaxLoad = &limit
+	o.Cfg.GateLoadWait = config.Duration{Duration: time.Minute}
+	var asked atomic.Int64
+	o.Config = func() config.Config {
+		c := o.Cfg
+		if asked.Add(1) > 3 { // the gate's start and two polls see the limit
+			zero := 0.0
+			c.GateMaxLoad = &zero
+		}
+		return c
+	}
+	o.LoadProbe = sysload.NewFake(9.5, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4)
+	o.LoadPoll = time.Millisecond
+	var buf bytes.Buffer
+	o.Out = &buf
+	tk, err := o.Store.GetTask(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := GateAtHead(ctx, o, tk, br, "publish")
+	if err != nil || !g.Passed {
+		t.Fatalf("gate = passed %v, %v\n%s", g.Passed, err, &buf)
+	}
+	if want := "t1: waiting for load (9.50 > gate_max_load 2)"; !strings.Contains(buf.String(), want) {
+		t.Fatalf("output lacks %q:\n%s", want, &buf)
+	}
+}
+
+// TestPublishLiveConfigLogsTheRealLoad: under a live config with gate_max_load = 0 the gate
+// does not wait, and its command logs still record the machine's real load, not the idle
+// reading the load wait uses.
+func TestPublishLiveConfigLogsTheRealLoad(t *testing.T) {
+	t.Setenv(config.MaxLoadEnv, "") // the explicit limit applies, not TestMain's override
+	ctx := context.Background()
+	o, _, br := fixture(t)
+	o.Cfg.GateLoadWait = config.Duration{Duration: time.Minute}
+	o.Config = func() config.Config {
+		c := o.Cfg
+		zero := 0.0
+		c.GateMaxLoad = &zero
+		return c
+	}
+	o.LoadProbe = sysload.NewFake(9.5, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4)
+	o.LoadPoll = time.Millisecond
+	var buf bytes.Buffer
+	o.Out = &buf
+	tk, err := o.Store.GetTask(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := GateAtHead(ctx, o, tk, br, "publish")
+	if err != nil || !g.Passed {
+		t.Fatalf("gate = passed %v, %v\n%s", g.Passed, err, &buf)
+	}
+	if strings.Contains(buf.String(), "waiting for load") {
+		t.Fatalf("gate_max_load = 0 waited:\n%s", &buf)
+	}
+	logs, _ := filepath.Glob(filepath.Join(o.Paths.Runs, "t1", "publish", "*.log"))
+	if len(logs) == 0 {
+		t.Fatal("no gate log written")
+	}
+	b, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := gate.LoadLinePrefix + "load (1 min) 9.50 on 4 CPUs"; !strings.HasPrefix(string(b), want) {
+		t.Fatalf("gate log does not start with %q:\n%s", want, b)
 	}
 }
