@@ -157,10 +157,12 @@ func scnWorld(t *testing.T) *world {
 	w.cfg.WorktreeRoot = t.TempDir()
 	w.cfg.Runner.Kind = "fake"
 	w.cfg.Runner.FakeScript = "unused"
-	w.cfg.GateTimeout = config.Duration{Duration: time.Minute}
+	// Gates and hooks here must succeed: they get as long as the test binary, so no loaded
+	// machine reaches their timeout.
+	w.cfg.GateTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 	w.cfg.GateCheckBase = false
 	w.cfg.CleanOnLand = "off"
-	w.cfg.HookTimeout = config.Duration{Duration: 30 * time.Second}
+	w.cfg.HookTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 	w.cfg.StatusInterval = config.Duration{Duration: time.Millisecond}
 	w.cfg.WatchInterval = config.Duration{Duration: time.Millisecond}
 	w.cfg.GateLoadWait = config.Duration{Duration: time.Millisecond}

@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // tuiReposPoll is the injected poll interval of these tests.
@@ -156,13 +157,8 @@ func tuiReposTick(t *testing.T, m *Model) {
 	t.Helper()
 	got := make(chan tea.Msg, 1)
 	go func() { got <- m.tick()() }()
-	select {
-	case msg := <-got:
-		_, cmd := m.Update(msg)
-		asyncSettle(m, cmd)
-	case <-time.After(5 * time.Second):
-		t.Fatal("no poll tick within 5s")
-	}
+	_, cmd := m.Update(testenv.Receive(t, "the poll tick", got))
+	asyncSettle(m, cmd)
 }
 
 // tuiReposRun runs cmd and the commands its messages lead to, feeding every message to the

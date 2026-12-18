@@ -9,14 +9,14 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // ccFakeGo is the fake `go` put on PATH. It logs every call and prints canned output from
 // files in $CC_DIR: <kind>.<tree>.json (stdout), <kind>.<tree>.err (stderr, @ROOT@ replaced
-// by the tree's root), <kind>.<tree>.rc (exit status) and hang.<kind>.<tree> (wait forever).
+// by the tree's root), <kind>.<tree>.rc (exit status) and hang.<kind>.<tree> (wait until
+// killed, or until $CC_DIR is removed with its test, never for a fixed time).
 // kind is "all" for ./... and "one.<package with / as _>" for a single package; tree is
 // "checkout" or "tree".
 const ccFakeGo = `#!/bin/sh
@@ -28,7 +28,8 @@ if [ -n "$(find data.txt -mtime +365 2>/dev/null)" ]; then old=yes; fi
 echo "$kind $tree args=$* GODEBUG=$GODEBUG GOFLAGS=$GOFLAGS TOUCH=${TOUCH-unset} old=$old" >>"$CC_DIR/calls.log"
 if [ -e "$CC_DIR/hang.$kind.$tree" ]; then
 	: >"$CC_DIR/started"
-	exec sleep 120
+	while [ -d "$CC_DIR" ]; do sleep 0.01; done
+	exit 1
 fi
 [ -f "$CC_DIR/$kind.$tree.err" ] && sed "s|@ROOT@|$PWD|g" "$CC_DIR/$kind.$tree.err" >&2
 [ -f "$CC_DIR/$kind.$tree.json" ] && cat "$CC_DIR/$kind.$tree.json"
@@ -289,28 +290,27 @@ func TestCacheCheckRemovesTheWorktreeAfterSIGTERM(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(e.dir, "started")); err == nil {
-			break
+	exited := false
+	t.Cleanup(func() {
+		if !exited {
+			// The test failed before the script ended: stop it, then wait so nothing is left.
+			if err := cmd.Process.Kill(); err != nil {
+				t.Errorf("kill the script: %v", err)
+			}
+			<-done
 		}
-		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			t.Fatalf("the worktree run never started")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	})
+	testenv.Eventually(t, "the worktree run to start", func() bool {
+		_, err := os.Stat(filepath.Join(e.dir, "started"))
+		return err == nil
+	})
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Errorf("exit 0 after SIGTERM, want non-zero")
-		}
-	case <-time.After(30 * time.Second):
-		_ = cmd.Process.Kill()
-		t.Fatalf("the script did not end after SIGTERM")
+	err := testenv.Receive(t, "the script's exit after SIGTERM", done)
+	exited = true
+	if err == nil {
+		t.Errorf("exit 0 after SIGTERM, want non-zero")
 	}
 	e.assertClean()
 }

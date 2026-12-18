@@ -3,6 +3,7 @@ package runlock
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func TestAcquireIsExclusiveAndReleasable(t *testing.T) {
@@ -38,6 +38,17 @@ func TestAcquireIsExclusiveAndReleasable(t *testing.T) {
 	}
 }
 
+// holdUntilParentGone blocks a helper process until its stdin, a pipe from the test that
+// started it, ends: when the test closes it or exits. A helper killed by its test never gets
+// here; one whose test is gone ends instead of being left behind. It never ends on a timer.
+func holdUntilParentGone() {
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		fmt.Println("ERR read stdin:", err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 // TestHelperHoldLock is run as a child process by TestKilledHolderFreesLock.
 func TestHelperHoldLock(t *testing.T) {
 	t.Parallel()
@@ -51,16 +62,20 @@ func TestHelperHoldLock(t *testing.T) {
 		os.Exit(1)
 	}
 	fmt.Println("LOCKED")
-	time.Sleep(time.Minute)
+	holdUntilParentGone()
 }
 
 func TestKilledHolderFreesLock(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "run.lock")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLock$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The helper holds until its stdin ends: when it is killed first or this process exits.
+	if _, err := cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Start(); err != nil {
@@ -99,7 +114,7 @@ func TestSecondAcquireInSameProcessFailsAndKeepsLock(t *testing.T) {
 		t.Fatalf("second Acquire err = %v, want already-held error", err)
 	}
 	// A different process must still see the lock held.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLock$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
 	out, err := cmd.Output()
 	if err == nil || !strings.Contains(string(out), "ERR") || !strings.Contains(string(out), fmt.Sprint(os.Getpid())) {
@@ -107,7 +122,8 @@ func TestSecondAcquireInSameProcessFailsAndKeepsLock(t *testing.T) {
 	}
 }
 
-// TestHelperHoldLockWithChild locks, starts a long-running child, then waits to be killed.
+// TestHelperHoldLockWithChild locks, starts a child that reads fd 3 (a pipe the test keeps
+// open until its cleanup or its process ends), then waits to be killed.
 func TestHelperHoldLockWithChild(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv("RUNLOCK_TEST_PATH")
@@ -118,25 +134,42 @@ func TestHelperHoldLockWithChild(t *testing.T) {
 		fmt.Println("ERR", err)
 		os.Exit(1)
 	}
-	sleeper := exec.Command("sleep", "60")
+	// The child reads the test's separate pipe, not the helper's stdin: killing and reaping
+	// the helper closes its stdin pipe, but this one stays open until the test closes it.
+	sleeper := exec.Command("cat")
+	sleeper.Stdin = os.NewFile(3, "child-hold")
 	if err := sleeper.Start(); err != nil {
 		fmt.Println("ERR", err)
 		os.Exit(1)
 	}
 	fmt.Println("LOCKED", sleeper.Process.Pid)
-	time.Sleep(time.Minute)
+	holdUntilParentGone()
 }
 
 func TestChildOfKilledHolderDoesNotKeepLock(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "run.lock")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLockWithChild$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLockWithChild$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Start(); err != nil {
+	// The helper holds until its stdin ends: when it is killed first or this process exits.
+	if _, err := cmd.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	// The helper's child runs until this pipe's write end closes: in this test's cleanup, or
+	// when this process exits. cmd.Wait does not close it.
+	childHold, childRelease, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { childRelease.Close() })
+	cmd.ExtraFiles = []*os.File{childHold}
+	err = cmd.Start()
+	childHold.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 	line, err := bufio.NewReader(stdout).ReadString('\n')
@@ -199,10 +232,14 @@ func TestHeldReportsOwnProcessAndKeepsLock(t *testing.T) {
 func TestHeldReportsChildHolder(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "run.lock")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLock$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The helper holds until its stdin ends: when it is killed first or this process exits.
+	if _, err := cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Start(); err != nil {
@@ -248,7 +285,7 @@ func TestHolderReturnsOwnScopeAndKeepsLock(t *testing.T) {
 		t.Fatalf("Holder = %d, %+v, %v, %v; want %d, goal g1, true, nil", pid, sc, held, err, os.Getpid())
 	}
 	// A different process must still see the lock held: Holder did not close it.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLock$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
 	out, err := cmd.Output()
 	if err == nil || !strings.Contains(string(out), "ERR") {
@@ -259,10 +296,14 @@ func TestHolderReturnsOwnScopeAndKeepsLock(t *testing.T) {
 // startHolder runs TestHelperHoldLock in a child holding path with the given scope.
 func startHolder(t *testing.T, path string, sc Scope) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLock$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path, "RUNLOCK_TEST_GOAL="+sc.Goal, "RUNLOCK_TEST_TASK="+sc.Task)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The helper holds until its stdin ends: when it is killed first or this process exits.
+	if _, err := cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Start(); err != nil {
@@ -349,16 +390,20 @@ func TestHelperHoldLockJoined(t *testing.T) {
 		}
 	}
 	fmt.Println("LOCKED", l.RunID())
-	time.Sleep(time.Minute)
+	holdUntilParentGone()
 }
 
 func TestJoinedGoalsAndRunIDReadFromOtherProcess(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "run.lock")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLockJoined$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLockJoined$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_JOINED_PATH="+path, "RUNLOCK_TEST_GOAL=g1", "RUNLOCK_TEST_JOIN=g2,g3,g2,g1")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The helper holds until its stdin ends: when it is killed first or this process exits.
+	if _, err := cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Start(); err != nil {
@@ -408,7 +453,7 @@ func TestJoinUpdatesHolderAndKeepsLock(t *testing.T) {
 		t.Fatalf("lock file after Join = %q, want %q", data, wantFile)
 	}
 	// A different process must still see the lock held: Join did not close the file.
-	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$")
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLock$")
 	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
 	out, err := cmd.Output()
 	if err == nil || !strings.Contains(string(out), "ERR") || !strings.Contains(string(out), fmt.Sprint(os.Getpid())) {

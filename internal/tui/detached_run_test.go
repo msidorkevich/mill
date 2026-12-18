@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/store"
@@ -150,26 +149,16 @@ func TestDetachedExecRunnerStartsNewSessionAndAppendsToLog(t *testing.T) {
 		t.Errorf("pid = %d, want the started process's id", pid)
 	}
 
-	// The dashboard does not wait for the command, so poll its log until the deadline.
+	// The dashboard does not wait for the command, so poll its log.
 	var log string
-	deadline := time.NewTimer(30 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	for {
+	testenv.Eventually(t, "the detached command's output in its log", func() bool {
 		b, err := os.ReadFile(logPath)
 		if err != nil {
 			t.Fatalf("StartDetached returned without creating the log: %v", err)
 		}
-		if log = string(b); strings.Contains(log, "cwd ") {
-			break
-		}
-		select {
-		case <-deadline.C:
-			t.Fatalf("the log never got the script's output; it has:\n%s", log)
-		case <-tick.C:
-		}
-	}
+		log = string(b)
+		return strings.Contains(log, "cwd ")
+	})
 
 	for _, want := range []string{"stdin is empty", "args run g1"} {
 		if !strings.Contains(log, want) {

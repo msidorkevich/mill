@@ -13,9 +13,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/pgrun"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // helperEnv makes the test binary act as the pgrun helper: it runs Exec on its arguments.
@@ -55,22 +55,21 @@ func alive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
-// waitGone polls until pid no longer exists or the deadline passes.
+// waitGone waits until pid no longer exists.
 func waitGone(t *testing.T, what string, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for alive(pid) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s (pid %d) still alive after the group kill", what, pid)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testenv.Eventually(t, fmt.Sprintf("%s (pid %d) to be gone after the group kill", what, pid), func() bool {
+		return !alive(pid)
+	})
 }
 
 // checkGroupLeader starts the helper from shell, which runs sh that starts a background
 // grandchild, and checks the process group and that one group kill stops both.
 func checkGroupLeader(t *testing.T, shell string) {
-	script := `"$HELPER" -- /bin/sh -c 'sleep 300 >/dev/null 2>&1 & echo "$$ $!"; wait'`
+	// The grandchild waits until it is killed or the test's directory is removed, never for a
+	// fixed time a loaded machine could outlast.
+	wait := testenv.WaitForFileUntilGoneScript(t.TempDir(), "never")
+	script := `"$HELPER" -- /bin/sh -c ` + testenv.Quote(`(`+wait+`) >/dev/null 2>&1 & echo "$$ $!"; wait`)
 	cmd := shellCommand(t, shell, script)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

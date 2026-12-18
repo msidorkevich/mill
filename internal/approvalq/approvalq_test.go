@@ -24,6 +24,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 type env struct {
@@ -110,7 +111,9 @@ func setup(t *testing.T, publishMode string) *env {
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
-	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
+	// The gate must succeed: it gets as long as the test binary, so no loaded machine reaches
+	// its timeout.
+	cfg.GateTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 	cfg.Budget.Task = budget.Limits{}
 	cfg.GateCheckBase = false
 	e.cfg = cfg
