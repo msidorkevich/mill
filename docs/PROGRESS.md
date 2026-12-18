@@ -3573,6 +3573,13 @@ docs task ticks it and moves it into the goal's section.
   behind that no running process holds (no `mill gc` needed), and `mill doctor` warns when the worktree root is in Time Machine backups or Spotlight's index.
 - [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
   during a run). Its periodic store reads or redraws cost more than they should.
+  Seen again 2026-12-18 during `g114`: 25-52% of a CPU, and keys lagged while the load average was
+  110 on 8 cores. During a run the store's change token moves about every second, so nearly every
+  1s tick does the full read, and each full read runs whole-table aggregates over all 132 goals
+  (`AllTaskDeps`, `TaskAttemptStats` over every attempt, `GoalUsages`, `GoalTaskStamps`) even
+  though only the running goal changed; then the whole dashboard is drawn again. Finished goals
+  should be read once and kept; while the token keeps moving the full read should come at most
+  every few seconds.
 - [ ] Finding 206: a task stacked on a published but unlanded parent merged master into its branch
   ("merge origin/master (landed dependencies)") past the parent's review branch, which was still on
   the older master. Its publish was then refused: on top of the parent's branch its commit would also
@@ -3604,7 +3611,9 @@ docs task ticks it and moves it into the goal's section.
   `TestRunAutoPublishMoveHandsTheSlotOnlyToItsOwnTask` the keeper pass restacks `c1` itself (#965
   CI), and `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` finds `review/g1/c` at a commit
   other than the published one (#966 CI). Neither PR changed that code; #965 passed on its next
-  CI run.
+  CI run. `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` failed the same way on
+  2026-12-18 in the CI of #1036 (`g114/sweep-host-terminals`, which changes only
+  `internal/host`); see finding 224 for what that cost. The first test was fixed by `g135` (#1037).
 - [ ] Finding 213: the CI failure excerpt that the status hook records, and the CI fixer reads, is the
   end of the job log (artifact upload and cleanup), not the failing test. On #965 the fixer could not
   see `--- FAIL` and committed an unrelated change. The excerpt should hold the failing tests' output.
@@ -3676,6 +3685,11 @@ docs task ticks it and moves it into the goal's section.
   task and, through its dependents, the goal. Transient API errors (timeouts, overloads) are
   already retried without using an attempt (`internal/runner/classify.go`); errors from sleep or
   a dropped connection should be classified the same way.
+  Publishing has the same gap: on 2026-12-18 during a dark wake in clamshell sleep, publishing
+  the approved `g114/sweep-host-terminals` failed on `git ls-remote origin` ("Connection closed
+  by 140.82.121.3 port 22"), and mill blocked the task ("publishing the approved task failed")
+  until the operator ran `mill run g114 --retry-blocked` in the morning. A network error while
+  publishing should be retried later, not block the task.
 - [ ] Finding 221: agents that write code have no language server. Implementers, resolvers and CI
   fixers get `Bash`, `Read`, `Edit`, `Write`, `Glob` and `Grep` only (`ImplementerTools`), run with
   `--setting-sources project` and `--strict-mcp-config`, and `gopls` is not on the non-interactive
@@ -3723,6 +3737,14 @@ docs task ticks it and moves it into the goal's section.
   with Actions write, which the token used here lacked); green goes on as usual, and red again at
   the same head blocks the task with both runs' failing tests named. A test that failed in CI and
   passed on the re-run should be recorded as flaky (with its name) for a flaky-fix goal.
+  Seen again 2026-12-18: CI of #1036 (`g114/sweep-host-terminals`, verified, changes only
+  `internal/host`) failed in `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns`
+  (`internal/cli`, finding 212). mill took back the approval and sent the task back; the CI fixer
+  ran twice (attempts 2 and 3, about $0.83) while holding one of the three in-flight slots, found
+  nothing, and the task ended `already published at bd556ddf with no new changes; left
+  unchanged` with the PR still red. Only a later restack onto master pushed a new head that
+  passed. Before it spends an attempt, the CI fixer should check whether the failing tests are in
+  packages the task changed, or are known flaky; if neither, re-run CI first.
 - [ ] Finding 225: after its parent lands, a stacked PR keeps a stale head that looks mergeable for
   an hour. On 2026-12-17 (`g131`), #1001 merged at about 13:20 UTC and #1004 at about 13:40;
   GitHub retargeted their children #1002 (`sync-published-statuses`) and #1006
@@ -3762,3 +3784,10 @@ docs task ticks it and moves it into the goal's section.
   which compare the elapsed time of `waitHerdrResult` with Grace and StartTimeout plus Grace. The
   checks are lower bounds, so load alone should not fail them, but they decide the outcome from real
   time. Fix: inject the clock or the sleep into the reap and Herdr wait paths and check the grace on it.
+- [ ] Finding 228: the operator marks every PR ready for review by hand. Stacked PRs are opened as
+  drafts so that a child cannot be merged before its parent (finding 120), and mill never removes
+  the draft flag. On 2026-12-18 the operator clicked "Ready for review" on about 20 `g114` PRs, each
+  of which was already on master with green CI. Once a PR targets master (every parent landed),
+  is re-published at its current head and its CI is green, mill should mark it ready through the
+  status hook (a new `ready` event); a PR on an unlanded parent stays a draft, so merge order is
+  still enforced.
