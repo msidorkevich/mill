@@ -70,13 +70,17 @@ func withCtxErr(ctx context.Context, err error) error {
 // git lock, for as long as the hang lasts. Tests lower it.
 var networkTimeout = 5 * time.Minute
 
+// networkContext derives the context that ends a network command after networkTimeout. Tests
+// replace it to let the deadline pass at a chosen moment.
+var networkContext = context.WithTimeout
+
 // runNetwork runs git args in dir against remote under its own networkTimeout deadline,
 // derived from ctx. On expiry git and its children (ssh, upload-pack) are killed and the
 // error names the command, the remote and the timeout. A push runs with the repository's
 // hooks (commandWithHooks), so its pre-push hook can upload Git LFS objects; every other
 // command runs without them.
 func runNetwork(ctx context.Context, dir, remote string, args ...string) (string, error) {
-	nctx, cancel := context.WithTimeout(ctx, networkTimeout)
+	nctx, cancel := networkContext(ctx, networkTimeout)
 	defer cancel()
 	build := Command
 	if args[0] == "push" {

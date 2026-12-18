@@ -68,6 +68,9 @@ func lockWorktreePoll(ctx context.Context, dir string, poll time.Duration) (cont
 
 	v, _ := worktreeExclusiveLocks.LoadOrStore(gitDir, make(chan struct{}, 1))
 	mu := v.(chan struct{})
+	if len(mu) == cap(mu) {
+		lockWaiting(ctx, path)
+	}
 	select {
 	case mu <- struct{}{}:
 	case <-ctx.Done():
