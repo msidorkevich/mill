@@ -147,3 +147,18 @@ func (w *keepWatch) finish(ctx context.Context, actions []string, passErr error,
 	}
 	return code
 }
+
+// stepFunc returns the function to set as keeper.Options.Step: it records the step a pass is
+// in, and what it waits on, on the watch record, and clears them when the pass ends (an empty
+// step); the watch's pass end (passEnded) and stop clear them too. A failed record is printed;
+// the pass goes on, and the next step tries again. Safe on a nil watch (it records nothing).
+func (w *keepWatch) stepFunc(ctx context.Context) func(step, waitsOn string) {
+	if w == nil {
+		return nil
+	}
+	return func(step, waitsOn string) {
+		if err := w.s.SetKeeperWatchStep(context.WithoutCancel(ctx), w.id, step, waitsOn, w.env.now()); err != nil {
+			fmt.Fprintf(w.env.Stderr, "%s: record the keeper step: %v; the watch goes on and the next step tries again\n", w.name, err)
+		}
+	}
+}

@@ -85,6 +85,8 @@ type keepPassOpts struct {
 	// Session, when set, is the opened project (pipeline and store) the pass reuses; the caller
 	// keeps it open. Otherwise the pass opens one and closes it.
 	Session *keepSession
+	// StepOf, when set, returns the keeper.Options.Step of each goal's pass (nil for none).
+	StepOf func(goal string) func(step, waitsOn string)
 }
 
 // keepWatchPass is keepPass without slots or a claimer over goals, for command who.
@@ -118,6 +120,9 @@ func keepPass(ctx context.Context, env Env, o keepPassOpts) (passes []watchGoalP
 	results := map[string]*keeper.Result{}
 	for _, g := range o.Goals {
 		fmt.Fprintf(env.Stdout, "\nGoal %s:\n", g)
+		if o.StepOf != nil {
+			k.ko.Step = o.StepOf(g)
+		}
 		r, err := k.pass(ctx, g)
 		hint := ""
 		if err == nil {

@@ -832,6 +832,11 @@ mill/needs@1 .items[].ci string,omitempty
 mill/needs@1 .items[].command string
 mill/needs@1 .items[].goal_id string
 mill/needs@1 .items[].info bool,omitempty
+mill/needs@1 .items[].keeper_step string,omitempty
+mill/needs@1 .items[].keeper_step_since string,omitempty
+mill/needs@1 .items[].keeper_waits_on string,omitempty
+mill/needs@1 .items[].keeper_work array,omitempty
+mill/needs@1 .items[].keeper_work[] string
 mill/needs@1 .items[].key string
 mill/needs@1 .items[].kind string
 mill/needs@1 .items[].mergeable bool,omitempty
