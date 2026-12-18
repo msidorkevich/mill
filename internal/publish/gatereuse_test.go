@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // gateReuseFixture is fixture with a check_cmd that appends a line to a counter file outside
@@ -223,24 +224,17 @@ func TestGateWaitingForASlotGivesThePhaseBack(t *testing.T) {
 		done <- res{g.Passed, err}
 	}()
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testenv.Eventually(t, "the task to wait for a gate slot", func() bool {
 		cur, err := o.Store.GetTask(ctx, "t1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cur.Phase == store.PhaseGateWait {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("task never waited for a gate slot; phase %q", cur.Phase)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return cur.Phase == store.PhaseGateWait
+	})
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	r := <-done
+	r := testenv.Receive(t, "the gate to finish", done)
 	if r.err != nil || !r.passed {
 		t.Fatalf("gate = passed %v, %v", r.passed, r.err)
 	}

@@ -268,6 +268,8 @@ type Options struct {
 	// tests when set.
 	startGroupWatch func(rootPID int, interval time.Duration, onGroup func(int, time.Time), onErr func(error)) *host.GroupWatch
 	reapGroups      func(pgids []int, since time.Time, grace, poll time.Duration) ([]host.Leftover, error)
+	// withTimeout replaces context.WithTimeout for each call's Timeout in tests when set.
+	withTimeout func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (o Options) logWriter() io.Writer {
@@ -440,7 +442,11 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	var rctx context.Context
 	var cancel context.CancelFunc
 	if o.Timeout > 0 {
-		rctx, cancel = context.WithTimeout(ctx, o.Timeout)
+		withTimeout := context.WithTimeout
+		if o.withTimeout != nil {
+			withTimeout = o.withTimeout
+		}
+		rctx, cancel = withTimeout(ctx, o.Timeout)
 	} else {
 		rctx, cancel = context.WithCancel(ctx)
 	}

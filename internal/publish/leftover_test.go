@@ -20,7 +20,8 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// pglSleepEnv turns the test binary into `sleep 300`. macOS hides the environment of Apple
+// pglSleepEnv turns the test binary into a sleeper that runs until the directory of its
+// ready pipe is gone. macOS hides the environment of Apple
 // platform binaries such as /bin/sleep from ps, so the test runs a copy of the test binary
 // named sleep instead. Once running it writes a line to the named pipe in pglReadyEnv.
 const (
@@ -36,11 +37,17 @@ func init() {
 		os.Stderr.WriteString("pgl sleep helper: " + err.Error() + "\n")
 		os.Exit(127)
 	}
-	time.Sleep(300 * time.Second)
-	os.Exit(0)
+	// Sleep until the test's directory holding the ready file is gone, however long the
+	// test takes; the test kills it earlier.
+	for {
+		if _, err := os.Stat(filepath.Dir(os.Getenv(pglReadyEnv))); err != nil {
+			os.Exit(0)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
-// pglLeave returns a command that leaves `sleep 300` running in its own process group and
+// pglLeave returns a command that leaves a sleeper running in its own process group and
 // waits until it runs. Its pid is written to <dir>/pid (see pglAssertGone).
 //
 // Once the sleeper is started the command forks nothing more. It used to wait in a loop that
@@ -74,8 +81,8 @@ func pglLeave(t *testing.T, dir string) string {
 		" & echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "; read -r _ < " + testenv.Quote(ready)
 }
 
-// pglAssertGone polls until the process pglLeave started no longer exists; a killed orphan
-// may take a moment to be collected. One still there at the deadline is killed.
+// pglAssertGone polls until the process pglLeave started no longer exists, however long a
+// killed orphan takes to be collected. One still there when the test ends is killed.
 func pglAssertGone(t *testing.T, dir string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "pid"))
@@ -86,16 +93,14 @@ func pglAssertGone(t *testing.T, dir string) {
 	if err != nil || pid <= 1 {
 		t.Fatalf("pid file holds %q", raw)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		if time.Now().After(deadline) {
-			if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
-				t.Errorf("kill process group %d: %v", pid, err)
-			}
-			t.Fatalf("leftover process %d is still alive", pid)
+	t.Cleanup(func() {
+		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill process group %d: %v", pid, err)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	})
+	testenv.Eventually(t, "leftover process "+strconv.Itoa(pid)+" to be gone", func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
 }
 
 func TestPublishGateLeftoverIsLoggedAndRecorded(t *testing.T) {

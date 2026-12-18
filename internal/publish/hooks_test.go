@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // hookLog configures both hooks to append their stdin, one document per line, to a file and
@@ -264,16 +265,21 @@ func TestHookUpdateAfterParentLandsCarriesPreviousBase(t *testing.T) {
 func TestHookFailureLeavesTaskPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, cmd, want string
-		timeout         time.Duration
+		name, want string
+		cmd        func(t *testing.T) string
+		timeout    time.Duration
 	}{
-		{name: "exit", cmd: "echo boom; exit 3", want: "hook on_publish for t1 failed (exit 3): boom; re-run it with `mill hook run t1`\n", timeout: time.Minute},
-		{name: "timeout", cmd: "sleep 30", want: "hook on_publish for t1 failed (timed out after 100ms)", timeout: 100 * time.Millisecond},
+		{name: "exit", cmd: func(*testing.T) string { return "echo boom; exit 3" },
+			want: "hook on_publish for t1 failed (exit 3): boom; re-run it with `mill hook run t1`\n", timeout: finishingHookTimeout},
+		// The hook waits for a file nobody creates, so only the timeout ends it, however late
+		// that is noticed; the wait ends on its own once the test's directory is removed.
+		{name: "timeout", cmd: func(t *testing.T) string { return testenv.WaitForFileUntilGoneScript(t.TempDir(), "never") },
+			want: "hook on_publish for t1 failed (timed out after 100ms)", timeout: 100 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			o, bare, _ := fixture(t)
-			o.Cfg.OnPublish, o.Cfg.HookTimeout.Duration = tc.cmd, tc.timeout
+			o.Cfg.OnPublish, o.Cfg.HookTimeout.Duration = tc.cmd(t), tc.timeout
 			var stderr bytes.Buffer
 			res, err := Publish(context.Background(), o)
 			if err != nil {
