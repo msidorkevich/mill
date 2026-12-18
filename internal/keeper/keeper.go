@@ -101,6 +101,10 @@ type Options struct {
 	// gate_max_load, the gate slot, the CI probes), when the step ends, and with ("", "")
 	// when the pass ends, also on error. Nil reports nothing.
 	Step func(step, waitsOn string)
+	// QueueWork, when set, makes a pass queue the CI fixer of a task (its CI failure, or its
+	// gate red after the sync's restack) as store.KeeperWorkCIFix work instead of running it;
+	// RunWork runs it later. False runs the fixer inline, in the pass.
+	QueueWork bool
 	// steps is what the pass reports its steps through; Pass and Combined set it.
 	steps *stepper
 }
@@ -160,6 +164,17 @@ type Result struct {
 	// CIReruns lists the tasks whose failed CI runs again because the pass re-published them.
 	// It is for the record of a watch, not part of the JSON document.
 	CIReruns []string `json:"-"`
+	// Queued lists the keeper work the pass queued (QueueWork) instead of running it. It is
+	// not part of the JSON document.
+	Queued []QueuedWork `json:"-"`
+}
+
+// newResult is an empty Result whose lists are empty, not nil.
+func newResult() Result {
+	return Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
+		Blocked: []Blocked{}, Republished: []syncer.Republished{}, NeedsRepublish: []syncer.NeedsRepublish{}, Skipped: []Skipped{},
+		Queue: Queue{Published: []QueuePublished{}, Waiting: []QueueWaiting{}}, Busy: []syncer.Busy{}, CI: []cistatus.Change{},
+		HookRetries: []HookRetry{}}
 }
 
 type keeper struct {
@@ -408,10 +423,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	steps := &stepper{fn: o.Step}
 	defer steps.finish()
 	o.steps = steps
-	res := Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
-		Blocked: []Blocked{}, Republished: []syncer.Republished{}, NeedsRepublish: []syncer.NeedsRepublish{}, Skipped: []Skipped{},
-		Queue: Queue{Published: []QueuePublished{}, Waiting: []QueueWaiting{}}, Busy: []syncer.Busy{}, CI: []cistatus.Change{},
-		HookRetries: []HookRetry{}}
+	res := newResult()
 	if o.Claimer.Owner == "" {
 		o.Claimer = store.NewClaimer("keep")
 	}
@@ -456,7 +468,8 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 
-	// KP7 for the branches the sync re-gated: their gate is red, so the fixer runs.
+	// KP7 for the branches the sync re-gated: their gate is red, so the fixer runs (or is
+	// queued, with QueueWork).
 	for _, gr := range sr.GateRed {
 		t, err := k.Store.GetTask(ctx, gr.TaskID)
 		if err != nil {
@@ -467,6 +480,12 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		if landed, err := k.landedMeanwhile(ctx, t.ID, "running the fixer"); err != nil {
 			return res, err
 		} else if landed {
+			continue
+		}
+		if k.QueueWork {
+			if err := k.queueGateFix(ctx, t, gr.Gate); err != nil {
+				return res, err
+			}
 			continue
 		}
 		release, ok := k.agentSlot(t.ID)
@@ -1149,9 +1168,23 @@ func (k *keeper) gateAtHead(ctx, gctx context.Context, po publish.Options, t sto
 // failure becomes the findings of an implement attempt.
 // fixed reports whether the fixer got the task verified again.
 func (k *keeper) fix(ctx context.Context, t store.Task, g gate.Result, wasPublished bool) (fixed bool, err error) {
-	if err := k.Pipeline.RecordGateFailure(ctx, t.ID, g); err != nil {
-		return false, k.claims().Block(ctx, t.ID, fmt.Sprintf("keeper: the gate failed after the restack and its failure could not be recorded for the fixer: %v", err))
+	if recorded, err := k.recordGateFailure(ctx, t.ID, g); err != nil || !recorded {
+		return false, err
 	}
+	return k.fixRecorded(ctx, t, wasPublished)
+}
+
+// recordGateFailure records the red gate g of the claimed task id as the findings of its
+// fixer. A failure to record them blocks the task and recorded is false.
+func (k *keeper) recordGateFailure(ctx context.Context, id string, g gate.Result) (recorded bool, err error) {
+	if err := k.Pipeline.RecordGateFailure(ctx, id, g); err != nil {
+		return false, k.claims().Block(ctx, id, fmt.Sprintf("keeper: the gate failed after the restack and its failure could not be recorded for the fixer: %v", err))
+	}
+	return true, nil
+}
+
+// fixRecorded is fix once the gate failure is recorded as the fixer's findings.
+func (k *keeper) fixRecorded(ctx context.Context, t store.Task, wasPublished bool) (fixed bool, err error) {
 	if err := k.claims().Activity(ctx, t.ID, "fix"); err != nil {
 		return false, err
 	}
