@@ -5,6 +5,7 @@ package pipeline_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,16 +38,16 @@ func mglSleepBin(t *testing.T) string {
 }
 
 // mglBackground returns a shell command that starts `sleep 300` in a new process group,
-// writes its pid to dir/pid and waits until it runs, then passes.
+// writes its pid to dir/pid and waits, with no time limit, until it runs, then passes.
 func mglBackground(t *testing.T, dir string) string {
 	t.Helper()
 	return "MILL_TEST_LO_SLEEP=1 MILL_TEST_LO_READY=" + testenv.Quote(filepath.Join(dir, "ready")) + " " +
 		testenv.PgrunPrefix() + " " + testenv.Quote(mglSleepBin(t)) + " 300 >/dev/null 2>&1 & echo $! > " +
-		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileScript(dir, "ready")
+		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileUntilGoneScript(dir, "ready")
 }
 
-// mglAssertGone polls until the pid in dir/pid no longer exists; past the deadline the test
-// kills it and fails.
+// mglAssertGone waits until the pid in dir/pid no longer exists. If it is still there when
+// the test ends, the test kills it.
 func mglAssertGone(t *testing.T, dir string) {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(dir, "pid"))
@@ -57,20 +58,19 @@ func mglAssertGone(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
+	gone := false
+	t.Cleanup(func() {
+		if gone {
 			return
 		}
-		if time.Now().After(deadline) {
-			if kerr := syscall.Kill(pid, syscall.SIGKILL); kerr != nil {
-				t.Errorf("kill leftover %d: %v", pid, kerr)
-			}
-			t.Fatalf("leftover process %d still exists after the merge check (kill(0): %v)", pid, err)
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill leftover %d: %v", pid, err)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	})
+	testenv.Eventually(t, fmt.Sprintf("leftover process %d to be gone after the merge check", pid), func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
+	gone = true
 }
 
 func TestMergeCheckLeftoverIsLoggedAndRecorded(t *testing.T) {
@@ -81,7 +81,8 @@ func TestMergeCheckLeftoverIsLoggedAndRecorded(t *testing.T) {
 		"a": mcTask(map[string]string{"pkg/a.go": "package pkg\n\ntype hookA struct{}\n"}),
 		"b": mcTask(map[string]string{"pkg/b.go": "package pkg\n\ntype hookB struct{}\n"}),
 	}})
-	e.p.ReapGrace = 20 * time.Millisecond
+	// The reap grace stays the default: a leftover still there when it is over gets SIGKILL,
+	// so however late that happens the leftover ends the same way.
 	e.p.ReapPoll = time.Millisecond
 	if out := e.run(t, "a"); out.Status != store.TaskVerified {
 		t.Fatalf("a = %+v, want verified\n%s", out, e.out)

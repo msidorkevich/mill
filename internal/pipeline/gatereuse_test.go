@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // gateReuseSetup is a pipeline whose gate appends a line to a counter file outside the
@@ -94,9 +95,7 @@ func TestGateReuseIdenticalTreeSkipsTheGateWithoutASlot(t *testing.T) {
 	// Every gate slot is held: b only finishes because a reuse takes no slot.
 	release := gateSlotPipelineHold(t, e)
 	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	out, err := e.p.Run(ctx, "b")
+	out, err := e.p.Run(testenv.HangContext(t), "b")
 	if err != nil || out.Status != store.TaskVerified {
 		t.Fatalf("b = %+v, %v\n%s", out, err, e.out)
 	}

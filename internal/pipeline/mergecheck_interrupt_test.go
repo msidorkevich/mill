@@ -5,16 +5,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func TestMergeCheckInterruptedBlocksAndRemovesWorktree(t *testing.T) {
 	t.Parallel()
-	mark := filepath.Join(t.TempDir(), "started")
-	e := mergeCheckSetup(t, "touch '"+mark+"' && sleep 60", runner.FakeScript{Tasks: map[string]runner.Script{
+	dir := t.TempDir()
+	mark := filepath.Join(dir, "started")
+	// The check cannot finish by itself: nothing creates dir/never, and the loop only ends
+	// when the interrupt kills it (or, should that fail, when the test removes dir).
+	check := "touch '" + mark + "' && " + testenv.WaitForFileUntilGoneScript(dir, "never")
+	e := mergeCheckSetup(t, check, runner.FakeScript{Tasks: map[string]runner.Script{
 		"a": mcTask(map[string]string{"pkg/a.go": "package pkg\n"}),
 		"b": mcTask(map[string]string{"pkg/b.go": "package pkg\n"}),
 	}})
@@ -29,28 +33,18 @@ func TestMergeCheckInterruptedBlocksAndRemovesWorktree(t *testing.T) {
 		_, err := e.p.Run(ctx, e.id("b"))
 		done <- err
 	}()
-	deadline := time.Now().Add(time.Minute)
-	for {
-		if _, err := os.Stat(mark); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the merge check command did not start\n%s", e.out)
-		}
+	testenv.Eventually(t, "the merge check command to start", func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("Run of b returned before the merge check command started: %v\n%s", err, e.out)
-		case <-time.After(5 * time.Millisecond):
+		default:
 		}
-	}
+		_, err := os.Stat(mark)
+		return err == nil
+	})
 	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Run of b interrupted during its merge check returned %v, want no error\n%s", err, e.out)
-		}
-	case <-time.After(time.Minute):
-		t.Fatalf("Run of b did not return after it was interrupted\n%s", e.out)
+	if err := testenv.Receive(t, "the return of b's interrupted run", done); err != nil {
+		t.Fatalf("Run of b interrupted during its merge check returned %v, want no error\n%s", err, e.out)
 	}
 	b := e.status(t, "b")
 	if b.Status != store.TaskBlocked || b.Reason != "interrupted" || b.Phase != store.PhaseMergeCheck {

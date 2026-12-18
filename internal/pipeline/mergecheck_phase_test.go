@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // mcpEnv is a goal with verified task a and task b sharing a directory with it, whose merge
@@ -51,32 +52,23 @@ func (e *mcpEnv) mcpStart(t *testing.T, ctx context.Context) <-chan error {
 		_, err := e.p.Run(ctx, e.id("b"))
 		done <- err
 	}()
-	deadline := time.Now().Add(time.Minute)
-	for {
-		if _, err := os.Stat(e.mark); err == nil {
-			return done
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the merge check command did not start\n%s", e.out)
-		}
+	testenv.Eventually(t, "the merge check command to start", func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("Run of b returned before the merge check command started: %v\n%s", err, e.out)
-		case <-time.After(mergeCheckPoll):
+		default:
 		}
-	}
+		_, err := os.Stat(e.mark)
+		return err == nil
+	})
+	return done
 }
 
 // mcpWait waits for b's run to return and fails on an error.
 func (e *mcpEnv) mcpWait(t *testing.T, done <-chan error) {
 	t.Helper()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Run of b: %v\n%s", err, e.out)
-		}
-	case <-time.After(time.Minute):
-		t.Fatalf("Run of b did not return\n%s", e.out)
+	if err := testenv.Receive(t, "the return of b's run", done); err != nil {
+		t.Fatalf("Run of b: %v\n%s", err, e.out)
 	}
 }
 

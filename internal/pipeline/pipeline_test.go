@@ -27,6 +27,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/sysload"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 type env struct {
@@ -73,10 +74,10 @@ func setup(t *testing.T, checkCmd string, script runner.Script, tweak func(*conf
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
-	// Far above any test gate even on a heavily loaded machine: with a short timeout the tiny
-	// gate scripts time out under load and triage and resume misbehave. Tests that exercise
-	// the gate timeout set their own short one.
-	cfg.GateTimeout = config.Duration{Duration: 2 * time.Minute}
+	// Until shortly before the test binary's deadline, which no loaded machine reaches before
+	// the test hangs: with a shorter timeout the tiny gate scripts time out under load and
+	// triage and resume misbehave. Tests that exercise the gate timeout set their own short one.
+	cfg.GateTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 	cfg.Budget.Task = budget.Limits{} // unlimited unless a test sets it
 	// Most test gates check for the task's own output, which the starting point cannot pass;
 	// the gate triage tests turn the base check on.

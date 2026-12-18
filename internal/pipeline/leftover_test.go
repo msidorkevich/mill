@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,19 +64,21 @@ func loSleepBin(t *testing.T) string {
 
 // loBackground returns a shell command that starts `sleep 300` in a new process group,
 // output redirected, writes its pid to dir/pid and waits until it runs, so the process is
-// the sleep itself (not a platform binary on the way to it) when the shell exits.
+// the sleep itself (not a platform binary on the way to it) when the shell exits. The wait
+// has no time limit: only the sleep's ready file ends it (or the removal of dir).
 func loBackground(t *testing.T, dir string) string {
 	t.Helper()
 	return loSleepEnv + "=1 " + loReadyEnv + "=" + testenv.Quote(filepath.Join(dir, "ready")) + " " +
 		testenv.PgrunPrefix() + " " + testenv.Quote(loSleepBin(t)) + " 300 >/dev/null 2>&1 & echo $! > " +
-		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileScript(dir, "ready")
+		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileUntilGoneScript(dir, "ready")
 }
 
-// loSetup is setup with millisecond reap timings.
+// loSetup is setup with millisecond reap polls. The reap grace stays the default: the reap
+// ends as soon as the leftovers are gone, and one still there when the grace is over gets
+// SIGKILL, so however late either happens the leftover ends the same way.
 func loSetup(t *testing.T, checkCmd string, script runner.Script, tweak func(*config.Config)) *env {
 	t.Helper()
 	e := setup(t, checkCmd, script, tweak)
-	e.p.ReapGrace = 20 * time.Millisecond
 	e.p.ReapPoll = time.Millisecond
 	return e
 }
@@ -118,24 +121,23 @@ func loPid(t *testing.T, dir string) int {
 	return pid
 }
 
-// loAssertGone polls until pid no longer exists; a killed orphan may take a moment to be
-// reaped by init. If it is still there at the deadline the test kills it and fails.
+// loAssertGone waits until pid no longer exists; a killed orphan may take a moment to be
+// reaped by init. If it is still there when the test ends, the test kills it.
 func loAssertGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
+	gone := false
+	t.Cleanup(func() {
+		if gone {
 			return
 		}
-		if time.Now().After(deadline) {
-			if kerr := syscall.Kill(pid, syscall.SIGKILL); kerr != nil {
-				t.Errorf("kill leftover %d: %v", pid, kerr)
-			}
-			t.Fatalf("leftover process %d still exists after the attempt (kill(0): %v)", pid, err)
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill leftover %d: %v", pid, err)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	})
+	testenv.Eventually(t, fmt.Sprintf("leftover process %d to be gone after the run", pid), func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
+	gone = true
 }
 
 func loAssertAlive(t *testing.T, done <-chan struct{}) {

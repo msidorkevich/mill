@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // mctcAChecks is task a's check: it passes alone but fails once b's b.txt is merged in.
@@ -80,7 +81,7 @@ func mctcSetup(t *testing.T, taskChecks bool) *mergeCheckEnv {
 	cfg.GateCheckBase = false
 	cfg.OwnsPolicy = "off"
 	cfg.WorktreeRoot = t.TempDir()
-	cfg.GateTimeout = config.Duration{Duration: 2 * time.Minute}
+	cfg.GateTimeout = config.Duration{Duration: testenv.HangLimit(t)} // the gates must pass, however slow the machine
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
 	cfg.Budget.Task = budget.Limits{}
