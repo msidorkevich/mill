@@ -45,7 +45,8 @@ const CIRepublishedEvent = "ci-republished"
 // nothing unless ci_fix is set. A failure of an older head is ignored: the next poll queries
 // the current one. A task the pass's poll failed for is left to a later pass. A send-back runs
 // no agent and needs no agent slot; a restack of a stale base, whose resolver or gate fixer may
-// run, takes one first.
+// run, takes one first. With QueueWork it queues a ci-fix item for the task instead, which
+// RunWork runs.
 func (k *keeper) fixCI(ctx context.Context) error {
 	if !k.Cfg.CIFix {
 		return nil
@@ -64,7 +65,7 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		if slices.Contains(k.pollFailed, ts.ID) {
 			continue
 		}
-		_, due, err := k.ciFailure(ctx, ts.ID)
+		rec, due, err := k.ciFailure(ctx, ts.ID)
 		if err != nil {
 			return err
 		}
@@ -77,24 +78,37 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		} else if landed {
 			continue
 		}
+		if k.QueueWork {
+			if err := k.queueCIFix(ctx, ts.ID, ciFixReasonCI+rec.SHA); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
-			// Read again under the claim: another process may have acted on it meanwhile.
-			rec, due, err := k.ciFailure(ctx, ts.ID)
-			if err != nil || due == ciNotDue {
-				return err
-			}
-			if due == ciDueBaseMoved {
-				_, err := k.ciStaleBase(ctx, ts.ID, rec, true)
-				return err
-			}
-			k.steps.set("CI fixer "+ts.ID, "")
-			defer k.steps.set("", "")
-			return k.ciFix(ctx, ts.ID, rec)
+			_, _, err := k.actOnCIFailure(ctx, ts.ID)
+			return err
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// actOnCIFailure reads the CI failure of the claimed published task id again, as another
+// process may have acted on it meanwhile, and acts on it if it is still due. It returns the
+// record read and whether it acted.
+func (k *keeper) actOnCIFailure(ctx context.Context, id string) (cistatus.Record, bool, error) {
+	rec, due, err := k.ciFailure(ctx, id)
+	if err != nil || due == ciNotDue {
+		return rec, false, err
+	}
+	if due == ciDueBaseMoved {
+		_, err := k.ciStaleBase(ctx, id, rec, true)
+		return rec, true, err
+	}
+	k.steps.set("CI fixer "+id, "")
+	defer k.steps.set("", "")
+	return rec, true, k.ciFix(ctx, id, rec)
 }
 
 // ciDue says what a pass does about the latest CI record of a published task.
