@@ -1962,3 +1962,80 @@ func TestBitbucketUpdateFailsWhenMergedLookupFails(t *testing.T) {
 		t.Errorf("posts = %+v, want none", posts)
 	}
 }
+
+func TestBitbucketHookReadyPutsDraftFalse(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() { s.open["mill/g1/feature"] = 7 })
+	in := bbInput(t, map[string]any{"event": "ready"})
+	bbExpectSuccess(t, bbRunHook(t, t.TempDir(), in, bbEnv(s)...), s.html(7))
+	puts := s.bbOnly(http.MethodPut)
+	if len(puts) != 1 || puts[0].Path != "/repositories/acme/widgets/pullrequests/7" {
+		t.Fatalf("PUTs = %+v, want one to /repositories/acme/widgets/pullrequests/7", puts)
+	}
+	if d, ok := puts[0].Body["draft"]; !ok || d != false {
+		t.Fatalf("PUT body = %v, want draft false", puts[0].Body)
+	}
+	if posts := s.bbOnly(http.MethodPost); len(posts) != 0 {
+		t.Fatalf("POSTs = %+v, want none", posts)
+	}
+}
+
+func TestBitbucketHookReadyWithoutPRFails(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "ready"}), bbEnv(s)...)
+	if res.Code == 0 {
+		t.Fatalf("exit 0, want a failure when the branch has no PR\nstdout: %s", res.Stdout)
+	}
+	for _, want := range []string{"bitbucket hook:", "no open pull request", "mill/g1/feature"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
+	}
+	if puts := s.bbOnly(http.MethodPut); len(puts) != 0 {
+		t.Fatalf("PUTs = %+v, want none", puts)
+	}
+}
+
+func TestBitbucketHookStalePostsFailedMergeOrderStatus(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() { s.open["mill/g1/feature"] = 7 })
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "stale"}), bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	got := s.bbBuildStatuses(bbHeadSHA)
+	if len(got) != 1 {
+		t.Fatalf("build statuses = %v, want one", got)
+	}
+	want := map[string]any{"key": "mill-merge-order", "name": "mill/merge-order", "state": "FAILED",
+		"description": "stale base: wait for mill to re-publish", "url": s.html(7)}
+	for k, v := range want {
+		if got[0][k] != v {
+			t.Errorf("status %s = %v, want %v (body %v)", k, got[0][k], v, got[0])
+		}
+	}
+	if puts := s.bbOnly(http.MethodPut); len(puts) != 0 {
+		t.Fatalf("PUTs = %+v, want none", puts)
+	}
+}
+
+func TestBitbucketHookStaleWarnsWhenStatusRefused(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() { s.buildStatusStatus = http.StatusForbidden })
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "stale"}), bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0 when Bitbucket refuses the status\nstderr: %s", res.Code, res.Stderr)
+	}
+	if got := s.bbBuildStatuses(bbHeadSHA); len(got) != 1 || got[0]["state"] != "FAILED" {
+		t.Fatalf("build statuses = %v, want one FAILED", got)
+	}
+	for _, want := range []string{"bitbucket hook: warning:", "mill/merge-order", bbHeadSHA, "403", "Repositories: Write"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
+	}
+}
