@@ -3791,3 +3791,16 @@ docs task ticks it and moves it into the goal's section.
   is re-published at its current head and its CI is green, mill should mark it ready through the
   status hook (a new `ready` event); a PR on an unlanded parent stays a draft, so merge order is
   still enforced.
+- [ ] Finding 229: a verified task whose parent lands is gated again locally before its first
+  publish, even with `restack_gate = "ci"`, so each merge costs another turn of the single gate
+  slot. `restack_gate` covers only tasks that are already published; a verified task that waited
+  for its parent is moved onto master and re-gated (`gating after rebase`) before it is pushed.
+  On 2026-12-18 during `g136` (load 100-175 on 8 cores): `keeper-step-report` was verified at
+  11:39 UTC, moved onto master at 11:39 when its parent landed, and published only at 12:51;
+  `store-keeper-work-claim` was moved onto master at 12:51 and published at 14:12. Each re-gate
+  itself took about 10 minutes; the rest was waiting for the gate slot, while new tasks queued
+  behind it for the same slot (`publish-live-load-wait` 12:28-12:51, `store-watch-step` from
+  13:08). The task's own change was gated on its parent's head and checked by the verifier; the
+  move only adds what master gained since. With `restack_gate = "ci"` such a task should be
+  pushed right after the move and CI should be its check, as for a published task: red CI sends
+  it back as usual. Only a move that needed conflict resolution should be gated locally first.
