@@ -21,7 +21,17 @@ mill is a Go CLI (Go 1.27, module `github.com/msidorkevich/mill`). Requirements:
 - Tests use temporary directories and temporary git repos only. Never touch `~/.mill`, the
   repo's own `.mill/`, `~/.claude` or the network.
 - No real agent calls in tests: use the fake runner (`internal/runner/fake.go`).
-- Tests are deterministic: inject clocks, no sleeps to wait for state (poll with a deadline).
+- Tests are deterministic: inject clocks, no sleeps to wait for state (wait with the helpers below).
+- A test passes however slow or loaded the machine is. The outcome of a test never depends on
+  real time:
+  - No assertion on elapsed time as an upper bound, no fixed limit a slow machine can exceed,
+    and no `nothing happened within N ms` as proof. Fixed quiet windows are not allowed.
+  - Wait for a state with `testenv.Eventually`, `testenv.Receive` or `testenv.HangContext`.
+    Their limit is the test binary's deadline and only ends a hung test.
+  - Prove order with barriers (files, channels) and time with an injected clock.
+  - A test of a timeout passes however late the timeout is noticed. A command or hook that is
+    expected to finish gets a timeout no loaded machine reaches.
+  - Raising a time limit is not a fix for a flaky test.
 
 ## Before you finish
 - Agents cannot run `mill` or `./bin/mill`: workers are denied the command by their role
