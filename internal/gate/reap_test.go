@@ -21,16 +21,25 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// grReadyEnv turns the test binary into `sleep 300`: it writes a line to the file (or named
-// pipe) named in the variable and keeps it open while it sleeps. macOS hides the environment
-// of Apple platform binaries such as /bin/sleep, so the tests run a copy of the test binary
-// named sleep instead.
-const grReadyEnv = "MILL_TEST_GR_READY"
+// grReadyEnv turns the test binary into a sleeper that never ends by itself while the test
+// process runs: it writes a line to the file (or named pipe) named in the variable and keeps
+// it open while it sleeps. grOwnerEnv holds the pid of the test process, so a sleeper nobody
+// killed ends after it. macOS hides the environment of Apple platform binaries such as
+// /bin/sleep, so the tests run a copy of the test binary named sleep instead.
+const (
+	grReadyEnv = "MILL_TEST_GR_READY"
+	grOwnerEnv = "MILL_TEST_GR_OWNER"
+)
 
 func init() {
 	ready := os.Getenv(grReadyEnv)
 	if ready == "" {
 		return
+	}
+	owner, err := strconv.Atoi(os.Getenv(grOwnerEnv))
+	if err != nil || owner <= 1 {
+		os.Stderr.WriteString("gr helper: " + grOwnerEnv + " is not the pid of the test process\n")
+		os.Exit(127)
 	}
 	// The write end stays open until the process ends: a reader of the pipe gets the line
 	// whenever its open returns, and never depends on catching a writer that opens and
@@ -43,7 +52,9 @@ func init() {
 		os.Stderr.WriteString("gr helper: " + err.Error() + "\n")
 		os.Exit(127)
 	}
-	time.Sleep(300 * time.Second)
+	for grAlive(owner) {
+		time.Sleep(100 * time.Millisecond)
+	}
 	os.Exit(0)
 }
 
@@ -83,15 +94,20 @@ func grRead(path string) string {
 	return "read -r _ < " + testenv.Quote(path) + " || :"
 }
 
-// grLeave returns a script that leaves `sleep 300` running in its own process group with
-// its output redirected, and waits until it runs. Its pid is written to <dir>/pid.
-func grLeave(t *testing.T, bin, dir string) string {
+// grLeave returns a script that leaves a sleeper (see grReadyEnv), with args on its command
+// line, running in its own process group with its output redirected, and waits until it runs.
+// Its pid is written to <dir>/pid.
+func grLeave(t *testing.T, bin, dir string, args ...string) string {
 	t.Helper()
 	// The line the sleeper writes to the ready pipe ends the script's read of it.
 	ready := filepath.Join(dir, "ready")
 	grFifo(t, ready)
-	return grReadyEnv + "=" + testenv.Quote(ready) + " " + testenv.PgrunPrefix() + " " +
-		testenv.Quote(bin) + " 300 >/dev/null 2>&1 &\n" +
+	cmd := testenv.Quote(bin)
+	for _, a := range args {
+		cmd += " " + testenv.Quote(a)
+	}
+	return grReadyEnv + "=" + testenv.Quote(ready) + " " + grOwnerEnv + "=" + strconv.Itoa(os.Getpid()) + " " +
+		testenv.PgrunPrefix() + " " + cmd + " >/dev/null 2>&1 &\n" +
 		"echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "\n" +
 		grRead(ready)
 }
@@ -123,9 +139,11 @@ func grAlive(pid int) bool { return !errors.Is(syscall.Kill(pid, 0), syscall.ESR
 // grWaitGone waits for an orphaned process to be collected after it was killed.
 func grWaitGone(t *testing.T, pid int) {
 	t.Helper()
-	hostWaitFor(t, "leftover process "+strconv.Itoa(pid)+" to exit", func() bool { return !grAlive(pid) })
+	testenv.Eventually(t, "leftover process "+strconv.Itoa(pid)+" to exit", func() bool { return !grAlive(pid) })
 }
 
+// grOpts is opts with fast reap polling. No outcome depends on the grace: a leftover still
+// there when it ends gets SIGKILL and is reported the same.
 func grOpts(t *testing.T, cmds ...string) Options {
 	o := opts(t, cmds...)
 	o.ReapGrace, o.ReapPoll = 5*time.Second, 5*time.Millisecond
@@ -143,12 +161,12 @@ func grLog(t *testing.T, c CmdResult) string {
 
 const grLine = "mill: killed 1 leftover process(es) started by the gate command: sleep\n"
 
-// grBystander starts a `sleep 300` that no gate command started and returns a check that it
-// is still running.
+// grBystander starts a sleeper that no gate command started and returns a check that it is
+// still running.
 func grBystander(t *testing.T, bin string) (spared func()) {
 	t.Helper()
-	other := exec.Command(bin, "300")
-	other.Env = []string{grReadyEnv + "=" + filepath.Join(t.TempDir(), "ready")}
+	other := exec.Command(bin)
+	other.Env = []string{grReadyEnv + "=" + filepath.Join(t.TempDir(), "ready"), grOwnerEnv + "=" + strconv.Itoa(os.Getpid())}
 	if err := testenv.StartRetry(other); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +227,7 @@ func TestGateReapsAfterEveryOutcome(t *testing.T) {
 			dir := t.TempDir()
 			spared := grBystander(t, bin)
 			script := grLeave(t, bin, dir) + "\n"
+			waiting := filepath.Join(dir, "waiting")
 			if end == "wait" {
 				// A foreground wait on a pipe the test holds open and never writes to: it ends
 				// when the gate kills the command, or with the test process at the latest.
@@ -223,7 +242,7 @@ func TestGateReapsAfterEveryOutcome(t *testing.T) {
 						t.Errorf("close %s: %v", never, err)
 					}
 				})
-				script += ": > " + testenv.Quote(filepath.Join(dir, "waiting")) + "\n" +
+				script += ": > " + testenv.Quote(waiting) + "\n" +
 					grRead(never)
 			} else {
 				script += end
@@ -233,22 +252,15 @@ func TestGateReapsAfterEveryOutcome(t *testing.T) {
 			defer cancel()
 			switch name {
 			case "timeout":
-				o.Timeout = 5 * time.Second
+				// The timeout reaches the command once the leftover runs and the script waits.
+				o.Host, o.Timeout = newHostWaitStarted(t, waiting), time.Millisecond
 			case "interrupt":
-				go func() {
-					deadline := time.Now().Add(o.Timeout)
-					for ctx.Err() == nil && time.Now().Before(deadline) {
-						if _, err := os.Stat(filepath.Join(dir, "waiting")); err == nil {
-							cancel()
-						}
-						time.Sleep(5 * time.Millisecond)
-					}
-				}()
+				hostWaitCancel(t, waiting, cancel)
 			}
 			r := Run(ctx, o)
 			pid := grPid(t, dir)
 			c := r.Commands[0]
-			want := map[string]string{"fail": "", "timeout": "timed out after 5s", "interrupt": "interrupted"}[name]
+			want := map[string]string{"fail": "", "timeout": "timed out after 1ms", "interrupt": "interrupted"}[name]
 			if r.Passed || c.Error != want {
 				t.Fatalf("command = %+v, want error %q", c, want)
 			}

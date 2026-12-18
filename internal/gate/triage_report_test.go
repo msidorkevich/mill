@@ -36,7 +36,8 @@ func triageReportFail(mode triageReportMode, tests ...string) string {
 	return "printf -- '" + b.String() + "' > \"$MILL_TEST_REPORT_DIR/go.json\"; echo ...; exit 1"
 }
 
-// triageReportCmd is triageCmd with millisecond reaping.
+// triageReportCmd is triageCmd with millisecond reaping. Its commands leave no process
+// behind, so no outcome depends on the grace.
 func triageReportCmd(t *testing.T, body string) Options {
 	t.Helper()
 	o := triageCmd(t, body)

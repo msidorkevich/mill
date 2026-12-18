@@ -4,32 +4,18 @@ package gate
 
 import (
 	"context"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/msidorkevich/mill/internal/testenv"
 )
-
-// spLeave is grLeave with arg added to the sleeper's command line.
-func spLeave(t *testing.T, bin, dir, arg string) string {
-	t.Helper()
-	ready := filepath.Join(dir, "ready")
-	grFifo(t, ready)
-	return grReadyEnv + "=" + testenv.Quote(ready) + " " + testenv.PgrunPrefix() + " " +
-		testenv.Quote(bin) + " 300 " + testenv.Quote(arg) + " >/dev/null 2>&1 &\n" +
-		"echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "\n" +
-		grRead(ready)
-}
 
 func TestGateSpareProcessesLeavesMatchingLeftoverRunning(t *testing.T) {
 	t.Parallel()
 	bin := grSleepBin(t)
 	keepDir, killDir := t.TempDir(), t.TempDir()
 
-	o := grOpts(t, spLeave(t, bin, keepDir, "spare-me")+"\n"+spLeave(t, bin, killDir, "other"))
+	o := grOpts(t, grLeave(t, bin, keepDir, "spare-me")+"\n"+grLeave(t, bin, killDir, "other"))
 	o.SpareProcesses = []*regexp.Regexp{regexp.MustCompile(`(?:^|\s)spare-me(?:\s|$)`)}
 	r := Run(context.Background(), o)
 	keep, kill := grPid(t, keepDir), grPid(t, killDir)
@@ -57,7 +43,7 @@ func TestGateSpareProcessesOnlyMatchingLeftoverIsNotRecorded(t *testing.T) {
 	t.Parallel()
 	bin, dir := grSleepBin(t), t.TempDir()
 
-	o := grOpts(t, spLeave(t, bin, dir, "spare-me"))
+	o := grOpts(t, grLeave(t, bin, dir, "spare-me"))
 	o.SpareProcesses = []*regexp.Regexp{regexp.MustCompile(`spare-me`)}
 	r := Run(context.Background(), o)
 	pid := grPid(t, dir)
@@ -80,7 +66,7 @@ func TestGateSpareProcessesNonMatchingLeftoverKilledAsBefore(t *testing.T) {
 	t.Parallel()
 	bin, dir := grSleepBin(t), t.TempDir()
 
-	o := grOpts(t, spLeave(t, bin, dir, "other"))
+	o := grOpts(t, grLeave(t, bin, dir, "other"))
 	o.SpareProcesses = []*regexp.Regexp{regexp.MustCompile(`spare-me`)}
 	r := Run(context.Background(), o)
 	pid := grPid(t, dir)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func opts(t *testing.T, cmds ...string) Options {
@@ -19,7 +20,7 @@ func opts(t *testing.T, cmds ...string) Options {
 		Cmds:    cmds,
 		LogDir:  t.TempDir(),
 		Env:     host.WorkerEnv(),
-		Timeout: hostWaitDeadline,
+		Timeout: testenv.HangLimit(t),
 	}
 }
 
@@ -61,10 +62,11 @@ func TestNoChecksFails(t *testing.T) {
 
 func TestTimeoutFails(t *testing.T) {
 	t.Parallel()
-	o := opts(t, "sleep 5")
-	o.Timeout = 200 * time.Millisecond
+	cmd, started := hostWaitEndless(t)
+	o := opts(t, cmd)
+	o.Host, o.Timeout = newHostWaitStarted(t, started), time.Millisecond
 	r := Run(context.Background(), o)
-	if r.Passed || !strings.Contains(r.Commands[0].Error, "timed out") {
+	if r.Passed || r.Commands[0].Error != "timed out after 1ms" {
 		t.Fatalf("timeout = %+v", r)
 	}
 }

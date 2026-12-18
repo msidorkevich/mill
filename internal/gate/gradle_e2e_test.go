@@ -102,7 +102,6 @@ func TestGradleE2EFailedJUnitTestIsFoundInTheReport(t *testing.T) {
 	o := opts(t, "gradle check --offline")
 	o.Dir = dir
 	o.Env = host.WorkerEnv()
-	o.Timeout = 5 * time.Minute
 	o.TestReports = []string{gradleE2EGlob}
 	o.ReapGrace, o.ReapPoll = 50*time.Millisecond, 5*time.Millisecond
 	r := Run(context.Background(), o)

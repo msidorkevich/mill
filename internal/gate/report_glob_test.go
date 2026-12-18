@@ -43,12 +43,15 @@ func reportGlobSource(t *testing.T, name, content string) string {
 	return reportDirShellQuote(p)
 }
 
-// reportGlobCopy is a shell command that copies src to rel inside the worktree.
+// reportGlobCopy is a shell command that copies src to rel inside the worktree, with an mtime
+// far after the start of any command: a file system may stamp files with a clock that lags a
+// few milliseconds behind time.Now, which would make the report of a fast command stale.
 func reportGlobCopy(src, rel string) string {
-	return "mkdir -p " + reportDirShellQuote(filepath.Dir(rel)) + " && cp " + src + " " + reportDirShellQuote(rel)
+	return "mkdir -p " + reportDirShellQuote(filepath.Dir(rel)) + " && cp " + src + " " + reportDirShellQuote(rel) +
+		" && touch -t 203701010000 " + reportDirShellQuote(rel)
 }
 
-// reportGlobStale writes content to rel in dir with an mtime an hour in the past.
+// reportGlobStale writes content to rel in dir with an mtime long before any command starts.
 func reportGlobStale(t *testing.T, dir, rel, content string) {
 	t.Helper()
 	p := filepath.Join(dir, filepath.FromSlash(rel))
@@ -58,7 +61,7 @@ func reportGlobStale(t *testing.T, dir, rel, content string) {
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-time.Hour)
+	old := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(p, old, old); err != nil {
 		t.Fatal(err)
 	}
