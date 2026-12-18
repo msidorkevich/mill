@@ -85,9 +85,8 @@ func codexReq(t *testing.T) Request {
 
 func codexRun(t *testing.T, c *Codex, req Request) Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	res, err := c.Run(ctx, req)
+	// A run that must succeed has no deadline a slow machine can reach.
+	res, err := c.Run(testenv.HangContext(t), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,13 +322,11 @@ func TestCodexErrorMapping(t *testing.T) {
 
 func TestCodexBudgetLimitKillsTheProcess(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	afterKill := filepath.Join(dir, "survived")
-	// Two turns cross the 2000-token limit; the fake then blocks until it is killed. It sleeps
-	// past the test's deadline, so a run that never kills it fails as "did not stop".
+	// Two turns cross the 2000-token limit; the fake then blocks until it is killed. It
+	// never ends by itself, so the run returns only through the budget kill.
 	f := codexWriteFake(t, codexFakeSpec{
 		lines: []string{codexTurnCompleted(1000, 0, 200), codexTurnCompleted(1000, 0, 200)},
-		tail:  "sleep 90\ntouch " + testenv.Quote(afterKill),
+		tail:  blockUntilKilled(t),
 	})
 	req := codexReq(t)
 	req.Budget = budget.Limits{Tokens: 2000}
@@ -337,10 +334,11 @@ func TestCodexBudgetLimitKillsTheProcess(t *testing.T) {
 	var mu sync.Mutex
 	var reported budget.Usage
 	req.OnUsage = func(d budget.Usage) { mu.Lock(); reported = reported.Add(d); mu.Unlock() }
+	var pid int
+	req.OnStart = func(s Started) { pid = s.PID }
 
 	c := codexNew(f.bin)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx := context.Background()
 	type outcome struct {
 		res Result
 		err error
@@ -350,21 +348,7 @@ func TestCodexBudgetLimitKillsTheProcess(t *testing.T) {
 		res, err := c.Run(ctx, req)
 		done <- outcome{res, err}
 	}()
-	deadline := time.Now().Add(60 * time.Second)
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	var out outcome
-wait:
-	for {
-		select {
-		case out = <-done:
-			break wait
-		case <-tick.C:
-			if time.Now().After(deadline) {
-				t.Fatal("run did not stop when the budget was exceeded")
-			}
-		}
-	}
+	out := testenv.Receive(t, "the result of the run over budget", done)
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
@@ -378,22 +362,23 @@ wait:
 	if res.Usage != want || reported != want {
 		t.Fatalf("usage = %+v, reported %+v, want %+v", res.Usage, reported, want)
 	}
-	if _, err := os.Stat(afterKill); !os.IsNotExist(err) {
-		t.Fatalf("the fake kept running after the kill: %v", err)
-	}
+	requireGroupGone(t, pid)
 }
 
 func TestCodexCancelledContext(t *testing.T) {
 	t.Parallel()
-	f := codexWriteFake(t, codexFakeSpec{lines: []string{codexTurnCompleted(100, 0, 10)}, tail: "sleep 30"})
+	f := codexWriteFake(t, codexFakeSpec{lines: []string{codexTurnCompleted(100, 0, 10)}, tail: blockUntilKilled(t)})
 	req := codexReq(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req.OnUsage = func(budget.Usage) { cancel() }
+	var pid int
+	req.OnStart = func(s Started) { pid = s.PID }
 	res, err := codexNew(f.bin).Run(ctx, req)
 	if err != nil || res.Status != StatusCancelled {
 		t.Fatalf("result = %+v, %v; want cancelled", res, err)
 	}
+	requireGroupGone(t, pid)
 }
 
 func TestCodexMissingModelNamesTheConfigKey(t *testing.T) {

@@ -93,9 +93,8 @@ func opencodeReq(t *testing.T) Request {
 
 func runOpencode(t *testing.T, o *Opencode, req Request) Result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	res, err := o.Run(ctx, req)
+	// A run that must succeed has no deadline a slow machine can reach.
+	res, err := o.Run(testenv.HangContext(t), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,24 +263,21 @@ func stepFinish(extra string) string {
 
 func TestOpencodeBudgetLimitKillsTheProcess(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	afterKill := filepath.Join(dir, "survived")
-	// Two steps cross the 2000-token limit; the fake then blocks until it is killed. It sleeps
-	// past the test's deadline, so a run that never kills it fails as "did not stop".
+	// Two steps cross the 2000-token limit; the fake then blocks until it is killed. It
+	// never ends by itself, so the run returns only through the budget kill.
 	f := writeFakeOpencode(t, "", []string{stepFinish(`,"cost":0.01`), stepFinish(`,"cost":0.01`)},
-		"sleep 90\ntouch "+testenv.Quote(afterKill))
+		blockUntilKilled(t))
 	req := opencodeReq(t)
 	req.Budget = budget.Limits{Tokens: 2000}
 	req.Count = budget.CountBillable
 	var mu sync.Mutex
 	var reported budget.Usage
 	req.OnUsage = func(d budget.Usage) { mu.Lock(); reported = reported.Add(d); mu.Unlock() }
+	var pid int
+	req.OnStart = func(s Started) { pid = s.PID }
 
 	o := newTestOpencode(f.bin)
-	// The deadline is generous for a loaded machine (process start-up dominates); the
-	// context outlives it so only the budget kill can end the run before the deadline.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx := context.Background()
 	type outcome struct {
 		res Result
 		err error
@@ -291,21 +287,7 @@ func TestOpencodeBudgetLimitKillsTheProcess(t *testing.T) {
 		res, err := o.Run(ctx, req)
 		done <- outcome{res, err}
 	}()
-	deadline := time.Now().Add(60 * time.Second)
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	var out outcome
-wait:
-	for {
-		select {
-		case out = <-done:
-			break wait
-		case <-tick.C:
-			if time.Now().After(deadline) {
-				t.Fatal("run did not stop when the budget was exceeded")
-			}
-		}
-	}
+	out := testenv.Receive(t, "the result of the run over budget", done)
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
@@ -319,9 +301,7 @@ wait:
 	if !sameUsage(res.Usage, want) || !sameUsage(reported, want) {
 		t.Fatalf("usage = %+v, reported %+v, want %+v", res.Usage, reported, want)
 	}
-	if _, err := os.Stat(afterKill); !os.IsNotExist(err) {
-		t.Fatalf("the fake kept running after the kill: %v", err)
-	}
+	requireGroupGone(t, pid)
 }
 
 func TestOpencodeErrorMapping(t *testing.T) {
@@ -352,15 +332,18 @@ func TestOpencodeErrorMapping(t *testing.T) {
 
 func TestOpencodeCancelledContext(t *testing.T) {
 	t.Parallel()
-	f := writeFakeOpencode(t, "", []string{stepFinish(`,"cost":0.01`)}, "sleep 30")
+	f := writeFakeOpencode(t, "", []string{stepFinish(`,"cost":0.01`)}, blockUntilKilled(t))
 	req := opencodeReq(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req.OnUsage = func(budget.Usage) { cancel() }
+	var pid int
+	req.OnStart = func(s Started) { pid = s.PID }
 	res, err := newTestOpencode(f.bin).Run(ctx, req)
 	if err != nil || res.Status != StatusCancelled {
 		t.Fatalf("result = %+v, %v; want cancelled", res, err)
 	}
+	requireGroupGone(t, pid)
 }
 
 func TestOpencodeConfigAndTmpdirAreSetOutsideTheWorktree(t *testing.T) {

@@ -3,15 +3,18 @@ package runner
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func TestFakePlaysStepsInOrderPerRole(t *testing.T) {
@@ -179,13 +182,13 @@ func TestLoadFakeScriptTasksKey(t *testing.T) {
 
 func TestFakeDelayHonoursCancellation(t *testing.T) {
 	t.Parallel()
-	f := NewFake(Script{RoleImplementer: {{DelayMS: 60000}, {DelayMS: 20}}})
+	// The first delay outlasts any test binary, so only the cancellation can end it.
+	f := NewFake(Script{RoleImplementer: {{DelayMS: math.MaxInt32}, {DelayMS: 20}}})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	start := time.Now()
 	res, err := f.Run(ctx, Request{Role: RoleImplementer})
-	if err != nil || res.Status != StatusCancelled || time.Since(start) > 5*time.Second {
-		t.Fatalf("res = %+v err = %v after %s, want prompt StatusCancelled", res, err, time.Since(start))
+	if err != nil || res.Status != StatusCancelled {
+		t.Fatalf("res = %+v err = %v, want StatusCancelled", res, err)
 	}
 	res, err = f.Run(context.Background(), Request{Role: RoleImplementer})
 	if err != nil || res.Status != StatusOK {
@@ -269,16 +272,23 @@ func TestFakeShellNilEnvIsEmpty(t *testing.T) {
 func TestFakeShellReturnsWhenShellExitsDespiteBackgroundJob(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	script := `sleep 30 >/dev/null 2>&1 & printf done > done.txt`
+	// The background job never ends by itself, so Run returning while it is alive shows that
+	// Run did not wait for it.
+	script := "(" + untilTestEnds(t) + ") >/dev/null 2>&1 &\nprintf '%s' $! > bg.pid; printf done > done.txt"
 	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
 	env := []string{"PATH=" + os.Getenv("PATH")}
-	start := time.Now()
 	res, err := f.Run(context.Background(), Request{Role: RoleImplementer, Dir: dir, Env: env})
 	if err != nil || res.Status != StatusOK {
 		t.Fatalf("Run = %+v, %v; want OK", res, err)
 	}
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("Run took %s; it waited for the background job", elapsed)
+	bg := fsgReadInt(t, filepath.Join(dir, "bg.pid"))
+	t.Cleanup(func() {
+		if err := syscall.Kill(bg, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("stop the background job %d: %v", bg, err)
+		}
+	})
+	if err := syscall.Kill(bg, 0); err != nil {
+		t.Fatalf("background job %d is gone when Run returned (%v); want it still running", bg, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "done.txt")); err != nil {
 		t.Fatalf("shell did not finish: %v", err)
@@ -327,7 +337,7 @@ func TestFakeShellRunsAfterUsageAndBeforeFiles(t *testing.T) {
 func TestFakeShellCancelledWithContextEndsCancelled(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	script := `touch started.txt && sleep 30`
+	script := "touch started.txt && " + untilTestEnds(t)
 	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
 	env := []string{"PATH=" + os.Getenv("PATH")}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -338,24 +348,14 @@ func TestFakeShellCancelledWithContextEndsCancelled(t *testing.T) {
 		done <- res
 	}()
 	started := filepath.Join(dir, "started.txt")
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("shell never started")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testenv.Eventually(t, "the shell to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
 	cancel()
-	select {
-	case res := <-done:
-		if res.Status != StatusCancelled {
-			t.Fatalf("status = %s, want cancelled", res.Status)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return after cancellation")
+	// The shell never ends by itself, so Run returns only through the cancellation.
+	if res := testenv.Receive(t, "the result of the cancelled Run", done); res.Status != StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", res.Status)
 	}
 }
 
@@ -363,12 +363,14 @@ func TestFakeShellReportsItsPidToOnStartBeforeItExits(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	// The shell exits zero only once OnStart has made release.txt, so OnStart must run while it is
-	// alive. The loop is bounded so that a missing call fails the test instead of hanging it.
+	// alive. The loop gives up only at the test binary's deadline (it counts completed 10ms
+	// sleeps), so that a missing call fails the test instead of hanging it.
+	rounds := testenv.HangLimit(t) / (10 * time.Millisecond)
 	script := `printf '%s' $$ > pid.txt
 n=0
 while [ ! -e release.txt ]; do
-	n=$((n+1)); [ $n -le 1000 ] || exit 1
-	sleep 0.01
+	[ $n -le ` + strconv.FormatInt(int64(rounds), 10) + ` ] || exit 1
+	if sleep 0.01; then n=$((n+1)); fi
 done`
 	f := NewFake(Script{RoleImplementer: {{Shell: script}}})
 	var got []Started
