@@ -2,19 +2,43 @@ package syncer
 
 import (
 	"context"
+	"path/filepath"
+	"reflect"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-const (
-	syncExclPoll     = time.Millisecond
-	syncExclDeadline = 20 * time.Second
-	// syncExclGrace is how long the restack must keep waiting for the held worktree.
-	syncExclGrace = 300 * time.Millisecond
-)
+// syncExclLockWait is a context that tells when a call made with it is about to take the
+// worktree lock (gitx.LockWorktree) of one worktree: that lock looks up its own key in the
+// context right before it waits, so the lookup is the moment the caller reaches the wait.
+type syncExclLockWait struct {
+	context.Context
+	gitDir  string
+	reached chan struct{}
+	once    sync.Once
+}
+
+// syncExclLockWaitContext returns a context whose reached channel closes once a call made
+// with it reaches the worktree lock of wt.
+func syncExclLockWaitContext(t *testing.T, wt string) *syncExclLockWait {
+	t.Helper()
+	gitDir := git(t, wt, "rev-parse", "--absolute-git-dir")
+	if resolved, err := filepath.EvalSymlinks(gitDir); err == nil {
+		gitDir = resolved
+	}
+	return &syncExclLockWait{Context: context.Background(), gitDir: gitDir, reached: make(chan struct{})}
+}
+
+func (c *syncExclLockWait) Value(key any) any {
+	if v := reflect.ValueOf(key); v.Kind() == reflect.String && v.Type().String() == "gitx.wtExclusiveKey" && v.String() == c.gitDir {
+		c.once.Do(func() { close(c.reached) })
+	}
+	return c.Context.Value(key)
+}
 
 type syncExclOutcome struct {
 	res Result
@@ -22,10 +46,10 @@ type syncExclOutcome struct {
 }
 
 // syncExclSync runs Sync in the background and returns its outcome on a channel.
-func syncExclSync(o Options) <-chan syncExclOutcome {
+func syncExclSync(ctx context.Context, o Options) <-chan syncExclOutcome {
 	ch := make(chan syncExclOutcome, 1)
 	go func() {
-		res, err := Sync(context.Background(), o)
+		res, err := Sync(ctx, o)
 		ch <- syncExclOutcome{res, err}
 	}()
 	return ch
@@ -64,35 +88,26 @@ func TestWorktreeExclusiveSyncRestackWaitsForHeldWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	done := syncExclSync(o)
+	wait := syncExclLockWaitContext(t, br.Worktree)
+	done := syncExclSync(wait, o)
 
-	deadline := time.Now().Add(syncExclDeadline)
-	for syncExclActivity(t, o, "g1/b") != "sync: restack" && time.Now().Before(deadline) {
-		time.Sleep(syncExclPoll)
-	}
+	// The restack reached the wait for b's worktree, and cannot get past it while the test
+	// holds the lock.
+	testenv.Receive(t, "the wait of b's restack for its worktree", wait.reached)
 	if got := syncExclActivity(t, o, "g1/b"); got != "sync: restack" {
-		t.Fatalf("b's restack never started (activity %q)", got)
+		t.Fatalf("b waits for its worktree with activity %q, want its restack", got)
 	}
-	grace := time.Now().Add(syncExclGrace)
-	for time.Now().Before(grace) {
-		select {
-		case out := <-done:
-			t.Fatalf("Sync finished while the worktree was held: %+v, %v", out.res, out.err)
-		default:
-		}
-		if head := git(t, br.Worktree, "rev-parse", "HEAD"); head != br.HeadSHA {
-			t.Fatalf("b moved to %s while its worktree was held", head)
-		}
-		time.Sleep(syncExclPoll)
+	select {
+	case out := <-done:
+		t.Fatalf("Sync finished while the worktree was held: %+v, %v", out.res, out.err)
+	default:
+	}
+	if head := git(t, br.Worktree, "rev-parse", "HEAD"); head != br.HeadSHA {
+		t.Fatalf("b moved to %s while its worktree was held", head)
 	}
 	unlock()
 
-	var out syncExclOutcome
-	select {
-	case out = <-done:
-	case <-time.After(syncExclDeadline):
-		t.Fatal("Sync did not finish after the worktree was released")
-	}
+	out := testenv.Receive(t, "the end of the sync after the worktree was released", done)
 	if out.err != nil {
 		t.Fatal(out.err)
 	}

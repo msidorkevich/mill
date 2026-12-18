@@ -97,8 +97,9 @@ func combinedSetup(t *testing.T, checkCmd string, locals []string, content map[s
 	cfg := config.Default()
 	cfg.CheckCmd = checkCmd
 	cfg.WorktreeRoot = e.wtRoot
-	// The timeout only guards against a hang: a short one turns a slow machine into a red gate.
-	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
+	// A timeout a slow machine can reach turns it into a red gate.
+	cfg.GateTimeout = config.Duration{Duration: commandTimeout}
+	cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	e.o = Options{Store: s, Cfg: cfg, Paths: paths, Host: host.NewExec(), Out: e.out}
 	return e
 }
@@ -560,10 +561,9 @@ func TestCombinedClaimsEveryBranchWithCombinedCheckActivity(t *testing.T) {
 	t.Parallel()
 	l := newClaimActivityLatch(t)
 	e := combinedSetup(t, l.script(), []string{"a", "b"}, nil)
-	// The gate is held until the test releases it, so the timeout only guards against a hang.
-	// A short timeout would turn a slow machine into a red gate, because the gate's clock runs
-	// while the test is still reading the claims.
-	e.o.Cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
+	// The gate is held until the test releases it: a timeout a slow machine can reach would
+	// turn it into a red gate, because the gate's clock runs while the test reads the claims.
+	e.o.Cfg.GateTimeout = config.Duration{Duration: commandTimeout}
 	h := &nameHost{}
 	e.o.Host = h
 	type result struct {

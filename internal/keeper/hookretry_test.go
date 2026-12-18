@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/hook"
@@ -19,7 +18,7 @@ func hookRetrySetup(t *testing.T, failures int) *env {
 	t.Helper()
 	e := setup(t, "true", runner.Script{})
 	counter := filepath.Join(t.TempDir(), "runs")
-	e.o.Cfg.HookTimeout = config.Duration{Duration: 30 * time.Second}
+	e.o.Cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	e.o.Cfg.OnPublish = `n=$(cat '` + counter + `' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '` + counter + `'; ` +
 		`if [ $n -le ` + strconv.Itoa(failures) + ` ]; then echo "gh: auth failed"; exit 2; fi; echo https://example.test/pr/7`
 	if _, err := publish.Publish(context.Background(), publish.Options{Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Host: e.o.Host, TaskID: taskID}); err != nil {

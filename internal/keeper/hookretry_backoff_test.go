@@ -76,7 +76,7 @@ func TestHookRetryWithDifferentReasonRunsOnNextPass(t *testing.T) {
 	t.Parallel()
 	e := setup(t, "true", runner.Script{})
 	counter := filepath.Join(t.TempDir(), "runs")
-	e.o.Cfg.HookTimeout = config.Duration{Duration: 30 * time.Second}
+	e.o.Cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	// Every run fails with its own reason.
 	e.o.Cfg.OnPublish = `n=$(cat '` + counter + `' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '` + counter + `'; echo "gh: failure $n"; exit 2`
 	if _, err := publish.Publish(context.Background(), publish.Options{Store: e.o.Store, Cfg: e.o.Cfg, Paths: e.o.Paths, Host: e.o.Host, TaskID: taskID}); err != nil {
@@ -104,7 +104,7 @@ func TestHookRetryPassLandsMergedTaskWhileAnotherHookKeepsFailing(t *testing.T) 
 	ctx := context.Background()
 	s := e.o.Store
 	e.o.Now = func() time.Time { return backoffEpoch }
-	e.o.Cfg.HookTimeout = config.Duration{Duration: 30 * time.Second}
+	e.o.Cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	e.o.Cfg.OnPublish = `echo "gh: auth failed"; exit 2`
 	if _, err := publish.Publish(ctx, publish.Options{Store: s, Cfg: e.o.Cfg, Paths: e.o.Paths, Host: e.o.Host, TaskID: taskID}); err != nil {
 		t.Fatal(err)

@@ -247,7 +247,7 @@ func TestMovePhaseStaysUntilTheBackgroundGateEnds(t *testing.T) {
 	g := skmNewGate(t, &o, 0, ids...)
 	g.hold = func(ctx context.Context, id string) {
 		// t1's gate goes on while the foreground has moved on to its children.
-		if id == "g1/t1" && !pipelinedRestackWaitEvent(ctx, o.Store, "g1/t3", "task-restacked") {
+		if id == "g1/t1" && !pipelinedRestackWaitEvent(t, ctx, o.Store, "g1/t3", "task-restacked") {
 			t.Error("t3 was not restacked while the gate of t1 ran")
 		}
 	}

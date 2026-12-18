@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const pipelinedRestackPoll = time.Millisecond
@@ -99,29 +100,45 @@ func pipelinedRestackSeq(s *store.Store, id, kind string) int64 {
 	return 0
 }
 
-// pipelinedRestackWaitEvent polls until task id has an event of kind, up to a deadline or
-// until ctx is done. It reports whether the event came.
-func pipelinedRestackWaitEvent(ctx context.Context, s *store.Store, id, kind string) bool {
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) && ctx.Err() == nil {
-		if pipelinedRestackSeq(s, id, kind) != 0 {
-			return true
-		}
-		time.Sleep(pipelinedRestackPoll)
-	}
-	return false
+// pipelinedRestackWaitEvent polls until task id has an event of kind and reports whether it
+// came. It gives up when ctx is done, or, failing the test with a message, after
+// testenv.HangLimit. It runs in goroutines other than the test's, so it does not stop the test.
+func pipelinedRestackWaitEvent(t testing.TB, ctx context.Context, s *store.Store, id, kind string) bool {
+	return pipelinedRestackUntil(t, ctx, "an event "+kind+" of "+id, func() bool { return pipelinedRestackSeq(s, id, kind) != 0 })
 }
 
-// pipelinedRestackWaitPhase polls until task id is in phase, up to a deadline or until ctx
-// is done.
-func pipelinedRestackWaitPhase(ctx context.Context, s *store.Store, id, phase string) {
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) && ctx.Err() == nil {
-		if tk, err := s.GetTask(ctx, id); err == nil && tk.Phase == phase {
-			return
+// pipelinedRestackWaitPhase polls until task id is in phase and reports whether it came, as
+// pipelinedRestackWaitEvent does.
+func pipelinedRestackWaitPhase(t testing.TB, ctx context.Context, s *store.Store, id, phase string) bool {
+	return pipelinedRestackUntil(t, ctx, id+" in phase "+phase, func() bool {
+		tk, err := s.GetTask(ctx, id)
+		return err == nil && tk.Phase == phase
+	})
+}
+
+// pipelinedRestackUntil polls cond every pipelinedRestackPoll until it is true (true), ctx is
+// done (false) or testenv.HangLimit passed (false, with t.Errorf naming what).
+func pipelinedRestackUntil(t testing.TB, ctx context.Context, what string, cond func() bool) bool {
+	limit := testenv.HangLimit(t)
+	expired := time.NewTimer(limit)
+	defer expired.Stop()
+	for !cond() {
+		tick := time.NewTimer(pipelinedRestackPoll)
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			tick.Stop()
+			return false
+		case <-expired.C:
+			tick.Stop()
+			if cond() {
+				return true
+			}
+			t.Errorf("waited %s for %s, and it did not happen", limit, what)
+			return false
 		}
-		time.Sleep(pipelinedRestackPoll)
 	}
+	return true
 }
 
 // pipelinedRestackEnv is a keeper setup with goal tasks t1 <- t2 <- t3. t1 is based on main and
@@ -228,7 +245,8 @@ func pipelinedRestackKeep(t *testing.T, maxGates int, script runner.Script) *pip
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
-	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
+	cfg.GateTimeout = config.Duration{Duration: commandTimeout}
+	cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	cfg.Budget.Task = budget.Limits{}
 	cfg.GateCheckBase = false
 	cfg.MaxAttempts = 2
@@ -294,7 +312,7 @@ func TestPipelinedRestackKeepRestacksChildWhileParentGates(t *testing.T) {
 	t.Parallel()
 	e := pipelinedRestackKeep(t, 1, runner.Script{})
 	e.h.hold[e.wts["g1/t1"]] = func(ctx context.Context) {
-		pipelinedRestackWaitEvent(ctx, e.o.Store, "g1/t2", "task-restacked")
+		pipelinedRestackWaitEvent(t, ctx, e.o.Store, "g1/t2", "task-restacked")
 	}
 	res, err := Pass(context.Background(), e.o)
 	if err != nil {
@@ -318,7 +336,7 @@ func TestPipelinedRestackKeepGatesStayWithinMaxParallelGates(t *testing.T) {
 	e := pipelinedRestackKeep(t, 2, runner.Script{})
 	// t1's gate runs until t3 is restacked, so t2's gate runs next to it and t3's waits.
 	e.h.hold[e.wts["g1/t1"]] = func(ctx context.Context) {
-		pipelinedRestackWaitEvent(ctx, e.o.Store, "g1/t3", "task-restacked")
+		pipelinedRestackWaitEvent(t, ctx, e.o.Store, "g1/t3", "task-restacked")
 	}
 	res, err := Pass(context.Background(), e.o)
 	if err != nil {
@@ -343,7 +361,7 @@ func TestPipelinedRestackKeepParentGateFailureBlocksChild(t *testing.T) {
 	// t1's gate fails only once t2 is restacked, so the goal walk never finds t2's parent
 	// already blocked.
 	e.h.hold[e.wts["g1/t1"]] = func(ctx context.Context) {
-		pipelinedRestackWaitEvent(ctx, e.o.Store, "g1/t2", "task-restacked")
+		pipelinedRestackWaitEvent(t, ctx, e.o.Store, "g1/t2", "task-restacked")
 	}
 	t3Head := git(t, e.wts["g1/t3"], "rev-parse", "HEAD")
 	remote := git(t, e.o.Paths.Root, "ls-remote", "origin")
@@ -420,7 +438,7 @@ func TestPipelinedRestackKeepChildOfFixedParentIsRestackedOntoFix(t *testing.T) 
 	// t1's gate fails only once t2 is restacked, so t2 sits on t1's head from before the fix
 	// and the goal walk never finds t1 being fixed.
 	e.h.hold[e.wts["g1/t1"]] = func(ctx context.Context) {
-		pipelinedRestackWaitEvent(ctx, e.o.Store, "g1/t2", "task-restacked")
+		pipelinedRestackWaitEvent(t, ctx, e.o.Store, "g1/t2", "task-restacked")
 	}
 	res, err := Pass(context.Background(), e.o)
 	if err != nil {
@@ -461,8 +479,8 @@ func TestPipelinedRestackKeepCancelReleasesGateSlots(t *testing.T) {
 	defer cancel()
 	// t1's gate holds the only slot until the pass is cancelled, once t2 waits for a slot.
 	e.h.hold[e.wts["g1/t1"]] = func(gctx context.Context) {
-		if pipelinedRestackWaitEvent(gctx, e.o.Store, "g1/t2", "task-restacked") {
-			pipelinedRestackWaitPhase(gctx, e.o.Store, "g1/t2", store.PhaseGateWait)
+		if pipelinedRestackWaitEvent(t, gctx, e.o.Store, "g1/t2", "task-restacked") {
+			pipelinedRestackWaitPhase(t, gctx, e.o.Store, "g1/t2", store.PhaseGateWait)
 		}
 		cancel()
 		<-gctx.Done()

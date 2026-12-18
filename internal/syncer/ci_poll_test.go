@@ -36,7 +36,7 @@ func ciPollSetup(t *testing.T) *ciPollEnv {
 	o, _ := publishedStack(t)
 	e := &ciPollEnv{o: o, scripts: t.TempDir(), now: time.Unix(0, 0)} // the fixture's store clock
 	e.calls = filepath.Join(e.scripts, "calls")
-	e.o.Cfg.HookTimeout = config.Duration{Duration: 10 * time.Second}
+	e.o.Cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	e.o.Cfg.StatusInterval = config.Duration{Duration: ciPollInterval}
 	// A pr-state query (the publish's parent check) is answered "open": the parent is not merged.
 	e.o.Cfg.Status = `q=$(cat); case "$q" in *'"event":"pr-state"'*) ` +

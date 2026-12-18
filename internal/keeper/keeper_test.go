@@ -26,6 +26,11 @@ import (
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
 
+// commandTimeout is the gate_timeout and hook_timeout of the commands the tests expect to
+// finish: no loaded machine reaches it, so a slow machine never turns a command into a
+// timeout. A hung command ends with the test binary's deadline.
+const commandTimeout = 1000 * time.Hour
+
 const (
 	taskID   = "g1/a"
 	original = "a\nb\nc\n"
@@ -136,7 +141,8 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 	cfg.WorktreeRoot = t.TempDir()
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
-	cfg.GateTimeout = config.Duration{Duration: 5 * time.Minute}
+	cfg.GateTimeout = config.Duration{Duration: commandTimeout}
+	cfg.HookTimeout = config.Duration{Duration: commandTimeout}
 	cfg.Budget.Task = budget.Limits{}
 	cfg.GateCheckBase = false
 	fake := runner.NewFake(script)
