@@ -129,6 +129,9 @@ const combinedTailLines = 20
 // and in both tasks' reasons, without blocking either. A gate that cannot run is an error.
 func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	res = CombinedResult{Branches: []string{}}
+	steps := &stepper{fn: o.Step}
+	defer steps.finish()
+	o.steps = steps
 	badGoals := map[string]bool{}
 	ready, err := readyBranches(ctx, o, badGoals)
 	if err != nil {
@@ -166,6 +169,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		return res, nil
 	}
 	res.Ran = true
+	steps.set("combined check", "")
 
 	upstream := o.Cfg.Remote + "/" + o.Cfg.BaseBranch
 	base, err := gitx.RevParse(ctx, o.Paths.Root, "refs/remotes/"+upstream)
@@ -829,7 +833,10 @@ func (c *combined) gateRequest(opts gate.Options) gate.Request {
 // run inside it.
 func (c *combined) gateSlot() *gate.Slot {
 	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.n, PID: os.Getpid()}
-	onWait := func() { c.logf("combined check: probe %d waits for a free gate slot", c.n) }
+	onWait := func() {
+		c.steps.set("combined check", "gate slot")
+		c.logf("combined check: probe %d waits for a free gate slot", c.n)
+	}
 	if c.Pipeline != nil {
 		return c.Pipeline.GateSlot(h, onWait)
 	}
@@ -853,6 +860,9 @@ func (c *combined) gateLoad() (*gate.LoadWait, sysload.Probe) {
 	}
 	lw.Probe = &liveLoadProbe{Probe: probe, lw: lw, cfg: c.liveCfg}
 	lw.Probe.(*liveLoadProbe).refresh()
+	if c.steps != nil && c.steps.fn != nil {
+		lw.Probe = &loadReporter{Probe: lw.Probe, s: c.steps, step: "combined check", max: func() float64 { return lw.Max }}
+	}
 	lw.OnWait = func(load float64) {
 		c.loadWaitErr = c.claimActivity(store.PhaseLoadWait)
 		c.loadWaited = true
@@ -911,6 +921,7 @@ func (c *combined) claimActivity(activity string) error {
 // loadWaitDone runs when the gate starts: after a load wait it gives the ready branches'
 // tasks their "<role>: combined check" activity back.
 func (c *combined) loadWaitDone() error {
+	c.steps.set("combined check", "")
 	if !c.loadWaited {
 		return nil
 	}
