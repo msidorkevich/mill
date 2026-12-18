@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
@@ -109,10 +108,9 @@ func TestEventsStreamRebuildsGoalAndTaskStatuses(t *testing.T) {
 	smeRun(t, root, "sync")
 
 	// Rebuild the statuses from the event stream alone. The stream is read once every task
-	// has a landed event, polling with a deadline.
+	// has a landed event.
 	var out string
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	runwEventually(t, "a landed status event for every task", func() string { return out }, func() bool {
 		out = smeRun(t, root, "events", "--goal", "g1").stdout
 		landed := map[string]bool{}
 		for _, ev := range evcmdParse(t, out) {
@@ -125,13 +123,8 @@ func TestEventsStreamRebuildsGoalAndTaskStatuses(t *testing.T) {
 				}
 			}
 		}
-		if len(landed) == len(replayTasks) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the event stream has no landed status for every task:\n%s", out)
-		}
-	}
+		return len(landed) == len(replayTasks)
+	})
 
 	status := map[string]string{}
 	seen := map[string]map[string]bool{}

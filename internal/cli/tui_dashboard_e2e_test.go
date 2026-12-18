@@ -2,15 +2,16 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // dashE2EEnv is the Env of the dashboard tests: mill commands poll in milliseconds.
@@ -41,18 +42,12 @@ func dashE2EVerify(t *testing.T, env Env) {
 	}
 }
 
-// dashE2EIdle feeds the dashboard messages for n messages (poll ticks and refreshes), or fails at the deadline.
+// dashE2EIdle feeds the dashboard n messages (poll ticks and refreshes), failing only when
+// the test binary is about to reach its deadline.
 func dashE2EIdle(t *testing.T, d *tuiDriver, n int) {
 	t.Helper()
-	deadline := time.NewTimer(tuiDeadline)
-	defer deadline.Stop()
 	for i := 0; i < n; i++ {
-		select {
-		case msg := <-d.msgs:
-			d.send(msg)
-		case <-deadline.C:
-			t.Fatalf("the idle dashboard stopped ticking after %d messages", i)
-		}
+		d.send(testenv.Receive(t, fmt.Sprintf("message %d of %d of the idle dashboard", i+1, n), d.msgs))
 	}
 }
 

@@ -61,7 +61,7 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	top := "status = \"sh " + sh + "\"\nstatus_interval = \"1ms\"\nhook_timeout = \"10s\"\n"
+	top := "status = \"sh " + sh + "\"\nstatus_interval = \"1ms\"\nhook_timeout = \"" + runwHookTimeout + "\"\n"
 	if err := os.WriteFile(cfgPath, append([]byte(top), raw...), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -345,9 +345,10 @@ func TestPRCommentsSendBackDuringRunWatchIsPickedUpByTheScheduler(t *testing.T) 
 	h := prcE2EConfigure(t, root, true)
 	comment := hook.PRComment{ID: "c1", Author: "ann", Body: "w.txt must say fixed", Confirmed: true}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangLimit(t))
 	defer cancel()
-	var first string // the review branch head before the send-back
+	var first string    // the review branch head before the send-back
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
@@ -366,7 +367,7 @@ func TestPRCommentsSendBackDuringRunWatchIsPickedUpByTheScheduler(t *testing.T) 
 			}
 			h.prcE2EComments(t, comment)
 			return ctx.Err() == nil
-		case waits > 20:
+		case hung():
 			t.Error("the watch never re-published the sent-back g2/a")
 			return false
 		}

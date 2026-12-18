@@ -51,12 +51,8 @@ func rarConflictRun(t *testing.T, log, resolver string) (root, bare string, r *a
 	forgeCommit(t, f, "a.txt", "forge\n", "conflicting a.txt")
 	gitC(t, f, "push", "-q", "origin", "main")
 	g.release(t, "g1-a")
-	select {
-	case code = <-r.done:
-		r.done <- code // for the cleanup of startRun
-	case <-time.After(schedHangLimit):
-		t.Fatalf("the run did not end\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
-	}
+	code = runwReceive(t, "the run to end", runwOutput(r.stdout, r.stderr), r.done)
+	r.done <- code // for the cleanup of startRun
 	return root, bare, r, code
 }
 

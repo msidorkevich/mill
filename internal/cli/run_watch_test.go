@@ -76,6 +76,7 @@ func rwLockHeld(t *testing.T, root string) bool {
 func TestRunWatchesUntilGoalLands(t *testing.T) {
 	t.Parallel()
 	root, bare := rwRepo(t, "")
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	var intervals []time.Duration
 	wait := func(ctx context.Context, d time.Duration) bool {
@@ -87,7 +88,7 @@ func TestRunWatchesUntilGoalLands(t *testing.T) {
 			}
 			mergeReview(t, forge(t, bare), "g2/a")
 		}
-		if waits > 50 {
+		if hung() {
 			t.Error("the run kept watching after the review branch was merged")
 			return false
 		}
@@ -193,13 +194,14 @@ func TestWatchPublishedGoalRunWatchesUntilLanded(t *testing.T) {
 	if r := rwRun(t, context.Background(), root, nil, "run", "g2", "--no-watch"); r.code != ExitOK {
 		t.Fatalf("first run: %+v", r)
 	}
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, d time.Duration) bool {
 		waits++
 		if waits == 1 {
 			mergeReview(t, forge(t, bare), "g2/a")
 		}
-		if waits > 50 {
+		if hung() {
 			t.Error("the run kept watching after the review branch was merged")
 			return false
 		}

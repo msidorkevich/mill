@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const (
@@ -177,8 +178,8 @@ func TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix(t *testing.T) {
 		}
 	}
 
-	// The deadline only ends a watch that stopped calling wait.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	// The deadline, the test binary's, only ends a watch that stopped calling wait.
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangLimit(t))
 	defer cancel()
 	var errb bytes.Buffer
 	env := Env{Stdout: out, Stderr: &errb, Dir: root, KeepWait: wait}

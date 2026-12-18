@@ -24,6 +24,7 @@ func TestRunWatchStartsAddedTasksAndKeepsWatching(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	hung := runwHung(t) // only a hung watch gets this far
 	waits, waitsAfterB := 0, 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
@@ -39,7 +40,7 @@ func TestRunWatchStartsAddedTasksAndKeepsWatching(t *testing.T) {
 				cancel()
 			}
 		}
-		if waits > 200 {
+		if hung() {
 			t.Error("the added task was not run")
 			return false
 		}

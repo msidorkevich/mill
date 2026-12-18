@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // evcmdLine is one decoded line of mill events.
@@ -264,21 +266,19 @@ func TestEventsFollowPrintsNewEventsUntilCancelled(t *testing.T) {
 
 	waitLines := func(n int) []evcmdLine {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			s := out.String()
-			if strings.Count(s, "\n") >= n {
-				return evcmdParse(t, s)
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("waited for %d lines, got:\n%s\nstderr: %s", n, s, errb.String())
-			}
+		var lines string
+		runwEventually(t, fmt.Sprintf("events --follow to print %d lines", n), func() string {
+			return fmt.Sprintf("output:\n%s\nstderr: %s", out, errb)
+		}, func() bool {
 			select {
 			case code := <-done:
 				t.Fatalf("events --follow exited %d early; stderr: %s", code, errb.String())
-			case <-time.After(time.Millisecond):
+			default:
 			}
-		}
+			lines = out.String()
+			return strings.Count(lines, "\n") >= n
+		})
+		return evcmdParse(t, lines)
 	}
 	waitLines(len(before))
 
@@ -297,13 +297,8 @@ func TestEventsFollowPrintsNewEventsUntilCancelled(t *testing.T) {
 		}
 	}
 	cancel()
-	select {
-	case code := <-done:
-		if code != ExitOK {
-			t.Errorf("events --follow exited %d after cancel, want %d; stderr: %s", code, ExitOK, errb.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("events --follow did not return after the context was cancelled")
+	if code := testenv.Receive(t, "the exit code of events --follow after the context was cancelled", done); code != ExitOK {
+		t.Errorf("events --follow exited %d after cancel, want %d; stderr: %s", code, ExitOK, errb.String())
 	}
 	if got := evcmdParse(t, out.String()); len(got) != len(before)+len(appended) {
 		t.Errorf("printed %d events, want %d (no duplicates)", len(got), len(before)+len(appended))

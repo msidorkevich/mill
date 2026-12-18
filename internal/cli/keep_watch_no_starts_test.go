@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // TestKeepWatchStartsNoTaskAndSendsFailingCIBack: with a ready pending task in the repository,
@@ -36,7 +37,7 @@ func TestKeepWatchStartsNoTaskAndSendsFailingCIBack(t *testing.T) {
 	}
 	ciE2EStatus(t, h, "failure", hook.StatusCheck{Name: "unit", State: "failure", URL: "https://example.test/checks/unit", Summary: "FAIL TestA"})
 
-	runCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	runCtx, cancel := context.WithTimeout(ctx, testenv.HangLimit(t))
 	defer cancel()
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {

@@ -25,7 +25,7 @@ func hookRepo(t *testing.T, extra string) (root, dir string) {
 	} else {
 		extra = strings.ReplaceAll(extra, "SCRIPT", script)
 	}
-	root = goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), extra+"hook_timeout = \"30s\"\n")
+	root = goalRepo(t, fanInScript(`{"a.txt": "a\n"}`), extra+"hook_timeout = \""+runwHookTimeout+"\"\n")
 	if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
 		t.Fatalf("run: %+v", r)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // opsRunScript scripts the tasks of goal g1 (fan-in plan) and goals g2 and g3 (chain plan).
@@ -71,19 +72,11 @@ func opsRunBlockingWait(waiting chan<- struct{}) func(context.Context, time.Dura
 	}
 }
 
-// opsRunAwait waits for a value on ch, failing the test after a deadline.
+// opsRunAwait waits for a value on ch, failing the test naming what only when the test
+// binary is about to reach its deadline.
 func opsRunAwait[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
-	deadline := time.NewTimer(3 * time.Minute)
-	defer deadline.Stop()
-	select {
-	case v := <-ch:
-		return v
-	case <-deadline.C:
-		t.Fatalf("timed out waiting for %s", what)
-	}
-	var zero T
-	return zero
+	return testenv.Receive(t, what, ch)
 }
 
 // opsRunKilled returns the goals of the killed events in the store of root.

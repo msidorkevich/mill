@@ -233,6 +233,7 @@ func joinWhileWatching(t *testing.T, root string, act func()) result {
 	s := openTestStore(t, root)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	r := rwRun(t, ctx, root, func(ctx context.Context, _ time.Duration) bool {
 		if waits++; waits == 1 {
@@ -241,7 +242,7 @@ func joinWhileWatching(t *testing.T, root string, act func()) result {
 		if st, _ := statusOf(t, s, "g1/b"); st == store.TaskPublished {
 			cancel()
 		}
-		if waits > 200 {
+		if hung() {
 			t.Error("g1 did not join the run")
 			return false
 		}
@@ -331,6 +332,7 @@ func TestRunGoalJoinWatchRunsAGoalRequestedWhileWatching(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	hung := runwHung(t) // only a hung watch gets this far
 	waits, waitsAfter := 0, 0
 	var joined []string
 	wait := func(ctx context.Context, _ time.Duration) bool {
@@ -351,7 +353,7 @@ func TestRunGoalJoinWatchRunsAGoalRequestedWhileWatching(t *testing.T) {
 				cancel()
 			}
 		}
-		if waits > 200 {
+		if hung() {
 			t.Error("the requested goal was not run")
 			return false
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // rwaChainPlan is a goal of two tasks: a writes w.txt, b writes x.txt on top of a.
@@ -142,6 +143,7 @@ func TestRunWithGoalWatchesOtherPublishedGoalUntilItLands(t *testing.T) {
 		}
 	}
 	m := newRwaMerger(t, root, bare)
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	sawQueuedPublished := false
 	wait := func(ctx context.Context, _ time.Duration) bool {
@@ -158,7 +160,7 @@ func TestRunWithGoalWatchesOtherPublishedGoalUntilItLands(t *testing.T) {
 			}
 			m.merge("g1/c", "g3/a")
 		}
-		if waits > 300 {
+		if hung() {
 			t.Error("the run kept watching after every review was merged")
 			return false
 		}
@@ -191,12 +193,11 @@ func TestRunMergeTimerLandsAndRestacksAfterTheWorkWithoutPhaseChange(t *testing.
 	root, bare := rwaRepo(t, true)
 	s := openTestStore(t, root)
 	m := newRwaMerger(t, root, bare)
+	hang := testenv.HangContext(t)
 	await := func(what string, ok func() bool) {
-		for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Errorf("%s did not happen while the run's loop waited", what)
-				return
-			}
+		// It runs in the keep wait, which may not be the test goroutine: Errorf, not Fatalf.
+		if !runwPoll(hang, ok) {
+			t.Errorf("%s did not happen while the run's loop waited, before the test binary's deadline", what)
 		}
 	}
 	waits := 0
@@ -240,11 +241,12 @@ func TestRunWithNothingToRunWatchesPublishedGoalsUntilAllLand(t *testing.T) {
 	s := openTestStore(t, root)
 	m := newRwaMerger(t, root, bare)
 	ids := []string{"g1/a", "g1/b", "g1/c", "g3/a"}
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
 		m.merge(ids...)
-		if waits > 300 {
+		if hung() {
 			t.Error("the run kept watching after every review was merged")
 			return false
 		}
@@ -272,6 +274,7 @@ func TestRunWithoutGoalStartsGoalApprovedDuringWatchAndWatchesIt(t *testing.T) {
 	rwaApproveRun(t, root, "g1")
 	s := openTestStore(t, root)
 	m := newRwaMerger(t, root, bare)
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
@@ -286,7 +289,7 @@ func TestRunWithoutGoalStartsGoalApprovedDuringWatchAndWatchesIt(t *testing.T) {
 				m.merge("g1/a", "g1/b", "g1/c", "g3/a")
 			}
 		}
-		if waits > 300 {
+		if hung() {
 			t.Error("the run kept watching after every review was merged")
 			return false
 		}
@@ -312,6 +315,7 @@ func TestRunWithGoalTakesInGoalApprovedDuringWatch(t *testing.T) {
 	rwaApproveRun(t, root, "g3")
 	s := openTestStore(t, root)
 	m := newRwaMerger(t, root, bare)
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
@@ -322,7 +326,7 @@ func TestRunWithGoalTakesInGoalApprovedDuringWatch(t *testing.T) {
 		} else if st, _ := statusOf(t, s, "g2/b"); st == store.TaskPublished || st == store.TaskLanded {
 			m.merge("g3/a", "g2/a", "g2/b")
 		}
-		if waits > 300 {
+		if hung() {
 			t.Error("the run kept watching after every review was merged")
 			return false
 		}
@@ -364,6 +368,7 @@ func TestRunWatchGoesOnWhenOneGoalsKeeperPassFails(t *testing.T) {
 	rwaFailKeeperPass(t, func(goal string) bool { return goal == "g2" && g2Fails.Load() })
 	s := openTestStore(t, root)
 	m := newRwaMerger(t, root, bare)
+	hung := runwHung(t) // only a hung watch gets this far
 	waits, waitsAfterG3 := 0, 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
@@ -377,7 +382,7 @@ func TestRunWatchGoesOnWhenOneGoalsKeeperPassFails(t *testing.T) {
 				m.merge("g2/a")
 			}
 		}
-		if waits > 300 {
+		if hung() {
 			t.Error("the run kept watching after every review was merged")
 			return false
 		}
@@ -407,7 +412,9 @@ func TestRunMergeTimerLandsMergesOfOtherGoalsWithGoalArgument(t *testing.T) {
 	// No keeper pass lands anything: only the merge timer can.
 	rwaFailKeeperPass(t, func(string) bool { return true })
 	s := openTestStore(t, root)
-	ctx, cancel := context.WithCancel(context.Background())
+	// The run ends early only when the test binary is about to reach its deadline: then the
+	// assertions below name what did not happen.
+	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
 	m := newRwaMerger(t, root, bare)
 	waits := 0
@@ -417,7 +424,7 @@ func TestRunMergeTimerLandsMergesOfOtherGoalsWithGoalArgument(t *testing.T) {
 			m.merge("g2/a")
 		}
 		// Cancel only once goal g2 itself has landed, not merely its task.
-		if g, err := s.GetGoal(context.Background(), "g2"); (err == nil && g.Status == store.GoalLanded) || waits > 3000 {
+		if g, err := s.GetGoal(context.Background(), "g2"); err == nil && g.Status == store.GoalLanded {
 			cancel()
 		}
 		return rwSleep(ctx)

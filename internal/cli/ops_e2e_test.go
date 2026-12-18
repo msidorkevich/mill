@@ -49,7 +49,7 @@ worktree_root = "` + t.TempDir() + `"
 publish = "manual"
 on_publish = "true"
 on_update = "true"
-hook_timeout = "30s"
+hook_timeout = "` + runwHookTimeout + `"
 [runner]
 kind = "fake"
 fake_script = "script.json"

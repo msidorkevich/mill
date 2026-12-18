@@ -12,6 +12,7 @@ func TestRunRecordsWatchFromStart(t *testing.T) {
 	t.Parallel()
 	root, bare := rwRepo(t, "")
 	var during []store.KeeperWatch
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, d time.Duration) bool {
 		waits++
@@ -23,7 +24,7 @@ func TestRunRecordsWatchFromStart(t *testing.T) {
 			during = ws
 			mergeReview(t, forge(t, bare), "g2/a")
 		}
-		if waits > 50 {
+		if hung() {
 			t.Error("the run kept watching after the review branch was merged")
 			return false
 		}

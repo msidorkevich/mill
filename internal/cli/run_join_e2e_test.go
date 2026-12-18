@@ -62,21 +62,11 @@ func joinE2EEnv(out, errb *syncBuffer, root string) Env {
 		}}
 }
 
-// joinE2EWait polls cond every groupBPoll until it holds, failing after schedHangLimit (a
-// guard against a hung run, never what decides the outcome).
+// joinE2EWait waits until cond holds, failing with the output only when the test binary is
+// about to reach its deadline (a guard against a hung run, never what decides the outcome).
 func joinE2EWait(t *testing.T, what string, out *syncBuffer, cond func() bool) {
 	t.Helper()
-	hang := time.NewTimer(schedHangLimit)
-	defer hang.Stop()
-	tick := time.NewTicker(groupBPoll)
-	defer tick.Stop()
-	for !cond() {
-		select {
-		case <-hang.C:
-			t.Fatalf("timed out waiting for %s; output:\n%s", what, out)
-		case <-tick.C:
-		}
-	}
+	runwEventually(t, what, out.String, cond)
 }
 
 // joinE2ERequests lists the open goal run requests of run runID.

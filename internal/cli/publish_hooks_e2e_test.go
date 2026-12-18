@@ -59,7 +59,7 @@ max_parallel = 2
 worktree_root = "` + t.TempDir() + `"
 on_publish = '''` + script + `'''
 on_update = '''` + script + `'''
-hook_timeout = "30s"
+hook_timeout = "` + runwHookTimeout + `"
 
 [runner]
 kind = "fake"
