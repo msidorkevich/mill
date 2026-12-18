@@ -227,7 +227,7 @@ func fixPlan(cfg config.Config, seen Seen, names []store.FlakyName, earlier map[
 		title += fmt.Sprintf(" and %d more", len(names)-1)
 	}
 	var runs []gate.FlakyRun // the runs in which one of names failed
-	var checks []string
+	var checks, stress []string
 	for _, r := range seen.Runs {
 		covered := slices.DeleteFunc(runNames(r), func(n store.FlakyName) bool { return !slices.Contains(names, n) })
 		if len(covered) == 0 {
@@ -239,14 +239,21 @@ func fixPlan(cfg config.Config, seen Seen, names []store.FlakyName, earlier map[
 		if ok && strings.TrimSpace(cmd) != strings.TrimSpace(cfg.CheckCmd) && !slices.Contains(checks, cmd) {
 			checks = append(checks, cmd)
 		}
+		if cmd, ok := stressCommand(cfg.Rerun, r.Cmd, failedCases(r, covered)); ok && !slices.Contains(checks, cmd) {
+			checks = append(checks, cmd)
+			stress = append(stress, cmd)
+		}
 	}
 	t := taskspec.Spec{
-		ID: TaskID, Title: title, Kind: "implement", Spec: specText(seen, names, earlier, runs), Checks: checks,
+		ID: TaskID, Title: title, Kind: "implement", Spec: specText(seen, names, earlier, runs, stress), Checks: checks,
 		Acceptance: []string{
 			"The cause of the flaky failure is found and stated in the summary.",
 			"The cause is fixed; when it is a bug in the code, the fix is in the code and not in the test.",
 			"The test is not skipped or retried, and the change is more than a raised time limit.",
 		},
+	}
+	if len(stress) > 0 {
+		t.Acceptance = append(t.Acceptance, "The test passes under "+quoted(stress)+".")
 	}
 	if len(checks) == 0 {
 		t.Kind = "test" // an implement task needs a check
@@ -254,6 +261,20 @@ func fixPlan(cfg config.Config, seen Seen, names []store.FlakyName, earlier map[
 	t.ApplyDefaults()
 	return plan.Plan{Goal: title, Assumptions: []string{}, Tasks: []taskspec.Spec{t}}
 }
+
+// stressCommand builds the command that runs the failed tests of cmd under rule.Stress. ok is
+// false when rule sets none or gate.NarrowCommand cannot name the tests.
+func stressCommand(rule *config.RerunRule, cmd string, failed []gate.TestCase) (string, bool) {
+	if rule == nil || rule.Stress == "" {
+		return "", false
+	}
+	stress := *rule // the configured rule is shared
+	stress.Cmd = rule.Stress
+	return gate.NarrowCommand(&stress, cmd, failed)
+}
+
+// quoted lists cmds in backquotes.
+func quoted(cmds []string) string { return "`" + strings.Join(cmds, "` and `") + "`" }
 
 // failedCases returns the failed tests of r that covered names. A covered test without one
 // (it failed in a later run) is added by its name, so that a check never leaves it out.
@@ -277,8 +298,9 @@ func failedCases(r gate.FlakyRun, covered []store.FlakyName) []gate.TestCase {
 	return out
 }
 
-// specText is the spec of the task that fixes names, which failed in runs.
-func specText(seen Seen, names []store.FlakyName, earlier map[store.FlakyName]int, runs []gate.FlakyRun) string {
+// specText is the spec of the task that fixes names, which failed in runs; stress are the
+// commands that run its tests on an overloaded machine.
+func specText(seen Seen, names []store.FlakyName, earlier map[store.FlakyName]int, runs []gate.FlakyRun, stress []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "A gate failed and passed when it was run again on the same code. Seen in task %s, %s.\n\nFix:\n", seen.TaskID, seen.Where)
 	for _, n := range names {
@@ -300,6 +322,9 @@ func specText(seen Seen, names []store.FlakyName, earlier map[store.FlakyName]in
 	}
 	b.WriteString("\nFind the cause of the failure and state it. A bug in the code is fixed in the code, not worked " +
 		"around in the test. Do not skip the test, do not retry it and do not only raise a time limit.\n")
+	if len(stress) > 0 {
+		fmt.Fprintf(&b, "\nThe test must pass however slow the machine is. Run it on an overloaded machine with %s.\n", quoted(stress))
+	}
 	return b.String()
 }
 
