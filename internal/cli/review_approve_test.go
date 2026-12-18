@@ -287,16 +287,26 @@ func assertNotApproved(t *testing.T, root, id string) {
 }
 
 // approveLatch is a gate command or git hook that creates started and waits until release
-// exists, polling every few milliseconds.
-type approveLatch struct{ started, release string }
+// exists, however long that takes; it gives up once its test's directory is gone.
+type approveLatch struct{ dir, started, release string }
 
 func newApproveLatch(t *testing.T) approveLatch {
 	dir := t.TempDir()
-	return approveLatch{started: filepath.Join(dir, "started"), release: filepath.Join(dir, "release")}
+	return approveLatch{dir: dir, started: filepath.Join(dir, "started"), release: filepath.Join(dir, "release")}
 }
 
 func (l approveLatch) script() string {
-	return "touch '" + l.started + "'; while [ ! -f '" + l.release + "' ]; do sleep 0.005; done"
+	return "touch " + testenv.Quote(l.started) + "; " + testenv.WaitForFileUntilGoneScript(l.dir, "release")
+}
+
+// rcvFileExists reports whether path exists, failing the test when that cannot be told.
+func rcvFileExists(t *testing.T, path string) bool {
+	t.Helper()
+	_, err := os.Stat(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return err == nil
 }
 
 // approveWithLatch runs `mill review approve id` while l holds it, and returns the claim on
@@ -309,16 +319,7 @@ func approveWithLatch(t *testing.T, root, id string, l approveLatch) (store.Task
 		code := Run(context.Background(), Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"review", "approve", id})
 		done <- result{code, out.String(), errb.String()}
 	}()
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
-		if _, err := os.Stat(l.started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the latched step never started")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, "the latched step to start", func() bool { return rcvFileExists(t, l.started) })
 	// The test binary does not run a mill command, so the observer counts every claim's
 	// process as alive.
 	ctx := context.Background()
@@ -331,7 +332,7 @@ func approveWithLatch(t *testing.T, root, id string, l approveLatch) (store.Task
 	if err := os.WriteFile(l.release, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	r := <-done
+	r := testenv.Receive(t, "the result of review approve", done)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,22 +444,16 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 		return c, ok
 	}
 	// The task is in phase gate-wait only while its gate waits for a slot.
-	deadline := time.Now().Add(3 * time.Minute)
 	var c store.TaskClaim
-	for {
+	testenv.Eventually(t, "the approval's gate to wait for a slot", func() bool {
 		tk, err := obs.GetTask(ctx, "g1/a")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var ok bool
-		if c, ok = claim(); ok && tk.Phase == store.PhaseGateWait {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the approval's gate never waited for a slot; claim = %+v", c)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		c, ok = claim()
+		return ok && tk.Phase == store.PhaseGateWait
+	})
 	if c.Command != "review approve" || c.Activity != "approve: waiting for gate" {
 		t.Fatalf("claim while waiting for a gate slot = %+v, want approve: waiting for gate", c)
 	}
@@ -468,20 +463,12 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		if _, err := os.Stat(l.started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the gate never started after the slot was freed")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, "the gate to start after the slot was freed", func() bool { return rcvFileExists(t, l.started) })
 	c, _ = claim()
 	if err := os.WriteFile(l.release, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r := <-done; r.code != ExitOK {
+	if r := testenv.Receive(t, "the result of review approve", done); r.code != ExitOK {
 		t.Fatalf("approve: %+v", r)
 	}
 	if c.Activity != "approve: gate" {

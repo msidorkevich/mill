@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strings"
@@ -40,12 +41,12 @@ func rgRunningAttempt(t *testing.T) (string, string, *store.Store, int64) {
 	return root, tf, s, id
 }
 
-// rgStartSleeper starts /bin/sleep 300 as the leader of a new process group through the
+// rgStartSleeper starts /bin/sleep as the leader of a new process group through the
 // pgrun helper and returns its pid (the group id) and a channel closed once it has exited.
 // It waits until the helper has exec'd sleep.
 func rgStartSleeper(t *testing.T) (int, chan struct{}) {
 	t.Helper()
-	argv := append(testenv.PgrunArgv(), "/bin/sleep", "300")
+	argv := append(testenv.PgrunArgv(), "/bin/sleep", rcvSleepSeconds)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -54,20 +55,32 @@ func rgStartSleeper(t *testing.T) (int, chan struct{}) {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	t.Cleanup(func() { syscall.Kill(-pid, syscall.SIGKILL); <-done })
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
+	testenv.Eventually(t, fmt.Sprintf("process %d to appear as sleep in its own group", pid), func() bool {
 		found, err := host.GroupProcesses([]int{pid}, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if slices.ContainsFunc(found, func(l host.Leftover) bool { return l.PID == pid && l.Command == "sleep" }) {
-			return pid, done
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("process %d never appeared as sleep in its own group: %v", pid, found)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return slices.ContainsFunc(found, func(l host.Leftover) bool { return l.PID == pid && l.Command == "sleep" })
+	})
+	return pid, done
+}
+
+// rcvStarted returns when process pid of group pgid started, as recovery reads it. Tests
+// record an attempt's group relative to it, so whether the process falls inside the
+// attempt's window does not depend on how long the setup took.
+func rcvStarted(t *testing.T, pgid, pid int) time.Time {
+	t.Helper()
+	procs, err := host.ListGroupProcesses([]int{pgid})
+	if err != nil {
+		t.Fatal(err)
 	}
+	for _, p := range procs {
+		if p.PID == pid {
+			return p.Start
+		}
+	}
+	t.Fatalf("process %d is not listed in group %d: %+v", pid, pgid, procs)
+	return time.Time{}
 }
 
 // rgLeftoverEvent is the data of a leftover_killed event.
@@ -103,23 +116,19 @@ func rgLeftoverEvents(t *testing.T, s *store.Store) []rgLeftoverEvent {
 	return out
 }
 
-// rgWaitExited fails the test unless done is closed within a few seconds.
+// rgWaitExited waits until done is closed: the process what has exited.
 func rgWaitExited(t *testing.T, done chan struct{}, what string) {
 	t.Helper()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Minute):
-		t.Fatalf("%s still running", what)
-	}
+	testenv.Receive(t, what+" to exit", done)
 }
 
 func TestRecoveryKillsProcessesInADeadAttemptsRecordedGroups(t *testing.T) {
 	t.Parallel()
 	root, tf, s, id := rgRunningAttempt(t)
-	// Whole seconds are recorded: go back far enough that the sleeper starts after it.
-	since := time.Now().Add(-2 * time.Second)
 	pid, done := rgStartSleeper(t)
 	_, otherDone := rgStartSleeper(t)
+	// The attempt recorded the group when the sleeper started, as a worker's group watch does.
+	since := rcvStarted(t, pid, pid)
 	// No marker and no pid are recorded: only the group identifies the attempt's processes.
 	if err := s.AddAttemptGroup(context.Background(), id, pid, since); err != nil {
 		t.Fatal(err)
@@ -155,12 +164,12 @@ func TestRecoveryMergesMarkedAndGroupLeftoversIntoOneReport(t *testing.T) {
 	if err := s.SetAttemptMarker(ctx, id, marker); err != nil {
 		t.Fatal(err)
 	}
-	since := time.Now().Add(-2 * time.Second)
 	marked, markedDone := rlStartMarked(t, rlSleepBin(t), marker)
 	grouped, groupedDone := rgStartSleeper(t)
 	// The marked process's group is recorded too: it is reported once, as found by marker.
+	// Each group is recorded when its process started, as a worker's group watch does.
 	for _, pgid := range []int{marked, grouped} {
-		if err := s.AddAttemptGroup(ctx, id, pgid, since); err != nil {
+		if err := s.AddAttemptGroup(ctx, id, pgid, rcvStarted(t, pgid, pgid)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -212,11 +221,11 @@ func rgEventEqual(a, b rgLeftoverEvent) bool {
 }
 
 // rgStartOrphanedSleeper starts a shell as the leader of a new process group through the
-// pgrun helper; the shell starts /bin/sleep 300 in the background and exits. It returns the
+// pgrun helper; the shell starts /bin/sleep in the background and exits. It returns the
 // group id and the sleeper's pid once the shell is gone and only the sleeper is left.
 func rgStartOrphanedSleeper(t *testing.T) (int, int) {
 	t.Helper()
-	argv := append(testenv.PgrunArgv(), "/bin/sh", "-c", "/bin/sleep 300 & exit 0")
+	argv := append(testenv.PgrunArgv(), "/bin/sh", "-c", "/bin/sleep "+rcvSleepSeconds+" & exit 0")
 	cmd := exec.Command(argv[0], argv[1:]...)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -227,20 +236,19 @@ func rgStartOrphanedSleeper(t *testing.T) (int, int) {
 		t.Fatalf("shell starting the sleeper: %v", err)
 	}
 	// The background child may still be named sh until it has exec'd sleep, so poll.
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	var child int
+	testenv.Eventually(t, fmt.Sprintf("group %d to hold only the background sleep", pgid), func() bool {
 		found, err := host.GroupProcesses([]int{pgid}, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(found) == 1 && found[0].Command == "sleep" && found[0].PID != pgid {
-			return pgid, found[0].PID
+			child = found[0].PID
+			return true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("group %d = %v, want only the background sleep", pgid, found)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return false
+	})
+	return pgid, child
 }
 
 // rgAlive reports whether pid is still listed in group pgid.
@@ -258,8 +266,8 @@ func TestRecoveryLeavesARecordedGroupAloneWhenItsLeaderStartedAfterTheAttempt(t 
 	root, tf, s, id := rgRunningAttempt(t)
 	// The attempt's window (since + the 30m attempt timeout + grace) ended long before the
 	// sleeper started: its group id was reused by a process the attempt never started.
-	since := time.Now().Add(-2 * time.Hour)
 	pid, done := rgStartSleeper(t)
+	since := rcvStarted(t, pid, pid).Add(-2 * time.Hour)
 	if err := s.AddAttemptGroup(context.Background(), id, pid, since); err != nil {
 		t.Fatal(err)
 	}
@@ -284,9 +292,9 @@ func TestRecoveryLeavesARecordedGroupAloneWhenItsLeaderStartedAfterTheAttempt(t 
 func TestRecoveryLeavesAProcessInARecordedGroupAloneWhenItStartedAfterTheAttempt(t *testing.T) {
 	t.Parallel()
 	root, tf, s, id := rgRunningAttempt(t)
-	since := time.Now().Add(-2 * time.Hour)
 	// The group's leader is gone, so only the member's own start time can tell.
 	pgid, pid := rgStartOrphanedSleeper(t)
+	since := rcvStarted(t, pgid, pid).Add(-2 * time.Hour)
 	if err := s.AddAttemptGroup(context.Background(), id, pgid, since); err != nil {
 		t.Fatal(err)
 	}
@@ -309,8 +317,9 @@ func TestRecoveryLeavesAProcessInARecordedGroupAloneWhenItStartedAfterTheAttempt
 func TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt(t *testing.T) {
 	t.Parallel()
 	root, tf, s, id := rgRunningAttempt(t)
-	since := time.Now().Add(-2 * time.Second)
 	pgid, pid := rgStartOrphanedSleeper(t)
+	// The attempt recorded the group when the member started, as a worker's group watch does.
+	since := rcvStarted(t, pgid, pid)
 	if err := s.AddAttemptGroup(context.Background(), id, pgid, since); err != nil {
 		t.Fatal(err)
 	}
@@ -323,11 +332,7 @@ func TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt(t *testi
 	if !strings.Contains(r.stdout, want) {
 		t.Fatalf("output = %q, want %q", r.stdout, want)
 	}
-	deadline := time.Now().Add(3 * time.Minute)
-	for rgAlive(t, pgid, pid) {
-		if time.Now().After(deadline) {
-			t.Fatal("process in the attempt's recorded group still running")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testenv.Eventually(t, "the process in the attempt's recorded group to be gone", func() bool {
+		return !rgAlive(t, pgid, pid)
+	})
 }

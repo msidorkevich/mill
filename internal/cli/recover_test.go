@@ -10,13 +10,13 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func recoverStore(t *testing.T) (*store.Store, int64) {
@@ -39,7 +39,7 @@ func recoverStore(t *testing.T) (*store.Store, int64) {
 
 func startSleeper(t *testing.T) (*exec.Cmd, chan struct{}) {
 	t.Helper()
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.Command("sleep", rcvSleepSeconds)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -48,6 +48,23 @@ func startSleeper(t *testing.T) (*exec.Cmd, chan struct{}) {
 	go func() { cmd.Wait(); close(done) }()
 	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); <-done })
 	return cmd, done
+}
+
+// rcvStopLeftAlone proves that recovery, which has returned, left the process cmd runs
+// alone: it sends the process SIGTERM, waits for it to exit and requires SIGTERM to be what
+// ended it. Recovery kills synchronously with SIGKILL, which is pending or delivered before
+// this SIGTERM, so a process recovery killed reports SIGKILL however late it is scheduled.
+// done is closed once cmd has been waited for.
+func rcvStopLeftAlone(t *testing.T, cmd *exec.Cmd, done <-chan struct{}, what string) {
+	t.Helper()
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("%s was killed by recovery: signal it: %v", what, err)
+	}
+	testenv.Receive(t, what+" to exit after SIGTERM", done)
+	ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
+		t.Fatalf("%s ended with %v, want it ended by the test's SIGTERM: recovery killed it", what, cmd.ProcessState)
+	}
 }
 
 func TestRecoveryKillsLeftoverWorker(t *testing.T) {
@@ -61,11 +78,7 @@ func TestRecoveryKillsLeftoverWorker(t *testing.T) {
 	if err := killLeftoverWorkers(context.Background(), &out, s, hostWindows{}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(3 * time.Minute):
-		t.Fatal("leftover worker still running")
-	}
+	testenv.Receive(t, "the leftover worker to exit", done)
 	want := "killed leftover worker " + strconv.Itoa(cmd.Process.Pid) + " (t1 attempt 2 implementer)"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("output = %q, want %q", out.String(), want)
@@ -84,11 +97,7 @@ func TestRecoveryLeavesMismatchedAndMissingProcessesAlone(t *testing.T) {
 	if err := killLeftoverWorkers(context.Background(), &out, s, hostWindows{}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-		t.Fatal("unrelated process was killed")
-	case <-time.After(300 * time.Millisecond):
-	}
+	rcvStopLeftAlone(t, cmd, done, "the unrelated process")
 	if out.Len() != 0 {
 		t.Fatalf("output = %q", out.String())
 	}
@@ -166,7 +175,7 @@ func TestRecoveryRecordsUsageFromStreamFiles(t *testing.T) {
 // and the sleep's pid.
 func startOrphanGroup(t *testing.T, dir string) (pgid, child int) {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!")
+	cmd := exec.Command("sh", "-c", "sleep "+rcvSleepSeconds+" >/dev/null 2>&1 & echo $!")
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := cmd.Output()
@@ -205,16 +214,13 @@ func TestRecoveryKillsChildrenOfExitedAgent(t *testing.T) {
 	if err := killLeftoverWorkers(context.Background(), &buf, s, hostWindows{}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
-		if m, _ := host.GroupMembers(pgid); len(m) == 0 {
-			break
+	testenv.Eventually(t, "the child of the exited agent to be gone", func() bool {
+		m, err := host.GroupMembers(pgid)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("child of exited agent still running")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return len(m) == 0
+	})
 	want := "killed 1 leftover process(es) of worker " + strconv.Itoa(pgid) + " (t1 attempt 2 implementer), whose agent had already exited"
 	if !strings.Contains(buf.String(), want) {
 		t.Fatalf("output = %q, want %q", buf.String(), want)

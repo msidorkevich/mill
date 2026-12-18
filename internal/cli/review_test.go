@@ -372,14 +372,14 @@ type workerProcess struct {
 
 func startWorker(t *testing.T, s *store.Store, attemptID int64) workerProcess {
 	t.Helper()
-	cmd := exec.Command("sleep", "300")
+	cmd := exec.Command("sleep", rcvSleepSeconds)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	w := workerProcess{pid: cmd.Process.Pid, exited: make(chan struct{})}
 	go func() { cmd.Wait(); close(w.exited) }()
 	t.Cleanup(func() { cmd.Process.Kill(); <-w.exited })
-	if err := s.SetAttemptProcess(context.Background(), attemptID, w.pid, "sleep 300", ""); err != nil {
+	if err := s.SetAttemptProcess(context.Background(), attemptID, w.pid, "sleep "+rcvSleepSeconds, ""); err != nil {
 		t.Fatal(err)
 	}
 	return w

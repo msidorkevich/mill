@@ -270,7 +270,7 @@ func TestGCKeepsLandedTaskHeldByLiveClaim(t *testing.T) {
 	gcStatus(t, s, clock, gcT0, id, store.TaskLanded)
 	sleeper, _ := startSleeper(t)
 	pid := sleeper.Process.Pid
-	if err := s.ClaimTasks(context.Background(), store.Claimer{Owner: "keep-" + strconv.Itoa(pid), PID: pid, Command: "60", Executable: "sleep"}, []string{id}); err != nil {
+	if err := s.ClaimTasks(context.Background(), store.Claimer{Owner: "keep-" + strconv.Itoa(pid), PID: pid, Command: rcvSleepSeconds, Executable: "sleep"}, []string{id}); err != nil {
 		t.Fatal(err)
 	}
 	dir := gcLog(t, root, id, 100)

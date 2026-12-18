@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// rlSleepEnv turns the test binary into `sleep 300`. macOS hides the environment of Apple
+// rlSleepEnv turns the test binary into a sleep that lasts until it is killed. macOS hides the environment of Apple
 // platform binaries such as /bin/sleep from ps, so the tests run a copy of the test binary
 // named sleep instead.
 const rlSleepEnv = "MILL_TEST_RL_SLEEP"
@@ -26,7 +28,7 @@ func init() {
 	if os.Getenv(rlSleepEnv) != "1" {
 		return
 	}
-	time.Sleep(300 * time.Second)
+	time.Sleep(math.MaxInt64)
 	os.Exit(0)
 }
 
@@ -45,11 +47,11 @@ func rlSleepBin(t *testing.T) string {
 	return bin
 }
 
-// rlStartMarked starts `sleep 300` (bin) as the leader of a new process group with marker in
+// rlStartMarked starts `sleep` (bin) as the leader of a new process group with marker in
 // its environment and returns its pid and a channel closed once it has exited.
 func rlStartMarked(t *testing.T, bin, marker string) (int, chan struct{}) {
 	t.Helper()
-	argv := append(testenv.PgrunArgv(), bin, "300")
+	argv := append(testenv.PgrunArgv(), bin, rcvSleepSeconds)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = host.WithMarker([]string{"PATH=" + os.Getenv("PATH"), rlSleepEnv + "=1"}, marker)
 	if err := cmd.Start(); err != nil {
@@ -67,22 +69,13 @@ func rlStartMarked(t *testing.T, bin, marker string) (int, chan struct{}) {
 // the helper's exec.
 func rlWaitMarked(t *testing.T, marker string, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Minute)
-	for {
+	testenv.Eventually(t, fmt.Sprintf("process %d to appear as sleep with marker %s", pid, marker), func() bool {
 		found, err := host.MarkedProcesses(marker)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, l := range found {
-			if l.PID == pid && l.Command == "sleep" {
-				return
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("process %d never appeared as sleep with marker %s: %v", pid, marker, found)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return slices.ContainsFunc(found, func(l host.Leftover) bool { return l.PID == pid && l.Command == "sleep" })
+	})
 }
 
 func TestRecoveryReapsProcessesMarkedWithADeadAttemptsMarker(t *testing.T) {
@@ -102,11 +95,7 @@ func TestRecoveryReapsProcessesMarkedWithADeadAttemptsMarker(t *testing.T) {
 	if err := killLeftoverWorkers(ctx, &out, s, hostWindows{}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(3 * time.Minute):
-		t.Fatal("process carrying the attempt's marker still running")
-	}
+	testenv.Receive(t, "the process carrying the attempt's marker to exit", done)
 	select {
 	case <-otherDone:
 		t.Fatal("process with another marker was killed")

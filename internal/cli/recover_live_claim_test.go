@@ -42,7 +42,7 @@ func TestLiveClaimTaskIsLeftAloneByRecovery(t *testing.T) {
 	if err := s.CreateTask(ctx, taskspec.Spec{ID: "held", Title: "held", Kind: "implement"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ClaimTasks(ctx, store.Claimer{Owner: "keep-" + strconv.Itoa(pid), PID: pid, Command: "60", Executable: "sleep"}, []string{"held"}); err != nil {
+	if err := s.ClaimTasks(ctx, store.Claimer{Owner: "keep-" + strconv.Itoa(pid), PID: pid, Command: rcvSleepSeconds, Executable: "sleep"}, []string{"held"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetTaskStatus(ctx, "held", store.TaskRunning, store.PhaseImplement, ""); err != nil {
@@ -64,12 +64,6 @@ func TestLiveClaimTaskIsLeftAloneByRecovery(t *testing.T) {
 	if strings.Contains(r.stdout, "held") {
 		t.Errorf("output mentions the live-claimed task:\n%s", r.stdout)
 	}
-	select {
-	case <-done:
-		t.Fatal("recovery killed the worker of the live-claimed task")
-	default:
-	}
-
 	if st := taskStatuses(t, root, "held")["held"]; st != store.TaskRunning {
 		t.Errorf("held = %s after recovery; want %s", st, store.TaskRunning)
 	}
@@ -85,4 +79,6 @@ func TestLiveClaimTaskIsLeftAloneByRecovery(t *testing.T) {
 	if len(atts) != 1 || atts[0].Status != store.AttemptRunning {
 		t.Errorf("held attempts = %+v; want one running", atts)
 	}
+	// Last, as it stops the worker: recovery, which has returned, did not kill it.
+	rcvStopLeftAlone(t, sleeper, done, "the worker of the live-claimed task")
 }

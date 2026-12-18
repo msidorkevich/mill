@@ -3,21 +3,32 @@ package cli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-const (
-	rebaseExclPoll     = time.Millisecond
-	rebaseExclDeadline = 20 * time.Second
-	// rebaseExclGrace is how long the rebase must keep waiting for the held worktree.
-	rebaseExclGrace = 300 * time.Millisecond
-)
+// rcvLockWatchCtx is a context that closes reached the first time a gitx worktree lock
+// looks up its key in it: LockWorktree does so right before it waits for the worktree. That
+// is the observable signal that a command has reached the lock.
+type rcvLockWatchCtx struct {
+	context.Context
+	once    sync.Once
+	reached chan struct{}
+}
+
+func (c *rcvLockWatchCtx) Value(key any) any {
+	if fmt.Sprintf("%T", key) == "gitx.wtExclusiveKey" {
+		c.once.Do(func() { close(c.reached) })
+	}
+	return c.Context.Value(key)
+}
 
 // rebaseExclClaimed reports whether task id is claimed. The test binary runs no mill command,
 // so every claim's process counts as alive.
@@ -56,45 +67,42 @@ func TestTaskRebaseWaitsForHeldWorktreeAndFailsWhenContextEnds(t *testing.T) {
 	}
 	defer unlock()
 
-	rctx, cancel := context.WithCancel(ctx)
+	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	wctx := &rcvLockWatchCtx{Context: cctx, reached: make(chan struct{})}
 	var out, errb bytes.Buffer
 	done := make(chan int, 1)
 	go func() {
-		done <- Run(rctx, Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"task", "rebase", "solo"})
+		done <- Run(wctx, Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"task", "rebase", "solo"})
 	}()
 
-	deadline := time.Now().Add(rebaseExclDeadline)
-	for !rebaseExclClaimed(t, root, "solo") && time.Now().Before(deadline) {
+	// The claim is taken before the worktree is locked: the rebase holds the task while it
+	// waits.
+	testenv.Eventually(t, "task rebase to claim the task", func() bool {
 		select {
 		case code := <-done:
 			t.Fatalf("task rebase finished (%d) before claiming the task\nstdout: %s\nstderr: %s", code, out.String(), errb.String())
 		default:
 		}
-		time.Sleep(rebaseExclPoll)
-	}
-	if !rebaseExclClaimed(t, root, "solo") {
-		t.Fatal("task rebase never claimed the task")
-	}
-	grace := time.Now().Add(rebaseExclGrace)
-	for time.Now().Before(grace) {
+		return rebaseExclClaimed(t, root, "solo")
+	})
+	testenv.Eventually(t, "task rebase to reach the worktree lock", func() bool {
 		select {
+		case <-wctx.reached:
+			return true
 		case code := <-done:
-			t.Fatalf("task rebase finished (%d) while the worktree was held\nstdout: %s\nstderr: %s", code, out.String(), errb.String())
+			t.Fatalf("task rebase finished (%d) before it reached the worktree lock\nstdout: %s\nstderr: %s", code, out.String(), errb.String())
 		default:
 		}
-		time.Sleep(rebaseExclPoll)
-	}
+		return false
+	})
+	// The test holds the worktree until it ends, so the lock can only end in the context's
+	// cancellation: the error below proves the rebase waited at the lock until then.
 	cancel()
 
-	var code int
-	select {
-	case code = <-done:
-	case <-time.After(rebaseExclDeadline):
-		t.Fatal("task rebase did not return after its context ended")
-	}
-	if code != ExitError || !strings.Contains(errb.String(), "lock worktree "+br.Worktree) {
-		t.Fatalf("code = %d, want %d with an error naming the worktree %s\nstdout: %s\nstderr: %s", code, ExitError, br.Worktree, out.String(), errb.String())
+	code := testenv.Receive(t, "task rebase to return after its context ended", done)
+	if code != ExitError || !strings.Contains(errb.String(), "lock worktree "+br.Worktree+": context canceled") {
+		t.Fatalf("code = %d, want %d with an error naming the worktree %s and the cancelled wait\nstdout: %s\nstderr: %s", code, ExitError, br.Worktree, out.String(), errb.String())
 	}
 	if head := gitC(t, br.Worktree, "rev-parse", "HEAD"); head != br.HeadSHA {
 		t.Fatalf("the branch moved to %s, want it unchanged at %s", head, br.HeadSHA)

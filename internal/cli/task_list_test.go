@@ -254,7 +254,7 @@ func liveClaimant(t *testing.T, command string) int {
 	t.Helper()
 	// sh -s reads the script from stdin, so command is the first non-flag argument.
 	cmd := exec.Command("sh", "-s", command)
-	cmd.Stdin = strings.NewReader("sleep 300; :\n")
+	rcvIdleStdin(t, cmd)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

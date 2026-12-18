@@ -10,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
@@ -40,21 +39,19 @@ func crashScript(t *testing.T, holdDir string) string {
 }}`
 }
 
-// flkWaitFor polls cond every poll until it holds. The hang limit only guards against a hung
-// run; it never decides the outcome of a run that gets there.
-func flkWaitFor(t *testing.T, what string, out *syncBuffer, poll time.Duration, cond func() bool) {
+// flkWaitFor polls cond until it holds, naming what and the run's output if the test hangs.
+// The hang limit only guards against a hung run; it never decides the outcome of a run that
+// gets there.
+func flkWaitFor(t *testing.T, what string, out *syncBuffer, cond func() bool) {
 	t.Helper()
-	hang := time.NewTimer(schedHangLimit)
-	defer hang.Stop()
-	tick := time.NewTicker(poll)
-	defer tick.Stop()
-	for !cond() {
-		select {
-		case <-hang.C:
-			t.Fatalf("timed out waiting for %s; output:\n%s", what, out)
-		case <-tick.C:
+	held := false
+	defer func() {
+		if !held {
+			t.Logf("output:\n%s", out)
 		}
-	}
+	}()
+	testenv.Eventually(t, what, cond)
+	held = true
 }
 
 func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
@@ -93,7 +90,7 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 	defer s.Close()
 
 	// Kill mill while b's implementer (held until the test ends) runs and a is verified.
-	flkWaitFor(t, "g1/b's implementer to run with g1/a verified", firstOut, groupBPoll, func() bool {
+	flkWaitFor(t, "g1/b's implementer to run with g1/a verified", firstOut, func() bool {
 		atts, err := s.Attempts(ctx, "g1/b")
 		if err != nil {
 			t.Fatal(err)
@@ -129,7 +126,7 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(crashScript(t, "")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	second := exec.Command(bin, "run", "g1")
+	second := exec.CommandContext(testenv.HangContext(t), bin, "run", "g1")
 	second.Dir = root
 	var out bytes.Buffer
 	second.Stdout, second.Stderr = &out, &out
