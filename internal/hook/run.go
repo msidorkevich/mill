@@ -80,7 +80,7 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		command = r.Cfg.OnPublish
 	case "update":
 		command = r.Cfg.OnUpdate
-	case EventStatus, EventPRState, EventPRList, EventPRComments:
+	case EventStatus, EventReady, EventStale, EventPRState, EventPRList, EventPRComments:
 		command = r.Cfg.Status
 	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou:
 		command = r.Cfg.OnEvent
@@ -96,6 +96,8 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 	switch {
 	case event == EventStatus:
 		name = "status hook"
+	case event == EventReady || event == EventStale:
+		name = "status hook (" + event + ")"
 	case query:
 		name = "status hook (" + event + ")"
 	case IsOnEvent(event):
@@ -166,6 +168,8 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 	switch {
 	case event == EventStatus:
 		rerun = "it runs again after status_interval"
+	case event == EventReady || event == EventStale:
+		rerun = "the keeper sends it again in its next pass"
 	case IsOnEvent(event) && taskID != "":
 		rerun = fmt.Sprintf("re-run it with `mill hook run %s --event %s`", taskID, event)
 	case IsOnEvent(event):
