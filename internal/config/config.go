@@ -241,6 +241,10 @@ type RerunRule struct {
 	Test string `toml:"test"`
 	// Module, when set, is a per-module template with the placeholder {module}, e.g. ":{module}:test".
 	Module string `toml:"module"`
+	// Stress, when set, is a command template with the placeholder {tests} that runs the named
+	// tests while the machine is overloaded, e.g. "make stress TESTS={tests} PKGS='{args}'".
+	// Gate re-runs do not use it.
+	Stress string `toml:"stress"`
 
 	match, except *regexp.Regexp // compiled at load
 }
@@ -869,6 +873,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # covering_checks = []    # commands that cover the task's checks, e.g. [{ pattern = "^go test \\./\\.\\.\\." }]
 # rerun = { match = '^go test (?P<args>.*)', except = "-run", cmd = "go test -run '{tests}' {args}" }   # re-run only failed tests; match needs an args group
 #   optional: test = "--tests '{test}'" (per-test template, {test} required) and module = ":{module}:test" (per-module template, {module} required), so a narrowed rerun also works for commands match does not cover, e.g. make check
+#   optional: stress = "make stress TESTS={tests} PKGS='{args}'" (runs the named tests while the machine is overloaded, {tests} required; gate re-runs do not use it)
 # skip_patterns = []      # find skipped tests in changed files, e.g.
 #   [{ files = ["*_test.go"], pattern = '\bt\.Skip(f|Now)?\(', comments = ["//"], declarations = ['^func (?P<method>Test\w*)\('], not_methods = ["TestMain"], next_declaration = false }]
 # gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
@@ -1127,6 +1132,9 @@ func (c Config) validateToolchain(add func(format string, a ...any)) {
 		}
 		if r.Module != "" && !strings.Contains(r.Module, "{module}") {
 			add("rerun.module: %q has no {module} placeholder; add it, e.g. \":{module}:test\", or remove rerun.module", r.Module)
+		}
+		if r.Stress != "" && !strings.Contains(r.Stress, "{tests}") {
+			add("rerun.stress: %q has no {tests} placeholder; add it, e.g. \"make stress TESTS={tests} PKGS='{args}'\", or remove rerun.stress", r.Stress)
 		}
 	}
 	for i, s := range c.SkipPatterns {

@@ -71,6 +71,7 @@ profile.
 | `rerun.cmd` | none | free-form command template with `{tests}` and `{args}`; not empty when `rerun` is set | The re-run command. | Together with `rerun.match`. |
 | `rerun.test` | `""` | free-form template that contains `{test}` | Per-test template, e.g. `--tests '{test}'`, so a narrowed re-run also works for commands `rerun.match` does not cover, such as `make check`. | When the test runner selects tests with a flag per test. |
 | `rerun.module` | `""` | free-form template that contains `{module}` | Per-module template, e.g. `:{module}:test`. | For multi-module builds where tests are selected per module. |
+| `rerun.stress` | `""` | free-form template that contains `{tests}` | Command that runs the named tests while the machine is overloaded, e.g. `make stress TESTS={tests} PKGS='{args}'`. Empty means none. Gate re-runs do not use it. | To check that a test passes under load. |
 | `skip_patterns[].files` | none (no rules) | list of git pathspec globs, e.g. `*_test.go`, `*/src/test/*.java` | Files searched for skipped tests. | To make mill notice skipped tests in your language. |
 | `skip_patterns[].pattern` | none | regexp (Go RE2), not empty | Marks a skip; the reason is the string literal right after the match. | Together with `files`. |
 | `skip_patterns[].comments` | `[]` | list of line prefixes, e.g. `//` | Lines that start with one of them are comments and are ignored. | When your language's comments contain skip-looking text. |
