@@ -135,3 +135,59 @@ func TestLoadWaitCombinedCheckShowsTheWaitOnTheClaims(t *testing.T) {
 		t.Fatalf("claim activities once the gate started = %q, want the combined check", last)
 	}
 }
+
+// switchingProbe reads a load above any limit and, at its n-th reading, switches the live
+// config to gate_max_load = 0.
+type switchingProbe struct {
+	sysload.Probe
+	n       int
+	mu      sync.Mutex
+	reads   int
+	switch0 func()
+}
+
+func (p *switchingProbe) Load1() (float64, error) {
+	p.mu.Lock()
+	p.reads++
+	if p.reads == p.n {
+		p.switch0()
+	}
+	p.mu.Unlock()
+	return p.Probe.Load1()
+}
+
+func TestCombinedLoadWaitReadsLiveConfig(t *testing.T) {
+	t.Setenv(config.MaxLoadEnv, "")
+	e := combinedSetup(t, "true", []string{"a", "b"}, nil)
+	var mu sync.Mutex
+	maxLoad := 2.0
+	e.o.Cfg.GateMaxLoad = &maxLoad // the stale startup value; the live config wins
+	e.o.Config = func() config.Config {
+		mu.Lock()
+		defer mu.Unlock()
+		cfg := e.o.Cfg
+		m := maxLoad
+		cfg.GateMaxLoad = &m
+		cfg.GateLoadWait = config.Duration{Duration: time.Hour}
+		return cfg
+	}
+	fake := sysload.NewFake(0, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4)
+	fake.Loads = []float64{9.5}
+	e.o.LoadProbe = &switchingProbe{Probe: fake, n: 3, switch0: func() {
+		mu.Lock()
+		maxLoad = 0
+		mu.Unlock()
+	}}
+	e.o.LoadPoll = time.Millisecond
+	res, err := Combined(context.Background(), e.o)
+	if err != nil || !res.Ran || !res.Passed {
+		t.Fatalf("Combined = %+v, %v\n%s", res, err, e.out)
+	}
+	out := e.out.String()
+	if !strings.Contains(out, "waiting for load (9.50 > gate_max_load 2)") {
+		t.Fatalf("the combined check never waited for the load:\n%s", out)
+	}
+	if strings.Contains(out, "starting anyway") {
+		t.Fatalf("the wait timed out instead of ending on the live gate_max_load = 0:\n%s", out)
+	}
+}

@@ -48,8 +48,12 @@ const (
 
 // Options configure one pass.
 type Options struct {
-	Store    *store.Store
-	Cfg      config.Config
+	Store *store.Store
+	Cfg   config.Config
+	// Config returns the current configuration; the load wait (gate_max_load,
+	// gate_load_wait) reads it each time a wait starts or re-polls, so a change to
+	// .mill/config.toml during a pass applies to the next poll. Nil means Cfg.
+	Config   func() config.Config
 	Paths    project.Paths
 	Host     host.Host // runs the gate; nil means host.NewExec()
 	Pipeline *pipeline.Pipeline

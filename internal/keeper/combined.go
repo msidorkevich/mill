@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
@@ -847,18 +848,51 @@ func (c *combined) gateLoad() (*gate.LoadWait, sysload.Probe) {
 		poll = pipeline.DefaultLoadPoll
 	}
 	lw := &gate.LoadWait{
-		Probe: probe, Max: c.Cfg.MaxLoad(probe.CPUs()), Wait: c.Cfg.GateLoadWait.Duration, Poll: poll,
+		Probe: probe, Poll: poll,
 		Logf: func(format string, a ...any) { c.logf("combined check: "+format, a...) },
 	}
-	if lw.Wait <= 0 {
-		lw.Max = 0
-	}
+	lw.Probe = &liveLoadProbe{Probe: probe, lw: lw, cfg: c.liveCfg}
+	lw.Probe.(*liveLoadProbe).refresh()
 	lw.OnWait = func(load float64) {
 		c.loadWaitErr = c.claimActivity(store.PhaseLoadWait)
 		c.loadWaited = true
 		c.logf("combined check: waiting for load (%.2f > gate_max_load %g)", load, lw.Max)
 	}
 	return lw, probe
+}
+
+// liveCfg is the configuration the load wait reads: Options.Config, or Options.Cfg when nil.
+func (o Options) liveCfg() config.Config {
+	if o.Config != nil {
+		return o.Config()
+	}
+	return o.Cfg
+}
+
+// liveLoadProbe re-reads gate_max_load and gate_load_wait into its load wait before every
+// reading, so a config change applies to the next poll. A limit of 0 (or no wait) reads as an
+// idle machine, which ends a wait in progress.
+type liveLoadProbe struct {
+	sysload.Probe
+	lw  *gate.LoadWait
+	cfg func() config.Config
+}
+
+func (p *liveLoadProbe) refresh() {
+	cfg := p.cfg()
+	p.lw.Max = cfg.MaxLoad(p.Probe.CPUs())
+	p.lw.Wait = cfg.GateLoadWait.Duration
+	if p.lw.Wait <= 0 {
+		p.lw.Max = 0
+	}
+}
+
+func (p *liveLoadProbe) Load1() (float64, error) {
+	p.refresh()
+	if p.lw.Max <= 0 {
+		return 0, nil
+	}
+	return p.Probe.Load1()
 }
 
 // claimActivity records activity on the claims of the ready branches' tasks.
