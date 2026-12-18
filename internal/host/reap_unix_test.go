@@ -4,6 +4,7 @@ package host
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -18,8 +19,9 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// reapHelperEnv turns the test binary into `sleep 300`: "sleep" sleeps, "ignore-term" ignores
-// SIGTERM first. Once ready it creates the file named in reapReadyEnv. macOS hides the
+// reapHelperEnv turns the test binary into a sleep that lasts until it is killed: "sleep"
+// sleeps, "ignore-term" ignores SIGTERM first. Once ready, its signal disposition included,
+// it creates the file named in reapReadyEnv. macOS hides the
 // environment of Apple platform binaries such as /bin/sleep from ps, so the tests run a
 // copy of the test binary named sleep instead.
 const (
@@ -39,8 +41,9 @@ func init() {
 		os.Stderr.WriteString("reap helper: " + err.Error() + "\n")
 		os.Exit(127)
 	}
-	time.Sleep(300 * time.Second)
-	os.Exit(0)
+	for {
+		time.Sleep(time.Hour)
+	}
 }
 
 // reapSleepBin returns a copy of the test binary named sleep.
@@ -74,17 +77,17 @@ func (p *reapProc) exited() bool {
 	}
 }
 
-// reapStart starts `sleep 300` in a new process group with AttemptEnv=marker in its
-// environment (none when marker is ""), and waits until it is running. With ignoreTerm the
+// reapStart starts the sleep helper in a new process group with AttemptEnv=marker in its
+// environment (none when marker is ""), and waits until it is ready. With ignoreTerm the
 // process ignores SIGTERM and is started through sh -c 'trap "" TERM; exec ...'.
 func reapStart(t *testing.T, bin, marker string, ignoreTerm bool) *reapProc {
 	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready")
 	mode := "sleep"
-	argv := append(testenv.PgrunArgv(), bin, "300")
+	argv := append(testenv.PgrunArgv(), bin, sleepUntilKilled)
 	if ignoreTerm {
 		mode = "ignore-term"
-		argv = append(testenv.PgrunArgv(), "/bin/sh", "-c", `trap "" TERM; exec "$0" 300`, bin)
+		argv = append(testenv.PgrunArgv(), "/bin/sh", "-c", `trap "" TERM; exec "$0" "$1"`, bin, sleepUntilKilled)
 	}
 	env := []string{"PATH=" + os.Getenv("PATH"), reapHelperEnv + "=" + mode, reapReadyEnv + "=" + ready}
 	if marker != "" {
@@ -108,29 +111,22 @@ func reapStart(t *testing.T, bin, marker string, ignoreTerm bool) *reapProc {
 		}
 		<-p.done
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testenv.Eventually(t, "the sleep helper to be ready", func() bool {
 		if _, err := os.Stat(ready); err == nil {
-			return p
+			return true
 		}
 		if p.exited() {
 			t.Fatalf("sleep exited before it was ready: %v", cmd.ProcessState)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("sleep never became ready")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return false
+	})
+	return p
 }
 
 // reapWaitExit waits until p has exited and returns the signal that ended it.
 func reapWaitExit(t *testing.T, p *reapProc) syscall.Signal {
 	t.Helper()
-	select {
-	case <-p.done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("process %d is still alive", p.pid())
-	}
+	testenv.Receive(t, fmt.Sprintf("the exit of process %d", p.pid()), p.done)
 	ws, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
 	if !ok || !ws.Signaled() {
 		t.Fatalf("process %d exited with %v, want a signal", p.pid(), p.cmd.ProcessState)
@@ -150,7 +146,8 @@ func TestReapMarkedKillsOnlyProcessesWithTheExactMarker(t *testing.T) {
 		"no marker":        reapStart(t, bin, "", false),
 	}
 
-	found, err := ReapMarked(m, 5*time.Second, 5*time.Millisecond)
+	// A grace no machine reaches: the process ends on SIGTERM however slowly it runs.
+	found, err := ReapMarked(m, testenv.HangLimit(t), 5*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ReapMarked: %v", err)
 	}

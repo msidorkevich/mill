@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func run(t *testing.T, ctx context.Context, spec ProcSpec) (Handle, Exit) {
@@ -166,7 +168,7 @@ func TestExecKillStopsProcessGroup(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	h, err := NewExec().Start(context.Background(), ProcSpec{
-		Argv: []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile + "; wait"},
+		Argv: []string{"/bin/sh", "-c", "sleep " + sleepUntilKilled + " & echo $! > " + pidFile + "; wait"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -189,21 +191,18 @@ func TestExecKillStopsProcessGroup(t *testing.T) {
 func TestExecContextCancelKills(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
-	h, err := NewExec().Start(ctx, ProcSpec{Argv: []string{"/bin/sleep", "30"}})
+	h, err := NewExec().Start(ctx, ProcSpec{Argv: []string{"/bin/sleep", sleepUntilKilled}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
 	cancel()
 	ex, err := h.Wait()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The process lives until it is killed, so a signaled exit is the cancel's doing.
 	if !ex.Signaled {
 		t.Fatalf("exit = %+v, want signaled", ex)
-	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatal("cancel did not stop the process promptly")
 	}
 }
 
@@ -222,34 +221,28 @@ func TestExecStartErrors(t *testing.T) {
 
 func waitForPID(t *testing.T, p string) int {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(p); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-				return pid
-			}
+	var pid int
+	testenv.Eventually(t, "the child to write its pid to "+p, func() bool {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return false
 		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("child never wrote its pid")
-	return 0
+		pid, err = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil
+	})
+	return pid
 }
 
 func waitGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("child process %d still running after Kill", pid)
+	testenv.Eventually(t, fmt.Sprintf("child process %d to be gone after Kill", pid), func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
 }
 
 func TestProcessInfoAndKillGroup(t *testing.T) {
 	t.Parallel()
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.Command("sleep", sleepUntilKilled)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -260,17 +253,13 @@ func TestProcessInfoAndKillGroup(t *testing.T) {
 	defer func() { cmd.Process.Kill(); <-exited }()
 
 	pgid, command, alive, err := ProcessInfo(pid)
-	if err != nil || !alive || pgid != pid || !strings.Contains(command, "sleep 30") {
+	if err != nil || !alive || pgid != pid || !strings.Contains(command, "sleep "+sleepUntilKilled) {
 		t.Fatalf("ProcessInfo = %d %q %v %v", pgid, command, alive, err)
 	}
 	if err := KillGroup(pgid); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-exited:
-	case <-time.After(10 * time.Second):
-		t.Fatal("process survived KillGroup")
-	}
+	testenv.Receive(t, "the exit of the process KillGroup signalled", exited)
 	if _, _, alive, err := ProcessInfo(pid); err != nil || alive {
 		t.Fatalf("ProcessInfo after kill: alive=%v err=%v", alive, err)
 	}
@@ -293,7 +282,7 @@ func TestProcessCwdReportsWorkingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.Command("sleep", sleepUntilKilled)
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -370,7 +359,7 @@ func TestExecWaitTreatsGoneGroupAsNoError(t *testing.T) {
 func TestExecWaitKillsChildLeftInGroup(t *testing.T) {
 	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile}})
+	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "sleep " + sleepUntilKilled + " & echo $! > " + pidFile}})
 	ex, err := h.Wait()
 	if err != nil {
 		t.Fatalf("Wait: %v", err)
@@ -385,7 +374,7 @@ func TestExecWaitKillsChildLeftInGroup(t *testing.T) {
 func TestExecWaitReturnsGroupSignalError(t *testing.T) {
 	t.Parallel()
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile}})
+	h := startExec(t, ProcSpec{Argv: []string{"/bin/sh", "-c", "sleep " + sleepUntilKilled + " & echo $! > " + pidFile}})
 	pgid := h.PID()
 	t.Cleanup(func() {
 		if err := KillGroup(pgid); err != nil {

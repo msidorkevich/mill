@@ -4,6 +4,7 @@ package host
 
 import (
 	"errors"
+	"fmt"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -11,7 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func TestKillGroupFailsOnlyWhenALiveMemberCannotBeSignalled(t *testing.T) {
@@ -66,7 +68,7 @@ func TestKillGroupAcceptsAGroupWithAZombieLeader(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("only macOS refuses to signal a group of zombies")
 	}
-	cmd := exec.Command("/bin/sleep", "30")
+	cmd := exec.Command("/bin/sleep", sleepUntilKilled)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -86,20 +88,13 @@ func TestKillGroupAcceptsAGroupWithAZombieLeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Not waited for yet, so the leader stays a zombie.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testenv.Eventually(t, fmt.Sprintf("process %d to become a zombie", pgid), func() bool {
 		out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pgid)).Output()
 		if err != nil {
 			t.Fatalf("ps: %v", err)
 		}
-		if strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("process %d never became a zombie: state %q", pgid, out)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
+	})
 	if err := syscall.Kill(-pgid, syscall.SIGKILL); !errors.Is(err, syscall.EPERM) {
 		t.Fatalf("kill of a zombie group = %v, want EPERM", err)
 	}

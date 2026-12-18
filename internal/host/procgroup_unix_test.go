@@ -28,16 +28,10 @@ func pgScript(t *testing.T, body string) string {
 	return p
 }
 
-// pgPoll calls cond until it is true, failing the test after 10 seconds.
+// pgPoll calls cond until it is true, failing the test only when it hangs.
 func pgPoll(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, what, cond)
 }
 
 // pgProc is a process the test started and waits for in the background.
@@ -132,8 +126,8 @@ func TestReapGroupsKillsOnlyNewProcessesOfGroupsBelowTheRoot(t *testing.T) {
 	start := time.Now()
 	dir := t.TempDir()
 	pidFile, ready := filepath.Join(dir, "pid"), filepath.Join(dir, "ready")
-	script := testenv.PgrunPrefix() + ` /bin/sleep 300 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; while [ ! -e "$2" ]; do sleep 0.01; done`
-	shell := pgStart(t, "/bin/sh", "-c", script, "sh", pidFile, ready)
+	script := testenv.PgrunPrefix() + ` /bin/sleep "$3" & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; while [ ! -e "$2" ]; do sleep 0.01; done`
+	shell := pgStart(t, "/bin/sh", "-c", script, "sh", pidFile, ready, sleepUntilKilled)
 
 	var sleeper int
 	pgPoll(t, "the shell to start the sleeper", func() bool {
@@ -147,7 +141,9 @@ func TestReapGroupsKillsOnlyNewProcessesOfGroupsBelowTheRoot(t *testing.T) {
 	t.Cleanup(func() { pgKillOrphan(t, sleeper) }) // runs before the shell's cleanup
 
 	// A pgrun sleeper the test starts itself, outside the shell.
-	other := pgStart(t, append(testenv.PgrunArgv(), "/bin/sleep", "300")...)
+	other := pgStart(t, append(testenv.PgrunArgv(), "/bin/sleep", sleepUntilKilled)...)
+	// Taken after the process started, so its start time is never later, however long
+	// the steps around it take.
 	otherStarted := time.Now()
 
 	var mu sync.Mutex
@@ -171,12 +167,14 @@ func TestReapGroupsKillsOnlyNewProcessesOfGroupsBelowTheRoot(t *testing.T) {
 		t.Fatalf("DescendantGroups = %v, %v, want the sleeper's group %d", direct, err, sleeper)
 	}
 
-	// A process of a recorded group that started before since is left alone.
+	// A process of a recorded group that started before since is left alone. Its start time
+	// may read up to a second early but never late, so two seconds after otherStarted is
+	// after it whenever this runs.
 	pgPoll(t, "the other sleeper to lead its own group", func() bool {
 		g, err := syscall.Getpgid(other.cmd.Process.Pid)
 		return err == nil && g == other.cmd.Process.Pid
 	})
-	old, err := ReapGroups([]int{other.cmd.Process.Pid}, otherStarted.Add(2*time.Second), 5*time.Second, 5*time.Millisecond)
+	old, err := ReapGroups([]int{other.cmd.Process.Pid}, otherStarted.Add(2*time.Second), testenv.HangLimit(t), 5*time.Millisecond)
 	if err != nil || len(old) != 0 {
 		t.Fatalf("ReapGroups of an older process = %v, %v, want none found and no error", old, err)
 	}
@@ -184,9 +182,11 @@ func TestReapGroupsKillsOnlyNewProcessesOfGroupsBelowTheRoot(t *testing.T) {
 	if err := os.WriteFile(ready, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	<-shell.done
+	testenv.Receive(t, "the exit of the shell", shell.done)
 
-	found, err := ReapGroups(groups, start.Truncate(time.Second), 5*time.Second, 5*time.Millisecond)
+	// The sleeper started after start, so it is in the window however long the steps took;
+	// it ends on SIGTERM, so the grace is one no machine reaches.
+	found, err := ReapGroups(groups, start.Truncate(time.Second), testenv.HangLimit(t), 5*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ReapGroups: %v", err)
 	}
@@ -227,7 +227,8 @@ func TestGroupWatchReportsEachNewGroupOnceAndTheFirstErrorOnce(t *testing.T) {
 	var onGroup []int
 	var sinces []time.Time
 	var errs []error
-	w := startGroupWatch(time.Now(), sample, 2*time.Millisecond, func(pgid int, since time.Time) {
+	begin := time.Now()
+	w := startGroupWatch(begin, sample, 2*time.Millisecond, func(pgid int, since time.Time) {
 		mu.Lock()
 		defer mu.Unlock()
 		onGroup = append(onGroup, pgid)
@@ -257,8 +258,8 @@ func TestGroupWatchReportsEachNewGroupOnceAndTheFirstErrorOnce(t *testing.T) {
 			t.Fatalf("onGroup since %v, want %v", s, w.Since())
 		}
 	}
-	if w.Since() != w.Since().Truncate(time.Second) || time.Since(w.Since()) > time.Minute {
-		t.Fatalf("Since = %v, want the start time truncated to the second", w.Since())
+	if want := begin.Truncate(time.Second); !w.Since().Equal(want) {
+		t.Fatalf("Since = %v, want the start time %v truncated to the second, %v", w.Since(), begin, want)
 	}
 	if len(errs) != 1 {
 		t.Fatalf("onErr calls %v, want exactly one", errs)
@@ -271,14 +272,14 @@ func TestGroupWatchReportsEachNewGroupOnceAndTheFirstErrorOnce(t *testing.T) {
 	}
 }
 
-// lo2StartSleeper starts a shell that starts /bin/sleep 300 in its own process group and
+// lo2StartSleeper starts a shell that starts /bin/sleep, until it is killed, in its own process group and
 // waits for it, and returns the shell's pid and the sleeper's once the sleeper leads its
 // group. Both are killed when the test ends.
 func lo2StartSleeper(t *testing.T) (shell, sleeper int) {
 	t.Helper()
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	script := testenv.PgrunPrefix() + ` /bin/sleep 300 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait`
-	p := pgStart(t, "/bin/sh", "-c", script, "sh", pidFile)
+	script := testenv.PgrunPrefix() + ` /bin/sleep "$2" & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait`
+	p := pgStart(t, "/bin/sh", "-c", script, "sh", pidFile, sleepUntilKilled)
 	pgPoll(t, "the shell to start the sleeper", func() bool {
 		b, err := os.ReadFile(pidFile)
 		if err != nil {
@@ -311,7 +312,7 @@ func TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore(t *testing.T)
 	if !slices.Contains(groups, sleeper) {
 		t.Fatalf("watched groups %v, want the sleeper's group %d", groups, sleeper)
 	}
-	found, err := ReapGroups([]int{sleeper}, w.Since(), 5*time.Second, 5*time.Millisecond)
+	found, err := ReapGroups([]int{sleeper}, w.Since(), testenv.HangLimit(t), 5*time.Millisecond)
 	if err != nil {
 		t.Fatalf("ReapGroups: %v", err)
 	}
