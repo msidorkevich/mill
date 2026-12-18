@@ -392,6 +392,11 @@ type finished struct {
 	id  string
 	out pipeline.Outcome
 	err error
+	// work, when set, is the keeper work item that ended (id and out are unused); err is
+	// what its Run returned.
+	work *store.KeeperWork
+	// interrupted is set when the keeper work's run failed after the run's context ended.
+	interrupted bool
 }
 
 func (s *Scheduler) now() time.Time {
@@ -463,6 +468,18 @@ type RunOptions struct {
 	// PollInterval is how often the store is read for new work (a goal approved or a task
 	// added mid-run, a claim released); defaults to DefaultPollInterval. Waited through Sleep.
 	PollInterval time.Duration
+	// KeeperWork, when set, is the queued keeper work the run starts next to tasks whenever
+	// it has room; nil means none.
+	KeeperWork KeeperWork
+}
+
+// KeeperWork is the keeper work queue a run takes items from.
+type KeeperWork interface {
+	// Claim takes the next queued item and sets it running; ok is false when none is queued.
+	Claim(ctx context.Context) (w store.KeeperWork, ok bool, err error)
+	// Run does the claimed item. The scheduler records its end: done when it returns nil,
+	// failed with the error text otherwise, and left running when the run was interrupted.
+	Run(ctx context.Context, w store.KeeperWork) error
 }
 
 // TaskResult is how a single task (one without a goal) ended.
@@ -501,6 +518,12 @@ type runState struct {
 	o       RunOptions
 	claimer store.Claimer
 	running map[string]store.Task
+	// keeper are the keeper work items running, by id; each counts against max_in_flight.
+	keeper map[int64]store.KeeperWork
+	// keeperWait are ci-fix items claimed while no agent slot was free, oldest first: running
+	// in the store under this run, each starts once a poll finds a slot for it. They do not
+	// count in flight and hold back no other item. When the run ends they go back to queued.
+	keeperWait []store.KeeperWork
 	// cancels cancels each running task's own context, so one task can be interrupted alone.
 	cancels map[string]context.CancelFunc
 	// requeue names, for a running task cancelled because a dependency was reopened, that
@@ -557,6 +580,9 @@ type runState struct {
 	// load is where the run stands with Scheduler.LoadHold.
 	load loadHold
 }
+
+// inFlight is the number of tasks and keeper work items started and not yet finished.
+func (st *runState) inFlight() int { return len(st.running) + len(st.keeper) }
 
 // holding reports whether some runner is limited or logged out.
 func (st *runState) holding() bool { return len(st.limits) > 0 || len(st.auth) > 0 }
@@ -665,7 +691,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	}
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
-	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, stuck: map[string]bool{},
+	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, keeper: map[int64]store.KeeperWork{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
@@ -725,7 +751,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 				}
 			}
 		}
-		if len(st.running) == 0 {
+		if st.inFlight() == 0 {
 			if len(st.limits) > 0 && o.WaitOnLimit && loopErr == nil && ctx.Err() == nil {
 				if name, ok := s.nextReset(st); ok {
 					if err := s.waitForLimit(ctx, bg, st, name); err != nil {
@@ -750,7 +776,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			continue
 		}
 		var f finished
-		if loopErr == nil && ctx.Err() == nil && (len(st.running) < s.maxInFlight() || s.Limits != nil) {
+		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil) {
 			// There is room: new work found by the next poll could start before a task ends, or
 			// once a task enters its gate and frees an agent slot. With live limits the run
 			// polls even when full: a raised limit makes room.
@@ -765,6 +791,16 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			loopErr = errors.Join(loopErr, err)
 		}
 	}
+	// Items still waiting for an agent slot never started: they go back to the queue, so the
+	// next claim of this or another process takes them up.
+	for _, w := range st.keeperWait {
+		if err := s.Store.RequeueKeeperWork(bg, w.ID); err != nil {
+			loopErr = errors.Join(loopErr, err)
+			continue
+		}
+		s.logf("%s: keeper %s did not start: no agent slot came free; it is queued again", w.TaskID, w.Kind)
+	}
+	st.keeperWait = nil
 	// Nothing starts any more: no task waits for this run.
 	if err := s.clearWaitReasons(bg, st); err != nil {
 		loopErr = errors.Join(loopErr, err)
@@ -968,6 +1004,9 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <
 
 // finish records a task that ended and releases its claim.
 func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
+	if f.work != nil {
+		return s.finishKeeperWork(bg, st, *f.work, f.err, f.interrupted)
+	}
 	goalID := st.running[f.id].GoalID
 	delete(st.running, f.id)
 	if cancel, ok := st.cancels[f.id]; ok {
@@ -1066,6 +1105,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		return false, err
 	}
 	s.applyLimits(st)
+	if err := s.startKeeperWork(ctx, bg, st); err != nil {
+		return false, err
+	}
 	status := map[string]string{}
 	for _, t := range sch.Tasks {
 		status[t.ID] = t.Status
@@ -1134,7 +1176,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		reason := ""
 		if glob, with := overlapsRunning(t, st.running); with != "" {
 			reason = fmt.Sprintf("waiting: shares %s with %s (running)", glob, with)
-		} else if n := s.maxInFlight(); len(st.running) >= n {
+		} else if n := s.maxInFlight(); st.inFlight() >= n {
 			reason = fmt.Sprintf("waiting: max_in_flight = %d tasks started", n)
 		}
 		if reason != "" {
@@ -1339,10 +1381,95 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				st.slots.pause(out.AuthRunner)
 			}
 			slot.Release()
-			st.done <- finished{id, out, err}
+			st.done <- finished{id: id, out: out, err: err}
 		}(t.ID)
 	}
 	return waiting, nil
+}
+
+// startKeeperWork claims and starts queued keeper work while fewer than max_in_flight tasks
+// and items are started. A ci-fix item runs an agent: it starts only with an agent slot, taken
+// here ahead of new task starts. One claimed while no slot is free (all held, or a runner
+// limited or logged out) waits in st.keeperWait, still running in the store, and claiming goes
+// on: items that need no agent slot keep starting. Each started item ends on st.done.
+func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st *runState) error {
+	kw := st.o.KeeperWork
+	if kw == nil {
+		return nil
+	}
+	for len(st.keeperWait) > 0 && st.inFlight() < s.maxInFlight() {
+		if st.heldRunner("") || !st.slots.tryTake("") {
+			break
+		}
+		w := st.keeperWait[0]
+		st.keeperWait = st.keeperWait[1:]
+		s.startKeeperItem(ctx, st, w, true)
+	}
+	for st.inFlight() < s.maxInFlight() {
+		// Taken before the claim, whose kind is not known yet; a gate item gives it back.
+		slot := !st.heldRunner("") && st.slots.tryTake("")
+		w, ok, err := kw.Claim(bg)
+		if err != nil || !ok {
+			if slot {
+				st.slots.untake()
+			}
+			if err != nil {
+				return fmt.Errorf("claim keeper work: %w", err)
+			}
+			return nil
+		}
+		agent := w.Kind == store.KeeperWorkCIFix
+		if slot && !agent {
+			st.slots.untake()
+			slot = false
+		}
+		if agent && !slot {
+			st.keeperWait = append(st.keeperWait, w)
+			s.logf("%s: keeper %s waits for a free agent slot (%s)", w.TaskID, w.Kind, w.Reason)
+			continue
+		}
+		s.startKeeperItem(ctx, st, w, slot)
+	}
+	return nil
+}
+
+// startKeeperItem starts keeper work item w in a goroutine, counted in flight; slot is set
+// when it holds an agent slot, released when its run returns. It ends on st.done.
+func (s *Scheduler) startKeeperItem(ctx context.Context, st *runState, w store.KeeperWork, slot bool) {
+	kw := st.o.KeeperWork
+	st.keeper[w.ID] = w
+	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
+	go func() {
+		err := kw.Run(ctx, w)
+		if slot {
+			st.slots.release()
+		}
+		st.done <- finished{work: &w, err: err, interrupted: err != nil && ctx.Err() != nil}
+	}()
+}
+
+// finishKeeperWork records the end of a keeper work item: done when its run returned nil,
+// failed with the error text otherwise. An item whose run was interrupted stays running, so
+// a later run recovers it once this process is gone.
+func (s *Scheduler) finishKeeperWork(bg context.Context, st *runState, w store.KeeperWork, runErr error, interrupted bool) error {
+	delete(st.keeper, w.ID)
+	if interrupted {
+		s.logf("%s: keeper %s interrupted; a later run takes it up again", w.TaskID, w.Kind)
+		return nil
+	}
+	state, outcome := store.KeeperWorkDone, ""
+	if runErr != nil {
+		state, outcome = store.KeeperWorkFailed, runErr.Error()
+	}
+	if err := s.Store.FinishKeeperWork(bg, w.ID, state, outcome, s.now()); err != nil {
+		return err
+	}
+	if runErr != nil {
+		s.logf("%s: keeper %s failed: %v", w.TaskID, w.Kind, runErr)
+	} else {
+		s.logf("%s: keeper %s done", w.TaskID, w.Kind)
+	}
+	return nil
 }
 
 // interruptReopened cancels each running task one of whose dependencies is no longer
