@@ -187,7 +187,7 @@ func (e *Executor) Restack(ctx context.Context, a reconcile.Action) error {
 // is re-gated and re-published.
 func (e *Executor) Gate(ctx context.Context, a reconcile.Action) error {
 	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
-		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.settle(ctx, t, br, a.Onto) })
+		return ts.w.WithClaim(ctx, t.ID, t.Status, func() error { return ts.settle(ctx, t, br, a.Onto, false) })
 	})
 }
 

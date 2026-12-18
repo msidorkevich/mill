@@ -63,6 +63,10 @@ type Options struct {
 	// ReportRedGate leaves a task whose gate fails after a restack unblocked and lists it in
 	// Result.GateRed, for the caller to fix (the keeper). Off, such a task is blocked.
 	ReportRedGate bool
+	// QueueGate, when set, is called instead of gating a task the sync restacked, once its
+	// new head is recorded (a task settled without a move is gated inline): it queues the
+	// gate and the re-publish for later (the keeper's queued work). nil gates inline.
+	QueueGate func(ctx context.Context, t store.Task, br store.Branch) error
 	// LeaveFanIn leaves tasks with several dependencies to the caller (the keeper restacks
 	// them with conflict handling). Off, a moved fan-in task is restacked and a conflict
 	// blocks it.
@@ -638,7 +642,7 @@ func Restore(ctx context.Context, o Options, id, onto string) (Result, error) {
 		return res, fmt.Errorf("task %s is blocked but its branch cannot be loaded: %w", id, err)
 	}
 	s := newSyncer(o, &res, nil)
-	return res, s.settle(ctx, t, br, onto)
+	return res, s.settle(ctx, t, br, onto, false)
 }
 
 // goals are the goals the sync covers: Options.Goal alone when set, else every goal.
@@ -1070,7 +1074,7 @@ func (s *syncer) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 	if !moved {
 		if claimwork.RestackBlocked(t) && !claimwork.FlakyHeld(t, br) {
 			// The dependencies are back where the task starts: nothing to restack.
-			return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, tg.Onto) })
+			return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, tg.Onto, false) })
 		}
 		return nil
 	}
@@ -1215,7 +1219,7 @@ func (s *syncer) move(ctx context.Context, t store.Task, br store.Branch, onto, 
 		if claimwork.FlakyHeld(t, br) {
 			return nil // its gate was flaky at this head: not run again
 		}
-		return s.settle(ctx, t, br, onto)
+		return s.settle(ctx, t, br, onto, false)
 	}
 	// The engine recorded the branch and the task-restacked event.
 	return s.restacked(ctx, t, res.Old, res.New, onto)
@@ -1243,12 +1247,13 @@ func (s *syncer) finish(ctx context.Context, t store.Task, old, br store.Branch,
 // restacked reports the recorded restack of t (br, formerly old) and settles it.
 func (s *syncer) restacked(ctx context.Context, t store.Task, old, br store.Branch, onto string) error {
 	s.res.Restacked = append(s.res.Restacked, Restacked{TaskID: t.ID, Onto: onto, OntoSHA: br.BaseSHA, OldHead: old.HeadSHA, NewHead: br.HeadSHA})
-	return s.settle(ctx, t, br, onto)
+	return s.settle(ctx, t, br, onto, true)
 }
 
 // settle checks a restacked task t at br's head: a task blocked by an earlier restack gets
-// back the status it had, the gate is re-run and a published task is re-published.
-func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto string) error {
+// back the status it had, the gate is re-run and a published task is re-published. moved says
+// the sync moved the branch to br's head (QueueGate queues only the gate of a moved branch).
+func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto string, moved bool) error {
 	t, restored, err := s.ops().RestoreStatus(ctx, t)
 	if err != nil {
 		return err
@@ -1259,7 +1264,7 @@ func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto
 
 	if s.step != nil {
 		s.step.Defer(func(ctx, gctx context.Context) (bool, error) {
-			ok, err := s.gateAndPublish(ctx, gctx, t, br, onto)
+			ok, err := s.gateAndPublish(ctx, gctx, t, br, onto, moved)
 			var gone *claimwork.GoneError
 			if errors.As(err, &gone) && gone.TaskID == t.ID {
 				// It landed while its gate or publish ran: nothing of it is left to check.
@@ -1269,7 +1274,7 @@ func (s *syncer) settle(ctx context.Context, t store.Task, br store.Branch, onto
 		})
 		return nil
 	}
-	_, err = s.gateAndPublish(ctx, ctx, t, br, onto)
+	_, err = s.gateAndPublish(ctx, ctx, t, br, onto, moved)
 	return s.skipGone(err)
 }
 
@@ -1290,7 +1295,7 @@ func (s *syncer) skipGone(err error) error {
 // passed, so that its children may be published. A task whose parent's gate failed is
 // neither gated nor published: it is blocked for later syncs to retry. A task whose gate was
 // flaky is held. The claim's move phase says what is being done and is cleared at the end.
-func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br store.Branch, onto string) (_ bool, err error) {
+func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br store.Branch, onto string, moved bool) (_ bool, err error) {
 	defer func() {
 		err = s.ops().ClearMovePhase(ctx, t.ID, err)
 	}()
@@ -1311,6 +1316,9 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 			}
 			return true, nil
 		}
+	}
+	if s.QueueGate != nil && moved {
+		return true, s.QueueGate(ctx, t, br)
 	}
 	if err := s.w.Activity(ctx, t.ID, "waiting for gate"); err != nil {
 		return false, err
