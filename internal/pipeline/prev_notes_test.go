@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const (
@@ -82,7 +83,9 @@ func TestPrevNotesPassedOnAfterAnAttemptWithoutAResult(t *testing.T) {
 	cases := []struct {
 		name string
 		// first ends the first implementer call; cancel interrupts the run.
-		first   func(cancel context.CancelFunc) func(context.Context) runner.Result
+		first func(cancel context.CancelFunc) func(context.Context) runner.Result
+		// timeout is the first attempt's timeout; zero means one no loaded machine reaches.
+		// The timeout case's agent waits for it, so however late it ends the outcome holds.
 		timeout time.Duration
 		status  string
 	}{
@@ -97,17 +100,17 @@ func TestPrevNotesPassedOnAfterAnAttemptWithoutAResult(t *testing.T) {
 				cancel()
 				return runner.Result{Status: runner.StatusCancelled}
 			}
-		}, time.Minute, "cancelled"},
+		}, 0, "cancelled"},
 		{"auth", func(context.CancelFunc) func(context.Context) runner.Result {
 			return func(context.Context) runner.Result {
 				return runner.Result{Status: runner.StatusAuth, Error: "401"}
 			}
-		}, time.Minute, "auth"},
+		}, 0, "auth"},
 		{"error", func(context.CancelFunc) func(context.Context) runner.Result {
 			return func(context.Context) runner.Result {
 				return runner.Result{Status: runner.StatusError, Error: "crashed"}
 			}
-		}, time.Minute, "error"},
+		}, 0, "error"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -119,6 +122,9 @@ func TestPrevNotesPassedOnAfterAnAttemptWithoutAResult(t *testing.T) {
 			}, func(cfg *config.Config) {
 				cfg.MaxAttempts = 1
 				cfg.Runner.AttemptTimeout = config.Duration{Duration: c.timeout}
+				if c.timeout == 0 {
+					cfg.Runner.AttemptTimeout = config.Duration{Duration: testenv.HangLimit(t)}
+				}
 			})
 			e.task(t, "t1")
 			ctx, cancel := context.WithCancel(context.Background())
@@ -133,7 +139,7 @@ func TestPrevNotesPassedOnAfterAnAttemptWithoutAResult(t *testing.T) {
 			}
 
 			// The short timeout applies to the first attempt only.
-			e.p.Cfg.Runner.AttemptTimeout = config.Duration{Duration: time.Minute}
+			e.p.Cfg.Runner.AttemptTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 			if out := e.run(t, "t1"); out.Status != store.TaskVerified {
 				t.Fatalf("second run = %+v\n%s", out, e.out)
 			}

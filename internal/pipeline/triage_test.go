@@ -10,12 +10,12 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // flakyCmd fails the first time it runs and passes afterwards, counting runs in a file.
@@ -305,22 +305,63 @@ func TestBaseWorktreeCreationWaitsForTheRepositorysWorktreeLock(t *testing.T) {
 		return strings.Count(list, "worktree ")
 	}
 
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	if dir, _, err := e.p.baseWorktree(short, task, head); err == nil {
-		t.Fatalf("base worktree %s created while the worktree lock was held", dir)
+	type created struct {
+		dir     string
+		cleanup func()
+		err     error
+	}
+	start := func(ctx context.Context) <-chan created {
+		ch := make(chan created, 1)
+		go func() {
+			dir, cleanup, err := e.p.baseWorktree(ctx, task, head)
+			ch <- created{dir, cleanup, err}
+		}()
+		return ch
+	}
+	// baseWorktree makes its directory under parent before it takes the lock.
+	parent := filepath.Join(e.p.Cfg.Worktrees(e.p.Paths.Root, e.p.Home), ".base", task.ID)
+	entries := func() int {
+		list, err := os.ReadDir(parent)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+
+	// A wait for the held lock that ends leaves nothing behind.
+	waitCtx, cancel := context.WithCancel(ctx)
+	ended := start(waitCtx)
+	testenv.Eventually(t, "the base worktree directory to be made", func() bool { return entries() > 0 })
+	cancel()
+	if r := testenv.Receive(t, "the cancelled base worktree creation to return", ended); r.err == nil {
+		t.Fatalf("base worktree %s created while the worktree lock was held", r.dir)
 	}
 	if n := worktrees(); n != 1 {
 		t.Fatalf("%d worktrees registered while the worktree lock was held, want only main", n)
 	}
+	if n := entries(); n != 0 {
+		t.Fatalf("%d base worktree directories left after the wait ended, want none", n)
+	}
 
+	// A creation started while the lock is held finishes once it is released.
+	waiting := start(testenv.HangContext(t))
+	testenv.Eventually(t, "the base worktree directory to be made", func() bool { return entries() > 0 })
+	if n := worktrees(); n != 1 {
+		t.Fatalf("%d worktrees registered while the worktree lock was held, want only main", n)
+	}
+	select {
+	case r := <-waiting:
+		t.Fatalf("base worktree creation returned while the worktree lock was held: %s, %v", r.dir, r.err)
+	default:
+	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	_, cleanup, err := e.p.baseWorktree(ctx, task, head)
-	if err != nil {
-		t.Fatal(err)
+	r := testenv.Receive(t, "the base worktree creation after the lock was released", waiting)
+	if r.err != nil {
+		t.Fatal(r.err)
 	}
+	cleanup := r.cleanup
 	if n := worktrees(); n != 2 {
 		t.Fatalf("%d worktrees registered, want main and the base", n)
 	}
