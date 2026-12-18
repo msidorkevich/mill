@@ -17,7 +17,7 @@ func kawProc(t *testing.T, command string) int {
 	t.Helper()
 	// sh -s reads the script from stdin, so command is the first non-flag argument.
 	cmd := exec.Command("sh", "-s", command, "--watch")
-	cmd.Stdin = strings.NewReader("sleep 60 & wait\n")
+	rcvIdleStdin(t, cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const taskFile = `{
@@ -338,31 +339,15 @@ func startTaskRun(t *testing.T, ctx context.Context, root string, args ...string
 	return r
 }
 
-// waitFor polls cond until it holds, failing the test after a deadline.
+// waitFor polls cond until it holds; only a hung test fails.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.NewTimer(3 * time.Minute)
-	defer deadline.Stop()
-	tick := time.NewTicker(groupBPoll)
-	defer tick.Stop()
-	for !cond() {
-		select {
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for %s", what)
-		case <-tick.C:
-		}
-	}
+	testenv.Eventually(t, what, cond)
 }
 
 func (r *asyncRun) wait(t *testing.T) int {
 	t.Helper()
-	select {
-	case code := <-r.done:
-		return code
-	case <-time.After(3 * time.Minute):
-		t.Fatalf("task run did not finish\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
-		return 0
-	}
+	return testenv.Receive(t, "the exit code of task run", r.done)
 }
 
 func openTestStore(t *testing.T, root string) *store.Store {
@@ -411,7 +396,7 @@ func TestTaskRunWaitsForSchedulerHoldingRunLock(t *testing.T) {
 	}()
 
 	code := r.wait(t)
-	if err := <-schedDone; err != nil {
+	if err := testenv.Receive(t, "the scheduler's result", schedDone); err != nil {
 		t.Fatalf("scheduler: %v", err)
 	}
 	out := r.stdout.String()
