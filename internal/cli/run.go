@@ -616,7 +616,7 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 	if len(ids) > 0 {
 		k := &keepSession{paths: r.paths, cfg: cfg, s: r.s, ko: keeper.Options{Store: r.s, Cfg: cfg, Config: r.env.liveConfig, Paths: r.paths,
 			Host: r.p.Host, Pipeline: r.p, Out: out, Stderr: r.env.Stderr, MaxParallelGates: cfg.MaxParallelGates,
-			Sleep: r.env.FetchSleep}}
+			Sleep: r.env.FetchSleep, QueueWork: true}}
 		passes, did, err := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: r.name(),
 			TryAgent: func(string) (func(), bool) { return r.slots.TryTake() }, Claimer: r.claimer, Session: k})
 		r.did = did
@@ -1194,6 +1194,18 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 			return runTask(ctx, id)
 		}
 	}
+	// The keeper work the keeper passes queued (CI fixers, gates) runs next to the tasks, under
+	// the run's own keeper work claimer (keeperWorkClaimer), pipeline, live config and agent
+	// slots.
+	kwClaimer := keeperWorkClaimer("run")
+	kw := &runKeeperWork{s: s, claimer: kwClaimer, now: env.now, opts: func() keeper.Options {
+		c := cfg
+		if r.live != nil {
+			c = r.live()
+		}
+		return keeper.Options{Store: s, Cfg: c, Config: r.live, Paths: paths, Host: p.Host, Pipeline: p, Out: out,
+			Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: kwClaimer, Sleep: env.FetchSleep}
+	}}
 	return sch.Run(ctx, scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
 			// A retried task whose dependencies moved is first moved onto them, as
@@ -1213,7 +1225,50 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		Goals:        goals,
 		TakeGoals:    takeGoals,
 		PollInterval: env.SchedulerPoll,
+		KeeperWork:   kw,
 	})
+}
+
+// runKeeperWork is the keeper work queue a run's scheduler (scheduler.KeeperWork) or the worker
+// of `mill keep --watch` (drainKeeperWork) takes items from: it claims them with claimer and
+// runs each with keeper.RunWork and the options opts returns at its start.
+type runKeeperWork struct {
+	s       *store.Store
+	claimer store.Claimer
+	now     func() time.Time
+	opts    func() keeper.Options
+}
+
+// Claim takes the next queued item the claimer can take (store.ClaimKeeperWork).
+func (w *runKeeperWork) Claim(ctx context.Context) (store.KeeperWork, bool, error) {
+	return w.s.ClaimKeeperWork(ctx, w.claimer, w.now())
+}
+
+// stepKeeperWork is the keeper work queue of the watch whose keeper step is step: claimed with
+// a claimer of its own (keeperWorkClaimer) and run with the step's pipeline and the live
+// config, writing to out.
+func stepKeeperWork(env Env, s *store.Store, paths project.Paths, step *runKeeperStep, out io.Writer) *runKeeperWork {
+	claimer := keeperWorkClaimer(step.name())
+	return &runKeeperWork{s: s, claimer: claimer, now: env.now, opts: func() keeper.Options {
+		c := env.liveConfig()
+		return keeper.Options{Store: s, Cfg: c, Config: env.liveConfig, Paths: paths, Host: step.p.Host, Pipeline: step.p,
+			Out: out, Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: claimer, Sleep: env.FetchSleep}
+	}}
+}
+
+// keeperWorkClaimer is the claimer the queued keeper work of command (run, keep) is claimed
+// and run with. It is the work's own, shared with no pass, sync or scheduler: ClaimKeeperWork
+// takes an item whose task its claimer already holds, and the holder releasing that claim
+// when it is done would take it from the running item too, leaving the task free for another
+// claimer and the item to find it busy and drop the work.
+func keeperWorkClaimer(command string) store.Claimer {
+	return store.NewClaimer(command + "-keeper-work")
+}
+
+// Run runs the claimed item. What it did, or why it did nothing, is in the run's output.
+func (w *runKeeperWork) Run(ctx context.Context, item store.KeeperWork) error {
+	_, err := keeper.RunWork(ctx, w.opts(), item)
+	return err
 }
 
 // watchPublishedGoal reports whether goal is done, published or queued to publish, and not
@@ -1405,9 +1460,19 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		fmt.Fprintln(env.Stdout, "Nothing left to watch: no goal of this repository is published and unlanded.")
 		return code
 	}
+	// The keeper work the passes queue (CI fixers, gates) while no scheduler runs is run by one
+	// worker of the run's own; while the scheduler runs tasks, it claims that work itself.
+	var scheduling atomic.Bool
+	if !noStarts {
+		stop := drainKeeperWork(ctx, env, s, stepKeeperWork(env, s, rs.paths, step, env.Stdout), step.slots,
+			func() bool { return !scheduling.Load() })
+		defer stop()
+	}
 	// runAdded runs the tasks found while watching; stop is true when the watch ends with c.
 	runAdded := func() (c int, stop bool) {
+		scheduling.Store(true)
 		c, goOn := runAddedTasks(ctx, rs, goal)
+		scheduling.Store(false)
 		if c != ExitOK {
 			code = c
 		}
@@ -1633,10 +1698,14 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 }
 
 // runWatchedGoals lists the goals watchedGoals lists that have a task in a published status or one queued
-// to publish (approved and verified). A goal with only verified tasks that wait for review
+// to publish (approved and verified), or keeper work queued or running. A goal with only verified tasks that wait for review
 // (publish = "manual") lands only once someone publishes it, so `mill run` does not wait for it.
 func runWatchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
 	goals, err := watchedGoals(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	working, err := keeperWorkTasks(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -1647,7 +1716,7 @@ func runWatchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) 
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
 		}
 		if slices.ContainsFunc(tasks, func(t store.Task) bool {
-			return store.IsPublished(t.Status) || (t.Status == store.TaskVerified && t.Approved)
+			return store.IsPublished(t.Status) || (t.Status == store.TaskVerified && t.Approved) || working[t.ID]
 		}) {
 			out = append(out, g)
 		}

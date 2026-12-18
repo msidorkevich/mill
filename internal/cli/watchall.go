@@ -21,11 +21,16 @@ const watchNotWatched = "not watched"
 
 // watchedGoals lists the goals of the current repository that the watch of every goal keeps, in
 // goal order: those not landed with at least one published, verified or queued (approved and
-// verified) task.
+// verified) task, or a task with queued or running keeper work (a fixer that runs leaves its
+// task out of the published statuses until it ends, and the watch waits for it).
 func watchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
 	goals, err := s.ListGoals(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list goals: %w", err)
+	}
+	working, err := keeperWorkTasks(ctx, s)
+	if err != nil {
+		return nil, err
 	}
 	var out []store.Goal
 	for _, g := range goals {
@@ -37,10 +42,23 @@ func watchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
 		}
 		if slices.ContainsFunc(tasks, func(t store.Task) bool {
-			return store.IsPublished(t.Status) || t.Status == store.TaskVerified
+			return store.IsPublished(t.Status) || t.Status == store.TaskVerified || working[t.ID]
 		}) {
 			out = append(out, g)
 		}
+	}
+	return out, nil
+}
+
+// keeperWorkTasks returns the tasks with queued or running keeper work.
+func keeperWorkTasks(ctx context.Context, s *store.Store) (map[string]bool, error) {
+	q, err := s.KeeperWorkQueue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, w := range q {
+		out[w.TaskID] = true
 	}
 	return out, nil
 }
@@ -206,9 +224,106 @@ func keepLoop(ctx context.Context, env Env, paths project.Paths, cfg config.Conf
 		fmt.Fprintf(env.Stderr, "mill keep: %v; fix the cause and run `mill keep --watch` again\n", err)
 		return ExitError
 	}
+	// The passes queue the CI fixers and gates (keeper.Options.QueueWork); one worker of its
+	// own runs them, so a long fixer holds up no merge check.
+	stop := drainKeeperWork(ctx, env, s, stepKeeperWork(env, s, paths, step, out), step.slots, nil)
+	defer stop()
 	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, live: env.liveConfig, keep: step,
 		noStarts: true, all: w, again: "mill keep --watch"}
 	return runLoop(ctx, rs, "", interval, nil)
+}
+
+// drainKeeperWork runs the queued keeper work of kw on one goroutine until ctx ends or stop is
+// called, one item at a time and only while may (when set) allows it: a ci-fix item, which runs an agent, only with one of slots taken
+// for it. With nothing to claim, or no free slot, it polls again every env.SchedulerPoll
+// (scheduler.DefaultPollInterval when unset). An item ends done when its run returned nil and
+// failed with the error otherwise; one whose run was interrupted stays running, so a later
+// watch or run takes it up again. A failure to read or write the queue is printed and retried.
+// stop waits for the goroutine to end.
+func drainKeeperWork(ctx context.Context, env Env, s *store.Store, kw *runKeeperWork, slots *scheduler.AgentSlots, may func() bool) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	poll := env.SchedulerPoll
+	if poll <= 0 {
+		poll = scheduler.DefaultPollInterval
+	}
+	wait := func() bool {
+		t := time.NewTimer(poll)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			if may != nil && !may() {
+				if !wait() {
+					return
+				}
+				continue
+			}
+			ran, err := drainOne(ctx, env, s, kw, slots)
+			if err != nil && ctx.Err() == nil {
+				fmt.Fprintf(env.Stderr, "mill keep: %v; the keeper work worker tries again\n", err)
+			}
+			if !ran && !wait() {
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// drainOne claims and runs one item of kw's queue; ran is false when it claimed none.
+func drainOne(ctx context.Context, env Env, s *store.Store, kw *runKeeperWork, slots *scheduler.AgentSlots) (ran bool, err error) {
+	// Taken before the claim, whose kind is not known yet; a gate item gives it back.
+	release, ok := slots.TryTake()
+	if !ok {
+		return false, nil
+	}
+	held := true
+	defer func() {
+		if held {
+			release()
+		}
+	}()
+	w, ok, err := kw.Claim(ctx)
+	if err != nil || !ok {
+		if err != nil {
+			err = fmt.Errorf("claim keeper work: %w", err)
+		}
+		return false, err
+	}
+	if w.Kind != store.KeeperWorkCIFix {
+		release()
+		held = false
+	}
+	fmt.Fprintf(env.Stdout, "%s: keeper %s started (%s)\n", w.TaskID, w.Kind, w.Reason)
+	runErr := kw.Run(ctx, w)
+	if runErr != nil && ctx.Err() != nil {
+		fmt.Fprintf(env.Stdout, "%s: keeper %s interrupted; a later watch or run takes it up again\n", w.TaskID, w.Kind)
+		return true, nil
+	}
+	state, outcome := store.KeeperWorkDone, ""
+	if runErr != nil {
+		state, outcome = store.KeeperWorkFailed, runErr.Error()
+	}
+	if err := s.FinishKeeperWork(context.WithoutCancel(ctx), w.ID, state, outcome, env.now()); err != nil {
+		return true, err
+	}
+	if runErr != nil {
+		fmt.Fprintf(env.Stdout, "%s: keeper %s failed: %v\n", w.TaskID, w.Kind, runErr)
+	} else {
+		fmt.Fprintf(env.Stdout, "%s: keeper %s done\n", w.TaskID, w.Kind)
+	}
+	return true, nil
 }
 
 // watchedBy returns a live watch in ws that covers every watched goal of the repository at

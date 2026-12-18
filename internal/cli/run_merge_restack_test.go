@@ -224,8 +224,9 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
            "resolver": [{"shell": ` + rmrShell(t, log, "", "") + `, "output": {"summary": "kept both sides", "resolved": ["c.txt"]}, "files": {"c.txt": "resolved\n"}}]},
   "g2/q": {"implementer": [{"shell": ` + rmrShell(t, log, g.dir, "q-agent") + `, ` + done + `, "files": {"q.txt": "x\n"}}], ` + pass + `}
 }}`
-	// One agent slot; two gate slots, so q's held gate leaves one for c's gate after the move.
-	root, bare := rmrRepo(t, g, script, "max_parallel = 1\nmax_parallel_gates = 2\nmax_in_flight = 1\n")
+	// One agent slot; two gate slots and two in-flight places, so q's held gate leaves one for
+	// c's gate after the move (queued keeper work, which the run's scheduler counts in flight).
+	root, bare := rmrRepo(t, g, script, "max_parallel = 1\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
 	approvePlan(t, root, "g2", schedPlan(t, g, "Agent", schedTask{id: "q", file: "q.txt", barrier: "g2-q"}))
 	s := openTestStore(t, root)
 	// p lands on the forge together with a commit that conflicts with c's c.txt.
@@ -327,7 +328,7 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
 	}
 }
 
-func TestRunMergeCheckSendsFailedCIBackWithoutAFreeAgentSlot(t *testing.T) {
+func TestRunMergeCheckSendsFailedCIBackOnceAnAgentSlotIsFree(t *testing.T) {
 	t.Parallel()
 	g := newGates(t)
 	log := filepath.Join(t.TempDir(), "agents")
@@ -364,24 +365,34 @@ cat "$f"
 		return started == 1
 	})
 
-	// p's CI fails while q's agent holds the only slot: p is sent back without an agent run.
+	// p's CI fails while q's agent holds the only slot: the merge check queues p's CI fix, which
+	// waits for the slot and leaves p published (red CI), not sent back.
 	published := ciPollPublishedSHA(t, s, "g1/p")
 	failure := `{"schema": "mill/status@1", "state": "failure", "url": "", "checks": [{"name": "unit", "state": "failure", "summary": "p.txt is wrong"}]}`
 	if err := os.WriteFile(filepath.Join(hook.dir, "g1_p.json"), []byte(failure), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	waitSched(t, r, "g1/p's CI fix to be queued", func() bool {
+		q, err := s.KeeperWorkQueue(context.Background())
+		return err == nil && slices.ContainsFunc(q, func(w store.KeeperWork) bool {
+			return w.TaskID == "g1/p" && w.Kind == store.KeeperWorkCIFix
+		})
+	})
+	if st, _ := statusOf(t, s, "g1/p"); st != store.TaskCIRed {
+		t.Errorf("g1/p = %s while q's agent held the only slot, want %s", st, store.TaskCIRed)
+	}
+
+	// q ends and frees the slot: the queued fix sends p back, without an agent run of its own.
+	g.release(t, "q-agent", "g2-q")
 	waitSched(t, r, "g1/p to be sent back", func() bool {
 		return strings.Contains(r.stdout.String(), "g1/p: CI failed at "+published[:8]+" (unit); sent back to the implementer")
 	})
 	rsbWantSentBack(t, s, "g1/p", published, "unit")
 	if _, started := rmrMaxConcurrent(t, log); started != 1 {
-		t.Errorf("agents started = %d, want only q's, which holds the only slot", started)
+		t.Errorf("agents started = %d, want only q's", started)
 	}
 	if h, _ := rmrHead(t, s, "g1/p"); h != headBefore {
 		t.Errorf("g1/p moved to %s with the send-back, want %s", h, headBefore)
-	}
-	if st, _ := statusOf(t, s, "g2/q"); st != store.TaskRunning {
-		t.Errorf("g2/q = %s after the send-back, want running", st)
 	}
 }
 
