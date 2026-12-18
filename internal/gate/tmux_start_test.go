@@ -52,30 +52,24 @@ func gateTmux(t *testing.T, startFails bool) (tm *host.Tmux, log string) {
 	bin := filepath.Join(dir, "tmux")
 	testenv.WriteExecutable(t, bin, []byte(script))
 	gateTmuxDrainWindows(t, windows)
+	// A window either runs its command to the end or, with startFails, fails to open at once, so
+	// no limit has to expire: both only end a hung test.
 	return &host.Tmux{Bin: bin, Session: "work", Out: io.Discard, Poll: time.Millisecond,
-		StartTimeout: 2 * time.Second, Grace: 200 * time.Millisecond, Pgrun: testenv.PgrunArgv()}, log
+		StartTimeout: testenv.HangLimit(t), Grace: testenv.HangLimit(t), Pgrun: testenv.PgrunArgv()}, log
 }
 
 // gateTmuxDrainWindows waits, when the test ends, until every fake window has closed, so
 // no background command still writes into the temporary directory being removed.
 func gateTmuxDrainWindows(t *testing.T, windows string) {
 	t.Cleanup(func() {
-		deadline := time.Now().Add(hostWaitDeadline)
-		for {
+		testenv.Eventually(t, "the fake tmux windows to close", func() bool {
 			entries, err := os.ReadDir(windows)
 			if err != nil {
 				t.Errorf("read fake tmux windows: %v", err)
-				return
+				return true
 			}
-			if len(entries) == 0 {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Errorf("timed out after %s waiting for fake tmux windows to close: %d still open", hostWaitDeadline, len(entries))
-				return
-			}
-			time.Sleep(hostWaitPoll)
-		}
+			return len(entries) == 0
+		})
 	})
 }
 

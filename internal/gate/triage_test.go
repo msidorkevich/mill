@@ -288,14 +288,10 @@ func TestTriageCleansUpTheBaseWorktreeOnEveryPath(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		started := filepath.Join(t.TempDir(), "started")
-		opts := triageCmd(t, `if [ -e `+triageBaseMarker+` ]; then touch '`+started+`'; sleep 5; fi; exit 1`)
+		endless, started := hostWaitEndless(t)
+		opts := triageCmd(t, `if [ -e `+triageBaseMarker+` ]; then `+endless+`; fi; exit 1`)
 		base := &triageBase{t: t}
-		go func() {
-			if checkWaitFile(started) {
-				cancel()
-			}
-		}()
+		hostWaitCancel(t, started, cancel)
 		_, err := Check(ctx, Request{
 			Options: opts,
 			Triage:  &Triage{CheckBase: true, BaseDir: base.dir},

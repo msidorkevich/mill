@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// reportDirOpts is a gate on the exec host with millisecond reaping.
+// reportDirOpts is a gate on the exec host with millisecond reaping. Its commands leave no
+// process behind, so no outcome depends on the grace.
 func reportDirOpts(t *testing.T, cmds ...string) Options {
 	t.Helper()
 	o := opts(t, cmds...)

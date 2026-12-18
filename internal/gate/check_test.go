@@ -12,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const (
@@ -45,7 +46,7 @@ func checkCmd(t *testing.T, cmd string) Options {
 		Cmds:    []string{cmd},
 		LogDir:  t.TempDir(),
 		Env:     host.WorkerEnv(),
-		Timeout: hostWaitDeadline,
+		Timeout: testenv.HangLimit(t),
 	}
 }
 
@@ -87,20 +88,6 @@ func checkPassed(t *testing.T, s *store.Store) bool {
 		t.Fatal(err)
 	}
 	return ok
-}
-
-// checkWaitFile polls until path exists; it reports false when the deadline passes first.
-func checkWaitFile(path string) bool {
-	deadline := time.Now().Add(hostWaitDeadline)
-	for {
-		if _, err := os.Stat(path); err == nil {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(hostWaitPoll)
-	}
 }
 
 type checkLeftovers func(ctx context.Context, step string, g Result) error
@@ -328,16 +315,11 @@ func TestCheckReleasesSlotWhenCancelledDuringRun(t *testing.T) {
 	s := checkStore(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started := filepath.Join(t.TempDir(), "started")
-	go func() {
-		if !checkWaitFile(started) {
-			t.Errorf("%s did not appear", started)
-		}
-		cancel()
-	}()
+	cmd, started := hostWaitEndless(t)
+	hostWaitCancel(t, started, cancel)
 	var recordCtxErr error
 	out, err := Check(ctx, Request{
-		Options: checkCmd(t, "touch "+started+"; sleep 30"),
+		Options: checkCmd(t, cmd),
 		Reuse:   checkReuse(s),
 		Slot:    checkSlot(s, "g1/task"),
 		Record: func(ctx context.Context, g Result) error {

@@ -150,6 +150,7 @@ func TestLoadWaitMaxZeroNeverProbes(t *testing.T) {
 		Options: checkCmd(t, cmd),
 		Load: &LoadWait{
 			Probe: probe, Max: 0, Wait: time.Hour, Poll: time.Millisecond,
+			Now:    loadWaitClock(time.Second),
 			OnWait: func(float64) { t.Error("OnWait called with Max 0") },
 		},
 	})
@@ -168,7 +169,7 @@ func TestLoadWaitLogsProbeErrorAndStarts(t *testing.T) {
 	log := &loadWaitLog{}
 	out, err := Check(context.Background(), Request{
 		Options: checkCmd(t, cmd),
-		Load:    &LoadWait{Probe: probe, Max: 4, Wait: time.Hour, Poll: time.Millisecond, Logf: log.logf},
+		Load:    &LoadWait{Probe: probe, Max: 4, Wait: time.Hour, Poll: time.Millisecond, Now: loadWaitClock(time.Second), Logf: log.logf},
 	})
 	if err != nil || !out.Result.Passed || !loadWaitRan(ran) {
 		t.Fatalf("Check = %+v, %v; want a run", out, err)
