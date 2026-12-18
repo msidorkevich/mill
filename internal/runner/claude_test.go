@@ -256,20 +256,18 @@ func TestClaudeInvalidJSONLineIsUnparseable(t *testing.T) {
 // Budget enforcement: the caller cancels from OnUsage and the process is killed.
 func TestClaudeCancelledFromOnUsage(t *testing.T) {
 	t.Parallel()
-	bin, _, _ := fakeClaude(t, []string{lineInit, lineAsst1}, "sleep 30")
+	// The fake never ends by itself, so Run returns only once the cancel has killed it.
+	bin, _, _ := fakeClaude(t, []string{lineInit, lineAsst1}, blockUntilKilled(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req := baseReq(t)
-	// The limit is on the kill alone, so it runs from cancel(): starting the fake takes
-	// seconds on a loaded machine (macOS scans a new executable on its first exec), and
-	// counting that made this test fail although the kill itself takes about a millisecond.
-	var cancelled time.Time
 	req.OnUsage = func(d budget.Usage) {
 		if d.Tokens(budget.CountBillable) > 100 {
-			cancelled = time.Now()
 			cancel()
 		}
 	}
+	var pid int
+	req.OnStart = func(s Started) { pid = s.PID }
 	res, err := newClaude(bin).Run(ctx, req)
 	if err != nil {
 		t.Fatal(err)
@@ -277,9 +275,7 @@ func TestClaudeCancelledFromOnUsage(t *testing.T) {
 	if res.Status != StatusCancelled {
 		t.Fatalf("status = %s (%s), want cancelled", res.Status, res.Error)
 	}
-	if time.Since(cancelled) > 10*time.Second {
-		t.Fatal("process not killed promptly")
-	}
+	requireGroupGone(t, pid)
 	if res.Usage.CacheWriteTokens != 5000 {
 		t.Fatalf("live usage lost: %+v", res.Usage)
 	}
@@ -367,7 +363,7 @@ func TestClaudeReportsStartedProcess(t *testing.T) {
 func TestClaudeKilledRunEstimatesCostFromInitModel(t *testing.T) {
 	t.Parallel()
 	initOpus := `{"type":"system","subtype":"init","model":"claude-opus-5-5[1m]"}`
-	bin, _, _ := fakeClaude(t, []string{initOpus, lineAsst1}, "sleep 30")
+	bin, _, _ := fakeClaude(t, []string{initOpus, lineAsst1}, blockUntilKilled(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req := baseReq(t)

@@ -3,12 +3,12 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/runner/testdata"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -67,7 +67,8 @@ func ocvProbes(t *testing.T, f ocvFake) int {
 }
 
 // ocvGated is a fake opencode whose --version records a probe, then blocks until the release
-// file exists; it then fails if the fail file exists and prints 2.4.1 otherwise.
+// file exists, however long that takes; it then fails if the fail file exists and prints 2.4.1
+// otherwise. It ends by itself only once its directory is removed, after the test.
 type ocvGated struct {
 	bin, probes, release, fail string
 }
@@ -85,7 +86,7 @@ func ocvWriteGatedFake(t *testing.T) ocvGated {
 	script := "#!/bin/sh\n" +
 		`[ "$1" = --version ] || exit 2` + "\n" +
 		"echo probe >> " + testenv.Quote(g.probes) + "\n" +
-		testenv.WaitForFileScript(dir, "release") + "\n" +
+		testenv.WaitForFileUntilGoneScript(dir, "release") + "\n" +
 		"if [ -e " + testenv.Quote(g.fail) + " ]; then echo broken >&2; exit 3; fi\n" +
 		"echo 2.4.1\n"
 	testenv.WriteExecutable(t, g.bin, []byte(script))
@@ -100,17 +101,13 @@ func ocvTouch(t *testing.T, path string) {
 	}
 }
 
-// ocvWaitProbes polls every millisecond until the probes file records n probes.
+// ocvWaitProbes waits until the probes file records n probes.
 func ocvWaitProbes(t *testing.T, probes string, n int) {
 	t.Helper()
 	f := ocvFake{probes: probes}
-	deadline := time.Now().Add(30 * time.Second)
-	for ocvProbes(t, f) < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s recorded %d probes after 30s, want %d", probes, ocvProbes(t, f), n)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, fmt.Sprintf("%s to record %d probes", probes, n), func() bool {
+		return ocvProbes(t, f) >= n
+	})
 }
 
 // ocvResult is the outcome of one version call.
@@ -129,16 +126,10 @@ func ocvVersionAsync(ctx context.Context, bin string) <-chan ocvResult {
 	return ch
 }
 
-// ocvAwait returns the outcome on ch, failing the test after 30s.
+// ocvAwait returns the outcome on ch.
 func ocvAwait(t *testing.T, ch <-chan ocvResult) ocvResult {
 	t.Helper()
-	select {
-	case r := <-ch:
-		return r
-	case <-time.After(30 * time.Second):
-		t.Fatal("version call did not return within 30s")
-		return ocvResult{}
-	}
+	return testenv.Receive(t, "the outcome of the version call", ch)
 }
 
 func TestOpencodeVersionOtherBinCompletesWhileOneProbeBlocks(t *testing.T) {
