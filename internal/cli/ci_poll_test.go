@@ -30,7 +30,9 @@ func ciPollConfigure(t *testing.T, root, interval string) *ciPollHook {
 	t.Helper()
 	h := &ciPollHook{dir: t.TempDir()}
 	h.calls = filepath.Join(h.dir, "calls")
-	script := `id=$(sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p'); echo "$id" >> '` + h.calls + `'
+	// A ready event (the PR leaves draft) is not a query: it is answered and not logged.
+	script := `in=$(cat); case "$in" in *'"event":"ready"'*) exit 0;; esac
+id=$(printf '%s' "$in" | sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p'); echo "$id" >> '` + h.calls + `'
 f='` + h.dir + `'/$(echo "$id" | tr / _).json
 cat "$f" || { echo "no script for $id" >&2; exit 4; }
 `

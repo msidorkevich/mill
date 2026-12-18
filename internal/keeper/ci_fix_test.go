@@ -39,7 +39,9 @@ func ciFixSetup(t *testing.T, checkCmd string, script runner.Script, ciFix bool)
 		t.Fatal(err)
 	}
 	e.o.Cfg.OnUpdate = "echo https://example.test/pr/1"
-	e.o.Cfg.Status = `{ sed -n 's/.*"head_sha":"\([^"]*\)".*/\1/p'; echo; } >> '` + e.calls + `'; cat '` + e.script + `' || exit 4`
+	// A ready event (the PR leaves draft) is not a query: it is answered and not logged.
+	e.o.Cfg.Status = `in=$(cat); case "$in" in *'"event":"ready"'*) exit 0;; esac; ` +
+		`{ printf '%s' "$in" | sed -n 's/.*"head_sha":"\([^"]*\)".*/\1/p'; echo; } >> '` + e.calls + `'; cat '` + e.script + `' || exit 4`
 	e.o.Cfg.StatusInterval = config.Duration{Duration: ciFixInterval}
 	e.o.Cfg.CIFix = ciFix
 	e.o.Now = func() time.Time { return e.now }

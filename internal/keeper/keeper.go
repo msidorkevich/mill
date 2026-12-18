@@ -167,6 +167,9 @@ type Result struct {
 	// StaleHooks lists the stale events sent for the children of landed tasks. It is not part
 	// of the JSON document.
 	StaleHooks []StaleHook `json:"-"`
+	// ReadyHooks lists the ready events sent for green tasks whose PR targets the base. It is
+	// not part of the JSON document.
+	ReadyHooks []ReadyHook `json:"-"`
 	// CIReruns lists the tasks whose failed CI runs again because the pass re-published them.
 	// It is for the record of a watch, not part of the JSON document.
 	CIReruns []string `json:"-"`
@@ -542,6 +545,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	}
 	// Confirmed PR comments send their task back; new ones are only stored.
 	if _, err := prcomments.Poll(ctx, prcomments.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now}); err != nil {
+		return res, err
+	}
+	// Green, re-published tasks whose dependencies all landed leave draft.
+	if err := k.readyForReview(ctx); err != nil {
 		return res, err
 	}
 	if err := k.fixCI(ctx); err != nil {

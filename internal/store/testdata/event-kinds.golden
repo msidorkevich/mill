@@ -184,6 +184,8 @@ mill/event@1 leftover_killed .pids array,omitempty
 mill/event@1 leftover_killed .pids[] number
 mill/event@1 leftover_killed .probe number,omitempty
 mill/event@1 leftover_killed .role string
+mill/event@1 kind=marked-ready scope=task status=false
+mill/event@1 marked-ready .head string
 mill/event@1 kind=merge-check-failed scope=task status=false
 mill/event@1 merge-check-failed .attempt number
 mill/event@1 merge-check-failed .cmd string

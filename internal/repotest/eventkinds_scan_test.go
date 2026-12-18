@@ -26,6 +26,7 @@ var kindsNonLiteral = map[string]string{
 	"keeper.CIRepublishedEvent":        "ci-republished",
 	"keeper.CIStaleBaseEvent":          "ci-stale-base",
 	"keeper.GateDeferredToCIEvent":     "gate-deferred-to-ci",
+	"keeper.MarkedReadyEvent":          "marked-ready",
 	"pipeline.SignatureEvent":          "attempt-signature",
 	"pipeline.LoopEvent":               "task-loop",
 	"pipeline.MergeCheckFailedEvent":   "merge-check-failed",
