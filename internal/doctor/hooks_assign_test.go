@@ -15,7 +15,7 @@ import (
 func assignRepo(t *testing.T, command, rel, body string) string {
 	t.Helper()
 	dir := gitRepo(t)
-	p := initRepo(t, dir, fmt.Sprintf("check_cmd = \"true\"\non_publish = %q\n", command))
+	p := initRepo(t, dir, fmt.Sprintf("check_cmd = \"true\"\nhook_timeout = %q\non_publish = %q\n", testenv.HangLimit(t), command))
 	if rel != "" {
 		path := filepath.Join(p.Root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

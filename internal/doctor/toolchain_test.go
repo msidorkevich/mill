@@ -54,7 +54,7 @@ echo "Runtime: 7"`
 func TestDoctorRunsDoctorCmds(t *testing.T) {
 	t.Parallel()
 	cfg := "check_cmd = \"make check\"\ndoctor_cmds = [\"./tool --version\", \"echo second\"]\n"
-	r := runToolchainDoctor(toolchainRepo(t, cfg, "", toolVersionScript), 0)
+	r := runToolchainDoctor(toolchainRepo(t, cfg, "", toolVersionScript), testenv.HangLimit(t))
 	cs := checksNamed(r, "toolchain")
 	if len(cs) != 2 {
 		t.Fatalf("toolchain checks = %+v, want 2", cs)
@@ -79,7 +79,7 @@ func TestDoctorFailsWhenDoctorCmdFails(t *testing.T) {
 	for _, tt := range tests {
 		cfg := "check_cmd = \"make check\"\ndoctor_cmds = [\"./tool --version\"]\n"
 		dir := toolchainRepo(t, cfg, "", tt.script)
-		r := runToolchainDoctor(dir, 0)
+		r := runToolchainDoctor(dir, testenv.HangLimit(t))
 		c := byName(r)["toolchain"]
 		if c.Status != Fail {
 			t.Errorf("%s: toolchain = %s (%s), want fail", tt.name, c.Status, c.Detail)
@@ -98,18 +98,17 @@ func TestDoctorFailsWhenDoctorCmdFails(t *testing.T) {
 
 func TestDoctorCmdTimesOut(t *testing.T) {
 	t.Parallel()
-	cfg := "check_cmd = \"make check\"\ndoctor_cmds = [\"./tool\"]\n"
-	start := time.Now()
-	r := runToolchainDoctor(toolchainRepo(t, cfg, "", "exec sleep 30"), 200*time.Millisecond)
+	script, running := hangingScript(t)
+	// One process from start to end: doctor kills the shell it starts, not that shell's children.
+	cfg := "check_cmd = \"make check\"\ndoctor_cmds = [\"exec sh ./tool\"]\n"
+	r := runToolchainDoctor(toolchainRepo(t, cfg, "", script), 200*time.Millisecond)
+	testenv.Eventually(t, "every process of the timed-out command to be gone", func() bool { return !running() })
 	c := byName(r)["toolchain"]
 	if c.Status != Fail || !strings.Contains(c.Detail, "timed out after 200ms") {
 		t.Fatalf("toolchain = %s (%s), want fail naming the timeout", c.Status, c.Detail)
 	}
 	if r.OK {
 		t.Fatal("report OK with a timed-out doctor command")
-	}
-	if d := time.Since(start); d > 20*time.Second {
-		t.Fatalf("doctor took %s with a 200ms command timeout", d)
 	}
 }
 
@@ -126,7 +125,7 @@ func TestDoctorWarnsAboutUnignoredPaths(t *testing.T) {
 	}
 	for _, tt := range tests {
 		cfg := "check_cmd = \"make check\"\nignored_paths = [\"out/\", \".cache/\", \"app.log\"]\n"
-		r := runToolchainDoctor(toolchainRepo(t, cfg, tt.gitignore, ""), 0)
+		r := runToolchainDoctor(toolchainRepo(t, cfg, tt.gitignore, ""), testenv.HangLimit(t))
 		cs := checksNamed(r, "ignored_paths")
 		if len(cs) != 1 {
 			t.Errorf(".gitignore %q: ignored_paths checks = %+v, want 1", tt.gitignore, cs)
@@ -155,7 +154,7 @@ func TestDoctorSkipsToolchainChecksWithoutKeys(t *testing.T) {
 	for _, name := range []string{"gradlew", "settings.gradle.kts", "go.mod"} {
 		testenv.WriteExecutable(t, filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"))
 	}
-	r := runToolchainDoctor(dir, 0)
+	r := runToolchainDoctor(dir, testenv.HangLimit(t))
 	for _, name := range []string{"toolchain", "ignored_paths", "gradle"} {
 		if cs := checksNamed(r, name); len(cs) != 0 {
 			t.Errorf("%s checks without doctor_cmds or ignored_paths: %+v", name, cs)

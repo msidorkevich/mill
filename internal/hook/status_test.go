@@ -15,7 +15,7 @@ const validStatus = `{"schema":"mill/status@1","state":"failure","url":"https://
 func TestStatusRunParsesStdoutOnly(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = "echo \"$MILL_HOOK_EVENT\" > '" + f.path("event") + "'; echo '{\"noise\":1}' >&2; echo 'progress...'; echo '" + validStatus + "'; echo 'stderr noise' >&2"
 
 	res, err := f.runner(cfg, 5*time.Millisecond).Run(context.Background(), EventStatus, "g1", "g1/a", struct{}{})
@@ -53,7 +53,7 @@ func TestStatusRunParsesStdoutOnly(t *testing.T) {
 func TestStatusUnconfiguredHookIsSkipped(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	res, err := f.runner(hookConfig(), time.Millisecond).Run(context.Background(), EventStatus, "g1", "g1/a", struct{}{})
+	res, err := f.runner(hookConfig(t), time.Millisecond).Run(context.Background(), EventStatus, "g1", "g1/a", struct{}{})
 	if err != nil || !res.Skipped || res.Failed() {
 		t.Fatalf("result = %+v, err = %v; want skipped", res, err)
 	}
@@ -65,7 +65,7 @@ func TestStatusUnconfiguredHookIsSkipped(t *testing.T) {
 func TestStatusNonJSONOutputFailsTheRun(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = "echo 'all good'"
 
 	res, err := f.runner(cfg, 5*time.Millisecond).Run(context.Background(), EventStatus, "g1", "g1/a", struct{}{})
@@ -98,7 +98,7 @@ func TestStatusNonJSONOutputFailsTheRun(t *testing.T) {
 func TestStatusFailingHookIsReportedAndRecorded(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = "echo '" + validStatus + "'; echo boom >&2; exit 3"
 
 	res, err := f.runner(cfg, 10*time.Millisecond).Run(context.Background(), EventStatus, "g1", "g1/a", struct{}{})
@@ -162,7 +162,7 @@ func TestStatusParseRejectsInvalidDocuments(t *testing.T) {
 func TestStatusCheckEventSetsEvent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	out, err := CheckEvent(context.Background(), hookConfig(), f.root, `echo "$MILL_HOOK_EVENT $MILL_HOOK_CHECK"`, EventStatus)
+	out, err := CheckEvent(context.Background(), hookConfig(t), f.root, `echo "$MILL_HOOK_EVENT $MILL_HOOK_CHECK"`, EventStatus)
 	if err != nil || out != "status 1" {
 		t.Errorf("CheckEvent = %q, %v; want \"status 1\"", out, err)
 	}

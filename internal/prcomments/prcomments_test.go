@@ -108,7 +108,7 @@ func prcPollSetup(t *testing.T) *prcPollEnv {
 	}
 	e.cfg = config.Default()
 	e.cfg.CheckCmd = "true"
-	e.cfg.HookTimeout = config.Duration{Duration: 10 * time.Second}
+	e.cfg.HookTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 	e.cfg.StatusInterval = config.Duration{Duration: prcPollInterval}
 	for _, id := range []string{"a", "b"} {
 		taskID := "g1/" + id

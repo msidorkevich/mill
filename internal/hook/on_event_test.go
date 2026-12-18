@@ -13,7 +13,7 @@ func TestOnEventRunsForEachEventWithDocumentAndRecordsRun(t *testing.T) {
 		t.Run(event, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			cfg := hookConfig()
+			cfg := hookConfig(t)
 			cfg.OnPublish = "touch '" + f.path("publish") + "'"
 			cfg.OnEvent = f.recordingHook(t, "")
 			doc := Document{Schema: Schema, Event: event, GoalID: "g1", TaskID: "g1/a", Status: "blocked", Reason: "gate failed"}
@@ -46,7 +46,7 @@ func TestOnEventRunsForEachEventWithDocumentAndRecordsRun(t *testing.T) {
 func TestOnEventUnconfiguredIsSkipped(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnPublish = "true"
 	res, err := f.runner(cfg, 0).Run(context.Background(), EventBlocked, "g1", "g1/a", struct{}{})
 	if err != nil {
@@ -63,7 +63,7 @@ func TestOnEventUnconfiguredIsSkipped(t *testing.T) {
 func TestOnEventFailureForTaskSuggestsRerunWithEvent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnEvent = "echo 'webhook refused' >&2; exit 4"
 	res, err := f.runner(cfg, 0).Run(context.Background(), EventFailed, "g1", "g1/a", struct{}{})
 	if err != nil {
@@ -81,7 +81,7 @@ func TestOnEventFailureForTaskSuggestsRerunWithEvent(t *testing.T) {
 func TestOnEventFailureForGoalItemSaysItIsReportedAgain(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnEvent = "echo 'webhook refused' >&2; exit 4"
 	if _, err := f.runner(cfg, 0).Run(context.Background(), EventNeedsYou, "g1", "", struct{}{}); err != nil {
 		t.Fatal(err)
