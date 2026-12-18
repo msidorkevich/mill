@@ -251,3 +251,38 @@ func TestKeeperWorkFinishRejectsAnItemNotRunning(t *testing.T) {
 		t.Errorf("queued item state = %s after a rejected finish, want queued", state)
 	}
 }
+
+func TestKeeperWorkRequeueGivesARunningItemBackAndReleasesItsClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := repoScopeSetup(t, nil)
+	id, _ := kwQueue(t, st.a, KeeperWorkCIFix, "a-run", fixed)
+	w, ok, err := st.a.ClaimKeeperWork(ctx, NewClaimer("first"), fixed)
+	if err != nil || !ok || w.ID != id {
+		t.Fatalf("ClaimKeeperWork = %+v %v %v, want item %d", w, ok, err, id)
+	}
+	if err := st.a.RequeueKeeperWork(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.a.KeeperWorkQueue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws) != 1 || ws[0].State != KeeperWorkQueued || ws[0].Owner != "" || !ws[0].StartedAt.IsZero() {
+		t.Fatalf("queue = %+v, want the item queued with no owner or start", ws)
+	}
+	// The first claimer's process is alive: only a released claim lets another take the item.
+	w, ok, err = st.a.ClaimKeeperWork(ctx, NewClaimer("second"), fixed)
+	if err != nil || !ok || w.ID != id {
+		t.Fatalf("second ClaimKeeperWork = %+v %v %v, want item %d", w, ok, err, id)
+	}
+	if err := st.a.RequeueKeeperWork(ctx, 9999); err == nil || !strings.Contains(err.Error(), "no such keeper work") {
+		t.Errorf("RequeueKeeperWork(unknown) error = %v, want no such keeper work", err)
+	}
+	if err := st.a.RequeueKeeperWork(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.a.RequeueKeeperWork(ctx, id); err == nil || !strings.Contains(err.Error(), "is queued") {
+		t.Errorf("RequeueKeeperWork(queued) error = %v, want one saying it is queued", err)
+	}
+}

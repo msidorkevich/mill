@@ -143,6 +143,43 @@ func (s *Store) FinishKeeperWork(ctx context.Context, id int64, state, outcome s
 	return nil
 }
 
+// RequeueKeeperWork gives the running keeper work id back to the queue unstarted: it is queued
+// again with no owner or start time, and the claim its owner holds on its task is released, so
+// the next claim takes it up. An unknown item, one of another repository or one not running is
+// an error.
+func (s *Store) RequeueKeeperWork(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("requeue keeper work %d: %w; check that the mill database is writable and retry", id, err)
+	}
+	defer tx.Rollback()
+	var cur, kind, taskID, owner string
+	err = tx.QueryRowContext(ctx, `SELECT state, kind, task_id, owner FROM keeper_work WHERE id = ? AND `+s.repoTaskCond("task_id"),
+		s.withRepo(id)...).Scan(&cur, &kind, &taskID, &owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("requeue keeper work %d: no such keeper work in this repository; list the queue and pass the id of a running item", id)
+	}
+	if err != nil {
+		return fmt.Errorf("requeue keeper work %d: %w; check that the mill database is readable and retry", id, err)
+	}
+	if cur != KeeperWorkRunning {
+		return fmt.Errorf("requeue keeper work %d (%s on %s): it is %s, not running; only a running item can be requeued", id, kind, taskID, cur)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = '', started_at = NULL WHERE id = ?`,
+		KeeperWorkQueued, id); err != nil {
+		return fmt.Errorf("requeue keeper work %d: %w; check that the mill database is writable and retry", id, err)
+	}
+	if owner != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, taskID, owner); err != nil {
+			return fmt.Errorf("requeue keeper work %d: release the claim on %s: %w; check that the mill database is writable and retry", id, taskID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("requeue keeper work %d: %w; check that the mill database is writable and retry", id, err)
+	}
+	return nil
+}
+
 // scanKeeperWork reads a row of keeperWorkCols.
 func scanKeeperWork(rows *sql.Rows) (KeeperWork, error) {
 	var w KeeperWork
