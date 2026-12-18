@@ -5,18 +5,18 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // cancelFakeGit installs a shell script as the git binary for the test and restores the real
 // one and the grace period afterwards. The script is run as `/bin/sh <script>`, never exec'd:
 // on macOS the first exec of a newly written file waits for a syspolicyd assessment that is
-// queued machine-wide, so under a parallel `make check` the fake git did not start within
-// the test's 10s wait.
+// queued machine-wide, which takes long under a parallel `make check`.
 func cancelFakeGit(t *testing.T, script string, grace time.Duration) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "git.sh")
@@ -38,39 +38,30 @@ func cancelRepo(t *testing.T) string {
 	return repo
 }
 
-// cancelWaitFor polls until path exists, failing the test at the deadline.
+// cancelWaitFor waits until path exists, failing the test if the git call returns before.
 func cancelWaitFor(t *testing.T, path string, done <-chan error) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
+	testenv.Eventually(t, "the fake git to write "+path, func() bool {
 		select {
 		case err := <-done:
 			t.Fatalf("fake git exited before it started: %v", err)
-		case <-time.After(time.Millisecond):
+		default:
 		}
-	}
-	t.Fatalf("fake git never wrote %s", path)
+		_, err := os.Stat(path)
+		return err == nil
+	})
 }
 
-// cancelResult waits for the git call to return, failing the test at the deadline.
+// cancelResult waits for the cancelled git call to return.
 func cancelResult(t *testing.T, done <-chan error) error {
 	t.Helper()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(10 * time.Second):
-		t.Fatal("git call did not return after cancellation")
-		return nil
-	}
+	return testenv.Receive(t, "the cancelled git call to return", done)
 }
 
 // The fake git waits in a loop of short foreground sleeps, not in `wait` on a background
 // child: a SIGTERM that arrives between the `started` mark and the shell blocking in `wait`
-// is not delivered to the trap until that child ends, so the trap never ran within the grace
-// period and git was killed with its lock left behind. A trap runs when the current sleep ends.
+// is not delivered to the trap until that child ends. A trap runs when the current sleep ends.
+// The grace period is the hang limit, so a slow shell is not killed before its trap has run.
 func TestCancelSendsSigtermAndGitRemovesItsLock(t *testing.T) {
 	marks := t.TempDir()
 	started, termed := filepath.Join(marks, "started"), filepath.Join(marks, "termed")
@@ -79,7 +70,7 @@ trap 'echo term > "`+termed+`"; rm -f .git/index.lock; exit 143' TERM
 : > .git/index.lock
 : > "`+started+`"
 while :; do sleep 0.05 </dev/null >/dev/null 2>&1; done
-`, 5*time.Second)
+`, testenv.HangLimit(t))
 	repo := cancelRepo(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -115,8 +106,8 @@ func TestCancelKillsGitThatIgnoresSigtermAfterGracePeriod(t *testing.T) {
 	cancelFakeGit(t, `#!/bin/sh
 trap '' TERM
 : > "`+started+`"
-exec sleep 60 </dev/null >/dev/null 2>&1
-`, 5*time.Millisecond)
+read line < "`+blockingFifo(t)+`"
+`, time.Millisecond)
 	repo := cancelRepo(t)
 
 	for _, tc := range []struct {
@@ -175,19 +166,23 @@ func TestCommandSetsGracePeriod(t *testing.T) {
 
 // TestRunSucceedsWhileAProcessOfGitHoldsItsOutput proves a git that exited zero is a success
 // although a process it left behind still holds its output descriptors: a pipe would make Wait
-// fail with "WaitDelay expired before I/O complete" once the grace period passed.
+// fail with "WaitDelay expired before I/O complete" once the grace period passed. That process
+// runs until the test ends, so it holds the descriptors however long Run takes.
 func TestRunSucceedsWhileAProcessOfGitHoldsItsOutput(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	cancelFakeGit(t, "sleep 30 &\necho $! > "+pidFile+"\necho result\n", 100*time.Millisecond)
-	t.Cleanup(func() {
-		if b, err := os.ReadFile(pidFile); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
-	out, err := Run(context.Background(), cancelRepo(t), "diff")
+	cancelFakeGit(t, `read line < "`+blockingFifo(t)+`" &
+echo $! > "`+pidFile+`"
+echo result
+`, time.Millisecond)
+	out, err := Run(testenv.HangContext(t), cancelRepo(t), "diff")
 	if err != nil || out != "result" {
 		t.Fatalf("Run = %q, %v; want \"result\", nil", out, err)
+	}
+	pid, ok := readPid(pidFile)
+	if !ok {
+		t.Fatalf("fake git did not write the pid of the process it left behind to %s", pidFile)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Errorf("the process holding the output of git was gone when Run returned: %v", err)
 	}
 }

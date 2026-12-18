@@ -3,90 +3,92 @@ package gitx
 import (
 	"context"
 	"errors"
-	"os"
+	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // hangCommand returns a remote.<name>.uploadpack/receivepack value that records its own pid
 // and that of a child it starts, then never answers, and the two pid files. It is an inline
 // sh command, not a script file: the first exec of a freshly written executable can take
-// seconds on a loaded macOS machine, longer than the lowered deadline.
+// seconds on a loaded macOS machine.
 func hangCommand(t *testing.T) (command string, pidFiles []string) {
 	t.Helper()
 	dir := t.TempDir()
 	self, child := filepath.Join(dir, "self.pid"), filepath.Join(dir, "child.pid")
-	command = `sh -c 'echo $$ > "$0"; sleep 300 & echo $! > "$1"; wait' '` + self + `' '` + child + `'`
+	command = `sh -c 'echo $$ > "$0"; read line < "$2" & echo $! > "$1"; wait' '` + self + `' '` + child + `' '` + blockingFifo(t) + `'`
 	return command, []string{self, child}
 }
 
-// helperStarted reports whether the hanging helper wrote both pid files.
-func helperStarted(pidFiles []string) bool {
-	for _, f := range pidFiles {
-		if _, err := os.Stat(f); err != nil {
-			return false
-		}
+// triggeredDeadline is a context whose deadline passes when trigger is cancelled, which must
+// also cancel the embedded context.
+type triggeredDeadline struct {
+	context.Context
+	trigger context.Context
+}
+
+func (c triggeredDeadline) Err() error {
+	err := c.Context.Err()
+	if err != nil && c.trigger.Err() != nil {
+		return context.DeadlineExceeded
 	}
-	return true
+	return err
+}
+
+// controlNetworkDeadline makes the deadline of network commands pass when expire is called, and
+// not before, until restore is called. Callers must not be parallel.
+func controlNetworkDeadline() (expire, restore func()) {
+	trigger, expire := context.WithCancel(context.Background())
+	old := networkContext
+	networkContext = func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(parent)
+		context.AfterFunc(trigger, cancel)
+		return triggeredDeadline{ctx, trigger}, cancel
+	}
+	return expire, func() { networkContext = old }
 }
 
 // expectTimeout configures key (remote.origin.uploadpack or receivepack) in r to hang, runs
-// call under a lowered network deadline and requires a timeout error for verb with no
-// helper process left. When git was killed before the helper even started (a loaded
-// machine), it retries with a doubled deadline, up to 8s. It returns how long call took.
-func expectTimeout(t *testing.T, r, key, verb string, call func() error) time.Duration {
+// call, lets its network deadline pass once the hanging helper runs, and requires a timeout
+// error for verb with no helper process left.
+func expectTimeout(t *testing.T, r, key, verb string, call func() error) {
 	t.Helper()
-	ctx := context.Background()
-	for d := time.Second; ; d *= 2 {
-		command, pids := hangCommand(t)
-		mustRun(t, ctx, r, "config", key, command)
-		lowerNetworkTimeout(t, d)
-		start := time.Now()
-		err := call()
-		took := time.Since(start)
-		if !helperStarted(pids) && d < 8*time.Second {
-			continue
+	command, pidFiles := hangCommand(t)
+	mustRun(t, context.Background(), r, "config", key, command)
+	expire, restore := controlNetworkDeadline()
+	defer restore()
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	pids := make([]int, len(pidFiles))
+	testenv.Eventually(t, "the hanging helper of git "+verb+" to start", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("git %s with a hanging remote returned before its deadline: %v", verb, err)
+		default:
 		}
-		requireTimeoutError(t, err, verb, d)
-		requireGone(t, pids)
-		mustRun(t, ctx, r, "config", "--unset", key)
-		return took
-	}
-}
-
-// requireGone fails unless every process recorded in pidFiles is gone within a deadline.
-func requireGone(t *testing.T, pidFiles []string) {
-	t.Helper()
-	for _, f := range pidFiles {
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("the hanging helper never started (%s): %v", f, err)
-		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		for syscall.Kill(pid, 0) == nil {
-			if time.Now().After(deadline) {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-				t.Fatalf("process %d from %s is still running after the timeout", pid, f)
+		for i, f := range pidFiles {
+			pid, ok := readPid(f)
+			if !ok {
+				return false
 			}
-			time.Sleep(10 * time.Millisecond)
+			pids[i] = pid
 		}
+		return true
+	})
+	expire()
+	err := testenv.Receive(t, "git "+verb+" to return after its deadline", done)
+	requireTimeoutError(t, err, verb, 5*time.Minute)
+	for _, pid := range pids {
+		testenv.Eventually(t, fmt.Sprintf("process %d of the hanging helper to be gone", pid), func() bool {
+			return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+		})
 	}
-}
-
-// lowerNetworkTimeout sets the network deadline for the test; callers must not be parallel.
-func lowerNetworkTimeout(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := networkTimeout
-	networkTimeout = d
-	t.Cleanup(func() { networkTimeout = old })
+	mustRun(t, context.Background(), r, "config", "--unset", key)
 }
 
 func requireTimeoutError(t *testing.T, err error, verb string, d time.Duration) {
@@ -106,27 +108,38 @@ func requireTimeoutError(t *testing.T, err error, verb string, d time.Duration) 
 }
 
 func TestFetchTimesOutOnHangingRemote(t *testing.T) {
-	ctx := context.Background()
+	ctx := testenv.HangContext(t)
 	r := repo(t)
 	bareRemote(t, r)
 	fetch := func() error { return Fetch(ctx, r, "origin") }
 
-	if d := expectTimeout(t, r, "remote.origin.uploadpack", "fetch", fetch); d > networkTimeout+10*time.Second {
-		t.Errorf("Fetch took %v to give up", d)
-	}
-	// The lock is free again: a second fetch runs (and times out the same way) instead of
-	// waiting for the lock.
-	if d := expectTimeout(t, r, "remote.origin.uploadpack", "fetch", fetch); d > networkTimeout+10*time.Second {
-		t.Errorf("second Fetch took %v: the lock was not released", d)
-	}
+	expectTimeout(t, r, "remote.origin.uploadpack", "fetch", fetch)
+	// The lock is free again: a second fetch starts its helper (and times out the same way)
+	// instead of waiting for the lock.
+	expectTimeout(t, r, "remote.origin.uploadpack", "fetch", fetch)
 	// And with a working remote configuration it succeeds.
 	if err := fetch(); err != nil {
 		t.Fatalf("Fetch after the timeout: %v", err)
 	}
 }
 
+// The deadline is a real one here. It may pass before the hanging helper, or even git, has
+// started; the error is the same.
+func TestFetchTimesOutWhenNetworkTimeoutPasses(t *testing.T) {
+	r := repo(t)
+	bareRemote(t, r)
+	command, _ := hangCommand(t)
+	mustRun(t, context.Background(), r, "config", "remote.origin.uploadpack", command)
+	old := networkTimeout
+	networkTimeout = time.Millisecond
+	defer func() { networkTimeout = old }()
+
+	err := Fetch(testenv.HangContext(t), r, "origin")
+	requireTimeoutError(t, err, "fetch", time.Millisecond)
+}
+
 func TestPushReviewTimesOutOnHangingRemote(t *testing.T) {
-	ctx := context.Background()
+	ctx := testenv.HangContext(t)
 	r := repo(t)
 	bareRemote(t, r)
 	sha := commitFile(t, r, "x.txt", "x\n", "x")
@@ -149,7 +162,7 @@ func TestPushReviewTimesOutOnHangingRemote(t *testing.T) {
 }
 
 func TestLsRemoteTimesOutOnHangingRemote(t *testing.T) {
-	ctx := context.Background()
+	ctx := testenv.HangContext(t)
 	r := repo(t)
 	bareRemote(t, r)
 

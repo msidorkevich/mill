@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // wtExclGitDir returns the absolute git dir of the worktree at dir, symlinks resolved.
@@ -34,35 +37,26 @@ func wtExclLock(t *testing.T, ctx context.Context, dir string) (context.Context,
 	return lctx, unlock
 }
 
-// wtExclTakes reports whether LockWorktree takes the lock within 10s (released again at
-// once). It returns as soon as the lock is taken; the generous limit only absorbs a slow git
-// start (lockWorktreePoll runs git rev-parse first) on a loaded machine.
-func wtExclTakes(t *testing.T, dir string) bool {
+// wtExclRequireFree fails the test unless LockWorktree takes the lock of dir (released again
+// at once).
+func wtExclRequireFree(t *testing.T, dir string) {
 	t.Helper()
-	return wtExclTryLock(t, dir, 10*time.Second)
-}
-
-// wtExclRefused reports whether LockWorktree is still refused after waiting 200ms.
-func wtExclRefused(t *testing.T, dir string) bool {
-	t.Helper()
-	return !wtExclTryLock(t, dir, 200*time.Millisecond)
-}
-
-// wtExclTryLock tries LockWorktree for wait and reports whether it got the lock (released
-// again at once).
-func wtExclTryLock(t *testing.T, dir string, wait time.Duration) bool {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
-	_, unlock, err := lockWorktreePoll(ctx, dir, time.Millisecond)
-	if err != nil {
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("lock failed for another reason than the wait ending: %v", err)
-		}
-		return false
-	}
+	_, unlock := wtExclLock(t, testenv.HangContext(t), dir)
 	unlock()
-	return true
+}
+
+// wtExclRequireHeld fails the test unless LockWorktree waits for the lock of dir and gives up
+// when its context is cancelled.
+func wtExclRequireHeld(t *testing.T, dir string) {
+	t.Helper()
+	lockPath := filepath.Join(wtExclGitDir(t, dir), worktreeExclusiveFile)
+	requireLockWait(t, lockPath, func(ctx context.Context) error {
+		_, unlock, err := lockWorktreePoll(ctx, dir, time.Millisecond)
+		if err == nil {
+			unlock()
+		}
+		return err
+	})
 }
 
 func wtExclIndexLock(t *testing.T, dir string, mtime time.Time) string {
@@ -109,31 +103,29 @@ func TestLockWorktreeExcludesSecondGoroutineUntilUnlock(t *testing.T) {
 	r := repo(t)
 	_, unlock := wtExclLock(t, context.Background(), r)
 
+	ctx, waiting := withLockWait(testenv.HangContext(t))
+	var released atomic.Bool
 	got := make(chan error, 1)
-	release := make(chan struct{})
 	go func() {
-		_, unlock2, err := lockWorktreePoll(context.Background(), r, time.Millisecond)
-		got <- err
+		_, unlock2, err := lockWorktreePoll(ctx, r, time.Millisecond)
 		if err == nil {
-			<-release
+			if !released.Load() {
+				err = errors.New("second goroutine got the lock while it was held")
+			}
 			unlock2()
 		}
+		got <- err
 	}()
 	select {
+	case <-waiting:
 	case err := <-got:
-		t.Fatalf("second goroutine got the lock while it was held (err %v)", err)
-	case <-time.After(50 * time.Millisecond):
+		t.Fatalf("second goroutine did not wait for the held lock (err %v)", err)
 	}
+	released.Store(true)
 	unlock()
-	select {
-	case err := <-got:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("second goroutine did not get the lock after unlock")
+	if err := testenv.Receive(t, "the second goroutine to get the lock after unlock", got); err != nil {
+		t.Fatal(err)
 	}
-	close(release)
 }
 
 func TestLockWorktreeExcludesOtherProcesses(t *testing.T) {
@@ -150,20 +142,11 @@ func TestLockWorktreeExcludesOtherProcesses(t *testing.T) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if _, unlock, err := lockWorktreePoll(ctx, r, time.Millisecond); err == nil {
-		unlock()
-		t.Fatal("lock taken while another descriptor holds the flock")
-	} else if !strings.Contains(err.Error(), lockPath) {
-		t.Errorf("error %q does not name the lock file %s", err, lockPath)
-	}
+	wtExclRequireHeld(t, r)
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
 		t.Fatal(err)
 	}
-	if !wtExclTakes(t, r) {
-		t.Fatal("lock not taken after the other descriptor released the flock")
-	}
+	wtExclRequireFree(t, r)
 }
 
 func TestLockWorktreeLeavesOtherWorktreesUnaffected(t *testing.T) {
@@ -175,12 +158,8 @@ func TestLockWorktreeLeavesOtherWorktreesUnaffected(t *testing.T) {
 	}
 	_, unlock := wtExclLock(t, context.Background(), r)
 	defer unlock()
-	if !wtExclTakes(t, wt) {
-		t.Fatal("locking the main worktree blocked another worktree of the same repository")
-	}
-	if !wtExclRefused(t, r) {
-		t.Fatal("main worktree locked twice")
-	}
+	wtExclRequireFree(t, wt)
+	wtExclRequireHeld(t, r)
 }
 
 func TestLockWorktreeNestedWithReturnedContextDoesNotDeadlock(t *testing.T) {
@@ -200,22 +179,13 @@ func TestLockWorktreeNestedWithReturnedContextDoesNotDeadlock(t *testing.T) {
 		}
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("nested LockWorktree with the returned context deadlocked")
+	if err := testenv.Receive(t, "the nested LockWorktree with the returned context to return", done); err != nil {
+		t.Fatal(err)
 	}
 	// The nested unlock was a no-op: the outer lock still excludes others.
-	if !wtExclRefused(t, r) {
-		t.Fatal("nested unlock released the outer lock")
-	}
+	wtExclRequireHeld(t, r)
 	unlock()
-	if !wtExclTakes(t, r) {
-		t.Fatal("lock not free after the outer unlock")
-	}
+	wtExclRequireFree(t, r)
 }
 
 func TestLockWorktreeWaitGivesUpWhenContextEnds(t *testing.T) {
@@ -224,31 +194,7 @@ func TestLockWorktreeWaitGivesUpWhenContextEnds(t *testing.T) {
 	_, unlock := wtExclLock(t, context.Background(), r)
 	defer unlock()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, unlock2, err := lockWorktreePoll(ctx, r, time.Millisecond)
-		if err == nil {
-			unlock2()
-		}
-		done <- err
-	}()
-	// Cancel once the goroutine is most likely waiting for the lock rather than still
-	// starting git rev-parse, so the error is the wait's.
-	stop := time.AfterFunc(200*time.Millisecond, cancel)
-	defer stop.Stop()
-	defer cancel()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("lock taken while held")
-		}
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("error %v does not report the cancelled context", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("lock wait did not end with its context")
-	}
+	wtExclRequireHeld(t, r)
 }
 
 func TestClearStaleIndexLockRemovesOldOneAndLogs(t *testing.T) {

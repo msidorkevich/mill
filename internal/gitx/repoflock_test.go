@@ -2,7 +2,6 @@ package gitx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // flockTCloneEnv names the clone the helper process fetches and pushes from; flockTNameEnv
@@ -105,8 +106,7 @@ func TestConcurrentProcessesFetchAndPushWithoutLockError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+	ctx := testenv.HangContext(t)
 	names := []string{"flock-a", "flock-b"}
 	cmds := make([]*exec.Cmd, len(names))
 	outs := make([]*strings.Builder, len(names))
@@ -149,8 +149,9 @@ func TestGitLockTimesOutWhileHeld(t *testing.T) {
 	gitLockTimeout = 5 * time.Millisecond
 	defer func() { gitLockTimeout = old }()
 
+	ctx := testenv.HangContext(t)
 	release := flockTHold(t, r)
-	err := Fetch(context.Background(), r, "origin")
+	err := Fetch(ctx, r, "origin")
 	if err == nil {
 		release()
 		t.Fatal("fetch ran while another descriptor holds the git lock")
@@ -162,16 +163,17 @@ func TestGitLockTimesOutWhileHeld(t *testing.T) {
 		t.Errorf("error %q does not name the likely cause", err)
 	}
 	sha := mustRun(t, context.Background(), r, "rev-parse", "main")
-	if err := PushReview(context.Background(), r, "origin", sha, "review/held", ""); err == nil || !strings.Contains(err.Error(), gitLockFile) {
+	if err := PushReview(ctx, r, "origin", sha, "review/held", ""); err == nil || !strings.Contains(err.Error(), gitLockFile) {
 		t.Errorf("push while the git lock is held: %v, want an error naming %s", err, gitLockFile)
 	}
 
 	// Once released, fetch and push take the lock again: the failure left no mutex held.
+	gitLockTimeout = old
 	release()
-	if err := Fetch(context.Background(), r, "origin"); err != nil {
+	if err := Fetch(ctx, r, "origin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := PushReview(context.Background(), r, "origin", sha, "review/held", ""); err != nil {
+	if err := PushReview(ctx, r, "origin", sha, "review/held", ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -183,26 +185,12 @@ func TestGitLockWaitStopsOnContextCancel(t *testing.T) {
 	release := flockTHold(t, r)
 	defer release()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		f, err := flockGit(ctx, lockPath, time.Millisecond, time.Hour)
+	requireLockWait(t, lockPath, func(ctx context.Context) error {
+		// No timeout: only the cancellation ends the wait.
+		f, err := flockGit(ctx, lockPath, time.Millisecond, 0)
 		if err == nil {
 			f.Close()
 		}
-		done <- err
-	}()
-	time.AfterFunc(50*time.Millisecond, cancel)
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("wait after cancel = %v, want context.Canceled", err)
-		}
-		if !strings.Contains(err.Error(), lockPath) {
-			t.Errorf("error %q does not name the lock file %s", err, lockPath)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("still waiting for the git lock after the context was cancelled")
-	}
+		return err
+	})
 }

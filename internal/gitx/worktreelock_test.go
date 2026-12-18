@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // wtAdminHelperEnv names the repository the helper process adds and removes worktrees in.
@@ -115,8 +117,7 @@ func TestWorktreeAdminLockAcrossProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx := testenv.HangContext(t)
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^$")
 	cmd.Env = append(os.Environ(), wtAdminHelperEnv+"="+r, wtAdminHelperDirEnv+"="+dir)
 	var out strings.Builder
@@ -154,26 +155,19 @@ func TestWorktreeAdminLockWaitHonoursContext(t *testing.T) {
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		unlock, err := lockWorktreeAdminPoll(ctx, r, time.Millisecond)
-		if err == nil {
-			unlock()
-			t.Fatal("lock taken while another descriptor holds the flock")
-		}
-		if !strings.Contains(err.Error(), lockPath) {
-			t.Errorf("error %q does not name the lock file %s", err, lockPath)
-		}
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("wait took %v after a 200ms deadline", d)
-		}
+		requireLockWait(t, lockPath, func(ctx context.Context) error {
+			unlock, err := lockWorktreeAdminPoll(ctx, r, time.Millisecond)
+			if err == nil {
+				unlock()
+			}
+			return err
+		})
 		// The in-process mutex was released on failure: once the flock is free the lock
 		// is taken again.
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
 			t.Fatal(err)
 		}
-		unlock, err = lockWorktreeAdminPoll(context.Background(), r, time.Millisecond)
+		unlock, err := lockWorktreeAdminPoll(testenv.HangContext(t), r, time.Millisecond)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,21 +175,17 @@ func TestWorktreeAdminLockWaitHonoursContext(t *testing.T) {
 	})
 
 	t.Run("mutex held in this process", func(t *testing.T) {
-		unlock, err := lockWorktreeAdminPoll(context.Background(), r, time.Millisecond)
+		unlock, err := lockWorktreeAdminPoll(testenv.HangContext(t), r, time.Millisecond)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		defer cancel()
-		start := time.Now()
-		if err := AddWorktree(ctx, r, filepath.Join(t.TempDir(), "wt"), "blocked", "main"); err == nil {
-			t.Fatal("worktree added while the lock is held")
-		} else if !strings.Contains(err.Error(), lockPath) {
-			t.Errorf("error %q does not name the lock file %s", err, lockPath)
-		}
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("wait took %v after a 200ms deadline", d)
+		wt := filepath.Join(t.TempDir(), "wt")
+		requireLockWait(t, lockPath, func(ctx context.Context) error {
+			return AddWorktree(ctx, r, wt, "blocked", "main")
+		})
+		if _, err := os.Stat(wt); !os.IsNotExist(err) {
+			t.Errorf("worktree %s added while the lock is held (stat: %v)", wt, err)
 		}
 	})
 }

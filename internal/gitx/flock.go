@@ -16,6 +16,18 @@ type flockMessages struct {
 	open, flock, timeout, canceled string
 }
 
+// lockWaitKey is the context key of a func(path string) that is called when a caller finds the
+// lock with lock file path held and is about to wait for it. Only tests set it, to know that a
+// caller has reached the wait.
+type lockWaitKey struct{}
+
+// lockWaiting calls the lockWaitKey function of ctx, if there is one, with path.
+func lockWaiting(ctx context.Context, path string) {
+	if f, ok := ctx.Value(lockWaitKey{}).(func(string)); ok {
+		f(path)
+	}
+}
+
 // flockExclusive opens path (creating it with mode 0644 if missing) and takes an exclusive
 // flock on it, retrying every poll until it succeeds, timeout passes (never when timeout is
 // zero) or ctx is done. The returned file holds the lock; closing it releases the lock. The
@@ -45,6 +57,9 @@ func flockExclusive(ctx context.Context, path string, poll, timeout time.Duratio
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
 			f.Close()
 			return nil, fmt.Errorf(msg.flock, path, err)
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			lockWaiting(ctx, path)
 		}
 		if tick == nil {
 			tick = time.NewTicker(poll)
