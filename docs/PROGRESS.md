@@ -3484,14 +3484,44 @@ machine, which go here once measured. [M11](MILESTONES.md#m11-a-faster-gate) has
 - [x] Already published tasks get their status from the CI result already recorded for their published
   head, so `ci-green` or `ci-red` follows that result without a new status hook query.
 
+## Tests that wait on state, not time: done (goal `g114`)
+
+- [x] Finding 182: tests whose outcome depended on real time failed on an overloaded machine. The
+  rule is in `CLAUDE.md` (section Tests): a test passes however slow the machine is; it asserts
+  outcomes; it waits for a state with the helpers below, proves order with barriers and time with an
+  injected clock; no test asserts elapsed time as an upper bound or uses a fixed quiet window as
+  proof; and a test that waits is checked with `make stress`.
+- [x] Wait helpers in `internal/testenv/hang.go`: `Eventually` polls a condition every 5 ms until
+  `HangLimit`; `Receive` takes a channel value or fails at `HangLimit`; `HangContext` is a context
+  that ends after `HangLimit` for goroutines other than the test's. `HangLimit` is the time left
+  until shortly before the test binary's deadline (`go test -timeout`), so a limit ends only a hung
+  test. `WaitForFileUntilGoneScript` (`internal/testenv/testenv.go`) is a shell barrier with no time
+  limit that exits only when its directory is gone. `WaitForFileScript` keeps a 60 s limit; only
+  `testenv`'s own tests use it.
+- [x] `make stress TESTS='^TestName$' PKGS=./internal/<pkg>` (`Makefile`, `scripts/stress.sh`): runs
+  the tests selected by `TESTS` `COUNT` times (default 3) while `BURNERS` busy loops (default 4 per
+  CPU) overload the CPUs. It fails when `TESTS` matches no test and is not part of `make check`.
+- [x] Flaky-fix goals are checked under load: `rerun.stress` (`internal/config/config.go`) is a
+  command template with `{tests}`, checked at load. When `internal/flakyfix` drafts a fix for a flaky
+  test and `rerun.stress` is set, the fix task gets the stress command as a check and the acceptance
+  item `The test passes under ...`. Gate re-runs do not use `rerun.stress`.
+- [x] Sweep by package: the tests of gitx, hook, notify, doctor, cistatus, prcomments, gate, host,
+  runner, planner, publish, integrate, pipeline, keeper, syncer, scheduler, store, cli and the small
+  packages (testenv, pgrun, runlock, tui, repotest, scenario, approvalq, restack, mergewatch, cleanup,
+  claimwork, fanin) were swept, and their waits use the helpers above. The sweep did not remove every
+  real-time dependency; the remaining ones are finding 227.
+- [x] Operator step, after installing the new mill: add this line to the `rerun` table in
+  `.mill/config.toml`, so that `make stress` runs the tests of a failed rerun:
+
+  ```toml
+  stress = "make stress TESTS={tests} PKGS='{args}'"
+  ```
+
 ## Open findings
 
 Problems found while running mill on itself that are not fixed yet. When a goal fixes one, its
 docs task ticks it and moves it into the goal's section.
 
-- [ ] Finding 182: tests whose outcome depends on real time fail on an overloaded machine. Operator
-  decision: a test passes however slow the machine is. Planned: goal `g114` (the rule, `make
-  stress`, stress checks for flaky-fix goals, a sweep of all tests).
 - [ ] Finding 192: on the Linux CI of PR #927 (`g123/run-tick-full-pass`),
   `TestRunAutoPublishMoveHandsTheSlotOnlyToItsOwnTask` and
   `TestRunAutoPublishMovesWithResolverInTheTasksSlot` failed: the parent was published from the
@@ -3722,3 +3752,13 @@ docs task ticks it and moves it into the goal's section.
   flaky-fix draft it created, unedited and within the S budget, and runs it in the current run;
   anything else still waits for approval. While the fix runs, mill could also retry the blocked
   task once, since a flaky failure often passes the second time.
+- [ ] Finding 227: tests that still depend on real time after `g114` (finding 182). Each proves a
+  grace or deadline with the wall clock (`time.Since`) instead of an injected clock, or waits for the
+  wall clock: `internal/host/procgroup_unix_test.go` `TestReapGroupsKillsAProcessThatIgnoresTermAfterGrace`
+  and `TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore` (the second waits for the wall
+  clock to leave a second); `internal/host/reap_unix_test.go`
+  `TestReapMarkedKillsAProcessThatIgnoresTermAfterGrace`; `internal/host/herdr_unix_test.go`
+  `TestHerdrWaitReportsClosedPane` and `TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears`,
+  which compare the elapsed time of `waitHerdrResult` with Grace and StartTimeout plus Grace. The
+  checks are lower bounds, so load alone should not fail them, but they decide the outcome from real
+  time. Fix: inject the clock or the sleep into the reap and Herdr wait paths and check the grace on it.
