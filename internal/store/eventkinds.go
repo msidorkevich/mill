@@ -55,6 +55,7 @@ var eventKinds = []EventKind{
 	{"hook-run", "goal", false, HookRunData{}},
 	{"init", "none", false, InitData{}},
 	{"leftover_killed", "task", false, LeftoverKilledData{}},
+	{"marked-ready", "task", false, MarkedReadyData{}},
 	{"merge-check-failed", "task", false, MergeCheckFailedData{}},
 	{"operator-action", "goal", false, OperatorActionData{}},
 	{"owns-gate-required", "task", false, OwnsGateRequiredData{}},
@@ -322,6 +323,11 @@ type LeftoverKilledData struct {
 	PIDs     []int    `json:"pids,omitempty"`
 	Commands []string `json:"commands"`
 	Found    []string `json:"found,omitempty"`
+}
+
+// MarkedReadyData names the head the keeper sent the ready status hook event for.
+type MarkedReadyData struct {
+	Head string `json:"head"`
 }
 
 type MergeCheckFailedData struct {
