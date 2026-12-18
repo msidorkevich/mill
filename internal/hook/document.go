@@ -28,6 +28,10 @@ const (
 	EventPublish = "publish" // after a task's first publish
 	EventUpdate  = "update"  // after a later push of a published task, or a change of its base
 	EventStatus  = "status"  // to read the review status of a published task
+	EventReady   = "ready"   // to mark the task's PR ready for review
+	// EventStale sets the mill/merge-order status of the PR's current head to failure: its
+	// parent landed and it waits to be re-published.
+	EventStale = "stale"
 )
 
 // The on_event events: a task reached a status, or an item needs the operator.
@@ -124,14 +128,14 @@ type Gate struct {
 }
 
 // Build assembles the document for a published task. root is the repository, event one of
-// EventPublish, EventUpdate and EventStatus, previousBase the base branch before an update
+// EventPublish, EventUpdate, EventStatus, EventReady and EventStale, previousBase the base branch before an update
 // ("" when it did not change).
 func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, taskID, event, previousBase string) (Document, error) {
 	switch event {
-	case EventPublish, EventUpdate, EventStatus:
+	case EventPublish, EventUpdate, EventStatus, EventReady, EventStale:
 	default:
-		return Document{}, fmt.Errorf("build the hook document of %s: unknown hook event %q: use %s, %s or %s",
-			taskID, event, EventPublish, EventUpdate, EventStatus)
+		return Document{}, fmt.Errorf("build the hook document of %s: unknown hook event %q: use %s, %s, %s, %s or %s",
+			taskID, event, EventPublish, EventUpdate, EventStatus, EventReady, EventStale)
 	}
 	t, err := s.GetTask(ctx, taskID)
 	if err != nil {
