@@ -79,6 +79,7 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"rerun.cmd":                 {invalid: `rerun = { match = "(?P<args>.*)", cmd = " " }`},
 	"rerun.test":                {invalid: `rerun = { match = "(?P<args>.*)", cmd = "x", test = "--tests" }`},
 	"rerun.module":              {invalid: `rerun = { match = "(?P<args>.*)", cmd = "x", module = ":test" }`},
+	"rerun.stress":              {invalid: `rerun = { match = "(?P<args>.*)", cmd = "x", stress = "make stress {args}" }`},
 
 	"skip_patterns[].files":            {invalid: `skip_patterns = [{ files = [], pattern = "x" }]`, wantErr: "skip_patterns[0].files"},
 	"skip_patterns[].pattern":          {invalid: `skip_patterns = [{ files = ["*_test.go"], pattern = "" }]`, wantErr: "skip_patterns[0].pattern"},
