@@ -46,6 +46,7 @@ type Store interface {
 	GetBranch(ctx context.Context, taskID string) (store.Branch, error)
 	LatestEvent(ctx context.Context, kind string) (store.Event, bool, error)
 	KeeperWatches(ctx context.Context) ([]store.KeeperWatch, error)
+	KeeperWorkQueue(ctx context.Context) ([]store.KeeperWork, error)
 	// ApprovalWaitingReasons returns why each of the verified, approved tasks ids waits in the
 	// approval queue; ids without a reason are left out.
 	ApprovalWaitingReasons(ctx context.Context, ids []string) (map[string]string, error)
@@ -351,6 +352,11 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 		if err == nil {
 			next.Keeper = ws
 		}
+		work, err := opts.Store.KeeperWorkQueue(ctx)
+		next.KeeperWorkErr = err
+		if err == nil {
+			next.KeeperWork = work
+		}
 	}
 	if needsDue && opts.Needs != nil {
 		items, err := opts.Needs(ctx)
@@ -421,6 +427,7 @@ func tornReread(ctx context.Context, opts Options, prev, next snapshot, now time
 		again.At = now
 		again.Err = err
 		again.Keeper, again.KeeperErr = next.Keeper, next.KeeperErr
+		again.KeeperWork, again.KeeperWorkErr = next.KeeperWork, next.KeeperWorkErr
 		again.Needs, again.NeedsErr = next.Needs, next.NeedsErr
 		msg.read = false
 	}
