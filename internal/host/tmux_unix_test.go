@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +76,7 @@ func fakeTmux(t *testing.T) (tm *Tmux, log, dir string) {
 	}
 	var out bytes.Buffer
 	return &Tmux{Bin: bin, RepoRoot: repo, Out: &out, Getenv: fakeTmuxEnv(nil),
-		Poll: time.Millisecond, StartTimeout: 10 * time.Second, Grace: 200 * time.Millisecond, Pgrun: testenv.PgrunArgv()}, log, dir
+		Poll: time.Millisecond, StartTimeout: testenv.HangLimit(t), Grace: 200 * time.Millisecond, Pgrun: testenv.PgrunArgv()}, log, dir
 }
 
 // fakeTmuxLog returns the calls the fake tmux logged.
@@ -175,7 +176,7 @@ func TestTmuxKillStopsProcessGroupAndKillsWindow(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	h, err := tm.Start(context.Background(), ProcSpec{
-		Argv: []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile + "; wait"},
+		Argv: []string{"/bin/sh", "-c", "sleep " + sleepUntilKilled + " & echo $! > " + pidFile + "; wait"},
 		Env:  []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
@@ -339,7 +340,7 @@ func TestTmuxRecordsWindowFileAndRemovesItOnClose(t *testing.T) {
 	dir := t.TempDir()
 	logs := filepath.Join(dir, "a1")
 	h, err := tm.Start(context.Background(), ProcSpec{
-		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
+		Argv: []string{"/bin/sleep", sleepUntilKilled}, Env: []string{"PATH=/usr/bin:/bin"},
 		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"), LogDir: logs,
 	})
 	if err != nil {
@@ -397,14 +398,29 @@ func TestTmuxRecordsWindowFileAndRemovesItOnClose(t *testing.T) {
 // waitStartedGone waits until the wrapper and the worker of every window a fake started are
 // gone. Wait returns as soon as the exit file exists, while the window's processes may still
 // be running (the fake tmux window removes itself from the list after its wrapper) and would
-// write into a temp dir while it is removed. Each line of the file started holds the pid of
-// the window's process group leader and then the command the window runs, which ends in the
-// wrapper path.
+// write into a temp dir while it is removed. Workers run until they are killed, so when the
+// test has already failed, possibly before it killed them, it kills their groups first.
 func waitStartedGone(t *testing.T, started string) {
+	t.Helper()
+	groups := startedGroups(t, started)
+	if t.Failed() {
+		for _, g := range groups {
+			if err := KillGroup(g); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	waitGroupsGone(t, groups...)
+}
+
+// startedGroups returns the process groups of the windows a fake started and of their
+// workers. Each line of the file started holds the pid of the window's process group leader
+// and then the command the window runs, which ends in the wrapper path.
+func startedGroups(t *testing.T, started string) []int {
 	t.Helper()
 	b, err := os.ReadFile(started)
 	if errors.Is(err, os.ErrNotExist) {
-		return // no window ran a wrapper
+		return nil // no window ran a wrapper
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +454,7 @@ func waitStartedGone(t *testing.T, started string) {
 		}
 		groups = append(groups, worker)
 	}
-	waitGroupsGone(t, groups...)
+	return groups
 }
 
 // waitFakeGone waits until the wrapper and the worker of every window or pane the fake
@@ -453,42 +469,44 @@ func waitFakeGone(t *testing.T, dir string) {
 // are gone. It accepts every handle the tmux and herdr hosts and startWrapped return.
 func waitHandleExited(t *testing.T, h Handle) {
 	t.Helper()
-	var hd *wrapperHandle
-	switch v := h.(type) {
-	case *wrapperHandle:
-		hd = v
-	case *tmuxHandle:
-		hd = v.wrapperHandle
-	case *herdrHandle:
-		hd = v.wrapperHandle
-	default:
-		t.Fatalf("waitHandleExited: handle %T is not a wrapper handle", h)
-	}
+	hd := wrapperOf(t, h)
 	waitGone(t, hd.wrapperPID)
 	waitGroupsGone(t, hd.pid)
 }
 
-// waitGroupsGone waits, polling with a deadline, until no process is left in any of the
-// process groups pgids, so nothing they run can still write once the test returns.
+// wrapperOf returns the wrapper handle behind h, which is any handle the tmux and herdr
+// hosts and startWrapped return.
+func wrapperOf(t *testing.T, h Handle) *wrapperHandle {
+	t.Helper()
+	switch v := h.(type) {
+	case *wrapperHandle:
+		return v
+	case *tmuxHandle:
+		return v.wrapperHandle
+	case *herdrHandle:
+		return v.wrapperHandle
+	}
+	t.Fatalf("handle %T is not a wrapper handle", h)
+	return nil
+}
+
+// waitGroupsGone waits until no process is left in any of the process groups pgids, so
+// nothing they run can still write once the test returns.
 func waitGroupsGone(t *testing.T, pgids ...int) {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for {
-		var left []int
+	var err error
+	testenv.Eventually(t, fmt.Sprintf("process groups %v to have no process left", pgids), func() bool {
+		var members []int
 		for _, g := range pgids {
-			members, err := GroupMembers(g)
-			if err != nil {
-				t.Fatal(err)
+			members, err = GroupMembers(g)
+			if err != nil || len(members) > 0 {
+				return err != nil
 			}
-			left = append(left, members...)
 		}
-		if len(left) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("process groups %v still hold pids %v", pgids, left)
-		}
-		time.Sleep(time.Millisecond)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -560,7 +578,7 @@ func TestTmuxWaitReportsClosedWindow(t *testing.T) {
 	t.Parallel()
 	tm, _, fake := fakeTmux(t)
 	logs := t.TempDir()
-	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: logs})
+	h, err := tm.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", sleepUntilKilled}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,8 +590,7 @@ func TestTmuxWaitReportsClosedWindow(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "tmux window @1") || !ex.Signaled {
 		t.Fatalf("Wait = %+v, %v, want a lost attempt naming the window", ex, err)
 	}
-	assertNoLateWrites(t, fake, logs)
-	waitFakeGone(t, fake)
+	assertNoLateWrites(t, h, fake, fake, logs)
 }
 
 func TestTmuxNameAndDefaults(t *testing.T) {
@@ -604,7 +621,7 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 	repo := t.TempDir()
 	var hint bytes.Buffer
 	tm := &Tmux{Bin: bin, Socket: socket, RepoRoot: repo, Out: &hint, Getenv: fakeTmuxEnv(nil),
-		Poll: 10 * time.Millisecond, StartTimeout: 10 * time.Second, Grace: 500 * time.Millisecond, Pgrun: testenv.PgrunArgv()}
+		Poll: 10 * time.Millisecond, StartTimeout: testenv.HangLimit(t), Grace: 500 * time.Millisecond, Pgrun: testenv.PgrunArgv()}
 	listWindows := func() string {
 		out, err := exec.Command(bin, "-L", socket, "list-windows", "-a", "-F", "#{window_id} #{window_name}").CombinedOutput()
 		if err != nil {
@@ -623,7 +640,7 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 	waitHandleExited(t, h)
 
 	logs := t.TempDir()
-	h, err = tm.Start(context.Background(), ProcSpec{Name: "t a1 gate 1", Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: logs})
+	h, err = tm.Start(context.Background(), ProcSpec{Name: "t a1 gate 1", Argv: []string{"/bin/sleep", sleepUntilKilled}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
 	}

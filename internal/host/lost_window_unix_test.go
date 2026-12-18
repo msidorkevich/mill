@@ -34,9 +34,12 @@ func dirSnapshot(t *testing.T, dir string) map[string]string {
 	return snap
 }
 
-// assertNoLateWrites fails when any file under dirs is created, removed or changed within
-// the next 300ms, polling every millisecond.
-func assertNoLateWrites(t *testing.T, dirs ...string) {
+// assertNoLateWrites fails when any file under dirs is created, removed or changed after
+// Wait on h reported a lost attempt. Right after Wait, the worker's process group and the
+// wrapper must already be gone, since Wait stops both before it returns; the test then waits
+// for every process the fake terminal in fake started to end, so nothing is left that could
+// still write, and compares the files with what they held when Wait returned.
+func assertNoLateWrites(t *testing.T, h Handle, fake string, dirs ...string) {
 	t.Helper()
 	snapshot := func() map[string]string {
 		all := map[string]string{}
@@ -46,22 +49,28 @@ func assertNoLateWrites(t *testing.T, dirs ...string) {
 		return all
 	}
 	before := snapshot()
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		after := snapshot()
-		for p, s := range after {
-			if b, ok := before[p]; !ok {
-				t.Fatalf("%s appeared after Wait returned", p)
-			} else if b != s {
-				t.Fatalf("%s changed after Wait returned: %s -> %s", p, b, s)
-			}
+	hd := wrapperOf(t, h)
+	assertGroupGone(t, hd.pid)
+	_, command, alive, err := ProcessInfo(hd.wrapperPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alive && strings.Contains(command, hd.files.wrapper) {
+		t.Fatalf("wrapper %d still runs after Wait reported the attempt lost", hd.wrapperPID)
+	}
+	waitFakeGone(t, fake)
+	after := snapshot()
+	for p, s := range after {
+		if b, ok := before[p]; !ok {
+			t.Fatalf("%s appeared after Wait returned", p)
+		} else if b != s {
+			t.Fatalf("%s changed after Wait returned: %s -> %s", p, b, s)
 		}
-		for p := range before {
-			if _, ok := after[p]; !ok {
-				t.Fatalf("%s disappeared after Wait returned", p)
-			}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			t.Fatalf("%s disappeared after Wait returned", p)
 		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -95,8 +104,7 @@ func TestTmuxLostWindowLeavesNoWorkerAndNoLateWrites(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "tmux window @1") || !ex.Signaled {
 		t.Fatalf("Wait = %+v, %v, want a lost attempt naming the window", ex, err)
 	}
-	assertGroupGone(t, h.PID())
-	assertNoLateWrites(t, run, fake)
+	assertNoLateWrites(t, h, fake, run, fake)
 }
 
 func TestHerdrLostTabLeavesNoWorkerAndNoLateWrites(t *testing.T) {
@@ -118,6 +126,5 @@ func TestHerdrLostTabLeavesNoWorkerAndNoLateWrites(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "was closed or killed") || !ex.Signaled {
 		t.Fatalf("Wait = %+v, %v, want a lost attempt", ex, err)
 	}
-	assertGroupGone(t, h.PID())
-	assertNoLateWrites(t, run, fake)
+	assertNoLateWrites(t, h, fake, run, fake)
 }

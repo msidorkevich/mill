@@ -68,7 +68,7 @@ func wsTestRun(t *testing.T, h *Herdr) HerdrTab {
 	t.Helper()
 	dir := t.TempDir()
 	logs := filepath.Join(dir, "logs")
-	hd, err := h.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", "30"}, Dir: dir,
+	hd, err := h.Start(context.Background(), ProcSpec{Argv: []string{"/bin/sleep", sleepUntilKilled}, Dir: dir,
 		Env: []string{"PATH=/usr/bin:/bin"}, StdoutPath: filepath.Join(dir, "out"), LogDir: logs})
 	if err != nil {
 		t.Fatal(err)
