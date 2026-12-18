@@ -26,6 +26,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
@@ -550,7 +551,7 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 		}
 	}
 	if len(ids) > 0 {
-		k := &keepSession{paths: r.paths, cfg: cfg, s: r.s, ko: keeper.Options{Store: r.s, Cfg: cfg, Paths: r.paths,
+		k := &keepSession{paths: r.paths, cfg: cfg, s: r.s, ko: keeper.Options{Store: r.s, Cfg: cfg, Config: r.env.liveConfig, Paths: r.paths,
 			Host: r.p.Host, Pipeline: r.p, Out: out, Stderr: r.env.Stderr, MaxParallelGates: cfg.MaxParallelGates,
 			Sleep: r.env.FetchSleep}}
 		passes, did, err := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: r.name(),
@@ -724,8 +725,25 @@ func newLiveConfig(env Env, path string, cfg config.Config) func() config.Config
 			live = append(live, key)
 		}
 		prev = next
-		if len(live) > 0 {
-			fmt.Fprintf(env.Stdout, "config reloaded: %s apply to attempts started from now\n", strings.Join(live, ", "))
+		// The load wait of a gate reads these two keys on each poll: they apply to every gate
+		// waiting or started from now, not only to attempts.
+		var gates, attempts []string
+		for _, key := range live {
+			if key == "gate_max_load" || key == "gate_load_wait" {
+				gates = append(gates, key)
+			} else {
+				attempts = append(attempts, key)
+			}
+		}
+		if len(attempts) > 0 {
+			fmt.Fprintf(env.Stdout, "config reloaded: %s apply to attempts started from now\n", strings.Join(attempts, ", "))
+		}
+		if len(gates) > 0 {
+			verb := "applies"
+			if len(gates) > 1 {
+				verb = "apply"
+			}
+			fmt.Fprintf(env.Stdout, "config reloaded: %s %s to gates waiting or started from now\n", strings.Join(gates, ", "), verb)
 		}
 		return next
 	}
@@ -1065,6 +1083,10 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	// takes max_parallel_gates, with the rest of its config, from the config of its start
 	// (Pipeline.Config).
 	p.Config = r.live
+	// The gates of the run's publisher and syncer (move before publish, restack) read
+	// gate_max_load and gate_load_wait from the run's current config on each poll of their
+	// load wait (publish.Options.Config).
+	ctx = publish.WithConfig(ctx, r.live)
 	// The scheduler holds each task's claim while RunTask runs; the auto-publish works under
 	// the same claimer, so it takes the claim the pipeline has just finished with instead of
 	// racing the scheduler for it.

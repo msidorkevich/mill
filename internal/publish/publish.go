@@ -30,8 +30,12 @@ import (
 
 // Options configure one publish.
 type Options struct {
-	Store  *store.Store
-	Cfg    config.Config
+	Store *store.Store
+	Cfg   config.Config
+	// Config, when set, gives the current config; the gate's load wait reads gate_max_load and
+	// gate_load_wait from it on each poll, so a change to the config applies to a wait in
+	// progress. Nil means the func of the context (WithConfig), or else Cfg.
+	Config func() config.Config
 	Paths  project.Paths
 	Host   host.Host // runs the gate when it must be re-run; nil means host.NewExec()
 	TaskID string
@@ -79,8 +83,8 @@ type Options struct {
 const DefaultGateSlotPoll = 100 * time.Millisecond
 
 // DefaultLoadPoll is how often a gate waiting for the load to drop reads it again when
-// Options.LoadPoll is zero.
-const DefaultLoadPoll = 15 * time.Second
+// Options.LoadPoll is zero. A variable only so tests can poll in milliseconds.
+var DefaultLoadPoll = 15 * time.Second
 
 // LoadWaitSystem is the probe of a gate whose Options.LoadProbe (or keeper.Options.LoadProbe)
 // is nil: the machine's load, sysload.System(). Tests replace it with an idle
@@ -1020,14 +1024,31 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 	if loadPoll <= 0 {
 		loadPoll = DefaultLoadPoll
 	}
+	liveFn := o.Config
+	if liveFn == nil {
+		liveFn = ConfigFrom(ctx)
+	}
+	loadCfg := func() config.Config {
+		if liveFn != nil {
+			return liveFn()
+		}
+		return o.Cfg
+	}
 	load := &gate.LoadWait{
-		Probe: probe, Max: o.Cfg.MaxLoad(probe.CPUs()), Wait: o.Cfg.GateLoadWait.Duration, Poll: loadPoll,
+		Probe: probe, Poll: loadPoll,
 		Logf: func(format string, a ...any) {
 			if o.Out != nil {
 				fmt.Fprintf(o.Out, t.ID+": "+format+"\n", a...)
 			}
 		},
 	}
+	if liveFn != nil {
+		// Only the load wait reads through the live config; the command logs' load line
+		// reads the machine's real load from probe.
+		load.Probe = &liveLoadProbe{Probe: probe, lw: load, cfg: liveFn}
+	}
+	liveCfg := loadCfg()
+	load.Max, load.Wait = liveCfg.MaxLoad(probe.CPUs()), liveCfg.GateLoadWait.Duration
 	if load.Wait <= 0 {
 		load.Max = 0
 	}
@@ -1340,4 +1361,44 @@ func message(ctx context.Context, s *store.Store, cfg config.Config, root string
 	fmt.Fprintf(&b, "Mill-Repo: %s\n", repoID)
 	fmt.Fprintf(&b, "Mill-Base: %s\n", st.parentSHA)
 	return b.String(), nil
+}
+
+// liveLoadProbe re-reads gate_max_load and gate_load_wait into its load wait before every
+// reading, so a config change applies to the next poll. A limit of 0 (or no wait) reads as an
+// idle machine, which ends a wait in progress.
+type liveLoadProbe struct {
+	sysload.Probe
+	lw  *gate.LoadWait
+	cfg func() config.Config
+}
+
+func (p *liveLoadProbe) Load1() (float64, error) {
+	cfg := p.cfg()
+	p.lw.Max = cfg.MaxLoad(p.Probe.CPUs())
+	p.lw.Wait = cfg.GateLoadWait.Duration
+	if p.lw.Wait <= 0 {
+		p.lw.Max = 0
+	}
+	if p.lw.Max <= 0 {
+		return 0, nil
+	}
+	return p.Probe.Load1()
+}
+
+type configKey struct{}
+
+// WithConfig returns ctx carrying cfg, the current config of a long-running process: a gate
+// started under the returned context whose Options.Config is nil reads its load wait settings
+// from cfg on each poll. A nil cfg returns ctx unchanged.
+func WithConfig(ctx context.Context, cfg func() config.Config) context.Context {
+	if cfg == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, configKey{}, cfg)
+}
+
+// ConfigFrom returns the config func ctx carries (WithConfig), or nil.
+func ConfigFrom(ctx context.Context) func() config.Config {
+	cfg, _ := ctx.Value(configKey{}).(func() config.Config)
+	return cfg
 }
