@@ -439,17 +439,21 @@ func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
 	const restacked = "\ng1/c: restacked onto main ("
 	var blocks []string
 	isRestack := func(b string) bool { return strings.Contains(b, restacked) }
-	waitSched(t, r, "the output of the check that restacked g1/c", func() bool {
-		out := r.stdout.String()
-		blocks = rmrGoalBlocks(out, "g1")
-		return strings.Contains(out, restacked)
+	// The restack line is printed when the restack ends; the "republished" line only after the
+	// push that follows it, so wait for the block to hold both.
+	const republished = "\ng1/c: republished review/g1/c at "
+	waitSched(t, r, "the output of the check that restacked g1/c, with its re-publish", func() bool {
+		blocks = rmrGoalBlocks(r.stdout.String(), "g1")
+		return slices.ContainsFunc(blocks, func(b string) bool {
+			return isRestack(b) && strings.Contains(b, republished)
+		})
 	})
 	i := slices.IndexFunc(blocks, isRestack)
 	if i < 1 {
 		t.Fatalf("the restack of g1/c is in block %d of goal g1, want it below the header of a later check:\n%s", i, r.stdout)
 	}
-	if want := "\ng1/c: republished review/g1/c at "; !strings.Contains(blocks[i], want) {
-		t.Errorf("the block of the check that restacked g1/c lacks %q:\n%s", want, blocks[i])
+	if !strings.Contains(blocks[i], republished) {
+		t.Errorf("the block of the check that restacked g1/c lacks %q:\n%s", republished, blocks[i])
 	}
 	if want := "\nPublished from queue:\n  g1/c  review/g1/c at "; !strings.Contains(strings.Join(blocks[:i], ""), want) {
 		t.Errorf("the blocks of the checks before lack %q:\n%s", want, r.stdout)
