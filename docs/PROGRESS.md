@@ -3804,3 +3804,23 @@ docs task ticks it and moves it into the goal's section.
   move only adds what master gained since. With `restack_gate = "ci"` such a task should be
   pushed right after the move and CI should be its check, as for a published task: red CI sends
   it back as usual. Only a move that needed conflict resolution should be gated locally first.
+- [ ] Finding 230: `make stress` adds its busy loops even when the machine is already overloaded.
+  `scripts/stress.sh` starts 4 busy loops per CPU (32 here) and runs the tests 3 times beside them,
+  and CLAUDE.md tells agents to run it after writing or fixing a test that waits. During `g136` on
+  2026-12-18 implementers ran it 10 times while the load average was already 100-175 on 8 cores
+  from gates and other agents, so the loops added no load the test would not meet anyway and only
+  burned CPU and battery. `stress.sh` should start no busy loops when the load average is already
+  at least twice the number of CPUs, or when the machine runs on battery, and say so in its output;
+  it still repeats the tests. A flaky-fix goal, whose point is to reproduce a failure under load,
+  keeps the full stress (for example through `BURNERS` set explicitly).
+- [ ] Finding 231: almost every gate spends most of its time in `internal/cli`. The go test cache
+  already skips unchanged packages (in six `g136` gates on 2026-12-18 only 3-12 of 55 packages
+  ran), but `internal/cli` imports nearly everything, so it runs in nearly every gate and took
+  6-19 minutes of each (`run-wire-keeper-work` 19m30s, `run-merge-timer-own-loop` 12m51s,
+  `keeper-land-moves-children` 11m44s, `tui-keeper-step` 6m09s), next to `scenario`, `keeper`,
+  `pipeline` and `syncer` at 2-4 minutes. `config`, `doctor` and `repotest` also ran in every gate
+  without a change of their own, so something in them defeats the cache. CI runs the whole suite
+  on every PR anyway. Options: a gate runs the changed packages and the task's checks and leaves
+  the packages that only depend on them (`cli`, `scenario`) to CI, which catches less locally;
+  or split the slow end-to-end tests of `internal/cli` into a package only CI and the final gate
+  of a goal run; and find why `config`, `doctor` and `repotest` miss the cache.
