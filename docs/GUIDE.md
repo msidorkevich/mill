@@ -35,6 +35,22 @@ write it). When `MILL_TEST_REPORT_DIR` is set (mill sets it for gate commands, s
 `go-test.json`. CI installs gotestsum and uploads the JUnit XML it writes as an artifact
 (`.github/workflows/check.yml`).
 
+`make stress` finds tests whose outcome depends on the speed of the machine. It starts busy loops,
+runs `go test -count=$COUNT -timeout=20m` next to them, stops them and exits with the status of
+`go test`. It makes the whole machine slow while it runs, and `make check` does not run it. Set
+these as make variables or environment variables:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `TESTS` | `go test -run` regexp; the run fails when no test in `PKGS` matches | all tests |
+| `PKGS` | space-separated packages | `./...` |
+| `COUNT` | how often each test runs | `3` |
+| `BURNERS` | number of busy loops | 4 per CPU (`getconf _NPROCESSORS_ONLN`) |
+
+```sh
+make stress TESTS='^(TestA|TestB)$' PKGS=./internal/gate
+```
+
 **Linux.** mill runs on Linux and macOS. The herdr wrapper and the tests also work under dash
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
 through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make check` on

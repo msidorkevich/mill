@@ -32,6 +32,8 @@ mill is a Go CLI (Go 1.27, module `github.com/msidorkevich/mill`). Requirements:
   - A test of a timeout passes however late the timeout is noticed. A command or hook that is
     expected to finish gets a timeout no loaded machine reaches.
   - Raising a time limit is not a fix for a flaky test.
+- After writing or fixing a test that waits for something, run it on an overloaded machine:
+  `make stress TESTS='^TestName$' PKGS=./internal/<pkg>`.
 
 ## Before you finish
 - Agents cannot run `mill` or `./bin/mill`: workers are denied the command by their role

@@ -28,20 +28,20 @@ else \
 fi
 endef
 
-.PHONY: check fmt vet test flaky cache-check build install clean
+.PHONY: check fmt vet test flaky stress cache-check build install clean
 
 # The gate for mill itself: formatting, vet, tests. Zero tokens, no network.
 check: fmt vet test
 
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
 # detached process behind (the same settings internal/testenv.DisableGitMaintenance adds).
-check test flaky cache-check: export GIT_CONFIG_COUNT = 3
-check test flaky cache-check: export GIT_CONFIG_KEY_0 = maintenance.auto
-check test flaky cache-check: export GIT_CONFIG_VALUE_0 = false
-check test flaky cache-check: export GIT_CONFIG_KEY_1 = gc.auto
-check test flaky cache-check: export GIT_CONFIG_VALUE_1 = 0
-check test flaky cache-check: export GIT_CONFIG_KEY_2 = user.useConfigOnly
-check test flaky cache-check: export GIT_CONFIG_VALUE_2 = true
+check test flaky stress cache-check: export GIT_CONFIG_COUNT = 3
+check test flaky stress cache-check: export GIT_CONFIG_KEY_0 = maintenance.auto
+check test flaky stress cache-check: export GIT_CONFIG_VALUE_0 = false
+check test flaky stress cache-check: export GIT_CONFIG_KEY_1 = gc.auto
+check test flaky stress cache-check: export GIT_CONFIG_VALUE_1 = 0
+check test flaky stress cache-check: export GIT_CONFIG_KEY_2 = user.useConfigOnly
+check test flaky stress cache-check: export GIT_CONFIG_VALUE_2 = true
 
 # The tests see no git identity of the machine, like CI: a test that commits without setting a
 # name and an email fails here too. user.useConfigOnly (the third GIT_CONFIG_* entry) keeps git
@@ -49,8 +49,8 @@ check test flaky cache-check: export GIT_CONFIG_VALUE_2 = true
 # $(CURDIR): Go records the environment variables a test reads as test inputs, so a path that
 # differs per checkout or worktree would make those tests miss the test cache every time. For
 # the same reason the global config is /dev/null, not a file of the repository.
-check test flaky cache-check: export GIT_CONFIG_NOSYSTEM = 1
-check test flaky cache-check: export GIT_CONFIG_GLOBAL = /dev/null
+check test flaky stress cache-check: export GIT_CONFIG_NOSYSTEM = 1
+check test flaky stress cache-check: export GIT_CONFIG_GLOBAL = /dev/null
 
 fmt:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
@@ -64,6 +64,15 @@ test:
 # Repeats every test three times under the race detector to expose flaky tests. Not part of check.
 flaky:
 	$(call run_tests,-count=3 -race -timeout 30m)
+
+# Repeats tests while busy loops overload the CPUs (scripts/stress.sh), to expose tests that depend
+# on the speed of the machine. TESTS, PKGS, COUNT and BURNERS are make or environment variables; make
+# exports the last three to the script as they are. TESTS is a regexp that usually holds $$, which
+# make would expand: $$(value) takes it literally, and unexport keeps make from expanding it for the
+# environment. Not part of check.
+unexport TESTS
+stress:
+	TESTS='$(subst ','\'',$(value TESTS))' $(SHELL) scripts/stress.sh
 
 # Checks that go test results are reused in a fresh worktree of HEAD (scripts/cachecheck.sh). It
 # runs the whole suite at least once, so it is slow. It checks the commit, not uncommitted files:
