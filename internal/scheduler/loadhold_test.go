@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // lhHold is an injected LoadHold: it reports held (or err) until changed, and counts calls.
@@ -50,13 +52,9 @@ func (h *lhHold) count() int {
 func (h *lhHold) lhAwaitCalls(t *testing.T, n int) {
 	t.Helper()
 	target := h.count() + n
-	deadline := time.Now().Add(hangGuard)
-	for h.count() < target {
-		if time.Now().After(deadline) {
-			t.Fatalf("LoadHold asked %d times, want %d", h.count(), target)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, fmt.Sprintf("LoadHold to be asked %d times", target), func() bool {
+		return h.count() >= target
+	})
 }
 
 func lhNoStart(t *testing.T, f *fake) {
@@ -112,20 +110,13 @@ func TestLoadHoldLetsRunningTaskFinishAndHoldsTheNext(t *testing.T) {
 	// A gate begins to wait for load while a runs: a still runs to its end.
 	h.set(true, nil)
 	f.release[a] <- store.TaskVerified
-	deadline := time.Now().Add(hangGuard)
-	for {
+	testenv.Eventually(t, a+" to finish while held", func() bool {
 		tk, err := s.GetTask(context.Background(), a)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tk.Status == store.TaskVerified {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not finish while held: %s", a, taskStates(s, a, b))
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return tk.Status == store.TaskVerified
+	})
 	// b is ready now but held.
 	h.lhAwaitCalls(t, 5)
 	lhNoStart(t, f)
@@ -201,13 +192,8 @@ func TestLoadHoldDelaysNextAgentPhaseOfRunningTask(t *testing.T) {
 	default:
 	}
 	h.set(false, nil)
-	select {
-	case err := <-acquired:
-		if err != nil {
-			t.Fatalf("Acquire = %v", err)
-		}
-	case <-time.After(hangGuard):
-		t.Fatal("the next agent phase did not start after the hold ended")
+	if err := testenv.Receive(t, "the next agent phase to start after the hold ended", acquired); err != nil {
+		t.Fatalf("Acquire = %v", err)
 	}
 	r := wait(t, ch, out.String)
 	if r.err != nil || r.res.Status != store.GoalDone {

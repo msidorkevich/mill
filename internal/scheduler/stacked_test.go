@@ -6,10 +6,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // stackLog is an ordered, concurrency-safe record of what the stacked-task tests saw.
@@ -140,14 +140,11 @@ func TestStackedTaskOnRunningSiblingWaitsForItThenIsRebased(t *testing.T) {
 	sch := &Scheduler{Store: f.s, MaxParallel: 2, Out: &out, Sleep: pollSleep,
 		RunTask: stackRunner(f.s, f.l, f.a, f.b, release, stacked)}
 	ch := runAsync(context.Background(), sch, f.g, Options{Reprepare: f.reprepare, RepoDir: f.r.dir, BaseBranch: "main"})
-	<-stacked
+	testenv.Receive(t, "b to end stacked", stacked)
 	// Release the sibling only once the scheduler has seen b's stacked outcome.
-	deadline := time.Now().Add(hangGuard)
-	for !strings.Contains(out.String(), "it starts again once") && time.Now().Before(deadline) {
-		if err := pollSleep(context.Background(), time.Millisecond); err != nil {
-			t.Fatal(err)
-		}
-	}
+	testenv.Eventually(t, "the scheduler to report b's stacked outcome", func() bool {
+		return strings.Contains(out.String(), "it starts again once")
+	})
 	close(release)
 	r := wait(t, ch, func() string { return strings.Join(f.l.list(), ",") + out.String() })
 	if r.err != nil {

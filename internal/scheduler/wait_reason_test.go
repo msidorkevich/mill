@@ -2,10 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func swrReason(t *testing.T, s *store.Store, id string) string {
@@ -20,17 +21,9 @@ func swrReason(t *testing.T, s *store.Store, id string) string {
 // swrAwait polls until the task's wait reason is want.
 func swrAwait(t *testing.T, s *store.Store, id, want string) {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for {
-		got := swrReason(t, s, id)
-		if got == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("wait reason of %s = %q, want %q", id, got, want)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, fmt.Sprintf("wait reason of %s to be %q", id, want), func() bool {
+		return swrReason(t, s, id) == want
+	})
 }
 
 // swrCountWrites makes the store's database log every non-empty wait reason written, and

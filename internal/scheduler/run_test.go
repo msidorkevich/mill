@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // openStore opens an empty store whose claims count as held while their row exists.
@@ -86,22 +87,22 @@ func (p *poller) poke(t *testing.T) {
 	t.Helper()
 	select {
 	case p.tick <- struct{}{}:
-	case <-time.After(hangGuard):
-		t.Fatal("timed out waiting for Run to wait for the next poll")
+	case <-testenv.HangContext(t).Done():
+		t.Fatal("waited until the test's deadline for Run to wait for the next poll")
 	}
 }
 
 // pokeUntilStart lets Run poll until a task starts and returns its id.
 func (p *poller) pokeUntilStart(t *testing.T, f *fake) string {
 	t.Helper()
-	timeout := time.After(hangGuard)
+	hang := testenv.HangContext(t)
 	for {
 		select {
 		case id := <-f.started:
 			return id
 		case p.tick <- struct{}{}:
-		case <-timeout:
-			t.Fatal("timed out waiting for a task to start")
+		case <-hang.Done():
+			t.Fatal("waited until the test's deadline for a task to start")
 			return ""
 		}
 	}
@@ -123,16 +124,11 @@ func runAll(ctx context.Context, sch *Scheduler, o RunOptions) chan runAllResult
 
 func waitAll(t *testing.T, ch chan runAllResult) runAllResult {
 	t.Helper()
-	select {
-	case r := <-ch:
-		if r.err != nil {
-			t.Fatalf("Run: %v", r.err)
-		}
-		return r
-	case <-time.After(hangGuard):
-		t.Fatal("timed out waiting for Run")
-		return runAllResult{}
+	r := testenv.Receive(t, "the end of Run", ch)
+	if r.err != nil {
+		t.Fatalf("Run: %v", r.err)
 	}
+	return r
 }
 
 // noStart fails when a task has started since the last waitStart.
@@ -315,11 +311,7 @@ func TestOneGoalBlockingAcrossGoalsDoesNotStopTheOther(t *testing.T) {
 	f.release[a] <- store.TaskBlocked
 
 	// g1 ends blocked while c of g2 still runs.
-	deadline := time.Now().Add(hangGuard)
 	for goalStatus(t, s, g1).Status != store.GoalBlocked {
-		if time.Now().After(deadline) {
-			t.Fatalf("goal %s did not end blocked: %+v", g1, goalStatus(t, s, g1))
-		}
 		p.poke(t)
 	}
 	if got := goalStatus(t, s, g2).Status; got != store.GoalRunning {

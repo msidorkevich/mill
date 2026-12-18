@@ -2,13 +2,15 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const hookRoot = "/work/alpha"
@@ -172,7 +174,8 @@ func TestEventHookConcurrentClaimsDeliverEveryEventOnce(t *testing.T) {
 	type span struct{ from, to int64 }
 	var spans []span
 	done := make(chan struct{})
-	deadline := time.Now().Add(20 * time.Second)
+	stop := sync.OnceFunc(func() { close(done) })
+	defer stop()
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 3)
@@ -195,7 +198,7 @@ func TestEventHookConcurrentClaimsDeliverEveryEventOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for time.Now().Before(deadline) {
+			for {
 				select {
 				case <-done:
 					return
@@ -226,17 +229,14 @@ func TestEventHookConcurrentClaimsDeliverEveryEventOnce(t *testing.T) {
 			}
 		}()
 	}
-	// Poll until every event is delivered or the deadline passes.
-	for time.Now().Before(deadline) {
+	// Wait until every event is delivered or a goroutine failed.
+	testenv.Eventually(t, fmt.Sprintf("delivery of %d events", n), func() bool {
 		mu.Lock()
 		got := len(delivered)
 		mu.Unlock()
-		if got >= n {
-			break
-		}
-		runtime.Gosched()
-	}
-	close(done)
+		return got >= n || len(errs) > 0
+	})
+	stop()
 	wg.Wait()
 	close(errs)
 	for err := range errs {

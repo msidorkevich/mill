@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // task is a plan entry: id, owns, depends_on.
@@ -134,16 +135,10 @@ func (f *fake) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	return pipeline.Outcome{Status: status, Reason: reason, RateLimited: limited, ResetsAt: resets}, runErr
 }
 
-// waitStart returns the next started task id or fails after a deadline.
+// waitStart returns the next started task id.
 func (f *fake) waitStart(t *testing.T) string {
 	t.Helper()
-	select {
-	case id := <-f.started:
-		return id
-	case <-time.After(hangGuard):
-		t.Fatal("timed out waiting for a task to start")
-		return ""
-	}
+	return testenv.Receive(t, "a task to start", f.started)
 }
 
 func (f *fake) index(ev string) int {
@@ -196,18 +191,14 @@ func runAsync(ctx context.Context, sch *Scheduler, goalID string, o Options) cha
 	return ch
 }
 
-// hangGuard is the deadline for waits on gates, git and the scheduler. It only stops a
-// genuinely stuck test; a slow run under -race on few CPUs must never reach it.
-const hangGuard = 5 * time.Minute
-
-// wait returns the result of a RunGoal started by runAsync. On timeout it fails with the
-// output of each diag function (log, task states) so a stuck run can be told from a slow one.
+// wait returns the result of a RunGoal started by runAsync. If it does not arrive before the
+// test's deadline, it fails with the output of each diag function (log, task states).
 func wait(t *testing.T, ch chan runResult, diag ...func() string) runResult {
 	t.Helper()
 	select {
 	case r := <-ch:
 		return r
-	case <-time.After(hangGuard):
+	case <-testenv.HangContext(t).Done():
 		var b strings.Builder
 		for _, d := range diag {
 			b.WriteString(d())
@@ -599,20 +590,14 @@ func TestRateLimitStopsNewStartsLetsRunningFinishAndBlocksGoal(t *testing.T) {
 	// a ended rate limited at once; b is still running and must be allowed to finish. The
 	// scheduler releases a's claim when it takes a's result: releasing b before that could
 	// deliver b's result first, and c would rightly start.
-	deadline := time.Now().Add(hangGuard)
-	for {
+	testenv.Eventually(t, "the scheduler to take a's result", func() bool {
 		claims, err := s.ClaimedTasks(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, held := claims[a]; !held {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the scheduler did not take a's result")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		_, held := claims[a]
+		return !held
+	})
 	f.release[b] <- store.TaskVerified
 	r := wait(t, ch)
 	want := "rate limited: " + a + " hit the account's usage limit; resets at 12:50; run `mill run " + g + " --retry-blocked` after that"
@@ -708,10 +693,11 @@ func TestCancelDuringLimitWaitLeavesGoalInterrupted(t *testing.T) {
 	s, g := newGoal(t, task{id: "a"}, task{id: "b"})
 	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
 	f := newFake(s)
-	f.limits[a] = time.Now().Add(time.Hour)
+	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.Local)
+	f.limits[a] = now.Add(time.Hour)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run,
+	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Now: func() time.Time { return now },
 		Sleep: func(ctx context.Context, d time.Duration) error {
 			cancel()
 			<-ctx.Done()

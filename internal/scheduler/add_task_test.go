@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func addedTaskSpec(id string, deps ...string) taskspec.Spec {
@@ -46,13 +47,7 @@ func addedTaskGoal(t *testing.T, ids ...string) (*store.Store, string) {
 
 func addedTaskAwait(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, what, cond)
 }
 
 func addedTaskIs(t *testing.T, s *store.Store, id, want string) func() bool {

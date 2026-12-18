@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // merger is a Reprepare callback that moves a task's branch onto its dependency's branch by
@@ -90,13 +91,9 @@ func (c *countingSleep) sleep(ctx context.Context, d time.Duration) error {
 func (c *countingSleep) waitPolls(t *testing.T, n int64) {
 	t.Helper()
 	want := c.n.Load() + n
-	deadline := time.Now().Add(hangGuard)
-	for c.n.Load() < want {
-		if time.Now().After(deadline) {
-			t.Fatalf("the run loop polled %d times, want %d", c.n.Load(), want)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, fmt.Sprintf("the run loop to poll %d times", want), func() bool {
+		return c.n.Load() >= want
+	})
 }
 
 func TestReopenedDependencyInterruptsAndRequeuesRunningDependent(t *testing.T) {

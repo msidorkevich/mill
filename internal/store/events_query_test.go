@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/taskspec"
 )
@@ -132,9 +131,9 @@ func TestQueryEventsFiltersByTask(t *testing.T) {
 func TestQueryEventsReadsWhileAnotherStoreHoldsTheWriteLock(t *testing.T) {
 	t.Parallel()
 	f := evqSetup(t)
-	// Shorter than busy_timeout, so a query that waited for the lock would fail.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	// No limit of its own: a query that needed the write lock would wait out busy_timeout
+	// and fail with SQLITE_BUSY, and a write would show in total_changes.
+	ctx := context.Background()
 	tx, err := f.b.db.BeginTx(ctx, nil) // immediate: takes the write lock
 	if err != nil {
 		t.Fatal(err)
