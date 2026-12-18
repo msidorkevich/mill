@@ -27,7 +27,7 @@ func TestStatusProbeDocumentHasNoTask(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	probeRepo(t, f)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	d, err := BuildStatusProbe(context.Background(), cfg, f.root, "g1", "mill/g1/ci-probe", probeSHA)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestStatusProbeRunsStatusHookWithProbeDocument(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	probeRepo(t, f)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = "cat > '" + f.path("stdin") + "'; echo '{\"schema\":\"mill/status@1\",\"state\":\"pending\",\"url\":\"\",\"checks\":[{\"name\":\"ci\",\"state\":\"pending\"}]}'"
 	st, err := RunStatusProbe(context.Background(), f.runner(cfg, time.Millisecond), "g1", "mill/g1/ci-probe", probeSHA)
 	if err != nil {
@@ -79,7 +79,7 @@ func TestStatusProbeFailsWithoutStatusHook(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	probeRepo(t, f)
-	_, err := RunStatusProbe(context.Background(), f.runner(hookConfig(), time.Millisecond), "g1", "mill/g1/ci-probe", probeSHA)
+	_, err := RunStatusProbe(context.Background(), f.runner(hookConfig(t), time.Millisecond), "g1", "mill/g1/ci-probe", probeSHA)
 	if err == nil || !strings.Contains(err.Error(), "hooks.status") {
 		t.Fatalf("err = %v, want one naming hooks.status", err)
 	}
@@ -89,7 +89,7 @@ func TestStatusProbeFailsOnInvalidStatus(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	probeRepo(t, f)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = `echo '{"schema":"mill/status@1","state":"green","checks":[]}'`
 	_, err := RunStatusProbe(context.Background(), f.runner(cfg, time.Millisecond), "g1", "mill/g1/ci-probe", probeSHA)
 	if err == nil || !strings.Contains(err.Error(), "mill/status@1") {

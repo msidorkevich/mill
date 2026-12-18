@@ -13,11 +13,11 @@ import (
 )
 
 // hookRepo is an initialized repository with config cfgText and an executable
-// hooks/hook.sh running script.
+// hooks/hook.sh running script. Only a hung hook reaches its hook_timeout.
 func hookRepo(t *testing.T, cfgText, script string) string {
 	t.Helper()
 	dir := gitRepo(t)
-	p := initRepo(t, dir, "check_cmd = \"true\"\n"+cfgText)
+	p := initRepo(t, dir, fmt.Sprintf("check_cmd = \"true\"\nhook_timeout = %q\n", testenv.HangLimit(t))+cfgText)
 	hooks := filepath.Join(p.Root, "hooks")
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)

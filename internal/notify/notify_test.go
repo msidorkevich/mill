@@ -103,8 +103,9 @@ func (f *fixture) hookScript(tail string) string {
 }
 
 func (f *fixture) config(onEvent string) config.Config {
+	f.t.Helper()
 	cfg := config.Default()
-	cfg.HookTimeout = config.Duration{Duration: 30 * time.Second}
+	cfg.HookTimeout = config.Duration{Duration: testenv.HangLimit(f.t)}
 	cfg.OnEvent = onEvent
 	return cfg
 }
@@ -278,12 +279,12 @@ func TestDeliverStatusEventOnceAcrossProcesses(t *testing.T) {
 	var produced atomic.Bool
 	var wg sync.WaitGroup
 	errs := make(chan error, len(handles))
+	hang := testenv.HangContext(t)
 	for _, s := range handles {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			opts := Options{Stderr: f.stderr, Claimer: store.NewClaimerFor("run", []string{"mill", "run"})}
-			deadline := time.Now().Add(30 * time.Second)
 			for {
 				// Read before delivering: a pass after the last event was stored delivers it.
 				done := produced.Load()
@@ -291,7 +292,11 @@ func TestDeliverStatusEventOnceAcrossProcesses(t *testing.T) {
 					errs <- err
 					return
 				}
-				if done || time.Now().After(deadline) {
+				if done {
+					return
+				}
+				if err := hang.Err(); err != nil {
+					errs <- fmt.Errorf("wait for the last status event to be stored: %w", err)
 					return
 				}
 				time.Sleep(time.Millisecond)

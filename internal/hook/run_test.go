@@ -4,18 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 type fixture struct {
@@ -58,9 +56,12 @@ func (f *fixture) runner(cfg config.Config, step time.Duration) Runner {
 
 func (f *fixture) path(name string) string { return filepath.Join(f.dir, name) }
 
-func hookConfig() config.Config {
+// hookConfig is the default config with a hook_timeout that only a hung hook reaches. Tests of
+// the timeout set their own.
+func hookConfig(t *testing.T) config.Config {
+	t.Helper()
 	cfg := config.Default()
-	cfg.HookTimeout = config.Duration{Duration: 10 * time.Second}
+	cfg.HookTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 	return cfg
 }
 
@@ -113,7 +114,7 @@ func onlyEvent(t *testing.T, st *store.Store) (store.Event, runData) {
 func TestRunPassesDocumentOnStdinFromRepoRoot(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnPublish = "cat > '" + f.path("stdin") + "'; pwd > '" + f.path("pwd") + "'; echo \"$MILL_HOOK_EVENT\" > '" + f.path("event") + "'"
 	doc := map[string]string{"task": "g1/a", "branch": "mill/g1/a"}
 
@@ -157,7 +158,7 @@ func TestRunPassesDocumentOnStdinFromRepoRoot(t *testing.T) {
 func TestRunUsesOnUpdateForUpdate(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnPublish = "touch '" + f.path("publish") + "'"
 	cfg.OnUpdate = "touch '" + f.path("update") + "'"
 	if _, err := f.runner(cfg, 0).Run(context.Background(), "update", "g1", "g1/a", struct{}{}); err != nil {
@@ -174,7 +175,7 @@ func TestRunUsesOnUpdateForUpdate(t *testing.T) {
 func TestRunUnconfiguredHookIsSkippedWithoutEvent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnUpdate = "touch '" + f.path("update") + "'"
 
 	res, err := f.runner(cfg, time.Second).Run(context.Background(), "publish", "g1", "g1/a", struct{}{})
@@ -198,7 +199,7 @@ func TestRunUnconfiguredHookIsSkippedWithoutEvent(t *testing.T) {
 func TestRunFailingHookIsReportedAndRecorded(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnPublish = "echo first; echo boom >&2; exit 3"
 
 	res, err := f.runner(cfg, 10*time.Millisecond).Run(context.Background(), "publish", "g1", "g1/a", struct{}{})
@@ -221,7 +222,7 @@ func TestRunFailingHookIsReportedAndRecorded(t *testing.T) {
 func TestRunKeepsOutputTail(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnPublish = "i=1; while [ $i -le 30 ]; do echo line$i; i=$((i+1)); done; exit 1"
 
 	res, err := f.runner(cfg, 0).Run(context.Background(), "publish", "g1", "g1/a", struct{}{})
@@ -246,18 +247,16 @@ func TestRunKeepsOutputTail(t *testing.T) {
 func TestRunTimeoutKillsHook(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.HookTimeout = config.Duration{Duration: 300 * time.Millisecond}
-	cfg.OnPublish = "sleep 5"
+	hang := newHangingCommand(t)
+	cfg.OnPublish = hang.script
 
-	start := time.Now()
 	res, err := f.runner(cfg, 5*time.Millisecond).Run(context.Background(), "publish", "g1", "g1/a", struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if elapsed := time.Since(start); elapsed > 4*time.Second {
-		t.Errorf("Run took %s; the hook was not killed at the timeout", elapsed)
-	}
+	hang.waitGone(t)
 	if !res.TimedOut || res.ExitCode != -1 {
 		t.Errorf("result = %+v, want timed out with exit -1", res)
 	}
@@ -274,12 +273,12 @@ func TestRunTimeoutKillsHook(t *testing.T) {
 func TestRunTimeoutKillsHookChildren(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
-	cfg.HookTimeout = config.Duration{Duration: 500 * time.Millisecond}
-	pidFile := f.path("child.pid")
-	cfg.OnPublish = "sleep 30 & echo $! > '" + pidFile + ".tmp'; mv '" + pidFile + ".tmp' '" + pidFile + "'; wait"
+	cfg := hookConfig(t)
+	// Only the hook's background child holds the FIFO open.
+	hang := newHangingCommand(t)
+	cfg.OnPublish = "{ " + hang.script + "; } & wait"
 
-	// The test fires the timeout itself, once the hook has recorded its child's pid.
+	// The test fires the timeout itself, once the child runs.
 	expire := make(chan time.Time, 1)
 	r := f.runner(cfg, 0)
 	r.After = func(time.Duration) <-chan time.Time { return expire }
@@ -288,52 +287,30 @@ func TestRunTimeoutKillsHookChildren(t *testing.T) {
 		err error
 	}
 	done := make(chan ran, 1)
+	ctx := testenv.HangContext(t)
 	go func() {
-		res, err := r.Run(context.Background(), "publish", "g1", "g1/a", struct{}{})
+		res, err := r.Run(ctx, "publish", "g1", "g1/a", struct{}{})
 		done <- ran{res, err}
 	}()
 
-	var pid int
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if b, err := os.ReadFile(pidFile); err == nil {
-			if pid, err = strconv.Atoi(strings.TrimSpace(string(b))); err != nil {
-				t.Fatal(err)
-			}
-			break
-		} else if !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(err)
-		}
+	testenv.Eventually(t, "the hook's child to run", func() bool {
 		select {
 		case got := <-done:
-			t.Fatalf("hook ended before recording its child's pid: result = %+v, err = %v", got.res, got.err)
+			t.Fatalf("hook ended before its timeout: result = %+v, err = %v", got.res, got.err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the hook did not record its child's pid")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return hang.running(t)
+	})
 	expire <- time.Time{}
 
-	got := <-done
+	got := testenv.Receive(t, "the result of the timed-out hook", done)
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
 	if !got.res.TimedOut {
 		t.Fatalf("result = %+v, want timed out", got.res)
 	}
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d of the timed-out hook is still running (kill: %v)", pid, err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	hang.waitGone(t)
 }
 
 func TestRunPassesOnlyAllowedEnv(t *testing.T) {
@@ -342,7 +319,7 @@ func TestRunPassesOnlyAllowedEnv(t *testing.T) {
 	t.Setenv("JAVA_HOME", "/opt/test-jdk")
 	t.Setenv("GRADLE_USER_HOME", "/opt/test-gradle-home")
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.HookEnv = []string{"MILL_TEST_HOOK_ALLOWED"}
 	cfg.OnPublish = "env > '" + f.path("env") + "'"
 
@@ -379,7 +356,7 @@ func TestRunPassesOnlyAllowedEnv(t *testing.T) {
 func TestCheckSetsCheckEnvWithoutStdin(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cmd := "echo \"$MILL_HOOK_CHECK\" > '" + f.path("check") + "'; cat > '" + f.path("stdin") + "'; echo ok"
 
 	tail, err := Check(context.Background(), cfg, f.root, cmd)
@@ -400,7 +377,7 @@ func TestCheckSetsCheckEnvWithoutStdin(t *testing.T) {
 func TestCheckReportsFailureAndTimeout(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 
 	tail, err := Check(context.Background(), cfg, f.root, "echo nope; exit 2")
 	if err == nil || !strings.Contains(err.Error(), "exit 2") || tail != "nope" {
@@ -408,19 +385,19 @@ func TestCheckReportsFailureAndTimeout(t *testing.T) {
 	}
 
 	cfg.HookTimeout = config.Duration{Duration: 300 * time.Millisecond}
-	start := time.Now()
-	if _, err := Check(context.Background(), cfg, f.root, "sleep 5"); err == nil || !strings.Contains(err.Error(), "timed out after 300ms") {
+	hang := newHangingCommand(t)
+	if _, err := Check(context.Background(), cfg, f.root, hang.script); err == nil || !strings.Contains(err.Error(), "timed out after 300ms") {
 		t.Errorf("Check of a slow hook = %v, want timed out", err)
 	}
-	if elapsed := time.Since(start); elapsed > 4*time.Second {
-		t.Errorf("Check took %s; the hook was not killed at the timeout", elapsed)
-	}
+	hang.waitGone(t)
 }
 
 func TestRunDeadlinePassedBeforeStartIsTimedOut(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
+	// Only named in the messages: ctx has ended before the hook starts.
+	cfg.HookTimeout = config.Duration{Duration: 10 * time.Second}
 	cfg.OnPublish = "touch '" + f.path("ran") + "'"
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
@@ -452,7 +429,7 @@ func TestRunDeadlinePassedBeforeStartIsTimedOut(t *testing.T) {
 func TestStartFailureWithoutDeadlineIsNotTimedOut(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnPublish = "true"
 	f.root = f.path("missing")
 
@@ -479,7 +456,7 @@ func TestRunUpdateThatOpensNoPRForMergedOneSucceedsAndKeepsPRURL(t *testing.T) {
 	if err := f.st.SaveBranch(ctx, store.Branch{TaskID: "x", Name: "mill/x", Base: "main"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.OnPublish = "echo https://github.example/o/r/pull/5"
 	cfg.OnUpdate = "echo 'pull request #5 of review/x was already merged into main; no new pull request opened'"
 	r := f.runner(cfg, time.Millisecond)

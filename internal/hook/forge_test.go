@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -74,13 +73,15 @@ func readQuery(t *testing.T, f *fixture) ForgeQuery {
 // The forge tests timed out (finding 148) because every subtest wrote a fresh hook script and
 // exec'd it: on macOS the first exec of a newly written file waits for a syspolicyd assessment,
 // and those are served one at a time machine-wide, so a one-line echo hook waited out the
-// whole hook_timeout and was killed before it printed anything. This reproduces that with
-// run() alone (no git, no store, no locks, nothing else forking): fresh scripts exec'd
-// concurrently may time out with no output, while the fixture's `sh <script>` hooks, whose
-// files are only read, finish well within the timeout with their exit code and output.
+// whole hook_timeout and was killed before it printed anything. How long that stall lasts is up
+// to the machine, so this does not time it. With run() alone (no git, no store, no locks,
+// nothing else forking) it checks that the fixture's hooks are files that are only read
+// (`sh <script>`, not executable), which no assessment holds up, and that many fresh hooks of
+// both kinds, run concurrently, end with their own exit code and output when hook_timeout
+// leaves them the time.
 func TestFreshHookScriptsRunConcurrentlyFinishWithinTheHookTimeout(t *testing.T) {
 	const hooks = 48
-	const timeout = 2 * time.Second
+	timeout := testenv.HangLimit(t)
 	f := newFixture(t)
 	runAll := func(cmds []string) []outcome {
 		outs := make([]outcome, len(cmds))
@@ -99,7 +100,17 @@ func TestFreshHookScriptsRunConcurrentlyFinishWithinTheHookTimeout(t *testing.T)
 
 	var viaSh []string
 	for i := range hooks {
-		viaSh = append(viaSh, f.writeHook(t, fmt.Sprintf("sh-%d.sh", i), fmt.Sprintf("echo '%s' >&2; exit 3\n", want(i))))
+		name := fmt.Sprintf("sh-%d.sh", i)
+		cmd := f.writeHook(t, name, fmt.Sprintf("echo '%s' >&2; exit 3\n", want(i)))
+		if cmd != "sh "+testenv.Quote(f.path(name)) {
+			t.Fatalf("fixture hook command = %q, want sh to read the script", cmd)
+		}
+		if fi, err := os.Stat(f.path(name)); err != nil {
+			t.Fatal(err)
+		} else if fi.Mode()&0o111 != 0 {
+			t.Fatalf("fixture hook %s has mode %s, want it not executable", name, fi.Mode())
+		}
+		viaSh = append(viaSh, cmd)
 	}
 	for i, out := range runAll(viaSh) {
 		if out.timedOut || out.exitCode != 3 || out.tail != want(i) {
@@ -108,9 +119,6 @@ func TestFreshHookScriptsRunConcurrentlyFinishWithinTheHookTimeout(t *testing.T)
 		}
 	}
 
-	if runtime.GOOS != "darwin" {
-		return
-	}
 	// The old fixture: write an executable, then exec it.
 	var viaExec []string
 	for i := range hooks {
@@ -118,36 +126,28 @@ func TestFreshHookScriptsRunConcurrentlyFinishWithinTheHookTimeout(t *testing.T)
 		testenv.WriteExecutable(t, p, []byte(fmt.Sprintf("#!/bin/sh\necho '%s' >&2; exit 3\n", want(i))))
 		viaExec = append(viaExec, testenv.Quote(p))
 	}
-	stalled := 0
 	for i, out := range runAll(viaExec) {
-		switch {
-		case out.timedOut && out.tail == "":
-			stalled++
-		case out.timedOut || out.exitCode != 3 || out.tail != want(i):
-			t.Errorf("first exec of fresh script %d = timed out %v, exit %d, tail %q; want exit 3 with tail %q, or a timeout with no output",
+		if out.timedOut || out.exitCode != 3 || out.tail != want(i) {
+			t.Errorf("first exec of fresh script %d = timed out %v, exit %d, tail %q; want exit 3 with tail %q",
 				i, out.timedOut, out.exitCode, out.tail, want(i))
 		}
 	}
-	// Whether the stall happens depends on the machine's policy settings (it does not on
-	// GitHub's macOS runners), so it is logged rather than required.
-	t.Logf("first exec of %d fresh scripts: %d timed out after %s with no output", hooks, stalled, timeout)
 }
 
 // A process that outlives the hook and keeps its stdout and stderr open (here the hook's own
 // background child; a process forked concurrently elsewhere would do the same) delays Wait by
 // at most waitDelay after the hook exits. The hook is reported with its exit code and output,
-// not as a timeout.
+// not as a timeout: the child never lets go by itself, so waiting for it would end in one.
 func TestHookThatExitsIsNotTimedOutWhileAnotherProcessHoldsItsPipes(t *testing.T) {
 	t.Parallel()
 	f := newForgeFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	// The background child blocks opening a FIFO nobody writes to and holds the hook's
 	// stdout and stderr open until the runner kills the group.
 	if err := syscall.Mkfifo(f.path("fifo"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Status = f.writeHook(t, "hook.sh", "cat "+testenv.Quote(f.path("fifo"))+" &\necho 'forge is down' >&2; exit 3\n")
-	start := time.Now()
 	res, err := f.runner(cfg, 0).Run(context.Background(), EventPRState, "", "", struct{}{})
 	if err != nil {
 		t.Fatal(err)
@@ -155,15 +155,12 @@ func TestHookThatExitsIsNotTimedOutWhileAnotherProcessHoldsItsPipes(t *testing.T
 	if res.TimedOut || res.ExitCode != 3 || res.Tail != "forge is down" {
 		t.Errorf("result = timed out %v, exit %d, tail %q; want exit 3 with tail %q", res.TimedOut, res.ExitCode, res.Tail, "forge is down")
 	}
-	if took := time.Since(start); took >= cfg.HookTimeout.Duration {
-		t.Errorf("hook took %s, want less than hook_timeout %s", took, cfg.HookTimeout.Duration)
-	}
 }
 
 func TestQueryPRStateReturnsWhatTheHookPrints(t *testing.T) {
 	t.Parallel()
 	f := newForgeFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = f.recordingHook(t, `{"schema":"mill/pr-state@1","number":42,"state":"merged","target":"main","url":"https://forge.example.test/pr/42"}`)
 
 	got, err := QueryPRState(context.Background(), f.runner(cfg, time.Millisecond), "mill/g1/a")
@@ -195,7 +192,7 @@ func TestQueryPRStateReturnsWhatTheHookPrints(t *testing.T) {
 func TestQueryPRStateAcceptsNone(t *testing.T) {
 	t.Parallel()
 	f := newForgeFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = f.recordingHook(t, `{"schema":"mill/pr-state@1","number":0,"state":"none","target":"","url":""}`)
 
 	got, err := QueryPRState(context.Background(), f.runner(cfg, 0), "mill/g1/a")
@@ -210,7 +207,7 @@ func TestQueryPRStateAcceptsNone(t *testing.T) {
 func TestListPRsReturnsWhatTheHookPrints(t *testing.T) {
 	t.Parallel()
 	f := newForgeFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = f.recordingHook(t, `{"schema":"mill/pr-list@1","prs":[
   {"number":7,"branch":"review/g1/a","target":"main","url":"https://forge.example.test/pr/7","title":"Add a"},
   {"number":8,"branch":"review/g1/b","target":"review/g1/a","url":"https://forge.example.test/pr/8","title":"Add b"}
@@ -242,7 +239,7 @@ func TestListPRsReturnsWhatTheHookPrints(t *testing.T) {
 func TestListPRsEmptyListIsNotNil(t *testing.T) {
 	t.Parallel()
 	f := newForgeFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = f.recordingHook(t, `{"schema":"mill/pr-list@1","prs":[]}`)
 
 	got, err := ListPRs(context.Background(), f.runner(cfg, 0), "review/*")
@@ -253,7 +250,7 @@ func TestListPRsEmptyListIsNotNil(t *testing.T) {
 
 func TestForgeQueriesNeedAStatusHook(t *testing.T) {
 	t.Parallel()
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	if ForgeQueries(cfg) {
 		t.Error("ForgeQueries = true without a status hook")
 	}
@@ -266,14 +263,14 @@ func TestForgeQueriesNeedAStatusHook(t *testing.T) {
 func TestForgeQueryFailuresSayWhatFailedAndWhatToDo(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name    string
-		status  string // the hook body; empty leaves the hook unconfigured
-		timeout time.Duration
-		want    []string
+		name   string
+		status string // the hook body; empty leaves the hook unconfigured
+		hangs  bool   // the hook never ends by itself and has a short hook_timeout
+		want   []string
 	}{
 		{name: "unconfigured", want: []string{"no status hook is configured", "set `status` in the config"}},
 		{name: "non-zero exit", status: "echo 'forge is down' >&2; exit 3", want: []string{"failed (exit 3)", "forge is down", "fix the status hook"}},
-		{name: "timeout", status: "sleep 5", timeout: 50 * time.Millisecond, want: []string{"timed out", "raise hook_timeout"}},
+		{name: "timeout", hangs: true, want: []string{"timed out", "raise hook_timeout"}},
 		{name: "no JSON", status: "echo 'all fine'", want: []string{"no valid", "stdout has no JSON object", "fix the hook"}},
 		{name: "wrong schema", status: `echo '{"schema":"mill/status@1","state":"none","prs":[]}'`, want: []string{"schema is", "fix the hook"}},
 		{name: "invalid state", status: `echo '{"schema":"mill/pr-state@1","number":1,"state":"draft","prs":[{"number":0}]}'`, want: []string{"fix the hook"}},
@@ -284,9 +281,12 @@ func TestForgeQueryFailuresSayWhatFailedAndWhatToDo(t *testing.T) {
 			t.Run(tc.name+"/"+event, func(t *testing.T) {
 				t.Parallel()
 				f := newForgeFixture(t)
-				cfg := hookConfig()
-				if tc.timeout != 0 {
-					cfg.HookTimeout = config.Duration{Duration: tc.timeout}
+				cfg := hookConfig(t)
+				var hang hangingCommand
+				if tc.hangs {
+					hang = newHangingCommand(t)
+					cfg.HookTimeout = config.Duration{Duration: 50 * time.Millisecond}
+					cfg.Status = f.writeHook(t, "hook.sh", hang.script+"\n")
 				}
 				if tc.status != "" {
 					cfg.Status = f.writeHook(t, "hook.sh", tc.status+"\n")
@@ -305,6 +305,9 @@ func TestForgeQueryFailuresSayWhatFailedAndWhatToDo(t *testing.T) {
 					if prs != nil {
 						t.Errorf("prs = %v for a failed query", prs)
 					}
+				}
+				if tc.hangs {
+					hang.waitGone(t)
 				}
 				if err == nil {
 					t.Fatal("err = nil, want an error")
@@ -332,7 +335,7 @@ func TestForgeQueryInvalidPRStateIsAnError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newForgeFixture(t)
-			cfg := hookConfig()
+			cfg := hookConfig(t)
 			cfg.Status = f.recordingHook(t, out)
 			st, err := QueryPRState(context.Background(), f.runner(cfg, 0), "mill/g1/a")
 			if err == nil || !strings.Contains(err.Error(), "pr-state") || !strings.Contains(err.Error(), "fix the hook") {
@@ -345,7 +348,7 @@ func TestForgeQueryInvalidPRStateIsAnError(t *testing.T) {
 func TestRunRejectsUnknownEventListingEveryEvent(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = "true"
 	_, err := f.runner(cfg, 0).Run(context.Background(), "merge", "g1", "g1/a", struct{}{})
 	if err == nil {
@@ -362,7 +365,7 @@ func TestRunRejectsUnknownEventListingEveryEvent(t *testing.T) {
 func prcQuery(t *testing.T, body string) (*fixture, []PRComment, error) {
 	t.Helper()
 	f := newForgeFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = f.writeHook(t, "hook.sh", body+"\n")
 	got, err := QueryPRComments(context.Background(), f.runner(cfg, 0), "review/g1/a", 7)
 	return f, got, err
@@ -371,7 +374,7 @@ func prcQuery(t *testing.T, body string) (*fixture, []PRComment, error) {
 func TestQueryPRCommentsReturnsWhatTheHookPrints(t *testing.T) {
 	t.Parallel()
 	f := newForgeFixture(t)
-	cfg := hookConfig()
+	cfg := hookConfig(t)
 	cfg.Status = f.recordingHook(t, `{"schema":"mill/pr-comments@1","comments":[
   {"id":"c1","author":"ann","created_at":"2026-01-02T03:04:05Z","url":"https://forge.example.test/pr/7#c1","body":"Looks odd","confirmed":false},
   {"id":"c2","author":"bob","created_at":"2026-01-02T04:00:00Z","url":"https://forge.example.test/pr/7#c2","path":"a.go","line":12,"body":"Rename this","confirmed":true}

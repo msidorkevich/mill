@@ -121,7 +121,7 @@ func ciSetup(t *testing.T) *ciEnv {
 	}
 	e.cfg = config.Default()
 	e.cfg.CheckCmd = "true"
-	e.cfg.HookTimeout = config.Duration{Duration: 10 * time.Second}
+	e.cfg.HookTimeout = config.Duration{Duration: testenv.HangLimit(t)}
 	e.cfg.StatusInterval = config.Duration{Duration: interval}
 	e.cfg.Status = `id=$(sed -n 's/.*"task_id":"\([^"]*\)".*/\1/p'); echo "$id" >> '` + e.calls + `'; ` +
 		`f='` + e.scripts + `'/$(echo "$id" | tr / _).json; cat "$f" || { echo "no script for $id" >&2; exit 4; }`
