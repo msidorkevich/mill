@@ -164,6 +164,9 @@ type Result struct {
 	CI []cistatus.Change `json:"ci"`
 	// HookRetries lists the failed publish hooks the pass ran again, once each.
 	HookRetries []HookRetry `json:"hook_retries"`
+	// StaleHooks lists the stale events sent for the children of landed tasks. It is not part
+	// of the JSON document.
+	StaleHooks []StaleHook `json:"-"`
 	// CIReruns lists the tasks whose failed CI runs again because the pass re-published them.
 	// It is for the record of a watch, not part of the JSON document.
 	CIReruns []string `json:"-"`
@@ -519,6 +522,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	// A publish hook that failed and opened no PR runs again, at most once per pass and
 	// backing off while it keeps failing the same way.
 	if err := k.hookRetryFailed(ctx); err != nil {
+		return res, err
+	}
+	// The children of landed tasks that were not re-published are stale: failing merge-order.
+	if err := k.staleMergeOrder(ctx); err != nil {
 		return res, err
 	}
 	// Last, so that restacked and re-published tasks are queried at their new head.
