@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // autoRetryRepo is a retryHeldRepo whose task g1/a, moved onto main's tip, is held from
@@ -231,12 +232,13 @@ func TestFlakyAutoRetryInARunLimitedToAnotherGoal(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	r := rwRun(t, ctx, h.root, func(ctx context.Context, _ time.Duration) bool {
 		if waits++; waits == 1 {
 			h.land(t, "TestY")
 		}
-		if h.task(t, "g1/a").Status != store.TaskBlocked || waits > 500 {
+		if h.task(t, "g1/a").Status != store.TaskBlocked || hung() {
 			cancel()
 		}
 		return rwSleep(ctx)
@@ -268,7 +270,7 @@ func (o *retriedHook) Write(p []byte) (int, error) {
 // called as the retry ends. The run must end by itself, successfully.
 func (h autoRetryRepo) runUntilNothingIsWatched(t *testing.T, onRetried func()) result {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangLimit(t))
 	defer cancel()
 	fix := h.fixes["TestX"]
 	storetest.SetStatus(t, h.rs, fix+"/fix", store.TaskPublished)

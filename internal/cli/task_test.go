@@ -689,7 +689,8 @@ func TestTaskShowRunningAttemptShowsLiveUsage(t *testing.T) {
 
 func TestTaskRunRateLimitedExitsBlockedWithReason(t *testing.T) {
 	t.Parallel()
-	resets := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	// A year ahead: the reset cannot pass while the test runs, however slow the machine.
+	resets := time.Now().AddDate(1, 0, 0).Truncate(time.Second)
 	script := `{"implementer": [{"rate_limit": {"type": "five_hour", "resets_at": "` + resets.Format(time.RFC3339) + `"}},
 	                            {"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"hello.txt": "hello\n"}}],
 	            "verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]}`

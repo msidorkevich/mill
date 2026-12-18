@@ -21,8 +21,8 @@ func ldpRepo(t *testing.T, dir string) (root, bare string) {
 	t.Helper()
 	gate := filepath.Join(dir, "gate.sh")
 	testenv.WriteExecutable(t, gate, []byte("#!/bin/sh\ncase \"$PWD\" in */g2/a)\n  if grep -q resolved w.txt; then\n"+
-		"    touch '"+dir+"/started'\n    i=0\n"+
-		"    while [ ! -f '"+dir+"/landed' ] && [ $i -lt 3000 ]; do sleep 0.01; i=$((i+1)); done\n  fi;;\nesac\ntest -f w.txt\n"))
+		"    touch "+testenv.Quote(filepath.Join(dir, "started"))+"\n"+
+		"    { "+testenv.WaitForFileUntilGoneScript(dir, "landed")+"; } || exit 1\n  fi;;\nesac\ntest -f w.txt\n"))
 	script := `{"tasks": {"g2/a": {
 		"implementer": [{"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"w.txt": "w\n"}}],
 		"verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}},
@@ -41,17 +41,19 @@ func ldpRepo(t *testing.T, dir string) (root, bare string) {
 
 // ldpLandDuringGate waits for a's gate to start after its restack in the keeper pass, then
 // lands a as another step of the same pass would: its claim is released and it is landed.
-func ldpLandDuringGate(s *store.Store, dir string) error {
-	ctx := context.Background()
-	deadline := time.Now().Add(30 * time.Second)
+// It gives up only when ctx (the test's testenv.HangContext) ends.
+func ldpLandDuringGate(ctx context.Context, s *store.Store, dir string) error {
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
 			break
 		}
-		if time.Now().After(deadline) {
-			return errors.New("a's gate did not start after its restack in the keeper pass")
+		select {
+		case <-ctx.Done():
+			return errors.New("a's gate did not start after its restack in the keeper pass before the test binary's deadline")
+		case <-tick.C:
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	claims, err := s.ClaimedTasks(ctx)
 	if err != nil {
@@ -85,6 +87,8 @@ func TestRunKeepsWatchingGoalWhenTaskLandsDuringKeeperPass(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	landed := make(chan error, 1)
+	hang := testenv.HangContext(t)
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, d time.Duration) bool {
 		waits++
@@ -94,14 +98,14 @@ func TestRunKeepsWatchingGoalWhenTaskLandsDuringKeeperPass(t *testing.T) {
 			f := forge(t, bare)
 			forgeCommit(t, f, "w.txt", "main w\n", "main writes w.txt")
 			gitC(t, f, "push", "-q", "origin", "main")
-			go func() { landed <- ldpLandDuringGate(s, dir) }()
-		case waits > 50:
+			go func() { landed <- ldpLandDuringGate(hang, s, dir) }()
+		case hung():
 			cancel()
 		}
 		return rwSleep(ctx)
 	}
 	r := rwRun(t, ctx, root, wait, "run", "g2")
-	if err := <-landed; err != nil {
+	if err := testenv.Receive(t, "the landing of g2/a during its gate", landed); err != nil {
 		t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, r.stdout, r.stderr)
 	}
 	if strings.Contains(r.stderr, "a keeper pass failed") || r.code != ExitOK {

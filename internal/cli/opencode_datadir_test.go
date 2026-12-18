@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/host"
@@ -48,7 +47,7 @@ func TestOpencodeRunnerGetsXDGDirectoriesFromConfiguredDataDir(t *testing.T) {
 		Env: append(host.WorkerEnv(), "XDG_DATA_HOME=/inherited/data", "XDG_CONFIG_HOME=/inherited/config",
 			"XDG_STATE_HOME=/inherited/state", "XDG_CACHE_HOME=/inherited/cache"),
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangLimit(t))
 	defer cancel()
 	res, err := r.Run(ctx, req)
 	if err != nil {

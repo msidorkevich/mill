@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func TestKeepActionsNameWhatThePassDid(t *testing.T) {
@@ -158,8 +159,14 @@ func TestKeepActionsOfThePassOverEveryGoalAddUpItsGoals(t *testing.T) {
 func tkfEndedPass(t *testing.T, root, command, goal string) store.KeeperWatch {
 	t.Helper()
 	var ws []store.KeeperWatch
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	// It runs in the keep wait, which may not be the test goroutine: it waits with
+	// runwPoll, bounded only by the test binary's deadline, and reports with Errorf.
+	if runwPoll(testenv.HangContext(t), func() bool {
 		ws = cwrWatches(t, root)
+		return slices.ContainsFunc(ws, func(w store.KeeperWatch) bool {
+			return w.Command == command && w.GoalID == goal && w.StoppedAt.IsZero() && !w.PassEndedAt.IsZero()
+		})
+	}) {
 		for _, w := range ws {
 			if w.Command == command && w.GoalID == goal && w.StoppedAt.IsZero() && !w.PassEndedAt.IsZero() {
 				return w

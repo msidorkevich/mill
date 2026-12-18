@@ -13,13 +13,14 @@ func TestKeepWatchLandedGoalExitsAfterLandingPass(t *testing.T) {
 	if r := rwRun(t, context.Background(), root, nil, "run", "g2", "--no-watch"); r.code != ExitOK {
 		t.Fatalf("run: %+v", r)
 	}
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, d time.Duration) bool {
 		waits++
 		if waits == 1 {
 			mergeReview(t, forge(t, bare), "g2/a")
 		}
-		if waits > 50 {
+		if hung() {
 			t.Error("keep kept watching after the review branch was merged")
 			return false
 		}

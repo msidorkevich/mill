@@ -41,7 +41,7 @@ cat "$f" || { echo "no script for $id" >&2; exit 4; }
 	if err != nil {
 		t.Fatal(err)
 	}
-	top := "status = \"sh " + sh + "\"\nstatus_interval = \"" + interval + "\"\nhook_timeout = \"10s\"\n"
+	top := "status = \"sh " + sh + "\"\nstatus_interval = \"" + interval + "\"\nhook_timeout = \"" + runwHookTimeout + "\"\n"
 	if err := os.WriteFile(cfgPath, append([]byte(top), raw...), 0o644); err != nil {
 		t.Fatal(err)
 	}

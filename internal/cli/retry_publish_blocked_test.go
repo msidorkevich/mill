@@ -152,6 +152,7 @@ func TestRetryPublishBlockedRequestIsServedByTheRunningRun(t *testing.T) {
 	// The run watches the published g2/a when the retry is requested.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
@@ -165,7 +166,7 @@ func TestRetryPublishBlockedRequestIsServedByTheRunningRun(t *testing.T) {
 		if waits > 1 && rpbTask(t, s, "g2/b").Status == store.TaskPublished {
 			cancel()
 		}
-		if waits > 200 {
+		if hung() {
 			t.Error("the requested retry did not run")
 			return false
 		}

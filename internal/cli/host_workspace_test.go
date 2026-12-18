@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/host"
@@ -44,11 +43,13 @@ func wsWireEnv(t *testing.T) (Env, string) {
 func wsWireSettled(t *testing.T, log string, want int) []byte {
 	t.Helper()
 	done := filepath.Join(filepath.Dir(log), "pane.done")
-	deadline := time.Now().Add(30 * time.Second)
-	tick := time.NewTicker(time.Millisecond)
-	defer tick.Stop()
-	for {
-		b, err := os.ReadFile(log)
+	var b []byte
+	var runs, ended int
+	runwEventually(t, fmt.Sprintf("the fake herdr to run at least %d panes and end each of them", want), func() string {
+		return fmt.Sprintf("the fake herdr ran %d panes and %d of them ended; herdr.log:\n%s", runs, ended, b)
+	}, func() bool {
+		var err error
+		b, err = os.ReadFile(log)
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
@@ -56,21 +57,16 @@ func wsWireSettled(t *testing.T, log string, want int) []byte {
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		runs := 0
+		runs = 0
 		for _, line := range strings.Split(string(b), "\n") {
 			if strings.HasPrefix(line, "pane run ") {
 				runs++
 			}
 		}
-		ended := bytes.Count(d, []byte("\n"))
-		if runs >= want && ended == runs {
-			return b
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the fake herdr ran %d panes (want >= %d) and %d of them ended; herdr.log:\n%s", runs, want, ended, b)
-		}
-		<-tick.C
-	}
+		ended = bytes.Count(d, []byte("\n"))
+		return runs >= want && ended == runs
+	})
+	return b
 }
 
 // wsWireTabCreates waits for the fake herdr to settle (wsWireSettled) and returns the logged

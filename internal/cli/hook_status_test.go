@@ -23,7 +23,7 @@ const hookStatusSuccess = `{"schema":"mill/status@1","state":"success","checks":
 func hookStatusRepo(t *testing.T, configured bool) (root, dir string) {
 	t.Helper()
 	dir = t.TempDir()
-	extra := "hook_timeout = \"30s\"\n"
+	extra := "hook_timeout = \"" + runwHookTimeout + "\"\n"
 	if configured {
 		script := `cat > '` + dir + `/status.json'; if [ -f '` + dir + `/status.out' ]; then cat '` + dir + `/status.out'; else echo "no status" >&2; exit 4; fi`
 		extra += "status = '''" + script + "'''\n"

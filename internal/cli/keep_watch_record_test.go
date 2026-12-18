@@ -153,6 +153,7 @@ func TestWatchRecordFailedPassStoresErrorAndStops(t *testing.T) {
 func TestWatchRecordRunWatchStopsWhenLanded(t *testing.T) {
 	t.Parallel()
 	root, bare := rwRepo(t, "")
+	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
 	wait := func(ctx context.Context, d time.Duration) bool {
 		waits++
@@ -164,7 +165,7 @@ func TestWatchRecordRunWatchStopsWhenLanded(t *testing.T) {
 			}
 			mergeReview(t, forge(t, bare), "g2/a")
 		}
-		if waits > 50 {
+		if hung() {
 			t.Error("the run kept watching after the review branch was merged")
 			return false
 		}

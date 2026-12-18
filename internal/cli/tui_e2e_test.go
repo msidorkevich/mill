@@ -24,9 +24,6 @@ import (
 	"github.com/msidorkevich/mill/internal/tui"
 )
 
-// tuiDeadline bounds every wait of the TUI end-to-end tests.
-const tuiDeadline = 2 * time.Minute
-
 // tuiPlan is testdata/tui/plan.json, embedded at build time.
 //
 //go:embed testdata/tui/plan.json
@@ -159,13 +156,7 @@ func (r *inProcRunner) waitDetached(t *testing.T, args ...string) int {
 	if !ok {
 		t.Fatalf("mill %s was never started detached", strings.Join(args, " "))
 	}
-	select {
-	case code := <-done:
-		return code
-	case <-time.After(tuiDeadline):
-		t.Fatalf("mill %s did not exit within %s", strings.Join(args, " "), tuiDeadline)
-	}
-	return -1
+	return testenv.Receive(t, "the exit code of mill "+strings.Join(args, " "), done)
 }
 
 // inProcProc is a command started by inProcRunner; Interrupt cancels its context.
@@ -261,10 +252,10 @@ func (d *tuiDriver) keys(s string) {
 func (d *tuiDriver) press(k tea.KeyType) { d.send(tea.KeyMsg{Type: k}) }
 
 // waitFor feeds messages to the model (the poll ticks among them) until cond holds for the
-// screen, failing at the deadline.
+// screen, failing only when the test binary is about to reach its deadline.
 func (d *tuiDriver) waitFor(what string, cond func(screen string) bool) string {
 	d.t.Helper()
-	deadline := time.NewTimer(tuiDeadline)
+	deadline := time.NewTimer(testenv.HangLimit(d.t))
 	defer deadline.Stop()
 	for {
 		if screen := d.m.View(); cond(screen) {
@@ -274,6 +265,9 @@ func (d *tuiDriver) waitFor(what string, cond func(screen string) bool) string {
 		case msg := <-d.msgs:
 			d.send(msg)
 		case <-deadline.C:
+			if screen := d.m.View(); cond(screen) { // the process may not have run for the whole limit
+				return screen
+			}
 			d.t.Fatalf("timed out waiting for %s; screen:\n%s", what, d.m.View())
 		}
 	}

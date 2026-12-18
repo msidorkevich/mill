@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/plan"
@@ -164,12 +163,7 @@ func startRun(t *testing.T, root string, g *gates) *asyncRun {
 		if err := os.WriteFile(filepath.Join(g.dir, "all"), nil, 0o644); err != nil {
 			t.Error(err)
 		}
-		select {
-		case code := <-r.done:
-			r.done <- code
-		case <-time.After(schedRunHangLimit):
-			t.Errorf("mill run did not end\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
-		}
+		runwCleanupReceive(t, "mill run to end", runwOutput(r.stdout, r.stderr), r.done)
 	})
 	return r
 }
@@ -177,14 +171,9 @@ func startRun(t *testing.T, root string, g *gates) *asyncRun {
 // finish waits for the run to end and returns its exit code.
 func (r *asyncRun) finish(t *testing.T) int {
 	t.Helper()
-	select {
-	case code := <-r.done:
-		r.done <- code
-		return code
-	case <-time.After(schedRunHangLimit):
-		t.Fatalf("mill run did not end\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
-		return 0
-	}
+	code := runwReceive(t, "mill run to end", runwOutput(r.stdout, r.stderr), r.done)
+	r.done <- code
+	return code
 }
 
 // statusOf reads a task's status and phase.
@@ -197,27 +186,11 @@ func statusOf(t *testing.T, s *store.Store, id string) (status, phase string) {
 	return tk.Status, tk.Phase
 }
 
-// schedRunHangLimit and schedHangLimit only guard against a hung run. They are minutes, not
-// seconds, because under -race on few CPUs a task's gate alone can take tens of seconds.
-const (
-	schedRunHangLimit = 5 * time.Minute
-	schedHangLimit    = 5 * time.Minute
-)
-
-// waitSched polls cond every groupBPoll until it holds, failing only after schedHangLimit.
+// waitSched waits until cond holds, failing with the run's output only when the test binary
+// is about to reach its deadline.
 func waitSched(t *testing.T, r *asyncRun, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.NewTimer(schedHangLimit)
-	defer deadline.Stop()
-	tick := time.NewTicker(groupBPoll)
-	defer tick.Stop()
-	for !cond() {
-		select {
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for %s\nstdout: %s\nstderr: %s", what, r.stdout, r.stderr)
-		case <-tick.C:
-		}
-	}
+	runwEventually(t, what, runwOutput(r.stdout, r.stderr), cond)
 }
 
 // waitHeld waits until every task in ids is running its gate (held at its barrier).

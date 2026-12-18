@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // liveConfigPlan is goal g1: s (size S) first, then x (size M) and y (size S), both
@@ -271,6 +272,7 @@ func TestLiveConfigRaisedMaxParallelStartsMoreAgents(t *testing.T) {
 	other := map[string]string{"g1/x": "g1/y", "g1/y": "g1/x"}
 	var mu sync.Mutex
 	together := 0
+	hang := testenv.HangContext(t)
 	liveConfigHook(t, func(req runner.Request) {
 		if req.Role != runner.RoleImplementer {
 			return
@@ -287,7 +289,7 @@ func TestLiveConfigRaisedMaxParallelStartsMoreAgents(t *testing.T) {
 			mu.Lock()
 			together++
 			mu.Unlock()
-		case <-time.After(time.Minute):
+		case <-hang.Done(): // only a hung run gets here; the count below then names it
 		}
 	})
 	r := liveConfigRun(t, root)

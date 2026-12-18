@@ -114,11 +114,7 @@ func TestRunMergeTimerStartsWithTheRunAndStopsOnCancel(t *testing.T) {
 	r := mtStart(t, ctx, root, g, wait)
 
 	waitHeld(t, s, r, "g1/q")
-	select {
-	case <-waiting:
-	case <-time.After(schedHangLimit):
-		t.Fatalf("the merge timer did not check twice while g1/q was in its gate\nstdout: %s", r.stdout)
-	}
+	runwReceive(t, "the merge timer to check twice while g1/q is in its gate", runwOutput(r.stdout, r.stderr), waiting)
 	if st, ph := statusOf(t, s, "g1/q"); st != store.TaskRunning || ph != store.PhaseGate {
 		t.Fatalf("g1/q = %s/%s, want running in its gate while the timer runs", st, ph)
 	}

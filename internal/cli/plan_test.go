@@ -363,7 +363,8 @@ func TestGoalListCountsPublishedAndLandedTasksAsDone(t *testing.T) {
 func TestPlanGoalTextRateLimitedPrintsResetAndCreatesNoGoal(t *testing.T) {
 	t.Parallel()
 	root := plannerRepo(t) // configures the fake runner; the script is replaced below
-	resets := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	// A year ahead: the reset cannot pass while the test runs, however slow the machine.
+	resets := time.Now().AddDate(1, 0, 0).Truncate(time.Second)
 	script := `{"planner": [{"rate_limit": {"type": "seven_day", "resets_at": "` + resets.Format(time.RFC3339) + `"}}]}`
 	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(script), 0o644); err != nil {
 		t.Fatal(err)

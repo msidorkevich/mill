@@ -3,11 +3,11 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/plan"
@@ -161,32 +161,18 @@ func crossRepoStart(t *testing.T, p *crossRepoPair, root string, g *gates) *asyn
 		if err := os.WriteFile(filepath.Join(g.dir, "all"), nil, 0o644); err != nil {
 			t.Error(err)
 		}
-		select {
-		case code := <-r.done:
-			r.done <- code
-		case <-time.After(schedRunHangLimit):
-			t.Errorf("mill run in %s did not end\nstdout: %s\nstderr: %s", root, r.stdout, r.stderr)
-		}
+		runwCleanupReceive(t, "mill run in "+root+" to end", runwOutput(r.stdout, r.stderr), r.done)
 	})
 	return r
 }
 
-// crossRepoWait polls cond every groupBPoll until it holds, failing after schedHangLimit
-// with both runs' output.
+// crossRepoWait waits until cond holds, failing with both runs' output only when the test
+// binary is about to reach its deadline.
 func crossRepoWait(t *testing.T, ra, rb *asyncRun, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.NewTimer(schedHangLimit)
-	defer deadline.Stop()
-	tick := time.NewTicker(groupBPoll)
-	defer tick.Stop()
-	for !cond() {
-		select {
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for %s\nA stdout: %s\nA stderr: %s\nB stdout: %s\nB stderr: %s",
-				what, ra.stdout, ra.stderr, rb.stdout, rb.stderr)
-		case <-tick.C:
-		}
-	}
+	runwEventually(t, what, func() string {
+		return fmt.Sprintf("A stdout: %s\nA stderr: %s\nB stdout: %s\nB stderr: %s", ra.stdout, ra.stderr, rb.stdout, rb.stderr)
+	}, cond)
 }
 
 // crossRepoBranches lists the branches of root under mill/.
