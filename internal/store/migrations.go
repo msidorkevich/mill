@@ -481,6 +481,26 @@ CREATE INDEX IF NOT EXISTS task_budget_grants_task ON task_budget_grants(task_id
 	// 41: why a ready pending task does not start (see SetWaitReason), '' when nothing is
 	// recorded. An older mill ignores it.
 	{Additive: true, Backfill: addWaitReasonColumn},
+	// 42: the queue of keeper work (see QueueKeeperWork): a CI fix or a gate the keeper asks
+	// for on a task, queued until a worker runs it. At most one item of a kind per task is
+	// queued or running. An older mill ignores the table.
+	{Additive: true, SQL: `
+CREATE TABLE IF NOT EXISTS keeper_work (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	kind       TEXT NOT NULL,
+	task_id    TEXT NOT NULL REFERENCES tasks(id),
+	reason     TEXT NOT NULL DEFAULT '',
+	state      TEXT NOT NULL,
+	owner      TEXT NOT NULL DEFAULT '',
+	queued_at  TEXT NOT NULL,
+	started_at TEXT,
+	ended_at   TEXT,
+	outcome    TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS keeper_work_active ON keeper_work(kind, task_id)
+	WHERE state IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS keeper_work_state ON keeper_work(state, queued_at);
+`},
 }
 
 // addWaitReasonColumn adds tasks.wait_reason (migration 41) when it is missing: a database
