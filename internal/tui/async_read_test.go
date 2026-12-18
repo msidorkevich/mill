@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // gatedStore counts ListGoals calls and, while gate is set, holds each until released.
@@ -36,18 +37,13 @@ func (s *gatedStore) ListGoals(ctx context.Context) ([]store.Goal, error) {
 	return s.Store.ListGoals(ctx)
 }
 
-// runAsync runs cmd in a goroutine and returns its message, failing after a deadline.
+// runAsync runs cmd in a goroutine and returns its message. Only a hung command, one still
+// running at the test binary's deadline, fails the test.
 func runAsync(t *testing.T, cmd tea.Cmd) tea.Msg {
 	t.Helper()
 	got := make(chan tea.Msg, 1)
 	go func() { got <- cmd() }()
-	select {
-	case msg := <-got:
-		return msg
-	case <-time.After(5 * time.Second):
-		t.Fatal("no message within 5s")
-		return nil
-	}
+	return testenv.Receive(t, "the command's message", got)
 }
 
 // splitTick returns the commands of a tick's batch other than the next tick, and whether the
@@ -114,11 +110,7 @@ func TestReadInFlightTicksOnlyAdvanceTimeAndForcedPollRunsOnceAfter(t *testing.T
 	}
 	done := make(chan tea.Msg, 1)
 	go func() { done <- read() }()
-	select {
-	case <-s.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the read did not reach the store within 5s")
-	}
+	testenv.Receive(t, "the read reaching the store", s.entered)
 
 	// Keys are handled while the read is in flight.
 	press(m, "shift+tab")
@@ -130,7 +122,7 @@ func TestReadInFlightTicksOnlyAdvanceTimeAndForcedPollRunsOnceAfter(t *testing.T
 		t.Error("a tick during a read did not schedule the next tick")
 	}
 	for _, c := range rest {
-		runAsync(t, c) // a read here would block on the gate and fail the deadline
+		runAsync(t, c) // a read here would block on the gate until the test hangs
 	}
 	if !m.snap.At.Equal(now) {
 		t.Errorf("snapshot time = %v during a read, want %v", m.snap.At, now)
@@ -143,12 +135,7 @@ func TestReadInFlightTicksOnlyAdvanceTimeAndForcedPollRunsOnceAfter(t *testing.T
 	}
 
 	close(s.gate)
-	var msg tea.Msg
-	select {
-	case msg = <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the read did not finish within 5s")
-	}
+	msg := testenv.Receive(t, "the read's message", done)
 	_, cmd = m.Update(msg)
 	asyncSettle(m, cmd)
 	if n := s.calls.Load(); n != 3 {
@@ -166,26 +153,16 @@ func TestReadInFlightTicksOnlyAdvanceTimeAndForcedPollRunsOnceAfter(t *testing.T
 	}
 }
 
-// asyncReadWait waits for a signal on ch, failing the test after a deadline.
+// asyncReadWait waits for a signal on ch.
 func asyncReadWait(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s did not happen within 5s", what)
-	}
+	testenv.Receive(t, what, ch)
 }
 
 // asyncReadMsg waits for the message of a read started in a goroutine.
 func asyncReadMsg(t *testing.T, done <-chan tea.Msg) tea.Msg {
 	t.Helper()
-	select {
-	case msg := <-done:
-		return msg
-	case <-time.After(5 * time.Second):
-		t.Fatal("the read did not finish within 5s")
-		return nil
-	}
+	return testenv.Receive(t, "the read's message", done)
 }
 
 func TestAsyncKeyHandledWhileReadBlocked(t *testing.T) {

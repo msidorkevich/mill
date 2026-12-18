@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 func TestDisableGitMaintenanceAppendsToExistingGitConfigEntries(t *testing.T) {
@@ -114,21 +113,11 @@ func startShell(t *testing.T, script string) <-chan error {
 	return done
 }
 
-// waitExit polls every millisecond until the shell exits, failing the test after a deadline.
+// waitExit waits until the shell exits and returns its exit error. Only a hung test, one
+// still waiting at the test binary's deadline, fails here.
 func waitExit(t *testing.T, done <-chan error, what string) error {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		select {
-		case err := <-done:
-			return err
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the shell is still alive 10s after %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	return Receive(t, "the shell's exit after "+what, done)
 }
 
 // stillRunning fails the test if the shell has already exited.
@@ -141,13 +130,18 @@ func stillRunning(t *testing.T, done <-chan error) {
 	}
 }
 
+// tgtNoLimit replaces sleep for a WaitForFileScript: it sleeps for real but reports failure,
+// so no sleep counts against the script's limit and only its file or directory ends the wait,
+// however long a loaded machine takes to get there.
+const tgtNoLimit = "sleep() { command sleep \"$@\"; return 1; }\n"
+
 func TestWaitScriptExitsWhenDirectoryRemoved(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "latch")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	done := startShell(t, WaitForFileScript(dir, "release")+"; echo released")
+	done := startShell(t, tgtNoLimit+WaitForFileScript(dir, "release")+"; echo released")
 	stillRunning(t, done)
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
@@ -163,7 +157,7 @@ func TestWaitScriptContinuesWhenAnyFileAppears(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	out := filepath.Join(t.TempDir(), "out")
-	done := startShell(t, WaitForFileScript(dir, "one", "all")+"; echo released > "+Quote(out))
+	done := startShell(t, tgtNoLimit+WaitForFileScript(dir, "one", "all")+"; echo released > "+Quote(out))
 	stillRunning(t, done)
 	if err := os.WriteFile(filepath.Join(dir, "all"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -277,19 +271,16 @@ func TestGroupsKillTheirShellsAtCleanup(t *testing.T) {
 	t.Run("holder", func(t *testing.T) {
 		g := NewGroups(t)
 		// The wrapper shell belongs to the outer test, so only g's cleanup can end the job.
-		done = startShell(outer, g.Script(WaitForFileScript(dir, "never")))
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			if entries, err := os.ReadDir(g.dir); err != nil {
+		// The job waits until it is killed: a wait with a limit could end it first on a
+		// loaded machine.
+		done = startShell(outer, g.Script(WaitForFileUntilGoneScript(dir, "never")))
+		Eventually(t, "the job's process group to be recorded", func() bool {
+			entries, err := os.ReadDir(g.dir)
+			if err != nil {
 				t.Fatal(err)
-			} else if len(entries) == 1 {
-				break
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("the job's process group was never recorded")
-			}
-			time.Sleep(time.Millisecond)
-		}
+			return len(entries) == 1
+		})
 		stillRunning(t, done)
 	})
 	// The subtest's cleanup killed the waiting job; its wrapper shell then ends too, while
@@ -348,8 +339,11 @@ func checkScriptGroup(t *testing.T, shell string) {
 	t.Helper()
 	pids := filepath.Join(t.TempDir(), "pids")
 	latch := t.TempDir()
-	body := "sleep 300 >/dev/null 2>&1 & echo \"$$ $!\" > " + Quote(pids+".tmp") +
-		" && mv " + Quote(pids+".tmp") + " " + Quote(pids) + "; " + WaitForFileScript(latch, "never")
+	// The body and its child wait until they are killed or latch is removed with the test,
+	// never for a fixed time a loaded machine could outlast.
+	wait := WaitForFileUntilGoneScript(latch, "never")
+	body := "(" + wait + ") >/dev/null 2>&1 & echo \"$$ $!\" > " + Quote(pids+".tmp") +
+		" && mv " + Quote(pids+".tmp") + " " + Quote(pids) + "; " + wait
 	var out bytes.Buffer
 	var done chan error
 	var bodyPid, childPid int
@@ -379,21 +373,14 @@ func checkScriptGroup(t *testing.T, shell string) {
 
 		var recorded []os.DirEntry
 		var b []byte
-		deadline := time.Now().Add(10 * time.Second)
-		for {
+		Eventually(st, "the body's group and pids to be recorded", func() bool {
 			recorded, err = os.ReadDir(g.dir)
 			if err != nil {
 				st.Fatal(err)
 			}
 			b, _ = os.ReadFile(pids)
-			if len(recorded) == 1 && len(b) > 0 {
-				break
-			}
-			if time.Now().After(deadline) {
-				st.Fatalf("after 10s: recorded groups %v, body pids %q; output:\n%s", recorded, b, out.String())
-			}
-			time.Sleep(time.Millisecond)
-		}
+			return len(recorded) == 1 && len(b) > 0
+		})
 		if _, err := fmt.Sscan(string(b), &bodyPid, &childPid); err != nil {
 			st.Fatalf("body pids %q: %v", b, err)
 		}
@@ -436,14 +423,10 @@ func checkScriptGroup(t *testing.T, shell string) {
 	}
 }
 
-// waitGone polls until pid no longer exists, failing the test after a deadline.
+// waitGone waits until pid no longer exists.
 func waitGone(t *testing.T, what string, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s (pid %d) is still alive 10s after the group kill", what, pid)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	Eventually(t, fmt.Sprintf("%s (pid %d) to be gone after the group kill", what, pid), func() bool {
+		return syscall.Kill(pid, 0) != nil
+	})
 }

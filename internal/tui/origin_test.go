@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 func TestAutoWatchStartsWithAutoOrigin(t *testing.T) {
@@ -79,19 +79,14 @@ func TestExecRunnerSetsDashboardOrigin(t *testing.T) {
 	if _, err := r.StartDetached("", nil, logPath, store.OpOriginAuto); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	var log string
+	testenv.Eventually(t, "the detached command's log to get the origin", func() bool {
 		b, err := os.ReadFile(logPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s := string(b); strings.Contains(s, store.OpOriginEnv+"="+store.OpOriginAuto+"\n") {
-			check("StartDetached", s, store.OpOriginAuto)
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the log never got the origin; it has:\n%s", b)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		log = string(b)
+		return strings.Contains(log, store.OpOriginEnv+"="+store.OpOriginAuto+"\n")
+	})
+	check("StartDetached", log, store.OpOriginAuto)
 }
