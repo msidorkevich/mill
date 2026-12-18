@@ -119,13 +119,16 @@ func TestOpeningOldDatabasePrintsBackupLine(t *testing.T) {
 	t.Parallel()
 	root, p := backupTRepo(t)
 	// Rewind the database exactly one version: drop what the latest migration added (the
-	// branches column flaky_sha) and set user_version back, so the next open migrates it.
+	// keeper_watches columns step, waits_on and step_since) and set user_version back, so
+	// the next open migrates it.
 	raw, err := sql.Open("sqlite", p.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		"ALTER TABLE branches DROP COLUMN flaky_sha",
+		"ALTER TABLE keeper_watches DROP COLUMN step",
+		"ALTER TABLE keeper_watches DROP COLUMN waits_on",
+		"ALTER TABLE keeper_watches DROP COLUMN step_since",
 		"PRAGMA user_version = " + strconv.Itoa(store.LatestVersion-1),
 	} {
 		if _, err := raw.Exec(q); err != nil {

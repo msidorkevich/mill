@@ -30,6 +30,11 @@ type KeeperWatch struct {
 	NextPassAt    time.Time
 	StoppedAt     time.Time // zero while the watch runs
 	StopReason    string
+	// Step is what the watch is doing in its pass ('' when idle), WaitsOn what it waits for
+	// there ('' when nothing), and StepSince when the step began (zero when no step).
+	Step      string
+	WaitsOn   string
+	StepSince time.Time
 	// PassRunning is set when a pass started after the last pass ended.
 	PassRunning bool
 	// Live is set when the watch is not stopped and its process still runs the watching mill
@@ -43,7 +48,7 @@ func (w KeeperWatch) claim() TaskClaim {
 }
 
 const keeperWatchCols = `id, repo_root, goal_id, owner, pid, command, executable, started_at, pass_started_at,
-	pass_ended_at, pass_actions, pass_error, next_pass_at, stopped_at, stop_reason`
+	pass_ended_at, pass_actions, pass_error, next_pass_at, stopped_at, stop_reason, step, waits_on, step_since`
 
 // StartKeeperWatch records that c watches goal (or every goal when goal is "") of the
 // repository at root, from at, and returns the watch id. It first deletes the watches of the
@@ -108,12 +113,19 @@ func (s *Store) KeeperPassEnded(ctx context.Context, id int64, at time.Time, act
 		nextAt = watchTime(next)
 	}
 	return s.updateKeeperWatch(ctx, id, "record the pass end of",
-		`pass_ended_at = ?, pass_actions = ?, pass_error = ?, next_pass_at = ?`, watchTime(at), string(b), passErr, nextAt)
+		`pass_ended_at = ?, pass_actions = ?, pass_error = ?, next_pass_at = ?, step = '', waits_on = '', step_since = NULL`,
+		watchTime(at), string(b), passErr, nextAt)
 }
 
 // StopKeeperWatch records that watch id stopped at at for reason.
 func (s *Store) StopKeeperWatch(ctx context.Context, id int64, at time.Time, reason string) error {
-	return s.updateKeeperWatch(ctx, id, "stop", `stopped_at = ?, stop_reason = ?`, watchTime(at), reason)
+	return s.updateKeeperWatch(ctx, id, "stop", `stopped_at = ?, stop_reason = ?, step = '', waits_on = '', step_since = NULL`, watchTime(at), reason)
+}
+
+// SetKeeperWatchStep records that watch id is in step since at, waiting on waitsOn (” when
+// it waits on nothing).
+func (s *Store) SetKeeperWatchStep(ctx context.Context, id int64, step, waitsOn string, at time.Time) error {
+	return s.updateKeeperWatch(ctx, id, "record the step of", `step = ?, waits_on = ?, step_since = ?`, step, waitsOn, watchTime(at))
 }
 
 // updateKeeperWatch sets set (with args) on watch id; a missing watch is an error.
@@ -188,9 +200,9 @@ func (s *Store) queryKeeperWatches(ctx context.Context, cond string, args ...any
 func scanKeeperWatch(r rowScanner) (KeeperWatch, error) {
 	var w KeeperWatch
 	var started, actions string
-	var passStarted, passEnded, next, stopped sql.NullString
+	var passStarted, passEnded, next, stopped, stepSince sql.NullString
 	if err := r.Scan(&w.ID, &w.RepoRoot, &w.GoalID, &w.Owner, &w.PID, &w.Command, &w.Executable, &started,
-		&passStarted, &passEnded, &actions, &w.PassError, &next, &stopped, &w.StopReason); err != nil {
+		&passStarted, &passEnded, &actions, &w.PassError, &next, &stopped, &w.StopReason, &w.Step, &w.WaitsOn, &stepSince); err != nil {
 		return KeeperWatch{}, err
 	}
 	var err error
@@ -200,7 +212,7 @@ func scanKeeperWatch(r rowScanner) (KeeperWatch, error) {
 	for _, f := range []struct {
 		v   sql.NullString
 		dst *time.Time
-	}{{passStarted, &w.PassStartedAt}, {passEnded, &w.PassEndedAt}, {next, &w.NextPassAt}, {stopped, &w.StoppedAt}} {
+	}{{passStarted, &w.PassStartedAt}, {passEnded, &w.PassEndedAt}, {next, &w.NextPassAt}, {stopped, &w.StoppedAt}, {stepSince, &w.StepSince}} {
 		if !f.v.Valid {
 			continue
 		}

@@ -16,9 +16,9 @@ type migration struct {
 	Backfill func(ctx context.Context, tx *sql.Tx) error
 }
 
-// migrations[i] moves the schema from version i to i+1. Never edit an applied migration;
-// append a new one, and mark it Additive only if an older mill can ignore it safely.
-var migrations = []migration{
+// migrationsTo42 holds migrations 1 to 42; migrations continues it. Never edit an applied
+// migration.
+var migrationsTo42 = []migration{
 	// 1: initial schema.
 	{Additive: true, SQL: `
 CREATE TABLE goals (
@@ -605,6 +605,19 @@ func backfillPRURL(ctx context.Context, tx *sql.Tx) error {
 	}
 	return nil
 }
+
+// migrations[i] moves the schema from version i to i+1: migrationsTo42, then the migrations
+// after it. Never edit an applied migration; append a new one, and mark it Additive only if
+// an older mill can ignore it safely.
+var migrations = append(migrationsTo42[:len(migrationsTo42):len(migrationsTo42)],
+	// 43: the step a keeper watch is in during a pass, what it waits on, and since when (see
+	// SetKeeperWatchStep). '' when none. An older mill ignores the columns.
+	migration{Additive: true, SQL: `
+ALTER TABLE keeper_watches ADD COLUMN step TEXT NOT NULL DEFAULT '';
+ALTER TABLE keeper_watches ADD COLUMN waits_on TEXT NOT NULL DEFAULT '';
+ALTER TABLE keeper_watches ADD COLUMN step_since TEXT NULL;
+`},
+)
 
 // LatestVersion is the schema version this build writes.
 var LatestVersion = len(migrations)
