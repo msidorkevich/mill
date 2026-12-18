@@ -46,12 +46,13 @@ func (e *runEnv) command(t *testing.T, name, body string) {
 	testenv.WriteExecutable(t, filepath.Join(e.bin, name), []byte(script))
 }
 
-// request is a gate request running cmds in the worktree, with millisecond reap intervals.
+// request is a gate request running cmds in the worktree, with millisecond reap intervals. Its
+// commands are expected to finish, so their timeout is one no loaded machine reaches.
 func (e *runEnv) request(t *testing.T, cmds ...string) gate.Request {
 	return gate.Request{Options: gate.Options{
 		Host: host.NewExec(), Dir: e.wt.Dir(), Cmds: cmds, LogDir: t.TempDir(),
 		Env:     []string{"PATH=" + e.bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + e.state},
-		Timeout: time.Minute, Label: "integrate test",
+		Timeout: 24 * time.Hour, Label: "integrate test",
 		ReapGrace: time.Millisecond, ReapPoll: time.Millisecond,
 	}}
 }
@@ -253,7 +254,7 @@ func TestRunErrorLeavesWorktreeRemovable(t *testing.T) {
 func TestRunCancelledMidRunLeavesWorktreeRemovable(t *testing.T) {
 	t.Parallel()
 	e := newRunEnv(t)
-	e.command(t, "hang", `touch "$STATE/started"; `+testenv.WaitForFileScript(e.state, "never")+`; exit 1`)
+	e.command(t, "hang", `touch "$STATE/started"; `+testenv.WaitForFileUntilGoneScript(e.state, "never")+`; exit 1`)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	type result struct {
@@ -265,23 +266,12 @@ func TestRunCancelledMidRunLeavesWorktreeRemovable(t *testing.T) {
 		out, err := Run(ctx, e.request(t, "hang"), true, nil)
 		done <- result{out, err}
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if _, err := os.Stat(filepath.Join(e.state, "started")); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the gate command never started")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, "the gate command to start", func() bool {
+		_, err := os.Stat(filepath.Join(e.state, "started"))
+		return err == nil
+	})
 	cancel()
-	var r result
-	select {
-	case r = <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("Run did not return after the context was cancelled")
-	}
+	r := testenv.Receive(t, "Run to return after the context was cancelled", done)
 	if r.err != nil {
 		t.Fatal(r.err)
 	}

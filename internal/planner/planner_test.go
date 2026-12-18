@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -298,13 +300,79 @@ func TestGenerateStopsAtBudget(t *testing.T) {
 	}
 }
 
+// ptClock is a fake clock for the planner's per-call timeouts: its withTimeout gives contexts
+// that expire, with context.DeadlineExceeded, only when advance moves the clock to their
+// deadline.
+type ptClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*ptTimeoutCtx
+}
+
+// ptTimeoutCtx is a context that reports context.DeadlineExceeded once its fake deadline has
+// passed.
+type ptTimeoutCtx struct {
+	context.Context
+	deadline time.Time
+	cancel   context.CancelFunc
+	expired  atomic.Bool
+}
+
+func (c *ptTimeoutCtx) Err() error {
+	if c.expired.Load() {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func (c *ptClock) withTimeout(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tc := &ptTimeoutCtx{Context: ctx, deadline: c.now.Add(d), cancel: cancel}
+	c.timers = append(c.timers, tc)
+	return tc, cancel
+}
+
+// advance moves the clock by d and expires every context whose deadline it reaches.
+func (c *ptClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	for _, tc := range c.timers {
+		if !c.now.Before(tc.deadline) && !tc.expired.Load() {
+			tc.expired.Store(true)
+			tc.cancel()
+		}
+	}
+}
+
+// ptSlowRunner advances its clock by took[i] before passing call i to the fake runner, so
+// call i starts once that much fake time has passed since it was made.
+type ptSlowRunner struct {
+	*runner.Fake
+	clock *ptClock
+	took  []time.Duration
+	calls int
+}
+
+func (r *ptSlowRunner) Run(ctx context.Context, req runner.Request) (runner.Result, error) {
+	if r.calls < len(r.took) {
+		r.clock.advance(r.took[r.calls])
+	}
+	r.calls++
+	return r.Fake.Run(ctx, req)
+}
+
 func TestGenerateTimeoutIsPerCall(t *testing.T) {
 	t.Parallel()
-	a, b := step(invalidPlan, 0.5), step(validPlan, 0.25)
-	a.DelayMS, b.DelayMS = 150, 150
-	f := runner.NewFake(runner.Script{runner.RolePlanner: {a, b}})
+	f := runner.NewFake(runner.Script{runner.RolePlanner: {step(invalidPlan, 0.5), step(validPlan, 0.25)}})
+	clock := &ptClock{now: time.Unix(1_700_000_000, 0)}
 	o := options(t, f)
-	o.Timeout = 250 * time.Millisecond
+	// Each call takes 150ms of fake time: within a per-call timeout of 250ms, but past it in
+	// total.
+	o.Runner = &ptSlowRunner{Fake: f, clock: clock, took: []time.Duration{150 * time.Millisecond, 150 * time.Millisecond}}
+	o.Timeout, o.withTimeout = 250*time.Millisecond, clock.withTimeout
 	res, err := Generate(context.Background(), o)
 	if err != nil {
 		t.Fatalf("second call was cut short: %v", err)
@@ -316,11 +384,12 @@ func TestGenerateTimeoutIsPerCall(t *testing.T) {
 
 func TestGenerateTimeoutNamesDurationCallAndSetting(t *testing.T) {
 	t.Parallel()
-	slow := step(validPlan, 0.25)
-	slow.DelayMS = 5000
-	f := runner.NewFake(runner.Script{runner.RolePlanner: {step(invalidPlan, 0.5), slow}})
+	f := runner.NewFake(runner.Script{runner.RolePlanner: {step(invalidPlan, 0.5), step(validPlan, 0.25)}})
+	clock := &ptClock{now: time.Unix(1_700_000_000, 0)}
 	o := options(t, f)
-	o.Timeout = 100 * time.Millisecond
+	// The second call starts only after its timeout has passed.
+	o.Runner = &ptSlowRunner{Fake: f, clock: clock, took: []time.Duration{0, 5 * time.Second}}
+	o.Timeout, o.withTimeout = 100*time.Millisecond, clock.withTimeout
 	res, err := Generate(context.Background(), o)
 	if err == nil {
 		t.Fatal("expected a timeout error")

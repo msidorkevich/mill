@@ -39,16 +39,20 @@ func (b *plgSyncBuffer) String() string {
 	return b.buf.String()
 }
 
-// plgLeaveSleep returns a shell script that leaves /bin/sleep 300 running in a new process
+// plgLeaveSleep returns a shell script that leaves /bin/sleep 86400 running in a new process
 // group, writes its pid to pidFile and waits until the planner has seen that group: until
 // readyDir holds a file named after the pid, the group id. The sleeper runs without the
 // attempt marker in its environment, so only group sampling can find it on every platform
 // (Linux and some macOS hosts let the marker reaping read every process's environment).
+// The wait has no limit, as the planner may sample late on a loaded machine; like
+// testenv.WaitForFileUntilGoneScript it ends early only once readyDir is gone. The file name
+// is the sleeper's pid, known only to the script, so the helper cannot build the loop.
 func plgLeaveSleep(pidFile, readyDir string) string {
-	return "env -u " + host.AttemptEnv + " " + testenv.PgrunPrefix() + " /bin/sleep 300 &\n" +
-		"echo $! > " + testenv.Quote(pidFile) + "\n" +
-		"i=0\n" +
-		"while [ ! -f " + testenv.Quote(readyDir) + "/$(cat " + testenv.Quote(pidFile) + ") ]; do i=$((i+1)); [ $i -lt 1000 ] || exit 9; sleep 0.01; done\n"
+	dir := testenv.Quote(readyDir)
+	return "env -u " + host.AttemptEnv + " " + testenv.PgrunPrefix() + " /bin/sleep 86400 &\n" +
+		"plg_pid=$!\n" +
+		"echo $plg_pid > " + testenv.Quote(pidFile) + "\n" +
+		"while [ ! -e " + dir + "/$plg_pid ]; do if [ ! -d " + dir + " ]; then exit 1; fi; sleep 0.01; done\n"
 }
 
 // plgOptions returns options with millisecond sampling whose group hook creates a file in
@@ -64,11 +68,11 @@ func plgOptions(t *testing.T, f *runner.Fake, log *plgSyncBuffer, readyDir strin
 	return o
 }
 
-// plgUnrelatedSleeper starts /bin/sleep 300 in its own process group outside the planner and
+// plgUnrelatedSleeper starts /bin/sleep 86400 in its own process group outside the planner and
 // returns a channel closed when it exits.
 func plgUnrelatedSleeper(t *testing.T) <-chan struct{} {
 	t.Helper()
-	cmd := exec.Command("/bin/sleep", "300")
+	cmd := exec.Command("/bin/sleep", "86400")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

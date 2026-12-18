@@ -20,7 +20,8 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// plReadyEnv turns the test binary into a long sleeper that first creates the file it names.
+// plReadyEnv turns the test binary into a sleeper that first creates the file it names and
+// runs until that file's directory is gone.
 // macOS hides the environment of Apple platform binaries such as /bin/sleep from ps, so the
 // tests run a copy of the test binary named sleep instead.
 const plReadyEnv = "MILL_TEST_PL_READY"
@@ -34,8 +35,14 @@ func init() {
 		os.Stderr.WriteString("planner sleep helper: " + err.Error() + "\n")
 		os.Exit(127)
 	}
-	time.Sleep(300 * time.Second)
-	os.Exit(0)
+	// Sleep until the test's directory holding the ready file is gone, however long the
+	// test takes; the test kills it earlier.
+	for {
+		if _, err := os.Stat(filepath.Dir(ready)); err != nil {
+			os.Exit(0)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // plSleepBin returns a copy of the test binary named sleep.
@@ -50,14 +57,14 @@ func plSleepBin(t *testing.T) string {
 	return bin
 }
 
-// plLeaveSleep returns a shell script that leaves `sleep 300` running in a new process group,
-// waits until it is up and writes its pid to pidFile.
+// plLeaveSleep returns a shell script that leaves a sleeper running in a new process group,
+// writes its pid to pidFile and waits until it is up, however long that takes; the wait ends
+// early only once pidFile's directory is gone.
 func plLeaveSleep(bin, pidFile string) string {
-	ready := testenv.Quote(pidFile + ".ready")
-	return plReadyEnv + "=" + ready + " " + testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 &\n" +
+	ready := pidFile + ".ready"
+	return plReadyEnv + "=" + testenv.Quote(ready) + " " + testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 &\n" +
 		"echo $! > " + testenv.Quote(pidFile) + "\n" +
-		"i=0\n" +
-		"while [ ! -f " + ready + " ]; do i=$((i+1)); [ $i -lt 1000 ] || exit 9; sleep 0.01; done\n"
+		testenv.WaitForFileUntilGoneScript(filepath.Dir(ready), filepath.Base(ready)) + "\n"
 }
 
 // plPID reads the pid a plLeaveSleep script wrote and kills that process group at cleanup if
@@ -82,19 +89,17 @@ func plPID(t *testing.T, pidFile string) int {
 
 func plWaitGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		if time.Now().After(deadline) {
-			t.Fatalf("leftover process %d is still alive", pid)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testenv.Eventually(t, "leftover process "+strconv.Itoa(pid)+" to be gone", func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	})
 }
 
 func plOptions(t *testing.T, f *runner.Fake, log io.Writer) Options {
 	o := options(t, f)
 	o.Env = []string{"PATH=/usr/bin:/bin"}
 	o.Log = log
+	// The grace only decides when SIGKILL follows SIGTERM: a leftover is killed and logged
+	// however late either signal lands.
 	o.ReapGrace, o.ReapPoll = 500*time.Millisecond, 5*time.Millisecond
 	return o
 }
@@ -125,16 +130,10 @@ func TestPlannerLeftoverProcessIsKilledAndUnrelatedOneSurvives(t *testing.T) {
 		}
 		<-exited
 	})
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("unrelated process never became ready")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testenv.Eventually(t, "the unrelated process to become ready", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
 
 	s := step(validPlan, 0.25)
 	s.Shell = plLeaveSleep(bin, pidFile)

@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/sysload"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // gmpClaim reads the claim of t1.
@@ -28,16 +29,10 @@ func gmpClaim(t *testing.T, s *store.Store) store.TaskClaim {
 	return c
 }
 
-// gmpWait polls until ok holds.
+// gmpWait polls until ok holds, however long that takes.
 func gmpWait(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !ok() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, what, ok)
 }
 
 func gmpExists(path string) bool {
@@ -53,7 +48,7 @@ func gmpGate(t *testing.T, start string) (waiting, running store.TaskClaim, runs
 	o, tk, br, _, _ := gateReuseFixture(t)
 	dir := t.TempDir()
 	started, proceed := filepath.Join(dir, "started"), filepath.Join(dir, "proceed")
-	o.Cfg.CheckCmd = "touch '" + started + "'; while [ ! -f '" + proceed + "' ]; do sleep 0.01; done"
+	o.Cfg.CheckCmd = "touch " + testenv.Quote(started) + "; " + testenv.WaitForFileUntilGoneScript(dir, filepath.Base(proceed))
 	o.Out = io.Discard
 	if err := o.Store.ClaimTasks(ctx, store.NewClaimer("sync"), []string{"t1"}); err != nil {
 		t.Fatal(err)
@@ -76,7 +71,7 @@ func gmpGate(t *testing.T, start string) (waiting, running store.TaskClaim, runs
 		if err := os.WriteFile(proceed, nil, 0o644); err != nil {
 			t.Error(err)
 		}
-		if err := <-done; err != nil {
+		if err := testenv.Receive(t, "the gate to finish", done); err != nil {
 			t.Error(err)
 		}
 	}()

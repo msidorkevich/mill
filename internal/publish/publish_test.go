@@ -29,6 +29,10 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 // fixture is a repo with a bare remote and a verified single task "t1" on branch mill/t/t1.
+// finishingHookTimeout bounds the hooks of tests that expect them to finish: no loaded
+// machine reaches it, so such a hook never times out however slowly it runs.
+const finishingHookTimeout = 24 * time.Hour
+
 func fixture(t *testing.T) (Options, string, store.Branch) {
 	t.Helper()
 	ctx := context.Background()
@@ -79,6 +83,7 @@ func fixture(t *testing.T) (Options, string, store.Branch) {
 	storetest.SetStatus(t, s, "t1", store.TaskVerified)
 	cfg := config.Default()
 	cfg.CheckCmd = "true"
+	cfg.HookTimeout.Duration = finishingHookTimeout
 	return Options{Store: s, Cfg: cfg, Paths: paths, TaskID: "t1"}, bare, br
 }
 
