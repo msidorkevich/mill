@@ -243,13 +243,17 @@ func (p *tasksPane) keeperHeader(now time.Time) string {
 			line, warn, ok = note, true, true
 		}
 	}
-	if !ok {
-		return ""
+	var out string
+	if ok {
+		if warn && p.color {
+			line = warningStyle.Render(line)
+		}
+		out = line + "\n"
 	}
-	if warn && p.color {
-		line = warningStyle.Render(line)
+	for _, r := range keeperWorkRows(p.snap, p.goal, now) {
+		out += r + "\n"
 	}
-	return line + "\n"
+	return out
 }
 
 // needsPane is the Needs you pane: the items of Options.Needs.

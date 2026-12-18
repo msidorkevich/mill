@@ -31,6 +31,9 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 	}
 	w, ok := store.WatchForGoal(snap.Keeper, root, goal)
 	if r, held := schedulerWatch(snap.Keeper, root); held {
+		if step := keeperStep(r, now); step != "" {
+			return step, false, true
+		}
 		line = fmt.Sprintf("keeper: mill run (pid %d) is watching", r.PID)
 		if last := lastPass(r); !last.IsZero() {
 			line += "; last check " + keeperDur(now.Sub(last)) + " ago"
@@ -46,6 +49,11 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 	}
 	if !ok && !published {
 		return "", false, false
+	}
+	if ok && w.Live {
+		if step := keeperStep(w, now); step != "" {
+			return step, false, true
+		}
 	}
 	switch {
 	case ok && w.Live && w.PassRunning:
@@ -84,6 +92,50 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 		return "⚠ " + line, true, true
 	}
 	return line, false, true
+}
+
+// keeperStep returns the keeper line of a live watch w in a step, such as "keeper: combined
+// check, waiting on load (109.0 > 16) for 4m", or "" when w has no step.
+func keeperStep(w store.KeeperWatch, now time.Time) string {
+	if w.Step == "" {
+		return ""
+	}
+	line := "keeper: " + w.Step
+	if w.WaitsOn != "" {
+		line += ", waiting on " + w.WaitsOn
+	}
+	if !w.StepSince.IsZero() {
+		line += " for " + keeperDur(now.Sub(w.StepSince))
+	}
+	return line
+}
+
+// keeperWorkRows returns one row for each queued or running keeper work item on a task of goal.
+func keeperWorkRows(snap snapshot, goal string, now time.Time) []string {
+	if snap.KeeperWorkErr != nil {
+		return []string{"✗ reading keeper work failed: " + snap.KeeperWorkErr.Error()}
+	}
+	in := map[string]bool{}
+	for _, t := range snap.Tasks[goal] {
+		in[t.ID] = true
+	}
+	var rows []string
+	for _, w := range snap.KeeperWork {
+		if !in[w.TaskID] {
+			continue
+		}
+		row := fmt.Sprintf("keeper work: %s %s, %s", w.Kind, w.TaskID, w.State)
+		if w.State == store.KeeperWorkRunning && !w.StartedAt.IsZero() {
+			row += " for " + keeperDur(now.Sub(w.StartedAt))
+		} else if !w.QueuedAt.IsZero() {
+			row += " for " + keeperDur(now.Sub(w.QueuedAt))
+		}
+		if w.Reason != "" {
+			row += ": " + strx.OneLine(w.Reason)
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // schedulerWatch returns the record of a live scheduler (`mill run`) of the repository
