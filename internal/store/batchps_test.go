@@ -69,18 +69,32 @@ func batchPSStore(t *testing.T, h *batchPSHook, ids ...string) *Store {
 	return s
 }
 
-// batchPSLivePIDs starts n sleeping processes, so kill -0 finds their pids, and kills them
-// when the test ends.
+// liveProcessArgs is the command line of the processes startLiveProcess starts.
+var liveProcessArgs = []string{"cat", "/dev/stdin"}
+
+// startLiveProcess starts `cat /dev/stdin` reading from a pipe this test holds open, so it runs
+// until the test ends however slow the machine is, and kills it when the test ends.
+func startLiveProcess(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command(liveProcessArgs[0], liveProcessArgs[1:]...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stdin.Close(); cmd.Process.Kill(); cmd.Wait() })
+	return cmd.Process.Pid
+}
+
+// batchPSLivePIDs starts n processes that run until the test ends, so kill -0 finds their
+// pids.
 func batchPSLivePIDs(t *testing.T, n int) []int {
 	t.Helper()
 	var pids []int
 	for i := 0; i < n; i++ {
-		cmd := exec.Command("sleep", "60")
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-		pids = append(pids, cmd.Process.Pid)
+		pids = append(pids, startLiveProcess(t))
 	}
 	return pids
 }
@@ -142,8 +156,8 @@ func TestPSCommandsListsLivePidsAndOmitsGoneOnes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("psCommands: %v", err)
 	}
-	if !strings.Contains(got[live], "sleep 60") {
-		t.Errorf("command of %d = %q; want it to run sleep 60", live, got[live])
+	if want := strings.Join(liveProcessArgs, " "); !strings.Contains(got[live], want) {
+		t.Errorf("command of %d = %q; want it to run %s", live, got[live], want)
 	}
 	if got[self] == "" {
 		t.Errorf("command of this process (%d) missing from %v", self, got)

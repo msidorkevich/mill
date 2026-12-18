@@ -2,12 +2,14 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // ssSleeper is pollSleep that counts the waits Run begins.
@@ -29,34 +31,23 @@ func (p *ssSleeper) ssAwaitWaits(t *testing.T, n int) {
 	p.mu.Lock()
 	target := p.waits + n
 	p.mu.Unlock()
-	deadline := time.Now().Add(hangGuard)
-	for {
+	testenv.Eventually(t, fmt.Sprintf("Run to begin %d waits", target), func() bool {
 		p.mu.Lock()
-		w := p.waits
-		p.mu.Unlock()
-		if w >= target {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Run began %d waits, want %d", w, target)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer p.mu.Unlock()
+		return p.waits >= target
+	})
 }
 
 // ssAwaitTryTake polls until TryTake succeeds and returns its release.
 func ssAwaitTryTake(t *testing.T, slots *AgentSlots) func() {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for {
-		if release, ok := slots.TryTake(); ok {
-			return release
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for a free agent slot")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	var release func()
+	testenv.Eventually(t, "a free agent slot", func() bool {
+		r, ok := slots.TryTake()
+		release = r
+		return ok
+	})
+	return release
 }
 
 func TestSchedulerSharedAgentSlotsHeldSlotDelaysStartUntilReleased(t *testing.T) {

@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const gateSlotPoll = time.Millisecond
@@ -80,13 +82,18 @@ func TestGateSlotSecondAcquirerWaitsUntilFirstReleasesWithMaxOne(t *testing.T) {
 		done <- result{r, err}
 	}()
 
-	select {
-	case <-waiting:
-	case r := <-done:
-		t.Fatalf("second acquirer got a slot while the first held it (err %v)", r.err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("second acquirer neither waited nor acquired")
-	}
+	// waiting is closed before the waiter's first sleep, and done gets a value only after
+	// it returns; with the slot held it cannot return, so only waiting can arrive.
+	testenv.Eventually(t, "the second acquirer to wait or return", func() bool {
+		select {
+		case <-waiting:
+			return true
+		case r := <-done:
+			t.Fatalf("second acquirer got a slot while the first held it (err %v)", r.err)
+		default:
+		}
+		return false
+	})
 	select {
 	case r := <-done:
 		t.Fatalf("second acquirer returned before release (err %v)", r.err)
@@ -95,16 +102,12 @@ func TestGateSlotSecondAcquirerWaitsUntilFirstReleasesWithMaxOne(t *testing.T) {
 	if err := release1(); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("second AcquireGateSlot: %v", r.err)
-		}
-		if err := r.release(); err != nil {
-			t.Fatalf("second release: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("second acquirer did not get the slot after the first released it")
+	r := testenv.Receive(t, "the second acquirer's slot after the first released it", done)
+	if r.err != nil {
+		t.Fatalf("second AcquireGateSlot: %v", r.err)
+	}
+	if err := r.release(); err != nil {
+		t.Fatalf("second release: %v", err)
 	}
 	if n := gateSlotCount(t, s1); n != 0 {
 		t.Fatalf("gate slots after both released = %d, want 0", n)
@@ -163,13 +166,8 @@ func TestGateSlotWaitStopsWhenContextIsCancelled(t *testing.T) {
 		}
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err = %v, want context.Canceled", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("AcquireGateSlot kept waiting after ctx was cancelled")
+	if err := testenv.Receive(t, "AcquireGateSlot to stop after ctx was cancelled", done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if waits != 1 {
 		t.Fatalf("onWait calls = %d, want 1", waits)
@@ -180,13 +178,29 @@ func TestGateSlotWaitStopsWhenContextIsCancelled(t *testing.T) {
 }
 
 func TestGateSlotOnWaitCalledOnceOnlyWhenWaiting(t *testing.T) {
-	s := gateSlotStore(t, gateSlotPath(t), nil)
+	// Every poll of a waiter checks the liveness of the one slot holder exactly once, so
+	// the number of checks counts the waiter's completed polls.
+	var checks atomic.Int32
+	s, err := Open(context.Background(), gateSlotPath(t), Options{
+		Now: func() time.Time { return fixed },
+		ClaimAlive: func(TaskClaim) (bool, error) {
+			checks.Add(1)
+			return true, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
 	var waits atomic.Int32
 	onWait := func() { waits.Add(1) }
 
 	release1 := gateSlotAcquire(t, s, gateSlotHolder(1), 1, onWait)
 	if n := waits.Load(); n != 0 {
 		t.Fatalf("onWait calls without waiting = %d, want 0", n)
+	}
+	if n := checks.Load(); n != 0 {
+		t.Fatalf("liveness checks with no slot held = %d, want 0", n)
 	}
 
 	done := make(chan error, 1)
@@ -197,25 +211,19 @@ func TestGateSlotOnWaitCalledOnceOnlyWhenWaiting(t *testing.T) {
 		}
 		done <- err
 	}()
-	// Let the waiter poll many times before freeing the slot.
-	deadline := time.Now().Add(10 * time.Second)
-	for waits.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("second acquirer never called onWait")
-		}
-		time.Sleep(gateSlotPoll)
+	// Let the waiter complete many polls before freeing the slot.
+	const polls = 20
+	testenv.Eventually(t, fmt.Sprintf("the second acquirer to poll %d times", polls), func() bool {
+		return checks.Load() >= polls
+	})
+	if n := waits.Load(); n != 1 {
+		t.Fatalf("onWait calls after %d polls = %d, want 1", checks.Load(), n)
 	}
-	time.Sleep(20 * gateSlotPoll)
 	if err := release1(); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("second acquirer: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("second acquirer did not get the slot")
+	if err := testenv.Receive(t, "the second acquirer's slot", done); err != nil {
+		t.Fatalf("second acquirer: %v", err)
 	}
 	if n := waits.Load(); n != 1 {
 		t.Fatalf("onWait calls = %d, want 1", n)

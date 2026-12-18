@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -245,14 +244,9 @@ func TestClaimTasksTakesOverClaimWhosePidNoLongerRunsMill(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("sleep", "60")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
-	pid := cmd.Process.Pid
+	pid := startLiveProcess(t)
 
-	// A claim recorded by "mill run" whose pid now runs sleep: taken over.
+	// A claim recorded by "mill run" whose pid now runs cat: taken over.
 	if err := s.ClaimTasks(ctx, Claimer{Owner: "reused", PID: pid, Command: "run", Executable: "mill"}, []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
@@ -261,11 +255,11 @@ func TestClaimTasksTakesOverClaimWhosePidNoLongerRunsMill(t *testing.T) {
 	}
 
 	// A claim whose pid still runs the recorded command: refused.
-	if err := s.ClaimTasks(ctx, Claimer{Owner: "same", PID: pid, Command: "60", Executable: "sleep"}, []string{"b"}); err != nil {
+	if err := s.ClaimTasks(ctx, Claimer{Owner: "same", PID: pid, Command: liveProcessArgs[1], Executable: liveProcessArgs[0]}, []string{"b"}); err != nil {
 		t.Fatal(err)
 	}
 	err := s.ClaimTasks(ctx, NewClaimer("run"), []string{"b"})
-	wantBusy(t, err, "b", "claimed by mill 60 (pid "+strconv.Itoa(pid)+")")
+	wantBusy(t, err, "b", "claimed by mill "+liveProcessArgs[1]+" (pid "+strconv.Itoa(pid)+")")
 }
 
 func TestRunsClaimerMatchesExecutableAndCommand(t *testing.T) {

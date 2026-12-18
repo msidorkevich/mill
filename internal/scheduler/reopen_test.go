@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // implStep is an implementer step that writes file with content.
@@ -40,20 +40,15 @@ func heldRun(run func(context.Context, string) (pipeline.Outcome, error), gates 
 	}
 }
 
-// waitTaskStatus polls the store until the task has want, failing after a deadline.
+// waitTaskStatus polls the store until the task has want.
 func waitTaskStatus(t *testing.T, s *store.Store, id, want string) store.Task {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for {
-		tk := status(t, s, id)
-		if tk.Status == want {
-			return tk
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("task %s = %s, want %s", id, tk.Status, want)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	var tk store.Task
+	testenv.Eventually(t, "task "+id+" to be "+want, func() bool {
+		tk = status(t, s, id)
+		return tk.Status == want
+	})
+	return tk
 }
 
 func implementerAttempts(t *testing.T, s *store.Store, id string) int {

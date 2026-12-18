@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // millRunArgs are the arguments of a `mill run g81` process.
@@ -125,12 +124,13 @@ func TestGateSlotHeldByMillRunIsAlive(t *testing.T) {
 
 	second := holder
 	second.TaskID = "t2"
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	// onWait runs only after a poll judged the holder alive; cancelling there ends the wait.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	waited := false
-	_, err := s.AcquireGateSlot(ctx, second, 1, gateSlotPoll, func() { waited = true })
-	if !errors.Is(err, context.DeadlineExceeded) || !waited {
-		t.Fatalf("AcquireGateSlot = %v (waited %v), want to wait until the deadline", err, waited)
+	_, err := s.AcquireGateSlot(ctx, second, 1, gateSlotPoll, func() { waited = true; cancel() })
+	if !errors.Is(err, context.Canceled) || !waited {
+		t.Fatalf("AcquireGateSlot = %v (waited %v), want to wait until cancelled", err, waited)
 	}
 	var task string
 	if err := s.DB().QueryRow(`SELECT task_id FROM gate_slots`).Scan(&task); err != nil {

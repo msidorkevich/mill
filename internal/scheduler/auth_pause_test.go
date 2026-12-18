@@ -15,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // authPauseRunner wraps the fake runner: a call for a task in hold waits for its channel to be
@@ -61,16 +62,10 @@ func (r *authPauseRunner) snapshot() []string {
 	return append([]string(nil), r.events...)
 }
 
-// authPauseWait polls cond every millisecond until it holds, failing after a deadline.
+// authPauseWait waits until cond holds.
 func authPauseWait(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testenv.Eventually(t, what, cond)
 }
 
 func authPauseStarted(r *authPauseRunner, id string) bool {
@@ -144,12 +139,7 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 		t.Fatal(err)
 	}
 
-	var ro runOut
-	select {
-	case ro = <-ch:
-	case <-time.After(hangGuard):
-		t.Fatal("the run did not end")
-	}
+	ro := testenv.Receive(t, "the end of the run", ch)
 	var ae *AuthError
 	if !errors.As(ro.err, &ae) || ae.Runner != "fake" {
 		t.Fatalf("RunGoal error = %v, want an AuthError for the fake runner", ro.err)
@@ -253,13 +243,8 @@ func TestAuthPauseTaskWaitingForAgentSlotGoesBackToPending(t *testing.T) {
 		return slots.waiting == 1
 	})
 	held.PauseAgents()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, pipeline.ErrAgentsPaused) {
-			t.Fatalf("Acquire = %v, want ErrAgentsPaused", err)
-		}
-	case <-time.After(hangGuard):
-		t.Fatal("the waiting Acquire did not return after the pause")
+	if err := testenv.Receive(t, "the waiting Acquire to return after the pause", errc); !errors.Is(err, pipeline.ErrAgentsPaused) {
+		t.Fatalf("Acquire = %v, want ErrAgentsPaused", err)
 	}
 	held.Release()
 	if slots.tryTake("") {

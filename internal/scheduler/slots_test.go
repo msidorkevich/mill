@@ -9,6 +9,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // phased is a RunTask that moves each task through agent and gate phases on the test's
@@ -94,16 +95,10 @@ func (p *phased) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	}
 }
 
-// next returns the next phase event or fails after a deadline.
+// next returns the next phase event.
 func (p *phased) next(t *testing.T) string {
 	t.Helper()
-	select {
-	case ev := <-p.events:
-		return ev
-	case <-time.After(hangGuard):
-		t.Fatal("timed out waiting for a task to enter a phase")
-		return ""
-	}
+	return testenv.Receive(t, "a task to enter a phase", p.events)
 }
 
 func (p *phased) expect(t *testing.T, want ...string) {

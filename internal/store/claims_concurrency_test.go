@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 const (
@@ -156,10 +155,9 @@ func TestConcurrentClaimsLivenessRunsOutsideWriteTransaction(t *testing.T) {
 	s, err := Open(ctx, path, Options{
 		ClaimAlive: func(c TaskClaim) (bool, error) {
 			checks.Add(1)
-			// With the write lock held elsewhere this waits out busy_timeout; bound it.
-			cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
-			defer cancel()
-			if _, err := probe.DB().ExecContext(cctx, `UPDATE tasks SET updated_at = updated_at WHERE id = 'none'`); err != nil {
+			// With the write lock held elsewhere this waits out busy_timeout and fails with
+			// SQLITE_BUSY, so the check decides without a limit of its own.
+			if _, err := probe.DB().ExecContext(ctx, `UPDATE tasks SET updated_at = updated_at WHERE id = 'none'`); err != nil {
 				return false, fmt.Errorf("write lock unavailable during liveness check: %w", err)
 			}
 			return false, nil
