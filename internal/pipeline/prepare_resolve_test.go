@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // conflictingDeps sets up a goal where g1/a and g1/b each change README's single line and
@@ -208,7 +209,7 @@ func TestPrepareResolverDoesNotBlockOtherTasks(t *testing.T) {
 		}()
 		return done
 	}
-	deadline := time.After(time.Minute)
+	deadline := time.After(testenv.HangLimit(t)) // only ends a hung test
 	fanIn := start("g1/c")
 	select {
 	case <-hold.started:
@@ -261,7 +262,7 @@ func TestPrepareResolverDoesNotBlockOtherTasks(t *testing.T) {
 	default:
 	}
 	release()
-	if r := <-fanIn; r.err != nil || r.out.Status != store.TaskVerified {
+	if r := testenv.Receive(t, "the end of g1/c", fanIn); r.err != nil || r.out.Status != store.TaskVerified {
 		t.Fatalf("g1/c: %+v, %v", r.out, r.err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // reserveSlot is one task's hold on a shared pool of agent slots.
@@ -280,13 +281,9 @@ func TestGoalBudgetWaitOutsideARunKeepsTheTaskStatus(t *testing.T) {
 		}
 		return tk
 	}
-	for deadline := time.Now().Add(2 * time.Minute); get().Phase != store.PhaseBudgetWait; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the verifier never waited for the budget")
-		}
-	}
+	testenv.Eventually(t, "the verifier to wait for the budget", func() bool { return get().Phase == store.PhaseBudgetWait })
 	end(0.1)
-	if err := <-done; err != nil {
+	if err := testenv.Receive(t, "the verification to end", done); err != nil {
 		t.Fatal(err)
 	}
 	if tk := get(); tk.Status != store.TaskVerified || tk.Phase != "" || tk.Reason != "" {

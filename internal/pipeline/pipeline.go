@@ -102,6 +102,9 @@ type Pipeline struct {
 	// onGroupSeen, when set, is called with each process group sampled during an attempt,
 	// after it is recorded. Tests use it.
 	onGroupSeen func(pgid int)
+	// liveUsageAfter waits out the interval between live usage writes; nil means time.After.
+	// Tests use it to drive the throttle without real time.
+	liveUsageAfter func(d time.Duration) <-chan time.Time
 
 	// A Pipeline may run several tasks from different goroutines: outMu keeps progress lines
 	// whole. Git needs no lock here, since gitx locks the worktree administration, the fetches
@@ -126,7 +129,7 @@ func (p *Pipeline) snapshot(cfg config.Config) *Pipeline {
 		MaxParallelGates: p.MaxParallelGates, GateSlotPoll: p.GateSlotPoll, BudgetPoll: p.BudgetPoll,
 		LoadProbe: p.LoadProbe, LoadPoll: p.LoadPoll, RestackGate: p.RestackGate, ReapGrace: p.ReapGrace,
 		ReapPoll: p.ReapPoll, reap: p.reap, reapGroups: p.reapGroups, GroupSampleInterval: p.GroupSampleInterval,
-		onGroupSeen: p.onGroupSeen, parent: root,
+		onGroupSeen: p.onGroupSeen, liveUsageAfter: p.liveUsageAfter, parent: root,
 	}
 }
 
@@ -1806,6 +1809,10 @@ func (p *Pipeline) startLiveUsage(ctx context.Context, id int64, taskID, model s
 	l := &liveUsage{latest: make(chan budget.Usage, 1), quit: make(chan struct{}), done: make(chan struct{})}
 	wctx := context.WithoutCancel(ctx)
 	interval := p.liveUsageInterval()
+	after := p.liveUsageAfter
+	if after == nil {
+		after = time.After
+	}
 	go func() {
 		defer close(l.done)
 		warned := false
@@ -1827,7 +1834,7 @@ func (p *Pipeline) startLiveUsage(ctx context.Context, id int64, taskID, model s
 				select {
 				case <-l.quit:
 					return
-				case <-time.After(interval):
+				case <-after(interval):
 				}
 			}
 		}

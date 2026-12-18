@@ -976,11 +976,31 @@ func TestOperatorFindingsStartTheNextAttemptPrompt(t *testing.T) {
 	}
 }
 
+// liveGate stands in for the wait between live usage writes: each wait the writer starts
+// is announced on waits, with the interval asked for, and ends only when the test fires it.
+type liveGate struct {
+	waits chan liveWait
+}
+
+type liveWait struct {
+	interval time.Duration
+	fire     chan time.Time
+}
+
+func newLiveGate(p *Pipeline) *liveGate {
+	g := &liveGate{waits: make(chan liveWait, 64)} // the writer never blocks announcing a wait
+	p.liveUsageAfter = func(d time.Duration) <-chan time.Time {
+		w := liveWait{interval: d, fire: make(chan time.Time, 1)}
+		g.waits <- w
+		return w.fire
+	}
+	return g
+}
+
 // liveRunner reports usage, then holds the run open until released.
 type liveRunner struct {
 	reported chan struct{}
 	release  chan struct{}
-	burst    time.Duration
 	once     sync.Once
 }
 
@@ -995,12 +1015,10 @@ func (l *liveRunner) Run(ctx context.Context, req runner.Request) (runner.Result
 		return runner.Result{Status: runner.StatusOK, Output: json.RawMessage(`{}`)}, nil
 	}
 	u := budget.Usage{InputTokens: 1000, OutputTokens: 500}
-	start := time.Now()
 	req.OnUsage(u)
 	for i := 0; i < 1000; i++ { // a burst must not block the callback
 		req.OnUsage(budget.Usage{OutputTokens: 1})
 	}
-	l.burst = time.Since(start)
 	close(l.reported)
 	<-l.release
 	return runner.Result{Status: runner.StatusOK, Output: json.RawMessage(`{}`), Usage: budget.Usage{InputTokens: 1000, OutputTokens: 1500, CostUSD: 1.25}}, nil
@@ -1012,6 +1030,9 @@ func TestRunningAttemptShowsLiveUsageThenFinalUsage(t *testing.T) {
 		c.Prices = map[string]price.Rates{c.Model("S"): {Input: 1, Output: 2}}
 	})
 	e.task(t, "live")
+	// The writer's wait after its first write never ends: the burst of callbacks completes
+	// only if none of them waits on the writer.
+	g := newLiveGate(e.p)
 	lr := &liveRunner{reported: make(chan struct{}), release: make(chan struct{})}
 	e.p.Runner = lr
 	done := make(chan struct{})
@@ -1019,44 +1040,35 @@ func TestRunningAttemptShowsLiveUsageThenFinalUsage(t *testing.T) {
 		defer close(done)
 		e.p.Run(context.Background(), "live")
 	}()
-	<-lr.reported
-	if lr.burst > time.Second {
-		t.Fatalf("usage callbacks took %s; store writes must not block them", lr.burst)
-	}
+	testenv.Receive(t, "the agent's burst of usage callbacks while the live usage writer waits", lr.reported)
+	testenv.Receive(t, "the first live usage write", g.waits)
 	ctx := context.Background()
-	deadline := time.Now().Add(2 * time.Minute)
-	var a store.Attempt
-	for {
-		as, err := e.p.Store.Attempts(ctx, "live")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(as) > 0 && as[0].Usage.InputTokens > 0 {
-			a = as[0]
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no live usage recorded while the agent was running; attempts %+v log:\n%s", as, e.out)
-		}
-		time.Sleep(20 * time.Millisecond)
+	as, err := e.p.Store.Attempts(ctx, "live")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if a.Status != store.AttemptRunning || !a.CostEstimated || a.Usage.CostUSD <= 0 {
+	if len(as) == 0 || as[0].Usage.InputTokens == 0 {
+		t.Fatalf("no live usage recorded while the agent was running; attempts %+v log:\n%s", as, e.out)
+	}
+	if a := as[0]; a.Status != store.AttemptRunning || !a.CostEstimated || a.Usage.CostUSD <= 0 {
 		t.Fatalf("live attempt = %+v", a)
 	}
 	close(lr.release)
-	<-done
-	as, _ := e.p.Store.Attempts(ctx, "live")
+	testenv.Receive(t, "the end of the task run", done)
+	as, err = e.p.Store.Attempts(ctx, "live")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if as[0].Usage.OutputTokens != 1500 || as[0].Usage.CostUSD != 1.25 || as[0].CostEstimated {
 		t.Fatalf("final attempt = %+v", as[0])
 	}
 }
 
-// trickleRunner reports one token every 10ms for a while, then a marked final delta, then holds.
+// trickleRunner reports each batch of usage deltas it receives on batches, acknowledging it
+// on sent, until batches is closed.
 type trickleRunner struct {
-	steps   int
-	last    int64
+	batches chan []budget.Usage
 	sent    chan struct{}
-	release chan struct{}
 	once    sync.Once
 }
 
@@ -1067,13 +1079,12 @@ func (r *trickleRunner) Run(ctx context.Context, req runner.Request) (runner.Res
 	if req.Role != runner.RoleImplementer || !first {
 		return runner.Result{Status: runner.StatusOK, Output: json.RawMessage(`{}`)}, nil
 	}
-	for i := 0; i < r.steps; i++ {
-		req.OnUsage(budget.Usage{OutputTokens: 1})
-		time.Sleep(10 * time.Millisecond)
+	for batch := range r.batches {
+		for _, u := range batch {
+			req.OnUsage(u)
+		}
+		r.sent <- struct{}{}
 	}
-	req.OnUsage(budget.Usage{OutputTokens: r.last})
-	close(r.sent)
-	<-r.release
 	return runner.Result{Status: runner.StatusOK, Output: json.RawMessage(`{}`)}, nil
 }
 
@@ -1082,8 +1093,9 @@ func TestLiveUsageWritesAreThrottledAndNewestTotalLands(t *testing.T) {
 	e := setup(t, "true", runner.Script{}, nil)
 	interval := 250 * time.Millisecond
 	e.p.LiveUsageInterval = interval
+	g := newLiveGate(e.p)
 	e.task(t, "trickle")
-	tr := &trickleRunner{steps: 100, last: 1000, sent: make(chan struct{}), release: make(chan struct{})}
+	tr := &trickleRunner{batches: make(chan []budget.Usage), sent: make(chan struct{})}
 	e.p.Runner = tr
 	done := make(chan struct{})
 	go func() {
@@ -1091,41 +1103,51 @@ func TestLiveUsageWritesAreThrottledAndNewestTotalLands(t *testing.T) {
 		e.p.Run(context.Background(), "trickle")
 	}()
 	ctx := context.Background()
-	seen := map[int64]bool{}
-	var first, lastSeen time.Time
-	want := int64(100 + 1000)
-	deadline := time.Now().Add(2 * time.Minute)
-	for !seen[want] {
+	liveTotal := func() int64 {
+		t.Helper()
 		as, err := e.p.Store.Attempts(ctx, "trickle")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(as) > 0 && as[0].Status == store.AttemptRunning && as[0].Usage.OutputTokens > 0 {
-			if n := as[0].Usage.OutputTokens; !seen[n] {
-				seen[n] = true
-				if first.IsZero() {
-					first = time.Now()
-				}
-				lastSeen = time.Now()
-			}
+		if len(as) == 0 || as[0].Status != store.AttemptRunning {
+			t.Fatalf("no running attempt: %+v\nlog:\n%s", as, e.out)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("newest total %d never written; saw %v", want, seen)
-		}
-		time.Sleep(5 * time.Millisecond)
+		return as[0].Usage.OutputTokens
 	}
-	close(tr.release)
-	<-done
-	// Distinct values observed cannot exceed the writes made; writes are one per interval
-	// (plus the first), so over the observed span the count is bounded.
-	span := lastSeen.Sub(first)
-	max := int(span/interval) + 2
-	if len(seen) > max {
-		t.Fatalf("saw %d distinct live totals over %s with a %s interval (max %d): %v", len(seen), span, interval, max, seen)
+
+	tr.batches <- []budget.Usage{{OutputTokens: 1}}
+	testenv.Receive(t, "the agent to report its first usage", tr.sent)
+	w := testenv.Receive(t, "the first live usage write", g.waits)
+	if w.interval != interval {
+		t.Fatalf("writer waits %s between writes, want the configured %s", w.interval, interval)
 	}
-	if len(seen) < 2 {
-		t.Fatalf("expected several live writes, saw %v", seen)
+	if got := liveTotal(); got != 1 {
+		t.Fatalf("live total after the first write = %d, want 1", got)
 	}
+
+	// While the interval runs, every new total waits: the newest replaces the older ones.
+	var batch []budget.Usage
+	for i := 0; i < 99; i++ {
+		batch = append(batch, budget.Usage{OutputTokens: 1})
+	}
+	batch = append(batch, budget.Usage{OutputTokens: 1000})
+	tr.batches <- batch
+	testenv.Receive(t, "the agent to report a burst of usage", tr.sent)
+	if got := liveTotal(); got != 1 {
+		t.Fatalf("live total = %d before the interval ended, want still 1: writes are not throttled", got)
+	}
+
+	w.fire <- time.Time{}
+	testenv.Receive(t, "the live usage write after the interval", g.waits)
+	if got := liveTotal(); got != 1100 {
+		t.Fatalf("live total after the interval = %d, want the newest total 1100", got)
+	}
+	if n := len(g.waits); n != 0 {
+		t.Fatalf("%d more live usage writes than one per interval", n)
+	}
+
+	close(tr.batches)
+	testenv.Receive(t, "the end of the task run", done)
 }
 
 func TestLiveUsageIntervalDefaultsToTwoSeconds(t *testing.T) {
@@ -1169,13 +1191,9 @@ func TestLiveUsageWriterStopsWhenRunnerPanics(t *testing.T) {
 		}()
 		e.p.Run(context.Background(), "boom")
 	}()
-	deadline := time.Now().Add(2 * time.Minute)
-	for liveWriterGoroutines() != 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("live usage writer goroutine still running after the runner panicked")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	testenv.Eventually(t, "the live usage writer goroutine to end after the runner panicked", func() bool {
+		return liveWriterGoroutines() == 0
+	})
 }
 
 func TestLiveUsageStopIsIdempotent(t *testing.T) {

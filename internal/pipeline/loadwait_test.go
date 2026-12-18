@@ -17,8 +17,25 @@ import (
 	"github.com/msidorkevich/mill/internal/sysload"
 )
 
+// stepClock is a clock that moves on by step at every reading and never on its own, so a load
+// wait lasts as long as its readings say, however slow the machine.
+type stepClock struct {
+	mu   sync.Mutex
+	now  time.Time
+	step time.Duration
+}
+
+func (c *stepClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now
+	c.now = c.now.Add(c.step)
+	return now
+}
+
 // loadWaitSetup is a one-task pipeline whose load probe reports loads in turn (the last one
-// repeats), with gate_max_load maxLoad, gate_load_wait wait and millisecond load polls.
+// repeats), with gate_max_load maxLoad, gate_load_wait wait and millisecond load polls. Its
+// clock stands still: a wait times out only when a test moves the clock.
 func loadWaitSetup(t *testing.T, maxLoad float64, wait time.Duration, loads ...float64) *env {
 	t.Helper()
 	t.Setenv(config.MaxLoadEnv, "") // the explicit limit applies, not TestMain's override
@@ -33,6 +50,7 @@ func loadWaitSetup(t *testing.T, maxLoad float64, wait time.Duration, loads ...f
 	fake.Loads = loads
 	e.p.LoadProbe = fake
 	e.p.LoadPoll = time.Millisecond
+	e.p.Now = (&stepClock{now: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)}).Now
 	e.task(t, "hello")
 	return e
 }
@@ -105,7 +123,8 @@ func TestLoadWaitHoldsTheGateUntilTheLoadDrops(t *testing.T) {
 }
 
 func TestLoadWaitTimesOutAndRunsTheGate(t *testing.T) {
-	e := loadWaitSetup(t, 2, 5*time.Millisecond, 50)
+	e := loadWaitSetup(t, 2, time.Minute, 50)
+	e.p.Now = (&stepClock{now: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC), step: 20 * time.Second}).Now
 	out := e.run(t, "hello")
 	if out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v, want verified\n%s", out, e.out)
