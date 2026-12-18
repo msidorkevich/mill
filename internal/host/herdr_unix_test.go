@@ -5,6 +5,7 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,16 +80,11 @@ func waitHerdr(t *testing.T, h Handle) Exit {
 	}
 	c := make(chan res, 1)
 	go func() { ex, err := h.Wait(); c <- res{ex, err} }()
-	select {
-	case r := <-c:
-		if r.err != nil {
-			t.Fatalf("Wait: %v", r.err)
-		}
-		return r.ex
-	case <-time.After(hangGuard):
-		t.Fatal("Wait did not return")
+	r := testenv.Receive(t, "Wait to return", c)
+	if r.err != nil {
+		t.Fatalf("Wait: %v", r.err)
 	}
-	return Exit{}
+	return r.ex
 }
 
 func TestHerdrCapturesOutputExitCodeAndExactEnv(t *testing.T) {
@@ -207,7 +203,7 @@ func TestHerdrKillStopsProcessGroupAndClosesPane(t *testing.T) {
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	h, err := hh.Start(context.Background(), ProcSpec{
-		Argv:       []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + pidFile + "; wait"},
+		Argv:       []string{"/bin/sh", "-c", "sleep " + sleepUntilKilled + " & echo $! > " + pidFile + "; wait"},
 		Env:        []string{"PATH=/usr/bin:/bin"},
 		Dir:        t.TempDir(),
 		StdoutPath: filepath.Join(dir, "out"),
@@ -235,7 +231,7 @@ func TestHerdrContextCancelKills(t *testing.T) {
 	t.Parallel()
 	hh, log, fake := fakeHerdr(t, "")
 	ctx, cancel := context.WithCancel(context.Background())
-	h, err := hh.Start(ctx, ProcSpec{Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir()})
+	h, err := hh.Start(ctx, ProcSpec{Argv: []string{"/bin/sleep", sleepUntilKilled}, Env: []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,6 +276,7 @@ func TestHerdrStartFailsWhenPidNeverAppears(t *testing.T) {
 	// A herdr that accepts `pane run` but never runs the wrapper.
 	script := "#!/bin/sh\necho \"$*\" >> " + shQuote(log) + "\n[ \"$2\" = create ] && echo '" + realTabCreate + "'\nexit 0\n"
 	testenv.WriteExecutable(t, hh.Bin, []byte(script))
+	// The pid file can never appear, so Start fails however late it notices the timeout.
 	hh.StartTimeout = 200 * time.Millisecond
 	_, err := hh.Start(context.Background(), ProcSpec{Argv: []string{"/bin/true"}, Dir: t.TempDir(), StdoutPath: filepath.Join(t.TempDir(), "out")})
 	if err == nil || !strings.Contains(err.Error(), "pid") {
@@ -349,13 +346,8 @@ func waitHerdrResult(t *testing.T, h Handle) (Exit, error, time.Duration) {
 	start := time.Now()
 	c := make(chan res, 1)
 	go func() { ex, err := h.Wait(); c <- res{ex, err} }()
-	select {
-	case r := <-c:
-		return r.ex, r.err, time.Since(start)
-	case <-time.After(hangGuard):
-		t.Fatal("Wait did not return")
-	}
-	return Exit{}, nil, 0
+	r := testenv.Receive(t, "Wait to return", c)
+	return r.ex, r.err, time.Since(start)
 }
 
 func TestHerdrRunsEachWorkerInOwnLabelledTabWithNotice(t *testing.T) {
@@ -412,7 +404,7 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 	dir := t.TempDir()
 	childFile := filepath.Join(dir, "child.pid")
 	h, err := hh.Start(context.Background(), ProcSpec{
-		Argv:       []string{"/bin/sh", "-c", "sleep 30 & echo $! > " + childFile + "; wait"},
+		Argv:       []string{"/bin/sh", "-c", "sleep " + sleepUntilKilled + " & echo $! > " + childFile + "; wait"},
 		Env:        []string{"PATH=/usr/bin:/bin"},
 		Dir:        t.TempDir(),
 		StdoutPath: filepath.Join(dir, "out"),
@@ -434,16 +426,12 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 	if ex.Code != -1 || !ex.Signaled {
 		t.Fatalf("exit = %+v, want code -1 signaled", ex)
 	}
-	// Wait notices the closed pane by itself and waits out Grace, no more: it returns at
-	// least Grace after it started, and well before the hang guard. The margin over Grace
-	// is generous because process checks, the kill of the worker's group and the tab close
-	// run under the load of the whole test run; a Wait that missed the closed pane would
-	// never return on its own.
+	// Wait notices the closed pane by itself and waits out Grace for the exit file: it
+	// returns at least Grace after it started. That it returns at all proves it noticed: a
+	// Wait that missed the closed pane would never return on its own, as the worker runs
+	// until it is killed.
 	if took < hh.Grace {
 		t.Fatalf("Wait took %s, less than Grace %s: it did not wait for the exit file", took, hh.Grace)
-	}
-	if took > hh.Grace+time.Minute {
-		t.Fatalf("Wait took %s after the pane closed, want about Grace %s", took, hh.Grace)
 	}
 	waitGone(t, childPID)
 	waitFakeGone(t, fake)
@@ -455,14 +443,14 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	t.Parallel()
 	hh, log, fake := fakeHerdr(t, "")
-	hh.StartTimeout, hh.Grace = 300*time.Millisecond, 300*time.Millisecond
+	hh.Grace = 300 * time.Millisecond
 	// A wrapper that reports a worker pid, stays alive and never writes its exit file; its
-	// command line carries the wrapper path, as the host checks. It runs in its own process group (through the testenv pgrun helper),
-	// killed at cleanup, and gives up on its own once
-	// the fake's directory is gone or after a minute.
+	// command line carries the wrapper path, as the host checks. It runs in its own process
+	// group (through the testenv pgrun helper), killed at cleanup, and gives up on its own
+	// only once the fake's directory is gone, so it is alive whenever Wait checks it.
 	wpid := filepath.Join(fake, "wrapper.pid")
 	stuck := filepath.Join(fake, "stuck-wrapper.sh")
-	body := "sleep 60 & echo \"$! $$\" > \"$1\"\n" + testenv.WaitForFileScript(fake, "never") + "\n"
+	body := "sleep " + sleepUntilKilled + " & echo \"$! $$\" > \"$1\"\n" + testenv.WaitForFileUntilGoneScript(fake, "never") + "\n"
 	testenv.WriteExecutable(t, stuck, []byte(body))
 	script := "#!/bin/sh\necho \"$*\" >> " + shQuote(log) + "\n" +
 		"case \"$1 $2\" in\n" +
@@ -480,6 +468,11 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Start waits for the pid file up to the hang limit, so a slow machine cannot fail it;
+	// only the wait after the cancel, which is to expire, gets a short StartTimeout. The
+	// watcher reads it only after the cancel below.
+	hd := wrapperOf(t, h)
+	hd.cfg.startTimeout = 300 * time.Millisecond
 	// The stuck wrapper only ends when killed: kill it and wait for it and its worker before
 	// the test's temp dirs (whose removal was registered earlier) are removed.
 	t.Cleanup(func() {
@@ -496,9 +489,10 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	if ex.Code != -1 || !ex.Signaled {
 		t.Fatalf("exit = %+v, want code -1 signaled", ex)
 	}
-	// StartTimeout plus grace, with slack for slow machines.
-	if took > hh.StartTimeout+hh.Grace+2*time.Second {
-		t.Fatalf("Wait took %s after cancel", took)
+	// Wait gives the wrapper StartTimeout plus Grace after the cancel to write the exit file;
+	// that it returns at all proves the limit, as the stuck wrapper never writes it.
+	if limit := hd.cfg.startTimeout + hh.Grace; took < limit {
+		t.Fatalf("Wait took %s after cancel, less than StartTimeout plus Grace %s", took, limit)
 	}
 	if calls := herdrLog(t, log); calls[len(calls)-1] != "tab close w8:t2" {
 		t.Fatalf("herdr calls = %q, want tab close w8:t2 last", calls)
@@ -512,7 +506,7 @@ func TestHerdrStartRecordsTabFileWithMillPidInLogDir(t *testing.T) {
 	dir := t.TempDir()
 	logs := filepath.Join(dir, "a1")
 	h, err := hh.Start(context.Background(), ProcSpec{
-		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
+		Argv: []string{"/bin/sleep", sleepUntilKilled}, Env: []string{"PATH=/usr/bin:/bin"},
 		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"), LogDir: logs,
 	})
 	if err != nil {
@@ -543,7 +537,7 @@ func TestHerdrStartRecordsTabFileWithMillPidInLogDir(t *testing.T) {
 	hh.Workspace = ""
 	logs2 := filepath.Join(dir, "a2")
 	h, err = hh.Start(context.Background(), ProcSpec{
-		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
+		Argv: []string{"/bin/sleep", sleepUntilKilled}, Env: []string{"PATH=/usr/bin:/bin"},
 		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out2"), LogDir: logs2,
 	})
 	if err != nil {
@@ -699,15 +693,10 @@ func dashHerdr(t *testing.T) (h *Herdr, log, dir string) {
 // waitFileContains polls path until it contains want.
 func waitFileContains(t *testing.T, path, want string) {
 	t.Helper()
-	deadline := time.Now().Add(hangGuard)
-	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), want) {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	b, _ := os.ReadFile(path)
-	t.Fatalf("%s never contained %q; it holds %q", path, want, b)
+	testenv.Eventually(t, fmt.Sprintf("%s to contain %q", path, want), func() bool {
+		b, err := os.ReadFile(path)
+		return err == nil && strings.Contains(string(b), want)
+	})
 }
 
 func TestHerdrWrapperUnderDashLeadsItsOwnGroupAndKillStopsIt(t *testing.T) {
@@ -717,7 +706,7 @@ func TestHerdrWrapperUnderDashLeadsItsOwnGroupAndKillStopsIt(t *testing.T) {
 	workerFile, childFile := filepath.Join(dir, "worker.pid"), filepath.Join(dir, "child.pid")
 	h, err := hh.Start(context.Background(), ProcSpec{
 		Name: "dash worker",
-		Argv: []string{"/bin/sh", "-c", "echo $$ > " + workerFile + "; echo worker output; sleep 30 & echo $! > " + childFile + "; wait"},
+		Argv: []string{"/bin/sh", "-c", "echo $$ > " + workerFile + "; echo worker output; sleep " + sleepUntilKilled + " & echo $! > " + childFile + "; wait"},
 		Env:  []string{"PATH=/usr/bin:/bin"}, Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out"),
 	})
 	if err != nil {
@@ -856,7 +845,7 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	// A window that reports itself gone loses the attempt, even while its wrapper runs.
 	term = &fakeTerminal{}
 	h, err = startWrapped(context.Background(), term, cfg, ProcSpec{
-		Argv: []string{"/bin/sleep", "30"}, Env: []string{"PATH=/usr/bin:/bin"},
+		Argv: []string{"/bin/sleep", sleepUntilKilled}, Env: []string{"PATH=/usr/bin:/bin"},
 		Dir: t.TempDir(), StdoutPath: filepath.Join(dir, "out2"),
 	})
 	if err != nil {

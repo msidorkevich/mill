@@ -86,7 +86,7 @@ func TestKeepFailedLeavesFailedWorkersTabOpenUntilTimerFires(t *testing.T) {
 
 func TestKeepFailedLeavesLostAttemptsTabOpenUntilTimerFires(t *testing.T) {
 	t.Parallel()
-	_, h, timer, log, logs := keepFailedStart(t, 5*time.Second, "sleep 30")
+	_, h, timer, log, logs := keepFailedStart(t, 5*time.Second, "sleep "+sleepUntilKilled)
 	if err := syscall.Kill(h.(*herdrHandle).wrapperPID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestKeepFailedClosesAtOnceOnSuccessOrWhenDisabled(t *testing.T) {
 
 func TestKeepFailedClosesKilledWorkersAtOnce(t *testing.T) {
 	t.Parallel()
-	_, h, timer, log, logs := keepFailedStart(t, 5*time.Second, "sleep 30")
+	_, h, timer, log, logs := keepFailedStart(t, 5*time.Second, "sleep "+sleepUntilKilled)
 	if err := h.Kill(); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
