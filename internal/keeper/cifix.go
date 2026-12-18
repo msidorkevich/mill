@@ -87,6 +87,8 @@ func (k *keeper) fixCI(ctx context.Context) error {
 				_, err := k.ciStaleBase(ctx, ts.ID, rec, true)
 				return err
 			}
+			k.steps.set("CI fixer "+ts.ID, "")
+			defer k.steps.set("", "")
 			return k.ciFix(ctx, ts.ID, rec)
 		}); err != nil {
 			return err

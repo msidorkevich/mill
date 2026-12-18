@@ -96,6 +96,13 @@ type Options struct {
 	// With ok true, release is called once the fixer has finished, on success or failure. nil
 	// starts the fixers without asking (agents unlimited by the pass).
 	TryAgent func(taskID string) (release func(), ok bool)
+	// Step, when set, is told the slow step a pass is in and what it waits on: it is called
+	// when a step starts (waitsOn empty), each time what it waits on changes (a load above
+	// gate_max_load, the gate slot, the CI probes), when the step ends, and with ("", "")
+	// when the pass ends, also on error. Nil reports nothing.
+	Step func(step, waitsOn string)
+	// steps is what the pass reports its steps through; Pass and Combined set it.
+	steps *stepper
 }
 
 // noAgentSlot is why a pass skipped a task whose fixer had no agent slot.
@@ -398,6 +405,9 @@ func (k *keeper) clearStaleIndexLock(ctx context.Context, id, wt string) error {
 // CI status query and the send-back of failed CI (ci_fix). Problems with one task block that
 // task and are reported in the result; an error means the pass itself could not continue.
 func Pass(ctx context.Context, o Options) (Result, error) {
+	steps := &stepper{fn: o.Step}
+	defer steps.finish()
+	o.steps = steps
 	res := Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
 		Blocked: []Blocked{}, Republished: []syncer.Republished{}, NeedsRepublish: []syncer.NeedsRepublish{}, Skipped: []Skipped{},
 		Queue: Queue{Published: []QueuePublished{}, Waiting: []QueueWaiting{}}, Busy: []syncer.Busy{}, CI: []cistatus.Change{},
@@ -487,8 +497,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	// Last, so that restacked and re-published tasks are queried at their new head.
+	steps.set("CI status", "CI probes")
 	changes, err := cistatus.Poll(ctx, cistatus.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now})
 	res.CI = append(res.CI, changes...)
+	steps.set("", "")
 	if k.pollFailed, err = cistatus.ReportFailures(ctx, err, o.Stderr, o.Out); err != nil {
 		return res, err
 	}
@@ -697,6 +709,8 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 	if err := k.claims().Activity(ctx, t.ID, "restack"); err != nil {
 		return err
 	}
+	k.steps.set("restack "+t.ID, "")
+	defer k.steps.set("", "")
 	ro := restack.Options{Pipeline: k.Pipeline, Store: k.Store, Cfg: k.Cfg, Claims: k.claims(), Origin: store.OriginKeepResolve, Verify: false, Now: k.Now}
 	// Read before the move, whose resolver and verifier add attempts.
 	current, err := k.approvalCurrent(ctx, t)
@@ -1092,14 +1106,24 @@ func (k *keeper) reusedGateAtHead(ctx context.Context, po publish.Options, t sto
 // then fails the next restack of the task.
 func (k *keeper) gateAtHead(ctx, gctx context.Context, po publish.Options, t store.Task, br store.Branch) (gate.Result, error) {
 	var g gate.Result
+	step := "keeper gate " + t.ID
+	k.steps.set(step, "")
+	defer k.steps.set("", "")
+	po.LoadProbe = k.steps.loadProbe(step, po.LoadProbe, po.Cfg)
 	err := claimwork.LockWorktree(ctx, br.Worktree, br.Name, func(lctx context.Context) (err error) {
 		rctx, cancel := context.WithCancel(lctx)
 		defer cancel()
 		stop := func() bool { return false }
 		defer func() { stop() }()
 		activity := po.GateActivity
-		po.GateActivity = func(step string) error {
-			if step == "waiting for gate" {
+		po.GateActivity = func(act string) error {
+			switch act {
+			case "waiting for gate":
+				k.steps.set(step, "gate slot")
+			case "gate":
+				k.steps.set(step, "")
+			}
+			if act == "waiting for gate" {
 				stop()
 				if gctx.Err() != nil {
 					cancel()
@@ -1110,7 +1134,7 @@ func (k *keeper) gateAtHead(ctx, gctx context.Context, po publish.Options, t sto
 			if activity == nil {
 				return nil
 			}
-			return activity(step)
+			return activity(act)
 		}
 		g, err = publish.GateAtHead(rctx, po, t, br, "keeper")
 		if err == nil && gctx.Err() != nil {
@@ -1318,4 +1342,83 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 		Log: func(rp syncer.Republished) {
 			w.Logf("%s: republished %s at %s", rp.TaskID, rp.Ref, strx.Short(rp.SHA))
 		}})
+}
+
+// stepper reports the current step of a pass to Options.Step, once per change. The zero
+// value and a nil fn report nothing.
+type stepper struct {
+	fn         func(step, waitsOn string)
+	mu         sync.Mutex
+	step, wait string
+}
+
+// set reports step and what it waits on when either differs from the last report.
+func (s *stepper) set(step, waitsOn string) {
+	if s == nil || s.fn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.step == step && s.wait == waitsOn {
+		return
+	}
+	s.step, s.wait = step, waitsOn
+	s.fn(step, waitsOn)
+}
+
+// finish reports the end of the pass: an empty step, even when none was reported before.
+func (s *stepper) finish() {
+	if s == nil || s.fn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.step, s.wait = "", ""
+	s.fn("", "")
+}
+
+// waitingOnLoad reports whether the last report says the step waits on the load.
+func (s *stepper) waitingOnLoad() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.HasPrefix(s.wait, "load (")
+}
+
+// loadReporter reports a load above the limit as what step waits on, each time the reading
+// changes, and clears it when the load is at or under the limit.
+type loadReporter struct {
+	sysload.Probe
+	s    *stepper
+	step string
+	max  func() float64 // the limit now; 0 means no wait
+}
+
+func (p *loadReporter) Load1() (float64, error) {
+	l, err := p.Probe.Load1()
+	if err != nil {
+		return l, err
+	}
+	if m := p.max(); m > 0 && l > m {
+		p.s.set(p.step, fmt.Sprintf("load (%.1f > gate_max_load %g)", l, m))
+	} else if p.s.waitingOnLoad() {
+		p.s.set(p.step, "")
+	}
+	return l, nil
+}
+
+// loadProbe wraps the load probe of a gate of step (nil means the system's) so that its
+// readings report what the step waits on. Without Options.Step it returns probe unchanged.
+func (s *stepper) loadProbe(step string, probe sysload.Probe, cfg config.Config) sysload.Probe {
+	if s == nil || s.fn == nil {
+		return probe
+	}
+	if probe == nil {
+		probe = publish.LoadWaitSystem()
+	}
+	return &loadReporter{Probe: probe, s: s, step: step, max: func() float64 {
+		if cfg.GateLoadWait.Duration <= 0 {
+			return 0
+		}
+		return cfg.MaxLoad(probe.CPUs())
+	}}
 }
