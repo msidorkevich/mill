@@ -120,14 +120,21 @@ func (e *executor) step(ctx context.Context, id string, fn func(tk *keeper, t st
 }
 
 // mine reports whether the keeper restacks a's task itself: one that only conflicts with the
-// moved base branch, one stacked on a parent restacked by the keeper in this pass, and one a
-// previous pass left stale. The sync restacks the others (off a landed parent, onto a moved
-// parent, a restack-blocked retry) as it does on its own.
+// moved base branch, a published one off a landed parent with restack_gate = "ci", one stacked
+// on a parent restacked by the keeper in this pass, and one a previous pass left stale. The
+// sync restacks the others (off a landed parent otherwise, onto a moved parent, a
+// restack-blocked retry) as it does on its own.
 func (e *executor) mine(a reconcile.Action) bool {
 	if !e.inScope(a.TaskID) {
 		return false
 	}
 	if e.stale[a.TaskID] {
+		return true
+	}
+	if a.Landed && e.k.Cfg.RestackGateCI() && store.IsPublished(a.Expect.Status) {
+		// A published task whose parent landed moves onto the base branch in the pass that
+		// lands the parent and is re-published at once, CI being its check (deferGateToCI).
+		// With restack_gate = "local" the sync moves it, queueing its gate with QueueWork.
 		return true
 	}
 	if a.Onto == e.k.Cfg.BaseBranch && !a.Landed && a.Expect.Status != store.TaskBlocked {

@@ -449,7 +449,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	sr, err := syncer.Sync(ctx, syncer.Options{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, Host: o.Host, Out: o.Out, Stderr: o.Stderr, Now: o.Now, SkipCIStatus: true,
 		ReportRedGate: true, LeaveFanIn: true, Claimer: o.Claimer, MaxParallelGates: o.MaxParallelGates, GateSlotPoll: o.GateSlotPoll,
 		Pipeline: o.Pipeline, ResolveOrigin: store.OriginKeepResolve, Fetch: o.Fetch, Sleep: o.Sleep, MergeRecheckInterval: o.MergeRecheckInterval,
-		TryAgent: o.TryAgent, QueueGate: k.syncQueueGate(syncGates),
+		TryAgent: o.TryAgent, QueueGate: k.unlessParentPending(k.syncQueueGate(syncGates)),
 		Executor: func(sx *syncer.Executor, d reconcile.Deps) syncer.PassExecutor {
 			kx = newExecutor(k, sx, d)
 			return kx
@@ -753,11 +753,11 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		return nil // the engine blocked the task and said why
 	}
 	if res.UpToDate {
-		if !claimwork.RestackBlocked(t) {
+		if !claimwork.RestackBlocked(t) && !landed {
 			return nil
 		}
-		// The branch already contains tip: record it as the task's base and give the task its
-		// status back.
+		// The branch already contains tip: record it as the task's base (off a landed parent,
+		// the base branch) and give the task its status back; a published task is re-published.
 		if landed {
 			br.Base = k.Cfg.BaseBranch
 		}
@@ -1023,6 +1023,19 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		return false, k.claims().Hold(ctx, t, flaky)
 	}
 
+	if !r.agent {
+		// Never gated onto a parent that is about to change: its work restacks the task again.
+		// A task gated locally gates alongside its parents in the stack (their failures cancel
+		// it); one deferred to CI or queued waits for them first.
+		wait := k.QueueWork || (wasPublished && k.Cfg.RestackGateCI())
+		if parent, why, err := k.parentPending(ctx, t.ID, wait); err != nil || parent != "" {
+			if err != nil {
+				return false, err
+			}
+			k.claims().Logf("%s: not gated yet: its parent %s %s; left for its parent's work to finish", t.ID, parent, why)
+			return true, nil
+		}
+	}
 	if !r.agent && wasPublished && k.Cfg.RestackGateCI() {
 		// restack_gate = "ci": the review's CI checks the re-published head instead.
 		return k.deferGateToCI(ctx, t, br, r, po)
@@ -1342,11 +1355,130 @@ func (k *keeper) staleParent(ctx context.Context, t store.Task, head string) (bo
 		}
 	}
 	if parent == "" {
+		// A parent that landed during the move: the task is still based on its branch, which a
+		// re-publish refuses; restacked again, it moves onto the base branch.
+		var err error
+		if parent, err = k.landedBase(ctx, t.ID); err != nil {
+			return false, err
+		}
+	}
+	if parent == "" {
 		return false, nil
 	}
 	k.step.MarkStale()
 	k.claims().Logf("%s: its parent %s moved after this restack; not gated or published, restacking it again", t.ID, parent)
 	return true, nil
+}
+
+// unlessParentPending wraps the sync's QueueGate: a task whose parent is about to change (see
+// parentPending) is not queued onto it but left for its parent's work to finish, which
+// restacks it again. nil stays nil (the sync gates inline).
+func (k *keeper) unlessParentPending(queue func(ctx context.Context, t store.Task, br store.Branch) error) func(ctx context.Context, t store.Task, br store.Branch) error {
+	if queue == nil {
+		return nil
+	}
+	return func(ctx context.Context, t store.Task, br store.Branch) error {
+		parent, why, err := k.parentPending(ctx, t.ID, false)
+		if err != nil {
+			return err
+		}
+		if parent != "" {
+			k.claims().Logf("%s: not gated yet: its parent %s %s; left for its parent's work to finish", t.ID, parent, why)
+			return nil
+		}
+		return queue(ctx, t, br)
+	}
+}
+
+// landedBase returns the landed dependency of task id whose branch is still id's recorded
+// base, "" when none is.
+func (k *keeper) landedBase(ctx context.Context, id string) (string, error) {
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("load the branch of %s to check its base: %w", id, err)
+	}
+	deps, err := k.Store.TaskDeps(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read the dependencies of %s: %w", id, err)
+	}
+	for _, d := range deps {
+		dt, err := k.Store.GetTask(ctx, d)
+		if err != nil {
+			return "", fmt.Errorf("load %s, a dependency of %s: %w", d, id, err)
+		}
+		if dt.Status != store.TaskLanded {
+			continue
+		}
+		db, err := k.Store.GetBranch(ctx, d)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("load the branch of %s, a dependency of %s: %w", d, id, err)
+		}
+		if db.Name != "" && db.Name == br.Base {
+			return d, nil
+		}
+	}
+	return "", nil
+}
+
+// parentPending returns a dependency of the restacked task id that is about to change, and
+// why: one with keeper work queued or running (a queued move or gate), or a published one not
+// re-published at its recorded head. With wait, the parents in the task's stack are waited for
+// first (a parent whose gate failed is not pending: the caller blocks the task for it); without,
+// they are left to the stack, which orders the task's gate and publish after theirs. "" when
+// none is.
+func (k *keeper) parentPending(ctx context.Context, id string, wait bool) (parent, why string, err error) {
+	inStack := map[string]bool{}
+	if k.step != nil && wait {
+		failed, err := k.step.WaitParents(ctx)
+		if err != nil || failed != "" {
+			return "", "", err
+		}
+	} else if k.step != nil {
+		for _, p := range k.step.ParentIDs() {
+			inStack[p] = true
+		}
+	}
+	if parent, err := k.parentWithWork(ctx, id); err != nil || (parent != "" && !inStack[parent]) {
+		return parent, "has keeper work queued or running", err
+	}
+	deps, err := k.Store.TaskDeps(ctx, id)
+	if err != nil {
+		return "", "", fmt.Errorf("read the dependencies of %s to check that they are re-published: %w", id, err)
+	}
+	for _, d := range deps {
+		if inStack[d] {
+			continue
+		}
+		dt, err := k.Store.GetTask(ctx, d)
+		if err != nil {
+			return "", "", fmt.Errorf("load %s, a dependency of %s: %w", d, id, err)
+		}
+		if !store.IsPublished(dt.Status) {
+			continue
+		}
+		db, err := k.Store.GetBranch(ctx, d)
+		if err != nil {
+			return "", "", fmt.Errorf("load the branch of %s, a dependency of %s: %w", d, id, err)
+		}
+		if db.PublishedSHA == "" || db.HeadSHA == "" {
+			continue
+		}
+		pubTree, err := gitx.TreeOf(ctx, k.Paths.Root, db.PublishedSHA)
+		if err != nil {
+			return "", "", fmt.Errorf("read the published tree of %s, a dependency of %s: %w", d, id, err)
+		}
+		headTree, err := gitx.TreeOf(ctx, k.Paths.Root, db.HeadSHA)
+		if err != nil {
+			return "", "", fmt.Errorf("read the head tree of %s, a dependency of %s: %w", d, id, err)
+		}
+		if pubTree != headTree {
+			return d, fmt.Sprintf("is not re-published at its head %s yet", strx.Short(db.HeadSHA)), nil
+		}
+	}
+	return "", "", nil
 }
 
 // republish pushes a changed published task again (syncer.RestackOps.Republish).

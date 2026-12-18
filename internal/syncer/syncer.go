@@ -65,7 +65,8 @@ type Options struct {
 	ReportRedGate bool
 	// QueueGate, when set, is called instead of gating a task the sync restacked, once its
 	// new head is recorded (a task settled without a move is gated inline): it queues the
-	// gate and the re-publish for later (the keeper's queued work). nil gates inline.
+	// gate and the re-publish for later (the keeper's queued work), after the gates of the
+	// task's parents in the pass were queued. nil gates inline.
 	QueueGate func(ctx context.Context, t store.Task, br store.Branch) error
 	// LeaveFanIn leaves tasks with several dependencies to the caller (the keeper restacks
 	// them with conflict handling). Off, a moved fan-in task is restacked and a conflict
@@ -1318,6 +1319,13 @@ func (s *syncer) gateAndPublish(ctx, gctx context.Context, t store.Task, br stor
 		}
 	}
 	if s.QueueGate != nil && moved {
+		// The parents' gates are queued first, so that QueueGate sees a parent that is about
+		// to change.
+		if s.step != nil {
+			if _, err := s.step.WaitParents(ctx); err != nil {
+				return false, err
+			}
+		}
 		return true, s.QueueGate(ctx, t, br)
 	}
 	if err := s.w.Activity(ctx, t.ID, "waiting for gate"); err != nil {
