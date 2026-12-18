@@ -781,6 +781,12 @@ the flaky test (or the command, when its tests are not known), records a `gate-f
 event and names the goal in the task's reason. One goal is proposed per test; a later block of the
 same test reuses the open goal.
 
+The fix goal has one task, which checks the flaky tests alone, narrowed by the `rerun` rule. When
+the rule also sets `stress` (the `rerun.stress` key, see [CONFIG.md](CONFIG.md)), the task gets a second check that runs
+the same tests with that command, on an overloaded machine, and its spec and acceptance say that
+the tests must pass under it however slow the machine is. A flaky command whose tests are not
+known gets no stress check.
+
 Two cases are no block. The gate fails like any gate, so the implementer gets a finding, when the
 task added the flaky test itself, and when the task is a fix goal's own task. A gate run for a
 keeper fixer or `mill task rebase` passes on a flake.
