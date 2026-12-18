@@ -105,8 +105,8 @@ func (s *Store) KeeperWorkQueue(ctx context.Context) ([]KeeperWork, error) {
 }
 
 // FinishKeeperWork records that the running keeper work id ended at at in state (done or
-// failed) with outcome. An unknown item, one of another repository or one not running is an
-// error.
+// failed) with outcome, and releases the claim its owner holds on its task. An unknown item,
+// one of another repository or one not running is an error.
 func (s *Store) FinishKeeperWork(ctx context.Context, id int64, state, outcome string, at time.Time) error {
 	if state != KeeperWorkDone && state != KeeperWorkFailed {
 		return fmt.Errorf("finish keeper work %d: state %q is not %q or %q; pass one of them", id, state, KeeperWorkDone, KeeperWorkFailed)
@@ -116,9 +116,9 @@ func (s *Store) FinishKeeperWork(ctx context.Context, id int64, state, outcome s
 		return fmt.Errorf("finish keeper work %d: %w; check that the mill database is writable and retry", id, err)
 	}
 	defer tx.Rollback()
-	var cur, kind, taskID string
-	err = tx.QueryRowContext(ctx, `SELECT state, kind, task_id FROM keeper_work WHERE id = ? AND `+s.repoTaskCond("task_id"),
-		s.withRepo(id)...).Scan(&cur, &kind, &taskID)
+	var cur, kind, taskID, owner string
+	err = tx.QueryRowContext(ctx, `SELECT state, kind, task_id, owner FROM keeper_work WHERE id = ? AND `+s.repoTaskCond("task_id"),
+		s.withRepo(id)...).Scan(&cur, &kind, &taskID, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("finish keeper work %d: no such keeper work in this repository; list the queue and pass the id of a running item", id)
 	}
@@ -131,6 +131,11 @@ func (s *Store) FinishKeeperWork(ctx context.Context, id int64, state, outcome s
 	if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, outcome = ?, ended_at = ? WHERE id = ?`,
 		state, outcome, at.UTC().Format(timeLayout), id); err != nil {
 		return fmt.Errorf("finish keeper work %d: %w; check that the mill database is writable and retry", id, err)
+	}
+	if owner != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, taskID, owner); err != nil {
+			return fmt.Errorf("finish keeper work %d: release the claim on %s: %w; check that the mill database is writable and retry", id, taskID, err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("finish keeper work %d: %w; check that the mill database is writable and retry", id, err)
