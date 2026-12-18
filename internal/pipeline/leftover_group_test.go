@@ -23,26 +23,41 @@ import (
 )
 
 // lgShell returns a Shell step that starts /bin/sleep 300 as the leader of a new process
-// group, writes its pid to dir/pid and loops until dir/ready exists. The sleeper runs
+// group, writes its pid to dir/pid and loops, with no time limit, until dir/ready exists. The sleeper runs
 // without the attempt marker in its environment, so on every platform only the group
 // sampling can find it.
 func lgShell(dir string) string {
 	return testenv.PgrunPrefix() + " env -u " + host.AttemptEnv + " /bin/sleep 300 >/dev/null 2>&1 & echo $! > " +
-		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileScript(dir, "ready")
+		testenv.Quote(filepath.Join(dir, "pid")) + "; " + testenv.WaitForFileUntilGoneScript(dir, "ready")
 }
 
-// lgReadPid waits for dir/pid to hold a pid, until a deadline. It returns 0 when it does not.
-func lgReadPid(dir string) int {
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
+// lgPoll waits until cond holds, checking it every few milliseconds, or until ctx ends. It
+// reports whether cond held. It is for goroutines other than the test's, which cannot use
+// testenv.Eventually; ctx is a testenv.HangContext.
+func lgPoll(ctx context.Context, cond func() bool) bool {
+	for !cond() {
+		select {
+		case <-ctx.Done():
+			return cond()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+// lgReadPid waits for dir/pid to hold a pid, until ctx ends. It returns 0 when it does not.
+func lgReadPid(ctx context.Context, dir string) int {
+	pid := 0
+	lgPoll(ctx, func() bool {
 		if b, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil && strings.HasSuffix(string(b), "\n") {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-				return pid
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				pid = n
+				return true
 			}
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	return 0
+		return false
+	})
+	return pid
 }
 
 // lgKillOnCleanup kills the process recorded in dir/pid, if any, when the test ends.
@@ -63,18 +78,13 @@ func lgKillOnCleanup(t *testing.T, dir string) {
 	})
 }
 
-// lo2RunsSleep waits for process pid, the leader of its group, to be /bin/sleep, until a
-// deadline. It reports whether it is.
-func lo2RunsSleep(pid int) bool {
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
+// lo2RunsSleep waits for process pid, the leader of its group, to be /bin/sleep, until ctx
+// ends. It reports whether it is.
+func lo2RunsSleep(ctx context.Context, pid int) bool {
+	return lgPoll(ctx, func() bool {
 		procs, err := host.ListGroupProcesses([]int{pid})
-		if err == nil && slices.ContainsFunc(procs, func(p host.GroupProcess) bool { return p.PID == pid && p.Command == "sleep" }) {
-			return true
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	return false
+		return err == nil && slices.ContainsFunc(procs, func(p host.GroupProcess) bool { return p.PID == pid && p.Command == "sleep" })
+	})
 }
 
 // The sleeper used to survive when a second began between its start and the group watch's:
@@ -89,11 +99,12 @@ func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
 		runner.RoleVerifier:    {verdict("pass")},
 	}, nil)
 	e.p.GroupSampleInterval = 5 * time.Millisecond
+	hang := testenv.HangContext(t)
 	e.p.onGroupSeen = func(pgid int) {
 		// pgrun execs the sleeper in place, so its pid is the group id. The group can be seen
 		// before that exec: the worker goes on only once the group runs the sleeper, which
 		// has neither the marker nor the test binary's name.
-		if pid := lgReadPid(dir); pid != 0 && pid == pgid && lo2RunsSleep(pid) {
+		if pid := lgReadPid(hang, dir); pid != 0 && pid == pgid && lo2RunsSleep(hang, pid) {
 			if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
 				t.Errorf("write the ready file: %v", err)
 			}
@@ -153,20 +164,21 @@ func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
 }
 
 // TestAttemptGroupSampleFailureIsOneWarning puts a ps first on PATH that fails the listing of
-// process groups and passes every other call to the real ps. It changes PATH, so it does not
-// run in parallel.
+// process groups and passes every other call to the real ps. The failing listing creates a
+// file the implementer waits for, so the worker runs until the sampler has failed at least
+// once. It changes PATH, so it does not run in parallel.
 func TestAttemptGroupSampleFailureIsOneWarning(t *testing.T) {
 	realPS, err := exec.LookPath("ps")
 	if err != nil {
 		t.Skip("ps not installed")
 	}
-	bin := t.TempDir()
-	script := "#!/bin/sh\nif [ \"$2\" = pid=,ppid=,pgid=,uid= ]; then echo 'ps broke' >&2; exit 1; fi\nexec " +
-		testenv.Quote(realPS) + " \"$@\"\n"
+	bin, barrier := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\nif [ \"$2\" = pid=,ppid=,pgid=,uid= ]; then : > " + testenv.Quote(filepath.Join(barrier, "sampled")) +
+		"; echo 'ps broke' >&2; exit 1; fi\nexec " + testenv.Quote(realPS) + " \"$@\"\n"
 	testenv.WriteExecutable(t, filepath.Join(bin, "ps"), []byte(script))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e := loSetup(t, "true", runner.Script{
-		runner.RoleImplementer: {loImpl("sleep 0.2")},
+		runner.RoleImplementer: {loImpl(testenv.WaitForFileUntilGoneScript(barrier, "sampled"))},
 		runner.RoleVerifier:    {verdict("pass")},
 	}, nil)
 	e.p.GroupSampleInterval = time.Millisecond

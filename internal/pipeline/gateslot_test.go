@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const gateSlotPipelinePoll = time.Millisecond
@@ -42,45 +44,27 @@ func gateSlotPipelineHold(t *testing.T, e *env) func() {
 	}
 }
 
-// gateSlotPipelineWaitPhase polls until task id is running in phase, or fails after a deadline.
+// gateSlotPipelineWaitPhase waits until task id is running in phase.
 func gateSlotPipelineWaitPhase(t *testing.T, e *env, id, phase string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		tk, err := e.p.Store.GetTask(context.Background(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tk.Status == store.TaskRunning && tk.Phase == phase {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never reached phase %q (now %s/%q)", id, phase, tk.Status, tk.Phase)
-		}
-		time.Sleep(gateSlotPipelinePoll)
-	}
+	gateSlotPipelineWaitAnyPhase(t, e, []string{id}, phase)
 }
 
-// gateSlotPipelineWaitAnyPhase polls until one of ids is running in phase, or fails after a
-// deadline.
+// gateSlotPipelineWaitAnyPhase waits until one of ids is running in phase.
 func gateSlotPipelineWaitAnyPhase(t *testing.T, e *env, ids []string, phase string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	testenv.Eventually(t, fmt.Sprintf("one of %v to run in phase %q", ids, phase), func() bool {
 		for _, id := range ids {
 			tk, err := e.p.Store.GetTask(context.Background(), id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tk.Status == store.TaskRunning && tk.Phase == phase {
-				return
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("none of %v reached phase %q", ids, phase)
-		}
-		time.Sleep(gateSlotPipelinePoll)
-	}
+		return false
+	})
 }
 
 type gateSlotPipelineResult struct {
@@ -99,19 +83,15 @@ func gateSlotPipelineStart(e *env, ctx context.Context, id string) chan gateSlot
 
 func gateSlotPipelineWait(t *testing.T, done chan gateSlotPipelineResult) gateSlotPipelineResult {
 	t.Helper()
-	select {
-	case r := <-done:
-		return r
-	case <-time.After(2 * time.Minute):
-		t.Fatal("the task run did not end")
-		return gateSlotPipelineResult{}
-	}
+	return testenv.Receive(t, "the end of the task run", done)
 }
 
 // gateSlotPipelineRendezvous holds each implementer run until n of them are running at once,
-// which proves the agents run concurrently; it fails the run when they never meet.
+// which proves the agents run concurrently; it fails the run when they have not met when hang
+// (testenv.HangContext) ends.
 type gateSlotPipelineRendezvous struct {
 	inner   runner.Runner
+	hang    context.Context
 	n       int
 	mu      sync.Mutex
 	arrived int
@@ -129,7 +109,7 @@ func (r *gateSlotPipelineRendezvous) Run(ctx context.Context, req runner.Request
 		r.mu.Unlock()
 		select {
 		case <-r.all:
-		case <-time.After(2 * time.Minute):
+		case <-r.hang.Done():
 			return runner.Result{}, errors.New("implementers did not run concurrently")
 		}
 	}
@@ -157,7 +137,7 @@ func TestGateSlotGatesOfConcurrentTasksNeverOverlapWhileAgentsDo(t *testing.T) {
 		"g1/a": {runner.RoleImplementer: step("a.txt"), runner.RoleVerifier: pass},
 		"g1/b": {runner.RoleImplementer: step("b.txt"), runner.RoleVerifier: pass},
 	}})
-	e.p.Runner = &gateSlotPipelineRendezvous{inner: e.fake, n: 2, all: make(chan struct{})}
+	e.p.Runner = &gateSlotPipelineRendezvous{inner: e.fake, hang: testenv.HangContext(t), n: 2, all: make(chan struct{})}
 	e.goal(t, []string{}, []string{})
 
 	ids := []string{"g1/a", "g1/b"}
@@ -290,11 +270,11 @@ func TestGateSlotHoldersShareTheSlots(t *testing.T) {
 		r, err := s.Store.AcquireGateSlot(ctx, s.Holder, s.Max, s.Poll, s.OnWait)
 		got <- acquired{r, err}
 	}()
-	<-waited
+	testenv.Receive(t, "the merge holder to wait for the kept slot", waited)
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	a := <-got
+	a := testenv.Receive(t, "the merge holder's slot after the release", got)
 	if a.err != nil {
 		t.Fatalf("GateSlot holder after release: %v", a.err)
 	}

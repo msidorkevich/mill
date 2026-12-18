@@ -23,6 +23,7 @@ import (
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const mergeCheckPoll = time.Millisecond
@@ -113,7 +114,7 @@ func mergeCheckSetup(t *testing.T, mergeCheckCmd string, script runner.FakeScrip
 	cfg.GateCheckBase = false
 	cfg.OwnsPolicy = "off"
 	cfg.WorktreeRoot = t.TempDir()
-	cfg.GateTimeout = config.Duration{Duration: 2 * time.Minute}
+	cfg.GateTimeout = config.Duration{Duration: testenv.HangLimit(t)} // the gates must pass, however slow the machine
 	cfg.Runner.Kind = "fake"
 	cfg.Runner.FakeScript = "unused"
 	cfg.Budget.Task = budget.Limits{}
@@ -364,16 +365,10 @@ func TestMergeCheckRunsInGateSlot(t *testing.T) {
 		}
 		done <- out
 	}()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		if _, err := os.Stat(started); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the merge check command never started\n%s", e.out)
-		}
-		time.Sleep(mergeCheckPoll)
-	}
+	testenv.Eventually(t, "the merge check command to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
 	// While the command runs, the only gate slot is held: taking one has to wait.
 	waited := make(chan struct{})
 	var once sync.Once
@@ -386,18 +381,21 @@ func TestMergeCheckRunsInGateSlot(t *testing.T) {
 		}
 		acquired <- err
 	}()
+	hang := testenv.HangContext(t)
 	select {
 	case <-waited:
 	case err := <-acquired:
 		t.Fatalf("a gate slot was free while the merge check command ran (err %v)", err)
+	case <-hang.Done():
+		t.Fatalf("the probe neither waited for a gate slot nor got one\n%s", e.out)
 	}
 	if err := os.WriteFile(goOn, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-acquired; err != nil {
+	if err := testenv.Receive(t, "the probe's gate slot", acquired); err != nil {
 		t.Fatal(err)
 	}
-	if out := <-done; out.Status != store.TaskVerified {
+	if out := testenv.Receive(t, "the outcome of b", done); out.Status != store.TaskVerified {
 		t.Fatalf("b outcome = %+v, want verified\n%s", out, e.out)
 	}
 	e.assertNoMergeCheckWorktree(t)

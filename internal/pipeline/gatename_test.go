@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/runner"
@@ -16,9 +15,10 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-// labelHerdr is a herdr host whose fake binary creates tabs but never runs a command, so
-// every gate command falls back to the exec host. It logs each tab label it is asked for
-// to the returned file, one per line.
+// labelHerdr is a herdr host whose fake binary creates tabs but fails to run a command in
+// them, so every start fails at once (no start timeout is waited out) and every gate command
+// falls back to the exec host. It logs each tab label it is asked for to the returned file,
+// one per line.
 func labelHerdr(t *testing.T) (*host.Herdr, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -29,10 +29,11 @@ func labelHerdr(t *testing.T) (*host.Herdr, string) {
 		"  while [ $# -gt 0 ]; do if [ \"$1\" = --label ]; then echo \"$2\" >> '" + log + "'; fi; shift; done\n" +
 		"  echo '{\"result\":{\"root_pane\":{\"pane_id\":\"w1:p1\"},\"tab\":{\"tab_id\":\"w1:t1\"}}}' ;;\n" +
 		"'tab close') echo '{\"result\":{\"type\":\"ok\"}}' ;;\n" +
+		"'pane run') echo 'pane run refused by the test' >&2; exit 1 ;;\n" +
 		"esac\nexit 0\n"
 	bin := filepath.Join(dir, "herdr")
 	testenv.WriteExecutable(t, bin, []byte(script))
-	return &host.Herdr{Bin: bin, Poll: time.Millisecond, StartTimeout: 2 * time.Second, Grace: 100 * time.Millisecond}, log
+	return &host.Herdr{Bin: bin}, log
 }
 
 // distinctLabels are the labels in log, each once, in the order first asked for.
