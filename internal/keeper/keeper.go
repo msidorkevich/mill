@@ -103,7 +103,10 @@ type Options struct {
 	Step func(step, waitsOn string)
 	// QueueWork, when set, makes a pass queue the CI fixer of a task (its CI failure, or its
 	// gate red after the sync's restack) as store.KeeperWorkCIFix work instead of running it;
-	// RunWork runs it later. False runs the fixer inline, in the pass.
+	// RunWork runs it later. It also makes a pass queue the local gate of a restacked task
+	// (restack_gate = "local", or the sync's re-gate) as store.KeeperWorkGate work: the moved
+	// branch is recorded, the gate and the re-publish are left to RunWork. False runs the
+	// fixer and the gate inline, in the pass.
 	QueueWork bool
 	// steps is what the pass reports its steps through; Pass and Combined set it.
 	steps *stepper
@@ -356,6 +359,7 @@ func (r *Result) add(o *Result) {
 	r.NeedsRepublish = append(r.NeedsRepublish, o.NeedsRepublish...)
 	r.Skipped = append(r.Skipped, o.Skipped...)
 	r.Busy = append(r.Busy, o.Busy...)
+	r.Queued = append(r.Queued, o.Queued...)
 }
 
 // gateOptions are the publish options for re-running the gate of the claimed task id: its
@@ -441,10 +445,11 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	// One reconcile pass decides what to land, restack, gate, re-publish and block; the
 	// keeper's executor restacks with the resolver and the fixer, the sync's does the rest.
 	var kx *executor
+	syncGates := &syncQueuedGates{}
 	sr, err := syncer.Sync(ctx, syncer.Options{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, Host: o.Host, Out: o.Out, Stderr: o.Stderr, Now: o.Now, SkipCIStatus: true,
 		ReportRedGate: true, LeaveFanIn: true, Claimer: o.Claimer, MaxParallelGates: o.MaxParallelGates, GateSlotPoll: o.GateSlotPoll,
 		Pipeline: o.Pipeline, ResolveOrigin: store.OriginKeepResolve, Fetch: o.Fetch, Sleep: o.Sleep, MergeRecheckInterval: o.MergeRecheckInterval,
-		TryAgent: o.TryAgent,
+		TryAgent: o.TryAgent, QueueGate: k.syncQueueGate(syncGates),
 		Executor: func(sx *syncer.Executor, d reconcile.Deps) syncer.PassExecutor {
 			kx = newExecutor(k, sx, d)
 			return kx
@@ -456,6 +461,7 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	landedInRestacks := res.Sync.Landed
 	res.Sync = sr
 	res.Sync.Landed = append(res.Sync.Landed, landedInRestacks...)
+	res.Queued = append(res.Queued, syncGates.queued...)
 	if err != nil {
 		return res, err
 	}
@@ -1020,6 +1026,10 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 	if !r.agent && wasPublished && k.Cfg.RestackGateCI() {
 		// restack_gate = "ci": the review's CI checks the re-published head instead.
 		return k.deferGateToCI(ctx, t, br, r, po)
+	}
+	if !r.agent && k.QueueWork {
+		// The gate and the re-publish are queued keeper work: RunWork runs them.
+		return true, k.queueGate(ctx, t.ID, newHead)
 	}
 	if !r.agent {
 		// KP3: after a rebase without the agent the gate is re-run, the verifier is not.

@@ -19,7 +19,8 @@ type claimKeeperWorkRunning struct {
 // ClaimKeeperWork takes the oldest queued keeper work of the store's repository whose task has
 // no live claim of another claimer and is not busy, marks it running with owner c from at,
 // claims its task for c (as ClaimTasks does) and returns it. ok is false when nothing can be
-// taken.
+// taken. A gate item whose task has a parent (a dependency) with keeper work queued or running
+// is not taken until that work is done.
 //
 // An item running under a claimer whose process has died goes back to queued first, so the
 // work of a crashed run is redone; one running under a live process is left alone. The owner
@@ -81,20 +82,20 @@ func (s *Store) ClaimKeeperWork(ctx context.Context, c Claimer, at time.Time) (K
 			return KeeperWork{}, false, fmt.Errorf("queue keeper work %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, task_id FROM keeper_work
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, task_id FROM keeper_work
 		WHERE state = ? AND `+s.repoTaskCond("task_id")+` ORDER BY queued_at, id`,
 		s.withRepo(KeeperWorkQueued)...)
 	if err != nil {
 		return KeeperWork{}, false, fmt.Errorf("claim keeper work: list the queue: %w; check that the mill database is readable and retry", err)
 	}
 	type queued struct {
-		id     int64
-		taskID string
+		id           int64
+		kind, taskID string
 	}
 	var candidates []queued
 	for rows.Next() {
 		var q queued
-		if err := rows.Scan(&q.id, &q.taskID); err != nil {
+		if err := rows.Scan(&q.id, &q.kind, &q.taskID); err != nil {
 			rows.Close()
 			return KeeperWork{}, false, fmt.Errorf("claim keeper work: read the queue: %w", err)
 		}
@@ -113,6 +114,18 @@ func (s *Store) ClaimKeeperWork(ctx context.Context, c Claimer, at time.Time) (K
 		}
 		if busy != nil || doing != "" {
 			continue // the task is worked on, or gone: not now
+		}
+		if q.kind == KeeperWorkGate {
+			// A gate waits while a parent has keeper work queued or running: the parent is
+			// about to change.
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM keeper_work w JOIN deps d ON d.depends_on = w.task_id
+				WHERE d.task_id = ? AND w.state IN (?, ?)`, q.taskID, KeeperWorkQueued, KeeperWorkRunning).Scan(&n); err != nil {
+				return KeeperWork{}, false, fmt.Errorf("claim keeper work %d: read the keeper work of the parents of %s: %w; check that the mill database is readable and retry", q.id, q.taskID, err)
+			}
+			if n > 0 {
+				continue
+			}
 		}
 		claim, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
 			FROM task_claims WHERE task_id = ?`, q.taskID))
