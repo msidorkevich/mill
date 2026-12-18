@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // mtRepo has goal g1 with publish = "auto", a bare remote and two independent tasks: p, which
@@ -129,5 +131,50 @@ func TestRunMergeTimerStartsWithTheRunAndStopsOnCancel(t *testing.T) {
 	}
 	if rwLockHeld(t, root) {
 		t.Error("the run lock is still held after the run was cancelled")
+	}
+}
+
+// stop waits for the timer and for the keeper pass a check started: the pass, held until the
+// timer's wait ends, has ended when stop returns.
+func TestRunMergeTimerStopWaitsForARunningPass(t *testing.T) {
+	t.Parallel()
+	root, _, _ := mtRepo(t)
+	s := openTestStore(t, root)
+	paths := project.PathsAt(root)
+	cfg, err := config.Load(paths.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting, timerEnded := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	wait := func(ctx context.Context, _ time.Duration) bool {
+		once.Do(func() { close(waiting) })
+		<-ctx.Done()
+		close(timerEnded)
+		return false
+	}
+	env := Env{Stdout: &syncBuffer{}, Stderr: &syncBuffer{}, Dir: root, MergeWait: wait}
+	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths}
+	var passEnded atomic.Bool
+	var startOnce sync.Once
+	passStarted := make(chan struct{})
+	// The check kicks the loop while this pass runs, so it runs once more after it.
+	step.passing.kick(context.Background(), func(context.Context) {
+		startOnce.Do(func() { close(passStarted) })
+		<-timerEnded
+		passEnded.Store(true)
+	})
+	testenv.Receive(t, "the held pass to start", passStarted)
+
+	stop := startMergeTimer(context.Background(), env, s, cfg, paths, "", nil, step)
+	testenv.Receive(t, "the timer to check and wait", waiting)
+	stop()
+	select {
+	case <-timerEnded:
+	default:
+		t.Error("stop returned before the timer's wait ended")
+	}
+	if !passEnded.Load() {
+		t.Error("stop returned before the running keeper pass ended")
 	}
 }

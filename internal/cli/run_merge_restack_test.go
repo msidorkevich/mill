@@ -274,16 +274,17 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
 	waitStatus(t, s, r, "g1/p", store.TaskLanded)
 	// Several merge checks after the landing, with q's agent holding the only slot.
 	waitSched(t, r, "merge checks after g1/p landed", func() bool { return landedChecks.Load() >= 5 })
+	// The step reached the conflicting move and left c for a later check: not blocked, still
+	// on p's branch at its old head (published onto p's review by an earlier step's drain). The
+	// checks do not wait for their keeper passes: wait for the pass that reports it.
+	waitSched(t, r, "the step to report g1/c waiting for an agent slot", func() bool {
+		return strings.Contains(r.stdout.String(), "g1/c: skipped: no agent slot is free (max_parallel)")
+	})
 	if _, started := rmrMaxConcurrent(t, log); started != 1 {
 		t.Fatalf("agents started = %d while q's agent held the only slot, want 1 (no resolver)", started)
 	}
 	if h, _ := rmrHead(t, s, "g1/c"); h != headBefore {
 		t.Errorf("g1/c head moved to %s while no agent slot was free, want %s", h, headBefore)
-	}
-	// The step reached the conflicting move and left c for a later check: not blocked, still
-	// on p's branch at its old head (published onto p's review by an earlier step's drain).
-	if out := r.stdout.String(); !strings.Contains(out, "g1/c: skipped: no agent slot is free (max_parallel)") {
-		t.Errorf("the step did not report g1/c waiting for an agent slot:\n%s", out)
 	}
 	if c, err := s.GetTask(context.Background(), "g1/c"); err != nil || c.Status == store.TaskBlocked || c.Status != statusBefore {
 		t.Fatalf("g1/c = %s (%v) while no agent slot was free, want %s (not blocked)", c.Status, err, statusBefore)

@@ -227,19 +227,21 @@ func TestPublishConflictWaitsForTheTakenSlotUntilALaterMergeCheck(t *testing.T) 
 	// The first pass that sees a queued: the slot is q's.
 	next <- struct{}{}
 	checked()
+	// The check does not wait for its keeper pass: wait for what the pass reports.
+	waitSched(t, r, "the pass to say that g1/a waits for the slot", func() bool {
+		return strings.Contains(r.stdout.String(), "waits for a free agent slot (max_parallel)")
+	})
 	if tk := rpbTask(t, s, "g1/a"); tk.Status != store.TaskVerified || !tk.Approved {
 		t.Fatalf("g1/a = %s (%q), approved %v, want verified and queued\n%s", tk.Status, tk.Reason, tk.Approved, r.stdout)
 	}
 	pceAssertAttempts(t, root, "g1/a", map[string]int{"implementer": 1, "verifier": 1})
-	if !strings.Contains(r.stdout.String(), "waits for a free agent slot (max_parallel)") {
-		t.Errorf("output does not say that g1/a waits for the slot:\n%s", r.stdout)
-	}
 
 	// q gives the slot up for its gate; the next pass resolves a.
 	g.release(t, "q-agent")
 	waitHeld(t, s, r, "g2/q")
 	next <- struct{}{}
 	checked()
+	waitStatus(t, s, r, "g1/a", store.TaskPublished)
 	pceAssertPublished(t, root, bare, "g1/a", "a.txt")
 	pceAssertAttempts(t, root, "g1/a", map[string]int{"implementer": 1, "resolver": 1, "verifier": 2})
 	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {

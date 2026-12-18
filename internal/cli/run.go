@@ -364,11 +364,14 @@ func recordKilled(ctx context.Context, env Env, s *store.Store, command string, 
 }
 
 // startMergeTimer runs merge checks (mergewatch.Loop) for goal, "" for every goal, every
-// merge_check_interval in a goroutine until stop is called; stop waits for it to end.
-// step.afterCheck runs after every check (mergewatch.Options.AfterCheck). After each
-// check it also retries the tasks held for a flaky gate whose fix landed
+// merge_check_interval in a goroutine until stop is called; stop waits for it and for the
+// keeper pass it started to end. step.afterCheck runs after every check
+// (mergewatch.Options.AfterCheck): it starts the keeper pass on a goroutine of its own and
+// returns at once, so the next check and its landing are never late for a pass. After each
+// check the timer also retries the tasks held for a flaky gate whose fix landed
 // (step.retryHolds). Each finished check is recorded as a pass of rec (nil records none) with
-// what it and the keeper pass after it did, and with the next check due one interval later.
+// the next check due one interval later, and so is each keeper pass the checks start, with what
+// it did, when it ends.
 func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, goal string, rec *keepWatch,
 	step *runKeeperStep) (stop func()) {
 	tctx, cancel := context.WithCancel(ctx)
@@ -376,6 +379,18 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 	wait := env.mergeWait
 	if wait == nil {
 		wait = mergewatch.Wait
+	}
+	var recMu sync.Mutex // orders the records of the checks and of the passes
+	var next time.Time   // when the next check is due, as last recorded
+	if rec != nil {
+		step.recordGoal = rec.goal
+		step.recordPass = func(ctx context.Context, actions []string) {
+			recMu.Lock()
+			defer recMu.Unlock()
+			if rec.passStarted(ctx) {
+				rec.passEnded(ctx, env.now(), actions, nil, next)
+			}
+		}
 	}
 	go func() {
 		defer close(done)
@@ -387,10 +402,13 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 				}
 				// Loop waits right after each check: that is when the check ended.
 				if rec != nil {
+					recMu.Lock()
 					end := env.now()
+					next = end.Add(d)
 					if rec.passStarted(ctx) {
-						rec.passEnded(ctx, end, step.tickActions(rec.goal), nil, end.Add(d))
+						rec.passEnded(ctx, end, []string{"merge check"}, nil, next)
 					}
+					recMu.Unlock()
 				}
 				return wait(ctx, d)
 			})
@@ -398,6 +416,7 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 	return func() {
 		cancel()
 		<-done
+		step.passing.wait() // no check starts a pass any more
 	}
 }
 
@@ -419,16 +438,16 @@ type runKeeperStep struct {
 	// pass before it did not report.
 	verbatim bool
 
-	active atomic.Bool
-	passes atomic.Int64             // the passes done
-	last   map[string]watchGoalPass // the outcome of the last pass, by goal
-	did    []string                 // what the last pass did over all its goals (keepActions)
-	// tick is the pass after the last merge check; only the merge timer uses it.
-	tick struct {
-		last map[string]watchGoalPass
-		did  []string
-	}
-	mu sync.Mutex // held by a running step; stop takes it to wait for one to end
+	active  atomic.Bool
+	passes  atomic.Int64             // the passes done
+	last    map[string]watchGoalPass // the outcome of the last pass, by goal
+	did     []string                 // what the last pass did over all its goals (keepActions)
+	passing passLoop                 // runs the passes the merge checks start (afterCheck)
+	// recordPass, when set, records the actions of a pass a merge check started once it ended:
+	// those for goal recordGoal, "" for what the pass did over all its goals.
+	recordPass func(ctx context.Context, actions []string)
+	recordGoal string
+	mu         sync.Mutex // held by a running step; stop takes it to wait for one to end
 	// p is the step's own pipeline, built by the first start: a keeper pass sets and clears its
 	// Progress, which the tasks of the scheduler's pipeline read without a lock.
 	p     *pipeline.Pipeline
@@ -477,31 +496,75 @@ func (r *runKeeperStep) stop() {
 // resume lets a stopped step run again.
 func (r *runKeeperStep) resume() { r.active.Store(true) }
 
-// afterCheck is the step, run after each merge check.
+// afterCheck is run after each merge check: it starts the step on a goroutine of its own and
+// returns at once. A check that comes while that goroutine runs a pass leaves it one more pass
+// to run after it; any more such checks add none. ctx ends the passes not started yet.
 func (r *runKeeperStep) afterCheck(ctx context.Context, _ mergewatch.Result) {
-	r.tick.last, r.tick.did = nil, nil
+	r.passing.kick(ctx, r.checkPass)
+}
+
+// passLoop runs a pass on a goroutine of its own each time it is kicked, coalescing kicks: a
+// kick while a pass runs leaves one more pass to run after it, however many come.
+type passLoop struct {
+	mu               sync.Mutex
+	running, pending bool
+	wg               sync.WaitGroup // the goroutine, while it runs
+}
+
+// kick runs pass(ctx) on the loop's goroutine, at once when none runs, else after the running
+// one. It returns at once. Once ctx is done no pass is started any more.
+func (l *passLoop) kick(ctx context.Context, pass func(context.Context)) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.running {
+		l.pending = true
+		return
+	}
+	l.running = true
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		for {
+			pass(ctx)
+			l.mu.Lock()
+			if !l.pending || ctx.Err() != nil {
+				l.running, l.pending = false, false
+				l.mu.Unlock()
+				return
+			}
+			l.pending = false
+			l.mu.Unlock()
+		}
+	}()
+}
+
+// wait waits for the loop's goroutine to end; the caller makes sure no more kicks come.
+func (l *passLoop) wait() { l.wg.Wait() }
+
+// checkPass runs the pass a merge check started, unless the step is stopped, and records what
+// it did (recordPass).
+func (r *runKeeperStep) checkPass(ctx context.Context) {
 	if !r.active.Load() {
 		return
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.active.Load() {
-		r.pass(ctx, nil)
-		r.tick.last, r.tick.did = r.last, r.did // a pass makes them anew
+	if !r.active.Load() {
+		r.mu.Unlock()
+		return
 	}
-}
-
-// tickActions is what the last merge check and the keeper pass after it did for goal, "" for
-// every goal, for the record of the run.
-func (r *runKeeperStep) tickActions(goal string) []string {
-	did := r.tick.did
-	if goal != "" {
-		did = r.tick.last[goal].actions
+	r.pass(ctx, nil)
+	did := slices.Clone(r.did)
+	if r.recordGoal != "" {
+		did = slices.Clone(r.last[r.recordGoal].actions)
 	}
-	if slices.Contains(did, "checked merges") {
-		return did
+	r.mu.Unlock()
+	if r.recordPass == nil {
+		return
 	}
-	return append([]string{"merge check"}, did...) // no keeper pass went through
+	if !slices.Contains(did, "checked merges") {
+		did = append([]string{"merge check"}, did...) // no keeper pass went through
+	}
+	r.recordPass(ctx, did)
 }
 
 // retryHolds retries the tasks of the repository held for a flaky gate whose fix landed
