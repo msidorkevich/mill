@@ -13,6 +13,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/power"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
@@ -191,6 +192,7 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 	opts.BaseConflicts = func(ctx context.Context, id string) ([]string, error) {
 		return needsBaseConflicts(ctx, s, paths.Root, cfg, id)
 	}
+	opts.Battery = needsBattery(env, cfg)
 	opts.Forge = remoteForge(ctx, paths.Root, cfg.Remote)
 	prs, _, _, err := s.NotesPRs(ctx, paths.Root)
 	if err != nil {
@@ -200,6 +202,26 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 		opts.NotesPRs = append(opts.NotesPRs, needs.NotesPR{Number: pr.Number, Branch: pr.Branch, URL: pr.URL, Title: pr.Title})
 	}
 	return opts, nil
+}
+
+// needsBattery returns the battery state that caps or holds work, from env's power probe and
+// the battery config keys; nil on power, with battery_mode off or when the state is unknown.
+func needsBattery(env Env, cfg config.Config) *needs.Battery {
+	st, err := env.powerProbe().State()
+	d := power.Limits(cfg.BatteryMode, cfg.BatteryMinLevel, st, err)
+	if !d.Battery {
+		return nil
+	}
+	if d.Hold {
+		return &needs.Battery{
+			What: fmt.Sprintf("battery at %d%% is below battery_min_level %d: no agent or gate starts", st.Level, cfg.BatteryMinLevel),
+			Lift: "plug in, or set battery_mode = false or lower battery_min_level in the config",
+		}
+	}
+	return &needs.Battery{
+		What: d.Reason,
+		Lift: "plug in, or set battery_mode = false in the config",
+	}
 }
 
 // remoteForge names the forge of remote in root by the host of its URL: "GitHub" for
@@ -301,7 +323,7 @@ func printItems(w io.Writer, items []needs.Item, color bool) {
 		if it.Reason != "" {
 			line += " (reason: " + it.Reason + ")"
 		}
-		if !it.Info {
+		if !it.Info || it.Kind == needs.KindBattery {
 			line += "  ->  " + it.Command
 		}
 		fmt.Fprintf(w, "%-6s %s\n", it.GoalID, line)
