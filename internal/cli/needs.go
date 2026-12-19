@@ -185,6 +185,9 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 	opts.Watch = func(goalID string) (store.KeeperWatch, bool) {
 		return store.WatchForGoal(watches, paths.Root, goalID)
 	}
+	if opts.KeeperWork, err = s.KeeperWorkQueue(ctx); err != nil {
+		return opts, err
+	}
 	opts.BaseConflicts = func(ctx context.Context, id string) ([]string, error) {
 		return needsBaseConflicts(ctx, s, paths.Root, cfg, id)
 	}
@@ -286,6 +289,10 @@ func printNeeds(w io.Writer, items []needs.Item, color bool) {
 // no goal: "       notes PR #N — merge when ready  ->  merge #N on GitHub".
 func printItems(w io.Writer, items []needs.Item, color bool) {
 	for _, it := range items {
+		if it.Kind == needs.KindKeeper {
+			printKeeperItem(w, it)
+			continue
+		}
 		line := it.Subject()
 		if it.CILabel != "" {
 			line += " " + graph.PaintStatus(it.CILabel, it.CILabel, color)
@@ -301,6 +308,24 @@ func printItems(w io.Writer, items []needs.Item, color bool) {
 		if it.PRURL != "" {
 			fmt.Fprintf(w, "%-6s %s\n", "", it.PRURL)
 		}
+	}
+}
+
+// printKeeperItem prints the keeper item of a goal: "keeper: <step>, waiting on <waits_on>
+// since <hh:mm>" when its watch has a step, then one line per queued or running keeper work.
+func printKeeperItem(w io.Writer, it needs.Item) {
+	if it.KeeperStep != "" {
+		line := "keeper: " + it.KeeperStep
+		if it.KeeperWaitsOn != "" {
+			line += ", waiting on " + it.KeeperWaitsOn
+			if !it.KeeperSince.IsZero() {
+				line += " since " + it.KeeperSince.Local().Format("15:04")
+			}
+		}
+		fmt.Fprintf(w, "%-6s %s\n", it.GoalID, line)
+	}
+	for _, k := range it.KeeperWork {
+		fmt.Fprintf(w, "%-6s %s\n", it.GoalID, k)
 	}
 }
 

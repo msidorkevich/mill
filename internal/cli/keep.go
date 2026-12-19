@@ -30,6 +30,8 @@ type keepOpts struct {
 	// retryHeld retries the tasks whose flaky fix landed after the pass
 	// (retryLandedFlakyHolds); a watch does it when each pass ends instead.
 	retryHeld bool
+	// step, when set, is the keeper.Options.Step of the pass (the watch's stepFunc).
+	step func(step, waitsOn string)
 }
 
 func runKeep(ctx context.Context, env Env, args []string) int {
@@ -140,6 +142,7 @@ func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Durat
 	if o.asJSON {
 		w.progress = env.Stderr // stdout holds only the JSON documents
 	}
+	o.step = w.stepFunc(ctx) // each pass records its step on the watch's record
 	for {
 		if stop, code := schedulerTookOver(ctx, env, paths, w, nil); stop {
 			return code
@@ -301,6 +304,7 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 		return ExitError, false, nil, err
 	}
 	defer k.s.Close()
+	k.ko.Step = o.step
 	var (
 		kres *keeper.Result
 		cres *keeper.CombinedResult

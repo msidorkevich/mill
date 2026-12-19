@@ -179,6 +179,8 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	rs.keep = step
+	// The keeper passes record their step on the run's record (of its goal, or of every goal).
+	step.setWatch(id, rec)
 	stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec, step)
 	defer stop()
 	return runLoop(ctx, rs, id, cfg.WatchInterval.Duration, own)
@@ -458,6 +460,51 @@ type runKeeperStep struct {
 	failed error
 
 	holds sync.Mutex // held while the tasks whose flaky fix landed are retried (retryHolds)
+
+	watchMu sync.Mutex
+	// watches are the keeper watch records a pass records its step on (setWatch), by goal; ""
+	// is the record of the watch of every goal.
+	watches map[string]*keepWatch
+}
+
+// setWatch makes w the record the passes record the step of goal's pass on ("" for the record
+// of the watch of every goal, which records the step of each goal's pass); nil records none.
+func (r *runKeeperStep) setWatch(goal string, w *keepWatch) {
+	r.watchMu.Lock()
+	defer r.watchMu.Unlock()
+	if w == nil {
+		delete(r.watches, goal)
+		return
+	}
+	if r.watches == nil {
+		r.watches = map[string]*keepWatch{}
+	}
+	r.watches[goal] = w
+}
+
+// stepOf returns the keeper.Options.Step of goal's pass: it records the step on the record of
+// goal's watch and on that of the watch of every goal, as they are when the pass starts. nil
+// when neither is set.
+func (r *runKeeperStep) stepOf(ctx context.Context, goal string) func(step, waitsOn string) {
+	r.watchMu.Lock()
+	var fns []func(step, waitsOn string)
+	for _, g := range []string{goal, ""} {
+		if w := r.watches[g]; w != nil {
+			fns = append(fns, w.stepFunc(ctx))
+		}
+		if goal == "" {
+			break
+		}
+	}
+	r.watchMu.Unlock()
+	if len(fns) == 0 {
+		return nil
+	}
+	return func(step, waitsOn string) {
+		for _, f := range fns {
+			f(step, waitsOn)
+		}
+	}
 }
 
 // start lets the step run with the run's agent slots, on a pipeline of its own.
@@ -618,7 +665,8 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 			Host: r.p.Host, Pipeline: r.p, Out: out, Stderr: r.env.Stderr, MaxParallelGates: cfg.MaxParallelGates,
 			Sleep: r.env.FetchSleep, QueueWork: true}}
 		passes, did, err := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: r.name(),
-			TryAgent: func(string) (func(), bool) { return r.slots.TryTake() }, Claimer: r.claimer, Session: k})
+			TryAgent: func(string) (func(), bool) { return r.slots.TryTake() }, Claimer: r.claimer, Session: k,
+			StepOf: func(g string) func(step, waitsOn string) { return r.stepOf(ctx, g) }})
 		r.did = did
 		for _, g := range ids {
 			r.last[g] = watchGoalPass{goal: g, err: err}
@@ -1312,6 +1360,9 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		listGoals, who = watchedGoals, "keep"
 	}
 	all := rs.all
+	if all != nil {
+		step.setWatch("", all) // the passes record their step on it
+	}
 	var shownMu sync.Mutex
 	var shown []string // the goals the last Watching line listed
 	// show prints the goals the run keeps until they land when they changed: as the run starts
@@ -1366,6 +1417,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	endRecord := func(g string, last map[string]watchGoalPass, reason string) bool {
 		w := records[g]
 		delete(records, g)
+		step.setWatch(g, nil)
 		if p, ok := last[g]; ok {
 			return w.finish(ctx, p.actions, p.err, reason, ExitOK) == ExitOK
 		}
@@ -1383,6 +1435,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				c = ExitError
 			}
 			all = nil
+			step.setWatch("", nil)
 		}
 		return c
 	}
@@ -1591,6 +1644,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				}
 				w.delivers = false // the watch of every goal delivers once per pass
 				records[g] = w
+				step.setWatch(g, w) // the passes record g's step on it
 			}
 			if !records[g].passStarted(ctx) {
 				return ExitError

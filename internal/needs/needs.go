@@ -64,6 +64,9 @@ const (
 	// KindRunCovers is an informational item: a goal with pending tasks that a running `mill run`
 	// covers.
 	KindRunCovers = "run-covers"
+	// KindKeeper is an informational item: the step the keeper watch covering a goal is in, and
+	// the keeper work queued or running on the goal's tasks.
+	KindKeeper = "keeper"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
@@ -71,7 +74,7 @@ const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
-	KindMoving: 9, KindRunCovers: 9}
+	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -111,6 +114,15 @@ type Item struct {
 	// CILabel is what listings print for the CI state of a merge item: "ci-green" or "ci-red"
 	// when the task has that status, else "CI running"; "" when no CI status is recorded.
 	CILabel string `json:"-"`
+	// The step of the keeper watch that covers the goal, what it waits on and since when
+	// (RFC 3339), and the keeper work queued ("queued: CI fixer for g1/a") or running
+	// ("running: gate g1/b") on the goal's tasks; set on keeper items only.
+	KeeperStep      string   `json:"keeper_step,omitempty"`
+	KeeperWaitsOn   string   `json:"keeper_waits_on,omitempty"`
+	KeeperStepSince string   `json:"keeper_step_since,omitempty"`
+	KeeperWork      []string `json:"keeper_work,omitempty"`
+	// KeeperSince is KeeperStepSince as a time, for listings.
+	KeeperSince time.Time `json:"-"`
 	// hidden is true for a merge item that is not listed because CI has not reported yet. It
 	// still counts as an open PR of its goal.
 	hidden bool
@@ -162,6 +174,9 @@ type Options struct {
 	// Watch returns the keeper watch that covers the goal, false when none does; nil means
 	// watches are not checked and no no-watch items are listed.
 	Watch func(goalID string) (store.KeeperWatch, bool)
+	// KeeperWork is the queued and running keeper work; items for tasks of a listed goal are
+	// shown on its keeper item.
+	KeeperWork []store.KeeperWork
 	// Scheduler reports whether a live scheduler (`mill run`) watches the goal: it holds the run
 	// lock and is not limited to one task. Such a goal has no no-watch or stale-merges item; nil
 	// means no scheduler runs.
@@ -340,6 +355,9 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 				items = append(items, it)
 			}
 		}
+		if it, ok := keeperItem(opts, g, tasks); ok {
+			items = append(items, it)
+		}
 		// A no-watch item already says that merges are not checked.
 		if what, ok := staleMerges(opts); ok && !unwatched && !scheduled(opts, g.ID) && len(merges[g.ID]) > 0 {
 			items = append(items, Item{Kind: KindStaleMerges, GoalID: g.ID, Title: g.Title,
@@ -368,6 +386,43 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			Command: forgeMerge(opts.Forge, n.Number), PRURL: n.URL, PRNumber: n.Number})
 	}
 	return out, nil
+}
+
+// keeperItem is the informational item of goal g with the step of the watch that covers it
+// and the keeper work on its tasks; ok is false when there is neither.
+func keeperItem(opts Options, g store.Goal, tasks []store.Task) (it Item, ok bool) {
+	it = Item{Kind: KindKeeper, GoalID: g.ID, Title: g.Title, Info: true}
+	if opts.Watch != nil {
+		if w, found := opts.Watch(g.ID); found && w.Step != "" {
+			it.KeeperStep, it.KeeperWaitsOn, it.KeeperSince = w.Step, w.WaitsOn, w.StepSince
+			if !w.StepSince.IsZero() {
+				it.KeeperStepSince = w.StepSince.UTC().Format(time.RFC3339)
+			}
+		}
+	}
+	own := map[string]bool{}
+	for _, t := range tasks {
+		own[t.ID] = true
+	}
+	for _, w := range opts.KeeperWork {
+		if !own[w.TaskID] || (w.State != store.KeeperWorkQueued && w.State != store.KeeperWorkRunning) {
+			continue
+		}
+		what := "gate"
+		if w.Kind == store.KeeperWorkCIFix {
+			what = "CI fixer for"
+		}
+		if w.Kind == store.KeeperWorkGate {
+			it.KeeperWork = append(it.KeeperWork, fmt.Sprintf("%s: gate %s", w.State, w.TaskID))
+		} else {
+			it.KeeperWork = append(it.KeeperWork, fmt.Sprintf("%s: %s %s", w.State, what, w.TaskID))
+		}
+	}
+	if it.KeeperStep == "" && len(it.KeeperWork) == 0 {
+		return Item{}, false
+	}
+	it.What = "the keeper is working"
+	return it, true
 }
 
 // pendingItem is the item of goal g with pending tasks: informational when a live `mill run`
