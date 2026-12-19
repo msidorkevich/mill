@@ -71,9 +71,14 @@ func TestKeeperWatchStepMigratesExistingDatabasesWithEmptySteps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "mill.db")
-	n := len(migrations) - 1
-	if !strings.Contains(migrations[n].SQL, "step_since") || !migrations[n].Additive {
-		t.Fatalf("last migration = %+v; want the additive step columns", migrations[n])
+	n := -1
+	for i, m := range migrations {
+		if strings.Contains(m.SQL, "step_since") {
+			n = i
+		}
+	}
+	if n < 0 || !migrations[n].Additive {
+		t.Fatalf("no additive migration adds the step columns (found at index %d)", n)
 	}
 	old, err := openWith(ctx, path, migrations[:n])
 	if err != nil {

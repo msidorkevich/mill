@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
 )
@@ -55,7 +56,8 @@ func (s *Store) GoalAttemptStats(ctx context.Context, goalIDs []string) (map[str
 	}
 	in, args := goalInClause(goalIDs)
 	rows, err := s.db.QueryContext(ctx, `SELECT a.task_id, MAX(a.n), COALESCE(SUM(a.input_tokens),0), COALESCE(SUM(a.output_tokens),0),
-		COALESCE(SUM(a.cache_write_tokens),0), COALESCE(SUM(a.cache_read_tokens),0), COALESCE(SUM(a.cost_usd),0)
+		COALESCE(SUM(a.cache_write_tokens),0), COALESCE(SUM(a.cache_read_tokens),0), COALESCE(SUM(a.cost_usd),0),
+		COALESCE(SUM(a.cpu_ms),0), COUNT(a.cpu_ms), COUNT(*) - COUNT(a.cpu_ms)
 		FROM attempts a JOIN tasks t ON t.id = a.task_id WHERE t.goal_id IN (`+in+`) GROUP BY a.task_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read goal attempt stats: %w", err)
@@ -64,10 +66,13 @@ func (s *Store) GoalAttemptStats(ctx context.Context, goalIDs []string) (map[str
 	for rows.Next() {
 		var id string
 		var st TaskAttemptStat
+		var cpuMS int64
 		u := &st.Usage
-		if err := rows.Scan(&id, &st.MaxN, &u.InputTokens, &u.OutputTokens, &u.CacheWriteTokens, &u.CacheReadTokens, &u.CostUSD); err != nil {
+		if err := rows.Scan(&id, &st.MaxN, &u.InputTokens, &u.OutputTokens, &u.CacheWriteTokens, &u.CacheReadTokens, &u.CostUSD,
+			&cpuMS, &st.CPU.Recorded, &st.CPU.Unknown); err != nil {
 			return nil, fmt.Errorf("read goal attempt stats: %w", err)
 		}
+		st.CPU.Known = time.Duration(cpuMS) * time.Millisecond
 		out[id] = st
 	}
 	if err := rows.Err(); err != nil {

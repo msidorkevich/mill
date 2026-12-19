@@ -617,7 +617,26 @@ ALTER TABLE keeper_watches ADD COLUMN step TEXT NOT NULL DEFAULT '';
 ALTER TABLE keeper_watches ADD COLUMN waits_on TEXT NOT NULL DEFAULT '';
 ALTER TABLE keeper_watches ADD COLUMN step_since TEXT NULL;
 `},
+	// 44: the CPU time an attempt used in milliseconds (see SetAttemptCPU), NULL when unknown.
+	// An older mill ignores it.
+	migration{Additive: true, Backfill: addCPUColumn},
 )
+
+// addCPUColumn adds attempts.cpu_ms (migration 44) when it is missing: a database set back
+// to an earlier version may still have it.
+func addCPUColumn(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('attempts') WHERE name = 'cpu_ms'`).Scan(&n); err != nil {
+		return fmt.Errorf("read the columns of attempts: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE attempts ADD COLUMN cpu_ms INTEGER NULL`); err != nil {
+		return fmt.Errorf("add column cpu_ms to attempts: %w", err)
+	}
+	return nil
+}
 
 // LatestVersion is the schema version this build writes.
 var LatestVersion = len(migrations)

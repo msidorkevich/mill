@@ -3,14 +3,17 @@ package store
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
 )
 
-// TaskAttemptStat is a task's highest attempt number and the usage summed over its attempts.
+// TaskAttemptStat is a task's highest attempt number, the usage summed over its attempts and
+// their CPU time (known sum plus how many attempts have no recorded CPU time).
 type TaskAttemptStat struct {
 	MaxN  int
 	Usage budget.Usage
+	CPU   TaskCPU
 }
 
 // GoalTaskStamp summarises a goal's tasks: how many there are and the newest updated_at as
@@ -46,7 +49,8 @@ func (s *Store) AllTaskDeps(ctx context.Context) (map[string][]string, error) {
 // attempt number and the summed usage, in one query. Tasks without attempts are absent.
 func (s *Store) TaskAttemptStats(ctx context.Context) (map[string]TaskAttemptStat, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT task_id, MAX(n), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-		COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cost_usd),0)
+		COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cost_usd),0),
+		COALESCE(SUM(cpu_ms),0), COUNT(cpu_ms), COUNT(*) - COUNT(cpu_ms)
 		FROM attempts GROUP BY task_id`)
 	if err != nil {
 		return nil, fmt.Errorf("read task attempt stats: %w", err)
@@ -56,10 +60,13 @@ func (s *Store) TaskAttemptStats(ctx context.Context) (map[string]TaskAttemptSta
 	for rows.Next() {
 		var id string
 		var st TaskAttemptStat
+		var cpuMS int64
 		u := &st.Usage
-		if err := rows.Scan(&id, &st.MaxN, &u.InputTokens, &u.OutputTokens, &u.CacheWriteTokens, &u.CacheReadTokens, &u.CostUSD); err != nil {
+		if err := rows.Scan(&id, &st.MaxN, &u.InputTokens, &u.OutputTokens, &u.CacheWriteTokens, &u.CacheReadTokens, &u.CostUSD,
+			&cpuMS, &st.CPU.Recorded, &st.CPU.Unknown); err != nil {
 			return nil, fmt.Errorf("read task attempt stats: %w", err)
 		}
+		st.CPU.Known = time.Duration(cpuMS) * time.Millisecond
 		out[id] = st
 	}
 	if err := rows.Err(); err != nil {
