@@ -118,6 +118,7 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 
 	res := p.result(ctx, ex, readTail(stderrPath, 2000), req.Model, c.Prices)
 	res.RawPath = streamPath
+	res.CPU, res.CPUKnown = ex.CPUTime()
 	// A host failure (e.g. the herdr pane running the worker was closed) is the reason the
 	// attempt failed: record it even when the stream already explains a missing result.
 	if waitErr != nil && res.Status != StatusCancelled {

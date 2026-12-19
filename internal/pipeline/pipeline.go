@@ -692,6 +692,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			return p.block(ctx, t.ID, store.PhaseGate, "interrupted", out, nil)
 		}
 		g, started := gr.gate, gr.started
+		if err := p.recordGateCPU(ctx, t.ID, n, g); err != nil {
+			return out, err
+		}
 		// Build outputs the gate left are removed; any other change it left fails the attempt.
 		strayFindings, err := p.cleanAfterGate(ctx, t.ID, n, br.Worktree, br.HeadSHA)
 		if err != nil {
@@ -1339,6 +1342,34 @@ type gateRun struct {
 	pass *gatePass
 }
 
+// recordGateCPU adds the CPU time of the gate that checked attempt n to the CPU time of the
+// implementer attempt n in the store. A gate whose CPU time is unknown (or that ran nothing,
+// like a reused pass) adds nothing, and an attempt whose own CPU time is unknown stays unknown:
+// a partial sum would pass for the whole.
+func (p *Pipeline) recordGateCPU(ctx context.Context, taskID string, n int, g gate.Result) error {
+	if !g.CPUKnown {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	attempts, err := p.Store.Attempts(ctx, taskID)
+	if err != nil {
+		return fmt.Errorf("record the CPU time of the gate of attempt %d of %s: %w", n, taskID, err)
+	}
+	for _, a := range attempts {
+		if a.N != n || a.Role != string(runner.RoleImplementer) {
+			continue
+		}
+		if a.CPU == nil {
+			return nil
+		}
+		if err := p.Store.SetAttemptCPU(ctx, a.ID, *a.CPU+g.CPU); err != nil {
+			return fmt.Errorf("record the CPU time of the gate of attempt %d of %s: %w", n, taskID, err)
+		}
+		return nil
+	}
+	return nil
+}
+
 // taskGate runs the task's gate through gate.Check: a stored pass of the same tree is
 // reused, else the gate and the triage of a failure run inside one gate slot. While it waits
 // for the slot the task is in phase PhaseGateWait, while it waits for the load to drop
@@ -1744,7 +1775,14 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	// Record the attempt even when ctx is done or its output was not written, so spend is never
 	// lost and the attempt does not stay running.
 	ferr := p.Store.FinishAttempt(context.WithoutCancel(ctx), id, status, res.Usage, res.CostEstimated, outPath, res.RawPath, res.Duration)
-	if err := errors.Join(writeErr, ferr); err != nil {
+	var cpuErr error
+	if ferr == nil && res.CPUKnown {
+		// An unknown CPU time stays unrecorded: the attempt reads as unknown, never as zero.
+		if err := p.Store.SetAttemptCPU(context.WithoutCancel(ctx), id, res.CPU); err != nil {
+			cpuErr = fmt.Errorf("record the CPU time of the %s in attempt %d of %s: %w", role, n, t.ID, err)
+		}
+	}
+	if err := errors.Join(writeErr, ferr, cpuErr); err != nil {
 		return ar, err
 	}
 	detail := ""

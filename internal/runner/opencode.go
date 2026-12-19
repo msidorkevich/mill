@@ -147,6 +147,7 @@ func (o *Opencode) Run(ctx context.Context, req Request) (Result, error) {
 	ex, waitErr, overMsg, killErr, tailErr := run.exit, run.waitErr, run.overMsg, run.killErr, run.tailErr
 
 	res := Result{Usage: s.Usage, RawPath: streamPath}
+	res.CPU, res.CPUKnown = ex.CPUTime()
 	res.Warnings = append(res.Warnings, s.Warnings...)
 	if !s.CostReported && res.Usage != (budget.Usage{}) {
 		if usd, ok := price.Estimate(req.Model, res.Usage, o.Prices); ok {

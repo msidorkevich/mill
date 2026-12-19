@@ -34,6 +34,9 @@ type Step struct {
 	RateLimit *RateLimit `json:"rate_limit,omitempty"`
 	// DurationMS is returned as Result.Duration on success, the agent-reported run time.
 	DurationMS int `json:"duration_ms,omitempty"`
+	// CPUMS, when set, is returned as the CPU time the host reported, in milliseconds; nil is
+	// an unknown CPU time.
+	CPUMS *int `json:"cpu_ms,omitempty"`
 	// Shell, when set, runs as `/bin/sh -c Shell` in Request.Dir with exactly Request.Env, after
 	// Usage and before Files are written. On unix the shell leads its own process group, as real
 	// agent CLIs do, and its pid is reported to Request.OnStart. Its stdio is /dev/null, so Run
@@ -193,8 +196,12 @@ func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	if out == nil {
 		out = json.RawMessage("{}")
 	}
-	return Result{Status: StatusOK, Output: out, Usage: total,
-		Duration: time.Duration(step.DurationMS) * time.Millisecond}, nil
+	res := Result{Status: StatusOK, Output: out, Usage: total,
+		Duration: time.Duration(step.DurationMS) * time.Millisecond}
+	if step.CPUMS != nil {
+		res.CPU, res.CPUKnown = time.Duration(*step.CPUMS)*time.Millisecond, true
+	}
+	return res, nil
 }
 
 // runShell runs a Shell step as the fake agent. It returns ok=false with the Result to report

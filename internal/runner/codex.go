@@ -155,6 +155,7 @@ func (c *Codex) Run(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	ex := run.exit
+	res.CPU, res.CPUKnown = ex.CPUTime()
 	switch {
 	case run.overMsg != "":
 		res.Status, res.Error = StatusBudgetExceeded, "codex stopped: "+run.overMsg
