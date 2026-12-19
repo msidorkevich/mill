@@ -32,11 +32,12 @@ type Store interface {
 	GoalTasks(ctx context.Context, goalID string) ([]store.Task, error)
 	// TaskDeps stays for joinrun.Store and scheduler.NothingToRunReader; the full read does not use it.
 	TaskDeps(ctx context.Context, taskID string) ([]string, error)
-	// AllTaskDeps, TaskAttemptStats and GoalUsages are the bulk reads a full read makes once
-	// each, whatever the number of goals and tasks.
-	AllTaskDeps(ctx context.Context) (map[string][]string, error)
-	TaskAttemptStats(ctx context.Context) (map[string]store.TaskAttemptStat, error)
-	GoalUsages(ctx context.Context) (map[string]budget.Usage, error)
+	// GoalTaskDeps, GoalAttemptStats and UsagesOfGoals are the reads a full read makes once
+	// each, whatever the number of goals and tasks, for the goals it reads again (not the
+	// finished, unchanged ones).
+	GoalTaskDeps(ctx context.Context, goalIDs []string) (map[string][]string, error)
+	GoalAttemptStats(ctx context.Context, goalIDs []string) (map[string]store.TaskAttemptStat, error)
+	UsagesOfGoals(ctx context.Context, goalIDs []string) (map[string]budget.Usage, error)
 	GoalTaskStamps(ctx context.Context) (map[string]store.GoalTaskStamp, error)
 	ReviewTasks(ctx context.Context) ([]store.ReviewTask, error)
 	RunningAttempts(ctx context.Context) ([]store.Attempt, error)
@@ -91,6 +92,10 @@ type Options struct {
 	// PollInterval is how often the dashboard checks the store's change token; 0 = 1s. The
 	// store and Needs are read again only when the token moved.
 	PollInterval time.Duration
+	// FullReadMin is the least time between two full reads that the change token alone
+	// starts: a token that moves sooner is read at the first tick after FullReadMin passed.
+	// Forced reads and the first read are never held back. 0 = no limit.
+	FullReadMin time.Duration
 	// NeedsRefresh is how often Needs is computed again although the store did not change (it
 	// also depends on git and the forge); 0 = 30s.
 	NeedsRefresh time.Duration
@@ -154,10 +159,11 @@ type Model struct {
 	snap     snapshot
 	quitting bool
 	// token is the store's change token at the last full read; read says one succeeded.
-	// needsAt is when Needs was last computed.
+	// needsAt is when Needs was last computed; fullAt when the store was last read in full.
 	token   int64
 	read    bool
 	needsAt time.Time
+	fullAt  time.Time
 	// reading says a snapshot read is in flight; pendingForce says a forced read was asked
 	// for meanwhile and starts once that read's snapshot is applied.
 	reading      bool
@@ -170,6 +176,12 @@ type Model struct {
 	autos map[string]*autoWatch
 	// keeps are the watches k started, by goal id.
 	keeps map[string]*startedKeep
+	// frame is the last frame View built and frameClock the elapsed times it showed (see
+	// tasksPane.clock); reuseFrame says the last Update changed nothing it shows, so View
+	// returns frame as it is.
+	frame      string
+	frameClock string
+	reuseFrame bool
 }
 
 // New returns a Model. Call Init (tea.NewProgram does) to start polling.
@@ -266,10 +278,13 @@ func (m *Model) poll() tea.Cmd { return m.refresh(true) }
 // (read methods only) and Options.Needs only when the token moved, when force is set (a
 // process finished) or before the first successful read; Needs and the keeper watches also
 // when Options.NeedsRefresh passed. Otherwise only the snapshot's time advances, so elapsed
-// times keep moving. It never takes the run lock or a task claim.
+// times keep moving. A token that moved less than Options.FullReadMin after the last full read
+// waits for the first tick after it; forced reads and the first read do not wait. It never
+// takes the run lock or a task claim.
 //
 // At most one read is in flight. While one is, refresh starts none: an unforced one only
-// advances the snapshot's time and re-renders the panes; a forced one starts right after the
+// advances the snapshot's time and re-renders the panes when that changes an elapsed time
+// shown (see redrawDue); a forced one starts right after the
 // in-flight snapshot is applied. A torn read (Needs named a goal its Goals lacked, see
 // readSnapshot) also asks for one forced read after it is applied, unless it was itself
 // that follow-up.
@@ -281,14 +296,33 @@ func (m *Model) refresh(force bool) tea.Cmd {
 			return nil
 		}
 		m.snap.At = now
+		if !m.redrawDue(now) {
+			m.reuseFrame = true
+			return nil
+		}
 		return m.render()
 	}
 	m.reading = true
 	// Captured by value: the goroutine reads or writes no Model field.
-	opts, prev, token, read, needsAt := m.opts, m.snap, m.token, m.read, m.needsAt
+	opts, prev, token, read, needsAt, fullAt := m.opts, m.snap, m.token, m.read, m.needsAt, m.fullAt
 	return func() tea.Msg {
-		return readSnapshot(context.Background(), opts, prev, token, read, needsAt, force, now)
+		return readSnapshot(context.Background(), opts, prev, token, read, needsAt, fullAt, force, now)
 	}
+}
+
+// redrawDue says whether a snapshot whose data did not change but whose time is now must be
+// drawn again: an overlay or the help is shown, a started command still runs (its output
+// grows), or the Tasks pane shows an elapsed time that differs from the last frame's.
+func (m *Model) redrawDue(now time.Time) bool {
+	if m.frame == "" || m.help || m.overlay != overlayNone {
+		return true
+	}
+	for _, e := range m.cmds.entries {
+		if e.running() {
+			return true
+		}
+	}
+	return m.tasks.clock(now) != m.frameClock
 }
 
 // render hands the current snapshot to the panes again, so elapsed times move.
@@ -306,8 +340,9 @@ type snapshotMsg struct {
 	// token is the change token the read saw; read says it and the full read were good.
 	token int64
 	read  bool
-	// full says the store was read (not just the snapshot's time advanced).
-	full bool
+	// full says the store was read (not just the snapshot's time advanced), at fullAt.
+	full   bool
+	fullAt time.Time
 	// needsRan says KeeperWatches and Options.Needs were due and ran, at needsAt.
 	needsRan bool
 	needsAt  time.Time
@@ -317,18 +352,21 @@ type snapshotMsg struct {
 }
 
 // readSnapshot reads the store's change token and does the full read and Options.Needs as
-// refresh describes. It takes every input by value, treats prev's maps and slices as
+// refresh describes; fullAt is when the last full read ran. It takes every input by value, treats prev's maps and slices as
 // read-only and reads or writes no Model field, so it can run off the Update goroutine.
 //
 // The snapshot it returns never has a Needs item with a non-empty GoalID missing from its
 // Goals: when Options.Needs names an unknown goal (a goal created between the two reads), the
 // Goals are read again, items that still name an unknown goal are dropped and msg.torn is set.
-func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64, read bool, needsAt time.Time, force bool, now time.Time) snapshotMsg {
+func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64, read bool, needsAt, fullAt time.Time, force bool, now time.Time) snapshotMsg {
 	msg := snapshotMsg{token: token, read: read, needsAt: needsAt}
 	full := force || !read
 	tok, err := opts.Store.ChangeToken(ctx)
 	if err != nil || tok != token {
-		full = true // a token that cannot be read decides nothing: read everything
+		// A token that cannot be read decides nothing: read everything, but not sooner than
+		// FullReadMin after the last full read. The token is not remembered, so the first tick
+		// after FullReadMin reads it.
+		full = full || now.Sub(fullAt) >= opts.FullReadMin
 	}
 	next := prev
 	next.At = now
@@ -377,6 +415,9 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 		msg.needsRan, msg.needsAt = true, now
 	}
 	msg.snap, msg.full = next, full
+	if full {
+		msg.fullAt = now
+	}
 	return msg
 }
 
@@ -384,10 +425,26 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 // pane and overlay. It runs on the Update goroutine. A forced poll that arrived during the
 // read, or a torn read (msg.torn), starts exactly one forced read right after the apply. A
 // torn read that is itself the follow-up of a torn read asks for none.
+//
+// A snapshot that only advanced the time (no full read, Needs not due) and changes no elapsed
+// time shown is not handed to the panes: View returns the last frame.
 func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 	next := msg.snap
 	m.token, m.read, m.needsAt = msg.token, msg.read, msg.needsAt
+	if msg.full {
+		m.fullAt = msg.fullAt
+	}
 	m.snap = next
+	if !msg.full && !msg.needsRan && !m.redrawDue(next.At) {
+		m.reading = false
+		m.tornForced = false
+		m.reuseFrame = true
+		if m.pendingForce {
+			m.pendingForce = false
+			return m.refresh(true)
+		}
+		return nil
+	}
 	m.reportPasses()
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
@@ -476,24 +533,17 @@ func (m *Model) syncGoal() {
 
 // readStore does the full read into s, replacing its maps and slices with new ones: it never
 // writes into those s held before, which may be shared with the Model's snapshot.
+//
+// A finished goal that did not change since the previous read (reusableGoal) and whose spend
+// that read has keeps the previous snapshot's tasks and spend: neither its tasks nor their
+// deps, attempt stats and usage are read again. The deps, attempt stats and usages of the
+// other goals are read with one call each.
 func readStore(ctx context.Context, opts Options, s *snapshot) error {
 	goals, err := opts.Store.ListGoals(ctx)
 	if err != nil {
 		return err
 	}
 	slices.Reverse(goals) // newest first
-	allDeps, err := opts.Store.AllTaskDeps(ctx)
-	if err != nil {
-		return err
-	}
-	stats, err := opts.Store.TaskAttemptStats(ctx)
-	if err != nil {
-		return err
-	}
-	usages, err := opts.Store.GoalUsages(ctx)
-	if err != nil {
-		return err
-	}
 	stamps, err := opts.Store.GoalTaskStamps(ctx)
 	if err != nil {
 		return err
@@ -504,22 +554,43 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 	}
 	tasks := map[string][]goalTask{}
 	spend := map[string]float64{}
+	var fresh []string // the goals read again
 	for _, g := range goals {
-		spend[g.ID] = usages[g.ID].CostUSD
-		if pg, ok := prevGoals[g.ID]; ok && reusableGoal(g, pg, stamps[g.ID], s.goalStamps) {
+		pg, ok := prevGoals[g.ID]
+		cost, spent := s.Spend[g.ID]
+		if ok && spent && reusableGoal(g, pg, stamps[g.ID], s.goalStamps) {
 			// Unchanged and finished: share the previous snapshot's slice; it is never written to.
+			spend[g.ID] = cost
 			if pts, ok := s.Tasks[g.ID]; ok {
 				tasks[g.ID] = pts
 			}
 			continue
 		}
-		ts, err := opts.Store.GoalTasks(ctx, g.ID)
+		fresh = append(fresh, g.ID)
+	}
+	if len(fresh) > 0 {
+		deps, err := opts.Store.GoalTaskDeps(ctx, fresh)
 		if err != nil {
 			return err
 		}
-		for _, t := range ts {
-			st := stats[t.ID]
-			tasks[g.ID] = append(tasks[g.ID], goalTask{Task: t, Deps: allDeps[t.ID], Attempt: st.MaxN, Cost: st.Usage.CostUSD})
+		stats, err := opts.Store.GoalAttemptStats(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		usages, err := opts.Store.UsagesOfGoals(ctx, fresh)
+		if err != nil {
+			return err
+		}
+		for _, id := range fresh {
+			spend[id] = usages[id].CostUSD
+			ts, err := opts.Store.GoalTasks(ctx, id)
+			if err != nil {
+				return err
+			}
+			for _, t := range ts {
+				st := stats[t.ID]
+				tasks[id] = append(tasks[id], goalTask{Task: t, Deps: deps[t.ID], Attempt: st.MaxN, Cost: st.Usage.CostUSD})
+			}
 		}
 	}
 	if err := readWaiting(ctx, opts, tasks); err != nil {
@@ -602,10 +673,19 @@ func readWaiting(ctx context.Context, opts Options, tasks map[string][]goalTask)
 }
 
 // Update handles messages.
+//
+// Every message but a tick or snapshot that changes nothing shown makes View build the next
+// frame anew.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m.reuseFrame = false
 	switch msg := msg.(type) {
 	case tickMsg:
-		return m, tea.Batch(m.refresh(false), m.tick())
+		starts := !m.reading
+		cmd := m.refresh(false)
+		if starts {
+			m.reuseFrame = m.frame != "" // starting a read changes nothing shown
+		}
+		return m, tea.Batch(cmd, m.tick())
 	case snapshotMsg:
 		return m, m.applySnapshot(context.Background(), msg)
 	case tea.WindowSizeMsg:
@@ -853,11 +933,27 @@ const helpText = `Keys (actions act on the selection of the focused pane)
   An action the selection does not allow is refused on the status line with the reason.`
 
 // View renders the TUI: the dashboard (which holds the output panel), or an overlay or help
-// followed by the output panel; then the status line.
+// followed by the output panel; then the status line. After an Update that changed nothing
+// shown it returns the last frame without building the panes.
 func (m *Model) View() string {
 	if m.quitting {
 		return ""
 	}
+	if m.reuseFrame && m.frame != "" {
+		m.reuseFrame = false // a later View without an Update builds the frame again
+		return m.frame
+	}
+	m.frame = m.buildView()
+	now := m.snap.At
+	if now.IsZero() {
+		now = m.opts.Now()
+	}
+	m.frameClock = m.tasks.clock(now)
+	return m.frame
+}
+
+// buildView builds the frame View returns.
+func (m *Model) buildView() string {
 	panelH := max(3, m.height/4)
 	bodyH := max(1, m.height-panelH-4)
 	// The dashboard draws the output panel inside its body.
