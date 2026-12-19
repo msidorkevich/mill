@@ -23,7 +23,6 @@ var tcsGradleField = regexp.MustCompile(`(?m)^\s*Gradle\s`)
 // TestNoGoCodeRunsGradleStop scans the module's non-test Go code: no string literal may
 // hold --stop, so nothing in mill can run `gradle --stop` or `./gradlew --stop`.
 func TestNoGoCodeRunsGradleStop(t *testing.T) {
-	t.Parallel()
 	problems, err := tcsStopScan(repoRoot(t))
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +35,6 @@ func TestNoGoCodeRunsGradleStop(t *testing.T) {
 // TestToolchainDetectionOnlyInProfile checks that IsGradle is called only in internal/profile
 // and that planner.Options has no Gradle field.
 func TestToolchainDetectionOnlyInProfile(t *testing.T) {
-	t.Parallel()
 	problems, err := tcsGradleScan(repoRoot(t))
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +180,6 @@ func tcsCleanPlanner(t *testing.T, root string) {
 }
 
 func TestToolchainScansPassOnCleanTree(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	tcsCleanPlanner(t, root)
 	tcsWriteTree(t, root, "internal/profile/profile.go", "package profile\n\nfunc Detect(root string) bool {\n\treturn IsGradle(root)\n}\n")
@@ -198,7 +195,6 @@ func TestToolchainScansPassOnCleanTree(t *testing.T) {
 }
 
 func TestToolchainStopScanReportsStopLiteral(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	tcsWriteTree(t, root, "internal/run/run.go", "package run\n\nvar args = []string{\"gradle\", \"--stop\"}\n")
 	problems, err := tcsStopScan(root)
@@ -211,7 +207,6 @@ func TestToolchainStopScanReportsStopLiteral(t *testing.T) {
 }
 
 func TestToolchainGradleScanReportsIsGradleOutsideProfile(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	tcsCleanPlanner(t, root)
 	tcsWriteTree(t, root, "internal/profile/profile.go", "package profile\n\nfunc Detect(root string) bool {\n\treturn IsGradle(root)\n}\n")
@@ -226,7 +221,6 @@ func TestToolchainGradleScanReportsIsGradleOutsideProfile(t *testing.T) {
 }
 
 func TestToolchainGradleScanReportsGradleFieldInPlannerOptions(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	tcsWriteTree(t, root, tcsPlannerFile, "package planner\n\ntype Options struct {\n\tGradle bool\n\tSize   int\n}\n")
 	problems, err := tcsGradleScan(root)
@@ -239,7 +233,6 @@ func TestToolchainGradleScanReportsGradleFieldInPlannerOptions(t *testing.T) {
 }
 
 func TestToolchainScansFailWithoutGoFiles(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	tcsWriteTree(t, root, "README.md", "no code here\n")
 	if problems, err := tcsStopScan(root); err == nil || !strings.Contains(err.Error(), "found no Go files") {
@@ -251,7 +244,6 @@ func TestToolchainScansFailWithoutGoFiles(t *testing.T) {
 }
 
 func TestToolchainGradleScanFailsWithoutPlannerFile(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	tcsWriteTree(t, root, "internal/cli/cli.go", "package cli\n")
 	problems, err := tcsGradleScan(root)

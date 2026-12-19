@@ -9,7 +9,6 @@ import (
 )
 
 func TestParseExampleValidatesCleanly(t *testing.T) {
-	t.Parallel()
 	data, err := os.ReadFile("../../docs/examples/plan-todos.json")
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +26,6 @@ func TestParseExampleValidatesCleanly(t *testing.T) {
 }
 
 func TestComplexityExampleCarriesComplexityOnEveryTask(t *testing.T) {
-	t.Parallel()
 	data, err := os.ReadFile("../../docs/examples/plan-todos.json")
 	if err != nil {
 		t.Fatal(err)
