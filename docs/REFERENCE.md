@@ -565,6 +565,13 @@ The status turns to success only after mill's update hook runs for the PR, which
 `mill sync` or `mill keep` once the parent has landed. So after a parent merges, run `mill sync`
 before merging its child.
 
+**The stale base failure.** A child whose parent has landed, and that is still published onto the
+parent's review branch, is stale. The keeper sends it the `stale` event (see [CI status](#ci-status)),
+and the hook sets its `mill/merge-order` status to failure at the published head, described as
+`stale base: wait for mill to re-publish`. The status is failure until the update hook re-publishes the
+child onto the base branch, which sets it to success. Until then the PR fails the status check, so a
+required `mill/merge-order` check (see above) stops its merge.
+
 ## CI status
 
 A status hook reads the review status (CI checks) of each published task from your forge. It is
@@ -625,6 +632,26 @@ that order. `mill hook run <task> --event status` runs the hook once, on demand.
 query or recording fails does not end the round: the next tasks are queried, and the pass prints
 one `CI status query: <error>` line per failed task on stderr and goes on. A cancelled run ends the
 round at once.
+
+<a id="the-ready-and-stale-events"></a>
+**The ready and stale events.** The keeper sends the status hook two more events, with the
+`mill/hook@1` document on stdin and `MILL_HOOK_EVENT` set to the event. Only the exit status counts:
+mill reads no output from them. Neither is sent without a `status` hook.
+
+- `ready`: sent for a published task whose dependencies have all landed (so its PR targets the base
+  branch), whose published head is its current head, whose CI status is `ci-green` at that head, and
+  that has no `marked-ready` event for that head yet. The hook marks the task's PR ready for review;
+  the bundled GitHub and Bitbucket hooks mark a draft and leave a PR that is already ready alone. On
+  success mill records a `marked-ready` event for the head and does not send `ready` for it again.
+  On failure mill prints `<task>: the PR was not marked ready for review: <reason>; it is sent again
+  in the next pass`, and the next pass tries again.
+- `stale`: sent for a published task that is still published onto the review branch of a dependency
+  that has landed, with no publish or update since. The hook sets the PR's `mill/merge-order` status at
+  the published head to failure, so the PR cannot pass the status check until it is re-published. The
+  bundled hooks post `failure` with the description `stale base: wait for mill to re-publish`. The
+  update hook that runs when the task is re-published sets the status back to success. On success mill
+  prints `<task>: its base landed; merge-order status set to failure at <sha> until it is re-published`;
+  on failure `<task>: the stale merge-order status was not set: <reason>; it is sent again in the next pass`.
 
 <a id="forge-queries-pr-state-and-pr-list"></a>
 **Forge queries: `pr-state` and `pr-list`.** The status hook also answers two questions about pull
@@ -1093,12 +1120,15 @@ step, `now: <phase>` in the detail pane, and the agents pane).
 
 ### Informational items of `mill needs`
 
-`mill needs --json` (`mill/needs@1`) lists two kinds that need nothing from you. Their `info` field is
+`mill needs --json` (`mill/needs@1`) lists three kinds that need nothing from you. Their `info` field is
 `true`, and their `command` and `key` are empty strings:
 
 - `moving`: a claimed task that mill is moving. Its `what` is the move phase above.
 - `run-covers`: a goal with pending tasks that a live `mill run` covers. Its `what` reads `<n> tasks wait;
   the running mill run (pid <pid>) covers this goal`.
+- `keeper`: a goal that a keeper watch covers in a step, or that has queued or running keeper work on its
+  tasks. Its `what` is `the keeper is working`; the step, what it waits on and the work are in the
+  `keeper_*` fields of [the versioned JSON documents](#versioned-json-documents).
 
 Every other item has `info` omitted, and its `command` and `key` name what to do.
 
@@ -1231,8 +1261,14 @@ them:
   `mill/review@1`: why an approved task waits in the queue.
 - `move_onto` (string, omitted when empty) on each `queue.waiting[]` of `mill/sync@1`, and on each
   `keeper.queue.waiting[]` and `keeper.sync.queue.waiting[]` of `mill/keep@1`: the base to move the task onto.
-- `info` (boolean, omitted when false) on `mill/needs@1` `items[]`: `true` for the informational `moving`
-  and `run-covers` items, whose `command` and `key` are then empty strings.
+- `info` (boolean, omitted when false) on `mill/needs@1` `items[]`: `true` for the informational `moving`,
+  `run-covers` and `keeper` items, whose `command` and `key` are then empty strings.
+- `keeper_step`, `keeper_waits_on`, `keeper_step_since` and `keeper_work` (each omitted when empty) on the
+  `keeper` item of a goal in `mill/needs@1` `items[]`: the step of the keeper watch that covers the goal
+  (for example `combined check`), what that step waits on, when the step started (RFC 3339), and the
+  queued or running keeper work on the goal's tasks as strings (`queued: CI fixer for g1/a`,
+  `running: gate g1/b`). A `keeper` item with a step has `keeper_step` set; one with only queued or
+  running work has `keeper_work` alone.
 
 **Base conflicts.** `mill sync --json` carries `conflicting` and `mill keep --json` carries it as
 `keeper.sync.conflicting`: a list, omitted when empty, of the published tasks that conflict with
@@ -1508,6 +1544,10 @@ Two kinds record a flaky gate (a command that failed and then passed). Both have
   lacks: the task is moved onto its base instead of waiting for `goals`; omitted when none), and
   `phase` and `head` (the gate that held a verified or published task and the branch head, omitted
   for a task gate).
+
+The kind `marked-ready` (scope `task`) records that the keeper's `ready` event succeeded for a head:
+`data.head` is the published commit. A head with this event is not sent `ready` again (see
+[CI status](#ci-status)).
 
 The kind `operator-action` records what the operator (or mill) did to a goal or task. Its data:
 `action`, `origin` (`cli`, `dashboard` or `forge`), `task` and `detail`. The action `grant` is
