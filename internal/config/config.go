@@ -163,6 +163,11 @@ type Config struct {
 	// AutoWatch lets `mill tui` start `mill keep --watch` in the repository when a goal has
 	// published or verified tasks and no live watch; false leaves it to the operator (k).
 	AutoWatch bool `toml:"auto_watch"`
+	// BatteryMode says that on battery power mill runs one agent and one gate at a time.
+	BatteryMode bool `toml:"battery_mode"`
+	// BatteryMinLevel is the battery charge percent below which no new agent or gate starts.
+	// 0 turns the floor off.
+	BatteryMinLevel int `toml:"battery_min_level"`
 	// RestackGate says what gates a restacked task before it is pushed: "local" (mill runs
 	// the gate) or "ci" (the review's checks, read through the status hook). "ci" without a
 	// status hook falls back to "local"; see RestackGateCI.
@@ -763,6 +768,8 @@ func Default() Config {
 		WatchAfterRun:        true,
 		WatchInterval:        Duration{WatchInterval},
 		AutoWatch:            true,
+		BatteryMode:          true,
+		BatteryMinLevel:      20,
 		MergeCheckInterval:   Duration{MergeCheckInterval},
 		NeedsBranches:        []string{"progress/*"},
 		RestackGate:          "local",
@@ -879,6 +886,8 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # gate_env = []           # NAME=VALUE entries set for gate commands, e.g. ["CGO_ENABLED=0"]
 # agent_env = []          # NAME=VALUE entries set for implementer, verifier and fixer processes, e.g. ["GOFLAGS=-p=2"]
 # gate_max_load = 4       # hold back a new gate command while the load average is above this; 0 disables. Default: 2 x CPU count. MILL_GATE_MAX_LOAD overrides it
+# battery_mode = true     # read live: on battery power, run one agent and one gate at a time
+# battery_min_level = 20  # read live: on battery below this charge percent no new agent or gate starts; 0-100, 0 turns the floor off
 # spare_processes = []    # regexps of command lines of processes gate commands may leave running, e.g. a build daemon
 # doctor_cmds = []        # commands that check the toolchain, e.g. ["go version"]
 # ignored_paths = []      # worktree paths mill ignores, e.g. ["out/"]
@@ -1282,6 +1291,9 @@ func (c Config) Validate() error {
 	}
 	if c.GateNice < 0 {
 		add("gate_nice must be >= 0 (0 disables nice), got %d", c.GateNice)
+	}
+	if c.BatteryMinLevel < 0 || c.BatteryMinLevel > 100 {
+		add("battery_min_level must be between 0 and 100 (0 turns the floor off), got %d", c.BatteryMinLevel)
 	}
 	if c.GateMaxLoad != nil && (*c.GateMaxLoad < 0 || math.IsNaN(*c.GateMaxLoad)) {
 		add("gate_max_load must be >= 0 (0 disables the load check), got %v", *c.GateMaxLoad)
