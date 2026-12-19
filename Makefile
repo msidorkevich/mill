@@ -3,7 +3,7 @@ LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
 # CI passes GOTESTFLAGS=-count=1 so master is always tested uncached. The mill gate uses the test
 # cache: a task reruns the packages its change affects; CI and the combined check catch the rest.
 # The default raises go test's 10m limit per package: internal/cli takes 8-10 minutes on a slow or
-# busy machine. GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
+# busy machine (make ci, which also runs its slow end-to-end tests). GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
 GOTESTFLAGS ?= -timeout=20m
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
@@ -28,20 +28,26 @@ else \
 fi
 endef
 
-.PHONY: check fmt vet test flaky stress cache-check build install clean
+.PHONY: check ci fmt vet test flaky stress cache-check build install clean
 
 # The gate for mill itself: formatting, vet, tests. Zero tokens, no network.
 check: fmt vet test
 
+# What CI runs: the gate's formatting and vet, then every test once, the ones behind the e2e build
+# tag included (the slow end-to-end tests of internal/cli). check leaves those out; vet compiles
+# them, so they cannot rot unseen.
+ci: fmt vet
+	$(call run_tests,-tags e2e $(GOTESTFLAGS))
+
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
 # detached process behind (the same settings internal/testenv.DisableGitMaintenance adds).
-check test flaky stress cache-check: export GIT_CONFIG_COUNT = 3
-check test flaky stress cache-check: export GIT_CONFIG_KEY_0 = maintenance.auto
-check test flaky stress cache-check: export GIT_CONFIG_VALUE_0 = false
-check test flaky stress cache-check: export GIT_CONFIG_KEY_1 = gc.auto
-check test flaky stress cache-check: export GIT_CONFIG_VALUE_1 = 0
-check test flaky stress cache-check: export GIT_CONFIG_KEY_2 = user.useConfigOnly
-check test flaky stress cache-check: export GIT_CONFIG_VALUE_2 = true
+check ci test flaky stress cache-check: export GIT_CONFIG_COUNT = 3
+check ci test flaky stress cache-check: export GIT_CONFIG_KEY_0 = maintenance.auto
+check ci test flaky stress cache-check: export GIT_CONFIG_VALUE_0 = false
+check ci test flaky stress cache-check: export GIT_CONFIG_KEY_1 = gc.auto
+check ci test flaky stress cache-check: export GIT_CONFIG_VALUE_1 = 0
+check ci test flaky stress cache-check: export GIT_CONFIG_KEY_2 = user.useConfigOnly
+check ci test flaky stress cache-check: export GIT_CONFIG_VALUE_2 = true
 
 # The tests see no git identity of the machine, like CI: a test that commits without setting a
 # name and an email fails here too. user.useConfigOnly (the third GIT_CONFIG_* entry) keeps git
@@ -49,21 +55,23 @@ check test flaky stress cache-check: export GIT_CONFIG_VALUE_2 = true
 # $(CURDIR): Go records the environment variables a test reads as test inputs, so a path that
 # differs per checkout or worktree would make those tests miss the test cache every time. For
 # the same reason the global config is /dev/null, not a file of the repository.
-check test flaky stress cache-check: export GIT_CONFIG_NOSYSTEM = 1
-check test flaky stress cache-check: export GIT_CONFIG_GLOBAL = /dev/null
+check ci test flaky stress cache-check: export GIT_CONFIG_NOSYSTEM = 1
+check ci test flaky stress cache-check: export GIT_CONFIG_GLOBAL = /dev/null
 
 fmt:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
+# -tags e2e compiles the test files behind //go:build e2e too, though check does not run them.
 vet:
-	go vet ./...
+	go vet -tags e2e ./...
 
 test:
 	$(call run_tests,$(GOTESTFLAGS))
 
-# Repeats every test three times under the race detector to expose flaky tests. Not part of check.
+# Repeats every test, the e2e ones included, three times under the race detector to expose flaky
+# tests. Not part of check.
 flaky:
-	$(call run_tests,-count=3 -race -timeout 30m)
+	$(call run_tests,-tags e2e -count=3 -race -timeout 30m)
 
 # Repeats tests while busy loops overload the CPUs (scripts/stress.sh), to expose tests that depend
 # on the speed of the machine. TESTS, PKGS, COUNT and BURNERS are make or environment variables; make

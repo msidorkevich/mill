@@ -27,7 +27,7 @@ exit "$FAKE_EXIT"
 // mkTargets maps each make target to the go test arguments it must pass.
 var mkTargets = map[string][]string{
 	"test":  {"-count=1", "./..."},
-	"flaky": {"-count=3", "-race", "-timeout", "30m", "./..."},
+	"flaky": {"-tags", "e2e", "-count=3", "-race", "-timeout", "30m", "./..."},
 }
 
 type mkRun struct {
@@ -439,5 +439,83 @@ func TestMakeCheckDoesNotRunCacheCheck(t *testing.T) {
 	}
 	if res.ran {
 		t.Errorf("make check ran scripts/cachecheck.sh:\n%s", res.output)
+	}
+}
+
+// mkDryRun returns what `make -n target` prints, with the fake-free Makefile of the repository.
+func mkDryRun(t *testing.T, target string, args ...string) string {
+	t.Helper()
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	cmd := exec.Command(makeBin, append([]string{"-n", target}, args...)...)
+	cmd.Dir = repoRoot(t)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MILL_TEST_REPORT_DIR="}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n %s: %v\n%s", target, err, out)
+	}
+	return string(out)
+}
+
+func TestMakeVetCompilesE2ETaggedTests(t *testing.T) {
+	if out := mkDryRun(t, "vet"); !strings.Contains(out, "go vet -tags e2e ./...") {
+		t.Errorf("make vet does not run go vet -tags e2e ./...:\n%s", out)
+	}
+}
+
+func TestMakeTestAndCheckRunWithoutTheE2ETag(t *testing.T) {
+	for _, target := range []string{"test", "check"} {
+		out := mkDryRun(t, target, "GOTESTFLAGS=-count=1")
+		if !strings.Contains(out, "-- -count=1 ./...") || !strings.Contains(out, "go test -count=1 ./...") {
+			t.Errorf("make %s does not run the tests with GOTESTFLAGS:\n%s", target, out)
+		}
+		if strings.Contains(out, "go test -tags") || strings.Contains(out, "-- -tags") {
+			t.Errorf("make %s runs the tests with a build tag:\n%s", target, out)
+		}
+	}
+}
+
+func TestMakeCIChecksFormatVetsAndRunsEveryTestWithTheE2ETag(t *testing.T) {
+	out := mkDryRun(t, "ci", "GOTESTFLAGS=-count=1 -timeout=20m", "JUNITFILE=junit.xml")
+	order := []string{"gofmt -l .", "go vet -tags e2e ./...", "-- -tags e2e -count=1 -timeout=20m ./...", "go test -tags e2e -count=1 -timeout=20m ./..."}
+	last := -1
+	for _, want := range order {
+		i := strings.Index(out, want)
+		if i < 0 {
+			t.Fatalf("make ci does not run %q:\n%s", want, out)
+		}
+		if want != "go test -tags e2e -count=1 -timeout=20m ./..." {
+			if i < last {
+				t.Errorf("make ci runs %q out of order:\n%s", want, out)
+			}
+			last = i
+		}
+	}
+	if !strings.Contains(out, `--junitfile "junit.xml"`) {
+		t.Errorf("make ci does not pass JUNITFILE to gotestsum:\n%s", out)
+	}
+}
+
+func TestMakeFlakyRunsEveryTestWithTheE2ETag(t *testing.T) {
+	if out := mkDryRun(t, "flaky"); !strings.Contains(out, "-tags e2e -count=3 -race") {
+		t.Errorf("make flaky lacks -tags e2e:\n%s", out)
+	}
+}
+
+func TestCheckWorkflowRunsMakeCIUncachedAndUploadsTheReport(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "check.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(data)
+	for _, want := range []string{`run: make ci GOTESTFLAGS="-count=1 -timeout=20m" JUNITFILE=`, "actions/upload-artifact@v4"} {
+		if !strings.Contains(wf, want) {
+			t.Errorf("check.yml lacks %q", want)
+		}
+	}
+	if strings.Contains(wf, "run: make check") {
+		t.Error("check.yml still runs make check")
 	}
 }
