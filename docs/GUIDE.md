@@ -1912,6 +1912,8 @@ default) does the following:
   work (the same pass as `mill keep`: restacks, resolver, fixers, CI, hook retries, re-publish, the
   approval queue and the combined check), including goals the run was not started for and goals
   approved later;
+- runs the keeper work the passes queued (the gates of restacked tasks and the CI fixers), so a slow
+  gate or fixer does not hold up the pass; see **Queued keeper work** under `mill keep`;
 - starts the pending tasks whose dependencies are done, but only those of the run's goals: with a
   goal argument (`mill run g1`) that goal and the goals joined to it, without one every approved
   goal.
@@ -1971,6 +1973,8 @@ their gates is landed at once, and its children are published, without
 does not stop the run. Each check also refreshes the [notes PRs](#needs-you-mill-needs) listed in
 Needs you, and records its time, which Needs you uses to flag merges not checked for more than
 5 minutes. Each `mill keep` pass checks for merges the same way before it retries publish hooks.
+The timer is independent of the keeper pass: the pass a check starts runs on a goroutine of its own
+and returns at once, so a pass still running never delays the next check or its landing.
 
 **The keeper pass of each tick.** After the merges are landed, each tick runs the full keeper pass
 over every goal with unlanded verified or published work, while tasks are running and after. A
@@ -2047,12 +2051,18 @@ forge and the reviewer about it (the example hooks in `hooks/github` and `hooks/
   `success` once it targets the base branch. Bitbucket shows the same as `INPROGRESS`, then
   `SUCCESSFUL`. The status turns to success when mill runs the update hook after the parent
   lands (`mill sync` or `mill keep`), not when the forge retargets the PR by itself.
+- A child whose parent has landed, and that was not re-published onto the base, is **stale**: mill
+  sets its `mill/merge-order` status to failure at its head (`stale base: wait for mill to re-publish`)
+  until the update hook runs. See the `stale` event in [CI status](REFERENCE.md#ci-status).
 
-A stacked PR is opened as a **draft**, and mill never changes the draft flag afterwards: the
-hook sets it only when it creates the PR (`MILL_GITHUB_DRAFT=0` or `MILL_BITBUCKET_DRAFT=0` creates
-ready-for-review PRs instead). Forges refuse to merge drafts, so **marking a stacked PR ready for
-review is your step**, taken once its merge-first items are ticked. Until then `mill sync` and
-`mill keep` leave the draft alone.
+A stacked PR is opened as a **draft**: the hook sets the draft flag only when it creates the PR
+(`MILL_GITHUB_DRAFT=0` or `MILL_BITBUCKET_DRAFT=0` creates ready-for-review PRs instead). Forges refuse
+to merge drafts, so **mill marks a PR ready for review itself** once its dependencies have all landed,
+it targets the base branch, it is re-published so that its published head is its current head, and its
+CI is green at that head. The keeper pass that sees this sends the status hook the `ready` event, and
+the hook marks the PR ready. Each head is marked once; a failed attempt is sent again on the next pass.
+You can still mark a PR ready on the forge yourself. See the `ready` event in
+[CI status](REFERENCE.md#ci-status).
 
 **`waits for #N`.** A stacked PR that still waits for its parent is shown as waiting, not as a
 merge:
@@ -2240,6 +2250,20 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
   ready branches are merged onto `<remote>/<base_branch>` in a throwaway worktree and the gate
   runs there. A red run is re-run once before it counts (see Combined check below). When it still
   fails, mill reports the culprit and its partner with the failed commands. Neither task is blocked.
+
+**Queued keeper work.** Under `mill run` (and `mill keep --watch`), the keeper does not run the work
+that can be slow inside the pass. The gate of a restacked task (`restack_gate = "local"`, or the
+sync's re-gate) and the CI fixer of a task whose CI failed are recorded as keeper work, queued, and
+the pass returns. The scheduler of `mill run`, or the worker of `mill keep --watch`, claims each queued
+item and runs it, so one slow gate or fixer does not hold up the rest of the pass. `mill needs` and the
+dashboard show that work while it is queued or running (see [Needs you](#needs-you-mill-needs)).
+
+**Children of a landed parent.** When a parent lands, each child that was published onto the parent's
+review branch is moved onto the base branch and pushed in the same keeper pass, so the child does not
+wait for `mill sync`. `restack_gate` decides what checks the moved child before the push. With `local`
+the gate runs first; when the keeper queues it, the gate and the push are the queued work. With `ci`
+the child is pushed at once and the review's CI checks the new head. See
+[CONFIG.md](CONFIG.md#scheduling-and-tasks) for `restack_gate`.
 
 **Every keeper skip is listed with its reason**, for fan-in tasks too (a fan-in task that waits for
 a dependency, or whose dependencies moved, names that as the reason; see below for tasks that
@@ -2658,6 +2682,16 @@ With `publish = "auto"` (the default) there is no approve item: a verified task 
 once or queued. The example shows merge items (the PR to review and merge, in stack order), a goal
 whose merges were not checked recently, a running task that no live run works on (`stuck`), a goal
 with pending work and no live `mill run`, and an open notes PR.
+
+**The keeper's step.** When a keeper watch covers a goal, `mill needs` adds one informational `keeper`
+line for it, which asks nothing of you. `keeper: <step>, waiting on <what> since <hh:mm>` names the
+step the watch is in and what it waits on, for example
+`keeper: combined check, waiting on load (109.0 > 16) since 14:05`. After it come one line per queued or running keeper work of the goal's tasks, such as
+`queued: CI fixer for g1/a` or `running: gate g1/b`. The dashboard's Tasks pane shows the same watch
+line with the time the step has run (`keeper: <step>, waiting on <what> for 4m`), and one
+`keeper work: <kind> <task>, <state>` row for each queued or running item. `mill needs --json` carries
+the same as `keeper_step`, `keeper_waits_on`, `keeper_step_since` and `keeper_work` (see
+[REFERENCE.md](REFERENCE.md#versioned-json-documents)).
 
 **Where merges happen.** A merge item's command names the forge it merges on, from the host of the
 remote's URL (`remote`): `github.com` is GitHub, `bitbucket.org` or any host containing
