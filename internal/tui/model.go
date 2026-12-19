@@ -995,11 +995,14 @@ func (m *Model) buildView() string {
 		b.WriteString(dim.Render(truncate("── output "+strings.Repeat("─", max(0, m.width-10)), m.width)) + "\n")
 		b.WriteString(m.cmds.render(m.width, panelH) + "\n")
 	}
+	battery := batteryLine(m.snap.Needs)
 	switch {
 	case m.status != "":
 		b.WriteString(truncate(strx.OneLine("✗ "+m.status), m.width) + "\n")
 	case m.notice != "":
 		b.WriteString(truncate(strx.OneLine(m.notice), m.width) + "\n")
+	case battery != "":
+		b.WriteString(truncate(strx.OneLine(battery), m.width) + "\n")
 	}
 	b.WriteString(dim.Render("? help  q quit"))
 	return b.String()

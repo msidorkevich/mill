@@ -66,6 +66,17 @@ type goalTask struct {
 	Waiting string
 }
 
+// batteryLine is the battery decision that caps or holds work, as the status line shows it: the
+// What of the battery item among items; "" when there is none.
+func batteryLine(items []needs.Item) string {
+	for _, it := range items {
+		if it.Kind == needs.KindBattery {
+			return it.What
+		}
+	}
+	return ""
+}
+
 // placeholder is a view that later tasks replace.
 type placeholder struct{ title string }
 
