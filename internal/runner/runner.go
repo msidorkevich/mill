@@ -107,6 +107,10 @@ type Result struct {
 	RawPath string
 	// Duration is how long the agent reports it worked; 0 when unknown.
 	Duration time.Duration
+	// CPU is the user plus system CPU time of the agent process and its children as the host
+	// reported it; it holds only when CPUKnown is true, and unknown CPU time is never zero.
+	CPU      time.Duration
+	CPUKnown bool
 }
 
 // Runner executes Requests. Implementations must honour ctx cancellation and must report

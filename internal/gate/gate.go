@@ -45,6 +45,10 @@ type CmdResult struct {
 	// Skipped is true when the command did not run because a task check failed first (see
 	// Options.NarrowFirst). A skipped command never counts as passed.
 	Skipped bool `json:"skipped,omitempty"`
+	// CPU is the user plus system CPU time of the command as the host reported it. It holds
+	// only when CPUKnown is true. It is not part of the stored JSON.
+	CPU      time.Duration `json:"-"`
+	CPUKnown bool          `json:"-"`
 }
 
 // Passed reports whether the command ran and exited 0.
@@ -55,6 +59,11 @@ type Result struct {
 	Passed   bool        `json:"passed"`
 	Reason   string      `json:"reason,omitempty"`
 	Commands []CmdResult `json:"commands"`
+	// CPU is the CPU time of the gate: the sum of the CPU time of the commands that ran. It
+	// holds only when CPUKnown is true, which needs at least one command that ran and the CPU
+	// time of every command that ran. It is not part of the stored JSON.
+	CPU      time.Duration `json:"-"`
+	CPUKnown bool          `json:"-"`
 }
 
 // Options configure a gate run.
@@ -191,6 +200,7 @@ func runCmds(ctx context.Context, o Options, cmds []gateCmd) Result {
 		}
 		res.Commands = append(res.Commands, *cr)
 	}
+	res.CPU, res.CPUKnown = commandsCPU(res.Commands)
 	switch {
 	case interrupted:
 		res.Passed = false
@@ -199,6 +209,22 @@ func runCmds(ctx context.Context, o Options, cmds []gateCmd) Result {
 		res.Reason = failReason(res.Commands)
 	}
 	return res
+}
+
+// commandsCPU sums the CPU time of the commands that ran. It is unknown when no command ran
+// or when any command that ran has no CPU time: a partial sum would pass for the whole.
+func commandsCPU(cmds []CmdResult) (total time.Duration, known bool) {
+	for _, c := range cmds {
+		if c.Skipped || c.StartFailed {
+			continue
+		}
+		if !c.CPUKnown {
+			return 0, false
+		}
+		total += c.CPU
+		known = true
+	}
+	return total, known
 }
 
 // failReason names the failed commands of cmds, then the skipped ones.
@@ -287,6 +313,7 @@ func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr Cm
 		return cr, startedAt, false
 	}
 	ex, err := h.Wait()
+	cr.CPU, cr.CPUKnown = ex.CPUTime()
 	cr.Tail = tail(cr.LogPath)
 	switch {
 	case err != nil:
