@@ -117,6 +117,10 @@ func TestBulkAttemptStatsMatchPerTaskReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cpu, err := s.TaskCPUTime(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		got, ok := all[id]
 		if n == 0 {
 			if ok {
@@ -125,7 +129,7 @@ func TestBulkAttemptStatsMatchPerTaskReads(t *testing.T) {
 			continue
 		}
 		with++
-		if want := (TaskAttemptStat{MaxN: n, Usage: u}); got != want {
+		if want := (TaskAttemptStat{MaxN: n, Usage: u, CPU: cpu}); got != want {
 			t.Errorf("stat of %s = %+v, want %+v", id, got, want)
 		}
 	}

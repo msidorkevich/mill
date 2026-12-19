@@ -594,6 +594,9 @@ type Attempt struct {
 	// Runner is the name of the runner that ran the attempt (claude, codex, opencode); ''
 	// when unknown (attempts recorded before the runner was).
 	Runner string `json:"runner,omitempty"`
+	// CPU is the CPU time the attempt used (see SetAttemptCPU); nil when unknown.
+	// It is not part of the mill/task@1 JSON document.
+	CPU *time.Duration `json:"-"`
 }
 
 // Duration is how long the attempt took: the agent-reported duration when known, else the
@@ -719,7 +722,7 @@ func (s *Store) startAttemptTx(ctx context.Context, tx *sql.Tx, taskID string, n
 		// The row's usage columns already hold prior + the earlier run, so they become the
 		// new prior; the usage columns keep that sum until the new run reports usage.
 		if _, err := tx.ExecContext(ctx, `UPDATE attempts SET status = ?, started_at = ?, ended_at = NULL,
-			agent_ms = NULL, pid = 0, command = '', marker = '', output_path = '', log_path = '',
+			agent_ms = NULL, cpu_ms = NULL, pid = 0, command = '', marker = '', output_path = '', log_path = '',
 			prior_input_tokens = input_tokens, prior_output_tokens = output_tokens,
 			prior_cache_write_tokens = cache_write_tokens, prior_cache_read_tokens = cache_read_tokens,
 			prior_cost_usd = cost_usd, prior_cost_estimated = cost_estimated, origin = ?,
@@ -952,7 +955,7 @@ func (s *Store) Attempts(ctx context.Context, taskID string) ([]Attempt, error) 
 func (s *Store) queryAttempts(ctx context.Context, where string, args ...any) ([]Attempt, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, n, role, status, started_at, ended_at,
 		input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, output_path, log_path,
-		pid, command, cost_estimated, model, model_reason, agent_ms, marker, origin, COALESCE(runner, '') FROM attempts `+where+` ORDER BY id`, args...)
+		pid, command, cost_estimated, model, model_reason, agent_ms, marker, origin, COALESCE(runner, ''), cpu_ms FROM attempts `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -962,12 +965,16 @@ func (s *Store) queryAttempts(ctx context.Context, where string, args ...any) ([
 		var a Attempt
 		var started string
 		var ended sql.NullString
-		var agentMS sql.NullInt64
+		var agentMS, cpuMS sql.NullInt64
 		if err := rows.Scan(&a.ID, &a.TaskID, &a.N, &a.Role, &a.Status, &started, &ended,
 			&a.Usage.InputTokens, &a.Usage.OutputTokens, &a.Usage.CacheWriteTokens, &a.Usage.CacheReadTokens,
 			&a.Usage.CostUSD, &a.OutputPath, &a.LogPath, &a.PID, &a.Command, &a.CostEstimated,
-			&a.Model, &a.ModelReason, &agentMS, &a.Marker, &a.Origin, &a.Runner); err != nil {
+			&a.Model, &a.ModelReason, &agentMS, &a.Marker, &a.Origin, &a.Runner, &cpuMS); err != nil {
 			return nil, err
+		}
+		if cpuMS.Valid {
+			cpu := time.Duration(cpuMS.Int64) * time.Millisecond
+			a.CPU = &cpu
 		}
 		if agentMS.Valid {
 			ms := agentMS.Int64
