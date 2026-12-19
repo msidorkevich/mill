@@ -11,6 +11,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"time"
 )
 
 // ProcSpec describes a process to start.
@@ -29,6 +30,19 @@ type ProcSpec struct {
 type Exit struct {
 	Code     int  // exit code; -1 when killed by a signal
 	Signaled bool // true when the process was killed by a signal
+	// CPU is the user plus system CPU time of the process and the children it waited for.
+	// It holds only when CPUKnown is true; an unknown CPU time is never reported as zero.
+	CPU      time.Duration
+	CPUKnown bool
+}
+
+// CPUTime returns the CPU time of the finished process, or ok=false when the host could not
+// determine it.
+func (e Exit) CPUTime() (cpu time.Duration, ok bool) {
+	if !e.CPUKnown {
+		return 0, false
+	}
+	return e.CPU, true
 }
 
 // Handle is a started process.

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // Exec runs workers as plain subprocesses, each in its own process group (HO2).
@@ -94,6 +95,7 @@ func (h *execHandle) Wait() (Exit, error) {
 	err := h.cmd.Wait()
 	h.close()
 	ex, err := exitOf(err)
+	ex.CPU, ex.CPUKnown = cpuOf(h.cmd.ProcessState)
 	// Kill anything the process left running in its group (e.g. backgrounded children).
 	if kerr := h.killLeftovers(); kerr != nil {
 		return ex, errors.Join(err, kerr)
@@ -130,6 +132,18 @@ func exitOf(err error) (Exit, error) {
 		return Exit{Code: ee.ExitCode()}, nil
 	}
 	return Exit{Code: -1}, err
+}
+
+// cpuOf returns the user plus system CPU time from the rusage of a reaped process, which
+// covers the children it waited for; ok=false when the process was never reaped.
+func cpuOf(ps *os.ProcessState) (time.Duration, bool) {
+	if ps == nil {
+		return 0, false
+	}
+	if _, ok := ps.SysUsage().(*syscall.Rusage); !ok {
+		return 0, false
+	}
+	return ps.UserTime() + ps.SystemTime(), true
 }
 
 func (h *execHandle) Kill() error { return KillGroup(h.cmd.Process.Pid) }

@@ -154,6 +154,7 @@ func workerName(spec ProcSpec) string {
 // wrapperFiles are the files one run uses to talk to mill.
 type wrapperFiles struct {
 	wrapper, pid, rc, exit, tab string
+	cpu                         string // the `times` output of the shell that ran the command
 }
 
 // writeWrapper writes the herdr host's wrapper.
@@ -167,7 +168,8 @@ func writeWrapper(spec ProcSpec, pgrun []string) (wrapperFiles, error) {
 // through the pgrun prefix, which makes the inner copy the leader of a new process group
 // without job control, so its pid is the group id. That inner copy writes its own pid and
 // the outer one, runs the command and records its exit code; the outer copy survives a kill
-// of the group and writes the final exit code atomically.
+// of the group and writes the final exit code atomically. Before the exit code, the shell
+// that ran the command records the CPU time of its children with `times` in the cpu file.
 func writeKindWrapper(kind string, spec ProcSpec, pgrun []string) (wrapperFiles, error) {
 	dir := spec.LogDir
 	if dir == "" && spec.StdoutPath != "" {
@@ -188,7 +190,7 @@ func writeKindWrapper(kind string, spec ProcSpec, pgrun []string) (wrapperFiles,
 		return wrapperFiles{}, fmt.Errorf("wrapper: %w", err)
 	}
 	base := strings.TrimSuffix(f.Name(), ".sh")
-	files := wrapperFiles{wrapper: f.Name(), pid: base + ".pid", rc: base + ".rc", exit: base + ".exit", tab: base + ".tab"}
+	files := wrapperFiles{wrapper: f.Name(), pid: base + ".pid", rc: base + ".rc", exit: base + ".exit", tab: base + ".tab", cpu: base + ".cpu"}
 
 	orNull := func(p string) string {
 		if p == "" {
@@ -211,13 +213,14 @@ func writeKindWrapper(kind string, spec ProcSpec, pgrun []string) (wrapperFiles,
 	for i, a := range pgrun {
 		prefix[i] = shQuote(a)
 	}
-	w, pid, rc, exit := shQuote(files.wrapper), shQuote(files.pid), shQuote(files.rc), shQuote(files.exit)
+	w, pid, rc, exit, cpu := shQuote(files.wrapper), shQuote(files.pid), shQuote(files.rc), shQuote(files.exit), shQuote(files.cpu)
 	script := "#!/bin/sh\n" +
 		"# mill " + kind + " wrapper" + strings.ReplaceAll(" "+spec.Name, "\n", " ") + "\n" +
 		"if [ \"$1\" = run ]; then\n" +
 		"  printf '%s %s\\n' \"$$\" \"$2\" > " + pid + ".tmp && mv " + pid + ".tmp " + pid + " || exit 1\n" +
 		"  { " + cd + strings.Join(cmd, " ") + " < " + shQuote(orNull(spec.StdinPath)) + " 2>> " + shQuote(orNull(spec.StderrPath)) +
-		"; printf '%s\\n' \"$?\" > " + rc + ".tmp && mv " + rc + ".tmp " + rc + "; } | tee -a " + shQuote(orNull(spec.StdoutPath)) + "\n" +
+		"; code=$?; times > " + cpu + ".tmp && mv " + cpu + ".tmp " + cpu +
+		"; printf '%s\\n' \"$code\" > " + rc + ".tmp && mv " + rc + ".tmp " + rc + "; } | tee -a " + shQuote(orNull(spec.StdoutPath)) + "\n" +
 		"  exit 0\n" +
 		"fi\n" +
 		"printf '%s\\n' " + shQuote("mill worker: "+workerName(spec)+". Closing this tab stops the task.") + "\n" +
@@ -410,6 +413,7 @@ func (h *wrapperHandle) Wait() (Exit, error) {
 	killErr = errors.Join(killErr, h.killErr)
 	h.mu.Unlock()
 	ex := Exit{Code: code, Signaled: code > 128 || killed}
+	ex.CPU, ex.CPUKnown = readCPUFile(h.files.cpu)
 	return ex, errors.Join(killErr, h.releaseWindow(code != 0))
 }
 
@@ -472,4 +476,58 @@ func (h *wrapperHandle) Kill() error {
 		}
 		time.Sleep(h.cfg.poll)
 	}
+}
+
+// readCPUFile reads the cpu file the wrapper writes with `times`: a line with the shell's own
+// user and system time, then a line with those of its children, such as "0m1.250s 0m0.031s".
+// It returns the children's user plus system time, or ok=false when the file is missing or
+// does not hold that output.
+func readCPUFile(path string) (time.Duration, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	return parseTimes(string(b))
+}
+
+// parseTimes parses the output of the shell's `times`; see readCPUFile.
+func parseTimes(s string) (time.Duration, bool) {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) != 2 || len(strings.Fields(lines[0])) != 2 {
+		return 0, false
+	}
+	f := strings.Fields(lines[1])
+	if len(f) != 2 {
+		return 0, false
+	}
+	var total time.Duration
+	for _, field := range f {
+		d, ok := parseTimesField(field)
+		if !ok {
+			return 0, false
+		}
+		total += d
+	}
+	return total, true
+}
+
+// parseTimesField parses one `times` value, minutes and seconds such as "1m2.500s".
+func parseTimesField(s string) (time.Duration, bool) {
+	rest, ok := strings.CutSuffix(s, "s")
+	if !ok {
+		return 0, false
+	}
+	mins, sec, ok := strings.Cut(rest, "m")
+	if !ok || mins == "" || sec == "" || strings.Trim(mins, "0123456789") != "" || strings.Trim(sec, "0123456789.") != "" {
+		return 0, false
+	}
+	m, err := strconv.Atoi(mins)
+	if err != nil {
+		return 0, false
+	}
+	secs, err := strconv.ParseFloat(sec, 64)
+	if err != nil {
+		return 0, false
+	}
+	return time.Duration(m)*time.Minute + time.Duration(secs*float64(time.Second)), true
 }
