@@ -231,15 +231,66 @@ func TestStressListsTopLevelTestsForASubtestPattern(t *testing.T) {
 	}
 }
 
-func TestStressStartsFourBurnersPerCPUByDefault(t *testing.T) {
-	getconf := map[string]string{"getconf": "#!/bin/sh\necho 1\n"}
-	r := stressScript(t, "/bin/sh", getconf)
+// stressTools returns fake tools for a machine of the given kernel with cpus CPUs. sysctl prints
+// load and pmset prints batt; "fail" makes the tool exit 1.
+func stressTools(kernel, cpus, load, batt string) map[string]string {
+	tool := func(out string) string {
+		if out == "fail" {
+			return "#!/bin/sh\nexit 1\n"
+		}
+		return "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done <<'END'\n" + out + "\nEND\n"
+	}
+	return map[string]string{
+		"uname":   "#!/bin/sh\necho " + kernel + "\n",
+		"getconf": "#!/bin/sh\necho " + cpus + "\n",
+		"sysctl":  tool(load),
+		"pmset":   tool(batt),
+	}
+}
+
+const (
+	macAC      = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining"
+	macBattery = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%; discharging; 3:00 remaining"
+)
+
+// linuxFixture writes proc/loadavg and power_supply/<name>/<file> fixtures below a temporary
+// directory and returns the environment that points the script at them. A nil load writes no
+// loadavg. supplies maps "name/file" to its content.
+func linuxFixture(t *testing.T, load *string, supplies map[string]string) []string {
+	t.Helper()
+	root := t.TempDir()
+	proc, power := filepath.Join(root, "proc"), filepath.Join(root, "power_supply")
+	for _, d := range []string{proc, power} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if load != nil {
+		if err := os.WriteFile(filepath.Join(proc, "loadavg"), []byte(*load+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range supplies {
+		path := filepath.Join(power, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return []string{"MILL_STRESS_PROC=" + proc, "MILL_STRESS_POWER_SUPPLY=" + power}
+}
+
+func strPtr(s string) *string { return &s }
+
+// A run that holds go test until released, to count the script's children while it runs.
+func stressChildrenWhileRunning(t *testing.T, r *stressRun) int {
+	t.Helper()
 	r.cmd.Env = append(r.cmd.Env, "FAKE_HOLD="+r.hold)
 	r.start(t)
 	testenv.Eventually(t, "the test run to start", func() bool { return r.argv(t) != nil })
-	if got := stressChildren(t, r.cmd.Process.Pid); got != 5 {
-		t.Errorf("the script has %d children, want 4 burners and go test", got)
-	}
+	got := stressChildren(t, r.cmd.Process.Pid)
 	if err := os.WriteFile(r.hold, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +298,123 @@ func TestStressStartsFourBurnersPerCPUByDefault(t *testing.T) {
 		t.Errorf("exit status = %d\n%s", code, out)
 	}
 	r.noProcessLeft(t)
+	return got
+}
+
+func TestStressStartsFourBurnersPerCPUOnLowLoadOnAC(t *testing.T) {
+	tests := []struct {
+		name  string
+		tools map[string]string
+		env   []string
+	}{
+		{"macOS", stressTools("Darwin", "1", "{ 1.50 1.00 1.00 }", macAC), nil},
+		{"Linux", stressTools("Linux", "1", "", ""), linuxFixture(t, strPtr("1.99 1.00 1.00 1/100 5"), map[string]string{
+			"AC/type": "Mains", "AC/online": "1", "BAT0/type": "Battery", "BAT0/status": "Charging"})},
+		{"Linux without supplies", stressTools("Linux", "1", "", ""), linuxFixture(t, strPtr("0.00 0.00 0.00 1/1 1"), nil)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := stressScript(t, "/bin/sh", tt.tools, tt.env...)
+			if got := stressChildrenWhileRunning(t, r); got != 5 {
+				t.Errorf("the script has %d children, want 4 burners and go test", got)
+			}
+		})
+	}
+}
+
+func TestStressStartsNoBurnersOnHighLoadOrBattery(t *testing.T) {
+	tests := []struct {
+		name   string
+		tools  map[string]string
+		env    []string
+		reason string
+	}{
+		{"macOS load", stressTools("Darwin", "2", "{ 4.00 1.00 1.00 }", macAC), nil, "load average is 4.00"},
+		{"macOS load above", stressTools("Darwin", "2", "{ 12.5 1.00 1.00 }", macAC), nil, "load average is 12.5"},
+		{"macOS battery", stressTools("Darwin", "2", "{ 0.10 1.00 1.00 }", macBattery), nil, "runs on battery"},
+		{"Linux load", stressTools("Linux", "2", "", ""), linuxFixture(t, strPtr("04.01 1.00 1.00 1/100 5"), nil), "load average is 04.01"},
+		{"Linux mains offline", stressTools("Linux", "2", "", ""), linuxFixture(t, strPtr("0.10 1 1 1/1 1"), map[string]string{
+			"AC/type": "Mains", "AC/online": "0"}), "runs on battery"},
+		{"Linux discharging", stressTools("Linux", "2", "", ""), linuxFixture(t, strPtr("0.10 1 1 1/1 1"), map[string]string{
+			"BAT0/type": "Battery", "BAT0/status": "Discharging"}), "runs on battery"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := stressScript(t, "/bin/sh", tt.tools, tt.env...)
+			if got := stressChildrenWhileRunning(t, r); got != 1 {
+				t.Errorf("the script has %d children, want only go test", got)
+			}
+			out, err := os.ReadFile(r.outFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(out), tt.reason) || !strings.Contains(string(out), "set BURNERS") ||
+				strings.Contains(string(out), "starting") {
+				t.Errorf("output:\n%s\nwant the reason %q and to set BURNERS, and no busy loops", out, tt.reason)
+			}
+			if got := r.argv(t); !slices.Equal(got, []string{"test", "-count=3", "-timeout=20m", "./..."}) {
+				t.Errorf("go ran %q", got)
+			}
+		})
+	}
+}
+
+func TestStressTreatsDischargingBatteryWithOnlineMainsAsAC(t *testing.T) {
+	// A discharging battery next to an online mains supply is AC power.
+	env := linuxFixture(t, strPtr("0.10 1 1 1/1 1"), map[string]string{
+		"AC/type": "Mains", "AC/online": "1", "BAT0/type": "Battery", "BAT0/status": "Discharging"})
+	r := stressScript(t, "/bin/sh", stressTools("Linux", "1", "", ""), env...)
+	if got := stressChildrenWhileRunning(t, r); got != 5 {
+		t.Errorf("the script has %d children, want 4 burners and go test", got)
+	}
+}
+
+func TestStressBURNERSSkipsTheLoadAndPowerChecks(t *testing.T) {
+	// Every tool fails and the load is high, yet BURNERS is used as given.
+	tools := stressTools("Darwin", "1", "fail", "fail")
+	r := stressScript(t, "/bin/sh", tools, "BURNERS=3")
+	if got := stressChildrenWhileRunning(t, r); got != 4 {
+		t.Errorf("the script has %d children, want 3 burners and go test", got)
+	}
+	tools = stressTools("Darwin", "1", "{ 99.00 1.00 1.00 }", macBattery)
+	r = stressScript(t, "/bin/sh", tools, "BURNERS=2")
+	if got := stressChildrenWhileRunning(t, r); got != 3 {
+		t.Errorf("the script has %d children, want 2 burners and go test", got)
+	}
+}
+
+func TestStressFailsWhenLoadOrPowerStateCannotBeRead(t *testing.T) {
+	good := strPtr("0.10 1 1 1/1 1")
+	tests := []struct {
+		name  string
+		tools map[string]string
+		env   []string
+		want  string
+	}{
+		{"sysctl fails", stressTools("Darwin", "1", "fail", macAC), nil, "sysctl -n vm.loadavg"},
+		{"sysctl garbage", stressTools("Darwin", "1", "nonsense", macAC), nil, "sysctl -n vm.loadavg"},
+		{"pmset fails", stressTools("Darwin", "1", "{ 0.10 1 1 }", "fail"), nil, "pmset -g batt"},
+		{"pmset garbage", stressTools("Darwin", "1", "{ 0.10 1 1 }", "nonsense"), nil, "pmset -g batt"},
+		{"no loadavg", stressTools("Linux", "1", "", ""), linuxFixture(t, nil, nil), "/loadavg"},
+		{"loadavg garbage", stressTools("Linux", "1", "", ""), linuxFixture(t, strPtr("x y z"), nil), "/loadavg"},
+		{"mains without online", stressTools("Linux", "1", "", ""), linuxFixture(t, good, map[string]string{"AC/type": "Mains"}), "AC/online"},
+		{"supply without type", stressTools("Linux", "1", "", ""), linuxFixture(t, good, map[string]string{"AC/online": "1"}), "AC/type"},
+		{"battery without status", stressTools("Linux", "1", "", ""), linuxFixture(t, good, map[string]string{"BAT0/type": "Battery"}), "BAT0/status"},
+		{"unknown kernel", stressTools("Plan9", "1", "", ""), nil, "uname -s"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := stressScript(t, "/bin/sh", tt.tools, tt.env...)
+			code, out := r.run(t)
+			if code == 0 || !strings.Contains(out, tt.want) || !strings.Contains(out, "set BURNERS") {
+				t.Errorf("exit status = %d, output:\n%s\nwant a failure naming %q that says to set BURNERS", code, out, tt.want)
+			}
+			if got := r.argv(t); got != nil {
+				t.Errorf("tests ran anyway: %q", got)
+			}
+			r.noProcessLeft(t)
+		})
+	}
 }
 
 func TestStressFailsWhenTheCPUCountCannotBeRead(t *testing.T) {
