@@ -72,6 +72,11 @@ type Pipeline struct {
 	// GateSlotPoll is how often a gate waiting for a slot checks again; zero means
 	// DefaultGateSlotPoll.
 	GateSlotPoll time.Duration
+	// GatePower, when set, gives the live battery limits of gates: maxGates (zero means no
+	// cap) lowers max_parallel_gates for each gate that asks for a slot, and while hold is set
+	// a gate that has not started waits, asking again every gateSlotPoll; reason says why.
+	// Running gates go on.
+	GatePower func() (maxGates int, hold bool, reason string)
 	// BudgetPoll is how often a task waiting for budget that running attempts reserve checks
 	// again; zero means DefaultBudgetPoll.
 	BudgetPoll time.Duration
@@ -126,7 +131,7 @@ func (p *Pipeline) snapshot(cfg config.Config) *Pipeline {
 	return &Pipeline{
 		Store: p.Store, Runner: p.Runner, Host: p.Host, Cfg: cfg, Paths: p.Paths, Home: p.Home, Out: p.Out,
 		Progress: p.Progress, AgentEnvAllow: p.AgentEnvAllow, Now: p.Now, LiveUsageInterval: p.LiveUsageInterval,
-		MaxParallelGates: p.MaxParallelGates, GateSlotPoll: p.GateSlotPoll, BudgetPoll: p.BudgetPoll,
+		MaxParallelGates: p.MaxParallelGates, GateSlotPoll: p.GateSlotPoll, GatePower: p.GatePower, BudgetPoll: p.BudgetPoll,
 		LoadProbe: p.LoadProbe, LoadPoll: p.LoadPoll, RestackGate: p.RestackGate, ReapGrace: p.ReapGrace,
 		ReapPoll: p.ReapPoll, reap: p.reap, reapGroups: p.reapGroups, GroupSampleInterval: p.GroupSampleInterval,
 		onGroupSeen: p.onGroupSeen, liveUsageAfter: p.liveUsageAfter, parent: root,
@@ -1231,13 +1236,48 @@ func (p *Pipeline) hasRecordedSkips(ctx context.Context, taskID string) (bool, e
 const DefaultGateSlotPoll = 100 * time.Millisecond
 
 func (p *Pipeline) maxParallelGates() int {
+	n := 1
 	switch {
 	case p.MaxParallelGates > 0:
-		return p.MaxParallelGates
+		n = p.MaxParallelGates
 	case p.Cfg.MaxParallelGates > 0:
-		return p.Cfg.MaxParallelGates
+		n = p.Cfg.MaxParallelGates
 	}
-	return 1
+	if p.GatePower != nil {
+		if maxGates, _, _ := p.GatePower(); maxGates > 0 && maxGates < n {
+			n = maxGates
+		}
+	}
+	return n
+}
+
+// waitGatePower returns once GatePower holds no gate, asking again every gateSlotPoll, or
+// with ctx's error when ctx ends first. onWait is called once, with the reason, when the
+// gate starts to wait.
+func (p *Pipeline) waitGatePower(ctx context.Context, onWait func(reason string) error) error {
+	if p.GatePower == nil {
+		return nil
+	}
+	waited := false
+	for {
+		_, hold, reason := p.GatePower()
+		if !hold {
+			return ctx.Err()
+		}
+		if !waited {
+			waited = true
+			if err := onWait(reason); err != nil {
+				return err
+			}
+		}
+		t := time.NewTimer(p.gateSlotPoll())
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		}
+	}
 }
 
 func (p *Pipeline) gateSlotPoll() time.Duration {
@@ -1307,6 +1347,16 @@ type gateRun struct {
 func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, head string, gopts gate.Options) (gr gateRun, err error) {
 	tree, err := gitx.HeadTree(ctx, gopts.Dir)
 	if err != nil {
+		return gr, fmt.Errorf("gate of attempt %d: %w", n, err)
+	}
+	// On battery below battery_min_level no gate starts: it waits before asking for a slot.
+	if err := p.waitGatePower(ctx, func(reason string) error {
+		p.logf("%s a%d gate      waiting: %s", t.ID, n, reason)
+		return p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGateWait, "waiting: "+reason)
+	}); err != nil {
+		if ctx.Err() != nil {
+			return gr, nil // interrupted while waiting: no command ran
+		}
 		return gr, fmt.Errorf("gate of attempt %d: %w", n, err)
 	}
 	var waitErr error

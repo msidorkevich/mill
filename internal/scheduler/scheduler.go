@@ -89,8 +89,9 @@ type Scheduler struct {
 	// They must have been made with NewAgentSlots(MaxParallel), unless Limits is set: Run
 	// then resizes them to MaxParallel and later to each live max_parallel.
 	Slots *AgentSlots
-	// LoadHold, when set, reports whether a gate waits for the machine load. While it does,
-	// the run starts no agent: no new task, and no next agent phase of a running task. Running
+	// LoadHold, when set, reports whether a gate waits for the machine load, or another
+	// reason holds new work (the battery below battery_min_level). While it does, the run
+	// starts no agent: no new task, and no next agent phase of a running task. Running
 	// agents and gates continue; the run asks again at its poll interval. An error is printed
 	// and holds the start too. Nil holds nothing.
 	LoadHold func(ctx context.Context) (bool, error)
@@ -170,6 +171,9 @@ func (e *AuthError) Error() string {
 func InterruptedReason(goalID string) string {
 	return fmt.Sprintf("interrupted: run `mill run %s` to continue", goalID)
 }
+
+// Logf prints one line to the run's log (Out), whole, under the lock of its other lines.
+func (s *Scheduler) Logf(format string, a ...any) { s.logf(format, a...) }
 
 func (s *Scheduler) logf(format string, a ...any) {
 	if s.Out == nil {

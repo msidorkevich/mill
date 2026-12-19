@@ -24,6 +24,7 @@ import (
 	"github.com/msidorkevich/mill/internal/liveconfig"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
+	"github.com/msidorkevich/mill/internal/power"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -90,8 +91,9 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	// Agents, auto-publish, keeper passes and the merge timer print from several goroutines.
 	out := &lockedWriter{w: env.Stdout}
 	env.Stdout = out
-	// A config change applies to the task attempts started after it (newLiveConfig).
-	env.liveConfig = newLiveConfig(env, paths.Config, cfg)
+	// A config change applies to the task attempts started after it (newLiveConfig); the
+	// battery limits apply to each read of it (batteryLimited).
+	env.liveConfig, env.battery = batteryLimited(env, newLiveConfig(env, paths.Config, cfg))
 
 	if *retry {
 		// A running scheduler that covers the goal takes the retry up itself.
@@ -518,6 +520,9 @@ func (r *runKeeperStep) start(slots *scheduler.AgentSlots) error {
 		}
 		p.Config = r.env.liveConfig
 		p.MaxParallelGates = r.cfg.MaxParallelGates
+		if r.env.battery != nil {
+			p.GatePower = r.env.battery.gates
+		}
 		r.p = p
 	}
 	r.slots = slots
@@ -792,6 +797,76 @@ type runScheduler struct {
 	all *keepWatch
 	// again, when set, is the command that starts the loop again, for the records' errors.
 	again string
+}
+
+// batteryGuard applies the battery limits (power.Limits of battery_mode, battery_min_level
+// and the power state) to a run's live config, reading the probe at each read of it. On
+// battery max_parallel and max_in_flight are capped to the decision's MaxAgents and
+// max_parallel_gates to its MaxGates; below battery_min_level the decision holds new work
+// (held, gates). Each change of the decision is printed once with its reason.
+type batteryGuard struct {
+	probe power.Probe
+	raw   func() config.Config // the live config without the battery limits
+	mu    sync.Mutex
+	last  power.Decision
+	logf  func(format string, a ...any)
+}
+
+// batteryLimited returns live with the battery limits applied to each read, and the guard
+// that applies them. Its changes print to env.Stdout until setLog gives another log.
+func batteryLimited(env Env, live func() config.Config) (func() config.Config, *batteryGuard) {
+	out := env.Stdout
+	b := &batteryGuard{probe: env.powerProbe(), raw: live, logf: func(format string, a ...any) {
+		fmt.Fprintf(out, format+"\n", a...)
+	}}
+	return func() config.Config { return b.apply(live()) }, b
+}
+
+// setLog makes logf the log the guard prints its changes to.
+func (b *batteryGuard) setLog(logf func(format string, a ...any)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.logf = logf
+}
+
+// decide reads the power state and returns the decision for cfg. A decision whose limits
+// differ from the last one, or a new reason the state is unknown, is printed once. The
+// guard starts with no limits, so a run on power prints nothing.
+func (b *batteryGuard) decide(cfg config.Config) power.Decision {
+	st, err := b.probe.State()
+	d := power.Limits(cfg.BatteryMode, cfg.BatteryMinLevel, st, err)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	changed := d.Battery != b.last.Battery || d.MaxAgents != b.last.MaxAgents || d.MaxGates != b.last.MaxGates ||
+		d.Hold != b.last.Hold || (err != nil && d.Reason != b.last.Reason)
+	if !changed {
+		return d
+	}
+	b.last = d
+	b.logf("battery: %s", d.Reason)
+	return d
+}
+
+// apply returns cfg with the battery limits of the current power state.
+func (b *batteryGuard) apply(cfg config.Config) config.Config {
+	d := b.decide(cfg)
+	if d.MaxAgents > 0 {
+		cfg.MaxParallel = min(cfg.MaxParallel, d.MaxAgents)
+		cfg.MaxInFlight = min(cfg.MaxInFlight, d.MaxAgents)
+	}
+	if d.MaxGates > 0 && (cfg.MaxParallelGates <= 0 || cfg.MaxParallelGates > d.MaxGates) {
+		cfg.MaxParallelGates = d.MaxGates
+	}
+	return cfg
+}
+
+// held reports whether the battery is below battery_min_level: no new agent or gate starts.
+func (b *batteryGuard) held() bool { return b.decide(b.raw()).Hold }
+
+// gates is pipeline.Pipeline.GatePower: the live gate cap, the hold and its reason.
+func (b *batteryGuard) gates() (maxGates int, hold bool, reason string) {
+	d := b.decide(b.raw())
+	return d.MaxGates, d.Hold, d.Reason
 }
 
 // newLiveConfig returns the config of a run that reloads path when it changes (liveconfig): it
@@ -1194,6 +1269,11 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	// takes max_parallel_gates, with the rest of its config, from the config of its start
 	// (Pipeline.Config).
 	p.Config = r.live
+	if r.env.battery != nil {
+		// On battery the gates of the run take turns in fewer slots, and below
+		// battery_min_level no gate starts (batteryGuard).
+		p.GatePower = r.env.battery.gates
+	}
 	// The gates of the run's publisher and syncer (move before publish, restack) read
 	// gate_max_load and gate_load_wait from the run's current config on each poll of their
 	// load wait (publish.Options.Config).
@@ -1220,6 +1300,17 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		// A gate waiting for the machine load, in this or another mill process (publish,
 		// keep), holds the start of every agent until the load drops.
 		LoadHold: s.GateWaitingForLoad}
+	if bat := r.env.battery; bat != nil {
+		// Below battery_min_level no agent starts either: no new task, no next agent phase.
+		// Each change of the battery limits is printed in the scheduler's log.
+		bat.setLog(sch.Logf)
+		sch.LoadHold = func(ctx context.Context) (bool, error) {
+			if bat.held() {
+				return true, nil
+			}
+			return s.GateWaitingForLoad(ctx)
+		}
+	}
 	var takeGoals func(context.Context) ([]string, error)
 	if r.scope.limited() {
 		takeGoals = r.scope.take

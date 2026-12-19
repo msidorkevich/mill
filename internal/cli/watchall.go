@@ -222,7 +222,7 @@ func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
 func keepLoop(ctx context.Context, env Env, paths project.Paths, cfg config.Config, s *store.Store, w *keepWatch, interval time.Duration) int {
 	out := &lockedWriter{w: env.Stdout}
 	env.Stdout = out
-	env.liveConfig = newLiveConfig(env, paths.Config, cfg)
+	env.liveConfig, env.battery = batteryLimited(env, newLiveConfig(env, paths.Config, cfg))
 	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, claimer: store.NewClaimer("keep"), who: "keep", verbatim: true}
 	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel)); err != nil {
 		w.stop(ctx, watchPassFailed)
