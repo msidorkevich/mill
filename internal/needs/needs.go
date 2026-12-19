@@ -67,6 +67,9 @@ const (
 	// KindKeeper is an informational item: the step the keeper watch covering a goal is in, and
 	// the keeper work queued or running on the goal's tasks.
 	KindKeeper = "keeper"
+	// KindBattery is an informational item: the battery decision caps or holds work. Its What
+	// names the state; its Command is what lifts it (plug in, or the config change).
+	KindBattery = "battery"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
@@ -74,7 +77,7 @@ const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
-	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9}
+	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -107,7 +110,7 @@ type Item struct {
 	Repo      string   `json:"repo,omitempty"`      // the repository root; set by ComputeAll only
 	PRNumber  int      `json:"pr_number,omitempty"` // the task's own PR; 0 when none is known
 	// Info is true for an item that needs nothing from the operator: its Command and Key are
-	// empty.
+	// empty (a battery item keeps its Command: how to lift the limit).
 	Info bool `json:"info,omitempty"`
 	// NoPR is true for a task item whose task has no PR; a hook-failed item says so itself.
 	NoPR bool `json:"-"`
@@ -134,6 +137,8 @@ func (it Item) Subject() string {
 	switch {
 	case it.Kind == KindNotesPR:
 		return fmt.Sprintf("notes PR #%d", it.PRNumber)
+	case it.Kind == KindBattery:
+		return "battery"
 	case it.TaskID == "":
 		return it.GoalID
 	case it.PRNumber > 0:
@@ -191,6 +196,16 @@ type Options struct {
 	Forge string
 	// NotesPRs are the open notes PRs, listed after the goal items.
 	NotesPRs []NotesPR
+	// Battery is the battery decision when it caps or holds work; nil lists no battery item.
+	Battery *Battery
+}
+
+// Battery is a battery state that caps or holds work.
+type Battery struct {
+	// What names the state and its limit.
+	What string
+	// Lift names the command or config change that lifts it.
+	Lift string
 }
 
 // NotesPR is an open notes PR.
@@ -384,6 +399,9 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 	for _, n := range opts.NotesPRs {
 		out = append(out, Item{Kind: KindNotesPR, Title: n.Title, What: "merge when ready",
 			Command: forgeMerge(opts.Forge, n.Number), PRURL: n.URL, PRNumber: n.Number})
+	}
+	if b := opts.Battery; b != nil {
+		out = append([]Item{{Kind: KindBattery, What: b.What, Command: b.Lift, Info: true}}, out...)
 	}
 	return out, nil
 }
