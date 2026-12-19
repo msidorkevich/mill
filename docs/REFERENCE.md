@@ -1257,6 +1257,12 @@ them:
   [wait reason](#block-wait-and-move-reasons) of a ready pending task.
 - `publish_blocked` (number, omitted when 0) on the task object of `mill/task@1` and `mill/review@1`: the
   approved attempt of a [publish block](#mill-task-rebase-and-the-retry-of-a-publish-block).
+- `cpu_ms` (number or null) on each `attempts[]` of `mill/task@1` (`mill task show --json`): the CPU
+  time the attempt used, in milliseconds, for agent runs and gates alike; `null` when it was not
+  recorded. The top level of the document has `cpu_ms` too, the sum over the attempts that have one
+  (`null` when none has), and `cpu_partial` (boolean): `true` when some attempt has no CPU time, so
+  `cpu_ms` is a lower bound. `mill task show` prints the same as a `cpu` column (`1m12s CPU`, or `-`)
+  and a `cpu` total line that says `partial` when some runs are unknown.
 - `waiting` (string, omitted when empty) on each `tasks[]` of `mill/review-list@1` and at the top level of
   `mill/review@1`: why an approved task waits in the queue.
 - `move_onto` (string, omitted when empty) on each `queue.waiting[]` of `mill/sync@1`, and on each

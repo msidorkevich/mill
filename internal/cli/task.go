@@ -789,13 +789,81 @@ func runTaskShow(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)
 		enc.SetIndent("", "  ")
-		if err := enc.Encode(v); err != nil {
+		if err := enc.Encode(newTaskCPUView(v)); err != nil {
 			return fail(err)
 		}
 		return ExitOK
 	}
 	printTask(env, v)
 	return ExitOK
+}
+
+// taskCPUView is the mill/task@1 document of mill task show --json: the taskView with the CPU
+// time of each attempt and of the task added.
+type taskCPUView struct {
+	taskView
+	// Attempts shadows taskView.Attempts: each attempt with its CPU time.
+	Attempts []attemptCPUView `json:"attempts"`
+	// CPUMS is the CPU time, in milliseconds, of the attempts that have a recorded one; null
+	// when none has. CPUPartial is true when some attempt has none, so CPUMS is a lower bound.
+	CPUMS      *int64 `json:"cpu_ms"`
+	CPUPartial bool   `json:"cpu_partial"`
+}
+
+// attemptCPUView is an attempt and the CPU time it used in milliseconds, null when unknown.
+type attemptCPUView struct {
+	store.Attempt
+	CPUMS *int64 `json:"cpu_ms"`
+}
+
+func newTaskCPUView(v taskView) taskCPUView {
+	out := taskCPUView{taskView: v, Attempts: make([]attemptCPUView, 0, len(v.Attempts))}
+	var total time.Duration
+	known := 0
+	for _, a := range v.Attempts {
+		av := attemptCPUView{Attempt: a}
+		if a.CPU != nil {
+			ms := a.CPU.Milliseconds()
+			av.CPUMS = &ms
+			total += *a.CPU
+			known++
+		}
+		out.Attempts = append(out.Attempts, av)
+	}
+	if known > 0 {
+		ms := total.Milliseconds()
+		out.CPUMS = &ms
+	}
+	out.CPUPartial = known < len(v.Attempts)
+	return out
+}
+
+// fmtAttemptCPU is the CPU cell of an attempt: "1m12s CPU", or "-" when unknown.
+func fmtAttemptCPU(cpu *time.Duration) string {
+	if cpu == nil {
+		return "-"
+	}
+	return cpu.Round(time.Second).String() + " CPU"
+}
+
+// fmtTaskCPU is the CPU total line of a task, marking a total that leaves out unknown runs.
+func fmtTaskCPU(attempts []store.Attempt) string {
+	var total time.Duration
+	known := 0
+	for _, a := range attempts {
+		if a.CPU != nil {
+			total += *a.CPU
+			known++
+		}
+	}
+	unknown := len(attempts) - known
+	switch {
+	case known == 0:
+		return "-"
+	case unknown > 0:
+		return fmt.Sprintf("%s CPU (partial: %d of %d runs have no recorded CPU time)", total.Round(time.Second), unknown, len(attempts))
+	}
+	return total.Round(time.Second).String() + " CPU"
 }
 
 func runTaskList(ctx context.Context, env Env, args []string) int {
@@ -1028,13 +1096,14 @@ func printTask(env Env, v taskView) {
 	for _, g := range v.Grants {
 		fmt.Fprintf(w, "  grant     %s by %s (%s) at %s\n", fmtGrantLimits(budget.Limits{USD: g.USD, Tokens: g.Tokens}), g.GrantedBy, g.Origin, g.At.Local().Format("2006-01-02 15:04"))
 	}
+	fmt.Fprintf(w, "  cpu       %s\n", fmtTaskCPU(v.Attempts))
 	fmt.Fprintf(w, "  runs      %s\n", v.RunsDir)
 	printHookRuns(w, v.Hooks)
 
 	if len(v.Attempts) > 0 {
 		fmt.Fprintln(w, "\nAttempts:")
 		tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "  #\trole\tmodel\treason\tstatus\tin\tout\tcache w/r\tcost\ttime")
+		fmt.Fprintln(tw, "  #\trole\tmodel\treason\tstatus\tin\tout\tcache w/r\tcost\ttime\tcpu")
 		for _, a := range v.Attempts {
 			// The agent-reported duration when known, else the wall time.
 			dur := "-"
@@ -1045,9 +1114,9 @@ func printTask(env Env, v taskView) {
 			if a.CostEstimated {
 				mark = "~"
 			}
-			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%s\t%s\t%s\t%s/%s\t%s$%.2f\t%s\n", a.N, a.Role, dash(a.Model), dash(a.ModelReason), a.Status,
+			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%s\t%s\t%s\t%s/%s\t%s$%.2f\t%s\t%s\n", a.N, a.Role, dash(a.Model), dash(a.ModelReason), a.Status,
 				fmtInt(a.Usage.InputTokens), fmtInt(a.Usage.OutputTokens),
-				fmtInt(a.Usage.CacheWriteTokens), fmtInt(a.Usage.CacheReadTokens), mark, a.Usage.CostUSD, dur)
+				fmtInt(a.Usage.CacheWriteTokens), fmtInt(a.Usage.CacheReadTokens), mark, a.Usage.CostUSD, dur, fmtAttemptCPU(a.CPU))
 		}
 		tw.Flush()
 	}

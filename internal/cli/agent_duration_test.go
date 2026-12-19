@@ -61,7 +61,7 @@ func TestTaskShowPrintsAgentDurationOverLongerWallTime(t *testing.T) {
 		t.Fatalf("task show: %+v", r)
 	}
 	line := attemptLine(r.stdout, "implementer")
-	if !strings.HasSuffix(line, " 1m30s") {
+	if !strings.Contains(line, " 1m30s ") {
 		t.Errorf("implementer line = %q, want the agent's 1m30s\n%s", line, r.stdout)
 	}
 	if strings.Contains(line, "25m") {
@@ -76,7 +76,7 @@ func TestTaskShowWithoutAgentDurationPrintsWallTime(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("task show: %+v", r)
 	}
-	if line := attemptLine(r.stdout, "verifier"); !strings.HasSuffix(line, " 7m0s") {
+	if line := attemptLine(r.stdout, "verifier"); !strings.Contains(line, " 7m0s ") {
 		t.Errorf("verifier line = %q, want the 7m0s wall time\n%s", line, r.stdout)
 	}
 }

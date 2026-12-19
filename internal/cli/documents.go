@@ -45,7 +45,7 @@ type jsonDocument struct {
 // jsonDocuments returns one zero value of every --json document with its schema.
 func jsonDocuments() []jsonDocument {
 	return []jsonDocument{
-		{schemaTask, taskView{}},
+		{schemaTask, taskCPUView{}},
 		{schemaTaskList, taskListDoc{}},
 		{schemaPlan, planDoc{}},
 		{schemaGoalList, goalListDoc{}},
@@ -66,7 +66,7 @@ func jsonDocuments() []jsonDocument {
 	}
 }
 
-// taskView is the document of mill task show --json.
+// taskView is the task show data; taskCPUView adds CPU times to it for mill task show --json.
 type taskView struct {
 	Schema   string          `json:"schema"`
 	Task     store.Task      `json:"task"`

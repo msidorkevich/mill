@@ -3,6 +3,7 @@ mill/task@1 .attempts[] object
 mill/task@1 .attempts[].agent_ms number
 mill/task@1 .attempts[].command string
 mill/task@1 .attempts[].cost_estimated bool
+mill/task@1 .attempts[].cpu_ms number
 mill/task@1 .attempts[].ended_at string,omitempty
 mill/task@1 .attempts[].id number
 mill/task@1 .attempts[].log_path string,omitempty
@@ -47,6 +48,8 @@ mill/task@1 .ci.sha string
 mill/task@1 .ci.stale bool
 mill/task@1 .ci.state string
 mill/task@1 .ci.url string
+mill/task@1 .cpu_ms number
+mill/task@1 .cpu_partial bool
 mill/task@1 .depends_on array,omitempty
 mill/task@1 .depends_on[] string
 mill/task@1 .deps_added array,omitempty
