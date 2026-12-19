@@ -23,19 +23,19 @@ type bulkReadStore struct {
 	goalUsage                       int
 }
 
-func (s *bulkReadStore) AllTaskDeps(ctx context.Context) (map[string][]string, error) {
+func (s *bulkReadStore) GoalTaskDeps(ctx context.Context, ids []string) (map[string][]string, error) {
 	s.allDeps++
-	return s.Store.AllTaskDeps(ctx)
+	return s.Store.GoalTaskDeps(ctx, ids)
 }
 
-func (s *bulkReadStore) TaskAttemptStats(ctx context.Context) (map[string]store.TaskAttemptStat, error) {
+func (s *bulkReadStore) GoalAttemptStats(ctx context.Context, ids []string) (map[string]store.TaskAttemptStat, error) {
 	s.stats++
-	return s.Store.TaskAttemptStats(ctx)
+	return s.Store.GoalAttemptStats(ctx, ids)
 }
 
-func (s *bulkReadStore) GoalUsages(ctx context.Context) (map[string]budget.Usage, error) {
+func (s *bulkReadStore) UsagesOfGoals(ctx context.Context, ids []string) (map[string]budget.Usage, error) {
 	s.usages++
-	return s.Store.GoalUsages(ctx)
+	return s.Store.UsagesOfGoals(ctx, ids)
 }
 
 func (s *bulkReadStore) GoalTaskStamps(ctx context.Context) (map[string]store.GoalTaskStamp, error) {
@@ -118,7 +118,7 @@ func TestBulkReadQueriesDoNotGrowWithTasks(t *testing.T) {
 		cs := &bulkReadStore{Store: s}
 		bulkReadFull(t, cs)
 		if cs.allDeps != 1 || cs.stats != 1 || cs.usages != 1 {
-			t.Errorf("%d goals: AllTaskDeps/TaskAttemptStats/GoalUsages calls = %d/%d/%d, want 1/1/1",
+			t.Errorf("%d goals: GoalTaskDeps/GoalAttemptStats/UsagesOfGoals calls = %d/%d/%d, want 1/1/1",
 				len(sz), cs.allDeps, cs.stats, cs.usages)
 		}
 		if cs.taskDeps != 0 || cs.maxAttempt != 0 || cs.taskUsage != 0 || cs.goalUsage != 0 {

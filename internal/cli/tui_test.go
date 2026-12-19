@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHelpListsTUI(t *testing.T) {
@@ -64,5 +65,13 @@ func TestTUIHostOptionsFollowTheConfiguredHost(t *testing.T) {
 				t.Errorf("HostErr = %v, want %q", opts.HostErr, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestTUIOptionsLimitFullReadsToEveryThreeSeconds(t *testing.T) {
+	t.Parallel()
+	env := Env{Getenv: fakeGetenv(nil), LookPath: func(bin string) (string, error) { return "/bin/" + bin, nil }}
+	if got := tuiHostOptions(env, "exec", "tmux", "", t.TempDir()).FullReadMin; got != 3*time.Second {
+		t.Fatalf("FullReadMin = %v, want 3s", got)
 	}
 }

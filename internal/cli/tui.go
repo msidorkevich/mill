@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -116,11 +117,16 @@ func tuiRefreshNotes(ctx context.Context, env Env, s *store.Store, paths project
 	return mergewatch.RefreshNotes(ctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Now: env.now})
 }
 
-// tuiHostOptions returns the tui.Options that depend on the environment and the host config.
+// tuiFullReadMin is tui.Options.FullReadMin of `mill tui`: while the store keeps changing,
+// the dashboard reads it in full at most every 3s.
+const tuiFullReadMin = 3 * time.Second
+
+// tuiHostOptions returns the tui.Options that depend on the environment and the host config,
+// and the full read limit.
 // The TUI starts no agents itself, so a host that cannot be selected does not stop it: the
 // error goes to HostErr and HostKind stays empty.
 func tuiHostOptions(env Env, kind, tmuxBin, workspace, root string) tui.Options {
-	opts := tui.Options{Getenv: env.getenv, LookPath: env.lookPath, TmuxBin: tmuxBin}
+	opts := tui.Options{Getenv: env.getenv, LookPath: env.lookPath, TmuxBin: tmuxBin, FullReadMin: tuiFullReadMin}
 	h, _, err := host.Select(kind, host.Settings{TmuxBin: tmuxBin, RepoRoot: root, Workspace: workspace}, env.getenv, env.lookPath)
 	if err != nil {
 		opts.HostErr = err
