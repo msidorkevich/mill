@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -73,3 +74,33 @@ func (p *placeholder) View(width, height int) string {
 	return p.title + "\n\ncoming soon"
 }
 func (p *placeholder) SelectedTask() string { return "" }
+
+// clock returns every elapsed time and countdown the pane shows at now, joined: the keeper
+// lines, the combined check row and the steps of the selected goal's running and claimed
+// tasks. Two frames whose clocks are equal show the same times.
+func (p *tasksPane) clock(now time.Time) string {
+	if p.goal == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(p.keeperHeader(now))
+	if p.combined {
+		b.WriteString(p.snap.Combined.row(now) + "\n")
+	}
+	for _, a := range p.snap.Running {
+		if _, ok := p.tasks[a.TaskID]; ok {
+			b.WriteString(a.TaskID + " " + fmtElapsed(now.Sub(a.StartedAt)) + "\n")
+		}
+	}
+	for _, r := range p.snap.Stages {
+		if _, ok := p.tasks[r.TaskID]; ok {
+			b.WriteString(r.TaskID + " " + fmtElapsed(now.Sub(r.Since)) + "\n")
+		}
+	}
+	for id, c := range p.snap.Claims {
+		if _, ok := p.tasks[id]; ok {
+			b.WriteString(id + " " + fmtElapsed(now.Sub(c.ActivitySince)) + " " + fmtElapsed(now.Sub(c.ClaimedAt)) + "\n")
+		}
+	}
+	return b.String()
+}
