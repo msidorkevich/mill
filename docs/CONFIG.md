@@ -108,6 +108,16 @@ profile.
 | `auto_watch` | `true` | `true`, `false` | Lets `mill tui` start `mill keep --watch` in a repository with published goals and no live watch. | `false` to leave starting the watch to the operator. |
 | `needs_branches` | `["progress/*"]` | list of branch globs (`path.Match` syntax); `[]` lists none | Open PRs from matching branches (PRs opened outside a goal) are listed in Needs you as notes PRs to merge. | To add your own notes branches, or `[]` to turn the listing off. |
 
+## Battery
+
+| Key | Default | Accepted values | What it does | When to change it |
+| --- | --- | --- | --- | --- |
+| `battery_mode` | `true` | `true`, `false` | On battery power mill runs one agent and one gate at a time: no second agent or gate starts while one runs. Read live. | `false` to keep the normal parallelism on battery. |
+| `battery_min_level` | `20` | integer 0-100 (percent charge) | On battery below this charge no new agent or gate starts; running ones finish. `0` turns the floor off. Read live. | Higher to stop work earlier, `0` to run on battery down to empty. |
+
+Both keys are read live: a running `mill run` applies a change to the agents and gates that start
+after it (see [Live and restart-only settings](#live-and-restart-only-settings)).
+
 ## [runner]
 
 | Key | Default | Accepted values | What it does | When to change it |
@@ -221,7 +231,7 @@ applies it to the attempts, gates and keeper passes that start afterwards. Runni
 their values.
 
 - Live: every setting except the ones below, including `check_cmd`, `max_parallel`, `max_attempts`,
-  `gate_*`, `budget.*` and the models and `attempt_timeout` of the runners.
+  `gate_*`, `battery_mode`, `battery_min_level`, `budget.*` and the models and `attempt_timeout` of the runners.
 - Restart only: `worktree_root`, `base_branch`, `remote`, `host.*`, `runner.kind`, `runner.roles`,
   `runner.fake_script`, `runner.claude_bin`, `runner.opencode.bin`, `runner.opencode.data_dir`,
   `runner.codex.codex_bin`, `runner.codex.sandbox` and `runner.codex.add_dirs`. A change prints a

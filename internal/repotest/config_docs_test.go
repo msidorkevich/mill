@@ -69,6 +69,8 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"watch_after_run":         {invalid: `watch_after_run = "yes"`},
 	"auto_watch":              {invalid: `auto_watch = "yes"`},
 	"needs_branches":          {invalid: `needs_branches = ["["]`},
+	"battery_mode":            {invalid: `battery_mode = "yes"`},
+	"battery_min_level":       {invalid: `battery_min_level = 101`},
 
 	"broad_checks[].pattern":    {invalid: `broad_checks = [{ pattern = "" }]`, wantErr: "broad_checks[0].pattern"},
 	"broad_checks[].except":     {invalid: `broad_checks = [{ pattern = "x", except = "(" }]`, wantErr: "broad_checks[0].except"},
