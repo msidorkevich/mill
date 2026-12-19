@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
@@ -20,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pgrun"
+	"github.com/msidorkevich/mill/internal/power"
 	"github.com/msidorkevich/mill/internal/profile"
 	"github.com/msidorkevich/mill/internal/project"
 )
@@ -65,6 +67,12 @@ type Env struct {
 	// liveConfig, when set (by `mill run`), gives the run's current config: the keeper passes
 	// of its watch phase use it instead of loading the file (openKeepProject).
 	liveConfig func() config.Config
+	// battery, set with liveConfig, applies the battery limits to it and holds new work below
+	// battery_min_level.
+	battery *batteryGuard
+	// PowerProbe reads whether the machine runs on battery (battery_mode); nil = power.Real(),
+	// or a machine on power inside a test binary, so no test depends on the machine's battery.
+	PowerProbe power.Probe
 	KeepWait   func(ctx context.Context, d time.Duration) bool
 	// FetchSleep waits between the attempts of a failed fetch; nil = gitx.SleepContext.
 	FetchSleep func(ctx context.Context, d time.Duration) error
@@ -90,6 +98,18 @@ func (env Env) terminal() bool {
 		return env.Terminal()
 	}
 	return isTerminal(os.Stdin) && isTerminal(os.Stdout)
+}
+
+// powerProbe returns env.PowerProbe or, when nil, the machine's real probe. A test binary
+// gets a machine on power instead, so tests that inject no probe never see the battery.
+func (env Env) powerProbe() power.Probe {
+	if env.PowerProbe != nil {
+		return env.PowerProbe
+	}
+	if testing.Testing() {
+		return power.Fake{St: power.State{Level: -1}}
+	}
+	return power.Real()
 }
 
 // getenv returns the value of the environment variable key through env.Getenv.
