@@ -120,38 +120,52 @@ func (e *executor) step(ctx context.Context, id string, fn func(tk *keeper, t st
 }
 
 // mine reports whether the keeper restacks a's task itself: one that only conflicts with the
-// moved base branch, a published one off a landed parent with restack_gate = "ci", one stacked
-// on a parent restacked by the keeper in this pass, and one a previous pass left stale. The
-// sync restacks the others (off a landed parent otherwise, onto a moved parent, a
-// restack-blocked retry) as it does on its own.
-func (e *executor) mine(a reconcile.Action) bool {
+// moved base branch, a published or approved verified one off a landed parent with
+// restack_gate = "ci", one stacked on a parent restacked by the keeper in this pass, and one a
+// previous pass left stale. The sync restacks the others (off a landed parent otherwise, onto
+// a moved parent, a restack-blocked retry) as it does on its own.
+func (e *executor) mine(ctx context.Context, a reconcile.Action) (bool, error) {
 	if !e.inScope(a.TaskID) {
-		return false
+		return false, nil
 	}
 	if e.stale[a.TaskID] {
-		return true
+		return true, nil
 	}
 	if a.Landed && e.k.Cfg.RestackGateCI() && store.IsPublished(a.Expect.Status) {
 		// A published task whose parent landed moves onto the base branch in the pass that
 		// lands the parent and is re-published at once, CI being its check (deferGateToCI).
 		// With restack_gate = "local" the sync moves it, queueing its gate with QueueWork.
-		return true
+		return true, nil
+	}
+	if a.Landed && e.k.Cfg.RestackGateCI() && a.Expect.Status == store.TaskVerified {
+		// So does an approved verified task: it is pushed once moved (ciPush).
+		t, err := e.k.Store.GetTask(ctx, a.TaskID)
+		if err != nil {
+			return false, fmt.Errorf("load %s to check its approval before moving it off its landed parent: %w", a.TaskID, err)
+		}
+		current, err := e.k.approvalCurrent(ctx, t)
+		if err != nil || current {
+			return current, err
+		}
 	}
 	if a.Onto == e.k.Cfg.BaseBranch && !a.Landed && a.Expect.Status != store.TaskBlocked {
-		return true
+		return true, nil
 	}
 	for _, p := range a.Expect.Parents {
 		if e.inStack[p.ID] {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // Restack rebases the task onto a.OntoSHA with rerere and the resolver (rebase), re-gates and
 // re-publishes it; a red gate goes to the fixer.
 func (e *executor) Restack(ctx context.Context, a reconcile.Action) error {
-	if !e.mine(a) {
+	if mine, err := e.mine(ctx, a); err != nil || !mine {
+		if err != nil {
+			return err
+		}
 		return e.sx.Restack(ctx, a)
 	}
 	onto := a.Onto

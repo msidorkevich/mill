@@ -785,7 +785,7 @@ func (k *keeper) rebase(ctx context.Context, t store.Task, br store.Branch, onto
 		return k.unblock(ctx, t)
 	}
 	old := res.Old
-	return k.settle(ctx, t, old, res.New, restacked{onto: onto, tip: tip, oldStart: res.OldStart, agent: res.Agent, rerere: res.Rerere, recorded: true, keepApproval: current},
+	return k.settle(ctx, t, old, res.New, restacked{onto: onto, tip: tip, oldStart: res.OldStart, agent: res.Agent, rerere: res.Rerere, recorded: true, keepApproval: current, landed: landed},
 		func(step string, files []string, detail string) error {
 			return k.undo(ctx, t, old, false, "rebasing onto "+onto, tip, step, files, detail)
 		})
@@ -875,6 +875,7 @@ type restacked struct {
 	rerere              int  // stops rerere resolved
 	recorded            bool // the restack engine recorded the task-restacked event
 	keepApproval        bool // the approval was of the latest attempt before the move
+	landed              bool // moved off a landed parent onto the base branch
 }
 
 // settle records the restacked branch br (formerly old) and checks it: after the resolver the
@@ -934,6 +935,10 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 	}()
 	newHead := br.HeadSHA
 	wasPublished := store.IsPublished(t.Status)
+	// restack_gate = "ci": a published task, or an approved verified one moved off its landed
+	// parent, is pushed once restacked, CI being its check (deferGateToCI) unless the move
+	// resolved a conflict.
+	ciPush := k.Cfg.RestackGateCI() && (wasPublished || (r.landed && t.Status == store.TaskVerified && r.keepApproval))
 	// Another step of the pass may have landed it since it was restacked.
 	if err := k.claims().Gone(ctx, t.ID); err != nil {
 		return false, err
@@ -1041,7 +1046,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 		// Never gated onto a parent that is about to change: its work restacks the task again.
 		// A task gated locally gates alongside its parents in the stack (their failures cancel
 		// it); one deferred to CI or queued waits for them first.
-		wait := k.QueueWork || (wasPublished && k.Cfg.RestackGateCI())
+		wait := k.QueueWork || ciPush
 		if parent, why, err := k.parentPending(ctx, t.ID, wait); err != nil || parent != "" {
 			if err != nil {
 				return false, err
@@ -1050,8 +1055,9 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 			return true, nil
 		}
 	}
-	if !r.agent && wasPublished && k.Cfg.RestackGateCI() {
-		// restack_gate = "ci": the review's CI checks the re-published head instead.
+	if !r.agent && ciPush && (wasPublished || r.rerere == 0) {
+		// restack_gate = "ci": the review's CI checks the re-published head instead. A verified
+		// task whose move needed rerere is gated locally first.
 		return k.deferGateToCI(ctx, t, br, r, po)
 	}
 	if !r.agent && k.QueueWork {
@@ -1101,7 +1107,7 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 			return false, fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(newHead), err)
 		}
 	}
-	if !wasPublished {
+	if !wasPublished && !ciPush {
 		return true, nil
 	}
 	return true, k.republish(ctx, t.ID)
@@ -1111,7 +1117,8 @@ func (k *keeper) gateAndPublish(ctx, gctx context.Context, t store.Task, old, br
 // local gate run: the review's CI checks its new head (restack_gate = "ci").
 const GateDeferredToCIEvent = "gate-deferred-to-ci"
 
-// deferGateToCI re-publishes the published task t, restacked without the resolver to br's
+// deferGateToCI re-publishes the published task t (or publishes the approved verified one moved
+// off its landed parent), restacked without the resolver to br's
 // head, without running the gate locally: the status hook reads the review's CI at the new
 // head, and a failure there sends the task back when ci_fix is on (fixCI). A gate that already
 // passed on the same tree is reused first; gate_sha is set only then.
