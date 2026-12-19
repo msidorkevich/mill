@@ -1,3 +1,5 @@
+//go:build e2e
+
 package cli
 
 import (
@@ -108,49 +110,6 @@ func modelsE2EPlanShow(t *testing.T, root, id string) map[string]map[string]any 
 		out[id] = tk
 	}
 	return out
-}
-
-// modelsE2ETaskShow is the part of `task show --json` these tests read.
-type modelsE2ETaskShow struct {
-	Task struct {
-		Status     string `json:"status"`
-		Complexity string `json:"complexity"`
-	} `json:"task"`
-	Attempts []store.Attempt `json:"attempts"`
-}
-
-func modelsE2EShowTask(t *testing.T, root, id string) modelsE2ETaskShow {
-	t.Helper()
-	r := run(t, root, nil, "task", "show", id, "--json")
-	if r.code != ExitOK {
-		t.Fatalf("task show %s --json: %+v", id, r)
-	}
-	var v modelsE2ETaskShow
-	if err := json.Unmarshal([]byte(r.stdout), &v); err != nil {
-		t.Fatalf("task show %s --json: %v\n%s", id, err, r.stdout)
-	}
-	return v
-}
-
-// modelsE2EAttempt returns the attempt of role and number n, failing the test when absent.
-func modelsE2EAttempt(t *testing.T, v modelsE2ETaskShow, id, role string, n int) store.Attempt {
-	t.Helper()
-	for _, a := range v.Attempts {
-		if a.Role == role && a.N == n {
-			return a
-		}
-	}
-	t.Fatalf("%s: no %s attempt %d in %+v", id, role, n, v.Attempts)
-	return store.Attempt{}
-}
-
-// modelsE2EWantModel checks the model and reason recorded for one attempt.
-func modelsE2EWantModel(t *testing.T, v modelsE2ETaskShow, id, role string, n int, model, reason string) {
-	t.Helper()
-	a := modelsE2EAttempt(t, v, id, role, n)
-	if a.Model != model || a.ModelReason != reason {
-		t.Errorf("%s %s attempt %d ran on %q (%q), want %q (%q)", id, role, n, a.Model, a.ModelReason, model, reason)
-	}
 }
 
 func TestModelsEndToEndPlanRunTaskShowAndStats(t *testing.T) {

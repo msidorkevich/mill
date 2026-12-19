@@ -1,3 +1,5 @@
+//go:build e2e
+
 package cli
 
 import (
@@ -12,29 +14,8 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/hooks"
-	"github.com/msidorkevich/mill/internal/gitx"
-	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
-
-// onEventPlan has two independent tasks: a verifies, b writes the wrong file and blocks.
-const onEventPlan = `{
-  "goal": "Notify",
-  "assumptions": [],
-  "tasks": [
-    {"id": "a", "title": "A", "kind": "implement", "spec": "write a.txt", "acceptance": ["a.txt exists"],
-     "checks": ["test -f a.txt"], "owns": ["a.txt"], "depends_on": [], "size": "S"},
-    {"id": "b", "title": "B", "kind": "implement", "spec": "write b.txt", "acceptance": ["b.txt exists"],
-     "checks": ["test -f b.txt"], "owns": ["b.txt"], "depends_on": [], "size": "S"}
-  ]
-}`
-
-const onEventScript = `{"tasks": {
-  "g1/a": {"implementer": [{"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"a.txt": "a\n"}}],
-           "verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]},
-  "g1/b": {"implementer": [{"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"wrong.txt": "x\n"}}],
-           "verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]}
-}}`
 
 // notifyScript writes the example on_event hook, hooks/examples/notify.sh as embedded by package
 // hooks, to a temp dir and returns its path. It needs jq.
@@ -52,63 +33,6 @@ func notifyScript(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return p
-}
-
-// onEventRepo makes an initialized repo with a commit on main, the fake script, publish =
-// "manual" and the config lines extraCfg (on_event and its environment). It runs `mill init`
-// once more after writing the config, so on_event delivery starts before anything is planned.
-func onEventRepo(t *testing.T, script, extraCfg string) string {
-	t.Helper()
-	root := gitRepo(t)
-	ctx := context.Background()
-	if _, err := gitx.Run(ctx, root, "checkout", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
-	if r := run(t, root, nil, "init"); r.code != ExitOK {
-		t.Fatalf("init: %+v", r)
-	}
-	cfg := `check_cmd = "true"
-max_attempts = 1
-max_parallel = 2
-publish = "manual"
-worktree_root = "` + t.TempDir() + `"
-` + extraCfg + `
-[runner]
-kind = "fake"
-fake_script = "script.json"
-[budget.task]
-usd = 0.0
-`
-	if err := os.WriteFile(project.PathsAt(root).Config, []byte(cfg), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(script), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.CommitAll(ctx, root, "setup"); err != nil {
-		t.Fatal(err)
-	}
-	if r := run(t, root, nil, "init"); r.code != ExitOK {
-		t.Fatalf("init with on_event: %+v", r)
-	}
-	return root
-}
-
-// readLines returns the lines of path, none when it does not exist.
-func readLines(t *testing.T, path string) []string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := strings.TrimRight(string(b), "\n")
-	if s == "" {
-		return nil
-	}
-	return strings.Split(s, "\n")
 }
 
 // countContaining counts the lines that contain every part.
@@ -200,16 +124,6 @@ func TestOnEventNotifyWritesOneLinePerNewItemAndStatusEvent(t *testing.T) {
 			t.Errorf("%s = %+v, %v; want %s", id, tk, err, want)
 		}
 	}
-}
-
-// recordingOnEvent is an on_event hook (config lines) that appends one JSON line per run to
-// file: the event, task, status and reason of its document.
-func recordingOnEvent(t *testing.T, file string) string {
-	t.Helper()
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Fatalf("the recording on_event hook needs jq, which is not on PATH: install jq to run this test (%v)", err)
-	}
-	return "on_event = '''jq -c '{event, task_id, status, reason}' >> '" + file + "''''\n"
 }
 
 // appendBlocked appends a task-status event that blocks id, without delivering it.
