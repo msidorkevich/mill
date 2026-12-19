@@ -1,3 +1,5 @@
+//go:build e2e
+
 package cli
 
 import (
@@ -42,26 +44,6 @@ func smeScript(dVerdict string) string {
   "g2/d": {"implementer": [{"output": {"summary": "s", "files_changed": [], "notes": ""}, "files": {"d.txt": "d\n"}}],
            "verifier": [{"output": {"verdict": "` + dVerdict + `", "summary": "` + dVerdict + `", "findings": ` + findings + `}}]}
 }}`
-}
-
-// smeRun runs mill with millisecond poll intervals and fails the test unless it exits 0.
-func smeRun(t *testing.T, root string, args ...string) result {
-	t.Helper()
-	r := runEnv(t, root, Env{SchedulerPoll: time.Millisecond, TaskRunPoll: time.Millisecond}, args...)
-	if r.code != ExitOK {
-		t.Fatalf("mill %s: %+v", strings.Join(args, " "), r)
-	}
-	return r
-}
-
-// smeMerge merges the remote branch src into the remote branch dst with a merge commit in the
-// forge clone dir, as the review host does when a review is merged.
-func smeMerge(t *testing.T, dir, src, dst string) {
-	t.Helper()
-	gitC(t, dir, "fetch", "-q", "--prune", "origin")
-	gitC(t, dir, "checkout", "-q", "-B", dst, "origin/"+dst)
-	gitC(t, dir, "merge", "-q", "--no-ff", "-m", "Merge "+src, "origin/"+src)
-	gitC(t, dir, "push", "-q", "origin", dst)
 }
 
 func smeTask(t *testing.T, s *store.Store, id string) store.Task {

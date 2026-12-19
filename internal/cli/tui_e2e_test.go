@@ -1,3 +1,5 @@
+//go:build e2e
+
 package cli
 
 import (
@@ -7,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -28,11 +29,6 @@ import (
 //
 //go:embed testdata/tui/plan.json
 var tuiPlan string
-
-// tuiHerdr is testdata/tui/herdr, the fake herdr program, embedded at build time.
-//
-//go:embed testdata/tui/herdr
-var tuiHerdr []byte
 
 // tuiTasks are the tasks of testdata/tui/plan.json: app depends on lib.
 var tuiTasks = []string{"g1/lib", "g1/app"}
@@ -291,25 +287,6 @@ func (d *tuiDriver) waitSuccess(cmd string) string {
 	return s
 }
 
-// tuiManualPublish sets publish = "manual" in the repo's config unless the config already
-// sets publish, so `mill run` leaves verified tasks unapproved.
-func tuiManualPublish(t *testing.T, root string) {
-	t.Helper()
-	path := project.PathsAt(root).Config
-	cfg, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, l := range strings.Split(string(cfg), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(l), "publish") {
-			return
-		}
-	}
-	if err := os.WriteFile(path, append([]byte("publish = \"manual\"\n"), cfg...), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // tuiRepo makes an initialized repo on main with a bare origin, the fake runner (planner and
 // workers scripted for testdata/tui/plan.json) and host.kind set to hostKind ("" leaves it unset).
 func tuiRepo(t *testing.T, hostKind string) string {
@@ -506,22 +483,6 @@ func TestTUIPlanRunReviewApproveAndRejectWithExecHost(t *testing.T) {
 	if app.Status != store.TaskBlocked || app.Reason != "rejected: wrong greeting" || app.Approved {
 		t.Fatalf("g1/app = %s (%s) approved=%v, want blocked as rejected", app.Status, app.Reason, app.Approved)
 	}
-}
-
-// fakeHerdr writes the embedded fake herdr to a temp dir and returns an Env.LookPath that finds it
-// as herdr (other programs come from PATH) and its log file. It is the only fake herdr of
-// package cli; callers inject HERDR_ENV (and HERDR_WORKSPACE_ID) through Env.Getenv.
-func fakeHerdr(t *testing.T) (lookPath func(string) (string, error), log string) {
-	t.Helper()
-	dir := t.TempDir()
-	testenv.WriteExecutable(t, filepath.Join(dir, "herdr"), tuiHerdr)
-	lookPath = func(file string) (string, error) {
-		if file == "herdr" {
-			return filepath.Join(dir, "herdr"), nil
-		}
-		return exec.LookPath(file)
-	}
-	return lookPath, filepath.Join(dir, "herdr.log")
 }
 
 func TestTUIRunsGoalInHerdrTabsLikeExecHost(t *testing.T) {

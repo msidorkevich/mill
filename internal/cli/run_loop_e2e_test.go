@@ -1,3 +1,5 @@
+//go:build e2e
+
 package cli
 
 import (
@@ -6,9 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -20,8 +20,6 @@ import (
 // the goals that are not running: the merge timer lands, restacks and re-publishes them, and a
 // goal approved late is started, all in the one process. Every interval is a millisecond and
 // the clock is fixed; the tests poll with a deadline and never sleep to wait for state.
-
-const loopE2EParallel = "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n"
 
 // loopE2EConfigure sets watch_after_run in root's config when watchAfterRun is not empty
 // ("true" or "false"). The merge check and watch intervals are no config keys: the tests inject
@@ -40,30 +38,6 @@ func loopE2EConfigure(t *testing.T, root, watchAfterRun string) {
 	if err := os.WriteFile(path, append([]byte(top), raw...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// loopE2EWaits counts the waits of the run's merge timer.
-type loopE2EWaits struct{ merge atomic.Int32 }
-
-// loopE2EStart starts `mill <args>` with watching enabled, an injected clock and millisecond
-// merge and keep waits. At cleanup every barrier is released, the run is cancelled and waited for.
-func loopE2EStart(t *testing.T, root string, g *gates, w *loopE2EWaits, args ...string) *asyncRun {
-	t.Helper()
-	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	ctx, cancel := context.WithCancel(context.Background())
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, EventsPoll: groupBPoll,
-		Now:       func() time.Time { return now },
-		KeepWait:  func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) },
-		MergeWait: func(ctx context.Context, _ time.Duration) bool { w.merge.Add(1); return rwSleep(ctx) },
-		RunWatch:  true}
-	go func() { r.done <- Run(ctx, env, args) }()
-	t.Cleanup(func() {
-		g.release(t, "all")
-		cancel()
-		r.finish(t)
-	})
-	return r
 }
 
 // loopE2ERepo is rmrRepo with the millisecond config: goal g1 with p published and c queued

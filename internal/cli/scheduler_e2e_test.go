@@ -1,222 +1,22 @@
+//go:build e2e
+
 package cli
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/msidorkevich/mill/internal/gitx"
-	"github.com/msidorkevich/mill/internal/plan"
-	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/taskspec"
-	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // These tests drive one `mill run` (cli.Run in a goroutine) as the repository's scheduler
 // while other mill commands run against the same temporary repository. Tasks are held in
 // their gate by a check that waits for a release file the test creates, so the test decides
 // when each task ends instead of sleeping.
-
-// gates hands out barrier checks and releases them. Each check waits in its own process
-// group, killed when the test ends, and gives up on its own once dir is gone. It has no time
-// limit: a task can be held across other tasks' whole runs, which under -race on a loaded
-// machine take minutes, and a barrier that gave up on its own would fail its gate.
-type gates struct {
-	dir    string
-	groups *testenv.Groups
-}
-
-func newGates(t *testing.T) *gates {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &gates{dir: dir, groups: testenv.NewGroups(t)}
-}
-
-// hold is a task check that waits until name (or every barrier) is released. When the wait
-// gives up (once dir is gone) or is killed, the check exits 1 at once, so whatever the check
-// runs after it (joined with "; ") never passes a gate the test did not release.
-func (g *gates) hold(name string) string {
-	return "{ " + g.groups.Script(testenv.WaitForFileUntilGoneScript(g.dir, name, "all")) + "; } || exit 1"
-}
-
-func (g *gates) release(t *testing.T, names ...string) {
-	t.Helper()
-	for _, n := range names {
-		if err := os.WriteFile(filepath.Join(g.dir, n), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// schedTask is one plan task: it writes file and its check waits on barrier (none when "").
-type schedTask struct {
-	id, file, barrier string
-	owns              []string
-	deps              []string
-}
-
-// schedPlan renders a plan whose tasks write their file and check it, after their barrier.
-func schedPlan(t *testing.T, g *gates, goal string, tasks ...schedTask) string {
-	t.Helper()
-	pl := plan.Plan{Goal: goal, Assumptions: []string{}}
-	for _, x := range tasks {
-		check := "test -f " + x.file
-		if x.barrier != "" {
-			check = g.hold(x.barrier) + "; " + check
-		}
-		owns := x.owns
-		if owns == nil {
-			owns = []string{x.file}
-		}
-		deps := x.deps
-		if deps == nil {
-			deps = []string{}
-		}
-		pl.Tasks = append(pl.Tasks, taskspec.Spec{ID: x.id, Title: x.id, Kind: "implement", Spec: "write " + x.file,
-			Acceptance: []string{x.file + " exists"}, Checks: []string{check}, Owns: owns, DependsOn: deps, Size: "S"})
-	}
-	b, err := json.Marshal(pl)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-// schedScript is a per-task fake script: each task writes files[id] (a file name) once.
-func schedScript(files map[string]string) string {
-	var parts []string
-	for id, f := range files {
-		parts = append(parts, `"`+id+`": `+taskSteps(`{"`+f+`": "x\n"}`))
-	}
-	return `{"tasks": {` + strings.Join(parts, ",\n") + `}}`
-}
-
-// schedRepo makes an initialized repo with a commit on main, the fake script and the given
-// max_parallel (also as max_parallel_gates, so tasks can be held in their gates together, and
-// as max_in_flight, so tasks held in gates still bound the tasks started), without goals.
-func schedRepo(t *testing.T, script string, maxParallel int) string {
-	t.Helper()
-	return schedRepoCfg(t, script, "max_parallel = "+itoa(maxParallel)+"\nmax_parallel_gates = "+itoa(maxParallel)+"\nmax_in_flight = "+itoa(maxParallel)+"\n")
-}
-
-// schedRepoCfg is schedRepo with the parallelism settings given as config lines.
-func schedRepoCfg(t *testing.T, script, parallel string) string {
-	t.Helper()
-	root := gitRepo(t)
-	ctx := context.Background()
-	if _, err := gitx.Run(ctx, root, "checkout", "-q", "-b", "main"); err != nil {
-		t.Fatal(err)
-	}
-	if r := run(t, root, nil, "init"); r.code != ExitOK {
-		t.Fatalf("init: %+v", r)
-	}
-	cfg := `check_cmd = "true"
-max_attempts = 1
-publish = "manual"
-` + parallel + `worktree_root = "` + t.TempDir() + `"
-[runner]
-kind = "fake"
-fake_script = "script.json"
-[budget.task]
-usd = 0.0
-`
-	if err := os.WriteFile(project.PathsAt(root).Config, []byte(cfg), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "script.json"), []byte(script), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitx.CommitAll(ctx, root, "setup"); err != nil {
-		t.Fatal(err)
-	}
-	return root
-}
-
-// approvePlan plans and approves body as the goal id the repository gives it next.
-func approvePlan(t *testing.T, root, id, body string) {
-	t.Helper()
-	if r := run(t, root, nil, "plan", "--file", writePlan(t, body)); r.code != ExitOK || !strings.Contains(r.stdout, id) {
-		t.Fatalf("plan %s: %+v", id, r)
-	}
-	if r := run(t, root, nil, "plan", "approve", id); r.code != ExitOK {
-		t.Fatalf("plan approve %s: %+v", id, r)
-	}
-}
-
-// startRun starts `mill run` in a goroutine. At cleanup every barrier is released and the
-// run is waited for, so no run outlives its test.
-func startRun(t *testing.T, root string, g *gates) *asyncRun {
-	t.Helper()
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	go func() {
-		r.done <- Run(context.Background(), Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}, []string{"run"})
-	}()
-	t.Cleanup(func() {
-		if err := os.WriteFile(filepath.Join(g.dir, "all"), nil, 0o644); err != nil {
-			t.Error(err)
-		}
-		runwCleanupReceive(t, "mill run to end", runwOutput(r.stdout, r.stderr), r.done)
-	})
-	return r
-}
-
-// finish waits for the run to end and returns its exit code.
-func (r *asyncRun) finish(t *testing.T) int {
-	t.Helper()
-	code := runwReceive(t, "mill run to end", runwOutput(r.stdout, r.stderr), r.done)
-	r.done <- code
-	return code
-}
-
-// statusOf reads a task's status and phase.
-func statusOf(t *testing.T, s *store.Store, id string) (status, phase string) {
-	t.Helper()
-	tk, err := s.GetTask(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tk.Status, tk.Phase
-}
-
-// waitSched waits until cond holds, failing with the run's output only when the test binary
-// is about to reach its deadline.
-func waitSched(t *testing.T, r *asyncRun, what string, cond func() bool) {
-	t.Helper()
-	runwEventually(t, what, runwOutput(r.stdout, r.stderr), cond)
-}
-
-// waitHeld waits until every task in ids is running its gate (held at its barrier).
-func waitHeld(t *testing.T, s *store.Store, r *asyncRun, ids ...string) {
-	t.Helper()
-	waitSched(t, r, strings.Join(ids, ", ")+" to be held in the gate", func() bool {
-		for _, id := range ids {
-			if st, ph := statusOf(t, s, id); st != store.TaskRunning || ph != store.PhaseGate {
-				return false
-			}
-		}
-		return true
-	})
-	if strings.Contains(r.stdout.String(), "mill error") {
-		t.Fatalf("run reported a mill error:\n%s", r.stdout)
-	}
-}
-
-// waitStatus waits until task id has status want.
-func waitStatus(t *testing.T, s *store.Store, r *asyncRun, id, want string) {
-	t.Helper()
-	waitSched(t, r, id+" to be "+want, func() bool {
-		st, _ := statusOf(t, s, id)
-		return st == want
-	})
-}
 
 // runningSet lists which of ids are running.
 func runningSet(t *testing.T, s *store.Store, ids ...string) []string {
