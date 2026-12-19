@@ -7,6 +7,11 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
+// Cacheable: every environment variable the tests read is unset or fixed here (the herdr and
+// tmux variables, MILL_DB, git maintenance, the load wait), doctor gets its LookPath, Getenv and
+// paths injected, and fixtures live under t.TempDir, so nothing machine- or run-dependent
+// reaches the go test cache key.
+//
 // TestMain hides the operator's herdr and tmux sessions, so no test selects those hosts from
 // the inherited environment and reaches a real herdr or tmux. Tests that need one set its
 // variables themselves with a fake binary. It also keeps every git the tests start from
