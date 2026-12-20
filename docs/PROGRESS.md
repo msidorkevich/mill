@@ -3918,3 +3918,17 @@ docs task ticks it and moves it into the goal's section.
   verifier finding and the gate pull in opposite directions (the change the verifier wants breaks
   existing tests outside the task), mill should stop and ask with both quoted instead of spending
   the remaining attempts.
+- [ ] Finding 238: a run whose goal blocks ends, so every operator fix needs a new run, and
+  `--retry-blocked` then runs in the operator's shell. On 2026-12-20 at 20:55 UTC
+  `g140/scheduler-retry-queues-held-work` was blocked after its last attempt; the other two pending
+  tasks depended on it, the goal became `blocked`, and the `mill run g140` started from the
+  dashboard 13 hours earlier printed `Next: ... run mill run g140 --retry-blocked` and "Nothing left
+  to watch" and exited. The operator's fix (`mill task edit` on two tasks, then `mill run g140
+  --retry-blocked`) found no run to take the retry, so the command started a new run in the
+  foreground of the shell that typed it, tied to that session; it was stopped and the goal left
+  `interrupted` until a run was started again from the dashboard. The fix this time could only be
+  made once the task was blocked (`task edit` refuses a running task), so the run ended exactly when
+  the operator needed it. A run should stay up while its goal is blocked by tasks waiting for the
+  operator, idle and listening for retry requests (as it does for published goals with
+  `watch_after_run`), and end only when the operator stops it or every goal lands; and a retry with
+  no live run should start the run detached, as the dashboard does, not in the caller's foreground.
