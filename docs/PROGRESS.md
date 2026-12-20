@@ -3901,3 +3901,20 @@ docs task ticks it and moves it into the goal's section.
   a draft would have been approved and run by itself. A gate that timed out, or was killed, with no
   failing test is load, not flakiness: mill should retry it (once the load allows) without blocking
   the task, and draft or auto-approve a flaky-fix goal only for named tests.
+- [ ] Finding 237: the planner put the producer of new keeper work before its consumer, and the
+  verifier then refused the guard that kept the gate green, so the task failed all its attempts. In
+  `g140`, `scheduler-retry-queues-held-work` makes a retry queue `store.KeeperWorkRetryHeld` items
+  whenever the run has keeper work, and the later `cli-run-retry-held-work` (which depends on it)
+  teaches `mill run` to execute them. On its own the first task leaves retried tasks queued with
+  nothing to run them, so existing `internal/cli` tests (`TestRetryPublishBlockedMovesAndPublishes`,
+  the `TestTaskRetryHeld...` tests) fail in its gate. Attempt 2 (2026-12-20) guarded the queueing
+  behind a `RetryHeldRunner` interface that only a runner able to execute the items implements,
+  which kept the gate green; the verifier failed it because the spec said "whenever
+  Options.KeeperWork is set". Attempt 3 dropped the guard and failed the gate, the last attempt.
+  Finding 223's automatic dependency cannot help: the needed order runs against the existing
+  dependency and would make a cycle. The operator edited both specs (the guard in the first task,
+  the interface implemented in the second) and retried. The planner should keep a behaviour switch
+  with the task that makes it work, or put the consumer first and switch on last; and when a
+  verifier finding and the gate pull in opposite directions (the change the verifier wants breaks
+  existing tests outside the task), mill should stop and ask with both quoted instead of spending
+  the remaining attempts.
