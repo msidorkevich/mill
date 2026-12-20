@@ -3864,3 +3864,29 @@ docs task ticks it and moves it into the goal's section.
   in the PR body, not in `mill task show`, and not given to the verifier, which passed the task
   saying it could not see the report and so did not check that criterion. The implementer's
   summary and notes should go into the PR body and `mill task show`, and to the verifier.
+- [ ] Finding 234: ready tasks start, and queued gates run, in plan order, not by the length of the
+  chain behind them. `ScheduleCandidates` reads tasks in goal order then insertion order (`ORDER BY
+  rowid`), and the scheduler starts the first ready ones while slots are free; the gate slot is
+  likewise served in arrival order. A goal's duration is set by its longest chain: in `g140` that is
+  eight tasks through `internal/scheduler/scheduler.go` (`runner-unreachable-status` to
+  `docs-self-recovery`), the rest of the 20 tasks run beside it. On 2026-12-20 between 13:15 and
+  13:37 UTC the gate ran `cli-run-reach-wiring` twice and `hook-rerun-event` (both off the chain)
+  while `scheduler-unreachable-hold` (on the chain) waited for the slot. When several tasks are
+  ready, or several gates are queued, mill should take first the task with the longest estimated
+  chain of dependents behind it (the same estimate `mill plan show` prints as the longest chain), so
+  the critical path never waits behind work that has slack.
+- [ ] Finding 235: tasks waiting for a gate count against `max_in_flight`, so agents sit idle while
+  the gate is the bottleneck. Measured over the first 10 hours of `g140` (2026-12-20, `max_parallel
+  = 2`, `max_parallel_gates = 1`, `max_in_flight` 3): at least one verified task waited for the gate
+  98% of the time and two waited 46%, the gate slot ran task gates 74% of the time, and no agent ran
+  for 56% of the time (one agent 40%, two 4%). With one task in the gate and two waiting, the three
+  in-flight places are full and no agent may start although both agent slots are free. Gates were
+  also slow: `internal/cli` took 5-17 minutes in nearly every gate, even for
+  `planner-test-owner-rule`, which changed a prompt string, and in the afternoon single gates took
+  about an hour (`flaky-fix-auto-approve` 15:15-16:25 UTC, the keeper gate of
+  `needs-tui-unreachable` 16:25-17:21) while the agents ran their own tests beside them. Tasks
+  waiting for a gate should not hold an in-flight place, or `max_in_flight` should count only agent
+  work, so implementers keep producing while the gate works through its queue; the queue's length is
+  already bounded by `max_parallel`. Shorter gates (finding 231: a gate runs the packages the task
+  changed and its checks, and leaves dependent packages such as `internal/cli` to CI) raise the
+  throughput itself.

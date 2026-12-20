@@ -2,11 +2,12 @@
 
 # The gate: run with "sh -c" in each task's worktree. Required: an empty gate fails every task.
 check_cmd = "make check"
-gate_max_load = 0         # off: the macOS load average overstates CPU use, and gates run one at a time anyway
+gate_max_load = 0         # off: the macOS load average overstates CPU use
 
 base_branch = "master"
 remote = "origin"
 max_parallel = 2          # tasks running at the same time
+max_parallel_gates = 2    # gates at the same time: one gate slot kept finished tasks waiting (finding 235)
 max_attempts = 3          # implement attempts per task before it is blocked
 
 worktree_root = ""        # where task worktrees live; "" = ~/.cache/mill/worktrees
