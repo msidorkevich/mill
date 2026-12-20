@@ -70,6 +70,9 @@ const (
 	// KindBattery is an informational item: the battery decision caps or holds work. Its What
 	// names the state; its Command is what lifts it (plug in, or the config change).
 	KindBattery = "battery"
+	// KindUnreachable is an informational item: the API or origin cannot be reached and the live
+	// run holds all agents and publishing. It has no Command and no Key.
+	KindUnreachable = "unreachable"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
@@ -77,7 +80,7 @@ const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
-	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9}
+	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -86,6 +89,10 @@ const staleMergesAfter = 5 * time.Minute
 // limit. A task held by a rejected dependency (held_by) is informational too: the decision
 // is on that dependency.
 const rateLimitedPrefix = "rate limited:"
+
+// unreachablePrefix is the block reason of a task held while the API or origin cannot be
+// reached: informational too, the run hold item says it.
+const unreachablePrefix = "unreachable:"
 
 // CINone is the CI state of a merge item without a recorded status.
 const CINone = "unknown"
@@ -139,6 +146,8 @@ func (it Item) Subject() string {
 		return fmt.Sprintf("notes PR #%d", it.PRNumber)
 	case it.Kind == KindBattery:
 		return "battery"
+	case it.Kind == KindUnreachable:
+		return "network"
 	case it.TaskID == "":
 		return it.GoalID
 	case it.PRNumber > 0:
@@ -160,6 +169,9 @@ type Options struct {
 	RunGoals func(goalID string) bool
 	// RunPID is the process of that `mill run`.
 	RunPID int
+	// Root is the repository root whose run hold is read; "" reads none. ComputeAll sets it to
+	// the root of each repository.
+	Root string
 	// Moving returns the live move phase of the task, "" when it is not being moved; nil means
 	// no task is.
 	Moving func(taskID string) string
@@ -257,6 +269,9 @@ func ComputeAll(ctx context.Context, s *store.Store, optsFor func(store.Repo) (O
 		}
 		if err != nil {
 			return nil, err
+		}
+		if opts.Root == "" {
+			opts.Root = r.Root
 		}
 		var own []store.Goal
 		for _, g := range goals {
@@ -399,6 +414,17 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 	for _, n := range opts.NotesPRs {
 		out = append(out, Item{Kind: KindNotesPR, Title: n.Title, What: "merge when ready",
 			Command: forgeMerge(opts.Forge, n.Number), PRURL: n.URL, PRNumber: n.Number})
+	}
+	if opts.Root != "" && opts.RunPID > 0 {
+		h, ok, err := s.RunHold(ctx, opts.Root)
+		if err != nil {
+			return nil, err
+		}
+		if ok && h.Kind == store.RunHoldUnreachable && h.PID == opts.RunPID {
+			out = append([]Item{{Kind: KindUnreachable, Info: true,
+				What: fmt.Sprintf("the API or origin cannot be reached since %s: no agent starts or publishes until it can (%s)",
+					h.Since.UTC().Format(time.RFC3339), h.What)}}, out...)
+		}
 	}
 	if b := opts.Battery; b != nil {
 		out = append([]Item{{Kind: KindBattery, What: b.What, Command: b.Lift, Info: true}}, out...)
@@ -592,7 +618,7 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, 
 			Title: t.Title, What: "retry with the findings, or drop",
 			Command: "mill run " + goalID, Key: "r"}, true, nil
 	case store.TaskBlocked, store.TaskFailed:
-		if strings.HasPrefix(t.Reason, rateLimitedPrefix) || (t.HeldBy != "" && t.HeldBy != t.ID) {
+		if strings.HasPrefix(t.Reason, rateLimitedPrefix) || strings.HasPrefix(t.Reason, unreachablePrefix) || (t.HeldBy != "" && t.HeldBy != t.ID) {
 			return Item{}, false, nil
 		}
 		reason, err := statusReason(ctx, s, t)

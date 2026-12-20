@@ -996,6 +996,9 @@ func (m *Model) buildView() string {
 		b.WriteString(m.cmds.render(m.width, panelH) + "\n")
 	}
 	battery := batteryLine(m.snap.Needs)
+	if u := unreachableLine(m.snap.Needs); u != "" {
+		battery = u
+	}
 	switch {
 	case m.status != "":
 		b.WriteString(truncate(strx.OneLine("✗ "+m.status), m.width) + "\n")

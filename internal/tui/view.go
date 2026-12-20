@@ -77,6 +77,17 @@ func batteryLine(items []needs.Item) string {
 	return ""
 }
 
+// unreachableLine is the What of the unreachable item among items, as the status line shows it;
+// "" when there is none.
+func unreachableLine(items []needs.Item) string {
+	for _, it := range items {
+		if it.Kind == needs.KindUnreachable {
+			return it.What
+		}
+	}
+	return ""
+}
+
 // placeholder is a view that later tasks replace.
 type placeholder struct{ title string }
 
