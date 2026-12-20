@@ -1099,6 +1099,17 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 			return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, dep))
 		}
 	}
+	if terr == nil && t.Status == store.TaskBlocked && f.err == nil && !f.out.RateLimited && !f.out.AuthExpired && !f.out.Unreachable {
+		// Its last attempt looped on files a verified sibling owns: depend on that sibling and
+		// start again on its head, once (see loopRetry).
+		retried, lerr := s.loopRetry(bg, st, f.id)
+		if lerr != nil {
+			return errors.Join(err, lerr)
+		}
+		if retried {
+			return err
+		}
+	}
 	// A run that reported a status left pending; if the task is pending now it was reopened
 	// (e.g. by `mill review changes`) and may run again. A run that reported none and left
 	// the task pending is stuck.
