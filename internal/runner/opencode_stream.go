@@ -189,6 +189,8 @@ func classifyOpencodeError(e apiError, msg string) (Status, string) {
 		return StatusError, msg + ": add credits to the provider"
 	case isAuthText(msg):
 		return StatusAuth, msg
+	case isUnreachableText(msg):
+		return StatusUnreachable, msg
 	}
 	return StatusError, msg
 }

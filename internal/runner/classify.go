@@ -65,6 +65,10 @@ var (
 		`failed to authenticate`, `authentication_error`, `(?:http|status|code|error)[\s:=/]*401`)
 	// transientText matches an API timeout or overload. The bare word "timeout" is not one:
 	// failed results mention timeouts of tests and commands too.
+	unreachableText = phrases(`ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `EAI_AGAIN`,
+		`can['’]t reach the API server`, `unable to connect to API`, `went to sleep mid-response`,
+		`connection (?:refused|closed|reset)`, `socket hang up`, `fetch failed`, `getaddrinfo`,
+		`network is unreachable`)
 	transientText = phrases(`request timed out`, `overloaded`, `internal server error`)
 )
 
@@ -73,6 +77,9 @@ func isRateLimitText(s string) bool { return rateLimitText.MatchString(s) }
 
 // isAuthText reports whether s names an expired login or rejected credentials.
 func isAuthText(s string) bool { return authText.MatchString(s) }
+
+// isUnreachableText reports whether s names an API that could not be reached.
+func isUnreachableText(s string) bool { return unreachableText.MatchString(s) }
 
 // isTransientText reports whether s names an API timeout or overload.
 func isTransientText(s string) bool { return transientText.MatchString(s) }
