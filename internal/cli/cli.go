@@ -55,6 +55,9 @@ type Env struct {
 	// TaskRunPoll is how often task run reads the store while a running scheduler works on
 	// its task; 0 = 1s.
 	TaskRunPoll time.Duration
+	// Reach, when set, replaces the reachability probe of mill run (API hosts and git remote);
+	// nil = the real probe.
+	Reach func(ctx context.Context) error
 	// EventsPoll is how often mill events --follow reads the store for new events; 0 = 1s.
 	EventsPoll time.Duration
 	// SchedulerPoll is how often mill run reads the store for new work; 0 =
