@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
+	"github.com/msidorkevich/mill/internal/flakyfix"
+	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
@@ -52,6 +54,9 @@ func (k *keeper) ciRerunAfterNothing(ctx context.Context) error {
 			continue
 		}
 		if err := k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
+			if err := k.ciRerunPassed(ctx, ts.ID); err != nil {
+				return err
+			}
 			rec, ok, err := k.ciRerunNothingDue(ctx, ts.ID)
 			if err != nil || !ok {
 				return err
@@ -111,9 +116,16 @@ func (k *keeper) ciRerunBeforeFix(ctx context.Context, id string, rec cistatus.R
 	if k.Cfg.Status == "" {
 		return false, nil
 	}
-	done, err := k.ciRerunDone(ctx, id, rec.SHA)
-	if err != nil || done {
+	rr, found, err := k.ciRerunOf(ctx, id, rec.SHA)
+	if err != nil {
 		return false, err
+	}
+	if found {
+		// A failure recorded after the re-run, at the same head: the re-run failed too.
+		if rec.Seq <= rr.Seq {
+			return false, nil
+		}
+		return true, k.ciFailedTwice(ctx, id, rec, rr)
 	}
 	tests, ok, err := k.ciUnchangedTests(ctx, id, rec)
 	if err != nil {
@@ -123,6 +135,103 @@ func (k *keeper) ciRerunBeforeFix(ctx context.Context, id string, rec cistatus.R
 		return false, nil
 	}
 	return k.ciRerun(ctx, id, rec, tests)
+}
+
+// rerunEvent is the data of a ci-rerun event.
+type rerunEvent struct {
+	Seq    int64    `json:"seq"`
+	SHA    string   `json:"sha"`
+	Failed []string `json:"failed"`
+}
+
+// ciRerunOf returns the ci-rerun event of task id that names sha.
+func (k *keeper) ciRerunOf(ctx context.Context, id, sha string) (rerunEvent, bool, error) {
+	evs, err := k.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return rerunEvent{}, false, fmt.Errorf("read the events of %s to see whether its failed CI was re-run: %w", id, err)
+	}
+	for _, e := range evs {
+		if e.Kind != CIRerunEvent {
+			continue
+		}
+		var d rerunEvent
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return rerunEvent{}, false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
+		}
+		if d.SHA == sha {
+			return d, true, nil
+		}
+	}
+	return rerunEvent{}, false, nil
+}
+
+// ciFailedTwice blocks the claimed task id, whose CI failed again at the head rr re-ran.
+func (k *keeper) ciFailedTwice(ctx context.Context, id string, rec cistatus.Record, rr rerunEvent) error {
+	var second []string
+	for _, c := range cistatus.FailingChecks(rec) {
+		if ts, _, named := rerunLogTests(c.Log); named {
+			second = append(second, ts...)
+		} else {
+			second = append(second, c.Name)
+		}
+	}
+	slices.Sort(second)
+	reason := fmt.Sprintf("CI failed twice at %s: first run: %s; re-run: %s; fix them with mill review changes %s or re-run CI by hand",
+		strx.Short(rec.SHA), strings.Join(rr.Failed, ", "), strings.Join(slices.Compact(second), ", "), id)
+	return k.claims().Block(ctx, id, reason)
+}
+
+// ciRerunPassed acts on the claimed published task id when the latest CI result is a success
+// at the published head that a ci-rerun event for it precedes: it records ci-flaky with the
+// tests that failed in the first run and drafts a flaky-fix goal for them, once per head.
+func (k *keeper) ciRerunPassed(ctx context.Context, id string) error {
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return fmt.Errorf("task %s is published but its branch cannot be loaded: %w", id, err)
+	}
+	rec, found, err := cistatus.Latest(ctx, k.Store, id)
+	if err != nil || !found || rec.State != "success" || br.PublishedSHA == "" || rec.SHA != br.PublishedSHA {
+		return err
+	}
+	rr, found, err := k.ciRerunOf(ctx, id, rec.SHA)
+	if err != nil || !found || rec.Seq <= rr.Seq {
+		return err
+	}
+	evs, err := k.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read the events of %s to see whether its flaky CI was recorded: %w", id, err)
+	}
+	for _, e := range evs {
+		if e.Kind != "ci-flaky" {
+			continue
+		}
+		var d store.CIFlakyData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
+		}
+		if d.SHA == rec.SHA {
+			return nil
+		}
+	}
+	goalID, _ := store.SplitTaskID(id)
+	tests := rr.Failed
+	if tests == nil {
+		tests = []string{}
+	}
+	seq, err := k.Store.AppendEvent(ctx, "ci-flaky", goalID, id, store.CIFlakyData{SHA: rec.SHA, Tests: tests})
+	if err != nil {
+		return fmt.Errorf("record that the CI of %s at %s passed on the re-run: %w", id, rec.SHA, err)
+	}
+	k.claims().Logf("%s: CI passed on the re-run at %s; %s recorded as flaky", id, strx.Short(rec.SHA), strings.Join(tests, ", "))
+	p, err := flakyfix.Propose(ctx, k.Store, k.Cfg, flakyfix.Seen{TaskID: id, Where: "the CI run of " + strx.Short(rec.SHA), EventSeq: seq,
+		Runs: []gate.FlakyRun{{Cmd: "CI", Tests: tests}}, Dir: k.Paths.Root, Head: rec.SHA})
+	if err != nil {
+		return fmt.Errorf("propose a fix for the flaky CI tests of %s (%s): %w", id, strings.Join(tests, ", "), err)
+	}
+	if p.New != "" {
+		k.claims().Logf("%s: drafted goal %s to fix the flaky tests", id, p.New)
+	}
+	return nil
 }
 
 // ciRerunDone reports whether a ci-rerun event names sha.
