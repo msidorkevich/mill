@@ -33,6 +33,8 @@ var eventKinds = []EventKind{
 	{"base-changed", "task", false, BaseChangedData{}},
 	{"ci-fix-nothing", "task", false, CIFixData{}},
 	{"ci-fix-started", "task", false, CIFixData{}},
+	{"ci-flaky", "task", false, CIFlakyData{}},
+	{"ci-rerun", "task", false, CIRerunData{}},
 	{"ci-republished", "task", false, CIRepublishedData{}},
 	{"ci-stale-base", "task", false, CIStaleBaseData{}},
 	{"ci-status", "task", false, CIStatusData{}},
@@ -48,6 +50,8 @@ var eventKinds = []EventKind{
 	{"gate-env-missing", "task", false, GateEnvMissingData{}},
 	{"gate-flaky", "task", false, GateFlakyData{}},
 	{"gate-flaky-blocked", "task", false, GateFlakyBlockedData{}},
+	{"flaky-fix-auto-approved", "goal", false, FlakyFixAutoApprovedData{}},
+	{"flaky-fix-drafted", "goal", false, FlakyFixDraftedData{}},
 	{"goal-created", "goal", true, GoalCreatedData{}},
 	{"goal-deleted", "goal", true, GoalDeletedData{}},
 	{"goal-plan-updated", "goal", false, NoEventData{}},
@@ -55,6 +59,7 @@ var eventKinds = []EventKind{
 	{"hook-run", "goal", false, HookRunData{}},
 	{"init", "none", false, InitData{}},
 	{"leftover_killed", "task", false, LeftoverKilledData{}},
+	{"loop-dependency-added", "task", false, LoopDependencyAddedData{}},
 	{"marked-ready", "task", false, MarkedReadyData{}},
 	{"merge-check-failed", "task", false, MergeCheckFailedData{}},
 	{"operator-action", "goal", false, OperatorActionData{}},
@@ -142,6 +147,21 @@ type BaseChangedData struct {
 type CIFixData struct {
 	Seq int64  `json:"seq"`
 	SHA string `json:"sha"`
+}
+
+// CIFlakyData is written when a rerun of a task's CI at SHA passed the tests that failed
+// before: Tests are the tests that failed only once.
+type CIFlakyData struct {
+	SHA   string   `json:"sha"`
+	Tests []string `json:"tests"`
+}
+
+// CIRerunData is written when the keeper asks for a rerun of the failed CI of a task at SHA,
+// for the ci-status event Seq; Failed names the failed checks.
+type CIRerunData struct {
+	Seq    int64    `json:"seq"`
+	SHA    string   `json:"sha"`
+	Failed []string `json:"failed"`
 }
 
 type CIRepublishedData struct {
@@ -459,11 +479,35 @@ type TaskLandedData struct {
 	HeadSHA      string `json:"head_sha,omitempty"`
 }
 
+// TaskLoopData is written when a task loops. Owners maps each file of the loop to the tasks
+// that own it, and Dependency names the task the loop waits on, when one was found.
 type TaskLoopData struct {
 	Attempt    int                    `json:"attempt"`
 	Kind       string                 `json:"kind"`
 	Signatures []AttemptSignatureData `json:"signatures"`
 	Reason     string                 `json:"reason"`
+	Owners     map[string][]string    `json:"owners,omitempty"`
+	Dependency string                 `json:"dependency,omitempty"`
+}
+
+// LoopDependencyAddedData is written when a looping task is made to depend on Dependency, the
+// task that owns Files.
+type LoopDependencyAddedData struct {
+	Dependency string   `json:"dependency"`
+	Files      []string `json:"files"`
+}
+
+// FlakyFixDraftedData is written when the plan of a goal fixing the flaky tests of task
+// ForTask is drafted; PlanSHA256 is the hash of the plan.
+type FlakyFixDraftedData struct {
+	PlanSHA256 string `json:"plan_sha256"`
+	ForTask    string `json:"for_task"`
+}
+
+// FlakyFixAutoApprovedData is written when the flaky-fix goal for task ForTask is approved
+// without an operator.
+type FlakyFixAutoApprovedData struct {
+	ForTask string `json:"for_task"`
 }
 
 type TaskPublishedData struct {
