@@ -3690,6 +3690,16 @@ docs task ticks it and moves it into the goal's section.
   by 140.82.121.3 port 22"), and mill blocked the task ("publishing the approved task failed")
   until the operator ran `mill run g114 --retry-blocked` in the morning. A network error while
   publishing should be retried later, not block the task.
+  Seen again on 2026-12-19 during `g137`, for a whole day: from 08:00 to 18:24 UTC the Mac was in
+  clamshell sleep with a dark wake every 15-17 minutes, and the run started agent runs in those
+  wakes. Each failed within a minute on `API Error: Can't reach the API server (ENOTFOUND)`, and
+  each failure used an attempt: `cpu-store` at 10:34, 12:18 and 14:05 UTC, `cpu-host` and
+  `cli-e2e-tag` three times each by 17:45 (`cpu-host` was escalated from sonnet to opus on the way),
+  and the verifier of `power-probe` three times. Publishing `battery-config` failed on `git
+  ls-remote origin` (ssh could not connect). Five tasks were blocked until the operator ran `mill
+  run g137 --retry-blocked` at 18:31 UTC; all five then went through with their specs unchanged. An
+  unreachable API or remote should hold the run (as a usage limit does) and not start or count agent
+  runs until it can be reached again.
 - [ ] Finding 221: agents that write code have no language server. Implementers, resolvers and CI
   fixers get `Bash`, `Read`, `Edit`, `Write`, `Glob` and `Grep` only (`ImplementerTools`), run with
   `--setting-sources project` and `--strict-mcp-config`, and `gopls` is not on the non-interactive
@@ -3791,6 +3801,13 @@ docs task ticks it and moves it into the goal's section.
   is re-published at its current head and its CI is green, mill should mark it ready through the
   status hook (a new `ready` event); a PR on an unlanded parent stays a draft, so merge order is
   still enforced.
+  Since `g136` mill marks PRs ready itself (`marked-ready`, a few seconds after it records green
+  CI), but in a busy run it records green CI late. On 2026-12-19 during `g137` the operator merged
+  #1077 (`battery-config`), #1084 (`cpu-record`) and #1085 (`battery-needs`) as drafts, clicking
+  "Ready for review" by hand: their last recorded CI status was `pending` (18:42 and 21:08 UTC)
+  and they landed at 18:50 and 21:20 without a `ci-status` success or `marked-ready` in between,
+  while GitHub had shown them green for minutes. The CI poll of published tasks should not wait
+  behind the gates and agent phases of the same pass.
 - [ ] Finding 229: a verified task whose parent lands is gated again locally before its first
   publish, even with `restack_gate = "ci"`, so each merge costs another turn of the single gate
   slot. `restack_gate` covers only tasks that are already published; a verified task that waited
@@ -3824,3 +3841,26 @@ docs task ticks it and moves it into the goal's section.
   the packages that only depend on them (`cli`, `scenario`) to CI, which catches less locally;
   or split the slow end-to-end tests of `internal/cli` into a package only CI and the final gate
   of a goal run; and find why `config`, `doctor` and `repotest` miss the cache.
+  `g137/cli-e2e-tag` (#1082) put the 21 `internal/cli/*_e2e_test.go` files behind `//go:build e2e`
+  (CI runs them through `make ci`). Its implementer measured `go test -json -count=1
+  ./internal/cli/` on the loaded machine: 872s wall for 826 tests before, 795s for the 746 left
+  untagged after. The e2e files held only 891s of 5041s summed test time. Most of the rest is in
+  files no task of `g137` owned: `sync_test.go` (310s summed), `clean_test.go` (251s),
+  `run_watch_all_test.go` (208s) and `run_merge_restack_test.go`; 24 untagged tests take over 20s
+  each, the slowest `TestRunWithoutGoalStartsGoalApprovedDuringWatchAndWatchesIt` (53s). The next
+  step is to speed up or tag those tests.
+- [ ] Finding 232: a retry request stops the scheduler while it publishes a verified task. On
+  2026-12-19 the operator ran `mill run g137 --retry-blocked` at 18:31 UTC against the live run.
+  The run put the four blocked tasks back to pending at 18:31:50, then, still applying the
+  request, moved the verified `battery-config` onto master and gated it locally before publishing
+  it (18:41:57). No agent started in those ten minutes although both agent slots were free; the
+  first started at 18:42:07, and the dashboard showed the goal as `approved` with nothing running.
+  Applying a retry should only change task states; the publish and its gate should go to the
+  queued keeper work like any other move.
+- [ ] Finding 233: the implementer's report is not shown anywhere a person or the verifier looks.
+  `g137/cli-e2e-tag` was asked to report the package time before and after and the slowest tests
+  left untagged. The implementer did (measured times, 24 tests over 20s, the files that hold the
+  time), but the report is only in `.mill/runs/g137/cli-e2e-tag/a4/implementer.output.json`: not
+  in the PR body, not in `mill task show`, and not given to the verifier, which passed the task
+  saying it could not see the report and so did not check that criterion. The implementer's
+  summary and notes should go into the PR body and `mill task show`, and to the verifier.
