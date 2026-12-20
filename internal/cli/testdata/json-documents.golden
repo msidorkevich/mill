@@ -335,6 +335,10 @@ mill/sync@1 .queue.published[] object
 mill/sync@1 .queue.published[].ref string
 mill/sync@1 .queue.published[].sha string
 mill/sync@1 .queue.published[].task_id string
+mill/sync@1 .queue.unreachable array,omitempty
+mill/sync@1 .queue.unreachable[] object
+mill/sync@1 .queue.unreachable[].err string
+mill/sync@1 .queue.unreachable[].task_id string
 mill/sync@1 .queue.waiting array
 mill/sync@1 .queue.waiting[] object
 mill/sync@1 .queue.waiting[].move_onto string,omitempty
@@ -656,6 +660,10 @@ mill/keep@1 .keeper.queue.published[] object
 mill/keep@1 .keeper.queue.published[].ref string
 mill/keep@1 .keeper.queue.published[].sha string
 mill/keep@1 .keeper.queue.published[].task_id string
+mill/keep@1 .keeper.queue.unreachable array,omitempty
+mill/keep@1 .keeper.queue.unreachable[] object
+mill/keep@1 .keeper.queue.unreachable[].err string
+mill/keep@1 .keeper.queue.unreachable[].task_id string
 mill/keep@1 .keeper.queue.waiting array
 mill/keep@1 .keeper.queue.waiting[] object
 mill/keep@1 .keeper.queue.waiting[].move_onto string,omitempty
@@ -778,6 +786,10 @@ mill/keep@1 .keeper.sync.queue.published[] object
 mill/keep@1 .keeper.sync.queue.published[].ref string
 mill/keep@1 .keeper.sync.queue.published[].sha string
 mill/keep@1 .keeper.sync.queue.published[].task_id string
+mill/keep@1 .keeper.sync.queue.unreachable array,omitempty
+mill/keep@1 .keeper.sync.queue.unreachable[] object
+mill/keep@1 .keeper.sync.queue.unreachable[].err string
+mill/keep@1 .keeper.sync.queue.unreachable[].task_id string
 mill/keep@1 .keeper.sync.queue.waiting array
 mill/keep@1 .keeper.sync.queue.waiting[] object
 mill/keep@1 .keeper.sync.queue.waiting[].move_onto string,omitempty

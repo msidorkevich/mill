@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/reach"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -44,6 +45,14 @@ type Waiting struct {
 type Result struct {
 	Published []Published `json:"published"`
 	Waiting   []Waiting   `json:"waiting"`
+	// Unreachable lists the task whose publish found the remote unreachable; it stays queued.
+	Unreachable []Unreachable `json:"unreachable,omitempty"`
+}
+
+// Unreachable is a task whose publish could not reach the remote.
+type Unreachable struct {
+	TaskID string `json:"task_id"`
+	Err    string `json:"err"`
 }
 
 // Options configure a Drain.
@@ -79,6 +88,8 @@ type drainer struct {
 	Options
 	auto bool
 	res  Result
+	// offline is set once a publish found the remote unreachable: the drain publishes no more.
+	offline bool
 }
 
 // Drain publishes the approved verified tasks in scope, dependencies first. A refusal by the
@@ -120,6 +131,9 @@ func Drain(ctx context.Context, o Options) (Result, error) {
 		}
 		if !t.Approved || t.Status != store.TaskVerified {
 			continue
+		}
+		if d.offline {
+			break
 		}
 		if err := o.Worker.WithClaim(ctx, t.ID, store.TaskVerified, func() error { return d.publishQueued(ctx, t.ID) }); err != nil {
 			return d.res, err
@@ -270,6 +284,12 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 	if r.Outcome != publish.Published {
 		if cerr := ctx.Err(); cerr != nil {
 			return fmt.Errorf("publishing %s from the queue was interrupted: %w", t.ID, cerr)
+		}
+		if err != nil && reach.Unreachable(err.Error()) {
+			d.offline = true
+			d.res.Unreachable = append(d.res.Unreachable, Unreachable{TaskID: t.ID, Err: err.Error()})
+			d.logf("%s: origin cannot be reached; publishing waits until it can: %v", t.ID, err)
+			return nil
 		}
 		reason := fmt.Sprintf("publishing the approved task failed: %v", err)
 		if publish.RedGate(err) {
