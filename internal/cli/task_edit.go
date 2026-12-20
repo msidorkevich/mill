@@ -198,7 +198,7 @@ func parseEditedSpec(data []byte) (spec taskspec.Spec, ignored []string, wrapped
 	}
 	if inner, ok := fields["task"]; ok {
 		wrapped = true
-		shownFields := jsonNames(reflect.TypeFor[taskView]())
+		shownFields := append(jsonNames(reflect.TypeFor[taskView]()), jsonNames(reflect.TypeFor[taskCPUView]())...)
 		for name := range fields {
 			if !slices.Contains(shownFields, name) {
 				return bad(fmt.Errorf("json: unknown field %q", name))
