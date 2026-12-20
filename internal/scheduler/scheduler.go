@@ -580,6 +580,9 @@ type runState struct {
 	// scope are the goals a goal-limited run covers (Goal, Goals and those TakeGoals
 	// returned); nil in a run of every goal.
 	scope map[string]bool
+	// flakySeq is the last flaky-fix-auto-approved event takeFlakyFixGoals has looked at;
+	// a goal-limited run starts at the newest one, so it takes only those approved during it.
+	flakySeq int64
 	// goals this run works on and has not ended yet, and the order goals were taken up.
 	open    map[string]bool
 	order   []string
@@ -728,6 +731,14 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			st.scope[g] = true
 			st.take(g)
 		}
+		// Only flaky-fix goals approved automatically while this run lasts are taken.
+		ev, ok, err := s.Store.LatestEvent(bg, "flaky-fix-auto-approved")
+		if err != nil {
+			return RunResult{}, fmt.Errorf("%w; run `mill run %s` again", err, o.Goal)
+		}
+		if ok {
+			st.flakySeq = ev.Seq
+		}
 	}
 	if o.Task != "" {
 		if _, err := s.Store.GetTask(bg, o.Task); err != nil {
@@ -755,6 +766,8 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			// Goals joined to the run and retry requests are applied before the poll, so
 			// the tasks they bring start in it.
 			if err := s.takeGoals(bg, st); err != nil {
+				loopErr = err
+			} else if err := s.takeFlakyFixGoals(bg, st); err != nil {
 				loopErr = err
 			} else if err := s.takeRetryRequests(bg, st); err != nil {
 				loopErr = err
