@@ -819,9 +819,10 @@ the keeper and could commit nothing: such a task stayed published. Nothing write
 `mill needs` still shows the note for a task whose latest CI result an older fixer left alone.
 
 **Restack gate (`restack_gate`).** `restack_gate` in `.mill/config.toml` says what gates a published
-task that `mill keep` restacked onto a moved base. Only the keeper's own restack step defers to
-CI. Restacks done by sync still gate locally, whatever the value: those of `mill sync` and of the
-sync that starts each `mill keep` pass (for example children of a landed parent).
+task that `mill keep` restacked onto a moved base, and an approved verified task that it moved off a
+landed parent. Only the keeper's own restack step defers to CI. Restacks done by sync still gate
+locally, whatever the value: those of `mill sync` and of the sync that starts each `mill keep` pass.
+With `local`, the children of a landed parent are such restacks; with `ci` the keeper moves them.
 
 ```toml
 restack_gate = "local"   # "local" (default) or "ci"
@@ -829,11 +830,14 @@ restack_gate = "local"   # "local" (default) or "ci"
 
 - `"local"`: mill rebases the child, runs the gate on the new head and then re-publishes it.
 - `"ci"` with a status hook (`status` set): the keeper re-publishes the restacked child without a
-  local gate run, and records a `gate-deferred-to-ci` event for it. The review's CI checks the new
-  head: the CI status is the check, and a failure there sends the task back to its implementer with
-  `ci_fix` (see above).
+  local gate run, and records a `gate-deferred-to-ci` event for it. This covers a published child
+  and an approved verified child moved off its landed parent; the verified one is published at
+  once. The review's CI checks the new head: the CI status is the check, and a failure there sends
+  the task back to its implementer with `ci_fix` (see above).
   A gate that already passed on the same tree is still reused, so no gate runs. Restacks that
-  needed the resolver agent still gate locally, whatever the value.
+  needed the resolver agent still gate locally, whatever the value. So does a verified child whose
+  move replayed a recorded resolution (rerere): it is gated first. A published child whose move
+  replayed rerere is still deferred to CI.
 - `"ci"` without a status hook: mill falls back to `"local"` and gates restacked tasks itself.
   `mill doctor` warns about this: `restack_gate = "ci" but no status hook is configured`. Set
   `status` (see CI status above), or set `restack_gate = "local"` to silence the warning.

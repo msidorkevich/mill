@@ -26,6 +26,12 @@ make build     # bin/mill
 make install   # go install (only from a merged main)
 ```
 
+`make check` is the gate: gofmt, `go vet` and `go test` of every package. It does not run the
+end-to-end tests tagged `e2e`, which are slow. `go vet -tags e2e` still compiles them, so they cannot
+rot unseen. `make ci` runs every test with `-tags e2e` as well, after the same formatting and vet
+checks, and CI runs `make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file
+that starts with `//go:build e2e`.
+
 `make check` shows live progress when [gotestsum](https://github.com/gotestyourself/gotestsum) is on
 your PATH. Install it with `brew install gotestsum` or
 `go install gotest.tools/gotestsum@v1.13.0`. Without it, `make check` falls back to plain
@@ -45,16 +51,24 @@ these as make variables or environment variables:
 | `TESTS` | `go test -run` regexp; the run fails when no test in `PKGS` matches | all tests |
 | `PKGS` | space-separated packages | `./...` |
 | `COUNT` | how often each test runs | `3` |
-| `BURNERS` | number of busy loops | 4 per CPU (`getconf _NPROCESSORS_ONLN`) |
+| `BURNERS` | number of busy loops | 4 per CPU (`getconf _NPROCESSORS_ONLN`), or none under the load and battery guard |
 
 ```sh
 make stress TESTS='^(TestA|TestB)$' PKGS=./internal/gate
 ```
 
+**The load and battery guard.** Unless `BURNERS` is set, `make stress` starts no busy loops when the
+one-minute load average is at least twice the CPU count, or when the machine runs on battery. It
+prints why (for example `stress: the machine runs on battery, so no busy loops start; set BURNERS to
+the number of busy loops for the full stress`) and still runs `go test` the same number of times. Set
+`BURNERS` to start the loops anyway: that skips both checks. When the load or the power state cannot be
+read, the run fails and asks for `BURNERS`, so a stress run never guesses.
+
 **Linux.** mill runs on Linux and macOS. The herdr wrapper and the tests also work under dash
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
-through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make check` on
-ubuntu-latest and macos-latest (`.github/workflows/check.yml`). The `flaky` CI job runs
+through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make ci` on
+ubuntu-latest and macos-latest (`.github/workflows/check.yml`): pull requests on Linux only, and
+pushes to master, the nightly run and manual runs on both. The `flaky` CI job runs
 `make flaky` (`go test -count=3 -race ./...`) on ubuntu-latest to repeat the tests under the race
 detector and expose flaky tests; it is not part of `make check`.
 
@@ -1065,6 +1079,13 @@ and a `time` column: the duration the agent reports for its work when it reports
 the wall time from start to end. `mill task show --json` carries both: `agent_ms` (the
 agent-reported duration in milliseconds, `null` when unknown) and `started_at` and `ended_at`, so
 the wall time is `ended_at` minus `started_at`.
+
+**CPU time.** `mill task show` also gives each attempt a `cpu` column: the CPU time the attempt used,
+for agent runs and gates alike, as `1m12s CPU`, or `-` when none was recorded. A `cpu` line with the
+total of the task's runs comes with the attempts. It says `partial: N of M runs have no recorded CPU
+time` when some runs are unknown, and the total is then a lower bound. `mill task show --json` carries
+`cpu_ms` on each attempt and at the top level, with `cpu_partial` (see
+[REFERENCE.md](REFERENCE.md#versioned-json-documents)).
 
 **Skipped tests.** mill lists the test skips a task adds: lines added between the task's start and
 its head, in files matching a `skip_patterns` rule's `files`, that match its `pattern` (see
@@ -2235,8 +2256,8 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
 - **Reuses recorded resolutions (rerere).** Conflicts that were resolved before are replayed.
 - **Asks the resolver agent** for the conflicts rerere does not know.
 - **Fixes red gates.** When a restacked branch's gate turns red, the fixer agent runs. With
-  `restack_gate = "ci"`, published tasks that the keeper's own restack step moved are checked by
-  CI instead (see Restack gate above).
+  `restack_gate = "ci"`, published tasks and approved verified tasks that the keeper's own restack
+  step moved are checked by CI instead (see Restack gate above).
 - **Sends back red CI** (with `ci_fix`). A published task whose published head fails CI is sent back to
   its implementer with the failing checks as findings, unless the failure is on a stale base or its
   tree differs from the one it publishes now (then it is restacked or re-published instead). Each
@@ -2260,10 +2281,13 @@ dashboard show that work while it is queued or running (see [Needs you](#needs-y
 
 **Children of a landed parent.** When a parent lands, each child that was published onto the parent's
 review branch is moved onto the base branch and pushed in the same keeper pass, so the child does not
-wait for `mill sync`. `restack_gate` decides what checks the moved child before the push. With `local`
-the gate runs first; when the keeper queues it, the gate and the push are the queued work. With `ci`
-the child is pushed at once and the review's CI checks the new head. See
-[CONFIG.md](CONFIG.md#scheduling-and-tasks) for `restack_gate`.
+wait for `mill sync`. An approved child that is verified but not published yet is moved the same way.
+`restack_gate` decides what checks the moved child before the push. With `local` the gate runs first;
+when the keeper queues it, the gate and the push are the queued work. With `ci` the child is pushed at
+once and the review's CI checks the new head, for a published child and for a verified one alike. A
+verified child whose move needed conflict resolution is gated locally first: the resolver agent or a
+recorded resolution (rerere) that it replayed. See [CONFIG.md](CONFIG.md#scheduling-and-tasks) for
+`restack_gate`.
 
 **Every keeper skip is listed with its reason**, for fan-in tasks too (a fan-in task that waits for
 a dependency, or whose dependencies moved, names that as the reason; see below for tasks that
@@ -2844,6 +2868,35 @@ for merge items (`ci` is
 carries `pr_url` and `pr_number`. With nothing to do, `items` is an empty array and the
 text output says `Nothing needs you.`. `mill needs` only reads the store (and the remote's URL from
 git): it takes no run lock and claims no task.
+
+## Battery
+
+On battery power mill works more gently, and the limits apply live. The two keys are `battery_mode`
+and `battery_min_level` (see [CONFIG.md](CONFIG.md#battery)).
+
+- **One at a time.** With `battery_mode = true` (the default) and the machine on battery, at most one
+  agent and one gate run at a time. A second agent or gate waits for the first to finish.
+- **Held below the floor.** When the charge is known and below `battery_min_level` (default 20), no
+  new agent or gate starts. Running ones finish. A `mill run` starts no new task and no next agent
+  phase, and a gate that waits shows `waiting: <reason>` in its phase.
+- **Live.** Before it starts an agent or a gate, mill reads the power source and the two keys. A
+  `mill run` that is already going applies a changed key, or a plug-in, to the next start. It does not
+  stop a running agent or gate. Plugging in lifts the limits at the next start.
+- **Unknown state.** When mill cannot read the power state, no battery limit applies. mill reads the
+  power source from `pmset` on macOS and from the power supplies in `/sys/class/power_supply` on Linux.
+
+**What you see.** When the battery caps or holds work, `mill needs` lists a `battery` item first. It is
+informational and asks nothing of you, and it says what applies and how to lift it:
+
+- on battery above the floor: `on battery at 64%: one agent and one gate at a time`, or
+  `on battery: one agent and one gate at a time` when the charge is unknown. It is lifted by plugging
+  in, or by `battery_mode = false`;
+- below the floor: `battery at 12% is below battery_min_level 20: no agent or gate starts`. It is lifted
+  by plugging in, by `battery_mode = false`, or by a lower `battery_min_level`.
+
+On power, with `battery_mode = false`, or with an unknown state, there is no battery item. The
+[TUI](#tui) shows the same text on its status line, the line above the help footer, when that line has
+no error or notice to show.
 
 ## Hosts
 
