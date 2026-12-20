@@ -74,6 +74,8 @@ type bbServer struct {
 	// pageSize at a time.
 	bbcUser     map[string]any
 	bbcComments map[int][]map[string]any
+	// pipelineRunStatus, when set, answers each POST pipelines/ with this error status.
+	pipelineRunStatus int
 }
 
 // bbPipeline is a pipeline of the fake API: its uuid, its steps and the log of each step uuid.
@@ -175,6 +177,12 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case r.Method == http.MethodPost && r.URL.Path == repoPath+"/pipelines/":
+		if s.pipelineRunStatus != 0 {
+			fail(s.pipelineRunStatus, "Pipelines is not enabled for this repository")
+			return
+		}
+		reply(http.StatusCreated, map[string]any{"type": "pipeline", "uuid": "{run-1}", "build_number": 42})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoPath+"/pipelines/"):
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, repoPath+"/pipelines/"), "/")
 		var p *bbPipeline
@@ -2037,5 +2045,68 @@ func TestBitbucketHookStaleWarnsWhenStatusRefused(t *testing.T) {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
 		}
+	}
+}
+
+// bbPipelineRuns returns the recorded POSTs that start a pipeline.
+func (s *bbServer) bbPipelineRuns() []bbRequest {
+	var out []bbRequest
+	for _, r := range s.bbOnly(http.MethodPost) {
+		if r.Path == "/repositories/acme/widgets/pipelines/" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestBitbucketHookRerunStartsPipelineForHeadCommit(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() { s.open["mill/g1/feature"] = 7 })
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "rerun"}), bbEnv(s)...)
+	bbExpectSuccess(t, res, s.html(7))
+	runs := s.bbPipelineRuns()
+	if len(runs) != 1 {
+		t.Fatalf("pipeline POSTs = %+v, want one", runs)
+	}
+	target := runs[0].Body["target"]
+	if got := bbDig(target, "commit", "hash"); got != "0123456789abcdef0123456789abcdef01234567" {
+		t.Errorf("target commit = %v, want the head commit (body %v)", got, runs[0].Body)
+	}
+	if bbDig(target, "type") != "pipeline_ref_target" || bbDig(target, "ref_type") != "branch" ||
+		bbDig(target, "ref_name") != "mill/g1/feature" {
+		t.Errorf("target = %v, want a pipeline_ref_target on branch mill/g1/feature", target)
+	}
+}
+
+func TestBitbucketHookRerunEventFromEnvironment(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() { s.open["mill/g1/feature"] = 7 })
+	res := bbRunHook(t, t.TempDir(), bbInput(t, nil), append(bbEnv(s), "MILL_HOOK_EVENT=rerun")...)
+	bbExpectSuccess(t, res, s.html(7))
+	if runs := s.bbPipelineRuns(); len(runs) != 1 {
+		t.Fatalf("pipeline POSTs = %+v, want one", runs)
+	}
+}
+
+func TestBitbucketHookRerunFailsOnAPIError(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	s.bbLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.pipelineRunStatus = http.StatusForbidden
+	})
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "rerun"}), bbEnv(s)...)
+	if res.Code == 0 {
+		t.Fatalf("exit 0, want a failure when Bitbucket refuses the pipeline\nstdout: %s", res.Stdout)
+	}
+	for _, want := range []string{"bitbucket hook:", "re-running CI failed", "403", "Pipelines is not enabled", "Pipelines: Write"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
+	}
+	if strings.TrimSpace(res.Stdout) != "" {
+		t.Errorf("stdout = %q, want no PR URL on failure", res.Stdout)
 	}
 }

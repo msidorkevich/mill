@@ -1,20 +1,21 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the GitHub pull request
 # for a task's review branch, reports the CI state of its head commit, marks the PR ready for
-# review, flags its stale base, or answers the forge queries pr-state, pr-list and pr-comments.
+# review, flags its stale base, re-runs its failed CI, or answers the forge queries pr-state,
+# pr-list and pr-comments.
 # POSIX sh; needs only git, curl and jq.
 #
 # Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state, pr-list and
 # pr-comments).
 # Environment:
 #   GITHUB_TOKEN      token with pull requests read/write, for status commit statuses and
-#                     checks read, and for tasks with dependencies commit statuses write
-#                     (list it in hook_env); without statuses write the hook still publishes
-#                     and only warns
+#                     checks read, for tasks with dependencies commit statuses write, and for
+#                     rerun actions read/write (list it in hook_env); without statuses write
+#                     the hook still publishes and only warns
 #   MILL_GITHUB_API   API base URL (default https://api.github.com; GitHub Enterprise, tests)
 #   MILL_GITHUB_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT   the event (publish, update, status, ready, stale, pr-state, pr-list,
-#                     pr-comments); overrides the document's event
+#   MILL_HOOK_EVENT   the event (publish, update, status, ready, stale, rerun, pr-state,
+#                     pr-list, pr-comments); overrides the document's event
 #   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor); it also probes
 #                     commit status write by posting to the all-zero SHA, which creates no status
 #                     (422 means allowed), and only warns on stderr when that is refused
@@ -52,6 +53,11 @@
 # error.
 # On stale it posts the mill/merge-order commit status failure ("stale base: wait for mill to
 # re-publish") on head_sha and prints nothing; a refused status only warns, as on update.
+# On rerun it lists the GitHub Actions workflow runs of head_sha and asks GitHub to re-run the
+# failed jobs (POST .../actions/runs/<run>/rerun-failed-jobs) of each run whose conclusion is
+# failure, then prints the html_url of the open PR from review_branch (nothing when there is
+# none). No failed run of head_sha is an error; a 403 fails with "re-running CI failed: give the
+# token Actions: Read and write on <repo>".
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
 # object: {"schema", "number", "state": "open|merged|closed|none", "target": base.ref, "url"};
 # merged when merged_at is set, closed when closed unmerged, none with number 0 when no PR exists.
@@ -562,6 +568,46 @@ if [ "$event" = stale ]; then
 		echo "github hook: warning: could not set the mill/merge-order status on $head_sha (HTTP $status: $msg): give the token Commit statuses: Read and write on $repo" >&2
 		;;
 	esac
+	exit 0
+fi
+
+if [ "$event" = rerun ]; then
+	head_sha=$(field head_sha)
+	[ -n "$remote_url" ] || die "remote_url missing from the hook input"
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse owner/repo from remote URL $remote_url"
+	owner=${repo%%/*}
+	api_request GET "/repos/$repo/actions/runs?head_sha=$head_sha&per_page=100"
+	case $status in
+	2??) ;;
+	403) die "re-running CI failed: give the token Actions: Read and write on $repo" ;;
+	*)
+		msg=$(jq -r '.message // empty' "$out" 2>/dev/null) || msg=""
+		[ -n "$msg" ] || msg=$(cat "$out")
+		die "GET $url failed: HTTP $status: $msg"
+		;;
+	esac
+	jq -r --arg sha "$head_sha" '(.workflow_runs // [])[]
+		| select(.head_sha == $sha and .conclusion == "failure") | .id' "$out" >"$tmp/failed_runs" ||
+		die "unexpected response listing the workflow runs of $head_sha"
+	[ -s "$tmp/failed_runs" ] ||
+		die "no failed workflow run for $head_sha in $repo: nothing to re-run; wait for CI to finish or check its runs on GitHub"
+	while read -r run_id; do
+		api_request POST "/repos/$repo/actions/runs/$run_id/rerun-failed-jobs"
+		case $status in
+		2??) ;;
+		403) die "re-running CI failed: give the token Actions: Read and write on $repo" ;;
+		*)
+			msg=$(jq -r '.message // empty' "$out" 2>/dev/null) || msg=""
+			[ -n "$msg" ] || msg=$(cat "$out")
+			die "re-running the failed jobs of workflow run $run_id failed: POST $url: HTTP $status: $msg"
+			;;
+		esac
+	done <"$tmp/failed_runs"
+	if [ -n "$branch" ]; then
+		pr_url=$(find_pr_url "$branch")
+		[ -z "$pr_url" ] || printf '%s\n' "$pr_url"
+	fi
 	exit 0
 fi
 
