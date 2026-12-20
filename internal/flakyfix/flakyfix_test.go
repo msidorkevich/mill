@@ -40,6 +40,7 @@ func flakyGoalConfig(rule *config.RerunRule) config.Config {
 	cfg := config.Default()
 	cfg.CheckCmd = "make check"
 	cfg.Rerun = rule
+	cfg.AutoApproveFlakyFix = false // these tests read the draft; autoapprove_test.go covers approval
 	return cfg
 }
 

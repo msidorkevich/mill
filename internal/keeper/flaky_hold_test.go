@@ -72,6 +72,8 @@ func flakyGatePublished(t *testing.T) (e *env, marker, sha string) {
 	e = setup(t, check, nil)
 	e.o.Pipeline.Cfg.GateRerun = true
 	e.o.Cfg.GateRerun = true
+	e.o.Pipeline.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
+	e.o.Cfg.AutoApproveFlakyFix = false
 	if err := e.o.Store.ApproveTask(ctx, taskID, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +165,8 @@ func TestKeepFlakyGateKeepsTheResolvedBranch(t *testing.T) {
 				runner.RoleVerifier: {verdictStep(c.verdict)},
 			})
 			e.o.Cfg.GateRerun = true
+			e.o.Pipeline.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
+			e.o.Cfg.AutoApproveFlakyFix = false
 			if err := e.o.Store.ApproveTask(ctx, taskID, 1); err != nil {
 				t.Fatal(err)
 			}

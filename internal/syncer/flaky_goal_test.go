@@ -39,6 +39,7 @@ func TestSyncFlakyGateHoldsTheRestackedTask(t *testing.T) {
 	out := &bytes.Buffer{}
 	o.Out = out
 	marker, runs := flakyGateMarker(t, &o)
+	o.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	if err := o.Store.ApproveTask(ctx, "g1/b", 1); err != nil {
 		t.Fatal(err)
 	}

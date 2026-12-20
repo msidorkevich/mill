@@ -68,6 +68,7 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"ci_fix":                  {invalid: `ci_fix = "yes"`},
 	"watch_after_run":         {invalid: `watch_after_run = "yes"`},
 	"auto_watch":              {invalid: `auto_watch = "yes"`},
+	"auto_approve_flaky_fix":  {invalid: `auto_approve_flaky_fix = "yes"`},
 	"needs_branches":          {invalid: `needs_branches = ["["]`},
 	"battery_mode":            {invalid: `battery_mode = "yes"`},
 	"battery_min_level":       {invalid: `battery_min_level = 101`},
