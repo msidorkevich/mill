@@ -497,6 +497,19 @@ type KeeperWork interface {
 	Run(ctx context.Context, w store.KeeperWork) error
 }
 
+// RetryHeldRunner is implemented by a KeeperWork that runs store.KeeperWorkRetryHeld items
+// itself. A retry queues such an item for a held task only when the run's KeeperWork
+// implements it and RunsRetryHeld returns true; otherwise the task is re-prepared inline.
+type RetryHeldRunner interface {
+	RunsRetryHeld() bool
+}
+
+// runsRetryHeld reports whether kw runs retry-held keeper work items itself.
+func runsRetryHeld(kw KeeperWork) bool {
+	r, ok := kw.(RetryHeldRunner)
+	return ok && r.RunsRetryHeld()
+}
+
 // TaskResult is how a single task (one without a goal) ended.
 type TaskResult struct {
 	TaskID string `json:"task_id"`
@@ -1523,6 +1536,26 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, st *runState, w store.K
 	}()
 }
 
+// logReprepared logs where re-preparing held task t left it; rerr is Reprepare's error.
+func (s *Scheduler) logReprepared(ctx context.Context, t store.Task, rerr error) error {
+	id := t.ID
+	now, err := s.Store.GetTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch {
+	case now.Status == store.TaskBlocked:
+		s.logf("%s: %s: %s", id, store.TaskBlocked, now.Reason)
+	case rerr != nil:
+		s.logf("%s: %s again, but its retry failed: %v", id, now.Status, rerr)
+	case publishBlocked(t):
+		s.logf("%s: %s; retried without a new attempt", id, now.Status)
+	default:
+		s.logf("%s: %s again: its gate passed", id, now.Status)
+	}
+	return nil
+}
+
 // finishKeeperWork records the end of a keeper work item: done when its run returned nil,
 // failed with the error text otherwise. An item whose run was interrupted stays running, so
 // a later run recovers it once this process is gone.
@@ -2517,8 +2550,17 @@ func (s *Scheduler) retryDeferredHeld(bg context.Context, st *runState) error {
 // held, Reprepare moves it onto its current base and gives it the status it had back, or
 // publishes it when a failed publish blocked it, or leaves it blocked with the reason. A task
 // that is busy, or no longer blocked that way, is left as it is. A returned error means mill
-// itself failed.
+// itself failed. In a run whose RunOptions.KeeperWork runs retry-held items (RetryHeldRunner)
+// the task is not re-prepared here: a retry-held keeper work item is queued for it, so its
+// moves, gates and publish run as keeper work next to the tasks the retry put back to pending.
 func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) error {
+	if st.o.KeeperWork != nil && runsRetryHeld(st.o.KeeperWork) {
+		if _, _, err := s.Store.QueueKeeperWork(bg, store.KeeperWorkRetryHeld, id, "retry: move and publish", s.now()); err != nil {
+			return fmt.Errorf("task %s: queue its retry as keeper work: %w", id, err)
+		}
+		s.logf("%s: retry queued: moved and published by keeper work", id)
+		return nil
+	}
 	if st.o.Reprepare == nil {
 		s.logf("%s: still blocked: no rebase is available in this run; run `mill task retry %s`", id, id)
 		return nil
@@ -2546,21 +2588,7 @@ func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) e
 	if !held {
 		return nil
 	}
-	now, err := s.Store.GetTask(bg, id)
-	if err != nil {
-		return err
-	}
-	switch {
-	case now.Status == store.TaskBlocked:
-		s.logf("%s: %s: %s", id, store.TaskBlocked, now.Reason)
-	case rerr != nil:
-		s.logf("%s: %s again, but its retry failed: %v", id, now.Status, rerr)
-	case publishBlocked(t):
-		s.logf("%s: %s; retried without a new attempt", id, now.Status)
-	default:
-		s.logf("%s: %s again: its gate passed", id, now.Status)
-	}
-	return nil
+	return s.logReprepared(bg, t, rerr)
 }
 
 // takeGoals adds the goals RunOptions.TakeGoals returns to a goal-limited run's scope. A
