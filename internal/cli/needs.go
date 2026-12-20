@@ -150,7 +150,7 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 // PRs.
 func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
 	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now,
-		CIHook: strings.TrimSpace(cfg.Status) != ""}
+		CIHook: strings.TrimSpace(cfg.Status) != "", Root: paths.Root}
 	opts.Merged = func(ctx context.Context, id string) (bool, error) {
 		method, err := syncer.Merged(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths}, id)
 		return method != "", err
