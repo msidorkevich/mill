@@ -206,6 +206,7 @@ Rules for the plan:
   part of it). Add the matching test files to the task's owns, or make the task depend on the
   task that owns them. Matching tests outside the goal belong to the task.
 - A task that adds or changes a --json field, a config key or other pinned output owns the golden or doc file that pins it (for example a testdata/*.golden file or docs/CONFIG.md); never leave it to a later task.
+- When a task's new tests call code in files another task of the plan owns or changes (for example a hook document builder or a store method), make the task depend on that task, even if they share no files.
 - Test helpers added to a package shared with sibling tasks get a task-specific prefix, to
   avoid clashing declarations; say so in the spec of each such task.
 - Put tests that span several tasks' features in their own test task that depends on those
