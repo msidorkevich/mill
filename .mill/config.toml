@@ -11,7 +11,7 @@ max_parallel_gates = 2    # gates at the same time: one gate slot kept finished 
 max_attempts = 3          # implement attempts per task before it is blocked
 
 worktree_root = ""        # where task worktrees live; "" = ~/.cache/mill/worktrees
-gate_timeout = "20m"      # per gate command
+gate_timeout = "30m"      # per gate command; 20m timed out a loaded make check (finding 236)
 env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY", "NPM_TOKEN"]
 gate_env = ["GOFLAGS=-trimpath"]  # gate builds without worktree paths, so cached test results carry across task worktrees
 on_publish = "hooks/github/pr.sh"   # open a draft PR per review branch (needs GITHUB_TOKEN)

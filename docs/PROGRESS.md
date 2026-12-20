@@ -3890,3 +3890,14 @@ docs task ticks it and moves it into the goal's section.
   already bounded by `max_parallel`. Shorter gates (finding 231: a gate runs the packages the task
   changed and its checks, and leaves dependent packages such as `internal/cli` to CI) raise the
   throughput itself.
+- [ ] Finding 236: a gate that times out under load is taken for a flaky command, and mill drafts a
+  flaky-fix goal that cannot fix anything. On 2026-12-20 the re-gate of the verified
+  `g140/keeper-ci-rerun` before its publish (phase `sync`) ran `make check` at a load of 213 on 8
+  CPUs with 3 GiB of swap in use (two gates and two agents) and hit `gate_timeout` (20m) at 18:23
+  UTC with no test failed; the re-run passed in 12 minutes. mill recorded `gate-flaky-blocked` with
+  no tests, blocked the task until the fix lands, and drafted `g141` "Fix the flaky command `make
+  check`": one task with no failing test named, no owned files and no checks. The operator discarded
+  `g141` and retried the task. With `auto_approve_flaky_fix` (default true since `g140`, #1103) such
+  a draft would have been approved and run by itself. A gate that timed out, or was killed, with no
+  failing test is load, not flakiness: mill should retry it (once the load allows) without blocking
+  the task, and draft or auto-approve a flaky-fix goal only for named tests.
