@@ -28,6 +28,7 @@ import (
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/publish"
+	"github.com/msidorkevich/mill/internal/reach"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
@@ -1285,8 +1286,9 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	runTask := p.Run
 	so := syncer.Options{Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Out: out, Stderr: env.Stderr, Claimer: claimer}
 	landParent := syncer.LandParent(so)
+	var ap *runPublisher
 	if cfg.AutoPublish() {
-		ap := &runPublisher{run: p.Run, env: env, p: p, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
+		ap = &runPublisher{run: p.Run, env: env, p: p, worker: claimwork.Worker{Store: s, Claimer: claimer, Out: out, Cfg: cfg, Paths: paths,
 			Host: p.Host, MaxParallelGates: cfg.MaxParallelGates, Who: "run", Verb: "rebased",
 			LandParent: landParent, DetectLanding: syncer.DetectLanding(so)}}
 		runTask = ap.runTask
@@ -1359,6 +1361,8 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 			},
 			BaseCheck:     bc.check,
 			BringUpToDate: bc.bringUpToDate,
+			Reach:         runReach(env, paths, cfg),
+			OnReachable:   ap.drainOnReachable(goal, goals),
 			RepoDir:       paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
 		Goal:         goal,
 		Goals:        goals,
@@ -2019,6 +2023,51 @@ type runPublisher struct {
 	mu sync.Mutex
 }
 
+// runReach returns the reachability check of a run: env.Reach, or a probe of the API hosts of
+// the configured runners and of the git remote.
+func runReach(env Env, paths project.Paths, cfg config.Config) func(context.Context) error {
+	if env.Reach != nil {
+		return env.Reach
+	}
+	var names []string
+	for _, role := range config.RunnerRoles {
+		names = append(names, cfg.Runner.KindFor(role))
+	}
+	return reach.Probe{Hosts: reach.APIHosts(names), Dir: paths.Root, Remote: cfg.Remote}.Check
+}
+
+// drainOnReachable returns the function the scheduler calls when the run's unreachable hold
+// ends: it drains the approval queue of the run's goals, so a task left approved is published
+// without the operator. Nil when the run does not auto-publish.
+func (r *runPublisher) drainOnReachable(goal string, goals []string) func(context.Context) error {
+	if r == nil {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		w := r.worker
+		scope := goals
+		if goal != "" {
+			scope = append([]string{goal}, goals...)
+		}
+		if len(scope) == 0 {
+			scope = []string{""}
+		}
+		var errs error
+		for _, g := range scope {
+			res, err := approvalq.Drain(ctx, approvalq.Options{Store: w.Store, Cfg: w.Cfg, Worker: &w, Goal: g, Out: w.Out})
+			for _, p := range res.Published {
+				w.Logf("published %s as %s (draft PR)", p.TaskID, p.Ref)
+			}
+			if err != nil {
+				errs = errors.Join(errs, fmt.Errorf("publishing the approved tasks of %q after the origin became reachable: %w; run `mill sync` to publish them", g, err))
+			}
+		}
+		return errs
+	}
+}
+
 // runMoveHook, when set (by tests only), is called before moveAndPublish moves task id onto its
 // base; an error it returns is the move's.
 var runMoveHook func(id string) error
@@ -2058,6 +2107,13 @@ func (r *runPublisher) runTask(ctx context.Context, id string) (pipeline.Outcome
 			}})
 	}
 	res, err := drain(append([]string{id}, ids...))
+	for _, u := range res.Unreachable {
+		if u.TaskID == id {
+			// The task stays approved and queued: the scheduler holds the run until the
+			// origin is reachable again and OnReachable publishes it.
+			out.Unreachable, out.Reason = true, "unreachable: "+u.Err
+		}
+	}
 	for _, p := range res.Published {
 		if onto := moved[p.TaskID]; onto != "" {
 			logf("moved %s onto %s; published as %s (draft PR)", p.TaskID, onto, p.Ref)
