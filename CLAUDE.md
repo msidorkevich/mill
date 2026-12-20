@@ -34,6 +34,7 @@ mill is a Go CLI (Go 1.27, module `github.com/msidorkevich/mill`). Requirements:
   - Raising a time limit is not a fix for a flaky test.
 - After writing or fixing a test that waits for something, run it on an overloaded machine:
   `make stress TESTS='^TestName$' PKGS=./internal/<pkg>`.
+- A slow end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file behind `//go:build e2e`, which the gate compiles and CI runs.
 
 ## Before you finish
 - Agents cannot run `mill` or `./bin/mill`: workers are denied the command by their role
