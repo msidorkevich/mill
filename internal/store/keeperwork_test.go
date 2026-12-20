@@ -286,3 +286,19 @@ func TestKeeperWorkRequeueGivesARunningItemBackAndReleasesItsClaim(t *testing.T)
 		t.Errorf("RequeueKeeperWork(queued) error = %v, want one saying it is queued", err)
 	}
 }
+
+func TestKeeperWorkQueueAcceptsRetryHeldAndClaimReturnsIt(t *testing.T) {
+	t.Parallel()
+	s := claimStore(t, nil, "a")
+	id, queued := kwQueue(t, s, KeeperWorkRetryHeld, "a", kwcAt)
+	if !queued {
+		t.Fatal("QueueKeeperWork(retry-held): queued = false, want true")
+	}
+	w, ok := kwcClaim(t, s, kwcClaimer(101), kwcAt.Add(time.Minute))
+	if !ok {
+		t.Fatal("ClaimKeeperWork took nothing; want the retry-held item")
+	}
+	if w.ID != id || w.Kind != KeeperWorkRetryHeld || w.TaskID != "a" || w.State != KeeperWorkRunning {
+		t.Errorf("claimed %+v, want item %d (retry-held on a, running)", w, id)
+	}
+}

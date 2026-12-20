@@ -10,8 +10,9 @@ import (
 
 // Kinds of keeper work.
 const (
-	KeeperWorkCIFix = "ci-fix" // fix the failing CI of a task's pull request
-	KeeperWorkGate  = "gate"   // run the gate of a task
+	KeeperWorkCIFix     = "ci-fix"     // fix the failing CI of a task's pull request
+	KeeperWorkGate      = "gate"       // run the gate of a task
+	KeeperWorkRetryHeld = "retry-held" // re-prepare a task that keeps its approval
 )
 
 // States of keeper work.
@@ -43,8 +44,8 @@ const keeperWorkCols = `id, kind, task_id, reason, state, owner, queued_at, star
 // an item of the same kind for the task is already queued or running, it adds none and returns
 // the id of that item with queued false.
 func (s *Store) QueueKeeperWork(ctx context.Context, kind, taskID, reason string, at time.Time) (id int64, queued bool, err error) {
-	if kind != KeeperWorkCIFix && kind != KeeperWorkGate {
-		return 0, false, fmt.Errorf("queue keeper work on %s: unknown kind %q; use %q or %q", taskID, kind, KeeperWorkCIFix, KeeperWorkGate)
+	if kind != KeeperWorkCIFix && kind != KeeperWorkGate && kind != KeeperWorkRetryHeld {
+		return 0, false, fmt.Errorf("queue keeper work on %s: unknown kind %q; use %q, %q or %q", taskID, kind, KeeperWorkCIFix, KeeperWorkGate, KeeperWorkRetryHeld)
 	}
 	if taskID == "" {
 		return 0, false, fmt.Errorf("queue %s keeper work: the task id is empty; pass the task the work is for", kind)

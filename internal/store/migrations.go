@@ -620,6 +620,18 @@ ALTER TABLE keeper_watches ADD COLUMN step_since TEXT NULL;
 	// 44: the CPU time an attempt used in milliseconds (see SetAttemptCPU), NULL when unknown.
 	// An older mill ignores it.
 	migration{Additive: true, Backfill: addCPUColumn},
+	// 45: the run hold of a repository (see SetRunHold): why runs of the repository wait,
+	// since when and the process that set it. At most one per repository root. An older mill
+	// ignores the table.
+	migration{Additive: true, SQL: `
+CREATE TABLE IF NOT EXISTS run_holds (
+	repo_root TEXT PRIMARY KEY,
+	kind      TEXT NOT NULL,
+	what      TEXT NOT NULL DEFAULT '',
+	since     TEXT NOT NULL,
+	pid       INTEGER NOT NULL DEFAULT 0
+);
+`},
 )
 
 // addCPUColumn adds attempts.cpu_ms (migration 44) when it is missing: a database set back
