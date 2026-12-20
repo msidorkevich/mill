@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/plan"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // Event kinds of loop detection.
@@ -280,11 +282,107 @@ func (p *Pipeline) loopFailed(ctx context.Context, taskID string, sig signature)
 		// Widening owns does not help: the files themselves must go or be fixed.
 		reason = fmt.Sprintf("%s; resolve the conflict markers or delete the files, or, for a backup-like file that is meant, name its exact path in the task with `mill task edit %s`", what, taskID)
 	}
+	fileOwners, dependency, err := p.loopDependency(ctx, taskID, refused, looped)
+	if err != nil {
+		return "", err
+	}
 	if _, err := p.Store.AppendEvent(ctx, LoopEvent, "", taskID, map[string]any{
 		"attempt": last.Attempt, "kind": kind, "signatures": looped, "reason": reason,
+		"owners": fileOwners, "dependency": dependency,
 	}); err != nil {
 		return "", fmt.Errorf("record the loop of %s: %w", taskID, err)
 	}
 	p.logf("%s a%d loop      %s", taskID, last.Attempt, reason)
 	return reason, nil
+}
+
+// loopDependency returns the failing files of a loop, mapped to the sibling tasks of the same
+// goal that own them, and the dependency candidate. The failing files are refused plus the
+// files of the owns-outside events of the looped attempts and the files of the task's
+// requests, when outside the task's owns. The candidate is the one owner that is verified or
+// published, is not yet a dependency of the task and does not depend on it; it is empty when
+// there is none or more than one.
+func (p *Pipeline) loopDependency(ctx context.Context, taskID string, refused []string, looped []signature) (map[string][]string, string, error) {
+	owners := map[string][]string{}
+	t, err := p.Store.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, "", fmt.Errorf("read task %s to find the owners of its failing files: %w", taskID, err)
+	}
+	if t.GoalID == "" {
+		return owners, "", nil
+	}
+	attempts := map[int]bool{}
+	for _, s := range looped {
+		attempts[s.Attempt] = true
+	}
+	files := slices.Clone(refused)
+	evs, err := p.Store.TaskEvents(ctx, taskID)
+	if err != nil {
+		return nil, "", fmt.Errorf("read the owns-outside events of %s to find the failing files: %w", taskID, err)
+	}
+	for _, ev := range evs {
+		if ev.Kind != "owns-outside" {
+			continue
+		}
+		var d struct {
+			Attempt   int      `json:"attempt"`
+			Files     []string `json:"files"`
+			Requested []string `json:"requested"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return nil, "", fmt.Errorf("read owns-outside event %d of %s: %w", ev.Seq, taskID, err)
+		}
+		if attempts[d.Attempt] {
+			files = append(files, d.Files...)
+			files = append(files, d.Requested...)
+		}
+	}
+	requests, err := ScopeRequests(ctx, p.Store, taskID)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, r := range requests {
+		for _, n := range strings.Split(r.File, ", ") {
+			if n = strings.TrimSpace(n); n != "" && len(plan.OutsideOwns(t.Owns, []string{n})) > 0 {
+				files = append(files, n)
+			}
+		}
+	}
+	slices.Sort(files)
+	files = slices.Compact(files)
+	if len(files) == 0 {
+		return owners, "", nil
+	}
+	tasks, err := p.Store.GoalTasks(ctx, t.GoalID)
+	if err != nil {
+		return nil, "", fmt.Errorf("list the tasks of goal %s to find the owners of the files %s fails on: %w", t.GoalID, taskID, err)
+	}
+	dependents, err := p.dependents(ctx, taskID, tasks)
+	if err != nil {
+		return nil, "", err
+	}
+	dependencies, err := p.dependencies(ctx, taskID)
+	if err != nil {
+		return nil, "", err
+	}
+	var candidates []string
+	for _, s := range tasks {
+		if s.ID == taskID || s.Status == store.TaskLanded || s.Status == store.TaskDropped {
+			continue
+		}
+		owned := false
+		for _, f := range files {
+			if ownsFile(s, f) {
+				owners[f] = append(owners[f], s.ID)
+				owned = true
+			}
+		}
+		if owned && (s.Status == store.TaskVerified || store.IsPublished(s.Status)) && !dependencies[s.ID] && !dependents[s.ID] {
+			candidates = append(candidates, s.ID)
+		}
+	}
+	if len(candidates) != 1 {
+		return owners, "", nil
+	}
+	return owners, candidates[0], nil
 }
