@@ -72,6 +72,10 @@ type ghServer struct {
 	hmpLookupStatus int
 	// readyPRs holds the PR numbers GET pulls/{n} reports as not drafts; every other PR is a draft.
 	readyPRs map[int]bool
+	// workflowRuns are the Actions workflow runs served to GET actions/runs, filtered by the
+	// head_sha query; rerunStatus, when set, answers each rerun-failed-jobs POST with this code.
+	workflowRuns []map[string]any
+	rerunStatus  int
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -131,6 +135,20 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.WriteString(w, s.jobLogs[strings.TrimPrefix(r.URL.Path, "/download/job-logs/")]); err != nil {
 			s.t.Errorf("write log: %v", err)
 		}
+	case r.Method == http.MethodGet && r.URL.Path == repoPath+"/actions/runs":
+		list := []map[string]any{}
+		for _, run := range s.workflowRuns {
+			if run["head_sha"] == r.URL.Query().Get("head_sha") {
+				list = append(list, run)
+			}
+		}
+		reply(http.StatusOK, map[string]any{"total_count": len(list), "workflow_runs": list})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/actions/runs/") && strings.HasSuffix(r.URL.Path, "/rerun-failed-jobs"):
+		if s.rerunStatus != 0 {
+			reply(s.rerunStatus, map[string]string{"message": "Resource not accessible by personal access token"})
+			return
+		}
+		reply(http.StatusCreated, map[string]any{})
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.noRepo {
 			reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
@@ -2067,5 +2085,103 @@ func TestGitHubHookStaleWarnsWhenStatusRefused(t *testing.T) {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
 		}
+	}
+}
+
+// ghRerunPosts returns the paths of the recorded rerun-failed-jobs POSTs.
+func ghRerunPosts(s *ghServer) []string {
+	var out []string
+	for _, r := range s.ghOnly(http.MethodPost) {
+		if strings.HasSuffix(r.Path, "/rerun-failed-jobs") {
+			out = append(out, r.Path)
+		}
+	}
+	return out
+}
+
+func ghRun(id int, sha, conclusion string) map[string]any {
+	return map[string]any{"id": id, "head_sha": sha, "status": "completed", "conclusion": conclusion}
+}
+
+func TestGitHubHookRerunReRunsOnlyFailedRunsOfHead(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	other := "fedcba9876543210fedcba9876543210fedcba98"
+	s.ghLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.workflowRuns = []map[string]any{
+			ghRun(11, ghSHA, "failure"),
+			ghRun(12, ghSHA, "success"),
+			ghRun(13, ghSHA, "failure"),
+			ghRun(14, other, "failure"),
+		}
+	})
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "rerun"}), ghEnv(s)...)
+	ghExpectSuccess(t, res, "https://github.example/acme/widgets/pull/7")
+	want := []string{
+		"/repos/acme/widgets/actions/runs/11/rerun-failed-jobs",
+		"/repos/acme/widgets/actions/runs/13/rerun-failed-jobs",
+	}
+	if got := ghRerunPosts(s); !slices.Equal(got, want) {
+		t.Fatalf("rerun POSTs = %v, want %v", got, want)
+	}
+}
+
+func TestGitHubHookRerunEventFromEnvironment(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.workflowRuns = []map[string]any{ghRun(11, ghSHA, "failure")}
+	})
+	res := ghRunHook(t, t.TempDir(), ghInput(t, nil), append(ghEnv(s), "MILL_HOOK_EVENT=rerun")...)
+	ghExpectSuccess(t, res, "https://github.example/acme/widgets/pull/7")
+	if got := ghRerunPosts(s); len(got) != 1 {
+		t.Fatalf("rerun POSTs = %v, want one", got)
+	}
+}
+
+func TestGitHubHookRerunForbiddenNamesActionsPermission(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.workflowRuns = []map[string]any{ghRun(11, ghSHA, "failure")}
+		s.rerunStatus = http.StatusForbidden
+	})
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "rerun"}), ghEnv(s)...)
+	if res.Code == 0 {
+		t.Fatalf("exit 0, want a failure on a 403\nstdout: %s", res.Stdout)
+	}
+	want := "re-running CI failed: give the token Actions: Read and write on acme/widgets"
+	if !strings.Contains(res.Stderr, want) {
+		t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+	}
+	if strings.TrimSpace(res.Stdout) != "" {
+		t.Errorf("stdout = %q, want no PR URL on failure", res.Stdout)
+	}
+}
+
+func TestGitHubHookRerunWithoutFailedRunFails(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.workflowRuns = []map[string]any{
+			ghRun(12, ghSHA, "success"),
+			ghRun(14, "fedcba9876543210fedcba9876543210fedcba98", "failure"),
+		}
+	})
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "rerun"}), ghEnv(s)...)
+	if res.Code == 0 {
+		t.Fatalf("exit 0, want a failure when the head has no failed run\nstdout: %s", res.Stdout)
+	}
+	for _, want := range []string{"github hook:", "no failed workflow run", ghSHA} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
+	}
+	if got := ghRerunPosts(s); len(got) != 0 {
+		t.Fatalf("rerun POSTs = %v, want none", got)
 	}
 }

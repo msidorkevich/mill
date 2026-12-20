@@ -1,23 +1,24 @@
 #!/bin/sh
 # Example mill hook (on_publish / on_update / status): opens or updates the Bitbucket Cloud pull
 # request for a task's review branch, reports the build statuses of its head commit, marks the PR
-# ready for review, flags its stale base, or answers the forge queries pr-state, pr-list and
-# pr-comments. POSIX sh; needs only git, curl and jq.
+# ready for review, flags its stale base, re-runs its CI, or answers the forge queries pr-state,
+# pr-list and pr-comments. POSIX sh; needs only git, curl and jq.
 #
 # Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for pr-state, pr-list and
 # pr-comments).
 # Environment:
 #   BITBUCKET_TOKEN     API or repository access token with pull request read/write (for
 #                       status repository and pipelines read; for tasks with dependencies
-#                       repository write, to post build statuses), sent as a Bearer token
+#                       repository write, to post build statuses; for rerun pipelines
+#                       write), sent as a Bearer token
 #                       (list it in hook_env); without repository write or without pull
 #                       request write for tasks the hook still publishes and only warns
 #   BITBUCKET_USER      when set, BITBUCKET_USER:BITBUCKET_TOKEN is sent as basic auth instead
 #                       (Atlassian account email or username with an API token / app password)
 #   MILL_BITBUCKET_API  API base URL (default https://api.bitbucket.org/2.0; tests)
 #   MILL_BITBUCKET_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT     the event (publish, update, status, ready, stale, pr-state, pr-list,
-#                       pr-comments); overrides the document's event
+#   MILL_HOOK_EVENT     the event (publish, update, status, ready, stale, rerun, pr-state,
+#                       pr-list, pr-comments); overrides the document's event
 #   MILL_HOOK_CHECK     when 1, check the prerequisites and exit (mill doctor); it also probes
 #                       build status write by posting {} to the main branch's statuses/build,
 #                       which Bitbucket rejects with 400 when allowed, so it creates nothing; a
@@ -55,6 +56,9 @@
 # On stale it posts the build status FAILED with key mill-merge-order, name mill/merge-order and
 # description "stale base: wait for mill to re-publish" on head_sha (url: the PR's link, else the
 # commit's page) and prints nothing; a refused status only warns, as on update.
+# On rerun it starts a new pipeline for head_sha on review_branch through the Pipelines API
+# (POST /repositories/<repo>/pipelines/ with a pipeline_ref_target) and prints the PR's
+# links.html.href (nothing when there is no open PR); an API error exits non-zero.
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
 # object: {"schema", "number", "state": "open|merged|closed|none", "target": destination branch,
 # "url"}; MERGED is merged, DECLINED and SUPERSEDED are closed, OPEN is open, and no PR is none
@@ -585,6 +589,30 @@ if [ "$event" = stale ]; then
 	# A refused status only warns, as on update.
 	api_try POST "/repositories/$repo/commit/$sha_path/statuses/build" \
 		"setting the mill/merge-order status on $head_sha" "Repositories: Write" "$payload"
+	exit 0
+fi
+
+if [ "$event" = rerun ]; then
+	head_sha=$(field head_sha)
+	[ -n "$remote_url" ] || die "remote_url missing from the hook input"
+	[ -n "$branch" ] || die "review_branch missing from the hook input"
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	repo=$(repo_from_url "$remote_url") || die "cannot parse workspace/repo from remote URL $remote_url"
+	# A new run of the review branch's pipeline at the published commit.
+	payload=$(jq -n --arg ref "$branch" --arg sha "$head_sha" '{target: {type: "pipeline_ref_target",
+		ref_type: "branch", ref_name: $ref, commit: {type: "commit", hash: $sha}}}') ||
+		die "cannot build the pipeline request"
+	api_request POST "$api/repositories/$repo/pipelines/" "$payload"
+	case $status in
+	2??) ;;
+	*)
+		msg=$(jq -r '.error.message // .message // empty' "$out" 2>/dev/null) || msg=""
+		[ -n "$msg" ] || msg=$(cat "$out")
+		die "re-running CI failed: starting a pipeline for $head_sha on $branch: POST $url: HTTP $status: $msg; give the token Pipelines: Write on $repo and check that Pipelines is enabled"
+		;;
+	esac
+	pr_url=$(find_pr_url "$branch")
+	[ -z "$pr_url" ] || printf '%s\n' "$pr_url"
 	exit 0
 fi
 

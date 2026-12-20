@@ -66,9 +66,9 @@ type Runner struct {
 	After func(time.Duration) <-chan time.Time
 }
 
-// Run runs the hook configured for event ("publish", "update", "status", "pr-state",
-// "pr-list", "pr-comments", or one of the on_event events: "blocked", "failed", "verified",
-// "landed" and "needs_you") with doc as JSON on stdin. A status hook's stdout is parsed as a mill/status@1
+// Run runs the hook configured for event ("publish", "update", "status", "ready", "stale",
+// "rerun", "pr-state", "pr-list", "pr-comments", or one of the on_event events: "blocked",
+// "failed", "verified", "landed" and "needs_you") with doc as JSON on stdin. A status hook's stdout is parsed as a mill/status@1
 // document into Result.Status. The hook's own failure is reported on Stderr and in the
 // Result; the returned error only covers failing to prepare the run or to record the event.
 // Forge queries (pr-state and pr-list) belong to no task: they are neither recorded nor
@@ -80,13 +80,13 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		command = r.Cfg.OnPublish
 	case "update":
 		command = r.Cfg.OnUpdate
-	case EventStatus, EventReady, EventStale, EventPRState, EventPRList, EventPRComments:
+	case EventStatus, EventReady, EventStale, EventRerun, EventPRState, EventPRList, EventPRComments:
 		command = r.Cfg.Status
 	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou:
 		command = r.Cfg.OnEvent
 	default:
-		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s, %s, %s, %s, %s, %s, %s or %s",
-			event, EventPRState, EventPRList, EventPRComments, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou)
+		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s or %s",
+			event, EventReady, EventStale, EventRerun, EventPRState, EventPRList, EventPRComments, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou)
 	}
 	if command == "" {
 		return Result{Skipped: true}, nil
@@ -96,7 +96,7 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 	switch {
 	case event == EventStatus:
 		name = "status hook"
-	case event == EventReady || event == EventStale:
+	case event == EventReady || event == EventStale || event == EventRerun:
 		name = "status hook (" + event + ")"
 	case query:
 		name = "status hook (" + event + ")"
@@ -168,7 +168,7 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 	switch {
 	case event == EventStatus:
 		rerun = "it runs again after status_interval"
-	case event == EventReady || event == EventStale:
+	case event == EventReady || event == EventStale || event == EventRerun:
 		rerun = "the keeper sends it again in its next pass"
 	case IsOnEvent(event) && taskID != "":
 		rerun = fmt.Sprintf("re-run it with `mill hook run %s --event %s`", taskID, event)
