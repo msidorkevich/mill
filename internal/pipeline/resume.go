@@ -57,14 +57,14 @@ func (p *Pipeline) resume(ctx context.Context, t store.Task, br store.Branch, st
 }
 
 // verifierFinished reports whether attempt n of the task has a verifier row that ended with
-// status ok or error: one whose run gave no verdict, which cannot be started again.
+// status ok, error or unreachable: one whose run gave no verdict, which cannot be started again.
 func (p *Pipeline) verifierFinished(ctx context.Context, taskID string, n int) (bool, error) {
 	attempts, err := p.Store.Attempts(ctx, taskID)
 	if err != nil {
 		return false, fmt.Errorf("read the attempts of %s to decide where to resume: %w", taskID, err)
 	}
 	for _, a := range attempts {
-		if a.N == n && a.Role == string(runner.RoleVerifier) && (a.Status == string(runner.StatusOK) || a.Status == string(runner.StatusError)) {
+		if a.N == n && a.Role == string(runner.RoleVerifier) && (a.Status == string(runner.StatusOK) || a.Status == string(runner.StatusError) || a.Status == string(runner.StatusUnreachable)) {
 			return true, nil
 		}
 	}
@@ -245,7 +245,8 @@ func (p *Pipeline) previousNotes(ctx context.Context, taskID string) (string, er
 }
 
 // attemptImplementerModel is the model recorded for the latest implementer up to
-// attempt n (verifier re-runs take attempt numbers without one), or, when none was recorded,
+// attempt n (verifier re-runs take attempt numbers without one) that reached the API, or, when
+// none was recorded,
 // the model the implementer of attempt n would run on.
 func (p *Pipeline) attemptImplementerModel(ctx context.Context, t store.Task, n int) (model, why string, err error) {
 	attempts, err := p.Store.Attempts(ctx, t.ID)
@@ -253,7 +254,7 @@ func (p *Pipeline) attemptImplementerModel(ctx context.Context, t store.Task, n 
 		return "", "", fmt.Errorf("read the attempts of %s: %w", t.ID, err)
 	}
 	for _, a := range attempts {
-		if a.N <= n && a.Role == store.RoleImplementer && a.Model != "" {
+		if a.N <= n && a.Role == store.RoleImplementer && a.Model != "" && a.Status != string(runner.StatusUnreachable) {
 			model = a.Model
 		}
 	}
