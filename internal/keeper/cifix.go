@@ -79,7 +79,13 @@ func (k *keeper) fixCI(ctx context.Context) error {
 			continue
 		}
 		if k.QueueWork {
-			if err := k.queueCIFix(ctx, ts.ID, ciFixReasonCI+rec.SHA); err != nil {
+			if err := k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
+				// A failure only in packages the task did not change is re-run once first.
+				if asked, err := k.ciRerunBeforeFix(ctx, ts.ID, rec); err != nil || asked {
+					return err
+				}
+				return k.queueCIFix(ctx, ts.ID, ciFixReasonCI+rec.SHA)
+			}); err != nil {
 				return err
 			}
 			continue

@@ -554,6 +554,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	if err := k.fixCI(ctx); err != nil {
 		return res, err
 	}
+	// A failure an older CI fixer found nothing to fix is re-run once.
+	if err := k.ciRerunAfterNothing(ctx); err != nil {
+		return res, err
+	}
 	if res.CIReruns, err = k.ciReruns(ctx); err != nil {
 		return res, err
 	}

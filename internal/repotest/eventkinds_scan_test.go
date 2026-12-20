@@ -24,6 +24,7 @@ var kindsNonLiteral = map[string]string{
 	"cistatus.Event":                   "ci-status",
 	"keeper.CIFixStartedEvent":         "ci-fix-started",
 	"keeper.CIRepublishedEvent":        "ci-republished",
+	"keeper.CIRerunEvent":              "ci-rerun",
 	"keeper.CIStaleBaseEvent":          "ci-stale-base",
 	"keeper.GateDeferredToCIEvent":     "gate-deferred-to-ci",
 	"keeper.MarkedReadyEvent":          "marked-ready",
