@@ -35,7 +35,8 @@ func (p *Pipeline) implementerModel(ctx context.Context, t store.Task, n int) (m
 }
 
 // failedImplementerAttempts lists, in ascending order, the numbers of the implementer
-// attempts of a task before attempt n that have findings recorded.
+// attempts of a task before attempt n that have findings recorded. An attempt that could not
+// reach the API is never one of them.
 func (p *Pipeline) failedImplementerAttempts(ctx context.Context, taskID string, n int) ([]int, error) {
 	attempts, err := p.Store.Attempts(ctx, taskID)
 	if err != nil {
@@ -64,7 +65,7 @@ func (p *Pipeline) failedImplementerAttempts(ctx context.Context, taskID string,
 		if a.N >= n || seen[a.N] || !withFindings[a.N] {
 			continue
 		}
-		if a.Role != store.RoleImplementer {
+		if a.Role != store.RoleImplementer || a.Status == string(runner.StatusUnreachable) {
 			continue
 		}
 		seen[a.N] = true
@@ -105,7 +106,7 @@ func (p *Pipeline) verifierModel(impl string) (model, why string) {
 }
 
 // latestImplementerModel returns the model recorded for the task's latest implementer
-// attempt, or "" when none has one.
+// attempt that reached the API, or "" when none has one.
 func (p *Pipeline) latestImplementerModel(ctx context.Context, taskID string) (string, error) {
 	attempts, err := p.Store.Attempts(ctx, taskID)
 	if err != nil {
@@ -113,7 +114,7 @@ func (p *Pipeline) latestImplementerModel(ctx context.Context, taskID string) (s
 	}
 	model, latest := "", -1
 	for _, a := range attempts {
-		if a.Role == store.RoleImplementer && a.Model != "" && a.N >= latest {
+		if a.Role == store.RoleImplementer && a.Model != "" && a.Status != string(runner.StatusUnreachable) && a.N >= latest {
 			model, latest = a.Model, a.N
 		}
 	}

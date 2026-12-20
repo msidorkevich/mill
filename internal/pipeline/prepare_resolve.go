@@ -9,6 +9,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
+	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -20,6 +21,7 @@ type stoppedError struct {
 	rateLimited bool
 	resetsAt    time.Time
 	limitRunner string
+	unreachable bool
 }
 
 func (e *stoppedError) Error() string { return e.stop }
@@ -63,7 +65,8 @@ func (p *Pipeline) mergeDependency(ctx context.Context, t store.Task, wt, name s
 		if cerr := p.abortCreated(ctx, wt, name); cerr != nil {
 			return fmt.Errorf("the resolver stopped (%s): %w", out.Stop, cerr)
 		}
-		return &stoppedError{stop: out.Stop, rateLimited: out.RateLimited, resetsAt: out.ResetsAt, limitRunner: out.LimitRunner}
+		return &stoppedError{stop: out.Stop, rateLimited: out.RateLimited, resetsAt: out.ResetsAt, limitRunner: out.LimitRunner,
+			unreachable: out.Status == string(runner.StatusUnreachable)}
 	}
 	failed := out.Reason
 	if failed == "" {

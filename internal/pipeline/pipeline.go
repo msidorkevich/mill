@@ -151,6 +151,9 @@ type Outcome struct {
 	ResetsAt time.Time `json:"resets_at,omitempty"`
 	// LimitRunner names the runner that hit the usage limit, when RateLimited.
 	LimitRunner string `json:"limit_runner,omitempty"`
+	// Unreachable is true when an agent run could not reach the API; the task is blocked and
+	// the attempt counts neither toward max_attempts nor toward model escalation.
+	Unreachable bool `json:"unreachable,omitempty"`
 	// AuthExpired is true when an agent run ended because the runner's login expired; the
 	// task is back to pending and the attempt does not count against max_attempts.
 	AuthExpired bool `json:"auth_expired,omitempty"`
@@ -328,7 +331,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	}
 	var se *stoppedError
 	if errors.As(err, &se) {
-		return p.block(ctx, t.ID, store.PhasePrepare, se.stop, Outcome{RateLimited: se.rateLimited, ResetsAt: se.resetsAt, LimitRunner: se.limitRunner}, nil)
+		return p.block(ctx, t.ID, store.PhasePrepare, se.stop, Outcome{RateLimited: se.rateLimited, ResetsAt: se.resetsAt, LimitRunner: se.limitRunner, Unreachable: se.unreachable}, nil)
 	}
 	if err != nil {
 		return Outcome{}, fmt.Errorf("prepare worktree: %w", err)
@@ -498,7 +501,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, true, out)
 			}
 			if ar.stop != "" {
-				out.RateLimited, out.ResetsAt = ar.rateLimited, ar.res.ResetsAt
+				out.RateLimited, out.ResetsAt, out.Unreachable = ar.rateLimited, ar.res.ResetsAt, ar.unreachable
+				if ar.unreachable {
+					// An unreachable API is no attempt.
+					out.Attempts--
+				}
 				if ar.rateLimited {
 					out.LimitRunner = p.runnerName(runner.RoleImplementer)
 				}
@@ -1054,7 +1061,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		return out, nil, true, "", err
 	}
 	if vr.stop != "" {
-		out.RateLimited, out.ResetsAt = vr.rateLimited, vr.res.ResetsAt
+		out.RateLimited, out.ResetsAt, out.Unreachable = vr.rateLimited, vr.res.ResetsAt, vr.unreachable
 		if vr.rateLimited {
 			out.LimitRunner = p.runnerName(runner.RoleVerifier)
 		}
@@ -1635,6 +1642,8 @@ type agentRun struct {
 	stop string // non-empty: the task must stop (budget exceeded, rate limited, interrupted, timed out)
 	// rateLimited is true when the run hit the account's usage limit.
 	rateLimited bool
+	// unreachable is true when the run could not reach the API.
+	unreachable bool
 	// authExpired is true when the runner's login expired or its credentials were rejected.
 	authExpired bool
 }
@@ -1756,6 +1765,9 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	case res.Status == runner.StatusRateLimited:
 		ar.rateLimited = true
 		ar.stop = RateLimitReason(res.LimitType, res.ResetsAt, p.now())
+	case res.Status == runner.StatusUnreachable:
+		ar.unreachable = true
+		ar.stop = UnreachableReason(res.Error)
 	case res.Status == runner.StatusCancelled && ctx.Err() != nil:
 		ar.stop = "interrupted"
 	case res.Status == runner.StatusCancelled && errors.Is(rctx.Err(), context.DeadlineExceeded):
@@ -1861,6 +1873,16 @@ func RateLimitReason(limitType string, resetsAt, now time.Time) string {
 		return "rate limited: " + what + "; the reset time is unknown; run again later"
 	}
 	return "rate limited: " + what + "; resets at " + FormatResetTime(resetsAt, now) + "; run again after that"
+}
+
+// UnreachableReason is the block reason for a run that could not reach the API, e.g.
+// "unreachable: ENOTFOUND; mill resumes once the API and origin can be reached".
+func UnreachableReason(err string) string {
+	what := strx.OneLineMax(err, 160)
+	if what == "" {
+		what = "the API could not be reached"
+	}
+	return "unreachable: " + what + "; mill resumes once the API and origin can be reached"
 }
 
 // FormatResetTime formats a reset time in local time: "15:04" when it is on the same day as
