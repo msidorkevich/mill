@@ -473,7 +473,9 @@ func (p *streamParser) result(ctx context.Context, ex host.Exit, stderrTail, req
 		res.Status, res.Error = StatusAuth, resultError(last)+": "+stderrTail
 	case last.IsError || last.Subtype != "success":
 		res.Status = StatusError
-		if transient(last) {
+		if text := last.Result + " " + strings.Join(last.Errors, " "); isUnreachableText(text) && !isRateLimitText(text) && !isAuthText(text) {
+			res.Status = StatusUnreachable
+		} else if transient(last) {
 			res.Status = StatusTransient
 		}
 		res.Error = resultError(last)

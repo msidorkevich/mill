@@ -72,6 +72,7 @@ const (
 	StatusBudgetExceeded Status = "budget_exceeded" // stopped because a limit was reached
 	StatusRateLimited    Status = "rate_limited"    // the account hit a usage limit
 	StatusTransient      Status = "transient"       // an API timeout or overload the caller may retry
+	StatusUnreachable    Status = "unreachable"     // the API could not be reached (network down, DNS, sleep)
 	StatusAuth           Status = "auth"            // the agent's login expired or its credentials were rejected
 )
 

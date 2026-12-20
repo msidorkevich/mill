@@ -214,6 +214,8 @@ func classifyCodexError(e apiError, msg string) Status {
 		return StatusRateLimited
 	case isAuthText(msg):
 		return StatusAuth
+	case isUnreachableText(msg):
+		return StatusUnreachable
 	}
 	return StatusError
 }

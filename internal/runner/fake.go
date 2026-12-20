@@ -23,6 +23,8 @@ type Step struct {
 	Error string `json:"error,omitempty"`
 	// Transient, with Error, makes the run end with StatusTransient instead of StatusError.
 	Transient bool `json:"transient,omitempty"`
+	// Unreachable, with Error, makes the run end with StatusUnreachable instead of StatusError.
+	Unreachable bool `json:"unreachable,omitempty"`
 	// AuthError, when set, makes the run end with StatusAuth and this message after reporting
 	// Usage.
 	AuthError string `json:"auth_error,omitempty"`
@@ -177,6 +179,9 @@ func (f *Fake) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	if step.AuthError != "" {
 		return Result{Status: StatusAuth, Usage: total, Error: step.AuthError}, nil
+	}
+	if step.Error != "" && step.Unreachable {
+		return Result{Status: StatusUnreachable, Usage: total, Error: step.Error}, nil
 	}
 	if step.Error != "" && step.Transient {
 		return Result{Status: StatusTransient, Usage: total, Error: step.Error}, nil
