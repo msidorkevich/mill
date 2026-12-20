@@ -104,7 +104,9 @@ func TestFlakyGateOfTheFixerKeepsTheApprovalAndProposesAFix(t *testing.T) {
 		runner.RoleImplementer: {implStep(nil)},
 		runner.RoleVerifier:    {verdictStep("pass")},
 	})
-	e.o.Cfg.GateRerun = false // the restack gate fails once and is not re-run
+	e.o.Cfg.GateRerun = false                    // the restack gate fails once and is not re-run
+	e.o.Pipeline.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
+	e.o.Cfg.AutoApproveFlakyFix = false
 
 	res := e.pass(t)
 	if len(res.Fixed) != 1 || len(res.Blocked) != 0 || len(res.NeedsApproval) != 0 {

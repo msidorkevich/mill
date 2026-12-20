@@ -42,6 +42,8 @@ type Proposal struct {
 	Goals []string // the goals that fix the flake, in the order of its tests, without duplicates
 	New   string   // the goal among them that Propose created; "" when none
 	Title string   // the title of New
+	// Approved says that mill approved New itself (AutoApprove).
+	Approved bool
 	// Landed are the landed goals that fix the rest of the flake, whose fix seen.Head lacks.
 	Landed []string
 
@@ -55,6 +57,7 @@ func (p Proposal) AllLanded() bool { return len(p.Landed) > 0 && len(p.Goals) ==
 // Propose returns the goals that fix the flaky tests of seen, and creates one draft goal for
 // the tests that no open goal fixes and whose fix has not landed without seen.Head holding it
 // (Proposal.Landed). A command whose tests are not known is fixed as a whole.
+// The new goal is approved when AutoApprove allows it (Proposal.Approved).
 // Call it after the gate-flaky event is recorded.
 func Propose(ctx context.Context, s *store.Store, cfg config.Config, seen Seen) (Proposal, error) {
 	names := allNames(seen.Runs)
@@ -93,6 +96,14 @@ func Propose(ctx context.Context, s *store.Store, cfg config.Config, seen Seen) 
 		return Proposal{}, err
 	}
 	p.New = created
+	if created != "" {
+		if err := drafted(ctx, s, created, seen.TaskID); err != nil {
+			return Proposal{}, err
+		}
+		if p.Approved, _, err = AutoApprove(ctx, s, cfg, created, seen.TaskID); err != nil {
+			return Proposal{}, err
+		}
+	}
 	for _, n := range names {
 		if id := goals[n]; !slices.Contains(p.Goals, id) {
 			p.Goals = append(p.Goals, id)

@@ -46,6 +46,7 @@ func TestGateAtHeadFlakyTestGetsOneDraftFixGoal(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
 			o, _, br, _ := flakyFixture(t, "exit 0")
+			o.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 			before := flakyGoalApproved(t, o)
 			for range 2 { // the second flake finds the goal of the first
 				g, err := GateAtHead(ctx, o, before, br, phase)

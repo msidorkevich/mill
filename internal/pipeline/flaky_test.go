@@ -111,6 +111,7 @@ func TestFlakyGateBlocksTheTaskAndProposesAFix(t *testing.T) {
 	t.Parallel()
 	cmd, _ := flakyBlockCmd(t, "TestX/sub")
 	e := setup(t, cmd, flakyBlockScript(2), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	flakyBlockBase(t, e, "TestX")
 	e.task(t, "one")
 	out := e.run(t, "one")
@@ -144,6 +145,7 @@ func TestFlakyGateBlocksASecondTaskOnTheSameGoalUntilItIsDiscarded(t *testing.T)
 	ctx := context.Background()
 	cmd, marker := flakyBlockCmd(t, "TestX")
 	e := setup(t, cmd, flakyBlockScript(3), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	flakyBlockBase(t, e, "TestX")
 	var ids []string
 	for i, id := range []string{"one", "two", "three"} {
@@ -173,12 +175,14 @@ func TestFlakyGateReasonNamesUnnamedCommandsSeveralTestsAndSeveralGoals(t *testi
 	t.Parallel()
 	unnamed, _ := flakyBlockCmd(t)
 	e := setup(t, unnamed, flakyBlockScript(1), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	e.task(t, "one")
 	out := e.run(t, "one")
 	flakyBlockWant(t, e, "one", out, "flaky `"+strx.OneLineMax(unnamed, 160)+"`: its fix is proposed as "+flakyBlockGoals(t, e)[0].ID+"; merge it and mill retries this task when it lands")
 
 	cmd, _ := flakyBlockCmd(t, "TestX", "TestY", "TestZ")
 	e = setup(t, cmd, flakyBlockScript(1), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false
 	flakyBlockBase(t, e, "TestX", "TestY", "TestZ")
 	first := strings.TrimSuffix(flakyBlockGoal(t, e, "TestX"), "/"+flakyfix.TaskID)
 	e.task(t, "many")
@@ -197,6 +201,7 @@ func TestFlakyAndReallyFailingCommandAreFindingsAndANewAttempt(t *testing.T) {
 	t.Parallel()
 	flaky, _ := flakyBlockCmd(t)
 	e := setup(t, `[ "$(grep -c hello hello.txt)" -ge 2 ]`, flakyBlockScript(2), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	e.task(t, "mixed", flaky)
 	if out := e.run(t, "mixed"); out.Status != store.TaskVerified || out.Attempts != 2 {
 		t.Fatalf("outcome = %+v, want verified in the second attempt\n%s", out, e.out)
@@ -219,6 +224,7 @@ func TestFlakyTestTheTaskAddedIsAFinding(t *testing.T) {
 			t.Parallel()
 			cmd, _ := flakyBlockCmd(t, tests...)
 			e := setup(t, cmd, flakyBlockScript(2), nil)
+			e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 			flakyBlockBase(t, e, "TestOld")
 			e.task(t, "own")
 			if out := e.run(t, "own"); out.Status != store.TaskVerified || out.Attempts != 2 {
@@ -281,6 +287,7 @@ func TestFixGoalTaskIsNotBlockedByAnotherFlakyTest(t *testing.T) {
 	t.Parallel()
 	cmd, _ := flakyBlockCmd(t, "TestOther")
 	e := setup(t, cmd, flakyBlockScript(1), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	flakyBlockBase(t, e, "TestX", "TestOther")
 	id := flakyBlockGoal(t, e, "TestX")
 	if out := e.run(t, id); out.Status != store.TaskVerified || out.Attempts != 1 {
@@ -295,6 +302,7 @@ func TestFixGoalTaskFailsItsGateOnTheFlakyTestItFixes(t *testing.T) {
 	t.Parallel()
 	cmd, _ := flakyBlockCmd(t, "TestX/sub")
 	e := setup(t, cmd, flakyBlockScript(2), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	flakyBlockBase(t, e, "TestX")
 	id := flakyBlockGoal(t, e, "TestX")
 	if out := e.run(t, id); out.Status != store.TaskVerified || out.Attempts != 2 {
@@ -313,6 +321,7 @@ func TestFlakyGateOfAFixerRunPassesAndProposesAFix(t *testing.T) {
 			t.Parallel()
 			cmd, _ := flakyBlockCmd(t, "TestX")
 			e := setup(t, cmd, flakyBlockScript(1), nil)
+			e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 			flakyBlockBase(t, e, "TestX")
 			e.task(t, "fixed")
 			out, err := e.p.Run(WithAttemptOrigin(context.Background(), origin), "fixed")
@@ -333,6 +342,7 @@ func TestFlakyGateBlocksEvenWhenItsFixCannotBeProposed(t *testing.T) {
 	t.Parallel()
 	cmd, _ := flakyBlockCmd(t, "TestX")
 	e := setup(t, cmd, flakyBlockScript(1), nil)
+	e.p.Cfg.AutoApproveFlakyFix = false // the fix goal stays a draft
 	flakyBlockBase(t, e, "TestX")
 	e.task(t, "one")
 	if _, err := e.p.Store.DB().Exec(`DROP TABLE flaky_fixes`); err != nil {
