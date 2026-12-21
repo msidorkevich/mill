@@ -1,14 +1,18 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
-# CI passes GOTESTFLAGS=-count=1 so master is always tested uncached. The mill gate uses the test
-# cache: a task reruns the packages its change affects; CI and the combined check catch the rest.
+# CI passes GOTESTFLAGS=-count=1 so master is always tested uncached, and runs everything. The mill
+# gate scopes the packages of make test to those of the changed files (scripts/gate-pkgs.sh) and uses
+# the test cache; CI catches what that leaves out, such as broken dependents.
 # The default raises go test's 10m limit per package: internal/cli takes 8-10 minutes on a slow or
 # busy machine (make ci, which also runs its slow end-to-end tests). GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
 GOTESTFLAGS ?= -timeout=20m
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
+# The packages make test runs. The gate names the changed files in MILL_GATE_CHANGED_FILES. Should
+# the script fail, everything runs.
+TEST_PKGS = $(if $(MILL_GATE_CHANGED_FILES),$$(sh scripts/gate-pkgs.sh || echo ./...),./...)
 
-# Runs the tests with the go test flags in $(1). gotestsum is used when it is on PATH: with live
+# Runs the tests of the packages in $(2) with the go test flags in $(1). gotestsum is used when it is on PATH: with live
 # progress (dots-v2) on a terminal, one line per package and the failed tests otherwise (gate logs,
 # CI), because dots-v2 redraws lines and turns a log file into one long line.
 # GOTESTSUM_FORMAT overrides the choice.
@@ -18,13 +22,13 @@ define run_tests
 @if command -v gotestsum >/dev/null 2>&1; then \
 	fmt=pkgname-and-test-fails; [ -t 1 ] && fmt=dots-v2; fmt=$${GOTESTSUM_FORMAT:-$$fmt}; \
 	set -x; \
-	gotestsum --format "$$fmt" $${MILL_TEST_REPORT_DIR:+--jsonfile "$$MILL_TEST_REPORT_DIR/go-test.json"} $(if $(JUNITFILE),--junitfile "$(JUNITFILE)") -- $(1) ./...; \
+	gotestsum --format "$$fmt" $${MILL_TEST_REPORT_DIR:+--jsonfile "$$MILL_TEST_REPORT_DIR/go-test.json"} $(if $(JUNITFILE),--junitfile "$(JUNITFILE)") -- $(1) $(2); \
 elif [ -n "$$MILL_TEST_REPORT_DIR" ]; then \
 	echo "gotestsum not found: writing go test -json results to $$MILL_TEST_REPORT_DIR/go-test.json"; \
-	go test -json $(1) ./... > "$$MILL_TEST_REPORT_DIR/go-test.json"; \
+	go test -json $(1) $(2) > "$$MILL_TEST_REPORT_DIR/go-test.json"; \
 else \
 	set -x; \
-	go test $(1) ./...; \
+	go test $(1) $(2); \
 fi
 endef
 
@@ -37,7 +41,7 @@ check: fmt vet test
 # tag included (the slow end-to-end tests of internal/cli). check leaves those out; vet compiles
 # them, so they cannot rot unseen.
 ci: fmt vet
-	$(call run_tests,-tags e2e $(GOTESTFLAGS))
+	$(call run_tests,-tags e2e $(GOTESTFLAGS),./...)
 
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
 # detached process behind (the same settings internal/testenv.DisableGitMaintenance adds).
@@ -66,12 +70,12 @@ vet:
 	go vet -tags e2e ./...
 
 test:
-	$(call run_tests,$(GOTESTFLAGS))
+	$(call run_tests,$(GOTESTFLAGS),$(TEST_PKGS))
 
 # Repeats every test, the e2e ones included, three times under the race detector to expose flaky
 # tests. Not part of check.
 flaky:
-	$(call run_tests,-tags e2e -count=3 -race -timeout 30m)
+	$(call run_tests,-tags e2e -count=3 -race -timeout 30m,./...)
 
 # Repeats tests while busy loops overload the CPUs (scripts/stress.sh), to expose tests that depend
 # on the speed of the machine. TESTS, PKGS, COUNT and BURNERS are make or environment variables; make
