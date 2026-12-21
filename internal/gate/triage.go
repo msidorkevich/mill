@@ -45,6 +45,9 @@ type TriageOutcome struct {
 	Flaky      []string            // commands that failed once and passed on a re-run
 	FlakyTests map[string][]string // flaky tests, per flaky command whose tests are known
 	FlakyRuns  []FlakyRun          // the first, failed run of each command in Flaky, in its order
+	// Load holds the commands whose first run timed out or was killed by a signal, naming no
+	// failing test, and that passed on a re-run: the machine's load, not flaky.
+	Load []string
 	// Failed holds the indexes into Gate.Commands of the commands that ran and still fail
 	// after the re-runs; Unstarted those no host could start.
 	Failed    []int
@@ -99,6 +102,13 @@ func namedFailedTests(c CmdResult) []string {
 		return nil
 	}
 	return slices.DeleteFunc(keys, func(k string) bool { return strings.HasPrefix(k, goPkgKey) })
+}
+
+// loadFailure reports whether the failed run c says nothing about the command itself: it
+// timed out or was killed by a signal, and names no failing test.
+func loadFailure(c CmdResult) bool {
+	stopped := strings.HasPrefix(c.Error, "timed out after") || c.Error == "killed by a signal"
+	return stopped && len(namedFailedTests(c)) == 0
 }
 
 // flakyTestsByCmd returns the tests of runs per command, for the commands whose tests are
@@ -279,13 +289,19 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 		second := map[int]CmdResult{} // the re-run, per disjoint command
 		out.Gate.Commands = append([]CmdResult(nil), g.Commands...)
 		for k, i := range failed {
+			load := loadFailure(g.Commands[i])
 			if k < len(rr.Commands) && rr.Commands[k].Passed() {
+				out.Gate.Commands[i] = rr.Commands[k]
+				if load {
+					out.Load = append(out.Load, g.Commands[i].Cmd)
+					continue
+				}
 				out.Flaky = append(out.Flaky, g.Commands[i].Cmd)
 				out.FlakyRuns = append(out.FlakyRuns, newFlakyRun(g.Commands[i], namedFailedTests(g.Commands[i])))
-				out.Gate.Commands[i] = rr.Commands[k]
 				continue
 			}
-			if k < len(rr.Commands) {
+			// A third run could make a load failure flaky: its failed re-run stands.
+			if !load && k < len(rr.Commands) {
 				if tests, ok := disjointTests(g.Commands[i], rr.Commands[k]); ok {
 					disjoint = append(disjoint, i)
 					seen[i] = tests
@@ -408,7 +424,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 // triageSkipped runs the skipped commands of out.Gate (skipped holds their indexes), each
 // logging as gate-<i>.log by its position in the gate, and folds their results into the gate.
 // When one of them fails, the folded gate is triaged like any failed gate; the commands found
-// flaky so far stay in the outcome.
+// flaky or failed by load so far stay in the outcome.
 func triageSkipped(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRecorder, out TriageOutcome, skipped []int) (TriageOutcome, error) {
 	cmds := make([]gateCmd, len(skipped))
 	for k, i := range skipped {
@@ -440,6 +456,7 @@ func triageSkipped(ctx context.Context, tr *Triage, opts Options, leftovers Left
 	next, err := triage(ctx, tr, opts, leftovers, g)
 	next.Flaky = append(slices.Clone(out.Flaky), next.Flaky...)
 	next.FlakyRuns = append(slices.Clone(out.FlakyRuns), next.FlakyRuns...)
+	next.Load = append(slices.Clone(out.Load), next.Load...)
 	next.FlakyTests = flakyTestsByCmd(next.FlakyRuns)
 	return next, err
 }
