@@ -83,8 +83,12 @@ type Options struct {
 	// ExtraEnv lists NAME=VALUE entries (gate_env) added to Env for the commands: a VALUE is
 	// appended after a single space to a NAME Env already has, otherwise NAME=VALUE is added.
 	ExtraEnv []string
-	Timeout  time.Duration // per command
-	Nice     int           // > 0 runs each command under `nice -n Nice`; 0 runs it unchanged
+	// ChangedFiles lists the files the task changed. When it is not nil (empty included), the
+	// gate writes them to changedFilesName in LogDir and every command gets ChangedFilesEnv.
+	// nil means no list: the commands do not see the variable.
+	ChangedFiles []string
+	Timeout      time.Duration // per command
+	Nice         int           // > 0 runs each command under `nice -n Nice`; 0 runs it unchanged
 	// Label names the gate's commands on the host (a herdr tab): command i is "<Label> <i>".
 	// Empty means "gate".
 	Label string
@@ -109,6 +113,13 @@ type Options struct {
 // ReportDirEnv names the environment variable that tells a gate command where to write
 // its test reports.
 const ReportDirEnv = "MILL_TEST_REPORT_DIR"
+
+// ChangedFilesEnv names the environment variable that tells a gate command which file
+// lists the task's changed files.
+const ChangedFilesEnv = "MILL_GATE_CHANGED_FILES"
+
+// changedFilesName is the file in Options.LogDir that ChangedFilesEnv points at.
+const changedFilesName = "changed-files.txt"
 
 // TailLines and TailBytes bound how much output is kept for findings.
 const (
@@ -155,6 +166,10 @@ func Run(ctx context.Context, o Options) Result {
 
 // runCmds runs cmds, the narrow ones first when o.NarrowFirst is set; see Run.
 func runCmds(ctx context.Context, o Options, cmds []gateCmd) Result {
+	changed, err := writeChangedFiles(o)
+	if err != nil {
+		return Result{Passed: false, Reason: fmt.Sprintf("could not write %s: %v; check LogDir %s", changedFilesName, err, o.LogDir), Commands: []CmdResult{}}
+	}
 	order := make([]int, 0, len(cmds)) // indexes into cmds in run order
 	if o.NarrowFirst > 0 {
 		for k, c := range cmds {
@@ -180,7 +195,7 @@ func runCmds(ctx context.Context, o Options, cmds []gateCmd) Result {
 			results[k] = &CmdResult{Cmd: c.cmd, Exit: -1, Error: SkippedReason, Skipped: true}
 			continue
 		}
-		cr := runOne(ctx, o, c.pos, c.cmd)
+		cr := runOne(ctx, o, c.pos, c.cmd, changed)
 		results[k] = &cr
 		if c.narrow && !cr.Passed() {
 			narrowFailed = true
@@ -209,6 +224,29 @@ func runCmds(ctx context.Context, o Options, cmds []gateCmd) Result {
 		res.Reason = failReason(res.Commands)
 	}
 	return res
+}
+
+// writeChangedFiles writes o.ChangedFiles, sorted and one per line, to changedFilesName in
+// o.LogDir and returns the file's absolute path; "" when o.ChangedFiles is nil.
+func writeChangedFiles(o Options) (string, error) {
+	if o.ChangedFiles == nil {
+		return "", nil
+	}
+	path, err := filepath.Abs(filepath.Join(o.LogDir, changedFilesName))
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, f := range slices.Sorted(slices.Values(o.ChangedFiles)) {
+		b.WriteString(f + "\n")
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // commandsCPU sums the CPU time of the commands that ran. It is unknown when no command ran
@@ -246,11 +284,11 @@ func failReason(cmds []CmdResult) string {
 }
 
 // runOne runs command i and then, however it ended, kills the processes it left behind.
-func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
+func runOne(ctx context.Context, o Options, i int, cmd, changed string) CmdResult {
 	// The marker must hold no whitespace: macOS lists environments space-separated, so a
 	// marker with a space in it would never be found.
 	marker := host.NewMarker("gate", strings.Join(strings.Fields(label(o)), "-"), strconv.Itoa(i))
-	cr, startedAt, started := runMarked(ctx, o, i, cmd, marker)
+	cr, startedAt, started := runMarked(ctx, o, i, cmd, marker, changed)
 	reapLeftovers(o, marker, &cr)
 	// Read the reports only once the command and anything it left behind are gone.
 	if !started {
@@ -276,10 +314,15 @@ func runOne(ctx context.Context, o Options, i int, cmd string) CmdResult {
 }
 
 // runMarked runs command i; started is false when no host could start it. startedAt is the
-// time just before the command was started.
-func runMarked(ctx context.Context, o Options, i int, cmd, marker string) (cr CmdResult, startedAt time.Time, started bool) {
+// time just before the command was started. changed is the changed-files list the command is
+// told about, or "" for none.
+func runMarked(ctx context.Context, o Options, i int, cmd, marker, changed string) (cr CmdResult, startedAt time.Time, started bool) {
 	cr = CmdResult{Cmd: cmd, Exit: -1, LogPath: uniqueLog(o.LogDir, i)}
 	env := withoutVar(withExtraEnv(o.Env, o.ExtraEnv), ReportDirEnv)
+	env = withoutVar(env, ChangedFilesEnv)
+	if changed != "" {
+		env = append(env, ChangedFilesEnv+"="+changed)
+	}
 	dir, derr := makeReportDir(cr.LogPath)
 	if derr != nil {
 		defer addNote(&cr, fmt.Sprintf("could not create the test reports directory, ran without %s: %v", ReportDirEnv, derr))
