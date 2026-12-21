@@ -1397,13 +1397,22 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 		}
 		return gr, fmt.Errorf("gate of attempt %d: %w", n, err)
 	}
+	// The task's gate may scope itself to what the attempt changed; other gates run in full.
+	gopts.ChangedFiles, err = attemptChangedFiles(ctx, gopts.Dir, startSHA, head)
+	if err != nil {
+		if ctx.Err() != nil {
+			return gr, nil // interrupted: no command ran
+		}
+		return gr, fmt.Errorf("gate of attempt %d of task %s: %w", n, t.ID, err)
+	}
+	fingerprint := p.scopedFingerprint(t, gopts.ChangedFiles)
 	var waitErr error
 	var flakySeq int64 // the first gate-flaky event of this gate
 	req := gate.Request{
 		Options: gopts,
 		Now:     p.now,
 		Reuse: &gate.Reuse{
-			Store: p.Store, Tree: tree, Fingerprint: store.GateFingerprint(p.Cfg.CheckCmd, t.Checks, p.Cfg.GateEnv, p.Cfg.TestReports),
+			Store: p.Store, Tree: tree, Fingerprint: fingerprint,
 			OnReuse: func(ctx context.Context, g gate.Result, reusedFrom string) error {
 				if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGate, ""); err != nil {
 					return err
@@ -1471,7 +1480,7 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 	if co.Reused {
 		gr.started = p.now()
 	} else {
-		gr.pass = outrightPass(ctx, tree, store.GateFingerprint(p.Cfg.CheckCmd, t.Checks, p.Cfg.GateEnv, p.Cfg.TestReports), co.Result)
+		gr.pass = outrightPass(ctx, tree, fingerprint, co.Result)
 	}
 	if co.Triage == nil || ctx.Err() != nil {
 		return gr, nil
@@ -1479,6 +1488,31 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 	gr.triage, err = p.triage(ctx, t, n, startSHA, *co.Triage)
 	gr.triage.flakySeq = flakySeq
 	return gr, err
+}
+
+// attemptChangedFiles lists the paths head changes relative to base in dir, both the old and
+// the new path of a rename. The list is never nil, so the gate is told when nothing changed.
+func attemptChangedFiles(ctx context.Context, dir, base, head string) ([]string, error) {
+	args := []string{"diff", "--name-only", "--no-renames", "--no-color", "--no-ext-diff", "-z", base + "..." + head, "--"}
+	out, err := gitx.Run(ctx, dir, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list its changed files with `git diff --name-only %s...%s` in %s: %w; check that the worktree and both commits exist, then retry the task", base, head, dir, err)
+	}
+	files := []string{}
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
+}
+
+// scopedFingerprint is the reuse fingerprint of a gate scoped to the changed files. It differs
+// from the store.GateFingerprint of a full gate, so neither reuses a pass of the other. The NUL
+// separators cannot occur in a check_cmd or a path.
+func (p *Pipeline) scopedFingerprint(t store.Task, changed []string) string {
+	scope := append([]string{p.Cfg.CheckCmd, "scope=changed"}, slices.Sorted(slices.Values(changed))...)
+	return store.GateFingerprint(strings.Join(scope, "\x00"), t.Checks, p.Cfg.GateEnv, p.Cfg.TestReports)
 }
 
 // baseWorktree creates a temporary detached worktree at startSHA under .base/<task> and
