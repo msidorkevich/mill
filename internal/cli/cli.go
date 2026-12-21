@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/detach"
 	"github.com/msidorkevich/mill/internal/doctor"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/mergewatch"
@@ -89,6 +90,10 @@ type Env struct {
 	// Now is the clock ages are measured with (the last merge check in `mill needs`); nil =
 	// time.Now.
 	Now func() time.Time
+	// Starter starts the detached run of `mill run <goal> --retry-blocked`, with the arguments
+	// of detach.Start; nil = detach.Start, or no detached run inside a test binary, so no test
+	// starts a real process.
+	Starter func(exe, dir string, args []string, logPath, origin string) (pid int, err error)
 	// Terminal reports whether stdin and stdout are terminals; bare `mill` opens the dashboard
 	// only then. nil = both os.Stdin and os.Stdout are character devices.
 	Terminal func() bool
@@ -113,6 +118,18 @@ func (env Env) powerProbe() power.Probe {
 		return power.Fake{St: power.State{Level: -1}}
 	}
 	return power.Real()
+}
+
+// starter returns env.Starter or, when nil, detach.Start. A test binary gets nil instead: its
+// os.Executable is the test binary, which must not be started as mill.
+func (env Env) starter() func(exe, dir string, args []string, logPath, origin string) (int, error) {
+	if env.Starter != nil {
+		return env.Starter
+	}
+	if testing.Testing() {
+		return nil
+	}
+	return detach.Start
 }
 
 // getenv returns the value of the environment variable key through env.Getenv.
