@@ -3972,3 +3972,19 @@ docs task ticks it and moves it into the goal's section.
   spending no attempt when the block was not the agent's fault. Only blocks with no such condition
   (a failed verdict at `max_attempts`, a spec the verifier and the gate disagree on) should wait for
   the operator, and the block message should say which kind it is.
+- [ ] Finding 241: a scoped gate moves a break in a dependent package out of the gate of the task
+  that caused it and into the gates of its children, where it is reported as a failing starting
+  point. Since `g142` (finding 231) a task's gate tests only the packages its changed files touch.
+  On 2026-12-21 `g142/store-publish-block-cause` added `PublishBlockCause` to `store.Task`; its
+  gate tested `internal/store` and passed, and it was published (#1129). The new field also appears
+  in the `mill/task@1` and `mill/review@1` JSON documents, which the golden test
+  `TestJSONDocumentFields` in `internal/cli` checks. #1129's CI failed on that test, as the trade-off
+  intends; but before that, its child `g142/record-base-moved-block`, whose own change reaches
+  `internal/cli`, failed the same test in its gate and was blocked with "gate command(s) `make
+  check` fail on the task's starting point d4a3cbc1de too, so this task did not cause them; fix it
+  on master", although the fault was its unlanded parent's, not master's, and only the parent's CI
+  fixer can repair it. A scoped gate should still run the repository's cheap cross-package contract
+  tests (JSON goldens, schema and doc-link checks) whatever changed, so the task that changes a
+  shared shape sees the break itself; and a child blocked on a failing starting point should name
+  the unlanded dependency that brought the failure in and wait for that dependency's fix (finding
+  240) instead of pointing at master.
