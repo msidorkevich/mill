@@ -1339,7 +1339,7 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	// the run's own keeper work claimer (keeperWorkClaimer), pipeline, live config and agent
 	// slots.
 	kwClaimer := keeperWorkClaimer("run")
-	kw := &runKeeperWork{s: s, claimer: kwClaimer, now: env.now, opts: func() keeper.Options {
+	kw := &runKeeperWork{env: env, who: "run", s: s, claimer: kwClaimer, now: env.now, opts: func() keeper.Options {
 		c := cfg
 		if r.live != nil {
 			c = r.live()
@@ -1347,7 +1347,7 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		return keeper.Options{Store: s, Cfg: c, Config: r.live, Paths: paths, Host: p.Host, Pipeline: p, Out: out,
 			Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: kwClaimer, Sleep: env.FetchSleep}
 	}}
-	return sch.Run(ctx, scheduler.RunOptions{
+	ro := scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
 			// A retried task whose dependencies moved is first moved onto them, as
 			// `mill task rebase` does, resolving a conflict.
@@ -1369,17 +1369,50 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		TakeGoals:    takeGoals,
 		PollInterval: env.SchedulerPoll,
 		KeeperWork:   kw,
-	})
+	}
+	res, err := sch.Run(ctx, ro)
+	if err != nil || ctx.Err() != nil {
+		return res, err
+	}
+	// The scheduler ends a goal once none of its tasks runs, also while a retry-held item of
+	// it still moves or publishes a held task. A goal that ended blocked while such an item
+	// gave its task its status back is run once more, without the retry, so it ends with the
+	// status its tasks have now.
+	var again []string
+	for _, g := range res.Goals {
+		if g.Status == store.GoalBlocked && kw.retried(g.GoalID) {
+			again = append(again, g.GoalID)
+		}
+	}
+	if len(again) == 0 {
+		return res, nil
+	}
+	ro.RetryBlocked, ro.Goal, ro.Goals, ro.TakeGoals = false, again[0], again[1:], nil
+	one, err := sch.Run(ctx, ro)
+	return mergeRunResults(res, one), err
 }
 
 // runKeeperWork is the keeper work queue a run's scheduler (scheduler.KeeperWork) or the worker
 // of `mill keep --watch` (drainKeeperWork) takes items from: it claims them with claimer and
-// runs each with keeper.RunWork and the options opts returns at its start.
+// runs each with keeper.RunWork and the options opts returns at its start; retry-held items
+// it runs itself (retryHeld).
 type runKeeperWork struct {
+	env     Env
+	who     string // the command that moves a retried task (taskmove.Resolver.Who)
 	s       *store.Store
 	claimer store.Claimer
 	now     func() time.Time
 	opts    func() keeper.Options
+
+	mu    sync.Mutex
+	freed map[string]bool // goals a retry-held item gave a held task's status back in
+}
+
+// retried reports whether a retry-held item gave a held task of goal its status back.
+func (w *runKeeperWork) retried(goal string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.freed[goal]
 }
 
 // Claim takes the next queued item the claimer can take (store.ClaimKeeperWork).
@@ -1392,7 +1425,7 @@ func (w *runKeeperWork) Claim(ctx context.Context) (store.KeeperWork, bool, erro
 // config, writing to out.
 func stepKeeperWork(env Env, s *store.Store, paths project.Paths, step *runKeeperStep, out io.Writer) *runKeeperWork {
 	claimer := keeperWorkClaimer(step.name())
-	return &runKeeperWork{s: s, claimer: claimer, now: env.now, opts: func() keeper.Options {
+	return &runKeeperWork{env: env, who: step.name(), s: s, claimer: claimer, now: env.now, opts: func() keeper.Options {
 		c := env.liveConfig()
 		return keeper.Options{Store: s, Cfg: c, Config: env.liveConfig, Paths: paths, Host: step.p.Host, Pipeline: step.p,
 			Out: out, Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: claimer, Sleep: env.FetchSleep}
@@ -1408,10 +1441,80 @@ func keeperWorkClaimer(command string) store.Claimer {
 	return store.NewClaimer(command + "-keeper-work")
 }
 
+// RunsRetryHeld makes the scheduler queue a retry of a held task as a retry-held item
+// (scheduler.RetryHeldRunner) instead of re-preparing it inline.
+func (w *runKeeperWork) RunsRetryHeld() bool { return true }
+
 // Run runs the claimed item. What it did, or why it did nothing, is in the run's output.
 func (w *runKeeperWork) Run(ctx context.Context, item store.KeeperWork) error {
-	_, err := keeper.RunWork(ctx, w.opts(), item)
+	_, err := w.RunOutcome(ctx, item)
 	return err
+}
+
+// RunOutcome runs the claimed item (scheduler.OutcomeRunner). A retry-held item's outcome is
+// its task's new status, or `nothing to do`; other items have none.
+func (w *runKeeperWork) RunOutcome(ctx context.Context, item store.KeeperWork) (string, error) {
+	if item.Kind == store.KeeperWorkRetryHeld {
+		return w.retryHeld(ctx, item)
+	}
+	_, err := keeper.RunWork(ctx, w.opts(), item)
+	return "", err
+}
+
+// retryHeld runs the retry-held item under the claim ClaimKeeperWork took on its task. A task
+// that still keeps its approval (publish-blocked, or held for a flaky gate) is re-published
+// (republishBlocked) or moved (reprepareTask), as a retry does inline; the outcome is the
+// task's new status. One that no longer does has nothing to do.
+func (w *runKeeperWork) retryHeld(ctx context.Context, item store.KeeperWork) (string, error) {
+	const nothing = "nothing to do"
+	o := w.opts()
+	t, err := w.s.GetTask(ctx, item.TaskID)
+	if err != nil {
+		return "", fmt.Errorf("retry %s: read the task: %w; run `mill task retry %s`", item.TaskID, err, item.TaskID)
+	}
+	held := publishBlocked(t)
+	if !held && claimwork.RestackBlocked(t) {
+		br, err := w.s.GetBranch(ctx, t.ID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", fmt.Errorf("retry %s: read its branch: %w", t.ID, err)
+		}
+		held = err == nil && claimwork.FlakyHeld(t, br)
+	}
+	if !held {
+		fmt.Fprintf(w.env.Stdout, "%s: retry: %s\n", t.ID, nothing)
+		return nothing, nil
+	}
+	rv := &taskmove.Resolver{Pipeline: o.Pipeline, Out: o.Out, Who: w.who}
+	if publishBlocked(t) {
+		err = republishBlocked(ctx, w.env, w.s, o.Cfg, o.Paths, w.claimer, rv, t)
+	} else {
+		err = reprepareTask(ctx, w.env, w.s, o.Cfg, o.Paths, rv, t)
+	}
+	now, gerr := w.s.GetTask(context.WithoutCancel(ctx), t.ID)
+	if err != nil {
+		return "", errors.Join(err, gerr)
+	}
+	if gerr != nil {
+		return "", gerr
+	}
+	// The same lines the scheduler logs after re-preparing a held task inline.
+	switch {
+	case now.Status == store.TaskBlocked:
+		fmt.Fprintf(w.env.Stdout, "%s: %s: %s\n", t.ID, store.TaskBlocked, now.Reason)
+	case publishBlocked(t):
+		fmt.Fprintf(w.env.Stdout, "%s: %s; retried without a new attempt\n", t.ID, now.Status)
+	default:
+		fmt.Fprintf(w.env.Stdout, "%s: %s again: its gate passed\n", t.ID, now.Status)
+	}
+	if now.Status != store.TaskBlocked {
+		w.mu.Lock()
+		if w.freed == nil {
+			w.freed = map[string]bool{}
+		}
+		w.freed[now.GoalID] = true
+		w.mu.Unlock()
+	}
+	return now.Status, nil
 }
 
 // watchPublishedGoal reports whether goal is done, published or queued to publish, and not

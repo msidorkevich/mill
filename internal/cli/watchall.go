@@ -311,12 +311,12 @@ func drainOne(ctx context.Context, env Env, s *store.Store, kw *runKeeperWork, s
 		held = false
 	}
 	fmt.Fprintf(env.Stdout, "%s: keeper %s started (%s)\n", w.TaskID, w.Kind, w.Reason)
-	runErr := kw.Run(ctx, w)
+	done, runErr := scheduler.RunKeeperWork(ctx, kw, w)
 	if runErr != nil && ctx.Err() != nil {
 		fmt.Fprintf(env.Stdout, "%s: keeper %s interrupted; a later watch or run takes it up again\n", w.TaskID, w.Kind)
 		return true, nil
 	}
-	state, outcome := store.KeeperWorkDone, ""
+	state, outcome := store.KeeperWorkDone, done
 	if runErr != nil {
 		state, outcome = store.KeeperWorkFailed, runErr.Error()
 	}
