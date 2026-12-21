@@ -44,10 +44,7 @@ func gatePkgsTree(t *testing.T) string {
 	for _, f := range gatePkgsFiles {
 		gatePkgsWrite(t, filepath.Join(dir, f), "")
 	}
-	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "gate-pkgs.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := repoFile(t, "scripts/gate-pkgs.sh")
 	gatePkgsWrite(t, filepath.Join(dir, "scripts", "gate-pkgs.sh"), string(script))
 	return dir
 }
@@ -134,10 +131,7 @@ func gatePkgsMake(t *testing.T, target string, withScript bool) string {
 		t.Skip("make is not installed")
 	}
 	dir, bin := gatePkgsTree(t), t.TempDir()
-	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	makefile := repoFile(t, "Makefile")
 	gatePkgsWrite(t, filepath.Join(dir, "Makefile"), string(makefile))
 	if !withScript {
 		if err := os.Remove(filepath.Join(dir, "scripts", "gate-pkgs.sh")); err != nil {

@@ -41,15 +41,11 @@ func (f wfsFinding) String() string {
 }
 
 func TestNoTestWritesExecutablesWithOsWriteFile(t *testing.T) {
-	root := repoRoot(t)
-	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mod := repoFile(t, "go.mod")
 	if !strings.Contains("\n"+string(mod), "\nmodule "+wfsModule+"\n") {
-		t.Fatalf("%s/go.mod does not declare module %s: the scan must start from that module's root", root, wfsModule)
+		t.Fatalf("the embedded go.mod does not declare module %s: the scan must start from that module's root", wfsModule)
 	}
-	findings, err := wfsScanTree(root)
+	findings, err := wfsScanTree(repoFS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,21 +58,21 @@ func TestNoTestWritesExecutablesWithOsWriteFile(t *testing.T) {
 	}
 }
 
-// wfsScanTree scans every *_test.go file under root, skipping .git, .mill, testdata and vendor
+// wfsScanTree scans every *_test.go file of fsys, skipping .git, .mill, testdata and vendor
 // directories, and returns the findings. It fails when it scans no test file, so a broken walk
 // cannot pass.
-func wfsScanTree(root string) ([]wfsFinding, error) {
+func wfsScanTree(fsys fs.FS) ([]wfsFinding, error) {
 	var findings []wfsFinding
 	scanned := 0
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if path != root {
+			if path != "." {
 				switch d.Name() {
 				case ".git", ".mill", "testdata", "vendor":
-					return filepath.SkipDir
+					return fs.SkipDir
 				}
 			}
 			return nil
@@ -84,15 +80,11 @@ func wfsScanTree(root string) ([]wfsFinding, error) {
 		if !strings.HasSuffix(d.Name(), "_test.go") {
 			return nil
 		}
-		src, err := os.ReadFile(path)
+		src, err := fs.ReadFile(fsys, path)
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		found, err := wfsScanSource(filepath.ToSlash(rel), src)
+		found, err := wfsScanSource(path, src)
 		if err != nil {
 			return err
 		}
@@ -101,10 +93,10 @@ func wfsScanTree(root string) ([]wfsFinding, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("scan test files under %s: %w", root, err)
+		return nil, fmt.Errorf("scan the test files: %w", err)
 	}
 	if scanned == 0 {
-		return nil, fmt.Errorf("scanned no *_test.go files under %s: the walk is broken, so nothing was checked", root)
+		return nil, fmt.Errorf("scanned no *_test.go files: the walk is broken, so nothing was checked")
 	}
 	return findings, nil
 }
@@ -249,7 +241,7 @@ func TestScanTreeReportsOffendingFile(t *testing.T) {
 	root := t.TempDir()
 	wfsWriteTree(t, root, "pkg/bad_test.go", wfsSnippet("\tos.WriteFile(\"p\", nil, 0o755)"))
 	wfsWriteTree(t, root, "pkg/ok.go", []byte("package pkg\n"))
-	findings, err := wfsScanTree(root)
+	findings, err := wfsScanTree(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +257,7 @@ func TestScanTreeReportsOffendingFile(t *testing.T) {
 func TestScanTreeFailsWithoutTestFiles(t *testing.T) {
 	root := t.TempDir()
 	wfsWriteTree(t, root, "main.go", []byte("package main\n"))
-	findings, err := wfsScanTree(root)
+	findings, err := wfsScanTree(os.DirFS(root))
 	if err == nil || !strings.Contains(err.Error(), "scanned no *_test.go files") {
 		t.Fatalf("findings %v, error %v; want a failure saying scanned no *_test.go files", findings, err)
 	}

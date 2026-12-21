@@ -2,48 +2,45 @@ package repotest
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
-// embeddedModeProblem reports why the script at file is not executable, naming it name, or
-// returns "" when it is. The hooks tests run embedded copies, which carry no execute bit, so
-// the bit of the repository's file is checked here.
-func embeddedModeProblem(name, file string) string {
-	info, err := os.Stat(file)
-	if err != nil {
-		return err.Error()
-	}
-	if info.Mode()&0o111 == 0 {
-		return fmt.Sprintf("%s mode %v: want executable", name, info.Mode())
+// gitModeProblem reports why the script named name, which git records with mode (from
+// repoGitModes), is not executable, or returns "" when it is. The hooks tests run embedded
+// copies, which carry no execute bit, so the bit of the repository's file is checked here.
+func gitModeProblem(name, mode string) string {
+	if mode != "100755" {
+		return fmt.Sprintf("%s mode %s: want executable (100755); run chmod +x %s and git add it", name, mode, name)
 	}
 	return ""
 }
 
+// executableProblem checks that git records the repository file name as executable. Failures
+// end the test.
+func executableProblem(t *testing.T, name string) string {
+	t.Helper()
+	modes, err := repoGitModes(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gitModeProblem(name, modes[name])
+}
+
 func TestGitHubHookScriptIsExecutable(t *testing.T) {
-	if p := embeddedModeProblem("github/pr.sh", filepath.Join(repoRoot(t), "hooks", "github", "pr.sh")); p != "" {
+	if p := executableProblem(t, "hooks/github/pr.sh"); p != "" {
 		t.Fatal(p)
 	}
 }
 
 func TestBitbucketHookScriptIsExecutable(t *testing.T) {
-	if p := embeddedModeProblem("bitbucket/pr.sh", filepath.Join(repoRoot(t), "hooks", "bitbucket", "pr.sh")); p != "" {
+	if p := executableProblem(t, "hooks/bitbucket/pr.sh"); p != "" {
 		t.Fatal(p)
 	}
 }
 
 func TestNonExecutableHookScriptIsReported(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "pr.sh")
-	if err := os.WriteFile(file, []byte("#!/bin/sh\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// The umask applies to WriteFile; the expected message names the exact mode.
-	if err := os.Chmod(file, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got := embeddedModeProblem("github/pr.sh", file)
-	if want := "github/pr.sh mode -rw-r--r--: want executable"; got != want {
+	got := gitModeProblem("hooks/github/pr.sh", "100644")
+	if want := "hooks/github/pr.sh mode 100644: want executable (100755); run chmod +x hooks/github/pr.sh and git add it"; got != want {
 		t.Errorf("problem = %q, want %q", got, want)
 	}
 }

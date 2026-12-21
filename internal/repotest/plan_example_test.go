@@ -1,7 +1,6 @@
 package repotest
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -9,10 +8,7 @@ import (
 )
 
 func TestParseExampleValidatesCleanly(t *testing.T) {
-	data, err := os.ReadFile("../../docs/examples/plan-todos.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := repoFile(t, "docs/examples/plan-todos.json")
 	p, err := plan.Parse(data)
 	if err != nil {
 		t.Fatal(err)
@@ -26,10 +22,7 @@ func TestParseExampleValidatesCleanly(t *testing.T) {
 }
 
 func TestComplexityExampleCarriesComplexityOnEveryTask(t *testing.T) {
-	data, err := os.ReadFile("../../docs/examples/plan-todos.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := repoFile(t, "docs/examples/plan-todos.json")
 	if n := strings.Count(string(data), `"complexity":`); n != strings.Count(string(data), `"size":`) {
 		t.Fatalf("complexity on %d tasks, size on %d", n, strings.Count(string(data), `"size":`))
 	}

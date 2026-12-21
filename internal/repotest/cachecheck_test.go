@@ -17,15 +17,15 @@ import (
 // files in $CC_DIR: <kind>.<tree>.json (stdout), <kind>.<tree>.err (stderr, @ROOT@ replaced
 // by the tree's root), <kind>.<tree>.rc (exit status) and hang.<kind>.<tree> (wait until
 // killed, or until $CC_DIR is removed with its test, never for a fixed time).
-// kind is "all" for ./... and "one.<package with / as _>" for a single package; tree is
-// "checkout" or "tree".
+// kind is "all" for a run of package patterns (./... or the ./dir patterns of PKGS) and
+// "one.<package with / as _>" for a single import path; tree is "checkout" or "tree".
 const ccFakeGo = `#!/bin/sh
 for last; do :; done
-if [ "$last" = "./..." ]; then kind=all; else kind=one.$(printf '%s' "$last" | tr / _); fi
+if [ "${last#./}" != "$last" ]; then kind=all; else kind=one.$(printf '%s' "$last" | tr / _); fi
 if [ "$PWD" = "$CC_CHECKOUT" ]; then tree=checkout; else tree=tree; fi
 old=no
 if [ -n "$(find data.txt -mtime +365 2>/dev/null)" ]; then old=yes; fi
-echo "$kind $tree args=$* GODEBUG=$GODEBUG GOFLAGS=$GOFLAGS TOUCH=${TOUCH-unset} old=$old" >>"$CC_DIR/calls.log"
+echo "$kind $tree args=$* GODEBUG=$GODEBUG GOFLAGS=$GOFLAGS TOUCH=${TOUCH-unset} PKGS=${PKGS-unset} old=$old" >>"$CC_DIR/calls.log"
 if [ -e "$CC_DIR/hang.$kind.$tree" ]; then
 	: >"$CC_DIR/started"
 	while [ -d "$CC_DIR" ]; do sleep 0.01; done
@@ -84,11 +84,7 @@ func ccNew(t testing.TB) *ccEnv {
 			t.Fatal(err)
 		}
 	}
-	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "cachecheck.sh"))
-	if err != nil {
-		t.Fatalf("read the script: %v", err)
-	}
-	testenv.WriteExecutable(t, filepath.Join(e.repo, "scripts", "cachecheck.sh"), script)
+	testenv.WriteExecutable(t, filepath.Join(e.repo, "scripts", "cachecheck.sh"), repoFile(t, "scripts/cachecheck.sh"))
 	e.write(filepath.Join(e.repo, "scripts", "cachecheck-allowed.txt"), "# comment\n"+ccRepotest+"\n")
 	e.write(filepath.Join(e.repo, "data.txt"), "data\n")
 	e.write(filepath.Join(e.repo, "go.mod"), "module example\n")
@@ -315,6 +311,34 @@ func TestCacheCheckRemovesTheWorktreeAfterSIGTERM(t *testing.T) {
 	e.assertClean()
 }
 
+func TestCacheCheckLimitedByPKGSTestsOnlyThosePackagesInBothTrees(t *testing.T) {
+	e := ccNew(t)
+	e.set("all.tree.json", ccPkg("example/foo", true))
+	e.set("all.checkout.json", ccPkg("example/foo", true))
+	out, code := e.run("PKGS=./foo ./bar")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0:\n%s", code, out)
+	}
+	const want = "args=test -json -timeout=20m ./foo ./bar GODEBUG="
+	for _, tree := range []string{"checkout", "tree"} {
+		if c := e.ccCall("all", tree); !strings.HasPrefix(c, want) {
+			t.Errorf("%s run = %q, want prefix %q", tree, c, want)
+		}
+	}
+	for _, c := range e.calls() {
+		if strings.Contains(c, "./...") {
+			t.Errorf("a run tested ./... although PKGS limits the packages: %s", c)
+		}
+		if !strings.Contains(c, " PKGS=unset ") {
+			t.Errorf("PKGS reaches the tests the script runs: %s", c)
+		}
+	}
+	if !strings.Contains(out, "cached: example/foo\n") || !strings.Contains(out, "1 of 1 packages cached") {
+		t.Errorf("output does not report the one limited package cached:\n%s", out)
+	}
+	e.assertClean()
+}
+
 func TestCacheCheckTouchChangesModTimesInTheWorktreeOnly(t *testing.T) {
 	e := ccNew(t)
 	if out, code := e.run("TOUCH=1"); code != 0 {
@@ -355,13 +379,33 @@ func TestCacheCheckFailsWhenTheAllowedListIsMissing(t *testing.T) {
 	e.assertClean()
 }
 
-func TestCacheCheckFailsWhenTheAllowedListIsEmpty(t *testing.T) {
+func TestCacheCheckWithAnEmptyAllowedListFailsOnEveryRerun(t *testing.T) {
 	e := ccNew(t)
 	e.write(filepath.Join(e.repo, "scripts", "cachecheck-allowed.txt"), "# nothing\n\n")
 	out, code := e.run()
-	if code == 0 || !strings.Contains(out, "allowed list") || !strings.Contains(out, "empty") {
-		t.Fatalf("exit %d, want non-zero naming the empty list:\n%s", code, out)
+	if code == 0 || !strings.Contains(out, "rerun (NOT allowed): "+ccRepotest) {
+		t.Fatalf("exit %d, want non-zero naming %s as a rerun that is not allowed:\n%s", code, ccRepotest, out)
 	}
+	e.assertClean()
+}
+
+func TestCacheCheckWithAnEmptyAllowedListPassesWhenEverythingIsCached(t *testing.T) {
+	e := ccNew(t)
+	e.write(filepath.Join(e.repo, "scripts", "cachecheck-allowed.txt"), "# nothing\n\n")
+	e.set("all.tree.json", ccPkg("example/foo", true)+ccPkg(ccRepotest, true))
+	out, code := e.run()
+	if code != 0 {
+		t.Fatalf("exit %d, want 0 when every package is cached:\n%s", code, out)
+	}
+	for _, want := range []string{"cached: example/foo\n", "cached: " + ccRepotest + "\n", "2 of 2 packages cached"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "rerun") {
+		t.Errorf("output names a rerun package, though every package is cached:\n%s", out)
+	}
+	e.assertClean()
 }
 
 func TestCacheCheckFailsWhenTheSecondRunReportsNoPackages(t *testing.T) {

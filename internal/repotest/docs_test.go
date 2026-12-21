@@ -2,8 +2,7 @@ package repotest
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -12,14 +11,17 @@ import (
 )
 
 func TestRepositoryDocLinks(t *testing.T) {
-	files := []string{"../../README.md", "../../AUDIT.md", "../../CLAUDE.md"}
-	more, err := filepath.Glob("../../docs/*.md")
+	files := []string{"README.md", "AUDIT.md", "CLAUDE.md"}
+	more, err := fs.Glob(repoFS, "docs/*.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(more) == 0 {
+		t.Fatal("found no docs/*.md in the embedded repository: nothing would be checked")
+	}
 	files = append(files, more...)
 	for _, f := range files {
-		probs, err := doclinks.CheckFile(f)
+		probs, err := doclinks.CheckFS(repoFS, f)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,11 +63,7 @@ func headingProblems(file, body string, headings []string) []string {
 }
 
 func TestReadmeIsAShortQuickStartThatLinksTheGuides(t *testing.T) {
-	data, err := os.ReadFile("../../README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range readmeProblems(string(data)) {
+	for _, p := range readmeProblems(string(repoFile(t, "README.md"))) {
 		t.Error(p)
 	}
 }
@@ -80,21 +78,17 @@ func TestReadmeTooLongIsReported(t *testing.T) {
 
 func TestGuideAndReferenceKeepTheMovedSections(t *testing.T) {
 	for file, headings := range map[string][]string{
-		"../../docs/GUIDE.md": {
+		"docs/GUIDE.md": {
 			"## Build and test", "## Plans and goals", "## Models", "## Runners",
 			"## Goal workflow: from plan to verified branches", "## Reviewing, publishing and syncing",
 			"## Keeping branches mergeable: `mill keep`", "## TUI", "## Needs you: `mill needs`", "## Hosts",
 		},
-		"../../docs/REFERENCE.md": {
+		"docs/REFERENCE.md": {
 			"## Test reports", "## Toolchain profiles", "## Publish hooks", "## CI status",
 			"## Versioned JSON documents", "## Event stream: `mill events`",
 		},
 	} {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, p := range headingProblems(file, string(data), headings) {
+		for _, p := range headingProblems(file, string(repoFile(t, file)), headings) {
 			t.Error(p)
 		}
 	}
