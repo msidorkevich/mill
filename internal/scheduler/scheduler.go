@@ -16,6 +16,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/runner"
@@ -1227,7 +1228,11 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	// slotsFull is set once a ready task found no free agent slot. A slot released later in
 	// this poll is left to the next one, so no later task takes it before that task.
 	slotsFull := false
-	for _, t := range sch.Tasks {
+	ordered, err := critPathOrder(sch, status)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range ordered {
 		if t.Status != store.TaskPending {
 			delete(st.upToDate, t.ID)
 			delete(st.waits, t.ID) // the status change cleared it
@@ -1491,6 +1496,42 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}(t.ID)
 	}
 	return waiting, nil
+}
+
+// critPathOrder returns sch.Tasks in the order they are considered for starting: the longest
+// chain of unfinished dependents within the task's goal first. Equal chains keep the order of
+// sch.Tasks, so plan order, with single tasks after goal tasks.
+func critPathOrder(sch store.Schedule, status map[string]string) ([]store.Task, error) {
+	graphs := map[string]*graph.Graph{} // by goal id; "" holds the single tasks
+	goalOf := map[string]string{}
+	for _, t := range sch.Tasks {
+		g := graphs[t.GoalID]
+		if g == nil {
+			g = &graph.Graph{}
+			graphs[t.GoalID] = g
+		}
+		g.Nodes = append(g.Nodes, graph.Node{ID: t.ID})
+		goalOf[t.ID] = t.GoalID
+	}
+	for _, t := range sch.Tasks {
+		for _, d := range sch.Deps[t.ID] {
+			if goal, ok := goalOf[d]; ok && goal == t.GoalID {
+				graphs[goal].Edges = append(graphs[goal].Edges, graph.Edge{From: t.ID, To: d})
+			}
+		}
+	}
+	done := func(id string) bool { return store.Done(status[id]) }
+	chain := map[string]int{}
+	for goal, g := range graphs {
+		c, err := graph.DependentChains(*g, done)
+		if err != nil {
+			return nil, fmt.Errorf("order the tasks of goal %q by dependency chain: %w; check the task dependencies in the mill database", goal, err)
+		}
+		maps.Copy(chain, c)
+	}
+	ordered := slices.Clone(sch.Tasks)
+	slices.SortStableFunc(ordered, func(a, b store.Task) int { return chain[b.ID] - chain[a.ID] })
+	return ordered, nil
 }
 
 // startKeeperWork claims and starts queued keeper work while fewer than max_in_flight tasks
