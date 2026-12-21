@@ -1,3 +1,5 @@
+//go:build e2e
+
 package cli
 
 import (
@@ -6,70 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
 )
-
-// ramRepo makes a repo with publish = "auto", the given fake script and parallelism config
-// lines, and a bare remote, with goal g1 approved: p, and c depending on p, its gate held on
-// barrier g1-c. It returns the repo and the bare remote.
-func ramRepo(t *testing.T, g *gates, script, parallel string) (root, bare string) {
-	t.Helper()
-	root = schedRepoCfg(t, script, parallel)
-	path := filepath.Join(root, ".mill", "config.toml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), `publish = "manual"`, `publish = "auto"`, 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	approvePlan(t, root, "g1", schedPlan(t, g, "Parent and child",
-		schedTask{id: "p", file: "p.txt"},
-		schedTask{id: "c", file: "c.txt", barrier: "g1-c", deps: []string{"p"}}))
-	return root, addRemote(t, root)
-}
-
-// ramStart starts `mill run` (every goal) with watching enabled. Its merge checks run every
-// millisecond until one finds g1/p landed; then the merge timer parks (parked is set) until
-// the run ends, so only the auto-publish of the run's tasks can move g1/c afterwards.
-func ramStart(t *testing.T, root string, g *gates, s *store.Store) (r *asyncRun, parked *atomic.Bool) {
-	t.Helper()
-	parked = &atomic.Bool{}
-	r = rmrStart(t, root, g, func(ctx context.Context, _ time.Duration) bool {
-		if st, _ := statusOf(t, s, "g1/p"); st == store.TaskLanded {
-			parked.Store(true)
-			<-ctx.Done()
-			return false
-		}
-		return rwSleep(ctx)
-	})
-	return r, parked
-}
-
-// ramLandParent waits until the run holds g1/c in its gate with g1/p published, merges p on
-// the forge (with conflict, after a commit to the forge's main that conflicts with c's
-// c.txt), and waits until a merge check landed it and the merge timer parked.
-func ramLandParent(t *testing.T, s *store.Store, r *asyncRun, f string, parked *atomic.Bool, conflict bool) (head string) {
-	t.Helper()
-	waitHeld(t, s, r, "g1/c")
-	waitStatus(t, s, r, "g1/p", store.TaskPublished)
-	head, base := rmrHead(t, s, "g1/c")
-	if base != "mill/g1/p" {
-		t.Fatalf("g1/c is based on %q, want mill/g1/p", base)
-	}
-	if conflict {
-		gitC(t, f, "pull", "-q", "--ff-only", "origin", "main")
-		forgeCommit(t, f, "c.txt", "forge\n", "conflicting c.txt")
-	}
-	mergeReview(t, f, "g1/p")
-	waitStatus(t, s, r, "g1/p", store.TaskLanded)
-	waitSched(t, r, "the merge timer to park", parked.Load)
-	return head
-}
 
 // ramAssertPublishedOnMain checks that g1/c is published, based on main, and that the remote
 // review branch holds its published commit on top of the forge's main.
