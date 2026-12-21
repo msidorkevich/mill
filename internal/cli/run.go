@@ -1539,7 +1539,9 @@ func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool,
 // (own; nil when its goal is published already), and makes sure that a keeper pass ran in the
 // last interval: the merge timer's (rs.keep), which goes on whether or not tasks run. The loop
 // ends when no goal of the repository is unlanded with a published or queued task
-// (runWatchedGoals), or when ctx is cancelled.
+// (runWatchedGoals) and no goal the run covers waits for the operator (operatorBlockedGoals),
+// or when ctx is cancelled. While a covered goal is blocked the run says so once and stays up
+// idle, taking retry and goal requests as they arrive.
 // The goals are listed again each round, so goals published meanwhile are kept too. A goal
 // whose pass fails is reported and the run goes on. Ready pending tasks are run with rs:
 // those of the goals in the run's scope (rs.scope: goal and the goals joined to it) when goal
@@ -1742,6 +1744,10 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	}
 	// The ready tasks, and the goals with a retry request, endRun ran since goals were last watched.
 	offered, offeredRetry := map[string]bool{}, map[string]bool{}
+	// waiting are the blocked goals the last waiting line named; idle is set by an endRun that
+	// left the run waiting for the operator.
+	var waiting []string
+	idle := false
 	// endRun ends the run once nothing is left to keep and the running keeper pass ended. The
 	// tasks whose flaky fix landed last are retried first: no later merge check does. A goal
 	// the run takes with ready tasks (released by such a retry, or approved while it ran) is run
@@ -1779,6 +1785,8 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		if err != nil {
 			return failed(nil, "read the retry requests", err), true
 		}
+		// A request the scheduler consumed is no longer offered: a later one for its goal is run.
+		maps.DeleteFunc(offeredRetry, func(g string, _ bool) bool { return !slices.Contains(retries, g) })
 		retries = slices.DeleteFunc(retries, func(g string) bool { return offeredRetry[g] })
 		for _, g := range retries {
 			offeredRetry[g] = true
@@ -1794,6 +1802,33 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			step.resume()
 			return runAdded()
 		}
+		// A goal the run covers that waits for the operator keeps the run up, idle, open to goal
+		// and retry requests: it closes only once no such goal is left.
+		covered := rs.scope.goals()
+		if !rs.scope.limited() {
+			covered = rs.scope.acting
+		}
+		blocked, err := operatorBlockedGoals(ctx, s, covered)
+		if err != nil {
+			return failed(nil, "list the blocked goals", err), true
+		}
+		if len(blocked) > 0 {
+			if taken, err := rs.scope.take(ctx); err != nil {
+				return failed(nil, "take the requested goals", err), true
+			} else if len(taken) > 0 {
+				for _, g := range taken {
+					fmt.Fprintf(env.Stdout, "Goal %s requested; running it.\n", g)
+				}
+				step.resume()
+				return runAdded()
+			}
+			if !slices.Equal(blocked, waiting) {
+				fmt.Fprintln(env.Stdout, blockedWaitLine(blocked))
+			}
+			waiting, idle = blocked, true
+			return 0, false
+		}
+		waiting = nil
 		taken, err := rs.scope.close(ctx)
 		if err != nil {
 			return failed(nil, "close the run to goal requests", err), true
@@ -1806,6 +1841,18 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		}
 		step.resume()
 		return runAdded()
+	}
+	// endOrWait is endRun, followed by an interval of waiting when the run waits for the
+	// operator: no agent and no gate run until a request or a retry gives it work again.
+	endOrWait := func() (c int, stop bool) {
+		idle = false
+		if c, stop := endRun(); stop {
+			return c, true
+		}
+		if idle && (!env.keepWait(ctx, interval) || ctx.Err() != nil) {
+			return interrupted(nil), true
+		}
+		return 0, false
 	}
 	rushed := false // the last pass ran at once for a goal not marked landed yet
 	for {
@@ -1826,7 +1873,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			return failed(nil, "list the watched goals", err)
 		}
 		if len(ids) == 0 && !noStarts {
-			if c, stop := endRun(); stop {
+			if c, stop := endOrWait(); stop {
 				return c
 			}
 			continue
@@ -1934,7 +1981,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			continue
 		}
 		if len(left) == 0 && !noStarts {
-			if c, stop := endRun(); stop {
+			if c, stop := endOrWait(); stop {
 				return c
 			}
 			continue
@@ -1991,6 +2038,51 @@ func allLanded(ctx context.Context, s *store.Store, goal string) (bool, error) {
 		landed = landed || t.Status == store.TaskLanded
 	}
 	return landed, nil
+}
+
+// operatorBlockedGoals lists the goals of goals that wait for the operator: blocked, or with a
+// blocked or failed task while none of their tasks runs (the rest are done or depend on the
+// blocked ones). A goal that is not in the store is left out: the scheduler reports it.
+func operatorBlockedGoals(ctx context.Context, s *store.Store, goals []string) ([]string, error) {
+	if len(goals) == 0 {
+		return nil, nil
+	}
+	all, err := s.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the goals: %w", err)
+	}
+	var out []string
+	for _, g := range all {
+		if !slices.Contains(goals, g.ID) || g.Status == store.GoalDraft || g.Status == store.GoalLanded {
+			continue
+		}
+		if g.Status == store.GoalBlocked {
+			out = append(out, g.ID)
+			continue
+		}
+		tasks, err := s.GoalTasks(ctx, g.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
+		}
+		stuck := slices.ContainsFunc(tasks, func(t store.Task) bool {
+			return t.Status == store.TaskBlocked || t.Status == store.TaskFailed
+		})
+		running := slices.ContainsFunc(tasks, func(t store.Task) bool { return t.Status == store.TaskRunning })
+		if stuck && !running {
+			out = append(out, g.ID)
+		}
+	}
+	return out, nil
+}
+
+// blockedWaitLine says that the run waits for the operator to retry the blocked goals.
+func blockedWaitLine(goals []string) string {
+	what := "<goal>"
+	if len(goals) == 1 {
+		what = goals[0]
+	}
+	return fmt.Sprintf("%s %s %s blocked; waiting for the operator: run mill run %s --retry-blocked to retry.",
+		pick(len(goals), "Goal", "Goals"), strings.Join(goals, ", "), pick(len(goals), "is", "are"), what)
 }
 
 // pick returns one when n is 1 and many otherwise.
