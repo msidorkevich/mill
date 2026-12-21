@@ -2,8 +2,10 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -46,7 +48,8 @@ type TriageOutcome struct {
 	FlakyTests map[string][]string // flaky tests, per flaky command whose tests are known
 	FlakyRuns  []FlakyRun          // the first, failed run of each command in Flaky, in its order
 	// Load holds the commands whose first run timed out or was killed by a signal, naming no
-	// failing test, and that passed on a re-run: the machine's load, not flaky.
+	// failing test, or failed only in packages whose go test binary ran past its -timeout,
+	// and that passed on a re-run: the machine's load, not flaky.
 	Load []string
 	// Failed holds the indexes into Gate.Commands of the commands that ran and still fail
 	// after the re-runs; Unstarted those no host could start.
@@ -105,10 +108,158 @@ func namedFailedTests(c CmdResult) []string {
 }
 
 // loadFailure reports whether the failed run c says nothing about the command itself: it
-// timed out or was killed by a signal, and names no failing test.
+// timed out or was killed by a signal, and names no failing test; or every failure of it is
+// in a package whose go test binary ran out of its -timeout (goTestDeadline).
 func loadFailure(c CmdResult) bool {
 	stopped := strings.HasPrefix(c.Error, "timed out after") || c.Error == "killed by a signal"
-	return stopped && len(namedFailedTests(c)) == 0
+	if stopped && len(namedFailedTests(c)) == 0 {
+		return true
+	}
+	deadline := goTestDeadline(c)
+	if len(deadline) == 0 {
+		return false
+	}
+	cases, ok := goTestCases(c)
+	if !ok {
+		// The failures' packages are not known: a failure elsewhere cannot be ruled out.
+		return false
+	}
+	return !slices.ContainsFunc(cases, func(tc TestCase) bool { return !deadline[tc.Package] })
+}
+
+// flakyFailedTests returns the failing tests of the flaky run c (see namedFailedTests)
+// without the casualties of a go test deadline: tests that failed only in packages whose
+// binary ran out of its -timeout.
+func flakyFailedTests(c CmdResult) []string {
+	tests := namedFailedTests(c)
+	deadline := goTestDeadline(c)
+	if len(deadline) == 0 {
+		return tests
+	}
+	cases, ok := goTestCases(c)
+	if !ok {
+		return tests
+	}
+	return slices.DeleteFunc(tests, func(name string) bool {
+		casualty := false
+		for _, tc := range cases {
+			if tc.Name != name {
+				continue
+			}
+			if !deadline[tc.Package] {
+				return false
+			}
+			casualty = true
+		}
+		return casualty
+	})
+}
+
+// goTestTimedOut is the panic a go test binary ends with when it runs past its -timeout.
+const goTestTimedOut = "panic: test timed out after"
+
+// goTestDeadline returns the packages of the run c whose go test binary ran past its
+// -timeout, as its log (the package's FAIL line after the panic) or its go test -json reports
+// (the Package of the panic's output) say; nil when there are none. Every test of such a
+// package that failed is a casualty of the deadline: the binary killed those still running,
+// and a test waiting with testenv.HangContext or Eventually fails on purpose shortly before
+// it. The run says nothing about those tests, only that the package took longer than its
+// limit on a loaded machine. Tests of other packages are not covered.
+func goTestDeadline(c CmdResult) map[string]bool {
+	var out map[string]bool
+	add := func(pkg string) {
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[pkg] = true
+	}
+	if b, err := os.ReadFile(c.LogPath); c.LogPath != "" && err == nil {
+		for _, tc := range goTestLogCases(string(b)) {
+			if tc.timedOut {
+				add(tc.Package)
+			}
+		}
+	}
+	if c.ReportDir == "" {
+		return out
+	}
+	reports, err := filepath.Glob(filepath.Join(c.ReportDir, "*.json"))
+	if err != nil {
+		return out
+	}
+	for _, p := range reports {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			var ev goTestEvent
+			if !strings.Contains(line, goTestTimedOut) || json.Unmarshal([]byte(line), &ev) != nil {
+				continue
+			}
+			if ev.Package != "" && strings.Contains(ev.Output, goTestTimedOut) {
+				add(ev.Package)
+			}
+		}
+	}
+	return out
+}
+
+// goTestCases returns the failures of the run c with their packages: from its test reports
+// when it wrote any, from the go test text in its log otherwise. ok is false when they cannot
+// be read, none failed, or a failure's package is not known.
+func goTestCases(c CmdResult) ([]TestCase, bool) {
+	var cases []TestCase
+	if c.Tests != nil {
+		cases = slices.Clone(c.Tests.Failed)
+	} else {
+		b, err := os.ReadFile(c.LogPath)
+		if err != nil {
+			return nil, false
+		}
+		for _, tc := range goTestLogCases(string(b)) {
+			cases = append(cases, tc.TestCase)
+		}
+	}
+	unknown := slices.ContainsFunc(cases, func(tc TestCase) bool { return tc.Package == "" })
+	return cases, len(cases) > 0 && !unknown
+}
+
+// goTestLogCase is a failure read from go test text output.
+type goTestLogCase struct {
+	TestCase
+	timedOut bool // the package's binary ran past its -timeout
+}
+
+// goTestLogCases returns the failures in go test text output: each failing test, with the
+// package of the FAIL line that ends its block, and each package that failed without a
+// failing test of its own, without a Name. A failing test that no package line follows has no
+// Package.
+func goTestLogCases(output string) []goTestLogCase {
+	var out []goTestLogCase
+	var pending []string // failing tests since the last package result line
+	timedOut := false
+	for _, line := range strings.Split(output, "\n") {
+		if m := goFailedTest.FindStringSubmatch(line); m != nil {
+			pending = append(pending, m[1])
+		} else if strings.HasPrefix(line, goTestTimedOut) {
+			timedOut = true
+		} else if m := goFailedPkg.FindStringSubmatch(line); m != nil {
+			if len(pending) == 0 {
+				out = append(out, goTestLogCase{TestCase{Package: m[1]}, timedOut})
+			}
+			for _, name := range pending {
+				out = append(out, goTestLogCase{TestCase{Package: m[1], Name: name}, timedOut})
+			}
+			pending, timedOut = nil, false
+		} else if goPassedPkg.MatchString(line) {
+			pending, timedOut = nil, false
+		}
+	}
+	for _, name := range pending {
+		out = append(out, goTestLogCase{TestCase: TestCase{Name: name}})
+	}
+	return out
 }
 
 // flakyTestsByCmd returns the tests of runs per command, for the commands whose tests are
@@ -297,7 +448,7 @@ func triage(ctx context.Context, tr *Triage, opts Options, leftovers LeftoverRec
 					continue
 				}
 				out.Flaky = append(out.Flaky, g.Commands[i].Cmd)
-				out.FlakyRuns = append(out.FlakyRuns, newFlakyRun(g.Commands[i], namedFailedTests(g.Commands[i])))
+				out.FlakyRuns = append(out.FlakyRuns, newFlakyRun(g.Commands[i], flakyFailedTests(g.Commands[i])))
 				continue
 			}
 			// A third run could make a load failure flaky: its failed re-run stands.

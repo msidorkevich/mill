@@ -2,6 +2,7 @@ package testenv
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -42,12 +43,32 @@ func hangLimitUntil(deadline, now time.Time) time.Duration {
 	return max(left-min(left/10, hangMargin), hangMinimum)
 }
 
+// HangDeadlineNote starts the line HangContext logs when its limit passes: the test then
+// failed because the test binary's deadline came near, which a hung test and a test that
+// started late on a loaded machine both reach.
+const HangDeadlineNote = "testenv: the hang limit passed shortly before the test binary's deadline (go test -timeout)"
+
 // HangContext returns a context that ends after HangLimit and is cancelled when the test
 // ends. Goroutines other than the test's wait with it, as they must not call Eventually or
-// Receive.
+// Receive. When the limit passes while the test runs, it logs HangDeadlineNote, so the
+// failure the test reports then is read as reaching the binary's deadline.
 func HangContext(t testing.TB) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), HangLimit(t))
-	t.Cleanup(cancel)
+	limit := HangLimit(t)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	logged := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(logged)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			t.Logf("%s: waited %s", HangDeadlineNote, limit)
+		}
+	})
+	t.Cleanup(func() {
+		// The note is logged before the test completes, or not at all.
+		if !stop() {
+			<-logged
+		}
+		cancel()
+	})
 	return ctx
 }
 
