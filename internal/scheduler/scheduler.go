@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
@@ -52,7 +53,9 @@ type Scheduler struct {
 	// waiting for a gate slot) holds no agent slot; the pipeline waits for one again before
 	// its next agent phase.
 	MaxParallel int
-	// MaxInFlight bounds the tasks started and not yet finished; zero means MaxParallel.
+	// MaxInFlight bounds the tasks started and not yet finished, keeper work items included;
+	// zero means MaxParallel. A running task waiting for a gate slot or for load does not
+	// count against it.
 	MaxInFlight int
 	// Claimer claims each task before it starts; defaults to store.NewClaimer("run").
 	Claimer store.Claimer
@@ -366,6 +369,11 @@ type taskSlot struct {
 	hold func(ctx context.Context) error
 	mu   sync.Mutex
 	held bool
+	// free is set while the task holds no agent slot; read without mu, which AcquireFor holds
+	// while it waits.
+	free atomic.Bool
+	// ending is set once the task's run returned, before its slot is released.
+	ending atomic.Bool
 }
 
 func (t *taskSlot) Acquire(ctx context.Context) error { return t.AcquireFor(ctx, "") }
@@ -386,6 +394,7 @@ func (t *taskSlot) AcquireFor(ctx context.Context, runnerName string) error {
 		return err
 	}
 	t.held = true
+	t.free.Store(false)
 	return nil
 }
 
@@ -400,6 +409,7 @@ func (t *taskSlot) Release() {
 	defer t.mu.Unlock()
 	if t.held {
 		t.held = false
+		t.free.Store(true)
 		t.slots.release()
 	}
 }
@@ -631,10 +641,62 @@ type runState struct {
 	load loadHold
 	// unreach is the hold after a task could not reach the API or origin; nil when none.
 	unreach *unreachHold
+	// gateWaiting are the tasks whose stored phase, as the latest poll read it, is
+	// store.PhaseGateWait or store.PhaseLoadWait; those running do not count in inFlight.
+	gateWaiting map[string]bool
+	// taskSlots are the agent slots of the running tasks.
+	taskSlots map[string]*taskSlot
 }
 
-// inFlight is the number of tasks and keeper work items started and not yet finished.
-func (st *runState) inFlight() int { return len(st.running) + len(st.keeper) }
+// inFlight is the number of tasks and keeper work items started and not yet finished that
+// count against max_in_flight: a running task whose phase (as the latest poll read it) is
+// waiting for a gate slot or for load is left out, so it does not hold back other starts.
+func (st *runState) inFlight() int {
+	return len(st.running) - st.gateWaitingRunning() + len(st.keeper)
+}
+
+// gateWaitingRunning is the number of running tasks in st.gateWaiting.
+func (st *runState) gateWaitingRunning() int {
+	n := 0
+	for id := range st.running {
+		if st.gateWaiting[id] {
+			n++
+		}
+	}
+	return n
+}
+
+// slotFreedNotWaiting reports whether a running task that is not ending holds no agent slot
+// and the latest poll did not see it waiting for a gate or for load: it may be about to, which
+// makes room in flight.
+func (st *runState) slotFreedNotWaiting() bool {
+	for id := range st.running {
+		if sl := st.taskSlots[id]; sl != nil && sl.free.Load() && !sl.ending.Load() && !st.gateWaiting[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// waitFull waits, while max_in_flight is reached, for a task or keeper work item to end. It
+// returns false instead once a running task gave back its agent slot without ending: it may be
+// on its way to waiting for a gate, which the next poll sees.
+func (st *runState) waitFull() (finished, bool) {
+	for {
+		select {
+		case f := <-st.done:
+			return f, true
+		case <-st.slots.wake:
+			if st.slotFreedNotWaiting() {
+				return finished{}, false
+			}
+		}
+	}
+}
+
+// active is the number of tasks and keeper work items started and not yet finished,
+// whatever their phase.
+func (st *runState) active() int { return len(st.running) + len(st.keeper) }
 
 // holding reports whether some runner is limited or logged out.
 func (st *runState) holding() bool { return len(st.limits) > 0 || len(st.auth) > 0 }
@@ -743,7 +805,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	}
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
-	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, keeper: map[int64]store.KeeperWork{}, stuck: map[string]bool{},
+	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.KeeperWork{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
@@ -813,7 +875,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 				}
 			}
 		}
-		if st.inFlight() == 0 {
+		if st.active() == 0 {
 			if st.unreach != nil && loopErr == nil && ctx.Err() == nil {
 				if !st.probing() {
 					break
@@ -851,15 +913,24 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			continue
 		}
 		var f finished
-		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil) {
+		if loopErr == nil && ctx.Err() == nil && (st.inFlight() < s.maxInFlight() || s.Limits != nil || st.slotFreedNotWaiting()) {
 			// There is room: new work found by the next poll could start before a task ends, or
 			// once a task enters its gate and frees an agent slot. With live limits the run
-			// polls even when full: a raised limit makes room.
+			// polls even when full: a raised limit makes room. So it does while a running task
+			// gave back its agent slot and was not yet seen waiting for a gate: once it is, it no
+			// longer counts in flight.
 			var ok bool
 			if f, ok = s.waitOrPoll(ctx, st.done, st.slots.wake, o.PollInterval); !ok {
 				if err := s.probeReach(ctx, bg, st); err != nil {
 					loopErr = err
 				}
+				continue
+			}
+		} else if loopErr == nil && ctx.Err() == nil {
+			// Full: wait for a task to end, or for one to give back its agent slot, which it
+			// does on its way to waiting for a gate; the loop then polls until it sees that.
+			var ok bool
+			if f, ok = st.waitFull(); !ok {
 				continue
 			}
 		} else {
@@ -1091,6 +1162,7 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	}
 	goalID := st.running[f.id].GoalID
 	delete(st.running, f.id)
+	delete(st.taskSlots, f.id)
 	if cancel, ok := st.cancels[f.id]; ok {
 		cancel()
 		delete(st.cancels, f.id)
@@ -1201,6 +1273,12 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	sch, err := s.Store.ScheduleCandidates(bg)
 	if err != nil {
 		return false, err
+	}
+	st.gateWaiting = map[string]bool{}
+	for _, t := range sch.Tasks {
+		if t.Phase == store.PhaseGateWait || t.Phase == store.PhaseLoadWait {
+			st.gateWaiting[t.ID] = true
+		}
 	}
 	s.applyLimits(st)
 	if st.unreach == nil {
@@ -1474,6 +1552,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			st.singles = append(st.singles, t.ID)
 		}
 		st.running[t.ID] = t
+		st.taskSlots[t.ID] = slot
 		delete(st.upToDate, t.ID)
 		st.depHeads[t.ID] = heads
 		delete(st.rebase, t.ID)
@@ -1491,6 +1570,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				// Before the slot is released, so no waiting task takes it for an agent.
 				st.slots.pause(out.AuthRunner)
 			}
+			slot.ending.Store(true)
 			slot.Release()
 			st.done <- finished{id: id, out: out, err: err}
 		}(t.ID)
