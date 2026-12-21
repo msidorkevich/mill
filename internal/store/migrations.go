@@ -645,7 +645,26 @@ CREATE TABLE IF NOT EXISTS gate_slot_waiters (
 	priority   INTEGER NOT NULL DEFAULT 0
 );
 `},
+	// 47: why a publish-blocked task is blocked (see BlockPublishCause), '' when not recorded.
+	// An older mill ignores it.
+	migration{Additive: true, Backfill: addPublishBlockCauseColumn},
 )
+
+// addPublishBlockCauseColumn adds tasks.publish_block_cause (migration 47) when it is
+// missing: a database set back to an earlier version may still have it.
+func addPublishBlockCauseColumn(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'publish_block_cause'`).Scan(&n); err != nil {
+		return fmt.Errorf("read the columns of tasks: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN publish_block_cause TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add column publish_block_cause to tasks: %w", err)
+	}
+	return nil
+}
 
 // addCPUColumn adds attempts.cpu_ms (migration 44) when it is missing: a database set back
 // to an earlier version may still have it.

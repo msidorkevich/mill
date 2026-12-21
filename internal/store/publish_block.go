@@ -7,6 +7,10 @@ import (
 	"fmt"
 )
 
+// PublishBlockBaseMoved is the cause BlockPublishCause records when a publish was refused
+// because the base branch moved.
+const PublishBlockBaseMoved = "base-moved"
+
 // publishBlockState is what BlockPublish and RestorePublishBlocked decide on.
 type publishBlockState struct {
 	status, heldBy  string
@@ -39,7 +43,15 @@ func (s *Store) publishBlockStateTx(ctx context.Context, tx *sql.Tx, id string) 
 //     failed move of the approved task has just blocked. A held task is not taken.
 //
 // Pass attempt 0 unless the last case applies. Any other task is refused and left unchanged.
+// The task's PublishBlockCause is cleared; BlockPublishCause records one.
 func (s *Store) BlockPublish(ctx context.Context, id string, attempt int, reason string) error {
+	return s.BlockPublishCause(ctx, id, attempt, reason, "")
+}
+
+// BlockPublishCause blocks a task as BlockPublish does and records cause (for example
+// PublishBlockBaseMoved, or empty for none) in Task.PublishBlockCause in the same transaction,
+// replacing the cause of a task already blocked this way.
+func (s *Store) BlockPublishCause(ctx context.Context, id string, attempt int, reason, cause string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("block task %s after a failed publish: %w", id, err)
@@ -61,7 +73,7 @@ func (s *Store) BlockPublish(ctx context.Context, id string, attempt int, reason
 	if mark <= 0 {
 		return fmt.Errorf("block task %s after a failed publish: it is %s (approved: %t, held by %q), but only an approved verified task, or a blocked one whose approved attempt is given, can be blocked this way; nothing was changed, check the task's status", id, st.status, st.approved, st.heldBy)
 	}
-	_, g, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{publishBlocked: mark})
+	_, g, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{publishBlocked: mark, publishBlockCause: cause})
 	if err != nil {
 		return fmt.Errorf("block task %s after a failed publish: %w", id, err)
 	}
@@ -76,7 +88,7 @@ func (s *Store) BlockPublish(ctx context.Context, id string, attempt int, reason
 }
 
 // RestorePublishBlocked puts a task blocked by BlockPublish back to verified, without a
-// reason or the mark, and approved at its latest attempt: a resolver or verifier attempt
+// reason, the mark or its cause, and approved at its latest attempt: a resolver or verifier attempt
 // may have raised it since the approval. A task without the mark is refused and left
 // unchanged.
 func (s *Store) RestorePublishBlocked(ctx context.Context, id string) error {
