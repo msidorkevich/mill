@@ -3932,3 +3932,19 @@ docs task ticks it and moves it into the goal's section.
   operator, idle and listening for retry requests (as it does for published goals with
   `watch_after_run`), and end only when the operator stops it or every goal lands; and a retry with
   no live run should start the run detached, as the dashboard does, not in the caller's foreground.
+- [ ] Finding 239: a task blocked because its publish was refused after the base moved stays
+  blocked until the operator retries, and the block message names commands that do not retry it.
+  On 2026-12-21 `g140/cli-run-retry-held-work` passed its gate on a master from before #1109 and
+  #1110 (two `docs/PROGRESS.md` findings merged mid-run); its parent
+  `g140/scheduler-retry-queues-held-work` was published (#1111) on the newer master. The publish
+  check refused the child (`ruleOwnPaths`: its published tree would differ from the gated head in
+  `docs/PROGRESS.md`, so that tree was never gated), pushed nothing and blocked it with "Run `mill
+  sync` or `mill keep` ... then publish again". After #1111 merged and landed, the run's keeper
+  synced but left the child blocked: sync retries only restack blocks (`RestackBlockedFrom`,
+  `internal/reconcile/decide.go`), while this was a publish block (`PublishBlocked`), which only
+  `mill run --retry-blocked`, `mill task retry` or `mill task rebase` take. The operator's
+  `--retry-blocked` restacked it onto master, re-gated, published it (#1112) and started the last
+  task, with no new attempt, in 10 seconds. A publish refused only because the base moved under
+  an approved, gated task should be retried by the keeper the way `--retry-blocked` does it (move,
+  gate, publish), at least once its parent has landed; and the refusal should name the command
+  that retries it.
