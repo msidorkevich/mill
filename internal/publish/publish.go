@@ -672,8 +672,25 @@ func checkGatedTree(ctx context.Context, root string, cfg config.Config, id, hea
 	if len(extra) == 0 {
 		return nil
 	}
-	return refuse(ruleOwnPaths, "the published tree of %s on %s would differ from its gated head %s in %s, which the unlanded change of its parent %s does not touch, so that tree was never gated; nothing was pushed. Run `mill sync` or `mill keep` so %s and %s are restacked onto %s, then publish again",
-		id, st.onto, strx.Short(head), strings.Join(extra, ", "), st.parentTask, st.parentTask, id, cfg.BaseBranch)
+	return refuse(ruleOwnPaths, "the published tree of %s on %s would differ from its gated head %s in %s, which the unlanded change of its parent %s does not touch, so that tree was never gated; nothing was pushed. The keeper retries it once its parent has landed; to retry now %s",
+		id, st.onto, strx.Short(head), strings.Join(extra, ", "), st.parentTask, retryNow(id))
+}
+
+// retryNow says how to publish a base-moved refusal again by hand: the goal's retry for a task
+// of a goal, the task's own retry otherwise.
+func retryNow(id string) string {
+	if goalID, _ := store.SplitTaskID(id); goalID != "" {
+		return fmt.Sprintf("run mill run %s --retry-blocked (or mill task retry %s)", goalID, id)
+	}
+	return fmt.Sprintf("run mill task retry %s", id)
+}
+
+// BaseMovedRefusal reports whether err is a refusal by the own-paths rule: the published commit
+// of a task would change paths other than its own, typically because the base branch moved
+// under its parent. Nothing was pushed.
+func BaseMovedRefusal(err error) bool {
+	var re *RefusedError
+	return errors.As(err, &re) && re.Rule == ruleOwnPaths
 }
 
 // buildTree builds the published tree: the change from start to head applied onto parent.
@@ -728,8 +745,8 @@ func checkOwnPaths(ctx context.Context, root, id, start, head, parent, tree stri
 	if len(missing) > 0 {
 		what = append(what, "it would not change "+strings.Join(missing, ", "))
 	}
-	return refuse(ruleOwnPaths, "the published commit of %s on %s must change exactly the paths of its own change (%s..%s), but %s; nothing was pushed. Run `mill sync` or `mill keep` so it is restacked, then publish again",
-		id, strx.Short(parent), strx.Short(start), strx.Short(head), strings.Join(what, " and "))
+	return refuse(ruleOwnPaths, "the published commit of %s on %s must change exactly the paths of its own change (%s..%s), but %s; nothing was pushed. The keeper retries it once its parent has landed; to retry now %s",
+		id, strx.Short(parent), strx.Short(start), strx.Short(head), strings.Join(what, " and "), retryNow(id))
 }
 
 // stackOf checks the dependency rule and decides the published commit's parent. A non-empty
