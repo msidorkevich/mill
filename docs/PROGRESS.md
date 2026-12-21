@@ -4031,3 +4031,15 @@ docs task ticks it and moves it into the goal's section.
   `g147 done`, which reads as finished work waiting to land. A goal whose tasks were all dropped
   should get a closed status of its own (for example `dropped`, with the drop reasons), shown apart
   from work waiting to land; and the drop message should say what will happen to the goal.
+- [ ] Finding 243: a cancelled CI run is counted as a failure, even when a later run of the same
+  check on the same commit passed, so mill sends green work back to its fixer. On 2026-12-21
+  `g142/store-publish-block-cause` was re-published as #1129 at 9cb6df9e. Its commit got two runs of
+  `check (ubuntu-latest)`: one cancelled at 20:56:03, the second it started, with no steps (the
+  workflow's `cancel-in-progress` concurrency), and one that passed at 21:02:10. The GitHub status
+  hook (`hooks/github/pr.sh`, `run_state`) counts every check run separately and maps `cancelled`
+  to `failure`, so the keeper marked the task `ci-red`, and at 21:28 it cleared the approval and
+  started a third implementer attempt "to fix" a CI failure that did not exist; the job log it
+  pointed the fixer at no longer existed (`BlobNotFound`). The status hook should take only the
+  newest run of each check on a commit, and treat a cancelled run as not finished, not failed;
+  and before a CI fix starts, the keeper should read CI again and stand down when the check has
+  passed since.
