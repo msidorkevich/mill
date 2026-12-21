@@ -3988,3 +3988,12 @@ docs task ticks it and moves it into the goal's section.
   shared shape sees the break itself; and a child blocked on a failing starting point should name
   the unlanded dependency that brought the failure in and wait for that dependency's fix (finding
   240) instead of pointing at master.
+- [ ] Finding 242: a goal whose every task was dropped stays `done` for good, and `mill task drop`
+  promises a landing that never comes. On 2026-12-21 the operator dropped the only task of `g147`
+  (a flaky-fix goal drafted for a `make check` timeout, finding 236). `mill task drop` printed
+  "Next: mill sync (lands goal g147 without g147/fix-flaky-test)", but
+  `syncer.LandGoalIfFinished` marks a goal landed only when at least one of its tasks landed, so
+  neither sync nor the run's keeper ever closes it: the dashboard and `mill goal list` keep showing
+  `g147 done`, which reads as finished work waiting to land. A goal whose tasks were all dropped
+  should get a closed status of its own (for example `dropped`, with the drop reasons), shown apart
+  from work waiting to land; and the drop message should say what will happen to the goal.
