@@ -67,6 +67,18 @@ check_cmd = "./gradlew check"
 mill's own `make check` already does this, with or without gotestsum (see
 [Build and test](GUIDE.md#build-and-test)).
 
+## Changed files of a task
+
+In the gate of a task attempt, every command also gets the environment variable
+`MILL_GATE_CHANGED_FILES`: the absolute path of `changed-files.txt` in the gate's log directory.
+The file lists the paths the task changed, one per line, each ending with a newline, sorted. It is
+empty when the task changed no file. A `check_cmd` may use it to run only the checks those paths
+need.
+
+The variable is set only for a task attempt's gate. In every other gate it is absent, even when the
+environment mill itself runs in has it. A `check_cmd` that ignores it runs everything, and a script
+that reads it should run everything when it is unset.
+
 ## Toolchain profiles
 
 mill is language-neutral: what it knows about a toolchain is data in `.mill/config.toml`, in the
