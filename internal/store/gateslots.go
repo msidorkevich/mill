@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -18,6 +19,9 @@ type GateHolder struct {
 	PID        int
 	Executable string // argv[0] of the holding process
 	Command    string // mill subcommand of the holding process, e.g. "run"
+	// Priority orders holders waiting for a slot: a freed slot goes to the highest
+	// Priority, then to the holder that started waiting first.
+	Priority int
 }
 
 // withProcess fills the holder's empty Executable and Command from this process.
@@ -48,7 +52,10 @@ func millSubcommand(args []string) string {
 // AcquireGateSlot takes one of max gate slots shared by every mill process on this
 // database. When all slots are held it calls onWait once (if not nil) and polls every
 // poll until a slot frees up or ctx is done. Slots held by a process that is no longer
-// alive are reclaimed. The returned release frees the slot; call it once the gate is done.
+// alive are reclaimed. While it waits, the holder is queued in gate_slot_waiters: a freed
+// slot goes to the live waiter with the highest Priority, and among equal priorities to the
+// one that started waiting first. The queue row is removed when AcquireGateSlot returns.
+// The returned release frees the slot; call it once the gate is done.
 func (s *Store) AcquireGateSlot(ctx context.Context, h GateHolder, max int, poll time.Duration, onWait func()) (release func() error, err error) {
 	if max < 1 {
 		return nil, fmt.Errorf("acquire gate slot for %s: max_parallel_gates must be >= 1, got %d", h.TaskID, max)
@@ -57,13 +64,34 @@ func (s *Store) AcquireGateSlot(ctx context.Context, h GateHolder, max int, poll
 		return nil, fmt.Errorf("acquire gate slot for %s: poll interval must be > 0, got %s", h.TaskID, poll)
 	}
 	h = h.withProcess()
+	res, err := s.db.ExecContext(ctx, `INSERT INTO gate_slot_waiters (task_id, attempt, pid, executable, command, priority) VALUES (?, ?, ?, ?, ?, ?)`,
+		h.TaskID, h.Attempt, h.PID, h.Executable, h.Command, h.Priority)
+	if err != nil {
+		return nil, fmt.Errorf("acquire gate slot for %s: queue as a waiter: %w", h.TaskID, err)
+	}
+	waiter, err := res.LastInsertId()
+	if err != nil {
+		return nil, fmt.Errorf("acquire gate slot for %s: queue as a waiter: %w", h.TaskID, err)
+	}
+	// The slot's insert deletes the waiter row in the same transaction; on every other
+	// return the row is deleted here, even after ctx ended.
+	acquired := false
+	defer func() {
+		if acquired {
+			return
+		}
+		if _, derr := s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM gate_slot_waiters WHERE id = ?`, waiter); derr != nil {
+			err = errors.Join(err, fmt.Errorf("leave the gate slot queue for %s: %w; the row is reclaimed once pid %d exits", h.TaskID, derr, h.PID))
+		}
+	}()
 	waited := false
 	for {
-		id, ok, err := s.tryGateSlot(ctx, h, max)
+		id, ok, err := s.tryGateSlot(ctx, h, max, waiter)
 		if err != nil {
 			return nil, fmt.Errorf("acquire gate slot for %s: %w", h.TaskID, err)
 		}
 		if ok {
+			acquired = true
 			return s.gateSlotRelease(ctx, h, id), nil
 		}
 		if !waited {
@@ -82,8 +110,43 @@ func (s *Store) AcquireGateSlot(ctx context.Context, h GateHolder, max int, poll
 	}
 }
 
-// tryGateSlot reclaims slots of dead processes and takes a free slot if there is one. ok
-// is false when every slot is held.
+// gateHolderRow is a row of gate_slots or gate_slot_waiters as tryGateSlot reads it.
+type gateHolderRow struct {
+	id         int64
+	taskID     string
+	pid        int
+	executable string
+	command    string
+	priority   int
+}
+
+// listGateHolderRows reads the holder rows of query, which selects id, task_id, pid,
+// executable, command and priority.
+func (s *Store) listGateHolderRows(ctx context.Context, query string) ([]gateHolderRow, error) {
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []gateHolderRow
+	for rows.Next() {
+		var r gateHolderRow
+		if err := rows.Scan(&r.id, &r.taskID, &r.pid, &r.executable, &r.command, &r.priority); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// tryGateSlot reclaims slots and queued waiters of dead processes and takes a free slot
+// for waiter (h's row in gate_slot_waiters) if one is free for it. ok is false when every
+// slot is held, or when the live waiters ranked ahead of waiter (higher priority, or equal
+// priority and a smaller id) are at least as many as the free slots. Taking the slot
+// deletes waiter's row in the same transaction.
 //
 // The liveness check (ps) runs before the write transaction, never inside it. Open sets
 // _txlock=immediate, so BeginTx takes SQLite's write lock at once. tryGateSlot used to hold
@@ -92,47 +155,37 @@ func (s *Store) AcquireGateSlot(ctx context.Context, h GateHolder, max int, poll
 // long transactions. A waiter in SQLite's busy handler sleeps with growing back-off, so it
 // kept missing the gaps until busy_timeout(5000) ran out. A gate's release (a plain DELETE)
 // then failed with SQLITE_BUSY. Now the write transaction holds the lock only for a few
-// statements: it deletes the slots judged dead and re-counts the slots before it inserts.
-// A slot inserted after the read counts as held. ids come from AUTOINCREMENT and are never
-// reused, so deleting a dead slot by id cannot remove a newer slot.
-func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int64, ok bool, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, task_id, pid, executable, command FROM gate_slots ORDER BY id`)
+// statements: it deletes the slots and waiters judged dead, re-counts the slots and the
+// waiters ahead before it inserts. A slot or waiter inserted after the read counts as live.
+// ids come from AUTOINCREMENT and are never reused, so deleting a dead row by id cannot
+// remove a newer one.
+func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int, waiter int64) (id int64, ok bool, err error) {
+	held, err := s.listGateHolderRows(ctx, `SELECT id, task_id, pid, executable, command, 0 FROM gate_slots ORDER BY id`)
 	if err != nil {
 		return 0, false, fmt.Errorf("list gate slots: %w", err)
 	}
-	type slot struct {
-		id         int64
-		taskID     string
-		pid        int
-		executable string
-		command    string
+	queued, err := s.listGateHolderRows(ctx, `SELECT id, task_id, pid, executable, command, priority FROM gate_slot_waiters ORDER BY id`)
+	if err != nil {
+		return 0, false, fmt.Errorf("list gate slot waiters: %w", err)
 	}
-	var held []slot
-	for rows.Next() {
-		var sl slot
-		if err := rows.Scan(&sl.id, &sl.taskID, &sl.pid, &sl.executable, &sl.command); err != nil {
-			rows.Close()
-			return 0, false, fmt.Errorf("list gate slots: %w", err)
+	var waiters []gateHolderRow
+	for _, w := range queued {
+		if w.id != waiter {
+			waiters = append(waiters, w)
 		}
-		held = append(held, sl)
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, false, fmt.Errorf("list gate slots: %w", err)
-	}
-	rows.Close()
 
 	// Rows written before migration 15 have empty executable and command and are judged
 	// by pid alone.
-	holders := make([]TaskClaim, len(held))
-	for i, sl := range held {
-		holders[i] = TaskClaim{TaskID: sl.taskID, PID: sl.pid, Executable: sl.executable, Command: sl.command}
+	holders := make([]TaskClaim, 0, len(held)+len(waiters))
+	for _, r := range append(append([]gateHolderRow(nil), held...), waiters...) {
+		holders = append(holders, TaskClaim{TaskID: r.taskID, PID: r.pid, Executable: r.executable, Command: r.command})
 	}
 	alive, err := s.claimsAlive(holders)
 	if err != nil {
 		return 0, false, fmt.Errorf("check gate slots: %w", err)
 	}
-	var dead []slot
+	var dead, deadWaiters []gateHolderRow
 	inUse := 0
 	for i, sl := range held {
 		if alive[i] {
@@ -141,8 +194,18 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 		}
 		dead = append(dead, sl)
 	}
-	if len(dead) == 0 && inUse >= max {
-		// Nothing to reclaim and nothing free: skip the write lock entirely.
+	ahead := 0
+	for i, w := range waiters {
+		if !alive[len(held)+i] {
+			deadWaiters = append(deadWaiters, w)
+			continue
+		}
+		if w.priority > h.Priority || (w.priority == h.Priority && w.id < waiter) {
+			ahead++
+		}
+	}
+	if len(dead) == 0 && len(deadWaiters) == 0 && ahead >= max-inUse {
+		// Nothing to reclaim and no slot free for this waiter: skip the write lock entirely.
 		return 0, false, nil
 	}
 
@@ -156,12 +219,23 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 			return 0, false, fmt.Errorf("reclaim gate slot of dead or reused pid %d on %s: %w", sl.pid, sl.taskID, err)
 		}
 	}
+	for _, w := range deadWaiters {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM gate_slot_waiters WHERE id = ?`, w.id); err != nil {
+			return 0, false, fmt.Errorf("reclaim gate slot waiter of dead or reused pid %d on %s: %w", w.pid, w.taskID, err)
+		}
+	}
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gate_slots`).Scan(&n); err != nil {
 		return 0, false, fmt.Errorf("count gate slots: %w", err)
 	}
-	if n >= max {
-		// Commit anyway so reclaimed slots stay reclaimed.
+	if n < max {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gate_slot_waiters WHERE id <> ? AND (priority > ? OR (priority = ? AND id < ?))`,
+			waiter, h.Priority, h.Priority, waiter).Scan(&ahead); err != nil {
+			return 0, false, fmt.Errorf("count gate slot waiters ahead of %s: %w", h.TaskID, err)
+		}
+	}
+	if n >= max || ahead >= max-n {
+		// Commit anyway so reclaimed slots and waiters stay reclaimed.
 		if err := tx.Commit(); err != nil {
 			return 0, false, fmt.Errorf("commit gate slot reclaim: %w", err)
 		}
@@ -175,6 +249,9 @@ func (s *Store) tryGateSlot(ctx context.Context, h GateHolder, max int) (id int6
 	id, err = res.LastInsertId()
 	if err != nil {
 		return 0, false, fmt.Errorf("insert gate slot: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM gate_slot_waiters WHERE id = ?`, waiter); err != nil {
+		return 0, false, fmt.Errorf("leave the gate slot queue: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, fmt.Errorf("commit gate slot: %w", err)

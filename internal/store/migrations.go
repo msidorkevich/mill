@@ -632,6 +632,19 @@ CREATE TABLE IF NOT EXISTS run_holds (
 	pid       INTEGER NOT NULL DEFAULT 0
 );
 `},
+	// 46: the holders waiting for a gate slot (see AcquireGateSlot), so a freed slot goes to
+	// the highest priority, then the earliest waiter. An older mill ignores the table.
+	migration{Additive: true, SQL: `
+CREATE TABLE IF NOT EXISTS gate_slot_waiters (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_id    TEXT NOT NULL,
+	attempt    INTEGER NOT NULL,
+	pid        INTEGER NOT NULL,
+	executable TEXT NOT NULL DEFAULT '',
+	command    TEXT NOT NULL DEFAULT '',
+	priority   INTEGER NOT NULL DEFAULT 0
+);
+`},
 )
 
 // addCPUColumn adds attempts.cpu_ms (migration 44) when it is missing: a database set back
