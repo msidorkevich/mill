@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/fanin"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/price"
@@ -1339,6 +1340,59 @@ func (p *Pipeline) GateSlot(h store.GateHolder, onWait func()) *gate.Slot {
 	return &gate.Slot{Store: p.Store, Holder: h, Max: p.maxParallelGates(), Poll: p.gateSlotPoll(), OnWait: onWait}
 }
 
+// taskGateSlot is the gate slot request of attempt n of task t: GateSlot with the task's
+// gatePriority, so a freed slot goes first to the gate of the task with the longest chain of
+// unfinished dependents.
+func (p *Pipeline) taskGateSlot(ctx context.Context, t store.Task, n int, onWait func()) (*gate.Slot, error) {
+	prio, err := p.gatePriority(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n, Priority: prio}, onWait), nil
+}
+
+// gatePriority is the gate slot priority of task t: the number of unfinished tasks on the
+// longest chain of its goal that starts at t and follows dependents (graph.DependentChains),
+// t included. A single task gets 1.
+func (p *Pipeline) gatePriority(ctx context.Context, t store.Task) (int, error) {
+	if t.GoalID == "" {
+		return 1, nil
+	}
+	fail := func(err error) (int, error) {
+		return 0, fmt.Errorf("gate slot priority of task %s: %w; check the mill database", t.ID, err)
+	}
+	tasks, err := p.Store.GoalTasks(ctx, t.GoalID)
+	if err != nil {
+		return fail(fmt.Errorf("read the tasks of goal %s: %w", t.GoalID, err))
+	}
+	g := graph.Graph{}
+	status := map[string]string{}
+	for _, gt := range tasks {
+		g.Nodes = append(g.Nodes, graph.Node{ID: gt.ID})
+		status[gt.ID] = gt.Status
+	}
+	deps, err := p.Store.GoalTaskDeps(ctx, []string{t.GoalID})
+	if err != nil {
+		return fail(fmt.Errorf("read the dependencies of goal %s: %w", t.GoalID, err))
+	}
+	for _, gt := range tasks {
+		for _, d := range deps[gt.ID] {
+			if _, ok := status[d]; ok {
+				g.Edges = append(g.Edges, graph.Edge{From: gt.ID, To: d})
+			}
+		}
+	}
+	chains, err := graph.DependentChains(g, func(id string) bool { return store.Done(status[id]) })
+	if err != nil {
+		return fail(err)
+	}
+	prio, ok := chains[t.ID]
+	if !ok {
+		return fail(fmt.Errorf("the task is not among the tasks of goal %s", t.GoalID))
+	}
+	return prio, nil
+}
+
 // gateRun is the outcome of a task's gate, with its triage when it failed.
 type gateRun struct {
 	gate    gate.Result
@@ -1407,6 +1461,13 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 	}
 	fingerprint := p.scopedFingerprint(t, gopts.ChangedFiles)
 	var waitErr error
+	slot, err := p.taskGateSlot(ctx, t, n, func() {
+		waitErr = p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGateWait, "")
+		p.logf("%s a%d gate      waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
+	})
+	if err != nil {
+		return gr, fmt.Errorf("gate of attempt %d of task %s: %w", n, t.ID, err)
+	}
 	var flakySeq int64 // the first gate-flaky event of this gate
 	req := gate.Request{
 		Options: gopts,
@@ -1424,10 +1485,7 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 				return nil
 			},
 		},
-		Slot: p.GateSlot(store.GateHolder{TaskID: t.ID, Attempt: n}, func() {
-			waitErr = p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGateWait, "")
-			p.logf("%s a%d gate      waiting for a free gate slot (max_parallel_gates = %d)", t.ID, n, p.maxParallelGates())
-		}),
+		Slot: slot,
 		Load: p.gateLoad(func(load, maxLoad float64) {
 			reason := fmt.Sprintf("waiting for load (%.2f > gate_max_load %g)", load, maxLoad)
 			if err := p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseLoadWait, reason); err != nil && waitErr == nil {
