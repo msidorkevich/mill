@@ -1,3 +1,5 @@
+//go:build e2e
+
 package cli
 
 import (
@@ -10,31 +12,6 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
-
-// chainScript is the fake script of the chain plan as g2: a writes a.txt (aBody), b writes b.txt.
-func chainScript(aBody string) string {
-	return `{"tasks": {
-  "g2/a": ` + taskSteps(`{"a.txt": "`+aBody+`\n"}`) + `,
-  "g2/b": ` + taskSteps(`{"b.txt": "b\n"}`) + `
-}}`
-}
-
-// autoPublishRepo makes a repo with the config publishCfg (e.g. `publish = "auto"`) and the
-// chain plan approved as g2 (b depends on a). With remote it adds a bare remote and returns it.
-func autoPublishRepo(t *testing.T, publishCfg string, remote bool) (root, bare string) {
-	t.Helper()
-	root = goalRepo(t, chainScript("a"), publishCfg)
-	if r := run(t, root, nil, "plan", "--file", writePlan(t, chainPlan)); r.code != ExitOK {
-		t.Fatalf("plan: %+v", r)
-	}
-	if r := run(t, root, nil, "plan", "approve", "g2"); r.code != ExitOK {
-		t.Fatalf("approve plan: %+v", r)
-	}
-	if remote {
-		bare = addRemote(t, root)
-	}
-	return root, bare
-}
 
 func TestRunAutoPublishPublishesRootAndQueuesOrStacksDependent(t *testing.T) {
 	t.Parallel()

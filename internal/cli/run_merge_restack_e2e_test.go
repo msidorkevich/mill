@@ -1,8 +1,9 @@
+//go:build e2e
+
 package cli
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,72 +16,6 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
-
-// rmrRepo makes a repo with publish = "manual", the given fake script and parallelism config
-// lines, a bare remote, and goal g1: p, and c depending on p. g1 is run, then c is approved
-// (queued: p is not published yet) and p approved (published), so c waits in the approval
-// queue for p to land. It returns the repo and the bare remote.
-func rmrRepo(t *testing.T, g *gates, script, parallel string) (root, bare string) {
-	t.Helper()
-	root = schedRepoCfg(t, script, parallel)
-	approvePlan(t, root, "g1", schedPlan(t, g, "Parent and child",
-		schedTask{id: "p", file: "p.txt"},
-		schedTask{id: "c", file: "c.txt", deps: []string{"p"}}))
-	if r := groupBRun(t, root, "run", "g1"); r.code != ExitOK {
-		t.Fatalf("run g1: %+v", r)
-	}
-	bare = addRemote(t, root)
-	if r := run(t, root, nil, "review", "approve", "g1/c"); r.code != ExitOK || !strings.Contains(r.stdout, "approved g1/c: queued") {
-		t.Fatalf("approve g1/c: %+v", r)
-	}
-	if r := run(t, root, nil, "review", "approve", "g1/p"); r.code != ExitOK {
-		t.Fatalf("approve g1/p: %+v", r)
-	}
-	s := openTestStore(t, root)
-	if st, _ := statusOf(t, s, "g1/p"); st != store.TaskPublished {
-		t.Fatalf("g1/p = %s, want published", st)
-	}
-	if c, err := s.GetTask(context.Background(), "g1/c"); err != nil || c.Status != store.TaskVerified || !c.Approved {
-		t.Fatalf("g1/c = %+v (%v), want verified and approved (queued)", c, err)
-	}
-	return root, bare
-}
-
-// rmrStart starts `mill run` (every goal) with watching enabled, the given merge wait and
-// millisecond keep waits. At cleanup every barrier is released, the run is cancelled and
-// waited for.
-func rmrStart(t *testing.T, root string, g *gates, mergeWait func(context.Context, time.Duration) bool) *asyncRun {
-	t.Helper()
-	return rmrStartArgs(t, root, g, mergeWait, "run")
-}
-
-// rmrStartArgs is rmrStart running `mill <args>`.
-func rmrStartArgs(t *testing.T, root string, g *gates, mergeWait func(context.Context, time.Duration) bool, args ...string) *asyncRun {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
-		KeepWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, MergeWait: mergeWait, RunWatch: true}
-	go func() {
-		r.done <- Run(ctx, env, args)
-	}()
-	t.Cleanup(func() {
-		g.release(t, "all")
-		cancel()
-		r.finish(t)
-	})
-	return r
-}
-
-// rmrHead is task id's recorded branch head.
-func rmrHead(t *testing.T, s *store.Store, id string) (head, base string) {
-	t.Helper()
-	b, err := s.GetBranch(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b.HeadSHA, b.Base
-}
 
 func TestRunMergeCheckPublishesQueuedChildOfLandedParentWhileOtherTaskRuns(t *testing.T) {
 	t.Parallel()
@@ -174,42 +109,6 @@ func TestRunMergeCheckLeavesTaskTheSchedulerHoldsAlone(t *testing.T) {
 	if out := r.stdout.String(); !strings.Contains(out, "\nGoal g1:\n") || strings.Contains(out, "g1/c: restacked") {
 		t.Errorf("the step did not keep g1 around the held g1/c:\n%s", out)
 	}
-}
-
-// rmrShell is a fake-runner shell step that logs "s" and "e" lines to log around waiting
-// for barrier name in dir ("" waits for nothing).
-func rmrShell(t *testing.T, log, dir, name string) string {
-	t.Helper()
-	sh := "echo s >> " + testenv.Quote(log) + "; "
-	if name != "" {
-		sh += "{ " + testenv.WaitForFileUntilGoneScript(dir, name, "all") + "; } || exit 1; "
-	}
-	sh += "echo e >> " + testenv.Quote(log)
-	b, err := json.Marshal(sh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-// rmrMaxConcurrent replays log's "s"/"e" lines and returns the most agents running at once.
-func rmrMaxConcurrent(t *testing.T, log string) (most, started int) {
-	t.Helper()
-	b, err := os.ReadFile(log)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	n := 0
-	for _, l := range strings.Fields(string(b)) {
-		if l == "s" {
-			n++
-			started++
-		} else {
-			n--
-		}
-		most = max(most, n)
-	}
-	return most, started
 }
 
 func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {

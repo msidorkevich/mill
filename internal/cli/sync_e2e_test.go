@@ -1,12 +1,12 @@
+//go:build e2e
+
 package cli
 
 import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -16,74 +16,11 @@ import (
 	"github.com/msidorkevich/mill/internal/strx"
 )
 
-// chainPublished runs the chain plan as g2 (b depends on a), adds a bare remote and, when
-// publish is set, publishes both tasks.
-func chainPublished(t *testing.T, publish bool) (root, bare string) {
-	t.Helper()
-	// The tests approve tasks themselves; publish = auto has its own tests.
-	root = goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `publish = "manual"`)
-	if r := run(t, root, nil, "plan", "--file", writePlan(t, chainPlan)); r.code != ExitOK {
-		t.Fatalf("plan: %+v", r)
-	}
-	if r := run(t, root, nil, "plan", "approve", "g2"); r.code != ExitOK {
-		t.Fatalf("approve plan: %+v", r)
-	}
-	if r := groupBRun(t, root, "run", "g2"); r.code != ExitOK {
-		t.Fatalf("run: %+v", r)
-	}
-	bare = addRemote(t, root)
-	if publish {
-		for _, id := range []string{"g2/a", "g2/b"} {
-			if r := run(t, root, nil, "review", "approve", id); r.code != ExitOK {
-				t.Fatalf("approve %s: %+v", id, r)
-			}
-		}
-	}
-	return root, bare
-}
-
 // manualPublish sets publish = "manual" in root's config unless it already sets publish, so
 // that sync's queue drain leaves verified tasks the test approves itself unpublished.
 func manualPublish(t *testing.T, root string) {
 	t.Helper()
 	tuiManualPublish(t, root)
-}
-
-// forge is a clone of the bare remote on main where tests play the forge's merge button.
-func forge(t *testing.T, bare string) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "forge")
-	gitC(t, t.TempDir(), "clone", "-q", bare, dir)
-	gitC(t, dir, "checkout", "-q", "-B", "main", "origin/main")
-	return dir
-}
-
-func forgeCommit(t *testing.T, dir, name, body, msg string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitC(t, dir, "add", name)
-	gitC(t, dir, "commit", "-q", "-m", msg)
-}
-
-func lastEvent(t *testing.T, s *store.Store, id, kind string) map[string]any {
-	t.Helper()
-	evs, err := s.TaskEvents(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := len(evs) - 1; i >= 0; i-- {
-		if evs[i].Kind == kind {
-			var d map[string]any
-			if err := json.Unmarshal(evs[i].Data, &d); err != nil {
-				t.Fatal(err)
-			}
-			return d
-		}
-	}
-	t.Fatalf("%s has no %s event", id, kind)
-	return nil
 }
 
 func TestSyncMergeCommitLandsTaskAndRestacksChildOntoBase(t *testing.T) {
@@ -647,71 +584,6 @@ func TestSyncLandsVerifiedTaskWhoseBranchWasMergedDirectly(t *testing.T) {
 	}
 	if tk, _ := s.GetTask(ctx, "g2/b"); tk.Status != store.TaskVerified {
 		t.Errorf("g2/b status = %s", tk.Status)
-	}
-}
-
-// busyWorker is a running attempt on a task whose recorded worker is a live process.
-type busyWorker struct {
-	s       *store.Store
-	attempt int64
-	pid     int
-	doing   string
-	exited  chan struct{}
-}
-
-// startBusyAttempt records a running reviewer attempt on id whose worker pid is a live
-// `sleep` process, as a `mill run` in another terminal would.
-func startBusyAttempt(t *testing.T, root, id string) *busyWorker {
-	t.Helper()
-	ctx := context.Background()
-	s := openTestStore(t, root)
-	n, err := s.MaxAttemptN(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	aid, err := s.StartAttempt(ctx, id, n+1, "reviewer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("sleep", "60")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	w := &busyWorker{s: s, attempt: aid, pid: cmd.Process.Pid, exited: make(chan struct{})}
-	go func() { cmd.Wait(); close(w.exited) }()
-	t.Cleanup(func() { cmd.Process.Kill(); <-w.exited })
-	if err := s.SetAttemptProcess(ctx, aid, w.pid, "claude", ""); err != nil {
-		t.Fatal(err)
-	}
-	w.doing = "attempt " + strconv.Itoa(n+1) + " (reviewer) running"
-	return w
-}
-
-// assertUntouched checks the attempt is still running with its pid and the worker is alive.
-func (w *busyWorker) assertUntouched(t *testing.T) {
-	t.Helper()
-	select {
-	case <-w.exited:
-		t.Errorf("worker pid %d was killed", w.pid)
-	default:
-	}
-	running, err := w.s.RunningAttempts(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range running {
-		if a.ID == w.attempt && a.PID == w.pid {
-			return
-		}
-	}
-	t.Errorf("attempt %d is no longer running with pid %d: %+v", w.attempt, w.pid, running)
-}
-
-func assertNoClaims(t *testing.T, root string) {
-	t.Helper()
-	claims, err := openTestStore(t, root).ClaimedTasks(context.Background())
-	if err != nil || len(claims) != 0 {
-		t.Errorf("claims left = %+v, %v", claims, err)
 	}
 }
 
