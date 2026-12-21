@@ -653,6 +653,26 @@ mill reads no output from them. Neither is sent without a `status` hook.
   prints `<task>: its base landed; merge-order status set to failure at <sha> until it is re-published`;
   on failure `<task>: the stale merge-order status was not set: <reason>; it is sent again in the next pass`.
 
+**The rerun event.** The keeper sends the status hook `rerun` to re-run the failed CI of a published
+head. `MILL_HOOK_EVENT` is `rerun`, and the stdin is a `mill/hook@1` document whose `event` is `rerun`,
+with `head_sha` (the published head) and `review_branch` set. The keeper sends it only for a failed
+head whose failing tests the logs name, all outside the packages the task changed, or for a head with
+a `ci-fix-nothing` event, and only once per head (see **Re-running failed CI** in the GUIDE's keeper
+notes). Only the exit
+status counts; mill reads no output. Exit 0 is success: mill records a `ci-rerun` event (see
+[Event stream](#event-stream-mill-events)). A non-zero exit or a timeout is a
+failure, printed as `<task>: the failed CI of <sha> was not re-run: <reason>; it is tried again in the next pass`,
+and nothing is recorded. Without a `status` hook no re-run is attempted, and the failure is sent back
+as before.
+
+The bundled GitHub hook (`hooks/github/pr.sh`) answers `rerun` by listing the workflow runs of
+`head_sha` and asking GitHub to re-run the failed jobs of each run whose conclusion is `failure`
+(`POST .../actions/runs/<run>/rerun-failed-jobs`). **Permission:** its token needs **Actions: Read and
+write** on the repository, in addition to the pull requests and commit statuses permissions; list it
+in `hook_env`. A 403 fails with `re-running CI failed: give the token Actions: Read and write on <repo>`,
+and without that permission every pass retries and fails the same way. No failed run of `head_sha` is
+an error.
+
 <a id="forge-queries-pr-state-and-pr-list"></a>
 **Forge queries: `pr-state` and `pr-list`.** The status hook also answers two questions about pull
 requests, with the event in `MILL_HOOK_EVENT` and a `mill/forge-query@1` document on stdin:
@@ -974,6 +994,15 @@ back to text only when they do not decide:
 
 A run that neither step decides is an ordinary error: it never counts as a limit or a login pause.
 
+**Unreachable API.** A failed run whose output names a network failure that stops the call before the
+API answers (`ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `EAI_AGAIN`, `Can't reach the API server`,
+`fetch failed`, `socket hang up`, `network is unreachable` and similar) ends with the attempt status
+`unreachable`. That attempt is not counted toward `max_attempts`, and the task is blocked with a reason
+that starts with `unreachable:`. The run then holds: no agent, keeper work or publish starts until mill
+can reach the API and the git origin again, and then the held tasks go back to pending by themselves.
+While the hold is recorded, `mill needs` shows the `unreachable` item (see
+[Informational items](#informational-items-of-mill-needs)).
+
 **Per-runner holds.** A usage limit or an expired login belongs to the runner that reported it, not
 to the whole run. The scheduler records the limited or logged-out runner by name and holds only the
 tasks whose next role runs on that runner; tasks whose next role runs on another runner keep going.
@@ -1124,7 +1153,7 @@ step, `now: <phase>` in the detail pane, and the agents pane).
 
 ### Informational items of `mill needs`
 
-`mill needs --json` (`mill/needs@1`) lists three kinds that need nothing from you. Their `info` field is
+`mill needs --json` (`mill/needs@1`) lists four kinds that need nothing from you. Their `info` field is
 `true`, and their `command` and `key` are empty strings:
 
 - `moving`: a claimed task that mill is moving. Its `what` is the move phase above.
@@ -1133,8 +1162,26 @@ step, `now: <phase>` in the detail pane, and the agents pane).
 - `keeper`: a goal that a keeper watch covers in a step, or that has queued or running keeper work on its
   tasks. Its `what` is `the keeper is working`; the step, what it waits on and the work are in the
   `keeper_*` fields of [the versioned JSON documents](#versioned-json-documents).
+- `unreachable`: the run holds because the API or the origin cannot be reached (the attempt status
+  `unreachable` above). Its `what` says since when they cannot be reached, the failure, and that no
+  agent, keeper work or publish starts until they can. It is listed only while the hold is recorded
+  (the repository's run hold of kind `unreachable`).
 
 Every other item has `info` omitted, and its `command` and `key` name what to do.
+
+### Keeper work kinds
+
+Keeper work is the work the keeper queues for a worker to run (see the GUIDE's queued keeper work).
+Each item has the fields `id`, `kind`, `task_id`, `reason`, `state` (`queued`, `running`,
+`done` or `failed`), `owner` (the worker that claimed it), `queued_at`, `started_at` and `ended_at`
+(zero until the item starts and ends) and `outcome`. The kinds are:
+
+- `ci-fix`: fix the failing CI of a task's pull request (the CI fixer).
+- `gate`: run the gate of a task, after a restack or in a sync's re-gate.
+- `retry-held`: re-prepare a task that keeps its approval (verified or published): move it onto its
+  base, gate it and publish it. `mill run` queues one for each such task a retry request covers,
+  with the reason `retry: move and publish`; the task stays blocked, with its approval, until the
+  item runs. A task whose dependencies are not finished gets its item only once they are.
 
 ### `mill task rebase` and the retry of a publish block
 
@@ -1565,6 +1612,25 @@ recorded by `mill task grant` (and the dashboard key `b`); its `detail` is the g
 origin `auto` appears only on the action `retry`: mill retried a task held for a flaky gate once
 its fix goals landed (by the run's merge check, `mill sync` or `mill keep`). Such an event is not
 counted as an intervention by `mill stats ops`.
+
+The CI re-run, the loop dependency and the flaky-fix goals write these kinds (the data fields are
+those of `internal/store/eventkinds.go`):
+
+- `ci-rerun` (scope `task`): the keeper asked the status hook to re-run the failed CI of a published
+  head. Its data: `seq` (the `ci-status` event it acted on), `sha` (the published head) and `failed`
+  (the failing tests the first run named, or the failing check names).
+- `ci-flaky` (scope `task`): the CI of the head passed on the re-run. Its data: `sha` and `tests`
+  (the tests that failed in the first run; `[]` when none were named).
+- `loop-dependency-added` (scope `task`): mill made a looping task depend on the task that owns its
+  files, once per task. Its data: `dependency` (the task id) and `files` (the failing files it owns).
+- `flaky-fix-drafted` (scope `goal`): mill drafted the goal that fixes the flaky tests of a task. Its
+  data: `for_task` (the blocked task) and `plan_sha256` (the hash of the stored plan).
+- `flaky-fix-auto-approved` (scope `goal`): mill approved that draft itself (see
+  `auto_approve_flaky_fix` in [CONFIG.md](CONFIG.md)). Its data: `for_task`.
+
+The `task-loop` event (scope `task`) has the fields `attempt`, `kind`, `signatures` and `reason`, and
+two new ones: `owners`, a map from each file of the loop to the tasks that own it (omitted when none),
+and `dependency`, the task the loop waits on when one was found (omitted otherwise).
 
 Flags:
 

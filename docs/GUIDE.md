@@ -810,6 +810,13 @@ To release the task:
 1. Approve the fix goal (`mill plan approve <goal>`), run it and merge it.
 2. Nothing more: mill retries the task by itself once the fix goals have landed.
 
+**Approved by mill.** With `auto_approve_flaky_fix` (default `true`, see [CONFIG.md](CONFIG.md)), mill
+approves the draft it made itself when it is still unedited, every task of it is size `S`, and its
+estimated cost fits the budget of one `S` task. The goal gets a `flaky-fix-auto-approved` event, and
+no approval is needed: a `mill run` whose scope covers the blocked task's goal takes the approved fix
+goal into the same run, so its fix task runs beside the other work (a run limited to one task does not
+take it). Any other draft still waits for `mill plan approve`, as in step 1.
+
 **Automatic retry.** The run's merge check, `mill sync` and `mill keep` look for flaky-held tasks
 whose fix goals have all landed. They move such a task onto the base, which now has the fix, and
 run a gate-only attempt: the gate runs again, with no implementer. The retry is recorded as a
@@ -875,6 +882,16 @@ blocked with that reason. For every loop the reason says what repeats and names 
 that owns the files. Signatures are kept across all of a task's runs, so
 `mill run <goal> --retry-blocked` does not clear a loop block on its own: after a retry, the next
 failed attempt that completes one of these cases blocks the task again.
+
+**Loop dependency.** When a loop blocks a task, mill looks for the dependency that would end it: the
+task that owns the files the loop repeats on, when that task is in the same goal, is verified or
+published, and the new dependency would not create a cycle. If there is one, mill adds it (the
+`loop-dependency-added` event; the `task-loop` event names it as `dependency`), sets the task back to
+pending, moves its branch onto the dependency's head and retries it once. The log says
+`<task>: loop: added dependency <dep>, moving onto it and retrying once`. It does this once per task.
+When the retry blocks again, or a refusal applies (the dependency was added before, a cycle, or the
+dependency is not verified or published), the task stays blocked, the log says
+`loop: not retrying with dependency <dep>`, and the reason still names both fixes.
 
 **Gate niceness.** `gate_nice` in `.mill/config.toml` runs every gate command under
 `nice -n <value>`, so gates yield the CPU to your editor and running agents. The default is `10`
@@ -1555,6 +1572,15 @@ log line. A scheduler started for another goal or a single task does not retry t
 command refuses and says to run it after that scheduler ends. With no scheduler running,
 `--retry-blocked` runs in the command itself as before.
 
+**A retry changes task states only.** A retry request, whether it goes to a running scheduler or is
+made by `--retry-blocked` itself, only changes task states and queues work. A task that keeps its
+approval (verified or published: blocked by a failed publish, or held for a flaky gate) is not moved
+onto the base or published inside the request, and does not go back to pending: it stays blocked, with
+its approval, until its keeper work runs. The other blocked and failed tasks go back to pending. For an
+approval-keeping task mill queues a `retry-held` keeper work item, at once or, when its dependencies are
+not finished, only once they are. That item's move, gate and publish run as keeper work beside the
+pending tasks, like the queued gates and CI fixers, so the run goes on starting agents meanwhile.
+
 **Retry order.** `--retry-blocked` retries parents first. A child that it puts back to pending while
 a dependency of its own is not finished stays pending, and is re-prepared only once that dependency
 is verified again, right before the child starts. It is not blocked at once with `dependency … is
@@ -1609,6 +1635,18 @@ the last allowed attempt ends transient, the task is blocked with a reason such 
 `` transient agent errors (API timeouts or overload) exhausted the 3 attempt(s); run again later with `mill run --retry-blocked` ``.
 The planner retries a transient error once; if the second run fails the same way, `mill plan` fails
 and asks you to wait a few minutes and run it again.
+
+**Unreachable API or origin.** When an agent run cannot reach the API (no network, a DNS failure, a
+Mac that slept mid-response), mill spends no attempt on it. The run is recorded with the attempt
+status `unreachable`, which does not count toward `max_attempts`, and the task is blocked with a
+reason that starts with `unreachable:`. When a publish cannot reach the git origin, mill records no
+attempt and does not block the task: it stays verified, approved and queued for publishing. Either
+case makes the run hold: it starts no agent, no keeper work and no publish until the API and origin
+can be reached again. A pending task waits with the reason `waiting for the API and origin to be
+reachable`. mill probes both again and, once they answer, resumes by itself: an agent run's blocked
+task goes back to pending, and a queued publish is published, so no `--retry-blocked` is needed. While the hold lasts, `mill needs` shows it as an informational
+`unreachable` item, and the TUI status bar shows the same text in place of the battery line (see
+[Needs you](#needs-you-mill-needs) and [TUI](#tui)).
 
 **Verifier budget.** `verifier_share` in the `[budget]` section of `.mill/config.toml` (default
 `0.25`, must be above 0 and at most 1) is the share of a task size's attempt limits that mill
@@ -2279,6 +2317,19 @@ the pass returns. The scheduler of `mill run`, or the worker of `mill keep --wat
 item and runs it, so one slow gate or fixer does not hold up the rest of the pass. `mill needs` and the
 dashboard show that work while it is queued or running (see [Needs you](#needs-you-mill-needs)).
 
+**Re-running failed CI.** Before mill sends a red published head back to its implementer, it asks the
+status hook to re-run the failed jobs of that head once (the `rerun` event, see
+[CI status](REFERENCE.md#ci-status)). This applies when every failing test the logs name is in a
+package the task's change does not touch; a failure whose tests cannot be named, or that lies in a
+changed package, is sent back as before. The same re-run is made for a head that an older version's
+CI fixer found nothing to change for (`ci-fix-nothing`). Each head is re-run once, and the keeper
+records a `ci-rerun` event. A hook that fails leaves nothing recorded, and the next pass tries again.
+If the re-run's CI passes at that head, the keeper records a `ci-flaky` event with the tests that
+failed in the first run and drafts a flaky-fix goal for them (see
+**Blocked by a flaky test** in the gate notes). If the CI fails again at that
+head, the task is blocked, with no send-back: `CI failed twice at <sha>: first run: <tests>; re-run:
+<tests>; fix them with mill review changes <task> or re-run CI by hand`.
+
 **Children of a landed parent.** When a parent lands, each child that was published onto the parent's
 review branch is moved onto the base branch and pushed in the same keeper pass, so the child does not
 wait for `mill sync`. An approved child that is verified but not published yet is moved the same way.
@@ -2746,6 +2797,12 @@ move phase, for example `rebasing onto master`), and `run-covers`, a goal with p
 live `mill run` covers (`2 tasks wait; the running mill run (pid 4242) covers this goal`). They are
 listed so that a task being moved is not taken for a stuck one; the merge and decide items of that
 task are left out while it moves.
+
+**The unreachable hold.** While a run holds because the API or origin cannot be reached (see
+**Unreachable API or origin** in the runner notes above), `mill needs` lists one informational
+`unreachable` item with no command. Its text says since when they cannot be reached, what failed,
+and that no agent starts or publishes until they can. The TUI status bar shows that text in place of
+the battery line. The item goes when the hold ends.
 
 **Conflicts with the base.** A merge item whose published branch conflicts with the base branch
 says `conflicts with <base> in <files>; rebase it` and names the command that restacks it
