@@ -761,6 +761,14 @@ not when the run was interrupted):
    and check tasks, or any rule of your own, with the optional `test` and `module` templates for
    per-test and per-module runs. When the failures are not named tests (a package failed), or no
    rule matches, the whole command runs again.
+   A command that passes on the re-run is not flaky but failed under load when its first run
+   timed out or was killed by a signal without naming a failing test, or when every failure of
+   it is in a package whose go test binary ran past its `-timeout` (`panic: test timed out
+   after ...` before the package's `FAIL` line in its log, or in that package's output in a
+   go test JSON report): the tests of that package failed because the binary's deadline came,
+   not on their own. Such a command passes the gate. When tests of another package failed too,
+   or a failure's package is not known, the command is flaky, and its flaky tests are those
+   outside the packages that ran out of time.
 2. Base check (always): the commands still failing run in a
    temporary detached worktree at the task's starting point, with the same environment and
    timeout (logs under `a<n>/base/`); the worktree is removed afterwards. The same `rerun` rule

@@ -16,6 +16,13 @@ type hangFakeTB struct {
 	testing.TB
 	deadline time.Time
 	msg      string
+	logs     chan string // receives what Logf logs, when set
+}
+
+func (f *hangFakeTB) Logf(format string, args ...any) {
+	if f.logs != nil {
+		f.logs <- fmt.Sprintf(format, args...)
+	}
 }
 
 func (f *hangFakeTB) Helper() {}
@@ -88,6 +95,29 @@ func TestHangContextEndsAtTheLimit(t *testing.T) {
 	<-ctx.Done()
 	if err := ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("context error = %v, want %v", err, context.DeadlineExceeded)
+	}
+}
+
+func TestHangContextNotesTheBinaryDeadlineWhenTheLimitPasses(t *testing.T) {
+	tb := hangPast(t)
+	tb.logs = make(chan string, 1)
+	ctx := HangContext(tb)
+	<-ctx.Done()
+	got := Receive(t, "the note of the passed hang limit", tb.logs)
+	if !strings.HasPrefix(got, HangDeadlineNote) {
+		t.Fatalf("logged %q, want it to start with %q", got, HangDeadlineNote)
+	}
+}
+
+func TestHangContextNotesNothingWhenTheTestEndsFirst(t *testing.T) {
+	logs := make(chan string, 1)
+	t.Run("inner", func(t *testing.T) {
+		HangContext(&hangFakeTB{TB: t, deadline: time.Now().Add(time.Hour), logs: logs})
+	})
+	select {
+	case got := <-logs:
+		t.Fatalf("logged %q for a test that ended before the limit", got)
+	default:
 	}
 }
 
