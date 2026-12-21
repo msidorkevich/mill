@@ -412,6 +412,8 @@ type finished struct {
 	work *store.KeeperWork
 	// interrupted is set when the keeper work's run failed after the run's context ended.
 	interrupted bool
+	// outcome is the keeper work item's outcome (OutcomeRunner), recorded when it ends done.
+	outcome string
 }
 
 func (s *Scheduler) now() time.Time {
@@ -502,6 +504,22 @@ type KeeperWork interface {
 // implements it and RunsRetryHeld returns true; otherwise the task is re-prepared inline.
 type RetryHeldRunner interface {
 	RunsRetryHeld() bool
+}
+
+// OutcomeRunner is implemented by a KeeperWork whose items end with an outcome worth
+// recording: RunOutcome does the claimed item as Run does, and the outcome it returns is
+// stored with the item when it ends done.
+type OutcomeRunner interface {
+	RunOutcome(ctx context.Context, w store.KeeperWork) (outcome string, err error)
+}
+
+// RunKeeperWork runs claimed item w with kw: through RunOutcome when kw implements
+// OutcomeRunner, otherwise through Run with no outcome.
+func RunKeeperWork(ctx context.Context, kw KeeperWork, w store.KeeperWork) (string, error) {
+	if r, ok := kw.(OutcomeRunner); ok {
+		return r.RunOutcome(ctx, w)
+	}
+	return "", kw.Run(ctx, w)
 }
 
 // runsRetryHeld reports whether kw runs retry-held keeper work items itself.
@@ -1068,7 +1086,7 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <
 // finish records a task that ended and releases its claim.
 func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	if f.work != nil {
-		return s.finishKeeperWork(bg, st, *f.work, f.err, f.interrupted)
+		return s.finishKeeperWork(bg, st, *f.work, f.outcome, f.err, f.interrupted)
 	}
 	goalID := st.running[f.id].GoalID
 	delete(st.running, f.id)
@@ -1528,11 +1546,11 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, st *runState, w store.K
 	st.keeper[w.ID] = w
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
 	go func() {
-		err := kw.Run(ctx, w)
+		outcome, err := RunKeeperWork(ctx, kw, w)
 		if slot {
 			st.slots.release()
 		}
-		st.done <- finished{work: &w, err: err, interrupted: err != nil && ctx.Err() != nil}
+		st.done <- finished{work: &w, outcome: outcome, err: err, interrupted: err != nil && ctx.Err() != nil}
 	}()
 }
 
@@ -1557,15 +1575,15 @@ func (s *Scheduler) logReprepared(ctx context.Context, t store.Task, rerr error)
 }
 
 // finishKeeperWork records the end of a keeper work item: done when its run returned nil,
-// failed with the error text otherwise. An item whose run was interrupted stays running, so
+// with outcome, failed with the error text otherwise. An item whose run was interrupted stays running, so
 // a later run recovers it once this process is gone.
-func (s *Scheduler) finishKeeperWork(bg context.Context, st *runState, w store.KeeperWork, runErr error, interrupted bool) error {
+func (s *Scheduler) finishKeeperWork(bg context.Context, st *runState, w store.KeeperWork, done string, runErr error, interrupted bool) error {
 	delete(st.keeper, w.ID)
 	if interrupted {
 		s.logf("%s: keeper %s interrupted; a later run takes it up again", w.TaskID, w.Kind)
 		return nil
 	}
-	state, outcome := store.KeeperWorkDone, ""
+	state, outcome := store.KeeperWorkDone, done
 	if runErr != nil {
 		state, outcome = store.KeeperWorkFailed, runErr.Error()
 	}
