@@ -57,6 +57,11 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	waitLimit := fs.Bool("wait-on-limit", false, "when a usage limit is reached, wait for it to reset and continue")
 	hostFlag := hostFlagVar(fs)
 	noWatch := fs.Bool("no-watch", false, "exit after the summary instead of watching the published goals until they land")
+	// The hidden marker of the detached child of --retry-blocked (startDetachedRetry) is taken
+	// out before parsing, so the flag help never lists it.
+	all := len(args)
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == foregroundFlag })
+	foreground := len(args) != all
 	var id string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		id, args = args[0], args[1:]
@@ -100,6 +105,10 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		// A running scheduler that covers the goal takes the retry up itself.
 		if handled, code := requestRetryWhileHeld(ctx, env, s, paths, id); handled {
 			return code
+		}
+		// With no live run, the retry of one goal runs detached from the caller.
+		if start := env.starter(); start != nil && id != "" && !foreground {
+			return startDetachedRetry(ctx, env, s, paths, id, fs, start)
 		}
 	} else if id != "" {
 		// A running run limited to other goals takes this goal into its run.

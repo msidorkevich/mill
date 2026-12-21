@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -73,6 +76,41 @@ func requestRetryWhileHeld(ctx context.Context, env Env, s *store.Store, paths p
 	recordRunOps(ctx, env, s, "run", store.OpRetry, retried)
 	fmt.Fprintln(env.Stdout, retryRequestedLine(pid, goal))
 	return true, ExitOK
+}
+
+// foregroundFlag is the hidden flag of `mill run` that keeps --retry-blocked in this process.
+// The detached child gets it, so it never starts a child of its own.
+const foregroundFlag = "--foreground"
+
+// startDetachedRetry starts `mill run goal --retry-blocked` detached through start, with the
+// other flags set in fs, and prints its pid and log. An unknown goal or one of another
+// repository is refused here, not only in the child's log.
+func startDetachedRetry(ctx context.Context, env Env, s *store.Store, paths project.Paths, goal string, fs *flag.FlagSet,
+	start func(exe, dir string, args []string, logPath, origin string) (int, error)) int {
+	if _, err := s.GetGoal(ctx, goal); err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
+		return ExitError
+	}
+	args := []string{"run", goal, "--retry-blocked"}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "retry-blocked" {
+			args = append(args, "--"+f.Name+"="+f.Value.String())
+		}
+	})
+	args = append(args, foregroundFlag)
+	logPath := filepath.Join(paths.Runs, goal, "run-"+env.now().UTC().Format("20060102-150405")+".log")
+	exe, err := os.Executable()
+	var pid int
+	if err == nil {
+		pid, err = start(exe, paths.Root, args, logPath, store.OpOriginCLI)
+	}
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: starting a detached `mill run %s --retry-blocked` failed: %v; run it in the foreground with `mill run %s`\n",
+			goal, err, strings.Join(args[1:], " "))
+		return ExitError
+	}
+	fmt.Fprintf(env.Stdout, "Started a detached run of %s (pid %d); log: %s. Follow it with mill watch %s or mill tui.\n", goal, pid, logPath, goal)
+	return ExitOK
 }
 
 // retryCovered reports whether a scheduler limited to sc runs goal ("" for every goal): one
