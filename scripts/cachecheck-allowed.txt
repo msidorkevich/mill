@@ -1,6 +1,6 @@
 # Packages that may rerun in the cache check (scripts/cachecheck.sh), one import path per line.
-# Anything else that reruns in a fresh worktree of HEAD fails the check.
-
-# repotest holds the tests that read the repository from disk. It is expected to run every
-# time, so it always reruns.
-github.com/msidorkevich/mill/internal/repotest
+# Anything else that reruns in a fresh worktree of HEAD fails the check. The list may name no
+# package, as it does now: every package's tests must hit the cache in a fresh worktree.
+#
+# internal/repotest reads the repository through the files the module root embeds (repofiles.go),
+# not by path, so it is cached too (Finding 231 in docs/PROGRESS.md).

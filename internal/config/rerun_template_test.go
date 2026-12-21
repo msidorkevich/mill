@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/msidorkevich/mill/internal/profile"
 )
 
 func TestRerunTemplateRejectsPlaceholderlessTemplate(t *testing.T) {
@@ -92,13 +94,20 @@ func TestRerunWithoutStressLeavesItEmpty(t *testing.T) {
 
 func TestProfilesDoNotSetRerunStress(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"go.toml", "gradle.toml"} {
-		data, err := os.ReadFile(filepath.Join("..", "profile", name))
+	// The profiles come from the binary (profile.Text), not ../profile on disk: Go hashes an
+	// opened repository file by its absolute path, so reading it would miss the test cache in
+	// every other worktree.
+	names := profile.Names()
+	if len(names) == 0 {
+		t.Fatal("profile.Names returned no built-in profile")
+	}
+	for _, name := range names {
+		text, err := profile.Text(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(data), "stress") {
-			t.Errorf("profile %s sets a stress rerun; remove it so only the project config opts in", name)
+		if strings.Contains(text, "stress") {
+			t.Errorf("profile %s.toml sets a stress rerun; remove it so only the project config opts in", name)
 		}
 	}
 }

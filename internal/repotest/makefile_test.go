@@ -53,10 +53,7 @@ func mkRunMake(t *testing.T, r mkRun) mkResult {
 	if err != nil {
 		t.Skip("make is not installed")
 	}
-	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	makefile := repoFile(t, "Makefile")
 	// The space in the report directory checks that the recipe quotes it.
 	dir, bin, reports := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "test reports")
 	if err := os.Mkdir(reports, 0o755); err != nil {
@@ -218,10 +215,7 @@ func TestMakeGitConfigEnvironmentIsIndependentOfTheCheckoutPath(t *testing.T) {
 	if err != nil {
 		t.Skip("make is not installed")
 	}
-	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	makefile := repoFile(t, "Makefile")
 	// The fake tool prints every exported variable; sh -c "export -p" is not on PATH.
 	const dumper = "#!/bin/sh\nexport -p > \"$FAKE_LOG\"\nexit 0\n"
 	envOf := func() (string, string) {
@@ -308,10 +302,7 @@ func mkRunCacheCheck(t *testing.T, exit string, extraEnv []string, args ...strin
 	if err != nil {
 		t.Skip("make is not installed")
 	}
-	makefile, err := os.ReadFile(filepath.Join(repoRoot(t), "Makefile"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	makefile := repoFile(t, "Makefile")
 	dir, bin := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o644); err != nil {
 		t.Fatal(err)
@@ -450,7 +441,9 @@ func mkDryRun(t *testing.T, target string, args ...string) string {
 		t.Skip("make is not installed")
 	}
 	cmd := exec.Command(makeBin, append([]string{"-n", target}, args...)...)
-	cmd.Dir = repoRoot(t)
+	// A copy of the repository's Makefile and scripts: make reads nothing of the checkout.
+	cmd.Dir = t.TempDir()
+	repoWriteFiles(t, cmd.Dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/stress.sh", "scripts/cachecheck.sh", "scripts/cachecheck-allowed.txt")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MILL_TEST_REPORT_DIR="}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -505,11 +498,7 @@ func TestMakeFlakyRunsEveryTestWithTheE2ETag(t *testing.T) {
 }
 
 func TestCheckWorkflowRunsMakeCIUncachedAndUploadsTheReport(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", "check.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wf := string(data)
+	wf := string(repoFile(t, ".github/workflows/check.yml"))
 	for _, want := range []string{`run: make ci GOTESTFLAGS="-count=1 -timeout=20m" JUNITFILE=`, "actions/upload-artifact@v4"} {
 		if !strings.Contains(wf, want) {
 			t.Errorf("check.yml lacks %q", want)

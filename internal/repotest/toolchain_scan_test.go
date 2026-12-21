@@ -23,7 +23,7 @@ var tcsGradleField = regexp.MustCompile(`(?m)^\s*Gradle\s`)
 // TestNoGoCodeRunsGradleStop scans the module's non-test Go code: no string literal may
 // hold --stop, so nothing in mill can run `gradle --stop` or `./gradlew --stop`.
 func TestNoGoCodeRunsGradleStop(t *testing.T) {
-	problems, err := tcsStopScan(repoRoot(t))
+	problems, err := tcsStopScan(repoFS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestNoGoCodeRunsGradleStop(t *testing.T) {
 // TestToolchainDetectionOnlyInProfile checks that IsGradle is called only in internal/profile
 // and that planner.Options has no Gradle field.
 func TestToolchainDetectionOnlyInProfile(t *testing.T) {
-	problems, err := tcsGradleScan(repoRoot(t))
+	problems, err := tcsGradleScan(repoFS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,26 +44,29 @@ func TestToolchainDetectionOnlyInProfile(t *testing.T) {
 	}
 }
 
-// tcsStopScan scans the non-test Go files under root, skipping hidden directories and testdata
-// below root, and returns a problem for each string literal that holds --stop. It fails when it
+// tcsStopScan scans the non-test Go files of fsys, skipping hidden directories and testdata, and returns a problem for each string literal that holds --stop. It fails when it
 // scans no Go file, so a broken walk cannot pass.
-func tcsStopScan(root string) ([]string, error) {
+func tcsStopScan(fsys fs.FS) ([]string, error) {
 	var problems []string
 	scanned := 0
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata") {
-				return filepath.SkipDir
+			if path != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata") {
+				return fs.SkipDir
 			}
 			return nil
 		}
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		src, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return err
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.SkipObjectResolution)
 		if err != nil {
 			return err
 		}
@@ -81,41 +84,36 @@ func tcsStopScan(root string) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("scan Go files under %s: %w", root, err)
+		return nil, fmt.Errorf("scan the Go files: %w", err)
 	}
 	if scanned == 0 {
-		return nil, fmt.Errorf("found no Go files to scan under %s: the walk is broken, so nothing was checked", root)
+		return nil, fmt.Errorf("found no Go files to scan: the walk is broken, so nothing was checked")
 	}
 	return problems, nil
 }
 
-// tcsGradleScan scans the non-test Go files under root, skipping .git and .mill directories. It
+// tcsGradleScan scans the non-test Go files of fsys, skipping .git and .mill directories. It
 // returns a problem for each IsGradle call outside internal/profile and for a Gradle field in
 // planner.Options. It fails when it scans no Go file or when the planner file is missing, since
 // then the Gradle field check cannot decide.
-func tcsGradleScan(root string) ([]string, error) {
+func tcsGradleScan(fsys fs.FS) ([]string, error) {
 	var problems []string
 	scanned := 0
 	plannerChecked := false
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
 			if name := d.Name(); name == ".git" || name == ".mill" {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		src, err := os.ReadFile(path)
+		src, err := fs.ReadFile(fsys, rel)
 		if err != nil {
 			return err
 		}
@@ -150,13 +148,13 @@ func tcsGradleScan(root string) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("scan Go files under %s: %w", root, err)
+		return nil, fmt.Errorf("scan the Go files: %w", err)
 	}
 	if scanned == 0 {
-		return nil, fmt.Errorf("found no Go files to scan under %s: the walk is broken, so nothing was checked", root)
+		return nil, fmt.Errorf("found no Go files to scan: the walk is broken, so nothing was checked")
 	}
 	if !plannerChecked {
-		return nil, fmt.Errorf("%s not found under %s: planner.Options cannot be checked", tcsPlannerFile, root)
+		return nil, fmt.Errorf("%s not found: planner.Options cannot be checked", tcsPlannerFile)
 	}
 	return problems, nil
 }
@@ -184,11 +182,11 @@ func TestToolchainScansPassOnCleanTree(t *testing.T) {
 	tcsCleanPlanner(t, root)
 	tcsWriteTree(t, root, "internal/profile/profile.go", "package profile\n\nfunc Detect(root string) bool {\n\treturn IsGradle(root)\n}\n")
 	tcsWriteTree(t, root, "internal/cli/cli.go", "package cli\n\nvar name = \"gradle\"\n")
-	stop, err := tcsStopScan(root)
+	stop, err := tcsStopScan(os.DirFS(root))
 	if err != nil || len(stop) != 0 {
 		t.Fatalf("stop scan: problems %v, error %v; want none", stop, err)
 	}
-	gradle, err := tcsGradleScan(root)
+	gradle, err := tcsGradleScan(os.DirFS(root))
 	if err != nil || len(gradle) != 0 {
 		t.Fatalf("gradle scan: problems %v, error %v; want none", gradle, err)
 	}
@@ -197,7 +195,7 @@ func TestToolchainScansPassOnCleanTree(t *testing.T) {
 func TestToolchainStopScanReportsStopLiteral(t *testing.T) {
 	root := t.TempDir()
 	tcsWriteTree(t, root, "internal/run/run.go", "package run\n\nvar args = []string{\"gradle\", \"--stop\"}\n")
-	problems, err := tcsStopScan(root)
+	problems, err := tcsStopScan(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +209,7 @@ func TestToolchainGradleScanReportsIsGradleOutsideProfile(t *testing.T) {
 	tcsCleanPlanner(t, root)
 	tcsWriteTree(t, root, "internal/profile/profile.go", "package profile\n\nfunc Detect(root string) bool {\n\treturn IsGradle(root)\n}\n")
 	tcsWriteTree(t, root, "internal/cli/cli.go", "package cli\n\nfunc run(root string) bool {\n\treturn project.IsGradle(root)\n}\n")
-	problems, err := tcsGradleScan(root)
+	problems, err := tcsGradleScan(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +221,7 @@ func TestToolchainGradleScanReportsIsGradleOutsideProfile(t *testing.T) {
 func TestToolchainGradleScanReportsGradleFieldInPlannerOptions(t *testing.T) {
 	root := t.TempDir()
 	tcsWriteTree(t, root, tcsPlannerFile, "package planner\n\ntype Options struct {\n\tGradle bool\n\tSize   int\n}\n")
-	problems, err := tcsGradleScan(root)
+	problems, err := tcsGradleScan(os.DirFS(root))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,10 +233,10 @@ func TestToolchainGradleScanReportsGradleFieldInPlannerOptions(t *testing.T) {
 func TestToolchainScansFailWithoutGoFiles(t *testing.T) {
 	root := t.TempDir()
 	tcsWriteTree(t, root, "README.md", "no code here\n")
-	if problems, err := tcsStopScan(root); err == nil || !strings.Contains(err.Error(), "found no Go files") {
+	if problems, err := tcsStopScan(os.DirFS(root)); err == nil || !strings.Contains(err.Error(), "found no Go files") {
 		t.Fatalf("stop scan: problems %v, error %v; want a failure saying it found no Go files", problems, err)
 	}
-	if problems, err := tcsGradleScan(root); err == nil || !strings.Contains(err.Error(), "found no Go files") {
+	if problems, err := tcsGradleScan(os.DirFS(root)); err == nil || !strings.Contains(err.Error(), "found no Go files") {
 		t.Fatalf("gradle scan: problems %v, error %v; want a failure saying it found no Go files", problems, err)
 	}
 }
@@ -246,7 +244,7 @@ func TestToolchainScansFailWithoutGoFiles(t *testing.T) {
 func TestToolchainGradleScanFailsWithoutPlannerFile(t *testing.T) {
 	root := t.TempDir()
 	tcsWriteTree(t, root, "internal/cli/cli.go", "package cli\n")
-	problems, err := tcsGradleScan(root)
+	problems, err := tcsGradleScan(os.DirFS(root))
 	if err == nil || !strings.Contains(err.Error(), "planner.Options cannot be checked") {
 		t.Fatalf("problems %v, error %v; want a failure saying planner.Options cannot be checked", problems, err)
 	}

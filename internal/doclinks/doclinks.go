@@ -3,7 +3,9 @@ package doclinks
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -98,7 +100,25 @@ func scan(src string) (map[string]bool, []link) {
 
 // CheckFile checks every relative link in the markdown file at path.
 func CheckFile(path string) ([]Problem, error) {
-	data, err := os.ReadFile(path)
+	return checkLinks(path, os.ReadFile, os.Stat, func(file string) string {
+		return filepath.Join(filepath.Dir(path), filepath.FromSlash(file))
+	})
+}
+
+// CheckFS checks every relative link in the markdown file name of fsys. Links resolve inside
+// fsys, so a link that leaves it is reported as a file that does not exist.
+func CheckFS(fsys fs.FS, name string) ([]Problem, error) {
+	read := func(n string) ([]byte, error) { return fs.ReadFile(fsys, n) }
+	stat := func(n string) (fs.FileInfo, error) { return fs.Stat(fsys, n) }
+	return checkLinks(name, read, stat, func(file string) string {
+		return pathpkg.Join(pathpkg.Dir(name), file)
+	})
+}
+
+// checkLinks checks the links of the markdown file path, reading files with read and stat and
+// resolving a link's file part with resolve.
+func checkLinks(path string, read func(string) ([]byte, error), stat func(string) (fs.FileInfo, error), resolve func(string) string) ([]Problem, error) {
+	data, err := read(path)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w; check the path", path, err)
 	}
@@ -114,12 +134,12 @@ func CheckFile(path string) ([]Problem, error) {
 		file, frag, _ := strings.Cut(t, "#")
 		target := path
 		if file != "" {
-			target = filepath.Join(filepath.Dir(path), filepath.FromSlash(file))
+			target = resolve(file)
 		}
 		add := func(reason string) {
 			probs = append(probs, Problem{File: path, Line: l.line, Target: t, Reason: reason})
 		}
-		st, err := os.Stat(target)
+		st, err := stat(target)
 		if err != nil {
 			add("file does not exist")
 			continue
@@ -132,7 +152,7 @@ func CheckFile(path string) ([]Problem, error) {
 		}
 		a, ok := cache[target]
 		if !ok {
-			b, err := os.ReadFile(target)
+			b, err := read(target)
 			if err != nil {
 				return nil, fmt.Errorf("read %s: %w; check permissions", target, err)
 			}

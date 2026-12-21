@@ -3,7 +3,6 @@ package repotest
 import (
 	"fmt"
 	"maps"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -294,11 +293,7 @@ func keyBudgetProblems(t *testing.T, text string, table map[string]keyBudgetEntr
 // keyBudgetConfigDoc returns the text of docs/CONFIG.md.
 func keyBudgetConfigDoc(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile("../../docs/CONFIG.md")
-	if err != nil {
-		t.Fatalf("read docs/CONFIG.md: %v", err)
-	}
-	return string(data)
+	return string(repoFile(t, "docs/CONFIG.md"))
 }
 
 func TestConfigKeyBudget(t *testing.T) {

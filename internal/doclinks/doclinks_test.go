@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func write(t *testing.T, dir, name, body string) string {
@@ -60,5 +61,28 @@ func TestLinksInCodeFenceIgnored(t *testing.T) {
 	probs := check(t, "```\n[a](missing.md)\n# not-a-heading\n```\n[b](#not-a-heading)\n")
 	if len(probs) != 1 || probs[0].Target != "#not-a-heading" {
 		t.Fatalf("got %v", probs)
+	}
+}
+
+func TestCheckFSResolvesLinksInsideTheFileSystem(t *testing.T) {
+	fsys := fstest.MapFS{
+		"README.md":      {Data: []byte("[g](docs/guide.md#use) [m](docs/missing.md) [a](docs/guide.md#nope)\n")},
+		"docs/guide.md":  {Data: []byte("# Use\n\n[r](../README.md) [up](../../outside.md)\n")},
+		"docs/other.txt": {Data: []byte("x\n")},
+	}
+	probs, err := CheckFS(fsys, "README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probs) != 2 || probs[0].Target != "docs/missing.md" || probs[0].Reason != "file does not exist" ||
+		probs[1].Target != "docs/guide.md#nope" || probs[1].Reason != "anchor #nope not found" {
+		t.Fatalf("README.md problems %v, want the missing file and the missing anchor", probs)
+	}
+	probs, err = CheckFS(fsys, "docs/guide.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probs) != 1 || probs[0].Target != "../../outside.md" || probs[0].File != "docs/guide.md" {
+		t.Fatalf("docs/guide.md problems %v, want only the link leaving the file system", probs)
 	}
 }

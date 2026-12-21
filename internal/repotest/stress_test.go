@@ -76,7 +76,9 @@ func stressCommand(t *testing.T, env []string, tools map[string]string, name str
 // stressScript prepares scripts/stress.sh, run by shell.
 func stressScript(t *testing.T, shell string, tools map[string]string, env ...string) *stressRun {
 	t.Helper()
-	return stressCommand(t, env, tools, shell, filepath.Join(repoRoot(t), "scripts", "stress.sh"))
+	dir := t.TempDir()
+	repoWriteFiles(t, dir, "scripts/stress.sh")
+	return stressCommand(t, env, tools, shell, filepath.Join(dir, "scripts", "stress.sh"))
 }
 
 func (r *stressRun) start(t *testing.T) {
@@ -150,7 +152,7 @@ func stressChildren(t *testing.T, pid int) int {
 }
 
 func TestStressScriptIsExecutable(t *testing.T) {
-	if p := embeddedModeProblem("scripts/stress.sh", filepath.Join(repoRoot(t), "scripts", "stress.sh")); p != "" {
+	if p := executableProblem(t, "scripts/stress.sh"); p != "" {
 		t.Fatal(p)
 	}
 }
@@ -477,18 +479,7 @@ func stressMake(t *testing.T, env []string, args ...string) *stressRun {
 		t.Skip("make is not installed")
 	}
 	r := stressCommand(t, env, nil, makeBin, args...)
-	if err := os.Mkdir(filepath.Join(r.cmd.Dir, "scripts"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"Makefile", "scripts/stress.sh"} {
-		data, err := os.ReadFile(filepath.Join(repoRoot(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(r.cmd.Dir, name), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	repoWriteFiles(t, r.cmd.Dir, "Makefile", "scripts/stress.sh")
 	return r
 }
 

@@ -5,10 +5,13 @@
 # in the checkout, then runs the same command in a temporary detached worktree of HEAD. Every
 # package that reran there, and is not listed in scripts/cachecheck-allowed.txt, is a test
 # that reads something outside the cache key: its own path, a file's modification time, an
-# environment variable. The script prints each rerun package with the reason it found.
+# environment variable. The script prints each cached package, then each rerun package with the
+# reason it found.
 #
 # Environment: TOUCH=1 gives every tracked file of the worktree an old modification time
-# first, which finds tests that depend on file times.
+# first, which finds tests that depend on file times. PKGS limits the packages both runs test
+# (space-separated `go test` package patterns, default ./...), e.g.
+# PKGS="./internal/config ./internal/doctor".
 #
 # Both runs must use identical flags and environment. Go puts -json, -timeout and GODEBUG
 # into the test cache key, so any difference between the two runs makes every package miss.
@@ -31,6 +34,9 @@ test_flags='-json -timeout=20m'
 # Keep TOUCH out of the tests: those of this script run it themselves and would inherit it.
 touch=${TOUCH:-}
 unset TOUCH
+# Likewise PKGS, which the tests must not see either.
+pkgs=${PKGS:-./...}
+unset PKGS
 
 # gocachehash output is very large; keep only the lines needed while it streams.
 keep='^(testcache:|HASH\[testInputs\])'
@@ -72,10 +78,11 @@ root=$(git rev-parse --show-toplevel) || fail "not inside a git repository: run 
 cd "$root" || fail "cannot enter $root"
 root=$(pwd -P)
 
-# The allowed list: non-comment, non-empty lines.
-[ -f "$allowed_file" ] || fail "allowed list $allowed_file is missing: create it with one package import path per line"
-allowed=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$allowed_file" | grep -v '^$')
-[ -n "$allowed" ] || fail "allowed list $allowed_file is empty: it must name at least one package"
+# The allowed list: non-comment, non-empty lines. It may name no package: then every rerun fails.
+[ -f "$allowed_file" ] || fail "allowed list $allowed_file is missing: create it with one package import path per line, or only comments to allow none"
+allowed=$(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$allowed_file") ||
+	fail "cannot read the allowed list $allowed_file: check its permissions"
+allowed=$(printf '%s\n' "$allowed" | grep -v '^$')
 
 if [ -n "$(git status --porcelain)" ]; then
 	say "warning: the checkout has uncommitted changes; the worktree holds HEAD only, so they are not tested"
@@ -117,11 +124,13 @@ run_go() {
 }
 
 echo "$me: warming the cache in $root" >&2
-run_go "$root" "$tmp/warm.json" "$tmp/warm.err" ./... ||
+# shellcheck disable=SC2086 # PKGS is a space-separated list of patterns
+run_go "$root" "$tmp/warm.json" "$tmp/warm.err" $pkgs ||
 	fail "go test failed in the checkout (warm run); fix the failing tests, then run it again"
 
 echo "$me: running the same command in a worktree of HEAD" >&2
-run_go "$wt" "$tmp/tree.json" "$tmp/tree.err" ./... ||
+# shellcheck disable=SC2086
+run_go "$wt" "$tmp/tree.json" "$tmp/tree.err" $pkgs ||
 	fail "go test failed in the worktree of HEAD; fix the failing tests (the worktree holds committed files only), then run it again"
 
 # Packages with a package-level pass or fail event and no (cached) output line.
@@ -135,12 +144,13 @@ awk '
 	if (a == "pass" || a == "fail") seen[p] = 1
 	if (a == "output" && index($0, "(cached)")) cached[p] = 1
 }
-END { for (p in seen) { n++; if (!(p in cached)) print p > out } print n + 0 }
-' out="$tmp/rerun.unsorted" "$tmp/tree.json" >"$tmp/count.txt"
-touch "$tmp/rerun.unsorted"
+END { for (p in seen) { n++; if (p in cached) print p > hit; else print p > out } print n + 0 }
+' out="$tmp/rerun.unsorted" hit="$tmp/cached.unsorted" "$tmp/tree.json" >"$tmp/count.txt"
+touch "$tmp/rerun.unsorted" "$tmp/cached.unsorted"
 sort "$tmp/rerun.unsorted" >"$tmp/rerun.txt"
+sort "$tmp/cached.unsorted" >"$tmp/cached.txt"
 if [ "$(cat "$tmp/count.txt")" = 0 ]; then
-	fail "the second run reported no packages: go test -json printed no package results; check that 'go test ./...' works here"
+	fail "the second run reported no packages: go test -json printed no package results; check that 'go test $pkgs' works here"
 fi
 
 # esc ROOT: escape ROOT for use in a sed pattern.
@@ -183,6 +193,10 @@ explain() {
 		echo "  reason: not found; no test input differs between the trees (see the testcache: lines of a run with GODEBUG=gocachetest=1)"
 	fi
 }
+
+# Name every package that hit the cache, so a package's result can be looked up in the output.
+sed 's/^/cached: /' "$tmp/cached.txt"
+echo "$me: $(wc -l <"$tmp/cached.txt" | tr -d ' ') of $(cat "$tmp/count.txt") packages cached in the worktree" >&2
 
 bad=
 while IFS= read -r pkg; do

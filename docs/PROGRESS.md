@@ -3849,6 +3849,40 @@ docs task ticks it and moves it into the goal's section.
   `run_watch_all_test.go` (208s) and `run_merge_restack_test.go`; 24 untagged tests take over 20s
   each, the slowest `TestRunWithoutGoalStartsGoalApprovedDuringWatchAndWatchesIt` (53s). The next
   step is to speed up or tag those tests.
+  `g142/test-cache-misses` (2026-12-21) compared `GODEBUG=gocachetest=1,gocachehash=1` test
+  inputs of two fresh worktrees of one commit, with the Makefile's `GIT_CONFIG_*` environment.
+  go 1.27 hashes every repository file a test opens or stats by its absolute path and mtime, and
+  every looked-up variable by the go command's own value (a TestMain `Setenv` does not change
+  it). `config` missed: `TestProfilesDoNotSetRerunStress` opened `../profile/{go,gradle}.toml`;
+  it now reads the embedded profiles through `profile.Text`. `doctor` read nothing that differs
+  between worktrees (its inputs are `TMPDIR`, `GOTMPDIR`, `PATH`, `MILL_DB`,
+  `MILL_GATE_MAX_LOAD` and `HERDR_WORKSPACE_ID`, all the same in every gate); it runs in most gates
+  because its test imports reach nearly every package (`pipeline`, `keeper`, `scheduler`, `tui`),
+  so any change there correctly invalidates it. `repotest` missed for two causes: `repoRoot`
+  called `os.Getwd`, which reads `PWD` (the checkout path), and every test read the repository by
+  path (`../../docs/*.md`, the `Makefile` and scripts, walks of `internal/`, `make -n` run in the
+  checkout, `os.Stat` of the hook scripts' execute bits). Fix: the module-root package `mill`
+  (`repofiles.go`) embeds the checked files, and `repotest` reads them only through `repoFS`;
+  `doclinks.CheckFS` checks links inside it, `make` and the scripts run on copies under
+  `t.TempDir`, and execute bits come from `git -C ../.. ls-files --stage` (a subprocess, so no
+  cache input; a chmod-only change is not seen until the package reruns). That git call first
+  set `cmd.Dir = "../.."`, a third cause: `os.StartProcess` stats a `Dir` (the module root, whose
+  mtime differs per worktree) and os/exec resolves a relative `Dir` through `os.Getwd` (`PWD`);
+  `-C` passes the directory to git instead. `repotest` left
+  `scripts/cachecheck-allowed.txt`, which now names no package; `cachecheck.sh` accepts that
+  and prints a `cached:` line per cached package. `TestCacheInputs*` in
+  `internal/repotest/cache_inputs_test.go` scan the test files of all three packages and fail
+  naming the file, line and input when one reads a varying variable (`HOME`, `PWD`, `TMPDIR`,
+  `MILL_ATTEMPT`, `MILL_TEST_REPORT_DIR`, `MILL_GATE_CHANGED_FILES`, ...), calls `os.Getwd`,
+  `os.UserHomeDir`, `os.TempDir` or `filepath.Abs`, sets a relative `exec.Cmd` `Dir`, or uses a
+  path that leaves its package. `scripts/cachecheck.sh` takes `PKGS` (default `./...`).
+  `make cache-check PKGS="./internal/config ./internal/doctor ./internal/repotest"` on a commit
+  of this change (in a temporary clone, since the change is not committed yet) printed:
+  `cached: github.com/msidorkevich/mill/internal/config`,
+  `cached: github.com/msidorkevich/mill/internal/doctor`,
+  `cached: github.com/msidorkevich/mill/internal/repotest`,
+  `cachecheck: 3 of 3 packages cached in the worktree`, `cachecheck: ok, only allowed packages
+  reran`.
 - [ ] Finding 232: a retry request stops the scheduler while it publishes a verified task. On
   2026-12-19 the operator ran `mill run g137 --retry-blocked` at 18:31 UTC against the live run.
   The run put the four blocked tasks back to pending at 18:31:50, then, still applying the

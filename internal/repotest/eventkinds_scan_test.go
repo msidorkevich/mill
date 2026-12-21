@@ -8,7 +8,7 @@ import (
 	"go/printer"
 	"go/token"
 	"io/fs"
-	"path/filepath"
+	pathpkg "path"
 	"sort"
 	"strconv"
 	"strings"
@@ -202,28 +202,31 @@ func kindsProblems(fset *token.FileSet, dir string, files []*ast.File, used map[
 
 func TestEveryWrittenEventKindIsDeclared(t *testing.T) {
 	t.Run("sources", func(t *testing.T) {
-		root := filepath.Join(repoRoot(t), "internal")
+		root, err := fs.Sub(repoFS, "internal")
+		if err != nil {
+			t.Fatal(err)
+		}
 		fset := token.NewFileSet()
 		byDir := map[string][]*ast.File{}
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		err = fs.WalkDir(root, ".", func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if d.IsDir() && d.Name() == "testdata" {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			f, err := parser.ParseFile(fset, path, nil, 0)
+			src, err := fs.ReadFile(root, path)
 			if err != nil {
 				return err
 			}
-			rel, err := filepath.Rel(root, filepath.Dir(path))
+			f, err := parser.ParseFile(fset, "internal/"+path, src, 0)
 			if err != nil {
 				return err
 			}
-			byDir[filepath.ToSlash(rel)] = append(byDir[filepath.ToSlash(rel)], f)
+			byDir[pathpkg.Dir(path)] = append(byDir[pathpkg.Dir(path)], f)
 			return nil
 		})
 		if err != nil {
