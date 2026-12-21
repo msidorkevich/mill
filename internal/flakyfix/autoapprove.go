@@ -64,6 +64,9 @@ func AutoApprove(ctx context.Context, s *store.Store, cfg config.Config, goalID,
 	if len(fixes) == 0 {
 		return false, fmt.Sprintf("goal %s fixes no flaky test", goalID), nil
 	}
+	if !slices.ContainsFunc(fixes, func(n store.FlakyName) bool { return n.Kind == store.FlakyTest }) {
+		return false, "no failing test named: a flaky-fix goal needs a test to fix", nil
+	}
 	want, err := draftedHash(ctx, s, goalID)
 	if err != nil {
 		return false, "", err
