@@ -3948,3 +3948,27 @@ docs task ticks it and moves it into the goal's section.
   an approved, gated task should be retried by the keeper the way `--retry-blocked` does it (move,
   gate, publish), at least once its parent has landed; and the refusal should name the command
   that retries it.
+- [ ] Finding 240: a block does not say what would clear it, so a task stays blocked after its cause
+  is gone, and each kind of block needs its own retry rule. On 2026-12-21 four `g142` tasks
+  (`store-gate-queue-priority`, `flaky-autoapprove-needs-test`, `detach-package`,
+  `publish-refusal-names-retry`) were blocked in phase gate with "flaky `make check`: its fix is
+  proposed as g143; merge it and mill retries this task when it lands". `g143` landed at 16:00 UTC;
+  the live run's keeper passed every few minutes and printed "Nothing to do", and the tasks were
+  still blocked ten minutes later. `retryLandedFlakyHolds` (`internal/cli/flaky_autoretry.go`)
+  takes only tasks for which `claimwork.FlakyHeld` holds, that is restack blocks (`restack_from`
+  set) whose branch has `flaky_sha` at its head. These four were held by the gate of their own
+  first attempt: `restack_from` and `flaky_sha` are empty, so they are skipped without a word, and
+  the promise in the block message is false for them (finding 197, seen a third time). The same day
+  two more blocks waited for a cause that had gone: `scheduler-critical-path-start` was
+  publish-blocked because the status hook's pr-state call for its parent could not reach the API in
+  a dark wake (the unreachable hold of `g140` covers agent runs and the publish itself, not this
+  check), and `test-cache-misses` hit the 1h implementer timeout during idle sleep (finding 220).
+  Today each block kind gets its own retry: restack blocks (sync), landed flaky fixes (197, for
+  restack holds only), base-moved publishes (239), unreachable agents and publishes (`g140`); a new
+  kind waits for the operator until someone adds a rule. A block should record what clears it, in
+  the store, as data: goal or task X lands, the remote or API is reachable again, the base moved, the
+  Mac slept during the attempt. One keeper step should check those conditions on every pass and
+  retry the task when its condition holds, keeping its approval when the work was approved and
+  spending no attempt when the block was not the agent's fault. Only blocks with no such condition
+  (a failed verdict at `max_attempts`, a spec the verifier and the gate disagree on) should wait for
+  the operator, and the block message should say which kind it is.
