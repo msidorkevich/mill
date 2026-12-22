@@ -143,6 +143,14 @@ type Options struct {
 	// OnReachable, when set, is called once each time an unreachable hold ends. An error ends
 	// the run.
 	OnReachable func(ctx context.Context) error
+	// HostCheck, when set, reports whether the host workers run on works (nil when it does).
+	// After a task ends with a host failure (pipeline.Outcome.HostFailed) it is called once:
+	// when it passes the task goes back to pending at once, no attempt spent; when it fails
+	// the run is held as for Reach: it starts no task and no keeper work, records a
+	// store.RunHold of kind store.RunHoldHost for RepoDir and calls HostCheck each loop pass.
+	// Once it passes the hold ends and the tasks still blocked by the host go back to
+	// pending. Nil leaves a host-failed task blocked, with no hold.
+	HostCheck func(ctx context.Context) error
 }
 
 // EventGateBaseFailing is the event the pipeline's gate appends when every failing gate
@@ -641,6 +649,8 @@ type runState struct {
 	load loadHold
 	// unreach is the hold after a task could not reach the API or origin; nil when none.
 	unreach *unreachHold
+	// host is the hold after a task ended because the host did not work; nil when none.
+	host *hostHold
 	// gateWaiting are the tasks whose stored phase, as the latest poll read it, is
 	// store.PhaseGateWait or store.PhaseLoadWait; those running do not count in inFlight.
 	gateWaiting map[string]bool
@@ -876,6 +886,16 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			}
 		}
 		if st.active() == 0 {
+			if st.host != nil && loopErr == nil && ctx.Err() == nil {
+				// Held until the host works: check it again each poll interval.
+				if err := s.sleep(ctx, o.PollInterval); err != nil {
+					break
+				}
+				if err := s.probeHost(ctx, bg, st); err != nil {
+					loopErr = err
+				}
+				continue
+			}
 			if st.unreach != nil && loopErr == nil && ctx.Err() == nil {
 				if !st.probing() {
 					break
@@ -923,6 +943,8 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			if f, ok = s.waitOrPoll(ctx, st.done, st.slots.wake, o.PollInterval); !ok {
 				if err := s.probeReach(ctx, bg, st); err != nil {
 					loopErr = err
+				} else if err := s.probeHost(ctx, bg, st); err != nil {
+					loopErr = err
 				}
 				continue
 			}
@@ -952,6 +974,9 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	st.keeperWait = nil
 	// The run ends: it holds nothing any more.
 	if err := s.endUnreachHold(bg, st); err != nil {
+		loopErr = errors.Join(loopErr, err)
+	}
+	if err := s.endHostHold(bg, st); err != nil {
 		loopErr = errors.Join(loopErr, err)
 	}
 	// Nothing starts any more: no task waits for this run.
@@ -1196,6 +1221,14 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 			err = errors.Join(err, herr)
 		}
 	}
+	// A host failure handled by Options.HostCheck: retried at once or held, as an unreachable
+	// outcome is.
+	hostHeld := f.out.HostFailed && st.o.HostCheck != nil
+	if hostHeld {
+		if herr := s.hostFailed(bg, st, f.id, f.out.Reason); herr != nil {
+			err = errors.Join(err, herr)
+		}
+	}
 	heads := st.depHeads[f.id]
 	delete(st.depHeads, f.id)
 	if dep, ok := st.requeue[f.id]; ok {
@@ -1205,7 +1238,7 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, dep))
 	}
 	t, terr := s.Store.GetTask(bg, f.id)
-	if terr == nil && (t.Status == store.TaskBlocked || t.Status == store.TaskFailed) && !f.out.RateLimited && !f.out.AuthExpired && !f.out.Unreachable {
+	if terr == nil && (t.Status == store.TaskBlocked || t.Status == store.TaskFailed) && !f.out.RateLimited && !f.out.AuthExpired && !f.out.Unreachable && !hostHeld {
 		// It may have ended on a dependency's old head (e.g. 'fails on the starting point too')
 		// after that dependency was reopened: it restarts on the new head instead.
 		dep, derr := s.movedDep(bg, heads)
@@ -1216,7 +1249,7 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 			return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, dep))
 		}
 	}
-	if terr == nil && t.Status == store.TaskBlocked && f.err == nil && !f.out.RateLimited && !f.out.AuthExpired && !f.out.Unreachable {
+	if terr == nil && t.Status == store.TaskBlocked && f.err == nil && !f.out.RateLimited && !f.out.AuthExpired && !f.out.Unreachable && !hostHeld {
 		// Its last attempt looped on files a verified sibling owns: depend on that sibling and
 		// start again on its head, once (see loopRetry).
 		retried, lerr := s.loopRetry(bg, st, f.id)
@@ -1281,7 +1314,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		}
 	}
 	s.applyLimits(st)
-	if st.unreach == nil {
+	if st.unreach == nil && st.host == nil {
 		if err := s.startKeeperWork(ctx, bg, st); err != nil {
 			return false, err
 		}
@@ -1340,6 +1373,13 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			// A dependency that is to change again moves the task's base too.
 			delete(st.upToDate, t.ID)
 			if err := s.setWaitReason(bg, st, t, ""); err != nil {
+				return waiting, err
+			}
+			continue
+		}
+		if st.host != nil {
+			// The host does not work: nothing starts until it does.
+			if err := s.setWaitReason(bg, st, t, WaitHost); err != nil {
 				return waiting, err
 			}
 			continue
@@ -2207,8 +2247,9 @@ func (s *Scheduler) endIdleGoals(ctx, bg context.Context, st *runState, waiting 
 		if !st.open[g] || busyGoal[g] {
 			continue
 		}
-		if st.probing() {
-			// A goal with work held until the API and origin can be reached stays open.
+		if st.probing() || st.host != nil {
+			// A goal with work held until the API and origin can be reached, or until the
+			// host works, stays open.
 			held, err := s.goalHeldUnreachable(bg, st, g)
 			if err != nil {
 				return err

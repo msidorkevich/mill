@@ -129,15 +129,15 @@ func (s *Scheduler) endUnreachHold(bg context.Context, st *runState) error {
 	return nil
 }
 
-// goalHeldUnreachable reports whether the goal has a task that ended unreachable during the
-// hold or a pending task that may start once it ends.
+// goalHeldUnreachable reports whether the goal has a task that ended unreachable or with a
+// host failure during a hold, or a pending task that may start once the hold ends.
 func (s *Scheduler) goalHeldUnreachable(bg context.Context, st *runState, goalID string) (bool, error) {
 	tasks, err := s.Store.GoalTasks(bg, goalID)
 	if err != nil {
 		return false, err
 	}
 	for _, t := range tasks {
-		if st.selected(t) && (st.heldUnreachable(t.ID) || (t.Status == store.TaskPending && !st.stuck[t.ID])) {
+		if st.selected(t) && (st.heldUnreachable(t.ID) || st.heldHost(t.ID) || (t.Status == store.TaskPending && !st.stuck[t.ID])) {
 			return true, nil
 		}
 	}
