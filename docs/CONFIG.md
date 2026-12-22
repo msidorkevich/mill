@@ -84,7 +84,7 @@ profile.
 
 | Key | Default | Accepted values | What it does | When to change it |
 | --- | --- | --- | --- | --- |
-| `merge_check_cmd` | `""` (off) | free-form shell command, run with `sh -c` | Runs in a throwaway worktree that merges a task that passed its verifier with its verified, unlanded siblings that touch the same directories. A failure sends the task back to pending. | When tasks that pass alone can break each other, e.g. `go vet ./...`. |
+| `merge_check_cmd` | `""` (off) | free-form shell command, run with `sh -c` | Runs in a throwaway worktree that merges a task that passed its verifier with its verified, unlanded siblings that touch the same directories. Tasks that depend on the task, directly or through other tasks, are left out. A failure sends the task back to pending. | When tasks that pass alone can break each other, e.g. `go vet ./...`. |
 | `merge_check_task_checks` | `false` | `true`, `false` | Makes the merge check also run the task checks of the task being checked and of the siblings merged with it, after `merge_check_cmd`. With it, the merge check runs even when `merge_check_cmd` is empty. | When task checks, not only `merge_check_cmd`, should hold on the merged result. |
 
 ## Hooks and CI

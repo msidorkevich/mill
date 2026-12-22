@@ -317,7 +317,9 @@ func mergeClashFinding(c mergeClash) prompt.Finding {
 // mergeSiblings lists the other tasks of t's goal that are verified (or published) and not
 // landed, with a branch, and whose changed files share a directory with t's changes between
 // startSHA and head. A sibling whose branch head is already an ancestor of head (such as a
-// dependency) adds nothing to the merge and is left out. None for a standalone task.
+// dependency) adds nothing to the merge and is left out, and so is every task that depends on t,
+// directly or not: its branch holds an older head of t and would conflict with t's own code.
+// None for a standalone task.
 func (p *Pipeline) mergeSiblings(ctx context.Context, t store.Task, startSHA, head string) ([]mergeSibling, error) {
 	goal, _ := store.SplitTaskID(t.ID)
 	if goal == "" {
@@ -335,9 +337,17 @@ func (p *Pipeline) mergeSiblings(ctx context.Context, t store.Task, startSHA, he
 	if err != nil {
 		return nil, fmt.Errorf("merge check of %s: list the tasks of goal %s: %w", t.ID, goal, err)
 	}
+	desc, err := p.Store.TaskDescendants(ctx, t.ID)
+	if err != nil {
+		return nil, fmt.Errorf("merge check of %s: list the tasks that depend on it: %w", t.ID, err)
+	}
+	dependents := make(map[string]bool, len(desc))
+	for _, id := range desc {
+		dependents[id] = true
+	}
 	var out []mergeSibling
 	for _, s := range tasks {
-		if s.ID == t.ID || (s.Status != store.TaskVerified && !store.IsPublished(s.Status)) {
+		if s.ID == t.ID || dependents[s.ID] || (s.Status != store.TaskVerified && !store.IsPublished(s.Status)) {
 			continue
 		}
 		sb, err := p.Store.GetBranch(ctx, s.ID)
