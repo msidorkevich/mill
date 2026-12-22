@@ -155,8 +155,14 @@ type Outcome struct {
 	// Unreachable is true when an agent run could not reach the API; the task is blocked and
 	// the attempt counts neither toward max_attempts nor toward model escalation.
 	Unreachable bool `json:"unreachable,omitempty"`
+	// HostFailed is true when an agent run or a git step failed because the host or the
+	// machine did not work (a closed herdr pane, a user lookup that failed); the task is
+	// blocked until the host works and the attempt is not counted.
+	HostFailed bool `json:"host_failed,omitempty"`
 	// clearGoal is the proposed goal whose landing clears a block held for a flaky check.
 	clearGoal string
+	// slept is true when the machine slept during the attempt that decided the outcome.
+	slept bool
 	// AuthExpired is true when an agent run ended because the runner's login expired; the
 	// task is back to pending and the attempt does not count against max_attempts.
 	AuthExpired bool `json:"auth_expired,omitempty"`
@@ -336,6 +342,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	if errors.As(err, &se) {
 		return p.block(ctx, t.ID, store.PhasePrepare, se.stop, Outcome{RateLimited: se.rateLimited, ResetsAt: se.resetsAt, LimitRunner: se.limitRunner, Unreachable: se.unreachable}, nil)
 	}
+	if host.IsHostFailure(err) {
+		return p.block(ctx, t.ID, store.PhasePrepare, HostReason(err.Error()), Outcome{HostFailed: true}, nil)
+	}
 	if err != nil {
 		return Outcome{}, fmt.Errorf("prepare worktree: %w", err)
 	}
@@ -504,9 +513,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, true, out)
 			}
 			if ar.stop != "" {
-				out.RateLimited, out.ResetsAt, out.Unreachable = ar.rateLimited, ar.res.ResetsAt, ar.unreachable
-				if ar.unreachable {
-					// An unreachable API is no attempt.
+				out.RateLimited, out.ResetsAt, out.Unreachable, out.HostFailed = ar.rateLimited, ar.res.ResetsAt, ar.unreachable, ar.hostFailed
+				if ar.unreachable || ar.hostFailed {
+					// An unreachable API or a failing host is no attempt.
 					out.Attempts--
 				}
 				if ar.rateLimited {
@@ -532,6 +541,12 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			// commit whatever changed, even after a failed run, so the next attempt builds on it
 			msg := fmt.Sprintf("mill: %s attempt %d\n\n%s\n\nMill-Task: %s\nMill-Attempt: %d\n", t.ID, n, strings.TrimSpace(summary), t.ID, n)
 			head, changed, err := commitWorktree(ctx, br.Worktree, msg)
+			if host.IsHostFailure(err) {
+				// git failed on the machine, not on the agent's work: no attempt.
+				out.Attempts--
+				out.HostFailed = true
+				return p.block(ctx, t.ID, store.PhaseImplement, HostReason(fmt.Sprintf("commit attempt %d: %v", n, err)), out, nil)
+			}
 			if err != nil {
 				return out, fmt.Errorf("commit attempt %d: %w", n, err)
 			}
@@ -1065,7 +1080,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		return out, nil, true, "", err
 	}
 	if vr.stop != "" {
-		out.RateLimited, out.ResetsAt, out.Unreachable = vr.rateLimited, vr.res.ResetsAt, vr.unreachable
+		out.RateLimited, out.ResetsAt, out.Unreachable, out.HostFailed = vr.rateLimited, vr.res.ResetsAt, vr.unreachable, vr.hostFailed
 		if vr.rateLimited {
 			out.LimitRunner = p.runnerName(runner.RoleVerifier)
 		}
@@ -1739,6 +1754,8 @@ type agentRun struct {
 	rateLimited bool
 	// unreachable is true when the run could not reach the API.
 	unreachable bool
+	// hostFailed is true when the run ended because the host or the machine failed.
+	hostFailed bool
 	// authExpired is true when the runner's login expired or its credentials were rejected.
 	authExpired bool
 }
@@ -1838,6 +1855,10 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	}
 	ar := agentRun{res: res}
 	switch {
+	case runErr != nil && host.IsHostFailure(runErr):
+		status = "error"
+		ar.hostFailed = true
+		ar.stop = HostReason(runErr.Error())
 	case runErr != nil:
 		status = "error"
 	case res.Status == runner.StatusAuth:
@@ -1863,6 +1884,9 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	case res.Status == runner.StatusUnreachable:
 		ar.unreachable = true
 		ar.stop = UnreachableReason(res.Error)
+	case res.Status == runner.StatusError && host.IsHostFailureText(res.Error):
+		ar.hostFailed = true
+		ar.stop = HostReason(res.Error)
 	case res.Status == runner.StatusCancelled && ctx.Err() != nil:
 		ar.stop = "interrupted"
 	case res.Status == runner.StatusCancelled && errors.Is(rctx.Err(), context.DeadlineExceeded):
@@ -1900,7 +1924,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 		detail += " [" + strings.Join(res.Warnings, "; ") + "]"
 	}
 	p.logf("%s a%d %-9s %s %s %s (%s)%s", t.ID, n, role, p.runlogRunner(role, model), status, fmtUsageEst(res.Usage, res.CostEstimated), p.since(started), detail)
-	if runErr != nil {
+	if runErr != nil && !ar.hostFailed {
 		return ar, fmt.Errorf("%s run: %w", role, runErr)
 	}
 	if recErr != nil {
@@ -1978,6 +2002,17 @@ func UnreachableReason(err string) string {
 		what = "the API could not be reached"
 	}
 	return "unreachable: " + what + "; mill resumes once the API and origin can be reached"
+}
+
+// HostReason is the block reason for a run or git step that failed because the host or the
+// machine did not work, e.g. "host: herdr host: ... tab create ...: exit status 1".
+func HostReason(err string) string {
+	// Longer than other reasons: host errors name long paths before what failed.
+	what := strx.OneLineMax(err, 400)
+	if what == "" {
+		what = "the host failed"
+	}
+	return "host: " + what
 }
 
 // FormatResetTime formats a reset time in local time: "15:04" when it is on the same day as
@@ -2104,10 +2139,34 @@ func (p *Pipeline) block(ctx context.Context, taskID, phase, reason string, out 
 		return out, e
 	}
 	out.Status, out.Reason = store.TaskBlocked, reason
+	if out.HostFailed {
+		// The block clears once the host works again; the retry costs no attempt.
+		c := store.BlockClear{Kind: store.ClearHostWorks, Ref: p.hostName(), Free: true}
+		if e := p.Store.SetBlockClear(context.WithoutCancel(ctx), taskID, c); e != nil {
+			return out, fmt.Errorf("task %s is blocked, but what clears the block (%s) was not recorded: %w; retry it by hand with `mill task retry %s`", taskID, c.Kind, e, taskID)
+		}
+		return out, nil
+	}
+	if out.slept && !out.Unreachable && out.clearGoal == "" {
+		// The attempt that decided the block ran while the machine slept: the retry costs no attempt.
+		c := store.BlockClear{Kind: store.ClearSlept, Free: true}
+		if e := p.Store.SetBlockClear(context.WithoutCancel(ctx), taskID, c); e != nil {
+			return out, fmt.Errorf("task %s is blocked, but what clears the block (%s) was not recorded: %w; retry it by hand with `mill task retry %s`", taskID, c.Kind, e, taskID)
+		}
+		return out, nil
+	}
 	if e := p.recordBlockClear(ctx, taskID, out); e != nil {
 		return out, e
 	}
 	return out, nil
+}
+
+// hostName names the host workers run on; "" when the pipeline has none.
+func (p *Pipeline) hostName() string {
+	if p.Host == nil {
+		return ""
+	}
+	return p.Host.Name()
 }
 
 func (p *Pipeline) recordFindings(ctx context.Context, taskID string, n int, f []prompt.Finding) error {
