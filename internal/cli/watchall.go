@@ -21,8 +21,9 @@ const watchNotWatched = "not watched"
 
 // watchedGoals lists the goals of the current repository that the watch of every goal keeps, in
 // goal order: those not landed with at least one published, verified or queued (approved and
-// verified) task, or a task with queued or running keeper work (a fixer that runs leaves its
-// task out of the published statuses until it ends, and the watch waits for it).
+// verified) task, a task with queued or running keeper work (a fixer that runs leaves its
+// task out of the published statuses until it ends, and the watch waits for it), or a task
+// blocked by a publish refused after the base moved (the pass retries it once its parent landed).
 func watchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
 	goals, err := s.ListGoals(ctx)
 	if err != nil {
@@ -42,7 +43,10 @@ func watchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) {
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
 		}
 		if slices.ContainsFunc(tasks, func(t store.Task) bool {
-			return store.IsPublished(t.Status) || t.Status == store.TaskVerified || working[t.ID]
+			// A task whose publish was refused after the base moved is retried by the pass once
+			// its parent landed, so its goal is watched even when no other task is unlanded.
+			return store.IsPublished(t.Status) || t.Status == store.TaskVerified || working[t.ID] ||
+				(t.Status == store.TaskBlocked && t.PublishBlockCause == store.PublishBlockBaseMoved)
 		}) {
 			out = append(out, g)
 		}
