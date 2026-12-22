@@ -11,6 +11,12 @@ JUNITFILE ?=
 # The packages make test runs. The gate names the changed files in MILL_GATE_CHANGED_FILES. Should
 # the script fail, everything runs.
 TEST_PKGS = $(if $(MILL_GATE_CHANGED_FILES),$$(sh scripts/gate-pkgs.sh || echo ./...),./...)
+# The cheap cross-package contract tests: one "<package> <test regex>" line each in
+# scripts/contract-tests.txt. A scoped run may leave their packages out, so make test runs each one
+# with go test -run in its package, before the scoped packages. awk writes the commands from the list
+# at make time, so make -n shows them; the list is read with 2>/dev/null and a missing file fails
+# the test recipe through the test -r check.
+CONTRACT_TESTS = $(shell awk 'NF >= 2 { printf "go test $(GOTESTFLAGS) -run \047%s\047 %s || exit 1; ", $$2, $$1 }' scripts/contract-tests.txt 2>/dev/null)
 
 # Runs the tests of the packages in $(2) with the go test flags in $(1). gotestsum is used when it is on PATH: with live
 # progress (dots-v2) on a terminal, one line per package and the failed tests otherwise (gate logs,
@@ -30,6 +36,13 @@ else \
 	set -x; \
 	go test $(1) $(2); \
 fi
+endef
+
+# Runs CONTRACT_TESTS unless the gate script prints ./... (every package, which has the contract tests
+# already). A script that fails prints something else, so the contract tests run then. The list must
+# exist: test -r fails the recipe when it does not.
+define run_contract_tests
+@[ "$$(sh scripts/gate-pkgs.sh)" = ./... ] || { test -r scripts/contract-tests.txt && { $(CONTRACT_TESTS) true; }; }
 endef
 
 .PHONY: check ci fmt vet test flaky stress cache-check build install clean
@@ -70,6 +83,7 @@ vet:
 	go vet -tags e2e ./...
 
 test:
+	$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests))
 	$(call run_tests,$(GOTESTFLAGS),$(TEST_PKGS))
 
 # Repeats every test, the e2e ones included, three times under the race detector to expose flaky

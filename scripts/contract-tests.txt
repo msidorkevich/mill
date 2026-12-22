@@ -1,0 +1,5 @@
+./internal/cli ^(TestJSONDocumentFields|TestEveryJSONCommandPrintsItsSchema)$
+./internal/hook ^TestJSONDocumentFields$
+./internal/prompt ^TestSchemasAreValidJSON$
+./internal/runner ^TestValidateJSONAcceptsMillOutputSchemas$
+./internal/repotest ^TestRepositoryDocLinks$
