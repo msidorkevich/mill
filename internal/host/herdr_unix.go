@@ -69,13 +69,19 @@ func (h *Herdr) startTimeout() time.Duration { return orDefault(h.StartTimeout, 
 // pgrun returns the argv prefix that starts the worker in a new process group.
 func (h *Herdr) pgrun() ([]string, error) { return pgrunPrefix("herdr", h.Pgrun) }
 
-// herdr runs the herdr binary and returns its stdout. A failure includes herdr's stderr.
+// herdr runs the herdr binary and returns its stdout. A failure includes herdr's stderr and
+// is a host failure (ErrHost): herdr or its server does not work, whatever the worker does.
 func (h *Herdr) herdr(args ...string) ([]byte, error) {
+	return h.herdrContext(context.Background(), args...)
+}
+
+// herdrContext is herdr, stopped when ctx is done.
+func (h *Herdr) herdrContext(ctx context.Context, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(h.Bin, args...)
+	cmd := exec.CommandContext(ctx, h.Bin, args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("herdr host: %s %s: %w: %s", h.Bin, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return nil, hostFailure(fmt.Errorf("herdr host: %s %s: %w: %s", h.Bin, strings.Join(args, " "), err, strings.TrimSpace(stderr.String())))
 	}
 	return stdout.Bytes(), nil
 }
@@ -184,6 +190,16 @@ func (h *Herdr) workspace() string {
 
 // herdrHandle is a worker running in a herdr tab.
 type herdrHandle struct{ *wrapperHandle }
+
+// Wait implements Handle. A worker whose pane was closed from outside (the wrapper died
+// without writing its exit file while nobody cancelled the run) ended through a host failure.
+func (h *herdrHandle) Wait() (Exit, error) {
+	ex, err := h.wrapperHandle.Wait()
+	if err != nil && ex.Signaled && ex.Code == -1 && h.ctx.Err() == nil {
+		err = hostFailure(err)
+	}
+	return ex, err
+}
 
 // Start implements Host.
 func (h *Herdr) Start(ctx context.Context, spec ProcSpec) (Handle, error) {
@@ -369,4 +385,11 @@ func tabMissing(msg string) bool {
 		}
 	}
 	return false
+}
+
+// checkStatus asks the herdr server for its workspaces: a cheap call that fails when the
+// server does not answer.
+func (h *Herdr) checkStatus(ctx context.Context) error {
+	_, err := h.herdrContext(ctx, "workspace", "list")
+	return err
 }

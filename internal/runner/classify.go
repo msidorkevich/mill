@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/msidorkevich/mill/internal/host"
 )
 
 // apiError is what a runner reported about a failure in structured form: the HTTP status and
@@ -75,8 +77,9 @@ var (
 // isRateLimitText reports whether s names a rate or usage limit.
 func isRateLimitText(s string) bool { return rateLimitText.MatchString(s) }
 
-// isAuthText reports whether s names an expired login or rejected credentials.
-func isAuthText(s string) bool { return authText.MatchString(s) }
+// isAuthText reports whether s names an expired login or rejected credentials. A failed user
+// or keychain lookup on the machine is not: logging in again does not fix the host.
+func isAuthText(s string) bool { return authText.MatchString(s) && !host.IsHostFailureText(s) }
 
 // isUnreachableText reports whether s names an API that could not be reached.
 func isUnreachableText(s string) bool { return unreachableText.MatchString(s) }

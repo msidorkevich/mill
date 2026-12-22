@@ -183,3 +183,10 @@ func TestClassifyOpencodeInsufficientQuotaIsNotALimit(t *testing.T) {
 		t.Fatalf("status %q message %q, want error with a credits hint", st, msg)
 	}
 }
+
+func TestClassifyHostFailureIsNotAnExpiredLogin(t *testing.T) {
+	t.Parallel()
+	clsCheck(t, clsRunCodex, []clsCase{
+		{"keychain lookup", nil, "echo 'authentication failed: keychain lookup failed: No user exists for uid 501' >&2; exit 1", StatusError},
+	})
+}
