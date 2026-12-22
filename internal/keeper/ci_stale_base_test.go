@@ -86,8 +86,9 @@ func TestCIFailureOnStaleBaseIsRestackedAndRepublishedWithoutFixer(t *testing.T)
 	// The next pass queries CI at the new head.
 	e.ciFixScript(t, "success")
 	res = e.pass(t)
-	if q := e.ciFixQueried(t); len(q) != 2 || q[0] != old || q[1] != br.PublishedSHA {
-		t.Fatalf("status hook queried %v, want %s then %s", q, old, br.PublishedSHA)
+	// The failure at the old head was read again before it was acted on.
+	if q := e.ciFixQueried(t); len(q) != 3 || q[0] != old || q[1] != old || q[2] != br.PublishedSHA {
+		t.Fatalf("status hook queried %v, want %s twice then %s", q, old, br.PublishedSHA)
 	}
 	if len(e.fake.Calls()) != 0 || len(res.Rebased) != 0 || len(staleBaseEvents(t, e)) != 1 {
 		t.Fatalf("second pass: agent calls %d, result %+v", len(e.fake.Calls()), res)

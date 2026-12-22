@@ -9,6 +9,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // MarkedReadyEvent is the task event recorded once the ready event was sent for a head.
@@ -32,6 +33,9 @@ type ReadyHook struct {
 func (k *keeper) readyForReview(ctx context.Context) error {
 	if k.Cfg.Status == "" {
 		return nil
+	}
+	if err := k.restoreNoChangeFixes(ctx); err != nil {
+		return err
 	}
 	tasks, err := k.Store.PublishedSummaries(ctx)
 	if err != nil {
@@ -62,6 +66,106 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// restoreNoChangeFixes puts back as published every approved verified task that a CI fix sent
+// back and whose fix changed nothing: its head has the tree of its published commit, so the
+// publish leaves it at that commit (already published with no new changes), and nothing else
+// would ever make it published again. Its CI is then read again at that commit, which makes it
+// ci-green when CI passes there, so that it is marked ready like any green PR and does not stay
+// a draft because of the red recorded before the fix.
+func (k *keeper) restoreNoChangeFixes(ctx context.Context) error {
+	tasks, err := k.Store.TaskSummaries(ctx, store.TaskVerified)
+	if err != nil {
+		return fmt.Errorf("list the verified tasks to find the ones a CI fix left at their published commit: %w", err)
+	}
+	for _, ts := range tasks {
+		if g, _ := store.SplitTaskID(ts.ID); k.Goal != "" && g != k.Goal {
+			continue
+		}
+		if len(k.Tasks) > 0 && !slices.Contains(k.Tasks, ts.ID) {
+			continue
+		}
+		if ok, err := k.noChangeFix(ctx, ts.ID); err != nil || !ok {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := k.withClaim(ctx, ts.ID, ts.Status, func() error {
+			// Read again under the claim: the task may have changed meanwhile.
+			if ok, err := k.noChangeFix(ctx, ts.ID); err != nil || !ok {
+				return err
+			}
+			br, err := k.Store.GetBranch(ctx, ts.ID)
+			if err != nil {
+				return fmt.Errorf("load the branch of %s to put it back as published: %w", ts.ID, err)
+			}
+			if err := k.Store.SetTaskStatus(ctx, ts.ID, store.TaskPublished, "", ""); err != nil {
+				return fmt.Errorf("put %s back as published at %s after its CI fix changed nothing: %w", ts.ID, br.PublishedSHA, err)
+			}
+			k.claims().Logf("%s: the CI fix changed nothing; still published at %s, reading its CI again", ts.ID, strx.Short(br.PublishedSHA))
+			st, _, ok, err := k.ciReadNow(ctx, ts.ID)
+			if err != nil {
+				return err
+			}
+			if ok {
+				k.claims().Logf("%s: CI %s at %s", ts.ID, st.State, strx.Short(br.PublishedSHA))
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// noChangeFix reports whether task id is verified and approved, was sent back by a CI fix of
+// its published commit and holds nothing new: its head has the tree of that commit.
+func (k *keeper) noChangeFix(ctx context.Context, id string) (bool, error) {
+	t, err := k.Store.GetTask(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("load %s to check whether its CI fix changed nothing: %w", id, err)
+	}
+	if t.Status != store.TaskVerified || !t.Approved {
+		return false, nil
+	}
+	br, err := k.Store.GetBranch(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("load the branch of %s to check whether its CI fix changed nothing: %w", id, err)
+	}
+	if br.PublishedSHA == "" || br.PublishedRef == "" || br.HeadSHA == "" {
+		return false, nil
+	}
+	evs, err := k.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s to see whether a CI fix sent it back: %w", id, err)
+	}
+	fixed := false
+	for _, ev := range evs {
+		if ev.Kind != CIFixStartedEvent {
+			continue
+		}
+		var d struct {
+			SHA string `json:"sha"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", ev.Kind, ev.Seq, id, err)
+		}
+		fixed = fixed || d.SHA == br.PublishedSHA
+	}
+	if !fixed {
+		return false, nil
+	}
+	pubTree, err := gitx.TreeOf(ctx, k.Paths.Root, br.PublishedSHA)
+	if err != nil {
+		return false, fmt.Errorf("read the tree of the published commit of %s: %w", id, err)
+	}
+	headTree, err := gitx.TreeOf(ctx, k.Paths.Root, br.HeadSHA)
+	if err != nil {
+		return false, fmt.Errorf("read the tree of the head of %s: %w", id, err)
+	}
+	return pubTree == headTree, nil
 }
 
 // readyHead returns the head of task id that is to be marked ready, or "" when there is none:
