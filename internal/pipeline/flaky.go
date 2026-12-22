@@ -29,6 +29,7 @@ type flakyGate struct {
 // gate passes.
 type flakyDecision struct {
 	reason   string           // non-empty: the task is blocked with it
+	fixGoal  string           // with a reason: the proposed goal that fixes the flaky check, whose landing clears the block
 	landed   []string         // with a reason: the landed goals to move the task onto instead of blocking it
 	findings []prompt.Finding // non-empty: a normal gate failure
 	sig      signature        // of that failure
@@ -199,6 +200,9 @@ func (p *Pipeline) blockFlaky(ctx context.Context, t store.Task, fg flakyGate) (
 		prop = flakyfix.Proposal{}
 	}
 	d := flakyDecision{reason: prop.BlockReason(tr.flakyRuns)}
+	if len(prop.Goals) > 0 && !prop.AllLanded() {
+		d.fixGoal = prop.Goals[0]
+	}
 	moves := false // the scheduler moves the task
 	if prop.AllLanded() {
 		next := "retry this task"
