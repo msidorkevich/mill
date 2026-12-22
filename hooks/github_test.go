@@ -2185,3 +2185,67 @@ func TestGitHubHookRerunWithoutFailedRunFails(t *testing.T) {
 		t.Fatalf("rerun POSTs = %v, want none", got)
 	}
 }
+
+// ghStatusFixtureRuns reads the check runs of testdata/github/<dir>/check-runs.json.
+func ghStatusFixtureRuns(t *testing.T, dir string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "github", dir, "check-runs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs []map[string]any
+	if err := json.Unmarshal(data, &runs); err != nil {
+		t.Fatalf("decode fixture %s: %v", dir, err)
+	}
+	return runs
+}
+
+func TestGitHubStatusTakesNewestRunOfEachCheck(t *testing.T) {
+	ghRequireTools(t)
+	failedAfterPass := []map[string]any{
+		{"id": 1, "name": "test", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T10:00:00Z"},
+		{"id": 2, "name": "test", "status": "completed", "conclusion": "failure", "started_at": "2026-01-01T10:05:00Z"},
+	}
+	sameStartByID := []map[string]any{
+		{"id": 5, "name": "test", "status": "completed", "conclusion": "failure", "started_at": "2026-01-01T10:00:00Z"},
+		{"id": 4, "name": "test", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T10:00:00Z"},
+	}
+	for _, tc := range []struct {
+		name string
+		runs []map[string]any
+		want string
+	}{
+		{"cancelled then passed", ghStatusFixtureRuns(t, "status-cancelled-then-passed"), "success"},
+		{"passed then failed", failedAfterPass, "failure"},
+		{"same start time takes the higher id", sameStartByID, "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() { s.checkRuns = tc.runs })
+			doc := ghRunStatus(t, s)
+			if doc.State != tc.want {
+				t.Fatalf("state = %q, want %q (checks %+v)", doc.State, tc.want, doc.Checks)
+			}
+			if len(doc.Checks) != 1 {
+				t.Fatalf("checks = %+v, want one entry", doc.Checks)
+			}
+		})
+	}
+}
+
+func TestGitHubStatusCancelledRunIsPending(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.checkRuns = []map[string]any{
+			{"id": 1, "name": "test", "status": "completed", "conclusion": "cancelled", "started_at": "2026-01-01T10:00:00Z"},
+		}
+	})
+	doc := ghRunStatus(t, s)
+	if doc.State != "pending" {
+		t.Fatalf("state = %q, want pending", doc.State)
+	}
+	if len(doc.Checks) != 1 || doc.Checks[0].State != "pending" {
+		t.Fatalf("checks = %+v, want one pending check", doc.Checks)
+	}
+}

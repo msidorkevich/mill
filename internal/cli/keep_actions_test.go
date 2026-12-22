@@ -125,7 +125,7 @@ func TestKeepActionsOfThePassOverEveryGoalAddUpItsGoals(t *testing.T) {
 			waits := 0
 			wait := func(context.Context, time.Duration) bool {
 				waits++
-				all := tkfEndedPass(t, root, args[0], "").Actions
+				all := tkfEndedPass(t, root, args[0], "", waits < 2).Actions
 				if waits == 2 { // no goal's pass succeeded
 					if slices.Contains(all, "checked merges") {
 						t.Errorf("actions of a pass that failed for every goal = %q, want no \"checked merges\"", all)
@@ -137,7 +137,7 @@ func TestKeepActionsOfThePassOverEveryGoalAddUpItsGoals(t *testing.T) {
 				if !slices.Equal(all, want) {
 					t.Errorf("actions of the watch of every goal = %q, want %q", all, want)
 				}
-				if g2 := tkfEndedPass(t, root, args[0], "g2").Actions; !slices.Contains(g2, "restacked 1") || !slices.Contains(g2, "re-ran CI 1") {
+				if g2 := tkfEndedPass(t, root, args[0], "g2", true).Actions; !slices.Contains(g2, "restacked 1") || !slices.Contains(g2, "re-ran CI 1") {
 					t.Errorf("actions of g2's watch = %q, want its own counts", g2)
 				}
 				if waits == tc.waits {
@@ -156,19 +156,24 @@ func TestKeepActionsOfThePassOverEveryGoalAddUpItsGoals(t *testing.T) {
 
 // tkfEndedPass returns the running watch of command over goal ("" for every goal) in root once
 // a pass of it ended: the merge timer of `mill run` records its pass while the run's loop waits.
-func tkfEndedPass(t *testing.T, root, command, goal string) store.KeeperWatch {
+// With checked, the pass must be a keeper pass that checked merges: the merge timer records its
+// check ("merge check") before the keeper pass the check started, on a goroutine of its own,
+// records what it did.
+func tkfEndedPass(t *testing.T, root, command, goal string, checked bool) store.KeeperWatch {
 	t.Helper()
 	var ws []store.KeeperWatch
+	ended := func(w store.KeeperWatch) bool {
+		return w.Command == command && w.GoalID == goal && w.StoppedAt.IsZero() && !w.PassEndedAt.IsZero() &&
+			(!checked || slices.Contains(w.Actions, "checked merges"))
+	}
 	// It runs in the keep wait, which may not be the test goroutine: it waits with
 	// runwPoll, bounded only by the test binary's deadline, and reports with Errorf.
 	if runwPoll(testenv.HangContext(t), func() bool {
 		ws = cwrWatches(t, root)
-		return slices.ContainsFunc(ws, func(w store.KeeperWatch) bool {
-			return w.Command == command && w.GoalID == goal && w.StoppedAt.IsZero() && !w.PassEndedAt.IsZero()
-		})
+		return slices.ContainsFunc(ws, ended)
 	}) {
 		for _, w := range ws {
-			if w.Command == command && w.GoalID == goal && w.StoppedAt.IsZero() && !w.PassEndedAt.IsZero() {
+			if ended(w) {
 				return w
 			}
 		}
