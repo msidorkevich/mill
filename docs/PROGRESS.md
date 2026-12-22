@@ -4042,4 +4042,46 @@ docs task ticks it and moves it into the goal's section.
   pointed the fixer at no longer existed (`BlobNotFound`). The status hook should take only the
   newest run of each check on a commit, and treat a cancelled run as not finished, not failed;
   and before a CI fix starts, the keeper should read CI again and stand down when the check has
-  passed since.
+  passed since. The third attempt was verified at 21:40 with no new changes, so mill left the
+  published commit as it was ("already published at 9cb6df9e with no new changes; left
+  unchanged"); the same two runs were read again, the PR stayed a draft, and its dependents stayed
+  blocked until the operator marked it ready and merged it on 2026-12-22 at 06:18 UTC.
+- [ ] Finding 244: a machine that is shutting down fails tasks and uses up their attempts in
+  seconds. On 2026-12-21 at 16:32:48 UTC, while the Mac was going down for a restart, the herdr
+  server had stopped and user lookups failed. Within two seconds the run counted the closed herdr
+  pane of `g142/test-cache-misses` attempt 3 as a failed attempt, then started attempts 4 and 5,
+  whose `herdr tab create` failed at once, and marked the task failed;
+  `g142/scheduler-gate-wait-not-in-flight` went from attempt 1 to attempt 3 the same way, and the
+  verifier of `g142/store-gate-queue-priority` failed. Three tasks (`flaky-autoapprove-needs-test`,
+  `detach-package`, `publish-refusal-names-retry`) were blocked because `git fetch` failed with
+  "No user exists for uid 501". The goal blocked and the run exited, and every one of these tasks
+  needed the operator's retry. None of these failures said anything about the tasks. A failure of
+  the host (the herdr server or a tab that cannot be created, a pane closed from outside, a user
+  or credential lookup that fails) should not count as an attempt. mill should check the host once
+  before it starts the next attempt; when that check fails too, it should hold every task until the
+  host works again, as finding 220 proposes for an unreachable API. A burst of failures from
+  several tasks in the same second is a sign of the machine, not of the work.
+- [ ] Finding 245: nothing restarts a run after the Mac restarts. After the restart of 2026-12-21
+  (finding 244), no `mill run` was running for `g142`, which still had work in flight, until the
+  operator started one by hand. A run that stops because the machine went down leaves its lock
+  and its goals behind but nothing that brings it back. `mill run` could install a per-user
+  launchd agent (opt in, in `.mill/config.toml`) for as long as it has unfinished goals. That
+  agent would start `mill run <goals> --retry-blocked` detached at login, and the run would remove
+  it when its goals land. `mill doctor` and `mill needs` should also say when a goal has work in
+  flight and no live run covers it.
+- [ ] Finding 246: a real CI failure on an older base is first restacked, not fixed, so the fix
+  starts one CI run late, and then waits for a free agent slot. On 2026-12-21 #1129
+  (`g142/store-publish-block-cause`) failed CI at 71ec8375 at 19:44 UTC. The failure was the
+  task's own: it added a field to `store.Task` and the golden test `TestJSONDocumentFields` in
+  `internal/cli` failed (finding 241). Master had moved since the run started, so at 19:54 the
+  keeper took the failure as a stale base (`ciStaleBase` in `internal/keeper/cifix.go` restacks
+  whenever the restack target's tip is not in the failing commit), restacked onto 31b20f49 and
+  waited for CI again. That CI failed the same test at 20:12. The CI fix then waited for a free
+  agent slot (two flaky-fix goals held them) and started at 20:33, and the fixed commit was
+  published at 20:56: 72 minutes after the first red, against about 20 for the fix itself. Its
+  child `keeper-retries-base-moved-block` was restacked the same way at the same time. Before it
+  restacks for a stale base, the keeper should check whether the failing tests could come from
+  the base. When master's CI at the failing run's base passed, or the failing test is in a package
+  the task's diff reaches, it should send the task back at once (and restack in the same attempt).
+  A CI fix of a published PR, whose dependents wait for it, should also take the next free agent
+  slot before new tasks of the same priority (finding 234). Related: findings 207, 214 and 216.
