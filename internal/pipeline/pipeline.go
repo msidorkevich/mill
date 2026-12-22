@@ -155,6 +155,8 @@ type Outcome struct {
 	// Unreachable is true when an agent run could not reach the API; the task is blocked and
 	// the attempt counts neither toward max_attempts nor toward model escalation.
 	Unreachable bool `json:"unreachable,omitempty"`
+	// clearGoal is the proposed goal whose landing clears a block held for a flaky check.
+	clearGoal string
 	// AuthExpired is true when an agent run ended because the runner's login expired; the
 	// task is back to pending and the attempt does not count against max_attempts.
 	AuthExpired bool `json:"auth_expired,omitempty"`
@@ -777,6 +779,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return p.moveOntoFix(ctx, t.ID, d, out)
 			}
 			if d.reason != "" {
+				out.clearGoal = d.fixGoal
 				return p.block(ctx, t.ID, store.PhaseGate, d.reason, out, nil)
 			}
 			if len(d.findings) > 0 {
@@ -2101,6 +2104,9 @@ func (p *Pipeline) block(ctx context.Context, taskID, phase, reason string, out 
 		return out, e
 	}
 	out.Status, out.Reason = store.TaskBlocked, reason
+	if e := p.recordBlockClear(ctx, taskID, out); e != nil {
+		return out, e
+	}
 	return out, nil
 }
 
