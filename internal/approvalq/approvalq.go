@@ -298,7 +298,7 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		if what, ok := publish.BaseConflict(err); ok && moved {
 			reason = fmt.Sprintf("publishing the approved task failed: %s, also after it was moved onto the base branch once; run `mill task rebase %s` to move it again", what, t.ID)
 		}
-		return d.blockPublish(ctx, t.ID, attempt, reason)
+		return d.blockPublish(ctx, t.ID, attempt, reason, err)
 	}
 	if r.Empty {
 		d.logf("%s: approved, landed without a pull request: no net change (empty)", t.ID)
@@ -410,8 +410,9 @@ func (d *drainer) moveInterrupted(ctx context.Context, old store.Branch, attempt
 
 // blockPublish blocks task id, approved at attempt, as a publish block. A task that is not a
 // queued one any more (recording its publish failed), or that has no attempt to record, is
-// blocked plainly.
-func (d *drainer) blockPublish(ctx context.Context, id string, attempt int, reason string) error {
+// blocked plainly. failure is the publish's error, when the publish is what failed
+// (claimwork.Worker.BlockPublish).
+func (d *drainer) blockPublish(ctx context.Context, id string, attempt int, reason string, failure ...error) error {
 	t, err := d.Store.GetTask(ctx, id)
 	if err != nil {
 		return err
@@ -419,7 +420,7 @@ func (d *drainer) blockPublish(ctx context.Context, id string, attempt int, reas
 	if attempt <= 0 || !t.Approved || t.Status == store.TaskPublished {
 		return d.Worker.Block(ctx, id, reason)
 	}
-	return d.Worker.BlockPublish(ctx, id, attempt, reason)
+	return d.Worker.BlockPublish(ctx, id, attempt, reason, failure...)
 }
 
 // alreadyPublished reports whether the branch of task id has a published commit that already
