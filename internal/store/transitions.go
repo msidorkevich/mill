@@ -190,7 +190,8 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 	// only when BlockRestack blocks); verified, published, landed and dropped clear both; any
 	// other status (a reset to pending, a run) keeps blocked_phase and clears restack_from.
 	// sent_back is set only when RequestChanges sends the task back and cleared otherwise,
-	// and publish_blocked and publish_block_cause likewise only when BlockPublish blocks. Every status write clears wait_reason.
+	// and publish_blocked and publish_block_cause likewise only when BlockPublish blocks. Every status write clears wait_reason,
+	// and every write that leaves blocked clears the block's clear condition (see SetBlockClear).
 	q := `UPDATE tasks SET status = ?, phase = ?, reason = ?, updated_at = ?, restack_from = ?, sent_back = ?, publish_blocked = ?, publish_block_cause = ?, wait_reason = '' WHERE id = ?`
 	args := []any{to, phase, reason, s.ts(), opts.restackFrom, opts.sentBack, opts.publishBlocked, opts.publishBlockCause, id}
 	switch {
@@ -203,6 +204,11 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 	}
 	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 		return from, goalID, fmt.Errorf("task %s: set status %s: %w", id, to, err)
+	}
+	if to != TaskBlocked {
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET clear_kind = '', clear_ref = '', clear_free = 0 WHERE id = ?`, id); err != nil {
+			return from, goalID, fmt.Errorf("task %s: clear what cleared its block: %w", id, err)
+		}
 	}
 	switch {
 	case opts.startRun && to == TaskRunning && from != TaskRunning:
