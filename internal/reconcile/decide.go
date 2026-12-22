@@ -58,6 +58,11 @@ type Task struct {
 	Merge Merge
 	// AttemptRunning is true when the task is running and one of its attempts runs.
 	AttemptRunning bool
+	// PublishBlocked is the approved attempt of a task blocked because publishing it failed, 0
+	// otherwise; PublishBlockCause is why publishing failed (store.PublishBlockBaseMoved), ""
+	// when none was recorded.
+	PublishBlocked    int
+	PublishBlockCause string
 }
 
 // Branch is a task's branch row.
@@ -119,6 +124,8 @@ const (
 	Block      Kind = "block"       // block the task with Reason
 	WaitParent Kind = "wait-parent" // leave the task until its parent is done
 	Skip       Kind = "skip"        // leave the task alone this pass, for Reason
+	// RetryPublish queues the retry of a task whose publish was refused after the base moved.
+	RetryPublish Kind = "retry-publish"
 )
 
 // Action is one decision of Decide.
@@ -273,6 +280,9 @@ func (d *decider) task(t Task) (Action, bool) {
 	blocked := t.Status == store.TaskBlocked && t.RestackBlockedFrom != ""
 	if t.Status == store.TaskRunning {
 		return d.running(t)
+	}
+	if t.Status == store.TaskBlocked && t.PublishBlocked > 0 {
+		return d.retryPublish(t)
 	}
 	if t.Status != store.TaskVerified && !store.IsPublished(t.Status) && !blocked {
 		return Action{}, false
@@ -466,6 +476,15 @@ func (d *decider) running(t Task) (Action, bool) {
 		return Action{}, false
 	}
 	return d.action(t, Skip, fmt.Sprintf("running on the branch of its landed parent %s; restacked once it finishes", p)), true
+}
+
+// retryPublish decides a task blocked because its publish was refused: one refused after the
+// base moved is retried once every dependency landed (or it has none); any other gets no action.
+func (d *decider) retryPublish(t Task) (Action, bool) {
+	if t.PublishBlockCause != store.PublishBlockBaseMoved || !d.allLanded(t.Deps) {
+		return Action{}, false
+	}
+	return d.action(t, RetryPublish, "its publish was refused after the base moved, and every dependency has landed"), true
 }
 
 // MergedIntoLandedParentReason is the block reason of task, whose review was merged into

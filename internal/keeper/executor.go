@@ -241,6 +241,48 @@ func (e *executor) Skip(ctx context.Context, a reconcile.Action) error {
 	})
 }
 
+// retryPublishReason is the reason of the retry-held keeper work RetryPublish queues.
+const retryPublishReason = "retry: publish refused after the base moved"
+
+// RetryPublish queues the retry of a task whose publish was refused after the base moved, once
+// a re-check finds it as decided and still blocked that way: the retry-held keeper work moves,
+// gates and publishes it. A retry already queued or running is not queued again.
+func (e *executor) RetryPublish(ctx context.Context, a reconcile.Action) error {
+	k := e.k
+	if !e.inScope(a.TaskID) {
+		return nil
+	}
+	d := e.d
+	d.BeforeAct = nil // the pass called it already
+	v, err := reconcile.Recheck(ctx, d, a)
+	if err != nil {
+		return err
+	}
+	if !v.Proceed {
+		k.skip(a.TaskID, v.Reason)
+		return nil
+	}
+	t, err := k.Store.GetTask(ctx, a.TaskID)
+	if err != nil {
+		return fmt.Errorf("load %s to check its publish block before queueing its retry: %w", a.TaskID, err)
+	}
+	if t.Status != store.TaskBlocked || t.PublishBlocked == 0 || t.PublishBlockCause != store.PublishBlockBaseMoved {
+		k.skip(a.TaskID, "no longer blocked by a publish refused after the base moved")
+		return nil
+	}
+	wid, queued, err := k.Store.QueueKeeperWork(ctx, store.KeeperWorkRetryHeld, a.TaskID, retryPublishReason, k.now())
+	if err != nil {
+		return fmt.Errorf("%s: queue the retry of its publish: %w", a.TaskID, err)
+	}
+	k.res.Queued = append(k.res.Queued, QueuedWork{ID: wid, Kind: store.KeeperWorkRetryHeld, TaskID: a.TaskID, Reason: retryPublishReason, Queued: queued})
+	if queued {
+		k.claims().Logf("%s: %s; queued its retry", a.TaskID, a.Reason)
+	} else {
+		k.claims().Logf("%s: retry already queued (keeper work %d)", a.TaskID, wid)
+	}
+	return nil
+}
+
 // Drain waits for the keeper's steps and the sync's and hands back their results.
 func (e *executor) Drain() error {
 	var errs []error
