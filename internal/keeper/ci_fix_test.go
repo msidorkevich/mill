@@ -171,8 +171,9 @@ func TestCIFixSameFailureIsNotSentBackTwice(t *testing.T) {
 	storetest.SetStatus(t, e.o.Store, taskID, store.TaskPublished)
 	e.now = e.now.Add(ciFixInterval)
 	res := e.pass(t)
-	if q := e.ciFixQueried(t); len(q) != 2 || q[1] != pub {
-		t.Fatalf("status hook queried %v, want %s twice", q, pub)
+	// The first pass read the failure again before it sent the task back.
+	if q := e.ciFixQueried(t); len(q) != 3 || q[2] != pub {
+		t.Fatalf("status hook queried %v, want %s three times", q, pub)
 	}
 	if n := len(e.ciFixImplPrompts()); n != 0 || len(res.Blocked) != 0 || len(res.CI) != 0 || len(fixNothingEvents(t, e, CIFixStartedEvent)) != 1 {
 		t.Fatalf("implementer runs = %d, result = %+v; want the failure not acted on twice", n, res)

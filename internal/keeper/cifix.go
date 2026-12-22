@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/fanin"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
@@ -80,6 +81,10 @@ func (k *keeper) fixCI(ctx context.Context) error {
 		}
 		if k.QueueWork {
 			if err := k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
+				// CI may have passed since the failure was recorded: then nothing is queued.
+				if passed, err := k.ciPassedSince(ctx, ts.ID, rec); err != nil || passed {
+					return err
+				}
 				// A failure only in packages the task did not change is re-run once first.
 				if asked, err := k.ciRerunBeforeFix(ctx, ts.ID, rec); err != nil || asked {
 					return err
@@ -108,6 +113,10 @@ func (k *keeper) actOnCIFailure(ctx context.Context, id string) (cistatus.Record
 	if err != nil || due == ciNotDue {
 		return rec, false, err
 	}
+	// CI may have passed since the failure was recorded: then nothing is done.
+	if passed, err := k.ciPassedSince(ctx, id, rec); err != nil || passed {
+		return rec, false, err
+	}
 	if due == ciDueBaseMoved {
 		_, err := k.ciStaleBase(ctx, id, rec, true)
 		return rec, true, err
@@ -115,6 +124,46 @@ func (k *keeper) actOnCIFailure(ctx context.Context, id string) (cistatus.Record
 	k.steps.set("CI fixer "+id, "")
 	defer k.steps.set("", "")
 	return rec, true, k.ciFix(ctx, id, rec)
+}
+
+// ciPassedSince runs the status hook for the published commit of the claimed task id again
+// before a CI fix of the failure rec starts, and records what it reports. It reports whether
+// CI is no longer failing there (success or pending): then no fix is needed, and it says so.
+// A hook that fails or prints no status cannot tell, so the fix goes ahead as before.
+func (k *keeper) ciPassedSince(ctx context.Context, id string, rec cistatus.Record) (bool, error) {
+	st, sha, ok, err := k.ciReadNow(ctx, id)
+	if err != nil || !ok || sha != rec.SHA || st.State == "failure" {
+		return false, err
+	}
+	k.claims().Logf("%s: CI passed since; no fix needed", id)
+	return true, nil
+}
+
+// ciReadNow runs the status hook for the published commit of the claimed published task id
+// and records the status it reports when it changed (cistatus.RecordIfChanged), which makes the
+// task ci-green or ci-red on a final state. It returns the status and the commit it is of; ok
+// is false when no status hook is configured, or the hook failed or printed no status.
+func (k *keeper) ciReadNow(ctx context.Context, id string) (st hook.Status, sha string, ok bool, err error) {
+	if k.Cfg.Status == "" {
+		return st, "", false, nil
+	}
+	doc, err := hook.Build(ctx, k.Store, k.Cfg, k.Paths.Root, id, hook.EventStatus, "")
+	if err != nil {
+		return st, "", false, fmt.Errorf("query the CI status of %s again: %w", id, err)
+	}
+	goalID, _ := store.SplitTaskID(id)
+	r := hook.Runner{Store: k.Store, Cfg: k.Cfg, Root: k.Paths.Root, Stderr: k.Stderr, Now: k.Now}
+	res, err := r.Run(ctx, hook.EventStatus, goalID, id, doc)
+	if err != nil {
+		return st, "", false, fmt.Errorf("query the CI status of %s again: %w", id, err)
+	}
+	if res.Skipped || res.Failed() || res.Status == nil {
+		return st, "", false, nil
+	}
+	if _, err := cistatus.RecordIfChanged(ctx, k.Store, id, doc.HeadSHA, *res.Status); err != nil {
+		return st, "", false, err
+	}
+	return *res.Status, doc.HeadSHA, true, nil
 }
 
 // ciDue says what a pass does about the latest CI record of a published task.

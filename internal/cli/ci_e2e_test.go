@@ -96,7 +96,8 @@ func TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix(t *testing.T) {
 	if code != ExitOK || passes != 4 {
 		t.Fatalf("code = %d after %d passes\nstdout:\n%s\nstderr:\n%s", code, passes, out, errb.String())
 	}
-	if want := []int{1, 1, 1, 0}; !reflect.DeepEqual(queries, want) {
+	// Pass 2 reads the failure, then reads CI again before the fix starts.
+	if want := []int{1, 2, 1, 0}; !reflect.DeepEqual(queries, want) {
 		t.Errorf("status hook runs per pass = %v, want %v", queries, want)
 	}
 
