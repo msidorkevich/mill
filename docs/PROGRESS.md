@@ -4039,6 +4039,12 @@ docs task ticks it and moves it into the goal's section.
   `g147 done`, which reads as finished work waiting to land. A goal whose tasks were all dropped
   should get a closed status of its own (for example `dropped`, with the drop reasons), shown apart
   from work waiting to land; and the drop message should say what will happen to the goal.
+  A goal that was blocked keeps that status after its task is dropped. On 2026-12-22 the operator
+  dropped the only task of `g146` (blocked, not verified after 3 attempts). `mill goal show g146`
+  still showed `blocked` with the old reason. The live `mill run` of `g142` listed it as blocked,
+  printed "Goal g146 is blocked; waiting for the operator: run mill run g146 --retry-blocked" after
+  `g142` landed, and stayed up for it until the operator stopped it. A drop should update the
+  goal's status and reason at once, and a run should not stay up for a goal with nothing left to do.
 - [ ] Finding 243: a cancelled CI run is counted as a failure, even when a later run of the same
   check on the same commit passed, so mill sends green work back to its fixer. On 2026-12-21
   `g142/store-publish-block-cause` was re-published as #1129 at 9cb6df9e. Its commit got two runs of
