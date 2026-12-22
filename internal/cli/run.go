@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/approvalq"
+	"github.com/msidorkevich/mill/internal/awake"
+	"github.com/msidorkevich/mill/internal/blockclear"
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
@@ -36,6 +38,10 @@ import (
 	"github.com/msidorkevich/mill/internal/syncer"
 	"github.com/msidorkevich/mill/internal/taskmove"
 )
+
+// The run's sleep assertion (awake.Holder) is imported with the block-clear reports so the
+// import list matches the run's restart-at-login and awake changes.
+var _ *awake.Holder
 
 // lockedWriter makes whole-line writes from several goroutines safe.
 type lockedWriter struct {
@@ -1753,8 +1759,8 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	}
 	// The ready tasks, and the goals with a retry request, endRun ran since goals were last watched.
 	offered, offeredRetry := map[string]bool{}, map[string]bool{}
-	// waiting are the blocked goals the last waiting line named; idle is set by an endRun that
-	// left the run waiting for the operator.
+	// waiting are the lines the run last printed about its blocked goals; idle is set by an
+	// endRun that left the run waiting on them.
 	var waiting []string
 	idle := false
 	// endRun ends the run once nothing is left to keep and the running keeper pass ended. The
@@ -1831,10 +1837,16 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				step.resume()
 				return runAdded()
 			}
-			if !slices.Equal(blocked, waiting) {
-				fmt.Fprintln(env.Stdout, blockedWaitLine(blocked))
+			lines, err := blockedGoalLines(ctx, s, blocked)
+			if err != nil {
+				return failed(nil, "read what clears the blocked goals", err), true
 			}
-			waiting, idle = blocked, true
+			if !slices.Equal(lines, waiting) {
+				for _, l := range lines {
+					fmt.Fprintln(env.Stdout, l)
+				}
+			}
+			waiting, idle = lines, true
 			return 0, false
 		}
 		waiting = nil
@@ -2082,6 +2094,43 @@ func operatorBlockedGoals(ctx context.Context, s *store.Store, goals []string) (
 		}
 	}
 	return out, nil
+}
+
+// blockedGoalLines are the lines that say why the blocked goals wait: blockedWaitLine for the
+// goals with a block only the operator clears (a blocked goal without a blocked or failed task
+// counts as one), then for each goal whose blocks all clear themselves "Goal X is blocked;
+// <task> <what clears it>; ...".
+func blockedGoalLines(ctx context.Context, s *store.Store, goals []string) ([]string, error) {
+	var operator, lines []string
+	for _, g := range goals {
+		tasks, err := s.GoalTasks(ctx, g)
+		if err != nil {
+			return nil, fmt.Errorf("list the tasks of goal %s: %w", g, err)
+		}
+		var clears []string
+		self := true
+		for _, t := range tasks {
+			if t.Status != store.TaskBlocked && t.Status != store.TaskFailed {
+				continue
+			}
+			br, err := s.GetBranch(ctx, t.ID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, fmt.Errorf("read the branch of %s for what clears its block: %w", t.ID, err)
+			}
+			c := blockclear.Of(t, br)
+			self = self && blockclear.SelfClearing(c)
+			clears = append(clears, t.ID+" "+blockclear.Describe(c))
+		}
+		if !self || len(clears) == 0 {
+			operator = append(operator, g)
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("Goal %s is blocked; %s.", g, strings.Join(clears, "; ")))
+	}
+	if len(operator) > 0 {
+		lines = append([]string{blockedWaitLine(operator)}, lines...)
+	}
+	return lines, nil
 }
 
 // blockedWaitLine says that the run waits for the operator to retry the blocked goals.

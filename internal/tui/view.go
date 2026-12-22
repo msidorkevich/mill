@@ -88,6 +88,17 @@ func unreachableLine(items []needs.Item) string {
 	return ""
 }
 
+// hostLine is the What of the host item among items, as the status line shows it; "" when
+// there is none.
+func hostLine(items []needs.Item) string {
+	for _, it := range items {
+		if it.Kind == needs.KindHost {
+			return it.What
+		}
+	}
+	return ""
+}
+
 // placeholder is a view that later tasks replace.
 type placeholder struct{ title string }
 

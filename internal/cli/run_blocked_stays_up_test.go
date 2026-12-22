@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -187,5 +188,74 @@ func TestBlockedUpRunWithoutWatchingExitsAsBefore(t *testing.T) {
 				t.Errorf("a run without watching waits for the operator:\n%s", r.stdout)
 			}
 		})
+	}
+}
+
+// needsClearBlock blocks task g2/a of root, recording c as what clears it unless c is nil.
+func needsClearBlock(t *testing.T, root string, c *store.BlockClear) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	s := openTestStore(t, root)
+	for _, st := range []string{store.TaskRunning, store.TaskBlocked} {
+		if err := s.SetTaskStatus(ctx, "g2/a", st, store.PhaseGate, "check failed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c != nil {
+		if err := s.SetBlockClear(ctx, "g2/a", *c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+func TestRunBlockedLinesWaitForTheOperatorOnlyForOperatorBlocks(t *testing.T) {
+	t.Parallel()
+	root, _, _ := blockedUpRepo(t, "")
+	s := needsClearBlock(t, root, nil)
+	ctx := context.Background()
+	lines, err := blockedGoalLines(ctx, s, []string{"g2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{blockedUpWaitLine}; !slices.Equal(lines, want) {
+		t.Errorf("operator block: lines = %q, want %q", lines, want)
+	}
+	if err := s.SetBlockClear(ctx, "g2/a", store.BlockClear{Kind: store.ClearTaskLands, Ref: "g1/a"}); err != nil {
+		t.Fatal(err)
+	}
+	lines, err = blockedGoalLines(ctx, s, []string{"g2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"Goal g2 is blocked; g2/a clears when g1/a lands."}; !slices.Equal(lines, want) {
+		t.Errorf("self-clearing block: lines = %q, want %q", lines, want)
+	}
+}
+
+func TestRunBlockedSelfClearingGoalKeepsTheRunUpWithoutWaitingForTheOperator(t *testing.T) {
+	t.Parallel()
+	root, _, _ := blockedUpRepo(t, "")
+	// The goal itself cannot land while its only task is blocked: the condition never holds here.
+	needsClearBlock(t, root, &store.BlockClear{Kind: store.ClearGoalLands, Ref: "g2"})
+	ctx, cancel := context.WithCancel(testenv.HangContext(t))
+	defer cancel()
+	out, done := blockedUpStart(t, ctx, root, true)
+	const want = "Goal g2 is blocked; g2/a clears when g2 lands."
+	testenv.Eventually(t, "the run says what clears the block", func() bool {
+		return strings.Contains(out.String(), want)
+	})
+	select {
+	case r := <-done:
+		t.Fatalf("the run ended while its goal waits for its block to clear: %+v", r)
+	default:
+	}
+	if !rwLockHeld(t, root) {
+		t.Error("the run lock is free while the run waits for the block to clear")
+	}
+	cancel()
+	r := testenv.Receive(t, "the run's end after the cancel", done)
+	if strings.Contains(r.stdout, "waiting for the operator") {
+		t.Errorf("a goal whose block clears itself waits for the operator:\n%s", r.stdout)
 	}
 }

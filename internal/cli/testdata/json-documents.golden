@@ -854,6 +854,8 @@ mill/review-waves@1 .schema string
 mill/needs@1 .items array
 mill/needs@1 .items[] object
 mill/needs@1 .items[].ci string,omitempty
+mill/needs@1 .items[].clear_kind string,omitempty
+mill/needs@1 .items[].clears string,omitempty
 mill/needs@1 .items[].command string
 mill/needs@1 .items[].goal_id string
 mill/needs@1 .items[].info bool,omitempty

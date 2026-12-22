@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/msidorkevich/mill/internal/blockclear"
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/graph"
@@ -232,6 +233,9 @@ func (v *detailView) View(width, height int) string {
 			}
 			fmt.Fprintf(&b, "%s dropped: %s (it never runs again)\n", graph.Mark(t.Status), strx.OneLine(reason))
 		}
+		if t.Status == store.TaskBlocked {
+			fmt.Fprintf(&b, "blocked: %s\n", v.blockClears(t))
+		}
 		b.WriteString(repoLine)
 		v.writeNow(&b, paths, width)
 		fmt.Fprintf(&b, "attempts: %d  cost: $%.2f\n", len(d.show.Attempts), d.show.Usage.CostUSD)
@@ -283,6 +287,19 @@ func (v *detailView) View(width, height int) string {
 	}
 	b.WriteString(keys)
 	return clip(b.String(), width, height)
+}
+
+// blockClears says what clears blocked task t: the Clears of its needs item in the latest
+// snapshot, else the condition derived from t alone.
+func (v *detailView) blockClears(t store.Task) string {
+	if v.snap != nil {
+		for _, it := range v.snap().Needs {
+			if it.TaskID == t.ID && it.Clears != "" {
+				return it.Clears
+			}
+		}
+	}
+	return blockclear.Describe(blockclear.Of(t, store.Branch{}))
 }
 
 // writeNow renders, in full, what mill does with the task now: the move phase of its claim
