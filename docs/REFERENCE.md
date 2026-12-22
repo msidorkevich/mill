@@ -41,6 +41,13 @@ Mill reads the reports after the command exits and uses them in two ways:
   real failure; if the third run passes, or none of its failing tests failed before, the command is
   flaky. At the task gate of an ordinary run, flaky tests block the task and a draft goal is
   proposed to fix them (see `gate-flaky-blocked` under [Event stream](#event-stream-mill-events)).
+  A draft that names no failing test is never approved by mill itself (see `auto_approve_flaky_fix` in
+  [CONFIG.md](CONFIG.md)); it waits for `mill plan approve`.
+- A timed-out command (`gate_timeout`), a command killed by a signal, or a go test binary that ran out of
+  its `-timeout`, which names no failing test, is load, not flakiness. When its re-run passes, it goes to
+  the gate's load list (the gate passes, with no `gate-flaky` event and no draft); when the re-run fails
+  too, the command fails as any failure does. A timed-out command whose report names failing tests is
+  flaky for those tests.
 - When the gate passes, mill uses them to name the skipped tests among the test skips the task added
   (see **Skipped tests** in [GUIDE.md](GUIDE.md#plans-and-goals)). The names are stored in the `skipped-tests` event and appear in
   the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
@@ -73,7 +80,9 @@ In the gate of a task attempt, every command also gets the environment variable
 `MILL_GATE_CHANGED_FILES`: the absolute path of `changed-files.txt` in the gate's log directory.
 The file lists the paths the task changed, one per line, each ending with a newline, sorted. It is
 empty when the task changed no file. A `check_cmd` may use it to run only the checks those paths
-need.
+need. The repository's `make test` does so: `scripts/gate-pkgs.sh` prints the packages holding those
+paths, without their dependents, and every package when the list is missing or empty or a changed path
+is `go.mod`, `go.sum`, `Makefile`, under `scripts/` or under `.github/`. `make ci` runs every package.
 
 The variable is set only for a task attempt's gate. In every other gate it is absent, even when the
 environment mill itself runs in has it. A `check_cmd` that ignores it runs everything, and a script
@@ -1088,6 +1097,27 @@ reasons that mill writes most often:
 A failed gate blocks the task with its own failure text. The `reason` of a rejected task (`rejected:
 ...`) and of a task on hold (`on hold: dependency ... was rejected`) is for display only; see
 [`mill review reopen`](GUIDE.md#reviewing-publishing-and-syncing).
+
+**The publish block cause `base-moved`.** A publish block also records its cause in the store (the
+`publish_block_cause` column; the JSON documents do not print it). The cause is `base-moved` when the
+publish was refused by the own-paths rule: the published tree of the task would differ from its gated
+head in files its parent's unlanded change does not touch, because the base branch moved under the
+parent. Its reason names the retry (`mill run <goal> --retry-blocked`, or `mill task retry <id>`). Any
+other publish refusal records no cause. The cause clears with the publish block, and a re-block replaces it.
+
+### Keeper pass actions
+
+A keeper pass (the run's merge check, `mill sync`, `mill keep`) decides one action per task of the goals
+it covers. The action `retry-publish` covers a task whose publish block has
+the cause `base-moved` (above) once every one of its dependencies has landed, or when it has none. The
+pass then queues one `retry-held` keeper work item for the task (reason `retry: publish refused after
+the base moved`; see [Keeper work kinds](#keeper-work-kinds)), so at most one is queued even across
+passes. The item moves the task onto its base, gates it and publishes it, with no new attempt. The pass
+prints `<task>: its publish was refused after the base moved, and every dependency has landed; queued
+its retry`, or `<task>: retry already queued (keeper work <n>)` when one is queued. When the action runs,
+the pass rechecks the task: if it is no longer blocked by a base-moved publish, the pass skips it with
+`no longer blocked by a publish refused after the base moved` and queues nothing. A publish block with
+another cause gets no `retry-publish` action; it waits for the command its reason names.
 
 ### Wait reasons (`wait_reason`)
 

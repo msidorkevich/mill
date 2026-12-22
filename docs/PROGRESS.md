@@ -3830,7 +3830,7 @@ docs task ticks it and moves it into the goal's section.
   at least twice the number of CPUs, or when the machine runs on battery, and say so in its output;
   it still repeats the tests. A flaky-fix goal, whose point is to reproduce a failure under load,
   keeps the full stress (for example through `BURNERS` set explicitly).
-- [ ] Finding 231: almost every gate spends most of its time in `internal/cli`. The go test cache
+- [x] Finding 231: almost every gate spends most of its time in `internal/cli`. The go test cache
   already skips unchanged packages (in six `g136` gates on 2026-12-18 only 3-12 of 55 packages
   ran), but `internal/cli` imports nearly everything, so it runs in nearly every gate and took
   6-19 minutes of each (`run-wire-keeper-work` 19m30s, `run-merge-timer-own-loop` 12m51s,
@@ -3883,6 +3883,9 @@ docs task ticks it and moves it into the goal's section.
   `cached: github.com/msidorkevich/mill/internal/repotest`,
   `cachecheck: 3 of 3 packages cached in the worktree`, `cachecheck: ok, only allowed packages
   reran`.
+  Fixed in `g142`: `make test` (so `make check`) runs only the packages holding the gate's changed
+  files (`scripts/gate-pkgs.sh`); dependent packages are left to CI's `make ci`, which runs everything,
+  and a change to `go.mod`, the `Makefile`, `scripts/` or `.github/` runs every package.
 - [ ] Finding 232: a retry request stops the scheduler while it publishes a verified task. On
   2026-12-19 the operator ran `mill run g137 --retry-blocked` at 18:31 UTC against the live run.
   The run put the four blocked tasks back to pending at 18:31:50, then, still applying the
@@ -3898,7 +3901,7 @@ docs task ticks it and moves it into the goal's section.
   in the PR body, not in `mill task show`, and not given to the verifier, which passed the task
   saying it could not see the report and so did not check that criterion. The implementer's
   summary and notes should go into the PR body and `mill task show`, and to the verifier.
-- [ ] Finding 234: ready tasks start, and queued gates run, in plan order, not by the length of the
+- [x] Finding 234: ready tasks start, and queued gates run, in plan order, not by the length of the
   chain behind them. `ScheduleCandidates` reads tasks in goal order then insertion order (`ORDER BY
   rowid`), and the scheduler starts the first ready ones while slots are free; the gate slot is
   likewise served in arrival order. A goal's duration is set by its longest chain: in `g140` that is
@@ -3909,7 +3912,8 @@ docs task ticks it and moves it into the goal's section.
   ready, or several gates are queued, mill should take first the task with the longest estimated
   chain of dependents behind it (the same estimate `mill plan show` prints as the longest chain), so
   the critical path never waits behind work that has slack.
-- [ ] Finding 235: tasks waiting for a gate count against `max_in_flight`, so agents sit idle while
+  Fixed in `g142`: ready tasks and queued task gates are ordered by the longest remaining chain of unfinished dependents (`graph.DependentChains`), so the critical path starts first.
+- [x] Finding 235: tasks waiting for a gate count against `max_in_flight`, so agents sit idle while
   the gate is the bottleneck. Measured over the first 10 hours of `g140` (2026-12-20, `max_parallel
   = 2`, `max_parallel_gates = 1`, `max_in_flight` 3): at least one verified task waited for the gate
   98% of the time and two waited 46%, the gate slot ran task gates 74% of the time, and no agent ran
@@ -3924,7 +3928,8 @@ docs task ticks it and moves it into the goal's section.
   already bounded by `max_parallel`. Shorter gates (finding 231: a gate runs the packages the task
   changed and its checks, and leaves dependent packages such as `internal/cli` to CI) raise the
   throughput itself.
-- [ ] Finding 236: a gate that times out under load is taken for a flaky command, and mill drafts a
+  Fixed in `g142`: a task waiting for a gate slot or for the machine load no longer counts against `max_in_flight`; keeper work still does.
+- [x] Finding 236: a gate that times out under load is taken for a flaky command, and mill drafts a
   flaky-fix goal that cannot fix anything. On 2026-12-20 the re-gate of the verified
   `g140/keeper-ci-rerun` before its publish (phase `sync`) ran `make check` at a load of 213 on 8
   CPUs with 3 GiB of swap in use (two gates and two agents) and hit `gate_timeout` (20m) at 18:23
@@ -3935,6 +3940,7 @@ docs task ticks it and moves it into the goal's section.
   a draft would have been approved and run by itself. A gate that timed out, or was killed, with no
   failing test is load, not flakiness: mill should retry it (once the load allows) without blocking
   the task, and draft or auto-approve a flaky-fix goal only for named tests.
+  Fixed in `g142`: a timed-out or signal-killed gate command that names no failing test is load, not flakiness (it passes when its re-run passes, with no flaky event or draft), and a flaky-fix draft that names no failing test is never auto-approved.
 - [ ] Finding 237: the planner put the producer of new keeper work before its consumer, and the
   verifier then refused the guard that kept the gate green, so the task failed all its attempts. In
   `g140`, `scheduler-retry-queues-held-work` makes a retry queue `store.KeeperWorkRetryHeld` items
@@ -3952,7 +3958,7 @@ docs task ticks it and moves it into the goal's section.
   verifier finding and the gate pull in opposite directions (the change the verifier wants breaks
   existing tests outside the task), mill should stop and ask with both quoted instead of spending
   the remaining attempts.
-- [ ] Finding 238: a run whose goal blocks ends, so every operator fix needs a new run, and
+- [x] Finding 238: a run whose goal blocks ends, so every operator fix needs a new run, and
   `--retry-blocked` then runs in the operator's shell. On 2026-12-20 at 20:55 UTC
   `g140/scheduler-retry-queues-held-work` was blocked after its last attempt; the other two pending
   tasks depended on it, the goal became `blocked`, and the `mill run g140` started from the
@@ -3966,7 +3972,8 @@ docs task ticks it and moves it into the goal's section.
   operator, idle and listening for retry requests (as it does for published goals with
   `watch_after_run`), and end only when the operator stops it or every goal lands; and a retry with
   no live run should start the run detached, as the dashboard does, not in the caller's foreground.
-- [ ] Finding 239: a task blocked because its publish was refused after the base moved stays
+  Fixed in `g142`: a run whose goal is blocked on the operator stays up with `watch_after_run` and applies the retry requests it gets, and `mill run <goal> --retry-blocked` with no live run starts the run detached.
+- [x] Finding 239: a task blocked because its publish was refused after the base moved stays
   blocked until the operator retries, and the block message names commands that do not retry it.
   On 2026-12-21 `g140/cli-run-retry-held-work` passed its gate on a master from before #1109 and
   #1110 (two `docs/PROGRESS.md` findings merged mid-run); its parent
@@ -3982,6 +3989,7 @@ docs task ticks it and moves it into the goal's section.
   an approved, gated task should be retried by the keeper the way `--retry-blocked` does it (move,
   gate, publish), at least once its parent has landed; and the refusal should name the command
   that retries it.
+  Fixed in `g142`: a publish refused after the base moved is recorded with the cause `base-moved`, and once its dependencies have landed the keeper queues its retry (move, gate, publish) with no new attempt.
 - [ ] Finding 240: a block does not say what would clear it, so a task stays blocked after its cause
   is gone, and each kind of block needs its own retry rule. On 2026-12-21 four `g142` tasks
   (`store-gate-queue-priority`, `flaky-autoapprove-needs-test`, `detach-package`,

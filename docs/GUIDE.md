@@ -32,6 +32,15 @@ rot unseen. `make ci` runs every test with `-tags e2e` as well, after the same f
 checks, and CI runs `make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file
 that starts with `//go:build e2e`.
 
+**Gates run only what changed.** A task's gate names its changed files in `MILL_GATE_CHANGED_FILES`
+(see [Changed files of a task](REFERENCE.md#changed-files-of-a-task)), and `make test` (so `make check`)
+then runs only the packages holding those files (`scripts/gate-pkgs.sh`), not the packages that depend
+on them. A change to `go.mod`, `go.sum`, the `Makefile`, `scripts/` or `.github/`, and a missing or empty
+list, run every package. The task's own checks, from its spec, run in its gate as well. Dependent packages
+such as `internal/cli` are left to CI, which runs `make ci` (every package, with `-tags e2e`) on every PR
+and catches what a task gate does not. Run by hand, without `MILL_GATE_CHANGED_FILES`, `make check` runs
+every package as before.
+
 `make check` shows live progress when [gotestsum](https://github.com/gotestyourself/gotestsum) is on
 your PATH. Install it with `brew install gotestsum` or
 `go install gotest.tools/gotestsum@v1.13.0`. Without it, `make check` falls back to plain
@@ -642,10 +651,14 @@ added to any goal with `mill goal add-task` and tasks queued with `mill task run
 runs; `mill task run` joins the scheduler and waits for its task's result (same exit codes as
 before). If no scheduler is running, `mill task run` starts one for that task. The scheduler
 starts a task once all its dependencies are verified, and never runs two tasks whose `owns`
-overlap together; both limits apply across all goals. `max_parallel` (default `2`) counts agents
+overlap together; both limits apply across all goals. When several tasks are ready, the one with the
+longest remaining chain of unfinished dependents starts first (the critical path, the same chain
+`mill plan show` prints as its longest chain); a queued task gate is served in that order too, so the
+critical path never waits behind work with slack. `max_parallel` (default `2`) counts agents
 only: at most that many tasks run an agent at the same time, and a task in its gate holds no agent
 slot, so another task can run its agent meanwhile. `max_in_flight` caps the tasks started and not
-yet finished, whether they run an agent or sit in a gate. Unset, it is `max_parallel +
+yet finished that hold an agent slot or keeper work; a task waiting for a gate slot or for the
+machine load does not count against it, so agents keep working while the gates queue. Unset, it is `max_parallel +
 max_parallel_gates` (3 with the defaults); it must be at least `max_parallel`. Gates are limited
 separately by `max_parallel_gates` (see gate slots below). Each task gets the branch
 `mill/<goal>/<task>`, built on its dependencies' branches. When every task is verified the goal
@@ -818,8 +831,15 @@ To release the task:
 1. Approve the fix goal (`mill plan approve <goal>`), run it and merge it.
 2. Nothing more: mill retries the task by itself once the fix goals have landed.
 
+**A timeout with no failing test is load, not flakiness.** A gate command that timed out (`gate_timeout`),
+was killed by a signal, or whose go test binary ran out of its `-timeout`, and that names no failing test,
+says nothing about the code. When its re-run passes, mill records it as load: the gate passes, with no
+`gate-flaky` event and no flaky-fix draft. A re-run that fails again fails the gate as any failure does.
+A timed-out command whose report names failing tests is still flaky for those tests.
+
 **Approved by mill.** With `auto_approve_flaky_fix` (default `true`, see [CONFIG.md](CONFIG.md)), mill
-approves the draft it made itself when it is still unedited, every task of it is size `S`, and its
+approves the draft it made itself when it is still unedited, it names at least one failing test, every
+task of it is size `S`, and its
 estimated cost fits the budget of one `S` task. The goal gets a `flaky-fix-auto-approved` event, and
 no approval is needed: a `mill run` whose scope covers the blocked task's goal takes the approved fix
 goal into the same run, so its fix task runs beside the other work (a run limited to one task does not
@@ -1577,8 +1597,12 @@ scheduler takes each request up once, on its next poll while tasks run or after 
 with the same retry as above (parents first, re-preparation, the base check), and starts the tasks
 it put back to pending; a request whose goal has no blocked or failed task left is dropped with a
 log line. A scheduler started for another goal or a single task does not retry the goal: the
-command refuses and says to run it after that scheduler ends. With no scheduler running,
-`--retry-blocked` runs in the command itself as before.
+command refuses and says to run it after that scheduler ends. With no scheduler running for the goal,
+`mill run <goal> --retry-blocked` starts the run detached, as the dashboard does: it prints
+`Started a detached run of <goal> (pid N); log: <path>. Follow it with mill watch <goal> or mill tui.`
+and exits 0. The detached run applies the retry in its own session, so it outlives the shell that typed
+the command. If the run cannot be started, the command fails and says to run `mill run <goal>` in the
+foreground instead.
 
 **A retry changes task states only.** A retry request, whether it goes to a running scheduler or is
 made by `--retry-blocked` itself, only changes task states and queues work. A task that keeps its
@@ -1886,7 +1910,17 @@ run` merge tick, `mill keep` pass or `mill sync`) tries again. Nothing else hold
 rejecting verifier blocks the task, and its reason names the step that failed. `publish_blocked` tells
 a publish block apart: the task keeps its approval. A conflict that still exists after the move blocks it with
 ``... also after it was moved onto the base branch once; run `mill task rebase <id>` to move it
-again``. A publish block starts no new attempt. To continue, fix what the reason names, then run
+again``. A publish block starts no new attempt.
+
+**A publish refused after the base moved.** When the base branch moved under a task's parent, the
+published commit of the task can change files the task does not own, and mill refuses to publish a tree
+that was never gated. The block then says it was refused because the base moved, and names the retry
+command. Once every dependency of the task has landed, the keeper retries it by itself: the run's merge
+check, `mill sync` and `mill keep` queue a retry that moves the task onto its base, gates it and publishes
+it, with no new attempt. Nothing is needed from you unless the retry is refused again. To retry it at
+once, use the command the block names.
+
+To continue after any other publish block, fix what the reason names, then run
 `mill task retry <id>` or `mill run <goal> --retry-blocked`: each moves the task onto the base again
 and publishes it. `mill task rebase <id>` does the same and prints what became of it (see
 [`mill task rebase`](REFERENCE.md#mill-task-rebase-and-the-retry-of-a-publish-block)). A blocked task
@@ -1992,6 +2026,12 @@ slot leaves the task as it was and lists it as skipped with the reason, for exam
 
 The run prints `Watching <goals> until it lands (every <interval>); Ctrl-C to stop.` (or `until
 they land` for several goals) once a goal has published work, and `Landed: <goal>` when it lands.
+With `watch_after_run` on, a run also stays up while a goal it covers is blocked on the operator. It
+prints once `Goal <goal> is blocked; waiting for the operator: run mill run <goal> --retry-blocked to
+retry.`, then idles (no agent or gate runs) and takes the next retry request for that goal, or a goal
+request, so `mill run <goal> --retry-blocked` from another shell reaches the run that is waiting and the
+retry starts in it. When no covered goal waits for the operator any more, the run goes on or exits as described below.
+
 The run exits when its work is done and no goal of the repository has published or queued work left,
 printing `Nothing left to watch: no goal of this repository is published and unlanded.` (a goal whose only
 verified tasks wait for review, `publish = "manual"`, does not keep it going). Ctrl-C stops it and prints
