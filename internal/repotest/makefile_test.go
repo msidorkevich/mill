@@ -443,7 +443,7 @@ func mkDryRun(t *testing.T, target string, args ...string) string {
 	cmd := exec.Command(makeBin, append([]string{"-n", target}, args...)...)
 	// A copy of the repository's Makefile and scripts: make reads nothing of the checkout.
 	cmd.Dir = t.TempDir()
-	repoWriteFiles(t, cmd.Dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/stress.sh", "scripts/cachecheck.sh", "scripts/cachecheck-allowed.txt")
+	repoWriteFiles(t, cmd.Dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/contract-tests.txt", "scripts/stress.sh", "scripts/cachecheck.sh", "scripts/cachecheck-allowed.txt")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MILL_TEST_REPORT_DIR="}
 	out, err := cmd.CombinedOutput()
 	if err != nil {

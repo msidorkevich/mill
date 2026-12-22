@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +47,8 @@ func gatePkgsTree(t *testing.T) string {
 	}
 	script := repoFile(t, "scripts/gate-pkgs.sh")
 	gatePkgsWrite(t, filepath.Join(dir, "scripts", "gate-pkgs.sh"), string(script))
+	contracts := repoFile(t, "scripts/contract-tests.txt")
+	gatePkgsWrite(t, filepath.Join(dir, "scripts", "contract-tests.txt"), string(contracts))
 	return dir
 }
 
@@ -171,5 +174,97 @@ func TestGatePkgsScopesMakeTestAndCheckButNotCI(t *testing.T) {
 func TestGatePkgsMakeTestRunsEverythingWhenTheScriptFails(t *testing.T) {
 	if got := gatePkgsMake(t, "test", false); !strings.HasSuffix(got, " -count=1 ./...") {
 		t.Errorf("make test without the script ran the tests with %q, want ./...", got)
+	}
+}
+
+// gatePkgsCalls runs make test in a temporary repository, with changed as MILL_GATE_CHANGED_FILES
+// (unset when empty), and returns the calls the fake go and gotestsum logged and the make output.
+// Each logged call is its arguments; a go test with -run exits with runExit. withList false removes
+// scripts/contract-tests.txt.
+func gatePkgsCalls(t *testing.T, changed, runExit string, withList bool) ([]string, string, error) {
+	t.Helper()
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	dir, bin := gatePkgsTree(t), t.TempDir()
+	gatePkgsWrite(t, filepath.Join(dir, "Makefile"), string(repoFile(t, "Makefile")))
+	if !withList {
+		if err := os.Remove(filepath.Join(dir, "scripts", "contract-tests.txt")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const fake = `#!/bin/sh
+case $1 in vet) exit 0 ;; esac
+echo "$*" >> calls.log
+case " $* " in *" -run "*) exit "$RUN_EXIT" ;; esac
+exit 0
+`
+	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(fake))
+	testenv.WriteExecutable(t, filepath.Join(bin, "gotestsum"), []byte(fake))
+	testenv.WriteExecutable(t, filepath.Join(bin, "gofmt"), []byte("#!/bin/sh\nexit 0\n"))
+	cmd := exec.Command(makeBin, "test", "GOTESTFLAGS=-count=1")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + dir,
+		"MILL_TEST_REPORT_DIR=", "RUN_EXIT=" + runExit}
+	if changed != "" {
+		cmd.Env = append(cmd.Env, "MILL_GATE_CHANGED_FILES="+gatePkgsList(t, changed))
+	}
+	out, err := cmd.CombinedOutput()
+	logged, readErr := os.ReadFile(filepath.Join(dir, "calls.log"))
+	if readErr != nil && err == nil {
+		t.Fatal(readErr)
+	}
+	return strings.Split(strings.TrimSuffix(string(logged), "\n"), "\n"), string(out), err
+}
+
+func TestGatePkgsRunsEachContractTestInItsPackage(t *testing.T) {
+	calls, out, err := gatePkgsCalls(t, "internal/store/x.go\n", "0", true)
+	if err != nil {
+		t.Fatalf("make test: %v\n%s", err, out)
+	}
+	for _, want := range []string{
+		"test -count=1 -run ^(TestJSONDocumentFields|TestEveryJSONCommandPrintsItsSchema)$ ./internal/cli",
+		"test -count=1 -run ^TestJSONDocumentFields$ ./internal/hook",
+		"test -count=1 -run ^TestSchemasAreValidJSON$ ./internal/prompt",
+		"test -count=1 -run ^TestValidateJSONAcceptsMillOutputSchemas$ ./internal/runner",
+		"test -count=1 -run ^TestRepositoryDocLinks$ ./internal/repotest",
+	} {
+		if !slices.Contains(calls, want) {
+			t.Errorf("scoped make test did not run %q; calls:\n%s", want, strings.Join(calls, "\n"))
+		}
+	}
+}
+
+func TestGatePkgsSkipsContractTestsWhenEveryPackageRuns(t *testing.T) {
+	for _, tt := range []struct{ name, changed string }{
+		{"unscoped", ""},
+		{"script falls back to every package", "Makefile\n"},
+	} {
+		calls, out, err := gatePkgsCalls(t, tt.changed, "0", true)
+		if err != nil {
+			t.Fatalf("%s: make test: %v\n%s", tt.name, err, out)
+		}
+		for _, call := range calls {
+			if strings.Contains(call, " -run ") {
+				t.Errorf("%s: make test ran a contract test again: %q", tt.name, call)
+			}
+		}
+		if len(calls) == 0 || !strings.HasSuffix(calls[len(calls)-1], " ./...") {
+			t.Errorf("%s: make test did not run every package; calls:\n%s", tt.name, strings.Join(calls, "\n"))
+		}
+	}
+}
+
+func TestGatePkgsFailsWhenAContractTestFails(t *testing.T) {
+	calls, out, err := gatePkgsCalls(t, "internal/store/x.go\n", "1", true)
+	if err == nil {
+		t.Fatalf("make test passed although a contract test failed; calls:\n%s\n%s", strings.Join(calls, "\n"), out)
+	}
+}
+
+func TestGatePkgsFailsWhenTheContractListIsMissing(t *testing.T) {
+	if _, out, err := gatePkgsCalls(t, "internal/store/x.go\n", "0", false); err == nil {
+		t.Fatalf("make test passed without scripts/contract-tests.txt:\n%s", out)
 	}
 }
