@@ -2640,7 +2640,9 @@ func republishBlocked(ctx context.Context, env Env, s *store.Store, cfg config.C
 	}
 	// A failure before the drain, e.g. no host, leaves the old reason.
 	if publishBlocked(now) && !strings.Contains(msg, strings.TrimSpace(now.Reason)) {
-		return errors.Join(err, s.BlockPublish(context.WithoutCancel(ctx), t.ID, t.PublishBlocked, msg))
+		// Only the reason changes: the cause stays the one the block has, which is base-moved when
+		// the drain's publish was refused that way.
+		return errors.Join(err, s.BlockPublishCause(context.WithoutCancel(ctx), t.ID, t.PublishBlocked, msg, now.PublishBlockCause))
 	}
 	return err
 }

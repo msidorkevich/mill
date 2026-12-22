@@ -201,13 +201,19 @@ func (w *Worker) Block(ctx context.Context, id, reason string) error {
 }
 
 // BlockPublish blocks task id with reason because publishing its approved, verified attempt
-// failed, keeping the approval (store.BlockPublish). attempt is the approved attempt. A task
-// that landed or was dropped meanwhile is not blocked: BlockPublish returns a *GoneError.
-func (w *Worker) BlockPublish(ctx context.Context, id string, attempt int, reason string) error {
+// failed, keeping the approval (store.BlockPublishCause). attempt is the approved attempt.
+// failure is the publish's error, if the publish is what failed: a publish.BaseMovedRefusal is
+// recorded as the block's cause (store.PublishBlockBaseMoved), anything else leaves it empty. A
+// task that landed or was dropped meanwhile is not blocked: BlockPublish returns a *GoneError.
+func (w *Worker) BlockPublish(ctx context.Context, id string, attempt int, reason string, failure ...error) error {
 	if err := w.Gone(ctx, id); err != nil {
 		return err
 	}
-	if err := w.Store.BlockPublish(ctx, id, attempt, reason); err != nil {
+	cause := ""
+	if publish.BaseMovedRefusal(errors.Join(failure...)) {
+		cause = store.PublishBlockBaseMoved
+	}
+	if err := w.Store.BlockPublishCause(ctx, id, attempt, reason, cause); err != nil {
 		if gerr := w.Gone(ctx, id); gerr != nil {
 			return gerr
 		}
