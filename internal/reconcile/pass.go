@@ -18,6 +18,13 @@ type Executor interface {
 	Skip(ctx context.Context, a Action) error
 }
 
+// RetryPublisher is implemented by an Executor that carries out RetryPublish actions; it
+// re-checks the action itself. A pass whose executor does not implement it leaves those tasks
+// alone.
+type RetryPublisher interface {
+	RetryPublish(ctx context.Context, a Action) error
+}
+
 // Skipped is a task whose action a pass did not take because the task (or a dependency of it)
 // changed since the snapshot. The next pass decides it again.
 type Skipped struct {
@@ -33,7 +40,8 @@ type Report struct {
 
 // Run is one reconcile pass: it reads the snapshot once, decides on it and, for each action in
 // order, re-checks the task (Recheck, which calls d.BeforeAct first; Skip and WaitParent
-// actions, which change nothing, only get d.BeforeAct) and calls the executor
+// actions, which change nothing, and RetryPublish actions, which the executor re-checks itself,
+// only get d.BeforeAct) and calls the executor
 // method of its kind. A stale action is recorded in Report.Skipped, and so are the actions
 // decided for the task's descendants; the pass goes on with the next action. A WaitParent
 // action whose dependency's head or status an earlier action of the pass changed is decided again on a
@@ -129,7 +137,7 @@ func (p *pass) run(ctx context.Context, a Action) error {
 		}
 		a = na
 	}
-	if a.Kind != Skip && a.Kind != WaitParent {
+	if a.Kind != Skip && a.Kind != WaitParent && a.Kind != RetryPublish {
 		// Skip and WaitParent leave the task as it is: there is nothing to re-check, and a
 		// parent forge state the snapshot could not tell would fail the re-check.
 		v, err := Recheck(ctx, p.d, a)
@@ -188,6 +196,11 @@ func (p *pass) exec(ctx context.Context, a Action) error {
 		return p.ex.WaitParent(ctx, a)
 	case Skip:
 		return p.ex.Skip(ctx, a)
+	case RetryPublish:
+		if rp, ok := p.ex.(RetryPublisher); ok {
+			return rp.RetryPublish(ctx, a)
+		}
+		return nil
 	}
 	return fmt.Errorf("reconcile: action %s on %s has an unknown kind", a.Kind, a.TaskID)
 }
