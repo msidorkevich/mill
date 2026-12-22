@@ -30,6 +30,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/skiptest"
+	"github.com/msidorkevich/mill/internal/sleepwatch"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/sysload"
@@ -63,6 +64,10 @@ type Pipeline struct {
 	AgentEnvAllow []string
 	// Now is the clock for durations in progress lines; defaults to time.Now.
 	Now func() time.Time
+	// Sleep detects that the machine slept during an agent run. An implementer or verifier
+	// run that timed out or failed while the machine slept is transient: it counts as no
+	// attempt. Nil means sleep is never detected.
+	Sleep *sleepwatch.Watch
 	// LiveUsageInterval is the minimum time between live usage writes for one attempt;
 	// zero means DefaultLiveUsageInterval.
 	LiveUsageInterval time.Duration
@@ -135,7 +140,7 @@ func (p *Pipeline) snapshot(cfg config.Config) *Pipeline {
 		MaxParallelGates: p.MaxParallelGates, GateSlotPoll: p.GateSlotPoll, GatePower: p.GatePower, BudgetPoll: p.BudgetPoll,
 		LoadProbe: p.LoadProbe, LoadPoll: p.LoadPoll, RestackGate: p.RestackGate, ReapGrace: p.ReapGrace,
 		ReapPoll: p.ReapPoll, reap: p.reap, reapGroups: p.reapGroups, GroupSampleInterval: p.GroupSampleInterval,
-		onGroupSeen: p.onGroupSeen, liveUsageAfter: p.liveUsageAfter, parent: root,
+		onGroupSeen: p.onGroupSeen, liveUsageAfter: p.liveUsageAfter, Sleep: p.Sleep, parent: root,
 	}
 }
 
@@ -429,6 +434,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 		logDir := filepath.Join(p.Paths.Runs, t.ID, fmt.Sprintf("a%d", n))
 		transient = false
+		out.slept = false
 		// A request recorded while the run was going joins the scope of the next attempt.
 		if n > prev+1 {
 			if requests, err = ScopeRequests(ctx, p.Store, t.ID); err != nil {
@@ -512,6 +518,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if ar.authExpired {
 				return p.pauseAuth(ctx, t, &br, n, runner.RoleImplementer, true, out)
 			}
+			out.slept = ar.slept
 			if ar.stop != "" {
 				out.RateLimited, out.ResetsAt, out.Unreachable, out.HostFailed = ar.rateLimited, ar.res.ResetsAt, ar.unreachable, ar.hostFailed
 				if ar.unreachable || ar.hostFailed {
@@ -530,6 +537,11 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				// Not the task's fault: no finding, and the next attempt keeps the findings
 				// this one started with. Whatever changed is committed below.
 				transient = true
+				if ar.slept {
+					// Cut off by sleep: no attempt, and the next attempt starts at once.
+					out.Attempts--
+					reran++
+				}
 			case ar.res.Status != runner.StatusOK:
 				findings = []prompt.Finding{{Source: "mill", Issue: "the implementer run failed: " + ar.res.Error}}
 			case perr != nil:
@@ -1079,6 +1091,7 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 		out, err = p.pauseAuth(ctx, t, &br, n, runner.RoleVerifier, true, out)
 		return out, nil, true, "", err
 	}
+	out.slept = out.slept || vr.slept
 	if vr.stop != "" {
 		out.RateLimited, out.ResetsAt, out.Unreachable, out.HostFailed = vr.rateLimited, vr.res.ResetsAt, vr.unreachable, vr.hostFailed
 		if vr.rateLimited {
@@ -1758,6 +1771,9 @@ type agentRun struct {
 	hostFailed bool
 	// authExpired is true when the runner's login expired or its credentials were rejected.
 	authExpired bool
+	// slept is true when the machine slept during the run. A timeout or failure of a run
+	// that slept is turned into a transient result.
+	slept bool
 }
 
 // agent runs one agent as attempt row id, which startAttempt inserted, with budget
@@ -1798,6 +1814,10 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	}
 	defer stopWatch() // also on a runner panic; the normal path stops it explicitly below
 	var recordWarn, sampleWarn sync.Once
+	var span *sleepwatch.Span
+	if p.Sleep != nil {
+		span = p.Sleep.Start()
+	}
 	res, runErr := p.Runner.Run(rctx, runner.Request{
 		Role: role, TaskID: t.ID, Prompt: promptText, Dir: dir, Schema: schema, Tools: tools,
 		Model: model, Budget: limits, Count: p.Cfg.Budget.Count,
@@ -1892,6 +1912,17 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	case res.Status == runner.StatusCancelled && errors.Is(rctx.Err(), context.DeadlineExceeded):
 		status = "timeout"
 		ar.stop = fmt.Sprintf("%s timed out after %s in attempt %d", role, p.Cfg.Runner.AttemptTimeout.Duration, n)
+	}
+
+	if span != nil && span.Slept() {
+		ar.slept = true
+		failed := runErr == nil && (res.Status == runner.StatusError || ar.stop != "" && status == "timeout")
+		if failed && (role == runner.RoleImplementer || role == runner.RoleVerifier) {
+			// The machine slept: the run was cut off, not wrong. No attempt counts.
+			ar.stop = ""
+			ar.res.Status = runner.StatusTransient
+			p.logf("%s a%d: the machine slept during the %s run; the attempt is not counted", t.ID, n, role)
+		}
 	}
 
 	outPath := ""
