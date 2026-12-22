@@ -122,3 +122,17 @@ func TestRunHoldMigrationKeepsExistingRows(t *testing.T) {
 		t.Errorf("SetRunHold after migration: %v", err)
 	}
 }
+
+func TestRunHoldAcceptsHostKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newStore(t)
+	want := RunHold{Kind: RunHoldHost, What: "herdr: server not running", Since: fixed, PID: 9}
+	if err := s.SetRunHold(ctx, "/repo/a", want); err != nil {
+		t.Fatalf("SetRunHold(host): %v", err)
+	}
+	got, ok, err := s.RunHold(ctx, "/repo/a")
+	if err != nil || !ok || got.Kind != RunHoldHost || got.What != want.What || got.PID != want.PID || !got.Since.Equal(want.Since) {
+		t.Errorf("RunHold = %+v, %v, %v; want %+v", got, ok, err, want)
+	}
+}

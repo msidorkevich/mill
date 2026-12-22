@@ -8,8 +8,13 @@ import (
 	"time"
 )
 
-// RunHoldUnreachable is the kind of run hold set while the agent provider cannot be reached.
-const RunHoldUnreachable = "unreachable"
+// The kinds of run hold (RunHold.Kind).
+const (
+	// RunHoldUnreachable is the kind of run hold set while the agent provider cannot be reached.
+	RunHoldUnreachable = "unreachable"
+	// RunHoldHost is the kind of run hold set while the host workers run on does not work.
+	RunHoldHost = "host"
+)
 
 // RunHold is why the runs of a repository wait: Kind names the reason, What what it waits
 // on, Since when the hold began and PID the process that set it.
@@ -25,8 +30,8 @@ func (s *Store) SetRunHold(ctx context.Context, root string, h RunHold) error {
 	if root == "" {
 		return errors.New("set the run hold: the repository root is empty; pass the root of the git repository")
 	}
-	if h.Kind != RunHoldUnreachable {
-		return fmt.Errorf("set the run hold of %s: unknown kind %q; use %q", root, h.Kind, RunHoldUnreachable)
+	if h.Kind != RunHoldUnreachable && h.Kind != RunHoldHost {
+		return fmt.Errorf("set the run hold of %s: unknown kind %q; use %q or %q", root, h.Kind, RunHoldUnreachable, RunHoldHost)
 	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO run_holds (repo_root, kind, what, since, pid) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(repo_root) DO UPDATE SET kind = excluded.kind, what = excluded.what, since = excluded.since, pid = excluded.pid`,
