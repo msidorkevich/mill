@@ -166,6 +166,9 @@ type Outcome struct {
 	HostFailed bool `json:"host_failed,omitempty"`
 	// clearGoal is the proposed goal whose landing clears a block held for a flaky check.
 	clearGoal string
+	// clearTask is the unlanded dependency whose landing clears a block on a starting point
+	// that fails because of it.
+	clearTask string
 	// slept is true when the machine slept during the attempt that decided the outcome.
 	slept bool
 	// AuthExpired is true when an agent run ended because the runner's login expired; the
@@ -763,6 +766,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 					return out, err
 				}
 				p.logf("%s a%d gate      FAIL on the starting point too (%s)", t.ID, n, p.since(started))
+				out.clearTask = tr.clearTask
 				return p.block(ctx, t.ID, store.PhaseGate, tr.blocked, out, nil)
 			}
 			if !tr.gate.Passed {

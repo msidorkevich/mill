@@ -15,6 +15,8 @@ func blockClear(out Outcome) store.BlockClear {
 	switch {
 	case out.Unreachable:
 		return store.BlockClear{Kind: store.ClearReachable, Free: true}
+	case out.clearTask != "":
+		return store.BlockClear{Kind: store.ClearTaskLands, Ref: out.clearTask, Free: true}
 	case out.clearGoal != "":
 		return store.BlockClear{Kind: store.ClearGoalLands, Ref: out.clearGoal}
 	}

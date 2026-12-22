@@ -2,12 +2,14 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -22,8 +24,11 @@ type triageResult struct {
 	flakyTests map[string][]string
 	flakyRuns  []gate.FlakyRun
 	flakySeq   int64
-	blocked    string           // non-empty: every remaining failure also fails on the start point
-	findings   []prompt.Finding // when the gate still fails (recorded for `task show` when blocked)
+	blocked    string // non-empty: every remaining failure also fails on the start point
+	// clearTask is, when blocked, the unlanded dependency whose commits in the starting point
+	// cause the failure: the block clears when it lands.
+	clearTask string
+	findings  []prompt.Finding // when the gate still fails (recorded for `task show` when blocked)
 	// realTests holds, per index into gate.Commands, the Go tests that failed in two of three
 	// runs of a command whose first two runs failed on different tests. Only they are findings.
 	realTests map[int][]string
@@ -134,6 +139,16 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 		if _, err := p.Store.AppendEvent(ctx, "gate-base-failing", "", t.ID, data); err != nil {
 			return tr, err
 		}
+		dep, err := p.startingPointDependency(ctx, t, startSHA)
+		if err != nil {
+			return tr, err
+		}
+		if dep != "" {
+			tr.clearTask = dep
+			tr.blocked = fmt.Sprintf("gate command(s) %s fail on the task's starting point %s too; they come from unlanded dependency %s, so mill retries this task when %s lands",
+				quoteCmds(alsoOnBase), strx.ShortN(startSHA, 10), dep, dep)
+			return tr, nil
+		}
 		next := "mill task run --file <file> --retry"
 		if t.GoalID != "" {
 			next = fmt.Sprintf("mill run %s --retry-blocked", t.GoalID)
@@ -146,6 +161,51 @@ func (p *Pipeline) triage(ctx context.Context, t store.Task, n int, startSHA str
 		}
 	}
 	return tr, nil
+}
+
+// startingPointDependency returns the id of the nearest task in t's dependency chain that has
+// not landed and whose branch head is in startSHA, or "" when there is none. A dropped task
+// never lands, so it does not count.
+func (p *Pipeline) startingPointDependency(ctx context.Context, t store.Task, startSHA string) (string, error) {
+	seen := map[string]bool{t.ID: true}
+	queue := []string{t.ID}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		deps, err := p.Store.TaskDeps(ctx, id)
+		if err != nil {
+			return "", fmt.Errorf("read the dependencies of %s to find which one the starting point %s of %s comes from: %w", id, strx.ShortN(startSHA, 10), t.ID, err)
+		}
+		for _, d := range deps {
+			if seen[d] {
+				continue
+			}
+			seen[d] = true
+			dt, err := p.Store.GetTask(ctx, d)
+			if err != nil {
+				return "", fmt.Errorf("read dependency %s of %s to find whether it has landed: %w", d, id, err)
+			}
+			if dt.Status == store.TaskLanded || dt.Status == store.TaskDropped {
+				continue
+			}
+			queue = append(queue, d)
+			br, err := p.Store.GetBranch(ctx, d)
+			if errors.Is(err, store.ErrNotFound) || (err == nil && br.HeadSHA == "") {
+				continue
+			}
+			if err != nil {
+				return "", fmt.Errorf("read the branch of dependency %s to find whether the starting point %s of %s contains it: %w", d, strx.ShortN(startSHA, 10), t.ID, err)
+			}
+			in, err := gitx.IsAncestor(ctx, p.Paths.Root, br.HeadSHA, startSHA)
+			if err != nil {
+				return "", fmt.Errorf("find whether the head %s of dependency %s is in the starting point %s of %s: %w", strx.ShortN(br.HeadSHA, 10), d, strx.ShortN(startSHA, 10), t.ID, err)
+			}
+			if in {
+				return d, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // triageEnvMissing blocks the task on a gate command whose program is not on the gate's
