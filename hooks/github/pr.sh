@@ -452,13 +452,20 @@ if [ "$event" = status ]; then
 			else "success" end;
 		def run_state:
 			if .status != "completed" then "pending"
-			elif (.conclusion | IN("failure", "timed_out", "cancelled", "action_required", "startup_failure")) then "failure"
+			elif .conclusion == "cancelled" then "pending"
+			elif (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure")) then "failure"
 			else "success" end;
 		# The statuses mill posts itself are not CI: they never count as checks.
 		([($statuses.statuses // [])[]
 			| select((.context // "") | startswith("mill/") | not)
 			| {name: .context, url: (.target_url // ""), state: (.state | status_state)}]
-		 + [($runs.check_runs // [])[]
+		 + [($runs.check_runs // []) as $all
+			# Only the newest run of each check counts: by started_at, then id, then position.
+			| def newest_key: [(.value.started_at // ""), (.value.id // 0), .key];
+			  ($all | to_entries) as $entries
+			| $entries[] | . as $e
+			| select(all($entries[]; .value.name != $e.value.name or (newest_key <= ($e | newest_key))))
+			| .value
 			| run_state as $s
 			| {name: .name, url: (.html_url // ""), state: $s}
 			+ (if $s == "failure" then {summary: (((.output.title // "") + "\n" + (.output.summary // "")) | cut(2048))} else {} end)
