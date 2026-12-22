@@ -3640,6 +3640,10 @@ docs task ticks it and moves it into the goal's section.
   the only way to keep it was a patch outside `.mill/` (agents cannot read `.mill/**`) plus a note
   in the task spec; attempt 4 applied it and finished. The saved patch should also be offered to
   the next attempt, in its prompt, instead of being lost.
+  Three more times on 2026-12-22 during `g148`, each after a dependency was reopened and the
+  running attempt was interrupted (finding 248): `needs-says-what-clears` (12 files), then
+  `keeper-clears-blocks` (4 files) and `doctor-sleep-and-uncovered-goals` (3 files). Each blocked
+  on "has uncommitted changes" until the operator saved and stashed the changes and retried.
 - [ ] Finding 216: the run's merge check waits for whatever its keeper pass is doing, so merges go
   unnoticed for as long as the pass takes. On 2026-12-16 during `g115`: the pass ran the CI fixer
   for `g115/scheduler-wait-reason` inside itself (implement, wait for load and the gate slot,
@@ -4099,3 +4103,72 @@ docs task ticks it and moves it into the goal's section.
   the task's diff reaches, it should send the task back at once (and restack in the same attempt).
   A CI fix of a published PR, whose dependents wait for it, should also take the next free agent
   slot before new tasks of the same priority (finding 234). Related: findings 207, 214 and 216.
+- [ ] Finding 247: a verified task whose dependency is reopened gets a whole new attempt,
+  implementer first. On 2026-12-22 during `g148`, each time a CI fix or a retry gave a parent a new
+  head, mill put its verified dependents back to `pending`, and each one started with an implementer
+  turn that had little or nothing to do. Examples: `scheduler-host-hold` (attempt 2, 3m19s and
+  $0.17, then attempt 3); `keeper-clears-blocks`, verified at attempt 2 and implemented again at
+  attempt 3; and `needs-says-what-clears` and `doctor-sleep-and-uncovered-goals`, both redone
+  several times. Their own change was already implemented and verified; only the code under it
+  changed. Such a task should be moved onto the new head (the resolver runs only on a conflict),
+  gated, and verified again. The implementer should run only when the move, the gate or the
+  verifier fails.
+- [ ] Finding 248: a CI fix on a parent interrupts every running attempt stacked on it, and the
+  work is thrown away. On 2026-12-22 `g148/host-failure-no-attempt` (#1151) failed CI twice. Each
+  time the fixer reopened it, and mill interrupted the running attempts of tasks further down the
+  stack. `needs-says-what-clears` lost 25 minutes and $1.26 of work, `keeper-clears-blocks` $0.90
+  and `doctor-sleep-and-uncovered-goals` $2.07, and all three then blocked on finding 215. A parent's
+  CI fix is usually small. A running dependent should finish its attempt and be moved onto the
+  parent's new head afterwards (finding 247), not be killed.
+- [ ] Finding 249: merging a PR while sync runs can block its child. Sync reads master with
+  `git fetch` and each parent PR's state from the forge, at different moments. On 2026-12-22 #1147
+  (`g148/pipeline-records-clears`) was merged at 16:26:59 UTC. At 16:27:21 sync blocked its child
+  `g148/host-failure-no-attempt`: "the review branch of its parent ... was merged into master on
+  origin, but the review of g148/pipeline-records-clears is not in master ... find out what
+  happened to the review". The next pass landed #1147 at 16:27:31. The rule
+  (`internal/reconcile/decide.go`, `republish`) treats a forge merge that is missing from the
+  fetched master as permanent. It should fetch again, or skip the task for this pass as it does
+  when the PR state cannot be told, and block only when the mismatch lasts. The operator's retry
+  of that block then re-ran the implementer of a task that was approved and only waited to
+  publish (finding 240 keeps the approval). The verifier found a new issue, and attempts 4 to 8
+  cost about $3.50 and 50 minutes and reopened four dependents (finding 247).
+- [ ] Finding 250: once every task of a goal is verified, the run no longer reads retry
+  requests. On 2026-12-22 the run of `g148` (pid 39729) had marked the goal `done`, and its keeper
+  kept passing. A retry request made at 16:27:58 UTC for the block of finding 249 was still unread
+  in `retry_requests` eight minutes later. The operator had to stop the run and start
+  `mill run g148 --retry-blocked`. A live run should apply retry requests for its goals as long as
+  it runs.
+- [ ] Finding 251: a task whose last attempt changes nothing stays `verified` when its published
+  commit already matches, so the tasks stacked on it refuse to publish. On 2026-12-22
+  `g148/host-failure-no-attempt` was verified at attempt 8 with a tree equal to its published
+  commit 7bf58dc4: "already published at 7bf58dc4 with no new changes; left unchanged". Its status
+  stayed `verified` and #1151 stayed a draft. Its child `pipeline-sleep-no-attempt` was refused
+  with "stacked on g148/host-failure-no-attempt, which is verified; publish it first". The operator
+  had to mark #1151 ready and merge it. #1129 (`g142/store-publish-block-cause`) was stuck the same
+  way on 2026-12-21. When the published tree equals the verified head, the task should become
+  `published` again at that commit, with its CI read as for any published task.
+- [ ] Finding 252: the merge check asks a task to change files it does not own, and the verifier
+  then fails the task for doing so. On 2026-12-22 the merge check of `g148/needs-says-what-clears`
+  failed against other `g148` tasks ("conflicts in internal/pipeline/pipeline.go ... Change this
+  task so that it merges cleanly ..., keeping both changes"). The implementer reordered code in
+  `internal/pipeline/pipeline.go`, which the task does not own. After the keeper moved the task
+  onto master, the verifier failed it: every acceptance criterion was met, but "it also changes
+  internal/pipeline/pipeline.go, a file it does not own". The task was blocked after 7 attempts
+  ($6.54), until the operator added the file to its `owns`. A merge-check finding should either
+  allow the task to touch the files named in the conflict, or go to the task that owns those
+  files.
+- [ ] Finding 253: the merge check runs a task against tasks stacked on it, which still hold its
+  own older code. On 2026-12-22 `g148/host-failure-no-attempt` attempts 5 to 7 failed the merge
+  check "against sibling task(s) g148/pipeline-sleep-no-attempt,
+  g148/starting-point-names-dependency". Both depend on it, and their branches carry its previous
+  head. Each failure sent the task back to the implementer. A task's dependents are moved onto its
+  new head afterwards anyway, so the merge check should skip them and compare only with tasks
+  outside its own stack.
+- [ ] Finding 254: a child keeps an older version of its parent after the parent is redone. On
+  2026-12-22 `g148/needs-says-what-clears` recorded its start as 44772ce1, "g148/scheduler-host-hold
+  attempt 1 (squashed for restack)". That parent was redone at attempts 2 and 3 and landed as #1154.
+  The child's branch still carried attempt 1's code, so its children carried it too
+  (`keeper-clears-blocks`, `run-holds-awake`). Their moves conflicted in
+  `internal/pipeline/pipeline.go` and blocked until the operator ran `mill task rebase`. When a
+  parent gets a new head, every task below it should be moved onto that head, dropping the
+  parent's older commits, before any of them starts or is gated.
