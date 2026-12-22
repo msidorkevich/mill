@@ -95,6 +95,10 @@ mill/task@1 .task.acceptance[] string
 mill/task@1 .task.approved bool,omitempty
 mill/task@1 .task.approved_at string,omitempty
 mill/task@1 .task.approved_attempt number,omitempty
+mill/task@1 .task.block_clear object,omitempty
+mill/task@1 .task.block_clear.free bool,omitempty
+mill/task@1 .task.block_clear.kind string
+mill/task@1 .task.block_clear.ref string,omitempty
 mill/task@1 .task.checks array
 mill/task@1 .task.checks[] string
 mill/task@1 .task.complexity string
@@ -473,6 +477,10 @@ mill/review@1 .task.acceptance[] string
 mill/review@1 .task.approved bool,omitempty
 mill/review@1 .task.approved_at string,omitempty
 mill/review@1 .task.approved_attempt number,omitempty
+mill/review@1 .task.block_clear object,omitempty
+mill/review@1 .task.block_clear.free bool,omitempty
+mill/review@1 .task.block_clear.kind string
+mill/review@1 .task.block_clear.ref string,omitempty
 mill/review@1 .task.checks array
 mill/review@1 .task.checks[] string
 mill/review@1 .task.complexity string

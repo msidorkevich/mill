@@ -648,7 +648,33 @@ CREATE TABLE IF NOT EXISTS gate_slot_waiters (
 	// 47: why a publish-blocked task is blocked (see BlockPublishCause), '' when not recorded.
 	// An older mill ignores it.
 	migration{Additive: true, Backfill: addPublishBlockCauseColumn},
+	// 48: what clears a blocked task (see SetBlockClear): its kind, reference and whether
+	// clearing it is free; '', '' and 0 when nothing is recorded. An older mill ignores them.
+	migration{Additive: true, Backfill: addBlockClearColumns},
 )
+
+// addBlockClearColumns adds tasks.clear_kind, clear_ref and clear_free (migration 48) when
+// they are missing: a database set back to an earlier version may still have them.
+func addBlockClearColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, c := range []struct{ name, def string }{
+		{"clear_kind", "TEXT NOT NULL DEFAULT ''"},
+		{"clear_ref", "TEXT NOT NULL DEFAULT ''"},
+		{"clear_free", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = ?`, c.name).Scan(&n); err != nil {
+			return fmt.Errorf("read the columns of tasks: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		// The name and definition are constants above; ALTER TABLE takes no bound parameters.
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN `+c.name+` `+c.def); err != nil {
+			return fmt.Errorf("add column %s to tasks: %w", c.name, err)
+		}
+	}
+	return nil
+}
 
 // addPublishBlockCauseColumn adds tasks.publish_block_cause (migration 47) when it is
 // missing: a database set back to an earlier version may still have it.

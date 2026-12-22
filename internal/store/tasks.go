@@ -113,6 +113,9 @@ type Task struct {
 	// WaitReason is why a run does not start this ready pending task yet (see SetWaitReason),
 	// '' when nothing is recorded; any status change clears it.
 	WaitReason string `json:"wait_reason,omitempty"`
+	// BlockClear is what clears this blocked task (see SetBlockClear), nil when nothing is
+	// recorded; any status write that leaves blocked clears it.
+	BlockClear *BlockClear `json:"block_clear,omitempty"`
 }
 
 func (s *Store) ts() string { return s.now().UTC().Format(timeLayout) }
@@ -189,7 +192,7 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 // taskCols are the columns scanTask reads, in its order.
 const taskCols = `id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
 	model, status, phase, reason, created_at, updated_at, approved_at, approved_attempt, repo_root, repo_remote,
-	held_by, return_status, restack_from, sent_back, publish_blocked, wait_reason, publish_block_cause`
+	held_by, return_status, restack_from, sent_back, publish_blocked, wait_reason, publish_block_cause, clear_kind, clear_ref, clear_free`
 
 // scanTask reads one row of taskCols into a Task. A store scoped to a repository returns
 // *OtherRepoError for a task of another repository.
@@ -198,16 +201,20 @@ func (s *Store) scanTask(r rowScanner) (Task, error) {
 	var goal, approvedAt sql.NullString
 	var approvedAttempt sql.NullInt64
 	var acc, chk, own, created, updated string
+	var clear BlockClear
 	if err := r.Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 		&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
 		&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack, &t.PublishBlocked,
-		&t.WaitReason, &t.PublishBlockCause); err != nil {
+		&t.WaitReason, &t.PublishBlockCause, &clear.Kind, &clear.Ref, &clear.Free); err != nil {
 		return Task{}, err
 	}
 	if err := s.otherRepo("task", t.ID, t.Repo); err != nil {
 		return Task{}, err
 	}
 	t.GoalID = goal.String
+	if clear.Kind != "" {
+		t.BlockClear = &clear
+	}
 	if t.Complexity == "" {
 		// Tasks stored before complexity existed count as medium.
 		t.Complexity = "medium"
