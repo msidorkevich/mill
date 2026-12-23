@@ -23,11 +23,15 @@ const (
 	GoalRunning  = "running"
 	GoalDone     = "done"
 	GoalBlocked  = "blocked"
-	GoalLanded   = "landed" // every task has landed on the base branch
+	GoalLanded   = "landed"  // every task has landed on the base branch
+	GoalDropped  = "dropped" // every task was dropped
 )
 
 // GoalStatuses lists every valid goal status.
-var GoalStatuses = []string{GoalDraft, GoalApproved, GoalRunning, GoalDone, GoalBlocked, GoalLanded}
+var GoalStatuses = []string{GoalDraft, GoalApproved, GoalRunning, GoalDone, GoalBlocked, GoalLanded, GoalDropped}
+
+// GoalClosed reports whether a goal status is final: the goal landed or was dropped.
+func GoalClosed(status string) bool { return status == GoalLanded || status == GoalDropped }
 
 // Goal is a request broken into a plan.
 type Goal struct {

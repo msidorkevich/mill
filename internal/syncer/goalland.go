@@ -8,14 +8,14 @@ import (
 )
 
 // LandGoalIfFinished marks a goal landed when every one of its tasks has landed or been
-// dropped, and at least one has landed. A draft goal or one already landed is left alone.
+// dropped, and at least one has landed. A draft goal or one already landed or dropped is left alone.
 // landed reports whether this call marked it.
 func LandGoalIfFinished(ctx context.Context, st *store.Store, goalID string) (landed bool, err error) {
 	g, err := st.GetGoal(ctx, goalID)
 	if err != nil {
 		return false, err
 	}
-	if g.Status == store.GoalLanded || g.Status == store.GoalDraft {
+	if store.GoalClosed(g.Status) || g.Status == store.GoalDraft {
 		return false, nil
 	}
 	tasks, err := st.GoalTasks(ctx, g.ID)
