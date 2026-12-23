@@ -841,7 +841,7 @@ func runGoal(ctx context.Context, env Env, args []string) int {
 			w, code = env.Stdout, ExitOK
 		}
 		fmt.Fprintln(w, "Usage:")
-		fmt.Fprintln(w, "  mill goal list [--json]             list all goals, oldest first")
+		fmt.Fprintln(w, "  mill goal list [--all] [--json]     list open goals, oldest first (--all: landed and dropped goals too)")
 		fmt.Fprintln(w, "  mill goal show <goal> [--json]      show a goal, its tasks and spend")
 		fmt.Fprintln(w, "  mill goal graph <goal> [--mermaid]  draw the goal's task graph (or print it as Mermaid)")
 		fmt.Fprintln(w, "  mill goal add-task <goal> --file <task.json>  add a task to an approved goal")
@@ -877,6 +877,7 @@ type goalSummary struct {
 func runGoalList(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "goal list")
 	asJSON := fs.Bool("json", false, "print one JSON document")
+	all := fs.Bool("all", false, "include landed and dropped goals")
 	if code, ok := parse(fs, args); !ok {
 		return code
 	}
@@ -895,6 +896,9 @@ func runGoalList(ctx context.Context, env Env, args []string) int {
 	}
 	rows := []goalSummary{}
 	for _, g := range goals {
+		if !*all && store.GoalClosed(g.Status) {
+			continue
+		}
 		tasks, err := s.GoalTasks(ctx, g.ID)
 		if err != nil {
 			return fail(err)

@@ -32,7 +32,7 @@ func tdseGoalRow(t *testing.T, root, id string) []string {
 // tdseGoalJSON returns goal id's entry of `goal list --json`.
 func tdseGoalJSON(t *testing.T, root, id string) goalSummary {
 	t.Helper()
-	r := run(t, root, nil, "goal", "list", "--json")
+	r := run(t, root, nil, "goal", "list", "--json", "--all")
 	if r.code != ExitOK {
 		t.Fatalf("goal list --json: %+v", r)
 	}
