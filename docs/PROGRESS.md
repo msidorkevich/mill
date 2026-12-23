@@ -3614,6 +3614,11 @@ docs task ticks it and moves it into the goal's section.
   CI run. `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` failed the same way on
   2026-12-18 in the CI of #1036 (`g114/sweep-host-terminals`, which changes only
   `internal/host`); see finding 224 for what that cost. The first test was fixed by `g135` (#1037).
+  Twice more on 2026-12-23 during `g148`: CI of #1159 (`publish-records-clears`) and of #1162
+  (`doctor-sleep-and-uncovered-goals`) timed out in it after about 17 minutes, waiting for the
+  restack of `g1/c` and its re-publish to show up in one output block. The re-publish line came
+  after the combined check's output instead. Both passed when the job was re-run. Neither task
+  changes that output, so this test now fails about one CI run in three and needs its own fix.
 - [ ] Finding 213: the CI failure excerpt that the status hook records, and the CI fixer reads, is the
   end of the job log (artifact upload and cleanup), not the failing test. On #965 the fixer could not
   see `--- FAIL` and committed an unrelated change. The excerpt should hold the failing tests' output.
@@ -3644,6 +3649,9 @@ docs task ticks it and moves it into the goal's section.
   running attempt was interrupted (finding 248): `needs-says-what-clears` (12 files), then
   `keeper-clears-blocks` (4 files) and `doctor-sleep-and-uncovered-goals` (3 files). Each blocked
   on "has uncommitted changes" until the operator saved and stashed the changes and retried.
+  Again on 2026-12-23: `docs-self-clearing-blocks` blocked the same way. A merge of its
+  dependencies had stopped halfway (`AUTO_MERGE` was left in the git dir), leaving other tasks'
+  files uncommitted in its worktree: `run.go`, `scheduler.go`, a new `run_awake.go`, and tests.
 - [ ] Finding 216: the run's merge check waits for whatever its keeper pass is doing, so merges go
   unnoticed for as long as the pass takes. On 2026-12-16 during `g115`: the pass ran the CI fixer
   for `g115/scheduler-wait-reason` inside itself (implement, wait for load and the gate slot,
@@ -3759,6 +3767,11 @@ docs task ticks it and moves it into the goal's section.
   unchanged` with the PR still red. Only a later restack onto master pushed a new head that
   passed. Before it spends an attempt, the CI fixer should check whether the failing tests are in
   packages the task changed, or are known flaky; if neither, re-run CI first.
+  Seen again 2026-12-23 during `g148`: #1161 (`run-restart-agent`) went red on the flaky
+  `TestCombinedRecordsStoppedWhenBranchMergesDuringCheck` (finding 258), and the keeper queued the
+  CI fixer straight away. Attempt 8 cost $0.87 before the operator's re-run came back green. The
+  token in `~/.config/mill/github-token` can now re-run jobs: `POST /actions/jobs/{id}/rerun`
+  returned 201 for #1159, #1161 and #1162. So the re-run this finding asks for can be done.
 - [ ] Finding 225: after its parent lands, a stacked PR keeps a stale head that looks mergeable for
   an hour. On 2026-12-17 (`g131`), #1001 merged at about 13:20 UTC and #1004 at about 13:40;
   GitHub retargeted their children #1002 (`sync-published-statuses`) and #1006
@@ -4132,6 +4145,10 @@ docs task ticks it and moves it into the goal's section.
   of that block then re-ran the implementer of a task that was approved and only waited to
   publish (finding 240 keeps the approval). The verifier found a new issue, and attempts 4 to 8
   cost about $3.50 and 50 minutes and reopened four dependents (finding 247).
+  Again on 2026-12-23: right after #1158 (`keeper-clears-blocks`) was merged, sync blocked
+  `publish-records-clears` with the same message, and `mill sync` did not clear it. The
+  operator's retry ran a short implementer attempt ($0.14) and then the gate and verifier again
+  for a task that only waited to publish.
 - [ ] Finding 250: once every task of a goal is verified, the run no longer reads retry
   requests. On 2026-12-22 the run of `g148` (pid 39729) had marked the goal `done`, and its keeper
   kept passing. A retry request made at 16:27:58 UTC for the block of finding 249 was still unread
@@ -4172,6 +4189,14 @@ docs task ticks it and moves it into the goal's section.
   `internal/pipeline/pipeline.go` and blocked until the operator ran `mill task rebase`. When a
   parent gets a new head, every task below it should be moved onto that head, dropping the
   parent's older commits, before any of them starts or is gated.
+  On 2026-12-23 it also stacked a task onto a sibling for no reason. `doctor-sleep-and-uncovered-goals`
+  attempt 7 edited `docs/CONFIG.md`, which `run-restart-agent` owns, and then committed "restore
+  the files task g148/run-restart-agent owns". mill still stacked it onto `run-restart-agent`,
+  whose branch carried an older `needs-says-what-clears`. The move conflicted in
+  `internal/scheduler/scheduler.go`. The task stayed blocked overnight, until that parent landed
+  and the operator retried it. `block-clear-e2e` blocked the same way on an older
+  `publish-records-clears` (`internal/cli/publish_clear_test.go`). A file the attempt has already
+  restored should not cause stacking.
 - [ ] Finding 255: `mill keep --watch` checks for merges every 5 minutes, but `mill run` checks
   every minute (`merge_check_interval`). The dashboard's own watch (`mill tui` starts `mill keep
   --watch` with no `--interval`) therefore reacts slowly. On 2026-12-23 #1161
@@ -4180,3 +4205,28 @@ docs task ticks it and moves it into the goal's section.
   stacked PRs were republished six minutes late. The default `--interval` should be 1 minute, the
   same as `merge_check_interval`. A combined check or other long keeper step should not delay
   the next merge check by a whole interval.
+- [ ] Finding 256: the combined check runs on stacked branches whose parent has just landed, before
+  they are moved onto the new master. On 2026-12-23 #1160 (`g148/run-holds-awake`) landed at
+  15:48:09 UTC, and a combined check started at 15:48:15. It merged `doctor-sleep-and-uncovered-goals`,
+  `block-clear-e2e` and `docs-self-clearing-blocks` onto master as they were. Their branches still
+  held an older `run-holds-awake`, which released the sleep assertion with an explicit
+  `release()`. The landed version uses `defer release()`, and git kept both lines, so every task
+  released it twice. `TestAwakeHeldWhileTasksRunAndReleasedWhenTheyEnd` then waited 19 minutes
+  for the count to reach 1 and failed. The probe's re-run hung as well, and the bisecting that
+  would have followed could have sent a task back for a conflict that a restack removes. The
+  combined check should first move each branch whose base landed onto master, or leave such
+  branches out until they have been moved.
+- [ ] Finding 257: a hung test holds the combined check, and the claims on its tasks, for half an
+  hour or more. In the case above, probe 1's gate ran for 20 minutes, until the test's own wait
+  timed out. Then "re-running 1 failing command(s) once" started the same test with a 10-minute
+  `go test` timeout. All that time the check claimed the three tasks ("run-sync: combined
+  check"), nothing else in the run moved, and `mill needs` showed nothing running. The operator
+  stopped the run at about 16:16. A probe should have a time limit based on how long the gate
+  normally takes. While it runs, `mill needs` and the dashboard should show the probe and the
+  command it is in (finding 218).
+- [ ] Finding 258: `TestCombinedRecordsStoppedWhenBranchMergesDuringCheck` (`internal/keeper`)
+  fails on a git lock race. In the CI of #1161 on 2026-12-23, its combined check's fetch failed
+  with "Another git process seems to be running in this repository, or the lock file may be
+  stale". The check returned that error instead of the stopped result the test wants. It passed
+  when the job was re-run. The test, or the check's fetch, should wait for the lock instead of
+  failing.
