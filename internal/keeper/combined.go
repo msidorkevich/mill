@@ -506,6 +506,10 @@ type mergeWatch struct {
 // while a probe's gate runs. When one merged, or the check failed, it calls cancel, which stops
 // the gate's commands, and ends. The returned stop ends the watcher, waits for it and returns
 // its outcome, which is empty when nothing merged and no check failed.
+//
+// stop does not cancel a check in progress: it waits for it. A fetch killed by a signal can
+// leave a ref's .lock file behind, which makes every later fetch of the repository fail. Only
+// ctx, the probe's context, cancels a running check.
 func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (stop func() mergeWatch) {
 	interval := c.MergeRecheckInterval
 	switch {
@@ -514,7 +518,7 @@ func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (
 	case interval < minMergeWatchInterval:
 		interval = minMergeWatchInterval
 	}
-	wctx, wcancel := context.WithCancel(ctx)
+	quit := make(chan struct{})
 	var w mergeWatch
 	done := make(chan struct{})
 	go func() {
@@ -523,13 +527,15 @@ func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (
 		defer t.Stop()
 		for {
 			select {
-			case <-wctx.Done():
+			case <-ctx.Done():
+				return
+			case <-quit:
 				return
 			case <-t.C:
 			}
-			merged, err := c.mergedReady(wctx)
-			if err != nil && wctx.Err() != nil {
-				return // the probe ended, or the check was interrupted, while it ran
+			merged, err := c.mergedReady(ctx)
+			if err != nil && ctx.Err() != nil {
+				return // the check was interrupted while it ran
 			}
 			if err != nil || len(merged) > 0 {
 				w = mergeWatch{merged: merged, err: err}
@@ -539,7 +545,7 @@ func (c *combined) watchMerges(ctx context.Context, cancel context.CancelFunc) (
 		}
 	}()
 	return func() mergeWatch {
-		wcancel()
+		close(quit)
 		<-done
 		return w
 	}

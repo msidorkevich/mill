@@ -1606,7 +1606,6 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		s.logf("%s: started", t.ID)
 		release := s.holdAwake(st.o.Options, t.ID)
 		go func(id string) {
-			defer release()
 			rctx := pipeline.WithAgentSlot(tctx, slot)
 			if st.o.BringUpToDate != nil {
 				rctx = pipeline.WithFixMove(rctx)
@@ -1618,6 +1617,8 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			}
 			slot.ending.Store(true)
 			slot.Release()
+			// Before the run hears the task ended, so it never returns with the assertion held.
+			release()
 			st.done <- finished{id: id, out: out, err: err}
 		}(t.ID)
 	}
