@@ -146,6 +146,12 @@ func (p *Pipeline) mergeCheckInSlot(ctx context.Context, t store.Task, head stri
 	}); err != nil {
 		return false, "", fmt.Errorf("record the failed merge check of %s; check the mill database and run the task again: %w", t.ID, err)
 	}
+	// The conflicting files join the task's scope, so that its next attempt may change them.
+	if files := mergeConflictFiles(clashes); len(files) > 0 {
+		if err := p.Store.AddTaskScopeFiles(ctx, t.ID, "merge-check", files); err != nil {
+			return false, "", fmt.Errorf("record the conflicting files %s in the scope of %s after its merge check failed; check the mill database and run the task again: %w", strings.Join(files, ", "), t.ID, err)
+		}
+	}
 	if err := p.requestChanges(ctx, t.ID, n, findings, reason); err != nil {
 		return false, "", fmt.Errorf("send %s back to pending after its merge check failed; run `mill review changes %s` by hand: %w", t.ID, t.ID, err)
 	}
@@ -289,6 +295,26 @@ func mergeError(taskID, wt string, sibs []mergeSibling, err error) error {
 		}
 	}
 	return fmt.Errorf("merge check of %s: %w", taskID, err)
+}
+
+// mergeConflictFiles is the sorted, deduplicated set of files that the clashes found as merge
+// conflicts (not failed commands).
+func mergeConflictFiles(clashes []mergeClash) []string {
+	seen := map[string]bool{}
+	var files []string
+	for _, c := range clashes {
+		if c.cmd != nil {
+			continue
+		}
+		for _, f := range c.files {
+			if !seen[f] {
+				seen[f] = true
+				files = append(files, f)
+			}
+		}
+	}
+	sort.Strings(files)
+	return files
 }
 
 // mergeClashFinding describes a clash for the task's next attempt.
