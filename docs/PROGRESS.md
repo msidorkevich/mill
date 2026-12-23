@@ -4237,3 +4237,12 @@ docs task ticks it and moves it into the goal's section.
   stale". The check returned that error instead of the stopped result the test wants. It passed
   when the job was re-run. The test, or the check's fetch, should wait for the lock instead of
   failing.
+- [ ] Finding 259: a draft goal's planned tasks can be seen only with `mill plan show`. `mill goal
+  show` prints "no tasks yet (the plan is draft)", `mill goal list` shows `0/0`, and the dashboard
+  says "g151 has no tasks yet (the plan is draft): press A to approve it". Tasks are created only
+  at `mill plan approve`. That is by design, but in the dashboard the operator approves a plan
+  without seeing it. On 2026-12-23 the operator looked for the tasks of the 20-task draft `g151`
+  and found none. `mill goal show` and the dashboard's goal view should show a draft's planned
+  tasks from its plan: id, title, size, model, dependencies and the cost estimate, marked as
+  planned, not created. The dashboard should open the plan's detail (spec, owns, checks) the way
+  it opens a task's.
