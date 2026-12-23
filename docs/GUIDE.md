@@ -36,10 +36,13 @@ that starts with `//go:build e2e`.
 (see [Changed files of a task](REFERENCE.md#changed-files-of-a-task)), and `make test` (so `make check`)
 then runs only the packages holding those files (`scripts/gate-pkgs.sh`), not the packages that depend
 on them. A change to `go.mod`, `go.sum`, the `Makefile`, `scripts/` or `.github/`, and a missing or empty
-list, run every package. The task's own checks, from its spec, run in its gate as well. Dependent packages
-such as `internal/cli` are left to CI, which runs `make ci` (every package, with `-tags e2e`) on every PR
-and catches what a task gate does not. Run by hand, without `MILL_GATE_CHANGED_FILES`, `make check` runs
-every package as before.
+list, run every package. The task's own checks, from its spec, run in its gate as well. A scoped gate
+always runs the cheap contract tests as well, in whatever package they live: the JSON documents, the
+output schemas and the doc links, listed in `scripts/contract-tests.txt` (see
+[Contract tests](REFERENCE.md#contract-tests)). A change that breaks a contract in a package it did not
+touch therefore fails its own gate. The other dependent packages such as `internal/cli` are left to CI,
+which runs `make ci` (every package, with `-tags e2e`) on every PR and catches what a task gate does
+not. Run by hand, without `MILL_GATE_CHANGED_FILES`, `make check` runs every package as before.
 
 `make check` shows live progress when [gotestsum](https://github.com/gotestyourself/gotestsum) is on
 your PATH. Install it with `brew install gotestsum` or
@@ -348,7 +351,7 @@ mill review reopen g1/a              # undo a rejection: the task goes back to p
 mill review approve g1/a        # publish: one squashed commit force-pushed (with lease) to review/g1/a on the remote
 mill review approve --goal g1 [--no-combined] [--ci-probe]   # approve every verified task, parents first; children of unpublished parents are queued; tasks already published with no new changes are skipped with a note; --ci-probe publishes only when CI is green on the goal's tasks merged together (see Reviewing)
 mill review waves [--goal g1] [--json]   # open review branches in merge rounds (round 1 merges now, later rounds after their parent) and approvals queued behind them (--json: mill/review-waves@1)
-mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked, failed or stuck tasks, merges to make on the forge, stale merge checks or no-watch goals, notes PRs); read-only (--all: every repository in the shared store; --json: mill/needs@1)
+mill needs [--all] [--goal g1] [--json]   # what waits for you, one line each: goal, task, what to do, command (approve a plan or task, sent-back, blocked, failed or stuck tasks, merges to make on the forge, stale merge checks or no-watch goals, goals with unfinished work that no live run covers, notes PRs, and informational lines such as a failing host; see Blocks and what clears them); read-only (--all: every repository in the shared store; --json: mill/needs@1)
 mill events [--follow] [--since <seq>] [--goal g1] [--task g1/a] [--all]   # the event log as mill/event@1 JSON lines, one per event; resume with --since <last seq>; read-only (--all: every repository in the shared store)
 mill sync                       # after merges on the forge: mark landed, restack, re-gate and re-publish children (--json)
 mill hook run g1/a [--event publish|update|status]   # re-run a published task's on_publish, on_update or status hook (default: publish until one succeeded, then update)
@@ -1679,6 +1682,63 @@ reachable`. mill probes both again and, once they answer, resumes by itself: an 
 task goes back to pending, and a queued publish is published, so no `--retry-blocked` is needed. While the hold lasts, `mill needs` shows it as an informational
 `unreachable` item, and the TUI status bar shows the same text in place of the battery line (see
 [Needs you](#needs-you-mill-needs) and [TUI](#tui)).
+
+**Blocks and what clears them.** Every block records what clears it. Some blocks wait for you; the
+others clear by themselves, and the running `mill run` (or the next `mill run <goal> --retry-blocked`,
+`mill keep` pass or `mill sync`) puts the task back to pending once the condition holds, with no
+`--retry-blocked` from you. `mill task show` and `mill needs` say which kind a block is. The kinds:
+
+| Kind | Clears when | Waits for |
+|---|---|---|
+| `task-lands` | the task it names has landed | mill |
+| `goal-lands` | the goal it names has landed (for a flaky gate, the proposed fix goal) | mill, once you merge the fix |
+| `reachable` | the API and the git origin can be reached again | mill |
+| `base-moved` | the base branch has moved past the commit the block recorded | mill |
+| `host-works` | the host workers run on works again | mill |
+| `slept` | the machine is awake again (the block came from a run cut off by sleep) | mill |
+| `operator` | you act: fix the cause, then `mill task retry` or `mill run <goal> --retry-blocked` | you |
+
+A block with no recorded condition is an `operator` block, unless the task's data tells the
+condition (a flaky hold names its fix goal; an `unreachable:` reason is `reachable`; a publish blocked
+by a moved base is `base-moved`). A condition that mill cannot decide (a probe fails) is never treated
+as met: the task stays blocked and the failure is printed. The retry of a block marked free costs no
+attempt. Only an `operator` block ends a run's wait: while every block a covered goal has clears by
+itself, `mill run` stays up and applies the clearing.
+
+**The host hold.** A failure of the machine or host that runs workers (the herdr server is
+unreachable, `herdr tab create` fails, a worker's pane was closed from outside, a user or keychain
+lookup fails, git cannot run on the machine) is not the agent's failure. It is no attempt: the task
+is blocked with a `host-works` condition and its attempt count goes back. The run then checks the
+host. When it works, the task goes back to pending at once. When it does not, the run holds: no task
+and no keeper work starts, pending tasks wait with `waiting for the host to work`, and the repository
+records a run hold of kind `host` that `mill needs` shows as an informational `host` item. The run
+probes the host again and, once it works, resumes by itself and sets the host-blocked tasks back to
+pending.
+
+**Sleep.** While `mill run` has an agent, a gate or a keeper step in flight it holds a macOS sleep
+assertion (`caffeinate -i`, tied to the run's process), so an idle Mac does not sleep mid-task. The
+assertion ends when the last piece of work ends and when the run exits, however it exits. Off macOS,
+or when `caffeinate` is not found, nothing is held and the run says why once. If the machine sleeps
+anyway (the wall clock moved on by more than the monotonic clock, by over 30 seconds), the attempt
+that ran across the sleep is no attempt: a transient agent run cut off by sleep is repeated at once
+without counting, and a block decided by such an attempt gets a `slept` condition, so it is retried
+for free. `mill doctor` warns (`sleep`) when the AC power profile lets the Mac sleep; `sudo pmset -c
+sleep 0` turns that off.
+
+**Restarting at login.** With `restart_at_login = true` (macOS; see
+[CONFIG.md](CONFIG.md)) `mill run` installs a launchd agent that runs `mill run <goal>
+--retry-blocked` at login (or `mill run --retry-blocked` when several goals are unfinished). It
+covers every goal of the repository with unfinished work, not only the run's. A logout, restart or
+crash then does not leave the work stopped. Once no goal of the repository has unfinished work, the
+run unloads the agent and deletes its plist file.
+
+**What `mill needs` shows for this.** A blocked or failed task's item carries what clears it:
+`mill needs` prints the phrase (for example `clears when g143 lands`, or `waits for the operator`)
+and `mill needs --json` adds `clear_kind` and `clears`. Two further kinds belong here:
+`uncovered` is a goal with unfinished work (a pending, running or published task, or a blocked task
+whose block clears by itself) that no live `mill run` covers; its command is
+`mill run <goal> --retry-blocked`. `host` is the informational item of the host hold above; it has no
+command, because mill resumes by itself.
 
 **Verifier budget.** `verifier_share` in the `[budget]` section of `.mill/config.toml` (default
 `0.25`, must be above 0 and at most 1) is the share of a task size's attempt limits that mill
