@@ -293,6 +293,12 @@ mill/event@1 kind=task-dropped scope=task status=true
 mill/event@1 task-dropped .from string
 mill/event@1 task-dropped .reason string
 mill/event@1 task-dropped .status string
+mill/event@1 kind=task-followed scope=task status=false
+mill/event@1 task-followed .new_head string
+mill/event@1 task-followed .new_parent_head string
+mill/event@1 task-followed .old_head string
+mill/event@1 task-followed .old_parent_head string
+mill/event@1 task-followed .resolved bool
 mill/event@1 kind=task-gate scope=task status=false
 mill/event@1 task-gate .attempt number
 mill/event@1 task-gate .head string

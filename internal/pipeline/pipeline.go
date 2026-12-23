@@ -377,18 +377,30 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	gateCmds := append([]string{p.Cfg.CheckCmd}, t.Checks...)
 	limits := p.Cfg.AttemptBudget(t.Size)
 	out := Outcome{}
-
-	// A task blocked in its merge check after its verifier passed, with nothing changed since,
-	// resumes at the merge check.
-	out, done, err := p.resumeMergeCheck(ctx, t, br, startSHA, prev, out)
-	if err != nil || done {
-		return out, err
+	// A run that follows a dependency's new head (Follow) checks the moved head afresh, or
+	// starts with the findings of a failed move.
+	follow, following := followFrom(ctx)
+	var done bool
+	if !following {
+		// A task blocked in its merge check after its verifier passed, with nothing changed since,
+		// resumes at the merge check.
+		out, done, err = p.resumeMergeCheck(ctx, t, br, startSHA, prev, out)
+		if err != nil || done {
+			return out, err
+		}
 	}
 
 	// A task blocked after its gate passed, with nothing changed since, resumes at the verifier.
-	out, verFindings, resumed, done, err := p.resume(ctx, t, br, startSHA, prev, limits, out)
-	if err != nil || done {
-		return out, err
+	var verFindings []prompt.Finding
+	var resumed bool
+	if !following {
+		out, verFindings, resumed, done, err = p.resume(ctx, t, br, startSHA, prev, limits, out)
+		if err != nil || done {
+			return out, err
+		}
+	}
+	if following && follow.findings != nil {
+		findings = follow.findings
 	}
 	if resumed {
 		findings = verFindings
@@ -419,7 +431,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			return out, err
 		}
 	}
-	gateFirst := stacked || envRetry || flakyRetry
+	// So does a task that followed its dependency's new head: its verified change was only moved.
+	followRetry := following && follow.findings == nil && !stacked && !envRetry && !flakyRetry
+	gateFirst := stacked || envRetry || flakyRetry || followRetry
 	extra := 0
 	if gateFirst {
 		extra = 1
@@ -467,6 +481,8 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				p.logf("%s a%d gate      checking the head %s without the implementer after the gate environment was fixed", t.ID, n, strx.ShortN(br.HeadSHA, 10))
 			case flakyRetry:
 				p.logf("%s a%d gate      checking the head %s without the implementer after a flaky gate", t.ID, n, strx.ShortN(br.HeadSHA, 10))
+			case followRetry:
+				p.logf("%s a%d follow    checking the head %s without the implementer after moving onto the new head of its dependency", t.ID, n, strx.ShortN(br.HeadSHA, 10))
 			default:
 				p.logf("%s a%d stack     checking the head %s without the implementer after stacking", t.ID, n, strx.ShortN(br.HeadSHA, 10))
 			}
