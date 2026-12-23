@@ -140,6 +140,10 @@ type Action struct {
 	Conflicts []string
 	Reason    string
 	Expect    Expect
+	// MergeMissing marks a Skip decided because the review branch of parent MergeMissing was
+	// merged on the forge while its review is not in the fetched base: the sync fetches the base
+	// again before it blocks the task (ParentReviewMissingReason).
+	MergeMissing string
 }
 
 // Expect is the state an Action was decided on; the executor re-checks it before acting.
@@ -448,13 +452,13 @@ func (d *decider) republish(t Task, p string) (Action, bool) {
 	if store.IsPublished(pt.Status) {
 		switch f := t.Parents[p]; f {
 		case ForgeOpen:
-		case ForgeMerged, ForgeGone:
-			what := "deleted"
-			if f == ForgeMerged {
-				what = "merged into " + d.s.Base
-			}
-			return d.action(t, Block, fmt.Sprintf("sync: not re-published: %s, the review branch of its parent %s, was %s on %s, but the review of %s is not in %s, so there is no branch for the pull request of %s to target; find out what happened to the review of %s, then run `mill sync`",
-				pt.Branch.PublishedRef, p, what, d.s.Remote, p, d.s.Base, t.ID, p)), true
+		case ForgeMerged:
+			// The forge may report the merge before the fetched base has it: skip for this pass.
+			a := d.action(t, Skip, fmt.Sprintf("parent merged on the forge but not yet in %s; skipped for this pass", d.s.Base))
+			a.MergeMissing = p
+			return a, true
+		case ForgeGone:
+			return d.action(t, Block, ParentReviewMissingReason(t.ID, p, pt.Branch.PublishedRef, "deleted", d.s.Remote, d.s.Base)), true
 		default:
 			return d.action(t, Skip, fmt.Sprintf("not re-published: whether %s, the review branch of its parent %s, is still open on %s cannot be told", pt.Branch.PublishedRef, p, d.s.Remote)), true
 		}
@@ -462,6 +466,13 @@ func (d *decider) republish(t Task, p string) (Action, bool) {
 	a := d.action(t, Republish, fmt.Sprintf("its published commit %s is not its head %s on its parent %s", strx.ShortN(t.Branch.PublishedSHA, 7), strx.ShortN(t.Branch.HeadSHA, 7), p))
 	a.Onto = onto
 	return a, true
+}
+
+// ParentReviewMissingReason is the block reason of task id whose parent p's review branch ref
+// was deleted, or merged into base (what), on remote while the review of p is not in base.
+func ParentReviewMissingReason(id, p, ref, what, remote, base string) string {
+	return fmt.Sprintf("sync: not re-published: %s, the review branch of its parent %s, was %s on %s, but the review of %s is not in %s, so there is no branch for the pull request of %s to target; find out what happened to the review of %s, then run `mill sync`",
+		ref, p, what, remote, p, base, id, p)
 }
 
 // running decides a running task: one that still sits on the branch of a landed parent is

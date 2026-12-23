@@ -72,6 +72,7 @@ var eventKinds = []EventKind{
 	{"pr-comments-sent", "task", false, PRCommentsSentData{}},
 	{"pr-comments-unsupported", "goal", false, PRCommentsUnsupportedData{}},
 	{"skipped-tests", "task", false, SkippedTestsData{}},
+	{"sync-merge-missing", "task", false, SyncMergeMissingData{}},
 	{"task-added", "task", true, TaskCreatedData{}},
 	{"task-approval-cleared", "task", false, TaskApprovalClearedData{}},
 	{"task-approval-kept", "task", false, TaskApprovalKeptData{}},
@@ -472,6 +473,16 @@ type TaskGateData struct {
 	Rebase     bool            `json:"rebase,omitempty"`
 	Keeper     bool            `json:"keeper,omitempty"`
 	Sync       bool            `json:"sync,omitempty"`
+}
+
+// SyncMergeMissingData is written by the syncer when the forge reports the review of the
+// task's parent merged while the base, fetched again, still lacks it: the sync skipped the
+// task, and blocks it when its next sync finds the same.
+type SyncMergeMissingData struct {
+	Parent    string `json:"parent"`
+	ParentRef string `json:"parent_ref"`
+	Base      string `json:"base"`
+	BaseSHA   string `json:"base_sha"`
 }
 
 // TaskLandedData is written by publish (an empty landing) and by the syncer (published_sha

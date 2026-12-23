@@ -569,22 +569,46 @@ func Sync(ctx context.Context, o Options) (Result, error) {
 	d := reconcile.Deps{Store: o.Store, Cfg: o.Cfg, Paths: o.Paths, DetectMerge: s.detectMerge,
 		Now: o.Now, Fetch: o.Fetch, Sleep: o.Sleep, MergeRecheckInterval: o.MergeRecheckInterval, Fetched: &reconcile.Fetched{}, BeforeAct: o.BeforeAct,
 		Goal: o.Goal}
-	var ex PassExecutor = newExecutor(s)
+	sx := newExecutor(s)
+	var ex PassExecutor = sx
 	if o.Executor != nil {
-		ex = o.Executor(ex.(*Executor), d)
+		ex = o.Executor(sx, d)
 	}
 	// An executor that asks for another pass (Again) gets one; each pass reads the store anew.
-	for {
-		rep, err := reconcile.Run(ctx, d, ex)
-		if err = errors.Join(err, ex.Drain()); err != nil {
+	passes := func() error {
+		for {
+			rep, err := reconcile.Run(ctx, d, ex)
+			if err = errors.Join(err, ex.Drain()); err != nil {
+				return err
+			}
+			for _, sk := range rep.Skipped {
+				res.Skipped = append(res.Skipped, Skipped{TaskID: sk.TaskID, Reason: sk.Reason})
+				s.w.Logf("%s: skipped: %s", sk.TaskID, sk.Reason)
+			}
+			if !ex.Again() {
+				return nil
+			}
+		}
+	}
+	if err := passes(); err != nil {
+		return res, err
+	}
+	// The forge reported a parent's review merged that the fetched base lacked: the merge may
+	// have reached the base since the fetch, so fetch once more and decide again.
+	if len(sx.missing) > 0 {
+		s.w.Logf("%s: the forge reports a parent review merged that %s lacks; fetching %s again", strings.Join(sx.missing, ", "), s.upstream, o.Cfg.Remote)
+		if err := gitx.FetchRetry(ctx, o.PassFetch, o.Sleep, root, o.Cfg.Remote); err != nil {
 			return res, err
 		}
-		for _, sk := range rep.Skipped {
-			res.Skipped = append(res.Skipped, Skipped{TaskID: sk.TaskID, Reason: sk.Reason})
-			s.w.Logf("%s: skipped: %s", sk.TaskID, sk.Reason)
+		s.fetchedAt.mu.Lock()
+		s.fetchedAt.last = s.nowTime()
+		s.fetchedAt.mu.Unlock()
+		if res.BaseSHA, err = gitx.RevParse(ctx, root, "refs/remotes/"+s.upstream); err != nil {
+			return res, fmt.Errorf("remote %s has no branch %s after fetching it again: %w; check the remote and run `mill sync` again", o.Cfg.Remote, o.Cfg.BaseBranch, err)
 		}
-		if !ex.Again() {
-			break
+		sx.refetched = true
+		if err := passes(); err != nil {
+			return res, err
 		}
 	}
 	goals, err := s.goals(ctx)

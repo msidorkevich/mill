@@ -280,7 +280,7 @@ func TestDecideDoesNotRepublishIntoClosedParentReview(t *testing.T) {
 		forge reconcile.ParentForge
 		kind  reconcile.Kind
 	}{
-		{reconcile.ForgeMerged, reconcile.Block},
+		{reconcile.ForgeMerged, reconcile.Skip},
 		{reconcile.ForgeGone, reconcile.Block},
 		{reconcile.ForgeUnknown, reconcile.Skip},
 	}
