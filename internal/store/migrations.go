@@ -651,6 +651,17 @@ CREATE TABLE IF NOT EXISTS gate_slot_waiters (
 	// 48: what clears a blocked task (see SetBlockClear): its kind, reference and whether
 	// clearing it is free; '', '' and 0 when nothing is recorded. An older mill ignores them.
 	migration{Additive: true, Backfill: addBlockClearColumns},
+	// 49: the extra files a task may change beyond its declared scope (see AddTaskScopeFiles)
+	// and what added them. An older mill ignores the table.
+	migration{Additive: true, SQL: `
+CREATE TABLE IF NOT EXISTS task_scope_files (
+	task_id    TEXT NOT NULL,
+	file       TEXT NOT NULL,
+	source     TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (task_id, file)
+);
+`},
 )
 
 // addBlockClearColumns adds tasks.clear_kind, clear_ref and clear_free (migration 48) when
