@@ -110,6 +110,10 @@ type Options struct {
 	// WaitOnLimit waits for a usage limit to reset and continues, instead of ending the goal
 	// blocked.
 	WaitOnLimit bool
+	// Awake, when set, is the sleep assertion the run holds while work is in flight: acquired
+	// when a task starts (its agent attempts and gates) and when a keeper work item starts,
+	// released when it ends. With nothing in flight it is not held. Nil holds none.
+	Awake Awake
 	// Reprepare, when set, moves a task retried by RetryBlocked onto its current dependencies
 	// (or base) before it runs, as `mill task rebase` does. It is called, with the task
 	// claimed, only for a task whose branch no longer contains a dependency's branch head (or,
@@ -1600,7 +1604,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		tctx, cancel := context.WithCancel(ctx)
 		st.cancels[t.ID] = cancel
 		s.logf("%s: started", t.ID)
+		release := s.holdAwake(st.o.Options, t.ID)
 		go func(id string) {
+			defer release()
 			rctx := pipeline.WithAgentSlot(tctx, slot)
 			if st.o.BringUpToDate != nil {
 				rctx = pipeline.WithFixMove(rctx)
@@ -1706,8 +1712,10 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, st *runState, w store.K
 	kw := st.o.KeeperWork
 	st.keeper[w.ID] = w
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
+	release := s.holdAwake(st.o.Options, w.TaskID+": keeper "+w.Kind)
 	go func() {
 		outcome, err := RunKeeperWork(ctx, kw, w)
+		release()
 		if slot {
 			st.slots.release()
 		}

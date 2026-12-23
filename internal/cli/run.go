@@ -59,7 +59,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 
 const runUsage = "mill run [<goal>] [--retry-blocked] [--wait-on-limit] [--host auto|exec|herdr|tmux] [--no-watch]"
 
-func runRun(ctx context.Context, env Env, args []string) int {
+func runRun(ctx context.Context, env Env, args []string) (code int) {
 	fs := newFlags(env, "run")
 	retry := fs.Bool("retry-blocked", false, "put blocked and failed tasks back to pending first")
 	waitLimit := fs.Bool("wait-on-limit", false, "when a usage limit is reached, wait for it to reset and continue")
@@ -140,6 +140,15 @@ func runRun(ctx context.Context, env Env, args []string) int {
 		return code
 	}
 	defer release()
+	// The run holds the sleep assertion while agents, gates or keeper steps run. Closing it on
+	// any exit (an error, a signal ending ctx) stops caffeinate whatever is still held.
+	holder := newRunAwake(env)
+	defer func() {
+		// A failed stop was printed by the holder's Report.
+		if err := holder.Close(); err != nil && code == ExitOK {
+			code = ExitError
+		}
+	}()
 	// The goals this run acts on: recorded as started (or retried) now, and as killed when a
 	// signal ends the run. Goals joined to the run are added as it takes them.
 	scope := &runScope{env: env, s: s, lock: lock, goal: id, acting: runOpsGoals(ctx, env, s, "run", id, unfinishedWork)}
@@ -172,7 +181,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	// A run that does not keep its goals ends with its work: the scheduler closes it to goal
 	// requests before it returns. Otherwise the run's loop does.
 	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, host: *hostFlag, waitLimit: *waitLimit, record: record, live: env.liveConfig,
-		scope: scope, closing: !watch}
+		scope: scope, closing: !watch, awake: holder}
 	own := func(rs runScheduler) (int, bool) {
 		rs.retry = *retry
 		return runOwnWork(ctx, rs, id)
@@ -194,7 +203,7 @@ func runRun(ctx context.Context, env Env, args []string) int {
 	// merges of every goal and is followed by the keeper pass of every goal with unlanded work
 	// (step): a dependent queued behind a parent that landed publishes, and published tasks are
 	// restacked and re-published.
-	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, host: *hostFlag, claimer: store.NewClaimer("run-sync")}
+	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, host: *hostFlag, claimer: store.NewClaimer("run-sync"), awake: holder}
 	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel)); err != nil {
 		return fail(err)
 	}
@@ -485,6 +494,9 @@ type runKeeperStep struct {
 	// watches are the keeper watch records a pass records its step on (setWatch), by goal; ""
 	// is the record of the watch of every goal.
 	watches map[string]*keepWatch
+
+	// awake, when set, is the run's sleep assertion, held for the duration of each pass.
+	awake scheduler.Awake
 }
 
 // setWatch makes w the record the passes record the step of goal's pass on ("" for the record
@@ -667,6 +679,16 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 	r.did = nil
 	r.failed = nil
 	defer r.passes.Add(1)
+	if r.awake != nil {
+		r.awake.Acquire()
+		defer func() {
+			// A failed stop was printed by the holder's Report, with what to do; the pass's
+			// own outcome stands and the next Acquire starts caffeinate again.
+			if err := r.awake.Release(); err != nil {
+				return
+			}
+		}()
+	}
 	// The pass prints into buf: only what the last step did not report too is shown.
 	var buf bytes.Buffer
 	out := &lockedWriter{w: &buf}
@@ -810,6 +832,9 @@ type runScheduler struct {
 	// noStarts makes runLoop a watch only (`mill keep --watch`): no task is started, the loop
 	// never ends on its own and it keeps the goals watchedGoals lists.
 	noStarts bool
+	// awake, when set, is the run's sleep assertion: the scheduler holds it while tasks or
+	// keeper work items run (scheduler.Options.Awake).
+	awake scheduler.Awake
 	// all, with noStarts, is the record of the watch of every goal: the loop records each
 	// pass in it and stops it with the other records.
 	all *keepWatch
@@ -1366,6 +1391,8 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	}}
 	ro := scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
+			// The run's sleep assertion, held while an agent, a gate or a keeper item runs.
+			Awake: r.awake,
 			// A retried task whose dependencies moved is first moved onto them, as
 			// `mill task rebase` does, resolving a conflict.
 			// One blocked by a failed publish is moved and published.

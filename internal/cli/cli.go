@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/awake"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/detach"
 	"github.com/msidorkevich/mill/internal/doctor"
@@ -94,6 +95,9 @@ type Env struct {
 	// of detach.Start; nil = detach.Start, or no detached run inside a test binary, so no test
 	// starts a real process.
 	Starter func(exe, dir string, args []string, logPath, origin string) (pid int, err error)
+	// AwakeStart starts the caffeinate that holds `mill run`'s sleep assertion; nil = the real
+	// program, or a process that does nothing inside a test binary, so no test starts one.
+	AwakeStart awake.Starter
 	// Terminal reports whether stdin and stdout are terminals; bare `mill` opens the dashboard
 	// only then. nil = both os.Stdin and os.Stdout are character devices.
 	Terminal func() bool
