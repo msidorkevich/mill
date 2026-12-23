@@ -4172,3 +4172,11 @@ docs task ticks it and moves it into the goal's section.
   `internal/pipeline/pipeline.go` and blocked until the operator ran `mill task rebase`. When a
   parent gets a new head, every task below it should be moved onto that head, dropping the
   parent's older commits, before any of them starts or is gated.
+- [ ] Finding 255: `mill keep --watch` checks for merges every 5 minutes, but `mill run` checks
+  every minute (`merge_check_interval`). The dashboard's own watch (`mill tui` starts `mill keep
+  --watch` with no `--interval`) therefore reacts slowly. On 2026-12-23 #1161
+  (`g148/run-restart-agent`) was merged at 16:32:17 UTC. That watch only marked it landed at 16:38:26,
+  after its pass had run a 5-minute combined check and then waited the full interval. The next
+  stacked PRs were republished six minutes late. The default `--interval` should be 1 minute, the
+  same as `merge_check_interval`. A combined check or other long keeper step should not delay
+  the next merge check by a whole interval.
