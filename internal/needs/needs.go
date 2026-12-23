@@ -82,7 +82,7 @@ const (
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
 const HookRunKey = "H"
 
-var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4, KindOutOfScope: 4,
+var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindUncovered: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
 	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9}
 
@@ -181,7 +181,10 @@ type Options struct {
 	// RunPID is the process of that `mill run`.
 	RunPID int
 	// Root is the repository root whose run hold is read; "" reads none. ComputeAll sets it to
-	// the root of each repository.
+	// the root of each repository. Root also says the caller probed the run lock of that
+	// repository into RunGoals (nil: no live run): then each goal with unfinished work
+	// (Unfinished) that no live run covers gets an uncovered item, unless another item of the
+	// goal already offers its `mill run`. With Root "" none is listed.
 	Root string
 	// Moving returns the live move phase of the task, "" when it is not being moved; nil means
 	// no task is.
@@ -388,6 +391,11 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 		}
 		if pending > 0 && runnable(g.Status) {
 			items = append(items, pendingItem(opts, g, pending))
+		}
+		if it, ok, err := uncoveredItem(ctx, s, opts, g, tasks); err != nil {
+			return nil, err
+		} else if ok && !offersRun(items, g.ID) {
+			items = append(items, it)
 		}
 		unwatched := false
 		if published && g.Status != store.GoalLanded {

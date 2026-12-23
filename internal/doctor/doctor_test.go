@@ -124,7 +124,8 @@ func initRepo(t *testing.T, dir, cfgText string) project.Paths {
 	return p
 }
 
-var goodTools = map[string]string{"git": "git version 2.50.1", "claude": "2.1.0 (Claude Code)", "nice": ""}
+var goodTools = map[string]string{"git": "git version 2.50.1", "claude": "2.1.0 (Claude Code)", "nice": "",
+	"pmset": "AC Power:\n sleep                0\n"}
 
 func TestAllGreen(t *testing.T) {
 	t.Parallel()
