@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -2660,7 +2661,15 @@ func republishBlocked(ctx context.Context, env Env, s *store.Store, cfg config.C
 	mr, err := taskmove.Move(ctx, s, cfg, paths, t, rv)
 	if err != nil {
 		keepPublishBlock(ctx, env, s, t, err)
-		return fmt.Errorf("moving %s to publish it failed: %w; run `mill task retry %s` to try again", t.ID, err, t.ID)
+		err = fmt.Errorf("moving %s to publish it failed: %w; run `mill task retry %s` to try again", t.ID, err, t.ID)
+		if now, gerr := s.GetTask(context.WithoutCancel(ctx), t.ID); gerr != nil {
+			return errors.Join(err, gerr)
+		} else if publishBlocked(now) {
+			if cerr := recordPublishClear(ctx, s, t.ID, "", err.Error(), ""); cerr != nil {
+				return errors.Join(err, cerr)
+			}
+		}
+		return err
 	}
 	if !mr.UpToDate {
 		fmt.Fprintf(env.Stdout, "%s: moved onto %s (%s) to publish it\n", t.ID, mr.Onto, strx.ShortN(mr.OntoSHA, 10))
@@ -2692,13 +2701,56 @@ func republishBlocked(ctx context.Context, env Env, s *store.Store, cfg config.C
 		return errors.Join(err, gerr)
 	}
 	// A failure before the drain, e.g. no host, leaves the old reason.
-	if publishBlocked(now) && !strings.Contains(msg, strings.TrimSpace(now.Reason)) {
-		// Only the reason changes: the cause stays the one the block has, which is base-moved when
-		// the drain's publish was refused that way.
-		return errors.Join(err, s.BlockPublishCause(context.WithoutCancel(ctx), t.ID, t.PublishBlocked, msg, now.PublishBlockCause))
+	if publishBlocked(now) {
+		cause, reason := now.PublishBlockCause, now.Reason
+		if !strings.Contains(msg, strings.TrimSpace(now.Reason)) {
+			// Only the reason changes: the cause stays the one the block has, which is base-moved when
+			// the drain's publish was refused that way.
+			reason = msg
+			if berr := s.BlockPublishCause(context.WithoutCancel(ctx), t.ID, t.PublishBlocked, msg, cause); berr != nil {
+				return errors.Join(err, berr)
+			}
+		}
+		if cerr := recordPublishClear(ctx, s, t.ID, cause, reason+" "+msg, mr.OntoSHA); cerr != nil {
+			return errors.Join(err, cerr)
+		}
 	}
 	return err
 }
+
+// recordPublishClear records what clears the publish block of task id (see blockClearOfPublish).
+func recordPublishClear(ctx context.Context, s *store.Store, id, cause, text, baseTip string) error {
+	if err := s.SetBlockClear(context.WithoutCancel(ctx), id, blockClearOfPublish(cause, text, baseTip)); err != nil {
+		return fmt.Errorf("record what clears the publish block of %s: %w", id, err)
+	}
+	return nil
+}
+
+// blockClearOfPublish is the condition that clears a publish block with cause whose failure reads
+// text: base-moved (at the base tip seen) when the publish was refused because the base moved,
+// reachable (a free retry) when the remote or the status hook's API could not be reached,
+// operator otherwise.
+func blockClearOfPublish(cause, text, baseTip string) store.BlockClear {
+	switch {
+	case cause == store.PublishBlockBaseMoved:
+		return store.BlockClear{Kind: store.ClearBaseMoved, Ref: baseTip}
+	case reach.Unreachable(text), prStateUnanswered(text):
+		return store.BlockClear{Kind: store.ClearReachable, Free: true}
+	}
+	return store.BlockClear{Kind: store.ClearOperator}
+}
+
+// prStateUnanswered reports whether text says the status hook's pr-state query exited non-zero
+// or timed out: the hook could not reach its forge API (gh prints "error connecting to
+// api.github.com", which names no network failure reach.Unreachable knows). A hook that answered
+// with a document mill cannot read is not one: that needs the operator.
+func prStateUnanswered(text string) bool {
+	return prStateUnansweredRe.MatchString(text)
+}
+
+// prStateUnansweredRe matches the error of a status hook pr-state query (internal/hook) that
+// exited non-zero or timed out, e.g. "status hook (pr-state) for branch review/a failed (exit 1)".
+var prStateUnansweredRe = regexp.MustCompile(`status hook \(` + regexp.QuoteMeta(hook.EventPRState) + `\) for branch \S+ (failed \(exit -?\d+\)|timed out after )`)
 
 // alreadyRunningMessage says what the scheduler holding the lock (pid, limited to sc) does
 // for a run asking for goal ("" for every approved goal), and what to do instead. A goal
