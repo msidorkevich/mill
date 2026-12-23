@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -85,6 +86,9 @@ type Options struct {
 	// RunsWarnBytes is the size of .mill/runs above which the runs size check warns; zero
 	// means DefaultRunsWarnBytes.
 	RunsWarnBytes int64
+	// GOOS is the operating system the sleep check runs on; "" means runtime.GOOS. The check
+	// reads pmset only on "darwin".
+	GOOS string
 }
 
 // DefaultCmdTimeout bounds each doctor_cmds command, which may first download a toolchain.
@@ -114,6 +118,9 @@ func (o *Options) defaults() {
 	}
 	if o.Memory == nil {
 		o.Memory = sysload.System()
+	}
+	if o.GOOS == "" {
+		o.GOOS = runtime.GOOS
 	}
 	if o.RunsWarnBytes <= 0 {
 		o.RunsWarnBytes = DefaultRunsWarnBytes
@@ -230,6 +237,7 @@ func Run(ctx context.Context, opts Options) Report {
 	} else if s, err := store.Open(ctx, storePath, store.Options{}); err != nil {
 		add("database", Fail, "%v", err)
 	} else {
+		dbOK := false
 		v, verr := s.SchemaVersion(ctx)
 		mode, merr := s.JournalMode(ctx)
 		id, idOK, iderr := s.StoredRepoID(ctx, paths.Root)
@@ -241,6 +249,7 @@ func Run(ctx context.Context, opts Options) Report {
 			add("database", Fail, "%s: journal mode is %q, want wal", storePath, mode)
 		default:
 			add("database", OK, "%s (schema v%d, %s mode)", storePath, v, mode)
+			dbOK = true
 		}
 		// The repository id is read, never created: doctor changes nothing.
 		switch {
@@ -251,6 +260,10 @@ func Run(ctx context.Context, opts Options) Report {
 		default:
 			add("repo id", OK, "repository id: %s", id)
 			r.RepoID = id
+		}
+		// goals with unfinished work and no live run
+		if dbOK {
+			r.Checks = append(r.Checks, checkUncovered(ctx, storePath, store.Repo{Root: paths.Root}, paths.RunLock)...)
 		}
 	}
 
@@ -318,6 +331,11 @@ func Run(ctx context.Context, opts Options) Report {
 
 	// memory
 	r.Checks = append(r.Checks, checkMemory(opts.Memory))
+
+	// sleep on AC power, macOS only
+	if c, ok := checkSleep(opts); ok {
+		r.Checks = append(r.Checks, c)
+	}
 
 	// gitignore
 	if !initOK {
