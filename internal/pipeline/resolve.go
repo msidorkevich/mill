@@ -160,7 +160,11 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.Verifier
 		if err != nil {
 			return prompt.VerifierOutput{}, "", fmt.Errorf("list changed files of %s: %w", br.Name, err)
 		}
-		outside = plan.OutsideOwns(t.Owns, files)
+		owns, err := p.effectiveOwns(ctx, t)
+		if err != nil {
+			return prompt.VerifierOutput{}, "", err
+		}
+		outside = plan.OutsideOwns(owns, files)
 	}
 	g := gate.Result{Reason: "mill runs the gate separately on this head; review the change itself"}
 	sibs, err := p.siblings(ctx, t)
@@ -177,7 +181,11 @@ func (p *Pipeline) Verify(ctx context.Context, taskID string) (_ prompt.Verifier
 	if err != nil {
 		return prompt.VerifierOutput{}, "", err
 	}
-	verPrompt := prompt.Verifier(prompt.VerifierInput{Task: t.Spec, BaseSHA: startSHA, Diff: diff, DiffStat: stat, Gate: g, OutsideOwns: outside, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
+	scopeFiles, err := p.Store.TaskScopeFiles(ctx, t.ID)
+	if err != nil {
+		return prompt.VerifierOutput{}, "", fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
+	}
+	verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: startSHA, Diff: diff, DiffStat: stat, Gate: g, OutsideOwns: outside, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
 	ran = true
 	vr, err := p.agent(ctx, t, st.id, n, runner.RoleVerifier, verModel, verWhy, verPrompt, prompt.VerifierSchema, VerifierTools, limits, br.Worktree, logDir)
 	if err != nil {

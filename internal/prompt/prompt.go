@@ -303,6 +303,9 @@ type VerifierInput struct {
 	// Requests are the operator, merge-check and ci findings recorded after planning,
 	// oldest first. They are part of the task's scope.
 	Requests []Finding
+	// ScopeFiles are files recorded as part of the task's scope; the task may change them
+	// like the files it owns.
+	ScopeFiles []string
 }
 
 // SiblingTask is another task of the same goal, shown to the verifier and the implementer so
@@ -326,6 +329,13 @@ func Verifier(in VerifierInput) string {
 			fmt.Fprintf(&b, "%d. %s\n", i+1, a)
 		}
 		b.WriteString("\n")
+	}
+	if len(in.ScopeFiles) > 0 {
+		b.WriteString("## Files the task may change besides the files it owns\n")
+		for _, f := range in.ScopeFiles {
+			fmt.Fprintf(&b, "- %s\n", f)
+		}
+		b.WriteString("\nThese files were added to the task's scope. Changes to them are in scope: do not call them out of scope.\n\n")
 	}
 	if len(in.Requests) > 0 {
 		writeRequests(&b, in.Requests, "Fail the verdict with a finding for any request that is not addressed. Changes and tests that address these requests are in scope, including tests in files outside the files the task owns: do not call them out of scope.")
