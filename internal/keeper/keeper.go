@@ -514,6 +514,14 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 			return res, err
 		}
 	}
+	// A CI fix that changed nothing is put back as published, with its CI read again, before
+	// the queue drains: the drain would publish it again too, but keep the red recorded before
+	// the fix.
+	if k.Cfg.Status != "" {
+		if err := k.restoreNoChangeFixes(ctx); err != nil {
+			return res, err
+		}
+	}
 	// Approved tasks publish last, once their parents are synced, restacked and fixed.
 	if err := k.queue(ctx); err != nil {
 		return res, err

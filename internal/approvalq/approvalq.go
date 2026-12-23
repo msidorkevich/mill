@@ -229,10 +229,16 @@ func (d *drainer) publishQueued(ctx context.Context, id string) error {
 		return nil
 	}
 	if sha, done, err := d.alreadyPublished(ctx, t.ID); err != nil || done {
-		if done {
-			d.logf("%s: already published at %s with no new changes; left unchanged", t.ID, strx.Short(sha))
+		if err != nil || !done {
+			return err
 		}
-		return err
+		// The published commit holds everything: the task is published again, keeping its
+		// published commit and PR URL, so its CI is read and its dependents can publish.
+		if err := d.Store.SetTaskStatus(ctx, t.ID, store.TaskPublished, "", ""); err != nil {
+			return fmt.Errorf("put %s back as published at %s: %w; run the drain again", t.ID, strx.Short(sha), err)
+		}
+		d.logf("%s: already published at %s with no new changes; published again", t.ID, strx.Short(sha))
+		return nil
 	}
 	n, err := d.Store.MaxAttemptN(ctx, t.ID)
 	if err != nil {
