@@ -172,6 +172,10 @@ mill/event@1 goal-created .status string
 mill/event@1 goal-created .title string
 mill/event@1 kind=goal-deleted scope=goal status=true
 mill/event@1 goal-deleted .status string
+mill/event@1 kind=goal-dropped scope=goal status=false
+mill/event@1 goal-dropped .reason string
+mill/event@1 goal-dropped .tasks array
+mill/event@1 goal-dropped .tasks[] string
 mill/event@1 kind=goal-plan-updated scope=goal status=false
 mill/event@1 kind=goal-status scope=goal status=true
 mill/event@1 goal-status .reason string

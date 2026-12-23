@@ -194,3 +194,96 @@ func (s *Store) DeleteDraftGoal(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// DropGoal drops goal id with reason, in one transaction: every pending or blocked task is
+// dropped (a task-dropped event each), the goal becomes dropped, and a goal-dropped event is
+// recorded. It returns the ids of the tasks it dropped. It refuses, and changes nothing, when
+// the goal is a draft or already closed, or when any task is verified, published, ci_green,
+// ci_red, running or failed: that work is unlanded and must be handled first.
+func (s *Store) DropGoal(ctx context.Context, id, reason string) (dropped []string, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("drop goal %s: %w", id, err)
+	}
+	defer tx.Rollback()
+	var gstatus string
+	var repo Repo
+	err = tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, id).Scan(&gstatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("goal %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("drop goal %s: %w", id, err)
+	}
+	switch {
+	case gstatus == GoalDraft:
+		return nil, fmt.Errorf("cannot drop goal %s: it is a draft; approve it, or delete it with its draft tasks removed", id)
+	case GoalClosed(gstatus):
+		return nil, fmt.Errorf("cannot drop goal %s: it is already %s", id, gstatus)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, status, repo_root, repo_remote FROM tasks WHERE goal_id = ? ORDER BY id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("drop goal %s: read its tasks: %w", id, err)
+	}
+	type row struct{ id, status string }
+	var open []row
+	for rows.Next() {
+		var t row
+		if err := rows.Scan(&t.id, &t.status, &repo.Root, &repo.Remote); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("drop goal %s: read its tasks: %w", id, err)
+		}
+		if err := s.otherRepo("goal", id, repo); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		switch t.status {
+		case TaskPending, TaskBlocked:
+			open = append(open, t)
+		case TaskLanded, TaskDropped:
+		case TaskRunning:
+			rows.Close()
+			return nil, fmt.Errorf("cannot drop goal %s: task %s is running; stop it first, then drop the goal", id, t.id)
+		case TaskFailed:
+			rows.Close()
+			return nil, fmt.Errorf("cannot drop goal %s: task %s failed; retry it and drop it if it ends blocked, then drop the goal", id, t.id)
+		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed:
+			rows.Close()
+			return nil, fmt.Errorf("cannot drop goal %s: task %s is %s and holds unlanded work; merge it or request changes on it first", id, t.id, t.status)
+		default:
+			rows.Close()
+			return nil, fmt.Errorf("cannot drop goal %s: task %s has unknown status %q; fix it first", id, t.id, t.status)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("drop goal %s: read its tasks: %w", id, err)
+	}
+	rows.Close()
+
+	dropped = []string{}
+	for _, t := range open {
+		if _, _, err := s.setTaskStatusTx(ctx, tx, t.id, TaskDropped, "", reason, statusOpts{}); err != nil {
+			return nil, fmt.Errorf("drop goal %s: drop task %s: %w", id, t.id, err)
+		}
+		if err := s.appendEventTx(ctx, tx, "task-dropped", id, t.id,
+			map[string]string{"status": TaskDropped, "from": t.status, "reason": reason}); err != nil {
+			return nil, err
+		}
+		if err := s.clearApprovalTx(ctx, tx, id, t.id, "task dropped: "+reason); err != nil {
+			return nil, err
+		}
+		dropped = append(dropped, t.id)
+	}
+	if err := s.setGoalStatusTx(ctx, tx, id, GoalDropped, reason); err != nil {
+		return nil, fmt.Errorf("drop goal %s: %w", id, err)
+	}
+	if err := s.appendEventTx(ctx, tx, "goal-dropped", id, "",
+		map[string]any{"reason": reason, "tasks": dropped}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("drop goal %s: %w", id, err)
+	}
+	return dropped, nil
+}

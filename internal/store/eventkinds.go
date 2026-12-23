@@ -54,6 +54,7 @@ var eventKinds = []EventKind{
 	{"flaky-fix-drafted", "goal", false, FlakyFixDraftedData{}},
 	{"goal-created", "goal", true, GoalCreatedData{}},
 	{"goal-deleted", "goal", true, GoalDeletedData{}},
+	{"goal-dropped", "goal", false, GoalDroppedData{}},
 	{"goal-plan-updated", "goal", false, NoEventData{}},
 	{"goal-status", "goal", true, GoalStatusData{}},
 	{"hook-run", "goal", false, HookRunData{}},
@@ -311,6 +312,11 @@ type GoalCreatedData struct {
 
 type GoalDeletedData struct {
 	Status string `json:"status"`
+}
+
+type GoalDroppedData struct {
+	Reason string   `json:"reason"`
+	Tasks  []string `json:"tasks"`
 }
 
 type GoalStatusData struct {
