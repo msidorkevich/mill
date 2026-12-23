@@ -299,7 +299,7 @@ func (p *Pipeline) loopFailed(ctx context.Context, taskID string, sig signature)
 // loopDependency returns the failing files of a loop, mapped to the sibling tasks of the same
 // goal that own them, and the dependency candidate. The failing files are refused plus the
 // files of the owns-outside events of the looped attempts and the files of the task's
-// requests, when outside the task's owns. The candidate is the one owner that is verified or
+// requests, when outside the task's owns and scope files. The candidate is the one owner that is verified or
 // published, is not yet a dependency of the task and does not depend on it; it is empty when
 // there is none or more than one.
 func (p *Pipeline) loopDependency(ctx context.Context, taskID string, refused []string, looped []signature) (map[string][]string, string, error) {
@@ -341,9 +341,13 @@ func (p *Pipeline) loopDependency(ctx context.Context, taskID string, refused []
 	if err != nil {
 		return nil, "", err
 	}
+	owns, err := p.effectiveOwns(ctx, t)
+	if err != nil {
+		return nil, "", err
+	}
 	for _, r := range requests {
 		for _, n := range strings.Split(r.File, ", ") {
-			if n = strings.TrimSpace(n); n != "" && len(plan.OutsideOwns(t.Owns, []string{n})) > 0 {
+			if n = strings.TrimSpace(n); n != "" && len(plan.OutsideOwns(owns, []string{n})) > 0 {
 				files = append(files, n)
 			}
 		}

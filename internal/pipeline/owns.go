@@ -49,6 +49,15 @@ func (p *Pipeline) siblingOwners(ctx context.Context, t store.Task, outside []st
 	return owners, nil
 }
 
+// effectiveOwns returns t's owns plus the scope files recorded for t: the files t may change.
+func (p *Pipeline) effectiveOwns(ctx context.Context, t store.Task) ([]string, error) {
+	files, err := p.Store.TaskScopeFiles(ctx, t.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the scope files of %s to check its owns: %w", t.ID, err)
+	}
+	return append(slices.Clone(t.Owns), files...), nil
+}
+
 // dependents returns the ids of the tasks among tasks that depend on id, directly or
 // transitively.
 func (p *Pipeline) dependents(ctx context.Context, id string, tasks []store.Task) (map[string]bool, error) {
@@ -119,12 +128,16 @@ func (p *Pipeline) splitOutOfScope(ctx context.Context, t store.Task, findings [
 			return nil, nil, nil, err
 		}
 	}
+	owns, err := p.effectiveOwns(ctx, t)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	touched := map[string]bool{}
 	for _, f := range changed {
 		touched[f] = true
 	}
 	for _, f := range findings {
-		if f.File == "" || len(plan.OutsideOwns(t.Owns, []string{f.File})) == 0 || len(requestedFiles(requests, []string{f.File})) > 0 {
+		if f.File == "" || len(plan.OutsideOwns(owns, []string{f.File})) == 0 || len(requestedFiles(requests, []string{f.File})) > 0 {
 			in = append(in, f)
 			continue
 		}

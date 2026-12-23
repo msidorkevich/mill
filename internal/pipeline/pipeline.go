@@ -920,7 +920,11 @@ func (p *Pipeline) outsideOwns(ctx context.Context, t store.Task, wt, startSHA s
 	if err != nil {
 		return nil, fmt.Errorf("list changed files for attempt %d: %w", n, err)
 	}
-	return plan.OutsideOwns(t.Owns, files), nil
+	owns, err := p.effectiveOwns(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return plan.OutsideOwns(owns, files), nil
 }
 
 // sameTreeAsFailedVerdict reports whether head's tree in dir is the tree of the head the
@@ -1070,7 +1074,11 @@ func (p *Pipeline) verifyRun(ctx context.Context, t store.Task, v verifyStep, ou
 	if err != nil {
 		return out, nil, true, "", err
 	}
-	verPrompt := prompt.Verifier(prompt.VerifierInput{Task: t.Spec, BaseSHA: v.startSHA, Diff: diff, DiffStat: stat, Gate: v.gate, OutsideOwns: v.outside, Flaky: v.flaky, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
+	scopeFiles, err := p.Store.TaskScopeFiles(ctx, t.ID)
+	if err != nil {
+		return out, nil, true, "", fmt.Errorf("read the scope files of %s for the verifier prompt: %w", t.ID, err)
+	}
+	verPrompt := prompt.Verifier(prompt.VerifierInput{ScopeFiles: scopeFiles, Task: t.Spec, BaseSHA: v.startSHA, Diff: diff, DiffStat: stat, Gate: v.gate, OutsideOwns: v.outside, Flaky: v.flaky, Siblings: sibs, BaseChanged: bc.Files, BaseChangedStat: bc.Stat, Requests: requests})
 	verModel, verWhy := p.verifierModel(v.implModel)
 	head, err := gitx.RevParse(ctx, v.br.Worktree, "HEAD")
 	if err != nil {
