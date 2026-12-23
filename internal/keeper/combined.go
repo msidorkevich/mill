@@ -49,6 +49,15 @@ type CombinedResult struct {
 	// of the mill/keep@1 JSON document (whose schema is pinned elsewhere); the text output
 	// and the stopped log line report it.
 	Stopped []string `json:"-"`
+	// LeftOut lists the ready branches the check did not merge because their parent landed and
+	// they are not yet moved onto the base tip. Like Stopped it stays out of the JSON document.
+	LeftOut []LeftOutBranch `json:"-"`
+}
+
+// LeftOutBranch is a ready branch a combined check left out, with the reason.
+type LeftOutBranch struct {
+	Task   string
+	Reason string
 }
 
 // errCombinedStopped stops the search when a ready branch merged during the check: found
@@ -137,10 +146,21 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	if err != nil {
 		return res, err
 	}
+	quiet := o
+	quiet.Out = nil // the second pass below logs
+	if ready, res.LeftOut, err = leaveOutUnmoved(ctx, quiet, ready); err != nil {
+		return res, err
+	}
+	res.Branches = []string{}
 	for _, r := range ready {
 		res.Branches = append(res.Branches, r.task.ID)
 	}
 	if len(ready) < 2 {
+		for _, l := range res.LeftOut {
+			if o.Out != nil {
+				fmt.Fprintf(o.Out, "combined check: %s left out: %s\n", l.Task, l.Reason)
+			}
+		}
 		return res, nil
 	}
 	claimer := o.Claimer
@@ -160,6 +180,9 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	if ready, err = readyBranches(ctx, o, badGoals); err != nil {
 		return res, err
 	}
+	if ready, res.LeftOut, err = leaveOutUnmoved(ctx, o, ready); err != nil {
+		return res, err
+	}
 	ready = slices.DeleteFunc(ready, func(r readyBranch) bool { return !slices.Contains(claimed, r.task.ID) })
 	res.Branches = []string{}
 	for _, r := range ready {
@@ -176,7 +199,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	if err != nil {
 		return res, fmt.Errorf("combined check: remote %s has no branch %s: %w", o.Cfg.Remote, o.Cfg.BaseBranch, err)
 	}
-	fp := fingerprint(base, ready)
+	fp := fingerprint(base, ready, res.LeftOut)
 	if !o.Force {
 		cached, ok, err := cachedCombined(ctx, o, fp)
 		if err != nil {
@@ -184,6 +207,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 		if ok {
 			cached.Branches = res.Branches
+			cached.LeftOut = res.LeftOut
 			verdict := "green"
 			switch {
 			case cached.Passed:
@@ -642,14 +666,86 @@ func combinedActivity(c store.Claimer) string {
 	return label + ": combined check"
 }
 
-// fingerprint identifies what a combined check covers: the base tip and the ready branch heads.
-func fingerprint(base string, ready []readyBranch) string {
+// fingerprint identifies what a combined check covers: the base tip, the ready branch heads and
+// the branches left out.
+func fingerprint(base string, ready []readyBranch, leftOut []LeftOutBranch) string {
 	parts := make([]string, 0, len(ready))
 	for _, r := range ready {
 		parts = append(parts, r.task.ID+"@"+r.br.HeadSHA)
 	}
 	sort.Strings(parts)
-	return base + " " + strings.Join(parts, " ")
+	fp := base + " " + strings.Join(parts, " ")
+	if len(leftOut) > 0 {
+		ids := make([]string, 0, len(leftOut))
+		for _, l := range leftOut {
+			ids = append(ids, l.Task)
+		}
+		sort.Strings(ids)
+		fp += " left-out: " + strings.Join(ids, " ")
+	}
+	return fp
+}
+
+// leaveOutUnmoved removes from ready the branches whose parent task landed while the branch is
+// not yet moved onto the base tip, and returns them with the reason; it logs each. A branch is
+// moved when its recorded base is the base branch, not a landed parent's head, and the base tip contains its BaseSHA. A
+// branch whose parents have not landed is kept. A check that cannot decide is an error.
+func leaveOutUnmoved(ctx context.Context, o Options, ready []readyBranch) ([]readyBranch, []LeftOutBranch, error) {
+	var kept []readyBranch
+	var left []LeftOutBranch
+	tip := ""
+	for _, r := range ready {
+		deps, err := o.Store.TaskDeps(ctx, r.task.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("combined check: read the dependencies of %s: %w", r.task.ID, err)
+		}
+		landed := false
+		parentHeads := map[string]bool{} // heads of the landed parents' branches
+		for _, d := range deps {
+			dt, err := o.Store.GetTask(ctx, d)
+			if err != nil {
+				return nil, nil, fmt.Errorf("combined check: read parent %s of %s: %w", d, r.task.ID, err)
+			}
+			if dt.Status != store.TaskLanded {
+				continue
+			}
+			landed = true
+			pb, err := o.Store.GetBranch(ctx, d)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, fmt.Errorf("combined check: read the branch of parent %s of %s: %w", d, r.task.ID, err)
+			}
+			parentHeads[pb.HeadSHA] = true
+		}
+		if !landed {
+			kept = append(kept, r)
+			continue
+		}
+		if tip == "" {
+			upstream := o.Cfg.Remote + "/" + o.Cfg.BaseBranch
+			if tip, err = gitx.RevParse(ctx, o.Paths.Root, "refs/remotes/"+upstream); err != nil {
+				return nil, nil, fmt.Errorf("combined check: remote %s has no branch %s: %w", o.Cfg.Remote, o.Cfg.BaseBranch, err)
+			}
+		}
+		moved := r.br.Base == o.Cfg.BaseBranch && r.br.BaseSHA != "" && !parentHeads[r.br.BaseSHA]
+		if moved {
+			if moved, err = gitx.IsAncestor(ctx, o.Paths.Root, r.br.BaseSHA, tip); err != nil {
+				return nil, nil, fmt.Errorf("combined check: decide whether %s was moved onto %s: %w", r.task.ID, o.Cfg.BaseBranch, err)
+			}
+		}
+		if moved {
+			kept = append(kept, r)
+			continue
+		}
+		l := LeftOutBranch{Task: r.task.ID, Reason: "its parent landed; waiting to be moved onto " + o.Cfg.BaseBranch}
+		left = append(left, l)
+		if o.Out != nil {
+			fmt.Fprintf(o.Out, "combined check: %s left out: %s\n", l.Task, l.Reason)
+		}
+	}
+	return kept, left, nil
 }
 
 // cachedCombined returns the result of the latest combined check when it covered fp.

@@ -541,6 +541,9 @@ func printCombined(w io.Writer, c keeper.CombinedResult) bool {
 	if c.Cached {
 		cachedNote = " (cached: nothing changed since the last check)"
 	}
+	for _, l := range c.LeftOut {
+		fmt.Fprintf(w, "Combined check: %s left out: %s.\n", l.Task, l.Reason)
+	}
 	switch {
 	case c.Ran && len(c.Stopped) > 0:
 		// No verdict: a ready branch merged during the check, so nothing is red.
@@ -565,7 +568,7 @@ func printCombined(w io.Writer, c keeper.CombinedResult) bool {
 	case c.Ran:
 		fmt.Fprintf(w, "Combined check: failed%s.\n", cachedNote)
 	default:
-		return false
+		return len(c.LeftOut) > 0
 	}
 	return true
 }
