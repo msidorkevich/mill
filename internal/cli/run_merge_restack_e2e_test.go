@@ -349,24 +349,33 @@ func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
 	const restacked = "\ng1/c: restacked onto main ("
 	var blocks []string
 	isRestack := func(b string) bool { return strings.Contains(b, restacked) }
-	// The restack line is printed when the restack ends; the "republished" line only after the
-	// push that follows it, so wait for the block to hold both.
+	// The restack line is printed in the block of the check that did the restack. The
+	// "republished" line is the keeper gate's own log line: it is printed when that gate ends,
+	// maybe after the pass printed its blocks, and then without a goal header. So wait for the
+	// block, then for the re-publish line anywhere after it.
 	const republished = "\ng1/c: republished review/g1/c at "
-	waitSched(t, r, "the output of the check that restacked g1/c, with its re-publish", func() bool {
+	waitSched(t, r, "the output of the check that restacked g1/c", func() bool {
 		blocks = rmrGoalBlocks(r.stdout.String(), "g1")
-		return slices.ContainsFunc(blocks, func(b string) bool {
-			return isRestack(b) && strings.Contains(b, republished)
-		})
+		return slices.ContainsFunc(blocks, isRestack)
 	})
 	i := slices.IndexFunc(blocks, isRestack)
 	if i < 1 {
 		t.Fatalf("the restack of g1/c is in block %d of goal g1, want it below the header of a later check:\n%s", i, r.stdout)
 	}
-	if !strings.Contains(blocks[i], republished) {
-		t.Errorf("the block of the check that restacked g1/c lacks %q:\n%s", republished, blocks[i])
-	}
 	if want := "\nPublished from queue:\n  g1/c  review/g1/c at "; !strings.Contains(strings.Join(blocks[:i], ""), want) {
 		t.Errorf("the blocks of the checks before lack %q:\n%s", want, r.stdout)
+	}
+	var out string
+	waitSched(t, r, "the re-publish line of g1/c after its restack line", func() bool {
+		out = r.stdout.String()
+		j := strings.Index(out, restacked)
+		return j >= 0 && strings.Contains(out[j+len(restacked):], republished)
+	})
+	if n := strings.Count(out, restacked); n != 1 {
+		t.Errorf("the restack line of g1/c is printed %d times, want once:\n%s", n, out)
+	}
+	if n := strings.Count(out, republished); n != 1 {
+		t.Errorf("the re-publish line of g1/c is printed %d times, want once:\n%s", n, out)
 	}
 }
 
