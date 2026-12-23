@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -157,6 +159,61 @@ func TestCombinedRecordsStoppedWhenBranchMergesDuringCheck(t *testing.T) {
 	logDir, reason := cpeStopped(t, e.o.Store)
 	if !strings.HasPrefix(filepath.Base(logDir), "combined-") || !strings.Contains(reason, e.ids[0]) {
 		t.Fatalf("combined-stopped log_dir = %q reason = %q", logDir, reason)
+	}
+	if n := cmsCheckedEvents(t, e); n != 0 {
+		t.Fatalf("combined-checked events = %d, want none", n)
+	}
+}
+
+// The process that held the lock when TestCombinedRecordsStoppedWhenBranchMergesDuringCheck
+// failed in CI is not known. The gate is ruled out: cmsRedGate runs no git, and cmsMergingGate's
+// update-ref runs with --git-dir on the bare remote and takes no lock in the repository the
+// check fetches into. Mill's own fetches of that repository are ruled out too: withGitLock runs
+// them one at a time, and stop waits for the merge watcher before stopIfMerged fetches. The
+// throwaway worktree's Reset and MergeAll run before the watcher starts and after it ends. No
+// detached gc or maintenance is started: every git that mill and these tests run gets gc.auto=0
+// and maintenance.auto=false. And the gate reaps only processes that carry its marker, which
+// the fetch does not carry. 100 runs with -race and GOMAXPROCS=2, with the lock files listed on
+// every failed fetch, never saw a lock error.
+//
+// So here the probe's gate stands in for the other git process. As it merges task a on the
+// remote, it creates the lock of the repository's refs/remotes/origin/main, which the check's
+// fetch must update to see the merge. The lock is removed only after FetchAttempts fetches
+// failed on it (a barrier, not a timer). The check therefore passes only when a lock error
+// does not use up the fetch's network attempts and is not reported as an unreachable remote.
+func TestCombinedRecordsStoppedWhenGitLockIsHeldDuringFetch(t *testing.T) {
+	t.Parallel()
+	e := cmsSetup(t, cmsRedGate, nil)
+	lock := strings.TrimSpace(git(t, e.root, "rev-parse", "--path-format=absolute", "--git-path", "refs/remotes/origin/main.lock"))
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	head := cmsHead(t, e, e.ids[0])
+	git(t, e.root, "push", "-q", "origin", head+":refs/cms/a")
+	marker := filepath.Join(t.TempDir(), "merged")
+	e.o.Cfg.CheckCmd = "if [ ! -e '" + marker + "' ]; then touch '" + marker + "' && touch '" + lock +
+		"' && git --git-dir='" + e.bare + "' update-ref refs/heads/main " + head + "; fi; " + cmsRedGate
+	var lockErrs atomic.Int32
+	e.o.Fetch = func(ctx context.Context, dir, remote string) error {
+		err := gitx.Fetch(ctx, dir, remote)
+		// The other process finishes and releases its lock once as many fetches failed on it as
+		// FetchRetry makes network attempts: as in CI, where the three attempts ran back to back.
+		if gitx.IsLockError(err) && lockErrs.Add(1) == gitx.FetchAttempts {
+			if rerr := os.Remove(lock); rerr != nil {
+				t.Errorf("release %s: %v", lock, rerr)
+			}
+		}
+		return err
+	}
+	res, err := Combined(context.Background(), e.o)
+	if err != nil || len(res.Stopped) == 0 || res.Stopped[0] != e.ids[0] {
+		t.Fatalf("result = %+v, err = %v; want a check stopped by %s\n%s", res, err, e.ids[0], e.out)
+	}
+	if n := lockErrs.Load(); n != gitx.FetchAttempts {
+		t.Fatalf("fetches failed on the lock = %d, want %d", n, gitx.FetchAttempts)
+	}
+	if strings.Contains(e.out.String(), "could not reach") {
+		t.Fatalf("output calls the lock an unreachable remote:\n%s", e.out)
 	}
 	if n := cmsCheckedEvents(t, e); n != 0 {
 		t.Fatalf("combined-checked events = %d, want none", n)

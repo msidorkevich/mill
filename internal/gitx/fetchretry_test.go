@@ -3,6 +3,7 @@ package gitx
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -99,5 +100,42 @@ func TestFetchRetrySleepContextReturnsOnCancel(t *testing.T) {
 	cancel()
 	if err := SleepContext(ctx, time.Hour); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFetchRetryWaitsOutGitLockAndSucceeds(t *testing.T) {
+	old := lockWait
+	lockWait = time.Millisecond
+	defer func() { lockWait = old }()
+	lockErr := errors.New("fatal: Unable to create '/r/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository")
+	calls := 0
+	var slept []time.Duration
+	fetch := func(ctx context.Context, dir, remote string) error {
+		calls++
+		if calls <= 5 {
+			return lockErr
+		}
+		return nil
+	}
+	if err := FetchRetry(context.Background(), fetch, recSleep(&slept), "d", "origin"); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if calls != 6 || len(slept) != 0 {
+		t.Fatalf("calls=%d slept=%v", calls, slept)
+	}
+}
+
+func TestFetchRetryNamesGitLockWhenItStaysHeld(t *testing.T) {
+	old := lockWait
+	lockWait = time.Millisecond
+	defer func() { lockWait = old }()
+	lockErr := errors.New("Another git process seems to be running in this repository")
+	fetch := func(ctx context.Context, dir, remote string) error { return lockErr }
+	err := FetchRetry(context.Background(), fetch, recSleep(new([]time.Duration)), "d", "origin")
+	if err == nil || !errors.Is(err, lockErr) {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(err.Error(), "git lock") || strings.Contains(err.Error(), "could not reach") {
+		t.Fatalf("err = %v, want it to name the lock and not an unreachable remote", err)
 	}
 }
