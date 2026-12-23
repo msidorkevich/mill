@@ -179,7 +179,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.stop("g1/a", store.TaskBlocked, "check failed: go vet reported 2 issues")
 			},
 			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", NoPR: true, Reason: "check failed: go vet reported 2 issues",
-				Title: "Task a", What: "fix the cause and retry, or drop",
+				Title: "Task a", What: "fix the cause and retry, or drop; waits for the operator", ClearKind: store.ClearOperator, Clears: "waits for the operator",
 				Command: "mill run g1 --retry-blocked", Key: "r"}},
 		},
 		{
@@ -189,7 +189,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.stop("g1/a", store.TaskFailed, "attempts exhausted: verifier rejected 3 times")
 			},
 			want: []Item{{Kind: KindDecide, GoalID: "g1", TaskID: "g1/a", NoPR: true, Reason: "attempts exhausted: verifier rejected 3 times",
-				Title: "Task a", What: "fix the cause and retry, or drop",
+				Title: "Task a", What: "fix the cause and retry, or drop; waits for the operator", ClearKind: store.ClearOperator, Clears: "waits for the operator",
 				Command: "mill run g1 --retry-blocked", Key: "r"}},
 		},
 		{
@@ -267,7 +267,7 @@ func TestComputeNeedsItems(t *testing.T) {
 			},
 			want: []Item{
 				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/b", NoPR: true, Reason: "conflict",
-					Title: "Task b", What: "fix the cause and retry, or drop", Command: "mill run g1 --retry-blocked", Key: "r"},
+					Title: "Task b", What: "fix the cause and retry, or drop; waits for the operator", ClearKind: store.ClearOperator, Clears: "waits for the operator", Command: "mill run g1 --retry-blocked", Key: "r"},
 				{Kind: KindRunGoal, GoalID: "g1", Title: "goal", What: "1 task waits for a run", Command: "mill run g1", Key: "R"},
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/a", NoPR: true, Title: "Task a", What: "approve for publishing",
 					Command: "mill review approve g1/a", Key: "a"},
@@ -343,7 +343,7 @@ func TestComputeNeedsItems(t *testing.T) {
 			want: []Item{
 				{Kind: KindApprovePlan, GoalID: "g2", Title: "next", What: "approve the plan", Command: "mill plan approve g2", Key: "A"},
 				{Kind: KindDecide, GoalID: "g1", TaskID: "g1/d", NoPR: true, Reason: "conflict",
-					Title: "Task d", What: "fix the cause and retry, or drop", Command: "mill run g1 --retry-blocked", Key: "r"},
+					Title: "Task d", What: "fix the cause and retry, or drop; waits for the operator", ClearKind: store.ClearOperator, Clears: "waits for the operator", Command: "mill run g1 --retry-blocked", Key: "r"},
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/b", NoPR: true, Title: "Task b", What: "approve for publishing",
 					Command: "mill review approve g1/b", Key: "a"},
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", NoPR: true, Title: "Task c", What: "approve for publishing",
@@ -393,8 +393,8 @@ func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
 		"g2":   "approve the plan",
 		"g1/a": "approve for publishing",
 		"g1/b": "retry with the findings, or drop",
-		"g1/c": "fix the cause and retry, or drop",
-		"g1/d": "fix the cause and retry, or drop",
+		"g1/c": "fix the cause and retry, or drop; waits for the operator",
+		"g1/d": "fix the cause and retry, or drop; waits for the operator",
 		"g1/e": "review and merge",
 		"g1/f": "waits for #514 (g1/e)",
 	}

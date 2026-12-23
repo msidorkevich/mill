@@ -996,6 +996,9 @@ func (m *Model) buildView() string {
 		b.WriteString(m.cmds.render(m.width, panelH) + "\n")
 	}
 	battery := batteryLine(m.snap.Needs)
+	if h := hostLine(m.snap.Needs); h != "" {
+		battery = h
+	}
 	if u := unreachableLine(m.snap.Needs); u != "" {
 		battery = u
 	}

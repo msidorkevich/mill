@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/blockclear"
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/prompt"
@@ -73,6 +74,9 @@ const (
 	// KindUnreachable is an informational item: the API or origin cannot be reached and the live
 	// run holds all agents and publishing. It has no Command and no Key.
 	KindUnreachable = "unreachable"
+	// KindHost is an informational item: the host workers run on does not work and the live run
+	// starts no task until it does. It has no Command and no Key.
+	KindHost = "host"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
@@ -80,7 +84,7 @@ const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
-	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9}
+	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -110,6 +114,11 @@ type Item struct {
 	PRURL   string `json:"pr_url,omitempty"`
 	CI      string `json:"ci,omitempty"`
 	Round   int    `json:"round,omitempty"`
+	// ClearKind is the kind of condition that clears a blocked or failed task
+	// (store.BlockClear.Kind) and Clears says it (blockclear.Describe); set on their decide
+	// items only. A self-clearing block's item is informational.
+	ClearKind string `json:"clear_kind,omitempty"`
+	Clears    string `json:"clears,omitempty"`
 	// Mergeable is true for a merge item whose PR targets the base branch: every merge-first
 	// parent landed. A stacked merge item instead lists the parent tasks it waits for.
 	Mergeable bool     `json:"mergeable,omitempty"`
@@ -148,6 +157,8 @@ func (it Item) Subject() string {
 		return "battery"
 	case it.Kind == KindUnreachable:
 		return "network"
+	case it.Kind == KindHost:
+		return "host"
 	case it.TaskID == "":
 		return it.GoalID
 	case it.PRNumber > 0:
@@ -420,10 +431,14 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 		if err != nil {
 			return nil, err
 		}
-		if ok && h.Kind == store.RunHoldUnreachable && h.PID == opts.RunPID {
+		switch {
+		case !ok || h.PID != opts.RunPID:
+		case h.Kind == store.RunHoldUnreachable:
 			out = append([]Item{{Kind: KindUnreachable, Info: true,
 				What: fmt.Sprintf("the API or origin cannot be reached since %s: no agent starts or publishes until it can (%s)",
 					h.Since.UTC().Format(time.RFC3339), h.What)}}, out...)
+		case h.Kind == store.RunHoldHost:
+			out = append([]Item{{Kind: KindHost, Info: true, What: HostWhat(h)}}, out...)
 		}
 	}
 	if b := opts.Battery; b != nil {
@@ -631,11 +646,38 @@ func taskItem(ctx context.Context, s *store.Store, goalID string, t store.Task, 
 				Title: t.Title, What: "reopen it once the rejection is addressed, or drop",
 				Command: "mill review reopen " + t.ID}, true, nil
 		}
-		return Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason,
-			Title: t.Title, What: "fix the cause and retry, or drop",
-			Command: "mill run " + goalID + " --retry-blocked", Key: "r"}, true, nil
+		c, err := clearOf(ctx, s, t)
+		if err != nil {
+			return Item{}, false, err
+		}
+		it := Item{Kind: KindDecide, GoalID: goalID, TaskID: t.ID, Reason: reason, Title: t.Title,
+			ClearKind: c.Kind, Clears: blockclear.Describe(c)}
+		if blockclear.SelfClearing(c) {
+			// Nothing for the operator to do: the run retries it once the condition holds.
+			it.What, it.Info = "blocked; "+it.Clears, true
+			return it, true, nil
+		}
+		it.What = "fix the cause and retry, or drop; " + it.Clears
+		it.Command, it.Key = "mill run "+goalID+" --retry-blocked", "r"
+		return it, true, nil
 	}
 	return Item{}, false, nil
+}
+
+// clearOf is the condition that clears blocked or failed task t (blockclear.Of); a task that
+// never branched is read with an empty branch.
+func clearOf(ctx context.Context, s *store.Store, t store.Task) (store.BlockClear, error) {
+	br, err := s.GetBranch(ctx, t.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.BlockClear{}, fmt.Errorf("read the branch of %s for what clears its block: %w", t.ID, err)
+	}
+	return blockclear.Of(t, br), nil
+}
+
+// HostWhat is the What of the host item of run hold h: "host does not work: <what>; task
+// starts held since <time>".
+func HostWhat(h store.RunHold) string {
+	return fmt.Sprintf("host does not work: %s; task starts held since %s", h.What, h.Since.UTC().Format(time.RFC3339))
 }
 
 // outOfScopeItems are the out-of-scope items of t: one per verifier finding of its latest

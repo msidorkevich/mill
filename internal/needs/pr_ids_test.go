@@ -74,7 +74,7 @@ func TestNeedsSaysNoPRYetForATaskWithoutOne(t *testing.T) {
 	f.publish("g1/b", "main", "")
 	f.hookRun("g1/b", "publish", 1, false, "boom")
 	got := lines(t, f, Options{})
-	if got["g1/a"] != "g1/a no PR yet — fix the cause and retry, or drop" || got["g1/b"] != "g1/b — PR not opened: exit 1: boom" {
+	if got["g1/a"] != "g1/a no PR yet — fix the cause and retry, or drop; waits for the operator" || got["g1/b"] != "g1/b — PR not opened: exit 1: boom" {
 		t.Errorf("lines = %q", got)
 	}
 }
