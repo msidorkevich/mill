@@ -4062,6 +4062,13 @@ docs task ticks it and moves it into the goal's section.
   printed "Goal g146 is blocked; waiting for the operator: run mill run g146 --retry-blocked" after
   `g142` landed, and stayed up for it until the operator stopped it. A drop should update the
   goal's status and reason at once, and a run should not stay up for a goal with nothing left to do.
+  Still so on 2026-12-23: `mill goal list` shows `g144 done`, `g146 blocked` and `g147 done`, all
+  three with every task dropped. There is nothing left to clean (`mill clean --dry-run` finds no
+  worktrees or branches, `mill needs` says nothing needs the operator), but the operator cannot
+  take them off the list either: mill has no command to drop or archive a goal. Add `mill goal
+  drop <goal> -m "<why>"` for a goal with no unlanded work left: it drops what is still pending,
+  records the reason, and gives the goal a closed status. `mill goal list` and the dashboard
+  should then hide closed goals unless asked (`--all`).
 - [ ] Finding 243: a cancelled CI run is counted as a failure, even when a later run of the same
   check on the same commit passed, so mill sends green work back to its fixer. On 2026-12-21
   `g142/store-publish-block-cause` was re-published as #1129 at 9cb6df9e. Its commit got two runs of
