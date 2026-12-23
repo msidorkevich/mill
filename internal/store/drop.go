@@ -90,8 +90,64 @@ func (s *Store) DropTask(ctx context.Context, id, reason string) error {
 	if err := s.clearApprovalTx(ctx, tx, g, id, "task dropped: "+reason); err != nil {
 		return err
 	}
+	if err := s.updateGoalAfterDropTx(ctx, tx, g); err != nil {
+		return fmt.Errorf("drop task %s: %w", id, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("drop task %s: %w", id, err)
+	}
+	return nil
+}
+
+// updateGoalAfterDropTx recomputes goal g inside tx after one of its tasks was dropped. A goal
+// whose tasks are all dropped becomes dropped. A blocked goal with no blocked task left becomes
+// done when every task is finished or verified, else approved. Other goals are left alone.
+func (s *Store) updateGoalAfterDropTx(ctx context.Context, tx *sql.Tx, g string) error {
+	if g == "" {
+		return nil
+	}
+	var gstatus string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, g).Scan(&gstatus); err != nil {
+		return fmt.Errorf("read goal %s: %w", g, err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, status, reason FROM tasks WHERE goal_id = ? ORDER BY id`, g)
+	if err != nil {
+		return fmt.Errorf("read the tasks of goal %s: %w", g, err)
+	}
+	defer rows.Close()
+	allDropped, anyBlocked, allDone := true, false, true
+	var parts []string
+	for rows.Next() {
+		var tid, st, reason string
+		if err := rows.Scan(&tid, &st, &reason); err != nil {
+			return fmt.Errorf("read the tasks of goal %s: %w", g, err)
+		}
+		if st == TaskDropped {
+			parts = append(parts, tid+": "+reason)
+		} else {
+			allDropped = false
+		}
+		switch st {
+		case TaskBlocked:
+			anyBlocked = true
+			allDone = false
+		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskLanded, TaskDropped:
+		default:
+			allDone = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the tasks of goal %s: %w", g, err)
+	}
+	rows.Close()
+	switch {
+	case allDropped && len(parts) > 0:
+		return s.setGoalStatusTx(ctx, tx, g, GoalDropped, "every task was dropped: "+strings.Join(parts, "; "))
+	case gstatus == GoalBlocked && !anyBlocked:
+		if allDone {
+			return s.setGoalStatusTx(ctx, tx, g, GoalDone, "")
+		}
+		return s.setGoalStatusTx(ctx, tx, g, GoalApproved, "")
 	}
 	return nil
 }

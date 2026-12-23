@@ -75,3 +75,23 @@ func TestDroppedTaskIsNotPublishedOrRestacked(t *testing.T) {
 		t.Errorf("b status = %s, want dropped", tk.Status)
 	}
 }
+
+func TestLandGoalLeavesDroppedGoalAlone(t *testing.T) {
+	t.Parallel()
+	o := stackedGoal(t, false)
+	ctx := context.Background()
+	if err := o.Store.SetGoalStatus(ctx, "g1", store.GoalDropped, "every task was dropped"); err != nil {
+		t.Fatal(err)
+	}
+	landed, err := LandGoalIfFinished(ctx, o.Store, "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := o.Store.GetGoal(ctx, "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if landed || g.Status != store.GoalDropped {
+		t.Fatalf("landed = %v, status = %s, want false and dropped", landed, g.Status)
+	}
+}
