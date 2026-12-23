@@ -88,6 +88,18 @@ The variable is set only for a task attempt's gate. In every other gate it is ab
 environment mill itself runs in has it. A `check_cmd` that ignores it runs everything, and a script
 that reads it should run everything when it is unset.
 
+## Contract tests
+
+`scripts/contract-tests.txt` lists the cheap tests that pin a contract across packages (JSON documents,
+output schemas, doc links). One test per line: a package, whitespace, and the `go test -run`
+regular expression, for example `./internal/hook ^TestJSONDocumentFields$`. When a gate scopes `make
+test` to the packages of the changed files (`MILL_GATE_CHANGED_FILES`, see
+[Changed files of a task](#changed-files-of-a-task)), `make test` first runs each listed test in its
+package with `go test -run`, whether or not that package changed. A failing line fails the gate. A
+run of every package has them already and does not repeat them. The file must exist: when it is
+missing, a scoped `make test` fails. Add a line to the file when a new test guards a contract that
+other packages can break.
+
 ## Toolchain profiles
 
 mill is language-neutral: what it knows about a toolchain is data in `.mill/config.toml`, in the
@@ -631,6 +643,12 @@ ci_fix          = false                  # act on failing checks the status hook
   are left out. The hooks cut the result to 4096 bytes themselves and keep its first lines, because
   the earliest failure matters most. When no line matches, they send the last 60 lines of the log,
   cut to the last 4096 bytes.
+
+**Which runs count.** The bundled GitHub hook counts only the newest run of each check name: the
+run with the latest `started_at`, then the highest id, then the last in the list. A run that failed
+and was re-run therefore no longer reports `failure`. A run that was cancelled (for example superseded
+by a newer push) is `pending`, not `failure`: it says nothing about the code, so it never sends a task
+back to the implementer, and when it is the newest run the check stays pending until a run finishes.
 
 mill reads the last JSON object that starts a line on stdout. Invalid output is a failed run: a
 hook that exits non-zero, times out, prints no such object, or has a wrong `schema`, a state
@@ -1195,7 +1213,7 @@ step, `now: <phase>` in the detail pane, and the agents pane).
 
 ### Informational items of `mill needs`
 
-`mill needs --json` (`mill/needs@1`) lists four kinds that need nothing from you. Their `info` field is
+`mill needs --json` (`mill/needs@1`) lists five kinds that need nothing from you. Their `info` field is
 `true`, and their `command` and `key` are empty strings:
 
 - `moving`: a claimed task that mill is moving. Its `what` is the move phase above.
@@ -1208,8 +1226,27 @@ step, `now: <phase>` in the detail pane, and the agents pane).
   `unreachable` above). Its `what` says since when they cannot be reached, the failure, and that no
   agent, keeper work or publish starts until they can. It is listed only while the hold is recorded
   (the repository's run hold of kind `unreachable`).
+- `host`: the run holds because the host workers run on does not work. Its `what` reads
+  `host does not work: <failure>; task starts held since <time>` (RFC 3339). No task and no keeper
+  work starts until the host works. It is listed only while the repository's run hold has the kind
+  `host`.
 
 Every other item has `info` omitted, and its `command` and `key` name what to do.
+
+**Clear fields and kinds.** The item of a blocked or failed task has two more fields, omitted on other
+items: `clear_kind` is the kind of the condition that clears the block (`task-lands`, `goal-lands`,
+`reachable`, `base-moved`, `host-works`, `slept` or `operator`, as in `block_clear.kind` of
+`mill/task@1`) and `clears` is its phrase, such as `clears when g143 lands` or `waits for the
+operator`. The kind `uncovered` (not informational) is a goal with unfinished work that no live
+`mill run` covers: its `what` is `unfinished work and no live mill run covers this goal` and its
+`command` is `mill run <goal> --retry-blocked`. A goal that already has an item offering `mill run
+<goal>` gets no `uncovered` item.
+
+**Run hold kinds.** The repository's run hold (what makes runs wait) has the kind `unreachable` (the API
+or origin cannot be reached) or `host` (the host workers run on does not work). A `host` hold is set
+when a task ends with a host failure and the host check fails; it ends when the check passes, and the
+tasks that were blocked by the host failure go back to pending with the reason `host works again`.
+A pending task waits with the wait reason `waiting for the host to work` while it lasts.
 
 ### Keeper work kinds
 
@@ -1348,6 +1385,13 @@ them:
 - `wait_reason` (string, omitted when empty) on a task object of `mill/task@1`, `mill/task-list@1`
   (`tasks[]`), `mill/goal@1` (`tasks[]`), `mill/review-list@1` (`tasks[]`) and `mill/review@1`: the
   [wait reason](#block-wait-and-move-reasons) of a ready pending task.
+- `block_clear` (object, omitted when none is recorded) on the task object of `mill/task@1` and
+  `mill/review@1`: what clears the task's block, `{"kind", "ref", "free"}`. `kind` is one of
+  `task-lands` (`ref` is the task id), `goal-lands` (`ref` is the goal id), `reachable`, `base-moved`
+  (`ref` is the base commit the block recorded), `host-works` (`ref` names the host), `slept` and
+  `operator`. All but `operator` clear without you. `ref` is omitted when empty; `free` (omitted
+  when false) is `true` when the retry costs no attempt. See the GUIDE's
+  [blocks and what clears them](GUIDE.md#goal-workflow-from-plan-to-verified-branches).
 - `publish_blocked` (number, omitted when 0) on the task object of `mill/task@1` and `mill/review@1`: the
   approved attempt of a [publish block](#mill-task-rebase-and-the-retry-of-a-publish-block).
 - `cpu_ms` (number or null) on each `attempts[]` of `mill/task@1` (`mill task show --json`): the CPU
