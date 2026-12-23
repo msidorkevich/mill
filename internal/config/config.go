@@ -163,6 +163,9 @@ type Config struct {
 	// AutoWatch lets `mill tui` start `mill keep --watch` in the repository when a goal has
 	// published or verified tasks and no live watch; false leaves it to the operator (k).
 	AutoWatch bool `toml:"auto_watch"`
+	// RestartAtLogin lets `mill run` on macOS install a launchd agent that restarts it with
+	// its unfinished goals at login, and remove the agent once those goals have landed.
+	RestartAtLogin bool `toml:"restart_at_login"`
 	// AutoApproveFlakyFix lets mill approve a flaky-fix draft it created itself, when the plan
 	// is unedited, every task is size S and the estimated maximum cost is within the S budget.
 	AutoApproveFlakyFix bool `toml:"auto_approve_flaky_fix"`
@@ -906,6 +909,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # ci_fix = false          # act on failing checks the status hook reports
 # watch_after_run = true  # after its work, keep "mill run" running as a keeper until every published goal has landed
 # auto_watch = true       # "mill tui" starts "mill keep --watch" for a repository with published goals and no live watch
+# restart_at_login = false  # macOS: "mill run" installs a launchd agent that restarts it with its unfinished goals at login
 # auto_approve_flaky_fix = true  # approve a flaky-fix draft mill created when it is unedited, all size S and within the S budget
 # needs_branches = ["progress/*"]  # open PRs from matching branches are listed in Needs you as notes PRs; [] lists none
 # restack_gate = "local"  # what gates a restacked task: "local" (mill runs the gate) or "ci" (the review's checks via the status hook; without a status hook, falls back to "local")

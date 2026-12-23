@@ -3,16 +3,21 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/approvalq"
@@ -25,6 +30,7 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/keeper"
+	"github.com/msidorkevich/mill/internal/launchagent"
 	"github.com/msidorkevich/mill/internal/liveconfig"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/pipeline"
@@ -101,6 +107,18 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 	if hookEnvPreflight(env, "run", cfg) {
 		return ExitError
 	}
+	// The restart-at-login agent starts as soon as `mill run` loads it, while that run holds the
+	// lock: it then has nothing to restart and must not hand its --retry-blocked to the run.
+	if env.getenv(restartAtLoginEnv) != "" {
+		pid, _, held, err := runlock.Holder(paths.RunLock)
+		if err != nil {
+			return fail(fmt.Errorf("restart at login: probing the run lock failed: %v; run `mill run --retry-blocked` by hand", err))
+		}
+		if held {
+			fmt.Fprintf(env.Stdout, "mill run: restart at login: a run of this repository is live (pid %d); nothing to restart\n", pid)
+			return ExitOK
+		}
+	}
 
 	// Agents, auto-publish, keeper passes and the merge timer print from several goroutines.
 	out := &lockedWriter{w: env.Stdout}
@@ -163,6 +181,16 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 	}
 	// Runs before the lock is released: no request is left open for this run.
 	defer scope.abandon(ctx)
+	// With restart_at_login on macOS, a launchd agent restarts the repository's unfinished goals
+	// at login; it is removed once they have all landed.
+	if agent, ok := restartAgent(env, paths, cfg); ok {
+		syncRestartAgent(ctx, env, s, agent)
+		defer func() {
+			if !removeLandedRestartAgent(context.WithoutCancel(ctx), env, s, agent) && code == ExitOK {
+				code = ExitError
+			}
+		}()
+	}
 
 	// The run watches the goals it covers from its start: its record is live while the process
 	// lives, the merge timer records its checks as passes, and the run's loop keeps it once the work is done.
@@ -2852,4 +2880,123 @@ func hookEnvPreflight(env Env, cmd string, cfg config.Config) bool {
 		fmt.Fprintf(env.Stderr, "mill %s: hook_env names %s, which is not set in this shell; export %s=... before running mill, or remove it from hook_env in .mill/config.toml\n", cmd, n, n)
 	}
 	return len(missing) > 0
+}
+
+// restartAgentGOOS is the system `mill run` checks before it manages the restart-at-login
+// agent, which only macOS has.
+var restartAgentGOOS = launchagent.GOOS
+
+// restartAgentExec makes the Launchctl of the restart-at-login agent from the launchctl found
+// on PATH.
+var restartAgentExec = launchagent.Exec
+
+// restartAtLoginEnv is set in the environment of the program the restart-at-login agent
+// starts. launchd starts the agent as soon as `mill run` loads it: that `mill run` then sees
+// the live run and does nothing.
+const restartAtLoginEnv = "MILL_RESTART_AT_LOGIN"
+
+// restartAgent returns the launchd agent of the repository when restart_at_login is on and the
+// system is macOS. launchctl is found through env.LookPath; a test binary that injects none
+// gets no agent, so no test reaches the real launchctl.
+func restartAgent(env Env, paths project.Paths, cfg config.Config) (launchagent.Agent, bool) {
+	if !cfg.RestartAtLogin || restartAgentGOOS != "darwin" || (env.LookPath == nil && testing.Testing()) {
+		return launchagent.Agent{}, false
+	}
+	home := env.Home
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil || h == "" {
+			fmt.Fprintf(env.Stderr, "mill run: restart_at_login: find the home directory: %v; set HOME, then run `mill run` again to install the agent\n", err)
+			return launchagent.Agent{}, false
+		}
+		home = h
+	}
+	sum := sha256.Sum256([]byte(paths.Root))
+	a := launchagent.Agent{Home: home, Label: "com.github.msidorkevich.mill.run." + hex.EncodeToString(sum[:6]),
+		UID: os.Getuid(), Dir: paths.Root, Log: filepath.Join(paths.Runs, "restart-at-login.log")}
+	a.Env = append(a.Env, restartAtLoginEnv+"=1")
+	for _, k := range []string{"PATH", "MILL_DB", "XDG_DATA_HOME"} {
+		if v := env.getenv(k); v != "" {
+			a.Env = append(a.Env, k+"="+v)
+		}
+	}
+	a.Launchctl = func(ctx context.Context, args ...string) (string, int, error) {
+		path, err := env.lookPath("launchctl")
+		if err != nil {
+			return "", -1, err
+		}
+		return restartAgentExec(path)(ctx, args...)
+	}
+	return a, true
+}
+
+// restartGoals lists the goals of the repository that hold work not done yet. The agent covers
+// all of them, not only the goal of the run that installs it: one agent per repository
+// restarts every goal an earlier run left unfinished.
+func restartGoals(ctx context.Context, s *store.Store) ([]string, error) {
+	goals, err := s.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the goals: %w", err)
+	}
+	var out []string
+	for _, g := range goals {
+		tasks, err := s.GoalTasks(ctx, g.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
+		}
+		if unfinishedWork(tasks) {
+			out = append(out, g.ID)
+		}
+	}
+	return out, nil
+}
+
+// syncRestartAgent installs or updates the restart-at-login agent with `mill run <goal>
+// --retry-blocked` when one goal of the repository holds unfinished work, `mill run
+// --retry-blocked` (every goal) when several do, and removes it when none does. A failure is
+// printed on stderr; the run goes on without the agent.
+func syncRestartAgent(ctx context.Context, env Env, s *store.Store, a launchagent.Agent) {
+	goals, err := restartGoals(ctx, s)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: restart_at_login: %v; the agent is not updated, the run goes on\n", err)
+		return
+	}
+	if len(goals) == 0 {
+		if err := launchagent.Remove(ctx, a); err != nil {
+			fmt.Fprintf(env.Stderr, "mill run: restart_at_login: %v\n", err)
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: restart_at_login: find the mill executable: %v; the agent is not installed, the run goes on\n", err)
+		return
+	}
+	argv := []string{exe, "run"}
+	if len(goals) == 1 {
+		argv = append(argv, goals[0])
+	}
+	argv = append(argv, "--retry-blocked")
+	if err := launchagent.Install(ctx, a, argv); err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: restart_at_login: %v; the run goes on without restarting at login\n", err)
+	}
+}
+
+// removeLandedRestartAgent removes the restart-at-login agent as the run ends when no goal of
+// the repository holds unfinished work any more. ok is false when that failed (printed on
+// stderr).
+func removeLandedRestartAgent(ctx context.Context, env Env, s *store.Store, a launchagent.Agent) (ok bool) {
+	goals, err := restartGoals(ctx, s)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: restart_at_login: %v; the agent is left installed, the next `mill run` removes it once the goals have landed\n", err)
+		return false
+	}
+	if len(goals) > 0 {
+		return true
+	}
+	if err := launchagent.Remove(ctx, a); err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: restart_at_login: %v\n", err)
+		return false
+	}
+	return true
 }
