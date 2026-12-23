@@ -223,3 +223,18 @@ func TestTaskListShowsDroppedTask(t *testing.T) {
 		t.Errorf("task list --json: %+v (decoded %+v)", r, doc)
 	}
 }
+
+func TestTaskDropOfLastTaskSaysGoalIsDropped(t *testing.T) {
+	t.Parallel()
+	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
+
+	for _, id := range []string{"g1/c", "g1/b"} {
+		if r := run(t, root, nil, "task", "drop", id, "-m", "x"); r.code != ExitOK || !strings.Contains(r.stdout, "Next: mill sync") {
+			t.Fatalf("drop %s: %+v", id, r)
+		}
+	}
+	r := run(t, root, nil, "task", "drop", "g1/a", "-m", "x")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "goal g1 is dropped (every task was dropped)") || strings.Contains(r.stdout, "lands goal") {
+		t.Fatalf("drop g1/a: %+v", r)
+	}
+}

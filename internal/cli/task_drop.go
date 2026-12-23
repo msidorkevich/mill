@@ -66,7 +66,7 @@ func runTaskDrop(ctx context.Context, env Env, args []string) int {
 	}
 
 	if goalID, _ := store.SplitTaskID(id); goalID != "" {
-		fmt.Fprintf(env.Stdout, "Next: mill sync  (lands goal %s without %s)\n", goalID, id)
+		printTaskDropNext(ctx, env, s, goalID, id)
 	}
 	if failed {
 		return ExitError
@@ -118,4 +118,35 @@ func removeDroppedCheckout(ctx context.Context, env Env, s *store.Store, root st
 		}
 	}
 	return ok
+}
+
+// printTaskDropNext says what happens to the goal after task id was dropped, from the goal's
+// status and its tasks.
+func printTaskDropNext(ctx context.Context, env Env, s *store.Store, goalID, id string) {
+	g, err := s.GetGoal(ctx, goalID)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill task drop: %s is dropped, but reading goal %s failed: %v; see it with `mill goal show %s`\n", id, goalID, err, goalID)
+		return
+	}
+	switch g.Status {
+	case store.GoalDropped:
+		fmt.Fprintf(env.Stdout, "goal %s is dropped (every task was dropped)\n", goalID)
+		return
+	case store.GoalDone:
+		fmt.Fprintf(env.Stdout, "goal %s is done\n", goalID)
+		return
+	}
+	tasks, err := s.GoalTasks(ctx, goalID)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill task drop: %s is dropped, but reading the tasks of goal %s failed: %v; see them with `mill goal show %s`\n", id, goalID, err, goalID)
+		return
+	}
+	for _, t := range tasks {
+		switch t.Status {
+		case store.TaskLanded, store.TaskPending, store.TaskRunning, store.TaskVerified, store.TaskPublished, store.TaskCIGreen, store.TaskCIRed:
+			fmt.Fprintf(env.Stdout, "Next: mill sync  (lands goal %s without %s)\n", goalID, id)
+			return
+		}
+	}
+	fmt.Fprintf(env.Stdout, "goal %s is %s\n", goalID, g.Status)
 }
