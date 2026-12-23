@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -32,6 +33,11 @@ type Executor struct {
 	s      *syncer
 	stacks map[string]*Stack[*Result]
 	goals  []string // the goals with a stack, in the order they got one
+	// missing are the tasks skipped because the forge reported their parent's review merged
+	// while the fetched base lacked it (reconcile.Action.MergeMissing), until refetched: once
+	// the sync fetched the base again for them, such a skip is recorded or blocks the task.
+	missing   []string
+	refetched bool
 }
 
 func newExecutor(s *syncer) *Executor {
@@ -285,6 +291,9 @@ func (e *Executor) WaitParent(context.Context, reconcile.Action) error { return 
 // restacked from all its dependencies (unless LeaveFanIn leaves it to the caller).
 func (e *Executor) Skip(ctx context.Context, a reconcile.Action) error {
 	s := e.s
+	if a.MergeMissing != "" {
+		return e.mergeMissing(ctx, a)
+	}
 	t, err := s.Store.GetTask(ctx, a.TaskID)
 	if err != nil {
 		return err
@@ -309,6 +318,91 @@ func (e *Executor) Skip(ctx context.Context, a reconcile.Action) error {
 	return e.step(ctx, a.TaskID, func(ts *syncer, t store.Task, br store.Branch) error {
 		return ts.restackFanIn(ctx, t, br)
 	})
+}
+
+// mergeMissing handles a task skipped because the forge reported the review of its parent
+// a.MergeMissing merged while the fetched base lacks it. Before the sync fetched the base again
+// it is only noted (the sync refetches and decides again). After, the task is blocked when its
+// previous sync recorded the same (mergeMissingBefore); otherwise the skip is recorded as a
+// sync-merge-missing event and listed as skipped.
+func (e *Executor) mergeMissing(ctx context.Context, a reconcile.Action) error {
+	s := e.s
+	if !e.refetched {
+		e.missing = append(e.missing, a.TaskID)
+		return nil
+	}
+	p := a.MergeMissing
+	pb, err := s.Store.GetBranch(ctx, p)
+	if err != nil {
+		return fmt.Errorf("load the branch of %s, the parent of %s: %w", p, a.TaskID, err)
+	}
+	again, err := s.mergeMissingBefore(ctx, a.TaskID, p)
+	if err != nil {
+		return err
+	}
+	if again {
+		b := a
+		b.Kind = reconcile.Block
+		b.Reason = reconcile.ParentReviewMissingReason(a.TaskID, p, pb.PublishedRef, "merged into "+s.Cfg.BaseBranch, s.Cfg.Remote, s.Cfg.BaseBranch)
+		return e.Block(ctx, b)
+	}
+	tip, err := gitx.RevParse(ctx, s.Paths.Root, "refs/remotes/"+s.upstream)
+	if err != nil {
+		return fmt.Errorf("read the tip of %s to record that %s is missing the review of %s: %w; fetch %s and run `mill sync` again", s.upstream, a.TaskID, p, err, s.Cfg.Remote)
+	}
+	goalID, _ := store.SplitTaskID(a.TaskID)
+	if _, err := s.Store.AppendEvent(ctx, "sync-merge-missing", goalID, a.TaskID, store.SyncMergeMissingData{
+		Parent: p, ParentRef: pb.PublishedRef, Base: s.Cfg.BaseBranch, BaseSHA: tip}); err != nil {
+		return fmt.Errorf("record that %s is missing the review of %s: %w", a.TaskID, p, err)
+	}
+	s.res.Skipped = append(s.res.Skipped, Skipped{TaskID: a.TaskID, Reason: a.Reason})
+	s.w.Logf("%s: skipped: %s", a.TaskID, a.Reason)
+	return nil
+}
+
+// mergeMissingEvent records a sync that found the review of a task's parent merged on the
+// forge but missing from the base, fetched again.
+const mergeMissingEvent = "sync-merge-missing"
+
+// mergeMissingBefore reports whether the previous sync of task id recorded the review of its
+// parent p missing from the base: id's latest sync-merge-missing event names p, and since it
+// neither p landed nor id was published, restacked or rebased.
+func (s *syncer) mergeMissingBefore(ctx context.Context, id, p string) (bool, error) {
+	evs, err := s.Store.TaskEvents(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s: %w", id, err)
+	}
+	var last store.Event
+	for _, ev := range evs {
+		if ev.Kind == mergeMissingEvent {
+			last = ev
+		}
+	}
+	if last.Seq == 0 {
+		return false, nil
+	}
+	var d store.SyncMergeMissingData
+	if err := json.Unmarshal(last.Data, &d); err != nil {
+		return false, fmt.Errorf("read the %s event %d of %s: %w", mergeMissingEvent, last.Seq, id, err)
+	}
+	if d.Parent != p {
+		return false, nil
+	}
+	for _, ev := range evs {
+		if ev.Seq > last.Seq && (ev.Kind == "task-published" || ev.Kind == "task-restacked" || ev.Kind == "task-rebased") {
+			return false, nil
+		}
+	}
+	pevs, err := s.Store.TaskEvents(ctx, p)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s: %w", p, err)
+	}
+	for _, ev := range pevs {
+		if ev.Seq > last.Seq && ev.Kind == "task-landed" {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // detectMerge is the merge detection of task id for reconcile: a published task by its

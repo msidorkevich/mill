@@ -254,6 +254,11 @@ mill/event@1 kind=skipped-tests scope=task status=false
 mill/event@1 skipped-tests .attempt number
 mill/event@1 skipped-tests .head string
 mill/event@1 skipped-tests .skips raw
+mill/event@1 kind=sync-merge-missing scope=task status=false
+mill/event@1 sync-merge-missing .base string
+mill/event@1 sync-merge-missing .base_sha string
+mill/event@1 sync-merge-missing .parent string
+mill/event@1 sync-merge-missing .parent_ref string
 mill/event@1 kind=task-added scope=task status=true
 mill/event@1 task-added .status string
 mill/event@1 task-added .title string
