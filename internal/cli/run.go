@@ -21,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/liveconfig"
@@ -477,7 +478,7 @@ type runKeeperStep struct {
 	// interrupt), already printed; nil when the pass went through.
 	failed error
 
-	holds sync.Mutex // held while the tasks whose flaky fix landed are retried (retryHolds)
+	holds sync.Mutex // held while the tasks whose block cleared are retried (retryHolds)
 
 	watchMu sync.Mutex
 	// watches are the keeper watch records a pass records its step on (setWatch), by goal; ""
@@ -635,13 +636,13 @@ func (r *runKeeperStep) checkPass(ctx context.Context) {
 	r.recordPass(ctx, did)
 }
 
-// retryHolds retries the tasks of the repository held for a flaky gate whose fix landed
-// (retryLandedFlakyHolds), whatever the run's scope. It waits for a retry the merge timer has
+// retryHolds retries the blocked tasks of the repository whose clear condition holds
+// (clearBlocks), whatever the run's scope. It waits for a retry the merge timer has
 // running, so the run can end without cancelling it.
 func (r *runKeeperStep) retryHolds(ctx context.Context) error {
 	r.holds.Lock()
 	defer r.holds.Unlock()
-	return retryLandedFlakyHolds(ctx, r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
+	return clearBlocks(ctx, r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
 }
 
 // passSince makes sure a pass ended since the step had done seen passes: it waits for a running
@@ -1378,7 +1379,10 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 			BringUpToDate: bc.bringUpToDate,
 			Reach:         runReach(env, paths, cfg),
 			OnReachable:   ap.drainOnReachable(goal, goals),
-			RepoDir:       paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
+			// A task that failed on the host goes back to pending at once while the host
+			// works, and holds the run while it does not.
+			HostCheck: func(ctx context.Context) error { return host.Check(ctx, p.Host) },
+			RepoDir:   paths.Root, BaseBranch: cfg.BaseBranch, Remote: cfg.Remote},
 		Goal:         goal,
 		Goals:        goals,
 		TakeGoals:    takeGoals,
@@ -1773,7 +1777,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		step.stop()
 		defer step.resume()
 		if err := step.retryHolds(ctx); err != nil {
-			return failed(nil, "retry the tasks whose flaky fix landed", err), true
+			return failed(nil, "retry the blocked tasks whose condition holds", err), true
 		}
 		if goals, err := listGoals(ctx, s); err != nil {
 			return failed(nil, "list the watched goals", err), true

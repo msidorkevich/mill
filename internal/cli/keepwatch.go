@@ -87,7 +87,7 @@ func (w *keepWatch) passStarted(ctx context.Context) bool {
 
 // passEnded records that the pass ended at end with actions and passErr, and that the next
 // pass is due at next (zero when the watch ends); false when the record failed (it is printed).
-// When w delivers, it then retries the tasks whose flaky fix landed and delivers the pending
+// When w delivers, it then retries the tasks whose block cleared (clearBlocks) and delivers the pending
 // on_event events (a failure is printed).
 func (w *keepWatch) passEnded(ctx context.Context, end time.Time, actions []string, passErr error, next time.Time) bool {
 	msg := ""
@@ -99,16 +99,16 @@ func (w *keepWatch) passEnded(ctx context.Context, end time.Time, actions []stri
 		return false
 	}
 	if w.delivers {
-		w.retryLandedFlakyHolds(ctx)
+		w.clearBlocks(ctx)
 		deliverPass(ctx, w.env, w.s, w.root, w.name)
 	}
 	return true
 }
 
-// retryLandedFlakyHolds retries the tasks of the watched repository whose flaky fix landed
+// clearBlocks retries the blocked tasks of the watched repository whose clear condition holds
 // (see the function of the same name), after a keep pass. A failure is printed; the watch
 // goes on and the next pass tries again.
-func (w *keepWatch) retryLandedFlakyHolds(ctx context.Context) {
+func (w *keepWatch) clearBlocks(ctx context.Context) {
 	paths := project.PathsAt(w.root)
 	var cfg config.Config
 	var err error
@@ -122,10 +122,10 @@ func (w *keepWatch) retryLandedFlakyHolds(ctx context.Context) {
 		if out == nil {
 			out = w.env.Stdout
 		}
-		err = retryLandedFlakyHolds(ctx, w.env, w.s, cfg, paths, strings.TrimPrefix(w.name, "mill "), out)
+		err = clearBlocks(ctx, w.env, w.s, cfg, paths, strings.TrimPrefix(w.name, "mill "), out)
 	}
 	if err != nil && ctx.Err() == nil {
-		fmt.Fprintf(w.env.Stderr, "%s: retry the tasks whose flaky fix landed: %v; the watch goes on and the next pass tries again\n", w.name, err)
+		fmt.Fprintf(w.env.Stderr, "%s: retry the blocked tasks whose condition holds: %v; the watch goes on and the next pass tries again\n", w.name, err)
 	}
 }
 
