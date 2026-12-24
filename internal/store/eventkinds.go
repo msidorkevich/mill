@@ -82,6 +82,7 @@ var eventKinds = []EventKind{
 	{"task-created", "task", true, TaskCreatedData{}},
 	{"task-deps-added", "task", false, TaskDepsAddedData{}},
 	{"task-dropped", "task", true, TaskDroppedData{}},
+	{"task-followed", "task", false, TaskFollowedData{}},
 	{"task-gate", "task", false, TaskGateData{}},
 	{"task-landed", "task", false, TaskLandedData{}},
 	{"task-loop", "task", false, TaskLoopData{}},
@@ -545,6 +546,16 @@ type TaskRebasedData struct {
 type TaskRecoveredData struct {
 	Status string `json:"status"`
 	Reason string `json:"reason"`
+}
+
+// TaskFollowedData is written by the pipeline when a verified task moves onto its
+// dependency's new head.
+type TaskFollowedData struct {
+	OldParentHead string `json:"old_parent_head"`
+	NewParentHead string `json:"new_parent_head"`
+	OldHead       string `json:"old_head"`
+	NewHead       string `json:"new_head"`
+	Resolved      bool   `json:"resolved"`
 }
 
 type TaskRequeuedData struct {
