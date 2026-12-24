@@ -26,8 +26,8 @@ import (
 // paths and host config it uses for items without a recorded repository. Needs you comes from
 // needs.ComputeAll (tuiNeeds), probed again on every refresh.
 func runTUI(ctx context.Context, env Env, args []string) int {
-	fs := newFlags(env, "tui")
-	if code, ok := parse(fs, args); !ok {
+	showClosed, code, ok := tuiFlags(env, args)
+	if !ok {
 		return code
 	}
 	fail := func(err error) int {
@@ -57,6 +57,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	}
 	opts := tuiHostOptions(env, cfg.Host.Kind, cfg.Host.TmuxBin, cfg.Host.Workspace, paths.Root)
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
+	opts.ShowClosed = showClosed
 	opts.Needs = tuiNeedsEnv(env, s)
 	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
@@ -66,6 +67,17 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 		return fail(fmt.Errorf("the terminal UI stopped: %w", err))
 	}
 	return ExitOK
+}
+
+// tuiFlags parses the flags of `mill tui`. --all sets showClosed: the Goals pane lists the
+// landed and dropped goals too. ok is false when the command must return code (-h or bad flags).
+func tuiFlags(env Env, args []string) (showClosed bool, code int, ok bool) {
+	fs := newFlags(env, "tui")
+	all := fs.Bool("all", false, "include landed and dropped goals in the Goals pane")
+	if code, ok := parse(fs, args); !ok {
+		return false, code, false
+	}
+	return *all, ExitOK, true
 }
 
 // tuiNeeds lists the Needs-you items of every repository in s (an unscoped store), each with

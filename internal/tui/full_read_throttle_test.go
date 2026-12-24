@@ -110,6 +110,7 @@ func frtSetup(t *testing.T, min time.Duration, st *store.Store) *frtFixture {
 		PollInterval: time.Millisecond,
 		FullReadMin:  min,
 		NeedsRefresh: time.Hour,
+		ShowClosed:   true, // the finished goal these tests read is a landed one
 	})
 	fx.m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
 	return fx

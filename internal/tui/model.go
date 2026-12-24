@@ -105,6 +105,9 @@ type Options struct {
 	// repository at root (its auto_watch config) when a goal there has published or verified
 	// tasks and no live watch; nil never starts one.
 	AutoWatch func(root string) (bool, error)
+	// ShowClosed lists the landed and dropped goals in the Goals pane too (mill tui --all). Off,
+	// they are left out of the snapshot, so neither their tasks nor their spend are read.
+	ShowClosed bool
 }
 
 // Overlays drawn over the dashboard.
@@ -544,6 +547,9 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 		return err
 	}
 	slices.Reverse(goals) // newest first
+	if !opts.ShowClosed {
+		goals = slices.DeleteFunc(goals, func(g store.Goal) bool { return store.GoalClosed(g.Status) })
+	}
 	stamps, err := opts.Store.GoalTaskStamps(ctx)
 	if err != nil {
 		return err

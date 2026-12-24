@@ -28,6 +28,8 @@ type tawFixture struct {
 	now  time.Time
 	dead map[string]bool
 	auto bool // what the repository's auto_watch says
+	// showClosed is Options.ShowClosed of the dashboard open builds: a landed goal is listed only then.
+	showClosed bool
 }
 
 func tawSetup(t *testing.T) *tawFixture {
@@ -62,6 +64,7 @@ func (fx *tawFixture) open(t *testing.T) *Model {
 	fx.f = opts.Runner.(*FakeRunner)
 	opts.Now = func() time.Time { return fx.now }
 	opts.NeedsRefresh = 30 * time.Second
+	opts.ShowClosed = fx.showClosed
 	opts.AutoWatch = func(root string) (bool, error) {
 		if root != fx.root {
 			return false, fmt.Errorf("auto_watch asked for %s, want %s", root, fx.root)
@@ -185,6 +188,8 @@ func TestAutoWatchStartsNothingWithoutPublishedOrVerifiedTasks(t *testing.T) {
 		if err := fx.s.SetGoalStatus(context.Background(), "g1", store.GoalLanded, ""); err != nil {
 			t.Fatal(err)
 		}
+		// The landed goal is listed only with ShowClosed; the check is that it starts nothing.
+		fx.showClosed = true
 		fx.open(t)
 		fx.tick(31 * time.Second)
 		fx.wantStarts(t, 0)
