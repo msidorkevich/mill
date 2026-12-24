@@ -104,9 +104,9 @@ type Pipeline struct {
 	ReapGrace time.Duration
 	ReapPoll  time.Duration
 	reap      func(marker string, grace, poll time.Duration) ([]host.Leftover, error) // nil means host.ReapMarked
-	// reapGroups kills the leftovers of the process groups sampled during an attempt; nil
-	// means host.ReapGroups.
-	reapGroups func(pgids []int, since time.Time, grace, poll time.Duration) ([]host.Leftover, error)
+	// reapGroups kills the leftovers of the attempt with marker whose worker had pid rootPID
+	// in the process groups sampled during it; nil means host.ReapAttemptGroups.
+	reapGroups func(pgids []int, since time.Time, marker string, rootPID int, grace, poll time.Duration) ([]host.Leftover, error)
 	// GroupSampleInterval is how often the process groups of an agent's descendants are
 	// sampled during an attempt; zero means host.GroupSampleInterval.
 	GroupSampleInterval time.Duration
@@ -1835,14 +1835,15 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 	live := p.startLiveUsage(ctx, id, t.ID, model)
 	defer live.stop() // also on a runner panic; the normal path stops it explicitly below
 	var watch *host.GroupWatch
-	stopWatch := func() ([]int, time.Time) {
+	rootPID := 0 // the worker's pid, which the group watch was started on
+	stopWatch := func() ([]int, time.Time, int) {
 		mu.Lock()
-		w := watch
+		w, pid := watch, rootPID
 		mu.Unlock()
 		if w == nil {
-			return nil, time.Time{}
+			return nil, time.Time{}, 0
 		}
-		return w.Stop(), w.Since()
+		return w.Stop(), w.Since(), pid
 	}
 	defer stopWatch() // also on a runner panic; the normal path stops it explicitly below
 	var recordWarn, sampleWarn sync.Once
@@ -1878,7 +1879,7 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 				})
 			})
 			mu.Lock()
-			watch = w
+			watch, rootPID = w, st.PID
 			mu.Unlock()
 		},
 		OnUsage: func(d budget.Usage) {
@@ -1893,8 +1894,8 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 		},
 	})
 	live.stop()
-	groups, since := stopWatch()
-	p.reapAttempt(context.WithoutCancel(ctx), t.ID, n, role, marker, groups, since)
+	groups, since, worker := stopWatch()
+	p.reapAttempt(context.WithoutCancel(ctx), t.ID, n, role, marker, groups, since, worker)
 	mu.Lock()
 	overReason := over
 	recErr := startErr
@@ -1997,10 +1998,11 @@ func (p *Pipeline) agent(ctx context.Context, t store.Task, id int64, n int, rol
 }
 
 // reapAttempt kills the processes still carrying the attempt's marker, then those started
-// since since in the process groups sampled during the attempt, on every outcome of the run.
-// It logs what it killed in one line and records one leftover_killed event; a failure to
+// since since in the process groups sampled during the attempt that carry the marker or
+// descend from it or from the worker, whose pid was rootPID, on every outcome of the run. A
+// process in a sampled group that is not the attempt's is left alone. It logs what it killed in one line and records one leftover_killed event; a failure to
 // check is logged as a warning and leaves the attempt's outcome alone.
-func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role runner.Role, marker string, groups []int, since time.Time) {
+func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role runner.Role, marker string, groups []int, since time.Time, rootPID int) {
 	grace, poll := p.ReapGrace, p.ReapPoll
 	if grace == 0 {
 		grace = host.ReapGrace
@@ -2014,13 +2016,13 @@ func (p *Pipeline) reapAttempt(ctx context.Context, taskID string, n int, role r
 	}
 	reapGroups := p.reapGroups
 	if reapGroups == nil {
-		reapGroups = host.ReapGroups
+		reapGroups = host.ReapAttemptGroups
 	}
 	marked, err := reap(marker, grace, poll)
 	var grouped []host.Leftover
 	var gerr error
 	if len(groups) > 0 {
-		grouped, gerr = reapGroups(groups, since, grace, poll)
+		grouped, gerr = reapGroups(groups, since, marker, rootPID, grace, poll)
 	}
 	found := host.MergeLeftovers(marked, grouped)
 	if len(found) > 0 {
