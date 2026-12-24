@@ -88,6 +88,15 @@ The variable is set only for a task attempt's gate. In every other gate it is ab
 environment mill itself runs in has it. A `check_cmd` that ignores it runs everything, and a script
 that reads it should run everything when it is unset.
 
+## Merge-check scope files
+
+When a merge check fails on a conflict, the files the conflicts name (`mergeConflictFiles`) are
+recorded as scope files of the task with the source `merge-check` (`task_scope_files` in the store).
+The owns check reads them with the task's `owns`, so the task's next attempt may change those files
+without the attempt counting as a change outside its scope. A file already recorded keeps its first
+source. The merge check failure itself is unchanged: the task goes back to pending with a
+`merge-check` finding and a `merge-check-failed` event (see [Task phases](#task-phases)).
+
 ## Contract tests
 
 `scripts/contract-tests.txt` lists the cheap tests that pin a contract across packages (JSON documents,
@@ -1058,6 +1067,25 @@ never lowers recorded spend: it writes the recovered usage only where it is high
 `UpdateAttemptUsage` already recorded, and an attempt whose log is missing, empty or unparseable
 keeps its recorded cost and tokens.
 
+## Goal statuses
+
+A goal's `status` is one of `draft`, `approved`, `running`, `done`, `blocked`, `landed` or `dropped`
+(`store.GoalStatuses`). A goal is closed when it is `landed` or `dropped`: `mill goal list`, `mill tui`
+and the dashboard leave closed goals out unless they get `--all`.
+
+| status | meaning |
+|---|---|
+| `draft` | a planned goal whose tasks do not exist yet; `mill plan approve` creates them |
+| `approved` | its tasks exist and wait to run |
+| `running` | a scheduler is working on it |
+| `done` | every task is verified |
+| `blocked` | a task is blocked or failed; the goal's reason names it |
+| `landed` | closed: its work is on the base branch |
+| `dropped` | closed: `mill goal drop` (or dropping its last unfinished task) gave up its unlanded work; the reason is the drop's `-m` text, or `every task was dropped: <task reasons>` |
+
+`mill goal drop` writes a `goal-dropped` event (see [Event stream](#event-stream-mill-events)). A
+drop of a goal's last unfinished task sets the same status with the same event.
+
 ## Task phases
 
 A task that is `running` or `blocked` carries a phase: what it was doing. The phases are
@@ -1673,6 +1701,20 @@ A `task-status` event that `mill review changes` writes when it sends a task bac
 `approved` with an empty reason and writes a `goal-status` event with `data.status` `approved`.
 Goals in other statuses are unchanged. The scheduler sets `running` or `blocked` again when it
 runs.
+
+Three kinds describe the goal and task changes of the follow and sync rules (see the goal workflow
+and sync sections of the guide):
+
+- `goal-dropped` (scope `goal`) is written by `mill goal drop`, with the goal's status `dropped`. Its
+  data: `reason` (the `-m` text) and `tasks`, the ids of the tasks the drop dropped.
+- `task-followed` (scope `task`) is written when a verified task is moved onto its dependency's new
+  head. Its data: `old_parent_head` and `new_parent_head` (the dependency's head before and after),
+  `old_head` and `new_head` (the task's branch head before and after the move), and `resolved`, true when
+  the resolver resolved a conflict of the move.
+- `sync-merge-missing` (scope `task`) is written by `mill sync` when the forge reports the review of the
+  task's parent merged but the base it fetched does not have it: the task is skipped for that pass, and
+  blocked when the next sync finds the same. Its data: `parent` (the parent task), `parent_ref` (the
+  parent's published review branch), `base` (the base branch) and `base_sha` (the tip of the fetched base).
 
 Two kinds record a flaky gate (a command that failed and then passed). Both have the scope `task`:
 
