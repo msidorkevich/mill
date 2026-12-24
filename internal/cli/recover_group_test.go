@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -122,41 +123,41 @@ func rgWaitExited(t *testing.T, done chan struct{}, what string) {
 	testenv.Receive(t, what+" to exit", done)
 }
 
-func TestRecoveryKillsProcessesInADeadAttemptsRecordedGroups(t *testing.T) {
+func TestRecoveryLeavesAnUnrelatedProcessInARecordedGroupRunning(t *testing.T) {
 	t.Parallel()
 	root, tf, s, id := rgRunningAttempt(t)
+	ctx := context.Background()
+	if err := s.SetAttemptMarker(ctx, id, host.NewMarker("rg", t.Name())); err != nil {
+		t.Fatal(err)
+	}
+	// The recorded group id was recycled by a process without the attempt's marker that
+	// started inside the attempt's window: only the marker can tell it is not the attempt's.
 	pid, done := rgStartSleeper(t)
-	_, otherDone := rgStartSleeper(t)
-	// The attempt recorded the group when the sleeper started, as a worker's group watch does.
-	since := rcvStarted(t, pid, pid)
-	// No marker and no pid are recorded: only the group identifies the attempt's processes.
-	if err := s.AddAttemptGroup(context.Background(), id, pid, since); err != nil {
+	if err := s.AddAttemptGroup(ctx, id, pid, rcvStarted(t, pid, pid)); err != nil {
 		t.Fatal(err)
 	}
 
 	r := groupBRun(t, root, "task", "run", "--file", tf, "--retry")
-	if r.code != ExitOK {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "recovered 1 interrupted task") {
 		t.Fatalf("run: %+v", r)
 	}
-	rgWaitExited(t, done, "process in the attempt's recorded group")
 	select {
-	case <-otherDone:
-		t.Fatal("process in an unrelated group was killed")
+	case <-done:
+		t.Fatal("unrelated process in a recycled recorded group was killed")
 	default:
 	}
-
-	want := "hello a2: killed 1 leftover process(es) started by the attempt: sleep\n"
-	if strings.Count(r.stdout, "leftover process(es) started by the attempt") != 1 || !strings.Contains(r.stdout, want) {
-		t.Fatalf("output = %q, want one line %q", r.stdout, want)
+	if !rgAlive(t, pid, pid) {
+		t.Fatal("unrelated process in a recycled recorded group is gone")
 	}
-	events := rgLeftoverEvents(t, s)
-	wantEvent := rgLeftoverEvent{N: 2, Role: "implementer", PIDs: []int{pid}, Commands: []string{"sleep"}, Found: []string{"group"}}
-	if len(events) != 1 || !rgEventEqual(events[0], wantEvent) {
-		t.Fatalf("leftover_killed events = %+v, want one %+v", events, wantEvent)
+	if strings.Contains(r.stdout, "leftover process") {
+		t.Fatalf("output = %q, want no leftover processes reported", r.stdout)
+	}
+	if events := rgLeftoverEvents(t, s); len(events) != 0 {
+		t.Fatalf("leftover_killed events = %+v, want none", events)
 	}
 }
 
-func TestRecoveryMergesMarkedAndGroupLeftoversIntoOneReport(t *testing.T) {
+func TestRecoveryKillsAMarkedLeftoverInARecordedGroup(t *testing.T) {
 	t.Parallel()
 	root, tf, s, id := rgRunningAttempt(t)
 	ctx := context.Background()
@@ -165,10 +166,10 @@ func TestRecoveryMergesMarkedAndGroupLeftoversIntoOneReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	marked, markedDone := rlStartMarked(t, rlSleepBin(t), marker)
-	grouped, groupedDone := rgStartSleeper(t)
-	// The marked process's group is recorded too: it is reported once, as found by marker.
-	// Each group is recorded when its process started, as a worker's group watch does.
-	for _, pgid := range []int{marked, grouped} {
+	unrelated, unrelatedDone := rgStartSleeper(t)
+	// Both groups are recorded, each when its process started, as a worker's group watch
+	// does; only the marked process is the attempt's.
+	for _, pgid := range []int{marked, unrelated} {
 		if err := s.AddAttemptGroup(ctx, id, pgid, rcvStarted(t, pgid, pgid)); err != nil {
 			t.Fatal(err)
 		}
@@ -179,17 +180,47 @@ func TestRecoveryMergesMarkedAndGroupLeftoversIntoOneReport(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 	rgWaitExited(t, markedDone, "process carrying the attempt's marker")
-	rgWaitExited(t, groupedDone, "process in the attempt's recorded group")
+	select {
+	case <-unrelatedDone:
+		t.Fatal("unrelated process in a recycled recorded group was killed")
+	default:
+	}
 
-	want := "hello a2: killed 2 leftover process(es) started by the attempt: sleep\n"
+	want := "hello a2: killed 1 leftover process(es) started by the attempt: sleep\n"
 	if strings.Count(r.stdout, "leftover process(es) started by the attempt") != 1 || !strings.Contains(r.stdout, want) {
 		t.Fatalf("output = %q, want one line %q", r.stdout, want)
 	}
 	events := rgLeftoverEvents(t, s)
-	wantEvent := rgLeftoverEvent{N: 2, Role: "implementer", PIDs: []int{marked, grouped},
-		Commands: []string{"sleep", "sleep"}, Found: []string{"marker", "group"}}
+	wantEvent := rgLeftoverEvent{N: 2, Role: "implementer", PIDs: []int{marked}, Commands: []string{"sleep"}, Found: []string{"marker"}}
 	if len(events) != 1 || !rgEventEqual(events[0], wantEvent) {
 		t.Fatalf("leftover_killed events = %+v, want one %+v", events, wantEvent)
+	}
+}
+
+func TestRecoveryWithoutMarkerKillsNoGroupProcess(t *testing.T) {
+	t.Parallel()
+	root, tf, s, id := rgRunningAttempt(t)
+	// No marker and no pid are recorded: the recorded group alone does not prove its
+	// processes are the attempt's.
+	pid, done := rgStartSleeper(t)
+	if err := s.AddAttemptGroup(context.Background(), id, pid, rcvStarted(t, pid, pid)); err != nil {
+		t.Fatal(err)
+	}
+
+	r := groupBRun(t, root, "task", "run", "--file", tf, "--retry")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "recovered 1 interrupted task") {
+		t.Fatalf("run: %+v", r)
+	}
+	select {
+	case <-done:
+		t.Fatal("process in the recorded group of an attempt without a marker was killed")
+	default:
+	}
+	if strings.Contains(r.stdout, "leftover process") {
+		t.Fatalf("output = %q, want no leftover processes reported", r.stdout)
+	}
+	if events := rgLeftoverEvents(t, s); len(events) != 0 {
+		t.Fatalf("leftover_killed events = %+v, want none", events)
 	}
 }
 
@@ -223,10 +254,18 @@ func rgEventEqual(a, b rgLeftoverEvent) bool {
 // rgStartOrphanedSleeper starts a shell as the leader of a new process group through the
 // pgrun helper; the shell starts /bin/sleep in the background and exits. It returns the
 // group id and the sleeper's pid once the shell is gone and only the sleeper is left.
-func rgStartOrphanedSleeper(t *testing.T) (int, int) {
+// With a marker, the sleeper is the test binary's sleep (bin) with marker in its
+// environment, as a leftover of the attempt carries it.
+func rgStartOrphanedSleeper(t *testing.T, bin, marker string) (int, int) {
 	t.Helper()
-	argv := append(testenv.PgrunArgv(), "/bin/sh", "-c", "/bin/sleep "+rcvSleepSeconds+" & exit 0")
+	if bin == "" {
+		bin = "/bin/sleep"
+	}
+	argv := append(testenv.PgrunArgv(), "/bin/sh", "-c", bin+" "+rcvSleepSeconds+" & exit 0")
 	cmd := exec.Command(argv[0], argv[1:]...)
+	if marker != "" {
+		cmd.Env = host.WithMarker([]string{"PATH=" + os.Getenv("PATH"), rlSleepEnv + "=1"}, marker)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +332,7 @@ func TestRecoveryLeavesAProcessInARecordedGroupAloneWhenItStartedAfterTheAttempt
 	t.Parallel()
 	root, tf, s, id := rgRunningAttempt(t)
 	// The group's leader is gone, so only the member's own start time can tell.
-	pgid, pid := rgStartOrphanedSleeper(t)
+	pgid, pid := rgStartOrphanedSleeper(t, "", "")
 	since := rcvStarted(t, pgid, pid).Add(-2 * time.Hour)
 	if err := s.AddAttemptGroup(context.Background(), id, pgid, since); err != nil {
 		t.Fatal(err)
@@ -314,13 +353,18 @@ func TestRecoveryLeavesAProcessInARecordedGroupAloneWhenItStartedAfterTheAttempt
 	}
 }
 
-func TestRecoveryKillsAnOrphanedProcessInARecordedGroupWithinTheAttempt(t *testing.T) {
+func TestRecoveryKillsAMarkedOrphanedProcessInARecordedGroupWithinTheAttempt(t *testing.T) {
 	t.Parallel()
 	root, tf, s, id := rgRunningAttempt(t)
-	pgid, pid := rgStartOrphanedSleeper(t)
+	ctx := context.Background()
+	marker := host.NewMarker("rg", t.Name())
+	if err := s.SetAttemptMarker(ctx, id, marker); err != nil {
+		t.Fatal(err)
+	}
+	pgid, pid := rgStartOrphanedSleeper(t, rlSleepBin(t), marker)
 	// The attempt recorded the group when the member started, as a worker's group watch does.
 	since := rcvStarted(t, pgid, pid)
-	if err := s.AddAttemptGroup(context.Background(), id, pgid, since); err != nil {
+	if err := s.AddAttemptGroup(ctx, id, pgid, since); err != nil {
 		t.Fatal(err)
 	}
 
