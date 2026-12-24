@@ -247,47 +247,13 @@ func withinWindow(procs []GroupProcess, since, until time.Time) []Leftover {
 	return ls
 }
 
-// ReapGroupsWithin is ReapGroups for processes that started within [since, until], as
-// GroupProcessesWithin finds them: crash recovery's reap, which may run long after the
-// groups were recorded, when their ids may have been reused.
-func ReapGroupsWithin(pgids []int, since, until time.Time, grace, poll time.Duration) ([]Leftover, error) {
-	list := func() ([]Leftover, error) { return GroupProcessesWithin(pgids, since, until) }
-	found, err := list()
-	if err != nil {
-		return nil, fmt.Errorf("reap leftover process groups: %w", err)
-	}
-	for i := range found {
-		found[i].Found = "group"
-	}
-	if errs := reapFound(found, list, grace, poll); errs != nil {
-		return found, fmt.Errorf("reap leftover processes of process groups %v: %w: stop them by hand with kill", pgids, errs)
-	}
-	return found, nil
-}
-
-// ReapGroups stops every live process of the current user in one of pgids that started at
-// or after since: each gets SIGTERM, the rest get SIGKILL once none is left or grace has
-// passed, checked every poll. It returns the processes found at the start, with Found
-// "group".
-func ReapGroups(pgids []int, since time.Time, grace, poll time.Duration) ([]Leftover, error) {
-	found, err := GroupProcesses(pgids, since)
-	if err != nil {
-		return nil, fmt.Errorf("reap leftover process groups: %w", err)
-	}
-	for i := range found {
-		found[i].Found = "group"
-	}
-	if errs := reapFound(found, func() ([]Leftover, error) { return GroupProcesses(pgids, since) }, grace, poll); errs != nil {
-		return found, fmt.Errorf("reap leftover processes of process groups %v: %w: stop them by hand with kill", pgids, errs)
-	}
-	return found, nil
-}
-
-// ReapAttemptGroups is ReapGroups for only the processes of the attempt whose worker had pid
-// rootPID: of the processes GroupProcesses finds, it keeps those attemptOwned accepts, with
-// the environment states and parent chains of ProcessTable(marker), and reaps them. A
-// process whose group id was recycled by an unrelated process is left alone. It returns the
-// processes found at the start, with Found "marker" or "parent". An empty marker fails.
+// ReapAttemptGroups stops the processes of the attempt whose worker had pid rootPID that live
+// in one of pgids and started at or after since: of the processes GroupProcesses finds, it
+// keeps those attemptOwned accepts, with the environment states and parent chains of
+// ProcessTable(marker). Each gets SIGTERM, the rest get SIGKILL once none is left or grace
+// has passed, checked every poll. A process whose group id was recycled by an unrelated
+// process is left alone. It returns the processes found at the start, with Found "marker" or
+// "parent". An empty marker fails.
 func ReapAttemptGroups(pgids []int, since time.Time, marker string, rootPID int, grace, poll time.Duration) ([]Leftover, error) {
 	return reapAttemptGroups(pgids, func() ([]Leftover, error) { return GroupProcesses(pgids, since) }, marker, rootPID, grace, poll)
 }

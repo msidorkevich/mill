@@ -29,7 +29,7 @@ const (
 type Leftover struct {
 	PID     int
 	Command string // base name of the executable
-	Found   string // how it was found: "marker" (ReapMarked) or "group" (ReapGroups)
+	Found   string // how it was found: "marker" (ReapMarked, ReapAttemptGroups) or "parent" (a child of a marked process, ReapAttemptGroups)
 }
 
 // NewMarker returns the parts joined with "/" followed by "/" and 8 random bytes in hex, so
