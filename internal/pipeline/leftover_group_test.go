@@ -87,67 +87,44 @@ func lo2RunsSleep(ctx context.Context, pid int) bool {
 	})
 }
 
-// The sleeper used to survive when a second began between its start and the group watch's:
-// the reap counted from the watch, so it took the sleeper for an older process. host's
-// TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore reproduces that.
-func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
+// lgUnmarkedShell is lgShell with a copy of the test binary named sleep (loSleepBin) as the
+// sleeper, so its environment is readable on every platform and shows no marker: it stands
+// for an unrelated process that took over a group id of the attempt.
+func lgUnmarkedShell(t *testing.T, dir string) string {
+	t.Helper()
+	return testenv.PgrunPrefix() + " env -u " + host.AttemptEnv + " " + loSleepEnv + "=1 " + testenv.Quote(loSleepBin(t)) +
+		" 300 >/dev/null 2>&1 & echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "; " +
+		testenv.WaitForFileUntilGoneScript(dir, "ready")
+}
+
+// A process in a sampled group whose environment shows no marker is not the attempt's: its
+// group id may have been recycled. The group reap leaves it alone and leftover_killed does
+// not list it.
+func TestAttemptUnrelatedProcessInASampledGroupSurvives(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	lgKillOnCleanup(t, dir)
 	e := loSetup(t, "true", runner.Script{
-		runner.RoleImplementer: {loImpl(lgShell(dir))},
+		runner.RoleImplementer: {loImpl(lgUnmarkedShell(t, dir))},
 		runner.RoleVerifier:    {verdict("pass")},
 	}, nil)
 	e.p.GroupSampleInterval = 5 * time.Millisecond
 	hang := testenv.HangContext(t)
 	e.p.onGroupSeen = func(pgid int) {
-		// pgrun execs the sleeper in place, so its pid is the group id. The group can be seen
-		// before that exec: the worker goes on only once the group runs the sleeper, which
-		// has neither the marker nor the test binary's name.
+		// pgrun execs the sleeper in place, so its pid is the group id. The worker goes on
+		// only once the sampled group runs the sleeper.
 		if pid := lgReadPid(hang, dir); pid != 0 && pid == pgid && lo2RunsSleep(hang, pid) {
 			if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
 				t.Errorf("write the ready file: %v", err)
 			}
 		}
 	}
-	unrelated := loUnrelated(t)
-	e.task(t, "lg-own")
-	if out := e.run(t, "lg-own"); out.Status != store.TaskVerified {
+	e.task(t, "lg-unrelated")
+	if out := e.run(t, "lg-unrelated"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
 	pid := loPid(t, dir)
-	loAssertGone(t, pid)
-	loAssertAlive(t, unrelated)
-
-	line := "lg-own a1: killed 1 leftover process(es) started by the attempt: sleep"
-	if n := strings.Count(e.out.String(), line); n != 1 {
-		t.Fatalf("log has %d lines %q, want 1:\n%s", n, line, e.out)
-	}
-	evs := e.events(t, "lg-own", "leftover_killed")
-	if len(evs) != 1 {
-		t.Fatalf("leftover_killed events = %v, want 1", evs)
-	}
-	ev := evs[0]
-	b, _ := json.Marshal(ev)
-	pids, _ := ev["pids"].([]any)
-	cmds, _ := ev["commands"].([]any)
-	found, _ := ev["found"].([]any)
-	if len(pids) != len(cmds) || len(pids) != len(found) {
-		t.Fatalf("event = %s, want parallel pids, commands and found", b)
-	}
-	at := slices.Index(pids, any(float64(pid)))
-	if at < 0 || slices.Index(pids[at+1:], any(float64(pid))) >= 0 {
-		t.Fatalf("event = %s, want pid %d exactly once", b, pid)
-	}
-	if cmds[at] != "sleep" {
-		t.Fatalf("event = %s, want pid %d running sleep", b, pid)
-	}
-	// The sleeper carries no marker, so only its group finds it.
-	if len(found) != 1 || found[0] != "group" {
-		t.Fatalf("event = %s, want found [group]", b)
-	}
-
-	as, err := e.p.Store.Attempts(context.Background(), "lg-own")
+	as, err := e.p.Store.Attempts(context.Background(), "lg-unrelated")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +137,59 @@ func TestAttemptLeftoverInTheWorkersOwnGroupIsKilled(t *testing.T) {
 	}
 	if !slices.Contains(groups, pid) {
 		t.Fatalf("attempt_groups of a1 = %v, want the sleeper's group %d", groups, pid)
+	}
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("the unmarked process %d in a sampled group was killed: %v\n%s", pid, err, e.out)
+	}
+	for _, ev := range e.events(t, "lg-unrelated", "leftover_killed") {
+		pids, _ := ev["pids"].([]any)
+		if slices.Contains(pids, any(float64(pid))) {
+			b, _ := json.Marshal(ev)
+			t.Fatalf("leftover_killed event = %s lists the unmarked process %d", b, pid)
+		}
+	}
+}
+
+func TestAttemptGroupReapGetsTheAttemptsMarkerAndWorkerPid(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lgKillOnCleanup(t, dir)
+	e := loSetup(t, "true", runner.Script{
+		runner.RoleImplementer: {loImpl(lgShell(dir))},
+		runner.RoleVerifier:    {verdict("pass")},
+	}, nil)
+	e.p.GroupSampleInterval = 5 * time.Millisecond
+	e.p.onGroupSeen = func(int) {
+		if err := os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644); err != nil {
+			t.Errorf("write the ready file: %v", err)
+		}
+	}
+	e.p.reap = func(string, time.Duration, time.Duration) ([]host.Leftover, error) { return nil, nil }
+	type call struct {
+		marker string
+		root   int
+	}
+	var calls []call
+	e.p.reapGroups = func(_ []int, _ time.Time, marker string, rootPID int, _, _ time.Duration) ([]host.Leftover, error) {
+		calls = append(calls, call{marker, rootPID})
+		return nil, nil
+	}
+	e.task(t, "lg-args")
+	if out := e.run(t, "lg-args"); out.Status != store.TaskVerified {
+		t.Fatalf("outcome = %+v\n%s", out, e.out)
+	}
+	as, err := e.p.Store.Attempts(context.Background(), "lg-args")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(as) == 0 || len(calls) == 0 {
+		t.Fatalf("attempts = %+v, group reap calls = %+v, want both", as, calls)
+	}
+	if as[0].Marker == "" || as[0].PID == 0 {
+		t.Fatalf("attempt a1 = %+v, want a marker and a worker pid", as[0])
+	}
+	if want := (call{as[0].Marker, as[0].PID}); calls[0] != want {
+		t.Fatalf("group reap of a1 got %+v, want marker %q and worker pid %d", calls[0], want.marker, want.root)
 	}
 }
 
@@ -215,7 +245,7 @@ func TestAttemptMarkerReapRunsBeforeGroupReapInOneLineAndEvent(t *testing.T) {
 		calls = append(calls, "marker")
 		return []host.Leftover{{PID: 101, Command: "node", Found: "marker"}, {PID: 102, Command: "sleep", Found: "marker"}}, nil
 	}
-	e.p.reapGroups = func(pgids []int, _ time.Time, _, _ time.Duration) ([]host.Leftover, error) {
+	e.p.reapGroups = func(pgids []int, _ time.Time, _ string, _ int, _, _ time.Duration) ([]host.Leftover, error) {
 		calls = append(calls, "group")
 		gotGroups = pgids
 		return []host.Leftover{{PID: 102, Command: "sleep", Found: "group"}, {PID: 103, Command: "sleep", Found: "group"}},
