@@ -52,6 +52,8 @@ type selection struct {
 	loading bool
 	// item is the selected Needs-you item, nil outside that pane or when it is empty.
 	item *needs.Item
+	// waiting is the waiting text of the selected task's PR when it is not safe to merge yet.
+	waiting string
 	// combined is set when the Tasks pane's combined check row is selected.
 	combined bool
 }
@@ -77,6 +79,7 @@ func (m *Model) selection() selection {
 	sel.loading = m.reading || m.pendingForce || (sel.item != nil && sel.item.GoalID != "" && !sel.goalOK)
 	if sel.task != "" {
 		sel.known, sel.status, sel.reason, sel.sentBack, sel.attempt = m.taskState(sel.task)
+		sel.waiting = m.snap.Waiting[sel.task].What
 	}
 	return sel
 }
@@ -128,6 +131,9 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 			return false, sel.goal.ID, fmt.Sprintf("goal is %s; only a draft plan can be approved", sel.goal.Status)
 		}
 		return true, sel.goal.ID, ""
+	}
+	if key == "m" && sel.waiting != "" {
+		return false, sel.task, sel.waiting
 	}
 	if key == "m" || key == "S" {
 		return true, "", ""

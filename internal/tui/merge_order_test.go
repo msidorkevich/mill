@@ -155,14 +155,18 @@ func TestMergeOrderShowsWaitsFor(t *testing.T) {
 		t.Fatalf("needs.Compute: %v", err)
 	}
 	m := movModel(t, s, items)
+	// PR #1 is safe and listed; PR #2 waits (parent unlanded), so it is only on its row.
 	v := screen(m)
 	if !strings.Contains(v, "g1/a #1 (round 1) ci-green — review and merge") {
 		t.Errorf("Needs you lacks the mergeable PR #1:\n%s", v)
 	}
-	if !strings.Contains(v, "g1/b #2 (round 2) — waiting: parent g1/a (#1) to land") || strings.Contains(v, "g1/b #2 (round 2) — review") {
-		t.Errorf("Needs you does not list the stacked PR #2 as waiting for #1:\n%s", v)
+	if strings.Contains(v, "(round 2)") {
+		t.Errorf("Needs you lists the waiting PR #2:\n%s", v)
 	}
 	movSelectGoal(t, m, "g1")
+	if v := screen(m); !strings.Contains(v, "waiting: parent a (#1) to land") {
+		t.Errorf("the Tasks pane row lacks the waiting text of PR #2:\n%s", v)
+	}
 	press(m, "w")
 	v = screen(m)
 	if !strings.Contains(v, "g1/b  https://example.test/pr/2  into review/g1/a  waiting: parent g1/a (#1) to land") {
