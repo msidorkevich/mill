@@ -3619,6 +3619,10 @@ docs task ticks it and moves it into the goal's section.
   restack of `g1/c` and its re-publish to show up in one output block. The re-publish line came
   after the combined check's output instead. Both passed when the job was re-run. Neither task
   changes that output, so this test now fails about one CI run in three and needs its own fix.
+  Still flaky after `g150`'s #1168, which fixed only the timeout: on 2026-12-24 at 15:02 UTC the
+  CI of #1190 (`g151/docs-follow-and-goal-close`, which changes only docs) failed at
+  `run_merge_restack_e2e_test.go:345` with "remote review/g1/c = 59e67535…, want the published
+  commit 0bc73fb6…", the #966 symptom. It passed when the job was re-run.
 - [ ] Finding 213: the CI failure excerpt that the status hook records, and the CI fixer reads, is the
   end of the job log (artifact upload and cleanup), not the failing test. On #965 the fixer could not
   see `--- FAIL` and committed an unrelated change. The excerpt should hold the failing tests' output.
@@ -3626,6 +3630,11 @@ docs task ticks it and moves it into the goal's section.
   commit is already on the new base, nothing is pushed, CI does not rerun and the task stays red with
   `Nothing to do` (#966, 2026-12-16). After a restack that pushes nothing, the failure should go to the
   CI fixer (or CI should be rerun) like any other red CI. Related to finding 207.
+  A loop of the same kind on 2026-12-23 during `g151`: `goal-list-hides-closed` (#1181) went red
+  at 20:16, 20:39 and 20:47 UTC on the same test (finding 265). Each time, its queued ci-fix
+  found a stale base, restacked, re-published and ended without running an agent. That was three
+  CI runs and about half an hour before a fix attempt ran. When CI fails the same check again
+  after a re-publish, the fixer should run.
 - [ ] Finding 215: an attempt that ends without committing leaves its changes in the task's
   worktree, and the next prepare refuses to rebase over them and blocks the task. On 2026-12-16
   the CI fixer reopened `g115/scheduler-wait-reason`; its dependent `g115/cli-status-lines` was
@@ -3652,6 +3661,13 @@ docs task ticks it and moves it into the goal's section.
   Again on 2026-12-23: `docs-self-clearing-blocks` blocked the same way. A merge of its
   dependencies had stopped halfway (`AUTO_MERGE` was left in the git dir), leaving other tasks'
   files uncommitted in its worktree: `run.go`, `scheduler.go`, a new `run_awake.go`, and tests.
+  Twice more on 2026-12-23 during `g151`, both after mill itself ended the attempt.
+  At 20:34 UTC it interrupted `pipeline-prepare-onto-new-head` a1 ($0.77, 24 minutes) because its
+  dependency `pipeline-follow-reverify` was reopened. This left 3 modified files and a new test,
+  and the next prepare blocked on them. At 21:06 `tui-hides-closed` a1 timed out after an hour
+  having spent only $0.03, apparently stuck in a test. It was requeued because its parent was
+  reopened and blocked the same way on 6 modified files and a new test. Both times the operator
+  saved a patch, stashed and retried.
 - [ ] Finding 216: the run's merge check waits for whatever its keeper pass is doing, so merges go
   unnoticed for as long as the pass takes. On 2026-12-16 during `g115`: the pass ran the CI fixer
   for `g115/scheduler-wait-reason` inside itself (implement, wait for load and the gate slot,
@@ -4220,6 +4236,11 @@ docs task ticks it and moves it into the goal's section.
   stacked PRs were republished six minutes late. The default `--interval` should be 1 minute, the
   same as `merge_check_interval`. A combined check or other long keeper step should not delay
   the next merge check by a whole interval.
+  Worse in `mill run` on 2026-12-23. The CI of #1171 (`g151/publish-equal-tree-republished`)
+  finished red at 18:42 UTC, but the run recorded it only at 19:52. From 18:40 to 19:52 it
+  recorded no CI status for any PR, while a combined check ran 4 probes that each waited for a
+  gate slot. The Mac was awake. #1172 and #1178 became ready to merge just as late. CI polling
+  should not wait for a combined check.
 - [x] Finding 256: the combined check runs on stacked branches whose parent has just landed, before
   they are moved onto the new master. On 2026-12-23 #1160 (`g148/run-holds-awake`) landed at
   15:48:09 UTC, and a combined check started at 15:48:15. It merged `doctor-sleep-and-uncovered-goals`,
@@ -4275,3 +4296,61 @@ docs task ticks it and moves it into the goal's section.
   should be killed only when its parent chain reaches a marked process or the attempt's root. An
   orphaned `/bin/sleep` left behind costs nothing. Killing a process that is not the attempt's
   should never happen.
+- [ ] Finding 261: Needs You lists merges that are not safe to do. `mill needs` and the
+  dashboard's Needs You section give every published task the action "review and merge"
+  (`internal/needs/needs.go`, `Mergeable: true`). CI changes only the label next to it. On
+  2026-12-23 and 2026-12-24 during `g151` the operator was told to "merge #1171 on GitHub" while its
+  CI was red, and "merge #1176" while its CI ran. #1174 was listed as ready while GitHub still had
+  it as a draft. #1185 and #1186 showed "ci-green" for a few minutes after a restack, from their
+  previous heads, while GitHub ran CI on the new ones. #1188 was listed "ci-green — review and
+  merge" for seven hours as a draft (finding 267). Merging what Needs You lists can break master.
+  The operator wants Needs You to hold only the actions they really need to do. A merge belongs
+  there only when the PR is open, targets the base branch and is not a draft. CI must be green at
+  its current head (the newest run of each check, a cancelled duplicate ignored), the forge must
+  report it mergeable, and every task it depends on must have landed. A PR waiting for CI or for
+  the CI fixer, a stacked PR, or a draft is not an action. It may be shown as information
+  ("waiting: CI running at a807cbcd") outside Needs You. Blocked tasks and plans to approve
+  stay.
+- [ ] Finding 262: a queued CI fix shows as running while it waits for an agent slot. On
+  2026-12-23 the dashboard showed "keeper work: ci-fix g151/publish-equal-tree-republished,
+  running for 19m14s", and `mill needs` showed "running: CI fixer". The run log said "keeper ci-fix
+  waits for a free agent slot": both slots (`max_parallel = 2`) were held by implementers, and no
+  agent ran. The keeper work item is claimed, with state `running` and its start time set, before
+  it has a slot. It should show as waiting, naming what holds the slots, and its time should count
+  from when it really starts.
+- [ ] Finding 263: a CI fix waits behind implementers that started later. The fix of a red
+  published PR is the shortest way to something the operator can merge, yet on 2026-12-23 the
+  fixes of #1171 and #1181 waited for the slots of two new implementers, one of them a dependent
+  of #1181 (finding 264). A queued CI fix should get the next free agent slot before a task
+  starts.
+- [ ] Finding 264: a dependent starts on a parent whose CI has not passed, and keeps running
+  when it fails. On 2026-12-23 `g151/tui-hides-closed` started implementing at 20:06:51 UTC on
+  `goal-list-hides-closed`, published as #1181 seven seconds before with CI pending. #1181 then
+  went red at 20:16, 20:39 and 20:47. The dependent held an agent slot the whole time and was
+  interrupted when the parent's fix reopened it (finding 215). A task should not start while a
+  dependency's published PR is red. When a dependency goes red, its running dependents should
+  give their slot to the fix first.
+- [ ] Finding 265: a task's gate runs only the tests named in its plan, so CI finds what the
+  gate missed. On 2026-12-23 two `g151` tasks passed their gates (targeted `go test -run …`
+  commands) and went red in CI's full suite: `goal-list-hides-closed` on
+  `TestDroppingReplacedTaskAndSyncingLandsGoal` (`internal/cli`), and
+  `publish-equal-tree-republished` on `TestReadyAfterNoChangeFixMarksGreenPRReady`
+  (`internal/keeper`). Each cost a CI fix and held up its dependents. The gate should also run
+  every test of the packages the task changes.
+- [ ] Finding 266: task cleanup cannot remove an attempt's Go module cache. On
+  2026-12-24 `mill sync` reported `g151/pipeline-follow-reverify` "not cleaned up": removing
+  `.tmp/g151/pipeline-follow-reverify` failed with "permission denied" on
+  `a2-implementer/nohome/go/pkg/mod/golang.org/x/sys@v0.50.0/go.mod`. Go makes module files
+  read-only. Cleanup should make the attempt's tmp tree writable before removing it, or run `go
+  clean -modcache` with that cache.
+- [ ] Finding 267: a PR published onto an outdated base stays a draft forever. On 2026-12-24
+  #1186 (`g151/run-applies-retry-requests`) landed at 07:43:35 UTC, detected on the forge. At
+  07:43:51 the run published its dependent `scheduler-follow-verified` as #1188, built on
+  `32ba0c3a`, master before #1186: the local `origin/master` had not been fetched. CI passed at
+  07:50, but the keeper marks a PR ready only when the published commit has the tree of the
+  task's head (`readyHead`, `internal/keeper/ready.go`). The head held #1186's
+  `run_retry_request_done_test.go`, which the published commit lacked, so every pass skipped it
+  without a word. Nothing re-published it or marked it ready for seven hours, until the operator
+  marked it ready on GitHub and merged it. Master was fine, because GitHub merged it onto the real
+  master. A publish after a dependency lands should fetch the base first. A green task whose
+  published tree differs from its head's should be re-published, never skipped silently.
