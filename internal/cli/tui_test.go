@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
@@ -20,6 +21,31 @@ func TestTUIHelpFlagExitsZero(t *testing.T) {
 	r := run(t, t.TempDir(), nil, "tui", "-h")
 	if r.code != ExitOK || !strings.Contains(r.stderr, "mill tui") {
 		t.Fatalf("tui -h: %+v", r)
+	}
+}
+
+func TestTUIHelpDocumentsAll(t *testing.T) {
+	t.Parallel()
+	r := run(t, t.TempDir(), nil, "tui", "--help")
+	if r.code != ExitOK || !strings.Contains(r.stderr, "-all") || !strings.Contains(r.stderr, "landed and dropped goals") {
+		t.Fatalf("tui --help: %+v", r)
+	}
+}
+
+func TestTUIAllSetsShowClosed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"--all"}, true},
+	} {
+		var stderr bytes.Buffer
+		showClosed, code, ok := tuiFlags(Env{Stderr: &stderr}, tc.args)
+		if !ok || code != ExitOK || showClosed != tc.want {
+			t.Errorf("tuiFlags(%v) = %v, %d, %v; want showClosed %v, %d, true", tc.args, showClosed, code, ok, tc.want, ExitOK)
+		}
 	}
 }
 

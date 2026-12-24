@@ -58,7 +58,8 @@ func terminalGoalSetup(t *testing.T) (*Model, *terminalGoalStore, []string) {
 		t.Fatal(err)
 	}
 	cs := &terminalGoalStore{Store: st}
-	m := New(Options{Store: cs, Now: func() time.Time { return clock }})
+	// The landed and dropped goals are listed only with ShowClosed; these tests read them.
+	m := New(Options{Store: cs, Now: func() time.Time { return clock }, ShowClosed: true})
 	asyncTick(m, clock)
 	if got := cs.terminalGoalTake(); len(got) != 3 {
 		t.Fatalf("the first read read the tasks of %v, want all 3 goals", got)
