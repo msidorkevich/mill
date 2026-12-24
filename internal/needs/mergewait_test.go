@@ -1,0 +1,48 @@
+package needs
+
+import "testing"
+
+func okFacts() MergeFacts {
+	return MergeFacts{Open: true, TargetBranch: "main", BaseBranch: "main", DraftKnown: true,
+		CIState: "success", CISha: "0123456789abcdef", PublishedSha: "0123456789abcdef",
+		TaskStatus: "ci-green", Mergeable: "mergeable"}
+}
+
+func TestMergeWaitDecidesFirstUnmetRule(t *testing.T) {
+	tests := []struct {
+		name string
+		mod  func(*MergeFacts)
+		want string
+	}{
+		{"all met", func(f *MergeFacts) {}, ""},
+		{"parent", func(f *MergeFacts) { f.Unlanded = []UnlandedDep{{"g1/a", "#12"}} }, "waiting: parent g1/a (#12) to land"},
+		{"ci fixer", func(f *MergeFacts) { f.CIFixActive = true }, "waiting: CI fixer"},
+		{"older head", func(f *MergeFacts) { f.CISha = "aaaaaaaaaaaa" }, "waiting: CI running at 01234567"},
+		{"not final", func(f *MergeFacts) { f.CIState = "pending" }, "waiting: CI running at 01234567"},
+		{"status not ci-green", func(f *MergeFacts) { f.TaskStatus = "published" }, "waiting: CI running at 01234567"},
+		{"failed", func(f *MergeFacts) { f.CIState = "failure" }, "waiting: CI failed at 01234567; the keeper's CI fixer takes it"},
+		{"draft", func(f *MergeFacts) { f.Draft = true }, "waiting: still a draft"},
+		{"draft unknown", func(f *MergeFacts) { f.DraftKnown = false }, "waiting: draft state unknown"},
+		{"conflicting", func(f *MergeFacts) { f.Mergeable = "conflicting" }, "waiting: forge reports conflicting"},
+		{"mergeable unknown", func(f *MergeFacts) { f.Mergeable = "" }, "waiting: forge has not reported mergeable"},
+		{"not open", func(f *MergeFacts) { f.Open = false }, "waiting: PR is not open"},
+		{"other target", func(f *MergeFacts) { f.TargetBranch = "feature" }, "waiting: PR targets feature, not main"},
+		{"parent before fixer and ci", func(f *MergeFacts) {
+			f.Unlanded = []UnlandedDep{{"g1/a", "#12"}}
+			f.CIFixActive = true
+			f.CIState = "failure"
+		}, "waiting: parent g1/a (#12) to land"},
+		{"fixer before ci running", func(f *MergeFacts) { f.CIFixActive = true; f.CISha = "b" }, "waiting: CI fixer"},
+		{"ci before draft and mergeable", func(f *MergeFacts) { f.CIState = "pending"; f.Draft = true; f.Mergeable = "" }, "waiting: CI running at 01234567"},
+		{"draft before mergeable", func(f *MergeFacts) { f.Draft = true; f.Mergeable = "conflicting" }, "waiting: still a draft"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := okFacts()
+			tc.mod(&f)
+			if got := MergeWait(f); got != tc.want {
+				t.Fatalf("MergeWait = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
