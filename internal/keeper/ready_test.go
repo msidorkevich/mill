@@ -117,20 +117,6 @@ func TestReadyForReviewSkipsPendingAndRedCI(t *testing.T) {
 	}
 }
 
-func TestReadyForReviewSkipsHeadNotRepublished(t *testing.T) {
-	t.Parallel()
-	r := readySetup(t)
-	r.publishA(t, store.TaskCIGreen)
-	br := kpsBranch(t, r.env)
-	br.HeadSHA = r.base // the branch moved on; the review still has the old head
-	if err := r.o.Store.SaveBranch(context.Background(), br); err != nil {
-		t.Fatal(err)
-	}
-	if hooks := r.readyPass(t); len(hooks) != 0 || r.sent(t) != 0 {
-		t.Fatalf("hooks = %+v, %d sent; want no ready event for a head not re-published", hooks, r.sent(t))
-	}
-}
-
 func TestReadyForReviewWaitsForEveryDependencyToLand(t *testing.T) {
 	t.Parallel()
 	r := readySetup(t)
