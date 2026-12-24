@@ -18,6 +18,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -72,6 +73,9 @@ type ghServer struct {
 	hmpLookupStatus int
 	// readyPRs holds the PR numbers GET pulls/{n} reports as not drafts; every other PR is a draft.
 	readyPRs map[int]bool
+	// gqlPRs holds the GraphQL pullRequest of each PR number (isDraft, mergeable); a PR without
+	// an entry is ready and MERGEABLE.
+	gqlPRs map[int]map[string]any
 	// workflowRuns are the Actions workflow runs served to GET actions/runs, filtered by the
 	// head_sha query; rerunStatus, when set, answers each rerun-failed-jobs POST with this code.
 	workflowRuns []map[string]any
@@ -240,6 +244,14 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(http.StatusOK, map[string]any{"number": n, "html_url": html(n), "body": s.bodies[n], "draft": !s.readyPRs[n],
 			"node_id": fmt.Sprintf("PR_node%d", n)})
+	case r.Method == http.MethodPost && r.URL.Path == "/graphql" && strings.Contains(fmt.Sprint(req.Body["query"]), "pullRequest(number"):
+		vars, _ := req.Body["variables"].(map[string]any)
+		n, _ := vars["n"].(float64)
+		pr, ok := s.gqlPRs[int(n)]
+		if !ok {
+			pr = map[string]any{"isDraft": false, "mergeable": "MERGEABLE"}
+		}
+		reply(http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pr}}})
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 		reply(http.StatusOK, map[string]any{"data": map[string]any{"markPullRequestReadyForReview": map[string]any{
 			"pullRequest": map[string]any{"isDraft": false}}}})
@@ -2247,5 +2259,72 @@ func TestGitHubStatusCancelledRunIsPending(t *testing.T) {
 	}
 	if len(doc.Checks) != 1 || doc.Checks[0].State != "pending" {
 		t.Fatalf("checks = %+v, want one pending check", doc.Checks)
+	}
+}
+
+// ghForgeFixture reads testdata/github/<dir>/pr.json, the GraphQL pullRequest of a PR.
+func ghForgeFixture(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "github", dir, "pr.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pr map[string]any
+	if err := json.Unmarshal(data, &pr); err != nil {
+		t.Fatalf("decode fixture %s: %v", dir, err)
+	}
+	return pr
+}
+
+func TestGitHubStatusReportsDraftAndMergeableOfOpenPR(t *testing.T) {
+	ghRequireTools(t)
+	for _, tc := range []struct {
+		dir       string
+		draft     bool
+		mergeable string
+	}{
+		{"draft", true, "mergeable"},
+		{"ready", false, "mergeable"},
+		{"conflicting", false, "conflicting"},
+		{"unknown", false, "unknown"},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			pr := ghForgeFixture(t, tc.dir)
+			s.ghLocked(func() {
+				s.open["mill/g1/feature"] = 9
+				s.gqlPRs = map[int]map[string]any{9: pr}
+			})
+			res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "status"}), ghEnv(s)...)
+			if res.Code != 0 {
+				t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+			}
+			st, err := hook.ParseStatus([]byte(res.Stdout))
+			if err != nil {
+				t.Fatalf("stdout is not a valid status document: %v\n%s", err, res.Stdout)
+			}
+			if draft, known := st.DraftKnown(); !known || draft != tc.draft {
+				t.Fatalf("draft = %v (known %t), want %v\n%s", draft, known, tc.draft, res.Stdout)
+			}
+			if st.Mergeable != tc.mergeable {
+				t.Fatalf("mergeable = %q, want %q\n%s", st.Mergeable, tc.mergeable, res.Stdout)
+			}
+		})
+	}
+}
+
+func TestGitHubStatusWithoutPRLeavesOutDraftAndMergeable(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "status"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	st, err := hook.ParseStatus([]byte(res.Stdout))
+	if err != nil {
+		t.Fatalf("stdout is not a valid status document: %v\n%s", err, res.Stdout)
+	}
+	if _, known := st.DraftKnown(); known || st.Mergeable != "" {
+		t.Fatalf("status = %s, want no draft and no mergeable without an open PR", res.Stdout)
 	}
 }
