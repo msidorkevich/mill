@@ -19,6 +19,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -52,6 +53,10 @@ type bbServer struct {
 	// statuses holds the build statuses of each commit or branch, served pageSize at a time.
 	statuses map[string][]map[string]any
 	pageSize int
+	// prDetail and diffstat hold the body of GET pullrequests/{id} and the values of its diffstat,
+	// by PR id; a PR without an entry answers a plain PR with an empty diffstat.
+	prDetail map[int]map[string]any
+	diffstat map[int][]map[string]any
 	// probeStatus answers the empty POST pullrequests permission probe (default 400).
 	probeStatus int
 	// statusesStatus, when set, answers every GET of commit statuses with this error status.
@@ -324,6 +329,26 @@ func (s *bbServer) handle(w http.ResponseWriter, r *http.Request) {
 		var id int
 		if _, err := fmt.Sscanf(strings.TrimPrefix(r.URL.Path, pullsPath+"/"), "%d", &id); err != nil {
 			fail(http.StatusNotFound, "Not Found")
+			return
+		}
+		reply(http.StatusOK, pr(id))
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, pullsPath+"/") &&
+		strings.HasSuffix(r.URL.Path, "/diffstat"):
+		var id int
+		if _, err := fmt.Sscanf(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, pullsPath+"/"), "/diffstat"), "%d", &id); err != nil {
+			fail(http.StatusNotFound, "Not Found")
+			return
+		}
+		page(s.diffstat[id])
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, pullsPath+"/") &&
+		!strings.Contains(strings.TrimPrefix(r.URL.Path, pullsPath+"/"), "/"):
+		var id int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(r.URL.Path, pullsPath+"/"), "%d", &id); err != nil {
+			fail(http.StatusNotFound, "Not Found")
+			return
+		}
+		if d, ok := s.prDetail[id]; ok {
+			reply(http.StatusOK, d)
 			return
 		}
 		reply(http.StatusOK, pr(id))
@@ -2108,5 +2133,76 @@ func TestBitbucketHookRerunFailsOnAPIError(t *testing.T) {
 	}
 	if strings.TrimSpace(res.Stdout) != "" {
 		t.Errorf("stdout = %q, want no PR URL on failure", res.Stdout)
+	}
+}
+
+// bbForgeFixture is testdata/bitbucket/<dir>: pr.json is the pull request, diffstat.json the
+// values of its diffstat.
+func bbForgeFixture(t *testing.T, dir string) (pr map[string]any, diffstat []map[string]any) {
+	t.Helper()
+	for file, v := range map[string]any{"pr.json": &pr, "diffstat.json": &diffstat} {
+		data, err := os.ReadFile(filepath.Join("testdata", "bitbucket", dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, v); err != nil {
+			t.Fatalf("decode fixture %s/%s: %v", dir, file, err)
+		}
+	}
+	return pr, diffstat
+}
+
+func TestBitbucketStatusReportsDraftAndMergeableOfOpenPR(t *testing.T) {
+	bbRequireTools(t)
+	for _, tc := range []struct {
+		dir       string
+		draft     *bool
+		mergeable string
+	}{
+		{"draft", new(true), "mergeable"},
+		{"ready", new(false), "mergeable"},
+		{"conflicting", new(false), "conflicting"},
+		{"no-draft-field", nil, "mergeable"},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			s := bbNewServer(t, "acme", "widgets")
+			prDoc, diffstat := bbForgeFixture(t, tc.dir)
+			s.bbLocked(func() {
+				s.open["mill/g1/feature"] = 7
+				s.prDetail = map[int]map[string]any{7: prDoc}
+				s.diffstat = map[int][]map[string]any{7: diffstat}
+			})
+			res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "status"}), bbEnv(s)...)
+			if res.Code != 0 {
+				t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+			}
+			st, err := hook.ParseStatus([]byte(res.Stdout))
+			if err != nil {
+				t.Fatalf("stdout is not a valid status document: %v\n%s", err, res.Stdout)
+			}
+			draft, known := st.DraftKnown()
+			if tc.draft == nil && known || tc.draft != nil && (!known || draft != *tc.draft) {
+				t.Fatalf("draft = %v (known %t), want %v\n%s", draft, known, tc.draft, res.Stdout)
+			}
+			if st.Mergeable != tc.mergeable {
+				t.Fatalf("mergeable = %q, want %q\n%s", st.Mergeable, tc.mergeable, res.Stdout)
+			}
+		})
+	}
+}
+
+func TestBitbucketStatusWithoutPRLeavesOutDraftAndMergeable(t *testing.T) {
+	bbRequireTools(t)
+	s := bbNewServer(t, "acme", "widgets")
+	res := bbRunHook(t, t.TempDir(), bbInput(t, map[string]any{"event": "status"}), bbEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	st, err := hook.ParseStatus([]byte(res.Stdout))
+	if err != nil {
+		t.Fatalf("stdout is not a valid status document: %v\n%s", err, res.Stdout)
+	}
+	if _, known := st.DraftKnown(); known || st.Mergeable != "" {
+		t.Fatalf("status = %s, want no draft and no mergeable without an open PR", res.Stdout)
 	}
 }

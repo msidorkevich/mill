@@ -38,7 +38,11 @@
 # one line saying so (without a URL) and exits 0.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html link,
+#    "mergeable": "mergeable|conflicting", "draft": PR draft flag (only when the API reports one),
 #    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
+# "mergeable" and "draft" are left out when there is no open PR. Bitbucket has no mergeable flag:
+# the PR is "conflicting" when its diffstat holds a file with status "merge conflict", else
+# "mergeable".
 # "checks" leaves out the build statuses mill posts itself (key mill-... or name mill/...):
 # mill/merge-order says nothing about CI, and right after a push it is the only status, so counting
 # it would report success before CI has started. A head with only mill's statuses has state none.
@@ -281,6 +285,15 @@ find_pr_url() {
 		die "unexpected response listing pull requests for $1"
 }
 
+# find_pr_id BRANCH: prints the id of the open PR from BRANCH, or nothing.
+find_pr_id() {
+	query=$(jq -rn --arg b "$1" '"source.branch.name=" + ($b | tojson) + " AND state=\"OPEN\""')
+	q=$(urlencode "$query")
+	list=$(api_call GET "/repositories/$repo/pullrequests?q=$q")
+	printf '%s' "$list" | jq -r '(.values // []) | if length > 0 then .[0].id // empty else empty end' ||
+		die "unexpected response listing pull requests for $1"
+}
+
 # all_values PATH: prints one JSON array of the values of every page, following each next link.
 all_values() {
 	page_url="$api$1"
@@ -481,7 +494,25 @@ if [ "$event" = status ]; then
 	if [ "$ci_probe" != true ] && [ -n "$branch" ]; then
 		pr_url=$(find_pr_url "$branch")
 	fi
-	jq -n --argjson statuses "$statuses" --arg url "$pr_url" --arg probe "$ci_probe" '
+	# The forge's own view of the open PR: its draft flag (when the API reports one) and whether
+	# its diff has a merge conflict.
+	pr_draft=""
+	pr_mergeable=""
+	if [ -n "$pr_url" ]; then
+		number=$(find_pr_id "$branch")
+		[ -n "$number" ] || die "pull request $pr_url vanished while reading its state"
+		case $number in
+		*[!0-9]*) die "pull request id $number of $pr_url is not a number" ;;
+		esac
+		pr=$(api_call GET "/repositories/$repo/pullrequests/$number")
+		pr_draft=$(printf '%s' "$pr" | jq -r 'if (.draft | type) == "boolean" then (.draft | tostring) else "" end') ||
+			die "unexpected response reading pull request #$number"
+		all_values "/repositories/$repo/pullrequests/$number/diffstat?pagelen=100" >"$tmp/diffstat.json"
+		pr_mergeable=$(jq -r 'if any(.[]; .status == "merge conflict") then "conflicting" else "mergeable" end' "$tmp/diffstat.json") ||
+			die "unexpected diffstat of pull request #$number"
+	fi
+	jq -n --argjson statuses "$statuses" --arg url "$pr_url" --arg probe "$ci_probe" \
+		--arg draft "$pr_draft" --arg mergeable "$pr_mergeable" '
 		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
 		def cut($n):
 			reduce explode[] as $c ({len: 0, out: [], full: false};
@@ -515,7 +546,9 @@ if [ "$event" = status ]; then
 				else "none" end),
 			checks: $checks
 		}
-		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' >"$tmp/status.json" ||
+		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)
+		+ (if $draft != "" then {draft: ($draft == "true")} else {} end)
+		+ (if $mergeable != "" then {mergeable: $mergeable} else {} end)' >"$tmp/status.json" ||
 		die "unexpected response reading the statuses of $head_sha"
 	# The failing log lines of each failing pipeline: the lines around each failure the
 	# logs of its failed steps name, else their last 60 lines, cut to 4096 bytes on a line

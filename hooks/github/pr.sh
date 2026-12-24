@@ -33,7 +33,10 @@
 # one line saying so (without a URL) and exits 0.
 # On status it prints one mill/status@1 object:
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
+#    "draft": PR isDraft, "mergeable": "mergeable|conflicting|unknown",
 #    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
+# "draft" and "mergeable" are left out when there is no open PR. GitHub's MERGEABLE is
+# "mergeable", CONFLICTING is "conflicting" and anything else (UNKNOWN) is "unknown".
 # "checks" leaves out the commit statuses mill posts itself (context mill/...): mill/merge-order
 # says nothing about CI, and right after a push it is the only status, so counting it would report
 # success before CI has started. A head with only mill's statuses has state none.
@@ -189,6 +192,19 @@ find_pr() {
 	list=$(api_call GET "/repos/$repo/pulls?head=$head&state=open")
 	printf '%s' "$list" | jq -r 'if type == "array" and length > 0 then .[0].number else empty end' ||
 		die "unexpected response listing pull requests for $1"
+}
+
+# graphql PAYLOAD: prints the response of the GraphQL API, which lives at /graphql next to the
+# REST API: /api/graphql on GitHub Enterprise.
+graphql() {
+	case $api in
+	*/api/v3) graphql_api=${api%/v3} ;;
+	*) graphql_api=$api ;;
+	esac
+	(
+		api=$graphql_api
+		api_call POST /graphql "$1"
+	)
 }
 
 # find_pr_url BRANCH: prints the html_url of the open PR from BRANCH, or nothing.
@@ -437,7 +453,27 @@ if [ "$event" = status ]; then
 	if [ "$ci_probe" != true ] && [ -n "$branch" ]; then
 		pr_url=$(find_pr_url "$branch")
 	fi
-	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --arg url "$pr_url" --arg probe "$ci_probe" '
+	# The forge's own view of the open PR: its draft flag and whether it merges cleanly.
+	pr_draft=""
+	pr_mergeable=""
+	if [ -n "$pr_url" ]; then
+		number=$(find_pr "$branch")
+		[ -n "$number" ] || die "pull request $pr_url vanished while reading its state"
+		payload=$(jq -n --arg owner "$owner" --arg name "${repo#*/}" --argjson n "$number" '{
+			query: "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $n) { isDraft mergeable } } }",
+			variables: {owner: $owner, name: $name, n: $n}}') || die "cannot build the pull request query"
+		resp=$(graphql "$payload") || exit 1
+		errors=$(printf '%s' "$resp" | jq -r '(.errors // []) | map(.message // tostring) | join("; ")') ||
+			die "unexpected response reading pull request #$number"
+		[ -z "$errors" ] || die "reading pull request #$number failed: $errors: give the token Pull requests: Read on $repo"
+		pr_draft=$(printf '%s' "$resp" | jq -r '.data.repository.pullRequest.isDraft | if type == "boolean" then tostring else error("no isDraft") end') ||
+			die "unexpected response reading pull request #$number: no isDraft"
+		pr_mergeable=$(printf '%s' "$resp" | jq -r '.data.repository.pullRequest.mergeable
+			| if . == "MERGEABLE" then "mergeable" elif . == "CONFLICTING" then "conflicting" else "unknown" end') ||
+			die "unexpected response reading pull request #$number"
+	fi
+	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --arg url "$pr_url" --arg probe "$ci_probe" \
+		--arg draft "$pr_draft" --arg mergeable "$pr_mergeable" '
 		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
 		def cut($n):
 			reduce explode[] as $c ({len: 0, out: [], full: false};
@@ -483,7 +519,9 @@ if [ "$event" = status ]; then
 				else "none" end),
 			checks: $checks
 		}
-		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)' >"$tmp/status.json" ||
+		+ (if $url != "" or $probe == "true" then {url: $url} else {} end)
+		+ (if $draft != "" then {draft: ($draft == "true")} else {} end)
+		+ (if $mergeable != "" then {mergeable: $mergeable} else {} end)' >"$tmp/status.json" ||
 		die "unexpected response reading the statuses and check runs of $head_sha"
 	# The failing log lines of each failing Actions job: the lines around each failure its log
 	# names, else its last 60 lines, cut to 4096 bytes on a line boundary. A log that cannot be
@@ -541,15 +579,7 @@ if [ "$event" = ready ]; then
 		payload=$(jq -n --arg id "$node_id" '{
 			query: "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }",
 			variables: {id: $id}}') || die "cannot build the markPullRequestReadyForReview request"
-		# GraphQL lives at /graphql next to the REST API: /api/graphql on GitHub Enterprise.
-		case $api in
-		*/api/v3) graphql_api=${api%/v3} ;;
-		*) graphql_api=$api ;;
-		esac
-		resp=$(
-			api=$graphql_api
-			api_call POST /graphql "$payload"
-		)
+		resp=$(graphql "$payload") || exit 1
 		# GraphQL reports a refused mutation as errors in a 200 answer.
 		errors=$(printf '%s' "$resp" | jq -r '(.errors // []) | map(.message // tostring) | join("; ")') ||
 			die "unexpected response marking pull request #$number ready for review"
