@@ -2091,6 +2091,9 @@ func runWatchedGoals(ctx context.Context, s *store.Store) ([]store.Goal, error) 
 	}
 	var out []store.Goal
 	for _, g := range goals {
+		if store.GoalClosed(g.Status) {
+			continue
+		}
 		tasks, err := s.GoalTasks(ctx, g.ID)
 		if err != nil {
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
@@ -2134,16 +2137,20 @@ func operatorBlockedGoals(ctx context.Context, s *store.Store, goals []string) (
 	}
 	var out []string
 	for _, g := range all {
-		if !slices.Contains(goals, g.ID) || g.Status == store.GoalDraft || g.Status == store.GoalLanded {
-			continue
-		}
-		if g.Status == store.GoalBlocked {
-			out = append(out, g.ID)
+		if !slices.Contains(goals, g.ID) || g.Status == store.GoalDraft || store.GoalClosed(g.Status) {
 			continue
 		}
 		tasks, err := s.GoalTasks(ctx, g.ID)
 		if err != nil {
 			return nil, fmt.Errorf("list the tasks of goal %s: %w", g.ID, err)
+		}
+		// A goal whose tasks are all dropped or landed has nothing left to do, whatever its status says.
+		if len(tasks) > 0 && !slices.ContainsFunc(tasks, func(t store.Task) bool { return !store.Finished(t.Status) }) {
+			continue
+		}
+		if g.Status == store.GoalBlocked {
+			out = append(out, g.ID)
+			continue
 		}
 		stuck := slices.ContainsFunc(tasks, func(t store.Task) bool {
 			return t.Status == store.TaskBlocked || t.Status == store.TaskFailed
