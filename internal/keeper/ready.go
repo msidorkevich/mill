@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
@@ -27,9 +28,13 @@ type ReadyHook struct {
 
 // readyForReview sends the status hook the ready event (hook.EventReady) for every published
 // task whose dependencies have all landed (its PR targets the base branch), whose published
-// head is its current head and whose CI is green at that head, and which has no marked-ready
-// event for that head. A task with an unlanded dependency is never marked ready, so its PR
-// stays a draft. A hook that fails is reported and sent again by the next pass.
+// commit has the tree of its current head and whose CI is green at that commit, and which has
+// no marked-ready event for that commit. A task with an unlanded dependency is never marked
+// ready, so its PR stays a draft. A hook that fails is reported and sent again by the next pass.
+// A green task whose published tree differs from its head's is re-published instead, so that its
+// PR does not stay a draft at a commit that is not its head; a re-publish that fails is reported
+// and tried again by the next pass. Every other skip of a green task is logged with its reason
+// once per published commit.
 func (k *keeper) readyForReview(ctx context.Context) error {
 	if k.Cfg.Status == "" {
 		return nil
@@ -45,24 +50,58 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 		if len(k.Tasks) > 0 && !slices.Contains(k.Tasks, ts.ID) {
 			continue
 		}
-		head, err := k.readyHead(ctx, ts.ID)
+		rc, err := k.readyCheck(ctx, ts.ID)
 		if err != nil {
 			return err
 		}
-		if head == "" {
+		if rc.skip != "" {
+			k.logReadySkip(ts.ID, rc.published, rc.skip)
+		}
+		if rc.head == "" && !rc.republish {
 			continue
 		}
-		if err := k.claims().WithClaim(ctx, ts.ID, ts.Status, func() error {
+		if err := k.withClaim(ctx, ts.ID, ts.Status, func() error {
 			// Read again under the claim: the task may have changed meanwhile.
-			if head, err := k.readyHead(ctx, ts.ID); err != nil || head == "" {
+			rc, err := k.readyCheck(ctx, ts.ID)
+			if err != nil {
 				return err
 			}
-			return k.readySend(ctx, ts.ID)
+			switch {
+			case rc.republish:
+				k.claims().Logf("%s: published tree differs from head %s; re-publishing", ts.ID, strx.Short(rc.headSHA))
+				if err := k.skipGone(ts.ID, k.republish(ctx, ts.ID)); err != nil {
+					k.claims().Logf("%s: re-publishing failed: %v; it is tried again in the next pass", ts.ID, err)
+				}
+				return nil
+			case rc.head != "":
+				return k.readySend(ctx, ts.ID)
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// readySkips is the last skip of a green task readyForReview logged, by repository and task,
+// so that a skip is logged once per published commit and reason, not on every pass.
+var readySkips = struct {
+	sync.Mutex
+	m map[[2]string]string
+}{m: map[[2]string]string{}}
+
+// logReadySkip logs that green task id at published commit published is not marked ready for
+// reason, unless the last skip logged for it was the same.
+func (k *keeper) logReadySkip(id, published, reason string) {
+	key, val := [2]string{k.Paths.Root, id}, published+"\x00"+reason
+	readySkips.Lock()
+	same := readySkips.m[key] == val
+	readySkips.m[key] = val
+	readySkips.Unlock()
+	if !same {
+		k.claims().Logf("%s: not marked ready for review at %s: %s", id, strx.Short(published), reason)
+	}
 }
 
 // restoreNoChangeFixes puts back as published every approved verified task that a CI fix sent
@@ -165,53 +204,73 @@ func (k *keeper) noChangeFix(ctx context.Context, id string) (bool, error) {
 	return pubTree == headTree, nil
 }
 
-// readyHead returns the head of task id that is to be marked ready, or "" when there is none:
-// the task is not ci-green, a dependency has not landed, its published head is not its
-// current head or its PR does not target the base, or the head was marked ready already.
-func (k *keeper) readyHead(ctx context.Context, id string) (string, error) {
+// readyState is what readyForReview does with a published task.
+type readyState struct {
+	// head is the published commit to mark ready; "" when there is none.
+	head string
+	// republish is set when the task is to be re-published: it is green, its PR targets the
+	// base, every dependency landed and its published tree differs from its head's.
+	republish bool
+	// published and headSHA are the task's published commit and head.
+	published, headSHA string
+	// skip is why a green task is neither marked ready nor re-published; "" otherwise.
+	skip string
+}
+
+// readyCheck reads what readyForReview does with task id: mark its published commit ready,
+// re-publish it, or nothing, with the reason when the task is green.
+func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) {
 	t, err := k.Store.GetTask(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("load %s to check whether it is ready for review: %w", id, err)
+		return readyState{}, fmt.Errorf("load %s to check whether it is ready for review: %w", id, err)
 	}
 	if t.Status != store.TaskCIGreen {
-		return "", nil
+		return readyState{}, nil
 	}
 	br, err := k.Store.GetBranch(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("load the branch of %s to check whether it is ready for review: %w", id, err)
+		return readyState{}, fmt.Errorf("load the branch of %s to check whether it is ready for review: %w", id, err)
 	}
-	if br.PublishedSHA == "" || br.HeadSHA == "" || br.PublishedOnto != k.Cfg.BaseBranch {
-		return "", nil
+	rs := readyState{published: br.PublishedSHA, headSHA: br.HeadSHA}
+	deps, err := k.Store.TaskDeps(ctx, id)
+	if err != nil {
+		return readyState{}, fmt.Errorf("read the dependencies of %s: %w", id, err)
+	}
+	for _, d := range deps {
+		dt, err := k.Store.GetTask(ctx, d)
+		if err != nil {
+			return readyState{}, fmt.Errorf("load %s, a dependency of %s: %w", d, id, err)
+		}
+		if dt.Status != store.TaskLanded {
+			rs.skip = fmt.Sprintf("waits for %s to land", d)
+			return rs, nil
+		}
+	}
+	if br.PublishedOnto != k.Cfg.BaseBranch {
+		rs.skip = fmt.Sprintf("its PR targets %s, not the base branch %s", br.PublishedOnto, k.Cfg.BaseBranch)
+		return rs, nil
+	}
+	if br.PublishedSHA == "" || br.HeadSHA == "" {
+		rs.skip = "no published commit or head is recorded"
+		return rs, nil
 	}
 	// The published commit is rebuilt on its base, so it never is the head itself: it is the
 	// head's when it has the head's tree.
 	pubTree, err := gitx.TreeOf(ctx, k.Paths.Root, br.PublishedSHA)
 	if err != nil {
-		return "", fmt.Errorf("read the tree of the published commit of %s: %w", id, err)
+		return readyState{}, fmt.Errorf("read the tree of the published commit of %s: %w", id, err)
 	}
 	headTree, err := gitx.TreeOf(ctx, k.Paths.Root, br.HeadSHA)
 	if err != nil {
-		return "", fmt.Errorf("read the tree of the head of %s: %w", id, err)
+		return readyState{}, fmt.Errorf("read the tree of the head of %s: %w", id, err)
 	}
 	if pubTree != headTree {
-		return "", nil
-	}
-	deps, err := k.Store.TaskDeps(ctx, id)
-	if err != nil {
-		return "", fmt.Errorf("read the dependencies of %s: %w", id, err)
-	}
-	for _, d := range deps {
-		dt, err := k.Store.GetTask(ctx, d)
-		if err != nil {
-			return "", fmt.Errorf("load %s, a dependency of %s: %w", d, id, err)
-		}
-		if dt.Status != store.TaskLanded {
-			return "", nil
-		}
+		rs.republish = true
+		return rs, nil
 	}
 	evs, err := k.Store.TaskEvents(ctx, id)
 	if err != nil {
-		return "", fmt.Errorf("read the events of %s to see whether it was marked ready: %w", id, err)
+		return readyState{}, fmt.Errorf("read the events of %s to see whether it was marked ready: %w", id, err)
 	}
 	for _, ev := range evs {
 		if ev.Kind != MarkedReadyEvent {
@@ -221,13 +280,15 @@ func (k *keeper) readyHead(ctx context.Context, id string) (string, error) {
 			Head string `json:"head"`
 		}
 		if err := json.Unmarshal(ev.Data, &d); err != nil {
-			return "", fmt.Errorf("%s: corrupt %s event %d: %w; check the mill database", id, MarkedReadyEvent, ev.Seq, err)
+			return readyState{}, fmt.Errorf("%s: corrupt %s event %d: %w; check the mill database", id, MarkedReadyEvent, ev.Seq, err)
 		}
 		if d.Head == br.PublishedSHA {
-			return "", nil
+			rs.skip = "already marked ready"
+			return rs, nil
 		}
 	}
-	return br.PublishedSHA, nil
+	rs.head = br.PublishedSHA
+	return rs, nil
 }
 
 // readySend runs the status hook with the ready event for the claimed task id, records the
