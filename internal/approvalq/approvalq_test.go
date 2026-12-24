@@ -416,8 +416,8 @@ func TestQueuedPublishSkipsAlreadyPublishedTask(t *testing.T) {
 		if _, err := gitx.Run(ctx, e.bare, "rev-parse", "--verify", "--quiet", "refs/heads/review/"+a); err == nil {
 			t.Errorf("review/%s was pushed, want no push", a)
 		}
-		if tk := e.task(t, "a"); tk.Status != store.TaskVerified || tk.Reason != "" {
-			t.Errorf("a = %s (%q), want verified and not blocked", tk.Status, tk.Reason)
+		if tk := e.task(t, "a"); tk.Status != store.TaskPublished || tk.Reason != "" {
+			t.Errorf("a = %s (%q), want published again and not blocked", tk.Status, tk.Reason)
 		}
 		if got, err := e.s.GetBranch(ctx, a); err != nil || got.PublishedSHA != br.HeadSHA {
 			t.Errorf("branch = %+v, %v; want the published commit kept", got, err)

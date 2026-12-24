@@ -34,9 +34,6 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 	if k.Cfg.Status == "" {
 		return nil
 	}
-	if err := k.restoreNoChangeFixes(ctx); err != nil {
-		return err
-	}
 	tasks, err := k.Store.PublishedSummaries(ctx)
 	if err != nil {
 		return fmt.Errorf("list the published tasks to mark the green ones ready for review: %w", err)
