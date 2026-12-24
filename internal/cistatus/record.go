@@ -19,7 +19,7 @@ func RecordIfChanged(ctx context.Context, s *store.Store, taskID, sha string, st
 	if err != nil {
 		return false, err
 	}
-	if found && rec.State == st.State && rec.SHA == sha {
+	if found && unchanged(rec, sha, st) {
 		return false, nil
 	}
 	checks := st.Checks
@@ -27,14 +27,36 @@ func RecordIfChanged(ctx context.Context, s *store.Store, taskID, sha string, st
 		checks = []hook.StatusCheck{}
 	}
 	goalID, _ := store.SplitTaskID(taskID)
-	if _, err := s.AppendEvent(ctx, Event, goalID, taskID,
-		map[string]any{"sha": sha, "state": st.State, "url": st.URL, "checks": checks}); err != nil {
+	if _, err := s.AppendEvent(ctx, Event, goalID, taskID, eventData(sha, st, checks)); err != nil {
 		return false, fmt.Errorf("record the CI status %s of %s: %w", st.State, taskID, err)
 	}
 	if _, err := setStatus(ctx, s, taskID, sha, st.State); err != nil {
 		return true, err
 	}
 	return true, nil
+}
+
+// unchanged reports whether st at sha equals latest record rec in sha, state, draft flag and
+// mergeability.
+func unchanged(rec Record, sha string, st hook.Status) bool {
+	if rec.SHA != sha || rec.State != st.State || rec.Mergeable != st.ForgeMergeable() {
+		return false
+	}
+	draft, known := st.DraftKnown()
+	if (rec.Draft != nil) != known {
+		return false
+	}
+	return rec.Draft == nil || *rec.Draft == draft
+}
+
+// eventData is the data of the ci-status event for st at sha. draft is left out when unknown.
+func eventData(sha string, st hook.Status, checks []hook.StatusCheck) map[string]any {
+	d := map[string]any{"sha": sha, "state": st.State, "url": st.URL, "checks": checks,
+		"mergeable": st.ForgeMergeable()}
+	if draft, known := st.DraftKnown(); known {
+		d["draft"] = draft
+	}
+	return d
 }
 
 // setStatus makes taskID ci-green or ci-red from the recorded CI state of commit sha and

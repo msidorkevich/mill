@@ -52,6 +52,8 @@ mill/event@1 ci-stale-base .sha string
 mill/event@1 ci-stale-base .target string
 mill/event@1 kind=ci-status scope=task status=false
 mill/event@1 ci-status .checks raw
+mill/event@1 ci-status .draft bool,omitempty
+mill/event@1 ci-status .mergeable string
 mill/event@1 ci-status .sha string
 mill/event@1 ci-status .state string
 mill/event@1 ci-status .url string
