@@ -93,7 +93,7 @@ func TestSyncMergeCommitLandsTaskAndRestacksChildOntoBase(t *testing.T) {
 	if g, _ := s.GetGoal(ctx, "g2"); g.Status != store.GoalLanded {
 		t.Errorf("goal status = %s", g.Status)
 	}
-	if l := run(t, root, nil, "goal", "list"); !strings.Contains(l.stdout, "landed") {
+	if l := run(t, root, nil, "goal", "list", "--all"); !strings.Contains(l.stdout, "landed") {
 		t.Errorf("goal list:\n%s", l.stdout)
 	}
 	if sh := run(t, root, nil, "goal", "show", "g2"); !strings.Contains(sh.stdout, "landed") {
