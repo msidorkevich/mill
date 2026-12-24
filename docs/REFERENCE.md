@@ -1750,6 +1750,11 @@ counted as an intervention by `mill stats ops`.
 The CI re-run, the loop dependency and the flaky-fix goals write these kinds (the data fields are
 those of `internal/store/eventkinds.go`):
 
+- `ci-status` (scope `task`): the CI state of a published head, recorded when its sha, `state`,
+  `draft` or `mergeable` changed. Its data: `sha`, `state`, `url`, `checks`, `draft` (the forge's
+  draft flag, `true` or `false`; omitted when the hook did not report it) and `mergeable` (`mergeable`,
+  `conflicting` or `unknown`; `unknown` when the hook did not report it). An event recorded before
+  these fields existed reads as draft unknown and mergeable `unknown`.
 - `ci-rerun` (scope `task`): the keeper asked the status hook to re-run the failed CI of a published
   head. Its data: `seq` (the `ci-status` event it acted on), `sha` (the published head) and `failed`
   (the failing tests the first run named, or the failing check names).

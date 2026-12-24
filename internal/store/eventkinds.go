@@ -185,6 +185,9 @@ type CIStatusData struct {
 	State  string          `json:"state"`
 	URL    string          `json:"url"`
 	Checks json.RawMessage `json:"checks"`
+	// Draft is omitted when the forge's draft flag is unknown.
+	Draft     *bool  `json:"draft,omitempty"`
+	Mergeable string `json:"mergeable"`
 }
 
 type CombinedCheckedData struct {

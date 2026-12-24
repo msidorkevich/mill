@@ -28,13 +28,17 @@ const publishedEvent = "task-published"
 // Record is one ci-status event. LastQuery is when the status hook last ran for the task
 // (successfully or not): the newer of At and the task's latest status hook-run event.
 type Record struct {
-	Seq       int64              `json:"seq"`
-	At        time.Time          `json:"at"`
-	SHA       string             `json:"sha"`
-	State     string             `json:"state"`
-	URL       string             `json:"url,omitempty"`
-	Checks    []hook.StatusCheck `json:"checks"`
-	LastQuery time.Time          `json:"-"`
+	Seq    int64              `json:"seq"`
+	At     time.Time          `json:"at"`
+	SHA    string             `json:"sha"`
+	State  string             `json:"state"`
+	URL    string             `json:"url,omitempty"`
+	Checks []hook.StatusCheck `json:"checks"`
+	// Draft is the forge's draft flag; nil when unknown. Mergeable is the forge's
+	// mergeability: "mergeable", "conflicting" or "unknown" (also when not recorded).
+	Draft     *bool     `json:"draft,omitempty"`
+	Mergeable string    `json:"mergeable"`
+	LastQuery time.Time `json:"-"`
 }
 
 // Change is a ci-status event Poll appended. Previous is the state recorded before it ("" when
@@ -106,15 +110,21 @@ func latest(evs []store.Event, taskID string) (Record, bool, error) {
 // decode reads ci-status event e of taskID. It leaves LastQuery unset.
 func decode(e store.Event, taskID string) (Record, error) {
 	var d struct {
-		SHA    string             `json:"sha"`
-		State  string             `json:"state"`
-		URL    string             `json:"url"`
-		Checks []hook.StatusCheck `json:"checks"`
+		SHA       string             `json:"sha"`
+		State     string             `json:"state"`
+		URL       string             `json:"url"`
+		Checks    []hook.StatusCheck `json:"checks"`
+		Draft     *bool              `json:"draft"`
+		Mergeable string             `json:"mergeable"`
 	}
 	if err := json.Unmarshal(e.Data, &d); err != nil {
 		return Record{}, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", Event, e.Seq, taskID, err)
 	}
-	return Record{Seq: e.Seq, At: e.At, SHA: d.SHA, State: d.State, URL: d.URL, Checks: d.Checks}, nil
+	if d.Mergeable == "" {
+		d.Mergeable = hook.MergeableUnknown
+	}
+	return Record{Seq: e.Seq, At: e.At, SHA: d.SHA, State: d.State, URL: d.URL, Checks: d.Checks,
+		Draft: d.Draft, Mergeable: d.Mergeable}, nil
 }
 
 // Due reports whether the status hook should run for a task whose published head is
@@ -226,7 +236,7 @@ func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now
 		return nil, nil
 	}
 	st := res.Status
-	if found && rec.State == st.State && rec.SHA == doc.HeadSHA {
+	if found && unchanged(rec, doc.HeadSHA, *st) {
 		return nil, nil
 	}
 	checks := st.Checks
@@ -237,8 +247,7 @@ func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now
 	if found {
 		c.Previous = rec.State
 	}
-	if _, err := o.Store.AppendEvent(ctx, Event, goalID, id,
-		map[string]any{"sha": c.SHA, "state": c.State, "url": c.URL, "checks": c.Checks}); err != nil {
+	if _, err := o.Store.AppendEvent(ctx, Event, goalID, id, eventData(c.SHA, *st, c.Checks)); err != nil {
 		return nil, fmt.Errorf("record the CI status %s of %s: %w", c.State, id, err)
 	}
 	if _, err := setStatus(ctx, o.Store, id, c.SHA, c.State); err != nil {
