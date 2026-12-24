@@ -284,11 +284,6 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		return res, fmt.Errorf("task %s has no recorded head commit; run `mill task show %s`", id, id)
 	}
 
-	st, err := stackOf(ctx, s, cfg, root, t, br, o.baseTip)
-	if err != nil {
-		return res, err
-	}
-
 	// The remote must exist in git before anything is fetched or pushed.
 	if cfg.Remote == "" {
 		return res, refuse(ruleRemote, "no remote is set; set `remote` in %s", o.Paths.Config)
@@ -312,10 +307,21 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 			br.Name, strx.Short(tip), strx.Short(br.HeadSHA), id)
 	}
 
-	// No conflict with the base, checked against the remote's current state.
+	// The remote is fetched before the stack is chosen, so a parent commit on the base
+	// branch is the remote's current tip and not the one fetched last.
 	if err := gitx.Fetch(ctx, root, cfg.Remote); err != nil {
-		return res, fmt.Errorf("fetch %s: %w", cfg.Remote, err)
+		return res, fmt.Errorf("fetch %s: %w; check the remote and network, then publish again", cfg.Remote, err)
 	}
+	baseTip, err := freshBaseTip(ctx, root, cfg, o.baseTip)
+	if err != nil {
+		return res, err
+	}
+	st, err := stackOf(ctx, s, cfg, root, t, br, baseTip)
+	if err != nil {
+		return res, err
+	}
+
+	// No conflict with the base, checked against the remote's current state.
 	if err := checkConflicts(ctx, root, cfg, id, br, st); err != nil {
 		return res, err
 	}
@@ -753,6 +759,31 @@ func checkOwnPaths(ctx context.Context, root, id, start, head, parent, tree stri
 // baseTip is the base branch commit a task whose parent landed is stacked on while its
 // branch is still based on the parent's branch. A verified, approved parent with no net change
 // is never published: the task goes on the review branch that parent is stacked on.
+// freshBaseTip returns the base tip to build on after the remote was fetched: baseTip, or
+// the fetched remote base branch when that holds baseTip and is newer. "" stays "".
+func freshBaseTip(ctx context.Context, root string, cfg config.Config, baseTip string) (string, error) {
+	if baseTip == "" {
+		return "", nil
+	}
+	ref := cfg.Remote + "/" + cfg.BaseBranch
+	fetched, err := gitx.RevParse(ctx, root, "refs/remotes/"+ref)
+	if err != nil {
+		return "", fmt.Errorf("remote %s has no branch %s after fetching it, so the base to build on is unknown: %w; push %s to %s first",
+			cfg.Remote, cfg.BaseBranch, err, cfg.BaseBranch, cfg.Remote)
+	}
+	if fetched == baseTip {
+		return baseTip, nil
+	}
+	newer, err := gitx.IsAncestor(ctx, root, baseTip, fetched)
+	if err != nil {
+		return "", fmt.Errorf("check that %s (%s) holds base tip %s: %w", ref, strx.Short(fetched), strx.Short(baseTip), err)
+	}
+	if newer {
+		return fetched, nil
+	}
+	return baseTip, nil
+}
+
 func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string, t store.Task, br store.Branch, baseTip string) (stack, error) {
 	deps, err := s.TaskDeps(ctx, t.ID)
 	if err != nil {
