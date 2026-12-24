@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // MarkedProcesses lists the live processes of the current user whose environment holds
@@ -75,4 +76,76 @@ func markedProcessesFrom(ps, marker string) ([]Leftover, error) {
 	}
 	slices.SortFunc(ls, func(a, b Leftover) int { return a.PID - b.PID })
 	return ls, nil
+}
+
+// ProcessTable lists the live processes of the current user by pid, with their parent,
+// group, start time, name and what their environment shows about AttemptEnv=marker. Zombies
+// and exiting processes are left out. It runs ps once.
+func ProcessTable(marker string) (map[int]ProcInfo, error) {
+	return processTableFrom("ps", marker)
+}
+
+// processTableFrom is ProcessTable with the ps binary injected. ps -E appends the
+// environment to the arguments and shows none when it cannot read it, as for Apple platform
+// binaries. An environment counts as read when a word after the first is a NAME=value entry.
+// Start times are truncated to the second.
+func processTableFrom(ps, marker string) (map[int]ProcInfo, error) {
+	cmd := exec.Command(ps, "-E", "-x", "-ww", "-o", "pid=,ppid=,pgid=,stat=,lstart=,command=")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list processes with ps -E -x: %w", err)
+	}
+	all := map[int]ProcInfo{}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		// pid ppid pgid stat, five lstart fields, then the command and its environment.
+		if len(f) < 10 {
+			return nil, fmt.Errorf("list processes with ps -E -x: unexpected output %q", line)
+		}
+		var n [3]int
+		for i := range n {
+			v, err := strconv.Atoi(f[i])
+			if err != nil || v < 0 {
+				return nil, fmt.Errorf("list processes with ps -E -x: unexpected output %q", line)
+			}
+			n[i] = v
+		}
+		// A zombie (state Z) or a process on its way out (flag E) is left out, as
+		// MarkedProcesses does.
+		if strings.HasPrefix(f[3], "Z") || strings.Contains(f[3], "E") {
+			continue
+		}
+		start, err := time.ParseInLocation(lstartLayout, strings.Join(f[4:9], " "), time.Local)
+		if err != nil {
+			return nil, fmt.Errorf("list processes with ps -E -x: read the start time of process %d: %w", n[0], err)
+		}
+		words := f[9:]
+		env := EnvHidden
+		switch {
+		case hasMarker(words[1:], marker):
+			env = EnvMarked
+		case slices.ContainsFunc(words[1:], psEnvEntry):
+			env = EnvUnmarked
+		}
+		all[n[0]] = ProcInfo{PID: n[0], PPID: n[1], PGID: n[2], Start: start, Command: filepath.Base(words[0]), Env: env}
+	}
+	return all, nil
+}
+
+// psEnvEntry reports whether word has the form NAME=value of an environment entry.
+func psEnvEntry(word string) bool {
+	name, _, ok := strings.Cut(word, "=")
+	if !ok || name == "" || name[0] >= '0' && name[0] <= '9' {
+		return false
+	}
+	for _, c := range name {
+		if c != '_' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }

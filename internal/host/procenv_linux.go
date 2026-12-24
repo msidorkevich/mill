@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // MarkedProcesses lists the live processes of the current user whose environment holds
@@ -64,4 +65,81 @@ func procZombie(stat string) bool {
 	}
 	f := strings.Fields(stat[i+1:])
 	return len(f) > 0 && (f[0] == "Z" || f[0] == "X")
+}
+
+// ProcessTable lists the live processes of the current user by pid, with their parent,
+// group, start time, name and what their environment shows about AttemptEnv=marker. Zombies
+// and exiting processes are left out.
+func ProcessTable(marker string) (map[int]ProcInfo, error) {
+	return processTableFrom("/proc", marker)
+}
+
+// processTableFrom is ProcessTable with the proc file system root injected. A process that
+// exits while it is read is skipped; an environment that cannot be read is EnvHidden; any
+// other read failure is an error.
+func processTableFrom(proc, marker string) (map[int]ProcInfo, error) {
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		return nil, fmt.Errorf("list processes in %s: %w", proc, err)
+	}
+	boot, err := procBootTime(proc)
+	if err != nil {
+		return nil, err
+	}
+	hz := procClockTicks(proc)
+	uid := uint32(os.Getuid())
+	all := map[int]ProcInfo{}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		dir := filepath.Join(proc, e.Name())
+		fi, err := os.Stat(dir)
+		if procGone(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read process %d: %w", pid, err)
+		}
+		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uid {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "stat"))
+		if procGone(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read process %d: %w", pid, err)
+		}
+		stat := string(data)
+		pgid, ticks, zombie, err := procStatGroupStart(stat)
+		if err != nil {
+			return nil, fmt.Errorf("read process %d: %w", pid, err)
+		}
+		if zombie {
+			continue
+		}
+		// procStatGroupStart has checked the line: the name is in parentheses and the
+		// parent (field 4) follows the state.
+		open, closing := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
+		ppid, err := strconv.Atoi(strings.Fields(stat[closing+1:])[1])
+		if err != nil || open < 0 || open > closing {
+			return nil, fmt.Errorf("read process %d: unexpected stat line %q", pid, stat)
+		}
+		env := EnvHidden
+		data, err = os.ReadFile(filepath.Join(dir, "environ"))
+		if procGone(err) {
+			continue
+		}
+		if err == nil {
+			env = EnvUnmarked
+			if hasMarker(strings.Split(string(data), "\x00"), marker) {
+				env = EnvMarked
+			}
+		}
+		start := boot.Add(time.Duration(ticks/hz)*time.Second + time.Duration(ticks%hz)*time.Second/time.Duration(hz))
+		all[pid] = ProcInfo{PID: pid, PPID: ppid, PGID: pgid, Start: start, Command: stat[open+1 : closing], Env: env}
+	}
+	return all, nil
 }
