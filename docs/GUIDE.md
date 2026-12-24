@@ -300,7 +300,11 @@ mill prints the command that finishes the step (for example `git -C <root> workt
 no longer waits on its work, and `mill goal list` counts it among the finished tasks. `mill sync`
 marks a goal landed when every one of its tasks is landed or dropped, so dropping the last
 unfinished task lets `mill sync` land the goal.
-After a drop of a goal task, mill prints `Next: mill sync`.
+After a drop of a goal task, mill says what happens to the goal. When the goal still has unlanded
+work, it prints `Next: mill sync  (lands goal <goal> without <task>)`. When the drop left the goal with
+nothing to land, it prints `goal <goal> is dropped (every task was dropped)` (the goal's status is
+`dropped`, see **Dropping a goal** below); it prints `goal <goal> is done` when the goal is
+already `done`, and otherwise `goal <goal> is <status>`.
 
 Example: goal `g38` had a rejected task, `g38/tests-write-executables-safely`, that the new goal
 `g43` replaces. The rejected task stays blocked and, while it is not finished, the goal cannot
@@ -332,7 +336,9 @@ mill plan edit g1               # edit in $EDITOR (default vi); or: mill plan ed
 mill plan approve g1            # create the goal's tasks; the plan can no longer be edited
 mill goal add-task g1 --file task.json   # add one task to an approved goal; depends_on may name the goal's tasks
 mill plan discard g1            # delete a draft goal you no longer want (only a draft without tasks)
-mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json)
+mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json); landed and dropped goals are hidden
+mill goal list --all            # the same, with the landed and dropped goals too
+mill goal drop g1 -m "<why>"    # drop a goal with no unlanded work: its pending and blocked tasks are dropped, the goal becomes dropped (see Dropping a goal)
 mill goal show g1               # tasks in plan order with status, dependencies, attempts, spend (--json)
                                 # below the table, `<task>: <reason>` for each approved, verified task waiting to publish, e.g. `b: publishes when g1/a lands; run mill sync after merging it` (not in --json)
 mill goal graph g1              # the task graph as a tree, each task under the dependency it continues (--mermaid for a Mermaid flowchart, --color)
@@ -374,6 +380,24 @@ been approved (`mill plan approve` creates its tasks) or that has tasks is refus
 to drop its unfinished tasks instead, and to see its tasks with `mill goal show <goal>`. An unknown
 goal fails and lists the existing goals with `mill goal list`. The goal's earlier events stay in the
 event log.
+
+**Dropping a goal.** `mill goal drop <goal> -m "<why>"` closes a goal that has no unlanded work left,
+such as a goal whose only task was dropped or blocked and gave up. It drops each pending and blocked
+task of the goal (a `task-dropped` event each, and its approval is cleared), records the reason, and
+gives the goal the status `dropped`. A dropped goal is closed: `mill goal list` and the dashboard
+hide it unless asked (`mill goal list --all`, `mill tui --all`). `-m` is required and says why; without it the command exits 2. It refuses, and changes nothing, when the
+goal is a draft or already closed, or when any task is verified, published, `ci-green`, `ci-red`, running
+or failed, because that work is unlanded: the message names the task, and you handle it first (land it,
+request changes, or drop it with `mill task drop`). It prints `dropped goal <goal>: <why>`, then
+`dropped <task>` for each task it dropped (or `no tasks to drop`), then `goal <goal> is dropped`.
+
+```sh
+mill goal list                                         # g146 (blocked, one task) is listed
+mill goal drop g146 -m "superseded by g151"            # drops its blocked task g146/fix-flaky-test; the goal becomes dropped
+mill goal list                                         # g146 is hidden now
+mill goal list --all                                   # g146 is listed with status dropped
+mill tui --all                                         # the dashboard's Goals pane lists it too
+```
 
 **Adding a task to a goal.** An approved plan can no longer be edited, but
 `mill goal add-task <goal> --file task.json` adds one task to it. It accepts a goal that is
@@ -645,6 +669,16 @@ decides it again. `mill sync --json` lists these tasks as `skipped`, each `{"tas
 may instead print `<id>: landed during the pass; skipped` (or `dropped`); it is not listed under
 `skipped`.
 
+**A parent's merge missing from master.** The forge may report a parent's review merged while the
+base fetched by the sync does not have it yet. The sync then fetches the base again and decides
+once more. If the review is still missing, mill skips the task for this pass (`<id>: skipped: ...`,
+listed under `skipped`) and records a `sync-merge-missing` event (see
+[REFERENCE.md](REFERENCE.md#event-stream-mill-events)). A merge that reaches master on the next
+pass lands the parent, and nothing is blocked. Only when the next sync finds the same mismatch
+again, with no publish, restack or rebase of the task in between, is the task blocked: the reason
+says the review of the parent was merged on the forge but is not in the base, and that `mill sync`
+runs again once you have found out what happened to the review.
+
 `mill run` with no argument runs every approved goal and every queued single task under one
 scheduler per repository; `mill run <goal>` does the same for one goal only. The scope matters
 for new work: a scheduler started with `mill run <goal>` runs only that goal, and picks up tasks
@@ -670,19 +704,31 @@ is `done` (exit 0). When a task blocks or fails, the others continue; the goal t
 lets running tasks stop, returns them to pending and leaves the goal blocked; run `mill run g1`
 again to continue. A task reopened during a run (by the merge check, or by `mill review changes`
 on a verified task) goes back to pending and runs again in the same run; its dependents wait for
-it and start from its re-verified head. A dependent that is already running on the reopened task's
-old head is interrupted: its agent is stopped and mill logs `<task>: interrupted: dependency <dep>
-was reopened; restarting it on its new head`. It is then requeued, not blocked: it goes back to
-pending with the reason `requeued: dependency <dep> was reopened`, a `task-requeued` event is
-recorded, and it logs `<task>: pending: requeued: dependency <dep> was reopened`. Its branch is
-rebased onto the reopened task's new head, and it starts again once that dependency is verified.
+it and start from its re-verified head. No attempt is interrupted by that: a dependent that is running
+on the old head finishes its attempt, and mill then follows the new head (below).
 
-Dependents that already ended on the old head are requeued and rebased onto the new head in the
-same way. A dependent that ends blocked or failed after a dependency was reopened, or after its
-head moved, is requeued instead of staying stopped (a run stopped by a rate limit or an expired
-login is not). A verified dependent whose branch lacks the reopened task's new head goes back to
-pending, and mill logs `<task>: dependency <dep> was reopened and its new head is not in <task>'s
-branch`. Published and landed dependents are left alone.
+**Following a parent's new head.** A verified dependent whose parent got a new head (a CI fix, a
+retry, a merge check) is not implemented again. mill follows the new head in three steps:
+
+1. **Move.** mill moves the dependent's own commits, those after its starting point, onto the
+   parent's new head, and the parent's older commits drop out of its branch. The resolver runs only
+   when the move conflicts.
+2. **Gate.** The gate runs at the moved head, with no implementer attempt.
+3. **Verify.** The verifier checks the moved head.
+
+The implementer runs only when the move, the gate or the verifier fails. Then it is a normal attempt
+that receives the failure as its findings; a conflict the resolver cannot resolve counts as a failed
+move in the same way. A move that succeeds records a `task-followed` event (see
+[REFERENCE.md](REFERENCE.md#event-stream-mill-events)) and logs `<task>: followed its dependency from
+<old> to <new>`.
+
+**Approval.** A dependent that is approved keeps its approval when its own change is unchanged by the
+move, that is, when its patch is the same before and after. The approval is cleared, with its reason,
+when the patch differs.
+
+A dependent that ends blocked or failed after its parent was reopened, or after the parent's head
+moved, is requeued onto the new head instead of staying stopped (a run stopped by a rate limit or an
+expired login is not). Published and landed dependents are left alone.
 
 A dependent task always starts once its parents are verified.
 
@@ -1051,6 +1097,10 @@ names them together; otherwise it names each clashing sibling. Mill records a `m
 event (attempt, head, command, siblings and findings) and logs `merge check FAIL: clashes with ...`.
 A passing check logs `merge check ok`. If the command cannot run, the check fails. The reopened task
 runs again in the same run, and its dependents wait for it.
+
+The files that a failed merge check names as conflicting join the task's scope files (source
+`merge-check`, see [REFERENCE.md](REFERENCE.md#merge-check-scope-files)). The owns check counts them
+as in scope, so the task's next attempt may change them.
 
 If an `$EDITOR` result is invalid, mill prints the problems and keeps the edited file; fix it and
 run `mill plan edit g1 --file <path>`.
@@ -2058,6 +2108,13 @@ With `--goal`, a task that is already published with no new changes is not an er
 `<id>: already published at <sha8>; skipped`, approves the rest, and exits 0. A published task
 with new changes is re-published as usual. Naming an unchanged published task by id still fails.
 
+**A verified task whose tree is unchanged.** When mill publishes an approved task whose tree equals
+the commit it is already published at (its last attempt changed nothing), the task is published again
+at that commit with no new changes: mill prints `<id>: already published at <sha8> with no new changes;
+published again`, and the task's status is `published`, with its CI read as for any published task. The
+task does not stay `verified`, so the tasks stacked on it can publish. An unchanged task that is already
+`published` is skipped as above.
+
 The recommended loop for a stack: `mill review approve --goal g1` publishes what it can and
 queues the rest, then `mill keep --watch` publishes each queued child as soon as you merge its
 parent on the forge.
@@ -2090,7 +2147,9 @@ With `watch_after_run` on, a run also stays up while a goal it covers is blocked
 prints once `Goal <goal> is blocked; waiting for the operator: run mill run <goal> --retry-blocked to
 retry.`, then idles (no agent or gate runs) and takes the next retry request for that goal, or a goal
 request, so `mill run <goal> --retry-blocked` from another shell reaches the run that is waiting and the
-retry starts in it. When no covered goal waits for the operator any more, the run goes on or exits as described below.
+retry starts in it. A live run applies the retry requests for its goals for as long as it runs, also
+once every task of a goal is verified, so a request is never left unread. When no covered goal waits
+for the operator any more, the run goes on or exits as described below.
 
 The run exits when its work is done and no goal of the repository has published or queued work left,
 printing `Nothing left to watch: no goal of this repository is published and unlanded.` (a goal whose only
@@ -2475,6 +2534,12 @@ carries `pr_url` (the new pull request) and `prev_pr_url` (the previous one), bo
 not set. They appear in `mill sync --json` under `republished[]`, and in `mill keep --json` under
 `keeper.republished[]` and `keeper.sync.republished[]`.
 
+**Combined check: branches left out.** A ready branch whose parent task has landed, but which is not yet
+moved onto the base tip, is left out of the combined check instead of being merged with its parent's
+older commits. The check prints `Combined check: <task> left out: its parent landed; waiting to be
+moved onto <base>.` for it, and the branch is checked once the keeper has moved it. A branch whose
+parents have not landed stays in the check.
+
 **Combined check: logs.** Each combined check writes its gate logs to `.mill/runs/combined/combined-<id>`
 (the name has no leading dot, so `ls` shows it). Its events are `combined-started`, when the check
 begins, `combined-probe` for each probe, and `combined-stopped` when it ends without a verdict.
@@ -2580,6 +2645,7 @@ Exit codes: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not ver
 
 ```
 mill tui
+mill tui --all     # the same, with the landed and dropped goals in the Goals pane
 ```
 
 `mill tui` is a terminal UI for the whole workflow: one dashboard that you can watch without
@@ -2589,8 +2655,9 @@ the repository of the goal or task it acts on. Bare `mill` with no arguments ope
 dashboard when stdin and stdout are both terminals; otherwise it prints the usage text to stderr
 and exits with code 2. It has three panes, and the output panel that shows the result of actions:
 
-- **Goals**: every goal, newest first, as `id`, status, a progress bar, `done/total`
-  tasks, spend and title. The bar fills with tasks that are landed or verified; dropped tasks
+- **Goals**: every open goal, newest first, as `id`, status, a progress bar, `done/total`
+  tasks, spend and title. Landed and dropped goals are hidden unless you start with `--all`, as
+  `mill goal list` hides them. The bar fills with tasks that are landed or verified; dropped tasks
   are not counted. A `!` after the spend means the goal has items in Needs you.
 - **Tasks**: the task tree of the goal selected in Goals (the same tree as
   `mill goal graph`). Each row shows the attempt (`#2`, or `-` before the first attempt), the

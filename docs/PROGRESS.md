@@ -4047,7 +4047,7 @@ docs task ticks it and moves it into the goal's section.
   shared shape sees the break itself; and a child blocked on a failing starting point should name
   the unlanded dependency that brought the failure in and wait for that dependency's fix (finding
   240) instead of pointing at master.
-- [ ] Finding 242: a goal whose every task was dropped stays `done` for good, and `mill task drop`
+- [x] Finding 242: a goal whose every task was dropped stays `done` for good, and `mill task drop`
   promises a landing that never comes. On 2026-12-21 the operator dropped the only task of `g147`
   (a flaky-fix goal drafted for a `make check` timeout, finding 236). `mill task drop` printed
   "Next: mill sync (lands goal g147 without g147/fix-flaky-test)", but
@@ -4069,6 +4069,7 @@ docs task ticks it and moves it into the goal's section.
   drop <goal> -m "<why>"` for a goal with no unlanded work left: it drops what is still pending,
   records the reason, and gives the goal a closed status. `mill goal list` and the dashboard
   should then hide closed goals unless asked (`--all`).
+  Fixed in `g151`: `mill goal drop <goal> -m` drops a goal's pending and blocked tasks and gives the goal the closed status `dropped` with the reason; `mill goal list` and `mill tui` hide closed goals unless `--all`; the task drop message says what happens to the goal.
 - [ ] Finding 243: a cancelled CI run is counted as a failure, even when a later run of the same
   check on the same commit passed, so mill sends green work back to its fixer. On 2026-12-21
   `g142/store-publish-block-cause` was re-published as #1129 at 9cb6df9e. Its commit got two runs of
@@ -4123,7 +4124,7 @@ docs task ticks it and moves it into the goal's section.
   the task's diff reaches, it should send the task back at once (and restack in the same attempt).
   A CI fix of a published PR, whose dependents wait for it, should also take the next free agent
   slot before new tasks of the same priority (finding 234). Related: findings 207, 214 and 216.
-- [ ] Finding 247: a verified task whose dependency is reopened gets a whole new attempt,
+- [x] Finding 247: a verified task whose dependency is reopened gets a whole new attempt,
   implementer first. On 2026-12-22 during `g148`, each time a CI fix or a retry gave a parent a new
   head, mill put its verified dependents back to `pending`, and each one started with an implementer
   turn that had little or nothing to do. Examples: `scheduler-host-hold` (attempt 2, 3m19s and
@@ -4133,14 +4134,16 @@ docs task ticks it and moves it into the goal's section.
   changed. Such a task should be moved onto the new head (the resolver runs only on a conflict),
   gated, and verified again. The implementer should run only when the move, the gate or the
   verifier fails.
-- [ ] Finding 248: a CI fix on a parent interrupts every running attempt stacked on it, and the
+  Fixed in `g151`: a verified dependent is moved onto its parent's new head, gated and verified again; the implementer runs only when the move, the gate or the verifier fails.
+- [x] Finding 248: a CI fix on a parent interrupts every running attempt stacked on it, and the
   work is thrown away. On 2026-12-22 `g148/host-failure-no-attempt` (#1151) failed CI twice. Each
   time the fixer reopened it, and mill interrupted the running attempts of tasks further down the
   stack. `needs-says-what-clears` lost 25 minutes and $1.26 of work, `keeper-clears-blocks` $0.90
   and `doctor-sleep-and-uncovered-goals` $2.07, and all three then blocked on finding 215. A parent's
   CI fix is usually small. A running dependent should finish its attempt and be moved onto the
   parent's new head afterwards (finding 247), not be killed.
-- [ ] Finding 249: merging a PR while sync runs can block its child. Sync reads master with
+  Fixed in `g151`: a running dependent is not interrupted; it finishes its attempt and is then followed onto its parent's new head.
+- [x] Finding 249: merging a PR while sync runs can block its child. Sync reads master with
   `git fetch` and each parent PR's state from the forge, at different moments. On 2026-12-22 #1147
   (`g148/pipeline-records-clears`) was merged at 16:26:59 UTC. At 16:27:21 sync blocked its child
   `g148/host-failure-no-attempt`: "the review branch of its parent ... was merged into master on
@@ -4156,13 +4159,15 @@ docs task ticks it and moves it into the goal's section.
   `publish-records-clears` with the same message, and `mill sync` did not clear it. The
   operator's retry ran a short implementer attempt ($0.14) and then the gate and verifier again
   for a task that only waited to publish.
-- [ ] Finding 250: once every task of a goal is verified, the run no longer reads retry
+  Fixed in `g151`: when the forge reports a parent merged and the fetched base lacks it, sync fetches the base again and skips the task for that pass; it blocks only when the next sync finds the same (`sync-merge-missing` event).
+- [x] Finding 250: once every task of a goal is verified, the run no longer reads retry
   requests. On 2026-12-22 the run of `g148` (pid 39729) had marked the goal `done`, and its keeper
   kept passing. A retry request made at 16:27:58 UTC for the block of finding 249 was still unread
   in `retry_requests` eight minutes later. The operator had to stop the run and start
   `mill run g148 --retry-blocked`. A live run should apply retry requests for its goals as long as
   it runs.
-- [ ] Finding 251: a task whose last attempt changes nothing stays `verified` when its published
+  Fixed in `g151`: a live run applies the retry requests for its goals for as long as it runs.
+- [x] Finding 251: a task whose last attempt changes nothing stays `verified` when its published
   commit already matches, so the tasks stacked on it refuse to publish. On 2026-12-22
   `g148/host-failure-no-attempt` was verified at attempt 8 with a tree equal to its published
   commit 7bf58dc4: "already published at 7bf58dc4 with no new changes; left unchanged". Its status
@@ -4171,7 +4176,8 @@ docs task ticks it and moves it into the goal's section.
   had to mark #1151 ready and merge it. #1129 (`g142/store-publish-block-cause`) was stuck the same
   way on 2026-12-21. When the published tree equals the verified head, the task should become
   `published` again at that commit, with its CI read as for any published task.
-- [ ] Finding 252: the merge check asks a task to change files it does not own, and the verifier
+  Fixed in `g151`: a verified task whose tree equals its published commit is published again at that commit (`already published at <sha8> with no new changes; published again`).
+- [x] Finding 252: the merge check asks a task to change files it does not own, and the verifier
   then fails the task for doing so. On 2026-12-22 the merge check of `g148/needs-says-what-clears`
   failed against other `g148` tasks ("conflicts in internal/pipeline/pipeline.go ... Change this
   task so that it merges cleanly ..., keeping both changes"). The implementer reordered code in
@@ -4181,6 +4187,7 @@ docs task ticks it and moves it into the goal's section.
   ($6.54), until the operator added the file to its `owns`. A merge-check finding should either
   allow the task to touch the files named in the conflict, or go to the task that owns those
   files.
+  Fixed in `g151`: a failing merge check adds the files named in its conflicts to the task's scope files (source `merge-check`), so the owns check accepts them in the next attempt.
 - [ ] Finding 253: the merge check runs a task against tasks stacked on it, which still hold its
   own older code. On 2026-12-22 `g148/host-failure-no-attempt` attempts 5 to 7 failed the merge
   check "against sibling task(s) g148/pipeline-sleep-no-attempt,
@@ -4188,7 +4195,7 @@ docs task ticks it and moves it into the goal's section.
   head. Each failure sent the task back to the implementer. A task's dependents are moved onto its
   new head afterwards anyway, so the merge check should skip them and compare only with tasks
   outside its own stack.
-- [ ] Finding 254: a child keeps an older version of its parent after the parent is redone. On
+- [x] Finding 254: a child keeps an older version of its parent after the parent is redone. On
   2026-12-22 `g148/needs-says-what-clears` recorded its start as 44772ce1, "g148/scheduler-host-hold
   attempt 1 (squashed for restack)". That parent was redone at attempts 2 and 3 and landed as #1154.
   The child's branch still carried attempt 1's code, so its children carried it too
@@ -4204,6 +4211,7 @@ docs task ticks it and moves it into the goal's section.
   and the operator retried it. `block-clear-e2e` blocked the same way on an older
   `publish-records-clears` (`internal/cli/publish_clear_test.go`). A file the attempt has already
   restored should not cause stacking.
+  Fixed in `g151`: a verified dependent is moved from its own starting point onto its parent's new head, so the parent's older commits drop out of its branch before it is gated.
 - [ ] Finding 255: `mill keep --watch` checks for merges every 5 minutes, but `mill run` checks
   every minute (`merge_check_interval`). The dashboard's own watch (`mill tui` starts `mill keep
   --watch` with no `--interval`) therefore reacts slowly. On 2026-12-23 #1161
@@ -4212,7 +4220,7 @@ docs task ticks it and moves it into the goal's section.
   stacked PRs were republished six minutes late. The default `--interval` should be 1 minute, the
   same as `merge_check_interval`. A combined check or other long keeper step should not delay
   the next merge check by a whole interval.
-- [ ] Finding 256: the combined check runs on stacked branches whose parent has just landed, before
+- [x] Finding 256: the combined check runs on stacked branches whose parent has just landed, before
   they are moved onto the new master. On 2026-12-23 #1160 (`g148/run-holds-awake`) landed at
   15:48:09 UTC, and a combined check started at 15:48:15. It merged `doctor-sleep-and-uncovered-goals`,
   `block-clear-e2e` and `docs-self-clearing-blocks` onto master as they were. Their branches still
@@ -4223,6 +4231,7 @@ docs task ticks it and moves it into the goal's section.
   would have followed could have sent a task back for a conflict that a restack removes. The
   combined check should first move each branch whose base landed onto master, or leave such
   branches out until they have been moved.
+  Fixed in `g151`: the combined check leaves out a ready branch whose parent landed until the branch is moved onto the base tip (`Combined check: <task> left out`).
 - [ ] Finding 257: a hung test holds the combined check, and the claims on its tasks, for half an
   hour or more. In the case above, probe 1's gate ran for 20 minutes, until the test's own wait
   timed out. Then "re-running 1 failing command(s) once" started the same test with a 10-minute
