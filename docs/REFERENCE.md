@@ -637,6 +637,12 @@ ci_fix          = false                  # act on failing checks the status hook
 - `state` is the state of the review: `success`, `failure`, `pending` or `none`. Each check has the
   same states.
 - `url` is optional: a link to the review.
+- `draft` is optional: `true` when the forge shows the review as a draft, `false` when it does not.
+  A document without it leaves the draft flag unknown.
+- `mergeable` is optional: whether the forge can merge the review, one of `mergeable`, `conflicting`
+  or `unknown`. Any other value makes the document invalid (the error names `mergeable`, the value
+  and the allowed values). A document without it counts as `unknown`. An older hook that leaves out
+  `draft` and `mergeable` keeps its merges out of Needs you, because mill cannot tell they are safe.
 - `checks` lists the review's checks (such as CI jobs). Each has a `name` (required), a `state`
   (required), and optional `url`, `summary` and `log`. A `summary` longer than 2 KB (2048 bytes) is cut
   at a character boundary. The bundled GitHub and Bitbucket hooks leave out the statuses mill posts
