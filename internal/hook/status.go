@@ -26,10 +26,38 @@ var StatusStates = []string{"success", "pending", "failure", "none"}
 
 // Status is the review status a status hook reports for a published task.
 type Status struct {
-	Schema string        `json:"schema"`
-	State  string        `json:"state"`
-	URL    string        `json:"url,omitempty"`
-	Checks []StatusCheck `json:"checks"`
+	Schema    string        `json:"schema"`
+	State     string        `json:"state"`
+	URL       string        `json:"url,omitempty"`
+	Draft     *bool         `json:"draft,omitempty"`
+	Mergeable string        `json:"mergeable,omitempty"`
+	Checks    []StatusCheck `json:"checks"`
+}
+
+// Values of Status.Mergeable.
+const (
+	MergeableYes         = "mergeable"
+	MergeableConflicting = "conflicting"
+	MergeableUnknown     = "unknown"
+)
+
+// StatusMergeables are the allowed values of the mergeable field.
+var StatusMergeables = []string{MergeableYes, MergeableConflicting, MergeableUnknown}
+
+// DraftKnown returns the forge's draft flag and whether the hook reported it.
+func (s Status) DraftKnown() (draft, known bool) {
+	if s.Draft == nil {
+		return false, false
+	}
+	return *s.Draft, true
+}
+
+// ForgeMergeable returns the forge's mergeability, "unknown" when the hook left it out.
+func (s Status) ForgeMergeable() string {
+	if s.Mergeable == "" {
+		return MergeableUnknown
+	}
+	return s.Mergeable
 }
 
 // StatusCheck is one check of a review, such as a CI job. (It is not named Check because
@@ -59,6 +87,15 @@ func ParseStatus(stdout []byte) (Status, error) {
 	}
 	if !validState(st.State) {
 		return Status{}, fmt.Errorf("state is %q, want one of %v", st.State, StatusStates)
+	}
+	if st.Mergeable != "" {
+		ok := false
+		for _, v := range StatusMergeables {
+			ok = ok || st.Mergeable == v
+		}
+		if !ok {
+			return Status{}, fmt.Errorf("mergeable is %q, want one of %v", st.Mergeable, StatusMergeables)
+		}
 	}
 	for i := range st.Checks {
 		c := &st.Checks[i]

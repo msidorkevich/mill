@@ -50,6 +50,8 @@ mill/status@1 .checks[].name string
 mill/status@1 .checks[].state string
 mill/status@1 .checks[].summary string
 mill/status@1 .checks[].url string,omitempty
+mill/status@1 .draft bool,omitempty
+mill/status@1 .mergeable string,omitempty
 mill/status@1 .schema string
 mill/status@1 .state string
 mill/status@1 .url string,omitempty
