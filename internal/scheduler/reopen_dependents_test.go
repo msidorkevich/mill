@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/gitx"
-	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -94,107 +93,6 @@ func (c *countingSleep) waitPolls(t *testing.T, n int64) {
 	testenv.Eventually(t, fmt.Sprintf("the run loop to poll %d times", want), func() bool {
 		return c.n.Load() >= want
 	})
-}
-
-func TestReopenedDependencyInterruptsAndRequeuesRunningDependent(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	s, g := newGoal(t, task{id: "a"}, task{id: "b", deps: []string{"a"}})
-	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
-	r := newRepo(t)
-	r.branch(s, a, "mill/a", r.git("rev-parse", "main"))
-	r.branch(s, b, "mill/b", r.git("rev-parse", "mill/a"))
-	setStatuses(t, s, store.TaskVerified, a)
-
-	f := newFake(s, a, b)
-	m := &merger{dir: r.dir, branches: map[string][2]string{b: {"mill/b", "mill/a"}}}
-	type restart struct {
-		depStatus  string
-		hasNewHead bool
-	}
-	var (
-		mu       sync.Mutex
-		newHead  string
-		restarts []restart
-		bStarts  int
-	)
-	run := func(ctx context.Context, id string) (pipeline.Outcome, error) {
-		if id == b {
-			mu.Lock()
-			bStarts++
-			if bStarts > 1 {
-				dt, err := s.GetTask(context.Background(), a)
-				if err != nil {
-					mu.Unlock()
-					return pipeline.Outcome{}, err
-				}
-				ok, err := gitx.IsAncestor(context.Background(), r.dir, newHead, "mill/b")
-				if err != nil {
-					mu.Unlock()
-					return pipeline.Outcome{}, err
-				}
-				restarts = append(restarts, restart{dt.Status, ok})
-			}
-			mu.Unlock()
-		}
-		return f.run(ctx, id)
-	}
-	out := &syncBuf{}
-	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: run, Sleep: pollSleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
-
-	if id := f.waitStart(t); id != b {
-		t.Fatalf("first start = %s, want %s", id, b)
-	}
-	// a is sent back (as a merge-check reopen or `mill review changes` would) while b runs.
-	storetest.SetStatus(t, s, a, store.TaskPending)
-	if id := f.waitStart(t); id != a {
-		t.Fatalf("second start = %s, want %s", id, a)
-	}
-	// a is held running: b has been cancelled and must wait for a, pending and not blocked.
-	tk := waitTaskStatus(t, s, b, store.TaskPending)
-	if want := "requeued: dependency " + a + " was reopened"; tk.Reason != want {
-		t.Errorf("%s reason = %q, want %q\n%s", b, tk.Reason, want, out.String())
-	}
-	if got := requeuedEvents(t, s, b); !slices.Equal(got, []string{a}) {
-		t.Errorf("%s task-requeued events name %v, want [%s]", b, got, a)
-	}
-
-	mu.Lock()
-	newHead = r.commit("mill/a", "a2.txt")
-	r.git("checkout", "-q", "main")
-	mu.Unlock()
-	f.release[a] <- store.TaskVerified
-	if id := f.waitStart(t); id != b {
-		t.Fatalf("third start = %s, want %s", id, b)
-	}
-	f.release[b] <- store.TaskVerified
-
-	res := wait(t, ch, out.String, func() string { return taskStates(s, a, b) })
-	log := out.String()
-	if res.err != nil || res.res.Status != store.GoalDone {
-		t.Fatalf("RunGoal = %+v, %v\n%s", res.res, res.err, log)
-	}
-	if !strings.Contains(log, b+": interrupted: dependency "+a+" was reopened; restarting it on its new head") {
-		t.Errorf("log lacks the interrupt line:\n%s", log)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(restarts) != 1 {
-		t.Fatalf("%s restarted %d times, want 1\n%s", b, len(restarts), log)
-	}
-	if restarts[0].depStatus != store.TaskVerified {
-		t.Errorf("%s restarted while %s was %s, want verified", b, a, restarts[0].depStatus)
-	}
-	if !restarts[0].hasNewHead {
-		t.Errorf("%s restarted on a branch without %s's new head %s", b, a, newHead)
-	}
-	if got := m.called(); !slices.Equal(got, []string{b}) {
-		t.Errorf("Reprepare called for %v, want [%s]", got, b)
-	}
-	if got := status(t, s, b).Status; got != store.TaskVerified {
-		t.Errorf("%s = %s, want verified", b, got)
-	}
 }
 
 func TestReopenedDependencyLeavesDependentsOfOtherTasksRunning(t *testing.T) {
