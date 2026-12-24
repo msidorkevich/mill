@@ -265,10 +265,10 @@ type Options struct {
 	GroupSampleInterval time.Duration
 	// onGroupSeen, when set, is called for each new process group seen under the planner.
 	onGroupSeen func(pgid int)
-	// startGroupWatch and reapGroups replace host.StartGroupWatch and host.ReapGroups in
+	// startGroupWatch and reapGroups replace host.StartGroupWatch and host.ReapAttemptGroups in
 	// tests when set.
 	startGroupWatch func(rootPID int, interval time.Duration, onGroup func(int, time.Time), onErr func(error)) *host.GroupWatch
-	reapGroups      func(pgids []int, since time.Time, grace, poll time.Duration) ([]host.Leftover, error)
+	reapGroups      func(pgids []int, since time.Time, marker string, rootPID int, grace, poll time.Duration) ([]host.Leftover, error)
 	// withTimeout replaces context.WithTimeout for each call's Timeout in tests when set.
 	withTimeout func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
@@ -457,6 +457,7 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	var over string
 	marker := host.NewMarker("plan")
 	var watches []*host.GroupWatch
+	var pids []int
 	startWatch := host.StartGroupWatch
 	if o.startGroupWatch != nil {
 		startWatch = o.startGroupWatch
@@ -471,6 +472,7 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 		})
 		mu.Lock()
 		watches = append(watches, w)
+		pids = append(pids, st.PID)
 		mu.Unlock()
 	}
 	res, err := o.Runner.Run(rctx, runner.Request{
@@ -491,18 +493,15 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	// Read before reaping, which takes time that does not count against the call's timeout.
 	timedOut := o.Timeout > 0 && ctx.Err() == nil && errors.Is(rctx.Err(), context.DeadlineExceeded)
 	mu.Lock()
-	started := watches
+	started := append([]*host.GroupWatch(nil), watches...)
+	startedPIDs := append([]int(nil), pids...)
 	mu.Unlock()
-	var groups []int
-	var since time.Time
-	for _, w := range started {
-		groups = append(groups, w.Stop()...)
-		if since.IsZero() || w.Since().Before(since) {
-			since = w.Since()
-		}
+	watched := make([]watchedGroups, 0, len(started))
+	for i, w := range started {
+		watched = append(watched, watchedGroups{rootPID: startedPIDs[i], groups: w.Stop(), since: w.Since()})
 	}
 	// Whatever the outcome, nothing the planner started may outlive its run.
-	reapLeftovers(o, marker, groups, since)
+	reapLeftovers(o, marker, watched)
 	mu.Lock()
 	overReason := over
 	mu.Unlock()
@@ -536,9 +535,17 @@ func runOnce(ctx context.Context, o Options, call int, promptText, logDir string
 	return res.Output, res.Usage, nil
 }
 
-// reapLeftovers stops the processes still carrying marker and those that started since
-// since in one of groups, and logs what it did.
-func reapLeftovers(o Options, marker string, groups []int, since time.Time) {
+// watchedGroups is what one group watch saw: the process groups sampled below the agent
+// process rootPID, and when the watch started.
+type watchedGroups struct {
+	rootPID int
+	groups  []int
+	since   time.Time
+}
+
+// reapLeftovers stops the processes still carrying marker and, in the groups each watch
+// saw, those of this run (marker or descent from the watch's agent pid), and logs what it did.
+func reapLeftovers(o Options, marker string, watched []watchedGroups) {
 	grace, poll := o.ReapGrace, o.ReapPoll
 	if grace == 0 {
 		grace = host.ReapGrace
@@ -553,12 +560,15 @@ func reapLeftovers(o Options, marker string, groups []int, since time.Time) {
 	} else {
 		killed = marked
 	}
-	if len(groups) > 0 {
-		reap := host.ReapGroups
-		if o.reapGroups != nil {
-			reap = o.reapGroups
+	reap := host.ReapAttemptGroups
+	if o.reapGroups != nil {
+		reap = o.reapGroups
+	}
+	for _, wg := range watched {
+		if len(wg.groups) == 0 {
+			continue
 		}
-		grouped, err := reap(groups, since, grace, poll)
+		grouped, err := reap(wg.groups, wg.since, marker, wg.rootPID, grace, poll)
 		if err != nil {
 			fmt.Fprintf(o.logWriter(), "planner: warning: could not check the planner's process groups for leftover processes: %v; stop them by hand\n", err)
 		} else {
