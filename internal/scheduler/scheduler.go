@@ -61,6 +61,13 @@ type Scheduler struct {
 	Claimer store.Claimer
 	// RunTask runs one task to its end and writes its status to the store.
 	RunTask func(ctx context.Context, taskID string) (pipeline.Outcome, error)
+	// FollowTask, when set, runs a verified task one of whose dependencies got a new head (its
+	// branch does not contain that head) through the pipeline's follow entry: the task is moved
+	// onto the new head, gated and verified, and the implementer runs only when one of those
+	// fails. It starts once every dependency is done again, dependencies first. A FollowTask
+	// that returns an error puts the task back to pending for an implementer attempt. Nil puts
+	// such a task back to pending at once, re-prepared before it starts again.
+	FollowTask func(ctx context.Context, taskID string) (pipeline.Outcome, error)
 	// Out receives progress lines; nil discards. Each line is written whole under a lock.
 	Out io.Writer
 	// Now is the clock; defaults to time.Now.
@@ -437,6 +444,8 @@ type finished struct {
 	interrupted bool
 	// outcome is the keeper work item's outcome (OutcomeRunner), recorded when it ends done.
 	outcome string
+	// follow, for a task run through Scheduler.FollowTask, is the dependency it followed.
+	follow string
 }
 
 func (s *Scheduler) now() time.Time {
@@ -601,6 +610,9 @@ type runState struct {
 	// rebase are tasks requeued for a reopened dependency: before they start again they are
 	// re-prepared onto the dependency's new head.
 	rebase map[string]bool
+	// follow are verified tasks, with the dependency that got a new head, to run through
+	// Scheduler.FollowTask once every dependency is done again and followed itself.
+	follow map[string]string
 	// depHeads are, for each task started in this run, its dependencies' branch heads (from
 	// the store) when it started; finish requeues a task that ends blocked or failed after one
 	// of them was reopened or moved.
@@ -820,7 +832,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.KeeperWork{}, stuck: map[string]bool{},
-		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
+		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
@@ -1241,7 +1253,26 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		delete(st.requeue, f.id)
 		return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, dep))
 	}
+	if f.follow != "" && f.err != nil {
+		// The follow failed in mill itself: the task gets an implementer attempt on the
+		// dependency's new head instead.
+		s.logf("%s: following the new head of %s failed; starting an implementer attempt instead", f.id, f.follow)
+		return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, f.follow))
+	}
 	t, terr := s.Store.GetTask(bg, f.id)
+	if f.follow != "" && terr == nil && t.Status == store.TaskVerified {
+		// A follow that left the task verified on a branch that still does not contain the
+		// dependency's head would be marked and followed again at the next poll, without end:
+		// the task gets an implementer attempt on that head instead.
+		has, herr := s.hasDepHead(bg, st.o.Options, f.id, f.follow)
+		if herr != nil {
+			return errors.Join(err, herr)
+		}
+		if !has {
+			s.logf("%s: following the new head of %s left its branch without that head; starting an implementer attempt instead", f.id, f.follow)
+			return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, f.follow))
+		}
+	}
 	if terr == nil && (t.Status == store.TaskBlocked || t.Status == store.TaskFailed) && !f.out.RateLimited && !f.out.AuthExpired && !f.out.Unreachable && !hostHeld {
 		// It may have ended on a dependency's old head (e.g. 'fails on the starting point too')
 		// after that dependency was reopened: it restarts on the new head instead.
@@ -1352,13 +1383,16 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			delete(st.upToDate, t.ID)
 			delete(st.waits, t.ID) // the status change cleared it
 		}
-		if !st.selected(t) || t.Status != store.TaskPending {
+		// A verified task marked to be followed starts as a pending one does, through FollowTask.
+		followDep, follow := st.follow[t.ID]
+		follow = follow && t.Status == store.TaskVerified
+		if !st.selected(t) || (t.Status != store.TaskPending && !follow) {
 			continue
 		}
 		if _, ok := st.running[t.ID]; ok || st.stuck[t.ID] {
 			continue
 		}
-		ready := true
+		ready := !follow || st.followReady(sch.Deps[t.ID])
 		for _, d := range sch.Deps[t.ID] {
 			ds, ok := status[d]
 			if !ok {
@@ -1439,7 +1473,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			st.slots.untake()
 			return waiting, err
 		}
-		if sib := st.stackedOn[t.ID]; sib != "" && st.o.Reprepare == nil {
+		if sib := st.stackedOn[t.ID]; sib != "" && st.o.Reprepare == nil && !follow {
 			st.slots.untake()
 			reason := fmt.Sprintf("stacked on %s but it could not be rebased onto %s: no rebase is available in this run; run `mill task rebase %s`", sib, sib, t.ID)
 			if err := s.Store.SetTaskStatus(bg, t.ID, store.TaskBlocked, store.PhasePrepare, reason); err != nil {
@@ -1450,7 +1484,8 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			delete(st.stackedOn, t.ID)
 			continue
 		}
-		if from, ok := st.deferred[t.ID]; ok {
+		// A followed task is moved by FollowTask itself: none of the pending moves applies.
+		if from, ok := st.deferred[t.ID]; ok && !follow {
 			// Retried while a dependency was not finished: re-prepare it now that every
 			// dependency is verified again, once, right before it starts.
 			delete(st.deferred, t.ID)
@@ -1469,7 +1504,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				continue
 			}
 		}
-		if st.rebase[t.ID] {
+		if st.rebase[t.ID] && !follow {
 			// Requeued for a reopened dependency: move it onto the dependency's new head first.
 			// The mark stays until the task starts, so a dependency reopened again is caught too.
 			if err := s.reprepare(bg, st, t.ID, ""); err != nil {
@@ -1487,7 +1522,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				continue
 			}
 		}
-		if st.baseCheck[t.ID] {
+		if st.baseCheck[t.ID] && !follow {
 			// Its last block was the gate failing on its starting point: start it only if the
 			// base is no longer failing, so no implementer attempt is spent on a red base.
 			delete(st.baseCheck, t.ID)
@@ -1518,7 +1553,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			return false, nil
 		}
 		flaky := false
-		if !st.upToDate[t.ID] {
+		if !st.upToDate[t.ID] && !follow {
 			if flaky, err = s.flakyRetry(bg, st, t.ID); err != nil {
 				st.slots.untake()
 				return waiting, err
@@ -1601,16 +1636,23 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		st.depHeads[t.ID] = heads
 		delete(st.rebase, t.ID)
 		delete(st.stackedOn, t.ID)
+		delete(st.follow, t.ID)
 		tctx, cancel := context.WithCancel(ctx)
 		st.cancels[t.ID] = cancel
-		s.logf("%s: started", t.ID)
+		run := s.RunTask
+		if follow {
+			run = s.FollowTask
+			s.logf("%s: started: following the new head of %s", t.ID, followDep)
+		} else {
+			s.logf("%s: started", t.ID)
+		}
 		release := s.holdAwake(st.o.Options, t.ID)
 		go func(id string) {
 			rctx := pipeline.WithAgentSlot(tctx, slot)
 			if st.o.BringUpToDate != nil {
 				rctx = pipeline.WithFixMove(rctx)
 			}
-			out, err := s.RunTask(rctx, id)
+			out, err := run(rctx, id)
 			if out.AuthExpired {
 				// Before the slot is released, so no waiting task takes it for an agent.
 				st.slots.pause(out.AuthRunner)
@@ -1619,7 +1661,11 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			slot.Release()
 			// Before the run hears the task ended, so it never returns with the assertion held.
 			release()
-			st.done <- finished{id: id, out: out, err: err}
+			f := finished{id: id, out: out, err: err}
+			if follow {
+				f.follow = followDep
+			}
+			st.done <- f
 		}(t.ID)
 	}
 	return waiting, nil
@@ -1869,12 +1915,25 @@ func (s *Scheduler) movedDep(bg context.Context, heads []depHead) (string, error
 // whose dependencies is no longer verified, published or landed in status while the task's
 // branch does not contain that dependency's current branch head, and marks it to be
 // re-prepared before it starts again. Published and landed tasks are left alone.
+//
+// With Scheduler.FollowTask set, such a task stays verified and is marked to be followed
+// instead (see markFollow), as is one whose dependency is verified or published again at a
+// head the task's branch does not contain.
 func (s *Scheduler) resetReopenedVerified(bg context.Context, st *runState, sch store.Schedule, status map[string]string) error {
 	for _, t := range sch.Tasks {
+		if t.Status != store.TaskVerified {
+			delete(st.follow, t.ID)
+		}
 		if !st.selected(t) || t.Status != store.TaskVerified {
 			continue
 		}
 		if _, ok := st.running[t.ID]; ok {
+			continue
+		}
+		if s.FollowTask != nil {
+			if err := s.markFollow(bg, st, t, sch.Deps[t.ID], status); err != nil {
+				return err
+			}
 			continue
 		}
 		for _, d := range sch.Deps[t.ID] {
@@ -1905,6 +1964,59 @@ func (s *Scheduler) resetReopenedVerified(bg context.Context, st *runState, sch 
 		}
 	}
 	return nil
+}
+
+// markFollow marks verified task t to be followed when one of deps got a new head its branch
+// does not contain: a dependency no longer verified, published or landed, or one verified or
+// published again at another head. A landed dependency is not compared: its branch may have
+// been cleaned up. A task already marked is left as it is.
+func (s *Scheduler) markFollow(bg context.Context, st *runState, t store.Task, deps []string, status map[string]string) error {
+	if _, ok := st.follow[t.ID]; ok {
+		return nil
+	}
+	for _, d := range deps {
+		ds, ok := status[d]
+		if !ok {
+			dt, err := s.Store.GetTask(bg, d)
+			if err != nil {
+				return err
+			}
+			ds = dt.Status
+			status[d] = ds
+		}
+		if ds == store.TaskLanded {
+			continue
+		}
+		has, err := s.hasDepHead(bg, st.o.Options, t.ID, d)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		st.follow[t.ID] = d
+		if store.Done(ds) {
+			s.logf("%s: dependency %s has a new head that is not in %s's branch; following it", t.ID, d, t.ID)
+		} else {
+			s.logf("%s: dependency %s was reopened; following its new head once it is %s again", t.ID, d, store.TaskVerified)
+		}
+		return nil
+	}
+	return nil
+}
+
+// followReady reports whether a task marked to be followed may start: no dependency of it is
+// running in this run or is itself marked to be followed, so dependencies are followed first.
+func (st *runState) followReady(deps []string) bool {
+	for _, d := range deps {
+		if _, ok := st.running[d]; ok {
+			return false
+		}
+		if _, ok := st.follow[d]; ok {
+			return false
+		}
+	}
+	return true
 }
 
 // hasDepHead reports whether task id's branch contains dependency dep's current branch head.
@@ -2368,7 +2480,9 @@ func (s *Scheduler) goalIdle(bg context.Context, st *runState, goalID string) (b
 		status[t.ID] = t.Status
 	}
 	for _, t := range tasks {
-		if !st.selected(t) || t.Status != store.TaskPending || st.stuck[t.ID] {
+		_, follow := st.follow[t.ID]
+		follow = follow && t.Status == store.TaskVerified
+		if !st.selected(t) || (t.Status != store.TaskPending && !follow) || st.stuck[t.ID] {
 			continue
 		}
 		deps, err := s.Store.TaskDeps(bg, t.ID)
