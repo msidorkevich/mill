@@ -135,6 +135,20 @@ func (f *fixture) ci(id, state string) {
 	}
 }
 
+// safe records green CI at the published head of id with the forge reporting it ready and
+// mergeable, and makes id ci-green: its PR is safe to merge once its parents landed.
+func (f *fixture) safe(id string) {
+	f.t.Helper()
+	g, _ := store.SplitTaskID(id)
+	if _, err := f.s.AppendEvent(f.ctx, cistatus.Event, g, id, map[string]any{"sha": "abc", "state": "success",
+		"draft": false, "mergeable": "mergeable"}); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.s.SetCIStatus(f.ctx, id, "abc", "success"); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func TestComputeNeedsItems(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -311,30 +325,41 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.publish("g1/a", "main", "https://github.com/o/r/pull/514")
 				f.publish("g1/b", "review/g1/a", "https://github.com/o/r/pull/515")
 				f.ci("g1/a", "pending")
-				f.ci("g1/a", "success")
+				f.safe("g1/a")
 			},
 			want: []Item{
 				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge #514 on the forge", Key: "m",
-					PRURL: "https://github.com/o/r/pull/514", PRNumber: 514, CI: "success", CILabel: "CI running", Round: 1, Mergeable: true},
-				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "waits for #514 (g1/a)", Command: "merge #514 on the forge first", Key: "m",
-					PRURL: "https://github.com/o/r/pull/515", PRNumber: 515, CI: CINone, Round: 2, WaitsFor: []string{"g1/a"}},
+					PRURL: "https://github.com/o/r/pull/514", PRNumber: 514, CI: "success", CILabel: "ci-green", Round: 1, Mergeable: true},
+				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "Task b", What: "waiting: parent g1/a (#514) to land",
+					PRURL: "https://github.com/o/r/pull/515", PRNumber: 515, CI: CINone, Round: 2, WaitsFor: []string{"g1/a"}, Info: true},
 			},
 		},
 		{
-			name: "Merge: a published task without a PR URL and a failing CI",
+			name: "Merge: a published task without a PR URL and safe to merge",
+			setup: func(f *fixture) {
+				f.goal([]string{"a"})
+				f.publish("g1/a", "main", "")
+				f.safe("g1/a")
+			},
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge the PR on the forge", Key: "m",
+				CI: "success", CILabel: "ci-green", Round: 1, Mergeable: true, NoPR: true}},
+		},
+		{
+			name: "Info: a published task with a failing CI waits for the CI fixer",
 			setup: func(f *fixture) {
 				f.goal([]string{"a"})
 				f.publish("g1/a", "main", "")
 				f.ci("g1/a", "failure")
 			},
-			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge the PR on the forge", Key: "m",
-				CI: "failure", CILabel: "CI running", Round: 1, Mergeable: true, NoPR: true}},
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "waiting: CI failed at abc; the keeper's CI fixer takes it",
+				CI: "failure", CILabel: "CI running", Round: 1, NoPR: true, Info: true}},
 		},
 		{
 			name: "Needs ordered by goal newest first, then kind, then task id",
 			setup: func(f *fixture) {
 				f.goal([]string{"a"}, []string{"b"}, []string{"c"}, []string{"d"})
 				f.publish("g1/a", "main", "https://github.com/o/r/pull/7")
+				f.safe("g1/a")
 				f.status("g1/c", store.TaskVerified)
 				f.status("g1/b", store.TaskVerified)
 				f.stop("g1/d", store.TaskBlocked, "conflict")
@@ -349,7 +374,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				{Kind: KindApproveTask, GoalID: "g1", TaskID: "g1/c", NoPR: true, Title: "Task c", What: "approve for publishing",
 					Command: "mill review approve g1/c", Key: "a"},
 				{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "review and merge", Command: "merge #7 on the forge", Key: "m",
-					PRURL: "https://github.com/o/r/pull/7", PRNumber: 7, CI: CINone, Round: 1, Mergeable: true},
+					PRURL: "https://github.com/o/r/pull/7", PRNumber: 7, CI: "success", CILabel: "ci-green", Round: 1, Mergeable: true},
 			},
 		},
 	}
@@ -384,6 +409,7 @@ func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
 	f.stop("g1/d", store.TaskFailed, "attempts exhausted")
 	f.publish("g1/e", "main", "https://github.com/o/r/pull/514")
 	f.publish("g1/f", "review/g1/e", "https://github.com/o/r/pull/515")
+	f.safe("g1/e")
 	f.draft("add login", []string{"x"})
 	got, err := Compute(f.ctx, f.s, Options{Base: "main"})
 	if err != nil {
@@ -396,7 +422,7 @@ func TestNeedsWhatOmitsTaskIDAndTitle(t *testing.T) {
 		"g1/c": "fix the cause and retry, or drop; waits for the operator",
 		"g1/d": "fix the cause and retry, or drop; waits for the operator",
 		"g1/e": "review and merge",
-		"g1/f": "waits for #514 (g1/e)",
+		"g1/f": "waiting: parent g1/e (#514) to land",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("Compute returned %d items, want %d: %+v", len(got), len(want), got)
@@ -495,6 +521,7 @@ func TestComputeMergeItemNamesThePRAndCarriesItsURL(t *testing.T) {
 	f := newFixture(t)
 	f.goal([]string{"a"})
 	f.publish("g1/a", "main", "https://github.com/o/r/pull/514")
+	f.safe("g1/a")
 	got, err := Compute(f.ctx, f.s, Options{Base: "main", AutoPublish: true})
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
@@ -514,6 +541,9 @@ func TestNeedsStackedPRWaitsForParent(t *testing.T) {
 	f.publish("g1/d", "review/g1/a", "https://github.com/o/r/pull/517")
 	f.publish("g1/e", "main", "")
 	f.publish("g1/f", "review/g1/e", "")
+	for _, id := range []string{"g1/a", "g1/b", "g1/c", "g1/d", "g1/e", "g1/f"} {
+		f.safe(id)
+	}
 	got, err := Compute(f.ctx, f.s, Options{Base: "main", AutoPublish: true})
 	if err != nil {
 		t.Fatalf("Compute: %v", err)
@@ -526,16 +556,19 @@ func TestNeedsStackedPRWaitsForParent(t *testing.T) {
 	want := map[string]view{
 		"g1/a": {What: "review and merge", Mergeable: true},
 		"g1/b": {What: "review and merge", Mergeable: true},
-		"g1/c": {What: "waits for #514 (g1/a)", WaitsFor: []string{"g1/a"}},
-		"g1/d": {What: "waits for #514, #515", WaitsFor: []string{"g1/a", "g1/b"}},
+		"g1/c": {What: "waiting: parent g1/a (#514) to land", WaitsFor: []string{"g1/a"}},
+		"g1/d": {What: "waiting: parent g1/a (#514) to land", WaitsFor: []string{"g1/a", "g1/b"}},
 		"g1/e": {What: "review and merge", Mergeable: true},
-		"g1/f": {What: "waits for g1/e", WaitsFor: []string{"g1/e"}},
+		"g1/f": {What: "waiting: parent g1/e to land", WaitsFor: []string{"g1/e"}},
 	}
 	gotView := map[string]view{}
 	for _, it := range got {
 		gotView[it.TaskID] = view{What: it.What, Mergeable: it.Mergeable, WaitsFor: it.WaitsFor}
 		if strings.HasPrefix(it.What, "review and merge") != it.Mergeable {
 			t.Errorf("%s: What %q with Mergeable %v", it.TaskID, it.What, it.Mergeable)
+		}
+		if it.Mergeable == it.Info || (it.Info && (it.Command != "" || it.Key != "")) {
+			t.Errorf("%s: Mergeable %v, Info %v, Command %q, Key %q", it.TaskID, it.Mergeable, it.Info, it.Command, it.Key)
 		}
 	}
 	if !reflect.DeepEqual(gotView, want) {

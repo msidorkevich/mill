@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -27,8 +26,8 @@ const needsDraftPlan = `{
 const needsPR = "https://github.com/o/r/pull/514"
 
 // needsRepo is goalRepo (the fan-in plan approved as g1, publishing manually) with a draft g2,
-// g1/a verified, g1/b published with PR #514 onto the base and g1/c pending. Needing you:
-// approve g2's plan, run g1, approve g1/a, review and merge PR #514.
+// g1/a verified, g1/b published with PR #514 onto the base (green CI, ready and mergeable) and
+// g1/c pending. Needing you: approve g2's plan, run g1, approve g1/a, review and merge PR #514.
 func needsRepo(t *testing.T) string {
 	t.Helper()
 	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `publish = "manual"`)
@@ -37,6 +36,7 @@ func needsRepo(t *testing.T) string {
 	}
 	setStatus(t, root, "g1/a", store.TaskVerified)
 	wavesTPublish(t, root, "g1/b", "main", needsPR)
+	needsSafe(t, root, "g1/b")
 	return root
 }
 
@@ -59,7 +59,7 @@ func TestNeedsTextListsEachItemOnItsLine(t *testing.T) {
 		{"g1", "g1 — 1 task waits for a run", "mill run g1"},
 		{"g1", "g1/a no PR yet — approve for publishing", "mill review approve g1/a"},
 		{"g1", "g1 — no keeper watch: merges and CI are not checked", "mill keep g1 --watch"},
-		{"g1", "g1/b #514 — review and merge", "merge #514 on the forge"},
+		{"g1", "g1/b #514 ci-green — review and merge", "merge #514 on the forge"},
 		{needsPR},
 	}
 	if len(lines) != len(want) {
@@ -101,7 +101,7 @@ func TestNeedsJSONDocumentHasSchemaAndSnakeCaseItems(t *testing.T) {
 		{Kind: needs.KindNoWatch, GoalID: "g1", Title: "Fan in", What: "no keeper watch: merges and CI are not checked",
 			Command: "mill keep g1 --watch", Key: "k"},
 		{Kind: needs.KindMerge, GoalID: "g1", TaskID: "g1/b", Title: "B", What: "review and merge", PRNumber: 514, Command: "merge #514 on the forge", Key: "m",
-			PRURL: needsPR, CI: needs.CINone, Round: 1, Mergeable: true},
+			PRURL: needsPR, CI: "success", Round: 1, Mergeable: true},
 	}
 	if !reflect.DeepEqual(doc.Items, want) {
 		t.Fatalf("items:\n got %+v\nwant %+v", doc.Items, want)
@@ -125,21 +125,14 @@ func TestNeedsStackedPRListedAsWaiting(t *testing.T) {
 	root := needsRepo(t)
 	// g1/c fans in on g1/a (verified, no PR yet) and g1/b (PR #514), stacked on g1/b.
 	wavesTPublish(t, root, "g1/c", "review/g1/b", "https://github.com/o/r/pull/515")
-	// The merge check needs a real published commit of g1/b, not yet in origin/main.
-	gitC(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
-	sha := strings.TrimSpace(gitC(t, root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "b"))
-	s := openTestStore(t, root)
-	if err := s.SaveBranch(context.Background(), store.Branch{TaskID: "g1/b", Name: "mill/g1/b", Base: "main", PublishedRef: "review/g1/b", PublishedSHA: sha}); err != nil {
-		t.Fatal(err)
-	}
 	r := run(t, root, nil, "needs")
 	if r.code != ExitOK {
 		t.Fatalf("needs: %+v", r)
 	}
-	if !strings.Contains(r.stdout, "g1/b #514 — review and merge") {
+	if !strings.Contains(r.stdout, "g1/b #514 ci-green — review and merge") {
 		t.Errorf("stdout lacks the mergeable PR #514:\n%s", r.stdout)
 	}
-	if !strings.Contains(r.stdout, "g1/c #515 — waits for g1/a, #514  ->  merge the PR on the forge first") || strings.Contains(r.stdout, "g1/c #515 — review") {
+	if !strings.Contains(r.stdout, "g1/c #515 — waiting: parent g1/b (#514) to land\n") || strings.Contains(r.stdout, "g1/c #515 — review") {
 		t.Errorf("stdout does not list PR #515 as waiting for #514:\n%s", r.stdout)
 	}
 	j := run(t, root, nil, "needs", "--json")
@@ -158,12 +151,6 @@ func TestNeedsStackedPRListedAsWaiting(t *testing.T) {
 	}
 	if !found || !strings.Contains(j.stdout, `"waits_for": [`) {
 		t.Errorf("needs --json lacks the waiting g1/c item:\n%s", j.stdout)
-	}
-	// Merged on the forge (its commit is in the fetched base) but not landed by mill.
-	gitC(t, root, "update-ref", "refs/remotes/origin/main", sha)
-	r = run(t, root, nil, "needs")
-	if !strings.Contains(r.stdout, "g1/c #515 — waits for g1/a, #514 (merged; mill lands it)  ->  merge the PR on the forge first") {
-		t.Errorf("stdout does not show #514 as merged:\n%+v", r)
 	}
 }
 
@@ -353,12 +340,12 @@ func TestNeedsShowsPRNotOpenedForFailedPublishHook(t *testing.T) {
 	if strings.Contains(r.stdout, "review and merge") {
 		t.Errorf("needs still lists g1/b to review and merge:\n%s", r.stdout)
 	}
-	if st := taskStatuses(t, root, "g1/b")["g1/b"]; st != store.TaskPublished {
-		t.Errorf("g1/b status = %s, want published", st)
+	if st := taskStatuses(t, root, "g1/b")["g1/b"]; st != store.TaskCIGreen {
+		t.Errorf("g1/b status = %s, want ci-green", st)
 	}
 	appendHookRun(t, root, "g1/b", hook.EventPublish, 0, 10, false, "opened "+needsPR+"\n")
 	r = run(t, root, nil, "needs")
-	if !strings.Contains(r.stdout, "g1/b #514 — review and merge") || strings.Contains(r.stdout, "PR not opened") {
+	if !strings.Contains(r.stdout, "g1/b #514 ci-green — review and merge") || strings.Contains(r.stdout, "PR not opened") {
 		t.Errorf("after a successful re-run needs = \n%s\nwant g1/b back to review and merge", r.stdout)
 	}
 }

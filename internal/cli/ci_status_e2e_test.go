@@ -116,8 +116,8 @@ func cseColumn(t *testing.T, out, id string) string {
 }
 
 // cseWantShown fails unless `goal show`, `watch`, `review` and `needs` show g1/a with status,
-// the CI state ci in review and the label in needs.
-func cseWantShown(t *testing.T, root, status, ci, label string) {
+// the CI state ci in review and the label and what in needs.
+func cseWantShown(t *testing.T, root, status, ci, label, what string) {
 	t.Helper()
 	show := cseRun(t, root, "goal", "show", "g1").stdout
 	if got := cseColumn(t, show, "a"); got != status {
@@ -135,7 +135,7 @@ func cseWantShown(t *testing.T, root, status, ci, label string) {
 		t.Errorf("review CI = %q, want %q:\n%s", got, ci, review)
 	}
 	needs := cseRun(t, root, "needs").stdout
-	if want := cseTask + " no PR yet " + label + " — review and merge"; !strings.Contains(needs, want) {
+	if want := cseTask + " no PR yet " + label + " — " + what; !strings.Contains(needs, want) {
 		t.Errorf("needs lacks %q:\n%s", want, needs)
 	}
 }
@@ -147,12 +147,13 @@ func TestCIStatusGreenTaskIsShownAndLands(t *testing.T) {
 
 	cseRun(t, root, "keep", "g1")
 	cseWantStatus(t, s, store.TaskPublished)
-	cseWantShown(t, root, store.TaskPublished, "pending", "CI running")
+	cseWantShown(t, root, store.TaskPublished, "pending", "CI running", "waiting: CI running at ")
 
 	cseStatus(t, h, "success")
 	cseRun(t, root, "keep", "g1")
 	cseWantStatus(t, s, store.TaskCIGreen)
-	cseWantShown(t, root, store.TaskCIGreen, "success", "ci-green")
+	// The scripted hook reports no draft flag, so the green PR still waits for it.
+	cseWantShown(t, root, store.TaskCIGreen, "success", "ci-green", "waiting: draft state unknown")
 	if got := cseStatusEvents(t, s); len(got) == 0 || got[len(got)-1] != store.TaskCIGreen {
 		t.Errorf("status events = %v, want the last to be %s", got, store.TaskCIGreen)
 	}

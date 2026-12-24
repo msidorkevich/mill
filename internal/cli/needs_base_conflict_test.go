@@ -12,6 +12,7 @@ func TestNeedsBaseConflictPrintsConflictAndCommand(t *testing.T) {
 	if r := run(t, root, nil, "sync"); r.code != ExitOK {
 		t.Fatalf("sync: %+v", r)
 	}
+	needsSafe(t, root, "g2/a")
 	r := run(t, root, nil, "needs")
 	if r.code != ExitOK {
 		t.Fatalf("needs: %+v", r)

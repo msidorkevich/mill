@@ -18,6 +18,7 @@ func TestNeedsBaseConflictNamesFilesAndKeepCommand(t *testing.T) {
 	f := newFixture(t)
 	f.goal([]string{"a"})
 	f.publish("g1/a", "main", "")
+	f.safe("g1/a")
 	got, err := needsBaseConflictCompute(f, func(context.Context, string) ([]string, error) {
 		return []string{"a.txt", "b.txt"}, nil
 	})
@@ -40,7 +41,7 @@ func TestNeedsBaseConflictKeepsCIFixerNote(t *testing.T) {
 	f := newFixture(t)
 	f.goal([]string{"a"})
 	f.publish("g1/a", "main", "")
-	f.ci("g1/a", "failure")
+	f.safe("g1/a")
 	fixNothingEvent(f, "ci-fix-nothing", fixNothingSeq(f))
 	got, err := needsBaseConflictCompute(f, func(context.Context, string) ([]string, error) {
 		return []string{"a.txt"}, nil
@@ -58,6 +59,7 @@ func TestNeedsBaseConflictLeavesItemUnchangedWithoutConflict(t *testing.T) {
 	f := newFixture(t)
 	f.goal([]string{"a"})
 	f.publish("g1/a", "main", "")
+	f.safe("g1/a")
 	want, err := needsBaseConflictCompute(f, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +82,7 @@ func TestNeedsBaseConflictErrorNamesTask(t *testing.T) {
 	f := newFixture(t)
 	f.goal([]string{"a"})
 	f.publish("g1/a", "main", "")
+	f.safe("g1/a")
 	_, err := needsBaseConflictCompute(f, func(context.Context, string) ([]string, error) {
 		return nil, errors.New("boom")
 	})

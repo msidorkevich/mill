@@ -40,17 +40,3 @@ func TestNeedsNewPRCommentsOfPublishedStatusAreListed(t *testing.T) {
 		}
 	}
 }
-
-func TestNeedsMergedCIGreenParentReadsMergedAndMillLandsIt(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.goal([]string{"a"}, []string{"b", "a"})
-	f.publish("g1/a", "main", prURL("599"))
-	f.publish("g1/b", "review/g1/a", prURL("600"))
-	f.status("g1/a", store.TaskCIGreen)
-	got := lines(t, f, Options{Merged: mergedTasks("g1/a")})
-	want := "g1/b #600 — waits for #599 (merged; mill lands it)"
-	if got["g1/b"] != want {
-		t.Errorf("g1/b line = %q, want %q", got["g1/b"], want)
-	}
-}

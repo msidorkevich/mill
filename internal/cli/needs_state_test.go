@@ -101,7 +101,7 @@ func TestNeedsListsStoredNotesPRWithGitHubAction(t *testing.T) {
 	}
 	for _, want := range []string{
 		"       notes PR #77 — merge when ready  ->  merge #77 on GitHub\n",
-		"g1     g1/b #514 — review and merge  ->  merge #514 on GitHub\n",
+		"g1     g1/b #514 ci-green — review and merge  ->  merge #514 on GitHub\n",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("needs lacks %q:\n%s", want, r.stdout)

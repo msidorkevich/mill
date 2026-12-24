@@ -13,7 +13,7 @@ import (
 )
 
 // nmcRepo is goalRepo with g1/a, g1/b and g1/c published; a is ci-green, b is ci-red and c has
-// no CI record.
+// no CI record. The forge reports a and b ready and mergeable.
 func nmcRepo(t *testing.T, extraCfg string) string {
 	t.Helper()
 	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), extraCfg)
@@ -23,7 +23,8 @@ func nmcRepo(t *testing.T, extraCfg string) string {
 	s := openTestStore(t, root)
 	ctx := context.Background()
 	for id, state := range map[string]string{"g1/a": "success", "g1/b": "failure"} {
-		if _, err := s.AppendEvent(ctx, cistatus.Event, "g1", id, map[string]any{"sha": "abc", "state": state}); err != nil {
+		if _, err := s.AppendEvent(ctx, cistatus.Event, "g1", id, map[string]any{"sha": "abc", "state": state,
+			"draft": false, "mergeable": "mergeable"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.SetCIStatus(ctx, id, "abc", state); err != nil {
@@ -44,7 +45,8 @@ func TestNeedsMarksMergeItemsByCIState(t *testing.T) {
 		if r.code != ExitOK {
 			t.Fatalf("%v: %+v", args, r)
 		}
-		for _, want := range []string{"g1/a no PR yet ci-green — review and merge", "g1/b no PR yet ci-red — review and merge"} {
+		for _, want := range []string{"g1/a no PR yet ci-green — review and merge  ->  ",
+			"g1/b no PR yet ci-red — waiting: CI failed at abc; the keeper's CI fixer takes it\n"} {
 			if !strings.Contains(r.stdout, want) {
 				t.Errorf("%v lacks %q:\n%s", args, want, r.stdout)
 			}
@@ -59,8 +61,8 @@ func TestNeedsWithoutStatusHookListsUnreportedTasks(t *testing.T) {
 	t.Parallel()
 	root := nmcRepo(t, "")
 	r := run(t, root, nil, "needs")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "g1/c no PR yet — review and merge") {
-		t.Errorf("needs = %+v, want g1/c listed without a CI state", r)
+	if r.code != ExitOK || !strings.Contains(r.stdout, "g1/c no PR yet — waiting: parent g1/a to land\n") {
+		t.Errorf("needs = %+v, want g1/c listed as waiting without a CI state", r)
 	}
 }
 
