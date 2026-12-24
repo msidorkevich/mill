@@ -604,9 +604,9 @@ type runState struct {
 	keeperWait []store.KeeperWork
 	// cancels cancels each running task's own context, so one task can be interrupted alone.
 	cancels map[string]context.CancelFunc
-	// requeue names, for a running task cancelled because a dependency was reopened, that
-	// dependency; when the task's run ends it goes back to pending instead of blocked.
-	requeue map[string]string
+	// reopened names, for a running task one of whose dependencies was reopened, that
+	// dependency, so the reopen is logged once while the task's attempt goes on.
+	reopened map[string]string
 	// rebase are tasks requeued for a reopened dependency: before they start again they are
 	// re-prepared onto the dependency's new head.
 	rebase map[string]bool
@@ -832,7 +832,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.KeeperWork{}, stuck: map[string]bool{},
-		cancels: map[string]context.CancelFunc{}, requeue: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
+		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
@@ -1247,12 +1247,10 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	}
 	heads := st.depHeads[f.id]
 	delete(st.depHeads, f.id)
-	if dep, ok := st.requeue[f.id]; ok {
-		// Cancelled because a dependency was reopened: the run's end (an 'interrupted' block)
-		// does not count; the task waits for the dependency and restarts on its new head.
-		delete(st.requeue, f.id)
-		return errors.Join(err, s.requeueReopened(bg, st, goalID, f.id, dep))
-	}
+	// A dependency reopened while the task ran did not stop it: a verified end is followed onto
+	// the dependency's new head (resetReopenedVerified), a failed or blocked one is re-prepared
+	// onto it before its next attempt (movedDep below).
+	delete(st.reopened, f.id)
 	if f.follow != "" && f.err != nil {
 		// The follow failed in mill itself: the task gets an implementer attempt on the
 		// dependency's new head instead.
@@ -1362,7 +1360,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	for _, g := range sch.Goals {
 		goalStatus[g.ID] = g.Status
 	}
-	if err := s.interruptReopened(bg, st, sch, status); err != nil {
+	if err := s.noteReopened(bg, st, sch, status); err != nil {
 		return false, err
 	}
 	if err := s.resetReopenedVerified(bg, st, sch, status); err != nil {
@@ -1814,16 +1812,17 @@ func (s *Scheduler) finishKeeperWork(bg context.Context, st *runState, w store.K
 	return nil
 }
 
-// interruptReopened cancels each running task one of whose dependencies is no longer
+// noteReopened logs, once per running task, that one of its dependencies is no longer
 // verified, published or landed in status (read by this poll; dependencies outside it are read
-// from the store), and records the dependency so finish requeues the task.
-func (s *Scheduler) interruptReopened(bg context.Context, st *runState, sch store.Schedule, status map[string]string) error {
+// from the store), as by a CI fix or a redo. The task is not interrupted: its attempt
+// finishes, and finish and the next polls move it onto the dependency's new head.
+func (s *Scheduler) noteReopened(bg context.Context, st *runState, sch store.Schedule, status map[string]string) error {
 	listed := map[string]bool{}
 	for _, t := range sch.Tasks {
 		listed[t.ID] = true
 	}
 	for id := range st.running {
-		if _, ok := st.requeue[id]; ok {
+		if _, ok := st.reopened[id]; ok {
 			continue
 		}
 		deps := sch.Deps[id]
@@ -1846,9 +1845,8 @@ func (s *Scheduler) interruptReopened(bg context.Context, st *runState, sch stor
 			if store.Done(ds) {
 				continue
 			}
-			st.requeue[id] = d
-			st.cancels[id]()
-			s.logf("%s: interrupted: dependency %s was reopened; restarting it on its new head", id, d)
+			st.reopened[id] = d
+			s.logf("%s: dependency %s was reopened; %s finishes its attempt, then moves onto the new head", id, d, id)
 			break
 		}
 	}
