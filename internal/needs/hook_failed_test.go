@@ -74,6 +74,7 @@ func TestHookFailedGoesBackToMergeAfterSuccessfulRerun(t *testing.T) {
 		t.Fatalf("Compute = %+v, want one hook-failed item", got)
 	}
 	f.hookRun("g1/a", "publish", 0, false, "opened https://github.com/o/r/pull/77\n")
+	f.safe("g1/a")
 	got := f.compute()
 	if len(got) != 1 || got[0].Kind != KindMerge || got[0].What != "review and merge" ||
 		got[0].Key != "m" || got[0].PRURL != "https://github.com/o/r/pull/77" {

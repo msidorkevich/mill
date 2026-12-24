@@ -17,7 +17,6 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/syncer"
 )
 
 // runNeeds lists what waits for the operator. It reads the store and probes the run lock; it
@@ -143,7 +142,7 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 }
 
 // needsOptions returns the needs.Options of the project: the base branch, the publish mode,
-// the merge detection of a sync (on what was last fetched), the goals a live `mill run` works
+// the goals a live `mill run` works
 // on, from a probe of the run lock (runlock.Scope.Covers; a run not limited to one task keeps
 // every goal), the tasks a live process claims and is moving, the last merge check with env's clock to age it, the keeper
 // watches, whether a CI status hook is configured, the forge of the remote and the stored notes
@@ -151,10 +150,6 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
 	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now,
 		CIHook: strings.TrimSpace(cfg.Status) != "", Root: paths.Root}
-	opts.Merged = func(ctx context.Context, id string) (bool, error) {
-		method, err := syncer.Merged(ctx, syncer.Options{Store: s, Cfg: cfg, Paths: paths}, id)
-		return method != "", err
-	}
 	pid, sc, held, err := runlock.Holder(paths.RunLock)
 	if err != nil {
 		return opts, fmt.Errorf("%w; retry, or check who holds %s", err, paths.RunLock)

@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
@@ -141,22 +142,30 @@ func TestMergeOrderViewOpensFromNeedsPaneAndShowsRoundThere(t *testing.T) {
 func TestMergeOrderShowsWaitsFor(t *testing.T) {
 	t.Parallel()
 	s := movStore(t)
+	// PR #1 is green, ready and mergeable at its published head; #2 waits for it to land.
+	if _, err := s.AppendEvent(context.Background(), cistatus.Event, "g1", "g1/a",
+		map[string]any{"sha": "abc", "state": "success", "draft": false, "mergeable": "mergeable"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetCIStatus(context.Background(), "g1/a", "abc", "success"); err != nil {
+		t.Fatal(err)
+	}
 	items, err := needs.Compute(context.Background(), s, needs.Options{Base: "main", AutoPublish: true})
 	if err != nil {
 		t.Fatalf("needs.Compute: %v", err)
 	}
 	m := movModel(t, s, items)
 	v := screen(m)
-	if !strings.Contains(v, "g1/a #1 (round 1) — review and merge") {
+	if !strings.Contains(v, "g1/a #1 (round 1) ci-green — review and merge") {
 		t.Errorf("Needs you lacks the mergeable PR #1:\n%s", v)
 	}
-	if !strings.Contains(v, "g1/b #2 (round 2) — waits for #1 (g1/a)") || strings.Contains(v, "g1/b #2 (round 2) — review") {
+	if !strings.Contains(v, "g1/b #2 (round 2) — waiting: parent g1/a (#1) to land") || strings.Contains(v, "g1/b #2 (round 2) — review") {
 		t.Errorf("Needs you does not list the stacked PR #2 as waiting for #1:\n%s", v)
 	}
 	movSelectGoal(t, m, "g1")
 	press(m, "w")
 	v = screen(m)
-	if !strings.Contains(v, "g1/b  https://example.test/pr/2  into review/g1/a  waits for #1 (g1/a)") {
+	if !strings.Contains(v, "g1/b  https://example.test/pr/2  into review/g1/a  waiting: parent g1/a (#1) to land") {
 		t.Errorf("merge order does not show what the stacked PR waits for:\n%s", v)
 	}
 	if strings.Contains(v, "into main  waits for") {

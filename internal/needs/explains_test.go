@@ -165,43 +165,27 @@ func TestForgeActionNamesThePRAndTheForge(t *testing.T) {
 	f.publish("g1/b", "review/g1/a", prURL("515"))
 	f.publish("g1/e", "main", "")
 	f.publish("g1/g", "review/g1/e", "")
+	for _, id := range []string{"g1/a", "g1/b", "g1/e", "g1/g"} {
+		f.safe(id)
+	}
+	// Stacked PRs wait for their parents and carry no command.
 	for forge, want := range map[string]map[string]string{
-		"GitHub": {"g1/a": "merge #514 on GitHub", "g1/b": "merge #514 on GitHub first",
-			"g1/e": "merge the PR on GitHub", "g1/g": "merge the PR on GitHub first"},
-		"Bitbucket": {"g1/a": "merge #514 on Bitbucket", "g1/b": "merge #514 on Bitbucket first",
-			"g1/e": "merge the PR on Bitbucket", "g1/g": "merge the PR on Bitbucket first"},
-		"": {"g1/a": "merge #514 on the forge", "g1/b": "merge #514 on the forge first",
-			"g1/e": "merge the PR on the forge", "g1/g": "merge the PR on the forge first"},
+		"GitHub":    {"g1/a": "merge #514 on GitHub", "g1/b": "", "g1/e": "merge the PR on GitHub", "g1/g": ""},
+		"Bitbucket": {"g1/a": "merge #514 on Bitbucket", "g1/b": "", "g1/e": "merge the PR on Bitbucket", "g1/g": ""},
+		"":          {"g1/a": "merge #514 on the forge", "g1/b": "", "g1/e": "merge the PR on the forge", "g1/g": ""},
 	} {
 		got := map[string]string{}
 		for _, it := range ofKind(computeWith(t, f, Options{Forge: forge}), KindMerge) {
 			got[it.TaskID] = it.Command
-			if strings.Contains(it.Command, "mill sync") || it.Key != "m" {
-				t.Errorf("%q: %s command %q key %q, want a forge action with key m", forge, it.TaskID, it.Command, it.Key)
+			if wantKey := map[bool]string{true: "", false: "m"}[it.Info]; strings.Contains(it.Command, "mill sync") || it.Key != wantKey {
+				t.Errorf("%q: %s command %q key %q, want a forge action with key m or an informational item", forge, it.TaskID, it.Command, it.Key)
 			}
 		}
 		for id, w := range want {
-			if got[id] != w {
-				t.Errorf("forge %q: %s command = %q, want %q", forge, id, got[id], w)
+			if c, ok := got[id]; !ok || c != w {
+				t.Errorf("forge %q: %s command = %q (listed %v), want %q", forge, id, c, ok, w)
 			}
 		}
-	}
-}
-
-func TestForgeActionStackedSkipsMergedParent(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.goal([]string{"a"}, []string{"b"}, []string{"d", "a", "b"})
-	f.publish("g1/a", "main", prURL("599"))
-	f.publish("g1/b", "main", prURL("600"))
-	f.publish("g1/d", "review/g1/a", prURL("603"))
-	got := map[string]Item{}
-	for _, it := range computeWith(t, f, Options{Forge: "GitHub", Merged: mergedTasks("g1/a")}) {
-		got[it.TaskID] = it
-	}
-	d := got["g1/d"]
-	if d.What != "waits for #599 (merged; mill lands it), #600" || d.Command != "merge #600 on GitHub first" {
-		t.Fatalf("g1/d = %+v, want \"waits for #599 (merged; mill lands it), #600\" with merge #600 on GitHub first", d)
 	}
 }
 

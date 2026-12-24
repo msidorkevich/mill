@@ -122,7 +122,7 @@ func TestMergeByCIKeepsOtherItems(t *testing.T) {
 	if _, ok := got[KindMerge+" g1/a"]; ok {
 		t.Errorf("g1/a has no CI record but is listed: %v", got)
 	}
-	if w := got[KindMerge+" g1/b"]; w != "waits for #1 (g1/a)" {
+	if w := got[KindMerge+" g1/b"]; w != "waiting: parent g1/a (#1) to land" {
 		t.Errorf("g1/b What = %q, want it to name the unlisted parent", w)
 	}
 	// With a watch the goal's stale merge check is listed although g1/a is hidden.

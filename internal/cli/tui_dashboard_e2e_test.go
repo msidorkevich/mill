@@ -144,10 +144,12 @@ func TestDashboardApproveFromNeedsYouRunsReviewApproveAndDropsItem(t *testing.T)
 	if tk.Status != store.TaskPublished {
 		t.Fatalf("g1/lib = %s, want published by the approval", tk.Status)
 	}
-	// Once published the "review and approve" item is gone; the pane now asks to merge it.
+	// Green CI, ready and mergeable: once published the "review and approve" item is gone and
+	// the pane asks to merge it.
+	needsSafe(t, root, "g1/lib")
 	const approveItem = "g1/lib no PR yet — approve for publishing"
 	screen := d.waitFor("the approve item of g1/lib to leave Needs you", func(s string) bool {
-		return !strings.Contains(s, approveItem) && strings.Contains(s, "g1/lib no PR yet (round 1) — review and merge")
+		return !strings.Contains(s, approveItem) && strings.Contains(s, "g1/lib no PR yet (round 1) \x1b[32mci-green\x1b[0m — review and merge")
 	})
 	if !strings.Contains(screen, "g1/app no PR yet — approve for publishing") {
 		t.Fatalf("the approve item of g1/app left Needs you too:\n%s", screen)
