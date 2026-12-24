@@ -4246,3 +4246,23 @@ docs task ticks it and moves it into the goal's section.
   tasks from its plan: id, title, size, model, dependencies and the cost estimate, marked as
   planned, not created. The dashboard should open the plan's detail (spec, owns, checks) the way
   it opens a task's.
+- [ ] Finding 260: the attempt leftover reaper kills unrelated processes of the user. On
+  2026-12-23 at 21:06, `g151/tui-hides-closed`'s implementer timed out after an hour, and its
+  `leftover_killed` event lists CommCenter (pid 250; launchd restarted it as pid 283) and parsecd
+  among the processes killed. Earlier events show the same kind of kill: `commerce` (2026-12-20),
+  `IntelligencePlatformComputeService` and `bird` (2026-12-20), `mdworker_shared` and
+  `installerauthagent` (2026-12-21), and a process named `mill` (2026-12-22,
+  `g148/needs-says-what-clears`). So far only daemons that launchd restarts were hit, but nothing
+  stops it from killing an editor, a browser or the operator's own mill. The cause is the group
+  reap: `reapAttempt` (`internal/pipeline/pipeline.go`) calls `host.ReapGroups`, which kills every
+  process of the user in the process groups sampled during the attempt that started after the
+  attempt began. The samples cover up to an hour, and the tests' many processes wrap pids past
+  99999 (CommCenter had pid 250). A group id recorded early can then belong to a process that
+  started later and has nothing to do with the attempt. Proposed fix: decide by mill's marker,
+  not by group. Every process the attempt starts inherits `MILL_ATTEMPT=<marker>`, and
+  `host.MarkedProcesses` already finds them by environment. A process found in a sampled group
+  should be killed only if it carries the attempt's marker. macOS hides the environment of Apple
+  platform binaries (`/bin/sleep`, `/bin/zsh`, and also CommCenter and parsecd), so such a process
+  should be killed only when its parent chain reaches a marked process or the attempt's root. An
+  orphaned `/bin/sleep` left behind costs nothing. Killing a process that is not the attempt's
+  should never happen.
