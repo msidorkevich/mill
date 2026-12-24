@@ -1200,8 +1200,10 @@ func killLeftoverProcesses(ctx context.Context, out io.Writer, s *store.Store, a
 
 // reapMarkedLeftovers kills every process that still carries the attempt's marker in its
 // environment, then every process in the process groups recorded for the attempt that
-// started while the attempt could have started it: what the worker started and left behind,
-// wherever it runs. Attempts with neither a marker nor recorded groups are left to
+// started while the attempt could have started it and that the attempt owns (it carries the
+// marker, or descends from the recorded worker): what the worker started and left behind,
+// wherever it runs. A group process that is not the attempt's (its group id was recycled)
+// is left running. Attempts without a marker reap no group process and are left to
 // killLeftoverGroup alone.
 //
 // Recovery can run hours after the crash, when a recorded group id may have been reused by
@@ -1222,8 +1224,8 @@ func reapMarkedLeftovers(ctx context.Context, out io.Writer, s *store.Store, a s
 		}
 	}
 	var grouped []host.Leftover
-	if len(groups) > 0 {
-		grouped, err = host.ReapGroupsWithin(groups, since, attemptWindowEnd(a, since, attemptTimeout), host.ReapGrace, host.ReapPoll)
+	if len(groups) > 0 && a.Marker != "" {
+		grouped, err = host.ReapAttemptGroupsWithin(groups, since, attemptWindowEnd(a, since, attemptTimeout), a.Marker, a.PID, host.ReapGrace, host.ReapPoll)
 		if err != nil {
 			return fmt.Errorf("kill leftover processes in the process groups of %s attempt %d %s: %w; stop them by hand and retry", a.TaskID, a.N, a.Role, err)
 		}
