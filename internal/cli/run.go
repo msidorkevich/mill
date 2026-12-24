@@ -1369,6 +1369,8 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	bc := retryBaseCheck{env: env, s: s, cfg: cfg, paths: paths, p: p, claimer: claimer, out: out, landParent: landParent}
 	sch := &scheduler.Scheduler{Store: s, Claimer: claimer, MaxParallel: cfg.MaxParallel, MaxInFlight: cfg.MaxInFlight, RunTask: runTask, Out: out,
 		NextRunner: p.NextRunner,
+		// A verified task whose dependency got a new head follows it without an implementer turn.
+		FollowTask: runFollowTask(p, s, cfg, paths, r.live, "run"),
 		// A gate waiting for the machine load, in this or another mill process (publish,
 		// keep), holds the start of every agent until the load drops.
 		LoadHold: s.GateWaitingForLoad}
