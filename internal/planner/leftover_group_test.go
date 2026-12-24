@@ -39,17 +39,17 @@ func (b *plgSyncBuffer) String() string {
 	return b.buf.String()
 }
 
-// plgLeaveSleep returns a shell script that leaves /bin/sleep 86400 running in a new process
-// group, writes its pid to pidFile and waits until the planner has seen that group: until
-// readyDir holds a file named after the pid, the group id. The sleeper runs without the
-// attempt marker in its environment, so only group sampling can find it on every platform
-// (Linux and some macOS hosts let the marker reaping read every process's environment).
-// The wait has no limit, as the planner may sample late on a loaded machine; like
-// testenv.WaitForFileUntilGoneScript it ends early only once readyDir is gone. The file name
-// is the sleeper's pid, known only to the script, so the helper cannot build the loop.
-func plgLeaveSleep(pidFile, readyDir string) string {
+// plgLeaveSleep returns a shell script that leaves a sleeper (a copy of the test binary,
+// bin) running in a new process group, writes its pid to pidFile and waits until the planner
+// has seen that group: until readyDir holds a file named after the pid, the group id. The
+// sleeper keeps the attempt marker in its environment, as the group reap kills only
+// processes it can show belong to the attempt. The wait has no limit, as the planner may
+// sample late on a loaded machine; like testenv.WaitForFileUntilGoneScript it ends early
+// only once readyDir is gone. The file name is the sleeper's pid, known only to the script,
+// so the helper cannot build the loop.
+func plgLeaveSleep(bin, pidFile, readyDir string) string {
 	dir := testenv.Quote(readyDir)
-	return "env -u " + host.AttemptEnv + " " + testenv.PgrunPrefix() + " /bin/sleep 86400 &\n" +
+	return plReadyEnv + "=" + testenv.Quote(pidFile+".ready") + " " + testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 &\n" +
 		"plg_pid=$!\n" +
 		"echo $plg_pid > " + testenv.Quote(pidFile) + "\n" +
 		"while [ ! -e " + dir + "/$plg_pid ]; do if [ ! -d " + dir + " ]; then exit 1; fi; sleep 0.01; done\n"
@@ -97,7 +97,7 @@ func TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne(t *testing.T
 	dir := t.TempDir()
 	pidFile, ready := filepath.Join(dir, "pid"), t.TempDir()
 	s := step(validPlan, 0.25)
-	s.Shell = plgLeaveSleep(pidFile, ready)
+	s.Shell = plgLeaveSleep(plSleepBin(t), pidFile, ready)
 	var log plgSyncBuffer
 	o := plgOptions(t, runner.NewFake(runner.Script{runner.RolePlanner: {s}}), &log, ready)
 	if _, err := Generate(context.Background(), o); err != nil {
@@ -121,7 +121,7 @@ func TestPlannerMergesMarkerAndGroupLeftoversIntoOneLine(t *testing.T) {
 	markedPID, groupPID, ready := filepath.Join(dir, "marked"), filepath.Join(dir, "group"), t.TempDir()
 	s := step(validPlan, 0.25)
 	// The first sleeper is found by its marker, the second only by its process group.
-	s.Shell = plLeaveSleep(bin, markedPID) + plgLeaveSleep(groupPID, ready)
+	s.Shell = plLeaveSleep(bin, markedPID) + plgLeaveSleep(bin, groupPID, ready)
 	var log plgSyncBuffer
 	o := plgOptions(t, runner.NewFake(runner.Script{runner.RolePlanner: {s}}), &log, ready)
 	if _, err := Generate(context.Background(), o); err != nil {
@@ -140,14 +140,14 @@ func TestPlannerLeftoverGroupSamplingAndReapingFailuresOnlyWarn(t *testing.T) {
 	dir := t.TempDir()
 	pidFile, ready := filepath.Join(dir, "pid"), t.TempDir()
 	s := step(validPlan, 0.25)
-	s.Shell = plgLeaveSleep(pidFile, ready)
+	s.Shell = plgLeaveSleep(plSleepBin(t), pidFile, ready)
 	var log plgSyncBuffer
 	o := plgOptions(t, runner.NewFake(runner.Script{runner.RolePlanner: {s}}), &log, ready)
 	o.startGroupWatch = func(pid int, interval time.Duration, onGroup func(int, time.Time), onErr func(error)) *host.GroupWatch {
 		onErr(errors.New("ps failed"))
 		return host.StartGroupWatch(pid, interval, onGroup, onErr)
 	}
-	o.reapGroups = func([]int, time.Time, time.Duration, time.Duration) ([]host.Leftover, error) {
+	o.reapGroups = func([]int, time.Time, string, int, time.Duration, time.Duration) ([]host.Leftover, error) {
 		return nil, errors.New("reap failed")
 	}
 	res, err := Generate(context.Background(), o)
@@ -157,7 +157,7 @@ func TestPlannerLeftoverGroupSamplingAndReapingFailuresOnlyWarn(t *testing.T) {
 	if res.Plan.Goal == "" {
 		t.Error("no plan returned")
 	}
-	plPID(t, pidFile) // the failed reap leaves the sleeper; cleanup kills it
+	plPID(t, pidFile) // kills the sleeper at cleanup if the marker reap missed it
 	got := log.String()
 	for _, want := range []string{
 		"planner: warning: could not sample the planner's process groups: ps failed\n",
@@ -167,7 +167,46 @@ func TestPlannerLeftoverGroupSamplingAndReapingFailuresOnlyWarn(t *testing.T) {
 			t.Errorf("log = %q, want %q once", got, want)
 		}
 	}
-	if strings.Contains(got, "killed") {
-		t.Errorf("log = %q, want no killed line", got)
+}
+
+func TestPlannerGroupReapGetsTheRunMarkerAndAgentPID(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pidFile, ready := filepath.Join(dir, "pid"), t.TempDir()
+	s := step(validPlan, 0.25)
+	s.Shell = plgLeaveSleep(plSleepBin(t), pidFile, ready)
+	var log plgSyncBuffer
+	f := runner.NewFake(runner.Script{runner.RolePlanner: {s}})
+	o := plgOptions(t, f, &log, ready)
+	var mu sync.Mutex
+	var rootPIDs []int
+	o.startGroupWatch = func(pid int, interval time.Duration, onGroup func(int, time.Time), onErr func(error)) *host.GroupWatch {
+		mu.Lock()
+		rootPIDs = append(rootPIDs, pid)
+		mu.Unlock()
+		return host.StartGroupWatch(pid, interval, onGroup, onErr)
+	}
+	var gotMarker string
+	var gotRoot int
+	o.reapGroups = func(_ []int, _ time.Time, marker string, rootPID int, _, _ time.Duration) ([]host.Leftover, error) {
+		gotMarker, gotRoot = marker, rootPID
+		return nil, nil
+	}
+	if _, err := Generate(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	plPID(t, pidFile) // the stubbed reap leaves the sleeper; cleanup kills it
+	mu.Lock()
+	defer mu.Unlock()
+	if len(rootPIDs) != 1 || gotRoot != rootPIDs[0] || gotRoot <= 0 {
+		t.Errorf("reap root pid = %d, watch started on %v, want the same positive pid", gotRoot, rootPIDs)
+	}
+	calls := f.Calls()
+	if len(calls) != 1 {
+		t.Fatalf("%d runner calls, want 1", len(calls))
+	}
+	wantMarker := strings.TrimPrefix(calls[0].Env[len(calls[0].Env)-1], host.AttemptEnv+"=")
+	if wantMarker == "" || gotMarker != wantMarker {
+		t.Errorf("reap marker = %q, want the marker the agent ran with, %q", gotMarker, wantMarker)
 	}
 }
