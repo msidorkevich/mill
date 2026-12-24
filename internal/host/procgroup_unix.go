@@ -282,3 +282,55 @@ func ReapGroups(pgids []int, since time.Time, grace, poll time.Duration) ([]Left
 	}
 	return found, nil
 }
+
+// ReapAttemptGroups is ReapGroups for only the processes of the attempt whose worker had pid
+// rootPID: of the processes GroupProcesses finds, it keeps those attemptOwned accepts, with
+// the environment states and parent chains of ProcessTable(marker), and reaps them. A
+// process whose group id was recycled by an unrelated process is left alone. It returns the
+// processes found at the start, with Found "marker" or "parent". An empty marker fails.
+func ReapAttemptGroups(pgids []int, since time.Time, marker string, rootPID int, grace, poll time.Duration) ([]Leftover, error) {
+	return reapAttemptGroups(pgids, func() ([]Leftover, error) { return GroupProcesses(pgids, since) }, marker, rootPID, grace, poll)
+}
+
+// ReapAttemptGroupsWithin is ReapAttemptGroups for processes that started within
+// [since, until], as GroupProcessesWithin finds them.
+func ReapAttemptGroupsWithin(pgids []int, since, until time.Time, marker string, rootPID int, grace, poll time.Duration) ([]Leftover, error) {
+	return reapAttemptGroups(pgids, func() ([]Leftover, error) { return GroupProcessesWithin(pgids, since, until) }, marker, rootPID, grace, poll)
+}
+
+// reapAttemptGroups reaps the processes of group that attemptOwned accepts, checking the
+// same filter during the grace.
+func reapAttemptGroups(pgids []int, group func() ([]Leftover, error), marker string, rootPID int, grace, poll time.Duration) ([]Leftover, error) {
+	if marker == "" {
+		return nil, fmt.Errorf("reap leftover processes of process groups %v: no attempt marker given: pass the marker the attempt was started with", pgids)
+	}
+	list := func() ([]Leftover, error) {
+		ls, err := group()
+		if err != nil {
+			return nil, err
+		}
+		if len(ls) == 0 {
+			return ls, nil
+		}
+		all, err := ProcessTable(marker)
+		if err != nil {
+			return nil, err
+		}
+		procs := []ProcInfo{}
+		for _, l := range ls {
+			// A process missing from the table has exited since the group was listed.
+			if p, ok := all[l.PID]; ok {
+				procs = append(procs, p)
+			}
+		}
+		return attemptOwned(procs, all, rootPID), nil
+	}
+	found, err := list()
+	if err != nil {
+		return nil, fmt.Errorf("reap leftover process groups: %w", err)
+	}
+	if errs := reapFound(found, list, grace, poll); errs != nil {
+		return found, fmt.Errorf("reap leftover processes of process groups %v: %w: stop them by hand with kill", pgids, errs)
+	}
+	return found, nil
+}
