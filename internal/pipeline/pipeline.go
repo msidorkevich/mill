@@ -1699,6 +1699,10 @@ func (p *Pipeline) prepare(ctx context.Context, t store.Task) (store.Branch, err
 		if head, err := gitx.RevParse(ctx, wt, "HEAD"); err == nil {
 			br.HeadSHA = head
 		}
+		// Never keep an older version of a dependency: move onto its current head.
+		if br, err = p.followParentHead(ctx, t, br); err != nil {
+			return br, err
+		}
 	case errors.Is(err, store.ErrNotFound):
 		if gitx.BranchExists(ctx, p.Paths.Root, name) {
 			return br, fmt.Errorf("branch %s already exists in git but mill has no record of it; delete or rename it", name)
