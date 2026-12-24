@@ -43,6 +43,10 @@ type snapshot struct {
 	// keeps the previous items).
 	Needs    []needs.Item
 	NeedsErr error
+	// Waiting is the informational merge item of each task whose PR is not safe to merge yet
+	// (its What is the waiting text, e.g. "waiting: CI running at a807cbcd"), by full task id.
+	// Those items are not in Needs.
+	Waiting map[string]needs.Item
 	// Keeper are the keeper watches, read on each full read and at least every NeedsRefresh;
 	// KeeperErr is why the last read of them failed (Keeper then keeps the previous watches).
 	Keeper    []store.KeeperWatch

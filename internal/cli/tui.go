@@ -111,8 +111,9 @@ func tuiNeedsEnv(env Env, s *store.Store) func(ctx context.Context) ([]needs.Ite
 			}
 			return opts, nil
 		})
-		// The TUI's Needs you pane counts every item it gets: leave out the informational ones.
-		return slices.DeleteFunc(items, func(it needs.Item) bool { return it.Info }), err
+		// The TUI's Needs you pane counts every item it gets: leave out the informational ones,
+		// except the waiting merge items, which the dashboard shows on the Tasks pane rows.
+		return slices.DeleteFunc(items, func(it needs.Item) bool { return it.Info && it.Kind != needs.KindMerge }), err
 	}
 }
 

@@ -205,7 +205,11 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 		}
 		lead := fmt.Sprintf("%s %-3s %6s  ", mark, attempt, fmt.Sprintf("$%.2f", t.Cost))
 		row := lead + line
-		if why := rowWaiting(t); why != "" {
+		why := rowWaiting(t)
+		if w, ok := p.snap.Waiting[r.ID]; ok && w.What != "" {
+			why = w.What // a PR that waits to be merged: its waiting text replaces a merge hint
+		}
+		if why != "" {
 			if note := waitingNote(p.goal, why, width-lipgloss.Width(row)-3); note != "" {
 				row += " · " + note
 			}

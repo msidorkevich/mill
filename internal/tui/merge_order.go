@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/needs"
@@ -17,6 +18,16 @@ type mergeOrderView struct {
 	err  error
 	ci   map[string]string // CI state by task id, from the merge items of Needs you
 	wait map[string]string // "waits for ..." by task id, from the stacked merge items of Needs you
+}
+
+// mergeItems are the Needs items of s and its waiting merge items: the merge order shows the CI
+// state and the wait of both.
+func mergeItems(s snapshot) []needs.Item {
+	items := slices.Clone(s.Needs)
+	for _, it := range s.Waiting {
+		items = append(items, it)
+	}
+	return items
 }
 
 // refresh re-reads the merge order of the shown goal.
@@ -128,5 +139,5 @@ func (m *Model) openMergeOrder() {
 	}
 	m.merge.goal = goal
 	m.overlay = overlayMerge
-	m.merge.refresh(context.Background(), m.opts.Waves, m.snap.Needs)
+	m.merge.refresh(context.Background(), m.opts.Waves, mergeItems(m.snap))
 }

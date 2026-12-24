@@ -403,7 +403,7 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 		items, err := opts.Needs(ctx)
 		next.NeedsErr = err
 		if err == nil {
-			next.Needs = items
+			next.Needs, next.Waiting = splitWaiting(items)
 			if tornUnknown(next) {
 				msg.torn = true
 				next = tornReread(ctx, opts, prev, next, now, &msg)
@@ -452,7 +452,7 @@ func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
 	if m.overlay == overlayMerge && (msg.full || msg.needsRan) {
-		m.merge.refresh(ctx, m.opts.Waves, next.Needs)
+		m.merge.refresh(ctx, m.opts.Waves, mergeItems(next))
 	}
 	if m.overlay == overlayGateLog && m.gateLog != nil {
 		m.gateLog.read()
@@ -488,7 +488,7 @@ func tornReread(ctx context.Context, opts Options, prev, next snapshot, now time
 		again.Err = err
 		again.Keeper, again.KeeperErr = next.Keeper, next.KeeperErr
 		again.KeeperWork, again.KeeperWorkErr = next.KeeperWork, next.KeeperWorkErr
-		again.Needs, again.NeedsErr = next.Needs, next.NeedsErr
+		again.Needs, again.NeedsErr, again.Waiting = next.Needs, next.NeedsErr, next.Waiting
 		msg.read = false
 	}
 	return again
@@ -501,6 +501,24 @@ func tornGoalIDs(s snapshot) map[string]bool {
 		ids[g.ID] = true
 	}
 	return ids
+}
+
+// splitWaiting separates the waiting merge items (Kind merge, Info) from items: it returns the
+// other items in a new slice and the waiting items by task id.
+func splitWaiting(items []needs.Item) ([]needs.Item, map[string]needs.Item) {
+	var rest []needs.Item
+	var waiting map[string]needs.Item
+	for _, it := range items {
+		if it.Kind == needs.KindMerge && it.Info {
+			if waiting == nil {
+				waiting = map[string]needs.Item{}
+			}
+			waiting[it.TaskID] = it
+			continue
+		}
+		rest = append(rest, it)
+	}
+	return rest, waiting
 }
 
 // tornUnknown reports whether a Needs item of s names a goal missing from s.Goals.
