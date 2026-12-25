@@ -57,7 +57,7 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 		if rc.skip != "" {
 			k.logReadySkip(ts.ID, rc.published, rc.skip)
 		}
-		if rc.head == "" && !rc.republish {
+		if rc.head == "" && (!rc.republish || k.ciOnly) {
 			continue
 		}
 		if err := k.withClaim(ctx, ts.ID, ts.Status, func() error {
@@ -67,6 +67,8 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 				return err
 			}
 			switch {
+			case rc.republish && k.ciOnly:
+				return nil // a CI pass publishes nothing: the next Pass re-publishes it
 			case rc.republish:
 				k.claims().Logf("%s: published tree differs from head %s; re-publishing", ts.ID, strx.Short(rc.headSHA))
 				if err := k.skipGone(ts.ID, k.republish(ctx, ts.ID)); err != nil {
@@ -74,7 +76,7 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 				}
 				return nil
 			case rc.head != "":
-				return k.readySend(ctx, ts.ID)
+				return k.readySend(ctx, ts.ID, rc.head)
 			}
 			return nil
 		}); err != nil {
@@ -291,9 +293,11 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 	return rs, nil
 }
 
-// readySend runs the status hook with the ready event for the claimed task id, records the
-// marked-ready event when it succeeded and reports it.
-func (k *keeper) readySend(ctx context.Context, id string) error {
+// readySend runs the status hook with the ready event for the claimed task id at its published
+// commit head, records the marked-ready event when it succeeded and reports it. A task whose
+// published commit is no longer head (re-published since its green CI status was read) is not
+// marked ready: the next pass checks it at its new commit.
+func (k *keeper) readySend(ctx context.Context, id, head string) error {
 	if err := k.claims().Activity(ctx, id, "mark ready for review"); err != nil {
 		return err
 	}
@@ -307,6 +311,10 @@ func (k *keeper) readySend(ctx context.Context, id string) error {
 	doc, err := hook.Build(ctx, k.Store, k.Cfg, k.Paths.Root, id, hook.EventReady, "")
 	if err != nil {
 		fail(err.Error())
+		return nil
+	}
+	if doc.HeadSHA != head {
+		k.claims().Logf("%s: not marked ready for review: its published commit moved from %s to %s since its CI status was read; checked again in the next pass", id, strx.Short(head), strx.Short(doc.HeadSHA))
 		return nil
 	}
 	rh.HeadSHA = doc.HeadSHA

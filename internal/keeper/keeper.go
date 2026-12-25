@@ -195,6 +195,9 @@ type keeper struct {
 	// fanInBad are the fan-in tasks keepGoingFanIn reported; shared by every keeper of the pass.
 	fanInBad   map[string]bool
 	pollFailed []string // the tasks the pass's CI status query failed for (reported)
+	// ciOnly is set by CIPass: readyForReview leaves a green task whose published tree differs
+	// from its head to the next Pass instead of re-publishing it.
+	ciOnly bool
 }
 
 // mergeRecheck is when the pass last fetched the base.
@@ -540,26 +543,14 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	// Last, so that restacked and re-published tasks are queried at their new head.
-	steps.set("CI status", "CI probes")
-	changes, err := cistatus.Poll(ctx, cistatus.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now})
-	res.CI = append(res.CI, changes...)
-	steps.set("", "")
-	if k.pollFailed, err = cistatus.ReportFailures(ctx, err, o.Stderr, o.Out); err != nil {
-		return res, err
-	}
-	// Results recorded earlier set the status of tasks the poll did not ask about.
-	if err := k.applyRecordedCI(ctx); err != nil {
+	if err := k.pollCI(ctx); err != nil {
 		return res, err
 	}
 	// Confirmed PR comments send their task back; new ones are only stored.
 	if _, err := prcomments.Poll(ctx, prcomments.Options{Store: o.Store, Cfg: o.Cfg, Root: o.Paths.Root, Goal: o.Goal, Out: o.Out, Stderr: o.Stderr, Now: o.Now}); err != nil {
 		return res, err
 	}
-	// Green, re-published tasks whose dependencies all landed leave draft.
-	if err := k.readyForReview(ctx); err != nil {
-		return res, err
-	}
-	if err := k.fixCI(ctx); err != nil {
+	if err := k.actOnCI(ctx); err != nil {
 		return res, err
 	}
 	// A failure an older CI fixer found nothing to fix is re-run once.
@@ -570,6 +561,30 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	return res, nil
+}
+
+// pollCI runs the CI status query (cistatus.Poll) for the published tasks, adds the changes
+// it reports to the result, reports the tasks it failed for (in k.pollFailed) and then applies
+// the CI results recorded earlier to the tasks the query did not ask about.
+func (k *keeper) pollCI(ctx context.Context) error {
+	k.steps.set("CI status", "CI probes")
+	changes, err := cistatus.Poll(ctx, cistatus.Options{Store: k.Store, Cfg: k.Cfg, Root: k.Paths.Root, Goal: k.Goal, Out: k.Out, Stderr: k.Stderr, Now: k.Now})
+	k.res.CI = append(k.res.CI, changes...)
+	k.steps.set("", "")
+	if k.pollFailed, err = cistatus.ReportFailures(ctx, err, k.Stderr, k.Out); err != nil {
+		return err
+	}
+	// Results recorded earlier set the status of tasks the poll did not ask about.
+	return k.applyRecordedCI(ctx)
+}
+
+// actOnCI acts on the CI status pollCI recorded: green, re-published tasks whose dependencies
+// all landed leave draft (readyForReview), and failed CI is sent back or queued (fixCI).
+func (k *keeper) actOnCI(ctx context.Context) error {
+	if err := k.readyForReview(ctx); err != nil {
+		return err
+	}
+	return k.fixCI(ctx)
 }
 
 // applyRecordedCI makes the published tasks ci-green or ci-red from the CI results already
