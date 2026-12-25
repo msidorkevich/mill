@@ -370,6 +370,14 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, err
 	}
+	bf, blocked, err := LastBlockFailure(ctx, p.Store, t.ID)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if blocked {
+		p.logf("%s retry: the %s gate at %s blocked it; giving the attempt its failure", t.ID, bf.Phase, strx.Short(bf.Head))
+		findings = bf.Findings
+	}
 	requests, err := ScopeRequests(ctx, p.Store, t.ID)
 	if err != nil {
 		return Outcome{}, err
