@@ -152,8 +152,9 @@ func TestCIStatusGreenTaskIsShownAndLands(t *testing.T) {
 	cseStatus(t, h, "success")
 	cseRun(t, root, "keep", "g1")
 	cseWantStatus(t, s, store.TaskCIGreen)
-	// The scripted hook reports no draft flag, so the green PR still waits for it.
-	cseWantShown(t, root, store.TaskCIGreen, "success", "ci-green", "waiting: draft state unknown")
+	// The keeper marked the green PR ready after the hook's status, so it is not a draft and
+	// waits only for the forge's mergeable state, which the scripted hook never reports.
+	cseWantShown(t, root, store.TaskCIGreen, "success", "ci-green", "waiting: forge has not reported mergeable")
 	if got := cseStatusEvents(t, s); len(got) == 0 || got[len(got)-1] != store.TaskCIGreen {
 		t.Errorf("status events = %v, want the last to be %s", got, store.TaskCIGreen)
 	}
