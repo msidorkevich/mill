@@ -17,6 +17,8 @@ const (
 	ParallelTestPackage WarningKind = "parallel-test-package"
 	// GoldenOwner: a task owns a golden file of a package but depends on a task changing it.
 	GoldenOwner WarningKind = "golden-owner"
+	// BrokenTestOwner: a task names a test that only another task owns.
+	BrokenTestOwner WarningKind = "broken-test-owner"
 	// TooBigTask: a task is size M with complexity high, or has more than 6 acceptance items.
 	TooBigTask WarningKind = "too-big-task"
 )

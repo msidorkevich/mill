@@ -1461,7 +1461,9 @@ non-draft goal (and `mill/plan@1`) shows the rows, including tasks and dependenc
 **Plan warnings and limits.** `mill plan show` prints each plan warning as a `warning:` line, and
 `mill/plan@1` lists their texts in `warnings`, an array of strings. A warning never stops a plan
 from being created or approved. The kinds are `owns-overlap`, `test-file-overlap`, `broad-check`,
-`acceptance`, `parallel-test-package`, `golden-owner` and `too-big-task`. `too-big-task` fires for a task that is
+`acceptance`, `parallel-test-package`, `golden-owner`, `broken-test-owner` and `too-big-task`. `broken-test-owner` fires when a task's spec or
+acceptance names a `_test.go` file, or a Go test function, that only another task owns: keep the change and
+the update of the test it breaks in one task. `too-big-task` fires for a task that is
 size `M` with complexity `high`, or that has more than 6 acceptance items (exactly 6 is fine; size
 `S` with complexity `high` does not fire). Its text is
 `task "<id>" is too big (<reason>): split it into smaller tasks of one concern each`, where
