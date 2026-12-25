@@ -24,7 +24,9 @@ const (
 )
 
 // KeeperWork is an item of the keeper work queue: work the keeper asks for on a task, run
-// later by a worker. StartedAt and EndedAt are zero until the item starts and ends.
+// later by a worker. ClaimedAt, StartedAt and EndedAt are zero until the item is claimed,
+// starts and ends; an item claimed but not started has ClaimedAt set and StartedAt zero.
+// Waiting says what a claimed item waits on before it starts, "" when nothing.
 type KeeperWork struct {
 	ID        int64
 	Kind      string
@@ -33,12 +35,14 @@ type KeeperWork struct {
 	State     string
 	Owner     string
 	QueuedAt  time.Time
+	ClaimedAt time.Time
 	StartedAt time.Time
 	EndedAt   time.Time
 	Outcome   string
+	Waiting   string
 }
 
-const keeperWorkCols = `id, kind, task_id, reason, state, owner, queued_at, started_at, ended_at, outcome`
+const keeperWorkCols = `id, kind, task_id, reason, state, owner, queued_at, claimed_at, started_at, ended_at, outcome, waiting`
 
 // QueueKeeperWork queues work of kind on task taskID for reason at at and returns its id. When
 // an item of the same kind for the task is already queued or running, it adds none and returns
@@ -145,7 +149,7 @@ func (s *Store) FinishKeeperWork(ctx context.Context, id int64, state, outcome s
 }
 
 // RequeueKeeperWork gives the running keeper work id back to the queue unstarted: it is queued
-// again with no owner or start time, and the claim its owner holds on its task is released, so
+// again with no owner, claim or start time and no waiting note, and the claim its owner holds on its task is released, so
 // the next claim takes it up. An unknown item, one of another repository or one not running is
 // an error.
 func (s *Store) RequeueKeeperWork(ctx context.Context, id int64) error {
@@ -166,7 +170,7 @@ func (s *Store) RequeueKeeperWork(ctx context.Context, id int64) error {
 	if cur != KeeperWorkRunning {
 		return fmt.Errorf("requeue keeper work %d (%s on %s): it is %s, not running; only a running item can be requeued", id, kind, taskID, cur)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = '', started_at = NULL WHERE id = ?`,
+	if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = '', claimed_at = NULL, started_at = NULL, waiting = '' WHERE id = ?`,
 		KeeperWorkQueued, id); err != nil {
 		return fmt.Errorf("requeue keeper work %d: %w; check that the mill database is writable and retry", id, err)
 	}
@@ -181,17 +185,66 @@ func (s *Store) RequeueKeeperWork(ctx context.Context, id int64) error {
 	return nil
 }
 
+// StartKeeperWork records that the keeper work id, running for owner, started its work at at,
+// and clears what it waited on. An unknown item, one of another repository, or one not running
+// for owner is an error.
+func (s *Store) StartKeeperWork(ctx context.Context, id int64, owner string, at time.Time) error {
+	return s.updateOwnedKeeperWork(ctx, "start", id, owner, `started_at = ?, waiting = ''`, at.UTC().Format(timeLayout))
+}
+
+// SetKeeperWorkWaiting records note as what the keeper work id, running for owner but not yet
+// started, waits on ("" when nothing). An unknown item, one of another repository, or one not
+// running for owner is an error.
+func (s *Store) SetKeeperWorkWaiting(ctx context.Context, id int64, owner, note string) error {
+	return s.updateOwnedKeeperWork(ctx, "set the waiting note of", id, owner, `waiting = ?`, note)
+}
+
+// updateOwnedKeeperWork sets set (with its argument arg) on the keeper work id when it is
+// running for owner; verb names the action in errors.
+func (s *Store) updateOwnedKeeperWork(ctx context.Context, verb string, id int64, owner, set string, arg any) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s keeper work %d: %w; check that the mill database is writable and retry", verb, id, err)
+	}
+	defer tx.Rollback()
+	var cur, kind, taskID, curOwner string
+	err = tx.QueryRowContext(ctx, `SELECT state, kind, task_id, owner FROM keeper_work WHERE id = ? AND `+s.repoTaskCond("task_id"),
+		s.withRepo(id)...).Scan(&cur, &kind, &taskID, &curOwner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%s keeper work %d: no such keeper work in this repository; list the queue and pass the id of a running item", verb, id)
+	}
+	if err != nil {
+		return fmt.Errorf("%s keeper work %d: %w; check that the mill database is readable and retry", verb, id, err)
+	}
+	if cur != KeeperWorkRunning || curOwner != owner {
+		return fmt.Errorf("%s keeper work %d (%s on %s): it is %s for owner %q, not running for %q; claim the item before acting on it", verb, id, kind, taskID, cur, curOwner, owner)
+	}
+	// set is a constant of the callers above; only arg is a value.
+	if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET `+set+` WHERE id = ?`, arg, id); err != nil {
+		return fmt.Errorf("%s keeper work %d: %w; check that the mill database is writable and retry", verb, id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("%s keeper work %d: %w; check that the mill database is writable and retry", verb, id, err)
+	}
+	return nil
+}
+
 // scanKeeperWork reads a row of keeperWorkCols.
 func scanKeeperWork(rows *sql.Rows) (KeeperWork, error) {
 	var w KeeperWork
 	var queuedAt string
-	var startedAt, endedAt sql.NullString
-	if err := rows.Scan(&w.ID, &w.Kind, &w.TaskID, &w.Reason, &w.State, &w.Owner, &queuedAt, &startedAt, &endedAt, &w.Outcome); err != nil {
+	var claimedAt, startedAt, endedAt sql.NullString
+	if err := rows.Scan(&w.ID, &w.Kind, &w.TaskID, &w.Reason, &w.State, &w.Owner, &queuedAt, &claimedAt, &startedAt, &endedAt, &w.Outcome, &w.Waiting); err != nil {
 		return KeeperWork{}, err
 	}
 	var err error
 	if w.QueuedAt, err = rowTime("keeper_work", w.ID, "queued_at", queuedAt); err != nil {
 		return KeeperWork{}, err
+	}
+	if claimedAt.Valid && claimedAt.String != "" {
+		if w.ClaimedAt, err = rowTime("keeper_work", w.ID, "claimed_at", claimedAt.String); err != nil {
+			return KeeperWork{}, err
+		}
 	}
 	if startedAt.Valid && startedAt.String != "" {
 		if w.StartedAt, err = rowTime("keeper_work", w.ID, "started_at", startedAt.String); err != nil {

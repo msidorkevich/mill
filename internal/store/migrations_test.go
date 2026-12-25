@@ -365,3 +365,40 @@ func TestMigrationAddsTaskBudgetGrantsToAnExistingDatabase(t *testing.T) {
 		t.Fatalf("grants = %+v, %v; want one", gs, err)
 	}
 }
+
+func TestKeeperWorkMigrationAddsClaimAndWaitingColumnsToAnExistingDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	// Migration 50 adds the columns: open the database as the mill just before it.
+	const i = 49
+	if !migrations[i].Additive {
+		t.Fatalf("migration %d is not additive", i+1)
+	}
+	old, err := openWith(ctx, path, migrations[:i])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := old.DB().QueryRow(`SELECT COUNT(*) FROM pragma_table_info('keeper_work') WHERE name IN ('claimed_at', 'waiting')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("keeper_work has %d of the new columns before migration %d (%v); want none", n, i+1, err)
+	}
+	reserveGoal(t, old, 1)
+	if _, err := old.DB().Exec(`INSERT INTO keeper_work (kind, task_id, state, queued_at) VALUES ('gate', 'g1/t0', 'queued', ?)`, fixed.UTC().Format(timeLayout)); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st := open(t, path)
+	if v, err := st.SchemaVersion(ctx); err != nil || v != LatestVersion {
+		t.Fatalf("schema version = %d, %v; want %d", v, err, LatestVersion)
+	}
+	ws, err := st.KeeperWorkQueue(ctx)
+	if err != nil {
+		t.Fatalf("KeeperWorkQueue after migrating an older database: %v", err)
+	}
+	if len(ws) != 1 || !ws[0].ClaimedAt.IsZero() || ws[0].Waiting != "" {
+		t.Errorf("queue = %+v; want the old item, unclaimed and waiting on nothing", ws)
+	}
+}
