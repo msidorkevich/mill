@@ -1,15 +1,16 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
 # CI passes GOTESTFLAGS=-count=1 so master is always tested uncached, and runs everything. The mill
-# gate scopes the packages of make test to those of the changed files (scripts/gate-pkgs.sh) and uses
-# the test cache; CI catches what that leaves out, such as broken dependents.
+# gate scopes the packages of make test to those of the changed files and their direct importers
+# (scripts/gate-pkgs.sh) and uses the test cache; CI catches what that leaves out, such as broken
+# indirect dependents.
 # The default raises go test's 10m limit per package: internal/cli takes 8-10 minutes on a slow or
 # busy machine (make ci, which also runs its slow end-to-end tests). GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
 GOTESTFLAGS ?= -timeout=20m
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
-# The packages make test runs. The gate names the changed files in MILL_GATE_CHANGED_FILES. Should
-# the script fail, everything runs.
+# The packages make test runs: those of the changed files the gate names in MILL_GATE_CHANGED_FILES
+# and the packages that import them directly. Should the script fail, everything runs.
 TEST_PKGS = $(if $(MILL_GATE_CHANGED_FILES),$$(sh scripts/gate-pkgs.sh || echo ./...),./...)
 # The cheap cross-package contract tests: one "<package> <test regex>" line each in
 # scripts/contract-tests.txt. A scoped run may leave their packages out, so make test runs each one
