@@ -81,8 +81,9 @@ In the gate of a task attempt, every command also gets the environment variable
 The file lists the paths the task changed, one per line, each ending with a newline, sorted. It is
 empty when the task changed no file. A `check_cmd` may use it to run only the checks those paths
 need. The repository's `make test` does so: `scripts/gate-pkgs.sh` prints the packages holding those
-paths, without their dependents, and every package when the list is missing or empty or a changed path
-is `go.mod`, `go.sum`, `Makefile`, under `scripts/` or under `.github/`. `make ci` runs every package.
+paths and the module's packages that import one of them (test imports included, found with `go list`).
+It prints every package when the list is missing or empty, when a changed path is `go.mod`, `go.sum`,
+`Makefile`, under `scripts/` or under `.github/`, or when `go list` fails. `make ci` runs every package.
 
 The variable is set only for a task attempt's gate. In every other gate it is absent, even when the
 environment mill itself runs in has it. A `check_cmd` that ignores it runs everything, and a script
@@ -883,6 +884,8 @@ log is `<task>: CI failed at <sha8> (<checks>); sent back to the implementer`, a
 `ci-fix-started` records the send-back with the status-event sequence (`seq`) and commit (`sha`) it
 acted on.
 
+A CI fix may change files that another task of the goal owns when the CI failure needs it.
+
 The implementer's attempt is an ordinary `run` attempt, so `max_attempts` (default 3) caps it. When
 the implementer does not get the task verified, the task is blocked with the usual reason for that
 outcome (its last verdict, the gate failure, or the attempts used up). Fix the cause, then unblock the
@@ -1120,6 +1123,10 @@ retry it.
   resumes at the verifier.
 
 There is no transition from `verified` to `failed`.
+
+**Retry findings.** A retry that puts a blocked task back to pending (`mill run <goal> --retry-blocked`,
+`mill task retry`) gives its new attempt the failure that blocked the task: the gate command, the failing
+tests and the log tail, as findings for the implementer.
 
 ## Block, wait and move reasons
 
