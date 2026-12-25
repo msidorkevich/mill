@@ -121,13 +121,12 @@ func TestDescendantGroupsFailsWhenPsFailsOrPrintsGarbage(t *testing.T) {
 	}
 }
 
-func TestReapGroupsKillsOnlyNewProcessesOfGroupsBelowTheRoot(t *testing.T) {
+func TestGroupWatchSeesOnlyGroupsBelowTheRoot(t *testing.T) {
 	t.Parallel()
-	start := time.Now()
 	dir := t.TempDir()
-	pidFile, ready := filepath.Join(dir, "pid"), filepath.Join(dir, "ready")
-	script := testenv.PgrunPrefix() + ` /bin/sleep "$3" & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; while [ ! -e "$2" ]; do sleep 0.01; done`
-	shell := pgStart(t, "/bin/sh", "-c", script, "sh", pidFile, ready, sleepUntilKilled)
+	pidFile := filepath.Join(dir, "pid")
+	script := testenv.PgrunPrefix() + ` /bin/sleep "$2" & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait`
+	shell := pgStart(t, "/bin/sh", "-c", script, "sh", pidFile, sleepUntilKilled)
 
 	var sleeper int
 	pgPoll(t, "the shell to start the sleeper", func() bool {
@@ -142,9 +141,6 @@ func TestReapGroupsKillsOnlyNewProcessesOfGroupsBelowTheRoot(t *testing.T) {
 
 	// A pgrun sleeper the test starts itself, outside the shell.
 	other := pgStart(t, append(testenv.PgrunArgv(), "/bin/sleep", sleepUntilKilled)...)
-	// Taken after the process started, so its start time is never later, however long
-	// the steps around it take.
-	otherStarted := time.Now()
 
 	var mu sync.Mutex
 	var watched []int
@@ -166,38 +162,8 @@ func TestReapGroupsKillsOnlyNewProcessesOfGroupsBelowTheRoot(t *testing.T) {
 	if err != nil || !slices.Contains(direct, sleeper) {
 		t.Fatalf("DescendantGroups = %v, %v, want the sleeper's group %d", direct, err, sleeper)
 	}
-
-	// A process of a recorded group that started before since is left alone. Its start time
-	// may read up to a second early but never late, so two seconds after otherStarted is
-	// after it whenever this runs.
-	pgPoll(t, "the other sleeper to lead its own group", func() bool {
-		g, err := syscall.Getpgid(other.cmd.Process.Pid)
-		return err == nil && g == other.cmd.Process.Pid
-	})
-	old, err := ReapGroups([]int{other.cmd.Process.Pid}, otherStarted.Add(2*time.Second), testenv.HangLimit(t), 5*time.Millisecond)
-	if err != nil || len(old) != 0 {
-		t.Fatalf("ReapGroups of an older process = %v, %v, want none found and no error", old, err)
-	}
-
-	if err := os.WriteFile(ready, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	testenv.Receive(t, "the exit of the shell", shell.done)
-
-	// The sleeper started after start, so it is in the window however long the steps took;
-	// it ends on SIGTERM, so the grace is one no machine reaches.
-	found, err := ReapGroups(groups, start.Truncate(time.Second), testenv.HangLimit(t), 5*time.Millisecond)
-	if err != nil {
-		t.Fatalf("ReapGroups: %v", err)
-	}
-	if want := []Leftover{{PID: sleeper, Command: "sleep", Found: "group"}}; !slices.Equal(found, want) {
-		t.Fatalf("ReapGroups found %v, want %v", found, want)
-	}
-	pgPoll(t, "the sleeper to be gone", func() bool {
-		return errors.Is(syscall.Kill(sleeper, 0), syscall.ESRCH)
-	})
 	if other.exited() {
-		t.Fatal("the sleeper outside the shell was stopped")
+		t.Fatal("the sleeper outside the shell exited")
 	}
 }
 
@@ -298,7 +264,7 @@ func lo2StartSleeper(t *testing.T) (shell, sleeper int) {
 
 // A loaded machine starts the watch well after the worker. A process the worker started
 // before then is the worker's all the same.
-func TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore(t *testing.T) {
+func TestGroupWatchStartedLateStillCountsWhatTheWorkerStartedBefore(t *testing.T) {
 	t.Parallel()
 	root, sleeper := lo2StartSleeper(t)
 	started := time.Now()
@@ -312,12 +278,12 @@ func TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore(t *testing.T)
 	if !slices.Contains(groups, sleeper) {
 		t.Fatalf("watched groups %v, want the sleeper's group %d", groups, sleeper)
 	}
-	found, err := ReapGroups([]int{sleeper}, w.Since(), testenv.HangLimit(t), 5*time.Millisecond)
+	found, err := GroupProcesses([]int{sleeper}, w.Since())
 	if err != nil {
-		t.Fatalf("ReapGroups: %v", err)
+		t.Fatalf("GroupProcesses: %v", err)
 	}
 	if len(found) != 1 || found[0].PID != sleeper {
-		t.Fatalf("ReapGroups found %v, want the sleeper %d", found, sleeper)
+		t.Fatalf("GroupProcesses found %v, want the sleeper %d", found, sleeper)
 	}
 }
 
@@ -343,24 +309,59 @@ func TestMergeLeftoversDropsGroupEntriesOfMarkerPids(t *testing.T) {
 	}
 }
 
-func TestReapGroupsKillsAProcessThatIgnoresTermAfterGrace(t *testing.T) {
+func TestReapAttemptGroupsKillsAMarkedProcessThatIgnoresTermAfterGrace(t *testing.T) {
 	t.Parallel()
+	m := NewMarker("test", "reap-attempt-groups")
 	since := time.Now().Truncate(time.Second)
-	p := reapStart(t, reapSleepBin(t), "", true)
+	p := reapStart(t, reapSleepBin(t), m, true)
 	const grace = 300 * time.Millisecond
 	begin := time.Now()
-	found, err := ReapGroups([]int{p.pid()}, since, grace, 5*time.Millisecond)
+	found, err := ReapAttemptGroups([]int{p.pid()}, since, m, -1, grace, 5*time.Millisecond)
 	if err != nil {
-		t.Fatalf("ReapGroups: %v", err)
+		t.Fatalf("ReapAttemptGroups: %v", err)
 	}
 	if elapsed := time.Since(begin); elapsed < grace {
-		t.Fatalf("ReapGroups returned after %v, before the grace of %v", elapsed, grace)
+		t.Fatalf("ReapAttemptGroups returned after %v, before the grace of %v", elapsed, grace)
 	}
-	if want := []Leftover{{PID: p.pid(), Command: "sleep", Found: "group"}}; !slices.Equal(found, want) {
+	if want := []Leftover{{PID: p.pid(), Command: "sleep", Found: "marker"}}; !slices.Equal(found, want) {
 		t.Fatalf("found %v, want %v", found, want)
 	}
 	if sig := reapWaitExit(t, p); sig != syscall.SIGKILL {
 		t.Fatalf("process ended by %v, want SIGKILL", sig)
+	}
+}
+
+func TestReapAttemptGroupsWithinReapsMarkedProcessesOnlyInItsWindow(t *testing.T) {
+	t.Parallel()
+	ragSkipUnsupported(t)
+	m := NewMarker("test", "reap-attempt-groups-within")
+	p := reapStart(t, reapSleepBin(t), m, false)
+	pgids := []int{p.pid()}
+
+	// The process started now, so a window that ended a minute ago does not hold it. Its start
+	// time may read up to a second early, far from that minute.
+	ended := time.Now().Add(-time.Minute)
+	found, err := ReapAttemptGroupsWithin(pgids, ended.Add(-time.Minute), ended, m, -1, testenv.HangLimit(t), 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("ReapAttemptGroupsWithin: %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("found %v outside the window, want none", found)
+	}
+	if p.exited() {
+		t.Fatalf("marked process outside the window was stopped: %v", p.cmd.ProcessState)
+	}
+
+	found, err = ReapAttemptGroupsWithin(pgids, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), m, -1, testenv.HangLimit(t), 5*time.Millisecond)
+	if err != nil {
+		t.Fatalf("ReapAttemptGroupsWithin: %v", err)
+	}
+	if want := []Leftover{{PID: p.pid(), Command: "sleep", Found: "marker"}}; !slices.Equal(found, want) {
+		t.Fatalf("found %v, want %v", found, want)
+	}
+	// It ends on SIGTERM, so the grace is one no machine reaches.
+	if sig := reapWaitExit(t, p); sig != syscall.SIGTERM {
+		t.Fatalf("process ended by %v, want SIGTERM", sig)
 	}
 }
 
