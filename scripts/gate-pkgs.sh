@@ -1,8 +1,9 @@
 #!/bin/sh
 # Prints the go test package arguments of `make test`. Run it from the repository root.
 # MILL_GATE_CHANGED_FILES names a file listing the changed paths, one per line and relative to the
-# root: the output is the packages holding them, without their dependents. Without such a list, or
-# when a change can affect any package, the output is ./...
+# root: the output is the packages holding them and the packages of the module that import one of
+# them directly (from code or tests), found with go list. Without such a list, when a change can
+# affect any package or when go list fails, the output is ./...
 set -eu
 
 list=${MILL_GATE_CHANGED_FILES:-}
@@ -69,7 +70,57 @@ if [ -z "$pkgs" ]; then
 	echo ./...
 	exit 0
 fi
-sorted=$(printf '%s' "$pkgs" | LC_ALL=C sort -u)
+
+# Prints a one-line reason for running every package on stderr and ./... on stdout, and ends the
+# script.
+everything() {
+	echo "gate-pkgs.sh: $1; running every package" >&2
+	echo ./...
+	exit 0
+}
+
+# The packages of the module that import a changed package, from its code or its tests, run too.
+# Only direct importers are added.
+errs=$(mktemp) || everything "cannot create a temporary file"
+trap 'rm -f "$errs"' EXIT
+if ! mod=$(go list -m -f '{{.Path}} {{.Dir}}' 2>"$errs"); then
+	everything "go list -m failed: $(head -n 1 "$errs")"
+fi
+modpath=${mod%% *}
+moddir=${mod#* }
+if [ -z "$modpath" ] || [ -z "$moddir" ] || [ "$modpath" = "$mod" ]; then
+	everything "go list -m printed no module path and directory"
+fi
+if ! listed=$(go list -e -f '{{.ImportPath}} {{join .Imports ","}},{{join .TestImports ","}},{{join .XTestImports ","}} {{.Dir}}' ./... 2>"$errs"); then
+	everything "go list ./... failed: $(head -n 1 "$errs")"
+fi
+changed=$(printf '%s' "$pkgs" | LC_ALL=C sort -u)
+# Each line of $listed is the import path, the imports joined with commas and the directory. The
+# values reach awk through the environment, which keeps their newlines and backslashes.
+if ! dependents=$(printf '%s\n' "$listed" | MODPATH=$modpath MODDIR=$moddir CHANGED=$changed awk '
+BEGIN {
+	modpath = ENVIRON["MODPATH"]
+	moddir = ENVIRON["MODDIR"]
+	n = split(ENVIRON["CHANGED"], dirs, "\n")
+	for (i = 1; i <= n; i++) {
+		d = dirs[i]
+		if (d == ".") want[modpath] = 1
+		else if (substr(d, 1, 2) == "./") want[modpath "/" substr(d, 3)] = 1
+	}
+}
+NF >= 3 {
+	dir = substr($0, length($1) + length($2) + 3)
+	m = split($2, imports, ",")
+	for (i = 1; i <= m; i++) {
+		if (!(imports[i] in want)) continue
+		if (dir == moddir) print "."
+		else if (substr(dir, 1, length(moddir) + 1) == moddir "/") print "./" substr(dir, length(moddir) + 2)
+		break
+	}
+}'); then
+	everything "cannot read the importers from go list"
+fi
+sorted=$(printf '%s\n%s\n' "$changed" "$dependents" | grep -v '^$' | LC_ALL=C sort -u)
 set -f
 # Unquoted: the lines become one line.
 echo $sorted
