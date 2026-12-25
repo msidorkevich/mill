@@ -2293,7 +2293,7 @@ You can still mark a PR ready on the forge yourself. See the `ready` event in
 **`waits for #N`.** A stacked PR that still waits for its parent is shown as waiting, not as a
 merge:
 
-- `mill needs` lists it as `g1/b #2 — waits for #1 (g1/a)` with the PR link under it; a PR that
+- `mill needs` lists it as `g1/b #2 — waiting: parent g1/a (#1) to land` with the PR link under it; a PR that
   targets the base branch is `g1/a #1 — review and merge` (see [Needs you](#needs-you-mill-needs)).
 - `mill review waves` puts it in a later round, as `into review/g1/a  waits for #1 (g1/a)`.
 - The dashboard's task tree shows `+ waits for g1/a` under the pending task, and the merge order
@@ -2920,7 +2920,7 @@ does it:
 g3     g3 — merges last checked 12 minutes ago  ->  mill run g3
 g3     g3/parse #514 — review and merge  ->  merge #514 on GitHub
        https://github.com/acme/app/pull/514
-g3     g3/lex #515 — waits for #514 (g3/parse)  ->  merge #514 on GitHub first
+g3     g3/lex #515 — waiting: parent g3/parse (#514) to land
        https://github.com/acme/app/pull/515
 g4     g4/cli no PR yet — stuck: no run is working on it  ->  mill run g4
 g4     g4 — 2 tasks wait for a run  ->  mill run g4
@@ -2958,9 +2958,56 @@ recorded. With a status hook (`status` set), the merge item of a published task 
 while no CI status at all has been recorded for it. Once any status is recorded, the task is
 listed, also when that status is `pending` or `none`, or is for an older head after a restack or a
 re-publish: the item then says `CI running` until CI reports a final result for the current head.
-Without a status hook, every open review branch is listed at once with no CI label and `ci` set to
-`unknown`, and nothing waits for CI. `CI fixer found nothing to change` is added to the item only
+Without a status hook no CI status is ever recorded: every open review branch has `ci` set to
+`unknown` and no CI label, and it waits with `waiting: CI running at <sha>` (see below). `CI fixer found nothing to change` is added to the item only
 for a task whose CI fixer of an older version left nothing to change.
+
+**When a merge is listed.** A PR is listed as `review and merge` (a merge item with the forge command)
+only when mill finds merging it safe: it targets the base branch, every dependency of its task has
+landed, CI is green at the published head and the task is `ci-green`, the PR is not a draft, and the
+forge reports it mergeable. A PR that fails one of these is not dropped: it stays in the list as an
+informational item with no command, whose text is the first rule that fails, checked in this order:
+
+| waiting text | when |
+|---|---|
+| `waiting: PR targets <branch>, not <base>` | the PR targets a branch other than the base |
+| `waiting: parent <task> (#<N>) to land` | a dependency has not landed; `(#N)` is its PR, when it has one (`waiting: parent <task> to land` without one) |
+| `waiting: CI fixer` | the keeper's CI fixer is queued or running for the task |
+| `waiting: CI failed at <sha>; the keeper's CI fixer takes it` | the published head failed CI |
+| `waiting: CI running at <sha>` | CI has no final success for the published head yet: pending, a result for an older head, or the task is not `ci-green` |
+| `waiting: draft state unknown` | the forge did not report whether the PR is a draft |
+| `waiting: still a draft` | the PR is a draft |
+| `waiting: forge reports conflicting` | the forge reports that the PR conflicts |
+| `waiting: forge has not reported mergeable` | the forge has not reported mergeability yet |
+
+`<sha>` is the first 8 characters of the published head. A safe PR whose branch conflicts with the
+base is not a wait: it is listed as `conflicts with <base> in <files>; rebase it` (see below).
+
+The waiting items print like the other items, with the CI label before the dash when there is one and
+no command:
+
+```
+g3     g3/parse #514 CI running — waiting: CI running at 3f9c2a1e
+       https://github.com/acme/app/pull/514
+g1     g1/b #2 ci-red — waiting: CI fixer
+       https://github.com/acme/app/pull/2
+g1     g1/c #3 ci-green — waiting: still a draft
+       https://github.com/acme/app/pull/3
+```
+
+**On the dashboard.** The waiting items are not in the Needs list. The Tasks pane shows the text of
+the task's waiting item on its row, in place of the merge hint, as ` · waiting: CI running at 3f9c2a1e`.
+The text is cut at its first `;` (so the row reads `waiting: CI failed at <sha>`), and the goal's task ids in it are shortened. The merge
+key `m` on that task shows the same text instead of starting a merge.
+
+**Publish and the keeper's re-publish.** A publish fetches the remote before it chooses the stack, so
+the base it stacks on is the remote's current tip and not the one fetched last. If the fetch fails, the
+publish stops with that error and pushes nothing: check the remote and the network, then publish again.
+The keeper re-publishes a green PR whose published tree differs from its head: a `ci-green` task whose PR
+targets the base, whose dependencies have all landed and whose published commit has another tree than its
+head is published again instead of being marked ready for review, and the next CI result is awaited at
+the new head. A CI failure on a published commit whose tree differs from the one publish would build now
+is re-published the same way, not sent back to the implementer.
 
 **Stuck tasks.** A task that is `running` while no live process claims it (the run that worked on
 it died or was stopped) is listed as `stuck: no run is working on it`, with `mill run <goal>`,
@@ -3008,8 +3055,9 @@ A merge item's PR link goes on its own line, indented, right under the item, so 
 PR to review and merge it. The title of the task is left out of the line; the task's detail view
 shows it.
 
-A stacked item names the PRs it waits for. When one of them is already merged but mill has not
-landed its task, it reads `waits for #514 (merged; mill lands it)`. This is checked in
+A stacked item names the parent it waits for, as `waiting: parent <task> (#<N>) to land`. A parent
+whose PR is already merged on the forge still holds the child until mill has landed its task, which
+`mill run` does on its own timer (see [merge detection](#merge-detection-on-its-own-timer)). This is checked in
 the local repository, so a merge shows once the base branch has been fetched. `mill needs --json`
 items carry the task's PR number as `pr_number` when known.
 
@@ -3269,10 +3317,14 @@ On macOS, Apple's own programs (for example `/usr/bin/yes`, `/bin/sleep` and `/b
 expose their environment, so the marker cannot find them. To catch those too, mill samples the
 process groups used by the worker's descendants every second during an attempt or planner call.
 When the run ends, mill kills the user's processes in those groups that started after the attempt
-or planner call began, with the same SIGTERM, then SIGKILL after about 2s.
+or planner call began, with the same SIGTERM, then SIGKILL after about 2s. Mill kills only the processes
+of those groups that carry the attempt's marker, or whose parent chain reaches a marked process or the
+attempt's worker process; a process with a readable environment and no marker is never killed (its group
+id may have been recycled by an unrelated process).
 
 For an attempt, processes found this way are reported in the same line and `leftover_killed` event as
-marker finds, and the event's `found` field says `marker` or `group`. The attempt's sampled groups
+marker finds, and the event's `found` field says `marker` or `parent` (see
+[REFERENCE.md](REFERENCE.md#event-stream-mill-events)). The attempt's sampled groups
 are stored, so crash recovery kills them too. The planner's sampled groups are not stored, so crash
 recovery does not kill them, and what mill finds in them appears only in the planner's log line.
 

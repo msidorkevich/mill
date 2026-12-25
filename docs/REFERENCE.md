@@ -1740,6 +1740,20 @@ The kind `marked-ready` (scope `task`) records that the keeper's `ready` event s
 `data.head` is the published commit. A head with this event is not sent `ready` again (see
 [CI status](#ci-status)).
 
+The kind `leftover_killed` (scope `task`) records the leftover processes that mill killed after an
+attempt or a gate command, one event for each run that killed any. For an attempt, the event has `n`,
+`role`, `pids` and `commands` (the process names) and `found`, one value per process:
+
+- `marker`: the process carries the attempt's marker in its environment.
+- `parent`: the process's environment is hidden, and its parent chain reaches a marked process or the
+  attempt's root, the worker process the attempt started.
+
+The attempt's process groups are sampled during the attempt, and a process in them is killed only in
+these two cases. A process whose environment is readable and carries no marker is never killed, since
+its group id may have been recycled by an unrelated process, and a hidden-environment process whose
+parent chain reaches neither is left alone. A gate command's event has no `found`: it has `cmd`,
+`commands`, and `phase` (for a run outside the task gate) or `n` (for the task gate's attempt).
+
 The kind `operator-action` records what the operator (or mill) did to a goal or task. Its data:
 `action`, `origin` (`cli`, `dashboard` or `forge`), `task` and `detail`. The action `grant` is
 recorded by `mill task grant` (and the dashboard key `b`); its `detail` is the granted limits. The
