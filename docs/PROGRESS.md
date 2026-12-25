@@ -4241,6 +4241,9 @@ docs task ticks it and moves it into the goal's section.
   recorded no CI status for any PR, while a combined check ran 4 probes that each waited for a
   gate slot. The Mac was awake. #1172 and #1178 became ready to merge just as late. CI polling
   should not wait for a combined check.
+  Again on 2026-12-24 during `g152`: the run recorded no CI status from 18:40:25 UTC until after
+  18:54, while a combined check ran from 18:40:42 to 18:53:48. #1196, #1197 and #1198 stayed
+  drafts with green CI on GitHub, and Needs You said "CI running" for #1196.
 - [x] Finding 256: the combined check runs on stacked branches whose parent has just landed, before
   they are moved onto the new master. On 2026-12-23 #1160 (`g148/run-holds-awake`) landed at
   15:48:09 UTC, and a combined check started at 15:48:15. It merged `doctor-sleep-and-uncovered-goals`,
@@ -4276,7 +4279,7 @@ docs task ticks it and moves it into the goal's section.
   tasks from its plan: id, title, size, model, dependencies and the cost estimate, marked as
   planned, not created. The dashboard should open the plan's detail (spec, owns, checks) the way
   it opens a task's.
-- [ ] Finding 260: the attempt leftover reaper kills unrelated processes of the user. On
+- [x] Finding 260: the attempt leftover reaper kills unrelated processes of the user. On
   2026-12-23 at 21:06, `g151/tui-hides-closed`'s implementer timed out after an hour, and its
   `leftover_killed` event lists CommCenter (pid 250; launchd restarted it as pid 283) and parsecd
   among the processes killed. Earlier events show the same kind of kill: `commerce` (2026-12-20),
@@ -4296,7 +4299,8 @@ docs task ticks it and moves it into the goal's section.
   should be killed only when its parent chain reaches a marked process or the attempt's root. An
   orphaned `/bin/sleep` left behind costs nothing. Killing a process that is not the attempt's
   should never happen.
-- [ ] Finding 261: Needs You lists merges that are not safe to do. `mill needs` and the
+  Fixed in `g152`: the leftover reaper kills a process found in a sampled process group only when it carries the attempt's `MILL_ATTEMPT` marker, or, when macOS hides its environment, when its parent chain reaches a marked process or the attempt's root. A process with a readable environment and no marker is never killed. The attempt pipeline, the planner and crash recovery use this rule, and the group reap that killed by group alone is removed. `leftover_killed` events report `found` as `marker` or `parent`.
+- [x] Finding 261: Needs You lists merges that are not safe to do. `mill needs` and the
   dashboard's Needs You section give every published task the action "review and merge"
   (`internal/needs/needs.go`, `Mergeable: true`). CI changes only the label next to it. On
   2026-12-23 and 2026-12-24 during `g151` the operator was told to "merge #1171 on GitHub" while its
@@ -4311,6 +4315,7 @@ docs task ticks it and moves it into the goal's section.
   the CI fixer, a stacked PR, or a draft is not an action. It may be shown as information
   ("waiting: CI running at a807cbcd") outside Needs You. Blocked tasks and plans to approve
   stay.
+  Fixed in `g152`: the status hooks report the PR's draft flag and mergeability, and each ci-status event records them. `mill needs` and Needs You list a merge only when the PR is open, targets the base, is not a draft, has green CI at its current head, is mergeable and every dependency has landed. Every other published PR is shown outside Needs You as information that says what it waits for ("waiting: CI running at …", "waiting: parent X (#N) to land").
 - [ ] Finding 262: a queued CI fix shows as running while it waits for an agent slot. On
   2026-12-23 the dashboard showed "keeper work: ci-fix g151/publish-equal-tree-republished,
   running for 19m14s", and `mill needs` showed "running: CI fixer". The run log said "keeper ci-fix
@@ -4343,7 +4348,7 @@ docs task ticks it and moves it into the goal's section.
   `a2-implementer/nohome/go/pkg/mod/golang.org/x/sys@v0.50.0/go.mod`. Go makes module files
   read-only. Cleanup should make the attempt's tmp tree writable before removing it, or run `go
   clean -modcache` with that cache.
-- [ ] Finding 267: a PR published onto an outdated base stays a draft forever. On 2026-12-24
+- [x] Finding 267: a PR published onto an outdated base stays a draft forever. On 2026-12-24
   #1186 (`g151/run-applies-retry-requests`) landed at 07:43:35 UTC, detected on the forge. At
   07:43:51 the run published its dependent `scheduler-follow-verified` as #1188, built on
   `32ba0c3a`, master before #1186: the local `origin/master` had not been fetched. CI passed at
@@ -4354,3 +4359,53 @@ docs task ticks it and moves it into the goal's section.
   marked it ready on GitHub and merged it. Master was fine, because GitHub merged it onto the real
   master. A publish after a dependency lands should fetch the base first. A green task whose
   published tree differs from its head's should be re-published, never skipped silently.
+  Fixed in `g152`: a publish that follows a dependency landing fetches the base first, and the keeper re-publishes a green task whose published tree differs from its head's tree instead of skipping it. An end-to-end test covers the #1188 case.
+- [ ] Finding 268: goals whose tasks were all dropped before the fix of finding 242 never close.
+  On 2026-12-24, after `g151` landed with that fix, `mill goal list` still showed `g144 done`,
+  `g146 blocked` and `g147 done`. Each had one task, dropped days before, and the fix closes a
+  goal only when `mill goal drop` or a task drop happens. The operator dropped the three goals by
+  hand with `mill goal drop`. Sync, or a store migration, should give a goal with no live task
+  left the closed status `dropped`, whenever its tasks were dropped.
+- [ ] Finding 269: with no open goal the dashboard is empty and says "no goals yet: press n to
+  plan one". On 2026-12-24, after `g151` landed and three old goals were dropped, the store held
+  151 closed goals, and a `mill plan` started from the CLI was running. The operator saw an
+  empty dashboard and asked whether landed goals had stopped being shown (finding 242 hides
+  them by default). The Goals pane should say that closed goals are hidden and that `mill tui
+  --all` shows them. It should also show a planning run in progress, wherever it was started.
+- [ ] Finding 270: the gate's `make check` skips packages that import a changed package. On
+  2026-12-24 `g152/needs-lists-only-safe-merges` changed `internal/needs` and `internal/cli`, and
+  its attempt gate ran the tests of those two packages only. `internal/tui` imports
+  `internal/needs`, and its `TestMergeOrderShowsWaitsFor` (`internal/tui/merge_order_test.go`)
+  failed under the new rule. The full suite found it only at sync after a restack, and the task
+  blocked at 19:31 UTC with four tasks behind it. After a retry the task already sat on master,
+  so no sync gate ran: the narrow gate passed again, the task was published as #1204 at 20:30,
+  and CI failed at 20:41 on the same test. The gate should also run the packages that import a
+  changed package. See also findings 241 and 265.
+- [ ] Finding 271: the plan split a change from the fix of the tests it breaks, and a retry
+  does not carry the failure that blocked it. In `g152` the planner gave
+  `needs-lists-only-safe-merges` the new merge rule and its dependent `tui-shows-waiting-prs`
+  all of `internal/tui/**`, including `TestMergeOrderShowsWaitsFor`, which the rule breaks. The
+  first task alone could never pass the full suite, and its implementer was told not to touch a
+  file another task owns. After `mill run g152 --retry-blocked` the new attempt's prompt
+  (`.mill/runs/g152/needs-lists-only-safe-merges/a2/implementer.prompt.md`) did not name the
+  failing test, so the attempt changed nothing that mattered. The CI fix that followed contradicts
+  itself: it says changes a CI failure needs may touch files outside the task's own, and also
+  never to touch a file another task owns. It fixed the test in under two minutes for $0.62. The
+  planner should keep a change and the fixes of the tests it breaks in one task. A retry should
+  give the implementer the failure that blocked the task, and the CI-fix prompt should say
+  plainly which rule wins.
+- [ ] Finding 272: keeper rounds leave no trace the operator can see. On 2026-12-24 at 21:09 UTC,
+  after #1204 landed, the keeper restacked four branches onto `39fc0e08`, re-published #1205 to
+  #1208, reused one gate for an equal tree and deferred another to CI, all within seconds and
+  with no herdr tab. CI then ran on GitHub while the goal showed `done` and nothing else showed
+  progress, and the operator reported it as a bug. The dashboard should keep a short history of
+  recent keeper actions ("21:09 restacked 4 onto 39fc0e08; re-published #1205, #1206") and show
+  what waits on the forge (finding 261's waiting rows show part of it).
+- [ ] Finding 273: a docs-only PR runs the whole CI suite. `.github/workflows/check.yml` runs
+  `make ci`, every package and the end-to-end tests, about 10 minutes, on every pull request
+  whatever it changes. The g152 docs PR #1209 and g151's #1190 changed only `docs/`, and #1190
+  went red on an unrelated flaky test (finding 212). Some tests do read the docs:
+  `internal/repotest` checks doc links and that every config key is documented. When a pull
+  request changes only `docs/**/*.md`, the workflow should run just those doc tests. It should
+  still report the same check, because skipping the workflow (`paths-ignore`) would leave mill's
+  status hook with no CI result and the PR would never turn green.
