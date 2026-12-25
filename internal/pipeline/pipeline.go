@@ -378,6 +378,12 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		p.logf("%s retry: the %s gate at %s blocked it; giving the attempt its failure", t.ID, bf.Phase, strx.Short(bf.Head))
 		findings = bf.Findings
 	}
+	// A task blocked by a full-suite gate outside an attempt gates the whole suite in every
+	// attempt of this run: a pass of only what it changed would not show the block is fixed.
+	fullGatePhase := ""
+	if blocked {
+		fullGatePhase = bf.Phase
+	}
 	requests, err := ScopeRequests(ctx, p.Store, t.ID)
 	if err != nil {
 		return Outcome{}, err
@@ -748,7 +754,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 		// The gate runs no agent: its agent slot is free for another task meanwhile.
 		slot.Release()
-		gr, err := p.taskGate(ctx, t, n, startSHA, br.HeadSHA, gopts)
+		gr, err := p.taskGateFull(ctx, t, n, startSHA, br.HeadSHA, gopts, fullGatePhase)
 		if err != nil {
 			return out, err
 		}
@@ -1504,6 +1510,14 @@ func (p *Pipeline) recordGateCPU(ctx context.Context, taskID string, n int, g ga
 // PhaseLoadWait, then PhaseGate. The caller checks ctx
 // afterwards: an interrupted gate (or wait for a slot) is meaningless.
 func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, head string, gopts gate.Options) (gr gateRun, err error) {
+	return p.taskGateFull(ctx, t, n, startSHA, head, gopts, "")
+}
+
+// taskGateFull is taskGate with the phase of the block failure the run started with. When
+// fullPhase names the gate (publish, rebase, keeper or sync) that blocked the task, the gate
+// runs the full suite with no changed-files list and reuses only a full pass, as publish
+// does; otherwise it is scoped to what the attempt changed.
+func (p *Pipeline) taskGateFull(ctx context.Context, t store.Task, n int, startSHA, head string, gopts gate.Options, fullPhase string) (gr gateRun, err error) {
 	tree, err := gitx.HeadTree(ctx, gopts.Dir)
 	if err != nil {
 		return gr, fmt.Errorf("gate of attempt %d: %w", n, err)
@@ -1518,15 +1532,23 @@ func (p *Pipeline) taskGate(ctx context.Context, t store.Task, n int, startSHA, 
 		}
 		return gr, fmt.Errorf("gate of attempt %d: %w", n, err)
 	}
-	// The task's gate may scope itself to what the attempt changed; other gates run in full.
-	gopts.ChangedFiles, err = attemptChangedFiles(ctx, gopts.Dir, startSHA, head)
-	if err != nil {
-		if ctx.Err() != nil {
-			return gr, nil // interrupted: no command ran
+	// The task's gate may scope itself to what the attempt changed; other gates run in full,
+	// and so does the gate of a task a full-suite gate blocked.
+	var fingerprint string
+	if fullPhase != "" {
+		gopts.ChangedFiles = nil
+		fingerprint = store.GateFingerprint(p.Cfg.CheckCmd, t.Checks, p.Cfg.GateEnv, p.Cfg.TestReports)
+		p.logf("%s a%d gate      runs the full suite: the task was blocked by the %s gate", t.ID, n, fullPhase)
+	} else {
+		gopts.ChangedFiles, err = attemptChangedFiles(ctx, gopts.Dir, startSHA, head)
+		if err != nil {
+			if ctx.Err() != nil {
+				return gr, nil // interrupted: no command ran
+			}
+			return gr, fmt.Errorf("gate of attempt %d of task %s: %w", n, t.ID, err)
 		}
-		return gr, fmt.Errorf("gate of attempt %d of task %s: %w", n, t.ID, err)
+		fingerprint = p.scopedFingerprint(t, gopts.ChangedFiles)
 	}
-	fingerprint := p.scopedFingerprint(t, gopts.ChangedFiles)
 	var waitErr error
 	slot, err := p.taskGateSlot(ctx, t, n, func() {
 		waitErr = p.Store.SetTaskStatus(ctx, t.ID, store.TaskRunning, store.PhaseGateWait, "")
