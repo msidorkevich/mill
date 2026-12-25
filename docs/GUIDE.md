@@ -34,15 +34,18 @@ that starts with `//go:build e2e`.
 
 **Gates run only what changed.** A task's gate names its changed files in `MILL_GATE_CHANGED_FILES`
 (see [Changed files of a task](REFERENCE.md#changed-files-of-a-task)), and `make test` (so `make check`)
-then runs only the packages holding those files (`scripts/gate-pkgs.sh`), not the packages that depend
-on them. A change to `go.mod`, `go.sum`, the `Makefile`, `scripts/` or `.github/`, and a missing or empty
-list, run every package. The task's own checks, from its spec, run in its gate as well. A scoped gate
+then runs only the packages holding those files and the module's packages that import one of them, test
+imports included (`scripts/gate-pkgs.sh` finds the importers with `go list`). Packages further up the
+import chain are not added. A change that can affect any package runs every package (`./...`): a change
+to `go.mod`, `go.sum`, the `Makefile`, `scripts/` or `.github/`, a missing or empty list, and a `go list`
+that fails. A task retried after a block by a sync, rebase, keeper or publish gate runs its attempt gate
+on the full suite. The task's own checks, from its spec, run in its gate as well. A scoped gate
 always runs the cheap contract tests as well, in whatever package they live: the JSON documents, the
 output schemas and the doc links, listed in `scripts/contract-tests.txt` (see
 [Contract tests](REFERENCE.md#contract-tests)). A change that breaks a contract in a package it did not
-touch therefore fails its own gate. The other dependent packages such as `internal/cli` are left to CI,
-which runs `make ci` (every package, with `-tags e2e`) on every PR and catches what a task gate does
-not. Run by hand, without `MILL_GATE_CHANGED_FILES`, `make check` runs every package as before.
+touch therefore fails its own gate. Packages that only reach the changed code through a longer import
+chain are left to CI, which runs `make ci` (every package, with `-tags e2e`) on every PR and catches what
+a task gate does not. Run by hand, without `MILL_GATE_CHANGED_FILES`, `make check` runs every package as before.
 
 `make check` shows live progress when [gotestsum](https://github.com/gotestyourself/gotestsum) is on
 your PATH. Install it with `brew install gotestsum` or
@@ -80,7 +83,10 @@ read, the run fails and asks for `BURNERS`, so a stress run never guesses.
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
 through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make ci` on
 ubuntu-latest and macos-latest (`.github/workflows/check.yml`): pull requests on Linux only, and
-pushes to master, the nightly run and manual runs on both. The `flaky` CI job runs
+pushes to master, the nightly run and manual runs on both. A pull request that changes only
+`docs/**/*.md` runs just the doc tests (`internal/repotest`) under the same `check` job, so a docs-only
+change does not run the full suite. The job keeps its name, `check`, in that case too. Pushes to master,
+the nightly run and manual runs always run everything. The `flaky` CI job runs
 `make flaky` (`go test -count=3 -race ./...`) on ubuntu-latest to repeat the tests under the race
 detector and expose flaky tests; it is not part of `make check`.
 
@@ -1636,8 +1642,9 @@ that one task. Neither revives a rejected task or a task held by one: `mill revi
 does, and mill names it wherever it suggests a next step for a rejected task. To change a stopped goal task's spec, run
 `mill task edit g1/<task>` (it updates the task row only; dependencies can be added
 but not removed or reordered, see `mill task edit` above), then `mill run g1 --retry-blocked`.
-Verified tasks are not run again. A task blocked for a loop (its attempts repeated or alternated,
-see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block
+Verified tasks are not run again. The new attempt is given the failure that blocked the task: the gate
+command, the failing tests and the log tail, so the implementer knows what to fix. A task blocked for a
+loop (its attempts repeated or alternated, see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block
 survives `--retry-blocked`.
 
 **Retry while a scheduler runs.** When another `mill run` holds the repository's run lock (running
@@ -2466,7 +2473,8 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
 - **Sends back red CI** (with `ci_fix`). A published task whose published head fails CI is sent back to
   its implementer with the failing checks as findings, unless the failure is on a stale base or its
   tree differs from the one it publishes now (then it is restacked or re-published instead). Each
-  failure is sent back once. See [Fixing CI failures](REFERENCE.md#ci-status).
+  failure is sent back once. A CI fix may change files that
+  another task of the goal owns when the CI failure needs it. See [Fixing CI failures](REFERENCE.md#ci-status).
 - **Re-publishes** published tasks whose branch changed, so `review/*` follows.
 - **Publishes the approval queue** last, dependencies first: each approved task is published as
   `mill review approve` would. One still refused only because of a dependency stays queued and
