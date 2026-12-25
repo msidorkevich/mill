@@ -166,7 +166,8 @@ Rules for the plan:
   exercise several pieces are separate tasks, and the e2e test task depends on the others.
 - A task rated complexity high is size S: split concurrency, crash-recovery and cross-cutting
   state work into the smallest steps that each pass the gate (e.g. a store method with its
-  unit tests; then the code that calls it; then the e2e test).
+  unit tests and the existing tests its change breaks; then the code that calls it; then the
+  e2e test).
 - A task's acceptance criteria are about one change; more than 6 acceptance items means it
   should be split. A task that is M with complexity high, or has more than 6 acceptance items,
   is flagged as too big and sent back to be split.
@@ -201,16 +202,21 @@ Rules for the plan:
   before the tasks that rely on that behaviour, and those tasks depend on them.
 - Tasks that can run in parallel must not own test files of the same Go package or Gradle
   module: make one depend on the other instead.
+- A task that changes behaviour also updates the existing tests that the change breaks, in the
+  same task. It owns those test files, even when they are in another package (for example a
+  change to internal/needs that breaks a test in internal/tui). The change cannot pass the full
+  suite without them, so never leave them to a dependent or parallel task.
 - When a task changes an output format (a log line, a printed message, an error text, JSON
   fields), search the repository's tests for that output (the format string or a distinctive
-  part of it). Add the matching test files to the task's owns, or make the task depend on the
-  task that owns them. Matching tests outside the goal belong to the task.
+  part of it). Add the matching test files to the task's owns, as the rule above says. Matching
+  tests outside the goal belong to the task.
 - A task that adds or changes a --json field, a config key or other pinned output owns the golden or doc file that pins it (for example a testdata/*.golden file or docs/CONFIG.md); never leave it to a later task.
 - When a task's new tests call code in files another task of the plan owns or changes (for example a hook document builder or a store method), make the task depend on that task, even if they share no files.
 - Test helpers added to a package shared with sibling tasks get a task-specific prefix, to
   avoid clashing declarations; say so in the spec of each such task.
 - Put tests that span several tasks' features in their own test task that depends on those
-  tasks, so the feature tasks stay independent.
+  tasks, so the feature tasks stay independent. This is about new tests only; existing tests
+  that a change breaks stay with that change (see the rule about behaviour changes above).
 - When two tasks need the same file, split the work by file where possible. Two tasks that
   both edit the same file must never be independent: one must depend on the other.
 - Tasks that do not depend on each other own disjoint files where possible, so they can run
