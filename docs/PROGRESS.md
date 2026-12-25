@@ -4244,6 +4244,13 @@ docs task ticks it and moves it into the goal's section.
   Again on 2026-12-24 during `g152`: the run recorded no CI status from 18:40:25 UTC until after
   18:54, while a combined check ran from 18:40:42 to 18:53:48. #1196, #1197 and #1198 stayed
   drafts with green CI on GitHub, and Needs You said "CI running" for #1196.
+  Again on 2026-12-25 during `g153`, with the Mac asleep on battery from about 08:35 to 17:45 UTC
+  and dark wakes about every 17 minutes (finding 220). In those wakes the run kept starting
+  combined checks. Each failed its fetch ("could not reach remote origin after 3 attempts") and
+  was recorded as stopped 30 to 70 minutes later. #1213, #1214 and #1215 had green CI from 07:38
+  but were marked ready only at 17:54, just after the last of those checks stopped. A combined
+  check should not start during a dark wake or while the remote is unreachable, and marking a
+  green PR ready should not wait for it.
 - [x] Finding 256: the combined check runs on stacked branches whose parent has just landed, before
   they are moved onto the new master. On 2026-12-23 #1160 (`g148/run-holds-awake`) landed at
   15:48:09 UTC, and a combined check started at 15:48:15. It merged `doctor-sleep-and-uncovered-goals`,
@@ -4372,7 +4379,7 @@ docs task ticks it and moves it into the goal's section.
   empty dashboard and asked whether landed goals had stopped being shown (finding 242 hides
   them by default). The Goals pane should say that closed goals are hidden and that `mill tui
   --all` shows them. It should also show a planning run in progress, wherever it was started.
-- [ ] Finding 270: the gate's `make check` skips packages that import a changed package. On
+- [x] Finding 270: the gate's `make check` skips packages that import a changed package. On
   2026-12-24 `g152/needs-lists-only-safe-merges` changed `internal/needs` and `internal/cli`, and
   its attempt gate ran the tests of those two packages only. `internal/tui` imports
   `internal/needs`, and its `TestMergeOrderShowsWaitsFor` (`internal/tui/merge_order_test.go`)
@@ -4381,7 +4388,8 @@ docs task ticks it and moves it into the goal's section.
   so no sync gate ran: the narrow gate passed again, the task was published as #1204 at 20:30,
   and CI failed at 20:41 on the same test. The gate should also run the packages that import a
   changed package. See also findings 241 and 265.
-- [ ] Finding 271: the plan split a change from the fix of the tests it breaks, and a retry
+  Fixed in `g153`: `scripts/gate-pkgs.sh` also runs the module packages that directly import a changed package (imports and test imports, from `go list`); when `go list` fails it runs `./...`. A retry of a task blocked by a full-suite gate runs its attempt gates unscoped, so it cannot be published on a narrow pass.
+- [x] Finding 271: the plan split a change from the fix of the tests it breaks, and a retry
   does not carry the failure that blocked it. In `g152` the planner gave
   `needs-lists-only-safe-merges` the new merge rule and its dependent `tui-shows-waiting-prs`
   all of `internal/tui/**`, including `TestMergeOrderShowsWaitsFor`, which the rule breaks. The
@@ -4394,6 +4402,7 @@ docs task ticks it and moves it into the goal's section.
   planner should keep a change and the fixes of the tests it breaks in one task. A retry should
   give the implementer the failure that blocked the task, and the CI-fix prompt should say
   plainly which rule wins.
+  Fixed in `g153`: the planner's rules keep a behaviour change and the updates of the tests it breaks in one task, and the plan warns when a task's text names a test file only another task owns. A retried task's implementer gets the failure that blocked it, read from the latest failing gate or verdict. The CI-fix prompt says that changes the CI failure needs may touch files another task owns, and that this wins over the ownership rule.
 - [ ] Finding 272: keeper rounds leave no trace the operator can see. On 2026-12-24 at 21:09 UTC,
   after #1204 landed, the keeper restacked four branches onto `39fc0e08`, re-published #1205 to
   #1208, reused one gate for an equal tree and deferred another to CI, all within seconds and
@@ -4401,7 +4410,7 @@ docs task ticks it and moves it into the goal's section.
   progress, and the operator reported it as a bug. The dashboard should keep a short history of
   recent keeper actions ("21:09 restacked 4 onto 39fc0e08; re-published #1205, #1206") and show
   what waits on the forge (finding 261's waiting rows show part of it).
-- [ ] Finding 273: a docs-only PR runs the whole CI suite. `.github/workflows/check.yml` runs
+- [x] Finding 273: a docs-only PR runs the whole CI suite. `.github/workflows/check.yml` runs
   `make ci`, every package and the end-to-end tests, about 10 minutes, on every pull request
   whatever it changes. The g152 docs PR #1209 and g151's #1190 changed only `docs/`, and #1190
   went red on an unrelated flaky test (finding 212). Some tests do read the docs:
@@ -4409,3 +4418,16 @@ docs task ticks it and moves it into the goal's section.
   request changes only `docs/**/*.md`, the workflow should run just those doc tests. It should
   still report the same check, because skipping the workflow (`paths-ignore`) would leave mill's
   status hook with no CI result and the PR would never turn green.
+  Fixed in `g153`: `.github/workflows/check.yml` keeps the same job and check name, and for a pull request that changes only `docs/**/*.md` it runs just the doc tests (`internal/repotest`). On 2026-12-25 the g153 docs PR #1219 took 38 seconds.
+- [ ] Finding 274: on battery, waiting tasks give the in-flight limit as their reason, not the
+  battery. On 2026-12-25 during `g153` the Mac ran on battery, and `battery_mode` lowered the live
+  limits to one agent and one gate. `mill goal show` said "waiting: max_in_flight = 1 tasks
+  started" for four tasks. The operator read it as finding 235 coming back. Only `mill needs`
+  named the cause ("battery — on battery at 100%: one agent and one gate at a time"). A task
+  held by battery mode should say so ("waiting: on battery, one agent at a time").
+- [ ] Finding 275: Needs You keeps a PR as "still a draft" after mill marked it ready. The rule
+  of finding 261 reads the draft flag from the last `ci-status` event. On 2026-12-25 mill marked
+  #1213, #1214 and #1215 ready at 17:54:16 to 17:54:20 UTC. Their last status, from 17:54:03,
+  still said draft, and a combined check started at 17:54:20, so no newer status was read
+  (finding 255). At 17:59 `mill needs` still said "waiting: still a draft" for three PRs GitHub
+  showed ready. A `marked-ready` event newer than the last status should count as not a draft.
