@@ -171,15 +171,24 @@ func Implementer(in ImplementerInput) string {
 		}
 		b.WriteString("\n")
 	}
+	hasCI := hasCIRequest(in.Requests)
 	if len(in.SiblingFiles) > 0 {
 		b.WriteString("## Files other tasks of this goal own\n")
 		for _, s := range in.SiblingFiles {
 			fmt.Fprintf(&b, "- %s: %s\n", s.ID, strings.Join(s.Owns, ", "))
 		}
-		b.WriteString("\nDo not change these files, except one this task owns too. Documentation owned by another task is written by that task.\n\n")
+		b.WriteString("\nDo not change these files, except one this task owns too. Documentation owned by another task is written by that task.")
+		if hasCI {
+			b.WriteString(" A change the CI failure above needs may be made in these files too.")
+		}
+		b.WriteString("\n\n")
 	}
 	if len(in.Requests) > 0 {
-		writeRequests(&b, in.Requests, "Keep the changes made for these requests and never revert them.")
+		instruction := "Keep the changes made for these requests and never revert them."
+		if hasCI {
+			instruction += " Changes the CI failure above needs may touch any file, including files another task of this goal owns; this wins over the rules about owned files."
+		}
+		writeRequests(&b, in.Requests, instruction)
 	}
 	writeChecks(&b, in.CheckCmd, t.Checks, in.RunsCheck, in.NarrowCheck, in.VerifyHint)
 	// A finding that is also a request is already listed above.
@@ -200,13 +209,13 @@ func Implementer(in ImplementerInput) string {
 	if notes := strings.TrimSpace(in.PreviousNotes); notes != "" {
 		fmt.Fprintf(&b, "## Where the previous attempt got to\n%s\n\nContinue from there instead of starting over.\n\n", notes)
 	}
-	b.WriteString(`## Rules
-- Read the surrounding code first and match its style. Implement the spec and nothing more.
-- Add or update tests that prove each acceptance criterion.
-- Work only inside this directory. Do not run git commit, push, reset, checkout, rebase or branch: mill commits your changes.
-- A change outside the files the task owns is allowed only when the task's checks or check_cmd fail without it. Keep such a change minimal, never make it in a file another task of the goal owns, and explain it in your summary, which mill uses as the commit message: name the file and say why the gate needs it.
-- For long investigations, first state the cause you found and the fix you plan in a short message, before running long test runs.
-`)
+	b.WriteString("## Rules\n- Read the surrounding code first and match its style. Implement the spec and nothing more.\n- Add or update tests that prove each acceptance criterion.\n- Work only inside this directory. Do not run git commit, push, reset, checkout, rebase or branch: mill commits your changes.\n- A change outside the files the task owns is allowed only when the task's checks or check_cmd fail without it. Keep such a change minimal, ")
+	if hasCI {
+		b.WriteString("never make it in a file another task of the goal owns, except a change a CI failure listed above needs, ")
+	} else {
+		b.WriteString("never make it in a file another task of the goal owns, ")
+	}
+	b.WriteString("and explain it in your summary, which mill uses as the commit message: name the file and say why the gate needs it.\n- For long investigations, first state the cause you found and the fix you plan in a short message, before running long test runs.\n")
 	b.WriteString(processRules)
 	b.WriteString(`- When you are done, give your final answer as the structured output: summary, files_changed, notes.
 `)
@@ -263,6 +272,12 @@ func writeChecks(b *strings.Builder, checkCmd string, checks []string, runsCheck
 		b.WriteString("## check_cmd (mill runs it; do not run it yourself)\n")
 		fmt.Fprintf(b, "mill runs check_cmd (`%s`) in the gate after you finish and returns its failures to you as findings. Do not run check_cmd yourself.\n\n", checkCmd)
 	}
+}
+
+// hasCIRequest reports whether a request came from CI, whose failure may need changes to
+// files other tasks of the goal own.
+func hasCIRequest(requests []Finding) bool {
+	return slices.ContainsFunc(requests, func(f Finding) bool { return f.Source == "ci" })
 }
 
 // writeRequests writes the requests made after planning, followed by the role's own
