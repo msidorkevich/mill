@@ -934,6 +934,15 @@ func (b *batteryGuard) apply(cfg config.Config) config.Config {
 // held reports whether the battery is below battery_min_level: no new agent or gate starts.
 func (b *batteryGuard) held() bool { return b.decide(b.raw()).Hold }
 
+// agents is the agent cap the battery limits give now, or 0 when they give none.
+func (b *batteryGuard) agents() int {
+	d := b.decide(b.raw())
+	if d.MaxAgents > 0 {
+		return d.MaxAgents
+	}
+	return 0
+}
+
 // gates is pipeline.Pipeline.GatePower: the live gate cap, the hold and its reason.
 func (b *batteryGuard) gates() (maxGates int, hold bool, reason string) {
 	d := b.decide(b.raw())
@@ -1378,6 +1387,8 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		// Below battery_min_level no agent starts either: no new task, no next agent phase.
 		// Each change of the battery limits is printed in the scheduler's log.
 		bat.setLog(sch.Logf)
+		// A task held back by max_in_flight says so when the battery set that bound.
+		sch.BatteryAgents = bat.agents
 		sch.LoadHold = func(ctx context.Context) (bool, error) {
 			if bat.held() {
 				return true, nil
