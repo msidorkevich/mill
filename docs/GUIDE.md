@@ -238,6 +238,14 @@ not running, are shown. When more tasks exist, the last line says
 `… N older task(s) not shown; use --all`. `--all` lists every task oldest first, and `--json`
 lists every task oldest first too, with the claim of each claimed task.
 
+A `ci-green` task that waits for another PR to merge first shows `ci-green, waits for #N (merge order)`
+in `mill task list` and `mill goal show`, where `#N` is the PR it waits for. A task that has not been
+restacked onto its parent yet, because the parent has not moved, shows `waiting to restack (parent <p>)`,
+with `<p>` the parent task. The reason is the task's `restack_wait` field (see
+[the versioned JSON documents](REFERENCE.md#versioned-json-documents)). Neither text is a failure:
+`mill sync` and `mill keep` do not fail because a task waits to restack (see
+[Keeping branches mergeable](#keeping-branches-mergeable-mill-keep)).
+
 `mill task edit` opens the task's current spec (id, title, kind, spec, acceptance, checks, owns,
 depends_on, size, complexity, complexity_reason, model) in `$EDITOR`, or reads `--file`. `--file`
 also accepts the output of `mill task show <id> --json`: the fields that show prints and edit
@@ -1649,6 +1657,10 @@ running at <sha>` or `waiting: still a draft`. The section is omitted when no PR
 (newest first)` lists the last five actions the keeper recorded for the goal, each with its time, kind, task
 and detail.
 
+**Exit code of `mill run`.** `mill run` exits 0 when every goal it ran has landed or is done, even when a
+task blocked earlier in the same run: the earlier block does not decide the exit. It exits 4 when a goal
+ends blocked and not done.
+
 **Blocked tasks.** When a task blocks or fails, independent tasks still run and the goal ends
 `blocked` (exit 4); `mill goal show g1` names the stopped tasks and the ones waiting on them.
 Find the cause with `mill task show g1/<task>` (reason, attempts, last findings), fix it (for
@@ -2564,6 +2576,10 @@ The summary lists Landed, Rebased, Resolved by rerere, Resolved by agent, Fixed,
 Published from queue, Waiting (with the reason), Needs approval (approved tasks whose fixer changed
 files, see Reviewing above), Blocked (with the reason; inspect with `mill task show <id>`) and
 Combined check, or prints `Nothing to do.`. A pass that completes exits 0, even with blocked tasks.
+A task that waits to restack (`waiting to restack (parent <p>)`) does not fail `mill sync` or `mill keep`
+either: the pass reports it as `waiting to restack: <task> (<reason>)` and exits 0 as for any other wait.
+`mill needs` lists it as an informational item, `waiting to restack: parent <p> has not moved onto its new
+base yet`; it needs nothing from you, and the next pass after the parent moves restacks it.
 
 A `Republished` line (in the `mill sync` and `mill keep` summaries alike) is `<task>  <ref> at <sha>`.
 When the republish hook opened a new pull request, the line ends with `  new pull request <url> (was <old>)`:
@@ -2893,6 +2909,10 @@ The Tasks pane has one keeper line per goal, which says who keeps the goal:
 - **No watch, with published tasks.** The line is a `⚠` warning: `keeper: no watch running (last
   pass 3h ago); press k to start one`.
 
+**Stale binary header.** When `bin/mill` in the repository is newer than the mill that runs the dashboard,
+the dashboard shows a header line: ``this dashboard runs an older mill than bin/mill; restart `mill tui` ``.
+The dashboard keeps running the old binary until you quit it and start `mill tui` again.
+
 **Keeper history.** Under the keeper line, the Tasks pane shows a `Keeper` block with the goal's recent
 keeper actions: up to eight lines, newest first, each `HH:MM <what the keeper did>`, for example
 `restacked 2 onto 1a2b3c4d` or `re-published g1/b`. Actions of the same kind in the same minute make one
@@ -2902,6 +2922,18 @@ work item of the goal's tasks. A claimed item that has not started shows its wai
 state, for example `keeper work: ci-fix g1/a, waiting for an agent slot: ... for 3m`, with the time since its
 claim; a started item shows `running for <time>`. `mill goal show` lists the same actions as `Recent keeper
 actions` (see **Forge waits in `mill goal show`** in [the goal workflow](#goal-workflow-from-plan-to-verified-branches)).
+
+**Red CI in the keeper history.** The keeper records three actions for red CI, and each is one line of the
+history above, newest first:
+
+- `CI red at <sha>: <test>` (kind `ci-red`): the latest final CI result for a published head is a failure;
+  `<test>` names the failing tests. With more than one task the line says `CI red at <sha> for <tasks>: ...`.
+- `re-testing <task> on the new master (<target>)` (kind `ci-stale-base`): the failure came from a stale
+  base, so mill restacked the task onto `<target>` and re-published it to test on the new master (see
+  [the CI status contract](REFERENCE.md#ci-status)).
+- `CI fix failed for <task>: <reason>` (kind `ci-fix-failed`): the CI fixer of the task failed.
+
+The same actions are in `mill goal show` under `Recent keeper actions`.
 
 After `k` on a goal with no live run, the dashboard starts `mill keep <goal> --watch` in the goal's
 repository and says `started a keeper watch of <goal>; the output panel shows what each pass did`.
@@ -3058,6 +3090,18 @@ g1     g1/b #2 ci-red — waiting: CI fixer
 g1     g1/c #3 ci-green — waiting: still a draft
        https://github.com/acme/app/pull/3
 ```
+
+**CI red texts.** The waiting item of a task whose published head failed CI starts with
+`waiting: CI red at <sha>: <test>`: CI failed at `<sha>` (the first 8 characters), and `<test>` names the
+failing tests. After a `;` it says what happens next:
+
+- `re-testing on the new master (<target>) at <sha>`: the failure came from a stale base, so mill restacked
+  the task onto the new master tip `<target>` and re-published it at `<sha>`; CI runs again there (the
+  base branch name is the goal's, `master` here).
+- `CI fix running for <test>`: the keeper's CI fixer is working on those tests.
+- `CI fix failed: <reason>`: the CI fixer failed, and `<reason>` says why. This one is in the Needs list,
+  since you decide what to do with the red head; inspect the task with `mill task show <task>`.
+- `the keeper's CI fixer takes it`: nothing runs yet; the next keeper pass starts the fixer.
 
 **On the dashboard.** The waiting items are not in the Needs list. The Tasks pane shows the text of
 the task's waiting item on its row, in place of the merge hint, as ` · waiting: CI running at 3f9c2a1e`.

@@ -1081,6 +1081,15 @@ never lowers recorded spend: it writes the recovered usage only where it is high
 `UpdateAttemptUsage` already recorded, and an attempt whose log is missing, empty or unparseable
 keeps its recorded cost and tokens.
 
+## Exit codes of run, sync and keep
+
+- `mill run` exits 0 when every goal it ran has landed or is done, even when a task blocked earlier in
+  the same run. It exits 4 when a goal ends blocked and not done.
+- `mill sync` and `mill keep` exit 0 when the pass completes, even with blocked tasks, and also while a
+  task waits to restack (`restack_wait`). A pass that fails exits 1.
+- The other codes are the general ones: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not
+  verified (see the GUIDE's [Goal workflow](GUIDE.md#goal-workflow-from-plan-to-verified-branches)).
+
 ## Goal statuses
 
 A goal's `status` is one of `draft`, `approved`, `running`, `done`, `blocked`, `landed` or `dropped`
@@ -1182,6 +1191,19 @@ its retry`, or `<task>: retry already queued (keeper work <n>)` when one is queu
 the pass rechecks the task: if it is no longer blocked by a base-moved publish, the pass skips it with
 `no longer blocked by a publish refused after the base moved` and queues nothing. A publish block with
 another cause gets no `retry-publish` action; it waits for the command its reason names.
+
+### Keeper history action kinds
+
+The keeper records each action it takes for a goal, and `mill goal show` and the dashboard's Keeper block
+list them (see the GUIDE's [TUI](GUIDE.md#tui) and `mill goal show`). The CI actions have these kinds:
+
+- `ci-red`: the latest final CI result for the published head is a failure. Its detail is the red
+  commit; its history line is `CI red at <sha>: <test>`, naming the failing tests.
+- `ci-stale-base`: the CI failure came from a stale base. mill restacked the task, re-published it and
+  waits for the CI result on the new head (the `ci-stale-base` event of [CI status](#ci-status)). Its
+  detail is the new base tip; its history line is `re-testing <task> on the new master (<target>)`.
+- `ci-fix-failed`: the CI fixer of the task failed. Its detail is the reason; its history line is
+  `CI fix failed for <task>: <reason>`.
 
 ### Wait reasons (`wait_reason`)
 
@@ -1450,7 +1472,9 @@ them:
 - `restack_wait` (string, omitted when empty) on the task object of `mill/task@1` and `mill/review@1`:
   why the task waits to be restacked (for example onto a parent that has not moved yet). Only a task
   that is not landed, dropped or blocked carries one; a status change, a restack block and a recorded
-  restack (`task-restacked`) clear it.
+  restack (`task-restacked`) clear it. The task lists and `mill goal show` show it as
+  `waiting to restack (parent <p>)`; it is not a failure, and `mill sync` and `mill keep` still exit 0
+  (see [the exit codes of run, sync and keep](#exit-codes-of-run-sync-and-keep)).
 - `publish_blocked` (number, omitted when 0) on the task object of `mill/task@1` and `mill/review@1`: the
   approved attempt of a [publish block](#mill-task-rebase-and-the-retry-of-a-publish-block).
 - `cpu_ms` (number or null) on each `attempts[]` of `mill/task@1` (`mill task show --json`): the CPU
