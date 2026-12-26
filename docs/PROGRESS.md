@@ -4448,6 +4448,9 @@ docs task ticks it and moves it into the goal's section.
   log). The dashboard left it as a zombie process and showed nothing, so the operator believed
   g155 was running. A run started from the dashboard that exits at start should be reported
   there with its error, which may also be the cause of the g154 case above.
+  Seen again on 2026-12-26 at 15:06 UTC (g156): the operator approved g156 and pressed `R` in the
+  same dashboard. Both runs it started exited at once with the same missing-`GITHUB_TOKEN` error,
+  and the dashboard again showed nothing.
 - [ ] Finding 277: a fix task passed its own gate without the core of its fix. In g154,
   `keeper-ci-pass` was to let mill mark green PRs ready during a combined check (finding 255), but
   the combined check's claim (`claimReady` in `internal/keeper/combined.go`) still made
@@ -4510,7 +4513,7 @@ docs task ticks it and moves it into the goal's section.
   and two retries spent $0.42. The block should name the dependency whose change introduced the
   failing check (the one whose files the failure points at, or found by gating the dependencies'
   heads), and retry when that one is fixed.
-- [ ] Finding 286: a task gate does not run the repository-wide scans. `tui-stale-binary-header`
+- [x] Finding 286: a task gate does not run the repository-wide scans. `tui-stale-binary-header`
   added a test that writes an executable with `os.WriteFile`, which
   `internal/repotest` `TestNoTestWritesExecutablesWithOsWriteFile` forbids, and passed its gate
   twice (`ok internal/repotest 0.036s`). A scoped gate (`MILL_GATE_CHANGED_FILES`) tests only the
@@ -4520,6 +4523,7 @@ docs task ticks it and moves it into the goal's section.
   them. The failure surfaced only in a later full sync gate, blocked two dependent tasks and needed
   an operator retry with a spec note. Scoped gates should always run the repository-wide scans
   (add them to `scripts/contract-tests.txt`, or run all of `internal/repotest`).
+  Fixed in `g156`: `scripts/contract-tests.txt` lists every repository-wide scan in `internal/repotest` on its `./internal/repotest` line, so scoped gates run them, and `TestScopedGateRunsEveryRepositoryScan` fails, naming the test, when a test that walks the embedded tree is missing from that list.
 - [ ] Finding 287: resource limits cannot be set per machine. `max_parallel`,
   `max_parallel_gates` and `gate_max_load` live only in the committed `.mill/config.toml`, so
   moving mill from a laptop to an 8-core server needed a pull request (#1246) and would change
@@ -4553,7 +4557,7 @@ docs task ticks it and moves it into the goal's section.
   made the tree it would push differ from the one it gated. The keeper retried it as finding 239
   intends and published it (#1253) when `restack-wait-display` landed. Like a fan-in restack wait
   (finding 278), it should show as waiting, not blocked (see also finding 240).
-- [ ] Finding 292: CI runs on stacked PRs whose result is thrown away. A child published on top of
+- [x] Finding 292: CI runs on stacked PRs whose result is thrown away. A child published on top of
   an unlanded parent runs CI, and after the parent merges mill restacks the child onto master and
   CI runs again. In g155 the 15 task PRs (#1239 to #1254) took 30 CI runs and about 145 minutes,
   against about 75 minutes for one run each; #1244 ran 4 times and #1245 5 times. The task gate
@@ -4562,3 +4566,59 @@ docs task ticks it and moves it into the goal's section.
   lands". A child should stay queued until its parent lands, so it is published and tested once,
   on master. A failure the gate misses is a gate bug to fix (finding 286), not a reason for the
   extra runs.
+  Fixed in `g156`: a task that was never published and whose dependency has not landed is no longer published stacked. It waits ("publishes when <parent> lands") and is published once, onto the base branch, after its dependencies land. `publish_stacked = true` keeps the old stacked publishing, and a task already published stacked keeps republishing on its parent's review.
+- [ ] Finding 293: a test hung for 19 minutes on a zombie and blocked a gate. On 2026-12-26 from
+  15:09 UTC, `internal/host` `TestTmuxRunsWorkerInRealTmuxOnPrivateSocket` sat at 0% CPU in the
+  gate of `g156/gate-repo-scans`. After `Kill`, the wrapper shell stayed a zombie child of the
+  test's tmux server, and `waitGone` checks with `kill(pid, 0)`, which succeeds on a zombie, so it
+  waited until `testenv.HangLimit`, close to the 20-minute test timeout. Mill then blocked the task
+  as flaky and created `g157`, which found the cause (tmux's pane teardown runs libutempter, which
+  resets SIGCHLD, so a pane process that exits then is never reaped) and fixed `Kill` to wait for
+  the reap (#1256, $4.99 over four attempts). Still open: waits for a process or an event in tests
+  should give up after a short fixed time, not near the test deadline, so a hang fails in seconds.
+  The tmux test sockets under `/tmp/tmux-<uid>/mill-test-*` are also left behind after each run.
+- [ ] Finding 294: a retry's prompt carries only the previous attempt's findings. In `g157`, attempt
+  2's prompt had attempt 1's two verifier findings, but attempt 3's had only attempt 2's, so
+  nothing kept a later attempt from undoing an earlier fix. Each of the three rejected attempts
+  failed on a different gap: the third added the reap wait to `Wait` as well as `Kill`, which the
+  verifier called a regression. A retry should get every unresolved finding of the task's earlier
+  attempts, labelled by attempt, and the prompt could ask the implementer to check a change
+  against every caller of the function it changes.
+- [ ] Finding 295: the dashboard says "no watch running" while `mill run` is watching. On
+  2026-12-26 from about 16:55 UTC the Tasks pane showed "⚠ keeper: no watch running (last pass 41s
+  ago); press k to start one" for `g156`, while `mill run g156` was alive and passing every minute.
+  Its watch row for `g156` had been stopped at 15:52 with the reason "not watched" when the goal
+  blocked on `g157`, and the run kept writing pass times into the stopped row after the goal
+  resumed. Later the run started a new watch for `g156`, which removed the old row, and the run
+  then logged "record the pass start of keeper watch 120: no such watch" on each pass until the
+  goal landed. Pressing `k` would have started a second keeper. A goal that resumes should reopen
+  or replace its watch, the run should write to the row it holds, and the dashboard should treat a
+  live owner that is still passing as watching.
+- [ ] Finding 296: an end-to-end test whose awaited event no longer happens hangs instead of
+  failing. In `g156/publish-queue-until-landed` attempt 1 (opus), the implementer ran the
+  `internal/cli` end-to-end tests to find the tests the new publish rule broke. Seven failed within
+  1.5 seconds, but `TestBmrE2ERunRepublishesBaseMovedBlockAfterParentLands` took 570 seconds, and
+  in the next run four `TestRunMergeCheck*`/`TestRunLoop*` tests waited 39 minutes each. The
+  attempt timed out at 60 minutes. Attempt 2, told the failing tests by name and to run them with
+  `-run` and a 3-minute timeout, passed in 9 minutes. Same root as finding 293: test waits should
+  have short fixed limits. A task that changes a default every fixture depends on could also be
+  split into the change and the fixture updates per package.
+- [ ] Finding 297: a stacked PR is labelled `ci-green` while it waits for its parent. On 2026-12-26
+  the task list showed `e2e-run-publishes-once  ci-green · waiting: parent
+  test-queued-child-sync-keep (#1261) to land`. CI had passed on the stacked head, against the
+  parent's branch, and that run was thrown away when the child was restacked onto master (finding
+  292). The operator read `ci-green` as ready. The label should lead with what blocks the task,
+  e.g. `waiting for #1261 to land (CI green on the stacked head)`, and `ci-green` should mean a PR
+  on the base branch that can be merged.
+- [ ] Finding 298: a CI failure the change cannot have caused sends the task back. On 2026-12-26 at
+  18:28 UTC #1260 (`g156/docs-gates-and-queued-publish`, docs only) and #1261 (one new test file)
+  both failed CI on `TestMergeLandsAndTaskStartsWhileCIFixerQueued` ("waited 16m25s for g1/d to be
+  restacked onto main"), which had passed in #1259's CI on the same code; #1261 also failed the new
+  `TestKillClosesWindowOnlyAfterWrapperIsReaped`. Mill cleared both approvals and sent both tasks
+  back to implement with the CI failure as their finding, so a docs task was asked to fix an
+  end-to-end test. The docs task then blocked as flaky and mill created `g158` for
+  `TestKeepWatchStartsNoTaskAndSendsFailingCIBack` ($0.56). A red CI run on a test the change does
+  not reach should be triaged like a gate failure first: re-run it, check it against the base
+  branch and the flaky history, and send the task back only when the change is the cause. Master's
+  push CI also runs on macOS, which pull requests do not; it failed there at `64cd4d13` and nothing
+  reported it.
