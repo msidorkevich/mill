@@ -94,6 +94,12 @@ func runSync(ctx context.Context, env Env, args []string) int {
 		return ExitError
 	}
 	printSync(env.Stdout, res)
+	return syncExit(res)
+}
+
+// syncExit is the exit code of a printed sync: a busy task fails it; a waiting task does not,
+// the next sync retries it.
+func syncExit(res syncer.Result) int {
 	if len(res.Busy) > 0 {
 		return ExitError
 	}
@@ -154,7 +160,7 @@ func syncActsOn(ctx context.Context, s *store.Store, t store.Task) (bool, error)
 
 func printSync(w io.Writer, r syncer.Result) {
 	fmt.Fprintf(w, "\nSynced with %s/%s at %s.\n", r.Remote, r.BaseBranch, strx.ShortN(r.BaseSHA, 10))
-	if len(r.Landed)+len(r.Restacked)+len(r.Republished)+len(r.NeedsRepublish)+len(r.Blocked)+len(r.GoalsLanded)+len(r.Cleaned)+len(r.NotCleaned)+len(r.Busy)+len(r.Conflicting)+len(r.CI)+len(r.Queue.Published)+len(r.Queue.Waiting) == 0 {
+	if len(r.Landed)+len(r.Restacked)+len(r.Republished)+len(r.NeedsRepublish)+len(r.Blocked)+len(r.Waiting)+len(r.GoalsLanded)+len(r.Cleaned)+len(r.NotCleaned)+len(r.Busy)+len(r.Conflicting)+len(r.CI)+len(r.Queue.Published)+len(r.Queue.Waiting) == 0 {
 		fmt.Fprintln(w, "Nothing changed.")
 		return
 	}
@@ -201,6 +207,11 @@ func printSync(w io.Writer, r syncer.Result) {
 		for _, b := range r.Blocked {
 			fmt.Fprintf(w, "  %s  %s\n", b.TaskID, strings.ReplaceAll(b.Reason, "\n", "\n    "))
 		}
+	}
+	// A waiting task is not blocked: the next sync retries it, so it never fails the command.
+	for _, x := range r.Waiting {
+		reason := strings.TrimPrefix(x.Reason, "waiting to restack: ")
+		fmt.Fprintf(w, "waiting to restack: %s (%s)\n", x.TaskID, reason)
 	}
 	if len(r.GoalsLanded) > 0 {
 		fmt.Fprintf(w, "Goals landed: %s\n", strings.Join(r.GoalsLanded, ", "))
