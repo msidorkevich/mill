@@ -1,0 +1,69 @@
+package cistatus
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestFailingTestsFormats(t *testing.T) {
+	cases := []struct {
+		name      string
+		log       string
+		want      []FailedTest
+		wantNamed bool
+	}{
+		{
+			name: "go test text output with subtests",
+			log:  "--- FAIL: TestB (0.00s)\n    --- FAIL: TestB/sub_case (0.00s)\n--- FAIL: TestA (0.01s)\nFAIL\nFAIL\texample.com/m/a\t0.02s\nok  \texample.com/m/b\t0.01s\n",
+			want: []FailedTest{
+				{"example.com/m/a", "TestA"}, {"example.com/m/a", "TestB"}, {"example.com/m/a", "TestB/sub_case"},
+			},
+			wantNamed: true,
+		},
+		{
+			name: "gotestsum summary",
+			log:  "=== FAIL: internal/x TestZ (0.00s)\n=== FAIL: internal/x TestY/sub (re-run 1) (0.00s)\n=== FAIL: internal/a TestQ (0.10s)\nFAIL\tinternal/x\t0.1s\n",
+			want: []FailedTest{
+				{"internal/a", "TestQ"}, {"internal/x", "TestY/sub"}, {"internal/x", "TestZ"},
+			},
+			wantNamed: true,
+		},
+		{
+			name: "test timeout panic",
+			log:  "panic: test timed out after 10m0s\n\trunning tests:\n\t\tTestSlow (9m59s)\n\t\tTestSlow/part (9m59s)\n\ngoroutine 1 [running]:\nFAIL\texample.com/m/slow\t600.01s\n",
+			want: []FailedTest{
+				{"example.com/m/slow", "TestSlow"}, {"example.com/m/slow", "TestSlow/part"},
+			},
+			wantNamed: true,
+		},
+		{
+			name: "mixed log is de-duplicated and sorted",
+			log: "=== FAIL: example.com/m/b TestB (0.00s)\n--- FAIL: TestB (0.00s)\nFAIL\nFAIL\texample.com/m/b\t0.1s\n" +
+				"panic: test timed out after 1m0s\n\trunning tests:\n\t\tTestHang (1m0s)\nFAIL\texample.com/m/a\t60s\n",
+			want:      []FailedTest{{"example.com/m/a", "TestHang"}, {"example.com/m/b", "TestB"}},
+			wantNamed: true,
+		},
+		{
+			name:      "build failure names no test",
+			log:       "# example.com/m/c\nc.go:3:1: syntax error\nFAIL\texample.com/m/c [build failed]\n",
+			wantNamed: false,
+		},
+		{
+			name: "build failure beside a named failure",
+			log:  "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\texample.com/m/a\t0.1s\nFAIL\texample.com/m/c [build failed]\n",
+			want: []FailedTest{{"example.com/m/a", "TestA"}}, wantNamed: false,
+		},
+		{name: "log without failures", log: "ok  \texample.com/m/a\t0.1s\n", wantNamed: false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, named := FailingTests(c.log)
+			if named != c.wantNamed {
+				t.Errorf("named = %v, want %v", named, c.wantNamed)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("tests = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
