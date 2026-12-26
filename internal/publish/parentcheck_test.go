@@ -173,6 +173,27 @@ func TestParentStateForgeFailureFallsBackToGit(t *testing.T) {
 	}
 }
 
+func TestParentStatePublishesOntoBaseWhenParentLandsDuringTheCheck(t *testing.T) {
+	t.Parallel()
+	f := newParentCheck(t, "open")
+	f.o.Cfg.Status = ""
+	ctx := context.Background()
+	f.mergeParentReview(t)
+	// A concurrent sync lands a after b's stack was read; detection then reports nothing for
+	// the landed a, as the syncer's does.
+	f.o.DetectLanding = func(ctx context.Context, parentID string) (string, string, error) {
+		storetest.SetStatus(t, f.o.Store, parentID, store.TaskLanded)
+		return "", "", nil
+	}
+	r := Republish(ctx, f.o, nil)
+	if r.Outcome != Published || r.Err != nil || r.Result.Onto != "main" {
+		t.Fatalf("Republish = %+v, want published onto main, never blocked as merged-not-in-base", r)
+	}
+	if !f.reviewExists(t, f.b.TaskID) {
+		t.Error("review/b was not pushed")
+	}
+}
+
 func TestParentStateForgeFailureWithOpenParentIsAnError(t *testing.T) {
 	t.Parallel()
 	f := newParentCheck(t, "fail")

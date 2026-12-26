@@ -204,6 +204,18 @@ func gitParentState(ctx context.Context, o Options, taskID string, res *ParentRe
 	if err != nil {
 		return checkFailed("merge detection for "+parent, err, fmt.Sprintf("%s was not published: merge detection for %s: %v; run `mill sync` again", taskID, parent, err))
 	}
+	if method == "" && merged {
+		// A sync may have landed the parent after the task's stack was read: detection
+		// reports nothing for a landed task, but its merge is in the base branch.
+		pt, err := o.Store.GetTask(ctx, parent)
+		if err != nil {
+			return checkFailed("loading task "+parent, err, fmt.Sprintf("%s was not published: task %s cannot be loaded: %v; run `mill sync` again", taskID, parent, err))
+		}
+		if pt.Status == store.TaskLanded {
+			res.State = ParentMergedLanded
+			return nil
+		}
+	}
 	switch {
 	case method != "":
 		res.State, res.Method, res.Commit = ParentMergedLanded, method, commit

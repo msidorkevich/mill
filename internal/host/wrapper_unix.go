@@ -358,6 +358,11 @@ func (h *wrapperHandle) wrapperReaped() (bool, error) {
 		return false, err
 	}
 	if alive {
+		// A process that is exiting has released its memory, and with it its command line,
+		// before it becomes a zombie: ps then shows its name in brackets. It is not reaped yet.
+		if strings.HasPrefix(command, "[") && strings.HasSuffix(command, "]") {
+			return false, nil
+		}
 		return !strings.Contains(command, h.files.wrapper), nil
 	}
 	// Not alive: gone, or a zombie. Only a pid that is gone is reaped; EPERM is a process of
