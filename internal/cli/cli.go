@@ -84,6 +84,11 @@ type Env struct {
 	// MergeWait blocks for d or until ctx is done and reports whether the wait completed
 	// (between the merge checks `mill run` makes on a timer); nil = a real timer.
 	MergeWait func(ctx context.Context, d time.Duration) bool
+	// CIPollWait blocks for d or until ctx is done and reports whether the wait completed
+	// (between the CI poll rounds `mill run` makes every merge_check_interval); nil = a real
+	// timer, or inside a test binary a wait until ctx is done, so only a test that sets it polls
+	// more than once.
+	CIPollWait func(ctx context.Context, d time.Duration) bool
 	// RunWatch lets `mill run` keep watching a goal it published until the goal lands
 	// (watch_after_run). cmd/mill sets it; tests leave it false so their runs exit after the
 	// summary, unless they test the watch.
@@ -195,6 +200,19 @@ func (env Env) keepWait(ctx context.Context, d time.Duration) bool {
 func (env Env) mergeWait(ctx context.Context, d time.Duration) bool {
 	if env.MergeWait != nil {
 		return env.MergeWait(ctx, d)
+	}
+	return mergewatch.Wait(ctx, d)
+}
+
+// ciPollWait waits through env.CIPollWait or, when nil, a real timer; inside a test binary
+// it waits until ctx is done.
+func (env Env) ciPollWait(ctx context.Context, d time.Duration) bool {
+	if env.CIPollWait != nil {
+		return env.CIPollWait(ctx, d)
+	}
+	if testing.Testing() {
+		<-ctx.Done()
+		return false
 	}
 	return mergewatch.Wait(ctx, d)
 }
