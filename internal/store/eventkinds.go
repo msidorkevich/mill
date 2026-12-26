@@ -159,12 +159,23 @@ type CIFlakyData struct {
 	Tests []string `json:"tests"`
 }
 
+// Reasons of a ci-rerun event (CIRerunData.Reason). Unreachable: every failing test is in a
+// package the change cannot reach, or the change is docs only. KnownFlaky: every failing test is
+// unreachable or known flaky. FixNothing: the ci-fix-nothing path.
+const (
+	CIRerunReasonUnreachable = "unreachable"
+	CIRerunReasonKnownFlaky  = "known-flaky"
+	CIRerunReasonFixNothing  = "fix-nothing"
+)
+
 // CIRerunData is written when the keeper asks for a rerun of the failed CI of a task at SHA,
-// for the ci-status event Seq; Failed names the failed checks.
+// for the ci-status event Seq; Failed names the failed checks. Reason is one of the
+// CIRerunReason constants, when the keeper gave one.
 type CIRerunData struct {
 	Seq    int64    `json:"seq"`
 	SHA    string   `json:"sha"`
 	Failed []string `json:"failed"`
+	Reason string   `json:"reason,omitempty"`
 }
 
 type CIRepublishedData struct {

@@ -1841,7 +1841,10 @@ those of `internal/store/eventkinds.go`):
   these fields existed reads as draft unknown and mergeable `unknown`.
 - `ci-rerun` (scope `task`): the keeper asked the status hook to re-run the failed CI of a published
   head. Its data: `seq` (the `ci-status` event it acted on), `sha` (the published head) and `failed`
-  (the failing tests the first run named, or the failing check names).
+  (the failing tests the first run named, or the failing check names) and `reason` (omitted when
+  not given): `unreachable` (every failing test is in a package the change cannot reach, or the
+  change is docs only), `known-flaky` (every failing test is unreachable or known flaky) or
+  `fix-nothing` (the `ci-fix-nothing` path).
 - `ci-flaky` (scope `task`): the CI of the head passed on the re-run. Its data: `sha` and `tests`
   (the tests that failed in the first run; `[]` when none were named).
 - `loop-dependency-added` (scope `task`): mill made a looping task depend on the task that owns its
