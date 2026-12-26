@@ -867,7 +867,18 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 			note = "; CI fixer found nothing to change"
 		}
 	}
-	if wait := MergeWait(mergeFacts(opts, t, br, task, rec, found, labels, reviews)); wait != "" {
+	facts := mergeFacts(opts, t, br, task, rec, found, labels, reviews)
+	if found {
+		ready, err := markedReadyAfter(evs, t.TaskID, br.PublishedSHA, rec.Seq)
+		if err != nil {
+			return Item{}, err
+		}
+		if ready {
+			// The keeper marked the PR ready after the forge last reported it a draft.
+			facts.DraftKnown, facts.Draft = true, false
+		}
+	}
+	if wait := MergeWait(facts); wait != "" {
 		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: wait + note,
 			PRURL: t.PRURL, CI: ci, CILabel: label, Round: round, Info: true,
 			WaitsFor: append([]string(nil), t.WaitFor...)}, nil
@@ -924,6 +935,27 @@ func mergeFacts(opts Options, t waves.Task, br store.Branch, task store.Task, re
 		}
 	}
 	return f
+}
+
+// markedReadyAfter reports whether evs hold a marked-ready event of task id for the published
+// head sha that is newer than the ci-status event seq. The event kind is the keeper's
+// MarkedReadyEvent.
+func markedReadyAfter(evs []store.Event, id, sha string, seq int64) (bool, error) {
+	for _, e := range evs {
+		if e.Kind != "marked-ready" || e.Seq <= seq {
+			continue
+		}
+		var d struct {
+			Head string `json:"head"`
+		}
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return false, fmt.Errorf("corrupt marked-ready event %d of %s: %w; check the mill database", e.Seq, id, err)
+		}
+		if d.Head == sha {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ciLabel is the CILabel of a merge item whose task has status and whose published head has CI
