@@ -39,9 +39,18 @@ func TestKeepWatchStartsNoTaskAndSendsFailingCIBack(t *testing.T) {
 
 	runCtx, cancel := context.WithTimeout(ctx, testenv.HangLimit(t))
 	defer cancel()
+	// The passes queue the CI fixer and a worker of its own sends the task back, so the watch
+	// is interrupted only once the task is sent back (it is, by a pass that follows) and at
+	// least 3 passes ran: further passes prove the watch starts nothing.
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
-		if waits++; waits == 3 {
+		waits++
+		tk, err := s.GetTask(ctx, ciE2ETask)
+		if err != nil && ctx.Err() == nil {
+			t.Errorf("read %s between passes: %v", ciE2ETask, err)
+			cancel()
+		}
+		if waits >= 3 && err == nil && tk.Status == store.TaskPending && tk.SentBack {
 			cancel()
 		}
 		return rwSleep(ctx)
@@ -51,8 +60,8 @@ func TestKeepWatchStartsNoTaskAndSendsFailingCIBack(t *testing.T) {
 	if code := Run(runCtx, env, []string{"keep", "--watch", "--interval", keepMinInterval.String()}); code != ExitOK {
 		t.Fatalf("keep --watch = %d\nstdout:\n%s\nstderr:\n%s", code, &out, &errb)
 	}
-	if waits != 3 {
-		t.Errorf("waits = %d, want 3 passes before the interrupt", waits)
+	if waits < 3 {
+		t.Errorf("waits = %d, want at least 3 passes before the interrupt", waits)
 	}
 
 	if got := ciPollPublishedSHA(t, s, ciE2ETask); got != old {
