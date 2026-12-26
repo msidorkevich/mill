@@ -109,6 +109,10 @@ type Options struct {
 	// ShowClosed lists the landed and dropped goals in the Goals pane too (mill tui --all). Off,
 	// they are left out of the snapshot, so neither their tasks nor their spend are read.
 	ShowClosed bool
+	// BinaryStale reports whether bin/mill is newer than the running binary; the dashboard
+	// calls it on each full read and shows a header line when it is true or fails. nil checks
+	// nothing. It must only read.
+	BinaryStale func() (bool, error)
 }
 
 // Overlays drawn over the dashboard.
@@ -120,6 +124,9 @@ const (
 	overlayGateLog
 	overlayPRComments
 )
+
+// staleBinaryText is the header line of a dashboard that runs an older mill than bin/mill.
+const staleBinaryText = "this dashboard runs an older mill than bin/mill; restart `mill tui`"
 
 // defaultPollInterval is Options.PollInterval when it is 0.
 const defaultPollInterval = time.Second
@@ -384,6 +391,9 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 		}
 		// Remember the token only when it and the read are good; otherwise read again next tick.
 		msg.token, msg.read = tok, readErr == nil && err == nil
+		if opts.BinaryStale != nil {
+			next.BinaryStale, next.BinaryErr = opts.BinaryStale()
+		}
 	}
 	needsDue := full || now.Sub(needsAt) >= opts.NeedsRefresh
 	if needsDue {
@@ -1004,6 +1014,12 @@ func (m *Model) buildView() string {
 		header, body = activeTab.Render("Review")+dim.Render("  esc back"), m.review.View(m.width, bodyH)
 	default:
 		header = dim.Render("mill  tab/←→ focus  ↑↓ select  enter detail  v review queue  w merge order")
+		switch {
+		case m.snap.BinaryErr != nil:
+			header = "✗ " + strx.OneLine(fmt.Sprintf("checking bin/mill failed: %v", m.snap.BinaryErr))
+		case m.snap.BinaryStale:
+			header = staleBinaryText
+		}
 		top := ""
 		if in := m.acts.inputView(); in != "" {
 			top = strings.TrimRight(in, "\n") + "\n"

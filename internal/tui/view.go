@@ -60,6 +60,10 @@ type snapshot struct {
 	// the previous actions).
 	KeeperActions    map[string][]store.KeeperAction
 	KeeperActionsErr error
+	// BinaryStale says bin/mill is newer than the running binary; BinaryErr is why checking
+	// failed.
+	BinaryStale bool
+	BinaryErr   error
 	// goalStamps are the task stamps of the last full read, by goal id; the next read compares
 	// them to decide which landed or dropped goals keep their tasks.
 	goalStamps map[string]store.GoalTaskStamp
