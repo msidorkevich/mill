@@ -202,6 +202,13 @@ func Run(ctx context.Context, opts Options) Report {
 		}
 	}
 
+	// hook_env variables the shell does not set
+	if !cfgOK {
+		add("hook_env", Skip, "needs a valid config")
+	} else {
+		r.Checks = append(r.Checks, checkHookEnv(opts, cfg))
+	}
+
 	// legacy [sizes], reported only when [models] overrides it. Neither has a default once the
 	// file sets one of them, so both being non-empty means the file has both.
 	if cfgOK && cfg.Models != nil && len(cfg.Sizes) > 0 {
