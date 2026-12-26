@@ -325,7 +325,8 @@ func TestRunWithGoalTakesInGoalApprovedDuringWatch(t *testing.T) {
 			if r := run(t, root, nil, "plan", "approve", "g2"); r.code != ExitOK {
 				t.Errorf("approve g2: %+v", r)
 			}
-		} else if st, _ := statusOf(t, s, "g2/b"); st == store.TaskPublished || st == store.TaskLanded {
+		} else {
+			// g2/b waits for g2/a to land and is then published onto main.
 			m.merge("g3/a", "g2/a", "g2/b")
 		}
 		if hung() {

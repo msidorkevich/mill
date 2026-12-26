@@ -58,6 +58,7 @@ func hooksStackRepo(t *testing.T) (root, bare, dir string) {
 	cfg := `check_cmd = "true"
 max_attempts = 1
 max_parallel = 2
+publish_stacked = true
 worktree_root = "` + t.TempDir() + `"
 on_publish = '''` + script + `'''
 on_update = '''` + script + `'''

@@ -96,6 +96,7 @@ func cstSetup(t *testing.T, checkCmd string, tasks []cstTask) *combinedEnv {
 		e.ids = append(e.ids, id)
 	}
 	cfg := config.Default()
+	cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	cfg.CheckCmd = checkCmd
 	cfg.WorktreeRoot = e.wtRoot
 	cfg.GateTimeout = config.Duration{Duration: commandTimeout}

@@ -25,6 +25,7 @@ type emptyStack struct {
 func newEmptyStack(t *testing.T) *emptyStack {
 	t.Helper()
 	o, _, _ := fixture(t)
+	o.Cfg.PublishStacked = true // children publish stacked on their parent's review
 	ctx := context.Background()
 	root := o.Paths.Root
 	spec := func(id string, deps ...string) taskspec.Spec {

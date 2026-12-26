@@ -137,7 +137,7 @@ func rebaseResolvePublishedChain(t *testing.T) (root, bare string) {
 	script := `{"tasks": {
   "g2/a": ` + taskSteps(`{"a.txt": "a\n"}`) + `,
   "g2/b": ` + rebaseResolveSteps(`{"b.txt": "b\n"}`, `{"b.txt": "a's b\nb\n"}`) + `}}`
-	root = goalRepo(t, script, "")
+	root = goalRepo(t, script, "publish_stacked = true\n")
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, chainPlan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
 	}

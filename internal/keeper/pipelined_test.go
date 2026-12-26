@@ -240,6 +240,7 @@ func pipelinedRestackKeep(t *testing.T, maxGates int, script runner.Script) *pip
 	git(t, wt1, "reset", "-q", "--hard", t1Head)
 
 	cfg := config.Default()
+	cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	cfg.CheckCmd = "true"
 	cfg.Publish = "manual" // the tests approve tasks themselves; auto mode has its own tests
 	cfg.WorktreeRoot = t.TempDir()

@@ -60,6 +60,7 @@ func assertOnlyReviewRefsMoved(t *testing.T, bare string, before map[string]stri
 func publishedGoal(t *testing.T) (root, bare string) {
 	t.Helper()
 	root = verifiedGoal(t)
+	publishStackedCfg(t, root)
 	return root, addRemote(t, root)
 }
 
@@ -136,7 +137,7 @@ func TestApproveSingleTaskOmitsGoalTrailer(t *testing.T) {
 
 func TestApproveStackedTaskNeedsPublishedParent(t *testing.T) {
 	t.Parallel()
-	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "")
+	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "publish_stacked = true\n")
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, chainPlan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
 	}

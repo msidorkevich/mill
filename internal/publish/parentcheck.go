@@ -258,7 +258,11 @@ func guardParent(ctx context.Context, o Options) (Options, string, error) {
 	if err != nil {
 		return o, "", nil
 	}
-	st, err := stackOf(ctx, o.Store, o.Cfg, o.Paths.Root, t, br, o.baseTip)
+	// A task queued until its parent lands is checked as if stacked, so a merged parent is
+	// landed and the task published onto the base branch.
+	stacked := o.Cfg
+	stacked.PublishStacked = true
+	st, err := stackOf(ctx, o.Store, stacked, o.Paths.Root, t, br, o.baseTip)
 	if err != nil {
 		return o, "", nil
 	}

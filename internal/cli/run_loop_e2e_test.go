@@ -44,7 +44,7 @@ func loopE2EConfigure(t *testing.T, root, watchAfterRun string) {
 // behind it.
 func loopE2ERepo(t *testing.T, g *gates, watchAfterRun string) (root, bare string) {
 	t.Helper()
-	root, bare = rmrRepo(t, g, loopE2EScript(), loopE2EParallel)
+	root, bare = rmrRepo(t, g, loopE2EScript(), loopE2EParallel+"publish_stacked = true\n")
 	loopE2EConfigure(t, root, watchAfterRun)
 	return root, bare
 }

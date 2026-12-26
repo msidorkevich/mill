@@ -167,6 +167,7 @@ func TestHookRepublishRunsOnUpdateWithoutPreviousBaseWhenTargetUnchanged(t *test
 func stackedFixture(t *testing.T) (Options, store.Branch, store.Branch) {
 	t.Helper()
 	o, _, _ := fixture(t)
+	o.Cfg.PublishStacked = true // children publish stacked on their parent's review
 	ctx := context.Background()
 	s, root := o.Store, o.Paths.Root
 	base := git(t, root, "rev-parse", "HEAD")

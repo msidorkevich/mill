@@ -118,6 +118,7 @@ func stack(t *testing.T) env {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
+	cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	cfg.CheckCmd = "true"
 	return env{opts: publish.Options{Store: s, Cfg: cfg, Paths: paths}, bare: bare}
 }

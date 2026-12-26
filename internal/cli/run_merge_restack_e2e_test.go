@@ -125,7 +125,7 @@ func TestRunMergeCheckConflictWaitsForAFreeAgentSlot(t *testing.T) {
 }}`
 	// One agent slot; two gate slots and two in-flight places, so q's held gate leaves one for
 	// c's gate after the move (queued keeper work, which the run's scheduler counts in flight).
-	root, bare := rmrRepo(t, g, script, "max_parallel = 1\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	root, bare := rmrRepo(t, g, script, "max_parallel = 1\nmax_parallel_gates = 2\nmax_in_flight = 2\npublish_stacked = true\n")
 	approvePlan(t, root, "g2", schedPlan(t, g, "Agent", schedTask{id: "q", file: "q.txt", barrier: "g2-q"}))
 	s := openTestStore(t, root)
 	// p lands on the forge together with a commit that conflicts with c's c.txt.
@@ -306,7 +306,7 @@ func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
            "resolver": [{"output": {"summary": "kept both sides", "resolved": ["c.txt"]}, "files": {"c.txt": "resolved\n"}}]},
   "g2/q": ` + taskSteps(`{"q.txt": "x\n"}`) + `
 }}`
-	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\npublish_stacked = true\n")
 	approvePlan(t, root, "g2", schedPlan(t, g, "Other", schedTask{id: "q", file: "q.txt", barrier: "g2-q"}))
 	s := openTestStore(t, root)
 	// main on the forge gets a commit that conflicts with c's c.txt.
@@ -397,7 +397,7 @@ func TestRunMergeCheckKeeperPassOverlapsRunningSchedulerTasks(t *testing.T) {
   "g2/q2": ` + taskSteps(`{"q2.txt": "x\n"}`) + `,
   "g2/q3": ` + taskSteps(`{"q3.txt": "x\n"}`) + `
 }}`
-	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\npublish_stacked = true\n")
 	approvePlan(t, root, "g2", schedPlan(t, g, "Other",
 		schedTask{id: "q1", file: "q1.txt", barrier: "g2-q1"},
 		schedTask{id: "q2", file: "q2.txt", deps: []string{"q1"}},

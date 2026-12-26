@@ -55,6 +55,7 @@ func e2eRepo(t *testing.T) (root, bare string) {
 max_attempts = 1
 max_parallel = 2
 publish = "manual"
+publish_stacked = true
 worktree_root = "` + t.TempDir() + `"
 
 [runner]
