@@ -90,6 +90,12 @@ type Scheduler struct {
 	// for each task, so Run does not use that value. Limits that are not valid are printed
 	// and the previous ones kept. MaxParallel and MaxInFlight are the limits Run starts with.
 	Limits func() (maxParallel, maxInFlight, maxParallelGates int)
+	// BatteryAgents, when set, gives the agent cap battery mode puts on Limits now, or 0 when
+	// battery mode gives none. While it is above 0 the wait reason for the in-flight bound
+	// names battery mode instead of max_in_flight. Run reads it with Limits.
+	BatteryAgents func() int
+	// batteryAgents is the value BatteryAgents last gave; zero until then. Run resets it.
+	batteryAgents int
 	// liveInFlight is the in-flight bound Limits last gave (max_parallel when max_in_flight
 	// is unset); zero until then. badLimits are the last limits Limits gave that were not
 	// valid, printed once. Run resets both.
@@ -814,7 +820,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	if s.MaxInFlight != 0 && s.MaxInFlight < s.MaxParallel {
 		return RunResult{}, fmt.Errorf("max_in_flight must be >= max_parallel (%d), got %d", s.MaxParallel, s.MaxInFlight)
 	}
-	s.liveInFlight, s.badLimits = 0, nil
+	s.liveInFlight, s.badLimits, s.batteryAgents = 0, nil, 0
 	slots := newAgentSlots(s.MaxParallel)
 	if s.Slots != nil {
 		if s.Limits != nil {
@@ -1147,6 +1153,10 @@ func (s *Scheduler) applyLimits(st *runState) {
 		return
 	}
 	mp, mif, _ := s.Limits()
+	s.batteryAgents = 0
+	if s.BatteryAgents != nil {
+		s.batteryAgents = s.BatteryAgents()
+	}
 	if mp < 1 || (mif != 0 && mif < mp) {
 		if bad := [2]int{mp, mif}; s.badLimits == nil || *s.badLimits != bad {
 			s.badLimits = &bad
@@ -1442,7 +1452,14 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		if glob, with := overlapsRunning(t, st.running); with != "" {
 			reason = fmt.Sprintf("waiting: shares %s with %s (running)", glob, with)
 		} else if n := s.maxInFlight(); st.inFlight() >= n {
-			reason = fmt.Sprintf("waiting: max_in_flight = %d tasks started", n)
+			if b := s.batteryAgents; b > 0 {
+				reason = "waiting: on battery, one agent at a time"
+				if b > 1 {
+					reason = fmt.Sprintf("waiting: on battery, %d agents at a time", b)
+				}
+			} else {
+				reason = fmt.Sprintf("waiting: max_in_flight = %d tasks started", n)
+			}
 		}
 		if reason != "" {
 			waiting = true
