@@ -13,15 +13,24 @@
 #                    ssh://git@host:222/o/r.git give https://host/api/v1. owner/repo always
 #                    comes from the remote URL.
 #   MILL_REMOTE      the remote read when the document names no remote_url (default origin)
-#   MILL_HOOK_EVENT  the event; overrides the document's event
+#   MILL_FORGEJO_DRAFT when 0, new PRs are opened ready for review instead of as drafts
+#   MILL_HOOK_EVENT  the event (publish, update); overrides the document's event
 #   MILL_HOOK_CHECK  when 1, check the prerequisites and exit (mill doctor): curl, jq,
 #                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers
+#
+# On publish/update it finds the open PR from review_branch (head.ref) and updates its title and
+# body, and its base when base_branch changed (a stacked PR retargeted); with none it opens one
+# from review_branch into base_branch. Forgejo marks a draft by the title prefix "WIP: ": a new PR
+# gets it unless MILL_FORGEJO_DRAFT=0, and an update keeps it while the PR still has it. A
+# stacked task's body starts with "Stacked on #N: merge that first" (#N the open PR of
+# parent_review_branch). On update, when the branch has no open PR and its newest PR was merged
+# into repo_base_branch (or base_branch), it opens none and says so. It prints the PR's html_url.
 #
 # An unknown event, an API error or a missing prerequisite exits non-zero with a
 # "forgejo hook: ..." message on stderr.
 
-# The request helpers (api_call, api_list, urlencode) are there for the event handlers; until
-# every one of them is used, shellcheck would call them unreachable (SC2317) or never invoked (SC2329).
+# The request helpers (urlencode) are there for the event handlers; until every one of them is
+# used, shellcheck would call them unreachable (SC2317) or never invoked (SC2329).
 # shellcheck disable=SC2317,SC2329
 
 set -eu
@@ -210,6 +219,86 @@ remote_url=$(field remote_url)
 event=${MILL_HOOK_EVENT:-$(field event)}
 
 case $event in
+publish | update) ;;
 "") die "no event: the document names none and MILL_HOOK_EVENT is unset" ;;
 *) die "unknown event \"$event\": this hook does not handle it (check the document's event and MILL_HOOK_EVENT)" ;;
 esac
+
+branch=$(field review_branch)
+base=$(field base_branch)
+title=$(field title)
+description=$(field description)
+parent_branch=$(field parent_review_branch)
+
+[ -n "$branch" ] || die "review_branch missing from the hook input"
+[ -n "$base" ] || die "base_branch missing from the hook input"
+resolve_repo
+
+# find_pr BRANCH: prints the open PR from BRANCH as one JSON object, or nothing. Forgejo's list
+# has no head filter that works across versions, so every open PR is read and matched on head.ref.
+find_pr() {
+	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
+	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
+		die "unexpected response listing the open pull requests of $1"
+}
+
+body=$description
+if [ -n "$parent_branch" ]; then
+	parent=$(find_pr "$parent_branch")
+	if [ -n "$parent" ]; then
+		parent_number=$(printf '%s' "$parent" | jq -r '.number') ||
+			die "unexpected response reading the pull request of $parent_branch"
+		stacked="Stacked on #$parent_number: merge that first"
+	else
+		stacked="Stacked on $parent_branch"
+	fi
+	body=$(printf '%s\n\n%s' "$stacked" "$description")
+fi
+
+# Forgejo marks a draft by a title prefix: new PRs are drafts unless MILL_FORGEJO_DRAFT=0.
+wip="WIP: "
+draft=true
+if [ "${MILL_FORGEJO_DRAFT:-}" = 0 ]; then
+	draft=false
+fi
+
+pr=$(find_pr "$branch")
+if [ -z "$pr" ] && [ "$event" = update ]; then
+	# The PR may have been merged while mill re-published the branch: never open a second one.
+	repo_base=$(field repo_base_branch)
+	[ -n "$repo_base" ] || repo_base=$base
+	api_list "/repos/$repo/pulls?state=all" "$tmp/all"
+	merged=$(jq -r --arg b "$branch" --arg base "$repo_base" '
+		map(select(.head.ref == $b)) | max_by(.number)
+		| select(. != null and (.merged == true or .merged_at != null) and .base.ref == $base)
+		| .number' "$tmp/all") ||
+		die "unexpected response listing the pull requests of $branch"
+	if [ -n "$merged" ]; then
+		echo "pull request #$merged of $branch was already merged into $repo_base; no new pull request opened"
+		exit 0
+	fi
+fi
+
+if [ -n "$pr" ]; then
+	number=$(printf '%s' "$pr" | jq -r '.number') || die "unexpected response reading the pull request of $branch"
+	old_title=$(printf '%s' "$pr" | jq -r '.title // ""') || die "unexpected response reading pull request #$number"
+	old_base=$(printf '%s' "$pr" | jq -r '.base.ref // ""') || die "unexpected response reading pull request #$number"
+	# A PR that is still a draft keeps its WIP prefix; one the operator marked ready stays ready.
+	case $old_title in
+	"$wip"*) title="$wip$title" ;;
+	esac
+	# base only when it changed: a stacked PR is retargeted once its parent landed.
+	payload=$(jq -n --arg title "$title" --arg body "$body" --arg base "$base" --arg old_base "$old_base" \
+		'{title: $title, body: $body} + (if $base != $old_base then {base: $base} else {} end)') ||
+		die "cannot build the update of pull request #$number"
+	resp=$(api_call PATCH "/repos/$repo/pulls/$number" "$payload")
+else
+	if [ "$draft" = true ]; then
+		title="$wip$title"
+	fi
+	payload=$(jq -n --arg head "$branch" --arg base "$base" --arg title "$title" --arg body "$body" \
+		'{head: $head, base: $base, title: $title, body: $body}') ||
+		die "cannot build the new pull request of $branch"
+	resp=$(api_call POST "/repos/$repo/pulls" "$payload")
+fi
+printf '%s' "$resp" | jq -r '.html_url // empty' || die "unexpected response publishing the pull request of $branch"
