@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,7 +25,9 @@ const fjScript = "forgejo/pr.sh"
 type fjRequest struct {
 	Method string
 	Path   string
+	Query  string
 	Auth   string
+	Body   string
 }
 
 // fjServer is a fake Forgejo API (under /api/v1) for one repository.
@@ -37,8 +41,17 @@ type fjServer struct {
 	wantAuth string
 	// repoStatus, when set, answers GET /repos/{owner}/{repo} with this error status.
 	repoStatus int
-	requests   []fjRequest
+	// createStatus and patchStatus, when set, answer POST /pulls and PATCH /pulls/{index} with
+	// this error status.
+	createStatus, patchStatus int
+	// pulls are the repository's pull requests, newest first as Forgejo lists them.
+	pulls    []map[string]any
+	requests []fjRequest
 }
+
+// fjPageSize is the fake's maximum page size: lower than the hook's limit=50, so a list of a few
+// pull requests already spans pages.
+const fjPageSize = 2
 
 func fjNewServer(t *testing.T, owner, repo string) *fjServer {
 	t.Helper()
@@ -51,7 +64,12 @@ func fjNewServer(t *testing.T, owner, repo string) *fjServer {
 func (s *fjServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.requests = append(s.requests, fjRequest{Method: r.Method, Path: r.URL.Path, Auth: r.Header.Get("Authorization")})
+	reqBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		s.t.Errorf("read request body: %v", err)
+	}
+	s.requests = append(s.requests, fjRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		Auth: r.Header.Get("Authorization"), Body: string(reqBody)})
 	w.Header().Set("Content-Type", "application/json")
 	answer := func(code int, v any) {
 		w.WriteHeader(code)
@@ -64,7 +82,75 @@ func (s *fjServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repoPath := fmt.Sprintf("/api/v1/repos/%s/%s", s.owner, s.repo)
+	pullsPath := repoPath + "/pulls"
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == pullsPath:
+		state := r.URL.Query().Get("state")
+		var list []map[string]any
+		for _, pr := range s.pulls {
+			if state == "all" || pr["state"] == state {
+				list = append(list, pr)
+			}
+		}
+		page, err := strconv.Atoi(r.URL.Query().Get("page"))
+		if err != nil || page < 1 {
+			page = 1
+		}
+		size := fjPageSize
+		if limit, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && limit > 0 && limit < size {
+			size = limit
+		}
+		lo, hi := min((page-1)*size, len(list)), min(page*size, len(list))
+		answer(http.StatusOK, append([]map[string]any{}, list[lo:hi]...))
+	case r.Method == http.MethodPost && r.URL.Path == pullsPath:
+		if s.createStatus != 0 {
+			answer(s.createStatus, map[string]any{"message": "pull request already exists for these targets"})
+			return
+		}
+		var in struct{ Head, Base, Title, Body string }
+		if err := json.Unmarshal(reqBody, &in); err != nil {
+			answer(http.StatusUnprocessableEntity, map[string]any{"message": "bad JSON: " + err.Error()})
+			return
+		}
+		number := 1
+		for _, pr := range s.pulls {
+			if n := int(pr["number"].(float64)); n >= number {
+				number = n + 1
+			}
+		}
+		pr := map[string]any{
+			"number": float64(number), "state": "open", "title": in.Title, "body": in.Body,
+			"html_url": fmt.Sprintf("https://forge.example/%s/%s/pulls/%d", s.owner, s.repo, number),
+			"head":     map[string]any{"ref": in.Head}, "base": map[string]any{"ref": in.Base},
+			"merged": false, "merged_at": nil,
+		}
+		s.pulls = append([]map[string]any{pr}, s.pulls...)
+		answer(http.StatusCreated, pr)
+	case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, pullsPath+"/"):
+		if s.patchStatus != 0 {
+			answer(s.patchStatus, map[string]any{"message": "user should have permission to edit the pull request"})
+			return
+		}
+		var in map[string]string
+		if err := json.Unmarshal(reqBody, &in); err != nil {
+			answer(http.StatusUnprocessableEntity, map[string]any{"message": "bad JSON: " + err.Error()})
+			return
+		}
+		for _, pr := range s.pulls {
+			if fmt.Sprint(pr["number"]) != strings.TrimPrefix(r.URL.Path, pullsPath+"/") {
+				continue
+			}
+			for k, v := range in {
+				if k == "base" {
+					pr["base"] = map[string]any{"ref": v}
+				} else {
+					pr[k] = v
+				}
+			}
+			answer(http.StatusCreated, pr)
+			return
+		}
+		answer(http.StatusNotFound, map[string]any{"message": "pull request does not exist"})
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.repoStatus != 0 {
 			answer(s.repoStatus, map[string]any{"message": "The target couldn't be found."})
@@ -469,6 +555,246 @@ func TestForgejoUnknownEventFailsClearly(t *testing.T) {
 			}
 			if reqs := s.recorded(); len(reqs) != 0 {
 				t.Fatalf("requests = %+v for an unknown event, want none", reqs)
+			}
+		})
+	}
+}
+
+// fjLoadPulls gives the server the recorded pull requests of testdata/forgejo/<dir>/pulls.json.
+func (s *fjServer) fjLoadPulls(dir string) {
+	s.t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "forgejo", dir, "pulls.json"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var pulls []map[string]any
+	if err := json.Unmarshal(data, &pulls); err != nil {
+		s.t.Fatalf("testdata/forgejo/%s/pulls.json: %v", dir, err)
+	}
+	s.fjLocked(func() { s.pulls = pulls })
+}
+
+// fjWrites returns the POST and PATCH requests the server received.
+func (s *fjServer) fjWrites() []fjRequest {
+	var writes []fjRequest
+	for _, r := range s.recorded() {
+		if r.Method != http.MethodGet {
+			writes = append(writes, r)
+		}
+	}
+	return writes
+}
+
+// fjPayload decodes the JSON body of a request.
+func fjPayload(t *testing.T, r fjRequest) map[string]any {
+	t.Helper()
+	var v map[string]any
+	if err := json.Unmarshal([]byte(r.Body), &v); err != nil {
+		t.Fatalf("%s %s body %q: %v", r.Method, r.Path, r.Body, err)
+	}
+	return v
+}
+
+// fjExpectOK fails the test unless the run exited 0.
+func fjExpectOK(t *testing.T, res fjResult) {
+	t.Helper()
+	if res.Code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 0", res.Code, res.Stdout, res.Stderr)
+	}
+}
+
+// fjExpectOneWrite fails the test unless the server received exactly one write, method path,
+// and returns its payload.
+func fjExpectOneWrite(t *testing.T, s *fjServer, method, path string) map[string]any {
+	t.Helper()
+	writes := s.fjWrites()
+	if len(writes) != 1 || writes[0].Method != method || writes[0].Path != path {
+		t.Fatalf("writes = %+v, want one %s %s", writes, method, path)
+	}
+	return fjPayload(t, writes[0])
+}
+
+const fjPullsPath = "/api/v1/repos/acme/widgets/pulls"
+
+func TestForgejoPublishCreatesDraftWithWIPPrefixAndPrintsURL(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadPulls("open-ready") // open PRs of other branches only, over two pages
+	s.fjLocked(func() { s.pulls = s.pulls[:2] })
+	res := fjRunHook(t, t.TempDir(), fjInput(t, nil), fjEnv(s)...)
+	fjExpectOK(t, res)
+	got := fjExpectOneWrite(t, s, http.MethodPost, fjPullsPath)
+	want := map[string]any{"head": "mill/g1/feature", "base": "main", "title": "WIP: Add the feature", "body": "Implements the feature."}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("POST payload = %v, want %v", got, want)
+	}
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/10\n" {
+		t.Fatalf("stdout = %q, want the new PR's html_url", res.Stdout)
+	}
+}
+
+func TestForgejoDraftOffCreatesWithoutWIPPrefix(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	res := fjRunHook(t, t.TempDir(), fjInput(t, nil), append(fjEnv(s), "MILL_FORGEJO_DRAFT=0")...)
+	fjExpectOK(t, res)
+	got := fjExpectOneWrite(t, s, http.MethodPost, fjPullsPath)
+	if got["title"] != "Add the feature" {
+		t.Fatalf("title = %q with MILL_FORGEJO_DRAFT=0, want no WIP prefix", got["title"])
+	}
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/1\n" {
+		t.Fatalf("stdout = %q, want the new PR's html_url", res.Stdout)
+	}
+}
+
+func TestForgejoUpdateAfterPublishPatchesWithoutDuplicate(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	fjExpectOK(t, fjRunHook(t, t.TempDir(), fjInput(t, nil), fjEnv(s)...))
+	s.fjLocked(func() { s.requests = nil })
+	stdin := fjInput(t, map[string]any{"event": "update", "title": "Add the better feature", "description": "Now better."})
+	res := fjRunHook(t, t.TempDir(), stdin, fjEnv(s)...)
+	fjExpectOK(t, res)
+	got := fjExpectOneWrite(t, s, http.MethodPatch, fjPullsPath+"/1")
+	want := map[string]any{"title": "WIP: Add the better feature", "body": "Now better."}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("PATCH payload = %v, want %v (no base: it did not change)", got, want)
+	}
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/1\n" {
+		t.Fatalf("stdout = %q, want the PR's html_url", res.Stdout)
+	}
+	var n int
+	s.fjLocked(func() { n = len(s.pulls) })
+	if n != 1 {
+		t.Fatalf("%d pull requests after publish and update, want 1", n)
+	}
+}
+
+func TestForgejoUpdateKeepsWIPPrefixOnlyWhileDraft(t *testing.T) {
+	fjRequireTools(t)
+	for _, tc := range []struct{ fixture, wantTitle string }{
+		{"open-draft", "WIP: Add the feature"},
+		{"open-ready", "Add the feature"},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLoadPulls(tc.fixture) // the branch's PR #7 is on the second page
+			res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "update"}), fjEnv(s)...)
+			fjExpectOK(t, res)
+			got := fjExpectOneWrite(t, s, http.MethodPatch, fjPullsPath+"/7")
+			if got["title"] != tc.wantTitle || got["body"] != "Implements the feature." {
+				t.Fatalf("PATCH payload = %v, want title %q and the description", got, tc.wantTitle)
+			}
+			if _, ok := got["base"]; ok {
+				t.Fatalf("PATCH payload = %v carries base, want none: the base did not change", got)
+			}
+			if res.Stdout != "https://forge.example/acme/widgets/pulls/7\n" {
+				t.Fatalf("stdout = %q, want the PR's html_url", res.Stdout)
+			}
+		})
+	}
+}
+
+func TestForgejoStackedPRIsRetargetedWithPatchBase(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadPulls("stacked") // PR #7 of the branch targets mill/g1/parent
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "update", "base_branch": "main"}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	got := fjExpectOneWrite(t, s, http.MethodPatch, fjPullsPath+"/7")
+	if got["base"] != "main" || got["title"] != "WIP: Add the feature" {
+		t.Fatalf("PATCH payload = %v, want base main and the draft title", got)
+	}
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/7\n" {
+		t.Fatalf("stdout = %q, want the PR's html_url", res.Stdout)
+	}
+}
+
+func TestForgejoStackedDescriptionNamesParentPR(t *testing.T) {
+	fjRequireTools(t)
+	for _, tc := range []struct {
+		name, fixture, wantBody string
+	}{
+		{"parent open", "stacked", "Stacked on #5: merge that first\n\nImplements the feature."},
+		{"parent without PR", "", "Stacked on mill/g1/parent\n\nImplements the feature."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			if tc.fixture != "" {
+				s.fjLoadPulls(tc.fixture)
+			}
+			stdin := fjInput(t, map[string]any{"base_branch": "mill/g1/parent", "parent_review_branch": "mill/g1/parent"})
+			fjExpectOK(t, fjRunHook(t, t.TempDir(), stdin, fjEnv(s)...))
+			writes := s.fjWrites()
+			if len(writes) != 1 {
+				t.Fatalf("writes = %+v, want one", writes)
+			}
+			got := fjPayload(t, writes[0])
+			if got["body"] != tc.wantBody {
+				t.Fatalf("body = %q, want %q", got["body"], tc.wantBody)
+			}
+			if _, ok := got["base"]; ok && writes[0].Method == http.MethodPatch {
+				t.Fatalf("PATCH payload = %v carries base, want none: the base did not change", got)
+			}
+		})
+	}
+}
+
+func TestForgejoUpdateOpensNoPRWhenNewestWasMerged(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadPulls("merged") // the branch's newest PR #4 was merged into main
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "update"}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	if writes := s.fjWrites(); len(writes) != 0 {
+		t.Fatalf("writes = %+v, want none: the PR was merged", writes)
+	}
+	if !strings.Contains(res.Stdout, "pull request #4 of mill/g1/feature was already merged into main") {
+		t.Fatalf("stdout = %q, want the merged PR named", res.Stdout)
+	}
+}
+
+func TestForgejoUpdateOpensPRWhenNewestWasClosedUnmerged(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadPulls("merged-then-closed") // #3 merged, the newer #4 closed unmerged
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "update"}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	fjExpectOneWrite(t, s, http.MethodPost, fjPullsPath)
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/10\n" {
+		t.Fatalf("stdout = %q, want the new PR's html_url", res.Stdout)
+	}
+}
+
+func TestForgejoPublishFailsOnHTTPErrorOfCreateOrUpdate(t *testing.T) {
+	fjRequireTools(t)
+	for _, tc := range []struct {
+		name, fixture string
+		set           func(s *fjServer)
+		want          []string
+	}{
+		{"create", "", func(s *fjServer) { s.createStatus = http.StatusConflict },
+			[]string{"POST ", "HTTP 409", "pull request already exists"}},
+		{"update", "open-draft", func(s *fjServer) { s.patchStatus = http.StatusForbidden },
+			[]string{"PATCH ", "/pulls/7", "HTTP 403", "permission to edit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			if tc.fixture != "" {
+				s.fjLoadPulls(tc.fixture)
+			}
+			s.fjLocked(func() { tc.set(s) })
+			res := fjRunHook(t, t.TempDir(), fjInput(t, nil), fjEnv(s)...)
+			if res.Code == 0 || !strings.HasPrefix(res.Stderr, "forgejo hook: ") {
+				t.Fatalf("exit %d, stderr %q; want non-zero and a forgejo hook message", res.Code, res.Stderr)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(res.Stderr, want) {
+					t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+				}
+			}
+			if res.Stdout != "" {
+				t.Errorf("stdout = %q, want no URL on failure", res.Stdout)
 			}
 		})
 	}

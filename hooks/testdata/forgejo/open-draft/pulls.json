@@ -1,0 +1,71 @@
+[
+  {
+    "id": 109,
+    "number": 9,
+    "url": "https://forge.example/acme/widgets/pulls/9",
+    "html_url": "https://forge.example/acme/widgets/pulls/9",
+    "state": "open",
+    "title": "WIP: Other task",
+    "body": "old body",
+    "draft": true,
+    "head": {
+      "ref": "mill/g1/other",
+      "label": "mill/g1/other",
+      "sha": "1111111111111111111111111111111111111111"
+    },
+    "base": {
+      "ref": "main",
+      "label": "main",
+      "sha": "2222222222222222222222222222222222222222"
+    },
+    "merged": false,
+    "merged_at": null,
+    "closed_at": null
+  },
+  {
+    "id": 108,
+    "number": 8,
+    "url": "https://forge.example/acme/widgets/pulls/8",
+    "html_url": "https://forge.example/acme/widgets/pulls/8",
+    "state": "open",
+    "title": "Third task",
+    "body": "old body",
+    "draft": false,
+    "head": {
+      "ref": "mill/g1/third",
+      "label": "mill/g1/third",
+      "sha": "1111111111111111111111111111111111111111"
+    },
+    "base": {
+      "ref": "main",
+      "label": "main",
+      "sha": "2222222222222222222222222222222222222222"
+    },
+    "merged": false,
+    "merged_at": null,
+    "closed_at": null
+  },
+  {
+    "id": 107,
+    "number": 7,
+    "url": "https://forge.example/acme/widgets/pulls/7",
+    "html_url": "https://forge.example/acme/widgets/pulls/7",
+    "state": "open",
+    "title": "WIP: Old title",
+    "body": "old body",
+    "draft": true,
+    "head": {
+      "ref": "mill/g1/feature",
+      "label": "mill/g1/feature",
+      "sha": "1111111111111111111111111111111111111111"
+    },
+    "base": {
+      "ref": "main",
+      "label": "main",
+      "sha": "2222222222222222222222222222222222222222"
+    },
+    "merged": false,
+    "merged_at": null,
+    "closed_at": null
+  }
+]
