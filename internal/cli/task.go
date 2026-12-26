@@ -966,6 +966,11 @@ func renderTaskList(ctx context.Context, w io.Writer, s *store.Store, opts taskL
 		if t.Phase != "" {
 			st += " (" + t.Phase + ")"
 		}
+		restack, err := restackWaitCell(ctx, s, t.ID)
+		if err != nil {
+			return err
+		}
+		st += restack
 		// A running task claimed by mill run is already shown as running; the claim adds nothing.
 		if c := t.Claim; c != nil && !(c.Command == "run" && t.Status == store.TaskRunning) {
 			doing := c.Activity
@@ -985,6 +990,27 @@ func renderTaskList(ctx context.Context, w io.Writer, s *store.Store, opts taskL
 		return err
 	}
 	return nil
+}
+
+// restackWaitCell is the status-column suffix of task id while it waits to restack:
+// ", waiting to restack (parent <p>)", or without the parent when it has none. It is "" when
+// the task does not wait.
+func restackWaitCell(ctx context.Context, s *store.Store, id string) (string, error) {
+	t, err := s.GetTask(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("read %s for its restack wait: %w", id, err)
+	}
+	if t.RestackWait == "" {
+		return "", nil
+	}
+	parent, err := needs.RestackParent(ctx, s, id)
+	if err != nil {
+		return "", err
+	}
+	if parent == "" {
+		return ", waiting to restack", nil
+	}
+	return ", waiting to restack (parent " + parent + ")", nil
 }
 
 // currentFirst orders tasks (given oldest first) for the default list: running and claimed
@@ -1065,6 +1091,9 @@ func printTask(env Env, v taskView) {
 	fmt.Fprintf(w, "  status    %s\n", status)
 	if t.Reason != "" {
 		fmt.Fprintf(w, "  reason    %s\n", t.Reason)
+	}
+	if t.RestackWait != "" {
+		fmt.Fprintf(w, "Waiting: %s\n", t.RestackWait)
 	}
 	fmt.Fprintf(w, "  kind      %s, size %s\n", t.Kind, t.Size)
 	complexity := t.Complexity
