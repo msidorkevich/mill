@@ -700,6 +700,11 @@ mill reads no output from them. Neither is sent without a `status` hook.
   success mill records a `marked-ready` event for the head and does not send `ready` for it again.
   On failure mill prints `<task>: the PR was not marked ready for review: <reason>; it is sent again
   in the next pass`, and the next pass tries again.
+  **The draft rule for Needs you:** the forge's draft flag of a PR is overridden by a `marked-ready`
+  event for its published head that is recorded after the PR's latest CI status record. Needs you then
+  reads the PR as not a draft, so no `waiting: still a draft` item is listed for it, even while the
+  forge's last report says draft. The rule holds for that head only; a later forge report of a draft,
+  recorded after the mark, takes precedence again.
 - `stale`: sent for a published task that is still published onto the review branch of a dependency
   that has landed, with no publish or update since. The hook sets the PR's `mill/merge-order` status at
   the published head to failure, so the PR cannot pass the status check until it is re-published. The
@@ -1185,7 +1190,12 @@ landed) that a scheduler poll looked at and did not start. The scheduler clears 
 starts or its status changes. The texts are:
 
 - `waiting: shares <glob> with <task> (running)`: the task's `owns` overlap a running task's files.
-- `waiting: max_in_flight = <n> tasks started`: the run has started `max_in_flight` tasks.
+- `waiting: CI fix of <task> takes the next agent slot`: a queued or claimed `ci-fix` keeper item for
+  `<task>` takes the next free agent slot before any task starts (see [Keeper work kinds](#keeper-work-kinds)).
+- `waiting: max_in_flight = <n> tasks started`: the run has started `max_in_flight` tasks. On battery,
+  with battery mode capping the agents, this bound reads instead `waiting: on battery, one agent at a time`
+  (or `waiting: on battery, <n> agents at a time` when the cap is higher than one). The battery texts are
+  the battery wait reason; the GUIDE's Battery section describes the cap.
 - `waiting for a free agent slot (max_parallel = <n>)`: every agent slot is taken.
 
 A pending task whose dependencies are not done records no reason: the task tree shows `+ waits for
@@ -1293,8 +1303,12 @@ A pending task waits with the wait reason `waiting for the host to work` while i
 
 Keeper work is the work the keeper queues for a worker to run (see the GUIDE's queued keeper work).
 Each item has the fields `id`, `kind`, `task_id`, `reason`, `state` (`queued`, `running`,
-`done` or `failed`), `owner` (the worker that claimed it), `queued_at`, `started_at` and `ended_at`
-(zero until the item starts and ends) and `outcome`. The kinds are:
+`done` or `failed`), `owner` (the worker that claimed it), `queued_at`, `claimed_at`, `started_at` and
+`ended_at` (zero until the item is claimed, starts and ends), `outcome` and `waiting`. `claimed_at` is
+set when a worker claims the item; `started_at` is set when its run begins. So a claimed item that has
+not started has `state` `running`, a set `claimed_at` and a zero `started_at`: it waits, and `waiting`
+(empty when nothing) says what it waits on, such as `waiting for an agent slot: <what holds the slots>`
+for a CI fix. A `running` item with `started_at` set is running. The kinds are:
 
 - `ci-fix`: fix the failing CI of a task's pull request (the CI fixer).
 - `gate`: run the gate of a task, after a restack or in a sync's re-gate.
@@ -1451,7 +1465,8 @@ them:
   `keeper` item of a goal in `mill/needs@1` `items[]`: the step of the keeper watch that covers the goal
   (for example `combined check`), what that step waits on, when the step started (RFC 3339), and the
   queued or running keeper work on the goal's tasks as strings (`queued: CI fixer for g1/a`,
-  `running: gate g1/b`). A `keeper` item with a step has `keeper_step` set; one with only queued or
+  `running: gate g1/b`). A claimed CI fix that has not started is `waiting: CI fixer for g1/a`, with its
+  waiting note in parentheses when it has one. A `keeper` item with a step has `keeper_step` set; one with only queued or
   running work has `keeper_work` alone.
 
 **Base conflicts.** `mill sync --json` carries `conflicting` and `mill keep --json` carries it as
@@ -1747,7 +1762,7 @@ Two kinds record a flaky gate (a command that failed and then passed). Both have
 
 The kind `marked-ready` (scope `task`) records that the keeper's `ready` event succeeded for a head:
 `data.head` is the published commit. A head with this event is not sent `ready` again (see
-[CI status](#ci-status)).
+[CI status](#ci-status)), and Needs you reads its PR as not a draft (the draft rule there).
 
 The kind `leftover_killed` (scope `task`) records the leftover processes that mill killed after an
 attempt or a gate command, one event for each run that killed any. For an attempt, the event has `n`,
