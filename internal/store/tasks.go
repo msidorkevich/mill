@@ -116,6 +116,9 @@ type Task struct {
 	// BlockClear is what clears this blocked task (see SetBlockClear), nil when nothing is
 	// recorded; any status write that leaves blocked clears it.
 	BlockClear *BlockClear `json:"block_clear,omitempty"`
+	// RestackWait is why the task waits to be restacked (see SetRestackWait), '' when it does
+	// not; a status change, a restack block and a recorded restack clear it.
+	RestackWait string `json:"restack_wait,omitempty"`
 }
 
 func (s *Store) ts() string { return s.now().UTC().Format(timeLayout) }
@@ -192,26 +195,28 @@ func (s *Store) CreateTask(ctx context.Context, spec taskspec.Spec) error {
 // taskCols are the columns scanTask reads, in its order.
 const taskCols = `id, goal_id, title, kind, spec, acceptance, checks, owns, size, complexity, complexity_reason,
 	model, status, phase, reason, created_at, updated_at, approved_at, approved_attempt, repo_root, repo_remote,
-	held_by, return_status, restack_from, sent_back, publish_blocked, wait_reason, publish_block_cause, clear_kind, clear_ref, clear_free`
+	held_by, return_status, restack_from, sent_back, publish_blocked, wait_reason, publish_block_cause, clear_kind, clear_ref, clear_free,
+	restack_wait`
 
 // scanTask reads one row of taskCols into a Task. A store scoped to a repository returns
 // *OtherRepoError for a task of another repository.
 func (s *Store) scanTask(r rowScanner) (Task, error) {
 	var t Task
-	var goal, approvedAt sql.NullString
+	var goal, approvedAt, restackWait sql.NullString
 	var approvedAttempt sql.NullInt64
 	var acc, chk, own, created, updated string
 	var clear BlockClear
 	if err := r.Scan(&t.ID, &goal, &t.Title, &t.Kind, &t.Spec.Spec, &acc, &chk, &own, &t.Size, &t.Complexity,
 		&t.ComplexityReason, &t.Model, &t.Status, &t.Phase, &t.Reason, &created, &updated, &approvedAt,
 		&approvedAttempt, &t.Root, &t.Remote, &t.HeldBy, &t.ReturnStatus, &t.RestackBlockedFrom, &t.SentBack, &t.PublishBlocked,
-		&t.WaitReason, &t.PublishBlockCause, &clear.Kind, &clear.Ref, &clear.Free); err != nil {
+		&t.WaitReason, &t.PublishBlockCause, &clear.Kind, &clear.Ref, &clear.Free, &restackWait); err != nil {
 		return Task{}, err
 	}
 	if err := s.otherRepo("task", t.ID, t.Repo); err != nil {
 		return Task{}, err
 	}
 	t.GoalID = goal.String
+	t.RestackWait = restackWait.String
 	if clear.Kind != "" {
 		t.BlockClear = &clear
 	}
@@ -306,6 +311,9 @@ func (s *Store) blockRestack(ctx context.Context, id, from, reason string, more 
 	if err != nil {
 		return fmt.Errorf("block task %s: %w", id, err)
 	}
+	if err := clearRestackWaitTx(ctx, tx, id); err != nil {
+		return err
+	}
 	if err := s.appendEventTx(ctx, tx, "task-status", g, id,
 		map[string]string{"status": TaskBlocked, "phase": "", "reason": reason, "restack_from": from}); err != nil {
 		return err
@@ -321,8 +329,104 @@ func (s *Store) blockRestack(ctx context.Context, id, from, reason string, more 
 	return nil
 }
 
+// SetRestackWait records why task id waits to be restacked (Task.RestackWait), for example
+// a parent that has not moved yet. Only a task that is not landed, dropped or blocked can
+// wait; any other task is refused and left unchanged. It appends no event and leaves
+// updated_at alone.
+func (s *Store) SetRestackWait(ctx context.Context, id, reason string) error {
+	if reason == "" {
+		return fmt.Errorf("record why %s waits to restack: the reason is empty; use ClearRestackWait to clear it", id)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("record why %s waits to restack: %w", id, err)
+	}
+	defer tx.Rollback()
+	var status string
+	var repo Repo
+	err = tx.QueryRowContext(ctx, `SELECT status, repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&status, &repo.Root, &repo.Remote)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("record why %s waits to restack: task %s: %w", id, id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("record why %s waits to restack: %w", id, err)
+	}
+	if err := s.otherRepo("task", id, repo); err != nil {
+		return err
+	}
+	switch status {
+	case TaskLanded, TaskDropped:
+		return fmt.Errorf("record why %s waits to restack: the task is %s and is never restacked again; nothing was changed", id, status)
+	case TaskBlocked:
+		return fmt.Errorf("record why %s waits to restack: the task is blocked, and a blocked task waits on its block, not on a restack; clear the block first; nothing was changed", id)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET restack_wait = ? WHERE id = ?`, reason, id); err != nil {
+		return fmt.Errorf("record why %s waits to restack: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("record why %s waits to restack: %w", id, err)
+	}
+	return nil
+}
+
+// ClearRestackWait clears why task id waits to be restacked. A task that does not wait is
+// left as it is.
+func (s *Store) ClearRestackWait(ctx context.Context, id string) error {
+	var repo Repo
+	err := s.db.QueryRowContext(ctx, `SELECT repo_root, repo_remote FROM tasks WHERE id = ?`, id).Scan(&repo.Root, &repo.Remote)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("clear why %s waits to restack: task %s: %w", id, id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("clear why %s waits to restack: %w", id, err)
+	}
+	if err := s.otherRepo("task", id, repo); err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET restack_wait = NULL WHERE id = ? AND restack_wait IS NOT NULL`, id); err != nil {
+		return fmt.Errorf("clear why %s waits to restack: %w", id, err)
+	}
+	return nil
+}
+
+// clearRestackWaitTx clears why task id waits to be restacked inside tx.
+func clearRestackWaitTx(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET restack_wait = NULL WHERE id = ? AND restack_wait IS NOT NULL`, id); err != nil {
+		return fmt.Errorf("clear why %s waits to restack: %w", id, err)
+	}
+	return nil
+}
+
+// appendRestackedEvent appends a task-restacked event with payload for task id and, in the
+// same transaction, clears why the task waited to be restacked: the restack happened.
+func (s *Store) appendRestackedEvent(ctx context.Context, goalID, id, payload string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("append event task-restacked: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO events (at, kind, goal_id, task_id, data) VALUES (?, ?, ?, ?, ?)`,
+		s.ts(), "task-restacked", nullable(goalID), nullable(id), payload)
+	if err != nil {
+		return 0, fmt.Errorf("append event task-restacked: %w", err)
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("append event task-restacked: %w", err)
+	}
+	if err := clearRestackWaitTx(ctx, tx, id); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("append event task-restacked: %w", err)
+	}
+	return seq, nil
+}
+
 // SetTaskStatus changes a task's status, phase and reason and records a task-status event.
-// Setting a task pending clears its approval in the same transaction.
+// Setting a task pending clears its approval in the same transaction. Any status change
+// clears the task's RestackWait.
 func (s *Store) SetTaskStatus(ctx context.Context, id, status, phase, reason string) error {
 	return s.setTaskStatusAndEvents(ctx, id, status, phase, reason, "", nil)
 }
@@ -345,6 +449,9 @@ func (s *Store) setTaskStatusAndEvents(ctx context.Context, id, status, phase, r
 	_, g, err := s.setTaskStatusTx(ctx, tx, id, status, phase, reason,
 		statusOpts{clearApprovalOnPending: true, approvalReason: "task set pending: " + reason})
 	if err != nil {
+		return err
+	}
+	if err := clearRestackWaitTx(ctx, tx, id); err != nil {
 		return err
 	}
 	if err := s.appendEventTx(ctx, tx, "task-status", g, id,

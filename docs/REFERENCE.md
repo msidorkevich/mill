@@ -1447,6 +1447,10 @@ them:
   `operator`. All but `operator` clear without you. `ref` is omitted when empty; `free` (omitted
   when false) is `true` when the retry costs no attempt. See the GUIDE's
   [blocks and what clears them](GUIDE.md#goal-workflow-from-plan-to-verified-branches).
+- `restack_wait` (string, omitted when empty) on the task object of `mill/task@1` and `mill/review@1`:
+  why the task waits to be restacked (for example onto a parent that has not moved yet). Only a task
+  that is not landed, dropped or blocked carries one; a status change, a restack block and a recorded
+  restack (`task-restacked`) clear it.
 - `publish_blocked` (number, omitted when 0) on the task object of `mill/task@1` and `mill/review@1`: the
   approved attempt of a [publish block](#mill-task-rebase-and-the-retry-of-a-publish-block).
 - `cpu_ms` (number or null) on each `attempts[]` of `mill/task@1` (`mill task show --json`): the CPU
