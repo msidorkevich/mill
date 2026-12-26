@@ -32,6 +32,9 @@ type keepOpts struct {
 	retryHeld bool
 	// step, when set, is the keeper.Options.Step of the pass (the watch's stepFunc).
 	step func(step, waitsOn string)
+	// hold, when set, is the combined check's hold, kept across the passes of a watch so each
+	// hold is reported once; nil makes the pass a hold of its own.
+	hold *combinedHold
 }
 
 func runKeep(ctx context.Context, env Env, args []string) int {
@@ -143,6 +146,12 @@ func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Durat
 		w.progress = env.Stderr // stdout holds only the JSON documents
 	}
 	o.step = w.stepFunc(ctx) // each pass records its step on the watch's record
+	// One hold for all passes, so each hold is reported once and a sleep between passes seen.
+	var progress io.Writer = env.Stdout
+	if o.asJSON {
+		progress = env.Stderr
+	}
+	o.hold = newCombinedHold(context.WithoutCancel(ctx), w.s, paths.Root, progress)
 	// CI is polled and green PRs marked ready on a loop of their own, so a long combined check
 	// of a pass never delays them.
 	ciOut := w.progress
@@ -239,6 +248,8 @@ type keepSession struct {
 	cfg   config.Config
 	s     *store.Store
 	ko    keeper.Options
+	// hold, when set, defers the combined check while the host is held (combinedHold).
+	hold *combinedHold
 }
 
 // openKeepSession opens the project, checks hook_env and builds the pipeline of a keeper pass
@@ -282,6 +293,13 @@ func (k *keepSession) pass(ctx context.Context, goal string) (keeper.Result, err
 func (k *keepSession) combined(ctx context.Context, force bool) (keeper.CombinedResult, error) {
 	ko := k.ko
 	ko.Force = force
+	if k.hold != nil {
+		// Asked here first so a deferred check is reported once per hold, not on each pass.
+		if reason, held := k.hold.hold(); held {
+			return keeper.CombinedResult{Branches: []string{}, Deferred: reason}, nil
+		}
+		ko.Hold = k.hold.hold
+	}
 	return keeper.Combined(ctx, ko)
 }
 
@@ -313,6 +331,10 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 	}
 	defer k.s.Close()
 	k.ko.Step = o.step
+	k.hold = o.hold
+	if k.hold == nil {
+		k.hold = newCombinedHold(context.WithoutCancel(ctx), k.s, k.paths.Root, progress)
+	}
 	var (
 		kres *keeper.Result
 		cres *keeper.CombinedResult
@@ -343,8 +365,13 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 		}
 	}
 
+	var c keeper.CombinedResult
+	deferred := false
 	if o.combined {
-		if err := gitx.Fetch(ctx, k.paths.Root, k.cfg.Remote); err != nil {
+		// A held check fetches nothing: it is deferred before the fetch.
+		if reason, held := k.hold.hold(); held {
+			c, deferred = keeper.CombinedResult{Branches: []string{}, Deferred: reason}, true
+		} else if err := gitx.Fetch(ctx, k.paths.Root, k.cfg.Remote); err != nil {
 			return fail(fmt.Errorf("fetch %s: %w", k.cfg.Remote, err))
 		}
 	} else {
@@ -355,9 +382,11 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 		kres = &r
 		busy = len(r.Busy)+len(r.Sync.Busy) > 0
 	}
-	c, err := k.combined(ctx, o.combined)
-	if err != nil {
-		return fail(err)
+	if !deferred {
+		c, err = k.combined(ctx, o.combined)
+		if err != nil {
+			return fail(err)
+		}
 	}
 	cres = &c
 	if o.retryHeld {
@@ -411,7 +440,9 @@ func keepActions(cfg config.Config, r *keeper.Result, c *keeper.CombinedResult) 
 			}
 		}
 	}
-	if c != nil && c.Ran {
+	if c != nil && c.Deferred != "" {
+		actions = append(actions, "combined check deferred")
+	} else if c != nil && c.Ran {
 		result := "failed"
 		switch {
 		case len(c.Stopped) > 0:
@@ -460,7 +491,7 @@ func printKeepTail(w io.Writer, c keeper.CombinedResult, empty, blocked bool) {
 		fmt.Fprintln(w, "Nothing to do.")
 		return
 	}
-	if !c.Ran {
+	if !c.Ran && c.Deferred == "" {
 		fmt.Fprintln(w, "Combined check: not run (fewer than two branches are ready).")
 	}
 	if blocked {
@@ -553,6 +584,8 @@ func printCombined(w io.Writer, c keeper.CombinedResult) bool {
 		fmt.Fprintf(w, "Combined check: %s left out: %s.\n", l.Task, l.Reason)
 	}
 	switch {
+	case c.Deferred != "":
+		// Deferred while the host is held: combinedHold printed why, once per hold.
 	case c.Ran && len(c.Stopped) > 0:
 		// No verdict: a ready branch merged during the check, so nothing is red.
 		fmt.Fprintf(w, "Combined check: stopped (%s merged during the check; the next pass rechecks).\n", strings.Join(c.Stopped, ", "))
