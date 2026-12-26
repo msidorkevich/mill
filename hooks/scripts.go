@@ -8,5 +8,5 @@ import "embed"
 // Scripts holds the shipped hook scripts under their paths relative to this directory. It is
 // for tests only. The embedded files carry no execute bit.
 //
-//go:embed github/pr.sh bitbucket/pr.sh examples/notify.sh
+//go:embed github/pr.sh bitbucket/pr.sh forgejo/pr.sh examples/notify.sh
 var Scripts embed.FS

@@ -38,6 +38,12 @@ func TestBitbucketHookScriptIsExecutable(t *testing.T) {
 	}
 }
 
+func TestForgejoHookScriptIsExecutable(t *testing.T) {
+	if p := executableProblem(t, "hooks/forgejo/pr.sh"); p != "" {
+		t.Fatal(p)
+	}
+}
+
 func TestNonExecutableHookScriptIsReported(t *testing.T) {
 	got := gitModeProblem("hooks/github/pr.sh", "100644")
 	if want := "hooks/github/pr.sh mode 100644: want executable (100755); run chmod +x hooks/github/pr.sh and git add it"; got != want {
