@@ -65,6 +65,7 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"status":                  keyBudgetFreeForm,
 	"status_interval":         {invalid: `status_interval = "0s"`},
 	"ci_probe_timeout":        {invalid: `ci_probe_timeout = "0s"`},
+	"ci_reach_cmd":            keyBudgetFreeForm,
 	"ci_fix":                  {invalid: `ci_fix = "yes"`},
 	"watch_after_run":         {invalid: `watch_after_run = "yes"`},
 	"auto_watch":              {invalid: `auto_watch = "yes"`},

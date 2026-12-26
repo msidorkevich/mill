@@ -100,6 +100,7 @@ profile.
 | `status` | `""` (no hook) | free-form shell command, run with `sh -c`, that prints a `mill/status@1` JSON document | Reads a published task's review status. | To let mill see review and CI state. |
 | `status_interval` | `"2m"` | duration > 0 | How often the status hook runs for a published task. | Shorter for faster reaction; longer to ease API rate limits. |
 | `ci_probe_timeout` | `"30m"` | duration > 0 | How long `mill review approve --ci-probe` waits for CI on the probe branch to report. | When your CI takes longer than 30 minutes. |
+| `ci_reach_cmd` | `""` | free-form shell command | Run with `sh -c` in a detached checkout of a published head to find which packages a code change reaches. `MILL_GATE_CHANGED_FILES` names a file listing the changed paths, one per line; the command prints each reached package or path, separated by newlines or spaces, or `./...` for everything. A non-zero exit, a timeout (2 minutes) or empty output means the reach cannot be decided. Empty means mill cannot tell what a code change reaches. A change only to `.md` files or files under `docs/` reaches nothing, whatever this says. | `sh scripts/gate-pkgs.sh` for a Go project that has that script. |
 | `ci_fix` | `false` | `true`, `false` | Lets mill send a published task back to its implementer when CI fails on its published head: the failing checks the status hook reports become its findings. Needs a `status` hook. | `true` when you want a red CI to send the task back to be fixed. |
 
 ## Keeper

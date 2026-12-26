@@ -157,6 +157,10 @@ type Config struct {
 	// CIProbeTimeout bounds how long `review approve --ci-probe` waits for CI on the probe
 	// branch to report success or failure.
 	CIProbeTimeout Duration `toml:"ci_probe_timeout"`
+	// CIReachCmd is a shell command run with `sh -c` at a published head; it prints, one per
+	// line, the packages or paths the change reaches (./... for everything), reading the changed
+	// paths from the file named by MILL_GATE_CHANGED_FILES. Empty means mill cannot tell.
+	CIReachCmd string `toml:"ci_reach_cmd"`
 	// CIFix lets mill act on failing review checks reported by the status hook.
 	CIFix bool `toml:"ci_fix"`
 	// WatchAfterRun keeps `mill run` running as a keeper after its work, until every
@@ -912,6 +916,7 @@ env_allow = []            # extra env vars for workers and gates, e.g. ["GOPROXY
 # status = ""             # shell command run with "sh -c" that prints a published task's mill/status@1 JSON; empty = no status hook
 # status_interval = "2m"  # how often the status hook runs
 # ci_probe_timeout = "30m" # how long "mill review approve --ci-probe" waits for CI on the probe branch
+# ci_reach_cmd = ""       # shell command run with "sh -c" that prints the packages a change reaches, one per line; empty = unknown
 # ci_fix = false          # act on failing checks the status hook reports
 # watch_after_run = true  # after its work, keep "mill run" running as a keeper until every published goal has landed
 # auto_watch = true       # "mill tui" starts "mill keep --watch" for a repository with published goals and no live watch
