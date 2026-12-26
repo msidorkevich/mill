@@ -37,6 +37,8 @@ type FakeRunner struct {
 	results map[string]FakeResult
 	calls   []FakeCall
 	procs   []*FakeProc
+	// detached holds the exit channels of the detached starts by space-joined args, in order.
+	detached map[string][]chan DetachedExit
 }
 
 // NewFakeRunner returns a FakeRunner with no scripted results.
@@ -100,14 +102,36 @@ const FakeDetachedPID = 4242
 
 // StartDetached implements CommandRunner. It records the start with its log path and
 // origin and fails with the scripted StartErr; nothing is written to the log.
-func (f *FakeRunner) StartDetached(dir string, args []string, logPath, origin string) (int, error) {
+// The returned channel never fires unless ExitDetached is called for these args.
+func (f *FakeRunner) StartDetached(dir string, args []string, logPath, origin string) (int, <-chan DetachedExit, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, FakeCall{Method: "StartDetached", Dir: dir, Args: append([]string(nil), args...), LogPath: logPath, Origin: origin})
 	if r := f.results[strings.Join(args, " ")]; r.StartErr != nil {
-		return 0, r.StartErr
+		return 0, nil, r.StartErr
 	}
-	return FakeDetachedPID, nil
+	key := strings.Join(args, " ")
+	ch := make(chan DetachedExit, 1)
+	if f.detached == nil {
+		f.detached = map[string][]chan DetachedExit{}
+	}
+	f.detached[key] = append(f.detached[key], ch)
+	return FakeDetachedPID, ch, nil
+}
+
+// ExitDetached makes the oldest detached start with these space-joined args that has not
+// exited yet exit with code. It panics when there is none.
+func (f *FakeRunner) ExitDetached(args string, code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	chans := f.detached[args]
+	if len(chans) == 0 {
+		panic("FakeRunner.ExitDetached: no running detached start with args " + args)
+	}
+	ch := chans[0]
+	f.detached[args] = chans[1:]
+	ch <- DetachedExit{Code: code}
+	close(ch)
 }
 
 // InterruptCode is the exit code of a fake process ended by Interrupt.

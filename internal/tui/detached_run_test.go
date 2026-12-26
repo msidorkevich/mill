@@ -141,12 +141,16 @@ func TestDetachedExecRunnerStartsNewSessionAndAppendsToLog(t *testing.T) {
 	work := t.TempDir()
 	logPath := filepath.Join(work, ".mill", "runs", "g1-run.log") // the parent does not exist yet
 	r := &ExecRunner{Exe: exe, Dir: t.TempDir()}
-	pid, err := r.StartDetached(work, []string{"run", "g1"}, logPath, store.OpOriginDashboard)
+	pid, exited, err := r.StartDetached(work, []string{"run", "g1"}, logPath, store.OpOriginDashboard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pid <= 0 {
 		t.Errorf("pid = %d, want the started process's id", pid)
+	}
+
+	if e := testenv.Receive(t, "the detached command's exit", exited); e.Code != 0 || e.Err != nil {
+		t.Errorf("exit = %+v, want code 0 and no error", e)
 	}
 
 	// The dashboard does not wait for the command, so poll its log.
@@ -188,5 +192,22 @@ func TestDetachedExecRunnerStartsNewSessionAndAppendsToLog(t *testing.T) {
 	}
 	if pgid != pid {
 		t.Errorf("process group = %d, want the detached command's own (pid %d): Setsid makes it a group leader", pgid, pid)
+	}
+}
+
+func TestFakeDetachedStartExitsWithChosenCode(t *testing.T) {
+	f := NewFakeRunner()
+	_, exited, err := f.StartDetached("", []string{"run", "g1"}, "log", store.OpOriginDashboard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-exited:
+		t.Fatalf("exit %+v before ExitDetached", e)
+	default:
+	}
+	f.ExitDetached("run g1", 3)
+	if e := testenv.Receive(t, "the fake detached exit", exited); e.Code != 3 || e.Err != nil {
+		t.Errorf("exit = %+v, want code 3", e)
 	}
 }
