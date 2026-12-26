@@ -52,6 +52,9 @@ type CombinedResult struct {
 	// LeftOut lists the ready branches the check did not merge because their parent landed and
 	// they are not yet moved onto the base tip. Like Stopped it stays out of the JSON document.
 	LeftOut []LeftOutBranch `json:"-"`
+	// Deferred is why the check did not start, or stopped before a probe: the host was held
+	// (Options.Hold). Empty when it was not. Like Stopped it stays out of the JSON document.
+	Deferred string `json:"-"`
 }
 
 // LeftOutBranch is a ready branch a combined check left out, with the reason.
@@ -64,6 +67,25 @@ type LeftOutBranch struct {
 // between probes by stopIfMerged, or while a probe's gate runs by its merge watcher, which
 // then cancels the gate's commands.
 var errCombinedStopped = errors.New("combined check stopped: a ready branch merged during the check")
+
+// errCombinedHeld stops the search when Options.Hold reports the host held before a probe.
+var errCombinedHeld = errors.New("combined check deferred: the host is held")
+
+// held asks Options.Hold; a held host sets res.Deferred. Nil Hold is never held.
+func (o Options) held(res *CombinedResult) bool {
+	if o.Hold == nil {
+		return false
+	}
+	reason, held := o.Hold()
+	if !held {
+		return false
+	}
+	if reason == "" {
+		reason = "the host is held"
+	}
+	res.Deferred = reason
+	return true
+}
 
 // ProbeSummary is one probe of a combined check.
 type ProbeSummary struct {
@@ -141,6 +163,12 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	steps := &stepper{fn: o.Step}
 	defer steps.finish()
 	o.steps = steps
+	if o.held(&res) {
+		if o.Out != nil {
+			fmt.Fprintf(o.Out, "combined check: deferred: %s\n", res.Deferred)
+		}
+		return res, nil
+	}
 	badGoals := map[string]bool{}
 	ready, err := readyBranches(ctx, o, badGoals)
 	if err != nil {
@@ -236,6 +264,8 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 		reason := ""
 		switch {
+		case res.Deferred != "":
+			reason = "stopped: " + res.Deferred
 		case len(res.Stopped) > 0:
 			reason = "stopped: " + strings.Join(res.Stopped, " ") + " merged during the check"
 		case err != nil:
@@ -249,7 +279,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 	}()
 	defer func() {
-		if err != nil || len(res.Stopped) > 0 {
+		if err != nil || len(res.Stopped) > 0 || res.Deferred != "" {
 			return
 		}
 		result := "green"
@@ -334,6 +364,10 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		Failures: func(p probeResult) ([]string, bool) { return p.tests, p.known },
 		Detail:   func(p probeResult) string { return p.tail },
 	})
+	if errors.Is(err, errCombinedHeld) {
+		c.logf("combined check: stopped before the next probe: %s", res.Deferred)
+		return res, nil
+	}
 	if errors.Is(err, errCombinedStopped) {
 		c.logf("combined check: stopped, %s merged during the check; the next pass rechecks", strings.Join(res.Stopped, " "))
 		return res, nil
@@ -408,6 +442,9 @@ func readyDeps(ctx context.Context, o Options, ready []readyBranch) ([][]int, er
 // probe it runs the base first, so that the probe's line can say whether the base explains
 // it. The base is probed at most once per check.
 func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResult, error) {
+	if c.held(c.res) {
+		return probeResult{}, errCombinedHeld
+	}
 	if err := c.stopIfMerged(ctx); err != nil {
 		return probeResult{}, err
 	}
@@ -422,7 +459,7 @@ func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResul
 		note = noteRerunGreen
 	case p.red:
 		if err := c.runBase(ctx); err != nil {
-			if errors.Is(err, errCombinedStopped) {
+			if errors.Is(err, errCombinedStopped) || errors.Is(err, errCombinedHeld) {
 				c.record(n, branchIDs(branches), true, "")
 			}
 			return p, err
@@ -439,6 +476,9 @@ func (c *combined) step(ctx context.Context, branches []readyBranch) (probeResul
 func (c *combined) runBase(ctx context.Context) error {
 	if c.baseRan {
 		return c.baseErr
+	}
+	if c.held(c.res) {
+		return errCombinedHeld
 	}
 	if err := c.stopIfMerged(ctx); err != nil {
 		return err
@@ -488,6 +528,9 @@ func (c *combined) mergedReady(ctx context.Context) ([]string, error) {
 	if interval == 0 {
 		interval = DefaultMergeRecheckInterval
 	}
+	if _, held := c.heldNow(); held {
+		return nil, nil // no fetch while held; the next probe's hold check stops the check
+	}
 	now := combinedNow(c.Options)
 	c.mu.Lock()
 	recent := interval > 0 && !c.lastFetch.IsZero() && now.Sub(c.lastFetch) < interval
@@ -513,6 +556,14 @@ func (c *combined) mergedReady(ctx context.Context) ([]string, error) {
 		}
 	}
 	return merged, nil
+}
+
+// heldNow asks Hold without recording; the merge watcher calls it from its own goroutine.
+func (c *combined) heldNow() (string, bool) {
+	if c.Hold == nil {
+		return "", false
+	}
+	return c.Hold()
 }
 
 // minMergeWatchInterval is how often, at most, a probe's merge watcher checks when
