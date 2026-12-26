@@ -1508,6 +1508,23 @@ func (w *runKeeperWork) Claim(ctx context.Context) (store.KeeperWork, bool, erro
 	return w.s.ClaimKeeperWork(ctx, w.claimer, w.now())
 }
 
+// ClaimPending takes the next queued item the claimer can take without starting it
+// (store.ClaimKeeperWorkPending), for the scheduler to start once it has room
+// (scheduler.KeeperWorkTracker).
+func (w *runKeeperWork) ClaimPending(ctx context.Context) (store.KeeperWork, bool, error) {
+	return w.s.ClaimKeeperWorkPending(ctx, w.claimer, w.now())
+}
+
+// Waiting records note as what the claimed, unstarted item waits on.
+func (w *runKeeperWork) Waiting(ctx context.Context, item store.KeeperWork, note string) error {
+	return w.s.SetKeeperWorkWaiting(ctx, item.ID, w.claimer.Owner, note)
+}
+
+// Start records that the claimed item starts its work now, by the run's clock.
+func (w *runKeeperWork) Start(ctx context.Context, item store.KeeperWork) error {
+	return w.s.StartKeeperWork(ctx, item.ID, w.claimer.Owner, w.now())
+}
+
 // stepKeeperWork is the keeper work queue of the watch whose keeper step is step: claimed with
 // a claimer of its own (keeperWorkClaimer) and run with the step's pipeline and the live
 // config, writing to out.
