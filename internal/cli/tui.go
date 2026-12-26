@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -61,12 +62,43 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.Needs = tuiNeedsEnv(env, s)
 	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
+	opts.BinaryStale = func() (bool, error) { return tuiBinaryStale(paths.Root) }
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
 	if _, err := p.Run(); err != nil {
 		return fail(fmt.Errorf("the terminal UI stopped: %w", err))
 	}
 	return ExitOK
+}
+
+// tuiBinaryStale compares the running executable (resolved through symlinks) with
+// <root>/bin/mill.
+func tuiBinaryStale(root string) (bool, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return false, fmt.Errorf("find the running mill: %w", err)
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return false, fmt.Errorf("resolve the running mill: %w", err)
+	}
+	return binaryStale(exe, filepath.Join(root, "bin", "mill"))
+}
+
+// binaryStale reports whether the file at bin is newer than the one at exe. A missing bin is
+// not stale; any other stat error is returned.
+func binaryStale(exe, bin string) (bool, error) {
+	ei, err := os.Stat(exe)
+	if err != nil {
+		return false, fmt.Errorf("stat the running mill %s: %w", exe, err)
+	}
+	bi, err := os.Stat(bin)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("stat %s: %w", bin, err)
+	}
+	return bi.ModTime().After(ei.ModTime()), nil
 }
 
 // tuiFlags parses the flags of `mill tui`. --all sets showClosed: the Goals pane lists the
