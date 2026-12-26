@@ -102,7 +102,7 @@ func (c *commands) runDetached(dir, goal string) (string, bool) {
 	if rel, err := filepath.Rel(dir, logPath); err == nil {
 		shown = rel
 	}
-	if _, err := c.runner.StartDetached(dir, args, logPath, store.OpOriginDashboard); err != nil {
+	if _, _, err := c.runner.StartDetached(dir, args, logPath, store.OpOriginDashboard); err != nil {
 		line := fmt.Sprintf("%s: could not start in the background: %v", name, err)
 		c.note("✗ %s", line)
 		return line, false

@@ -76,7 +76,7 @@ func TestExecRunnerSetsDashboardOrigin(t *testing.T) {
 	// A detached command is not waited on, so poll its log until the origin, which setOrigin
 	// appends after the inherited variables, shows up.
 	logPath := filepath.Join(t.TempDir(), "detached.log")
-	if _, err := r.StartDetached("", nil, logPath, store.OpOriginAuto); err != nil {
+	if _, _, err := r.StartDetached("", nil, logPath, store.OpOriginAuto); err != nil {
 		t.Fatal(err)
 	}
 	var log string

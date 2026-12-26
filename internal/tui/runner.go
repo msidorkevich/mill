@@ -26,7 +26,16 @@ type CommandRunner interface {
 	// session, its output is appended to logPath, and the dashboard neither waits for it nor
 	// signals it. origin is the command's store.OpOriginEnv value (a store.OpOrigin constant);
 	// Capture and Start always use store.OpOriginDashboard. pid is the started process's id.
-	StartDetached(dir string, args []string, logPath, origin string) (pid int, err error)
+	// exited delivers one DetachedExit when the command ends and is then closed; it is nil
+	// when err is set.
+	StartDetached(dir string, args []string, logPath, origin string) (pid int, exited <-chan DetachedExit, err error)
+}
+
+// DetachedExit is how a command started by StartDetached ended. Code is its exit code, -1 when
+// a signal ended it. Err is set only when waiting for the command failed.
+type DetachedExit struct {
+	Code int
+	Err  error
 }
 
 // Proc is a command started by CommandRunner.Start.
@@ -80,8 +89,19 @@ func (r *ExecRunner) Start(dir string, args []string, out io.Writer) (Proc, erro
 }
 
 // StartDetached implements CommandRunner.
-func (r *ExecRunner) StartDetached(dir string, args []string, logPath, origin string) (int, error) {
-	return detach.Start(r.Exe, r.dir(dir), args, logPath, origin)
+func (r *ExecRunner) StartDetached(dir string, args []string, logPath, origin string) (int, <-chan DetachedExit, error) {
+	pid, waited, err := detach.StartWaited(r.Exe, r.dir(dir), args, logPath, origin)
+	if err != nil {
+		return 0, nil, err
+	}
+	exited := make(chan DetachedExit, 1)
+	go func() {
+		defer close(exited)
+		for e := range waited {
+			exited <- DetachedExit{Code: e.Code, Err: e.Err}
+		}
+	}()
+	return pid, exited, nil
 }
 
 // dir returns the directory a command runs in: dir, or the start repository when it is "".
