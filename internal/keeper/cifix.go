@@ -85,7 +85,7 @@ func (k *keeper) fixCI(ctx context.Context) error {
 				if passed, err := k.ciPassedSince(ctx, ts.ID, rec); err != nil || passed {
 					return err
 				}
-				// A failure only in packages the task did not change is re-run once first.
+				// A failure the change cannot reach, or only in known flaky tests, is re-run once first.
 				if asked, err := k.ciRerunBeforeFix(ctx, ts.ID, rec); err != nil || asked {
 					return err
 				}
@@ -120,6 +120,10 @@ func (k *keeper) actOnCIFailure(ctx context.Context, id string) (cistatus.Record
 	if due == ciDueBaseMoved {
 		_, err := k.ciStaleBase(ctx, id, rec, true)
 		return rec, true, err
+	}
+	// A failure the change cannot reach, or only in known flaky tests, is re-run once first.
+	if asked, err := k.ciRerunBeforeFix(ctx, id, rec); err != nil || asked {
+		return rec, asked, err
 	}
 	k.steps.set("CI fixer "+id, "")
 	defer k.steps.set("", "")

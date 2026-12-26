@@ -4,18 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/flakyfix"
 	"github.com/msidorkevich/mill/internal/gate"
-	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/reach"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -24,12 +20,6 @@ import (
 // CI of a published head. Its seq is the ci-status event acted on; at most one is recorded per
 // published commit.
 const CIRerunEvent = "ci-rerun"
-
-var (
-	// The patterns of pipeline/testfiles.go for go test text output.
-	rerunGoFail = regexp.MustCompile(`^\s*--- FAIL: (\S+) \(`)
-	rerunGoPkg  = regexp.MustCompile(`^(?:FAIL|ok)\s*\t(\S+)`)
-)
 
 // ciRerunAfterNothing re-runs the failed CI of every published task whose latest CI result is a
 // failure of its published head that an older version's CI fixer found nothing to fix for
@@ -61,7 +51,7 @@ func (k *keeper) ciRerunAfterNothing(ctx context.Context) error {
 			if err != nil || !ok {
 				return err
 			}
-			_, err = k.ciRerun(ctx, ts.ID, rec, nil)
+			_, err = k.ciRerun(ctx, ts.ID, rec, nil, store.CIRerunReasonFixNothing)
 			return err
 		}); err != nil {
 			return err
@@ -108,10 +98,10 @@ func (k *keeper) ciRerunNothingDue(ctx context.Context, id string) (cistatus.Rec
 }
 
 // ciRerunBeforeFix re-runs the failed jobs of the CI failure rec of the claimed task id instead
-// of queueing its CI fixer when every failing test the logs name is in a package the task's
-// branch did not change. It reports whether it asked for the re-run (a failed hook is reported
-// and counts as handled: the next pass tries again). A failure whose tests or packages cannot be
-// named, one in a changed package, a head re-run already, or no status hook gives false.
+// of fixing it or sending it back when ciTriage finds every failing test unreachable from the
+// change or known flaky. It reports whether it asked for the re-run (a failed hook is reported
+// and counts as handled: the next pass tries again). A failure ciTriage cannot decide or sends
+// back, a head re-run already, or no status hook gives false.
 func (k *keeper) ciRerunBeforeFix(ctx context.Context, id string, rec cistatus.Record) (bool, error) {
 	if k.Cfg.Status == "" {
 		return false, nil
@@ -127,14 +117,14 @@ func (k *keeper) ciRerunBeforeFix(ctx context.Context, id string, rec cistatus.R
 		}
 		return true, k.ciFailedTwice(ctx, id, rec, rr)
 	}
-	tests, ok, err := k.ciUnchangedTests(ctx, id, rec)
+	tests, reason, ok, err := k.ciTriage(ctx, id, rec)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return false, nil
 	}
-	return k.ciRerun(ctx, id, rec, tests)
+	return k.ciRerun(ctx, id, rec, tests, reason)
 }
 
 // rerunEvent is the data of a ci-rerun event.
@@ -169,8 +159,10 @@ func (k *keeper) ciRerunOf(ctx context.Context, id, sha string) (rerunEvent, boo
 func (k *keeper) ciFailedTwice(ctx context.Context, id string, rec cistatus.Record, rr rerunEvent) error {
 	var second []string
 	for _, c := range cistatus.FailingChecks(rec) {
-		if ts, _, named := rerunLogTests(c.Log); named {
-			second = append(second, ts...)
+		if ts, named := cistatus.FailingTests(c.Log); named {
+			for _, t := range ts {
+				second = append(second, t.Name)
+			}
 		} else {
 			second = append(second, c.Name)
 		}
@@ -259,9 +251,10 @@ func (k *keeper) ciRerunDone(ctx context.Context, id, sha string) (bool, error) 
 
 // ciRerun sends the status hook the rerun event for the claimed task id and the CI failure rec,
 // records the ci-rerun event when it succeeded and reports it. tests are the failing tests
-// named; without them the failed check names are recorded. A hook that fails is logged and
+// named; without them the failed check names are recorded. reason is the store.CIRerunReason
+// constant the event records and picks the log line. A hook that fails is logged and
 // records nothing. It reports whether the hook was asked, successfully or not.
-func (k *keeper) ciRerun(ctx context.Context, id string, rec cistatus.Record, tests []string) (bool, error) {
+func (k *keeper) ciRerun(ctx context.Context, id string, rec cistatus.Record, tests []string, reason string) (bool, error) {
 	if k.Cfg.Status == "" {
 		return false, nil
 	}
@@ -298,115 +291,81 @@ func (k *keeper) ciRerun(ctx context.Context, id string, rec cistatus.Record, te
 		fail("the status hook is not configured; set `status` in .mill/config.toml")
 		return true, nil
 	case res.Failed():
-		reason := fmt.Sprintf("exit %d: %s", res.ExitCode, res.Tail)
+		why := fmt.Sprintf("exit %d: %s", res.ExitCode, res.Tail)
 		if res.TimedOut {
-			reason = fmt.Sprintf("timed out after %s: %s", k.Cfg.HookTimeout.Duration, res.Tail)
+			why = fmt.Sprintf("timed out after %s: %s", k.Cfg.HookTimeout.Duration, res.Tail)
 		}
-		fail(reason)
+		fail(why)
 		return true, nil
 	}
-	if _, err := k.Store.AppendEvent(ctx, CIRerunEvent, goalID, id, map[string]any{"seq": rec.Seq, "sha": rec.SHA, "failed": tests}); err != nil {
+	if _, err := k.Store.AppendEvent(ctx, CIRerunEvent, goalID, id, store.CIRerunData{Seq: rec.Seq, SHA: rec.SHA, Failed: tests, Reason: reason}); err != nil {
 		return true, fmt.Errorf("record that the failed CI of %s at %s was re-run: %w", id, rec.SHA, err)
 	}
-	k.claims().Logf("%s: CI failed at %s in %s; re-running the failed jobs once", id, strx.Short(rec.SHA), strings.Join(tests, ", "))
+	switch reason {
+	case store.CIRerunReasonUnreachable:
+		k.claims().Logf("%s: CI red on %s, not reachable from this change: re-running CI", id, strings.Join(tests, ", "))
+	case store.CIRerunReasonKnownFlaky:
+		k.claims().Logf("%s: CI red on %s, known flaky: re-running CI", id, strings.Join(tests, ", "))
+	default:
+		k.claims().Logf("%s: CI failed at %s in %s; re-running the failed jobs once", id, strx.Short(rec.SHA), strings.Join(tests, ", "))
+	}
 	return true, nil
 }
 
-// ciUnchangedTests returns the failing tests the logs of the failed checks of rec name when
-// every one is in a package directory in which the task's published change touches no file.
-// ok is false when a failing check names no test, a test or its package cannot be told, a
-// package lies outside the module, or a package was changed.
-func (k *keeper) ciUnchangedTests(ctx context.Context, id string, rec cistatus.Record) (tests []string, ok bool, err error) {
+// ciTriage decides whether the CI failure rec of task id is re-run instead of sent back. It
+// names the failing tests of every failed check of rec and computes what the published change
+// rec.SHA reaches from its parent (reach.Reach). It returns the failing test names and the
+// reason of the re-run: store.CIRerunReasonUnreachable when no failing test is in a package the
+// change reaches (a docs-only change reaches none), store.CIRerunReasonKnownFlaky when every
+// reachable one is known flaky (store.KnownFlakyTests). ok is false when the failure is sent
+// back: a check names no test, the reach cannot be computed, or a reachable failing test is not
+// known flaky. Without a ci_reach_cmd for a code change every failing test counts as reachable.
+func (k *keeper) ciTriage(ctx context.Context, id string, rec cistatus.Record) (tests []string, reason string, ok bool, err error) {
 	failing := cistatus.FailingChecks(rec)
 	if len(failing) == 0 {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
-	root := k.Paths.Root
-	b, rerr := os.ReadFile(filepath.Join(root, "go.mod"))
-	if rerr != nil {
-		return nil, false, nil
-	}
-	module := rerunModule(string(b))
-	if module == "" {
-		return nil, false, nil
-	}
-	var pkgs []string
+	var failed []cistatus.FailedTest
 	for _, c := range failing {
-		ts, ps, named := rerunLogTests(c.Log)
+		ts, named := cistatus.FailingTests(c.Log)
 		if !named {
-			return nil, false, nil
+			return nil, "", false, nil
 		}
-		tests = append(tests, ts...)
-		pkgs = append(pkgs, ps...)
+		failed = append(failed, ts...)
 	}
 	br, err := k.Store.GetBranch(ctx, id)
 	if err != nil {
-		return nil, false, fmt.Errorf("load the branch of %s to see which packages it changed: %w", id, err)
+		return nil, "", false, fmt.Errorf("load the branch of %s to see what its change reaches: %w", id, err)
 	}
 	if br.PublishedSHA == "" || br.PublishedSHA != rec.SHA {
-		return nil, false, nil
+		return nil, "", false, nil
 	}
 	// The published commit is the task's own change on its parent.
-	files, cerr := gitx.ChangedPaths(ctx, root, rec.SHA+"^", rec.SHA)
-	if cerr != nil {
-		return nil, false, nil
+	res, rerr := reach.Reach(ctx, &k.Cfg, k.Paths.Root, rec.SHA+"^", rec.SHA)
+	if rerr != nil {
+		k.claims().Logf("%s: cannot tell which packages the change at %s reaches (%v); the CI failure is not re-run", id, strx.Short(rec.SHA), rerr)
+		return nil, "", false, nil
 	}
-	changed := map[string]bool{}
-	for _, f := range files {
-		changed[path.Dir(f)] = true
-	}
-	for _, p := range pkgs {
-		dir := "."
-		if p != module {
-			rel, in := strings.CutPrefix(p, module+"/")
-			if !in {
-				return nil, false, nil
-			}
-			dir = rel
-		}
-		if changed[dir] {
-			return nil, false, nil
+	var reachable []string
+	for _, t := range failed {
+		tests = append(tests, t.Name)
+		if res.Unknown || res.Reaches(t.Pkg) {
+			reachable = append(reachable, t.Name)
 		}
 	}
 	slices.Sort(tests)
-	return slices.Compact(tests), true, nil
-}
-
-// rerunLogTests returns the failing tests in go test text output and the import paths of the
-// packages that hold them. named is false when the log names no failing test, a failing test
-// has no package line, or a package fails without a failing test (a build error, a panic).
-func rerunLogTests(log string) (tests, pkgs []string, named bool) {
-	var pending []string
-	for _, line := range strings.Split(log, "\n") {
-		if m := rerunGoFail.FindStringSubmatch(line); m != nil {
-			pending = append(pending, m[1])
-			continue
-		}
-		m := rerunGoPkg.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		if strings.HasPrefix(line, "FAIL") {
-			if len(pending) == 0 {
-				return nil, nil, false
-			}
-			tests = append(tests, pending...)
-			pkgs = append(pkgs, m[1])
-		}
-		pending = nil
+	tests = slices.Compact(tests)
+	if len(reachable) == 0 {
+		return tests, store.CIRerunReasonUnreachable, true, nil
 	}
-	if len(pending) > 0 || len(tests) == 0 {
-		return nil, nil, false
+	known, err := k.Store.KnownFlakyTests(ctx, reachable)
+	if err != nil {
+		return nil, "", false, err
 	}
-	return tests, pkgs, true
-}
-
-// rerunModule returns the module path declared in the go.mod contents mod.
-func rerunModule(mod string) string {
-	for _, line := range strings.Split(mod, "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module"); ok && rest != "" && (rest[0] == ' ' || rest[0] == '\t') {
-			return strings.Trim(strings.TrimSpace(rest), `"`)
+	for _, t := range reachable {
+		if !slices.Contains(known, t) {
+			return nil, "", false, nil
 		}
 	}
-	return ""
+	return tests, store.CIRerunReasonKnownFlaky, true, nil
 }

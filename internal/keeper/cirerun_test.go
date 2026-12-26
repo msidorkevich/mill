@@ -9,6 +9,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // rerunEnv is a ciFixEnv whose status hook records the rerun events it gets.
@@ -34,6 +35,8 @@ func rerunSetup(t *testing.T) *rerunEnv {
 	inner := e.o.Cfg.Status
 	e.o.Cfg.Status = `in=$(cat); case "$in" in *'"event":"rerun"'*) [ -e '` + e.fail + `' ] && exit 5; echo rerun >> '` + e.sent + `'; exit 0;; esac; printf '%s' "$in" | ` + inner
 	e.o.QueueWork = true
+	// The change reaches the module's root package only.
+	e.o.Cfg.CIReachCmd = "echo example.test/m"
 	return e
 }
 
@@ -82,8 +85,8 @@ func TestCIRerunAfterFixNothingSendsOnceAndRecordsEvent(t *testing.T) {
 		t.Fatalf("reruns sent = %d, want 1\n%s", n, e.out)
 	}
 	evs := cbmEvents(t, e.ciFixEnv, taskID, CIRerunEvent)
-	if len(evs) != 1 || evs[0]["sha"] != pub || evs[0]["seq"] != float64(rec.Seq) {
-		t.Fatalf("ci-rerun events = %v; want one for %s", evs, pub)
+	if len(evs) != 1 || evs[0]["sha"] != pub || evs[0]["seq"] != float64(rec.Seq) || evs[0]["reason"] != store.CIRerunReasonFixNothing {
+		t.Fatalf("ci-rerun events = %v; want one for %s with reason %s", evs, pub, store.CIRerunReasonFixNothing)
 	}
 	if want := taskID + ": CI failed at " + short(pub) + " in unit, e2e; re-running the failed jobs once"; !strings.Contains(e.out.String(), want) {
 		t.Fatalf("output lacks %q:\n%s", want, e.out)
@@ -103,7 +106,10 @@ func TestCIRerunOfFailureInUnchangedPackageQueuesNoFixer(t *testing.T) {
 	if len(evs) != 1 || evs[0]["sha"] != pub || strings.Join(strs(evs[0]["failed"]), ",") != "TestFlaky" {
 		t.Fatalf("ci-rerun events = %v; want one for TestFlaky at %s", evs, pub)
 	}
-	if want := taskID + ": CI failed at " + short(pub) + " in TestFlaky; re-running the failed jobs once"; !strings.Contains(e.out.String(), want) {
+	if evs[0]["reason"] != store.CIRerunReasonUnreachable {
+		t.Fatalf("ci-rerun reason = %v, want %s", evs[0]["reason"], store.CIRerunReasonUnreachable)
+	}
+	if want := taskID + ": CI red on TestFlaky, not reachable from this change: re-running CI"; !strings.Contains(e.out.String(), want) {
 		t.Fatalf("output lacks %q:\n%s", want, e.out)
 	}
 
