@@ -158,6 +158,10 @@ func (s *Store) AppendEvent(ctx context.Context, kind, goalID, taskID string, da
 		}
 		payload = b
 	}
+	if kind == "task-restacked" && taskID != "" {
+		// A recorded restack ends the task's wait to restack (see SetRestackWait).
+		return s.appendRestackedEvent(ctx, goalID, taskID, string(payload))
+	}
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO events (at, kind, goal_id, task_id, data) VALUES (?, ?, ?, ?, ?)`,
 		s.ts(), kind, nullable(goalID), nullable(taskID), string(payload))

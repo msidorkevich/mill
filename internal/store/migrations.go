@@ -666,7 +666,26 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 	// ClaimKeeperWorkPending and StartKeeperWork), and what a claimed item waits on before it
 	// starts (see SetKeeperWorkWaiting), '' when nothing. An older mill ignores them.
 	migration{Additive: true, Backfill: addKeeperWorkClaimColumns},
+	// 51: why a task waits to be restacked (see SetRestackWait), NULL when it does not. An
+	// older mill ignores it.
+	migration{Additive: true, Backfill: addRestackWaitColumn},
 )
+
+// addRestackWaitColumn adds tasks.restack_wait (migration 51) when it is missing: a database
+// set back to an earlier version may still have it.
+func addRestackWaitColumn(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'restack_wait'`).Scan(&n); err != nil {
+		return fmt.Errorf("read the columns of tasks: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE tasks ADD COLUMN restack_wait TEXT NULL`); err != nil {
+		return fmt.Errorf("add column restack_wait to tasks: %w", err)
+	}
+	return nil
+}
 
 // addKeeperWorkClaimColumns adds keeper_work.claimed_at and waiting (migration 50) when they
 // are missing: a database set back to an earlier version may still have them.

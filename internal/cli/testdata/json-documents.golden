@@ -120,6 +120,7 @@ mill/task@1 .task.reason string,omitempty
 mill/task@1 .task.repo_remote string,omitempty
 mill/task@1 .task.repo_root string,omitempty
 mill/task@1 .task.restack_blocked_from string,omitempty
+mill/task@1 .task.restack_wait string,omitempty
 mill/task@1 .task.return_status string,omitempty
 mill/task@1 .task.size string
 mill/task@1 .task.spec string
@@ -502,6 +503,7 @@ mill/review@1 .task.reason string,omitempty
 mill/review@1 .task.repo_remote string,omitempty
 mill/review@1 .task.repo_root string,omitempty
 mill/review@1 .task.restack_blocked_from string,omitempty
+mill/review@1 .task.restack_wait string,omitempty
 mill/review@1 .task.return_status string,omitempty
 mill/review@1 .task.size string
 mill/review@1 .task.spec string
