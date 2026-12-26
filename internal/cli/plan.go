@@ -993,6 +993,17 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 	for taskID, c := range claims {
 		v.Moving[taskID] = c.MovePhase
 	}
+	v.StatusLabels = map[string]string{}
+	for _, t := range v.Tasks {
+		if t.Status != store.TaskCIGreen {
+			continue
+		}
+		wait, err := needs.MergeOrderWait(ctx, s, t.ID)
+		if err != nil {
+			return fail(fmt.Errorf("read the merge order of %s: %w", t.ID, err))
+		}
+		v.StatusLabels[t.ID] = needs.CIGreenLabel(wait)
+	}
 	opts, err := needsOptions(ctx, env, s, paths, cfg)
 	if err != nil {
 		return fail(err)
@@ -1034,6 +1045,9 @@ type goalView struct {
 	// Moving is the move phase of each task a live process has claimed ("" when it moves
 	// none), by full task id; only `mill goal show` (text) reads it.
 	Moving map[string]string
+	// StatusLabels is the status text of each ci-green task that waits in merge order (see
+	// needs.CIGreenLabel), by full task id; only `mill goal show` (text) reads it.
+	StatusLabels map[string]string
 	// ForgeWaits is one line per open published PR that waits on the forge ("#12 waiting: ...")
 	// and KeeperActions the last keeper actions, newest first; only `mill goal show` (text)
 	// reads them.
@@ -1096,6 +1110,9 @@ func printGoalView(w io.Writer, v goalView) {
 	fmt.Fprintln(tw, "ID\tSTATUS\tDEPENDS ON\tATTEMPTS\tTOKENS\tCOST")
 	for _, r := range v.Tasks {
 		st := r.Status
+		if label, ok := v.StatusLabels[r.ID]; ok {
+			st = label
+		}
 		phase := r.Phase
 		if move := v.Moving[r.ID]; move != "" {
 			phase = move
