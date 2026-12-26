@@ -4442,6 +4442,12 @@ docs task ticks it and moves it into the goal's section.
   process started and `mill needs` said "16 tasks wait for a run -> mill run g154". The run was
   started by hand at 21:12. For g152 and g153 the same action did start the run. After an approval
   the dashboard should start the run or say plainly that it did not and why.
+  More evidence (2026-12-26, g155): the operator approved g155 in a `mill tui` started from a shell
+  that predated `GITHUB_TOKEN` in `~/.zshenv`. The dashboard launched `mill run g155`, which exited
+  at once with "hook_env names GITHUB_TOKEN, which is not set in this shell" (only in the run
+  log). The dashboard left it as a zombie process and showed nothing, so the operator believed
+  g155 was running. A run started from the dashboard that exits at start should be reported
+  there with its error, which may also be the cause of the g154 case above.
 - [ ] Finding 277: a fix task passed its own gate without the core of its fix. In g154,
   `keeper-ci-pass` was to let mill mark green PRs ready during a combined check (finding 255), but
   the combined check's claim (`claimReady` in `internal/keeper/combined.go`) still made
@@ -4451,14 +4457,15 @@ docs task ticks it and moves it into the goal's section.
   operator widened the end-to-end task's owns to `ready.go` and it fixed the cause on the next
   attempt. The planner should give each behaviour a unit test in the task that makes the change,
   so its own gate fails without it.
-- [ ] Finding 278: a restack conflict that clears on its own is shown as blocked. In g154, a fan-in
+- [x] Finding 278: a restack conflict that clears on its own is shown as blocked. In g154, a fan-in
   task restacked onto a parent that had not yet moved conflicted, and mill set it to `blocked`
   with "Run `mill keep` or `mill run --retry-blocked`". The next restack onto the moved parent
   resolved it with no help: `docs-keeper-visibility` was blocked from 07:19 to 07:39 UTC on
   2026-12-26 and `e2e-ci-moves-during-combined` from 07:54:28 to 07:55:17. The operator saw a
   blocked task and thought they had to act, and `mill sync` exited 1. Such a task should show as
   waiting to restack, and block only if it still conflicts on its parent's current head.
-- [ ] Finding 279: a red CI run that mill handles itself is invisible to the operator. On
+  Fixed in `g155`: when a fan-in task's restack conflicts because one of its parents has not yet moved onto its new base, sync and the keeper record it as waiting to restack, naming that parent, instead of blocking it, and restack it once the parent moves; it blocks only if it still conflicts on the parent's current head. The task list, `mill task show` and Needs You show the wait.
+- [x] Finding 279: a red CI run that mill handles itself is invisible to the operator. On
   2026-12-26 at 08:22 UTC #1232 failed CI. Mill saw that it had been tested on an old master
   (`ci-stale-base`), restacked it and the three PRs stacked on it onto the new master and pushed
   them again; at 08:44 it failed again and mill started a CI fix. Through all of it Needs You said
@@ -4467,12 +4474,91 @@ docs task ticks it and moves it into the goal's section.
   You and the Keeper history should say "CI red at <sha> (<test>), re-testing on the new master"
   and "CI fix running for <test>". A dashboard started from an older binary than `bin/mill` should
   also say so.
-- [ ] Finding 280: a task shows `ci-green` while GitHub shows its PR as pending. On 2026-12-26
+  Fixed in `g155`: Needs You says `CI red at <sha>: <test>` and what mill does about it (re-testing on the new master, CI fix running, CI fix failed), the Keeper history lists red CI runs, stale-base reruns and failed CI fixes, and the dashboard header says when it runs an older binary than `bin/mill`.
+- [x] Finding 280: a task shows `ci-green` while GitHub shows its PR as pending. On 2026-12-26
   #1236's CI passed, but GitHub showed it pending because of mill's own `mill/merge-order` status
   ("waits for #1235"), which keeps a stacked PR from being merged out of order. The task list said
   only `ci-green`. It should say "ci-green, waits for #1235 (merge order)" so both views agree.
-- [ ] Finding 281: `mill run` exits 4 (blocked) after its goal landed. The g154 run printed
+  Fixed in `g155`: Needs You, the task list and `mill goal show` say `ci-green, waits for #N (merge order)` while mill's `mill/merge-order` status holds the PR.
+- [x] Finding 281: `mill run` exits 4 (blocked) after its goal landed. The g154 run printed
   "Blocked: g154/e2e-ci-moves-during-combined" at 02:40 UTC on 2026-12-26 and went on watching.
   The task was retried, ran in the same run and landed, and the run printed "Landed: g154" and
   "Nothing left to watch", then exited 4. The exit code should follow how the goal ended, not
   the block the run reported along the way.
+  Fixed in `g155`: `mill run` exits with the code of how its goals ended, so a goal that lands exits 0 even when the run reported a block along the way.
+- [ ] Finding 282: goal IDs are numbered per database. When mill moved to a second machine on
+  2026-12-26, a fresh database there would have started again at `g1`, clashing with the goal IDs
+  in this file and, if two machines plan goals for one repository, with `review/gN/*` branches.
+  The operator copied the old database to keep counting from `g155`. Goal IDs should not repeat
+  across databases of one repository, for example by starting above the highest `review/gN/*`
+  branch or goal named on the remote.
+- [ ] Finding 283: history from a copied database is not used for estimates. After the database
+  was copied to the new machine, `mill plan show g155` estimated every task "from budget limits"
+  ("0 from past tasks", duration unknown): the 148 copied goals are recorded under the old
+  machine's repository root, which never matches the new checkout's path. Estimates and history
+  should match a repository by its remote as well as its path, or a command should move a
+  repository's root.
+- [ ] Finding 284: on Linux `mill run` prints "sleep assertion not held: caffeinate is macOS only
+  and this is linux". It could hold the assertion with `systemd-inhibit` there, or say nothing on
+  a host that does not sleep.
+- [ ] Finding 285: a gate failure inherited from a dependency names the wrong dependency. In g155,
+  `docs-honest-states` was blocked with "`make check` fails on the task's starting point too; they
+  come from unlanded dependency g155/run-exit-by-goal-end, so mill retries this task when
+  g155/run-exit-by-goal-end lands", and later the same with `cli-merge-order-status`. The failure
+  was `TestNoTestWritesExecutablesWithOsWriteFile` on `internal/cli/tui_stale_binary_test.go:16`,
+  added by `tui-stale-binary-header`. Retrying when the named dependency landed could not fix it,
+  and two retries spent $0.42. The block should name the dependency whose change introduced the
+  failing check (the one whose files the failure points at, or found by gating the dependencies'
+  heads), and retry when that one is fixed.
+- [ ] Finding 286: a task gate does not run the repository-wide scans. `tui-stale-binary-header`
+  added a test that writes an executable with `os.WriteFile`, which
+  `internal/repotest` `TestNoTestWritesExecutablesWithOsWriteFile` forbids, and passed its gate
+  twice (`ok internal/repotest 0.036s`). A scoped gate (`MILL_GATE_CHANGED_FILES`) tests only the
+  changed packages and their direct importers, and runs `internal/repotest` only for the contract
+  test `TestRepositoryDocLinks` (`scripts/contract-tests.txt`). The scans read the whole
+  repository through the root package's embed, so no change outside `internal/repotest` selects
+  them. The failure surfaced only in a later full sync gate, blocked two dependent tasks and needed
+  an operator retry with a spec note. Scoped gates should always run the repository-wide scans
+  (add them to `scripts/contract-tests.txt`, or run all of `internal/repotest`).
+- [ ] Finding 287: resource limits cannot be set per machine. `max_parallel`,
+  `max_parallel_gates` and `gate_max_load` live only in the committed `.mill/config.toml`, so
+  moving mill from a laptop to an 8-core server needed a pull request (#1246) and would change
+  the limits of every other machine. A machine-local file (ignored by git) should be able to
+  override them.
+- [ ] Finding 288: a mill command started outside herdr runs its gates out of sight. With
+  `[host] kind = "auto"` mill uses herdr only when the caller runs inside a herdr pane
+  (`HERDR_ENV`). A `mill sync` started over ssh on 2026-12-26 ran nine rebase gates on the exec
+  host, with no tabs, though a herdr server was running and the operator was watching its "mill"
+  workspace. When `[host] workspace` is set and a herdr server is reachable, `auto` should use
+  herdr and open the tabs in that workspace (finding 137).
+- [ ] Finding 289: mill tells the operator to run `mill sync` while a run already does it.
+  `mill goal show`, the run log and sync say "publishes when X lands; run `mill sync` after
+  merging it". With a `mill run` live, its merge tick lands the parent and restacks, republishes
+  and publishes within about a minute (in g155 at 13:34 UTC, seconds after #1244 and #1247
+  merged), and a manual sync only reports the tasks as busy or repeats the gates. The hint
+  should say "mill run gN publishes it when X lands" while a run is live.
+- [ ] Finding 290: there are three commands for one loop. `mill run` already lands, restacks,
+  republishes and runs a full keeper pass over every goal on each tick (finding 185); `mill keep`
+  is one keeper pass and `mill sync` its first step. The operator asked why both exist. Proposal:
+  `mill run` with no goal is the one long-lived loop (on the server, in its own herdr tab), and
+  `mill run --once` does a single sync and keeper pass, for the dashboard's sync key, recovery
+  and the end-to-end tests. Remove `mill sync` and `mill keep` (or keep them as hidden aliases
+  that point to `mill run`), make the guide, reference and every hint name only `mill run`
+  (this covers finding 289), and have `mill doctor` warn when goals are published and no run is
+  watching.
+- [ ] Finding 291: a publish refused because the base moved is shown as blocked although it clears
+  on its own. In g155, `e2e-ci-red-visibility` was `blocked` with "publishing the approved task
+  failed: refused (the published commit must change only the task's own paths) ... the keeper
+  retries it once its parent has landed": files of the just-landed `keeper-fanin-restack-wait`
+  made the tree it would push differ from the one it gated. The keeper retried it as finding 239
+  intends and published it (#1253) when `restack-wait-display` landed. Like a fan-in restack wait
+  (finding 278), it should show as waiting, not blocked (see also finding 240).
+- [ ] Finding 292: CI runs on stacked PRs whose result is thrown away. A child published on top of
+  an unlanded parent runs CI, and after the parent merges mill restacks the child onto master and
+  CI runs again. In g155 the 15 task PRs (#1239 to #1254) took 30 CI runs and about 145 minutes,
+  against about 75 minutes for one run each; #1244 ran 4 times and #1245 5 times. The task gate
+  had already run `make check` on that tree. Mill is also inconsistent: some children were
+  published stacked (#1244 on #1243, #1254 on #1253), others waited with "publishes when the parent
+  lands". A child should stay queued until its parent lands, so it is published and tested once,
+  on master. A failure the gate misses is a gate bug to fix (finding 286), not a reason for the
+  extra runs.
