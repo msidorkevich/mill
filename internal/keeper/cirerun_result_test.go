@@ -74,11 +74,12 @@ func TestCIRerunResultRedAtSameHeadBlocksWithBothFailuresAndQueuesNoFixer(t *tes
 	// The re-run is pending, then fails: a new result at the same head.
 	e.ciFixScript(t, "pending")
 	e.nextPass(t)
-	e.ciFixScript(t, "failure", failing("TestOther", "example.test/m/other"))
+	// The re-run fails in a test the change reaches.
+	e.ciFixScript(t, "failure", failing("TestMine", "example.test/m"))
 	e.nextPass(t)
 
 	st := ciFixStatus(t, e.ciFixEnv)
-	want := "CI failed twice at " + short(pub) + ": first run: TestFlaky; re-run: TestOther; fix them with mill review changes " + taskID + " or re-run CI by hand"
+	want := "CI failed twice at " + short(pub) + ": first run: TestFlaky; re-run: TestMine; fix them with mill review changes " + taskID + " or re-run CI by hand"
 	if st.Status != store.TaskBlocked || st.Reason != want {
 		t.Fatalf("status = %s, reason = %q; want blocked with %q\n%s", st.Status, st.Reason, want, e.out)
 	}

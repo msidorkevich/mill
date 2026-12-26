@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/flakyfix"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/reach"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -155,8 +156,21 @@ func (k *keeper) ciRerunOf(ctx context.Context, id, sha string) (rerunEvent, boo
 	return rerunEvent{}, false, nil
 }
 
-// ciFailedTwice blocks the claimed task id, whose CI failed again at the head rr re-ran.
+// ciFailedTwice acts on the claimed task id, whose CI failed again at the head rr re-ran. When
+// ciTriage finds every test failing in the second run unreachable from the change or known
+// flaky, it drafts the goal that fixes them (or reuses the open one) and holds the task on the
+// flaky path (ciHoldFlaky), keeping its approval. Otherwise it blocks the task.
 func (k *keeper) ciFailedTwice(ctx context.Context, id string, rec cistatus.Record, rr rerunEvent) error {
+	tests, _, ok, err := k.ciTriage(ctx, id, rec)
+	if err != nil {
+		return err
+	}
+	if ok {
+		held, err := k.ciHoldFlaky(ctx, id, rec, tests)
+		if err != nil || held {
+			return err
+		}
+	}
 	var second []string
 	for _, c := range cistatus.FailingChecks(rec) {
 		if ts, named := cistatus.FailingTests(c.Log); named {
@@ -171,6 +185,35 @@ func (k *keeper) ciFailedTwice(ctx context.Context, id string, rec cistatus.Reco
 	reason := fmt.Sprintf("CI failed twice at %s: first run: %s; re-run: %s; fix them with mill review changes %s or re-run CI by hand",
 		strx.Short(rec.SHA), strings.Join(rr.Failed, ", "), strings.Join(slices.Compact(second), ", "), id)
 	return k.claims().Block(ctx, id, reason)
+}
+
+// ciHoldFlaky proposes the goal that fixes tests, which failed again in the re-run of the CI
+// failure rec of the claimed task id, and holds the task (store.HoldFlaky) in phase ci at the
+// published head until it lands. It reports false, holding nothing, when no open goal fixes
+// them (every fix has landed): the task is blocked then.
+func (k *keeper) ciHoldFlaky(ctx context.Context, id string, rec cistatus.Record, tests []string) (bool, error) {
+	p, err := flakyfix.Propose(ctx, k.Store, k.Cfg, flakyfix.Seen{TaskID: id, Where: "the CI run of " + strx.Short(rec.SHA), EventSeq: rec.Seq,
+		Runs: []gate.FlakyRun{{Cmd: "CI", Tests: tests}}, Dir: k.Paths.Root, Head: rec.SHA})
+	if err != nil {
+		return false, fmt.Errorf("propose a fix for the CI tests of %s that failed again (%s): %w", id, strings.Join(tests, ", "), err)
+	}
+	if p.New != "" {
+		k.claims().Logf("%s: drafted goal %s to fix the flaky tests", id, p.New)
+	}
+	if len(p.Goals) == 0 {
+		k.claims().Logf("%s: no open goal fixes %s, which failed again at %s; the task is blocked", id, strings.Join(tests, ", "), strx.Short(rec.SHA))
+		return false, nil
+	}
+	t, err := k.Store.GetTask(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("load %s to hold it for its flaky CI: %w", id, err)
+	}
+	goals := strings.Join(p.Goals, ", ")
+	reason := fmt.Sprintf("CI failed again at %s on %s, which %s's change cannot reach: the failure is not caused by this task; held until fix goal %s lands (mill goal show %s)",
+		strx.Short(rec.SHA), strings.Join(tests, ", "), id, goals, p.Goals[0])
+	fe := &publish.FlakyGateError{TaskID: id, Phase: "ci", Head: rec.SHA, Commands: []string{"CI"},
+		Tests: map[string][]string{"CI": tests}, Goals: p.Goals, Landed: p.Landed, Reason: reason}
+	return true, k.claims().Hold(ctx, t, fe)
 }
 
 // ciRerunPassed acts on the claimed published task id when the latest CI result is a success
