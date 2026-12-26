@@ -351,7 +351,7 @@ func TestComputeNeedsItems(t *testing.T) {
 				f.publish("g1/a", "main", "")
 				f.ci("g1/a", "failure")
 			},
-			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "waiting: CI failed at abc; the keeper's CI fixer takes it",
+			want: []Item{{Kind: KindMerge, GoalID: "g1", TaskID: "g1/a", Title: "Task a", What: "waiting: CI red at abc: checks; the keeper's CI fixer takes it",
 				CI: "failure", CILabel: "CI running", Round: 1, NoPR: true, Info: true}},
 		},
 		{

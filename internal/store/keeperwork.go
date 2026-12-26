@@ -109,6 +109,28 @@ func (s *Store) KeeperWorkQueue(ctx context.Context) ([]KeeperWork, error) {
 	return out, nil
 }
 
+// LatestEndedKeeperWork returns the keeper work of kind on task taskID that was queued last
+// among the items that ended (done or failed); ok is false when none ended. It changes nothing.
+func (s *Store) LatestEndedKeeperWork(ctx context.Context, kind, taskID string) (w KeeperWork, ok bool, err error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+keeperWorkCols+` FROM keeper_work
+		WHERE kind = ? AND task_id = ? AND state IN (?, ?) AND `+s.repoTaskCond("task_id")+` ORDER BY id DESC LIMIT 1`,
+		s.withRepo(kind, taskID, KeeperWorkDone, KeeperWorkFailed)...)
+	if err != nil {
+		return KeeperWork{}, false, fmt.Errorf("read the ended %s keeper work of %s: %w; check that the mill database is readable and retry", kind, taskID, err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		if w, err = scanKeeperWork(rows); err != nil {
+			return KeeperWork{}, false, fmt.Errorf("read the ended %s keeper work of %s: %w", kind, taskID, err)
+		}
+		ok = true
+	}
+	if err := rows.Err(); err != nil {
+		return KeeperWork{}, false, fmt.Errorf("read the ended %s keeper work of %s: %w; check that the mill database is readable and retry", kind, taskID, err)
+	}
+	return w, ok, nil
+}
+
 // FinishKeeperWork records that the running keeper work id ended at at in state (done or
 // failed) with outcome, and releases the claim its owner holds on its task. An unknown item,
 // one of another repository or one not running is an error.

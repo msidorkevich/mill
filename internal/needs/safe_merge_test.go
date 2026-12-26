@@ -73,9 +73,9 @@ func TestMergeItemWaitsUntilSafe(t *testing.T) {
 	}{
 		{"older head", map[string]any{"sha": "old"}, nil, "waiting: CI running at abc"},
 		{"pending", map[string]any{"state": "pending"}, nil, "waiting: CI running at abc"},
-		{"red", map[string]any{"state": "failure"}, nil, "waiting: CI failed at abc; the keeper's CI fixer takes it"},
-		{"ci fix queued", map[string]any{"state": "failure"}, ciFix(store.KeeperWorkQueued), "waiting: CI fixer"},
-		{"ci fix running", map[string]any{"state": "failure"}, ciFix(store.KeeperWorkRunning), "waiting: CI fixer"},
+		{"red", map[string]any{"state": "failure"}, nil, "waiting: CI red at abc: checks; the keeper's CI fixer takes it"},
+		{"ci fix queued", map[string]any{"state": "failure"}, ciFix(store.KeeperWorkQueued), "waiting: CI red at abc: checks; CI fix running for checks"},
+		{"ci fix running", map[string]any{"state": "failure"}, ciFix(store.KeeperWorkRunning), "waiting: CI red at abc: checks; CI fix running for checks"},
 		{"draft", map[string]any{"draft": true}, nil, "waiting: still a draft"},
 		{"draft unknown", map[string]any{"draft": nil}, nil, "waiting: draft state unknown"},
 		{"conflicting", map[string]any{"mergeable": "conflicting"}, nil, "waiting: forge reports conflicting"},
