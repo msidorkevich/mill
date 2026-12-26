@@ -16,7 +16,9 @@
 #   MILL_FORGEJO_DRAFT when 0, new PRs are opened ready for review instead of as drafts
 #   MILL_HOOK_EVENT  the event (publish, update); overrides the document's event
 #   MILL_HOOK_CHECK  when 1, check the prerequisites and exit (mill doctor): curl, jq,
-#                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers
+#                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers; with
+#                    MILL_HOOK_EVENT=status also whether the token can write commit statuses
+#                    (a refusal only warns)
 #
 # On publish/update it finds the open PR from review_branch (head.ref) and updates its title and
 # body, and its base when base_branch changed (a stacked PR retargeted); with none it opens one
@@ -25,6 +27,10 @@
 # stacked task's body starts with "Stacked on #N: merge that first" (#N the open PR of
 # parent_review_branch). On update, when the branch has no open PR and its newest PR was merged
 # into repo_base_branch (or base_branch), it opens none and says so. It prints the PR's html_url.
+# When merge_first is non-empty, the head commit (head_sha) also gets a mill/merge-order commit
+# status: pending ("waits for #N") while the PR targets a dependency's review branch, success once
+# it targets the base branch. A refused status (HTTP 403 or 404) only warns on stderr
+# ("forgejo hook: warning: ..."): the PR is still published.
 #
 # An unknown event, an API error or a missing prerequisite exits non-zero with a
 # "forgejo hook: ..." message on stderr.
@@ -206,7 +212,24 @@ if [ "${MILL_HOOK_CHECK:-}" = 1 ]; then
 	esac
 	name=$(jq -r '.full_name // empty' "$out") || die "unexpected response reading $repo: want a JSON repository"
 	[ -n "$name" ] || die "GET $url did not name the repository: check MILL_FORGEJO_API ($api)"
-	echo "forgejo hook: ok ($repo at $api)"
+	# With the status event configured the hook also posts mill/merge-order commit statuses: a
+	# status on the all-zero SHA, which no repository holds, is answered 422 (or 400) only when
+	# the token may write statuses, so nothing is ever created. A refusal only warns.
+	statuses_ok=""
+	if [ "${MILL_HOOK_EVENT:-}" = status ]; then
+		api_request POST "/repos/$repo/statuses/0000000000000000000000000000000000000000" \
+			'{"state":"pending","context":"mill/permission-probe"}'
+		case $status in
+		2?? | 400 | 422) statuses_ok="; token may write commit statuses" ;;
+		403 | 404)
+			echo "forgejo hook: warning: the token cannot write commit statuses (HTTP $status): give it the write:repository scope on $repo; stacked PRs will get no mill/merge-order status" >&2
+			;;
+		*)
+			echo "forgejo hook: warning: could not confirm the token can write commit statuses (HTTP $status): check the token and MILL_FORGEJO_API; it needs the write:repository scope on $repo for the mill/merge-order status of stacked PRs" >&2
+			;;
+		esac
+	fi
+	echo "forgejo hook: ok ($repo at $api$statuses_ok)"
 	exit 0
 fi
 
@@ -229,6 +252,7 @@ base=$(field base_branch)
 title=$(field title)
 description=$(field description)
 parent_branch=$(field parent_review_branch)
+head_sha=$(field head_sha)
 
 [ -n "$branch" ] || die "review_branch missing from the hook input"
 [ -n "$base" ] || die "base_branch missing from the hook input"
@@ -241,6 +265,13 @@ find_pr() {
 	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
 		die "unexpected response listing the open pull requests of $1"
 }
+
+# merge_first: the task's published or landed dependencies, one JSON object per line, each
+# with "label" (#N, or the review branch when the PR number is unknown).
+merge_first=$(printf '%s' "$input" | jq -c '(.merge_first // [])[]
+	| {label: (if (.pr_number // 0) > 0 then "#\(.pr_number)" else .review_branch end),
+	   task_id: (.task_id // ""), review_branch: (.review_branch // ""), landed: (.landed == true)}') ||
+	die "merge_first in the hook input is not a list of objects"
 
 body=$description
 if [ -n "$parent_branch" ]; then
@@ -300,5 +331,26 @@ else
 		'{head: $head, base: $base, title: $title, body: $body}') ||
 		die "cannot build the new pull request of $branch"
 	resp=$(api_call POST "/repos/$repo/pulls" "$payload")
+fi
+if [ -n "$merge_first" ]; then
+	# mill/merge-order: pending while the PR targets a dependency's review branch, success once
+	# it targets the base branch.
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	payload=$(printf '%s\n' "$merge_first" | jq -s --arg base "$base" --arg parent "$parent_branch" '
+		(map(select(.landed | not))) as $waiting
+		| if $base == $parent or any(.[]; .review_branch == $base) then
+			{state: "pending",
+			 description: ("waits for " + (if ($waiting | length) > 0 then ($waiting | map(.label) | join(", ")) else $base end))}
+		  else {state: "success", description: "targets the base branch"} end
+		| . + {context: "mill/merge-order"}') || die "cannot build the mill/merge-order status"
+	# A refused status only warns: the PR itself is published.
+	api_request POST "/repos/$repo/statuses/$head_sha" "$payload"
+	case $status in
+	2??) ;;
+	403 | 404)
+		echo "forgejo hook: warning: could not set the mill/merge-order status on $head_sha (HTTP $status: $(api_message)): give the token the write:repository scope on $repo" >&2
+		;;
+	*) die "POST $url failed: HTTP $status: $(api_message)" ;;
+	esac
 fi
 printf '%s' "$resp" | jq -r '.html_url // empty' || die "unexpected response publishing the pull request of $branch"

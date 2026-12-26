@@ -44,6 +44,8 @@ type fjServer struct {
 	// createStatus and patchStatus, when set, answer POST /pulls and PATCH /pulls/{index} with
 	// this error status.
 	createStatus, patchStatus int
+	// statusRefusal, when set, answers POST /statuses/{sha} with this error status.
+	statusRefusal int
 	// pulls are the repository's pull requests, newest first as Forgejo lists them.
 	pulls    []map[string]any
 	requests []fjRequest
@@ -151,6 +153,16 @@ func (s *fjServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answer(http.StatusNotFound, map[string]any{"message": "pull request does not exist"})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/statuses/"):
+		if s.statusRefusal != 0 {
+			answer(s.statusRefusal, map[string]any{"message": "user should have permission to write the commit status"})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/0000000000000000000000000000000000000000") {
+			answer(http.StatusUnprocessableEntity, map[string]any{"message": "no such commit"})
+			return
+		}
+		answer(http.StatusCreated, map[string]any{"id": 1})
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.repoStatus != 0 {
 			answer(s.repoStatus, map[string]any{"message": "The target couldn't be found."})
@@ -795,6 +807,109 @@ func TestForgejoPublishFailsOnHTTPErrorOfCreateOrUpdate(t *testing.T) {
 			}
 			if res.Stdout != "" {
 				t.Errorf("stdout = %q, want no URL on failure", res.Stdout)
+			}
+		})
+	}
+}
+
+const fjStatusPath = "/api/v1/repos/acme/widgets/statuses/0123456789abcdef0123456789abcdef01234567"
+
+// fjMergeFirst is a merge_first list with one dependency, landed or not.
+func fjMergeFirst(landed bool) []map[string]any {
+	return []map[string]any{{"task_id": "g1/parent", "review_branch": "mill/g1/parent", "pr_number": 7, "landed": landed}}
+}
+
+// fjStatusWrites returns the payloads of the commit status writes the server received.
+func fjStatusWrites(t *testing.T, s *fjServer) []map[string]any {
+	t.Helper()
+	var got []map[string]any
+	for _, w := range s.fjWrites() {
+		if strings.Contains(w.Path, "/statuses/") {
+			if w.Path != fjStatusPath {
+				t.Errorf("status written to %s, want %s", w.Path, fjStatusPath)
+			}
+			got = append(got, fjPayload(t, w))
+		}
+	}
+	return got
+}
+
+func TestForgejoMergeOrderIsPendingThenSuccessOnceParentLanded(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadPulls("stacked") // PR #7 of the branch targets mill/g1/parent
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "update", "base_branch": "mill/g1/parent",
+		"parent_review_branch": "mill/g1/parent", "merge_first": fjMergeFirst(false)}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	got := fjStatusWrites(t, s)
+	if len(got) != 1 || got[0]["state"] != "pending" || got[0]["context"] != "mill/merge-order" || got[0]["description"] != "waits for #7" {
+		t.Fatalf("status writes = %v, want one pending mill/merge-order waiting for #7", got)
+	}
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/7\n" {
+		t.Fatalf("stdout = %q, want the PR's html_url", res.Stdout)
+	}
+
+	s.fjLocked(func() { s.requests = nil })
+	res = fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "update", "base_branch": "main",
+		"parent_review_branch": "mill/g1/parent", "merge_first": fjMergeFirst(true)}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	got = fjStatusWrites(t, s)
+	if len(got) != 1 || got[0]["state"] != "success" || got[0]["context"] != "mill/merge-order" || got[0]["description"] != "targets the base branch" {
+		t.Fatalf("status writes = %v, want one success mill/merge-order", got)
+	}
+}
+
+func TestForgejoMergeOrderPostsNoStatusWithoutMergeFirst(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	fjExpectOK(t, fjRunHook(t, t.TempDir(), fjInput(t, nil), fjEnv(s)...))
+	if got := fjStatusWrites(t, s); len(got) != 0 {
+		t.Fatalf("status writes = %v, want none", got)
+	}
+}
+
+func TestForgejoMergeOrderRefusedWriteOnlyWarns(t *testing.T) {
+	fjRequireTools(t)
+	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLocked(func() { s.statusRefusal = code })
+			res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"merge_first": fjMergeFirst(false)}), fjEnv(s)...)
+			fjExpectOK(t, res)
+			if !strings.Contains(res.Stderr, "forgejo hook: warning: ") || !strings.Contains(res.Stderr, fmt.Sprintf("HTTP %d", code)) {
+				t.Errorf("stderr = %q, want a forgejo hook warning naming HTTP %d", res.Stderr, code)
+			}
+			if res.Stdout != "https://forge.example/acme/widgets/pulls/1\n" {
+				t.Errorf("stdout = %q, want the new PR's html_url", res.Stdout)
+			}
+		})
+	}
+}
+
+func TestForgejoMergeOrderCheckModeWarnsWhenTokenCannotWriteStatuses(t *testing.T) {
+	fjRequireTools(t)
+	dir := fjGitRepo(t, "https://forge.example/acme/widgets.git")
+	for _, tc := range []struct {
+		name    string
+		refusal int
+		want    string
+	}{
+		{"refused", http.StatusForbidden, "cannot write commit statuses"},
+		{"allowed", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLocked(func() { s.statusRefusal = tc.refusal })
+			res := fjRunHook(t, dir, "", append(fjEnv(s), "MILL_HOOK_CHECK=1", "MILL_HOOK_EVENT=status")...)
+			fjExpectCheckOK(t, res)
+			if tc.want == "" {
+				if res.Stderr != "" {
+					t.Errorf("stderr = %q, want no warning", res.Stderr)
+				}
+				return
+			}
+			if !strings.Contains(res.Stderr, "forgejo hook: warning: ") || !strings.Contains(res.Stderr, tc.want) {
+				t.Errorf("stderr = %q, want a warning containing %q", res.Stderr, tc.want)
 			}
 		})
 	}
