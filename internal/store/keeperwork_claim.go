@@ -31,6 +31,18 @@ type claimKeeperWorkRunning struct {
 // only on what is unchanged since that read: a claim or item taken since then is held by a
 // process that has just taken it, so it is alive.
 func (s *Store) ClaimKeeperWork(ctx context.Context, c Claimer, at time.Time) (KeeperWork, bool, error) {
+	return s.claimKeeperWork(ctx, c, at, true)
+}
+
+// ClaimKeeperWorkPending takes keeper work as ClaimKeeperWork does, but records only that it
+// was claimed at at: its start stays unset until StartKeeperWork, so an item that waits after
+// its claim (for a gate slot, say) is told apart from one whose work runs.
+func (s *Store) ClaimKeeperWorkPending(ctx context.Context, c Claimer, at time.Time) (KeeperWork, bool, error) {
+	return s.claimKeeperWork(ctx, c, at, false)
+}
+
+// claimKeeperWork is ClaimKeeperWork, and ClaimKeeperWorkPending when start is false.
+func (s *Store) claimKeeperWork(ctx context.Context, c Claimer, at time.Time, start bool) (KeeperWork, bool, error) {
 	if c.Owner == "" {
 		return KeeperWork{}, false, errors.New("claim keeper work: the claimer has no owner; build it with NewClaimer")
 	}
@@ -77,8 +89,8 @@ func (s *Store) ClaimKeeperWork(ctx context.Context, c Claimer, at time.Time) (K
 	defer tx.Rollback()
 	for _, r := range deadItems {
 		// Only the item as it was read: one finished or taken again since is left alone.
-		if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = '', started_at = NULL
-			WHERE id = ? AND state = ? AND owner = ?`, KeeperWorkQueued, r.id, KeeperWorkRunning, r.owner); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = '', claimed_at = NULL, started_at = NULL,
+			waiting = '' WHERE id = ? AND state = ? AND owner = ?`, KeeperWorkQueued, r.id, KeeperWorkRunning, r.owner); err != nil {
 			return KeeperWork{}, false, fmt.Errorf("queue keeper work %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
 		}
 	}
@@ -141,8 +153,13 @@ func (s *Store) ClaimKeeperWork(ctx context.Context, c Claimer, at time.Time) (K
 		default:
 			continue // held by a live claimer, or claimed since the read
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = ?, started_at = ? WHERE id = ?`,
-			KeeperWorkRunning, c.Owner, at.UTC().Format(timeLayout), q.id); err != nil {
+		claimed := at.UTC().Format(timeLayout)
+		var started any // NULL until StartKeeperWork for a pending claim
+		if start {
+			started = claimed
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = ?, claimed_at = ?, started_at = ?,
+			waiting = '' WHERE id = ?`, KeeperWorkRunning, c.Owner, claimed, started, q.id); err != nil {
 			return KeeperWork{}, false, fmt.Errorf("claim keeper work %d: %w; check that the mill database is writable and retry", q.id, err)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO task_claims (task_id, owner, pid, command, executable, claimed_at)

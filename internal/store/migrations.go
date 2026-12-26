@@ -662,7 +662,33 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 	PRIMARY KEY (task_id, file)
 );
 `},
+	// 50: when a keeper work item was claimed, apart from when its work started (see
+	// ClaimKeeperWorkPending and StartKeeperWork), and what a claimed item waits on before it
+	// starts (see SetKeeperWorkWaiting), '' when nothing. An older mill ignores them.
+	migration{Additive: true, Backfill: addKeeperWorkClaimColumns},
 )
+
+// addKeeperWorkClaimColumns adds keeper_work.claimed_at and waiting (migration 50) when they
+// are missing: a database set back to an earlier version may still have them.
+func addKeeperWorkClaimColumns(ctx context.Context, tx *sql.Tx) error {
+	for _, c := range []struct{ name, def string }{
+		{"claimed_at", "TEXT NULL"},
+		{"waiting", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('keeper_work') WHERE name = ?`, c.name).Scan(&n); err != nil {
+			return fmt.Errorf("read the columns of keeper_work: %w", err)
+		}
+		if n > 0 {
+			continue
+		}
+		// The name and definition are constants above; ALTER TABLE takes no bound parameters.
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE keeper_work ADD COLUMN `+c.name+` `+c.def); err != nil {
+			return fmt.Errorf("add column %s to keeper_work: %w", c.name, err)
+		}
+	}
+	return nil
+}
 
 // addBlockClearColumns adds tasks.clear_kind, clear_ref and clear_free (migration 48) when
 // they are missing: a database set back to an earlier version may still have them.
