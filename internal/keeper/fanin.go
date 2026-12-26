@@ -9,6 +9,7 @@ import (
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/fanin"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -18,7 +19,9 @@ import (
 // conflicts with its head; otherwise it is left alone. The restack resets the branch to the
 // deepest parent (or the remote base branch when that parent landed), merges the other parents
 // that have not landed and replays the task's own commits. Conflicts go to rerere, then the
-// resolver agent; any failure puts the branch back and blocks the task.
+// resolver agent; any failure puts the branch back and blocks the task, unless a conflict
+// remains while a parent has not moved onto its own new base yet: then the task waits
+// (Task.RestackWait) and every pass retries it, moved or not.
 func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch) error {
 	root := k.Paths.Root
 	tg, err := fanin.Plan(ctx, k.Store, k.Cfg, root, t)
@@ -38,6 +41,11 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 		return fmt.Errorf("compare fan-in task %s with its dependencies: %w", t.ID, err)
 	}
 	blocked := claimwork.RestackBlocked(t)
+	if !moved && t.RestackWait != "" {
+		// It waited for a parent to move: every pass retries it, moved or not.
+		k.claims().Logf("%s: %s; restacking onto %s (%s) again", t.ID, t.RestackWait, tg.Onto, strx.Short(tg.BaseSHA))
+		return k.withClaim(ctx, t.ID, t.Status, func() error { return k.restack(ctx, t, br, tg) })
+	}
 	if !moved {
 		if claimwork.FlakyHeld(t, br) {
 			k.skip(t.ID, "its gate was flaky at this head")
@@ -73,6 +81,8 @@ func (k *keeper) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 			k.claims().Logf("%s: conflicts with %s; restacking onto %s (%s)", t.ID, strings.Join(conflicts, "; "), tg.Onto, strx.Short(tg.BaseSHA))
 		case blocked:
 			k.claims().Logf("%s: blocked by a restack; restacking onto %s (%s) again", t.ID, tg.Onto, strx.Short(tg.BaseSHA))
+		case t.RestackWait != "":
+			k.claims().Logf("%s: %s; restacking onto %s (%s) again", t.ID, t.RestackWait, tg.Onto, strx.Short(tg.BaseSHA))
 		default:
 			k.skip(t.ID, "fan-in task: merges cleanly with every dependency")
 			return nil
@@ -158,6 +168,21 @@ func (k *keeper) restack(ctx context.Context, t store.Task, br store.Branch, tg 
 		}
 		fr, err := fanin.Restack(lctx, fanin.Options{Branch: br, Target: tg, Resolve: resolver})
 		var ce *fanin.ConflictError
+		if errors.As(err, &ce) && (failed == nil || !strings.HasPrefix(failed.step, noSlotStep)) && t.Status != store.TaskBlocked {
+			// A conflict while a parent has yet to move onto its own new base may go away once it
+			// has: the task waits instead of blocking.
+			p, perr := fanin.UnmovedParent(lctx, k.Store, k.Cfg, k.Paths.Root, t)
+			if perr != nil {
+				if rerr := restack.Restore(lctx, k.Store, old); rerr != nil {
+					return fmt.Errorf("%s: restacking fan-in task onto %s conflicted at %s and the branch could not be restored: %w", t.ID, tg.Onto, ce.Step, rerr)
+				}
+				return fmt.Errorf("restack %s onto %s conflicted at %s; telling whether a parent has yet to move failed: %w; the branch is unchanged, fix the cause and run `mill keep` again", t.ID, tg.Onto, ce.Step, perr)
+			}
+			if p != "" {
+				return k.waitRestack(lctx, t, old, "restacking fan-in task onto "+tg.Onto,
+					fmt.Sprintf("waiting to restack: parent %s has not moved onto its new base yet (conflict at %s in %s)", p, ce.Step, strings.Join(ce.Files, ", ")))
+			}
+		}
 		switch {
 		case errors.As(err, &ce) && failed != nil:
 			return fail(failed.step+" ("+ce.Step+")", ce.Files, failed.detail)

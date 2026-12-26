@@ -539,6 +539,10 @@ func printKeeperSections(w io.Writer, r *keeper.Result) (empty, blocked bool) {
 	for _, q := range r.Queue.Waiting {
 		waiting = append(waiting, fmt.Sprintf("%s  %s", q.TaskID, strings.ReplaceAll(q.Reason, "\n", "\n    ")))
 	}
+	// A fan-in task waiting for a parent to move is neither blocked nor a failure of the pass.
+	for _, x := range append(append([]syncer.Waiting{}, r.Sync.Waiting...), r.Waiting...) {
+		waiting = append(waiting, fmt.Sprintf("%s  %s; the next pass retries it", x.TaskID, strings.ReplaceAll(x.Reason, "\n", "\n    ")))
+	}
 	blocked = len(r.Blocked) > 0
 	section("Landed", landed)
 	section("Rebased", rebased)
