@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/planner"
 	"github.com/msidorkevich/mill/internal/price"
@@ -959,7 +960,7 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill goal show: %v\n", err)
 		return ExitError
 	}
-	_, _, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -992,9 +993,35 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 	for taskID, c := range claims {
 		v.Moving[taskID] = c.MovePhase
 	}
+	opts, err := needsOptions(ctx, env, s, paths, cfg)
+	if err != nil {
+		return fail(err)
+	}
+	items, err := needs.Compute(ctx, s, opts)
+	if err != nil {
+		return fail(fmt.Errorf("read what the PRs of %s wait on: %w", id, err))
+	}
+	for _, it := range items {
+		if it.Kind != needs.KindMerge || !it.Info || it.GoalID != id || !strings.HasPrefix(it.What, "waiting:") {
+			continue
+		}
+		subject := it.TaskID
+		if it.PRNumber > 0 {
+			subject = fmt.Sprintf("#%d", it.PRNumber)
+		}
+		v.ForgeWaits = append(v.ForgeWaits, subject+" "+it.What)
+	}
+	if len(v.ForgeWaits) > 0 {
+		if v.KeeperActions, err = s.RecentKeeperActions(ctx, id, goalShowKeeperActions); err != nil {
+			return fail(err)
+		}
+	}
 	printGoalView(env.Stdout, v)
 	return ExitOK
 }
+
+// goalShowKeeperActions is how many recent keeper actions `mill goal show` lists.
+const goalShowKeeperActions = 5
 
 // goalView is a goal with its spend and tasks, as `mill goal show` prints it.
 type goalView struct {
@@ -1007,6 +1034,11 @@ type goalView struct {
 	// Moving is the move phase of each task a live process has claimed ("" when it moves
 	// none), by full task id; only `mill goal show` (text) reads it.
 	Moving map[string]string
+	// ForgeWaits is one line per open published PR that waits on the forge ("#12 waiting: ...")
+	// and KeeperActions the last keeper actions, newest first; only `mill goal show` (text)
+	// reads them.
+	ForgeWaits    []string
+	KeeperActions []store.KeeperAction
 }
 
 func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, error) {
@@ -1089,6 +1121,27 @@ func printGoalView(w io.Writer, v goalView) {
 			first = false
 		}
 		fmt.Fprintf(w, "%s: %s\n", r.LocalID, reason)
+	}
+	if len(v.ForgeWaits) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nWaiting on the forge")
+	for _, l := range v.ForgeWaits {
+		fmt.Fprintf(w, "  %s\n", l)
+	}
+	if len(v.KeeperActions) > 0 {
+		fmt.Fprintln(w, "\nRecent keeper actions (newest first)")
+		for _, a := range v.KeeperActions {
+			_, local := store.SplitTaskID(a.TaskID)
+			line := a.At.UTC().Format("2006-01-02 15:04:05Z") + "  " + a.Kind
+			if local != "" {
+				line += " " + local
+			}
+			if a.Detail != "" {
+				line += " " + a.Detail
+			}
+			fmt.Fprintf(w, "  %s\n", line)
+		}
 	}
 }
 
