@@ -3,6 +3,8 @@ package needs
 import (
 	"fmt"
 	"strings"
+
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // UnlandedDep is a dependency of a task whose PR has not landed: the task id and the PR label
@@ -38,6 +40,9 @@ type MergeFacts struct {
 	// CIFixFailed is the outcome of the latest failed CI fix of the task when it is newer than
 	// the red record; "" when there is none.
 	CIFixFailed string
+	// RerunReason is the reason (store.CIRerunReasonUnreachable or CIRerunReasonKnownFlaky) of
+	// a ci-rerun event for RedSHA that no newer CI result follows: the red CI is being re-run.
+	RerunReason string
 }
 
 // MergeWait returns "" when merging the PR is safe, otherwise one "waiting: ..." text for the
@@ -60,6 +65,14 @@ func MergeWait(f MergeFacts) string {
 	}
 	if f.RedSHA == "" && f.CIState == "failure" && f.CISha == f.PublishedSha && f.PublishedSha != "" {
 		f.RedSHA = f.PublishedSha
+	}
+	if f.RedSHA != "" && f.RedSHA == f.PublishedSha {
+		switch f.RerunReason {
+		case store.CIRerunReasonUnreachable:
+			return "CI red on " + checkList(f.RedChecks) + ", not reachable from this change: re-running CI"
+		case store.CIRerunReasonKnownFlaky:
+			return "CI red on " + checkList(f.RedChecks) + ", known flaky: re-running CI"
+		}
 	}
 	if f.RedSHA != "" {
 		red := "waiting: CI red at " + shortSha(f.RedSHA) + ": " + checkList(f.RedChecks)
