@@ -1388,6 +1388,12 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 			return false, err
 		}
 	}
+	// A ci-fix item waiting for an agent slot takes the next one that frees: no task takes a
+	// slot while it waits, also one released later in this poll.
+	ciFirst, err := s.ciFixFirst(bg, st)
+	if err != nil {
+		return false, err
+	}
 	status := map[string]string{}
 	for _, t := range sch.Tasks {
 		status[t.ID] = t.Status
@@ -1477,6 +1483,8 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 		reason := ""
 		if glob, with := overlapsRunning(t, st.running); with != "" {
 			reason = fmt.Sprintf("waiting: shares %s with %s (running)", glob, with)
+		} else if ciFirst != "" {
+			reason = fmt.Sprintf("waiting: CI fix of %s takes the next agent slot", ciFirst)
 		} else if n := s.maxInFlight(); st.inFlight() >= n {
 			if b := s.batteryAgents; b > 0 {
 				reason = "waiting: on battery, one agent at a time"
@@ -1821,6 +1829,35 @@ func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st 
 		st.keeperNotes[w.ID] = note
 	}
 	return nil
+}
+
+// ciFixFirst returns the task of the ci-fix keeper item that takes the next free agent slot
+// before any task starts: the oldest one claimed and waiting for a slot (st.keeperWait) or,
+// while max_in_flight keeps startKeeperWork from claiming, the oldest one queued in the store.
+// It returns "" when there is none, or when no slot could start the item anyway: no keeper
+// work starts in this poll, or its runner is limited, logged out or paused. Items that need
+// no agent slot are left out.
+func (s *Scheduler) ciFixFirst(bg context.Context, st *runState) (string, error) {
+	if st.o.KeeperWork == nil || st.unreach != nil || st.host != nil || st.heldRunner("") || st.slots.isPaused("") {
+		return "", nil
+	}
+	if len(st.keeperWait) > 0 {
+		return st.keeperWait[0].TaskID, nil
+	}
+	if st.inFlight() < s.maxInFlight() {
+		// startKeeperWork claimed every item it could: one still queued cannot be claimed.
+		return "", nil
+	}
+	ws, err := s.Store.KeeperWorkQueue(bg)
+	if err != nil {
+		return "", fmt.Errorf("read the keeper work queue: %w", err)
+	}
+	for _, w := range ws {
+		if w.State == store.KeeperWorkQueued && w.Kind == store.KeeperWorkCIFix {
+			return w.TaskID, nil
+		}
+	}
+	return "", nil
 }
 
 // keeperWaitNote says what keeps a claimed ci-fix item from an agent slot: the held runners
