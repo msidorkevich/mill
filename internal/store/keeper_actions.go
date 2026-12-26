@@ -1,0 +1,213 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+)
+
+// The kinds of KeeperAction.
+const (
+	KeeperActionRestacked      = "restacked"
+	KeeperActionRepublished    = "republished"
+	KeeperActionGateReused     = "gate-reused"
+	KeeperActionGateDeferred   = "gate-deferred-to-ci"
+	KeeperActionMarkedReady    = "marked-ready"
+	KeeperActionLanded         = "landed"
+	KeeperActionCIFixStarted   = "ci-fix-started"
+	KeeperActionCIFixFinished  = "ci-fix-finished"
+	keeperActionEventKindsList = `'task-restacked', 'ci-republished', 'task-published', 'task-gate',
+		'gate-deferred-to-ci', 'marked-ready', 'task-landed', 'ci-fix-started', 'ci-fix-nothing'`
+)
+
+// KeeperAction is one thing the keeper did to a task, read from the events (and, for finished
+// ci-fix work, the keeper work queue). PR is the task's PR URL, "" when none was recorded;
+// Detail carries the onto sha, head or commit the action names, "" when none was recorded.
+type KeeperAction struct {
+	At     time.Time
+	Kind   string
+	TaskID string
+	PR     string
+	Detail string
+}
+
+// RecentKeeperActions returns the newest limit keeper actions, newest first. goal "" means
+// every goal. It reads existing events: task-restacked (restacked, Detail the onto sha),
+// ci-republished and every task-published after a task's first (republished, Detail the
+// published sha), task-gate with reused (gate-reused), gate-deferred-to-ci, marked-ready,
+// task-landed (Detail the commit), ci-fix-started and ci-fix-nothing (ci-fix-started and
+// ci-fix-finished) and the finished ci-fix keeper work. limit <= 0 returns none. It changes
+// nothing.
+func (s *Store) RecentKeeperActions(ctx context.Context, goal string, limit int) ([]KeeperAction, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	fail := func(err error) ([]KeeperAction, error) {
+		return nil, fmt.Errorf("read recent keeper actions: %w; check that the mill database is readable and retry", err)
+	}
+	query := `SELECT seq, at, kind, COALESCE(goal_id, ''), COALESCE(task_id, ''), data FROM events e
+		WHERE kind IN (` + keeperActionEventKindsList + `)
+		AND (kind != 'task-gate' OR json_extract(data, '$.reused') IN (1, 'true'))
+		AND (kind != 'task-published' OR EXISTS (SELECT 1 FROM events p WHERE p.kind = 'task-published'
+			AND p.task_id = e.task_id AND p.seq < e.seq))`
+	var args []any
+	if goal != "" {
+		query += ` AND (goal_id = ? OR task_id IN (SELECT id FROM tasks WHERE goal_id = ?))`
+		args = append(args, goal, goal)
+	}
+	if s.repo.Root != "" {
+		query += ` AND (goal_id IN (SELECT id FROM goals WHERE ` + s.repoCond("repo_root") + `)
+			OR ` + s.repoTaskCond("task_id") + `)`
+		args = append(args, s.withRepo(s.withRepo()...)...)
+	}
+	query += ` ORDER BY seq DESC LIMIT ?`
+	args = append(args, limit)
+	events, err := s.queryEvents(ctx, query, args...)
+	if err != nil {
+		return fail(err)
+	}
+	var out []KeeperAction
+	for _, e := range events {
+		a, err := keeperActionOf(e)
+		if err != nil {
+			return fail(err)
+		}
+		out = append(out, a)
+	}
+
+	work, err := s.finishedCIFixWork(ctx, goal, limit)
+	if err != nil {
+		return fail(err)
+	}
+	out = append(out, work...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+
+	prs := map[string]string{}
+	for i := range out {
+		id := out[i].TaskID
+		if id == "" {
+			continue
+		}
+		pr, ok := prs[id]
+		if !ok {
+			b, err := s.GetBranch(ctx, id)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return fail(err)
+			}
+			pr = b.PRURL
+			prs[id] = pr
+		}
+		out[i].PR = pr
+	}
+	return out, nil
+}
+
+// keeperActionOf maps the event e, already selected as a keeper action, to its action.
+func keeperActionOf(e Event) (KeeperAction, error) {
+	a := KeeperAction{At: e.At, TaskID: e.TaskID}
+	decode := func(v any) error {
+		if err := json.Unmarshal(e.Data, v); err != nil {
+			return fmt.Errorf("corrupt %s event %d: %w", e.Kind, e.Seq, err)
+		}
+		return nil
+	}
+	switch e.Kind {
+	case "task-restacked":
+		var d TaskRestackedData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionRestacked, d.OntoSHA
+	case "ci-republished":
+		var d CIRepublishedData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionRepublished, d.SHA
+	case "task-published":
+		var d TaskPublishedData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionRepublished, d.SHA
+	case "task-gate":
+		var d TaskGateData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionGateReused, d.Head
+	case "gate-deferred-to-ci":
+		var d GateDeferredToCIData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionGateDeferred, d.OntoSHA
+	case "marked-ready":
+		var d MarkedReadyData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionMarkedReady, d.Head
+	case "task-landed":
+		var d TaskLandedData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionLanded, d.Commit
+	case "ci-fix-started", "ci-fix-nothing":
+		var d CIFixData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionCIFixStarted, d.SHA
+		if e.Kind == "ci-fix-nothing" {
+			a.Kind = KeeperActionCIFixFinished
+		}
+	default:
+		return a, fmt.Errorf("event %d: kind %s is not a keeper action", e.Seq, e.Kind)
+	}
+	return a, nil
+}
+
+// finishedCIFixWork lists the newest limit ci-fix keeper work items that ended done, as
+// ci-fix-finished actions.
+func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int) ([]KeeperAction, error) {
+	query := `SELECT id, task_id, ended_at FROM keeper_work
+		WHERE kind = ? AND state = ? AND ended_at IS NOT NULL AND ended_at != ''`
+	args := []any{KeeperWorkCIFix, KeeperWorkDone}
+	if goal != "" {
+		query += ` AND task_id IN (SELECT id FROM tasks WHERE goal_id = ?)`
+		args = append(args, goal)
+	}
+	query += ` AND ` + s.repoTaskCond("task_id") + ` ORDER BY ended_at DESC, id DESC LIMIT ?`
+	args = append(args, s.withRepo()...)
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []KeeperAction
+	for rows.Next() {
+		var id int64
+		var task, ended string
+		if err := rows.Scan(&id, &task, &ended); err != nil {
+			return nil, err
+		}
+		at, err := rowTime("keeper_work", id, "ended_at", ended)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, KeeperAction{At: at, Kind: KeeperActionCIFixFinished, TaskID: task})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
