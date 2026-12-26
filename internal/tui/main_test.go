@@ -35,10 +35,11 @@ func TestMain(m *testing.M) {
 var tickCode = reflect.ValueOf(tea.Tick(time.Hour, func(time.Time) tea.Msg { return nil })).Pointer()
 
 // asyncSettle runs cmd, expands batches and feeds every message but ticks back into m.Update,
-// following the commands that returns, until none are left. A tick or poll returns the store
+// following the commands that returns, until none are left. It skips the wait for a detached
+// run's exit (runExitIsWait), which blocks until the test makes the run exit. A tick or poll returns the store
 // read as a command; settling it applies the resulting snapshotMsg.
 func asyncSettle(m *Model, cmd tea.Cmd) {
-	if cmd == nil || reflect.ValueOf(cmd).Pointer() == tickCode {
+	if cmd == nil || reflect.ValueOf(cmd).Pointer() == tickCode || runExitIsWait(cmd) {
 		return
 	}
 	switch msg := cmd().(type) {

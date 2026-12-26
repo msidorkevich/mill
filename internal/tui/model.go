@@ -193,6 +193,9 @@ type Model struct {
 	frame      string
 	frameClock string
 	reuseFrame bool
+	// runExits are the dashboard-local Needs you items of the runs it started that failed, one
+	// per goal ("" for `mill run` of every goal); listed before the items of Options.Needs.
+	runExits []needs.Item
 }
 
 // New returns a Model. Call Init (tea.NewProgram does) to start polling.
@@ -736,12 +739,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case procDoneMsg:
 		m.cmds.finish(msg)
 		m.retryRequestNotice(msg)
-		m.retryStartsRun(msg)
-		cmds := []tea.Cmd{m.poll(), m.detail.Update(msg)}
+		cmds := []tea.Cmd{m.retryStartsRun(msg), m.poll(), m.detail.Update(msg)}
 		if m.overlay == overlayPRComments {
 			cmds = append(cmds, m.prc.Update(msg))
 		}
 		return m, tea.Batch(cmds...)
+	case detachedExitMsg:
+		m.runExited(msg)
+		return m, m.poll()
 	case openDetailMsg:
 		if m.overlay != overlayDetail {
 			m.detailFrom = m.overlay

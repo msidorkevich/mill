@@ -66,9 +66,10 @@ func newModelWith(t *testing.T, s Store, env map[string]string, edit EditFunc) (
 }
 
 // drain runs cmd and feeds the messages of this package's own commands back to the model,
-// following the commands they return. Other messages (cursor blinks, ticks) are dropped.
+// following the commands they return. Other messages (cursor blinks, ticks) are dropped, and
+// the wait for a detached run's exit (runExitIsWait) is skipped.
 func drain(m *Model, cmd tea.Cmd) {
-	if cmd == nil {
+	if cmd == nil || runExitIsWait(cmd) {
 		return
 	}
 	switch msg := cmd().(type) {

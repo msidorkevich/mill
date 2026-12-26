@@ -2,7 +2,9 @@ package tui
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -40,7 +42,20 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// entry is one line of history in the output panel: a note, or a started command.
+// detachedExitMsg reports that a run started by runDetached exited. id is its output-panel
+// entry; logPath is its log and shownLog the log as the panel shows it.
+type detachedExitMsg struct {
+	id       int
+	goal     string
+	dir      string
+	logPath  string
+	shownLog string
+	code     int
+	err      error
+}
+
+// entry is one line of history in the output panel: a note, a started command, or a run
+// started detached (pid set, proc nil).
 type entry struct {
 	id   int
 	note string // set for notes; commands leave it empty
@@ -50,6 +65,12 @@ type entry struct {
 	done bool
 	code int
 	err  error
+	// detached, pid and shownLog are set for a detached run; failure is its exit line once it
+	// failed.
+	detached bool
+	pid      int
+	shownLog string
+	failure  string
 }
 
 func (e *entry) running() bool { return e.proc != nil && !e.done }
@@ -88,10 +109,11 @@ func (c *commands) start(dir string, args ...string) tea.Cmd {
 // runDetached starts `mill run goal` in dir detached from the dashboard: it outlives quitting
 // and restarting it, so it is never waited on, listed as running or interrupted. Its output is
 // appended to <repo>/.mill/runs/<goal>-run.log, where dir is the repository root. It returns
-// the line it adds to the output panel and whether the run started, for a caller that also
-// puts the result on the status line. goal "" starts `mill run` of every goal, logging to
-// <repo>/.mill/runs/run.log.
-func (c *commands) runDetached(dir, goal string) (string, bool) {
+// the line it adds to the output panel, whether the run started, for a caller that also puts
+// the result on the status line, and the command that waits for the run's exit and yields a
+// detachedExitMsg (nil when it did not start). goal "" starts `mill run` of every goal,
+// logging to <repo>/.mill/runs/run.log.
+func (c *commands) runDetached(dir, goal string) (string, bool, tea.Cmd) {
 	paths := project.PathsAt(dir)
 	args, name, logName := []string{"run", goal}, "mill run "+goal, goal+"-run.log"
 	if goal == "" {
@@ -102,14 +124,73 @@ func (c *commands) runDetached(dir, goal string) (string, bool) {
 	if rel, err := filepath.Rel(dir, logPath); err == nil {
 		shown = rel
 	}
-	if _, _, err := c.runner.StartDetached(dir, args, logPath, store.OpOriginDashboard); err != nil {
+	pid, exited, err := c.runner.StartDetached(dir, args, logPath, store.OpOriginDashboard)
+	if err != nil {
 		line := fmt.Sprintf("%s: could not start in the background: %v", name, err)
 		c.note("✗ %s", line)
-		return line, false
+		return line, false, nil
 	}
 	line := fmt.Sprintf("started %s in the background; log %s", name, shown)
 	c.note("%s", line)
-	return line, true
+	c.nextID++
+	e := &entry{id: c.nextID, args: args, detached: true, pid: pid, shownLog: shown}
+	c.entries = append(c.entries, e)
+	return line, true, waitDetached(detachedExitMsg{id: e.id, goal: goal, dir: dir, logPath: logPath, shownLog: shown}, exited)
+}
+
+// waitDetached returns the command that waits for exited and yields msg with the exit's code
+// and error.
+func waitDetached(msg detachedExitMsg, exited <-chan DetachedExit) tea.Cmd {
+	return func() tea.Msg {
+		e, ok := <-exited
+		if !ok {
+			e = DetachedExit{Code: -1, Err: errors.New("the exit channel closed without an exit")}
+		}
+		msg.code, msg.err = e.Code, e.Err
+		return msg
+	}
+}
+
+// runName is how the panel and status line name the run of goal ("" is every goal).
+func runName(goal string) string {
+	if goal == "" {
+		return "mill run"
+	}
+	return "mill run " + goal
+}
+
+// exitLine is the line a failed detached run reports: its exit code, the last non-empty line
+// of its log and the log.
+func exitLine(msg detachedExitMsg) string {
+	last := lastLogLine(msg.logPath)
+	if msg.err != nil {
+		last = fmt.Sprintf("waiting for it failed: %v; %s", msg.err, last)
+	}
+	return fmt.Sprintf("%s exited with code %d: %s; log %s", runName(msg.goal), msg.code, last, msg.shownLog)
+}
+
+// lastLogLine returns the last non-empty line of the log at path, or says why there is none.
+func lastLogLine(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("its log could not be read (%v)", err)
+	}
+	lines := strings.Split(string(b), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if l := strings.TrimSpace(lines[i]); l != "" {
+			return l
+		}
+	}
+	return "its log is empty"
+}
+
+// finishDetached records a detached run's exit; failure is its exit line when it failed.
+func (c *commands) finishDetached(msg detachedExitMsg, failure string) {
+	for _, e := range c.entries {
+		if e.id == msg.id {
+			e.done, e.code, e.err, e.failure = true, msg.code, msg.err, failure
+		}
+	}
 }
 
 // finish records a command's exit.
@@ -150,6 +231,10 @@ func isArgs(want ...string) func([]string) bool {
 func (c *commands) render(width, height int) string {
 	var lines []string
 	for _, e := range c.entries {
+		if e.detached {
+			lines = append(lines, e.detachedStatus())
+			continue
+		}
 		if e.proc == nil {
 			lines = append(lines, e.note)
 			continue
@@ -183,6 +268,18 @@ func (c *commands) render(width, height int) string {
 		lines[i] = truncate(l, width)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// detachedStatus is the panel line of a detached run.
+func (e *entry) detachedStatus() string {
+	name := "mill " + strings.Join(e.args, " ")
+	switch {
+	case !e.done:
+		return fmt.Sprintf("▶ %s: running (pid %d); log %s", name, e.pid, e.shownLog)
+	case e.failure != "":
+		return "✗ " + e.failure
+	}
+	return fmt.Sprintf("✓ %s: exit code 0; log %s", name, e.shownLog)
 }
 
 // truncate cuts s to width cells (ANSI-aware); width <= 0 means no limit.

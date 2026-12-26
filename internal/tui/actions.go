@@ -151,7 +151,7 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		return true, sel.item.TaskID, ""
 	}
 	if key == "R" {
-		if sel.item != nil && sel.item.Kind != needs.KindRunGoal && sel.item.Kind != needs.KindStuck {
+		if sel.item != nil && sel.item.Kind != needs.KindRunGoal && sel.item.Kind != needs.KindStuck && sel.item.Kind != kindRunExited {
 			return false, sel.item.GoalID, "the selected item is not a goal to run; select a \"run the goal\" or stuck item, or the goal in Goals"
 		}
 		if !sel.goalOK {
@@ -274,13 +274,11 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		if key == "A" {
 			return m.cmds.start(dir, "plan", "approve", sel.goal.ID), true
 		}
-		m.runGoal(dir, sel.goal.ID)
-		return nil, true
+		return m.runGoal(dir, sel.goal.ID), true
 	case "k":
 		return m.toggleKeepWatch(sel.goal), true
 	case "S":
-		m.runEveryGoal(sel)
-		return nil, true
+		return m.runEveryGoal(sel), true
 	case "m":
 		root := ""
 		switch {
@@ -330,12 +328,12 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 // runGoal starts a detached run of goal in dir, or, while a goal-limited run holds the run
 // lock, asks that run to take goal up (joinrun.Request, as `mill run <goal>` does). When
 // nothing would start, the status line says why instead; nothing is started either when that
-// cannot be told.
-func (m *Model) runGoal(dir, goal string) {
+// cannot be told. It returns the command that waits for a started run's exit.
+func (m *Model) runGoal(dir, goal string) tea.Cmd {
 	o, err := joinrun.Request(context.Background(), m.opts.Store, project.PathsAt(dir), goal)
 	if err != nil {
 		m.refuse("R", goal, fmt.Sprintf("%v; nothing was started: press R to try again", err))
-		return
+		return nil
 	}
 	lock := lockScope{pid: o.Pid, scope: o.Scope}
 	switch o.Kind {
@@ -357,23 +355,26 @@ func (m *Model) runGoal(dir, goal string) {
 		case stop != nil:
 			m.notice = stop.Line("press r on it to retry")
 		default:
-			m.cmds.runDetached(dir, goal)
+			_, _, wait := m.startRun(dir, goal)
+			return wait
 		}
 	}
+	return nil
 }
 
 // runEveryGoal starts a detached `mill run` of every goal in the repository of the selected
 // goal or task, or of the only repository the goals are in. While any run holds the run lock
-// it starts nothing and says what holds it.
-func (m *Model) runEveryGoal(sel selection) {
+// it starts nothing and says what holds it. It returns the command that waits for a started
+// run's exit.
+func (m *Model) runEveryGoal(sel selection) tea.Cmd {
 	root, ok := m.everyGoalRoot(sel)
 	if !ok {
 		m.refuse("S", "", "the goals are in several repositories; select a goal or task of the repository to run")
-		return
+		return nil
 	}
 	dir, ok := m.actDir(actionVerbs["S"], "", root)
 	if !ok {
-		return
+		return nil
 	}
 	lock, err := runLockScope(project.PathsAt(dir), "")
 	switch {
@@ -384,12 +385,67 @@ func (m *Model) runEveryGoal(sel selection) {
 	case lock.state == lockOther:
 		m.notice = fmt.Sprintf("%s (pid %d) holds the run lock: stop it, or wait for it to end, then press S to run every goal", lock.holderCmd(), lock.pid)
 	default:
-		if line, started := m.cmds.runDetached(dir, ""); started {
-			m.notice = line
-		} else {
+		line, started, wait := m.startRun(dir, "")
+		if !started {
 			m.refuse("S", "", line)
+			return nil
 		}
+		m.notice = line
+		return wait
 	}
+	return nil
+}
+
+// kindRunExited is the kind of the dashboard-local Needs you item of a run it started that
+// exited non-zero.
+const kindRunExited = "run-exited"
+
+// startRun starts a detached run of goal in dir ("" runs every goal) and, when it started,
+// drops the goal's dashboard-local item of an earlier failed run. It returns runDetached's
+// results.
+func (m *Model) startRun(dir, goal string) (string, bool, tea.Cmd) {
+	line, started, wait := m.cmds.runDetached(dir, goal)
+	if started {
+		m.dropRunExit(goal)
+	}
+	return line, started, wait
+}
+
+// dropRunExit removes the dashboard-local Needs you item of goal's failed run.
+func (m *Model) dropRunExit(goal string) {
+	n := len(m.runExits)
+	m.runExits = slices.DeleteFunc(m.runExits, func(it needs.Item) bool { return it.GoalID == goal })
+	if len(m.runExits) != n {
+		m.needs.setLocal(m.runExits, m.snap)
+	}
+}
+
+// runExited records the exit of a run the dashboard started. A run that failed puts its exit
+// line on the status line and in the output panel and gets a dashboard-local Needs you item
+// until the run is started again; exit 0 only marks the panel entry.
+func (m *Model) runExited(msg detachedExitMsg) {
+	if msg.code == 0 && msg.err == nil {
+		m.cmds.finishDetached(msg, "")
+		return
+	}
+	line := exitLine(msg)
+	m.cmds.finishDetached(msg, line)
+	m.status, m.notice = line, ""
+	key := "R"
+	if msg.goal == "" {
+		key = "S"
+	}
+	m.runExits = slices.DeleteFunc(m.runExits, func(it needs.Item) bool { return it.GoalID == msg.goal })
+	m.runExits = append(m.runExits, needs.Item{
+		Kind:    kindRunExited,
+		GoalID:  msg.goal,
+		Title:   runName(msg.goal),
+		What:    line + "; fix the cause and press " + key,
+		Reason:  lastLogLine(msg.logPath),
+		Command: runName(msg.goal),
+		Key:     key,
+	})
+	m.needs.setLocal(m.runExits, m.snap)
 }
 
 // everyGoalRoot returns the repository S runs in: the selected task's or goal's, else the
@@ -424,8 +480,8 @@ func (m *Model) everyGoalRoot(sel selection) (root string, ok bool) {
 // does (a running goal-limited run is asked to take the goal up), unless a scheduler that
 // covers the goal already runs in the task's repository and picks the task up, or the retry
 // failed or got a task held for a flaky gate back without running it again. The status line
-// says what happened, in one line.
-func (m *Model) retryStartsRun(msg procDoneMsg) {
+// says what happened, in one line. It returns the command that waits for a started run's exit.
+func (m *Model) retryStartsRun(msg procDoneMsg) tea.Cmd {
 	var e *entry
 	for _, x := range m.cmds.entries {
 		if x.id == msg.id {
@@ -433,44 +489,44 @@ func (m *Model) retryStartsRun(msg procDoneMsg) {
 		}
 	}
 	if e == nil || e.out == nil || len(e.args) != 3 || e.args[0] != "task" || e.args[1] != "retry" {
-		return
+		return nil
 	}
 	id := e.args[2]
 	goal, _ := store.SplitTaskID(id)
 	if goal == "" || msg.code != 0 || msg.err != nil {
-		return
+		return nil
 	}
 	for _, l := range strings.Split(e.out.String(), "\n") {
 		if strings.HasPrefix(l, id+" is ") && strings.HasSuffix(l, " again: its gate passed.") {
 			m.status, m.notice = "", l
-			return
+			return nil
 		}
 	}
 	dir, ok := m.taskDir("retry", id)
 	if !ok {
-		return
+		return nil
 	}
 	o, err := joinrun.Request(context.Background(), m.opts.Store, project.PathsAt(dir), goal)
 	if err != nil {
 		m.status, m.notice = fmt.Sprintf("retry %s: retried, but %v; no run was started: press R on %s to run it", id, err, goal), ""
-		return
+		return nil
 	}
 	switch o.Kind {
 	case joinrun.Requested:
 		m.status, m.notice = "", "retried "+id+"; "+joinrun.RequestedLine(o, goal)
-		return
+		return nil
 	case joinrun.Refused:
 		m.status, m.notice = "", "retried "+id+"; "+o.Reason
-		return
+		return nil
 	case joinrun.Ending:
 		m.status, m.notice = fmt.Sprintf("retry %s: retried, but %s", id, joinrun.EndingLine(o, goal)), ""
-		return
+		return nil
 	case joinrun.Covered:
 		m.status, m.notice = "", fmt.Sprintf("retried %s; the running mill run picks it up", id)
-		return
+		return nil
 	case joinrun.TaskHeld:
 		m.status, m.notice = "", "retried "+id+"; "+lockScope{pid: o.Pid, scope: o.Scope}.otherLine(goal)
-		return
+		return nil
 	}
 	stop, err := scheduler.NothingToRun(context.Background(), m.opts.Store, goal)
 	switch {
@@ -479,13 +535,15 @@ func (m *Model) retryStartsRun(msg procDoneMsg) {
 	case stop != nil:
 		m.status, m.notice = "", "retried "+id+"; "+stop.Line("press r on it to retry")
 	default:
-		line, started := m.cmds.runDetached(dir, goal)
+		line, started, wait := m.startRun(dir, goal)
 		if !started {
 			m.status, m.notice = fmt.Sprintf("retry %s: retried, but %s; press R on %s to try again", id, line, goal), ""
-			return
+			return nil
 		}
 		m.status, m.notice = "", "retried "+id+"; "+line
+		return wait
 	}
+	return nil
 }
 
 // retryRequestPrefix starts the line `mill run <goal> --retry-blocked` prints when a running
