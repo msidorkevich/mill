@@ -1000,6 +1000,59 @@ type runScheduler struct {
 	all *keepWatch
 	// again, when set, is the command that starts the loop again, for the records' errors.
 	again string
+	// ran, when set, collects the goals the scheduler runs reported: runLoop decides the exit
+	// code from their final status.
+	ran *ranGoals
+}
+
+// ranGoals is the set of goals a run's scheduler runs reported, in first-seen order.
+type ranGoals struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (r *ranGoals) add(res scheduler.RunResult) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, g := range res.Goals {
+		if !slices.Contains(r.ids, g.GoalID) {
+			r.ids = append(r.ids, g.GoalID)
+		}
+	}
+}
+
+func (r *ranGoals) list() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.ids)
+}
+
+// finalCode decides the exit code of a run that ended with code from the goals it ran, read
+// from the store now: a blocked goal that was retried and landed in the same run does not make
+// the run exit ExitNotVerified. Only ExitNotVerified is revised, and only to ExitOK when every
+// goal the run reported is landed or done.
+func finalCode(ctx context.Context, rs runScheduler, code int) int {
+	if code != ExitNotVerified || rs.ran == nil {
+		return code
+	}
+	ids := rs.ran.list()
+	if len(ids) == 0 {
+		return code
+	}
+	for _, id := range ids {
+		g, err := rs.s.GetGoal(context.WithoutCancel(ctx), id)
+		if err != nil {
+			fmt.Fprintf(rs.env.Stderr, "mill run: read the final status of goal %s: %v; see `mill goal show %s`\n", id, err, id)
+			return code
+		}
+		if g.Status != store.GoalLanded && g.Status != store.GoalDone {
+			return code
+		}
+	}
+	return ExitOK
 }
 
 // batteryGuard applies the battery limits (power.Limits of battery_mode, battery_min_level
@@ -1438,11 +1491,11 @@ const watchRunEnded = "run ended"
 // A run limited to goals (r.scope) runs every goal of its scope that can run, and takes the
 // goals requested meanwhile into it. With r.closing it then closes the run to goal requests,
 // running those that arrived after the scheduler's last poll before it returns.
-func (r runScheduler) run(ctx context.Context, goal string) (scheduler.RunResult, error) {
+func (r runScheduler) run(ctx context.Context, goal string) (res scheduler.RunResult, err error) {
+	defer func() { r.ran.add(res) }()
 	if !r.scope.limited() {
 		return r.runOnce(ctx, goal, nil)
 	}
-	var res scheduler.RunResult
 	for {
 		if _, err := r.scope.take(context.WithoutCancel(ctx)); err != nil {
 			return res, err
@@ -1790,6 +1843,9 @@ func watchPublishedGoal(ctx context.Context, s *store.Store, goal string) (bool,
 // while its tasks ran or the login expired, ExitError when the run failed and ExitOK
 // otherwise.
 func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Duration, own func(runScheduler) (int, bool)) int {
+	if rs.ran == nil {
+		rs.ran = &ranGoals{}
+	}
 	env, s, step := rs.env, rs.s, rs.keep
 	noStarts := rs.noStarts
 	listGoals, who := runWatchedGoals, "run"
@@ -1897,7 +1953,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			fmt.Fprintf(env.Stdout, "Stopped watching %s; %s not landed yet. Run `mill run` or `mill keep --watch` to watch %s again.\n",
 				strings.Join(ids, ", "), pick(len(ids), "it has", "they have"), pick(len(ids), "it", "them"))
 		}
-		return stopAll(last, watchInterrupted, code)
+		return stopAll(last, watchInterrupted, finalCode(ctx, rs, code))
 	}
 	// failed ends a watch that cannot go on because err (not yet printed) happened in step.
 	failed := func(last map[string]watchGoalPass, step string, err error) int {
@@ -1948,7 +2004,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	}
 	done := func() int {
 		fmt.Fprintln(env.Stdout, "Nothing left to watch: no goal of this repository is published and unlanded.")
-		return code
+		return finalCode(ctx, rs, code)
 	}
 	// The keeper work the passes queue (CI fixers, gates) while no scheduler runs is run by one
 	// worker of the run's own; while the scheduler runs tasks, it claims that work itself.
