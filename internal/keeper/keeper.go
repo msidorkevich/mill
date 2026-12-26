@@ -181,6 +181,10 @@ type Result struct {
 	// Queued lists the keeper work the pass queued (QueueWork) instead of running it. It is
 	// not part of the JSON document.
 	Queued []QueuedWork `json:"-"`
+	// Waiting lists the fan-in tasks whose restack conflicted while a parent had not moved onto
+	// its own new base yet: they are left unchanged and unblocked, and the next pass retries
+	// them. It is not part of the JSON document.
+	Waiting []syncer.Waiting `json:"-"`
 }
 
 // newResult is an empty Result whose lists are empty, not nil.
@@ -188,7 +192,7 @@ func newResult() Result {
 	return Result{Rebased: []Rebased{}, ResolvedRerere: []string{}, ResolvedAgent: []string{}, Fixed: []string{}, NeedsApproval: []string{},
 		Blocked: []Blocked{}, Republished: []syncer.Republished{}, NeedsRepublish: []syncer.NeedsRepublish{}, Skipped: []Skipped{},
 		Queue: Queue{Published: []QueuePublished{}, Waiting: []QueueWaiting{}}, Busy: []syncer.Busy{}, CI: []cistatus.Change{},
-		HookRetries: []HookRetry{}}
+		HookRetries: []HookRetry{}, Waiting: []syncer.Waiting{}}
 }
 
 type keeper struct {
@@ -374,6 +378,7 @@ func (r *Result) add(o *Result) {
 	r.Skipped = append(r.Skipped, o.Skipped...)
 	r.Busy = append(r.Busy, o.Busy...)
 	r.Queued = append(r.Queued, o.Queued...)
+	r.Waiting = append(r.Waiting, o.Waiting...)
 }
 
 // gateOptions are the publish options for re-running the gate of the claimed task id: its
@@ -874,6 +879,28 @@ func (k *keeper) undo(ctx context.Context, t store.Task, old store.Branch, inRes
 		return k.claims().BlockRestack(ctx, t, reason)
 	}
 	return k.claims().Block(ctx, t.ID, reason)
+}
+
+// waitRestack puts the branch of the claimed fan-in task t back at old and records that t
+// waits to restack for reason (Task.RestackWait) instead of blocking it: a parent has not
+// moved onto its own new base yet, and the next pass retries it.
+func (k *keeper) waitRestack(ctx context.Context, t store.Task, old store.Branch, what, reason string) error {
+	// A task that landed meanwhile is neither put back nor marked.
+	if err := k.claims().Gone(ctx, t.ID); err != nil {
+		return err
+	}
+	if err := restack.Restore(ctx, k.Store, old); err != nil {
+		return fmt.Errorf("%s: %s failed (%s) and the branch could not be restored: %w", t.ID, what, reason, err)
+	}
+	if err := k.Store.SetRestackWait(ctx, t.ID, reason); err != nil {
+		if gerr := k.claims().Gone(ctx, t.ID); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("%s: %w", t.ID, err)
+	}
+	k.res.Waiting = append(k.res.Waiting, syncer.Waiting{TaskID: t.ID, Reason: reason})
+	k.claims().Logf("%s: %s; the branch is unchanged, the next pass retries it", t.ID, reason)
+	return nil
 }
 
 // ops are the restack helpers shared with sync, with the keeper's prefix and texts, reporting
