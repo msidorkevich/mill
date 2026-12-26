@@ -55,6 +55,11 @@ type snapshot struct {
 	// KeeperWorkErr is why the last read failed (KeeperWork then keeps the previous items).
 	KeeperWork    []store.KeeperWork
 	KeeperWorkErr error
+	// KeeperActions are the recent keeper actions of each goal, newest first, by goal id, read
+	// with the watches; KeeperActionsErr is why the last read failed (KeeperActions then keeps
+	// the previous actions).
+	KeeperActions    map[string][]store.KeeperAction
+	KeeperActionsErr error
 	// goalStamps are the task stamps of the last full read, by goal id; the next read compares
 	// them to decide which landed or dropped goals keep their tasks.
 	goalStamps map[string]store.GoalTaskStamp
