@@ -188,6 +188,13 @@ type Blocked struct {
 	Reason string `json:"reason"`
 }
 
+// Waiting is a fan-in task whose restack conflicted while one of its parents had not moved
+// onto its new base yet: it keeps its status and branch, and the next sync retries it.
+type Waiting struct {
+	TaskID string `json:"task_id"`
+	Reason string `json:"reason"`
+}
+
 // Restored is a task blocked by a restack conflict that got its status back.
 type Restored struct {
 	TaskID string `json:"task_id"`
@@ -237,8 +244,11 @@ type Result struct {
 	Blocked        []Blocked        `json:"blocked"`
 	// Restored lists tasks blocked by an earlier restack conflict whose restack now
 	// succeeded; they are back to the status they had.
-	Restored    []Restored `json:"restored"`
-	GoalsLanded []string   `json:"goals_landed"`
+	Restored []Restored `json:"restored"`
+	// Waiting lists fan-in tasks left unchanged because a parent has not moved yet; they are
+	// not blocked. Not in the JSON document yet: its field set is pinned by another change.
+	Waiting     []Waiting `json:"-"`
+	GoalsLanded []string  `json:"goals_landed"`
 	// GateRed lists restacked tasks whose gate failed; only filled when ReportRedGate is set.
 	GateRed []GateRed `json:"gate_red,omitempty"`
 	// Cleaned lists tasks landed in this sync that were cleaned up (clean_on_land);
@@ -342,6 +352,7 @@ func (r *Result) add(o *Result) {
 	r.NeedsRepublish = append(r.NeedsRepublish, o.NeedsRepublish...)
 	r.Blocked = append(r.Blocked, o.Blocked...)
 	r.Restored = append(r.Restored, o.Restored...)
+	r.Waiting = append(r.Waiting, o.Waiting...)
 	r.GoalsLanded = append(r.GoalsLanded, o.GoalsLanded...)
 	r.GateRed = append(r.GateRed, o.GateRed...)
 	r.Cleaned = append(r.Cleaned, o.Cleaned...)
@@ -528,7 +539,7 @@ func (st *Stack[R]) Drain(wait bool, emit func(*Step[R])) error {
 // newResult is an empty result whose lists are empty rather than nil.
 func newResult(o Options) Result {
 	return Result{Remote: o.Cfg.Remote, BaseBranch: o.Cfg.BaseBranch,
-		Landed: []Landed{}, Restacked: []Restacked{}, Republished: []Republished{}, NeedsRepublish: []NeedsRepublish{}, Blocked: []Blocked{}, Restored: []Restored{},
+		Landed: []Landed{}, Restacked: []Restacked{}, Republished: []Republished{}, NeedsRepublish: []NeedsRepublish{}, Blocked: []Blocked{}, Restored: []Restored{}, Waiting: []Waiting{},
 		GoalsLanded: []string{}, Cleaned: []Cleaned{}, NotCleaned: []NotCleaned{}, Busy: []Busy{}, Skipped: []Skipped{}, CI: []cistatus.Change{},
 		Queue: approvalq.Result{Published: []approvalq.Published{}, Waiting: []approvalq.Waiting{}}}
 }
@@ -1082,8 +1093,9 @@ func (s *syncer) landedBy(ctx context.Context, id, published string) (method, co
 }
 
 // restackFanIn restacks a fan-in task whose dependencies moved or landed onto its deepest
-// parent, merging the others again. Conflicts are not resolved: they block the task and leave
-// its branch unchanged.
+// parent, merging the others again. Conflicts are not resolved: they leave its branch unchanged
+// and block the task, unless a parent has not moved onto its own new base yet: then the task
+// waits (Task.RestackWait) and every sync retries it, moved or not.
 func (s *syncer) restackFanIn(ctx context.Context, t store.Task, br store.Branch) error {
 	tg, err := fanin.Plan(ctx, s.Store, s.Cfg, s.Paths.Root, t)
 	if err != nil {
@@ -1096,7 +1108,7 @@ func (s *syncer) restackFanIn(ctx context.Context, t store.Task, br store.Branch
 	if err != nil {
 		return fmt.Errorf("compare fan-in task %s with its dependencies: %w", t.ID, err)
 	}
-	if !moved {
+	if !moved && t.RestackWait == "" {
 		if claimwork.RestackBlocked(t) && !claimwork.FlakyHeld(t, br) {
 			// The dependencies are back where the task starts: nothing to restack.
 			return s.w.WithClaim(ctx, t.ID, t.Status, func() error { return s.settle(ctx, t, br, tg.Onto, false) })
@@ -1155,6 +1167,15 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 	}
 	var ce *fanin.ConflictError
 	if errors.As(rerr, &ce) {
+		if t.Status != store.TaskBlocked {
+			p, err := fanin.UnmovedParent(ctx, s.Store, s.Cfg, s.Paths.Root, t)
+			if err != nil {
+				return fmt.Errorf("restack %s onto %s conflicted at %s; telling whether a parent has yet to move failed: %w; the branch is unchanged, fix the cause and run `mill sync` again", t.ID, tg.Onto, ce.Step, err)
+			}
+			if p != "" {
+				return s.waitRestack(ctx, t, fmt.Sprintf("waiting to restack: parent %s has not moved onto its new base yet (conflict at %s in %s)", p, ce.Step, strings.Join(ce.Files, ", ")))
+			}
+		}
 		return s.w.BlockRestack(ctx, t, fmt.Sprintf("sync: restacking fan-in task onto %s (%s) conflicts at %s in %s; the branch is unchanged. %s",
 			tg.Onto, strx.Short(tg.BaseSHA), ce.Step, strings.Join(ce.Files, ", "), conflictAdvice))
 	}
@@ -1168,6 +1189,23 @@ func (s *syncer) restackFanInClaimed(ctx context.Context, t store.Task, br store
 	old := br
 	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, fr.StartSHA, fr.Head
 	return s.finish(ctx, t, old, br, tg.Onto, oldStart)
+}
+
+// waitRestack records that the claimed fan-in task t waits to restack for reason, leaving its
+// status and branch as they are, and reports it.
+func (s *syncer) waitRestack(ctx context.Context, t store.Task, reason string) error {
+	if err := s.w.Gone(ctx, t.ID); err != nil {
+		return err
+	}
+	if err := s.Store.SetRestackWait(ctx, t.ID, reason); err != nil {
+		if gerr := s.w.Gone(ctx, t.ID); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("%s: %w", t.ID, err)
+	}
+	s.res.Waiting = append(s.res.Waiting, Waiting{TaskID: t.ID, Reason: reason})
+	s.w.Logf("%s: %s; the branch is unchanged, the next sync retries it", t.ID, reason)
+	return nil
 }
 
 // rebase replays the net change of the task's own commits onto ontoSHA, re-gates and
