@@ -42,8 +42,12 @@ that fails. A task retried after a block by a sync, rebase, keeper or publish ga
 on the full suite. The task's own checks, from its spec, run in its gate as well. A scoped gate
 always runs the cheap contract tests as well, in whatever package they live: the JSON documents, the
 output schemas and the doc links, listed in `scripts/contract-tests.txt` (see
-[Contract tests](REFERENCE.md#contract-tests)). A change that breaks a contract in a package it did not
-touch therefore fails its own gate. Packages that only reach the changed code through a longer import
+[Contract tests](REFERENCE.md#contract-tests)). It also runs every repository-wide scan of
+`internal/repotest`, the tests that walk or read the whole repository (for example the event-kind and
+write-file scans), each on the `./internal/repotest` line of that file. `TestScopedGateRunsEveryRepositoryScan`
+fails when a scan is not listed there and names it, so a new scan that a scoped gate would skip fails
+the gate of the change that adds it, until its line is added. A change that breaks a contract in a
+package it did not touch therefore fails its own gate. Packages that only reach the changed code through a longer import
 chain are left to CI, which runs `make ci` (every package, with `-tags e2e`) on every PR and catches what
 a task gate does not. Run by hand, without `MILL_GATE_CHANGED_FILES`, `make check` runs every package as before.
 
@@ -1933,10 +1937,17 @@ other value fails at load. The default is `"auto"`.
 - `publish = "auto"`: `mill run` publishes each task as a draft PR as soon as it is verified
   (one squashed commit on `review/<task>`, and your `on_publish` hook opens the PR). Review
   happens in the draft PR, and the merge on the forge is your decision. No
-  `mill review approve` is needed. A child whose parent is not published or landed yet is queued
-  and published when its parent is: as the parent publishes during the run, and after you merge
-  a parent and run `mill sync`. A failed auto-publish is logged with `run `mill sync` to publish
-  it`; the task stays verified and queued.
+  `mill review approve` is needed. A child of an unlanded parent stays queued, as
+  `publishes when <parent> lands; run `mill sync` after merging it`, and is published once, onto the
+  base branch, after all its dependencies have landed. `mill run`, `mill sync` and `mill keep` publish
+  it at that point, after you merge the parent and the sync marks it landed. A failed auto-publish is
+  logged with `run `mill sync` to publish it`; the task stays verified and queued.
+- **Stacked publishing (`publish_stacked`).** Set `publish_stacked = true` in `.mill/config.toml`
+  (see [publish_stacked](CONFIG.md#scheduling-and-tasks)) to restore early stacked publishing: a
+  child of a published parent is then published at once, stacked on the parent's review branch,
+  instead of waiting for the parent to land. The default is `false`. A child that was already
+  published stacked keeps its stacked review and is still restacked when its parent moves, whatever
+  the setting says.
 - `publish = "manual"`: verified tasks wait as local drafts until you run
   `mill review approve`, as described below.
 
@@ -1996,7 +2007,8 @@ the reviewed code. A dependent that conflicts with the new head goes to the reso
 
 **Stacked publish checks (finding 141).** Publish refuses to stack a task on an unlanded parent whose
 review branch does not contain one of the task's landed dependencies, so the published commit would
-lack it. Nothing is pushed. The refusal says the parent must be restacked onto the base branch first:
+lack it. The check runs only for a stacked publish, that is with `publish_stacked = true` or for a PR
+already published stacked; a child of an unlanded parent is otherwise queued (see Publish mode). Nothing is pushed. The refusal says the parent must be restacked onto the base branch first:
 `mill sync` or `mill keep` restacks it, then the task publishes. Publish also never pushes a tree
 that differs from the gated one: when the tree it would push differs from the gated head's tree in a
 path that the parent's own unlanded change does not touch, nothing is pushed and the refusal says
@@ -2073,8 +2085,9 @@ cannot be sent back with `mill review changes`, which takes verified or publishe
 
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
-`approved g1/b: queued; publishes when g1/a is published or lands` (exit 0). The text names what
-the task waits for: `publishes when g1/a lands; run `mill sync` after merging it`, `publishes
+`approved g1/b: queued; publishes when g1/a lands; run `mill sync` after merging it` (exit 0) when
+the parent is published but not landed, the default `publish_stacked = false` (see Publish mode). The
+text names what the task waits for: `publishes when g1/a lands; run `mill sync` after merging it`, `publishes
 when g1/a and g1/c land; run `mill sync` after merging them` (a fan-in task), or `publishes when
 `mill sync` moves it onto <base>`. With `publish = "auto"`, `mill run` queues verified tasks the
 same way. A verified task that conflicts with the base is approved too, and moved onto it (see
@@ -2346,8 +2359,10 @@ merge:
 **What a published branch contains.** `review/g1/a` on the remote is one squashed commit with
 the task's whole change, not its attempt history. The message holds a description (title,
 spec, acceptance) and trailers: `Mill-Task: g1/a`, `Mill-Goal`, and for a stacked task
-`Mill-Base` (the parent's published commit). The commit is stacked on its parent: the first
-parent of `review/g1/b` is `review/g1/a`'s commit, so a forge shows only b's own change.
+`Mill-Base` (the parent's published commit). A child published stacked (with `publish_stacked = true`, or
+one already published stacked) is stacked on its parent: the first parent of `review/g1/b` is
+`review/g1/a`'s commit, so a forge shows only b's own change. A child published after its parent landed
+is based on the base branch instead.
 A task whose dependencies have not been published is not pushed (it is queued, see above), and
 a fan-in task waits for its other dependencies to land. Approving again force-pushes with a lease.
 
