@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -338,14 +339,72 @@ func (h *wrapperHandle) readExit() (code int, ok bool, err error) {
 	return code, true, nil
 }
 
+// wrapperRunning reports whether the outer wrapper still runs: its pid is alive (a zombie
+// is not) and still runs the wrapper script.
+func (h *wrapperHandle) wrapperRunning() (bool, error) {
+	_, command, alive, err := ProcessInfo(h.wrapperPID)
+	if err != nil {
+		return false, err
+	}
+	return alive && strings.Contains(command, h.files.wrapper), nil
+}
+
+// wrapperReaped reports whether the outer wrapper has exited and its parent has reaped it:
+// its pid is gone, or runs another command (it was reused). A zombie wrapper, exited but not
+// reaped yet, is not reaped.
+func (h *wrapperHandle) wrapperReaped() (bool, error) {
+	_, command, alive, err := ProcessInfo(h.wrapperPID)
+	if err != nil {
+		return false, err
+	}
+	if alive {
+		return !strings.Contains(command, h.files.wrapper), nil
+	}
+	// Not alive: gone, or a zombie. Only a pid that is gone is reaped; EPERM is a process of
+	// another user, which the reaped pid now names.
+	switch err := syscall.Kill(h.wrapperPID, 0); {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, syscall.ESRCH), errors.Is(err, syscall.EPERM):
+		return true, nil
+	default:
+		return false, fmt.Errorf("signal 0 to pid %d: %w", h.wrapperPID, err)
+	}
+}
+
+// waitWrapperExited waits, until deadline, for the outer wrapper, which has written the exit
+// file, to exit and be reaped by its parent. The window is closed only after that. The
+// wrapper is the pane process of a tmux window (its shell execs the window command), so the
+// tmux server reaps it, and only when SIGCHLD reaches its handler. kill-window runs the
+// libutempter helper to remove the pane's utmp record (window_pane_destroy calls
+// utempter_remove_record), and libutempter sets SIGCHLD to SIG_DFL while it forks and waits
+// for that helper. A pane process that exits in that window raises a SIGCHLD the kernel
+// discards, so it stays a zombie until another child of the server exits, which can be never.
+// A wrapper that is reaped before its window is closed cannot be lost that way.
+func (h *wrapperHandle) waitWrapperExited(deadline time.Time) error {
+	for {
+		reaped, err := h.wrapperReaped()
+		if err != nil {
+			return fmt.Errorf("%s host: check wrapper %d after it wrote %s: %w; close %s by hand", h.kind, h.wrapperPID, h.files.exit, err, h.win)
+		}
+		if reaped {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s host: wrapper %d wrote %s but after %s it still runs or its terminal has not reaped it: stop it and close %s by hand", h.kind, h.wrapperPID, h.files.exit, h.cfg.startTimeout, h.win)
+		}
+		time.Sleep(h.cfg.poll)
+	}
+}
+
 // wrapperGone reports whether the outer wrapper has died: it is gone, or its pid now runs
 // another command, or its window was closed. A wrapper that died never writes the exit file.
 func (h *wrapperHandle) wrapperGone() (bool, error) {
-	_, command, alive, err := ProcessInfo(h.wrapperPID)
+	up, err := h.wrapperRunning()
 	if err != nil {
 		return false, fmt.Errorf("%s host: check wrapper %d in %s: %w", h.kind, h.wrapperPID, h.win, err)
 	}
-	if !alive || !strings.Contains(command, h.files.wrapper) {
+	if !up {
 		return true, nil
 	}
 	open, err := h.win.exists()
@@ -406,6 +465,10 @@ func (h *wrapperHandle) Wait() (Exit, error) {
 		}
 		return ex, errors.Join(err, h.releaseWindow(lost))
 	}
+	// The exit code is read, so Wait does not wait for the wrapper to be reaped: another
+	// window's kill-window on the same tmux server can drop the SIGCHLD of a wrapper that exits
+	// normally, and that zombie must not fail an attempt that succeeded. Its window closes on
+	// its own when the pane ends; only Kill closes a window whose wrapper may still be exiting.
 	// Kill anything the process left running in its group (e.g. backgrounded children).
 	killErr := KillGroup(h.pid)
 	h.mu.Lock()
@@ -427,11 +490,10 @@ func (h *wrapperHandle) stopLost() error {
 	}
 	deadline := time.Now().Add(h.cfg.startTimeout)
 	for {
-		_, command, alive, err := ProcessInfo(h.wrapperPID)
+		wrapperUp, err := h.wrapperRunning()
 		if err != nil {
 			return fmt.Errorf("%s host: check wrapper %d after killing the lost worker's process group %d: %w; stop the wrapper by hand if it still runs", h.kind, h.wrapperPID, h.pid, err)
 		}
-		wrapperUp := alive && strings.Contains(command, h.files.wrapper)
 		members, err := GroupMembers(h.pid)
 		if err != nil {
 			return fmt.Errorf("%s host: check the lost worker's process group %d after killing it: %w; look for its processes with ps and stop them by hand", h.kind, h.pid, err)
@@ -453,8 +515,8 @@ func (h *wrapperHandle) stopLost() error {
 	}
 }
 
-// Kill stops the process group, waits for the wrapper to record the exit and closes the
-// window.
+// Kill stops the process group, waits for the wrapper to record the exit and to be reaped,
+// and closes the window.
 func (h *wrapperHandle) Kill() error {
 	h.mu.Lock()
 	h.killed = true
@@ -469,6 +531,9 @@ func (h *wrapperHandle) Kill() error {
 			return err
 		}
 		if ok {
+			if err := h.waitWrapperExited(deadline); err != nil {
+				return err
+			}
 			return h.closeWindow()
 		}
 		if time.Now().After(deadline) {
