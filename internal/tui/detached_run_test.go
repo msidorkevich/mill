@@ -45,8 +45,8 @@ func wantOneDetachedRun(t *testing.T, f *FakeRunner, root, goal string) {
 func TestDetachedRunFromGoalsPaneReportsLog(t *testing.T) {
 	t.Parallel()
 	m, f := newModel(t, seed(t))
-	if cmd := press(m, "R"); cmd != nil {
-		t.Error("R returned a command that waits for the run")
+	if cmd := press(m, "R"); !runExitIsWait(cmd) {
+		t.Error("R did not return the command that waits for the run's exit")
 	}
 	wantOneDetachedRun(t, f, m.opts.Paths.Root, "g1")
 	if v := screen(m); !strings.Contains(v, "started mill run g1 in the background; log .mill/runs/g1-run.log") {

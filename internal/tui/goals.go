@@ -20,8 +20,8 @@ type goalsView struct {
 	// dir returns the directory a command on the goal runs in; ok is false when its repository
 	// is gone (the status line then says why).
 	dir      func(verb string, g store.Goal) (dir string, ok bool)
-	run      func(dir, goal string)     // runs the goal (Model.runGoal)
-	keep     func(g store.Goal) tea.Cmd // starts or stops the goal's watch (Model.toggleKeepWatch)
+	run      func(dir, goal string) tea.Cmd // runs the goal (Model.runGoal)
+	keep     func(g store.Goal) tea.Cmd     // starts or stops the goal's watch (Model.toggleKeepWatch)
 	snap     snapshot
 	cursor   int
 	input    textinput.Model
@@ -119,8 +119,7 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		v.run(dir, g.ID)
-		return nil
+		return v.run(dir, g.ID)
 	case "k":
 		g, ok := v.selected()
 		if !ok {

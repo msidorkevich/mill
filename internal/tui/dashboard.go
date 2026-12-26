@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -263,23 +264,31 @@ func (p *tasksPane) keeperHeader(now time.Time) string {
 	return out
 }
 
-// needsPane is the Needs you pane: the items of Options.Needs.
+// needsPane is the Needs you pane: the dashboard's own items, then the items of Options.Needs.
 type needsPane struct {
 	items  []needs.Item
+	local  []needs.Item // the dashboard's own items, listed first (Model.runExits)
 	err    error
 	cursor int
 	color  bool
 }
 
+// set lists the dashboard's own items (setLocal) and the snapshot's items.
 func (p *needsPane) set(snap snapshot) {
 	sel, selKind := p.selected()
-	p.items, p.err = snap.Needs, snap.NeedsErr
+	p.items, p.err = append(slices.Clone(p.local), snap.Needs...), snap.NeedsErr
 	p.cursor = min(max(p.cursor, 0), max(len(p.items)-1, 0))
 	for i, it := range p.items {
 		if it.Kind == selKind.Kind && it.GoalID == selKind.GoalID && it.TaskID == sel {
 			p.cursor = i
 		}
 	}
+}
+
+// setLocal replaces the dashboard's own items and lists them with the snapshot's items.
+func (p *needsPane) setLocal(local []needs.Item, snap snapshot) {
+	p.local = local
+	p.set(snap)
 }
 
 // selected returns the selected item's task id (may be "" for goal-level items) and the item.
