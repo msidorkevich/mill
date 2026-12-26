@@ -44,6 +44,7 @@ mill/event@1 ci-republished .tree string
 mill/event@1 kind=ci-rerun scope=task status=false
 mill/event@1 ci-rerun .failed array
 mill/event@1 ci-rerun .failed[] string
+mill/event@1 ci-rerun .reason string,omitempty
 mill/event@1 ci-rerun .seq number
 mill/event@1 ci-rerun .sha string
 mill/event@1 kind=ci-stale-base scope=task status=false
