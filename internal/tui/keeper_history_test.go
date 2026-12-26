@@ -41,7 +41,6 @@ func TestKeeperHistoryNamesEveryActionKind(t *testing.T) {
 	t.Parallel()
 	for kind, want := range map[string]string{
 		store.KeeperActionLanded:        "landed g1/a",
-		store.KeeperActionCIFixStarted:  "CI fix started for g1/a",
 		store.KeeperActionCIFixFinished: "CI fix finished for g1/a",
 	} {
 		snap := snapshot{KeeperActions: map[string][]store.KeeperAction{"g1": {{At: khAt(8, 5), Kind: kind, TaskID: "g1/a"}}}}

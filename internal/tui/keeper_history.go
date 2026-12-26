@@ -65,15 +65,24 @@ func keeperHistory(snap snapshot, goal string, now time.Time) []string {
 	if len(groups) > keeperHistoryLines {
 		groups = groups[:keeperHistoryLines]
 	}
+	// latest maps each task to the kind of its newest action, so a CI fix start that is still
+	// the newest action of its task reads as running.
+	latest := map[string]string{}
+	for _, a := range snap.KeeperActions[goal] {
+		if _, ok := latest[a.TaskID]; !ok {
+			latest[a.TaskID] = a.Kind
+		}
+	}
 	rows := []string{"Keeper"}
 	for _, g := range groups {
-		rows = append(rows, "  "+g.minute.Format("15:04")+" "+keeperActionText(g.kind, g.actions))
+		rows = append(rows, "  "+g.minute.Format("15:04")+" "+keeperActionText(g.kind, g.actions, latest))
 	}
 	return rows
 }
 
-// keeperActionText describes actions (newest first, all of kind) in one phrase.
-func keeperActionText(kind string, actions []store.KeeperAction) string {
+// keeperActionText describes actions (newest first, all of kind) in one phrase. latest maps a
+// task id to the kind of that task's newest action.
+func keeperActionText(kind string, actions []store.KeeperAction, latest map[string]string) string {
 	// Subjects in the order the actions happened, each once.
 	var subjects []string
 	seen := map[string]bool{}
@@ -86,6 +95,41 @@ func keeperActionText(kind string, actions []store.KeeperAction) string {
 	}
 	list := strings.Join(subjects, ", ")
 	switch kind {
+	case store.KeeperActionCIRed:
+		// Checks of all the actions, in the order they happened, each once.
+		var checks []string
+		seenCheck := map[string]bool{}
+		for i := len(actions) - 1; i >= 0; i-- {
+			for _, c := range actions[i].Checks {
+				if !seenCheck[c] {
+					seenCheck[c] = true
+					checks = append(checks, c)
+				}
+			}
+		}
+		names := "checks"
+		if len(checks) > 0 {
+			names = strings.Join(checks, ", ")
+		}
+		at := ""
+		if len(subjects) > 1 {
+			at = " for " + list
+		}
+		if d := actions[0].Detail; d != "" {
+			return "CI red at " + d[:min(8, len(d))] + at + ": " + names
+		}
+		return "CI red" + at + ": " + names
+	case store.KeeperActionCIStaleBase:
+		target := ""
+		if d := actions[0].Detail; d != "" {
+			target = " (" + d[:min(8, len(d))] + ")"
+		}
+		return "re-testing " + list + " on the new master" + target
+	case store.KeeperActionCIFixFailed:
+		if d := actions[0].Detail; d != "" {
+			return "CI fix failed for " + list + ": " + d
+		}
+		return "CI fix failed for " + list
 	case store.KeeperActionRestacked:
 		onto := ""
 		if d := actions[0].Detail; d != "" {
@@ -103,7 +147,29 @@ func keeperActionText(kind string, actions []store.KeeperAction) string {
 	case store.KeeperActionLanded:
 		return "landed " + list
 	case store.KeeperActionCIFixStarted:
-		return "CI fix started for " + list
+		// A subject whose newest action is this start is still running; the others have moved on.
+		var running, started []string
+		seenSubject := map[string]bool{}
+		for i := len(actions) - 1; i >= 0; i-- {
+			s := keeperSubject(actions[i])
+			if seenSubject[s] {
+				continue
+			}
+			seenSubject[s] = true
+			if latest[actions[i].TaskID] == store.KeeperActionCIFixStarted {
+				running = append(running, s)
+			} else {
+				started = append(started, s)
+			}
+		}
+		var parts []string
+		if len(running) > 0 {
+			parts = append(parts, "CI fix running for "+strings.Join(running, ", "))
+		}
+		if len(started) > 0 {
+			parts = append(parts, "CI fix started for "+strings.Join(started, ", "))
+		}
+		return strings.Join(parts, "; ")
 	case store.KeeperActionCIFixFinished:
 		return "CI fix finished for " + list
 	}
