@@ -4228,7 +4228,7 @@ docs task ticks it and moves it into the goal's section.
   `publish-records-clears` (`internal/cli/publish_clear_test.go`). A file the attempt has already
   restored should not cause stacking.
   Fixed in `g151`: a verified dependent is moved from its own starting point onto its parent's new head, so the parent's older commits drop out of its branch before it is gated.
-- [ ] Finding 255: `mill keep --watch` checks for merges every 5 minutes, but `mill run` checks
+- [x] Finding 255: `mill keep --watch` checks for merges every 5 minutes, but `mill run` checks
   every minute (`merge_check_interval`). The dashboard's own watch (`mill tui` starts `mill keep
   --watch` with no `--interval`) therefore reacts slowly. On 2026-12-23 #1161
   (`g148/run-restart-agent`) was merged at 16:32:17 UTC. That watch only marked it landed at 16:38:26,
@@ -4251,6 +4251,7 @@ docs task ticks it and moves it into the goal's section.
   but were marked ready only at 17:54, just after the last of those checks stopped. A combined
   check should not start during a dark wake or while the remote is unreachable, and marking a
   green PR ready should not wait for it.
+  Fixed in `g154`: `keeper.CIPass` polls CI and marks green PRs ready without a full keeper pass. `mill run` runs it on its own interval, and `mill keep --watch` defaults to 1 minute with its own CI loop. Marking a green PR ready no longer waits for a combined check's claim on the task, and a combined check does not start while the host is held (dark wake, unreachable remote).
 - [x] Finding 256: the combined check runs on stacked branches whose parent has just landed, before
   they are moved onto the new master. On 2026-12-23 #1160 (`g148/run-holds-awake`) landed at
   15:48:09 UTC, and a combined check started at 15:48:15. It merged `doctor-sleep-and-uncovered-goals`,
@@ -4323,18 +4324,20 @@ docs task ticks it and moves it into the goal's section.
   ("waiting: CI running at a807cbcd") outside Needs You. Blocked tasks and plans to approve
   stay.
   Fixed in `g152`: the status hooks report the PR's draft flag and mergeability, and each ci-status event records them. `mill needs` and Needs You list a merge only when the PR is open, targets the base, is not a draft, has green CI at its current head, is mergeable and every dependency has landed. Every other published PR is shown outside Needs You as information that says what it waits for ("waiting: CI running at …", "waiting: parent X (#N) to land").
-- [ ] Finding 262: a queued CI fix shows as running while it waits for an agent slot. On
+- [x] Finding 262: a queued CI fix shows as running while it waits for an agent slot. On
   2026-12-23 the dashboard showed "keeper work: ci-fix g151/publish-equal-tree-republished,
   running for 19m14s", and `mill needs` showed "running: CI fixer". The run log said "keeper ci-fix
   waits for a free agent slot": both slots (`max_parallel = 2`) were held by implementers, and no
   agent ran. The keeper work item is claimed, with state `running` and its start time set, before
   it has a slot. It should show as waiting, naming what holds the slots, and its time should count
   from when it really starts.
-- [ ] Finding 263: a CI fix waits behind implementers that started later. The fix of a red
+  Fixed in `g154`: the store records a keeper work item's claim separately from its start. The dashboard and `mill needs` show a claimed item as waiting, naming what holds the slot, until its agent starts, and its time starts then.
+- [x] Finding 263: a CI fix waits behind implementers that started later. The fix of a red
   published PR is the shortest way to something the operator can merge, yet on 2026-12-23 the
   fixes of #1171 and #1181 waited for the slots of two new implementers, one of them a dependent
   of #1181 (finding 264). A queued CI fix should get the next free agent slot before a task
   starts.
+  Fixed in `g154`: a queued CI fix gets the next free agent slot before a new task starts.
 - [ ] Finding 264: a dependent starts on a parent whose CI has not passed, and keeps running
   when it fails. On 2026-12-23 `g151/tui-hides-closed` started implementing at 20:06:51 UTC on
   `goal-list-hides-closed`, published as #1181 seven seconds before with CI pending. #1181 then
@@ -4403,13 +4406,14 @@ docs task ticks it and moves it into the goal's section.
   give the implementer the failure that blocked the task, and the CI-fix prompt should say
   plainly which rule wins.
   Fixed in `g153`: the planner's rules keep a behaviour change and the updates of the tests it breaks in one task, and the plan warns when a task's text names a test file only another task owns. A retried task's implementer gets the failure that blocked it, read from the latest failing gate or verdict. The CI-fix prompt says that changes the CI failure needs may touch files another task owns, and that this wins over the ownership rule.
-- [ ] Finding 272: keeper rounds leave no trace the operator can see. On 2026-12-24 at 21:09 UTC,
+- [x] Finding 272: keeper rounds leave no trace the operator can see. On 2026-12-24 at 21:09 UTC,
   after #1204 landed, the keeper restacked four branches onto `39fc0e08`, re-published #1205 to
   #1208, reused one gate for an equal tree and deferred another to CI, all within seconds and
   with no herdr tab. CI then ran on GitHub while the goal showed `done` and nothing else showed
   progress, and the operator reported it as a bug. The dashboard should keep a short history of
   recent keeper actions ("21:09 restacked 4 onto 39fc0e08; re-published #1205, #1206") and show
   what waits on the forge (finding 261's waiting rows show part of it).
+  Fixed in `g154`: the dashboard shows a Keeper history of recent keeper actions (restacks, republishes, reused or deferred gates, PRs marked ready, landings, CI fixes), and `mill goal show` names what waits on the forge.
 - [x] Finding 273: a docs-only PR runs the whole CI suite. `.github/workflows/check.yml` runs
   `make ci`, every package and the end-to-end tests, about 10 minutes, on every pull request
   whatever it changes. The g152 docs PR #1209 and g151's #1190 changed only `docs/`, and #1190
@@ -4419,15 +4423,56 @@ docs task ticks it and moves it into the goal's section.
   still report the same check, because skipping the workflow (`paths-ignore`) would leave mill's
   status hook with no CI result and the PR would never turn green.
   Fixed in `g153`: `.github/workflows/check.yml` keeps the same job and check name, and for a pull request that changes only `docs/**/*.md` it runs just the doc tests (`internal/repotest`). On 2026-12-25 the g153 docs PR #1219 took 38 seconds.
-- [ ] Finding 274: on battery, waiting tasks give the in-flight limit as their reason, not the
+- [x] Finding 274: on battery, waiting tasks give the in-flight limit as their reason, not the
   battery. On 2026-12-25 during `g153` the Mac ran on battery, and `battery_mode` lowered the live
   limits to one agent and one gate. `mill goal show` said "waiting: max_in_flight = 1 tasks
   started" for four tasks. The operator read it as finding 235 coming back. Only `mill needs`
   named the cause ("battery — on battery at 100%: one agent and one gate at a time"). A task
   held by battery mode should say so ("waiting: on battery, one agent at a time").
-- [ ] Finding 275: Needs You keeps a PR as "still a draft" after mill marked it ready. The rule
+  Fixed in `g154`: a task held back by battery mode gives battery mode as its wait reason.
+- [x] Finding 275: Needs You keeps a PR as "still a draft" after mill marked it ready. The rule
   of finding 261 reads the draft flag from the last `ci-status` event. On 2026-12-25 mill marked
   #1213, #1214 and #1215 ready at 17:54:16 to 17:54:20 UTC. Their last status, from 17:54:03,
   still said draft, and a combined check started at 17:54:20, so no newer status was read
   (finding 255). At 17:59 `mill needs` still said "waiting: still a draft" for three PRs GitHub
   showed ready. A `marked-ready` event newer than the last status should count as not a draft.
+  Fixed in `g154`: Needs You counts a PR marked ready after its last CI status as not a draft.
+- [ ] Finding 276: approving a goal in the dashboard did not start its run. On 2026-12-25 at
+  21:10 UTC the operator approved g154 in `mill tui` and believed it had started, but no `mill run`
+  process started and `mill needs` said "16 tasks wait for a run -> mill run g154". The run was
+  started by hand at 21:12. For g152 and g153 the same action did start the run. After an approval
+  the dashboard should start the run or say plainly that it did not and why.
+- [ ] Finding 277: a fix task passed its own gate without the core of its fix. In g154,
+  `keeper-ci-pass` was to let mill mark green PRs ready during a combined check (finding 255), but
+  the combined check's claim (`claimReady` in `internal/keeper/combined.go`) still made
+  `readyForReview` skip the task as busy (`internal/keeper/ready.go`). No unit test covered it;
+  only the end-to-end task, which owned just its test file, proved it and blocked twice with the
+  same failure. Live, #1222 and #1223 stayed drafts with green CI during a combined check. The
+  operator widened the end-to-end task's owns to `ready.go` and it fixed the cause on the next
+  attempt. The planner should give each behaviour a unit test in the task that makes the change,
+  so its own gate fails without it.
+- [ ] Finding 278: a restack conflict that clears on its own is shown as blocked. In g154, a fan-in
+  task restacked onto a parent that had not yet moved conflicted, and mill set it to `blocked`
+  with "Run `mill keep` or `mill run --retry-blocked`". The next restack onto the moved parent
+  resolved it with no help: `docs-keeper-visibility` was blocked from 07:19 to 07:39 UTC on
+  2026-12-26 and `e2e-ci-moves-during-combined` from 07:54:28 to 07:55:17. The operator saw a
+  blocked task and thought they had to act, and `mill sync` exited 1. Such a task should show as
+  waiting to restack, and block only if it still conflicts on its parent's current head.
+- [ ] Finding 279: a red CI run that mill handles itself is invisible to the operator. On
+  2026-12-26 at 08:22 UTC #1232 failed CI. Mill saw that it had been tested on an old master
+  (`ci-stale-base`), restacked it and the three PRs stacked on it onto the new master and pushed
+  them again; at 08:44 it failed again and mill started a CI fix. Through all of it Needs You said
+  only "CI running", and the Keeper history (g154) lists restacks and republishes but not red CI
+  runs or stale-base reruns. The operator said they had no visibility on what was going on. Needs
+  You and the Keeper history should say "CI red at <sha> (<test>), re-testing on the new master"
+  and "CI fix running for <test>". A dashboard started from an older binary than `bin/mill` should
+  also say so.
+- [ ] Finding 280: a task shows `ci-green` while GitHub shows its PR as pending. On 2026-12-26
+  #1236's CI passed, but GitHub showed it pending because of mill's own `mill/merge-order` status
+  ("waits for #1235"), which keeps a stacked PR from being merged out of order. The task list said
+  only `ci-green`. It should say "ci-green, waits for #1235 (merge order)" so both views agree.
+- [ ] Finding 281: `mill run` exits 4 (blocked) after its goal landed. The g154 run printed
+  "Blocked: g154/e2e-ci-moves-during-combined" at 02:40 UTC on 2026-12-26 and went on watching.
+  The task was retried, ran in the same run and landed, and the run printed "Landed: g154" and
+  "Nothing left to watch", then exited 4. The exit code should follow how the goal ended, not
+  the block the run reported along the way.
