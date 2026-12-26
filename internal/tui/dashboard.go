@@ -257,6 +257,9 @@ func (p *tasksPane) keeperHeader(now time.Time) string {
 	for _, r := range keeperWorkRows(p.snap, p.goal, now) {
 		out += r + "\n"
 	}
+	for _, r := range keeperHistory(p.snap, p.goal, now) {
+		out += r + "\n"
+	}
 	return out
 }
 
