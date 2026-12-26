@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/msidorkevich/mill/internal/gitx"
@@ -59,6 +60,15 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 		}
 		if rc.head == "" && (!rc.republish || k.ciOnly) {
 			continue
+		}
+		if k.ciOnly && rc.head != "" {
+			sent, err := k.readyDuringCombined(ctx, ts.ID, rc.head)
+			if err != nil {
+				return err
+			}
+			if sent {
+				continue
+			}
 		}
 		if err := k.withClaim(ctx, ts.ID, ts.Status, func() error {
 			// Read again under the claim: the task may have changed meanwhile.
@@ -301,6 +311,29 @@ func (k *keeper) readySend(ctx context.Context, id, head string) error {
 	if err := k.claims().Activity(ctx, id, "mark ready for review"); err != nil {
 		return err
 	}
+	return k.readyHook(ctx, id, head)
+}
+
+// readyDuringCombined marks green task id ready at its published commit head, as readySend
+// does, while a combined check holds the task's claim, and reports whether it did so. Only a
+// CI pass does this: marking a PR ready changes no branch, and readyHook refuses to send the
+// event when the published commit moved since its CI status was read, so the combined check's
+// claim, which keeps the branches unchanged, need not hold the ready event back. A task claimed
+// for anything else is left to withClaim.
+func (k *keeper) readyDuringCombined(ctx context.Context, id, head string) (bool, error) {
+	claims, err := k.Store.ClaimedTasks(ctx)
+	if err != nil {
+		return false, fmt.Errorf("read the claim on %s to mark it ready for review: %w", id, err)
+	}
+	c, ok := claims[id]
+	if !ok || !strings.HasSuffix(c.Activity, ": combined check") {
+		return false, nil
+	}
+	return true, k.readyHook(ctx, id, head)
+}
+
+// readyHook sends the ready event for task id at its published commit head; see readySend.
+func (k *keeper) readyHook(ctx context.Context, id, head string) error {
 	rh := ReadyHook{TaskID: id}
 	defer func() { k.res.ReadyHooks = append(k.res.ReadyHooks, rh) }()
 	fail := func(reason string) {

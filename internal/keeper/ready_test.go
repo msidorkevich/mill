@@ -175,3 +175,39 @@ func TestReadyForReviewRetriesFailingHookNextPass(t *testing.T) {
 		t.Fatalf("retry: hooks = %+v, %d sent; want a successful second event", hooks, r.sent(t))
 	}
 }
+
+func TestCIPassMarksGreenPRReadyDuringCombinedCheck(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := ciFixSetup(t, "true", runner.Script{}, true)
+	e.ciFixScript(t, "success")
+	pub := e.ciFixPublished(t)
+	// A combined check of another process holds the task's claim.
+	holder := store.NewClaimer("run-sync")
+	if err := e.o.Store.ClaimTasks(ctx, holder, []string{taskID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.o.Store.SetClaimActivity(ctx, holder, taskID, "run-sync: combined check"); err != nil {
+		t.Fatal(err)
+	}
+
+	res := e.ciPass(t)
+	if n := ciPassMarkedReady(t, e, pub); n != 1 || len(res.ReadyHooks) != 1 || !res.ReadyHooks[0].OK || len(res.Busy) != 0 {
+		t.Fatalf("%d marked-ready events, hooks %+v, busy %+v; want it marked ready once during the combined check\n%s",
+			n, res.ReadyHooks, res.Busy, e.out)
+	}
+	claims, err := e.o.Store.ClaimedTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := claims[taskID]; !ok || c.Owner != holder.Owner || c.Activity != "run-sync: combined check" {
+		t.Fatalf("claim on %s = %+v (held %v); want the combined check's claim left as it was", taskID, c, ok)
+	}
+
+	// The next CI pass sends nothing more for the same commit.
+	e.now = e.now.Add(ciFixInterval)
+	res = e.ciPass(t)
+	if n := ciPassMarkedReady(t, e, pub); n != 1 || len(res.ReadyHooks) != 0 {
+		t.Fatalf("%d marked-ready events, hooks %+v; want no second ready event\n%s", n, res.ReadyHooks, e.out)
+	}
+}
