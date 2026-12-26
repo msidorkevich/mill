@@ -49,6 +49,11 @@ type Config struct {
 	// Publish says whether verified tasks are published as draft PRs at once ("auto") or
 	// wait for `mill review approve` ("manual").
 	Publish string `toml:"publish"`
+	// PublishStacked says when a verified, approved task whose parent is published but not
+	// landed is published: true publishes it stacked on the parent's review branch (the old
+	// behaviour); false, the default, waits until all its dependencies have landed and then
+	// publishes it onto the base branch.
+	PublishStacked bool `toml:"publish_stacked"`
 	// CommitMessage is the Go text/template of a published commit's message, executed on
 	// MessageData; mill appends the Mill-* trailers after it. Empty means DefaultCommitMessage.
 	CommitMessage string `toml:"commit_message"`
@@ -760,6 +765,7 @@ func Default() Config {
 		OwnsPolicy:           "warn",
 		CleanOnLand:          "all",
 		Publish:              "auto",
+		PublishStacked:       false,
 		WorktreeRoot:         "",
 		GateTimeout:          Duration{20 * time.Minute},
 		GateLoadWait:         Duration{GateLoadWait},

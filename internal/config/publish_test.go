@@ -43,6 +43,40 @@ func TestPublishManualLoadsAndDisablesAutoPublish(t *testing.T) {
 	}
 }
 
+func TestPublishStackedDefaultsToFalseAndLoadsTrue(t *testing.T) {
+	t.Parallel()
+	if Default().PublishStacked {
+		t.Fatalf("Default().PublishStacked = true, want false")
+	}
+	cfg, err := Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PublishStacked {
+		t.Fatalf("config without publish_stacked key: PublishStacked = true, want false")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("publish_stacked = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.PublishStacked {
+		t.Fatalf("publish_stacked = true loaded as PublishStacked = false, want true")
+	}
+	found := false
+	for _, k := range AcceptedKeys() {
+		if k == "publish_stacked" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("AcceptedKeys() does not list publish_stacked")
+	}
+}
+
 func TestPublishUnknownValueFailsLoad(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "config.toml")
