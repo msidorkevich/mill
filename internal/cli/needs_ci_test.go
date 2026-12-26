@@ -46,7 +46,7 @@ func TestNeedsMarksMergeItemsByCIState(t *testing.T) {
 			t.Fatalf("%v: %+v", args, r)
 		}
 		for _, want := range []string{"g1/a no PR yet ci-green — review and merge  ->  ",
-			"g1/b no PR yet ci-red — waiting: CI failed at abc; the keeper's CI fixer takes it\n"} {
+			"g1/b no PR yet ci-red — waiting: CI red at abc: checks; the keeper's CI fixer takes it\n"} {
 			if !strings.Contains(r.stdout, want) {
 				t.Errorf("%v lacks %q:\n%s", args, want, r.stdout)
 			}

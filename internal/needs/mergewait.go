@@ -1,6 +1,9 @@
 package needs
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // UnlandedDep is a dependency of a task whose PR has not landed: the task id and the PR label
 // ("#12", empty when it has no PR).
@@ -23,11 +26,24 @@ type MergeFacts struct {
 	Mergeable    string // forge mergeability: "mergeable", "conflicting" or anything else (unknown)
 	CIFixActive  bool   // a CI fix is queued or running
 	Unlanded     []UnlandedDep
+	// RedSHA is the head whose CI failed: the published head, or the head the latest final
+	// failure was recorded at; "" when the head has no red record. RedChecks name its failed
+	// checks.
+	RedSHA    string
+	RedChecks []string
+	// StaleBaseRerun says a ci-stale-base event names RedSHA and the task was re-published
+	// since, so CI runs on the new base; StaleTarget is that event's target sha.
+	StaleBaseRerun bool
+	StaleTarget    string
+	// CIFixFailed is the outcome of the latest failed CI fix of the task when it is newer than
+	// the red record; "" when there is none.
+	CIFixFailed string
 }
 
 // MergeWait returns "" when merging the PR is safe, otherwise one "waiting: ..." text for the
-// first unmet rule: parent, CI fixer, CI not final or at an older head, CI failed, draft,
-// forge mergeability. A PR that is not open or targets another branch than the base is never "".
+// first unmet rule: parent, CI red (with what the CI fixer or a re-test on the new base does
+// about it), CI fixer, CI not final or at an older head, draft, forge mergeability. A PR that
+// is not open or targets another branch than the base is never "".
 func MergeWait(f MergeFacts) string {
 	if !f.Open {
 		return "waiting: PR is not open"
@@ -42,11 +58,23 @@ func MergeWait(f MergeFacts) string {
 		}
 		return fmt.Sprintf("waiting: parent %s to land", d.Task)
 	}
+	if f.RedSHA == "" && f.CIState == "failure" && f.CISha == f.PublishedSha && f.PublishedSha != "" {
+		f.RedSHA = f.PublishedSha
+	}
+	if f.RedSHA != "" {
+		red := "waiting: CI red at " + shortSha(f.RedSHA) + ": " + checkList(f.RedChecks)
+		switch {
+		case f.CIFixActive:
+			return red + "; CI fix running for " + checkList(f.RedChecks)
+		case f.CIFixFailed != "":
+			return red + "; CI fix failed: " + f.CIFixFailed
+		case f.StaleBaseRerun:
+			return red + "; re-testing on the new " + f.BaseBranch + " (" + shortSha(f.StaleTarget) + ") at " + shortSha(f.PublishedSha)
+		}
+		return red + "; the keeper's CI fixer takes it"
+	}
 	if f.CIFixActive {
 		return "waiting: CI fixer"
-	}
-	if f.CIState == "failure" && f.CISha == f.PublishedSha {
-		return "waiting: CI failed at " + shortSha(f.PublishedSha) + "; the keeper's CI fixer takes it"
 	}
 	if f.CIState != "success" || f.CISha != f.PublishedSha || f.PublishedSha == "" || f.TaskStatus != "ci-green" {
 		return "waiting: CI running at " + shortSha(f.PublishedSha)
@@ -64,6 +92,18 @@ func MergeWait(f MergeFacts) string {
 		return "waiting: forge reports conflicting"
 	}
 	return "waiting: forge has not reported mergeable"
+}
+
+// checkList names the failed checks: at most three joined by ", ", then "+N more"; "checks"
+// when none is named.
+func checkList(names []string) string {
+	if len(names) == 0 {
+		return "checks"
+	}
+	if len(names) <= 3 {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s +%d more", strings.Join(names[:3], ", "), len(names)-3)
 }
 
 func shortSha(s string) string {

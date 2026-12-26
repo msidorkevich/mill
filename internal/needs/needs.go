@@ -874,6 +874,9 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 		}
 	}
 	facts := mergeFacts(opts, t, br, task, rec, found, labels, reviews)
+	if err := redFacts(ctx, s, evs, t.TaskID, &facts); err != nil {
+		return Item{}, err
+	}
 	if found {
 		ready, err := markedReadyAfter(evs, t.TaskID, br.PublishedSHA, rec.Seq)
 		if err != nil {
@@ -885,6 +888,13 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 		}
 	}
 	if wait := MergeWait(facts); wait != "" {
+		if facts.RedSHA != "" && facts.CIFixFailed != "" && !facts.CIFixActive && len(facts.Unlanded) == 0 &&
+			facts.TargetBranch == facts.BaseBranch {
+			// The CI fix failed: the operator decides what to do with the red head.
+			return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: wait + note,
+				Command: "mill task show " + t.TaskID, PRURL: t.PRURL, CI: ci, CILabel: label, Round: round,
+				WaitsFor: append([]string(nil), t.WaitFor...)}, nil
+		}
 		return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: wait + note,
 			PRURL: t.PRURL, CI: ci, CILabel: label, Round: round, Info: true,
 			WaitsFor: append([]string(nil), t.WaitFor...)}, nil
@@ -941,6 +951,83 @@ func mergeFacts(opts Options, t waves.Task, br store.Branch, task store.Task, re
 		}
 	}
 	return f
+}
+
+// redFacts fills the red record of f, the merge facts of task id with events evs: the latest
+// final ci-status event when it is a failure at the published head, or at an older head the
+// CI fixer works on or that is re-tested on a new base (a ci-stale-base event names
+// it and the task was re-published since). The event kinds are the keeper's CIStaleBaseEvent
+// and "task-published".
+func redFacts(ctx context.Context, s *store.Store, evs []store.Event, id string, f *MergeFacts) error {
+	var red struct {
+		seq    int64
+		at     time.Time
+		sha    string
+		checks []string
+	}
+	for _, e := range evs {
+		if e.Kind != cistatus.Event {
+			continue
+		}
+		var d struct {
+			SHA    string             `json:"sha"`
+			State  string             `json:"state"`
+			Checks []hook.StatusCheck `json:"checks"`
+		}
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
+		}
+		switch d.State {
+		case "success":
+			red.seq, red.sha = 0, ""
+		case "failure":
+			red.seq, red.at, red.sha, red.checks = e.Seq, e.At, d.SHA, nil
+			for _, c := range d.Checks {
+				if c.State == "failure" && c.Name != "" {
+					red.checks = append(red.checks, c.Name)
+				}
+			}
+		}
+	}
+	if red.sha == "" {
+		return nil
+	}
+	stale, target := false, ""
+	for _, e := range evs {
+		if e.Seq <= red.seq || (e.Kind != "ci-stale-base" && e.Kind != "task-published") {
+			continue
+		}
+		var d struct {
+			SHA    string `json:"sha"`
+			Target string `json:"target"`
+		}
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
+		}
+		if e.Kind == "ci-stale-base" && d.SHA == red.sha {
+			target, stale = d.Target, false
+		} else if e.Kind == "task-published" && target != "" && d.SHA == f.PublishedSha && d.SHA != red.sha {
+			stale = true
+		}
+	}
+	w, ok, err := s.LatestEndedKeeperWork(ctx, store.KeeperWorkCIFix, id)
+	if err != nil {
+		return err
+	}
+	failed := ""
+	if ok && w.State == store.KeeperWorkFailed && !w.EndedAt.Before(red.at) {
+		failed = w.Outcome
+		if failed == "" {
+			failed = "no reason recorded"
+		}
+	}
+	if red.sha != f.PublishedSha && !f.CIFixActive && !stale {
+		// An older head's failure says nothing about the published head.
+		return nil
+	}
+	f.RedSHA, f.RedChecks, f.CIFixFailed = red.sha, red.checks, failed
+	f.StaleBaseRerun, f.StaleTarget = stale, target
+	return nil
 }
 
 // markedReadyAfter reports whether evs hold a marked-ready event of task id for the published
