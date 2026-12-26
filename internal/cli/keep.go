@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	keepUsage       = "Usage: mill keep [<goal>] [--watch] [--interval 5m] [--combined] [--json]"
+	keepUsage       = "Usage: mill keep [<goal>] [--watch] [--interval 1m] [--combined] [--json]"
 	keepMinInterval = 10 * time.Second
 )
 
@@ -37,7 +37,7 @@ type keepOpts struct {
 func runKeep(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "keep")
 	watch := fs.Bool("watch", false, "repeat every --interval until interrupted")
-	interval := fs.Duration("interval", 5*time.Minute, "time between passes with --watch (at least 10s)")
+	interval := fs.Duration("interval", time.Minute, "time between passes, and between CI polls, with --watch (at least 10s)")
 	combined := fs.Bool("combined", false, "only fetch and run the combined check (no rebases)")
 	asJSON := fs.Bool("json", false, "print one JSON document per pass")
 	var goal string
@@ -143,6 +143,14 @@ func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Durat
 		w.progress = env.Stderr // stdout holds only the JSON documents
 	}
 	o.step = w.stepFunc(ctx) // each pass records its step on the watch's record
+	// CI is polled and green PRs marked ready on a loop of their own, so a long combined check
+	// of a pass never delays them.
+	ciOut := w.progress
+	if ciOut == nil {
+		ciOut = env.Stdout
+	}
+	stopCI := startKeepCIPoll(ctx, env, ciOut, w.s, paths, goal, interval)
+	defer stopCI()
 	for {
 		if stop, code := schedulerTookOver(ctx, env, paths, w, nil); stop {
 			return code

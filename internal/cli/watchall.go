@@ -237,6 +237,10 @@ func keepLoop(ctx context.Context, env Env, paths project.Paths, cfg config.Conf
 	// own runs them, so a long fixer holds up no merge check.
 	stop := drainKeeperWork(ctx, env, s, stepKeeperWork(env, s, paths, step, out), step.slots, nil)
 	defer stop()
+	// CI is polled and green PRs marked ready on a loop of their own, so a long combined check
+	// of a pass never delays them.
+	stopCI := startKeepCIPoll(ctx, env, out, s, paths, "", interval)
+	defer stopCI()
 	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, live: env.liveConfig, keep: step,
 		noStarts: true, all: w, again: "mill keep --watch"}
 	return runLoop(ctx, rs, "", interval, nil)
