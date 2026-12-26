@@ -150,6 +150,7 @@ func scnWorld(t *testing.T) *world {
 	}
 
 	w.cfg = config.Default()
+	w.cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	w.cfg.BaseBranch = scnBase
 	w.cfg.Remote = "origin"
 	w.cfg.CheckCmd = "true"

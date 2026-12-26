@@ -136,6 +136,7 @@ func setupWith(t *testing.T, checkCmd string, script runner.Script, more ...task
 	storetest.SetStatus(t, s, taskID, store.TaskVerified)
 
 	cfg := config.Default()
+	cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	cfg.CheckCmd = checkCmd
 	cfg.Publish = "manual" // the tests approve tasks themselves; auto mode has its own tests
 	cfg.WorktreeRoot = t.TempDir()

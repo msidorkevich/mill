@@ -31,6 +31,7 @@ type landedDepStack struct {
 func newLandedDepStack(t *testing.T, cDependsOnD bool) *landedDepStack {
 	t.Helper()
 	o, bare, _ := fixture(t)
+	o.Cfg.PublishStacked = true // children publish stacked on their parent's review
 	ctx := context.Background()
 	s, root := o.Store, o.Paths.Root
 	base := git(t, root, "rev-parse", "HEAD")

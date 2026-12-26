@@ -27,7 +27,7 @@ func TestMergeCheckLandsWhileKeeperPassIsBusy(t *testing.T) {
            "resolver": [{"shell": ` + rmrShell(t, log, g.dir, "c-resolver") + `, "output": {"summary": "kept both sides", "resolved": ["c.txt"]}, "files": {"c.txt": "resolved\n"}}]},
   "g2/q": ` + taskSteps(`{"q.txt": "x\n"}`) + `
 }}`
-	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\n")
+	root, bare := rmrRepo(t, g, script, "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 2\npublish_stacked = true\n")
 	approvePlan(t, root, "g2", schedPlan(t, g, "Other", schedTask{id: "q", file: "q.txt"}))
 	if r := groupBRun(t, root, "run", "g2"); r.code != ExitOK {
 		t.Fatalf("run g2: %+v", r)

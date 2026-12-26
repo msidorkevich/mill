@@ -69,7 +69,7 @@ func TestStackedMergeRecoversThroughSyncRebaseAndPublish(t *testing.T) {
 	shortApproveGateSlotPoll(t)
 	ctx := context.Background()
 	// d fails verification on the first run, which leaves it blocked with a commit.
-	root := goalRepo(t, smeScript("fail"), "")
+	root := goalRepo(t, smeScript("fail"), "publish_stacked = true\n")
 	smeRun(t, root, "plan", "--file", writePlan(t, smePlan))
 	smeRun(t, root, "plan", "approve", "g2")
 	r := runEnv(t, root, Env{SchedulerPoll: time.Millisecond, TaskRunPoll: time.Millisecond}, "run", "g2")

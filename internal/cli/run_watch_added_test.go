@@ -12,7 +12,7 @@ import (
 func TestRunWatchStartsAddedTasksAndKeepsWatching(t *testing.T) {
 	t.Parallel()
 	script := `{"tasks": {"g2/a": ` + taskSteps(`{"w.txt": "w\n"}`) + `, "g2/b": ` + taskSteps(`{"b.txt": "b\n"}`) + `}}`
-	root := goalRepo(t, script, "publish = \"auto\"\n")
+	root := goalRepo(t, script, "publish = \"auto\"\npublish_stacked = true\n")
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, rwPlan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
 	}

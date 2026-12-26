@@ -21,7 +21,7 @@ func snpChain(t *testing.T) (root, dir string) {
 	dir = t.TempDir()
 	snpSetURL(t, dir, "https://example.test/pr/1")
 	script := "cat '" + filepath.Join(dir, "url") + "'"
-	root = goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "on_publish = '''"+script+"'''\non_update = '''"+script+"'''\nhook_timeout = \""+runwHookTimeout+"\"\n")
+	root = goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "publish_stacked = true\non_publish = '''"+script+"'''\non_update = '''"+script+"'''\nhook_timeout = \""+runwHookTimeout+"\"\n")
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, chainPlan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
 	}

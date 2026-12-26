@@ -106,6 +106,7 @@ func setup(t *testing.T, publishMode string) *env {
 	e.addTask(t, "b", "mill/"+e.id("a"), base, headA, "b.txt")
 
 	cfg := config.Default()
+	cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	cfg.CheckCmd = "touch " + e.marker
 	cfg.Publish = publishMode
 	cfg.WorktreeRoot = t.TempDir()

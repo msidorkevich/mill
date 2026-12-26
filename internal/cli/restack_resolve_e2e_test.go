@@ -65,7 +65,7 @@ func e2eResolveRepo(t *testing.T, plan, aFiles string) (root, bare string) {
 	script := `{"tasks": {
   "g2/a": ` + e2eResolveSteps(aFiles, e2eResolveFailStep) + `,
   "g2/b": ` + e2eResolveSteps(`{"README.md": "b\n"}`, e2eResolveFailStep) + `}}`
-	root = goalRepo(t, script, "")
+	root = goalRepo(t, script, "publish_stacked = true\n")
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, plan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
 	}

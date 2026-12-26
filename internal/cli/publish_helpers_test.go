@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -54,7 +55,7 @@ func ramRepo(t *testing.T, g *gates, script, parallel string) (root, bare string
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), `publish = "manual"`, `publish = "auto"`, 1)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), `publish = "manual"`, "publish = \"auto\"\npublish_stacked = true", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	approvePlan(t, root, "g1", schedPlan(t, g, "Parent and child",
@@ -205,10 +206,24 @@ func rmrMaxConcurrent(t *testing.T, log string) (most, started int) {
 
 // chainPublished runs the chain plan as g2 (b depends on a), adds a bare remote and, when
 // publish is set, publishes both tasks.
+// publishStackedCfg sets publish_stacked = true in the repo's config: a child of a published,
+// unlanded parent is published stacked on the parent's review instead of waiting for it to land.
+func publishStackedCfg(t *testing.T, root string) {
+	t.Helper()
+	path := project.PathsAt(root).Config
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append([]byte("publish_stacked = true\n"), data...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func chainPublished(t *testing.T, publish bool) (root, bare string) {
 	t.Helper()
 	// The tests approve tasks themselves; publish = auto has its own tests.
-	root = goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `publish = "manual"`)
+	root = goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), "publish = \"manual\"\npublish_stacked = true\n")
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, chainPlan)); r.code != ExitOK {
 		t.Fatalf("plan: %+v", r)
 	}

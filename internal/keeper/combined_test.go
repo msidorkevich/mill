@@ -95,6 +95,7 @@ func combinedSetup(t *testing.T, checkCmd string, locals []string, content map[s
 	}
 
 	cfg := config.Default()
+	cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	cfg.CheckCmd = checkCmd
 	cfg.WorktreeRoot = e.wtRoot
 	// A timeout a slow machine can reach turns it into a red gate.

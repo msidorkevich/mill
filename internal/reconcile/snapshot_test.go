@@ -103,6 +103,7 @@ func newStack(t *testing.T) *stack {
 		storetest.SetStatus(t, s, br.TaskID, store.TaskVerified)
 	}
 	cfg := config.Default()
+	cfg.PublishStacked = true // these tests publish children stacked on their parents' reviews
 	cfg.CheckCmd = "true"
 	f := &stack{root: root, bare: bare, a: a, b: b, now: time.Unix(1_000_000, 0)}
 	f.d = reconcile.Deps{Store: s, Cfg: cfg, Paths: paths, DetectMerge: ancestorDetect(s, root),

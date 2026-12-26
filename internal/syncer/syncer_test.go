@@ -85,6 +85,8 @@ func fixture(t *testing.T, ids ...string) (Options, string) {
 	cfg.CheckCmd = "true"
 	cfg.GateTimeout = config.Duration{Duration: commandTimeout}
 	cfg.HookTimeout = config.Duration{Duration: commandTimeout}
+	// These tests restack, republish and land children published stacked on their parents.
+	cfg.PublishStacked = true
 	return Options{Store: s, Cfg: cfg, Paths: paths}, bare
 }
 

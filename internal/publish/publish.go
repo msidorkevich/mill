@@ -844,6 +844,9 @@ func stackOf(ctx context.Context, s *store.Store, cfg config.Config, root string
 			return st, nil
 		}
 	case store.IsPublished(pt.Status):
+		if err := queuedOn(cfg, t, br, parent); err != nil {
+			return stack{}, err
+		}
 		pb, err := s.GetBranch(ctx, parent)
 		if err != nil {
 			return stack{}, fmt.Errorf("parent %s is published but its branch cannot be loaded: %w", parent, err)
@@ -924,7 +927,11 @@ func emptyParentStack(ctx context.Context, s *store.Store, cfg config.Config, ro
 		return stack{}, false, nil
 	}
 	empty := false
-	st, err = stackOf(ctx, s, cfg, root, pt, pb, "")
+	// pt itself is never published, so whether it is empty is decided as if it were
+	// published stacked; t waits for the review below it to land when it would queue.
+	stacked := cfg
+	stacked.PublishStacked = true
+	st, err = stackOf(ctx, s, stacked, root, pt, pb, "")
 	if err == nil && st.parentTask != "" {
 		_, empty, err = netChange(ctx, root, cfg, pt.ID, pb, st)
 	}
@@ -933,6 +940,9 @@ func emptyParentStack(ctx context.Context, s *store.Store, cfg config.Config, ro
 		return stack{}, false, nil // pt cannot be published now, so it is not known to be empty
 	}
 	if err != nil || !empty {
+		return stack{}, false, err
+	}
+	if err := queuedOn(cfg, t, br, st.parentTask); err != nil {
 		return stack{}, false, err
 	}
 	// pt holds the head of st.parentTask (stackOf), so a task that holds pt's head holds both.
@@ -953,6 +963,17 @@ func emptyParentStack(ctx context.Context, s *store.Store, cfg config.Config, ro
 		return stack{}, false, err
 	}
 	return st, true, nil
+}
+
+// queuedOn refuses task t (branch br), stacked on the published, unlanded review of parent,
+// unless cfg.PublishStacked is set or t was already published stacked: t then publishes onto
+// the base branch once parent has landed.
+func queuedOn(cfg config.Config, t store.Task, br store.Branch, parent string) error {
+	if cfg.PublishStacked || br.PublishedRef != "" || br.PublishedSHA != "" {
+		return nil
+	}
+	return &RefusedError{Rule: ruleParent, Parent: parent, Msg: fmt.Sprintf(
+		"task %s is stacked on %s, which is published; it publishes once %s has landed", t.ID, parent, parent)}
 }
 
 // checkLandedDeps refuses task id, stacked on the published parent pb, when the review commit

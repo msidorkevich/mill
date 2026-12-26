@@ -223,6 +223,7 @@ on_update = "sh ` + pubSh + `"
 status = "sh ` + statusSh + `"
 status_interval = "1ms"
 restack_gate = "ci"
+publish_stacked = true
 hook_timeout = "` + runwHookTimeout + `"
 
 [runner]
