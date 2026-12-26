@@ -41,6 +41,7 @@ import (
 	"github.com/msidorkevich/mill/internal/reach"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
+	"github.com/msidorkevich/mill/internal/sleepwatch"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/syncer"
@@ -545,6 +546,63 @@ func ciPollHeld(ctx context.Context, s *store.Store, paths project.Paths) (bool,
 	return ok && h.Kind == store.RunHoldUnreachable, nil
 }
 
+// combinedSleepWatch is the sleep detection of the combined checks' hold (combinedHold);
+// tests replace it with one on an injected clock.
+var combinedSleepWatch = sleepwatch.New
+
+// combinedHold is keeper.Options.Hold of the combined checks of `mill run` and `mill keep`:
+// held while the repository's unreachable run hold is set, and on the first check after the
+// machine slept (a dark wake: the Mac woke only for a moment and may sleep again mid-check).
+// It prints "combined check deferred: <reason>" to out once per hold, and again only after
+// the hold cleared or its reason changed.
+type combinedHold struct {
+	ctx   context.Context
+	s     *store.Store
+	root  string
+	out   io.Writer
+	sleep *sleepwatch.Watch
+
+	mu   sync.Mutex
+	span *sleepwatch.Span // since the last ask; nil before the first
+	said string           // the reason printed for the current hold; "" when not held
+}
+
+// newCombinedHold returns the hold of the combined checks of the repository at root, reading
+// the run hold from s with ctx and printing to out.
+func newCombinedHold(ctx context.Context, s *store.Store, root string, out io.Writer) *combinedHold {
+	return &combinedHold{ctx: ctx, s: s, root: root, out: out, sleep: combinedSleepWatch()}
+}
+
+// hold reports whether the combined check is held and why (keeper.Options.Hold). A run hold
+// that cannot be read holds the check: it cannot be told the remote is reachable.
+func (h *combinedHold) hold() (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	slept := h.span != nil && h.span.Slept()
+	h.span = h.sleep.Start()
+	reason := ""
+	rh, ok, err := h.s.RunHold(h.ctx, h.root)
+	switch {
+	case err != nil:
+		reason = fmt.Sprintf("cannot read the run hold (%v); the next check tries again", err)
+	case ok && rh.Kind == store.RunHoldUnreachable:
+		reason = "unreachable: " + rh.What
+	case slept:
+		reason = "the machine slept since the last check (dark wake); the next check runs once it stays awake"
+	}
+	if reason == "" {
+		h.said = ""
+		return "", false
+	}
+	if reason != h.said {
+		h.said = reason
+		if h.out != nil {
+			fmt.Fprintf(h.out, "combined check deferred: %s\n", reason)
+		}
+	}
+	return reason, true
+}
+
 // runKeeperStep is the keeper step of `mill run`: from the start of the run to its end, each
 // merge check is followed by the keeper pass of `mill keep --watch` (keepPass) over every goal
 // with unlanded work (watchedGoals), whatever the run's scope and whether or not tasks run. The
@@ -591,6 +649,10 @@ type runKeeperStep struct {
 
 	// awake, when set, is the run's sleep assertion, held for the duration of each pass.
 	awake scheduler.Awake
+
+	// hold is the combined checks' hold (unreachable remote, dark wake), built by the first
+	// pass and kept across passes so each hold is reported once.
+	hold *combinedHold
 }
 
 // setWatch makes w the record the passes record the step of goal's pass on ("" for the record
@@ -800,9 +862,13 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 		}
 	}
 	if len(ids) > 0 {
+		if r.hold == nil {
+			// The deferral is printed straight to the run's output, once per hold.
+			r.hold = newCombinedHold(context.WithoutCancel(ctx), r.s, r.paths.Root, r.env.Stdout)
+		}
 		k := &keepSession{paths: r.paths, cfg: cfg, s: r.s, ko: keeper.Options{Store: r.s, Cfg: cfg, Config: r.env.liveConfig, Paths: r.paths,
 			Host: r.p.Host, Pipeline: r.p, Out: out, Stderr: r.env.Stderr, MaxParallelGates: cfg.MaxParallelGates,
-			Sleep: r.env.FetchSleep, QueueWork: true}}
+			Sleep: r.env.FetchSleep, QueueWork: true}, hold: r.hold}
 		passes, did, err := keepPass(gitx.WithCache(ctx, gitx.NewCache()), env, keepPassOpts{Goals: ids, Who: r.name(),
 			TryAgent: func(string) (func(), bool) { return r.slots.TryTake() }, Claimer: r.claimer, Session: k,
 			StepOf: func(g string) func(step, waitsOn string) { return r.stepOf(ctx, g) }})
