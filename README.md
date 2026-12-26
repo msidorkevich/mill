@@ -10,8 +10,8 @@ mill is a Go CLI. A planner agent splits a goal into tasks with specs, acceptanc
 and the files each task owns. After you approve the plan, mill runs an implementer agent for every
 task in its own git worktree, in dependency order, runs your project's gate (`check_cmd`, for
 example `make check`) and an independent verifier on the result, and retries with the findings
-when either fails. Each verified task becomes a branch, published as a pull request (stacked on its
-parent when it continues one), that you review and merge in your forge; `mill sync` and `mill keep`
+when either fails. Each verified task becomes a branch, published as a pull request (a child of an
+unlanded parent waits in the queue until the parent lands), that you review and merge in your forge; `mill sync` and `mill keep`
 then keep the remaining branches mergeable until the whole goal has landed.
 
 ## Requirements

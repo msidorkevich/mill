@@ -110,6 +110,12 @@ run of every package has them already and does not repeat them. The file must ex
 missing, a scoped `make test` fails. Add a line to the file when a new test guards a contract that
 other packages can break.
 
+The `./internal/repotest` line is the list of the repository-wide scans of that package: the tests
+that walk, glob or read the whole repository, such as `TestEveryWrittenEventKindIsDeclared` and
+`TestNoTestWritesExecutablesWithOsWriteFile`. A scoped gate runs every test on that line.
+`TestScopedGateRunsEveryRepositoryScan` finds each scan of `internal/repotest` and fails, naming it,
+when the scan is not on the line, so a new scan is added to the line in the change that adds it.
+
 ## Toolchain profiles
 
 mill is language-neutral: what it knows about a toolchain is data in `.mill/config.toml`, in the
@@ -227,8 +233,8 @@ hook_timeout = "60s"                  # per hook command; the default is 60s, mu
   --goal`, or a queued task that `mill keep` publishes later.
 - `on_update` runs after a **later** push of a published task (for example a new attempt that
   you approve again) or when its base changes (for example a restack after its parent landed).
-- Hooks run **parents before children**. A child is published only once its parent is published
-  or landed, so the parent's hook has already run; `mill review approve --goal` publishes parents
+- Hooks run **parents before children**. A child is published only once its parent has landed (or, with
+  `publish_stacked = true`, once its parent is published), so the parent's hook has already run; `mill review approve --goal` publishes parents
   first too.
 - A hook that runs past `hook_timeout` is killed, with everything it started in its process group,
   and counts as timed out.
@@ -1231,10 +1237,22 @@ detail (`waiting: <reason>`), and in the JSON as `wait_reason`.
 
 ### Queue waits (`waiting`)
 
+**When a task is published stacked.** With the default `publish_stacked = false` (see
+[publish_stacked](CONFIG.md#scheduling-and-tasks)), a verified, approved child whose parent is published
+but not landed is not published stacked. It stays queued until all its dependencies have landed, then
+is published once, onto the base branch. `mill run`, `mill sync` and `mill keep` publish it at that point.
+With `publish_stacked = true` it is published stacked on the parent's review branch at once, as before.
+A child already published stacked keeps its stacked review and is still restacked when its parent moves,
+whatever the setting. A publish that would stack a child on an unlanded parent is refused with
+`task <id> is stacked on <parent>, which is published; it publishes once <parent> has landed`. The
+queue then shows the task as waiting for the first text in the list below.
+
 An approved, verified task that a publish did not publish waits for one of these texts. The queue
 stores it with the task (`mill review` shows it as `waiting`, `mill review show` with the attempt it was
 approved at):
 
+- ``publishes when <parent> lands; run `mill sync` after merging it``: a child of a published, unlanded
+  parent, under the default `publish_stacked = false`
 - ``publishes when <dep> lands; run `mill sync` after merging it``
 - ``publishes when <dep>, <dep> land; run `mill sync` after merging them`` (a fan-in task)
 - ``publishes when `mill sync` moves it onto <base>``: its only wait is a landed dependency's branch
