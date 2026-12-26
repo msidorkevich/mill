@@ -104,7 +104,7 @@ func TestRecentKeeperActionsIgnoresEventsThatAreNotKeeperActions(t *testing.T) {
 	env.event(t, "task-status", g, a, map[string]string{"status": "running"})
 	env.event(t, "task-gate", g, a, TaskGateData{Head: "h"}) // not reused
 	env.event(t, "task-published", g, a, TaskPublishedData{SHA: "first"})
-	env.event(t, "ci-status", g, a, CIStatusData{SHA: "s", State: "failure"})
+	env.event(t, "ci-status", g, a, CIStatusData{SHA: "s", State: "success"})
 	got, err := env.s.RecentKeeperActions(context.Background(), "", 10)
 	if err != nil {
 		t.Fatal(err)

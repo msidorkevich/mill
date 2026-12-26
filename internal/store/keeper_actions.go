@@ -19,8 +19,12 @@ const (
 	KeeperActionLanded         = "landed"
 	KeeperActionCIFixStarted   = "ci-fix-started"
 	KeeperActionCIFixFinished  = "ci-fix-finished"
+	KeeperActionCIRed          = "ci-red"
+	KeeperActionCIStaleBase    = "ci-stale-base"
+	KeeperActionCIFixFailed    = "ci-fix-failed"
 	keeperActionEventKindsList = `'task-restacked', 'ci-republished', 'task-published', 'task-gate',
-		'gate-deferred-to-ci', 'marked-ready', 'task-landed', 'ci-fix-started', 'ci-fix-nothing'`
+		'gate-deferred-to-ci', 'marked-ready', 'task-landed', 'ci-fix-started', 'ci-fix-nothing',
+			'ci-status', 'ci-stale-base'`
 )
 
 // KeeperAction is one thing the keeper did to a task, read from the events (and, for finished
@@ -32,6 +36,8 @@ type KeeperAction struct {
 	TaskID string
 	PR     string
 	Detail string
+	// Checks holds the names of the failed checks of a ci-red action, nil for other kinds.
+	Checks []string
 }
 
 // RecentKeeperActions returns the newest limit keeper actions, newest first. goal "" means
@@ -39,7 +45,9 @@ type KeeperAction struct {
 // ci-republished and every task-published after a task's first (republished, Detail the
 // published sha), task-gate with reused (gate-reused), gate-deferred-to-ci, marked-ready,
 // task-landed (Detail the commit), ci-fix-started and ci-fix-nothing (ci-fix-started and
-// ci-fix-finished) and the finished ci-fix keeper work. limit <= 0 returns none. It changes
+// ci-fix-finished), ci-status with state failure (ci-red, Detail the sha, Checks the failed
+// check names), ci-stale-base (Detail the target sha), the finished ci-fix keeper work and the
+// ci-fix keeper work that ended failed (ci-fix-failed, Detail its outcome). limit <= 0 returns none. It changes
 // nothing.
 func (s *Store) RecentKeeperActions(ctx context.Context, goal string, limit int) ([]KeeperAction, error) {
 	if limit <= 0 {
@@ -50,6 +58,7 @@ func (s *Store) RecentKeeperActions(ctx context.Context, goal string, limit int)
 	}
 	query := `SELECT seq, at, kind, COALESCE(goal_id, ''), COALESCE(task_id, ''), data FROM events e
 		WHERE kind IN (` + keeperActionEventKindsList + `)
+		AND (kind != 'ci-status' OR json_extract(data, '$.state') = 'failure')
 		AND (kind != 'task-gate' OR json_extract(data, '$.reused') IN (1, 'true'))
 		AND (kind != 'task-published' OR EXISTS (SELECT 1 FROM events p WHERE p.kind = 'task-published'
 			AND p.task_id = e.task_id AND p.seq < e.seq))`
@@ -78,11 +87,16 @@ func (s *Store) RecentKeeperActions(ctx context.Context, goal string, limit int)
 		out = append(out, a)
 	}
 
-	work, err := s.finishedCIFixWork(ctx, goal, limit)
+	work, err := s.finishedCIFixWork(ctx, goal, limit, KeeperWorkDone)
 	if err != nil {
 		return fail(err)
 	}
 	out = append(out, work...)
+	failed, err := s.finishedCIFixWork(ctx, goal, limit, KeeperWorkFailed)
+	if err != nil {
+		return fail(err)
+	}
+	out = append(out, failed...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
 	if len(out) > limit {
 		out = out[:limit]
@@ -169,18 +183,44 @@ func keeperActionOf(e Event) (KeeperAction, error) {
 		if e.Kind == "ci-fix-nothing" {
 			a.Kind = KeeperActionCIFixFinished
 		}
+	case "ci-status":
+		var d CIStatusData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		var checks []struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		}
+		if len(d.Checks) > 0 {
+			if err := json.Unmarshal(d.Checks, &checks); err != nil {
+				return a, fmt.Errorf("corrupt %s event %d: checks: %w", e.Kind, e.Seq, err)
+			}
+		}
+		a.Kind, a.Detail = KeeperActionCIRed, d.SHA
+		for _, c := range checks {
+			if c.State == "failure" {
+				a.Checks = append(a.Checks, c.Name)
+			}
+		}
+	case "ci-stale-base":
+		var d CIStaleBaseData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail = KeeperActionCIStaleBase, d.Target
 	default:
 		return a, fmt.Errorf("event %d: kind %s is not a keeper action", e.Seq, e.Kind)
 	}
 	return a, nil
 }
 
-// finishedCIFixWork lists the newest limit ci-fix keeper work items that ended done, as
-// ci-fix-finished actions.
-func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int) ([]KeeperAction, error) {
-	query := `SELECT id, task_id, ended_at FROM keeper_work
+// finishedCIFixWork lists the newest limit ci-fix keeper work items that ended in state (done
+// or failed), as ci-fix-finished actions, or ci-fix-failed actions with their outcome as Detail.
+func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int, state string) ([]KeeperAction, error) {
+	query := `SELECT id, task_id, ended_at, COALESCE(outcome, '') FROM keeper_work
 		WHERE kind = ? AND state = ? AND ended_at IS NOT NULL AND ended_at != ''`
-	args := []any{KeeperWorkCIFix, KeeperWorkDone}
+	args := []any{KeeperWorkCIFix, state}
 	if goal != "" {
 		query += ` AND task_id IN (SELECT id FROM tasks WHERE goal_id = ?)`
 		args = append(args, goal)
@@ -196,15 +236,19 @@ func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int) (
 	var out []KeeperAction
 	for rows.Next() {
 		var id int64
-		var task, ended string
-		if err := rows.Scan(&id, &task, &ended); err != nil {
+		var task, ended, outcome string
+		if err := rows.Scan(&id, &task, &ended, &outcome); err != nil {
 			return nil, err
 		}
 		at, err := rowTime("keeper_work", id, "ended_at", ended)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, KeeperAction{At: at, Kind: KeeperActionCIFixFinished, TaskID: task})
+		a := KeeperAction{At: at, Kind: KeeperActionCIFixFinished, TaskID: task}
+		if state == KeeperWorkFailed {
+			a.Kind, a.Detail = KeeperActionCIFixFailed, outcome
+		}
+		out = append(out, a)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
