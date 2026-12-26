@@ -2,4 +2,4 @@
 ./internal/hook ^TestJSONDocumentFields$
 ./internal/prompt ^TestSchemasAreValidJSON$
 ./internal/runner ^TestValidateJSONAcceptsMillOutputSchemas$
-./internal/repotest ^TestRepositoryDocLinks$
+./internal/repotest ^(TestRepositoryDocLinks|TestNoTestWritesExecutablesWithOsWriteFile|TestEveryWrittenEventKindIsDeclared|TestNoGoCodeRunsGradleStop|TestToolchainDetectionOnlyInProfile|TestContractListNamesTestsThatExistInTheirPackages|TestCacheInputsConfigDoctorAndRepotestTestsReadNothingThatDiffersPerWorktree|TestScopedGateRunsEveryRepositoryScan)$
