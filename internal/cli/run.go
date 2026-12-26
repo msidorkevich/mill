@@ -240,6 +240,10 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 	step.setWatch(id, rec)
 	stop := startMergeTimer(ctx, env, s, cfg, paths, "", rec, step)
 	defer stop()
+	// CI is polled and green PRs marked ready on a loop of their own, so a long combined check
+	// or gate wait of the merge tick's keeper pass never delays them.
+	stopCI := startCIPoll(ctx, env, s, cfg, paths, step.claimer)
+	defer stopCI()
 	return runLoop(ctx, rs, id, cfg.WatchInterval.Duration, own)
 }
 
@@ -477,6 +481,68 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 		<-done
 		step.passing.wait() // no check starts a pass any more
 	}
+}
+
+// startCIPoll runs the CI part of the keeper pass (keeper.CIPass: the CI status query, the
+// ready event for green PRs, the CI fixer queued as keeper work) for every goal in a goroutine
+// of its own: at once, then each merge_check_interval of the live config, waited through
+// env.ciPollWait (the run's injected wait between CI poll rounds, separate from the merge
+// timer's so neither consumes the other's steps), until stop is
+// called; stop waits for it to end. It shares no lock with the merge timer's checks and keeper
+// passes, so a long combined check or gate wait never delays it. While the repository's
+// unreachable run hold is set no round runs. claimer is the run's keeper step's: CIPass claims
+// with a claimer of its own derived from it.
+func startCIPoll(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer) (stop func()) {
+	pctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	live := func() config.Config {
+		if env.liveConfig != nil {
+			return env.liveConfig()
+		}
+		return cfg
+	}
+	round := func(ctx context.Context) {
+		held, err := ciPollHeld(ctx, s, paths)
+		if err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintf(env.Stderr, "mill run: CI poll skipped: %v; the next round tries again\n", err)
+			}
+			return
+		}
+		if held {
+			return
+		}
+		c := live()
+		_, err = keeper.CIPass(ctx, keeper.Options{Store: s, Cfg: c, Config: env.liveConfig, Paths: paths, Out: env.Stdout,
+			Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: claimer, Now: env.now, Sleep: env.FetchSleep,
+			QueueWork: true})
+		if err != nil && ctx.Err() == nil {
+			fmt.Fprintf(env.Stderr, "mill run: CI poll failed: %v; checking again in %s\n", err, c.MergeCheckInterval.Duration)
+		}
+	}
+	go func() {
+		defer close(done)
+		for {
+			round(pctx)
+			if pctx.Err() != nil || !env.ciPollWait(pctx, live().MergeCheckInterval.Duration) {
+				return
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// ciPollHeld reports whether the run of the repository at paths is held because the agent
+// provider or the origin cannot be reached (store.RunHoldUnreachable).
+func ciPollHeld(ctx context.Context, s *store.Store, paths project.Paths) (bool, error) {
+	h, ok, err := s.RunHold(ctx, paths.Root)
+	if err != nil {
+		return false, err
+	}
+	return ok && h.Kind == store.RunHoldUnreachable, nil
 }
 
 // runKeeperStep is the keeper step of `mill run`: from the start of the run to its end, each
