@@ -194,3 +194,33 @@ func TestGitLockWaitStopsOnContextCancel(t *testing.T) {
 		return err
 	})
 }
+
+func TestFetchWaitsForWorktreeAdministration(t *testing.T) {
+	t.Parallel()
+	r := repo(t)
+	bareRemote(t, r)
+	ctx := testenv.HangContext(t)
+	// A `git worktree add` in progress writes worktrees/<name>/HEAD, which a fetch reads.
+	unlock, err := lockWorktreeAdmin(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	adminLock := filepath.Join(filepath.Dir(flockTLockPath(t, r)), worktreeLockFile)
+	waitCtx, waiting := withLockWait(ctx)
+	done := make(chan error, 1)
+	go func() { done <- Fetch(waitCtx, r, "origin") }()
+	select {
+	case path := <-waiting:
+		if path != adminLock {
+			t.Fatalf("fetch waits for the lock %s, want the worktree lock %s", path, adminLock)
+		}
+	case err := <-done:
+		t.Fatalf("fetch ended (%v) while a worktree was being added, without waiting for %s", err, adminLock)
+	}
+	// The fetch is blocked on the worktree lock; it finishes only once the lock is released.
+	unlock()
+	if err := testenv.Receive(t, "the fetch to end", done); err != nil {
+		t.Fatal(err)
+	}
+}
