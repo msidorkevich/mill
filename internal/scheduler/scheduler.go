@@ -3,6 +3,7 @@
 package scheduler
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -247,6 +248,13 @@ func newAgentSlots(n int) *agentSlots {
 // ("") is paused by any pause.
 func (a *agentSlots) pausedLocked(name string) bool {
 	return a.paused[""] || a.paused[name] || (name == "" && len(a.paused) > 0)
+}
+
+// heldCount is the number of slots held.
+func (a *agentSlots) heldCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.held
 }
 
 // isPaused reports whether an agent of the named runner may not start.
@@ -537,6 +545,20 @@ type KeeperWork interface {
 	Run(ctx context.Context, w store.KeeperWork) error
 }
 
+// KeeperWorkTracker is implemented by a KeeperWork that records when a claimed item starts
+// its work and what it waits on before then. A run claims through ClaimPending instead of
+// Claim, so an item's running time does not count while it waits for an agent slot; Waiting
+// records what a waiting item waits on whenever that changes, and Start records its start
+// right before its run begins, also for an item that starts at once.
+type KeeperWorkTracker interface {
+	// ClaimPending takes the next queued item and sets it running without starting it.
+	ClaimPending(ctx context.Context) (w store.KeeperWork, ok bool, err error)
+	// Waiting records note as what claimed item w waits on.
+	Waiting(ctx context.Context, w store.KeeperWork, note string) error
+	// Start records that claimed item w starts its work now.
+	Start(ctx context.Context, w store.KeeperWork) error
+}
+
 // RetryHeldRunner is implemented by a KeeperWork that runs store.KeeperWorkRetryHeld items
 // itself. A retry queues such an item for a held task only when the run's KeeperWork
 // implements it and RunsRetryHeld returns true; otherwise the task is re-prepared inline.
@@ -608,6 +630,9 @@ type runState struct {
 	// in the store under this run, each starts once a poll finds a slot for it. They do not
 	// count in flight and hold back no other item. When the run ends they go back to queued.
 	keeperWait []store.KeeperWork
+	// keeperNotes are the waiting notes last recorded (KeeperWorkTracker.Waiting) for the
+	// items in keeperWait, by id.
+	keeperNotes map[int64]string
 	// cancels cancels each running task's own context, so one task can be interrupted alone.
 	cancels map[string]context.CancelFunc
 	// reopened names, for a running task one of whose dependencies was reopened, that
@@ -837,7 +862,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	}
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
-	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.KeeperWork{}, stuck: map[string]bool{},
+	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.KeeperWork{}, keeperNotes: map[int64]string{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
@@ -994,6 +1019,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 		s.logf("%s: keeper %s did not start: no agent slot came free; it is queued again", w.TaskID, w.Kind)
 	}
 	st.keeperWait = nil
+	clear(st.keeperNotes)
 	// The run ends: it holds nothing any more.
 	if err := s.endUnreachHold(bg, st); err != nil {
 		loopErr = errors.Join(loopErr, err)
@@ -1726,24 +1752,38 @@ func critPathOrder(sch store.Schedule, status map[string]string) ([]store.Task, 
 // and items are started. A ci-fix item runs an agent: it starts only with an agent slot, taken
 // here ahead of new task starts. One claimed while no slot is free (all held, or a runner
 // limited or logged out) waits in st.keeperWait, still running in the store, and claiming goes
-// on: items that need no agent slot keep starting. Each started item ends on st.done.
+// on: items that need no agent slot keep starting. Each started item ends on st.done. With a
+// KeeperWorkTracker, items are claimed unstarted, each waiting item's note names what holds
+// the agent slots (keeperWaitNote) and is updated when that changes, and each item's start is
+// recorded right before its run begins.
 func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st *runState) error {
 	kw := st.o.KeeperWork
 	if kw == nil {
 		return nil
 	}
+	tr, _ := kw.(KeeperWorkTracker)
 	for len(st.keeperWait) > 0 && st.inFlight() < s.maxInFlight() {
 		if st.heldRunner("") || !st.slots.tryTake("") {
 			break
 		}
 		w := st.keeperWait[0]
 		st.keeperWait = st.keeperWait[1:]
-		s.startKeeperItem(ctx, st, w, true)
+		delete(st.keeperNotes, w.ID)
+		if err := s.startKeeperItem(ctx, bg, st, w, true); err != nil {
+			return err
+		}
 	}
 	for st.inFlight() < s.maxInFlight() {
 		// Taken before the claim, whose kind is not known yet; a gate item gives it back.
 		slot := !st.heldRunner("") && st.slots.tryTake("")
-		w, ok, err := kw.Claim(bg)
+		var w store.KeeperWork
+		var ok bool
+		var err error
+		if tr != nil {
+			w, ok, err = tr.ClaimPending(bg)
+		} else {
+			w, ok, err = kw.Claim(bg)
+		}
 		if err != nil || !ok {
 			if slot {
 				st.slots.untake()
@@ -1751,7 +1791,7 @@ func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st 
 			if err != nil {
 				return fmt.Errorf("claim keeper work: %w", err)
 			}
-			return nil
+			break
 		}
 		agent := w.Kind == store.KeeperWorkCIFix
 		if slot && !agent {
@@ -1763,15 +1803,108 @@ func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st 
 			s.logf("%s: keeper %s waits for a free agent slot (%s)", w.TaskID, w.Kind, w.Reason)
 			continue
 		}
-		s.startKeeperItem(ctx, st, w, slot)
+		if err := s.startKeeperItem(ctx, bg, st, w, slot); err != nil {
+			return err
+		}
+	}
+	if tr == nil || len(st.keeperWait) == 0 {
+		return nil
+	}
+	note := st.keeperWaitNote()
+	for _, w := range st.keeperWait {
+		if st.keeperNotes[w.ID] == note {
+			continue
+		}
+		if err := tr.Waiting(bg, w, note); err != nil {
+			return fmt.Errorf("record what keeper %s on %s waits on: %w", w.Kind, w.TaskID, err)
+		}
+		st.keeperNotes[w.ID] = note
 	}
 	return nil
 }
 
+// keeperWaitNote says what keeps a claimed ci-fix item from an agent slot: the held runners
+// when a runner is logged out or limited, otherwise the tasks and keeper items holding the
+// slots (and how many are held outside this run).
+func (st *runState) keeperWaitNote() string {
+	const head = "waiting for an agent slot: "
+	if st.heldRunner("") || st.slots.anyPaused() {
+		var why []string
+		if names := st.authRunners(); len(names) > 0 {
+			why = append(why, runnerNames(names)+" logged out")
+		}
+		if names := st.limitedRunners(); len(names) > 0 {
+			why = append(why, runnerNames(names)+" rate limited")
+		}
+		if len(why) == 0 {
+			why = append(why, "agents are paused for an expired login")
+		}
+		return head + strings.Join(why, "; ")
+	}
+	var tasks []string
+	for id := range st.running {
+		if sl := st.taskSlots[id]; sl != nil && !sl.free.Load() {
+			tasks = append(tasks, id)
+		}
+	}
+	slices.Sort(tasks)
+	var items []store.KeeperWork
+	for _, w := range st.keeper {
+		if w.Kind == store.KeeperWorkCIFix {
+			items = append(items, w)
+		}
+	}
+	slices.SortFunc(items, func(a, b store.KeeperWork) int { return cmp.Compare(a.ID, b.ID) })
+	holders := tasks
+	for _, w := range items {
+		holders = append(holders, "keeper "+w.Kind+" on "+w.TaskID)
+	}
+	if outside := st.slots.heldCount() - len(holders); outside > 0 {
+		holders = append(holders, fmt.Sprintf("%d outside this run", outside))
+	}
+	if len(holders) == 0 {
+		return head + "every slot is held"
+	}
+	return head + "held by " + strings.Join(holders, ", ")
+}
+
+// runnerNames names the runners for a waiting note: "runner a" or "runners a, b", "" read as
+// every runner.
+func runnerNames(names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		if n == "" {
+			n = "every runner"
+		}
+		out[i] = n
+	}
+	if len(out) == 1 && out[0] == "every runner" {
+		return out[0]
+	}
+	if len(out) == 1 {
+		return "runner " + out[0]
+	}
+	return "runners " + strings.Join(out, ", ")
+}
+
 // startKeeperItem starts keeper work item w in a goroutine, counted in flight; slot is set
-// when it holds an agent slot, released when its run returns. It ends on st.done.
-func (s *Scheduler) startKeeperItem(ctx context.Context, st *runState, w store.KeeperWork, slot bool) {
+// when it holds an agent slot, released when its run returns. It ends on st.done. With a
+// KeeperWorkTracker its start is recorded first; when that fails the item is queued again,
+// the slot given back and the error returned.
+func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st *runState, w store.KeeperWork, slot bool) error {
 	kw := st.o.KeeperWork
+	if tr, ok := kw.(KeeperWorkTracker); ok {
+		if err := tr.Start(bg, w); err != nil {
+			if slot {
+				st.slots.untake()
+			}
+			err = fmt.Errorf("start keeper %s on %s: %w", w.Kind, w.TaskID, err)
+			if rerr := s.Store.RequeueKeeperWork(bg, w.ID); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+			return err
+		}
+	}
 	st.keeper[w.ID] = w
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
 	release := s.holdAwake(st.o.Options, w.TaskID+": keeper "+w.Kind)
@@ -1783,6 +1916,7 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, st *runState, w store.K
 		}
 		st.done <- finished{work: &w, outcome: outcome, err: err, interrupted: err != nil && ctx.Err() != nil}
 	}()
+	return nil
 }
 
 // logReprepared logs where re-preparing held task t left it; rerr is Reprepare's error.
