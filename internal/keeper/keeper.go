@@ -108,6 +108,11 @@ type Options struct {
 	// branch is recorded, the gate and the re-publish are left to RunWork. False runs the
 	// fixer and the gate inline, in the pass.
 	QueueWork bool
+	// Hold, when set, is asked by Combined before it starts and before each probe whether the
+	// host is held (remote unreachable, dark wake). When held, the check does not start, or
+	// stops before the next probe, and says why; no fetch is made while held. Nil means never
+	// held.
+	Hold func() (reason string, held bool)
 	// steps is what the pass reports its steps through; Pass and Combined set it.
 	steps *stepper
 }
