@@ -307,7 +307,7 @@ func TestGatePkgsRunsEachContractTestInItsPackage(t *testing.T) {
 		"test -count=1 -run ^TestJSONDocumentFields$ ./internal/hook",
 		"test -count=1 -run ^TestSchemasAreValidJSON$ ./internal/prompt",
 		"test -count=1 -run ^TestValidateJSONAcceptsMillOutputSchemas$ ./internal/runner",
-		"test -count=1 -run ^TestRepositoryDocLinks$ ./internal/repotest",
+		"test -count=1 -run ^(TestRepositoryDocLinks|TestNoTestWritesExecutablesWithOsWriteFile|TestEveryWrittenEventKindIsDeclared|TestNoGoCodeRunsGradleStop|TestToolchainDetectionOnlyInProfile|TestContractListNamesTestsThatExistInTheirPackages|TestCacheInputsConfigDoctorAndRepotestTestsReadNothingThatDiffersPerWorktree|TestScopedGateRunsEveryRepositoryScan)$ ./internal/repotest",
 	} {
 		if !slices.Contains(calls, want) {
 			t.Errorf("scoped make test did not run %q; calls:\n%s", want, strings.Join(calls, "\n"))
