@@ -10,7 +10,8 @@
 // store; the caller reports which goals a live `mill run` works on, which tasks a live run
 // claims, which tasks are being moved, when merges were last checked, the keeper
 // watches, the forge and the open notes PRs. Informational items (Item.Info) say what mill is
-// already handling: a task being moved, and pending tasks a running `mill run` covers.
+// already handling: a task being moved, a task waiting to restack, and pending tasks a running
+// `mill run` covers.
 //
 // With a CI status hook (Options.CIHook), a published task is listed only once a CI status is
 // recorded for it. A published PR is listed for merging only when MergeWait finds it safe: green
@@ -79,6 +80,9 @@ const (
 	// KindHost is an informational item: the host workers run on does not work and the live run
 	// starts no task until it does. It has no Command and no Key.
 	KindHost = "host"
+	// KindRestackWait is an informational item: a task waiting to restack because its parent has
+	// not moved onto its new base yet. It has no Command and no Key.
+	KindRestackWait = "restack-wait"
 )
 
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
@@ -86,7 +90,8 @@ const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindUncovered: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
-	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9}
+	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9,
+	KindRestackWait: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -375,6 +380,13 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			}
 			if ok && !moving[t.ID] {
 				items = append(items, it)
+			}
+			rw, ok, err := restackWaitItem(ctx, s, g.ID, t)
+			if err != nil {
+				return nil, err
+			}
+			if ok && !moving[t.ID] {
+				items = append(items, rw)
 			}
 			oos, err := outOfScopeItems(ctx, s, g.ID, t)
 			if err != nil {
