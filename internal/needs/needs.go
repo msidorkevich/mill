@@ -907,7 +907,7 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 		}
 	}
 	if wait := MergeWait(facts); wait != "" {
-		if facts.RedSHA != "" && facts.CIFixFailed != "" && !facts.CIFixActive && len(facts.Unlanded) == 0 &&
+		if facts.RedSHA != "" && facts.CIFixFailed != "" && facts.RerunReason == "" && !facts.CIFixActive && len(facts.Unlanded) == 0 &&
 			facts.TargetBranch == facts.BaseBranch {
 			// The CI fix failed: the operator decides what to do with the red head.
 			return Item{Kind: KindMerge, GoalID: t.GoalID, TaskID: t.TaskID, What: wait + note,
@@ -1046,6 +1046,18 @@ func redFacts(ctx context.Context, s *store.Store, evs []store.Event, id string,
 	}
 	f.RedSHA, f.RedChecks, f.CIFixFailed = red.sha, red.checks, failed
 	f.StaleBaseRerun, f.StaleTarget = stale, target
+	for _, e := range evs {
+		if e.Seq <= red.seq || e.Kind != "ci-rerun" {
+			continue
+		}
+		var d store.CIRerunData
+		if err := json.Unmarshal(e.Data, &d); err != nil {
+			return fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
+		}
+		if d.SHA == red.sha && red.sha == f.PublishedSha && (d.Reason == store.CIRerunReasonUnreachable || d.Reason == store.CIRerunReasonKnownFlaky) {
+			f.RerunReason = d.Reason
+		}
+	}
 	return nil
 }
 
