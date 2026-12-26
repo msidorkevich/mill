@@ -19,6 +19,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/price"
 	"github.com/msidorkevich/mill/internal/project"
@@ -955,6 +956,13 @@ func renderTaskList(ctx context.Context, w io.Writer, s *store.Store, opts taskL
 	fmt.Fprintln(tw, "ID\tSTATUS\tATTEMPTS\tTOKENS\tCOST\tTITLE")
 	for _, t := range rows {
 		st := t.Status
+		if t.Status == store.TaskCIGreen {
+			wait, err := needs.MergeOrderWait(ctx, s, t.ID)
+			if err != nil {
+				return err
+			}
+			st = needs.CIGreenLabel(wait)
+		}
 		if t.Phase != "" {
 			st += " (" + t.Phase + ")"
 		}
