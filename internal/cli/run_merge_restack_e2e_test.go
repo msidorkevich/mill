@@ -337,13 +337,6 @@ func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
 	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
 		t.Fatalf("g2/q = %s/%s after g1/c published, want running in its gate", st, ph)
 	}
-	b, err := s.GetBranch(context.Background(), "g1/c")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := remoteRefs(t, bare)["refs/heads/review/g1/c"]; got != b.PublishedSHA {
-		t.Errorf("remote review/g1/c = %q, want the published commit %q", got, b.PublishedSHA)
-	}
 	// Each check's work is printed as `mill keep --watch` prints it: below the goal's header,
 	// also at the later check, although an earlier one printed that header too.
 	const restacked = "\ng1/c: restacked onto main ("
@@ -371,6 +364,15 @@ func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
 		j := strings.Index(out, restacked)
 		return j >= 0 && strings.Contains(out[j+len(restacked):], republished)
 	})
+	// The re-publish pushes review/g1/c before it records the pushed commit: compare the two
+	// once the re-publish line is printed, which is after the record.
+	b, err := s.GetBranch(context.Background(), "g1/c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := remoteRefs(t, bare)["refs/heads/review/g1/c"]; got != b.PublishedSHA {
+		t.Errorf("remote review/g1/c = %q, want the published commit %q", got, b.PublishedSHA)
+	}
 	if n := strings.Count(out, restacked); n != 1 {
 		t.Errorf("the restack line of g1/c is printed %d times, want once:\n%s", n, out)
 	}

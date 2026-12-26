@@ -349,3 +349,20 @@ func TestNeedsShowsPRNotOpenedForFailedPublishHook(t *testing.T) {
 		t.Errorf("after a successful re-run needs = \n%s\nwant g1/b back to review and merge", r.stdout)
 	}
 }
+
+func TestNeedsPaintsMergeOrderWaitInCIGreenColour(t *testing.T) {
+	t.Parallel()
+	label := needs.CIGreenLabel("#11")
+	items := []needs.Item{{Kind: needs.KindMerge, Repo: "/r", GoalID: "g1", TaskID: "g1/b",
+		What: "review and merge", Command: "merge the PR on the forge", CILabel: label}}
+	for color, want := range map[bool]string{
+		true:  "g1/b \x1b[32mci-green, waits for #11 (merge order)\x1b[0m — ",
+		false: "g1/b ci-green, waits for #11 (merge order) — ",
+	} {
+		var buf strings.Builder
+		printNeeds(&buf, items, color)
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("printNeeds with colour %v lacks %q:\n%q", color, want, buf.String())
+		}
+	}
+}

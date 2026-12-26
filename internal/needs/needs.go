@@ -862,6 +862,13 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 			ci = rec.State
 		}
 		label = ciLabel(task.Status, ci)
+		if label == store.TaskCIGreen {
+			wait, err := MergeOrderWait(ctx, s, t.TaskID)
+			if err != nil {
+				return Item{}, err
+			}
+			label = CIGreenLabel(wait)
+		}
 	}
 	note := ""
 	if found && !stale {

@@ -312,7 +312,7 @@ func printItems(w io.Writer, items []needs.Item, color bool) {
 		}
 		line := it.Subject()
 		if it.CILabel != "" {
-			line += " " + graph.PaintStatus(it.CILabel, it.CILabel, color)
+			line += " " + graph.PaintStatus(it.CILabel, it.CIStatus(), color)
 		}
 		line += " — " + it.What
 		if it.Reason != "" {
