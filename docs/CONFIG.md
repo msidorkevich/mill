@@ -223,7 +223,7 @@ line to delete.
 | `budget.count` | `"billable"` | Budget limits always count billable tokens (input, output and cache writes). |
 | `runner.api_timeout` | `"15m"` | Each API request of a claude run is bounded by 15 minutes. |
 | `gate_load_wait` | `"60m"` | A gate waits up to 60 minutes for the load to drop below `gate_max_load`; meanwhile the scheduler starts no agent. |
-| `merge_check_interval` | `"1m"` | Pace of the keeper passes in `mill run`: each merge check lands merged reviews and then runs a full keeper pass over every goal with unlanded verified or published work, one minute apart. |
+| `merge_check_interval` | `"1m"` | Pace of `mill run`'s merge checks: each merge check lands merged reviews and then runs a full keeper pass over every goal with unlanded verified or published work. It also sets the CI polling interval of `mill run`: the CI status of each published head is polled on its own timer at this same interval, one minute apart. `mill keep --watch` has its own `--interval`. |
 | `watch_interval` | `"1m"` | The loop of `mill run` looks for new work (goals published meanwhile, tasks added to a goal) every minute, makes sure a keeper pass ran in that time and prints it in its `Watching ... (every 1m0s)` line. It does not pace the keeper passes of the run (`merge_check_interval` does); `mill keep --watch` has its own `--interval`. |
 
 ## Live and restart-only settings

@@ -345,7 +345,7 @@ mill plan discard g1            # delete a draft goal you no longer want (only a
 mill goal list                  # ID, STATUS, TASKS (finished/total; dropped tasks count as finished), TOKENS, COST, TITLE (--json); landed and dropped goals are hidden
 mill goal list --all            # the same, with the landed and dropped goals too
 mill goal drop g1 -m "<why>"    # drop a goal with no unlanded work: its pending and blocked tasks are dropped, the goal becomes dropped (see Dropping a goal)
-mill goal show g1               # tasks in plan order with status, dependencies, attempts, spend (--json)
+mill goal show g1               # tasks in plan order with status, dependencies, attempts, spend; text also lists the PRs waiting on the forge and recent keeper actions (--json)
                                 # below the table, `<task>: <reason>` for each approved, verified task waiting to publish, e.g. `b: publishes when g1/a lands; run mill sync after merging it` (not in --json)
 mill goal graph g1              # the task graph as a tree, each task under the dependency it continues (--mermaid for a Mermaid flowchart, --color)
 mill run                        # one scheduler: run every approved goal and queued single task
@@ -702,8 +702,16 @@ only: at most that many tasks run an agent at the same time, and a task in its g
 slot, so another task can run its agent meanwhile. `max_in_flight` caps the tasks started and not
 yet finished that hold an agent slot or keeper work; a task waiting for a gate slot or for the
 machine load does not count against it, so agents keep working while the gates queue. Unset, it is `max_parallel +
-max_parallel_gates` (3 with the defaults); it must be at least `max_parallel`. Gates are limited
-separately by `max_parallel_gates` (see gate slots below). Each task gets the branch
+max_parallel_gates` (3 with the defaults); it must be at least `max_parallel`.
+
+**CI fixes go first.** A CI fix (a queued `ci-fix` keeper item, see **Queued keeper work** under `mill
+keep`) runs an agent, so it takes the next free agent slot before any task starts. While a CI fix waits for
+a slot, no task takes one, also not a slot released later in the same poll. The tasks held back show
+`waiting: CI fix of <task> takes the next agent slot`. A claimed CI fix that finds no slot shows, on its
+keeper work row, `waiting for an agent slot: <what holds the slots>` (the held runners when one is logged out
+or rate limited, otherwise the tasks and keeper items holding them).
+
+Gates are limited separately by `max_parallel_gates` (see gate slots below). Each task gets the branch
 `mill/<goal>/<task>`, built on its dependencies' branches. When every task is verified the goal
 is `done` (exit 0). When a task blocks or fails, the others continue; the goal then ends
 `blocked` with a reason naming the stopped tasks and the ones waiting on them (exit 4). Ctrl-C
@@ -1633,6 +1641,14 @@ base since the task started that the task owns or changed (`Changed on the base`
 `mill review show` lists them too, with the hint `mill task rebase <id>` for an unpublished task and
 `mill keep` for a published one. Other files changed on the base are not listed.
 
+**Forge waits in `mill goal show`.** The text output of `mill goal show <goal>` has two sections after the
+task list. `Waiting on the forge` has one line per open published PR of the goal that waits on the forge,
+`#<N> waiting: <reason>` (the task id in place of `#<N>` when the PR has no number). The reasons are the
+`waiting:` texts of the **Needs you** table under [Needs you](#needs-you-mill-needs), such as `waiting: CI
+running at <sha>` or `waiting: still a draft`. The section is omitted when no PR waits. `Recent keeper actions
+(newest first)` lists the last five actions the keeper recorded for the goal, each with its time, kind, task
+and detail.
+
 **Blocked tasks.** When a task blocks or fails, independent tasks still run and the goal ends
 `blocked` (exit 4); `mill goal show g1` names the stopped tasks and the ones waiting on them.
 Find the cause with `mill task show g1/<task>` (reason, attempts, last findings), fix it (for
@@ -2171,7 +2187,7 @@ keep the published goals with `mill keep` or `mill keep --watch`.
 | Command | What it does |
 | --- | --- |
 | `mill keep` | one keeper pass over verified and published work, then exits; starts no tasks |
-| `mill keep --watch` | the same pass every `--interval` (default 5m) until you press Ctrl-C (with a `<goal>`, also until that goal lands) or a `mill run` takes over; starts no tasks |
+| `mill keep --watch` | the same pass every `--interval` (default 1m), with CI polled on the same interval between passes, until you press Ctrl-C (with a `<goal>`, also until that goal lands) or a `mill run` takes over; starts no tasks |
 | `mill run` | starts tasks and runs the keeper pass of every goal with unlanded work on every merge check, in one loop |
 
 Use `mill run` to do the work; use `mill keep --watch` on its own when nothing has to run, for
@@ -2208,6 +2224,15 @@ Needs you, and records its time, which Needs you uses to flag merges not checked
 5 minutes. Each `mill keep` pass checks for merges the same way before it retries publish hooks.
 The timer is independent of the keeper pass: the pass a check starts runs on a goroutine of its own
 and returns at once, so a pass still running never delays the next check or its landing.
+
+**CI polls on their own timer.** `mill run` also polls CI on a timer of its own, every
+`merge_check_interval` (one minute): the CI part of the keeper pass (the CI status of each published
+head, the `ready` event for green PRs and the queued CI fixers) runs on a goroutine of its own, starting at
+once. It shares no lock with the merge checks and keeper passes, so a long combined check or gate wait never
+delays it. While the
+repository's run hold is `unreachable` (the API or origin cannot be reached) a CI poll round does not run;
+the next round tries again. `mill keep --watch` polls CI between its passes on the same kind of timer, every
+`--interval`.
 
 **The keeper pass of each tick.** After the merges are landed, each tick runs the full keeper pass
 over every goal with unlanded verified or published work, while tasks are running and after. A
@@ -2445,7 +2470,7 @@ origin of the most recent one you confirmed. A `forge` send-back is a `BACK` in 
 ## Keeping branches mergeable: `mill keep`
 
 ```
-mill keep [<goal>] [--watch] [--interval 5m] [--combined] [--json]
+mill keep [<goal>] [--watch] [--interval 1m] [--combined] [--json]
 ```
 
 `mill keep` keeps verified and published branches mergeable while main moves. It works during
@@ -2491,6 +2516,12 @@ sync's re-gate) and the CI fixer of a task whose CI failed are recorded as keepe
 the pass returns. The scheduler of `mill run`, or the worker of `mill keep --watch`, claims each queued
 item and runs it, so one slow gate or fixer does not hold up the rest of the pass. `mill needs` and the
 dashboard show that work while it is queued or running (see [Needs you](#needs-you-mill-needs)).
+
+A queued CI fix takes the next free agent slot before any task starts (see **CI fixes go first** under
+Scheduling). A claimed CI fix that has no slot yet is shown as waiting, not as running: `mill needs` lists it
+as `waiting: CI fixer for <task>`, with the reason in parentheses, and the dashboard shows
+`keeper work: ci-fix <task>, waiting for an agent slot: ...` with the time it has waited. Its start is recorded
+only when the worker begins it. The fields are listed in [REFERENCE.md](REFERENCE.md#keeper-work-kinds).
 
 **Re-running failed CI.** Before mill sends a red published head back to its implementer, it asks the
 status hook to re-run the failed jobs of that head once (the `rerun` event, see
@@ -2547,6 +2578,13 @@ moved onto the base tip, is left out of the combined check instead of being merg
 older commits. The check prints `Combined check: <task> left out: its parent landed; waiting to be
 moved onto <base>.` for it, and the branch is checked once the keeper has moved it. A branch whose
 parents have not landed stays in the check.
+
+**Combined check: deferred.** A combined check does not start while the repository's run hold is
+`unreachable` (the API or origin cannot be reached), and not on the first check after the machine slept (a
+dark wake: the Mac woke only for a moment and may sleep again mid-check). It prints `combined check deferred:
+<reason>` once for each hold, with `unreachable: <what>` or `the machine slept since the last check (dark
+wake); the next check runs once it stays awake`, and the next pass checks again once the hold has cleared.
+The CI polls are not held by a deferred check (see **CI polls on their own timer** above).
 
 **Combined check: logs.** Each combined check writes its gate logs to `.mill/runs/combined/combined-<id>`
 (the name has no leading dot, so `ls` shows it). Its events are `combined-started`, when the check
@@ -2617,7 +2655,8 @@ Flags:
   or a `mill run` in progress), the command prints `already watched by mill <command> (pid <pid>)` and
   exits 0 without starting a second watch. The dashboard's auto-watch (see
   [the dashboard](#tui)) starts this same command; `auto_watch = false` turns that off.
-- `--interval <duration>`: time between passes with `--watch` (default `5m`, at least `10s`).
+- `--interval <duration>`: time between passes with `--watch` (default `1m`, at least `10s`). The same
+  interval paces the CI polls of the watch, which run on a timer of their own between the passes.
 - `--combined`: only fetch and run the combined check; nothing is rebased.
 - `--json`: print one document per pass with `"schema": "mill/keep@1"`, holding the keeper
   result (`keeper`, null with `--combined`) and the `combined` result. Progress goes to stderr.
@@ -2854,6 +2893,16 @@ The Tasks pane has one keeper line per goal, which says who keeps the goal:
 - **No watch, with published tasks.** The line is a `⚠` warning: `keeper: no watch running (last
   pass 3h ago); press k to start one`.
 
+**Keeper history.** Under the keeper line, the Tasks pane shows a `Keeper` block with the goal's recent
+keeper actions: up to eight lines, newest first, each `HH:MM <what the keeper did>`, for example
+`restacked 2 onto 1a2b3c4d` or `re-published g1/b`. Actions of the same kind in the same minute make one
+line. A failed read shows `✗ reading keeper actions failed: <error>`, and a goal without actions shows no
+block. Under the block come one `keeper work: <kind> <task>, <state>` row for each queued or running keeper
+work item of the goal's tasks. A claimed item that has not started shows its waiting note in place of the
+state, for example `keeper work: ci-fix g1/a, waiting for an agent slot: ... for 3m`, with the time since its
+claim; a started item shows `running for <time>`. `mill goal show` lists the same actions as `Recent keeper
+actions` (see **Forge waits in `mill goal show`** in [the goal workflow](#goal-workflow-from-plan-to-verified-branches)).
+
 After `k` on a goal with no live run, the dashboard starts `mill keep <goal> --watch` in the goal's
 repository and says `started a keeper watch of <goal>; the output panel shows what each pass did`.
 The output panel then gets one line per pass: `keep <goal>: <what it did>`, or `nothing to do` when
@@ -2987,6 +3036,13 @@ informational item with no command, whose text is the first rule that fails, che
 | `waiting: still a draft` | the PR is a draft |
 | `waiting: forge reports conflicting` | the forge reports that the PR conflicts |
 | `waiting: forge has not reported mergeable` | the forge has not reported mergeability yet |
+
+**Marked ready.** A PR that mill marked ready for review is not a draft for this rule. When the keeper's
+`ready` event succeeded for the PR's published head and the mark was recorded after the PR's latest CI
+status record, `waiting: still a draft` does not apply, even while the forge's last report still says draft.
+A mark counts only for the head it was recorded for: a new head needs its own mark. The forge decides the
+draft flag again on its next report, so the PR is listed as a draft only when the forge reports it as one
+later than the mark. See [the draft rule](REFERENCE.md#ci-status) for the contract.
 
 `<sha>` is the first 8 characters of the published head. A safe PR whose branch conflicts with the
 base is not a wait: it is listed as `conflicts with <base> in <files>; rebase it` (see below).
@@ -3170,6 +3226,11 @@ and `battery_min_level` (see [CONFIG.md](CONFIG.md#battery)).
 - **Live.** Before it starts an agent or a gate, mill reads the power source and the two keys. A
   `mill run` that is already going applies a changed key, or a plug-in, to the next start. It does not
   stop a running agent or gate. Plugging in lifts the limits at the next start.
+- **Wait reason.** A pending task that the one-agent limit keeps from starting, while the run is at that
+  limit, shows `waiting: on battery, one agent at a time` (or `waiting: on battery, <n> agents at a time`
+  when the limit is higher). That replaces the `max_in_flight` text the task would otherwise show. It shows
+  in `mill watch`, the dashboard's Tasks row and the JSON as `wait_reason`, and goes when the task starts or
+  the limit lifts (see [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)).
 - **Unknown state.** When mill cannot read the power state, no battery limit applies. mill reads the
   power source from `pmset` on macOS and from the power supplies in `/sys/class/power_supply` on Linux.
 
