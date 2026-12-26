@@ -125,9 +125,20 @@ func keeperWorkRows(snap snapshot, goal string, now time.Time) []string {
 			continue
 		}
 		row := fmt.Sprintf("keeper work: %s %s, %s", w.Kind, w.TaskID, w.State)
-		if w.State == store.KeeperWorkRunning && !w.StartedAt.IsZero() {
+		switch {
+		case w.State == store.KeeperWorkRunning && w.StartedAt.IsZero():
+			// Claimed, not started: it waits, from its claim.
+			note := "waiting"
+			if w.Waiting != "" {
+				note = w.Waiting
+			}
+			row = fmt.Sprintf("keeper work: %s %s, %s", w.Kind, w.TaskID, note)
+			if !w.ClaimedAt.IsZero() {
+				row += " for " + keeperDur(now.Sub(w.ClaimedAt))
+			}
+		case w.State == store.KeeperWorkRunning:
 			row += " for " + keeperDur(now.Sub(w.StartedAt))
-		} else if !w.QueuedAt.IsZero() {
+		case !w.QueuedAt.IsZero():
 			row += " for " + keeperDur(now.Sub(w.QueuedAt))
 		}
 		if w.Reason != "" {

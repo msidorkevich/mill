@@ -479,7 +479,13 @@ func keeperItem(opts Options, g store.Goal, tasks []store.Task) (it Item, ok boo
 		if w.Kind == store.KeeperWorkCIFix {
 			what = "CI fixer for"
 		}
-		if w.Kind == store.KeeperWorkGate {
+		if w.Kind == store.KeeperWorkCIFix && w.State == store.KeeperWorkRunning && w.StartedAt.IsZero() {
+			line := "waiting: CI fixer for " + w.TaskID
+			if w.Waiting != "" {
+				line += " (" + w.Waiting + ")"
+			}
+			it.KeeperWork = append(it.KeeperWork, line)
+		} else if w.Kind == store.KeeperWorkGate {
 			it.KeeperWork = append(it.KeeperWork, fmt.Sprintf("%s: gate %s", w.State, w.TaskID))
 		} else {
 			it.KeeperWork = append(it.KeeperWork, fmt.Sprintf("%s: %s %s", w.State, what, w.TaskID))
