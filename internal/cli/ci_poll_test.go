@@ -284,7 +284,13 @@ func TestCIPollKeepWatchQueriesOnEveryPass(t *testing.T) {
 		return true
 	}
 	var out, errb bytes.Buffer
-	code := Run(ctx, Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait}, []string{"keep", "--watch", "--interval", "10s"})
+	// The watch's own CI poll waits until the watch ends: only the passes query CI.
+	ciWait := func(ctx context.Context, d time.Duration) bool {
+		<-ctx.Done()
+		return false
+	}
+	code := Run(ctx, Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait, MergeWait: ciWait},
+		[]string{"keep", "--watch", "--interval", "10s"})
 	if code != ExitOK {
 		t.Fatalf("code = %d\n%s", code, errb.String())
 	}

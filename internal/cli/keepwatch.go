@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -160,5 +161,48 @@ func (w *keepWatch) stepFunc(ctx context.Context) func(step, waitsOn string) {
 		if err := w.s.SetKeeperWatchStep(context.WithoutCancel(ctx), w.id, step, waitsOn, w.env.now()); err != nil {
 			fmt.Fprintf(w.env.Stderr, "%s: record the keeper step: %v; the watch goes on and the next step tries again\n", w.name, err)
 		}
+	}
+}
+
+// startKeepCIPoll runs the CI part of the keeper pass (keeper.CIPass: the CI status query, the
+// ready-for-review transition and the queued CI work) for goal ("" for every goal) of the
+// repository at paths on a loop of its own, for `mill keep --watch`: after each wait of
+// interval through env.mergeWait (the wait `mill run` polls CI with too; a watch has no merge
+// timer of its own, and its first pass polls CI at once), until stop is called; stop waits for
+// it to end.
+// It shares no lock with the watch's passes, so a long combined check delays no CI poll. Each
+// round reads the config afresh (env.liveConfig when set); a round that cannot read it, or
+// whose pass fails, is printed and the next round tries again. The lines of each round go to
+// out: env.Stderr with --json, where stdout holds only the JSON documents.
+func startKeepCIPoll(ctx context.Context, env Env, out io.Writer, s *store.Store, paths project.Paths, goal string, interval time.Duration) (stop func()) {
+	pctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	claimer := store.NewClaimer("keep")
+	round := func(ctx context.Context) {
+		var cfg config.Config
+		var err error
+		if env.liveConfig != nil {
+			cfg = env.liveConfig()
+		} else {
+			cfg, err = loadConfig(env, paths.Config)
+		}
+		if err == nil {
+			_, err = keeper.CIPass(ctx, keeper.Options{Store: s, Cfg: cfg, Config: env.liveConfig, Paths: paths, Goal: goal,
+				Out: out, Stderr: env.Stderr, MaxParallelGates: cfg.MaxParallelGates, Claimer: claimer, Now: env.now,
+				Sleep: env.FetchSleep, QueueWork: true})
+		}
+		if err != nil && ctx.Err() == nil {
+			fmt.Fprintf(env.Stderr, "mill keep: CI poll failed: %v; checking again in %s\n", err, interval)
+		}
+	}
+	go func() {
+		defer close(done)
+		for env.mergeWait(pctx, interval) && pctx.Err() == nil {
+			round(pctx)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }
