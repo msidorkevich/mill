@@ -54,6 +54,10 @@ type fjServer struct {
 	// pulls are the repository's pull requests, newest first as Forgejo lists them.
 	pulls    []map[string]any
 	requests []fjRequest
+	// runs are the Actions runs the fake serves; nil means the server has no Actions API.
+	runs []map[string]any
+	// runsStatus and rerunStatus, when set, answer the runs list and the rerun with this error.
+	runsStatus, rerunStatus int
 }
 
 // fjPageSize is the fake's maximum page size: lower than the hook's limit=50, so a list of a few
@@ -189,6 +193,24 @@ func (s *fjServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		out["statuses"] = append([]any{}, statuses[lo:hi]...)
 		answer(http.StatusOK, out)
+	case r.Method == http.MethodGet && r.URL.Path == repoPath+"/actions/runs" && s.runs != nil:
+		if s.runsStatus != 0 {
+			answer(s.runsStatus, map[string]any{"message": "runs refused"})
+			return
+		}
+		var list []map[string]any
+		for _, run := range s.runs {
+			if run["head_sha"] == r.URL.Query().Get("head_sha") {
+				list = append(list, run)
+			}
+		}
+		answer(http.StatusOK, map[string]any{"workflow_runs": list, "total_count": len(list)})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/actions/runs/") && strings.HasSuffix(r.URL.Path, "/rerun") && s.runs != nil:
+		if s.rerunStatus != 0 {
+			answer(s.rerunStatus, map[string]any{"message": "rerun refused"})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.repoStatus != 0 {
 			answer(s.repoStatus, map[string]any{"message": "The target couldn't be found."})
@@ -1228,6 +1250,86 @@ func TestForgejoStaleWarnsWhenStatusRefused(t *testing.T) {
 				if !strings.Contains(res.Stderr, want) {
 					t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
 				}
+			}
+		})
+	}
+}
+
+const fjHeadSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// fjWithRuns gives the fake an Actions API with a run of the head commit and one of another.
+func fjWithRuns(s *fjServer) {
+	s.fjLocked(func() {
+		s.runs = []map[string]any{
+			{"id": 7, "head_sha": fjHeadSHA},
+			{"id": 8, "head_sha": "ffffffffffffffffffffffffffffffffffffffff"},
+		}
+	})
+}
+
+func TestForgejoRerunRerunsTheRunsOfTheHeadCommit(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	fjWithRuns(s)
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "rerun"}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	writes := s.fjWrites()
+	if len(writes) != 1 || writes[0].Method != "POST" || writes[0].Path != "/api/v1/repos/acme/widgets/actions/runs/7/rerun" {
+		t.Fatalf("writes = %+v, want one POST .../actions/runs/7/rerun", writes)
+	}
+}
+
+func TestForgejoRerunTakesTheEventFromTheEnvironment(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	fjWithRuns(s)
+	env := append(fjEnv(s), "MILL_HOOK_EVENT=rerun")
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "publish"}), env...)
+	fjExpectOK(t, res)
+	if writes := s.fjWrites(); len(writes) != 1 || !strings.HasSuffix(writes[0].Path, "/actions/runs/7/rerun") {
+		t.Fatalf("writes = %+v, want one rerun of run 7", writes)
+	}
+}
+
+func TestForgejoRerunFailsWhenServerHasNoRerunEndpoint(t *testing.T) {
+	fjRequireTools(t)
+	const want = "forgejo hook: re-running CI is not supported by this server"
+	t.Run("no actions api", func(t *testing.T) {
+		s := fjNewServer(t, "acme", "widgets")
+		res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "rerun"}), fjEnv(s)...)
+		if res.Code == 0 || strings.TrimSpace(res.Stderr) != want {
+			t.Fatalf("exit %d, stderr %q, want failure with exactly %q", res.Code, res.Stderr, want)
+		}
+	})
+	for _, code := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		t.Run(fmt.Sprint("rerun ", code), func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			fjWithRuns(s)
+			s.fjLocked(func() { s.rerunStatus = code })
+			res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "rerun"}), fjEnv(s)...)
+			if res.Code == 0 || strings.TrimSpace(res.Stderr) != want {
+				t.Fatalf("exit %d, stderr %q, want failure with exactly %q", res.Code, res.Stderr, want)
+			}
+		})
+	}
+}
+
+func TestForgejoRerunFailsOnAPIErrorWithStatus(t *testing.T) {
+	fjRequireTools(t)
+	for _, tc := range []struct{ name, field string }{{"list", "runs"}, {"rerun", "rerun"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			fjWithRuns(s)
+			s.fjLocked(func() {
+				if tc.field == "runs" {
+					s.runsStatus = http.StatusForbidden
+				} else {
+					s.rerunStatus = http.StatusForbidden
+				}
+			})
+			res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "rerun"}), fjEnv(s)...)
+			if res.Code == 0 || !strings.Contains(res.Stderr, "forgejo hook: ") || !strings.Contains(res.Stderr, "HTTP 403") || strings.Contains(res.Stderr, "not supported") {
+				t.Fatalf("exit %d, stderr %q, want failure naming HTTP 403", res.Code, res.Stderr)
 			}
 		})
 	}
