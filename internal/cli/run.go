@@ -56,12 +56,32 @@ var _ *awake.Holder
 type lockedWriter struct {
 	mu sync.Mutex
 	w  io.Writer
+	// now, when set, stamps each Write into last (the run's stall report reads it).
+	now  func() time.Time
+	last time.Time
 }
 
 func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.now != nil {
+		l.last = l.now()
+	}
 	return l.w.Write(p)
+}
+
+// writeQuiet writes p without counting it as progress.
+func (l *lockedWriter) writeQuiet(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// lastWrite returns the time of the last counted write (the start time before any).
+func (l *lockedWriter) lastWrite() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last
 }
 
 const runUsage = "mill run [<goal>] [--retry-blocked] [--wait-on-limit] [--host auto|exec|herdr|tmux] [--no-watch]"
@@ -122,7 +142,7 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 	}
 
 	// Agents, auto-publish, keeper passes and the merge timer print from several goroutines.
-	out := &lockedWriter{w: env.Stdout}
+	out := &lockedWriter{w: env.Stdout, now: env.now, last: env.now()}
 	env.Stdout = out
 	// A config change applies to the task attempts started after it (newLiveConfig); the
 	// battery limits apply to each read of it (batteryLimited).
@@ -162,6 +182,7 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 	defer release()
 	// Stopped before release, so the check never marks a lock this run no longer holds.
 	defer startStaleCheck(ctx, env, lock, reloader)()
+	defer startStallReport(ctx, env, s, out)()
 	// The run holds the sleep assertion while agents, gates or keeper steps run. Closing it on
 	// any exit (an error, a signal ending ctx) stops caffeinate whatever is still held.
 	holder := newRunAwake(env)
