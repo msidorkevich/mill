@@ -1071,6 +1071,11 @@ func (m *Model) buildView() string {
 		if m.snap.BinaryStale {
 			warns = append(warns, staleBinaryText)
 		}
+		for _, it := range m.snap.Needs {
+			if it.Kind == needs.KindRunStale {
+				warns = append(warns, strx.OneLine(it.What))
+			}
+		}
 		switch {
 		case len(errs) > 0:
 			header = strings.Join(errs, "; ")
