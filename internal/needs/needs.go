@@ -42,8 +42,11 @@ const (
 	KindApprovePlan = "approve-plan"
 	KindDecide      = "decide"
 	// KindStuck is a running task that no live run works on.
-	KindStuck       = "stuck"
-	KindRunGoal     = "run-goal"
+	KindStuck   = "stuck"
+	KindRunGoal = "run-goal"
+	// KindRunStopped stands in for the run-goal and uncovered items of a goal whose `mill run`
+	// stopped (Options.DeadRun).
+	KindRunStopped  = "run-stopped"
 	KindApproveTask = "approve-task"
 	// KindStaleMerges is a goal with open PRs whose merges were not checked recently.
 	KindStaleMerges = "stale-merges"
@@ -88,7 +91,7 @@ const (
 // HookRunKey is the TUI key that re-runs the publish hook of a hook-failed item.
 const HookRunKey = "H"
 
-var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindUncovered: 3, KindApproveTask: 4, KindOutOfScope: 4,
+var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindRunStopped: 3, KindUncovered: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
 	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9,
 	KindRestackWait: 9}
@@ -228,6 +231,43 @@ type Options struct {
 	NotesPRs []NotesPR
 	// Battery is the battery decision when it caps or holds work; nil lists no battery item.
 	Battery *Battery
+	// DeadRun is a `mill run` that stopped without finishing; nil means none is known. A goal it
+	// covers that no live run covers gets one run-stopped item in place of its run-goal and
+	// uncovered items.
+	DeadRun *DeadRun
+}
+
+// DeadRun is a `mill run` that stopped.
+type DeadRun struct {
+	PID   int
+	RunID string
+	// Goals are the goals the run worked on; nil means every goal.
+	Goals     []string
+	StoppedAt time.Time
+	// Log is the run log's path, "" when none was recorded; LogTail is its last lines.
+	Log     string
+	LogTail []string
+}
+
+// covers reports whether the dead run worked on goalID.
+func (d *DeadRun) covers(goalID string) bool {
+	return d != nil && (d.Goals == nil || slices.Contains(d.Goals, goalID))
+}
+
+// runStoppedItem is the run-stopped item of goal g with pending waiting tasks.
+func runStoppedItem(d *DeadRun, g store.Goal, pending int) Item {
+	tasks := fmt.Sprintf("%d tasks wait", pending)
+	if pending == 1 {
+		tasks = "1 task waits"
+	}
+	reason := "no run log recorded"
+	if d.Log != "" {
+		reason = strings.Join(d.LogTail, "\n")
+	}
+	return Item{Kind: KindRunStopped, GoalID: g.ID, Title: g.Title,
+		What: fmt.Sprintf("the run of %s (pid %d) stopped at %s; %s for a run", g.ID, d.PID,
+			d.StoppedAt.UTC().Format("2006-01-02 15:04 UTC"), tasks),
+		Reason: reason, Command: "mill run " + g.ID, Key: "R"}
 }
 
 // Battery is a battery state that caps or holds work.
@@ -401,13 +441,26 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 				items = append(items, pc)
 			}
 		}
+		dead := opts.DeadRun.covers(g.ID) && !(opts.RunGoals != nil && opts.RunGoals(g.ID))
+		stopped := false
 		if pending > 0 && runnable(g.Status) {
-			items = append(items, pendingItem(opts, g, pending))
+			if dead {
+				stopped = true
+			} else {
+				items = append(items, pendingItem(opts, g, pending))
+			}
 		}
 		if it, ok, err := uncoveredItem(ctx, s, opts, g, tasks); err != nil {
 			return nil, err
 		} else if ok && !offersRun(items, g.ID) {
-			items = append(items, it)
+			if dead {
+				stopped = true
+			} else {
+				items = append(items, it)
+			}
+		}
+		if stopped {
+			items = append(items, runStoppedItem(opts.DeadRun, g, pending))
 		}
 		unwatched := false
 		if published && g.Status != store.GoalLanded {
