@@ -1013,6 +1013,9 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 		return fail(fmt.Errorf("read what the PRs of %s wait on: %w", id, err))
 	}
 	for _, it := range items {
+		if it.Kind == needs.KindRunStopped && it.GoalID == id {
+			v.RunStopped = it.What
+		}
 		if it.Kind != needs.KindMerge || !it.Info || it.GoalID != id || !strings.HasPrefix(it.What, "waiting:") {
 			continue
 		}
@@ -1051,7 +1054,10 @@ type goalView struct {
 	// ForgeWaits is one line per open published PR that waits on the forge ("#12 waiting: ...")
 	// and KeeperActions the last keeper actions, newest first; only `mill goal show` (text)
 	// reads them.
-	ForgeWaits    []string
+	ForgeWaits []string
+	// RunStopped is the what of the run-stopped item of the goal ("the run of g1 (pid N)
+	// stopped at ..."), "" when its run did not die; only `mill goal show` (text) reads it.
+	RunStopped    string
 	KeeperActions []store.KeeperAction
 }
 
@@ -1101,6 +1107,9 @@ func printGoalView(w io.Writer, v goalView) {
 		fmt.Fprintf(w, "  reason    %s\n", v.Goal.Reason)
 	}
 	fmt.Fprintf(w, "  spend     %s tokens (billable), $%.2f\n", fmtInt(v.Usage.Tokens(budget.CountBillable)), v.Usage.CostUSD)
+	if v.RunStopped != "" {
+		fmt.Fprintf(w, "  run       %s; start it again with `mill run %s`\n", v.RunStopped, v.Goal.ID)
+	}
 	if len(v.Tasks) == 0 {
 		fmt.Fprintf(w, "\nno tasks yet (the plan is %s)\n", v.Goal.Status)
 		return
