@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
+	"github.com/msidorkevich/mill/internal/overlap"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -38,7 +39,14 @@ func combinedHoldBack(ctx context.Context, env Env, paths project.Paths, cfg con
 			set = append(set, id)
 		}
 	}
-	if len(set) < 2 {
+	if len(set) == 0 {
+		return nil, nil
+	}
+	others, err := overlappingOtherGoals(ctx, paths, s, goalID, set)
+	if err != nil {
+		return nil, fmt.Errorf("combined check: %w; nothing was published (skip the check with --no-combined)", err)
+	}
+	if len(set)+len(others) < 2 {
 		return nil, nil
 	}
 	skip := "; nothing was published (skip the check with --no-combined)"
@@ -48,7 +56,7 @@ func combinedHoldBack(ctx context.Context, env Env, paths project.Paths, cfg con
 	if set, held, err = leaveOutBaseConflicts(ctx, env, paths, cfg, s, set); err != nil {
 		return nil, fmt.Errorf("combined check: %w%s", err, skip)
 	}
-	if len(set) < 2 {
+	if len(set) == 0 || len(set)+len(others) < 2 {
 		return held, nil
 	}
 	out := &lockedWriter{w: env.Stdout}
@@ -58,9 +66,9 @@ func combinedHoldBack(ctx context.Context, env Env, paths project.Paths, cfg con
 	}
 	p.MaxParallelGates = cfg.MaxParallelGates
 	claimer := store.NewClaimer("review approve")
-	for len(set) >= 2 {
+	for len(set) > 0 && len(set)+len(others) >= 2 {
 		res, err := keeper.Combined(ctx, keeper.Options{
-			Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Pipeline: p, Goal: goalID, Tasks: set,
+			Store: s, Cfg: cfg, Paths: paths, Host: p.Host, Pipeline: p, Goal: "", Tasks: slices.Concat(set, others),
 			Out: out, Claimer: claimer, MaxParallelGates: cfg.MaxParallelGates, GateSlotPoll: approveGateSlotPoll, Sleep: env.FetchSleep,
 		})
 		if err != nil {
@@ -73,11 +81,33 @@ func combinedHoldBack(ctx context.Context, env Env, paths project.Paths, cfg con
 		if res.Partner != "" {
 			pair = append(pair, res.Partner)
 		}
-		if res.Culprit == "" || slices.ContainsFunc(pair, func(id string) bool { return !slices.Contains(set, id) }) {
+		if res.Culprit == "" || slices.ContainsFunc(pair, func(id string) bool { return !slices.Contains(set, id) && !slices.Contains(others, id) }) {
 			return nil, fmt.Errorf("combined check over %s is red but names no culprit among them (culprit %q, partner %q): %s%s",
-				strings.Join(set, ", "), res.Culprit, res.Partner, strings.TrimSpace(res.Failed), skip)
+				strings.Join(slices.Concat(set, others), ", "), res.Culprit, res.Partner, strings.TrimSpace(res.Failed), skip)
 		}
 		failed := strings.TrimSpace(res.Failed)
+		var own, foreign []string
+		for _, id := range pair {
+			if slices.Contains(others, id) {
+				foreign = append(foreign, id)
+			} else {
+				own = append(own, id)
+			}
+		}
+		if len(foreign) > 0 {
+			// A task of another goal is never published here; only the goal's own task is held.
+			others = slices.DeleteFunc(others, func(id string) bool { return slices.Contains(foreign, id) })
+			if len(own) == 0 {
+				fmt.Fprintf(env.Stderr, "combined check: %s of another goal fails or conflicts: %s; leaving it out of the check\n",
+					strings.Join(foreign, ", "), failed)
+				continue
+			}
+			fmt.Fprintf(env.Stderr, "combined check: %s conflicts with %s of goal %s: %s; not publishing %s. Fix one and run `mill review approve` again\n",
+				strings.Join(own, ", "), strings.Join(foreign, ", "), goalOf(foreign[0]), failed, strings.Join(own, ", "))
+			held = append(held, own...)
+			set = slices.DeleteFunc(set, func(id string) bool { return slices.Contains(own, id) })
+			continue
+		}
 		if res.Partner != "" {
 			fmt.Fprintf(env.Stderr, "combined check: %s conflicts with %s: %s; not publishing them. Fix one and run `mill review approve` again\n",
 				res.Culprit, res.Partner, failed)
@@ -89,6 +119,80 @@ func combinedHoldBack(ctx context.Context, env Env, paths project.Paths, cfg con
 		set = slices.DeleteFunc(set, func(id string) bool { return slices.Contains(pair, id) })
 	}
 	return held, nil
+}
+
+// goalOf returns the goal part of a task ID such as "g1/a".
+func goalOf(taskID string) string {
+	g, _, _ := strings.Cut(taskID, "/")
+	return g
+}
+
+// overlappingOtherGoals returns the ready branches of other open goals that share changed paths
+// (overlap.Shared) with a task of set: tasks verified with a passed gate on their head, or
+// published. They join the combined check but are never published by approve.
+func overlappingOtherGoals(ctx context.Context, paths project.Paths, s *store.Store, goalID string, set []string) ([]string, error) {
+	changed := func(br store.Branch) ([]string, error) {
+		start := br.StartSHA
+		if start == "" {
+			start = br.BaseSHA
+		}
+		if start == "" {
+			return nil, fmt.Errorf("branch %s has no recorded starting point; rebase it with `mill task rebase`", br.Name)
+		}
+		return overlap.Paths(ctx, paths.Root, start, br.HeadSHA)
+	}
+	var mine [][]string
+	for _, id := range set {
+		br, err := s.GetBranch(ctx, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("read the branch of %s: %w", id, err)
+		}
+		if br.HeadSHA == "" {
+			continue
+		}
+		ps, err := changed(br)
+		if err != nil {
+			return nil, fmt.Errorf("changed paths of %s: %w", id, err)
+		}
+		mine = append(mine, ps)
+	}
+	goals, err := s.ListGoals(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var others []string
+	for _, g := range goals {
+		if g.ID == goalID || g.Status == store.GoalLanded {
+			continue
+		}
+		tasks, err := s.GoalTasks(ctx, g.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range tasks {
+			if t.Status != store.TaskVerified && !store.IsPublished(t.Status) {
+				continue
+			}
+			br, err := s.GetBranch(ctx, t.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read the branch of %s: %w", t.ID, err)
+			}
+			if br.Name == "" || br.HeadSHA == "" || br.GateSHA != br.HeadSHA {
+				continue
+			}
+			ps, err := changed(br)
+			if err != nil {
+				return nil, fmt.Errorf("changed paths of %s: %w", t.ID, err)
+			}
+			if slices.ContainsFunc(mine, func(m []string) bool { return len(overlap.Shared(m, ps)) > 0 }) {
+				others = append(others, t.ID)
+			}
+		}
+	}
+	return others, nil
 }
 
 // leaveOutBaseConflicts splits set, verified tasks in review order, for the combined check, which
