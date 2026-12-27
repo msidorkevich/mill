@@ -2464,7 +2464,9 @@ results`; a removal that fails is reported with its path and makes gc exit non-z
 Reviewers comment on the pull request of a published task. mill reads those comments through the
 status hook's `pr-comments` query (the contract, and the `+1` and `/mill fix` markers, are in
 [REFERENCE.md](REFERENCE.md#forge-query-pr-comments)), stores them, and lists the new ones in Needs
-you. Nothing is sent to the agent until you choose it.
+you. Nothing is sent to the agent until you choose it. With the Forgejo hook the token needs the
+`read:user` scope for this (the hook asks `GET /user` whose `/mill fix` comments count);
+`mill doctor` checks it.
 
 1. **See what is new.** A published task with new comments is listed in Needs you as `N new PR
    comments` (or `1 new PR comment`), with its PR. `mill needs` prints that item with the count

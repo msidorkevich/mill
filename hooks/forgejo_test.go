@@ -42,6 +42,8 @@ type fjServer struct {
 	wantAuth string
 	// repoStatus, when set, answers GET /repos/{owner}/{repo} with this error status.
 	repoStatus int
+	// fjUserStatus, when set, answers GET /user with this error status.
+	fjUserStatus int
 	// createStatus and patchStatus, when set, answer POST /pulls and PATCH /pulls/{index} with
 	// this error status.
 	createStatus, patchStatus int
@@ -102,6 +104,8 @@ func (s *fjServer) handle(w http.ResponseWriter, r *http.Request) {
 	repoPath := fmt.Sprintf("/api/v1/repos/%s/%s", s.owner, s.repo)
 	pullsPath := repoPath + "/pulls"
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user" && s.fjUserStatus != 0:
+		answer(s.fjUserStatus, map[string]any{"message": "token does not have at least one of required scope(s): [read:user]"})
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/user":
 		answer(http.StatusOK, map[string]any{"login": s.fjcUser})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoPath+"/issues/") && strings.HasSuffix(r.URL.Path, "/comments"):
@@ -429,7 +433,7 @@ func TestForgejoDerivesAPIBaseAndRepoFromRemote(t *testing.T) {
 			if err != nil {
 				t.Fatalf("fake curl was not run: %v", err)
 			}
-			if got := strings.TrimSpace(string(data)); got != tc.wantURL {
+			if got, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n"); got != tc.wantURL {
 				t.Fatalf("requested %q, want %q", got, tc.wantURL)
 			}
 		})
@@ -446,7 +450,8 @@ func TestForgejoRemoteURLOfTheDocumentWinsOverOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fake curl was not run: %v", err)
 	}
-	if got, want := strings.TrimSpace(string(data)), "https://forge.example/api/v1/repos/acme/widgets"; got != want {
+	if got, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n"); got != "https://forge.example/api/v1/repos/acme/widgets" {
+		want := "https://forge.example/api/v1/repos/acme/widgets"
 		t.Fatalf("requested %q, want %q", got, want)
 	}
 }
@@ -473,7 +478,7 @@ func TestForgejoAPIOverrideReplacesDerivedBaseAndKeepsRepoFromRemote(t *testing.
 	res := fjRunHook(t, dir, "", "MILL_FORGEJO_API="+s.srv.URL+"/api/v1/", "FORGEJO_TOKEN=test-token", "MILL_HOOK_CHECK=1")
 	fjExpectCheckOK(t, res)
 	reqs := s.recorded()
-	if len(reqs) != 1 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/api/v1/repos/acme/widgets" {
+	if len(reqs) < 1 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/api/v1/repos/acme/widgets" {
 		t.Fatalf("requests = %+v, want GET /api/v1/repos/acme/widgets on the override", reqs)
 	}
 }
@@ -510,7 +515,7 @@ func TestForgejoHookKeepsTokenOffCurlArgs(t *testing.T) {
 		}
 	}
 	reqs := s.recorded()
-	if len(reqs) != 1 || reqs[0].Auth != "token "+token {
+	if len(reqs) == 0 || reqs[0].Auth != "token "+token {
 		t.Fatalf("requests = %+v, want one with Authorization: token <FORGEJO_TOKEN>", reqs)
 	}
 }
@@ -564,8 +569,45 @@ func TestForgejoCheckModeSucceedsWithRepositoryAccess(t *testing.T) {
 		t.Errorf("stdout = %q, want the repository named", res.Stdout)
 	}
 	reqs := s.recorded()
-	if len(reqs) != 1 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/api/v1/repos/acme/widgets" {
-		t.Fatalf("requests = %+v, want only GET /api/v1/repos/acme/widgets", reqs)
+	if len(reqs) != 2 || reqs[0].Method != http.MethodGet || reqs[0].Path != "/api/v1/repos/acme/widgets" ||
+		reqs[1].Method != http.MethodGet || reqs[1].Path != "/api/v1/user" {
+		t.Fatalf("requests = %+v, want GET /api/v1/repos/acme/widgets then GET /api/v1/user", reqs)
+	}
+}
+
+func TestForgejoCheckModeFailsNamingReadUserWhenUserIsRefused(t *testing.T) {
+	fjRequireTools(t)
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLocked(func() { s.fjUserStatus = code })
+			dir := fjGitRepo(t, "https://forge.example/acme/widgets.git")
+			res := fjRunHook(t, dir, "", append(fjEnv(s), "MILL_HOOK_CHECK=1")...)
+			if res.Code != 1 {
+				t.Fatalf("exit %d with GET /user refused, want 1\nstdout: %s", res.Code, res.Stdout)
+			}
+			for _, want := range []string{"forgejo hook: ", "read:user", "pr-comments", fmt.Sprintf("HTTP %d", code), "required scope"} {
+				if !strings.Contains(res.Stderr, want) {
+					t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+				}
+			}
+		})
+	}
+}
+
+func TestForgejoCheckModeFailsNamingTheStatusWhenUserAnswersAnotherError(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLocked(func() { s.fjUserStatus = http.StatusInternalServerError })
+	dir := fjGitRepo(t, "https://forge.example/acme/widgets.git")
+	res := fjRunHook(t, dir, "", append(fjEnv(s), "MILL_HOOK_CHECK=1")...)
+	if res.Code != 1 {
+		t.Fatalf("exit %d with GET /user failing, want 1\nstdout: %s", res.Code, res.Stdout)
+	}
+	for _, want := range []string{"HTTP 500", "MILL_FORGEJO_API"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
 	}
 }
 

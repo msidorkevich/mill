@@ -501,7 +501,8 @@ server's `/api/v1`.
 1. Create an access token for the account that owns the pull requests, with the **repository**
    scope: `read:repository` to read (the status, pr-state, pr-list and pr-comments queries) and
    `write:repository` to open and update pull requests and to post the `mill/merge-order` status.
-   Add the **issue** scopes too: `read:issue` for the `pr-comments` query (a PR's conversation
+   Add `read:user` (the **user** scope) for the `pr-comments` query, which asks `GET /user` whose
+   token it is. Add the **issue** scopes too: `read:issue` for the `pr-comments` query (a PR's conversation
    comments are issue comments) and `write:issue` when the token is also to write them. The script
    sends it as `Authorization: token ...`.
 2. Copy `hooks/forgejo/pr.sh` from the mill repository into your repository at
@@ -547,7 +548,8 @@ when that is absent), it creates no new pull request, prints a message and exits
 merged into another branch, was closed unmerged, or there is none, it opens a new one.
 
 `mill doctor` runs the script in check mode: it needs `curl`, `jq` and `FORGEJO_TOKEN`, and reads
-`/repos/{owner}/{repo}`. A token without the read scope, or one that cannot see the repository, fails
+`/repos/{owner}/{repo}` and `GET /user` (the `read:user` scope `pr-comments` needs; a 401 or 403
+there fails the check and names it). A token without the read scope, or one that cannot see the repository, fails
 the check and names the scope to add (`read:repository`, with `write:repository` to open pull
 requests). With the `status` event configured, the check also probes whether the token can write
 commit statuses, on the all-zero SHA, so nothing is created: a refusal only warns.
