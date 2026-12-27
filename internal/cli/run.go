@@ -1660,6 +1660,25 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 			// One blocked by a failed publish is moved and published.
 			Reprepare: func(ctx context.Context, t store.Task) error {
 				rv := &taskmove.Resolver{Pipeline: p, Out: out, Who: "run"}
+				// One its verifier rejected is implemented and verified again: it stays
+				// pending, only moved onto its current base.
+				rejected, err := verifierRejected(ctx, s, t.ID)
+				if err != nil {
+					return err
+				}
+				if rejected {
+					if t.Status != store.TaskPending {
+						if err := s.RetryTask(ctx, t.ID); err != nil {
+							return err
+						}
+					}
+					fmt.Fprintf(out, "%s: its verifier rejected its last head: back to pending, to be implemented and verified again. Next: %s\n", t.ID, retryNext(t.ID))
+					if t, err = s.GetTask(ctx, t.ID); err != nil {
+						return err
+					}
+					t.RestackBlockedFrom = ""
+					return reprepareTask(ctx, env, s, cfg, paths, rv, t)
+				}
 				if publishBlocked(t) {
 					return republishBlocked(ctx, env, s, cfg, paths, claimer, rv, t)
 				}
@@ -1809,6 +1828,23 @@ func (w *runKeeperWork) retryHeld(ctx context.Context, item store.KeeperWork) (s
 	if !held {
 		fmt.Fprintf(w.env.Stdout, "%s: retry: %s\n", t.ID, nothing)
 		return nothing, nil
+	}
+	rejected, err := verifierRejected(ctx, w.s, t.ID)
+	if err != nil {
+		return "", fmt.Errorf("retry %s: %w", t.ID, err)
+	}
+	if rejected {
+		if err := w.s.RetryTask(ctx, t.ID); err != nil {
+			return "", fmt.Errorf("retry %s: %w; run `mill task retry %s`", t.ID, err, t.ID)
+		}
+		fmt.Fprintf(w.env.Stdout, "%s: its verifier rejected its last head: back to pending, to be implemented and verified again. Next: %s\n", t.ID, retryNext(t.ID))
+		w.mu.Lock()
+		if w.freed == nil {
+			w.freed = map[string]bool{}
+		}
+		w.freed[t.GoalID] = true
+		w.mu.Unlock()
+		return store.TaskPending, nil
 	}
 	rv := &taskmove.Resolver{Pipeline: o.Pipeline, Out: o.Out, Who: w.who}
 	if publishBlocked(t) {
