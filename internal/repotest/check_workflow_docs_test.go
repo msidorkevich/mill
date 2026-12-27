@@ -24,14 +24,15 @@ func TestCheckWorkflowRunsOnlyDocTestsForDocsOnlyPullRequests(t *testing.T) {
 	wf := string(repoFile(t, ".github/workflows/check.yml"))
 
 	jobs := wf[strings.Index(wf, "\njobs:\n"):]
-	if n := len(regexp.MustCompile(`(?m)^  [A-Za-z0-9_-]+:\s*$`).FindAllString(jobs, -1)); n != 1 {
-		t.Errorf("check.yml has %d jobs, want 1", n)
+	names := regexp.MustCompile(`(?m)^  ([A-Za-z0-9_-]+):\s*$`).FindAllStringSubmatch(jobs, -1)
+	if len(names) != 2 || names[0][1] != "scope" || names[1][1] != "check" {
+		t.Errorf("check.yml jobs = %v, want scope then check", names)
 	}
-	if !regexp.MustCompile(`(?m)^  check:\s*$`).MatchString(jobs) {
-		t.Error("check.yml has no job check")
+	if !regexp.MustCompile(`(?m)^    needs: scope\s*$`).MatchString(jobs) {
+		t.Error("job check does not need scope")
 	}
 	if regexp.MustCompile(`(?m)^    if:`).MatchString(jobs) {
-		t.Error("job check has a job-level if")
+		t.Error("a job has a job-level if")
 	}
 
 	for _, want := range []string{"push:", "pull_request:", "schedule:", "workflow_dispatch:"} {
@@ -46,7 +47,8 @@ func TestCheckWorkflowRunsOnlyDocTestsForDocsOnlyPullRequests(t *testing.T) {
 	scope := stepBlock(t, wf, "scope")
 	for _, want := range []string{
 		"id: scope",
-		"if: github.event_name == 'pull_request'",
+		"EVENT: ${{ github.event_name }}",
+		`[ "$EVENT" = pull_request ]`,
 		"github.event.pull_request.base.sha",
 		"git diff --name-only",
 		"docs/*.md",
@@ -58,12 +60,12 @@ func TestCheckWorkflowRunsOnlyDocTestsForDocsOnlyPullRequests(t *testing.T) {
 		}
 	}
 
-	if mk := stepBlock(t, wf, "make ci"); !strings.Contains(mk, "if: steps.scope.outputs.docs_only != 'true'") {
+	if mk := stepBlock(t, wf, "make ci"); !strings.Contains(mk, "if: needs.scope.outputs.docs_only != 'true'") {
 		t.Errorf("make ci step is not guarded by docs_only != 'true':\n%s", mk)
 	}
 
 	doc := stepBlock(t, wf, "doc tests")
-	for _, want := range []string{"if: steps.scope.outputs.docs_only == 'true'", "./internal/repotest", "--junitfile ${{ runner.temp }}/junit.xml"} {
+	for _, want := range []string{"if: needs.scope.outputs.docs_only == 'true'", "./internal/repotest", "--junitfile ${{ runner.temp }}/junit.xml"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("doc tests step lacks %q", want)
 		}

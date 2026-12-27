@@ -87,11 +87,12 @@ read, the run fails and asks for `BURNERS`, so a stress run never guesses.
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
 through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make ci` on
 ubuntu-latest and macos-latest (`.github/workflows/check.yml`). Pushes to master, the nightly run and
-manual runs check both systems. A pull request always runs Linux, and runs macOS only when it is
-macOS-specific: a changed path lies under `internal/host/` or `internal/awake/`, ends in `_darwin.go`,
-matches `internal/cli/run_awake*.go`, or is a file whose content mentions `caffeinate`, or is a `.go` file
-with a `//go:build` line naming darwin or that contains `runtime.GOOS`. Otherwise the macOS leg prints why it
-was skipped and passes. Pushes to `review/*/ci-probe` run on Linux only. A pull request that changes only
+manual runs check both systems. A pull request always runs Linux, and runs macOS only when a changed
+path is macOS-specific: it lies under `internal/host/` or `internal/awake/`, ends in `_darwin.go`, or
+matches `internal/cli/run_awake*.go` (paths only, file text is not searched). A small `scope` job on Linux
+decides this first, so a pull request that needs no macOS has no macOS leg and never waits for a macOS
+runner. Pushes to `review/*/ci-probe` run on Linux only. A new push cancels the older run of a pull request,
+but never a master run that has started, so master reports a result even during a burst of merges. A pull request that changes only
 `docs/**/*.md` runs just the doc tests (`internal/repotest`) under the same `check` job, so a docs-only
 change does not run the full suite. The job keeps its name, `check`, in that case too. Pushes to master,
 the nightly run and manual runs always run everything. The `flaky` CI job runs
