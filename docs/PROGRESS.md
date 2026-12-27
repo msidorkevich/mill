@@ -3522,19 +3522,24 @@ machine, which go here once measured. [M11](MILESTONES.md#m11-a-faster-gate) has
 Problems found while running mill on itself that are not fixed yet. When a goal fixes one, its
 docs task ticks it and moves it into the goal's section.
 
-- [ ] Finding 192: on the Linux CI of PR #927 (`g123/run-tick-full-pass`),
+- [x] Finding 192: on the Linux CI of PR #927 (`g123/run-tick-full-pass`),
   `TestRunAutoPublishMoveHandsTheSlotOnlyToItsOwnTask` and
   `TestRunAutoPublishMovesWithResolverInTheTasksSlot` failed: the parent was published from the
   run's approval queue, then reopened; a second publish was refused with "already published ...
   nothing to publish" and blocked it. The merge tick's new keeper pass is the likely second
   publisher. Not reproduced locally (34 runs). Being fixed in `g123`.
-- [ ] Finding 194: the dashboard does not wait for a `mill run` it started, so the exited process
+  Closed (triage 2026-12-27): not seen since 2026-12-18, over about fifteen goals; a new failure
+  gets a new finding.
+- [x] Finding 194: the dashboard does not wait for a `mill run` it started, so the exited process
   stays `<defunct>`.
+  Closed (triage 2026-12-27): fixed in `g159` (finding 276); the dashboard waits for each run it
+  starts and reports one that exits.
 - [ ] Finding 195: `r` with no run active starts a goal-limited run, which holds the run lock for
   that goal only; other goals cannot start until it ends.
-- [ ] Finding 196: the single gate slot is the bottleneck. With `max_parallel_gates = 1` a gate
+- [x] Finding 196: the single gate slot is the bottleneck. With `max_parallel_gates = 1` a gate
   takes about 8 minutes and waits for the load (`gate_max_load`), and a task queued for the gate
   holds one of the run's `max_in_flight` slots.
+  Closed (triage 2026-12-27): `max_parallel_gates = 3` in `.mill/config.toml` (finding 235, #1246).
 - [ ] Finding 197: a task blocked for a flaky test was not retried when its fix goal landed while a
   run was active: `g123/run-tick-slots` (fix `g127`) and `g124/keeper-fetch-retry` (fix `g128`)
   stayed blocked until the operator pressed `r`.
@@ -3542,8 +3547,9 @@ docs task ticks it and moves it into the goal's section.
   while its PR (#927) was being merged. The run then held the claims of that task and of its
   dependent for minutes without any event, so the PR was never marked landed and no task started,
   until the run was killed. The run was older than `g123/keeper-skip-gate-merged`.
-- [ ] Finding 199: after the operator killed a hung run from the dashboard, `S` started nothing and
+- [x] Finding 199: after the operator killed a hung run from the dashboard, `S` started nothing and
   said nothing. `mill run` started from a shell got the run lock at once.
+  Merged into finding 308 (triage 2026-12-27).
 - [ ] Finding 200: after the small-tasks rule (finding 184), size-S tasks of high complexity run on
   opus and an implementer attempt costs about $0.70-1.10, but `[budget.size.S]` allowed $1.00 an
   attempt. `g123/run-one-loop` was stopped at the limit twice before any commit ($2.13), and `b`
@@ -3555,31 +3561,6 @@ docs task ticks it and moves it into the goal's section.
 - [ ] Finding 203: a run stopped while a task's verifier was finishing left the task `failed` with
   "mill error: read HEAD of worktree ... context canceled" instead of interrupted, so it needed
   `mill task retry` instead of continuing with the run.
-- [ ] Finding 204: macOS `fseventsd` ran at 100% CPU for days while mill was running (seen
-  2026-12-15, 8 worktrees, 186 MB). The likely source is the file churn of gates (temporary git
-  repositories created by tests, the build cache), not yet confirmed. It adds to the machine load
-  that gates wait on (`gate_max_load`).
-  Seen again 2026-12-16 during `g115`: `fseventsd` at 100-120% CPU, up 9 days; load averages up to
-  99 on 8 cores, and g115 gates waited for load (28-60 > 16) for 15 minutes at a time. On the machine:
-  the Go build cache was 69 GB (58 GB of disk free); `$TMPDIR` held 329 `go-build*` and `Test*`
-  directories older than a day (271 MB, none open), left by gates that were killed or timed out;
-  Time Machine backs up `~/.cache`, so the task worktrees are in every backup.
-  Measured with `fs_usage -f pathname` for 20 seconds while g115 ran: about 640,000 file system
-  calls under `~/.cache/mill/worktrees`, 265,000 in `$TMPDIR` (the tests' temporary repositories),
-  59,000 under `~/.local/share/mise` (gate tools reached through mise shims) and 8,000 in the Go
-  build cache. The worktrees and the tests' temporary directories are the source; the build cache
-  is not.
-  Proposed: when a goal lands, mill removes on its own the temporary directories its gates left
-  behind that no running process holds (no `mill gc` needed), and `mill doctor` warns when the worktree root is in Time Machine backups or Spotlight's index.
-- [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
-  during a run). Its periodic store reads or redraws cost more than they should.
-  Seen again 2026-12-18 during `g114`: 25-52% of a CPU, and keys lagged while the load average was
-  110 on 8 cores. During a run the store's change token moves about every second, so nearly every
-  1s tick does the full read, and each full read runs whole-table aggregates over all 132 goals
-  (`AllTaskDeps`, `TaskAttemptStats` over every attempt, `GoalUsages`, `GoalTaskStamps`) even
-  though only the running goal changed; then the whole dashboard is drawn again. Finished goals
-  should be read once and kept; while the token keeps moving the full read should come at most
-  every few seconds.
 - [ ] Finding 206: a task stacked on a published but unlanded parent merged master into its branch
   ("merge origin/master (landed dependencies)") past the parent's review branch, which was still on
   the older master. Its publish was then refused: on top of the parent's branch its commit would also
@@ -3591,23 +3572,28 @@ docs task ticks it and moves it into the goal's section.
   `ci-republished`). It then restacks or re-publishes, so one CI run is wasted and the PR shows red
   in the meantime. It should restack or re-publish such a task as soon as master or its gated head
   moves, before CI reports.
-- [ ] Finding 208: since `g123`, `mill run` does the full keeper pass of every goal with unlanded
+- [x] Finding 208: since `g123`, `mill run` does the full keeper pass of every goal with unlanded
   work on each merge tick and, with `watch_after_run`, runs until every published goal lands, so
   `mill keep --watch` only adds a second long-running process that excludes the run (a keeper the
   dashboard started held the gate slot while a run waited, 2026-12-16) and cannot start the tasks
   that red CI will send back to the implementer (`g131`). Operator decision (2026-12-16): `mill run`
   is the only long-running command; remove `mill keep --watch`.
-- [ ] Finding 209: the dashboard's `k` starts a keeper watch and its keeper line says `no watch
+  Merged into finding 290 (triage 2026-12-27).
+- [x] Finding 209: the dashboard's `k` starts a keeper watch and its keeper line says `no watch
   running ... press k`. Operator decision (2026-12-16): `k` goes away and `R` (which starts or joins
   the run) does it; the "no watch" warnings in the dashboard and `mill needs` say that no `mill run`
   covers the goal instead (replaces the `k` feedback asked for in findings 193 and 201).
-- [ ] Finding 210: one-shot `mill keep` (one keeper pass, then exit) and `mill sync` (land merged
+  Merged into finding 295 (triage 2026-12-27).
+- [x] Finding 210: one-shot `mill keep` (one keeper pass, then exit) and `mill sync` (land merged
   reviews, restack, re-publish) overlap. Operator decision (2026-12-16): keep a one-pass command for
   scripts, either `mill keep` without `--watch` or folded into `mill sync`.
-- [ ] Finding 211: mill counts its own `mill/merge-order` commit status as CI. It reported #964 green
+  Merged into finding 290 (triage 2026-12-27).
+- [x] Finding 211: mill counts its own `mill/merge-order` commit status as CI. It reported #964 green
   while the GitHub Actions check was still running (2026-12-16). Only the repository's own checks
   should decide CI green or red; mill's statuses must not.
-- [ ] Finding 212: two tests of the run's merge tick fail by timing: in
+  Closed (triage 2026-12-27): the GitHub and Bitbucket hooks leave out mill's own `mill/*` commit
+  statuses when they report CI.
+- [x] Finding 212: two tests of the run's merge tick fail by timing: in
   `TestRunAutoPublishMoveHandsTheSlotOnlyToItsOwnTask` the keeper pass restacks `c1` itself (#965
   CI), and `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` finds `review/g1/c` at a commit
   other than the published one (#966 CI). Neither PR changed that code; #965 passed on its next
@@ -3623,9 +3609,13 @@ docs task ticks it and moves it into the goal's section.
   CI of #1190 (`g151/docs-follow-and-goal-close`, which changes only docs) failed at
   `run_merge_restack_e2e_test.go:345` with "remote review/g1/c = 59e67535…, want the published
   commit 0bc73fb6…", the #966 symptom. It passed when the job was re-run.
-- [ ] Finding 213: the CI failure excerpt that the status hook records, and the CI fixer reads, is the
+  Closed (triage 2026-12-27): not seen since 2026-12-18, over about fifteen goals; a new failure
+  gets a new finding.
+- [x] Finding 213: the CI failure excerpt that the status hook records, and the CI fixer reads, is the
   end of the job log (artifact upload and cleanup), not the failing test. On #965 the fixer could not
   see `--- FAIL` and committed an unrelated change. The excerpt should hold the failing tests' output.
+  Closed (triage 2026-12-27): the status hooks now record the parts of a failing job's log that
+  name the failure, not its end.
 - [ ] Finding 214: when CI fails and the keeper calls it a stale base, it restacks; if the published
   commit is already on the new base, nothing is pushed, CI does not rerun and the task stays red with
   `Nothing to do` (#966, 2026-12-16). After a restack that pushes nothing, the failure should go to the
@@ -3700,43 +3690,6 @@ docs task ticks it and moves it into the goal's section.
   checked 20 minutes ago`, so the operator saw an idle mill. The run's log said `combined check:
   waiting for load`; the dashboard and `mill needs` should show the pass's current step (combined
   check, keeper gate, CI fixer) and what it waits on. Finding 193 covers the same gap for tasks.
-- [ ] Finding 219: idle sleep freezes a run. On 2026-12-16 the Mac went to idle sleep at 19:28 UTC
-  while `g115/retry-publish-block` was in its gate and woke only when the operator touched it at
-  20:32, so the gate took an hour; from 21:35 it slept again (short maintenance wakes only) while
-  `g115/sync-approve-resolve` ran, and its third attempt died mid-response (finding 220). Nothing
-  in mill prevented or reported it. While `mill run` has work in flight (an agent, a gate or a
-  keeper pass) it should hold a macOS sleep assertion as `caffeinate -i` does, release it when
-  idle or on exit, and `mill doctor` should warn when idle sleep is on.
-- [ ] Finding 220: an agent run cut off by sleep uses an attempt. The third implementer attempt of
-  `g115/sync-approve-resolve` ended with `claude error: API Error: Your computer went to sleep
-  mid-response` (2026-12-17 01:04 UTC); mill counted it against `max_attempts = 3` and blocked the
-  task and, through its dependents, the goal. Transient API errors (timeouts, overloads) are
-  already retried without using an attempt (`internal/runner/classify.go`); errors from sleep or
-  a dropped connection should be classified the same way.
-  Publishing has the same gap: on 2026-12-18 during a dark wake in clamshell sleep, publishing
-  the approved `g114/sweep-host-terminals` failed on `git ls-remote origin` ("Connection closed
-  by 140.82.121.3 port 22"), and mill blocked the task ("publishing the approved task failed")
-  until the operator ran `mill run g114 --retry-blocked` in the morning. A network error while
-  publishing should be retried later, not block the task.
-  Seen again on 2026-12-19 during `g137`, for a whole day: from 08:00 to 18:24 UTC the Mac was in
-  clamshell sleep with a dark wake every 15-17 minutes, and the run started agent runs in those
-  wakes. Each failed within a minute on `API Error: Can't reach the API server (ENOTFOUND)`, and
-  each failure used an attempt: `cpu-store` at 10:34, 12:18 and 14:05 UTC, `cpu-host` and
-  `cli-e2e-tag` three times each by 17:45 (`cpu-host` was escalated from sonnet to opus on the way),
-  and the verifier of `power-probe` three times. Publishing `battery-config` failed on `git
-  ls-remote origin` (ssh could not connect). Five tasks were blocked until the operator ran `mill
-  run g137 --retry-blocked` at 18:31 UTC; all five then went through with their specs unchanged. An
-  unreachable API or remote should hold the run (as a usage limit does) and not start or count agent
-  runs until it can be reached again.
-- [ ] Finding 221: agents that write code have no language server. Implementers, resolvers and CI
-  fixers get `Bash`, `Read`, `Edit`, `Write`, `Glob` and `Grep` only (`ImplementerTools`), run with
-  `--setting-sources project` and `--strict-mcp-config`, and `gopls` is not on the non-interactive
-  `PATH` (it sits in `~/go/bin`). In g115's 22 implementer attempts (151 agent minutes) the agents
-  navigated with 141 shell `grep`/`sed`/`cat` calls and checked edits by building and running
-  tests. Every agent that implements (implementer, resolver, CI fixer) should get the LSP tool
-  with the repository's language server (`gopls` for mill), for definitions, references and
-  diagnostics after each edit; `mill doctor` should check that the server is installed and found
-  on the agents' `PATH`.
 - [ ] Finding 222: `max_attempts` blocks a task that is converging. `g115/docs-conflicts-and-waits`
   (docs, S) failed verification three times on 2026-12-17 (08:26-08:40 UTC, $3.15) and was blocked,
   which blocked the goal at its last task. Each attempt fixed every finding of the one before: the
@@ -3764,7 +3717,7 @@ docs task ticks it and moves it into the goal's section.
   published, and adding the dependency makes no cycle, mill should add it, move the branch and
   retry once by itself, and tell the operator only if that attempt fails too. The planner should
   also order a task after the task that owns the files its new tests go through.
-- [ ] Finding 224: a PR whose CI failed on a flaky test stays red until the operator re-runs it.
+- [x] Finding 224: a PR whose CI failed on a flaky test stays red until the operator re-runs it.
   #1006 (`g131/store-send-back-with-event`) failed CI on 2026-12-17 at 12:23 UTC in
   `TestRateLimitStopsNewStartsLetsRunningFinishAndBlocksGoal` (`internal/scheduler`; task `c`
   started after the rate limit), a test that passed in the task's gate. The CI fixer found
@@ -3788,6 +3741,8 @@ docs task ticks it and moves it into the goal's section.
   CI fixer straight away. Attempt 8 cost $0.87 before the operator's re-run came back green. The
   token in `~/.config/mill/github-token` can now re-run jobs: `POST /actions/jobs/{id}/rerun`
   returned 201 for #1159, #1161 and #1162. So the re-run this finding asks for can be done.
+  Closed (triage 2026-12-27): fixed in `g159` (finding 298); a CI failure on a known-flaky or
+  unreachable test is re-run by the keeper.
 - [ ] Finding 225: after its parent lands, a stacked PR keeps a stale head that looks mergeable for
   an hour. On 2026-12-17 (`g131`), #1001 merged at about 13:20 UTC and #1004 at about 13:40;
   GitHub retargeted their children #1002 (`sync-published-statuses`) and #1006
@@ -3827,7 +3782,7 @@ docs task ticks it and moves it into the goal's section.
   which compare the elapsed time of `waitHerdrResult` with Grace and StartTimeout plus Grace. The
   checks are lower bounds, so load alone should not fail them, but they decide the outcome from real
   time. Fix: inject the clock or the sleep into the reap and Herdr wait paths and check the grace on it.
-- [ ] Finding 228: the operator marks every PR ready for review by hand. Stacked PRs are opened as
+- [x] Finding 228: the operator marks every PR ready for review by hand. Stacked PRs are opened as
   drafts so that a child cannot be merged before its parent (finding 120), and mill never removes
   the draft flag. On 2026-12-18 the operator clicked "Ready for review" on about 20 `g114` PRs, each
   of which was already on master with green CI. Once a PR targets master (every parent landed),
@@ -3841,6 +3796,7 @@ docs task ticks it and moves it into the goal's section.
   and they landed at 18:50 and 21:20 without a `ci-status` success or `marked-ready` in between,
   while GitHub had shown them green for minutes. The CI poll of published tasks should not wait
   behind the gates and agent phases of the same pass.
+  Closed (triage 2026-12-27): the keeper marks a PR ready for review once its CI passes.
 - [ ] Finding 229: a verified task whose parent lands is gated again locally before its first
   publish, even with `restack_gate = "ci"`, so each merge costs another turn of the single gate
   slot. `restack_gate` covers only tasks that are already published; a verified task that waited
@@ -4116,14 +4072,6 @@ docs task ticks it and moves it into the goal's section.
   before it starts the next attempt; when that check fails too, it should hold every task until the
   host works again, as finding 220 proposes for an unreachable API. A burst of failures from
   several tasks in the same second is a sign of the machine, not of the work.
-- [ ] Finding 245: nothing restarts a run after the Mac restarts. After the restart of 2026-12-21
-  (finding 244), no `mill run` was running for `g142`, which still had work in flight, until the
-  operator started one by hand. A run that stops because the machine went down leaves its lock
-  and its goals behind but nothing that brings it back. `mill run` could install a per-user
-  launchd agent (opt in, in `.mill/config.toml`) for as long as it has unfinished goals. That
-  agent would start `mill run <goals> --retry-blocked` detached at login, and the run would remove
-  it when its goals land. `mill doctor` and `mill needs` should also say when a goal has work in
-  flight and no live run covers it.
 - [ ] Finding 246: a real CI failure on an older base is first restacked, not fixed, so the fix
   starts one CI run late, and then waits for a free agent slot. On 2026-12-21 #1129
   (`g142/store-publish-block-cause`) failed CI at 71ec8375 at 19:44 UTC. The failure was the
@@ -4264,7 +4212,7 @@ docs task ticks it and moves it into the goal's section.
   combined check should first move each branch whose base landed onto master, or leave such
   branches out until they have been moved.
   Fixed in `g151`: the combined check leaves out a ready branch whose parent landed until the branch is moved onto the base tip (`Combined check: <task> left out`).
-- [ ] Finding 257: a hung test holds the combined check, and the claims on its tasks, for half an
+- [x] Finding 257: a hung test holds the combined check, and the claims on its tasks, for half an
   hour or more. In the case above, probe 1's gate ran for 20 minutes, until the test's own wait
   timed out. Then "re-running 1 failing command(s) once" started the same test with a 10-minute
   `go test` timeout. All that time the check claimed the three tasks ("run-sync: combined
@@ -4272,6 +4220,7 @@ docs task ticks it and moves it into the goal's section.
   stopped the run at about 16:16. A probe should have a time limit based on how long the gate
   normally takes. While it runs, `mill needs` and the dashboard should show the probe and the
   command it is in (finding 218).
+  Merged into finding 296 (triage 2026-12-27).
 - [ ] Finding 258: `TestCombinedRecordsStoppedWhenBranchMergesDuringCheck` (`internal/keeper`)
   fails on a git lock race. In the CI of #1161 on 2026-12-23, its combined check's fetch failed
   with "Another git process seems to be running in this repository, or the lock file may be
@@ -4352,12 +4301,6 @@ docs task ticks it and moves it into the goal's section.
   `publish-equal-tree-republished` on `TestReadyAfterNoChangeFixMarksGreenPRReady`
   (`internal/keeper`). Each cost a CI fix and held up its dependents. The gate should also run
   every test of the packages the task changes.
-- [ ] Finding 266: task cleanup cannot remove an attempt's Go module cache. On
-  2026-12-24 `mill sync` reported `g151/pipeline-follow-reverify` "not cleaned up": removing
-  `.tmp/g151/pipeline-follow-reverify` failed with "permission denied" on
-  `a2-implementer/nohome/go/pkg/mod/golang.org/x/sys@v0.50.0/go.mod`. Go makes module files
-  read-only. Cleanup should make the attempt's tmp tree writable before removing it, or run `go
-  clean -modcache` with that cache.
 - [x] Finding 267: a PR published onto an outdated base stays a draft forever. On 2026-12-24
   #1186 (`g151/run-applies-retry-requests`) landed at 07:43:35 UTC, detected on the forge. At
   07:43:51 the run published its dependent `scheduler-follow-verified` as #1188, built on
@@ -4370,12 +4313,6 @@ docs task ticks it and moves it into the goal's section.
   master. A publish after a dependency lands should fetch the base first. A green task whose
   published tree differs from its head's should be re-published, never skipped silently.
   Fixed in `g152`: a publish that follows a dependency landing fetches the base first, and the keeper re-publishes a green task whose published tree differs from its head's tree instead of skipping it. An end-to-end test covers the #1188 case.
-- [ ] Finding 268: goals whose tasks were all dropped before the fix of finding 242 never close.
-  On 2026-12-24, after `g151` landed with that fix, `mill goal list` still showed `g144 done`,
-  `g146 blocked` and `g147 done`. Each had one task, dropped days before, and the fix closes a
-  goal only when `mill goal drop` or a task drop happens. The operator dropped the three goals by
-  hand with `mill goal drop`. Sync, or a store migration, should give a goal with no live task
-  left the closed status `dropped`, whenever its tasks were dropped.
 - [ ] Finding 269: with no open goal the dashboard is empty and says "no goals yet: press n to
   plan one". On 2026-12-24, after `g151` landed and three old goals were dropped, the store held
   151 closed goals, and a `mill plan` started from the CLI was running. The operator saw an
@@ -4490,18 +4427,6 @@ docs task ticks it and moves it into the goal's section.
   "Nothing left to watch", then exited 4. The exit code should follow how the goal ended, not
   the block the run reported along the way.
   Fixed in `g155`: `mill run` exits with the code of how its goals ended, so a goal that lands exits 0 even when the run reported a block along the way.
-- [ ] Finding 282: goal IDs are numbered per database. When mill moved to a second machine on
-  2026-12-26, a fresh database there would have started again at `g1`, clashing with the goal IDs
-  in this file and, if two machines plan goals for one repository, with `review/gN/*` branches.
-  The operator copied the old database to keep counting from `g155`. Goal IDs should not repeat
-  across databases of one repository, for example by starting above the highest `review/gN/*`
-  branch or goal named on the remote.
-- [ ] Finding 283: history from a copied database is not used for estimates. After the database
-  was copied to the new machine, `mill plan show g155` estimated every task "from budget limits"
-  ("0 from past tasks", duration unknown): the 148 copied goals are recorded under the old
-  machine's repository root, which never matches the new checkout's path. Estimates and history
-  should match a repository by its remote as well as its path, or a command should move a
-  repository's root.
 - [ ] Finding 284: on Linux `mill run` prints "sleep assertion not held: caffeinate is macOS only
   and this is linux". It could hold the assertion with `systemd-inhibit` there, or say nothing on
   a host that does not sleep.
@@ -4525,23 +4450,19 @@ docs task ticks it and moves it into the goal's section.
   an operator retry with a spec note. Scoped gates should always run the repository-wide scans
   (add them to `scripts/contract-tests.txt`, or run all of `internal/repotest`).
   Fixed in `g156`: `scripts/contract-tests.txt` lists every repository-wide scan in `internal/repotest` on its `./internal/repotest` line, so scoped gates run them, and `TestScopedGateRunsEveryRepositoryScan` fails, naming the test, when a test that walks the embedded tree is missing from that list.
-- [ ] Finding 287: resource limits cannot be set per machine. `max_parallel`,
-  `max_parallel_gates` and `gate_max_load` live only in the committed `.mill/config.toml`, so
-  moving mill from a laptop to an 8-core server needed a pull request (#1246) and would change
-  the limits of every other machine. A machine-local file (ignored by git) should be able to
-  override them.
 - [ ] Finding 288: a mill command started outside herdr runs its gates out of sight. With
   `[host] kind = "auto"` mill uses herdr only when the caller runs inside a herdr pane
   (`HERDR_ENV`). A `mill sync` started over ssh on 2026-12-26 ran nine rebase gates on the exec
   host, with no tabs, though a herdr server was running and the operator was watching its "mill"
   workspace. When `[host] workspace` is set and a herdr server is reachable, `auto` should use
   herdr and open the tabs in that workspace (finding 137).
-- [ ] Finding 289: mill tells the operator to run `mill sync` while a run already does it.
+- [x] Finding 289: mill tells the operator to run `mill sync` while a run already does it.
   `mill goal show`, the run log and sync say "publishes when X lands; run `mill sync` after
   merging it". With a `mill run` live, its merge tick lands the parent and restacks, republishes
   and publishes within about a minute (in g155 at 13:34 UTC, seconds after #1244 and #1247
   merged), and a manual sync only reports the tasks as busy or repeats the gates. The hint
   should say "mill run gN publishes it when X lands" while a run is live.
+  Merged into finding 290 (triage 2026-12-27).
 - [ ] Finding 290: there are three commands for one loop. `mill run` already lands, restacks,
   republishes and runs a full keeper pass over every goal on each tick (finding 185); `mill keep`
   is one keeper pass and `mill sync` its first step. The operator asked why both exist. Proposal:
@@ -4551,6 +4472,15 @@ docs task ticks it and moves it into the goal's section.
   that point to `mill run`), make the guide, reference and every hint name only `mill run`
   (this covers finding 289), and have `mill doctor` warn when goals are published and no run is
   watching.
+  Also covers finding 208 (triage 2026-12-27): since `g123`, `mill run` does the full keeper pass
+  of every goal with unlanded work on each merge tick and, with `watch_after_run`, runs until
+  every published goal lands, so `mill keep --watch` only adds a second long-running process that
+  excludes the run (a keeper the dashboard started held the gate slot while a run waited,
+  2026-12-16) and cannot start the tasks that red CI will send back to the implementer (`g131`).
+  Also covers finding 210 (triage 2026-12-27): one-shot `mill keep` (one keeper pass, then exit)
+  and `mill sync` (land merged reviews, restack, re-publish) overlap.
+  Also covers finding 289 (triage 2026-12-27): mill tells the operator to run `mill sync` while a
+  run already does it.
 - [ ] Finding 291: a publish refused because the base moved is shown as blocked although it clears
   on its own. In g155, `e2e-ci-red-visibility` was `blocked` with "publishing the approved task
   failed: refused (the published commit must change only the task's own paths) ... the keeper
@@ -4597,6 +4527,8 @@ docs task ticks it and moves it into the goal's section.
   goal landed. Pressing `k` would have started a second keeper. A goal that resumes should reopen
   or replace its watch, the run should write to the row it holds, and the dashboard should treat a
   live owner that is still passing as watching.
+  Also covers finding 209 (triage 2026-12-27): the dashboard's `k` starts a keeper watch and its
+  keeper line says `no watch running ... press k`.
 - [ ] Finding 296: an end-to-end test whose awaited event no longer happens hangs instead of
   failing. In `g156/publish-queue-until-landed` attempt 1 (opus), the implementer ran the
   `internal/cli` end-to-end tests to find the tests the new publish rule broke. Seven failed within
@@ -4612,6 +4544,8 @@ docs task ticks it and moves it into the goal's section.
   when that ends `Run` before task `b` starts, `kwwHeldRunner` waits for a second start forever.
   Mill re-ran it, it passed, and the check counted it as flaky. The test needs a fix, and its wait
   should end once `Run` has returned.
+  Also covers finding 257 (triage 2026-12-27): a hung test holds the combined check, and the
+  claims on its tasks, for half an hour or more.
 - [ ] Finding 297: a stacked PR is labelled `ci-green` while it waits for its parent. On 2026-12-26
   the task list showed `e2e-run-publishes-once  ci-green · waiting: parent
   test-queued-child-sync-keep (#1261) to land`. CI had passed on the stacked head, against the
@@ -4698,8 +4632,128 @@ docs task ticks it and moves it into the goal's section.
   Needs You only said "4 tasks wait for a run -> mill run <goal>", the same as for a goal never
   started. A dead run's lock (owner gone) should be reported as "the run of <goal> stopped at
   <time>" with the end of its log.
+  Also covers finding 199 (triage 2026-12-27): after the operator killed a hung run from the
+  dashboard, `S` started nothing and said nothing.
 - [ ] Finding 309: starting a run gives little sign of where it went. `mill run g160` while the run
   of `g159` was alive printed "the running mill run g159 (pid 941011) takes it up", and later
   `mill run` detached by default ("Started a detached run of g160 (pid ...)"), leaving the herdr
   tab it was started from idle. Both are correct, but the dashboard should show which run serves
   which goals, and a run started from a herdr pane could stay in that pane.
+- [ ] Finding 310: the Forgejo hook misreports drafts, cannot read comments with its token, and
+  loses a merged PR whose branch was deleted. Seen on 2026-12-27 by the session that runs the
+  `tack` repository on agent-dev, which uses `hooks/forgejo/pr.sh` (`g160`). The status event
+  reports every `WIP:` PR as `conflicting` (for example `tack` #23, which merges cleanly):
+  Forgejo answers `mergeable: false` for a work-in-progress PR, and the hook maps `false` to
+  `conflicting`; a draft's `mergeable` should be `unknown`. `pr-comments` needs `GET /user` to
+  know whose `/mill fix` comments count, which needs the `read:user` scope, so it fails with a
+  token that has only repository and issue scopes; the docs should list `read:user` and check mode
+  should test it. `pr-state`, `pr-list` and the PR lookup match on `head.ref`, which Forgejo
+  rewrites once the branch is deleted, so a merged PR is not found after its branch is gone;
+  they should match on `head.label` (the branch name) and fall back to `head.ref`. Re-running
+  failed CI stays unsupported: Forgejo 13 has no API for it, and the hook says so.
+
+### Later
+
+Findings parked (triage 2026-12-27): they are specific to the Mac host (mill now runs on agent-dev),
+ideas rather than defects, or leftovers of the database copy. Move one back into the list above
+when it starts costing time again.
+
+- [ ] Finding 204: macOS `fseventsd` ran at 100% CPU for days while mill was running (seen
+  2026-12-15, 8 worktrees, 186 MB). The likely source is the file churn of gates (temporary git
+  repositories created by tests, the build cache), not yet confirmed. It adds to the machine load
+  that gates wait on (`gate_max_load`).
+  Seen again 2026-12-16 during `g115`: `fseventsd` at 100-120% CPU, up 9 days; load averages up to
+  99 on 8 cores, and g115 gates waited for load (28-60 > 16) for 15 minutes at a time. On the machine:
+  the Go build cache was 69 GB (58 GB of disk free); `$TMPDIR` held 329 `go-build*` and `Test*`
+  directories older than a day (271 MB, none open), left by gates that were killed or timed out;
+  Time Machine backs up `~/.cache`, so the task worktrees are in every backup.
+  Measured with `fs_usage -f pathname` for 20 seconds while g115 ran: about 640,000 file system
+  calls under `~/.cache/mill/worktrees`, 265,000 in `$TMPDIR` (the tests' temporary repositories),
+  59,000 under `~/.local/share/mise` (gate tools reached through mise shims) and 8,000 in the Go
+  build cache. The worktrees and the tests' temporary directories are the source; the build cache
+  is not.
+  Proposed: when a goal lands, mill removes on its own the temporary directories its gates left
+  behind that no running process holds (no `mill gc` needed), and `mill doctor` warns when the worktree root is in Time Machine backups or Spotlight's index.
+- [ ] Finding 205: `mill tui` used about 30% of a CPU while idle on the dashboard (2026-12-15,
+  during a run). Its periodic store reads or redraws cost more than they should.
+  Seen again 2026-12-18 during `g114`: 25-52% of a CPU, and keys lagged while the load average was
+  110 on 8 cores. During a run the store's change token moves about every second, so nearly every
+  1s tick does the full read, and each full read runs whole-table aggregates over all 132 goals
+  (`AllTaskDeps`, `TaskAttemptStats` over every attempt, `GoalUsages`, `GoalTaskStamps`) even
+  though only the running goal changed; then the whole dashboard is drawn again. Finished goals
+  should be read once and kept; while the token keeps moving the full read should come at most
+  every few seconds.
+- [ ] Finding 219: idle sleep freezes a run. On 2026-12-16 the Mac went to idle sleep at 19:28 UTC
+  while `g115/retry-publish-block` was in its gate and woke only when the operator touched it at
+  20:32, so the gate took an hour; from 21:35 it slept again (short maintenance wakes only) while
+  `g115/sync-approve-resolve` ran, and its third attempt died mid-response (finding 220). Nothing
+  in mill prevented or reported it. While `mill run` has work in flight (an agent, a gate or a
+  keeper pass) it should hold a macOS sleep assertion as `caffeinate -i` does, release it when
+  idle or on exit, and `mill doctor` should warn when idle sleep is on.
+- [ ] Finding 220: an agent run cut off by sleep uses an attempt. The third implementer attempt of
+  `g115/sync-approve-resolve` ended with `claude error: API Error: Your computer went to sleep
+  mid-response` (2026-12-17 01:04 UTC); mill counted it against `max_attempts = 3` and blocked the
+  task and, through its dependents, the goal. Transient API errors (timeouts, overloads) are
+  already retried without using an attempt (`internal/runner/classify.go`); errors from sleep or
+  a dropped connection should be classified the same way.
+  Publishing has the same gap: on 2026-12-18 during a dark wake in clamshell sleep, publishing
+  the approved `g114/sweep-host-terminals` failed on `git ls-remote origin` ("Connection closed
+  by 140.82.121.3 port 22"), and mill blocked the task ("publishing the approved task failed")
+  until the operator ran `mill run g114 --retry-blocked` in the morning. A network error while
+  publishing should be retried later, not block the task.
+  Seen again on 2026-12-19 during `g137`, for a whole day: from 08:00 to 18:24 UTC the Mac was in
+  clamshell sleep with a dark wake every 15-17 minutes, and the run started agent runs in those
+  wakes. Each failed within a minute on `API Error: Can't reach the API server (ENOTFOUND)`, and
+  each failure used an attempt: `cpu-store` at 10:34, 12:18 and 14:05 UTC, `cpu-host` and
+  `cli-e2e-tag` three times each by 17:45 (`cpu-host` was escalated from sonnet to opus on the way),
+  and the verifier of `power-probe` three times. Publishing `battery-config` failed on `git
+  ls-remote origin` (ssh could not connect). Five tasks were blocked until the operator ran `mill
+  run g137 --retry-blocked` at 18:31 UTC; all five then went through with their specs unchanged. An
+  unreachable API or remote should hold the run (as a usage limit does) and not start or count agent
+  runs until it can be reached again.
+- [ ] Finding 245: nothing restarts a run after the Mac restarts. After the restart of 2026-12-21
+  (finding 244), no `mill run` was running for `g142`, which still had work in flight, until the
+  operator started one by hand. A run that stops because the machine went down leaves its lock
+  and its goals behind but nothing that brings it back. `mill run` could install a per-user
+  launchd agent (opt in, in `.mill/config.toml`) for as long as it has unfinished goals. That
+  agent would start `mill run <goals> --retry-blocked` detached at login, and the run would remove
+  it when its goals land. `mill doctor` and `mill needs` should also say when a goal has work in
+  flight and no live run covers it.
+- [ ] Finding 221: agents that write code have no language server. Implementers, resolvers and CI
+  fixers get `Bash`, `Read`, `Edit`, `Write`, `Glob` and `Grep` only (`ImplementerTools`), run with
+  `--setting-sources project` and `--strict-mcp-config`, and `gopls` is not on the non-interactive
+  `PATH` (it sits in `~/go/bin`). In g115's 22 implementer attempts (151 agent minutes) the agents
+  navigated with 141 shell `grep`/`sed`/`cat` calls and checked edits by building and running
+  tests. Every agent that implements (implementer, resolver, CI fixer) should get the LSP tool
+  with the repository's language server (`gopls` for mill), for definitions, references and
+  diagnostics after each edit; `mill doctor` should check that the server is installed and found
+  on the agents' `PATH`.
+- [ ] Finding 287: resource limits cannot be set per machine. `max_parallel`,
+  `max_parallel_gates` and `gate_max_load` live only in the committed `.mill/config.toml`, so
+  moving mill from a laptop to an 8-core server needed a pull request (#1246) and would change
+  the limits of every other machine. A machine-local file (ignored by git) should be able to
+  override them.
+- [ ] Finding 268: goals whose tasks were all dropped before the fix of finding 242 never close.
+  On 2026-12-24, after `g151` landed with that fix, `mill goal list` still showed `g144 done`,
+  `g146 blocked` and `g147 done`. Each had one task, dropped days before, and the fix closes a
+  goal only when `mill goal drop` or a task drop happens. The operator dropped the three goals by
+  hand with `mill goal drop`. Sync, or a store migration, should give a goal with no live task
+  left the closed status `dropped`, whenever its tasks were dropped.
+- [ ] Finding 282: goal IDs are numbered per database. When mill moved to a second machine on
+  2026-12-26, a fresh database there would have started again at `g1`, clashing with the goal IDs
+  in this file and, if two machines plan goals for one repository, with `review/gN/*` branches.
+  The operator copied the old database to keep counting from `g155`. Goal IDs should not repeat
+  across databases of one repository, for example by starting above the highest `review/gN/*`
+  branch or goal named on the remote.
+- [ ] Finding 283: history from a copied database is not used for estimates. After the database
+  was copied to the new machine, `mill plan show g155` estimated every task "from budget limits"
+  ("0 from past tasks", duration unknown): the 148 copied goals are recorded under the old
+  machine's repository root, which never matches the new checkout's path. Estimates and history
+  should match a repository by its remote as well as its path, or a command should move a
+  repository's root.
+- [ ] Finding 266: task cleanup cannot remove an attempt's Go module cache. On
+  2026-12-24 `mill sync` reported `g151/pipeline-follow-reverify` "not cleaned up": removing
+  `.tmp/g151/pipeline-follow-reverify` failed with "permission denied" on
+  `a2-implementer/nohome/go/pkg/mod/golang.org/x/sys@v0.50.0/go.mod`. Go makes module files
+  read-only. Cleanup should make the attempt's tmp tree writable before removing it, or run `go
+  clean -modcache` with that cache.
