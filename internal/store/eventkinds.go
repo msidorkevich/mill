@@ -31,6 +31,8 @@ var eventKinds = []EventKind{
 	{"attempt-run-abandoned", "task", false, AttemptRunAbandonedData{}},
 	{"attempt-signature", "task", false, AttemptSignatureData{}},
 	{"base-changed", "task", false, BaseChangedData{}},
+	{"base-green", "none", false, BaseGreenData{}},
+	{"base-red", "none", false, BaseRedData{}},
 	{"ci-fix-nothing", "task", false, CIFixData{}},
 	{"ci-fix-started", "task", false, CIFixData{}},
 	{"ci-flaky", "task", false, CIFlakyData{}},
@@ -145,6 +147,23 @@ type BaseChangedData struct {
 	From    string   `json:"from"`
 	To      string   `json:"to"`
 	Files   []string `json:"files"`
+}
+
+// BaseRedData is written once per repository (Root) and base head (HeadSHA) when the CI of
+// the base branch is red: Checks are its failing checks and RunURL the CI run.
+type BaseRedData struct {
+	Branch  string        `json:"branch"`
+	HeadSHA string        `json:"head_sha"`
+	Checks  []BaseCICheck `json:"checks"`
+	RunURL  string        `json:"run_url"`
+	Root    string        `json:"root"`
+}
+
+// BaseGreenData is written when the CI of a repository's base branch turns green after red.
+type BaseGreenData struct {
+	Branch  string `json:"branch"`
+	HeadSHA string `json:"head_sha"`
+	Root    string `json:"root"`
 }
 
 // CIFixData is the data of ci-fix-started and ci-fix-nothing.
