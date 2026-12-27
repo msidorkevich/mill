@@ -343,6 +343,7 @@ on_event = "hooks/examples/notify.sh"
 | `verified` | a task passed the gate, the verifier and the merge check |
 | `landed` | a task's branch landed on the base branch |
 | `needs_you` | a new item appeared in [Needs you](GUIDE.md#needs-you-mill-needs) |
+| `run_died` | a `mill run` stopped without finishing: its pid is gone and its lock was left behind. Sent once per dead run and goal (the `run-died` event of [Event stream](#event-stream-mill-events)) |
 
 **The document.** The `mill/hook@1` document of an `on_event` run has the fields above that apply
 to a task (`goal_id`, `task_id`, `title`, and so on) plus:
@@ -355,6 +356,10 @@ to a task (`goal_id`, `task_id`, `title`, and so on) plus:
 
 For an item that belongs to a goal rather than a task (for example a plan to approve), `task_id`
 is empty and `goal_id` is set.
+
+For `run_died` the document has `goal_id` set and `task_id` empty. Its `reason` is `the run (pid
+<pid>) stopped at <YYYY-MM-DD HH:MM UTC>`, followed on the next lines by the last lines of the run's
+log (`log_tail`); the `status` is empty.
 
 **Delivery.** Mill keeps a cursor per repository: the last event it delivered. Delivery runs once
 at the end of every state-changing command, after each pass of `mill keep --watch`, and after a
@@ -1256,7 +1261,7 @@ reasons that mill writes most often:
 
 | Reason, as printed | Written when | How to continue |
 |---|---|---|
-| `interrupted` | a run stopped or was cancelled during the task | `mill run <goal>` resumes it at its phase |
+| `interrupted` | a run stopped or was cancelled during the task; the stop uses no attempt | `mill run <goal>` resumes it at its phase |
 | `rate limited: <...>` | a runner reported a usage limit (a run paused at the limit) | wait for the reset, or `mill run <goal> --wait-on-limit` |
 | `publishing the approved task failed: <cause>` | publishing an approved task was refused or failed. With `publish_blocked` set it is a publish block (the approval is kept); a red gate at the head is a plain block | `mill task retry <id>` or `mill run <goal> --retry-blocked` |
 | `publishing the approved task failed: it conflicts with the base branch and moving it failed: <error>` | the drain could not move a task that conflicts with the base | `mill task retry <id>` |
@@ -1765,9 +1770,31 @@ See the Guide, "Running several goals at once".
 
 ### `mill run <goal>` while the run lock is held
 
-The lock file `.mill/run.lock` holds the pid on its first line, then `goal=<id>` or `task=<id>`,
-`run=<run id>` (`<pid>-<unix nanos>`) and one `joined=<goal>` line per goal taken into the run.
-`mill run <goal>` reads it and acts by the holder:
+The lock file `.mill/run.lock` holds one line per field, in this order:
+
+| line | meaning |
+| --- | --- |
+| `<pid>` | the first line: the pid of the run that holds the lock |
+| `goal=<id>` | the goal the run was started for (absent for a run of every goal or of a task) |
+| `task=<id>` | the task of a `mill task run` (absent otherwise) |
+| `run=<run id>` | the run's id, `<pid>-<unix nanos>`; the `run-died` event carries it |
+| `started=<RFC 3339 UTC>` | when the lock was taken, in whole seconds |
+| `log=<path>` | the run's log file (absent when unknown) |
+| `joined=<goal>` | one line per goal taken into the run after it started, in join order |
+| `stale=<reason>` | present once the run has marked itself stale (see below); the reason says what is older |
+
+The file is only the record of a holder: the fcntl lock on it is what decides whether a run is alive.
+A file that has content while no process holds the lock is a dead run, which `mill run` and the
+dashboard report and the on_event hook sends as `run_died` (see the
+[Guide](GUIDE.md), "Interrupted or killed runs").
+
+A running `mill run` checks once a minute whether the mill binary it runs was replaced by a newer
+build, or whether `.mill/config.toml` has keys this mill does not know. On the first finding it
+prints one line asking for a restart, writes `stale=<reason>` to the lock file and stops checking.
+It never restarts itself; the run keeps going with the code it started with until you restart it.
+Needs you shows a `run-stale` item for it.
+
+`mill run <goal>` reads the lock file and acts by the holder:
 
 | Holder | Result | Exit |
 | --- | --- | --- |
@@ -1893,6 +1920,13 @@ and sync sections of the guide):
   task's parent merged but the base it fetched does not have it: the task is skipped for that pass, and
   blocked when the next sync finds the same. Its data: `parent` (the parent task), `parent_ref` (the
   parent's published review branch), `base` (the base branch) and `base_sha` (the tip of the fetched base).
+
+`run-died` (scope `goal`) is written when a `mill run` is found dead: its pid is gone but its lock
+was left behind. It is written once per dead run and goal; a later check of the same run writes
+nothing. Its data: `run_id` (the run's id from the lock file), `pid`, `goals` (the goals the run
+worked on), `stopped_at` (RFC 3339, when the run stopped), `log` (its log file, empty when unknown)
+and `log_tail` (the last lines of that log). The on_event hook sends it as `run_died` (see
+[The on_event hook](#the-on_event-hook)).
 
 Two kinds record a flaky gate (a command that failed and then passed). Both have the scope `task`:
 
