@@ -54,6 +54,7 @@ var eventKinds = []EventKind{
 	{"gate-flaky-blocked", "task", false, GateFlakyBlockedData{}},
 	{"flaky-fix-auto-approved", "goal", false, FlakyFixAutoApprovedData{}},
 	{"flaky-fix-drafted", "goal", false, FlakyFixDraftedData{}},
+	{"flaky-fix-folded", "goal", false, FlakyFixFoldedData{}},
 	{"goal-created", "goal", true, GoalCreatedData{}},
 	{"goal-deleted", "goal", true, GoalDeletedData{}},
 	{"goal-dropped", "goal", false, GoalDroppedData{}},
@@ -562,10 +563,26 @@ type LoopDependencyAddedData struct {
 }
 
 // FlakyFixDraftedData is written when the plan of a goal fixing the flaky tests of task
-// ForTask is drafted; PlanSHA256 is the hash of the plan.
+// ForTask is drafted; PlanSHA256 is the hash of the plan. Packages, TestFiles and CallPaths
+// are where the flaky tests are and failed, when known.
 type FlakyFixDraftedData struct {
-	PlanSHA256 string `json:"plan_sha256"`
-	ForTask    string `json:"for_task"`
+	PlanSHA256 string   `json:"plan_sha256"`
+	ForTask    string   `json:"for_task"`
+	Packages   []string `json:"packages,omitempty"`
+	TestFiles  []string `json:"test_files,omitempty"`
+	CallPaths  []string `json:"call_paths,omitempty"`
+}
+
+// FlakyFixFoldedData is written when a flaky failure is folded into the open task Task of a
+// flaky-fix goal: the failing Test, its Package and TestFile, the CallPath it failed in and
+// an excerpt of its Log.
+type FlakyFixFoldedData struct {
+	Task     string `json:"task"`
+	Test     string `json:"test"`
+	Package  string `json:"package"`
+	TestFile string `json:"test_file"`
+	CallPath string `json:"call_path"`
+	Log      string `json:"log"`
 }
 
 // FlakyFixAutoApprovedData is written when the flaky-fix goal for task ForTask is approved
