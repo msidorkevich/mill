@@ -69,6 +69,14 @@ func Reach(ctx context.Context, cfg *config.Config, dir, parent, head string) (R
 	if err != nil {
 		return Result{}, fmt.Errorf("list the paths changed between %s and %s: %w; check that both exist in %s", parent, head, err, dir)
 	}
+	return ReachPaths(ctx, cfg, dir, head, paths)
+}
+
+// ReachPaths finds what the given paths reach at head. A list of only docs paths reaches
+// nothing. For other paths the answer comes only from cfg.CIReachCmd, run with exactly these
+// paths in a detached worktree of dir at head; without one the result is Unknown. An error
+// means the reach could not be decided.
+func ReachPaths(ctx context.Context, cfg *config.Config, dir, head string, paths []string) (Result, error) {
 	docs := len(paths) > 0
 	for _, p := range paths {
 		if !docsPath(p) {
@@ -99,6 +107,25 @@ func Reach(ctx context.Context, cfg *config.Config, dir, parent, head string) (R
 		return Result{}, fmt.Errorf("ci_reach_cmd %q printed nothing; make it print the packages the change reaches, or ./...", cfg.CIReachCmd)
 	}
 	return res, nil
+}
+
+// OwnPaths turns owned globs into the path prefixes they cover: each glob is cut at its first
+// wildcard (internal/foo/** becomes internal/foo/, a/*.go becomes a/). Duplicates are removed
+// and the order of first appearance is kept.
+func OwnPaths(owns []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range owns {
+		if i := strings.IndexAny(o, "*?["); i >= 0 {
+			o = o[:i]
+		}
+		if seen[o] {
+			continue
+		}
+		seen[o] = true
+		out = append(out, o)
+	}
+	return out
 }
 
 // runCmd runs ci_reach_cmd in a temporary detached worktree of dir at head and returns its stdout.
