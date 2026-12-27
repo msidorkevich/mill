@@ -1,0 +1,110 @@
+2026-12-08T10:00:00Z ##[group]Run go test -v ./...
+2026-12-08T10:00:01Z === RUN   TestOk1
+2026-12-08T10:00:02Z --- PASS: TestOk1 (0.00s)
+2026-12-08T10:00:03Z === RUN   TestOk2
+2026-12-08T10:00:04Z --- PASS: TestOk2 (0.00s)
+2026-12-08T10:00:05Z === RUN   TestOk3
+2026-12-08T10:00:06Z --- PASS: TestOk3 (0.00s)
+2026-12-08T10:00:07Z === RUN   TestOk4
+2026-12-08T10:00:08Z --- PASS: TestOk4 (0.00s)
+2026-12-08T10:00:09Z === RUN   TestOk5
+2026-12-08T10:00:10Z --- PASS: TestOk5 (0.00s)
+2026-12-08T10:00:11Z === RUN   TestOk6
+2026-12-08T10:00:12Z --- PASS: TestOk6 (0.00s)
+2026-12-08T10:00:13Z === RUN   TestOk7
+2026-12-08T10:00:14Z --- PASS: TestOk7 (0.00s)
+2026-12-08T10:00:15Z === RUN   TestOk8
+2026-12-08T10:00:16Z --- PASS: TestOk8 (0.00s)
+2026-12-08T10:00:17Z === RUN   TestOk9
+2026-12-08T10:00:18Z --- PASS: TestOk9 (0.00s)
+2026-12-08T10:00:19Z === RUN   TestOk10
+2026-12-08T10:00:20Z --- PASS: TestOk10 (0.00s)
+2026-12-08T10:00:21Z === RUN   TestOk11
+2026-12-08T10:00:22Z --- PASS: TestOk11 (0.00s)
+2026-12-08T10:00:23Z === RUN   TestOk12
+2026-12-08T10:00:24Z --- PASS: TestOk12 (0.00s)
+2026-12-08T10:00:25Z === RUN   TestOk13
+2026-12-08T10:00:26Z --- PASS: TestOk13 (0.00s)
+2026-12-08T10:00:27Z === RUN   TestOk14
+2026-12-08T10:00:28Z --- PASS: TestOk14 (0.00s)
+2026-12-08T10:00:29Z === RUN   TestOk15
+2026-12-08T10:00:30Z --- PASS: TestOk15 (0.00s)
+2026-12-08T10:00:31Z === RUN   TestOk16
+2026-12-08T10:00:32Z --- PASS: TestOk16 (0.00s)
+2026-12-08T10:00:33Z === RUN   TestOk17
+2026-12-08T10:00:34Z --- PASS: TestOk17 (0.00s)
+2026-12-08T10:00:35Z === RUN   TestOk18
+2026-12-08T10:00:36Z --- PASS: TestOk18 (0.00s)
+2026-12-08T10:00:37Z === RUN   TestOk19
+2026-12-08T10:00:38Z --- PASS: TestOk19 (0.00s)
+2026-12-08T10:00:39Z === RUN   TestOk20
+2026-12-08T10:00:40Z --- PASS: TestOk20 (0.00s)
+2026-12-08T10:00:41Z === RUN   TestOk21
+2026-12-08T10:00:42Z --- PASS: TestOk21 (0.00s)
+2026-12-08T10:00:43Z === RUN   TestOk22
+2026-12-08T10:00:44Z --- PASS: TestOk22 (0.00s)
+2026-12-08T10:00:45Z === RUN   TestOk23
+2026-12-08T10:00:46Z --- PASS: TestOk23 (0.00s)
+2026-12-08T10:00:47Z === RUN   TestOk24
+2026-12-08T10:00:48Z --- PASS: TestOk24 (0.00s)
+2026-12-08T10:00:49Z === RUN   TestOk25
+2026-12-08T10:00:50Z --- PASS: TestOk25 (0.00s)
+2026-12-08T10:00:51Z === RUN   TestOk26
+2026-12-08T10:00:52Z --- PASS: TestOk26 (0.00s)
+2026-12-08T10:00:53Z === RUN   TestOk27
+2026-12-08T10:00:54Z --- PASS: TestOk27 (0.00s)
+2026-12-08T10:00:55Z === RUN   TestOk28
+2026-12-08T10:00:56Z --- PASS: TestOk28 (0.00s)
+2026-12-08T10:00:57Z === RUN   TestOk29
+2026-12-08T10:00:58Z --- PASS: TestOk29 (0.00s)
+2026-12-08T10:00:59Z === RUN   TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix
+2026-12-08T10:00:00Z     ci_e2e_test.go:212: keep-watch output differs
+2026-12-08T10:00:01Z         want: the failure sent back with the job URL and the fix shown
+2026-12-08T10:00:02Z         got:  the failure sent back without the fix
+2026-12-08T10:00:03Z         diff line 01: the sent message and the shown fix differ here
+2026-12-08T10:00:04Z         diff line 02: the sent message and the shown fix differ here
+2026-12-08T10:00:05Z         diff line 03: the sent message and the shown fix differ here
+2026-12-08T10:00:06Z         diff line 04: the sent message and the shown fix differ here
+2026-12-08T10:00:07Z         diff line 05: the sent message and the shown fix differ here
+2026-12-08T10:00:08Z         diff line 06: the sent message and the shown fix differ here
+2026-12-08T10:00:09Z         diff line 07: the sent message and the shown fix differ here
+2026-12-08T10:00:10Z         diff line 08: the sent message and the shown fix differ here
+2026-12-08T10:00:11Z         diff line 09: the sent message and the shown fix differ here
+2026-12-08T10:00:12Z         diff line 10: the sent message and the shown fix differ here
+2026-12-08T10:00:13Z         diff line 11: the sent message and the shown fix differ here
+2026-12-08T10:00:14Z         diff line 12: the sent message and the shown fix differ here
+2026-12-08T10:00:15Z         diff line 13: the sent message and the shown fix differ here
+2026-12-08T10:00:16Z         diff line 14: the sent message and the shown fix differ here
+2026-12-08T10:00:17Z         diff line 15: the sent message and the shown fix differ here
+2026-12-08T10:00:18Z         diff line 16: the sent message and the shown fix differ here
+2026-12-08T10:00:19Z         diff line 17: the sent message and the shown fix differ here
+2026-12-08T10:00:20Z         diff line 18: the sent message and the shown fix differ here
+2026-12-08T10:00:21Z         diff line 19: the sent message and the shown fix differ here
+2026-12-08T10:00:22Z         diff line 20: the sent message and the shown fix differ here
+2026-12-08T10:00:23Z         diff line 21: the sent message and the shown fix differ here
+2026-12-08T10:00:24Z         diff line 22: the sent message and the shown fix differ here
+2026-12-08T10:00:25Z         diff line 23: the sent message and the shown fix differ here
+2026-12-08T10:00:26Z         diff line 24: the sent message and the shown fix differ here
+2026-12-08T10:00:27Z         diff line 25: the sent message and the shown fix differ here
+2026-12-08T10:00:28Z         diff line 26: the sent message and the shown fix differ here
+2026-12-08T10:00:29Z         diff line 27: the sent message and the shown fix differ here
+2026-12-08T10:00:30Z         diff line 28: the sent message and the shown fix differ here
+2026-12-08T10:00:31Z         diff line 29: the sent message and the shown fix differ here
+2026-12-08T10:00:32Z         diff line 30: the sent message and the shown fix differ here
+2026-12-08T10:00:33Z         diff line 31: the sent message and the shown fix differ here
+2026-12-08T10:00:34Z         diff line 32: the sent message and the shown fix differ here
+2026-12-08T10:00:35Z         diff line 33: the sent message and the shown fix differ here
+2026-12-08T10:00:36Z         diff line 34: the sent message and the shown fix differ here
+2026-12-08T10:00:37Z         diff line 35: the sent message and the shown fix differ here
+2026-12-08T10:00:38Z         diff line 36: the sent message and the shown fix differ here
+2026-12-08T10:00:39Z         diff line 37: the sent message and the shown fix differ here
+2026-12-08T10:00:40Z         diff line 38: the sent message and the shown fix differ here
+2026-12-08T10:00:41Z         diff line 39: the sent message and the shown fix differ here
+2026-12-08T10:00:42Z         diff line 40: the sent message and the shown fix differ here
+2026-12-08T10:00:43Z --- FAIL: TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix (3.21s)
+2026-12-08T10:00:44Z === RUN   TestCIEndToEndSecond
+2026-12-08T10:00:45Z     ci_e2e_test.go:301: second: got 1, want 2
+2026-12-08T10:00:46Z --- FAIL: TestCIEndToEndSecond (0.10s)
+2026-12-08T10:00:47Z FAIL
+2026-12-08T10:00:48Z FAIL	github.com/acme/widgets/internal/cli	12.4s
+2026-12-08T10:00:49Z ##[error]Process completed with exit code 1.

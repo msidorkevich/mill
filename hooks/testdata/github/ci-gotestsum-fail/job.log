@@ -1,0 +1,86 @@
+2026-12-08T10:00:00Z ##[group]Run make test
+2026-12-08T10:00:01Z gotestsum --format standard-quiet ./...
+2026-12-08T10:00:02Z ok  	github.com/acme/widgets/pkg1	0.01s
+2026-12-08T10:00:03Z ok  	github.com/acme/widgets/pkg2	0.02s
+2026-12-08T10:00:04Z ok  	github.com/acme/widgets/pkg3	0.03s
+2026-12-08T10:00:05Z ok  	github.com/acme/widgets/pkg4	0.04s
+2026-12-08T10:00:06Z ok  	github.com/acme/widgets/pkg5	0.05s
+2026-12-08T10:00:07Z ok  	github.com/acme/widgets/pkg6	0.06s
+2026-12-08T10:00:08Z ok  	github.com/acme/widgets/pkg7	0.07s
+2026-12-08T10:00:09Z ok  	github.com/acme/widgets/pkg8	0.08s
+2026-12-08T10:00:10Z ok  	github.com/acme/widgets/pkg9	0.09s
+2026-12-08T10:00:11Z ok  	github.com/acme/widgets/pkg10	0.10s
+2026-12-08T10:00:12Z ok  	github.com/acme/widgets/pkg11	0.11s
+2026-12-08T10:00:13Z ok  	github.com/acme/widgets/pkg12	0.12s
+2026-12-08T10:00:14Z ok  	github.com/acme/widgets/pkg13	0.13s
+2026-12-08T10:00:15Z ok  	github.com/acme/widgets/pkg14	0.14s
+2026-12-08T10:00:16Z ok  	github.com/acme/widgets/pkg15	0.15s
+2026-12-08T10:00:17Z ok  	github.com/acme/widgets/pkg16	0.16s
+2026-12-08T10:00:18Z ok  	github.com/acme/widgets/pkg17	0.17s
+2026-12-08T10:00:19Z ok  	github.com/acme/widgets/pkg18	0.18s
+2026-12-08T10:00:20Z ok  	github.com/acme/widgets/pkg19	0.19s
+2026-12-08T10:00:21Z ok  	github.com/acme/widgets/pkg20	0.20s
+2026-12-08T10:00:22Z ok  	github.com/acme/widgets/pkg21	0.21s
+2026-12-08T10:00:23Z ok  	github.com/acme/widgets/pkg22	0.22s
+2026-12-08T10:00:24Z ok  	github.com/acme/widgets/pkg23	0.23s
+2026-12-08T10:00:25Z ok  	github.com/acme/widgets/pkg24	0.24s
+2026-12-08T10:00:26Z ok  	github.com/acme/widgets/pkg25	0.25s
+2026-12-08T10:00:27Z ok  	github.com/acme/widgets/pkg26	0.26s
+2026-12-08T10:00:28Z ok  	github.com/acme/widgets/pkg27	0.27s
+2026-12-08T10:00:29Z ok  	github.com/acme/widgets/pkg28	0.28s
+2026-12-08T10:00:30Z ok  	github.com/acme/widgets/pkg29	0.29s
+2026-12-08T10:00:31Z 
+2026-12-08T10:00:32Z === Failed
+2026-12-08T10:00:33Z === FAIL: internal/cli TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix (3.21s)
+2026-12-08T10:00:34Z     ci_e2e_test.go:212: keep-watch output differs
+2026-12-08T10:00:35Z         want: the failure sent back with the job URL and the fix shown
+2026-12-08T10:00:36Z         got:  the failure sent back without the fix
+2026-12-08T10:00:37Z         diff line 01: the sent message and the shown fix differ here
+2026-12-08T10:00:38Z         diff line 02: the sent message and the shown fix differ here
+2026-12-08T10:00:39Z         diff line 03: the sent message and the shown fix differ here
+2026-12-08T10:00:40Z         diff line 04: the sent message and the shown fix differ here
+2026-12-08T10:00:41Z         diff line 05: the sent message and the shown fix differ here
+2026-12-08T10:00:42Z         diff line 06: the sent message and the shown fix differ here
+2026-12-08T10:00:43Z         diff line 07: the sent message and the shown fix differ here
+2026-12-08T10:00:44Z         diff line 08: the sent message and the shown fix differ here
+2026-12-08T10:00:45Z         diff line 09: the sent message and the shown fix differ here
+2026-12-08T10:00:46Z         diff line 10: the sent message and the shown fix differ here
+2026-12-08T10:00:47Z         diff line 11: the sent message and the shown fix differ here
+2026-12-08T10:00:48Z         diff line 12: the sent message and the shown fix differ here
+2026-12-08T10:00:49Z         diff line 13: the sent message and the shown fix differ here
+2026-12-08T10:00:50Z         diff line 14: the sent message and the shown fix differ here
+2026-12-08T10:00:51Z         diff line 15: the sent message and the shown fix differ here
+2026-12-08T10:00:52Z         diff line 16: the sent message and the shown fix differ here
+2026-12-08T10:00:53Z         diff line 17: the sent message and the shown fix differ here
+2026-12-08T10:00:54Z         diff line 18: the sent message and the shown fix differ here
+2026-12-08T10:00:55Z         diff line 19: the sent message and the shown fix differ here
+2026-12-08T10:00:56Z         diff line 20: the sent message and the shown fix differ here
+2026-12-08T10:00:57Z         diff line 21: the sent message and the shown fix differ here
+2026-12-08T10:00:58Z         diff line 22: the sent message and the shown fix differ here
+2026-12-08T10:00:59Z         diff line 23: the sent message and the shown fix differ here
+2026-12-08T10:00:00Z         diff line 24: the sent message and the shown fix differ here
+2026-12-08T10:00:01Z         diff line 25: the sent message and the shown fix differ here
+2026-12-08T10:00:02Z         diff line 26: the sent message and the shown fix differ here
+2026-12-08T10:00:03Z         diff line 27: the sent message and the shown fix differ here
+2026-12-08T10:00:04Z         diff line 28: the sent message and the shown fix differ here
+2026-12-08T10:00:05Z         diff line 29: the sent message and the shown fix differ here
+2026-12-08T10:00:06Z         diff line 30: the sent message and the shown fix differ here
+2026-12-08T10:00:07Z         diff line 31: the sent message and the shown fix differ here
+2026-12-08T10:00:08Z         diff line 32: the sent message and the shown fix differ here
+2026-12-08T10:00:09Z         diff line 33: the sent message and the shown fix differ here
+2026-12-08T10:00:10Z         diff line 34: the sent message and the shown fix differ here
+2026-12-08T10:00:11Z         diff line 35: the sent message and the shown fix differ here
+2026-12-08T10:00:12Z         diff line 36: the sent message and the shown fix differ here
+2026-12-08T10:00:13Z         diff line 37: the sent message and the shown fix differ here
+2026-12-08T10:00:14Z         diff line 38: the sent message and the shown fix differ here
+2026-12-08T10:00:15Z         diff line 39: the sent message and the shown fix differ here
+2026-12-08T10:00:16Z         diff line 40: the sent message and the shown fix differ here
+2026-12-08T10:00:17Z     --- FAIL: TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix (3.21s)
+2026-12-08T10:00:18Z 
+2026-12-08T10:00:19Z === FAIL: internal/cli TestCIEndToEndSecond (0.10s)
+2026-12-08T10:00:20Z     ci_e2e_test.go:301: second: got 1, want 2
+2026-12-08T10:00:21Z     --- FAIL: TestCIEndToEndSecond (0.10s)
+2026-12-08T10:00:22Z 
+2026-12-08T10:00:23Z DONE 120 tests, 2 failures in 12.3s
+2026-12-08T10:00:24Z FAIL	github.com/acme/widgets/internal/cli	12.4s
+2026-12-08T10:00:25Z ##[error]Process completed with exit code 1.
