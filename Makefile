@@ -4,9 +4,11 @@ LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
 # gate scopes the packages of make test to those of the changed files and their direct importers
 # (scripts/gate-pkgs.sh) and uses the test cache; CI catches what that leaves out, such as broken
 # indirect dependents.
-# The default raises go test's 10m limit per package: internal/cli takes 8-10 minutes on a slow or
-# busy machine (make ci, which also runs its slow end-to-end tests). GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
+# The default raises go test's 10m limit per package: internal/cli, with its slow end-to-end tests
+# (make ci), takes about 20 minutes on a 3-CPU macOS runner. GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
 GOTESTFLAGS ?= -timeout=20m
+# The packages make ci tests. The macOS leg of check.yml sets it to run internal/cli in its own invocations.
+CI_PKGS ?= ./...
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
 # The packages make test runs: those of the changed files the gate names in MILL_GATE_CHANGED_FILES
@@ -55,7 +57,7 @@ check: fmt vet test
 # tag included (the slow end-to-end tests of internal/cli). check leaves those out; vet compiles
 # them, so they cannot rot unseen.
 ci: fmt vet
-	$(call run_tests,-tags e2e $(GOTESTFLAGS),./...)
+	$(call run_tests,-tags e2e $(GOTESTFLAGS),$(CI_PKGS))
 
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
 # detached process behind (the same settings internal/testenv.DisableGitMaintenance adds).
