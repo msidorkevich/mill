@@ -1150,3 +1150,85 @@ func TestForgejoStatusRefusedStatusesReadFails(t *testing.T) {
 		})
 	}
 }
+
+func TestForgejoReadyRemovesWIPPrefixOfDraft(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	fjExpectOK(t, fjRunHook(t, t.TempDir(), fjInput(t, nil), fjEnv(s)...)) // the draft: WIP: Add the feature
+	s.fjLocked(func() { s.requests = nil })
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "ready"}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	got := fjExpectOneWrite(t, s, http.MethodPatch, fjPullsPath+"/1")
+	if fmt.Sprint(got) != fmt.Sprint(map[string]any{"title": "Add the feature"}) {
+		t.Fatalf("PATCH payload = %v, want only the title without the WIP prefix", got)
+	}
+	var title any
+	s.fjLocked(func() { title = s.pulls[0]["title"] })
+	if title != "Add the feature" {
+		t.Fatalf("title after ready = %q, want %q", title, "Add the feature")
+	}
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/1\n" {
+		t.Fatalf("stdout = %q, want the PR's html_url", res.Stdout)
+	}
+}
+
+func TestForgejoReadyLeavesReadyPRAlone(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadPulls("open-ready") // the branch's PR #7 has no WIP prefix, on the second page
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "ready"}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	if writes := s.fjWrites(); len(writes) != 0 {
+		t.Fatalf("writes = %+v for a PR that is already ready, want none", writes)
+	}
+	if res.Stdout != "https://forge.example/acme/widgets/pulls/7\n" {
+		t.Fatalf("stdout = %q, want the PR's html_url", res.Stdout)
+	}
+}
+
+func TestForgejoReadyWithoutPRFails(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "ready"}), fjEnv(s)...)
+	if res.Code == 0 || !strings.HasPrefix(res.Stderr, "forgejo hook: ") || !strings.Contains(res.Stderr, "no open pull request from mill/g1/feature") {
+		t.Fatalf("exit %d, stderr %q; want non-zero and a forgejo hook message naming the missing PR", res.Code, res.Stderr)
+	}
+	if writes := s.fjWrites(); len(writes) != 0 {
+		t.Fatalf("writes = %+v without a PR, want none", writes)
+	}
+}
+
+func TestForgejoStalePostsFailedMergeOrderStatus(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "stale"}), fjEnv(s)...)
+	fjExpectOK(t, res)
+	if writes := s.fjWrites(); len(writes) != 1 {
+		t.Fatalf("writes = %+v, want only the status", writes)
+	}
+	got := fjStatusWrites(t, s)
+	want := map[string]any{"state": "failure", "context": "mill/merge-order", "description": "stale base: wait for mill to re-publish"}
+	if len(got) != 1 || fmt.Sprint(got[0]) != fmt.Sprint(want) {
+		t.Fatalf("status writes = %v, want one %v", got, want)
+	}
+}
+
+func TestForgejoStaleWarnsWhenStatusRefused(t *testing.T) {
+	fjRequireTools(t)
+	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLocked(func() { s.statusRefusal = code })
+			res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "stale"}), fjEnv(s)...)
+			fjExpectOK(t, res)
+			if got := fjStatusWrites(t, s); len(got) != 1 {
+				t.Fatalf("status writes = %v, want one attempt", got)
+			}
+			for _, want := range []string{"forgejo hook: warning: ", "mill/merge-order", "0123456789abcdef0123456789abcdef01234567", fmt.Sprintf("HTTP %d", code), "write:repository"} {
+				if !strings.Contains(res.Stderr, want) {
+					t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+				}
+			}
+		})
+	}
+}

@@ -14,7 +14,7 @@
 #                    comes from the remote URL.
 #   MILL_REMOTE      the remote read when the document names no remote_url (default origin)
 #   MILL_FORGEJO_DRAFT when 0, new PRs are opened ready for review instead of as drafts
-#   MILL_HOOK_EVENT  the event (publish, update); overrides the document's event
+#   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale); overrides the document's event
 #   MILL_HOOK_CHECK  when 1, check the prerequisites and exit (mill doctor): curl, jq,
 #                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers; with
 #                    MILL_HOOK_EVENT=status also whether the token can write commit statuses
@@ -31,6 +31,12 @@
 # status: pending ("waits for #N") while the PR targets a dependency's review branch, success once
 # it targets the base branch. A refused status (HTTP 403 or 404) only warns on stderr
 # ("forgejo hook: warning: ..."): the PR is still published.
+#
+# On ready it finds the open PR from review_branch and, when its title starts with "WIP: ", PATCHes
+# the title without that prefix, which marks the PR ready for review. A PR without the prefix is
+# left alone (no PATCH). No open PR fails. It prints the PR's html_url.
+# On stale it posts the mill/merge-order commit status failure ("stale base: wait for mill to
+# re-publish") on head_sha. A refused status (HTTP 403 or 404) only warns on stderr.
 #
 # On status it reads the combined commit status of head_sha (GET .../commits/{sha}/status, every
 # page) and prints one mill/status@1 object:
@@ -279,12 +285,14 @@ remote_url=$(field remote_url)
 event=${MILL_HOOK_EVENT:-$(field event)}
 
 case $event in
-publish | update | status) ;;
+publish | update | status | ready | stale) ;;
 "") die "no event: the document names none and MILL_HOOK_EVENT is unset" ;;
 *) die "unknown event \"$event\": this hook does not handle it (check the document's event and MILL_HOOK_EVENT)" ;;
 esac
 
 branch=$(field review_branch)
+# Forgejo marks a draft by a title prefix: the PR is a draft while its title starts with it.
+wip="WIP: "
 
 # find_pr BRANCH: prints the open PR from BRANCH as one JSON object, or nothing. Forgejo's list
 # has no head filter that works across versions, so every open PR is read and matched on head.ref.
@@ -351,6 +359,43 @@ if [ "$event" = status ]; then
 	exit 0
 fi
 
+if [ "$event" = ready ]; then
+	[ -n "$branch" ] || die "review_branch missing from the hook input"
+	resolve_repo
+	pr=$(find_pr "$branch")
+	[ -n "$pr" ] || die "no open pull request from $branch to mark ready for review: publish the task first"
+	number=$(printf '%s' "$pr" | jq -r '.number') || die "unexpected response reading the pull request of $branch"
+	old_title=$(printf '%s' "$pr" | jq -r '.title // ""') || die "unexpected response reading pull request #$number"
+	resp=$pr
+	# A PR without the WIP prefix is already ready: it is left alone.
+	case $old_title in
+	"$wip"*)
+		payload=$(jq -n --arg title "${old_title#"$wip"}" '{title: $title}') ||
+			die "cannot build the update of pull request #$number"
+		resp=$(api_call PATCH "/repos/$repo/pulls/$number" "$payload")
+		;;
+	esac
+	printf '%s' "$resp" | jq -r '.html_url // empty' || die "unexpected response reading pull request #$number"
+	exit 0
+fi
+
+if [ "$event" = stale ]; then
+	head_sha=$(field head_sha)
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	resolve_repo
+	# mill/merge-order fails until the update that re-publishes the task sets it back to success.
+	api_request POST "/repos/$repo/statuses/$head_sha" \
+		'{"state":"failure","context":"mill/merge-order","description":"stale base: wait for mill to re-publish"}'
+	case $status in
+	2??) ;;
+	403 | 404)
+		echo "forgejo hook: warning: could not set the mill/merge-order status on $head_sha (HTTP $status: $(api_message)): give the token the write:repository scope on $repo" >&2
+		;;
+	*) die "POST $url failed: HTTP $status: $(api_message)" ;;
+	esac
+	exit 0
+fi
+
 base=$(field base_branch)
 title=$(field title)
 description=$(field description)
@@ -382,7 +427,6 @@ if [ -n "$parent_branch" ]; then
 fi
 
 # Forgejo marks a draft by a title prefix: new PRs are drafts unless MILL_FORGEJO_DRAFT=0.
-wip="WIP: "
 draft=true
 if [ "${MILL_FORGEJO_DRAFT:-}" = 0 ]; then
 	draft=false
