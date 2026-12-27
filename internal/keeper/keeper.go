@@ -185,6 +185,9 @@ type Result struct {
 	// its own new base yet: they are left unchanged and unblocked, and the next pass retries
 	// them. It is not part of the JSON document.
 	Waiting []syncer.Waiting `json:"-"`
+	// BaseWatchError is the error of the base CI watch, with what to do next; empty when the
+	// watch read the base head or has no status hook. It is not part of the JSON document.
+	BaseWatchError string `json:"-"`
 }
 
 // newResult is an empty Result whose lists are empty, not nil.
@@ -542,6 +545,20 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	// Merges are detected before the hook retries, which skip the tasks that landed.
 	if err := k.watchMerges(ctx); err != nil {
 		return res, err
+	}
+	// The base head is read after the landings and merges of the pass. A failure is reported
+	// and the pass goes on.
+	k.steps.set("base CI", "")
+	err = k.watchBase(ctx)
+	k.steps.set("", "")
+	if err != nil {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		res.BaseWatchError = fmt.Sprintf("watching the base CI failed: %v; the base CI state is unchanged, fix the cause and the next pass reads it again", err)
+		if o.Stderr != nil {
+			fmt.Fprintln(o.Stderr, res.BaseWatchError)
+		}
 	}
 	// A publish hook that failed and opened no PR runs again, at most once per pass and
 	// backing off while it keeps failing the same way.
