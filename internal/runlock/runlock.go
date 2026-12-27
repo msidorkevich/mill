@@ -38,6 +38,8 @@ type Scope struct {
 	RunID      string
 	Started    time.Time
 	Log        string
+	// Stale is why the run was marked stale, empty when it was not.
+	Stale string
 }
 
 // Goals returns Goal followed by Joined. It is empty for a run of every goal or of a task.
@@ -78,6 +80,9 @@ func (sc Scope) content(pid int) string {
 	}
 	for _, g := range sc.Joined {
 		content += "joined=" + g + "\n"
+	}
+	if sc.Stale != "" {
+		content += "stale=" + sc.Stale + "\n"
 	}
 	return content
 }
@@ -182,6 +187,30 @@ func (l *Lock) Join(goal string) error {
 	}
 	if err := l.f.Truncate(int64(len(content))); err != nil {
 		return fmt.Errorf("truncate run lock %s after joining goal %s: %w", l.path, goal, err)
+	}
+	l.sc = sc
+	held[l.path] = sc
+	return nil
+}
+
+// MarkStale records reason in the lock file as a `stale=<reason>` line (newlines become
+// spaces); a second call replaces the reason. The file is rewritten through the open
+// descriptor like Join does, so the fcntl lock is never dropped.
+func (l *Lock) MarkStale(reason string) error {
+	if l == nil || l.f == nil {
+		return fmt.Errorf("mark run stale: the lock is not held; start a run first")
+	}
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	reason = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(reason)
+	sc := l.sc
+	sc.Stale = reason
+	content := sc.content(os.Getpid())
+	if _, err := l.f.WriteAt([]byte(content), 0); err != nil {
+		return fmt.Errorf("write stale mark to run lock %s: %w", l.path, err)
+	}
+	if err := l.f.Truncate(int64(len(content))); err != nil {
+		return fmt.Errorf("truncate run lock %s after marking it stale: %w", l.path, err)
 	}
 	l.sc = sc
 	held[l.path] = sc
@@ -305,6 +334,8 @@ func parseScope(data string) (Scope, error) {
 			sc.Started = t.UTC()
 		} else if v, ok := strings.CutPrefix(line, "log="); ok {
 			sc.Log = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(line, "stale="); ok {
+			sc.Stale = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(line, "joined="); ok {
 			if g := strings.TrimSpace(v); g != "" {
 				sc.Joined = append(sc.Joined, g)

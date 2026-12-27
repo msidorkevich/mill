@@ -751,3 +751,88 @@ func TestDeadErrorsOnUnreadableOrMalformedFile(t *testing.T) {
 		t.Fatalf("Dead(malformed) = %v, %v; want an error", dead, err)
 	}
 }
+
+func TestMarkStaleRecordsReasonAndKeepsJoinedGoals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run.lock")
+	l, err := AcquireScoped(path, Scope{Goal: "g1", Log: "/tmp/run.log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if err := l.MarkStale("old\nbinary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Join("g2"); err != nil {
+		t.Fatal(err)
+	}
+	_, sc, ok, err := Holder(path)
+	if err != nil || !ok {
+		t.Fatalf("Holder: ok=%v err=%v", ok, err)
+	}
+	if sc.Stale != "old binary" || !reflect.DeepEqual(sc.Joined, []string{"g2"}) {
+		t.Fatalf("registry scope = %+v", sc)
+	}
+	if err := l.MarkStale("r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, sc, _, _ := Holder(path); sc.Stale != "r" || !reflect.DeepEqual(sc.Joined, []string{"g2"}) {
+		t.Fatalf("second mark scope = %+v", sc)
+	}
+	if _, held, err := Held(path); err != nil || !held {
+		t.Fatalf("lock not held after MarkStale: held=%v err=%v", held, err)
+	}
+	// Reading the file closes a descriptor and drops the fcntl lock, so do it last.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"goal=g1", "run=" + l.RunID(), "log=/tmp/run.log", "joined=g2", "stale=r"}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if lines[0] != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("first line = %q", lines[0])
+	}
+	var got []string
+	for _, ln := range lines[1:] {
+		if !strings.HasPrefix(ln, "started=") {
+			got = append(got, ln)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("file lines = %q, want %q", got, want)
+	}
+	sc2, err := parseScope(string(data))
+	if err != nil || sc2.Stale != "r" {
+		t.Fatalf("parse from file: %+v %v", sc2, err)
+	}
+}
+
+func TestMarkStaleOnReleasedOrNilLockFails(t *testing.T) {
+	l, err := Acquire(filepath.Join(t.TempDir(), "run.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	for name, lk := range map[string]*Lock{"released": l, "nil": nil} {
+		err := lk.MarkStale("r")
+		if err == nil || !strings.Contains(err.Error(), "start a run first") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestDeadReadsStaleMark(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run.lock")
+	body := "4242\ngoal=g1\nrun=4242-1\njoined=g2\nstale=binary changed\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, ok, err := Dead(path)
+	if err != nil || !ok {
+		t.Fatalf("Dead: ok=%v err=%v", ok, err)
+	}
+	if d.Scope.Stale != "binary changed" || !slices.Equal(d.Scope.Joined, []string{"g2"}) {
+		t.Fatalf("scope = %+v", d.Scope)
+	}
+}
