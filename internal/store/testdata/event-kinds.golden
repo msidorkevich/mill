@@ -83,6 +83,8 @@ mill/event@1 combined-checked .branches[] string
 mill/event@1 combined-checked .culprit string
 mill/event@1 combined-checked .failed string
 mill/event@1 combined-checked .fingerprint string
+mill/event@1 combined-checked .heads map
+mill/event@1 combined-checked .heads{} string
 mill/event@1 combined-checked .log_dir string
 mill/event@1 combined-checked .partner string
 mill/event@1 combined-checked .probes raw

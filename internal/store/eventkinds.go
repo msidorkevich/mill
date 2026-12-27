@@ -223,18 +223,20 @@ type CIStatusData struct {
 }
 
 type CombinedCheckedData struct {
-	Fingerprint string          `json:"fingerprint"`
-	Base        string          `json:"base"`
-	Branches    []string        `json:"branches"`
-	Result      string          `json:"result"`
-	Verdict     string          `json:"verdict"`
-	Culprit     string          `json:"culprit"`
-	Partner     string          `json:"partner"`
-	With        []string        `json:"with"`
-	Failed      string          `json:"failed"`
-	Probes      json.RawMessage `json:"probes"`
-	LogDir      string          `json:"log_dir"`
-	StartedAt   string          `json:"started_at"`
+	Fingerprint string   `json:"fingerprint"`
+	Base        string   `json:"base"`
+	Branches    []string `json:"branches"`
+	// Heads maps each checked task to the head SHA of its branch in the check.
+	Heads     map[string]string `json:"heads"`
+	Result    string            `json:"result"`
+	Verdict   string            `json:"verdict"`
+	Culprit   string            `json:"culprit"`
+	Partner   string            `json:"partner"`
+	With      []string          `json:"with"`
+	Failed    string            `json:"failed"`
+	Probes    json.RawMessage   `json:"probes"`
+	LogDir    string            `json:"log_dir"`
+	StartedAt string            `json:"started_at"`
 }
 
 type CombinedConflictData struct {

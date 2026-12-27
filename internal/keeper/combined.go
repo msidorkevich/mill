@@ -282,12 +282,16 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		if err != nil || len(res.Stopped) > 0 || res.Deferred != "" {
 			return
 		}
+		heads := map[string]string{}
+		for _, r := range ready {
+			heads[r.task.ID] = r.br.HeadSHA
+		}
 		result := "green"
 		if !res.Passed {
 			result = "red"
 		}
 		if _, aerr := o.Store.AppendEvent(ctx, "combined-checked", "", "", map[string]any{
-			"fingerprint": fp, "base": base, "branches": res.Branches, "result": result,
+			"fingerprint": fp, "base": base, "branches": res.Branches, "heads": heads, "result": result,
 			"verdict": res.Verdict, "culprit": res.Culprit, "partner": res.Partner, "with": res.With, "failed": res.Failed,
 			"probes": res.Probes, "log_dir": logDir, "started_at": startedAt}); aerr != nil {
 			err = fmt.Errorf("record the combined check result: %w", aerr)
