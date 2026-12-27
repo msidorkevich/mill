@@ -161,37 +161,63 @@ func TestHolderConcurrentAcquireReleaseLeavesNothingRunning(t *testing.T) {
 	}
 }
 
-func TestHolderWithoutCaffeinateReportsOnce(t *testing.T) {
-	cases := map[string]Options{
-		"missing": {GOOS: "darwin", LookPath: func(string) (string, error) { return "", errors.New("not in PATH") }},
-		"linux":   {GOOS: "linux", LookPath: func(string) (string, error) { return "/usr/bin/caffeinate", nil }},
+func TestHolderMissingCaffeinateOnDarwinReportsOnce(t *testing.T) {
+	s := &fakeStarter{}
+	var reports []string
+	h := New(Options{
+		GOOS:     "darwin",
+		LookPath: func(string) (string, error) { return "", errors.New("not in PATH") },
+		Start:    s.start,
+		PID:      4242,
+		Report:   func(r string) { reports = append(reports, r) },
+	})
+	h.Acquire()
+	h.Acquire()
+	if err := h.Release(); err != nil {
+		t.Fatal(err)
 	}
-	for name, opts := range cases {
-		t.Run(name, func(t *testing.T) {
-			s := &fakeStarter{}
-			var reports []string
-			opts.Start = s.start
-			opts.Report = func(r string) { reports = append(reports, r) }
-			h := New(opts)
-			h.Acquire()
-			h.Acquire()
-			if err := h.Release(); err != nil {
-				t.Fatal(err)
-			}
-			if err := h.Release(); err != nil {
-				t.Fatal(err)
-			}
-			h.Acquire()
-			if err := h.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if s.started() != 0 {
-				t.Fatalf("started %d processes, want 0", s.started())
-			}
-			if len(reports) != 1 || !strings.Contains(reports[0], "caffeinate") {
-				t.Fatalf("reports %q, want one naming caffeinate", reports)
-			}
-		})
+	if err := h.Release(); err != nil {
+		t.Fatal(err)
+	}
+	h.Acquire()
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s.started() != 0 {
+		t.Fatalf("started %d processes, want 0", s.started())
+	}
+	if len(reports) != 1 || !strings.Contains(reports[0], "caffeinate not found") {
+		t.Fatalf("reports %q, want one saying caffeinate not found", reports)
+	}
+}
+
+func TestHolderOnLinuxStartsNothingAndReportsNothing(t *testing.T) {
+	s := &fakeStarter{}
+	var reports []string
+	h := New(Options{
+		GOOS:     "linux",
+		LookPath: func(string) (string, error) { return "/usr/bin/caffeinate", nil },
+		Start:    s.start,
+		PID:      4242,
+		Report:   func(r string) { reports = append(reports, r) },
+	})
+	h.Acquire()
+	h.Acquire()
+	if err := h.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Release(); err != nil {
+		t.Fatal(err)
+	}
+	h.Acquire()
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if s.started() != 0 {
+		t.Fatalf("started %d processes, want 0", s.started())
+	}
+	if len(reports) != 0 {
+		t.Fatalf("reports %q, want none", reports)
 	}
 }
 
