@@ -2326,7 +2326,8 @@ published for more than one goal, the hint reads ``see `mill review waves` for t
 Nothing is printed when no stacked PR was published, and `mill keep --json` never prints it.
 
 **Merge-first items and draft PRs.** A stacked PR has to merge after its parent, so mill tells the
-forge and the reviewer about it (the example hooks in `hooks/github` and `hooks/bitbucket`):
+forge and the reviewer about it (the example hooks in `hooks/github`, `hooks/bitbucket` and
+`hooks/forgejo`):
 
 - The hook document (`mill/hook@1`) carries `merge_first`: the task's dependencies that are
   published or landed, in plan order (see the table under [Publish hooks](REFERENCE.md#publish-hooks)).
@@ -2336,9 +2337,11 @@ forge and the reviewer about it (the example hooks in `hooks/github` and `hooks/
 - On Bitbucket the PR gets one task per dependency that has not landed, `Merge #1 (g1/a) first`.
   An update creates the missing ones and resolves the tasks of dependencies that landed, so the
   merge dialog shows what is still open.
-- Both forges get a `mill/merge-order` commit status on the PR's head commit: GitHub `pending`
-  with the description `waits for #1` while the PR targets a dependency's review branch, then
-  `success` once it targets the base branch. Bitbucket shows the same as `INPROGRESS`, then
+- On Forgejo the PR body starts with `Stacked on #1: merge that first`, naming the open PR of the
+  parent review branch.
+- Each forge gets a `mill/merge-order` commit status on the PR's head commit: GitHub and Forgejo
+  `pending` with the description `waits for #1` while the PR targets a dependency's review branch,
+  then `success` once it targets the base branch. Bitbucket shows the same as `INPROGRESS`, then
   `SUCCESSFUL`. The status turns to success when mill runs the update hook after the parent
   lands (`mill sync` or `mill keep`), not when the forge retargets the PR by itself.
 - A child whose parent has landed, and that was not re-published onto the base, is **stale**: mill
@@ -2346,7 +2349,8 @@ forge and the reviewer about it (the example hooks in `hooks/github` and `hooks/
   until the update hook runs. See the `stale` event in [CI status](REFERENCE.md#ci-status).
 
 A stacked PR is opened as a **draft**: the hook sets the draft flag only when it creates the PR
-(`MILL_GITHUB_DRAFT=0` or `MILL_BITBUCKET_DRAFT=0` creates ready-for-review PRs instead). Forges refuse
+(`MILL_GITHUB_DRAFT=0`, `MILL_BITBUCKET_DRAFT=0` or `MILL_FORGEJO_DRAFT=0` creates ready-for-review PRs
+instead; Forgejo marks a draft with the title prefix `WIP: `). Forges refuse
 to merge drafts, so **mill marks a PR ready for review itself** once its dependencies have all landed,
 it targets the base branch, it is re-published so that its published head is its current head, and its
 CI is green at that head. The keeper pass that sees this sends the status hook the `ready` event, and
