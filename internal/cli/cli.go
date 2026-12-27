@@ -110,6 +110,10 @@ type Env struct {
 	// (between the checks `mill run` makes for a replaced mill binary or unknown config keys,
 	// every minute); nil = a real timer, or inside a test binary a wait until ctx is done.
 	StaleWait func(ctx context.Context, d time.Duration) bool
+	// StallWait blocks for d or until ctx is done and reports whether the wait completed
+	// (between the checks `mill run` makes for a run without output, every minute); nil = a
+	// real timer, or inside a test binary a wait until ctx is done.
+	StallWait func(ctx context.Context, d time.Duration) bool
 	// Executable returns the path of the mill binary a run watches for a replacement; nil =
 	// os.Executable.
 	Executable func() (string, error)
@@ -229,6 +233,19 @@ func (env Env) ciPollWait(ctx context.Context, d time.Duration) bool {
 func (env Env) staleWait(ctx context.Context, d time.Duration) bool {
 	if env.StaleWait != nil {
 		return env.StaleWait(ctx, d)
+	}
+	if testing.Testing() {
+		<-ctx.Done()
+		return false
+	}
+	return mergewatch.Wait(ctx, d)
+}
+
+// stallWait waits through env.StallWait or, when nil, a real timer; inside a test binary it
+// waits until ctx is done.
+func (env Env) stallWait(ctx context.Context, d time.Duration) bool {
+	if env.StallWait != nil {
+		return env.StallWait(ctx, d)
 	}
 	if testing.Testing() {
 		<-ctx.Done()
