@@ -4555,6 +4555,11 @@ docs task ticks it and moves it into the goal's section.
   should end once `Run` has returned.
   Also covers finding 257 (triage 2026-12-27): a hung test holds the combined check, and the
   claims on its tasks, for half an hour or more.
+  Seen again on 2026-12-27 in CI of `g169/base-watch-e2e` (#1341, which only added a test file):
+  `internal/cli` `TestRunStaleBinaryChangePrintsOnceAndMarksTheLock` ("the stale check never
+  waited") waited 1070 seconds, the package hit the 20-minute timeout and hundreds of tests were
+  reported failed. The implementer was sent back for it, and the operator merged the PR on the
+  green macOS leg instead of waiting another round.
 - [ ] Finding 297: a stacked PR is labelled `ci-green` while it waits for its parent. On 2026-12-26
   the task list showed `e2e-run-publishes-once  ci-green · waiting: parent
   test-queued-child-sync-keep (#1261) to land`. CI had passed on the stacked head, against the
@@ -4600,7 +4605,7 @@ docs task ticks it and moves it into the goal's section.
 - [ ] Finding 302: Needs You offers an action for a task the keeper is already handling. While
   `g160/fj-skeleton` was sent back and waited for a file (finding 300), Needs You showed "retry
   with the findings, or drop -> mill run g160", which the operator does not need to do.
-- [ ] Finding 303: two flaky-fix goals for one cause broke master. On 2026-12-26 mill created `g162`
+- [x] Finding 303: two flaky-fix goals for one cause broke master. On 2026-12-26 mill created `g162`
   and `g163` for two different flaky tests with the same cause (a fetch reading
   `worktrees/<name>/HEAD` while `git worktree add` writes it). `g162` made `withGitLock` take the
   worktree administration lock, `g163` made `Fetch` take it inside `withGitLock`, and both added a
@@ -4610,13 +4615,19 @@ docs task ticks it and moves it into the goal's section.
   run went red until #1283 reverted `g163`'s commit. Mill should check the open PRs of concurrent
   goals together before it offers them (a combined check across goals), and could fold a second
   flaky failure with the same cause into the existing fix goal.
-- [ ] Finding 304: a task built on a broken master carries the breakage into its branch. In `g160`,
+  Fixed in `g169` (#1325, #1336, #1340): a flaky failure whose cause matches an open fix goal is
+  folded into that goal, and `mill review approve` runs the combined check across the open PRs of
+  every goal, not only the approved goal's.
+- [x] Finding 304: a task built on a broken master carries the breakage into its branch. In `g160`,
   `fj-status` attempt 2 ran on the broken master of finding 303 and repaired `internal/gitx`
   itself. After #1283, the restack's resolver kept a stray comment in `internal/gitx/gitx.go`, and
   the verifier failed the task for editing a file it does not own, which blocked the goal. A retry
   put the task back to verified with the comment still in its diff, and it was merged with it
   (#1288). Mill could pause new attempts while the base branch is red, and a retry after a failed
   verdict should verify again.
+  Fixed in `g169` (#1326-#1330, #1335, #1338): the keeper watches the base branch's CI, shows a
+  red base as a Needs You item and holds new attempts that it reaches while it is red; a retry
+  after a failed verdict verifies again.
 - [x] Finding 305: a long-running `mill run` keeps going with a binary older than the config. After
   #1271 added `ci_reach_cmd` to `.mill/config.toml`, the run of `g159` (started 2026-12-26 19:36
   UTC) logged "config: .mill/config.toml failed to load, keeping the previous config: unknown
@@ -4639,6 +4650,10 @@ docs task ticks it and moves it into the goal's section.
   only when an agent starts. Earlier the same goal stayed `blocked`, with the reason "g160/fj-rerun
   running", after its blocked task had been cleared. A goal should be `running` while a live run
   works on any of its tasks and `blocked` only while a task waits for the operator.
+  Seen again on 2026-12-27: `g169` stayed `blocked`, with the reason "g169/mac-cli-timeout
+  blocked (push refused ...)", for about 30 minutes after that task had landed empty through
+  `mill task retry`, while the run published the goal's last tasks; the dashboard showed it as
+  blocked the whole time.
 - [x] Finding 308: a run that dies is not reported unless the dashboard started it. On 2026-12-27
   the run of another repository's goal on agent-dev had died overnight with a stale `run.lock`;
   Needs You only said "4 tasks wait for a run -> mill run <goal>", the same as for a goal never
@@ -4693,7 +4708,7 @@ docs task ticks it and moves it into the goal's section.
   each failing test's whole block (from its first `<file>_test.go:N:` line, or gotestsum's
   `=== FAIL: <pkg> <Test>` summary block), and the fixer should get the job URL to read the full
   log.
-- [ ] Finding 314: master's macOS CI has been red since 2026-12-22 and nothing noticed. The last
+- [x] Finding 314: master's macOS CI has been red since 2026-12-22 and nothing noticed. The last
   master run green on both OSes is 560dd821 (2026-12-22 09:33 UTC); since 051c5e25 (the `g148`
   merges) every master run fails on `macos-latest`: `internal/cli` hits the 20-minute test timeout
   (Linux runs it in about 4m20s), and since 9ecc8647 (2026-12-24) `internal/host`
@@ -4703,11 +4718,65 @@ docs task ticks it and moves it into the goal's section.
   base branch's CI after a landing. Being fixed in `g169`: the macOS failures, macOS CI on pull
   requests that touch macOS-specific code, and a keeper watch of the base branch's CI with a Needs
   You item and a hold on new work it reaches while it is red.
+  Fixed in `g169` (#1324, #1332-#1335, #1326-#1330) and #1343: the `internal/host` reap tests
+  pass on macOS, `internal/cli` runs on macOS in two halves with `-parallel=8` (about 400 seconds
+  each), pull requests that change macOS-specific paths run macOS, and the keeper watches the
+  base branch's CI. Master was green on both OSes again at 484561b7 (2026-12-27, run 52158905304).
 - [ ] Finding 315: the dashboard says "no goals yet" while it is still loading. The goals pane
   prints "no goals yet: press n to plan one" whenever its list is empty (`internal/tui/goals.go`
   `View`), also before the first read has finished, while the actions on a goal already answer
   "the dashboard is still loading". On 2026-12-27 the operator started `mill tui` and saw no goals
   although two were open. The pane should say it is loading until the first read is done.
+
+- [ ] Finding 316: a task that changes a workflow file is blocked only when it publishes. On
+  2026-12-27 `g169/ci-macos-on-pr` was implemented and verified, then GitHub refused the push of
+  `.github/workflows/check.yml`: the fine-grained token mill uses lacks the Workflows permission.
+  Its two dependents waited until the operator pushed the change by hand (#1324). Plan approval,
+  or `mill doctor`, should check that the token can push workflow files when a task owns
+  `.github/workflows/**`, and the block reason should name the missing permission and the way on.
+- [ ] Finding 317: a task whose change is already on the base branch is gated before it lands
+  empty. `mill task retry g169/ci-macos-on-pr`, after the same change was merged by hand, restacked
+  the task onto master (no net change), then ran a full `make check` gate on a host at load 37 to
+  42, holding the claim, before it landed "without a pull request: no net change". `publish.go`
+  checks for an empty change only after the gate. An empty change needs no gate.
+- [ ] Finding 318: an invalid workflow file passed the gate and the verifier, and broken CI looked
+  like pending CI. `g169/ci-macos-on-pr`'s `check.yml` had an unquoted `run: echo "macOS skipped:
+  ..."` (`: ` starts a mapping), so the file was not valid YAML; the repo tests only match its text.
+  From 15:11 every CI run, on master and on every PR, failed at once with no jobs, and mill showed
+  each PR as "CI running", so Needs You stayed empty until #1333 fixed it. The repo tests should
+  lint `.github/workflows` (actionlint), and the status hook should report a workflow run that
+  failed with no jobs as a failure that names the invalid workflow file.
+- [ ] Finding 319: a PR that never gets a CI run waits forever. The PRs pushed while `check.yml` was
+  invalid (#1325-#1332) got no check suite at all, and mill showed "waiting: CI running" for hours.
+  Closing and reopening a PR did not start a run; only a new push would, and mill has no command
+  that pushes a published task again (the keeper restacks only after a CI failure). The operator
+  merged #1325-#1330 on the combined check. No check suite some minutes after a push should become
+  a Needs You item, with a command that pushes the task again.
+- [ ] Finding 320: a CI job that never got a runner is not re-run. On 2026-12-27 the macOS jobs of
+  #1334 and #1335 were cancelled after about 15 minutes with "not acquired by Runner of type
+  hosted" (GitHub's macOS capacity) and were re-run by hand. The keeper should re-run a job that
+  was cancelled before it started.
+- [x] Finding 321: master CI runs cancelled each other. `check.yml`'s `cancel-in-progress` also
+  applied to master, so from 17:37 to 18:18 on 2026-12-27 every master run was cancelled by the
+  next merge, and with a macOS leg of about 25 minutes no master run reported a result, which also
+  leaves the base-CI watch of `g169` with nothing to read.
+  Fixed in #1343: in-progress runs are cancelled only on refs other than master.
+- [x] Finding 322: a comment turned on macOS CI. The scope rule that ran macOS on a PR whose file
+  text mentions `caffeinate` matched two comments in `internal/cli/run.go`, so #1338 ran the
+  full macOS suite (about 25 minutes). Every PR also waited for a macOS runner only to print that
+  macOS was skipped.
+  Fixed in #1343: a Linux `scope` job picks the matrix from changed paths only, so a PR that needs
+  no macOS has no macOS leg.
+- [ ] Finding 323: a fan-in task's PR stayed a draft with green CI. `g169/docs-base-watch` was
+  published from the queue at 39964b02, onto master before its dependency
+  `combined-cross-goal-approve` (#1340) landed; its net change (docs only) was right. Its task head
+  5164c359 still held a merge of the dependency onto the old master, so every keeper pass logged
+  "published tree differs from head 5164c359; re-publishing" and then "already published at
+  39964b02; nothing to push", and never marked #1342 ready; the task was not restacked because "its
+  dependencies have not moved since its last restack". A fresh run did the same. The operator
+  marked it ready and merged it. The comparison should use the head restacked onto the current
+  base (or restack once a dependency lands), and the PR should be marked ready when the net change
+  matches.
 
 ### Later
 
