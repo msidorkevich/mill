@@ -922,7 +922,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			return RunResult{}, err
 		}
 		for _, g := range goals {
-			if _, err := s.retryGoal(bg, st, g); err != nil {
+			if _, err := s.retryGoal(bg, st, g, nil); err != nil {
 				return RunResult{}, err
 			}
 		}
@@ -2922,8 +2922,9 @@ func (s *Scheduler) retryGoalIDs(bg context.Context, goal string) ([]string, err
 // was a flaky gate is moved only then (Options.BringUpToDate). A task held for a flaky gate or
 // blocked by a failed publish (see keepsApproval) does not become pending: it stays blocked,
 // with its approval, until it is re-prepared (reprepareHeld). The goal is taken up by the run
-// when a task was retried; the count includes the held ones.
-func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, error) {
+// when a task was retried; the count includes the held ones. When only is not nil, only the
+// tasks it accepts are retried (a retry request for one task); the others are left as they are.
+func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string, only func(id string) bool) (int, error) {
 	// A task a restack blocked loses that mark when it is put back to pending; keep it
 	// for reprepare, which gives such a task its former status back.
 	tasks, err := s.Store.GoalTasks(bg, g)
@@ -2934,6 +2935,9 @@ func (s *Scheduler) retryGoal(bg context.Context, st *runState, g string) (int, 
 	held := map[string]bool{}
 	var retry []string
 	for _, t := range tasks {
+		if only != nil && !only(t.ID) {
+			continue
+		}
 		if t.Status == store.TaskBlocked && t.RestackBlockedFrom != "" {
 			restackFrom[t.ID] = t.RestackBlockedFrom
 		}
@@ -3141,9 +3145,10 @@ func (s *Scheduler) takeGoals(bg context.Context, st *runState) error {
 
 // takeRetryRequests consumes the retry requests (store.RequestRetry) within the run's scope
 // and applies each with retryGoal: a request for the run's goal, or, in a run of every goal,
-// any request (goal "" covering every goal it runs). A run limited to one task takes none. A
-// requested goal that cannot run, or has no blocked or failed task left, is logged and the
-// request is consumed all the same.
+// any request (goal "" covering every goal it runs). A request for one task (TaskID) is in
+// scope when its goal is, and retries that task alone. A run limited to one task takes none. A
+// requested goal that cannot run, or has no blocked or failed task left, and a requested task
+// that is no longer blocked or failed, are logged and the request is consumed all the same.
 func (s *Scheduler) takeRetryRequests(bg context.Context, st *runState) error {
 	if st.o.Task != "" {
 		return nil
@@ -3155,6 +3160,12 @@ func (s *Scheduler) takeRetryRequests(bg context.Context, st *runState) error {
 		return err
 	}
 	for _, r := range reqs {
+		if r.TaskID != "" {
+			if err := s.retryTaskRequest(bg, st, r); err != nil {
+				return err
+			}
+			continue
+		}
 		goals, err := s.retryGoalIDs(bg, r.GoalID)
 		if err != nil {
 			return fmt.Errorf("apply retry request %d: %w; run `mill run --retry-blocked` again", r.ID, err)
@@ -3165,7 +3176,7 @@ func (s *Scheduler) takeRetryRequests(bg context.Context, st *runState) error {
 				s.logf("retry request for goal %s: not retried: %v", g, err)
 				continue
 			}
-			k, err := s.retryGoal(bg, st, g)
+			k, err := s.retryGoal(bg, st, g, nil)
 			if err != nil {
 				return fmt.Errorf("apply retry request %d for goal %s: %w; run `mill run %s --retry-blocked` again", r.ID, g, err, g)
 			}
@@ -3178,6 +3189,37 @@ func (s *Scheduler) takeRetryRequests(bg context.Context, st *runState) error {
 			}
 			s.logf("retry request for %s: no blocked or failed task left; nothing to retry", what)
 		}
+	}
+	return nil
+}
+
+// retryTaskRequest applies retry request r for task r.TaskID with retryGoal limited to that
+// task. A task that is no longer blocked or failed, or whose goal cannot run, is logged and
+// left as it is.
+func (s *Scheduler) retryTaskRequest(bg context.Context, st *runState, r store.RetryRequest) error {
+	id := r.TaskID
+	t, err := s.Store.GetTask(bg, id)
+	if errors.Is(err, store.ErrNotFound) {
+		s.logf("retry request for %s: the task no longer exists; nothing to retry", id)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("apply retry request %d for task %s: %w; run `mill task retry %s` again", r.ID, id, err, id)
+	}
+	if t.Status != store.TaskBlocked && t.Status != store.TaskFailed {
+		s.logf("retry request for %s: it is %s; nothing to retry", id, t.Status)
+		return nil
+	}
+	if err := s.checkGoal(bg, r.GoalID); err != nil {
+		s.logf("retry request for %s: not retried: %v", id, err)
+		return nil
+	}
+	n, err := s.retryGoal(bg, st, r.GoalID, func(tid string) bool { return tid == id })
+	if err != nil {
+		return fmt.Errorf("apply retry request %d for task %s: %w; run `mill task retry %s` again", r.ID, id, err, id)
+	}
+	if n == 0 {
+		s.logf("retry request for %s: nothing to retry", id)
 	}
 	return nil
 }
