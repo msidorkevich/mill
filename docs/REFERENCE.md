@@ -271,7 +271,7 @@ after the assignments, so the check runs the same program the hook runs.
 | `remote`, `remote_url` | the git remote mill pushes to and its URL |
 | `parent_task_id`, `parent_review_branch` | the published parent of a stacked task; absent for a bottom task |
 | `stack_position` | 1 for the bottom of a stack, 2 for the task stacked on it, and so on |
-| `merge_first` | the task's dependencies that are published or landed, in plan order, as `{"task_id", "review_branch", "pr_url", "pr_number", "landed"}` objects (an empty list when none). `pr_url` is empty when no hook reported a URL, `pr_number` is 0 when it has none, and `landed` is true once the dependency landed. The GitHub and Bitbucket hooks use it for the merge-first items below |
+| `merge_first` | the task's dependencies that are published or landed, in plan order, as `{"task_id", "review_branch", "pr_url", "pr_number", "landed"}` objects (an empty list when none). `pr_url` is empty when no hook reported a URL, `pr_number` is 0 when it has none, and `landed` is true once the dependency landed. The GitHub, Bitbucket and Forgejo hooks use it for the merge-first items below |
 | `verifier` | `{"verdict", "summary"}`: the task's latest verifier verdict |
 | `gate` | `{"passed", "sha"}`: the task's latest gate result and the commit it ran at |
 | `cost_usd` | what the task has cost so far |
@@ -399,7 +399,7 @@ runs once with `MILL_HOOK_CHECK=1` and no stdin, and must exit 0. A hook script 
 variable to check its prerequisites and exit: the example scripts check that `curl`, `jq` and the
 token are present, and that the forge API answers for this repository. Doctor reports `skip` for a
 hook that is not configured. A hook check that finds a warning, such as the status-permission probe
-in the GitHub and Bitbucket setup below, reports `warn`.
+in the GitHub, Bitbucket and Forgejo setup below, reports `warn`.
 
 **GitHub.** The example `hooks/github/pr.sh` opens or updates a draft pull request for each review
 branch. It needs `curl` and `jq`. To set it up:
@@ -493,6 +493,93 @@ names **Pull requests: Write** instead. In both cases the PR is still recorded a
 
 To point at another API base, set `MILL_BITBUCKET_API` in your shell and add it to `hook_env`
 as for GitHub. The default is `https://api.bitbucket.org/2.0`.
+
+**Forgejo (and Gitea).** The example `hooks/forgejo/pr.sh` opens or updates a pull request for each
+review branch on a self-hosted Forgejo (or Gitea) server. It needs `curl` and `jq`, and talks to the
+server's `/api/v1`.
+
+1. Create an access token for the account that owns the pull requests, with the **repository**
+   scope: `read:repository` to read (the status, pr-state, pr-list and pr-comments queries) and
+   `write:repository` to open and update pull requests and to post the `mill/merge-order` status.
+   Add the **issue** scopes too: `read:issue` for the `pr-comments` query (a PR's conversation
+   comments are issue comments) and `write:issue` when the token is also to write them. The script
+   sends it as `Authorization: token ...`.
+2. Copy `hooks/forgejo/pr.sh` from the mill repository into your repository at
+   `hooks/forgejo/pr.sh`, and make it executable: `chmod +x hooks/forgejo/pr.sh`.
+3. In `.mill/config.toml`, with absolute paths to the script:
+
+   ```toml
+   on_publish = "/home/me/app/hooks/forgejo/pr.sh"
+   on_update  = "/home/me/app/hooks/forgejo/pr.sh"
+   status     = "/home/me/app/hooks/forgejo/pr.sh"   # optional: reports CI, see CI status
+   hook_env   = ["FORGEJO_TOKEN"]
+   ```
+
+   Replace `/home/me/app` with the absolute path of your repository.
+4. Export the token in the shell that runs mill: `export FORGEJO_TOKEN=<token>`.
+
+The API base is derived from the URL of the remote that mill reads (`origin` unless `MILL_REMOTE`
+names another). The owner and repository always come from that URL; the host and scheme give the
+base:
+
+- `https://host/owner/repo` (with or without `.git`) gives `https://host/api/v1`. A port in the URL
+  stays: `https://host:3000/owner/repo` gives `https://host:3000/api/v1`.
+- `git@host:owner/repo.git` gives `https://host/api/v1`.
+- `ssh://git@host:222/owner/repo.git` gives `https://host/api/v1`. The SSH port is dropped, because the
+  API is served over HTTPS on its own port.
+
+When the derived base is wrong (for example the web and API are served on different hosts), set
+`MILL_FORGEJO_API` in your shell and add it to `hook_env`:
+`hook_env = ["FORGEJO_TOKEN", "MILL_FORGEJO_API"]`, with the full base such as
+`https://forge.example.com/api/v1`.
+
+New pull requests are opened as drafts. Forgejo has no draft flag in its API: a draft is a pull
+request whose title starts with `WIP: `. The hook adds that prefix when it opens a PR and keeps it on
+update for as long as the PR still has it. To open new PRs ready for review instead, set
+`MILL_FORGEJO_DRAFT=0` for the hook command, for example
+`on_publish = "MILL_FORGEJO_DRAFT=0 /home/me/app/hooks/forgejo/pr.sh"` (and the same for `on_update`).
+Existing pull requests are not changed. The `ready` event removes the `WIP: ` prefix from the title of
+the PR, which marks it ready for review; a PR without the prefix is left alone.
+
+On `update` with no open pull request for the review branch, the script looks up the newest one in
+any state, as the GitHub hook does: when it was merged into `repo_base_branch` (or `base_branch`
+when that is absent), it creates no new pull request, prints a message and exits 0. When it was
+merged into another branch, was closed unmerged, or there is none, it opens a new one.
+
+`mill doctor` runs the script in check mode: it needs `curl`, `jq` and `FORGEJO_TOKEN`, and reads
+`/repos/{owner}/{repo}`. A token without the read scope, or one that cannot see the repository, fails
+the check and names the scope to add (`read:repository`, with `write:repository` to open pull
+requests). With the `status` event configured, the check also probes whether the token can write
+commit statuses, on the all-zero SHA, so nothing is created: a refusal only warns.
+
+The `mill/merge-order` status is a commit status on the PR's head commit. When the PR has
+dependencies (`merge_first`), it is `pending` with the description `waits for #N` while the PR targets
+a dependency's review branch, and `success` once it targets the base branch. Its context is
+`mill/merge-order`, so the PR can be made to wait for it with a required status check. The `stale`
+event sets it to `failure` (`stale base: wait for mill to re-publish`) until the update hook
+re-publishes the task. When Forgejo refuses the status (HTTP 403 or 404), the hook prints
+`forgejo hook: warning: ...` naming the `write:repository` scope, the PR is still published, and the
+hook exits 0.
+
+**CI status on Forgejo.** The `status` event reads the combined commit status of the head commit
+(every page of it). Forgejo's API has no check-run list, so each context of the combined status is one
+check. The statuses mill posts itself (context `mill/...`) are left out, as on the other forges, so a
+head with only those reports `none`. A `failure` or `error` context is a failed check, `pending` is
+pending, and any other state is success. The PR's URL, draft flag and mergeable state come from the
+open PR of the review branch.
+
+Forgejo's API serves no Actions job log, so a failing check is reported without its `log`, and the
+hook prints `forgejo hook: warning: the Forgejo API serves no job log for check <name>` on stderr. The
+`summary` of the check is still reported, and a red CI still goes to the implementer with its job URL.
+
+**Re-running failed CI on Forgejo.** The `rerun` event lists the Actions runs of the head SHA and asks
+the server to re-run each one through the Actions rerun endpoint
+(`POST /repos/{owner}/{repo}/actions/runs/{run}/rerun`). The token needs the same repository scope
+as above, and Actions must be enabled on the repository. A server whose Actions run listing answers
+HTTP 404 or 405 (one without the Actions rerun endpoint) fails the event with
+`re-running CI is not supported by this server`; the failure is printed as a re-run failure and
+tried again in the next pass, as for any failed `rerun`. When the head has no Actions run, that is
+an error too.
 
 **Delete the branch when a PR merges.** Turn on the forge's setting that deletes a pull request's
 source branch on merge, so that open child PRs are retargeted:
@@ -652,7 +739,7 @@ ci_fix          = false                  # act on failing checks the status hook
   `draft` and `mergeable` keeps its merges out of Needs you, because mill cannot tell they are safe.
 - `checks` lists the review's checks (such as CI jobs). Each has a `name` (required), a `state`
   (required), and optional `url`, `summary` and `log`. A `summary` longer than 2 KB (2048 bytes) is cut
-  at a character boundary. The bundled GitHub and Bitbucket hooks leave out the statuses mill posts
+  at a character boundary. The bundled GitHub, Bitbucket and Forgejo hooks leave out the statuses mill posts
   itself (`mill/merge-order`): they say nothing about CI, and right after a push they are the only
   ones, so counting them would report `success` before CI has started. A head with only mill's
   statuses has the state `none`.
@@ -702,7 +789,7 @@ mill reads no output from them. Neither is sent without a `status` hook.
 - `ready`: sent for a published task whose dependencies have all landed (so its PR targets the base
   branch), whose published head is its current head, whose CI status is `ci-green` at that head, and
   that has no `marked-ready` event for that head yet. The hook marks the task's PR ready for review;
-  the bundled GitHub and Bitbucket hooks mark a draft and leave a PR that is already ready alone. On
+  the bundled GitHub, Bitbucket and Forgejo hooks mark a draft and leave a PR that is already ready alone. On
   success mill records a `marked-ready` event for the head and does not send `ready` for it again.
   On failure mill prints `<task>: the PR was not marked ready for review: <reason>; it is sent again
   in the next pass`, and the next pass tries again.
@@ -765,12 +852,13 @@ stdout; a non-zero exit or a wrong document is a failed query.
   Mill asks it for each `needs_branches` pattern to list the notes PRs in
   [Needs you](GUIDE.md#needs-you-mill-needs).
 
-The example hooks `hooks/github/pr.sh` and `hooks/bitbucket/pr.sh` answer both. On GitHub a PR is
-`merged` when `merged_at` is set, `closed` when it was closed unmerged, else `open`; on Bitbucket
-`MERGED` is `merged`, `DECLINED` and `SUPERSEDED` are `closed`, and `OPEN` is `open`. Their
-`pr-list` prints only open PRs whose source branch matches the pattern (`progress/*` matches
-`progress/g66`, not `review/g1/a`). An API error makes either exit non-zero with a
-`github hook: ...` or `bitbucket hook: ...` message on stderr.
+The example hooks `hooks/github/pr.sh`, `hooks/bitbucket/pr.sh` and `hooks/forgejo/pr.sh` answer both.
+On GitHub a PR is `merged` when `merged_at` is set, `closed` when it was closed unmerged, else `open`;
+on Bitbucket `MERGED` is `merged`, `DECLINED` and `SUPERSEDED` are `closed`, and `OPEN` is `open`; on
+Forgejo a PR is `merged` when it is closed and merged (its `merged` flag or `merged_at`), `closed` when
+it was closed unmerged, else `open`. Their `pr-list` prints only open PRs whose source branch matches
+the pattern (`progress/*` matches `progress/g66`, not `review/g1/a`). An API error makes any of them
+exit non-zero with a `github hook: ...`, `bitbucket hook: ...` or `forgejo hook: ...` message on stderr.
 
 <a id="forge-query-pr-comments"></a>
 **Forge query: `pr-comments`.** The status hook also lists the comments on the pull request of a
@@ -808,6 +896,13 @@ fix` followed by whitespace or the end of the text. The markers are:
 - **Bitbucket** (`hooks/bitbucket/pr.sh`): a reply by the token's account whose text starts with
   `/mill fix` confirms the comment it replies to. Bitbucket has no `+1` marker, and a `/mill fix`
   reply by anyone else confirms nothing.
+- **Forgejo** (`hooks/forgejo/pr.sh`): Forgejo reactions are not read, so a `+1` does not confirm. A
+  review comment is confirmed by a later `/mill fix` review comment of the token's account on the same
+  path and line (its thread), or by one whose `in_reply_to_id` names it. A conversation comment is
+  confirmed by a later conversation comment of the token's account that is a `/mill fix` comment and
+  either links the comment's URL, quotes its whole body, or whose first line is exactly `/mill fix <id>`
+  or `/mill fix issue-<id>`. The token's own marker-only `/mill fix` comments are not listed; its other
+  comments are listed like any other.
 
 A hook that does not answer `pr-comments` exits 64, or exits 0 without printing a
 `mill/pr-comments@1` object. mill then reports that the status hook does not support `pr-comments`,
