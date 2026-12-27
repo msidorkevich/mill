@@ -66,13 +66,14 @@ func kwwActive(t *testing.T, s *store.Store, id int64) (store.KeeperWork, bool) 
 	return store.KeeperWork{}, false
 }
 
-// kwwAwaitNote waits until item id is running unstarted with the waiting note want.
-func kwwAwaitNote(t *testing.T, s *store.Store, id int64, want string) {
+// kwwAwaitNote waits until item id is running unstarted with the waiting note want. It fails
+// at once when end ends first.
+func kwwAwaitNote(t *testing.T, s *store.Store, id int64, want string, end testenv.End) {
 	t.Helper()
-	testenv.Eventually(t, "keeper work to wait with note "+want, func() bool {
+	testenv.EventuallyUntil(t, "keeper work to wait with note "+want, func() bool {
 		w, ok := kwwActive(t, s, id)
 		return ok && w.Waiting == want
-	})
+	}, end)
 	w, _ := kwwActive(t, s, id)
 	if w.State != store.KeeperWorkRunning || w.ClaimedAt.IsZero() || !w.StartedAt.IsZero() {
 		t.Fatalf("waiting keeper work = %+v, want running, claimed and not started", w)
@@ -108,19 +109,22 @@ func TestSchedulerKeeperWorkWaitingNoteNamesTheSlotHoldersAndStartTimeCountsFrom
 	kw := newTrackingKeeperWork(s)
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 3, RunTask: f.run, Sleep: pollSleep}
 	ch := make(chan runAllResult, 1)
+	runEnded := make(chan struct{})
+	ended := testenv.End{What: "Scheduler.Run returned", C: runEnded}
 	go func() {
 		r, err := sch.Run(context.Background(), RunOptions{Goal: g, KeeperWork: kw})
 		ch <- runAllResult{r, err}
+		close(runEnded)
 	}()
-	if got := f.waitStart(t); got != a {
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 
 	// a holds the only agent slot: both ci-fix items are claimed and wait, naming a.
 	first := kwQueue(t, s, store.KeeperWorkCIFix, k)
-	kwwAwaitNote(t, s, first, "waiting for an agent slot: held by "+a)
+	kwwAwaitNote(t, s, first, "waiting for an agent slot: held by "+a, ended)
 	second := kwQueue(t, s, store.KeeperWorkCIFix, k2)
-	kwwAwaitNote(t, s, second, "waiting for an agent slot: held by "+a)
+	kwwAwaitNote(t, s, second, "waiting for an agent slot: held by "+a, ended)
 
 	// a ends: the first item takes its slot and starts by the clock of that moment.
 	firstAt := kwAt.Add(time.Hour)
@@ -131,7 +135,7 @@ func TestSchedulerKeeperWorkWaitingNoteNamesTheSlotHoldersAndStartTimeCountsFrom
 	}
 	kwwStarted(t, s, store.KeeperWork{ID: first}, firstAt)
 	// The second item now waits on the first one.
-	kwwAwaitNote(t, s, second, "waiting for an agent slot: held by keeper ci-fix on "+k)
+	kwwAwaitNote(t, s, second, "waiting for an agent slot: held by keeper ci-fix on "+k, ended)
 
 	secondAt := kwAt.Add(2 * time.Hour)
 	kw.setNow(secondAt)
@@ -190,25 +194,36 @@ func kwwHeldRunner(t *testing.T, aOut *pipeline.Outcome, want string) runAllResu
 	if aOut == nil {
 		f.limits[a] = time.Time{}
 	}
-	// a ends only once b has started: an auth-expired end stops Run from starting more tasks,
-	// so if it came first, b would never start.
-	bStarted := make(chan struct{})
+	// a reports its start and then ends only once the test has received b's start too: an
+	// auth-expired end stops Run from starting more tasks, so if it came first, b would never
+	// start.
+	aMayEnd := make(chan struct{})
+	awaitAMayEnd := func(ctx context.Context) error {
+		select {
+		case <-aMayEnd:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	run := func(ctx context.Context, id string) (pipeline.Outcome, error) {
-		if id == b {
-			close(bStarted)
+		if id != a {
+			return f.run(ctx, id)
 		}
-		if id == a {
-			select {
-			case <-bStarted:
-			case <-ctx.Done():
-				return pipeline.Outcome{}, ctx.Err()
+		if aOut != nil {
+			f.started <- id
+			if err := awaitAMayEnd(ctx); err != nil {
+				return pipeline.Outcome{}, err
 			}
-			if aOut != nil {
-				f.started <- id
-				return *aOut, nil
-			}
+			return *aOut, nil
 		}
-		return f.run(ctx, id)
+		// The fake records the rate-limited end of a in the store, but Run sees it only once
+		// b's start is proven.
+		out, err := f.run(ctx, id)
+		if werr := awaitAMayEnd(ctx); werr != nil {
+			return pipeline.Outcome{}, werr
+		}
+		return out, err
 	}
 	held := make(chan struct{})
 	var once sync.Once
@@ -218,21 +233,28 @@ func kwwHeldRunner(t *testing.T, aOut *pipeline.Outcome, want string) runAllResu
 	}
 	kw := newTrackingKeeperWork(s)
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: run, NextRunner: next, Sleep: pollSleep}
+	// A failed wait ends the test with a still waiting for aMayEnd: cancel Run then.
+	runCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	ch := make(chan runAllResult, 1)
+	runEnded := make(chan struct{})
+	ended := testenv.End{What: "Scheduler.Run returned", C: runEnded}
 	go func() {
-		r, err := sch.Run(context.Background(), RunOptions{Goal: g, KeeperWork: kw})
+		r, err := sch.Run(runCtx, RunOptions{Goal: g, KeeperWork: kw})
 		ch <- runAllResult{r, err}
+		close(runEnded)
 	}()
-	got := []string{f.waitStart(t), f.waitStart(t)}
+	got := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
 	if !slices.Contains(got, a) || !slices.Contains(got, b) {
 		t.Fatalf("started %v, want %s and %s", got, a, b)
 	}
-	testenv.Receive(t, "a's end to hold a runner", held)
+	close(aMayEnd)
+	testenv.ReceiveUntil(t, "a's end to hold a runner", held, ended)
 
 	id := kwQueue(t, s, store.KeeperWorkCIFix, k)
-	kwwAwaitNote(t, s, id, want)
+	kwwAwaitNote(t, s, id, want, ended)
 	f.release[b] <- store.TaskVerified
-	r := testenv.Receive(t, "the end of Run", ch)
+	r := testenv.ReceiveUntil(t, "the end of Run", ch, ended)
 	select {
 	case w := <-kw.started:
 		t.Fatalf("keeper work %d ran while its runner was held", w.ID)

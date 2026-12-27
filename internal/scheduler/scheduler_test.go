@@ -141,6 +141,13 @@ func (f *fake) waitStart(t *testing.T) string {
 	return testenv.Receive(t, "a task to start", f.started)
 }
 
+// waitStartUntil is waitStart that fails at once, naming end, when end.C is closed before a
+// task starts.
+func (f *fake) waitStartUntil(t *testing.T, end testenv.End) string {
+	t.Helper()
+	return testenv.ReceiveUntil(t, "a task to start", f.started, end)
+}
+
 func (f *fake) index(ev string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
