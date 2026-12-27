@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -127,6 +128,23 @@ func TestCITriageWithoutReachCmdSendsBackUnknownFlakyTest(t *testing.T) {
 	e.ciFixScript(t, "failure", failing("TestOther", "example.test/m/other"))
 	e.pass(t)
 	ciTriageSentBack(t, e)
+}
+
+func TestCITriageRerunsUnreachableFailureInGitHubActionsLog(t *testing.T) {
+	t.Parallel()
+	e := rerunSetup(t)
+	e.o.Cfg.CIReachCmd = "echo example.test/m"
+	logFile := filepath.Join("..", "cistatus", "testdata", "github-gotestsum.log")
+	log, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ciFixScript(t, "failure", hook.StatusCheck{Name: "check", State: "failure", URL: "https://ci.example/check", Summary: "failed", Log: string(log)})
+	e.pass(t)
+	ciTriageReran(t, e, store.CIRerunReasonUnreachable, "CI red on TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne, not reachable from this change: re-running CI")
+	if strings.Contains(e.out.String(), "CI triage cannot decide") {
+		t.Fatalf("output says CI triage cannot decide:\n%s", e.out)
+	}
 }
 
 func TestCITriageDirectPathRerunsUnreachableFailure(t *testing.T) {
