@@ -1028,6 +1028,31 @@ func fjPR(number int, state string, merged bool, head, base string) map[string]a
 	return pr
 }
 
+// fjPRLabeled is fjPR for a PR whose head.label names the branch and whose head.ref is not the branch,
+// as Forgejo answers once the branch is deleted.
+func fjPRLabeled(number int, state string, merged bool, label, ref, base string) map[string]any {
+	pr := fjPR(number, state, merged, ref, base)
+	pr["head"] = map[string]any{"ref": ref, "label": label}
+	return pr
+}
+
+func TestForgejoPRStateMatchesHeadLabelWhenRefIsRewritten(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLocked(func() {
+		s.pulls = []map[string]any{fjPRLabeled(7, "closed", true, "mill/g1/a", "refs/pull/7/head", "main")}
+	})
+	in := fjInput(t, map[string]any{"event": "pr-state", "branch": "mill/g1/a"})
+	res := fjRunHook(t, t.TempDir(), in, fjEnv(s)...)
+	fjExpectOK(t, res)
+	var got prStateDoc
+	decodeOne(t, res.Stdout, &got)
+	want := prStateDoc{"mill/pr-state@1", 7, "merged", "main", "https://forge.example/acme/widgets/pulls/7"}
+	if got != want {
+		t.Fatalf("pr-state = %+v, want %+v", got, want)
+	}
+}
+
 func TestForgejoPRStateReportsEachState(t *testing.T) {
 	fjRequireTools(t)
 	cases := []struct {
@@ -1499,7 +1524,8 @@ func TestForgejoStatusReportsDraftAndMergeableOfOpenPR(t *testing.T) {
 		dir, url, mergeable string
 		draft               bool
 	}{
-		{"status-draft", "https://forge.example/acme/widgets/pulls/12", "conflicting", true},
+		{"status-draft", "https://forge.example/acme/widgets/pulls/12", "unknown", true},
+		{"status-draft-unmergeable", "https://forge.example/acme/widgets/pulls/12", "unknown", true},
 		{"status-mergeable", "https://forge.example/acme/widgets/pulls/13", "mergeable", false},
 	} {
 		t.Run(tc.dir, func(t *testing.T) {
@@ -1512,6 +1538,16 @@ func TestForgejoStatusReportsDraftAndMergeableOfOpenPR(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("ready PR with mergeable false is conflicting", func(t *testing.T) {
+		s := fjNewServer(t, "acme", "widgets")
+		s.fjLoadStatus("status-mergeable")
+		s.fjLocked(func() { s.pulls[0]["mergeable"] = false })
+		doc, _ := fjRunStatus(t, s, nil)
+		if doc.Draft == nil || *doc.Draft || doc.Mergeable == nil || *doc.Mergeable != "conflicting" {
+			t.Fatalf("draft %v, mergeable %v; want false, conflicting", doc.Draft, doc.Mergeable)
+		}
+	})
 
 	t.Run("unknown", func(t *testing.T) {
 		s := fjNewServer(t, "acme", "widgets")
