@@ -722,9 +722,9 @@ mill reads no output from them. Neither is sent without a `status` hook.
 **The rerun event.** The keeper sends the status hook `rerun` to re-run the failed CI of a published
 head. `MILL_HOOK_EVENT` is `rerun`, and the stdin is a `mill/hook@1` document whose `event` is `rerun`,
 with `head_sha` (the published head) and `review_branch` set. The keeper sends it only for a failed
-head whose failing tests the logs name, all outside the packages the task changed, or for a head with
-a `ci-fix-nothing` event, and only once per head (see **Re-running failed CI** in the GUIDE's keeper
-notes). Only the exit
+head whose failing tests the logs name and that the change does not reach (or reaches only through known
+flaky tests), or for a head with a `ci-fix-nothing` event, and only once per head (see **Re-running failed
+CI** in the GUIDE's keeper notes). Only the exit
 status counts; mill reads no output. Exit 0 is success: mill records a `ci-rerun` event (see
 [Event stream](#event-stream-mill-events)). A non-zero exit or a timeout is a
 failure, printed as `<task>: the failed CI of <sha> was not re-run: <reason>; it is tried again in the next pass`,
@@ -1205,6 +1205,11 @@ list them (see the GUIDE's [TUI](GUIDE.md#tui) and `mill goal show`). The CI act
 
 - `ci-red`: the latest final CI result for the published head is a failure. Its detail is the red
   commit; its history line is `CI red at <sha>: <test>`, naming the failing tests.
+- `ci-rerun`: the keeper asked the status hook to re-run the failed CI of the head once (the `ci-rerun`
+  event of [Event stream](#event-stream-mill-events)). Its detail is the red commit, its checks are the
+  failing tests and its reason is `unreachable`, `known-flaky` or `fix-nothing`; its history line is `CI red on <tests>, not reachable from this change:
+  re-running CI` for `unreachable`, `CI red on <tests>, known flaky: re-running CI` for `known-flaky`, and
+  `re-running CI after the fixer found nothing` for `fix-nothing`.
 - `ci-stale-base`: the CI failure came from a stale base. mill restacked the task, re-published it and
   waits for the CI result on the new head (the `ci-stale-base` event of [CI status](#ci-status)). Its
   detail is the new base tip; its history line is `re-testing <task> on the new master (<target>)`.
@@ -1847,6 +1852,13 @@ those of `internal/store/eventkinds.go`):
   `fix-nothing` (the `ci-fix-nothing` path).
 - `ci-flaky` (scope `task`): the CI of the head passed on the re-run. Its data: `sha` and `tests`
   (the tests that failed in the first run; `[]` when none were named).
+  - A re-run that fails again at the same head records no event of its own. When an open goal fixes the
+    second run's tests, the task is held, with the reason `CI failed again at <sha> on <tests>, which <task>'s
+    change cannot reach: the failure is not caused by this task; held until fix goal <goal> lands (mill goal
+    show <goal>)`, and the hold records a `gate-flaky-blocked` event with `phase` `ci` and the `head` (see
+    `gate-flaky-blocked` below). The task keeps its approval and its published head. Otherwise the task is
+    blocked with the reason `CI failed twice at <sha>: first run: <tests>; re-run: <tests>; fix them with mill
+    review changes <task> or re-run CI by hand`.
 - `loop-dependency-added` (scope `task`): mill made a looping task depend on the task that owns its
   files, once per task. Its data: `dependency` (the task id) and `files` (the failing files it owns).
 - `flaky-fix-drafted` (scope `goal`): mill drafted the goal that fixes the flaky tests of a task. Its
