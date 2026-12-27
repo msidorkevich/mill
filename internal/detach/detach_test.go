@@ -148,3 +148,18 @@ func TestDetachMissingExecutableNamesCommand(t *testing.T) {
 		t.Errorf("error = %q, want it to name %s and the arguments", err, exe)
 	}
 }
+
+func TestDetachRunLogEnvCarriesLogPath(t *testing.T) {
+	t.Setenv("MILL_RUN_LOG", "/inherited/stale.log") // an inherited value is replaced
+	logPath := filepath.Join(t.TempDir(), "run.log")
+	if _, err := Start("/bin/sh", t.TempDir(), []string{"-c", "echo log=$MILL_RUN_LOG"}, logPath, store.OpOriginAuto); err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, "the child's MILL_RUN_LOG in its log", func() bool {
+		b, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("Start returned without creating the log: %v", err)
+		}
+		return strings.Contains(string(b), "log="+logPath+"\n")
+	})
+}

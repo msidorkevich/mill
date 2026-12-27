@@ -81,10 +81,23 @@ func start(exe, dir string, args []string, logPath, origin string) (*exec.Cmd, e
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, log, log
 	cmd.SysProcAttr = detachAttr()
 	setOrigin(cmd, origin)
+	setEnv(cmd, RunLogEnv, logPath)
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mill %v: %w", args, err)
 	}
 	return cmd, nil
+}
+
+// RunLogEnv names the variable that carries the path of the detached run's log to the child;
+// the run records it in its run lock.
+const RunLogEnv = "MILL_RUN_LOG"
+
+// setEnv sets name=value in cmd's environment, replacing an inherited value. Call it after
+// setOrigin or after setting cmd.Dir.
+func setEnv(cmd *exec.Cmd, name, value string) {
+	prefix := name + "="
+	env := slices.DeleteFunc(cmd.Environ(), func(kv string) bool { return strings.HasPrefix(kv, prefix) })
+	cmd.Env = append(env, prefix+value)
 }
 
 // setOrigin gives cmd the inherited environment with store.OpOriginEnv set to origin,
