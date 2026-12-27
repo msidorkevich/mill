@@ -1,6 +1,7 @@
 package cistatus
 
 import (
+	"os"
 	"slices"
 	"testing"
 )
@@ -53,6 +54,26 @@ func TestFailingTestsFormats(t *testing.T) {
 			log:  "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\texample.com/m/a\t0.1s\nFAIL\texample.com/m/c [build failed]\n",
 			want: []FailedTest{{"example.com/m/a", "TestA"}}, wantNamed: false,
 		},
+		{
+			name: "timestamped plain go test output",
+			log:  "2026-12-27T10:45:51.1769315Z --- FAIL: TestA (0.01s)\n2026-12-27T10:45:51Z FAIL\n2026-12-27T10:45:52+01:00 FAIL\texample.com/m/a\t0.02s\n",
+			want: []FailedTest{{"example.com/m/a", "TestA"}}, wantNamed: true,
+		},
+		{
+			name:      "coloured package failure line with no named test",
+			log:       "\x1b[31m✖\x1b[0m  internal/p (790ms)\n",
+			wantNamed: false,
+		},
+		{
+			name: "failure resolved only by a gotestsum summary",
+			log:  "--- FAIL: TestX (0.01s)\n=== FAIL: internal/p TestX (0.01s)\n",
+			want: []FailedTest{{"internal/p", "TestX"}}, wantNamed: true,
+		},
+		{
+			name: "gotestsum summary before the failure line",
+			log:  "=== FAIL: internal/p TestX (0.01s)\n--- FAIL: TestX (0.01s)\n",
+			want: []FailedTest{{"internal/p", "TestX"}}, wantNamed: true,
+		},
 		{name: "log without failures", log: "ok  \texample.com/m/a\t0.1s\n", wantNamed: false},
 	}
 	for _, c := range cases {
@@ -65,5 +86,17 @@ func TestFailingTestsFormats(t *testing.T) {
 				t.Errorf("tests = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestFailingTestsReadsGitHubActionsGotestsumLog(t *testing.T) {
+	data, err := os.ReadFile("testdata/github-gotestsum.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, named := FailingTests(string(data))
+	want := []FailedTest{{"internal/planner", "TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne"}}
+	if !named || !slices.Equal(got, want) {
+		t.Errorf("FailingTests = %v, named=%v; want %v, named=true", got, named, want)
 	}
 }
