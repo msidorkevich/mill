@@ -190,10 +190,23 @@ func kwwHeldRunner(t *testing.T, aOut *pipeline.Outcome, want string) runAllResu
 	if aOut == nil {
 		f.limits[a] = time.Time{}
 	}
+	// a ends only once b has started: an auth-expired end stops Run from starting more tasks,
+	// so if it came first, b would never start.
+	bStarted := make(chan struct{})
 	run := func(ctx context.Context, id string) (pipeline.Outcome, error) {
-		if id == a && aOut != nil {
-			f.started <- id
-			return *aOut, nil
+		if id == b {
+			close(bStarted)
+		}
+		if id == a {
+			select {
+			case <-bStarted:
+			case <-ctx.Done():
+				return pipeline.Outcome{}, ctx.Err()
+			}
+			if aOut != nil {
+				f.started <- id
+				return *aOut, nil
+			}
 		}
 		return f.run(ctx, id)
 	}
