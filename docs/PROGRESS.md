@@ -4437,7 +4437,7 @@ docs task ticks it and moves it into the goal's section.
   (finding 255). At 17:59 `mill needs` still said "waiting: still a draft" for three PRs GitHub
   showed ready. A `marked-ready` event newer than the last status should count as not a draft.
   Fixed in `g154`: Needs You counts a PR marked ready after its last CI status as not a draft.
-- [ ] Finding 276: approving a goal in the dashboard did not start its run. On 2026-12-25 at
+- [x] Finding 276: approving a goal in the dashboard did not start its run. On 2026-12-25 at
   21:10 UTC the operator approved g154 in `mill tui` and believed it had started, but no `mill run`
   process started and `mill needs` said "16 tasks wait for a run -> mill run g154". The run was
   started by hand at 21:12. For g152 and g153 the same action did start the run. After an approval
@@ -4451,6 +4451,7 @@ docs task ticks it and moves it into the goal's section.
   Seen again on 2026-12-26 at 15:06 UTC (g156): the operator approved g156 and pressed `R` in the
   same dashboard. Both runs it started exited at once with the same missing-`GITHUB_TOKEN` error,
   and the dashboard again showed nothing.
+  Fixed in `g159`: the dashboard waits for each run it starts and reports one that exits, with its error, in the status line, the output panel and Needs You; it warns when a `hook_env` variable is missing from its own environment, and `mill doctor` reports the same for the shell it runs in.
 - [ ] Finding 277: a fix task passed its own gate without the core of its fix. In g154,
   `keeper-ci-pass` was to let mill mark green PRs ready during a combined check (finding 255), but
   the combined check's claim (`claimReady` in `internal/keeper/combined.go`) still made
@@ -4574,8 +4575,10 @@ docs task ticks it and moves it into the goal's section.
   waited until `testenv.HangLimit`, close to the 20-minute test timeout. Mill then blocked the task
   as flaky and created `g157`, which found the cause (tmux's pane teardown runs libutempter, which
   resets SIGCHLD, so a pane process that exits then is never reaped) and fixed `Kill` to wait for
-  the reap (#1256, $4.99 over four attempts). Still open: waits for a process or an event in tests
-  should give up after a short fixed time, not near the test deadline, so a hang fails in seconds.
+  the reap (#1256, $4.99 over four attempts). Still open: a test wait should fail as soon as the state
+  it waits for can no longer happen (the process it waits on exited, the run it watches returned),
+  not at the test deadline. Shorter fixed limits are not the fix: `CLAUDE.md` forbids them, so
+  tests pass on loaded machines.
   The tmux test sockets under `/tmp/tmux-<uid>/mill-test-*` are also left behind after each run.
 - [ ] Finding 294: a retry's prompt carries only the previous attempt's findings. In `g157`, attempt
   2's prompt had attempt 1's two verifier findings, but attempt 3's had only attempt 2's, so
@@ -4600,9 +4603,15 @@ docs task ticks it and moves it into the goal's section.
   1.5 seconds, but `TestBmrE2ERunRepublishesBaseMovedBlockAfterParentLands` took 570 seconds, and
   in the next run four `TestRunMergeCheck*`/`TestRunLoop*` tests waited 39 minutes each. The
   attempt timed out at 60 minutes. Attempt 2, told the failing tests by name and to run them with
-  `-run` and a 3-minute timeout, passed in 9 minutes. Same root as finding 293: test waits should
-  have short fixed limits. A task that changes a default every fixture depends on could also be
+  `-run` and a 3-minute timeout, passed in 9 minutes. Same root as finding 293: a wait should end when the
+  awaited event can no longer happen, not at the deadline. A task that changes a default every fixture depends on could also be
   split into the change and the fixture updates per package.
+  Seen again on 2026-12-27 from 08:08 UTC: the combined check of `g160` sat for 20 minutes in
+  `internal/scheduler` `TestSchedulerKeeperWorkWaitingNoteNamesALoggedOutRunner` ("waited 19m27s
+  to receive a task to start, and nothing arrived"). Its fake runner `a` returns `AuthExpired`, and
+  when that ends `Run` before task `b` starts, `kwwHeldRunner` waits for a second start forever.
+  Mill re-ran it, it passed, and the check counted it as flaky. The test needs a fix, and its wait
+  should end once `Run` has returned.
 - [ ] Finding 297: a stacked PR is labelled `ci-green` while it waits for its parent. On 2026-12-26
   the task list showed `e2e-run-publishes-once  ci-green · waiting: parent
   test-queued-child-sync-keep (#1261) to land`. CI had passed on the stacked head, against the
@@ -4610,7 +4619,7 @@ docs task ticks it and moves it into the goal's section.
   292). The operator read `ci-green` as ready. The label should lead with what blocks the task,
   e.g. `waiting for #1261 to land (CI green on the stacked head)`, and `ci-green` should mean a PR
   on the base branch that can be merged.
-- [ ] Finding 298: a CI failure the change cannot have caused sends the task back. On 2026-12-26 at
+- [x] Finding 298: a CI failure the change cannot have caused sends the task back. On 2026-12-26 at
   18:28 UTC #1260 (`g156/docs-gates-and-queued-publish`, docs only) and #1261 (one new test file)
   both failed CI on `TestMergeLandsAndTaskStartsWhileCIFixerQueued` ("waited 16m25s for g1/d to be
   restacked onto main"), which had passed in #1259's CI on the same code; #1261 also failed the new
@@ -4622,3 +4631,75 @@ docs task ticks it and moves it into the goal's section.
   branch and the flaky history, and send the task back only when the change is the cause. Master's
   push CI also runs on macOS, which pull requests do not; it failed there at `64cd4d13` and nothing
   reported it.
+  Fixed in `g159`: the keeper names the failing tests in the CI log (also from gotestsum summaries and test-timeout panics), and when none of them is reachable from the change (a built-in docs-only rule plus the new `ci_reach_cmd`, here `sh scripts/gate-pkgs.sh`) or every reachable one is known flaky, it re-runs CI instead of sending the task back; a re-run that fails again on unreachable tests holds the task on the flaky path. The keeper history and Needs You show such re-runs.
+- [ ] Finding 299: a gate passed where CI failed because a tool on the host was older. On
+  2026-12-26 `g160/fj-skeleton` (#1268) passed its gate on agent-dev, whose apt shellcheck is
+  0.9.0, but CI (ubuntu-26.04) failed `TestForgejoScriptPassesShellcheck` with SC2329, a code that
+  0.9.0 does not have; the script's `# shellcheck disable` named the older code. agent-dev now
+  installs shellcheck through mise at the latest version. Mill could record the versions of the
+  tools a gate used and `mill doctor` could compare them with CI's, or warn when a test that
+  depends on an optional tool behaves differently from CI.
+- [ ] Finding 300: a task sent back for red CI waits behind its own descendants. In `g160`, every
+  task of a nine-task chain owned `hooks/forgejo/pr.sh`. When `fj-skeleton` was sent back for its
+  red CI (#1268), it waited "shares hooks/forgejo/pr.sh with g160/fj-status (running)" while each
+  descendant in turn (`fj-status`, `fj-ready-stale`, `fj-rerun`, `fj-pr-state-list`,
+  `fj-pr-comments`) took the file and was verified on top of the broken parent; after the fix all
+  of them had to be restacked and gated again, and `fj-pr-comments` ended at five attempts. A task
+  sent back should get its owned files before its own descendants, or the descendants should wait
+  until it is green again. The planner could also avoid long chains of tasks that all edit one
+  file.
+- [ ] Finding 301: a merge check fails when the sibling it merges has just landed. On 2026-12-26
+  `g159/ci-rerun-reason-field` passed its gate and verifier and waited for a gate slot for its
+  merge check with `g159/store-known-flaky`. Meanwhile `store-known-flaky` landed (#1265) and its
+  branch was deleted, so `git merge mill/g159/store-known-flaky` failed with "not something we can
+  merge" and the task failed for the operator. A retry went straight back to the merge check and
+  passed. The merge check should skip a sibling that has landed (its change is in the base).
+- [ ] Finding 302: Needs You offers an action for a task the keeper is already handling. While
+  `g160/fj-skeleton` was sent back and waited for a file (finding 300), Needs You showed "retry
+  with the findings, or drop -> mill run g160", which the operator does not need to do.
+- [ ] Finding 303: two flaky-fix goals for one cause broke master. On 2026-12-26 mill created `g162`
+  and `g163` for two different flaky tests with the same cause (a fetch reading
+  `worktrees/<name>/HEAD` while `git worktree add` writes it). `g162` made `withGitLock` take the
+  worktree administration lock, `g163` made `Fetch` take it inside `withGitLock`, and both added a
+  `TestFetchWaitsForWorktreeAdministration`, in different files. Each PR (#1278, #1279) was green
+  alone and both were offered for merge; together, master failed `go vet` (the test declared
+  twice) and every `Fetch` waited on itself, because the lock is not reentrant. Every gate and CI
+  run went red until #1283 reverted `g163`'s commit. Mill should check the open PRs of concurrent
+  goals together before it offers them (a combined check across goals), and could fold a second
+  flaky failure with the same cause into the existing fix goal.
+- [ ] Finding 304: a task built on a broken master carries the breakage into its branch. In `g160`,
+  `fj-status` attempt 2 ran on the broken master of finding 303 and repaired `internal/gitx`
+  itself. After #1283, the restack's resolver kept a stray comment in `internal/gitx/gitx.go`, and
+  the verifier failed the task for editing a file it does not own, which blocked the goal. A retry
+  put the task back to verified with the comment still in its diff, and it was merged with it
+  (#1288). Mill could pause new attempts while the base branch is red, and a retry after a failed
+  verdict should verify again.
+- [ ] Finding 305: a long-running `mill run` keeps going with a binary older than the config. After
+  #1271 added `ci_reach_cmd` to `.mill/config.toml`, the run of `g159` (started 2026-12-26 19:36
+  UTC) logged "config: .mill/config.toml failed to load, keeping the previous config: unknown
+  config keys: ci_reach_cmd" and, on every pass for about twelve hours, "deliver on_event: unknown
+  config keys: ci_reach_cmd". It also kept running the code from before `g159`'s fixes. Nothing
+  told the operator to restart it. A run should say in the dashboard and Needs You that its
+  binary is older than the config or the built binary, or restart itself when it is idle.
+- [ ] Finding 306: `mill task retry` runs the publish gate in the shell that asked for it. On
+  2026-12-27 a retry of the blocked `g160/fj-status` ran the full `make check` in the caller (an
+  ssh session, so outside herdr) and held the task meanwhile ("busy (claimed by mill task)").
+  `internal/host` `TestTmuxRunsWorkerInRealTmuxOnPrivateSocket` hung there for 16 minutes, and the
+  flaky re-run started it again. A retry should hand the task to the run, as its message "Next:
+  mill run" suggests, so its gates run where the run's gates do.
+- [ ] Finding 307: the goal status hides a goal that a run is working on. After `mill run g160
+  --retry-blocked` on 2026-12-27, `g160` showed `approved` (a retry moves a blocked goal to
+  approved) while the run gated, re-checked and combined-checked its tasks; it becomes `running`
+  only when an agent starts. Earlier the same goal stayed `blocked`, with the reason "g160/fj-rerun
+  running", after its blocked task had been cleared. A goal should be `running` while a live run
+  works on any of its tasks and `blocked` only while a task waits for the operator.
+- [ ] Finding 308: a run that dies is not reported unless the dashboard started it. On 2026-12-27
+  the run of another repository's goal on agent-dev had died overnight with a stale `run.lock`;
+  Needs You only said "4 tasks wait for a run -> mill run <goal>", the same as for a goal never
+  started. A dead run's lock (owner gone) should be reported as "the run of <goal> stopped at
+  <time>" with the end of its log.
+- [ ] Finding 309: starting a run gives little sign of where it went. `mill run g160` while the run
+  of `g159` was alive printed "the running mill run g159 (pid 941011) takes it up", and later
+  `mill run` detached by default ("Started a detached run of g160 (pid ...)"), leaving the herdr
+  tab it was started from idle. Both are correct, but the dashboard should show which run serves
+  which goals, and a run started from a herdr pane could stay in that pane.
