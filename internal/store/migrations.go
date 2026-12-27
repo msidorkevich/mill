@@ -669,6 +669,9 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 	// 51: why a task waits to be restacked (see SetRestackWait), NULL when it does not. An
 	// older mill ignores it.
 	migration{Additive: true, Backfill: addRestackWaitColumn},
+	// 52: the CI state of each repository's base branch (see RecordBaseCI). An older mill
+	// ignores the table.
+	migration{Additive: true, SQL: baseCIMigrationSQL},
 )
 
 // addRestackWaitColumn adds tasks.restack_wait (migration 51) when it is missing: a database
