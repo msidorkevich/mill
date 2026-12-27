@@ -1,12 +1,17 @@
 # make ci: the check mill's gate runs (make check) plus the end-to-end tests tagged e2e, on every push to master and every pull request.
 # mill's status hook reads this run's result as the PR's CI signal.
 # mill's task gates run on a Linux host, so macOS is checked only here.
-# Pushes to master, the nightly run and manual runs check both Linux and macOS.
-# Pull requests run Linux always and macOS only when the scope step sets macos=true: a changed path is under
-# internal/host/ or internal/awake/, ends in _darwin.go, matches internal/cli/run_awake*.go, or is a file whose
-# content mentions caffeinate, or a .go file with a //go:build line naming darwin or containing runtime.GOOS.
-# Otherwise the macOS leg prints why it was skipped and passes.
-# Pushes to review/*/ci-probe (the branch `mill review approve --goal <g> --ci-probe` pushes) run on Linux only.
+# The scope job (Linux, seconds) decides the matrix before any macOS runner is requested: pushes to master, the
+# nightly run and manual runs check Linux and macOS; pushes to review/*/ci-probe (the branch
+# `mill review approve --goal <g> --ci-probe` pushes) check Linux only; a pull request checks Linux, plus macOS only
+# when a changed path is macOS-specific: under internal/host/ or internal/awake/, ending in _darwin.go, or matching
+# internal/cli/run_awake*.go. Paths only: a file's text is not searched, since a comment that mentions caffeinate or
+# runtime.GOOS made a pull request wait ~25 minutes for macOS for nothing. A pull request that needs no macOS never
+# waits for a macOS runner, which GitHub sometimes cannot provide for a long time.
+# A red master on macOS is still seen: master runs both OSes, and mill's keeper watches the base branch's CI.
+# Runs of one ref share a concurrency group. On pull request and review branches a new push cancels the older run;
+# on master it does not, so a run that started always finishes (a newer pending master run replaces an older pending
+# one), and a burst of merges no longer cancels every master run before it reports.
 # -timeout=20m: internal/cli, with its slow end-to-end tests, runs longer than go test's default 10m.
 # macOS runs other go test flags than Linux, because internal/cli is bound by the git processes its tests start, and
 # git is far slower to start on macOS. Measured 2026-12-27: the summed test time of internal/cli is ~2450s on macOS
@@ -18,7 +23,7 @@
 # Linux runs everything in one make ci with -count=1 -timeout=20m. The macOS job gets 60 minutes, Linux 30.
 # The flaky job (make flaky: -count=3 -race) is in flaky.yml: master and nightly only.
 # A pull request whose changed paths are all docs/**/*.md runs only the doc tests (./internal/repotest) instead of make ci;
-# the job and its name stay the same, so every pull request still reports the same check.
+# the check job and its name stay the same, so every pull request still reports check (ubuntu-latest).
 # Pushes to master and review/*/ci-probe, the nightly run and manual runs never set docs_only, so they run make ci.
 # gotestsum runs the tests and writes a JUnit XML report, uploaded as an artifact even when tests fail.
 name: check
@@ -36,14 +41,68 @@ permissions:
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
+  # docs_only=true only for a pull request whose diff is non-empty and every path is docs/**/*.md.
+  # os is the matrix of the check job (see the header). A failing git diff fails the job.
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      os: ${{ steps.scope.outputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: scope
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          docs_only=false
+          os='["ubuntu-latest", "macos-latest"]'
+          case "$EVENT:$REF" in
+            push:refs/heads/review/*/ci-probe) os='["ubuntu-latest"]' ;;
+          esac
+          if [ "$EVENT" = pull_request ]; then
+            changed=$(git diff --name-only "$BASE_SHA" HEAD)
+            if [ -n "$changed" ]; then
+              docs_only=true
+              while IFS= read -r path; do
+                case "$path" in
+                  docs/*.md) ;;
+                  *) docs_only=false ;;
+                esac
+              done <<< "$changed"
+            fi
+            macos=false
+            while IFS= read -r path; do
+              case "$path" in
+                internal/host/*|internal/awake/*|*_darwin.go|internal/cli/run_awake*.go) macos=true ;;
+              esac
+            done <<< "$changed"
+            if [ "$macos" = true ]; then
+              echo "macOS runs: a changed path is macOS-specific"
+            else
+              os='["ubuntu-latest"]'
+              echo "macOS not run: no changed path is macOS-specific (internal/host/, internal/awake/, _darwin.go, internal/cli/run_awake*.go)"
+            fi
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "os=$os" >> "$GITHUB_OUTPUT"
+
   check:
+    needs: scope
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/review/') && endsWith(github.ref, '/ci-probe')) && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        os: ${{ fromJSON(needs.scope.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 30 }}
     steps:
@@ -55,63 +114,15 @@ jobs:
           go-version-file: go.mod
       - name: install gotestsum
         run: go install gotest.tools/gotestsum@v1.13.0
-      # docs_only=true only when the diff is non-empty and every path is docs/**/*.md.
-      # macos=true when a changed path is macOS-specific (see the header). A failing git diff or git show fails the step.
-      - name: scope
-        id: scope
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          changed=$(git diff --name-only "$BASE_SHA" HEAD)
-          docs_only=false
-          if [ -n "$changed" ]; then
-            docs_only=true
-            while IFS= read -r path; do
-              case "$path" in
-                docs/*.md) ;;
-                *) docs_only=false ;;
-              esac
-            done <<< "$changed"
-          fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          macos=false
-          while IFS= read -r path; do
-            [ -n "$path" ] || continue
-            case "$path" in
-              internal/host/*|internal/awake/*|*_darwin.go|internal/cli/run_awake*.go)
-                macos=true
-                continue
-                ;;
-            esac
-            # a path deleted in the PR has no content at HEAD
-            if ! git cat-file -e "HEAD:$path" 2>/dev/null; then
-              continue
-            fi
-            content=$(git show "HEAD:$path")
-            if grep -q 'caffeinate' <<< "$content"; then
-              macos=true
-            fi
-            case "$path" in
-              *.go)
-                if grep -Eq '^//go:build .*darwin' <<< "$content" || grep -q 'runtime\.GOOS' <<< "$content"; then
-                  macos=true
-                fi
-                ;;
-            esac
-          done <<< "$changed"
-          echo "macos=$macos" >> "$GITHUB_OUTPUT"
       # -count=1 is the check on a wrong cached result and must stay. mill's gate uses Go's test cache,
       # also across worktrees, so CI runs every test uncached to catch a stale or wrong cached pass.
       - name: make ci
-        if: steps.scope.outputs.docs_only != 'true' && matrix.os != 'macos-latest'
+        if: needs.scope.outputs.docs_only != 'true' && matrix.os != 'macos-latest'
         run: make ci GOTESTFLAGS="-count=1 -timeout=20m" JUNITFILE=${{ runner.temp }}/junit.xml
       # The macOS flags and the split of internal/cli are explained in the header. Every invocation runs even when an
       # earlier one fails, so the report shows all failures; any failure fails the step.
       - name: make ci on macOS
-        if: steps.scope.outputs.docs_only != 'true' && matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || steps.scope.outputs.macos == 'true')
+        if: needs.scope.outputs.docs_only != 'true' && matrix.os == 'macos-latest'
         shell: bash
         env:
           JUNITDIR: ${{ runner.temp }}
@@ -130,11 +141,8 @@ jobs:
           make ci GOTESTFLAGS="$flags -skip '^Test[A-P]'" CI_PKGS=./internal/cli JUNITFILE="$JUNITDIR/junit-cli-2.xml" || status=1
           exit "$status"
       - name: doc tests
-        if: steps.scope.outputs.docs_only == 'true' && (matrix.os != 'macos-latest' || steps.scope.outputs.macos == 'true')
+        if: needs.scope.outputs.docs_only == 'true'
         run: gotestsum --junitfile ${{ runner.temp }}/junit.xml -- -count=1 ./internal/repotest
-      - name: macOS skipped
-        if: github.event_name == 'pull_request' && matrix.os == 'macos-latest' && steps.scope.outputs.macos != 'true'
-        run: echo "macOS skipped, as no changed path is macOS-specific (internal/host/, internal/awake/, _darwin.go, internal/cli/run_awake*.go, caffeinate, a darwin build tag or runtime.GOOS)."
       - name: upload JUnit XML
         if: always()
         uses: actions/upload-artifact@v4

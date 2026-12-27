@@ -5,47 +5,55 @@ import (
 	"testing"
 )
 
-func TestCheckWorkflowScopeSetsMacosForMacSpecificPaths(t *testing.T) {
+func TestCheckWorkflowScopeAddsMacosForMacSpecificPathsOnly(t *testing.T) {
 	wf := string(repoFile(t, ".github/workflows/check.yml"))
 	scope := stepBlock(t, wf, "scope")
 	for _, want := range []string{
-		"internal/host/",
-		"internal/awake/",
-		"_darwin.go",
-		"internal/cli/run_awake",
-		"caffeinate",
-		"runtime\\.GOOS",
-		"//go:build",
-		"darwin",
-		"macos=",
+		"internal/host/*",
+		"internal/awake/*",
+		"*_darwin.go",
+		"internal/cli/run_awake*.go",
+		`os='["ubuntu-latest", "macos-latest"]'`,
+		`os='["ubuntu-latest"]'`,
+		"push:refs/heads/review/*/ci-probe",
+		`echo "os=$os" >> "$GITHUB_OUTPUT"`,
 		"set -euo pipefail",
 	} {
 		if !strings.Contains(scope, want) {
 			t.Errorf("scope step lacks %q", want)
 		}
 	}
-}
-
-func TestCheckWorkflowRunsMacosOnPullRequestsOnlyWhenScoped(t *testing.T) {
-	wf := string(repoFile(t, ".github/workflows/check.yml"))
-	matrix := wf[strings.Index(wf, "os: ${{"):]
-	matrix = matrix[:strings.Index(matrix, "\n")]
-	if !strings.Contains(matrix, "macos-latest") || strings.Contains(matrix, "github.event_name == 'pull_request'") {
-		t.Errorf("matrix must include macos-latest for pull requests: %s", matrix)
-	}
-	if !strings.Contains(matrix, "/ci-probe") {
-		t.Errorf("matrix must keep ci-probe pushes Linux only: %s", matrix)
-	}
-	for _, name := range []string{"make ci on macOS", "doc tests"} {
-		if b := stepBlock(t, wf, name); !strings.Contains(b, "steps.scope.outputs.macos == 'true'") {
-			t.Errorf("step %q is not conditioned on the macos output:\n%s", name, b)
+	// Paths only: searching file text turned macOS on for a comment that mentions caffeinate.
+	for _, gone := range []string{"git show", "grep", "caffeinate", "runtime.GOOS", "runtime\\.GOOS"} {
+		if strings.Contains(scope, gone) {
+			t.Errorf("scope step still searches file text (%q):\n%s", gone, scope)
 		}
 	}
-	if b := stepBlock(t, wf, "macOS skipped"); !strings.Contains(b, "macOS skipped") {
-		t.Errorf("skip step lacks its message:\n%s", b)
+}
+
+func TestCheckWorkflowDecidesTheMatrixBeforeRequestingAMacosRunner(t *testing.T) {
+	wf := string(repoFile(t, ".github/workflows/check.yml"))
+	if !strings.Contains(wf, "os: ${{ fromJSON(needs.scope.outputs.os) }}") {
+		t.Error("the check job's matrix does not come from the scope job")
+	}
+	if !strings.Contains(wf, "os: ${{ steps.scope.outputs.os }}") {
+		t.Error("the scope job does not export os")
+	}
+	if b := stepBlock(t, wf, "make ci on macOS"); !strings.Contains(b, "if: needs.scope.outputs.docs_only != 'true' && matrix.os == 'macos-latest'\n") {
+		t.Errorf("make ci on macOS is not run on every macOS leg the matrix holds:\n%s", b)
+	}
+	if strings.Contains(wf, "- name: macOS skipped") {
+		t.Error("a macOS leg that only prints a skip is back: it waits for a macOS runner for nothing")
 	}
 	if strings.Contains(wf, "gate already runs make check on macOS") {
 		t.Error("header still claims local gates run on macOS")
+	}
+}
+
+func TestCheckWorkflowDoesNotCancelMasterRuns(t *testing.T) {
+	wf := string(repoFile(t, ".github/workflows/check.yml"))
+	if !strings.Contains(wf, "cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}") {
+		t.Error("check.yml cancels in-progress master runs: a burst of merges leaves master without a result")
 	}
 }
 
