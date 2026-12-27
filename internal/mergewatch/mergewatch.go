@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
@@ -45,6 +46,9 @@ type Options struct {
 	// AfterCheck, when set, is called by Loop after every Check, a failed one too, with what it
 	// did, and before RefreshNotes. Loop waits for it to return.
 	AfterCheck func(ctx context.Context, res Result)
+	// CheckLock, when set, is held by Loop around each Check, so a caller that takes it knows no
+	// check holds a task's claim meanwhile.
+	CheckLock sync.Locker
 }
 
 // Landed is a task a check found merged and landed.
@@ -245,7 +249,13 @@ func Loop(ctx context.Context, o Options, interval time.Duration, wait func(ctx 
 		o.Claimer = store.NewClaimer("mergewatch")
 	}
 	for {
+		if o.CheckLock != nil {
+			o.CheckLock.Lock()
+		}
 		res, err := Check(ctx, o)
+		if o.CheckLock != nil {
+			o.CheckLock.Unlock()
+		}
 		for _, l := range res.Landed {
 			fmt.Fprintf(out, "%s: merged on the forge; landed\n", l.TaskID)
 		}

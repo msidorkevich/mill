@@ -458,7 +458,8 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 	}
 	go func() {
 		defer close(done)
-		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout, AfterCheck: step.afterCheck},
+		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout, AfterCheck: step.afterCheck,
+			CheckLock: &step.checks},
 			cfg.MergeCheckInterval.Duration, func(ctx context.Context, d time.Duration) bool {
 				// A fix goal the check landed releases the tasks held for its flake.
 				if err := step.retryHolds(ctx); err != nil && ctx.Err() == nil {
@@ -641,6 +642,9 @@ type runKeeperStep struct {
 	failed error
 
 	holds sync.Mutex // held while the tasks whose block cleared are retried (retryHolds)
+	// checks is held by the merge timer around each merge check: the end of the run takes it so
+	// no check holds the claim of a task its last retry of the flaky holds needs.
+	checks sync.Mutex
 
 	watchMu sync.Mutex
 	// watches are the keeper watch records a pass records its step on (setWatch), by goal; ""
@@ -2050,7 +2054,13 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	endRun := func() (c int, stop bool) {
 		step.stop()
 		defer step.resume()
-		if err := step.retryHolds(ctx); err != nil {
+		// No merge check runs while the holds are retried: one would hold the claim of a held
+		// task (it has a published commit), which the retry then skips, and no later check
+		// retries it.
+		step.checks.Lock()
+		err := step.retryHolds(ctx)
+		step.checks.Unlock()
+		if err != nil {
 			return failed(nil, "retry the blocked tasks whose condition holds", err), true
 		}
 		if goals, err := listGoals(ctx, s); err != nil {

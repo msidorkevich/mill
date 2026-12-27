@@ -161,6 +161,15 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 			opts.Scheduler = func(string) bool { return true }
 		}
 	}
+	if !held {
+		dead, isDead, err := runlock.Dead(paths.RunLock)
+		if err != nil {
+			return opts, fmt.Errorf("%w; retry, or check %s", err, paths.RunLock)
+		}
+		if isDead && dead.Scope.Task == "" { // a dead run limited to one task reports nothing
+			opts.DeadRun = deadRunOf(dead)
+		}
+	}
 	// ClaimedTasks keeps only the claims whose process is alive.
 	claims, err := s.ClaimedTasks(ctx)
 	if err != nil {
@@ -197,6 +206,52 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 		opts.NotesPRs = append(opts.NotesPRs, needs.NotesPR{Number: pr.Number, Branch: pr.Branch, URL: pr.URL, Title: pr.Title})
 	}
 	return opts, nil
+}
+
+// deadRunLogBytes is how much of the end of a dead run's log is read for its tail.
+const deadRunLogBytes = 64 << 10
+
+// deadRunTailLines is how many non-empty log lines a run-stopped item shows.
+const deadRunTailLines = 5
+
+// deadRunOf describes the dead run d: its stop time is the later of the lock file's and the
+// log's modification times, its tail the last non-empty lines of the log. A missing or
+// unreadable log leaves the lock time and an empty tail.
+func deadRunOf(d runlock.DeadRun) *needs.DeadRun {
+	dr := &needs.DeadRun{PID: d.PID, RunID: d.Scope.RunID, Goals: d.Scope.Goals(), Log: d.Scope.Log,
+		StoppedAt: d.LastWrite}
+	if d.Scope.Log == "" {
+		return dr
+	}
+	f, err := os.Open(d.Scope.Log)
+	if err != nil {
+		return dr
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return dr
+	}
+	if info.ModTime().After(dr.StoppedAt) {
+		dr.StoppedAt = info.ModTime()
+	}
+	start := max(info.Size()-deadRunLogBytes, 0)
+	buf := make([]byte, info.Size()-start)
+	n, err := f.ReadAt(buf, start)
+	if err != nil && err != io.EOF {
+		return dr
+	}
+	var lines []string
+	for _, l := range strings.Split(string(buf[:n]), "\n") {
+		if l = strings.TrimRight(l, " \t\r"); strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) > deadRunTailLines {
+		lines = lines[len(lines)-deadRunTailLines:]
+	}
+	dr.LogTail = lines
+	return dr
 }
 
 // needsBattery returns the battery state that caps or holds work, from env's power probe and
@@ -316,12 +371,19 @@ func printItems(w io.Writer, items []needs.Item, color bool) {
 		}
 		line += " — " + it.What
 		if it.Reason != "" {
-			line += " (reason: " + it.Reason + ")"
+			if it.Kind != needs.KindRunStopped {
+				line += " (reason: " + it.Reason + ")"
+			}
 		}
 		if !it.Info || it.Kind == needs.KindBattery {
 			line += "  ->  " + it.Command
 		}
 		fmt.Fprintf(w, "%-6s %s\n", it.GoalID, line)
+		if it.Kind == needs.KindRunStopped {
+			for _, l := range strings.Split(it.Reason, "\n") {
+				fmt.Fprintf(w, "%-6s   %s\n", "", l)
+			}
+		}
 		if it.PRURL != "" {
 			fmt.Fprintf(w, "%-6s %s\n", "", it.PRURL)
 		}
