@@ -14,7 +14,7 @@
 #                    comes from the remote URL.
 #   MILL_REMOTE      the remote read when the document names no remote_url (default origin)
 #   MILL_FORGEJO_DRAFT when 0, new PRs are opened ready for review instead of as drafts
-#   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale); overrides the document's event
+#   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale, rerun); overrides the document's event
 #   MILL_HOOK_CHECK  when 1, check the prerequisites and exit (mill doctor): curl, jq,
 #                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers; with
 #                    MILL_HOOK_EVENT=status also whether the token can write commit statuses
@@ -50,6 +50,11 @@
 # "unknown". A document with "ci_probe": true names a CI probe branch that has no PR: the PR
 # lookup is skipped and "url" is "". Forgejo's API serves no Actions job log, so a failing check
 # has no "log" and the hook warns on stderr. A refused or failed statuses read exits non-zero.
+#
+# On rerun it lists the Actions runs of head_sha (GET .../actions/runs?head_sha=...) and re-runs
+# each through the Actions rerun endpoint (POST .../actions/runs/{run}/rerun). A server without
+# that endpoint (HTTP 404 or 405, or no Actions API) fails with "forgejo hook: re-running CI is
+# not supported by this server"; no run for head_sha is an error too. It prints nothing.
 #
 # An unknown event, an API error or a missing prerequisite exits non-zero with a
 # "forgejo hook: ..." message on stderr.
@@ -285,7 +290,7 @@ remote_url=$(field remote_url)
 event=${MILL_HOOK_EVENT:-$(field event)}
 
 case $event in
-publish | update | status | ready | stale) ;;
+publish | update | status | ready | stale | rerun) ;;
 "") die "no event: the document names none and MILL_HOOK_EVENT is unset" ;;
 *) die "unknown event \"$event\": this hook does not handle it (check the document's event and MILL_HOOK_EVENT)" ;;
 esac
@@ -393,6 +398,33 @@ if [ "$event" = stale ]; then
 		;;
 	*) die "POST $url failed: HTTP $status: $(api_message)" ;;
 	esac
+	exit 0
+fi
+
+if [ "$event" = rerun ]; then
+	head_sha=$(field head_sha)
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	resolve_repo
+	unsupported="re-running CI is not supported by this server"
+	api_request GET "/repos/$repo/actions/runs?head_sha=$head_sha&limit=50"
+	case $status in
+	2??) ;;
+	404 | 405) die "$unsupported" ;;
+	*) die "GET $url failed: HTTP $status: $(api_message)" ;;
+	esac
+	jq -r --arg sha "$head_sha" '(.workflow_runs // [])[]
+		| select((.head_sha // $sha) == $sha) | .id' "$out" >"$tmp/runs" ||
+		die "unexpected response listing the Actions runs of $head_sha"
+	[ -s "$tmp/runs" ] ||
+		die "no Actions run for $head_sha in $repo: nothing to re-run; wait for CI to start or check its runs on the forge"
+	while read -r run_id; do
+		api_request POST "/repos/$repo/actions/runs/$run_id/rerun"
+		case $status in
+		2??) ;;
+		404 | 405) die "$unsupported" ;;
+		*) die "re-running Actions run $run_id failed: POST $url: HTTP $status: $(api_message)" ;;
+		esac
+	done <"$tmp/runs"
 	exit 0
 fi
 
