@@ -30,6 +30,7 @@ type Starter func(path string, args ...string) (Process, error)
 // Options configures a Holder. Zero fields take the real defaults.
 type Options struct {
 	// GOOS is the operating system; the assertion is held only on "darwin".
+	// On any other value nothing is started and nothing is reported.
 	GOOS string
 	// LookPath finds caffeinate; defaults to exec.LookPath.
 	LookPath func(string) (string, error)
@@ -37,8 +38,9 @@ type Options struct {
 	Start Starter
 	// PID is the process caffeinate waits on (-w); defaults to os.Getpid().
 	PID int
-	// Report receives why the assertion cannot be held: once when caffeinate
-	// is unavailable, and on each failed start or stop. Nil discards reports.
+	// Report receives why the assertion cannot be held on darwin: once when
+	// caffeinate is not found, and on each failed start or stop. Nil discards
+	// reports. It is never called on other systems.
 	Report func(reason string)
 }
 
@@ -75,7 +77,8 @@ func New(opts Options) *Holder {
 
 // Acquire adds a holder. It starts caffeinate when none is running, which is
 // on the first holder or after caffeinate exited on its own. When caffeinate
-// cannot be used, Acquire does nothing beyond reporting why; it never fails.
+// cannot be used, Acquire does nothing beyond reporting why on darwin; off
+// darwin it does nothing and reports nothing. It never fails.
 func (h *Holder) Acquire() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -138,12 +141,12 @@ func (h *Holder) stopLocked() error {
 	return nil
 }
 
-// available resolves caffeinate once and reports once when it cannot be used.
+// available resolves caffeinate once on darwin and reports once when it is not
+// found. Other systems get no path and no report.
 func (h *Holder) available() (string, bool) {
 	if !h.resolved {
 		h.resolved = true
 		if h.opts.GOOS != "darwin" {
-			h.reportOnce(fmt.Sprintf("sleep assertion not held: caffeinate is macOS only and this is %s", h.opts.GOOS))
 			return "", false
 		}
 		path, err := h.opts.LookPath("caffeinate")
