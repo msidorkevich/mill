@@ -1,0 +1,4 @@
+[
+  {"id": 41, "name": "build", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T10:00:00Z", "html_url": "https://github.example/acme/widgets/actions/runs/60/job/800"},
+  {"id": 42, "name": "test", "status": "in_progress", "conclusion": null, "started_at": "2026-01-01T10:00:00Z", "html_url": "https://github.example/acme/widgets/actions/runs/60/job/801"}
+]

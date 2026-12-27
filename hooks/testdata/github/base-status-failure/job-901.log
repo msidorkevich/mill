@@ -1,0 +1,5 @@
+ok  	github.com/acme/widgets/a	0.1s
+--- FAIL: TestThing (0.00s)
+    thing_test.go:9: got 1, want 2
+FAIL
+FAIL	github.com/acme/widgets/b	0.2s
