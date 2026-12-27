@@ -30,11 +30,14 @@ var (
 
 // Scope is what the scheduler holding the lock was started for: one goal, one task, or
 // everything (both empty). Joined lists goals added to the run after it started, in join
-// order. RunID identifies the holder; AcquireScoped sets it.
+// order. RunID identifies the holder; AcquireScoped sets it. Started is when the lock was
+// taken (whole seconds, UTC) and Log is the path of the run's log file, empty when unknown.
 type Scope struct {
 	Goal, Task string
 	Joined     []string
 	RunID      string
+	Started    time.Time
+	Log        string
 }
 
 // Goals returns Goal followed by Joined. It is empty for a run of every goal or of a task.
@@ -67,6 +70,12 @@ func (sc Scope) content(pid int) string {
 		content += "task=" + sc.Task + "\n"
 	}
 	content += "run=" + sc.RunID + "\n"
+	if !sc.Started.IsZero() {
+		content += "started=" + sc.Started.UTC().Format(time.RFC3339) + "\n"
+	}
+	if sc.Log != "" {
+		content += "log=" + sc.Log + "\n"
+	}
 	for _, g := range sc.Joined {
 		content += "joined=" + g + "\n"
 	}
@@ -92,9 +101,11 @@ func Acquire(path string) (*Lock, error) {
 }
 
 // AcquireScoped is Acquire that also records the scope in the lock file: the pid on the
-// first line, then `goal=<id>` and/or `task=<id>` lines, a `run=<id>` line and one
+// first line, then `goal=<id>` and/or `task=<id>` lines, a `run=<id>` line, a
+// `started=<RFC 3339 UTC>` line, a `log=<path>` line when sc.Log is set and one
 // `joined=<goal>` line per joined goal. The RunID is generated here as
-// `<pid>-<unix nanos>`; any RunID in sc is ignored.
+// `<pid>-<unix nanos>`; any RunID in sc is ignored. Started defaults to now when sc leaves it
+// zero and is kept to whole seconds in UTC, as the file records it.
 func AcquireScoped(path string, sc Scope) (*Lock, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -131,7 +142,12 @@ func AcquireScoped(path string, sc Scope) (*Lock, error) {
 		return nil, fmt.Errorf("write pid to run lock %s: %w", abs, err)
 	}
 	sc.Joined = slices.Clone(sc.Joined)
-	sc.RunID = strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	now := time.Now()
+	sc.RunID = strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(now.UnixNano(), 10)
+	if sc.Started.IsZero() {
+		sc.Started = now
+	}
+	sc.Started = sc.Started.UTC().Truncate(time.Second)
 	if _, err := f.WriteAt([]byte(sc.content(os.Getpid())), 0); err != nil {
 		f.Close()
 		return nil, fmt.Errorf("write pid to run lock %s: %w", abs, err)
@@ -172,18 +188,24 @@ func (l *Lock) Join(goal string) error {
 	return nil
 }
 
-// Release unlocks, closes the lock file and forgets it in the registry.
+// Release empties the lock file through the open descriptor, unlocks, closes it and forgets
+// it in the registry. A cleanly ended run leaves an empty file, which Dead tells apart from
+// the content a killed holder leaves behind.
 func (l *Lock) Release() error {
 	if l == nil || l.f == nil {
 		return nil
 	}
 	f := l.f
 	l.f = nil
+	terr := f.Truncate(0)
 	uerr := setLock(f, syscall.F_UNLCK)
 	cerr := f.Close()
 	heldMu.Lock()
 	delete(held, l.path)
 	heldMu.Unlock()
+	if terr != nil {
+		return fmt.Errorf("empty run lock %s on release: %w; remove the file by hand once no mill run is active", l.path, terr)
+	}
 	if uerr != nil {
 		return fmt.Errorf("unlock run lock: %w", uerr)
 	}
@@ -258,18 +280,98 @@ func Holder(path string) (pid int, sc Scope, isHeld bool, err error) {
 	if err != nil {
 		return 0, Scope{}, false, fmt.Errorf("read run lock %s: %w", abs, err)
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	sc, err = parseScope(string(data))
+	if err != nil {
+		return 0, Scope{}, false, fmt.Errorf("read run lock %s: %w", abs, err)
+	}
+	return int(fl.Pid), sc, true, nil
+}
+
+// parseScope reads the scope lines of a lock file body.
+func parseScope(data string) (Scope, error) {
+	var sc Scope
+	for _, line := range strings.Split(data, "\n") {
 		if v, ok := strings.CutPrefix(line, "goal="); ok {
 			sc.Goal = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(line, "task="); ok {
 			sc.Task = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(line, "run="); ok {
 			sc.RunID = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(line, "started="); ok {
+			t, err := time.Parse(time.RFC3339, strings.TrimSpace(v))
+			if err != nil {
+				return Scope{}, fmt.Errorf("bad started line %q: %w", line, err)
+			}
+			sc.Started = t.UTC()
+		} else if v, ok := strings.CutPrefix(line, "log="); ok {
+			sc.Log = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(line, "joined="); ok {
 			if g := strings.TrimSpace(v); g != "" {
 				sc.Joined = append(sc.Joined, g)
 			}
 		}
 	}
-	return int(fl.Pid), sc, true, nil
+	return sc, nil
+}
+
+// DeadRun is what a lock file left behind by a holder that ended without Release records:
+// the holder's pid, its scope and when the file was last written.
+type DeadRun struct {
+	PID       int
+	Scope     Scope
+	LastWrite time.Time
+}
+
+// Dead reports a run that ended without releasing its lock: the file at path has content but
+// no process holds the lock. It is false when the file is missing or empty, when another
+// process holds the lock (asked with F_GETLK) and when this process holds it (the registry,
+// so the file is never opened and the lock never dropped). An unreadable or malformed file is
+// an error, never a guess.
+func Dead(path string) (DeadRun, bool, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return DeadRun{}, false, fmt.Errorf("resolve run lock path %s: %w", path, err)
+	}
+	abs = filepath.Clean(abs)
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if _, ok := held[abs]; ok {
+		return DeadRun{}, false, nil
+	}
+	f, err := os.OpenFile(abs, os.O_RDONLY, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return DeadRun{}, false, nil
+		}
+		return DeadRun{}, false, fmt.Errorf("open run lock %s: %w", abs, err)
+	}
+	defer f.Close()
+	fl := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: 0, Start: 0, Len: 0}
+	if err := syscall.FcntlFlock(f.Fd(), syscall.F_GETLK, &fl); err != nil {
+		return DeadRun{}, false, fmt.Errorf("probe run lock %s: %w", abs, err)
+	}
+	if fl.Type != syscall.F_UNLCK {
+		return DeadRun{}, false, nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return DeadRun{}, false, fmt.Errorf("stat run lock %s: %w", abs, err)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return DeadRun{}, false, fmt.Errorf("read run lock %s: %w", abs, err)
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return DeadRun{}, false, nil
+	}
+	first, _, _ := strings.Cut(string(data), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(first))
+	if err != nil {
+		return DeadRun{}, false, fmt.Errorf("read run lock %s: first line %q is not a pid; remove the file once no mill run is active", abs, first)
+	}
+	sc, err := parseScope(string(data))
+	if err != nil {
+		return DeadRun{}, false, fmt.Errorf("read run lock %s: %w; remove the file once no mill run is active", abs, err)
+	}
+	return DeadRun{PID: pid, Scope: sc, LastWrite: info.ModTime()}, true, nil
 }

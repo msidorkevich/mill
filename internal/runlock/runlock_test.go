@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestAcquireIsExclusiveAndReleasable(t *testing.T) {
@@ -419,7 +420,10 @@ func TestJoinedGoalsAndRunIDReadFromOtherProcess(t *testing.T) {
 		t.Fatalf("child did not lock: %q %v", line, err)
 	}
 	pid, sc, held, err := Holder(path)
-	want := Scope{Goal: "g1", Joined: []string{"g2", "g3"}, RunID: f[1]}
+	if sc.Started.IsZero() {
+		t.Fatalf("Holder scope %+v has no start time", sc)
+	}
+	want := Scope{Goal: "g1", Joined: []string{"g2", "g3"}, RunID: f[1], Started: sc.Started}
 	if err != nil || !held || pid != cmd.Process.Pid || !reflect.DeepEqual(sc, want) {
 		t.Fatalf("Holder = %d, %+v, %v, %v; want %d, %+v, true, nil", pid, sc, held, err, cmd.Process.Pid, want)
 	}
@@ -443,12 +447,12 @@ func TestJoinUpdatesHolderAndKeepsLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid, sc, held, err := Holder(path)
-	want := Scope{Goal: "g1", Joined: []string{"g2"}, RunID: l.RunID()}
+	want := Scope{Goal: "g1", Joined: []string{"g2"}, RunID: l.RunID(), Started: l.sc.Started}
 	if err != nil || !held || pid != os.Getpid() || !reflect.DeepEqual(sc, want) {
 		t.Fatalf("Holder after Join = %d, %+v, %v, %v; want %d, %+v, true, nil", pid, sc, held, err, os.Getpid(), want)
 	}
 	data := readOwnLock(t, l)
-	wantFile := fmt.Sprintf("%d\ngoal=g1\nrun=%s\njoined=g2\n", os.Getpid(), l.RunID())
+	wantFile := fmt.Sprintf("%d\ngoal=g1\nrun=%s\nstarted=%s\njoined=g2\n", os.Getpid(), l.RunID(), l.sc.Started.Format(time.RFC3339))
 	if data != wantFile {
 		t.Fatalf("lock file after Join = %q, want %q", data, wantFile)
 	}
@@ -500,7 +504,7 @@ func TestJoinShrinkingContentTruncatesToLength(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := readOwnLock(t, l)
-	want := fmt.Sprintf("%d\ngoal=g1\nrun=%s\njoined=g2\n", os.Getpid(), l.RunID())
+	want := fmt.Sprintf("%d\ngoal=g1\nrun=%s\nstarted=%s\njoined=g2\n", os.Getpid(), l.RunID(), l.sc.Started.Format(time.RFC3339))
 	if data != want {
 		t.Fatalf("lock file after Join = %q, want %q", data, want)
 	}
@@ -589,4 +593,161 @@ func readOwnLock(t *testing.T, l *Lock) string {
 		t.Fatal(err)
 	}
 	return string(buf)
+}
+
+func TestLockFileRecordsStartedAndLog(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.lock")
+	started := time.Date(2026, 12, 27, 10, 30, 0, 0, time.UTC)
+	l, err := AcquireScoped(path, Scope{Goal: "g1", Log: "/tmp/mill/run.log", Started: started.In(time.FixedZone("X", 3600))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	data := readOwnLock(t, l)
+	want := fmt.Sprintf("%d\ngoal=g1\nrun=%s\nstarted=2026-12-27T10:30:00Z\nlog=/tmp/mill/run.log\n", os.Getpid(), l.RunID())
+	if data != want {
+		t.Fatalf("lock file = %q, want %q", data, want)
+	}
+	_, sc, held, err := Holder(path)
+	if err != nil || !held || !sc.Started.Equal(started) || sc.Log != "/tmp/mill/run.log" {
+		t.Fatalf("Holder = %+v, %v, %v; want started %v and log", sc, held, err, started)
+	}
+}
+
+func TestLockFileStartedDefaultsToNowAndParsesFromOtherProcess(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.lock")
+	before := time.Now().Truncate(time.Second)
+	cmd := startHolder(t, path, Scope{Goal: "g1"})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, sc, held, err := Holder(path)
+	if err != nil || !held || pid != cmd.Process.Pid {
+		t.Fatalf("Holder = %d, %+v, %v, %v; want held by %d", pid, sc, held, err, cmd.Process.Pid)
+	}
+	if sc.Started.Before(before) || sc.Started.Location() != time.UTC || sc.Log != "" {
+		t.Fatalf("Holder scope %+v: want started at or after %v in UTC and no log", sc, before)
+	}
+	if !strings.Contains(string(data), "\nstarted="+sc.Started.Format(time.RFC3339)+"\n") || strings.Contains(string(data), "log=") {
+		t.Fatalf("lock file = %q, want a started line and no log line", data)
+	}
+}
+
+func TestReleaseLeavesEmptyLockFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.lock")
+	l, err := AcquireScoped(path, Scope{Goal: "g1", Log: "/tmp/run.log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Join("g2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("lock file after Release: %v; want it to exist", err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("lock file after Release = %q, want empty", data)
+	}
+}
+
+func TestDeadReportsUnlockedFileWithContent(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.lock")
+	content := "4242\ngoal=g1\nrun=4242-17\nstarted=2026-12-27T08:00:00Z\nlog=/var/log/mill/run.log\njoined=g2\njoined=g3\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Date(2026, 12, 27, 9, 15, 0, 0, time.UTC)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	dr, dead, err := Dead(path)
+	if err != nil || !dead {
+		t.Fatalf("Dead = %+v, %v, %v; want dead", dr, dead, err)
+	}
+	want := DeadRun{
+		PID: 4242,
+		Scope: Scope{
+			Goal:    "g1",
+			Joined:  []string{"g2", "g3"},
+			RunID:   "4242-17",
+			Started: time.Date(2026, 12, 27, 8, 0, 0, 0, time.UTC),
+			Log:     "/var/log/mill/run.log",
+		},
+		LastWrite: mtime,
+	}
+	if dr.PID != want.PID || !reflect.DeepEqual(dr.Scope, want.Scope) || !dr.LastWrite.Equal(want.LastWrite) {
+		t.Fatalf("Dead = %+v, want %+v", dr, want)
+	}
+}
+
+func TestDeadFalseForMissingEmptyHeldAndReleased(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if dr, dead, err := Dead(filepath.Join(dir, "missing.lock")); err != nil || dead {
+		t.Fatalf("Dead(missing) = %+v, %v, %v; want not dead", dr, dead, err)
+	}
+	empty := filepath.Join(dir, "empty.lock")
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if dr, dead, err := Dead(empty); err != nil || dead {
+		t.Fatalf("Dead(empty) = %+v, %v, %v; want not dead", dr, dead, err)
+	}
+	path := filepath.Join(dir, "run.lock")
+	l, err := AcquireScoped(path, Scope{Goal: "g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dr, dead, err := Dead(path); err != nil || dead {
+		t.Fatalf("Dead(held by this process) = %+v, %v, %v; want not dead", dr, dead, err)
+	}
+	// Dead did not open and close the file: another process still sees the lock held.
+	cmd := exec.Command(os.Args[0], "-test.timeout=0", "-test.run=^TestHelperHoldLock$")
+	cmd.Env = append(os.Environ(), "RUNLOCK_TEST_PATH="+path)
+	if out, err := cmd.Output(); err == nil || !strings.Contains(string(out), "ERR") {
+		t.Fatalf("child Acquire after Dead = %q, %v; want failure, the lock was dropped", out, err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if dr, dead, err := Dead(path); err != nil || dead {
+		t.Fatalf("Dead(released) = %+v, %v, %v; want not dead", dr, dead, err)
+	}
+}
+
+func TestDeadFalseWhileOtherProcessHolds(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "run.lock")
+	startHolder(t, path, Scope{Goal: "g1"})
+	if dr, dead, err := Dead(path); err != nil || dead {
+		t.Fatalf("Dead(held by child) = %+v, %v, %v; want not dead", dr, dead, err)
+	}
+}
+
+func TestDeadErrorsOnUnreadableOrMalformedFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := filepath.Join(dir, "plain")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, dead, err := Dead(filepath.Join(file, "run.lock")); err == nil || dead {
+		t.Fatalf("Dead(unreadable) = %v, %v; want an error", dead, err)
+	}
+	bad := filepath.Join(dir, "bad.lock")
+	if err := os.WriteFile(bad, []byte("not-a-pid\ngoal=g1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, dead, err := Dead(bad); err == nil || dead {
+		t.Fatalf("Dead(malformed) = %v, %v; want an error", dead, err)
+	}
 }
