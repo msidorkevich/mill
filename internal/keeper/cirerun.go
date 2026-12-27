@@ -118,11 +118,14 @@ func (k *keeper) ciRerunBeforeFix(ctx context.Context, id string, rec cistatus.R
 		}
 		return true, k.ciFailedTwice(ctx, id, rec, rr)
 	}
-	tests, reason, ok, err := k.ciTriage(ctx, id, rec)
+	tests, reason, ok, undecided, err := k.ciTriage(ctx, id, rec)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
+		if undecided != "" {
+			k.claims().Logf("%s: CI triage cannot decide whether the failure at %s is caused by this change: %s; handing it to the CI fixer", id, strx.Short(rec.SHA), undecided)
+		}
 		return false, nil
 	}
 	return k.ciRerun(ctx, id, rec, tests, reason)
@@ -161,7 +164,7 @@ func (k *keeper) ciRerunOf(ctx context.Context, id, sha string) (rerunEvent, boo
 // flaky, it drafts the goal that fixes them (or reuses the open one) and holds the task on the
 // flaky path (ciHoldFlaky), keeping its approval. Otherwise it blocks the task.
 func (k *keeper) ciFailedTwice(ctx context.Context, id string, rec cistatus.Record, rr rerunEvent) error {
-	tests, _, ok, err := k.ciTriage(ctx, id, rec)
+	tests, _, ok, _, err := k.ciTriage(ctx, id, rec)
 	if err != nil {
 		return err
 	}
@@ -363,31 +366,39 @@ func (k *keeper) ciRerun(ctx context.Context, id string, rec cistatus.Record, te
 // reachable one is known flaky (store.KnownFlakyTests). ok is false when the failure is sent
 // back: a check names no test, the reach cannot be computed, or a reachable failing test is not
 // known flaky. Without a ci_reach_cmd for a code change every failing test counts as reachable.
-func (k *keeper) ciTriage(ctx context.Context, id string, rec cistatus.Record) (tests []string, reason string, ok bool, err error) {
+// undecided is non-empty exactly when ok is false without a decided send-back: it names why
+// triage could not decide.
+func (k *keeper) ciTriage(ctx context.Context, id string, rec cistatus.Record) (tests []string, reason string, ok bool, undecided string, err error) {
 	failing := cistatus.FailingChecks(rec)
 	if len(failing) == 0 {
-		return nil, "", false, nil
+		return nil, "", false, "no failing check in the CI result", nil
 	}
 	var failed []cistatus.FailedTest
 	for _, c := range failing {
+		if c.Log == "" {
+			return nil, "", false, fmt.Sprintf("check %s has no log", c.Name), nil
+		}
 		ts, named := cistatus.FailingTests(c.Log)
 		if !named {
-			return nil, "", false, nil
+			return nil, "", false, fmt.Sprintf("the log of check %s names no failing test (or a failing package with no named test)", c.Name), nil
 		}
 		failed = append(failed, ts...)
 	}
 	br, err := k.Store.GetBranch(ctx, id)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("load the branch of %s to see what its change reaches: %w", id, err)
+		return nil, "", false, "", fmt.Errorf("load the branch of %s to see what its change reaches: %w", id, err)
 	}
 	if br.PublishedSHA == "" || br.PublishedSHA != rec.SHA {
-		return nil, "", false, nil
+		published := "none"
+		if br.PublishedSHA != "" {
+			published = strx.Short(br.PublishedSHA)
+		}
+		return nil, "", false, fmt.Sprintf("the branch is not at the published head (published %s vs CI head %s)", published, strx.Short(rec.SHA)), nil
 	}
 	// The published commit is the task's own change on its parent.
 	res, rerr := reach.Reach(ctx, &k.Cfg, k.Paths.Root, rec.SHA+"^", rec.SHA)
 	if rerr != nil {
-		k.claims().Logf("%s: cannot tell which packages the change at %s reaches (%v); the CI failure is not re-run", id, strx.Short(rec.SHA), rerr)
-		return nil, "", false, nil
+		return nil, "", false, fmt.Sprintf("the reach of the change at %s cannot be computed (%v)", strx.Short(rec.SHA), rerr), nil
 	}
 	var reachable []string
 	for _, t := range failed {
@@ -399,16 +410,16 @@ func (k *keeper) ciTriage(ctx context.Context, id string, rec cistatus.Record) (
 	slices.Sort(tests)
 	tests = slices.Compact(tests)
 	if len(reachable) == 0 {
-		return tests, store.CIRerunReasonUnreachable, true, nil
+		return tests, store.CIRerunReasonUnreachable, true, "", nil
 	}
 	known, err := k.Store.KnownFlakyTests(ctx, reachable)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", false, "", err
 	}
 	for _, t := range reachable {
 		if !slices.Contains(known, t) {
-			return nil, "", false, nil
+			return nil, "", false, "", nil
 		}
 	}
-	return tests, store.CIRerunReasonKnownFlaky, true, nil
+	return tests, store.CIRerunReasonKnownFlaky, true, "", nil
 }

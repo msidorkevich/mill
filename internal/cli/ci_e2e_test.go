@@ -114,6 +114,7 @@ func TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix(t *testing.T) {
 		"g1/a: CI pending at " + old[:8] + " " + ciE2EURL,
 		"  g1/a  pending at " + old[:8],
 		"g1/a: CI failure at " + old[:8] + ": unit " + ciE2EURL,
+		"g1/a: CI triage cannot decide whether the failure at " + old[:8] + " is caused by this change: check unit has no log; handing it to the CI fixer",
 		"g1/a: CI failed at " + old[:8] + " (unit); sent back to the implementer",
 		"  g1/a  failure at " + old[:8],
 		"g1/a: CI success at " + fixed[:8] + " " + ciE2EURL,
