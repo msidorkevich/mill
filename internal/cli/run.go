@@ -3070,8 +3070,12 @@ func alreadyRunningMessage(pid int, sc runlock.Scope, goal string) string {
 // held lock (to join goals to the run). goal is the goal this run is limited to, "" for every
 // approved goal; the lock records it.
 func acquireScheduler(ctx context.Context, env Env, goal string, paths project.Paths, s *store.Store, prices map[string]price.Rates, tmuxBin string, attemptTimeout time.Duration) (release func(), lock *runlock.Lock, code int) {
-	var err error
-	lock, err = runlock.AcquireScoped(paths.RunLock, runlock.Scope{Goal: goal})
+	dead, wasDead, err := runlock.Dead(paths.RunLock)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
+		return nil, nil, ExitError
+	}
+	lock, err = runlock.AcquireScoped(paths.RunLock, runlock.Scope{Goal: goal, Log: env.getenv("MILL_RUN_LOG")})
 	if err != nil {
 		if pid, sc, held, herr := runlock.Holder(paths.RunLock); herr == nil && held {
 			fmt.Fprintf(env.Stderr, "mill run: %s\n", alreadyRunningMessage(pid, sc, goal))
@@ -3084,6 +3088,15 @@ func acquireScheduler(ctx context.Context, env Env, goal string, paths project.P
 		if err := lock.Release(); err != nil {
 			fmt.Fprintf(env.Stderr, "mill run: %v\n", err)
 		}
+	}
+	if wasDead {
+		what := "every goal"
+		if goals := dead.Scope.Goals(); len(goals) > 0 {
+			what = strings.Join(goals, ", ")
+		} else if dead.Scope.Task != "" {
+			what = "task " + dead.Scope.Task
+		}
+		fmt.Fprintf(env.Stdout, "mill run: the previous run of %s (pid %d) stopped at %s without releasing its lock; starting a new run\n", what, dead.PID, dead.LastWrite.UTC().Format(time.RFC3339))
 	}
 	fail := func(err error) (func(), *runlock.Lock, int) {
 		release()
