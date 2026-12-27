@@ -3543,10 +3543,12 @@ docs task ticks it and moves it into the goal's section.
 - [ ] Finding 197: a task blocked for a flaky test was not retried when its fix goal landed while a
   run was active: `g123/run-tick-slots` (fix `g127`) and `g124/keeper-fetch-retry` (fix `g128`)
   stayed blocked until the operator pressed `r`.
-- [ ] Finding 198: a `mill run` hung. Its merge tick restacked `g123/run-tick-full-pass` onto master
+- [x] Finding 198: a `mill run` hung. Its merge tick restacked `g123/run-tick-full-pass` onto master
   while its PR (#927) was being merged. The run then held the claims of that task and of its
   dependent for minutes without any event, so the PR was never marked landed and no task started,
   until the run was killed. The run was older than `g123/keeper-skip-gate-merged`.
+  Done (docs-stale-dead-runs): a run that prints nothing for 30 minutes says what it waits on, with
+  `mill run: no progress for <duration>; waiting on: <what>` (see the Guide, "Stall line").
 - [x] Finding 199: after the operator killed a hung run from the dashboard, `S` started nothing and
   said nothing. `mill run` started from a shell got the run lock at once.
   Merged into finding 308 (triage 2026-12-27).
@@ -3558,9 +3560,11 @@ docs task ticks it and moves it into the goal's section.
   created, so a flaky-fix goal waits behind every ready task of older goals. On 2026-12-15 `g130`
   (the fix that `g123/docs-one-loop` waited for) did not start for over an hour while `g129` took
   every slot; the run had to be restarted with `g130` first and `max_in_flight` raised.
-- [ ] Finding 203: a run stopped while a task's verifier was finishing left the task `failed` with
+- [x] Finding 203: a run stopped while a task's verifier was finishing left the task `failed` with
   "mill error: read HEAD of worktree ... context canceled" instead of interrupted, so it needed
   `mill task retry` instead of continuing with the run.
+  Done (docs-stale-dead-runs): a run stopped during a task blocks it `interrupted` without using an
+  attempt, so `mill run <goal>` continues it (see the Guide, "Stopped runs").
 - [ ] Finding 206: a task stacked on a published but unlanded parent merged master into its branch
   ("merge origin/master (landed dependencies)") past the parent's review branch, which was still on
   the older master. Its publish was then refused: on top of the parent's branch its commit would also
@@ -4072,6 +4076,9 @@ docs task ticks it and moves it into the goal's section.
   before it starts the next attempt; when that check fails too, it should hold every task until the
   host works again, as finding 220 proposes for an unreachable API. A burst of failures from
   several tasks in the same second is a sign of the machine, not of the work.
+  Partly fixed (docs-stale-dead-runs, the fixed part): a task stopped by a host failure is blocked
+  without using an attempt (`blockStopped` in `internal/pipeline/pipeline.go`), and task starts are held
+  while the host does not work (the host hold in the Guide). The other parts of this finding are still open.
 - [ ] Finding 246: a real CI failure on an older base is first restacked, not fixed, so the fix
   starts one CI run late, and then waits for a free agent slot. On 2026-12-21 #1129
   (`g142/store-publish-block-cause`) failed CI at 71ec8375 at 19:44 UTC. The failure was the
@@ -4427,9 +4434,11 @@ docs task ticks it and moves it into the goal's section.
   "Nothing left to watch", then exited 4. The exit code should follow how the goal ended, not
   the block the run reported along the way.
   Fixed in `g155`: `mill run` exits with the code of how its goals ended, so a goal that lands exits 0 even when the run reported a block along the way.
-- [ ] Finding 284: on Linux `mill run` prints "sleep assertion not held: caffeinate is macOS only
+- [x] Finding 284: on Linux `mill run` prints "sleep assertion not held: caffeinate is macOS only
   and this is linux". It could hold the assertion with `systemd-inhibit` there, or say nothing on
   a host that does not sleep.
+  Done (docs-stale-dead-runs): Linux says nothing about the sleep assertion; macOS still says why once
+  when `caffeinate` is not found (commit e1a2d5b).
 - [ ] Finding 285: a gate failure inherited from a dependency names the wrong dependency. In g155,
   `docs-honest-states` was blocked with "`make check` fails on the task's starting point too; they
   come from unlanded dependency g155/run-exit-by-goal-end, so mill retries this task when
@@ -4608,13 +4617,16 @@ docs task ticks it and moves it into the goal's section.
   put the task back to verified with the comment still in its diff, and it was merged with it
   (#1288). Mill could pause new attempts while the base branch is red, and a retry after a failed
   verdict should verify again.
-- [ ] Finding 305: a long-running `mill run` keeps going with a binary older than the config. After
+- [x] Finding 305: a long-running `mill run` keeps going with a binary older than the config. After
   #1271 added `ci_reach_cmd` to `.mill/config.toml`, the run of `g159` (started 2026-12-26 19:36
   UTC) logged "config: .mill/config.toml failed to load, keeping the previous config: unknown
   config keys: ci_reach_cmd" and, on every pass for about twelve hours, "deliver on_event: unknown
   config keys: ci_reach_cmd". It also kept running the code from before `g159`'s fixes. Nothing
   told the operator to restart it. A run should say in the dashboard and Needs You that its
   binary is older than the config or the built binary, or restart itself when it is idle.
+  Done (docs-stale-dead-runs): a run checks once a minute for a replaced binary or unknown config keys,
+  logs it, marks its lock `stale` and shows a `run-stale` Needs You item and dashboard notice asking for
+  a restart; it never restarts itself (see the Guide, "Stale runs").
 - [ ] Finding 306: `mill task retry` runs the publish gate in the shell that asked for it. On
   2026-12-27 a retry of the blocked `g160/fj-status` ran the full `make check` in the caller (an
   ssh session, so outside herdr) and held the task meanwhile ("busy (claimed by mill task)").
@@ -4627,13 +4639,15 @@ docs task ticks it and moves it into the goal's section.
   only when an agent starts. Earlier the same goal stayed `blocked`, with the reason "g160/fj-rerun
   running", after its blocked task had been cleared. A goal should be `running` while a live run
   works on any of its tasks and `blocked` only while a task waits for the operator.
-- [ ] Finding 308: a run that dies is not reported unless the dashboard started it. On 2026-12-27
+- [x] Finding 308: a run that dies is not reported unless the dashboard started it. On 2026-12-27
   the run of another repository's goal on agent-dev had died overnight with a stale `run.lock`;
   Needs You only said "4 tasks wait for a run -> mill run <goal>", the same as for a goal never
   started. A dead run's lock (owner gone) should be reported as "the run of <goal> stopped at
   <time>" with the end of its log.
   Also covers finding 199 (triage 2026-12-27): after the operator killed a hung run from the
   dashboard, `S` started nothing and said nothing.
+  Done (docs-stale-dead-runs): a dead run is reported with its stop time and log tail (`run-stopped` in
+  Needs you, `run_died` for on_event), and the next run says it replaced it (see the Guide, "Dead runs").
 - [ ] Finding 309: starting a run gives little sign of where it went. `mill run g160` while the run
   of `g159` was alive printed "the running mill run g159 (pid 941011) takes it up", and later
   `mill run` detached by default ("Started a detached run of g160 (pid ...)"), leaving the herdr

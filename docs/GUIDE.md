@@ -1813,8 +1813,9 @@ pending.
 
 **Sleep.** While `mill run` has an agent, a gate or a keeper step in flight it holds a macOS sleep
 assertion (`caffeinate -i`, tied to the run's process), so an idle Mac does not sleep mid-task. The
-assertion ends when the last piece of work ends and when the run exits, however it exits. Off macOS,
-or when `caffeinate` is not found, nothing is held and the run says why once. If the machine sleeps
+assertion ends when the last piece of work ends and when the run exits, however it exits. On Linux
+nothing is held and nothing about the assertion is printed. On macOS, when `caffeinate` is not
+found, nothing is held and the run says why once. If the machine sleeps
 anyway (the wall clock moved on by more than the monotonic clock, by over 30 seconds), the attempt
 that ran across the sleep is no attempt: a transient agent run cut off by sleep is repeated at once
 without counting, and a block decided by such an attempt gets a `slept` condition, so it is retried
@@ -1896,6 +1897,34 @@ Recovery keeps the spend recorded while an interrupted attempt ran: it reads the
 log with the parser of the runner that wrote it (claude, codex or opencode; attempts recorded
 before mill stored the runner are read as claude logs) and records the recovered usage only where
 it is higher than what was already recorded.
+
+**Stopped runs.** A `mill run` that is stopped (Ctrl-C or a termination signal) leaves
+the task it was working on blocked with the reason `interrupted` in its phase. The stop uses no
+attempt, so `mill run <goal>` resumes the task at that phase without spending one.
+
+**Dead runs.** A run that dies without releasing its lock (a crash, `kill -9`, a machine that went
+down) is reported, not silently replaced. The next `mill run` prints `mill run: the previous run of
+<goals> (pid <pid>) stopped at <time> without releasing its lock; starting a new run`, so the new run
+says it replaced the dead one. The dashboard's start notice says the same as `the previous run (pid
+<pid>) stopped at <time>`. For each goal the dead run worked on, the on_event hook gets a `run_died` event once per dead run
+and goal. Needs you shows a `run-stopped` item with the stop time and the last lines of the run's log
+for each such goal that still has pending work (see [Event stream](REFERENCE.md#event-stream-mill-events) and the
+[on_event hook](REFERENCE.md#the-on_event-hook)).
+
+**Stale runs.** A running `mill run` checks once a minute whether the mill binary it runs has been
+replaced by a newer build, and whether `.mill/config.toml` has keys this mill does not know. On the
+first finding it logs one line, for example `mill run: this run uses an older mill binary than <exe>
+(<why>); restart it`, or `mill run: .mill/config.toml has keys this mill does not know (<keys>);
+restart it with a newer mill`, and marks its lock `stale` (see the lock file in
+[REFERENCE.md](REFERENCE.md#mill-run-goal-while-the-run-lock-is-held)). It then shows as a `run-stale`
+item in Needs you and in the dashboard. The run does not restart itself: it keeps the code it started
+with until you stop it and run `mill run <goal>` again.
+
+**Stall line.** A run that has printed nothing for 30 minutes says what it waits on:
+`mill run: no progress for <duration>; waiting on: <what>`. `<what>` names the tasks the run claims,
+with status and phase, the keeper watch steps and the keeper work in flight, or `nothing claimed`.
+The line repeats every 30 minutes while the run stays quiet. It is not output: it does not reset the
+quiet time.
 
 **Resuming an interrupted attempt.** When a role of the same attempt is interrupted (a usage limit,
 an expired login, a cancel or a crashed process) and is started again, mill reuses that attempt's
@@ -2978,6 +3007,13 @@ The Tasks pane has one keeper line per goal, which says who keeps the goal:
 the dashboard shows a header line: ``this dashboard runs an older mill than bin/mill; restart `mill tui` ``.
 The dashboard keeps running the old binary until you quit it and start `mill tui` again.
 
+**Stale and dead runs.** A live `mill run` that has marked itself stale (its binary was replaced, or
+`.mill/config.toml` has keys this mill does not know) shows a `run-stale` item in Needs you, with the
+restart command `kill <pid>, then mill run <goals>`; the dashboard does not restart it. A dead run
+shows as a `run-stopped` item for its goal, with its stop time and log tail. A run the dashboard starts
+while the lock is dead says so in its notice: `started <run> (pid <pid>); the previous run (pid <pid>)
+stopped at <time>` (see "Dead runs" above).
+
 **The hook_env header warning.** A hook run from the dashboard inherits the environment of the shell that
 started `mill tui`. When a name in the repository's `hook_env` (see [CONFIG.md](CONFIG.md#hooks-and-ci)) is not
 set in that environment, the header shows ``hook_env names <names> (<repo>), which this dashboard's environment
@@ -3265,6 +3301,8 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `approve-task` | a verified task that is not approved yet; only with `publish = "manual"` | `mill review approve <task>` | `a` |
 | `stuck` | a running task that no live process claims: `stuck: no run is working on it` | `mill run <goal>` | `R` |
 | `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks; `mill review reopen <id>` (no key) for a rejected task | `r` |
+| `run-stopped` | a goal with pending work whose last `mill run` died without releasing its lock: `the run of <goal> (pid <pid>) stopped at <time UTC>; N tasks wait for a run`, with the last lines of its log as the reason | `mill run <goal>` | `R` |
+| `run-stale` | a live `mill run` that uses an older mill binary or config than the installed one: `the run of <goals> uses an older mill binary (started <time>): restart it`, with the reason (the newer binary or the unknown config keys) | `kill <pid>, then mill run <goals>` | none |
 | `stale-merges` | a goal with open PRs whose merges were last checked more than 5 minutes ago, or never: `merges last checked N minutes ago` | `mill run <goal>` | `R` |
 | `no-watch` | a goal with published tasks and no live keeper watch covering it: `no keeper watch: merges and CI are not checked`, or `keeper pass failed` with the error, and the minutes since the last pass when there was one; it replaces `stale-merges` for that goal, since no watch checks the merges | `mill keep <goal> --watch` | `k` |
 | `merge` | an open review branch in a merge round: `review and merge`, or `waits for #M` (its PR link, CI status and the PRs it waits for) | `merge #N on GitHub` (or Bitbucket, or `the forge`); `merge #M on GitHub first` for a PR that waits for #M | none |
