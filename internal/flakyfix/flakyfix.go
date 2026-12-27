@@ -47,6 +47,9 @@ type Proposal struct {
 	// Landed are the landed goals that fix the rest of the flake, whose fix seen.Head lacks.
 	Landed []string
 
+	// Folded are the failures added to an open flaky-fix goal instead of a new goal.
+	Folded []Folded
+
 	landed []store.FlakyName // what Landed fixes
 }
 
@@ -67,6 +70,13 @@ func Propose(ctx context.Context, s *store.Store, cfg config.Config, seen Seen) 
 	var p Proposal
 	names, err := p.takeLanded(ctx, s, seen, names)
 	if err != nil {
+		return Proposal{}, err
+	}
+	if len(names) == 0 {
+		return p, nil
+	}
+	fails := failures(seen, names)
+	if names, err = p.foldInto(ctx, s, seen, names); err != nil {
 		return Proposal{}, err
 	}
 	if len(names) == 0 {
@@ -97,7 +107,13 @@ func Propose(ctx context.Context, s *store.Store, cfg config.Config, seen Seen) 
 	}
 	p.New = created
 	if created != "" {
-		if err := drafted(ctx, s, created, seen.TaskID); err != nil {
+		var where []failure
+		for _, n := range names {
+			if f, ok := fails[n]; ok && goals[n] == created {
+				where = append(where, f)
+			}
+		}
+		if err := draftedWhere(ctx, s, created, seen.TaskID, where); err != nil {
 			return Proposal{}, err
 		}
 		if p.Approved, _, err = AutoApprove(ctx, s, cfg, created, seen.TaskID); err != nil {
