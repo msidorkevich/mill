@@ -2,6 +2,7 @@ package liveconfig
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -156,5 +157,28 @@ func TestReloaderConcurrentCalls(t *testing.T) {
 	wg.Wait()
 	if f.load != 1 {
 		t.Fatalf("loads = %d", f.load)
+	}
+}
+
+func TestUnknownKeysReportsLastLoadFailure(t *testing.T) {
+	f, r, w, base := setup(t)
+	unknown := fmt.Errorf("%w: zzz", config.ErrUnknownKeys)
+	f.set(2, 11, base, unknown)
+	r.Current()
+	if err := r.UnknownKeys(); !errors.Is(err, config.ErrUnknownKeys) {
+		t.Fatalf("UnknownKeys = %v, want the unknown keys error", err)
+	}
+	f.set(3, 12, base, nil)
+	r.Current()
+	if err := r.UnknownKeys(); err != nil {
+		t.Fatalf("UnknownKeys after a good reload = %v, want nil", err)
+	}
+	f.set(4, 13, base, errors.New("budget.task: must be positive"))
+	r.Current()
+	if err := r.UnknownKeys(); err != nil {
+		t.Fatalf("UnknownKeys after an invalid value = %v, want nil", err)
+	}
+	if !strings.Contains(w.String(), "keeping the previous config: budget.task") {
+		t.Fatalf("invalid value not warned: %q", w.String())
 	}
 }
