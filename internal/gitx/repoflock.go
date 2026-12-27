@@ -47,6 +47,15 @@ func withGitLock(ctx context.Context, dir string, fn func() error) (err error) {
 			err = errors.Join(err, fmt.Errorf("release git lock %s: %w", path, errors.Join(uerr, cerr)))
 		}
 	}()
+	// Fetch and push read every ref, including worktrees/<name>/HEAD of the linked worktrees.
+	// A concurrent `git worktree add` writes those files, so git can see one half-made and
+	// fail with "bad object worktrees/<name>/HEAD". Hold the worktree administration lock too
+	// (always taken after this lock, never before it).
+	unlockWT, err := lockWorktreeAdmin(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer unlockWT()
 	return fn()
 }
 
