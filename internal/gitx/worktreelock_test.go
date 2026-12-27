@@ -189,3 +189,17 @@ func TestWorktreeAdminLockWaitHonoursContext(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchWaitsForWorktreeAdministration(t *testing.T) {
+	t.Parallel()
+	r := repo(t)
+	lockPath := wtAdminLockPath(t, r)
+	unlock, err := lockWorktreeAdminPoll(testenv.HangContext(t), r, time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	requireLockWait(t, lockPath, func(ctx context.Context) error {
+		return Fetch(ctx, r, "origin")
+	})
+}

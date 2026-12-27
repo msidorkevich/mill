@@ -483,13 +483,22 @@ func repoLock(ctx context.Context, dir string) *sync.Mutex {
 }
 
 // Fetch fetches the branches of remote (its configured remote-tracking refs). Fetches of the
-// same repository run one at a time, also across processes (withGitLock).
+// same repository run one at a time, also across processes (withGitLock). A fetch also holds
+// the worktree administration lock: its connectivity check reads every ref, including each
+// worktree's HEAD, and a `git worktree add` running at the same time has written
+// worktrees/<name>/HEAD before the worktree is complete, so the fetch fails with "bad object
+// worktrees/<name>/HEAD". The git lock is always taken before the worktree lock.
 func Fetch(ctx context.Context, dir, remote string) error {
 	if strings.HasPrefix(remote, "-") || remote == "" {
 		return fmt.Errorf("fetch: invalid remote %q", remote)
 	}
 	return withGitLock(ctx, dir, func() error {
-		_, err := runNetwork(ctx, dir, remote, "fetch", "--quiet", "--prune", remote)
+		unlock, err := lockWorktreeAdmin(ctx, dir)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		_, err = runNetwork(ctx, dir, remote, "fetch", "--quiet", "--prune", remote)
 		return err
 	})
 }
