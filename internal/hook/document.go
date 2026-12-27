@@ -43,12 +43,13 @@ const (
 	EventVerified = "verified"  // a task was verified
 	EventLanded   = "landed"    // a task's PR merged
 	EventNeedsYou = "needs_you" // an item of `mill needs` appeared
+	EventRunDied  = "run_died"  // a `mill run` stopped without finishing
 )
 
 // IsOnEvent reports whether event runs the on_event hook.
 func IsOnEvent(event string) bool {
 	switch event {
-	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou:
+	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou, EventRunDied:
 		return true
 	}
 	return false
@@ -355,13 +356,13 @@ func EventDocument(ctx context.Context, s *store.Store, cfg config.Config, event
 	}
 	switch {
 	case !IsOnEvent(event):
-		return Document{}, fmt.Errorf("build the on_event document of %s: unknown event %q: use %s, %s, %s, %s or %s",
-			subject, event, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou)
+		return Document{}, fmt.Errorf("build the on_event document of %s: unknown event %q: use %s, %s, %s, %s, %s or %s",
+			subject, event, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou, EventRunDied)
 	case event == EventNeedsYou && item == nil:
 		return Document{}, fmt.Errorf("build the %s document of %s: no item given", event, subject)
 	case event != EventNeedsYou && item != nil:
 		return Document{}, fmt.Errorf("build the %s document of %s: only a %s document carries an item", event, subject, EventNeedsYou)
-	case event != EventNeedsYou && taskID == "":
+	case event != EventNeedsYou && event != EventRunDied && taskID == "":
 		return Document{}, fmt.Errorf("build the %s document of goal %s: a %s event needs a task", event, goalID, event)
 	}
 	d := Document{

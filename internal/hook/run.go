@@ -68,7 +68,7 @@ type Runner struct {
 
 // Run runs the hook configured for event ("publish", "update", "status", "ready", "stale",
 // "rerun", "pr-state", "pr-list", "pr-comments", or one of the on_event events: "blocked",
-// "failed", "verified", "landed" and "needs_you") with doc as JSON on stdin. A status hook's stdout is parsed as a mill/status@1
+// "failed", "verified", "landed", "needs_you" and "run_died") with doc as JSON on stdin. A status hook's stdout is parsed as a mill/status@1
 // document into Result.Status. The hook's own failure is reported on Stderr and in the
 // Result; the returned error only covers failing to prepare the run or to record the event.
 // Forge queries (pr-state and pr-list) belong to no task: they are neither recorded nor
@@ -82,11 +82,11 @@ func (r Runner) Run(ctx context.Context, event, goalID, taskID string, doc any) 
 		command = r.Cfg.OnUpdate
 	case EventStatus, EventReady, EventStale, EventRerun, EventPRState, EventPRList, EventPRComments:
 		command = r.Cfg.Status
-	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou:
+	case EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou, EventRunDied:
 		command = r.Cfg.OnEvent
 	default:
-		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s or %s",
-			event, EventReady, EventStale, EventRerun, EventPRState, EventPRList, EventPRComments, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou)
+		return Result{}, fmt.Errorf("unknown hook event %q: use publish, update, status, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s or %s",
+			event, EventReady, EventStale, EventRerun, EventPRState, EventPRList, EventPRComments, EventBlocked, EventFailed, EventVerified, EventLanded, EventNeedsYou, EventRunDied)
 	}
 	if command == "" {
 		return Result{Skipped: true}, nil

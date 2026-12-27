@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/notify"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -83,6 +85,11 @@ func deliverEvents(ctx context.Context, env Env, s *store.Store, paths project.P
 	if err != nil {
 		return err
 	}
+	if cfg.OnEvent != "" && nopts.DeadRun != nil {
+		if err := recordRunDied(ctx, s, paths.Root, nopts.DeadRun); err != nil {
+			return err
+		}
+	}
 	return notify.Deliver(ctx, s, cfg, paths.Root, notify.Options{Stderr: env.Stderr, Now: env.Now, Needs: nopts})
 }
 
@@ -98,4 +105,39 @@ func deliverPass(ctx context.Context, env Env, s *store.Store, root, name string
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintf(env.Stderr, "%s: deliver on_event: %v; the watch goes on and the next pass retries, fix the cause if it repeats\n", name, err)
 	}
+}
+
+// recordRunDied records the death of d once per goal it covered: for a run of every goal, once
+// per goal of the repository with unfinished work. A goal that already has the run's event is
+// left alone.
+func recordRunDied(ctx context.Context, s *store.Store, root string, d *needs.DeadRun) error {
+	if d.RunID == "" {
+		return nil // an old lock file names no run: nothing identifies the death
+	}
+	goals := d.Goals
+	if goals == nil {
+		all, err := s.ListGoals(ctx)
+		if err != nil {
+			return fmt.Errorf("list the goals of %s to record the dead run %s: %w; check that the mill database is readable and retry", root, d.RunID, err)
+		}
+		for _, g := range all {
+			if g.Status != store.GoalDraft && g.Status != store.GoalDone && g.Status != store.GoalLanded {
+				goals = append(goals, g.ID)
+			}
+		}
+	}
+	data := store.RunDiedData{RunID: d.RunID, PID: d.PID, Goals: goals, StoppedAt: d.StoppedAt.UTC().Format(time.RFC3339),
+		Log: d.Log, LogTail: d.LogTail}
+	if data.Goals == nil {
+		data.Goals = []string{}
+	}
+	if data.LogTail == nil {
+		data.LogTail = []string{}
+	}
+	for _, id := range goals {
+		if _, err := s.RecordRunDied(ctx, id, data); err != nil {
+			return err
+		}
+	}
+	return nil
 }

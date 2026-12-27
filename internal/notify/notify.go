@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,7 +65,14 @@ func Deliver(ctx context.Context, s *store.Store, cfg config.Config, root string
 		return startNeeds(ctx, s, cfg, root, holder, run, opts.Needs)
 	}
 	for _, ev := range claim.Events {
-		if err := deliverStatus(ctx, s, cfg, run, ev); err != nil {
+		var err error
+		switch ev.Kind {
+		case "run-died":
+			err = deliverRunDied(ctx, s, cfg, run, ev)
+		default:
+			err = deliverStatus(ctx, s, cfg, run, ev)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -115,6 +123,29 @@ func deliverStatus(ctx context.Context, s *store.Store, cfg config.Config, run h
 	}
 	doc.Status = d.Status
 	_, err = run.Run(ctx, d.Status, doc.GoalID, ev.TaskID, doc)
+	return err
+}
+
+// deliverRunDied runs the run_died hook for a run-died event: its goal, the stop time and the
+// tail of the run log.
+func deliverRunDied(ctx context.Context, s *store.Store, cfg config.Config, run hook.Runner, ev store.Event) error {
+	var d store.RunDiedData
+	if err := json.Unmarshal(ev.Data, &d); err != nil {
+		return fmt.Errorf("decode run-died event %d of %s for on_event: %w; the event data is corrupt, check the mill database", ev.Seq, ev.GoalID, err)
+	}
+	doc, err := hook.EventDocument(ctx, s, cfg, hook.EventRunDied, ev.GoalID, "", nil)
+	if err != nil {
+		return fmt.Errorf("on_event for event %d: %w; check the mill database and retry", ev.Seq, err)
+	}
+	stopped := d.StoppedAt
+	if t, err := time.Parse(time.RFC3339, d.StoppedAt); err == nil {
+		stopped = t.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	doc.Reason = fmt.Sprintf("the run (pid %d) stopped at %s", d.PID, stopped)
+	if len(d.LogTail) > 0 {
+		doc.Reason += "\n" + strings.Join(d.LogTail, "\n")
+	}
+	_, err = run.Run(ctx, hook.EventRunDied, ev.GoalID, "", doc)
 	return err
 }
 
