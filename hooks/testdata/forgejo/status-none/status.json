@@ -1,0 +1,9 @@
+{
+  "state": "",
+  "sha": "0123456789abcdef0123456789abcdef01234567",
+  "total_count": 0,
+  "statuses": null,
+  "repository": {"full_name": "acme/widgets"},
+  "commit_url": "https://forge.example/api/v1/repos/acme/widgets/commits/0123456789abcdef0123456789abcdef01234567",
+  "url": "https://forge.example/api/v1/repos/acme/widgets/commits/0123456789abcdef0123456789abcdef01234567/status"
+}

@@ -1,0 +1,12 @@
+{
+  "state": "pending",
+  "sha": "0123456789abcdef0123456789abcdef01234567",
+  "total_count": 2,
+  "statuses": [
+    {"id": 31, "status": "pending", "target_url": "https://forge.example/acme/widgets/actions/runs/43/jobs/0", "description": "Waiting to run", "context": "ci / test (push)", "url": "https://forge.example/api/v1/repos/acme/widgets/statuses/0123456789abcdef0123456789abcdef01234567", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:05:00Z"},
+    {"id": 32, "status": "success", "target_url": "https://forge.example/acme/widgets/actions/runs/43/jobs/1", "description": "Successful in 41s", "context": "ci / lint (push)", "url": "https://forge.example/api/v1/repos/acme/widgets/statuses/0123456789abcdef0123456789abcdef01234567", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:05:00Z"}
+  ],
+  "repository": {"full_name": "acme/widgets"},
+  "commit_url": "https://forge.example/api/v1/repos/acme/widgets/commits/0123456789abcdef0123456789abcdef01234567",
+  "url": "https://forge.example/api/v1/repos/acme/widgets/commits/0123456789abcdef0123456789abcdef01234567/status"
+}
