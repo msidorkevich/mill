@@ -309,7 +309,11 @@ func (p *Pipeline) Run(ctx context.Context, taskID string) (Outcome, error) {
 		return Outcome{}, err
 	}
 	out, err := p.run(ctx, t)
-	if err != nil {
+	stopped := false
+	if err != nil && (ctx.Err() != nil || host.IsHostFailure(err)) {
+		out, stopped, err = p.blockStopped(ctx, t.ID, out, err)
+	}
+	if err != nil && !stopped {
 		reason := "mill error: " + err.Error()
 		// Record the failure even if ctx is done.
 		if serr := p.endStatus(context.WithoutCancel(ctx), t.ID, store.TaskFailed, "", reason); serr != nil {
@@ -329,6 +333,26 @@ func (p *Pipeline) Run(ctx context.Context, taskID string) (Outcome, error) {
 		p.logf("%s: %s: %s (task total %s)", t.ID, out.Status, out.Reason, fmtUsage(out.Usage))
 	}
 	return out, err
+}
+
+// blockStopped blocks task id in its current phase after the run failed with runErr because
+// it was stopped (ctx done: "interrupted") or the host failed (the host reason), as the other
+// interrupted and host-failure exits do, so the retry costs no attempt. blocked is false, with
+// runErr, when the phase cannot be read: Run then fails the task instead. An error recording
+// the block itself is returned with blocked true, as the other exits through block do.
+func (p *Pipeline) blockStopped(ctx context.Context, id string, out Outcome, runErr error) (_ Outcome, blocked bool, _ error) {
+	wctx := context.WithoutCancel(ctx)
+	reason := "interrupted"
+	if ctx.Err() == nil {
+		reason, out.HostFailed = HostReason(runErr.Error()), true
+	}
+	cur, err := p.Store.GetTask(wctx, id)
+	if err != nil {
+		return out, false, errors.Join(runErr, fmt.Errorf("read the phase of task %s to block it as %s: %w", id, reason, err))
+	}
+	p.logf("%s: %s: %v", id, reason, runErr)
+	out, err = p.block(wctx, id, cur.Phase, reason, out, nil)
+	return out, true, err
 }
 
 func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
