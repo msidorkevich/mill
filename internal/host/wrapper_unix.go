@@ -152,6 +152,12 @@ func workerName(spec ProcSpec) string {
 	return name
 }
 
+// reapNudger is a window whose terminal server may miss the exit of its pane process and
+// leave it a zombie; nudgeReap makes the server reap its exited children.
+type reapNudger interface {
+	nudgeReap() error
+}
+
 // wrapperFiles are the files one run uses to talk to mill.
 type wrapperFiles struct {
 	wrapper, pid, rc, exit, tab string
@@ -387,16 +393,38 @@ func (h *wrapperHandle) wrapperReaped() (bool, error) {
 // discards, so it stays a zombie until another child of the server exits, which can be never.
 // A wrapper that is reaped before its window is closed cannot be lost that way.
 func (h *wrapperHandle) waitWrapperExited(deadline time.Time) error {
-	for {
+	reaped, err := h.pollWrapperReaped(deadline)
+	if err != nil {
+		return err
+	}
+	if !reaped {
+		return fmt.Errorf("%s host: wrapper %d wrote %s but after %s it still runs or its terminal has not reaped it: stop it and close %s by hand", h.kind, h.wrapperPID, h.files.exit, h.cfg.startTimeout, h.win)
+	}
+	return nil
+}
+
+// pollWrapperReaped polls until the outer wrapper is reaped, and returns false when deadline
+// passes first.
+//
+// A terminal whose server can lose the SIGCHLD of a pane process (reapNudger) is told to
+// reap on every few polls, so a wrapper it has not reaped is never stuck as a zombie.
+func (h *wrapperHandle) pollWrapperReaped(deadline time.Time) (bool, error) {
+	nudger, _ := h.win.(reapNudger)
+	for polls := 0; ; polls++ {
 		reaped, err := h.wrapperReaped()
 		if err != nil {
-			return fmt.Errorf("%s host: check wrapper %d after it wrote %s: %w; close %s by hand", h.kind, h.wrapperPID, h.files.exit, err, h.win)
+			return false, fmt.Errorf("%s host: check wrapper %d after it wrote %s: %w; close %s by hand", h.kind, h.wrapperPID, h.files.exit, err, h.win)
 		}
 		if reaped {
-			return nil
+			return true, nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s host: wrapper %d wrote %s but after %s it still runs or its terminal has not reaped it: stop it and close %s by hand", h.kind, h.wrapperPID, h.files.exit, h.cfg.startTimeout, h.win)
+			return false, nil
+		}
+		if nudger != nil && polls%5 == 0 {
+			if err := nudger.nudgeReap(); err != nil {
+				return false, fmt.Errorf("%s host: make the terminal reap wrapper %d: %w; close %s by hand", h.kind, h.wrapperPID, err, h.win)
+			}
 		}
 		time.Sleep(h.cfg.poll)
 	}
@@ -470,12 +498,21 @@ func (h *wrapperHandle) Wait() (Exit, error) {
 		}
 		return ex, errors.Join(err, h.releaseWindow(lost))
 	}
-	// The exit code is read, so Wait does not wait for the wrapper to be reaped: another
-	// window's kill-window on the same tmux server can drop the SIGCHLD of a wrapper that exits
-	// normally, and that zombie must not fail an attempt that succeeded. Its window closes on
-	// its own when the pane ends; only Kill closes a window whose wrapper may still be exiting.
+	// The exit code is read, so a wrapper that is never reaped does not fail the attempt:
+	// another window's kill-window on the same tmux server can drop the SIGCHLD of a wrapper
+	// that exits normally, and that zombie must not fail an attempt that succeeded.
 	// Kill anything the process left running in its group (e.g. backgrounded children).
 	killErr := KillGroup(h.pid)
+	// A terminal that can be nudged to reap (tmux) gets its wrapper reaped before the window
+	// closes: a kill-window that runs while the wrapper exits can swallow the SIGCHLD the
+	// server reaps it with (see waitWrapperExited), and a nudge after the close may find the
+	// server already tidied up. A wrapper still not reaped after StartTimeout is not an error
+	// here, the attempt's result is known; the window is closed regardless.
+	if _, ok := h.win.(reapNudger); ok {
+		if _, err := h.pollWrapperReaped(time.Now().Add(h.cfg.startTimeout)); err != nil {
+			killErr = errors.Join(killErr, err)
+		}
+	}
 	h.mu.Lock()
 	killed := h.killed
 	killErr = errors.Join(killErr, h.killErr)

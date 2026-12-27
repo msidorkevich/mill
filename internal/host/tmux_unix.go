@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -282,6 +284,29 @@ func (w *tmuxWindow) exists() (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// nudgeReap sends SIGCHLD to the tmux server, which then reaps every pane process that has
+// exited. The server misses the SIGCHLD of a pane process that exits while it runs the
+// libutempter helper (see waitWrapperExited), e.g. when a worker ends right after its window
+// opened, and would leave that process a zombie. A server that is gone has nothing to reap.
+func (w *tmuxWindow) nudgeReap() error {
+	out, err := w.host.tmux("display-message", "-p", "#{pid}")
+	if err != nil {
+		var te *tmuxError
+		if errors.As(err, &te) && te.missing() {
+			return nil
+		}
+		return err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || pid <= 0 {
+		return fmt.Errorf("tmux host: display-message printed %q for the server pid, not a pid: check the tmux version", strings.TrimSpace(string(out)))
+	}
+	if err := syscall.Kill(pid, syscall.SIGCHLD); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("tmux host: signal the tmux server %d to reap its panes: %w", pid, err)
+	}
+	return nil
 }
 
 func (w *tmuxWindow) String() string { return "tmux window " + w.id }
