@@ -4653,7 +4653,7 @@ docs task ticks it and moves it into the goal's section.
   `mill run` detached by default ("Started a detached run of g160 (pid ...)"), leaving the herdr
   tab it was started from idle. Both are correct, but the dashboard should show which run serves
   which goals, and a run started from a herdr pane could stay in that pane.
-- [ ] Finding 310: the Forgejo hook misreports drafts, cannot read comments with its token, and
+- [x] Finding 310: the Forgejo hook misreports drafts, cannot read comments with its token, and
   loses a merged PR whose branch was deleted. Seen on 2026-12-27 by the session that runs the
   `tack` repository on agent-dev, which uses `hooks/forgejo/pr.sh` (`g160`). The status event
   reports every `WIP:` PR as `conflicting` (for example `tack` #23, which merges cleanly):
@@ -4665,6 +4665,49 @@ docs task ticks it and moves it into the goal's section.
   rewrites once the branch is deleted, so a merged PR is not found after its branch is gone;
   they should match on `head.label` (the branch name) and fall back to `head.ref`. Re-running
   failed CI stays unsupported: Forgejo 13 has no API for it, and the hook says so.
+  Fixed in `g165` (#1296, #1297): a `WIP:` PR reports `mergeable` `unknown`; PRs are matched on `head.label` with `head.ref` as fallback; check mode calls `GET /user` and names `read:user` when it is refused, and the docs list the scope. Verified against the homelab Forgejo with a new token.
+- [x] Finding 311: the CI triage of finding 298 never fired on real CI logs. In `g166`,
+  `store-run-events` (#1301, head 6ce54a91, changed only `internal/store`) failed CI only on
+  `internal/planner` `TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne`, which
+  `scripts/gate-pkgs.sh` says the change cannot reach, yet mill queued a CI fixer instead of
+  re-running CI. `cistatus.FailingTests` returned no names: every GitHub job log line starts with
+  a timestamp (`2026-12-27T10:45:51.1769315Z `), gotestsum colours its lines with ANSI escapes,
+  and gotestsum prints no `FAIL\t<pkg>` line, so a `--- FAIL:` name stayed pending. The unit tests
+  fed only clean text.
+  Fixed in `g167` (#1306, #1308, #1311): timestamps and escapes are stripped, gotestsum summary and
+  package lines resolve pending names, a fixture with the real log shape is tested, and the keeper
+  logs why whenever the triage cannot decide.
+- [ ] Finding 312: the planner warns about tests that are only named as evidence. Planning `g167`,
+  whose goal text quoted `TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne` as the
+  unrelated failure, gave two warnings that the `cistatus` and `keeper` tasks "change behaviour
+  that" test asserts and should own it; neither task touches `internal/planner`. False warnings
+  teach the operator to skip the real ones. The check should rely on the packages a task owns and
+  the tests in them, not on test names found in the goal text.
+- [ ] Finding 313: the CI log excerpt drops the assertion, so the CI fixer works blind.
+  `hooks/github/pr.sh` keeps the 15 lines before and 5 after each `--- FAIL`, `FAIL\t`, `panic:`
+  or `##[error]` line, cut to 4096 bytes. `g167/keeper-triage-fallback-log` (#1308) failed
+  `internal/cli` `TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix`, whose `t.Errorf` printed
+  a long multi-line output: the stored excerpt (3333 bytes) started inside that output, with no
+  `file:line` and no want/got. The CI fixer reported done without fixing it (f6ac6c83 red again
+  on the same test), and only the implementer, sent back next, fixed it. The excerpt should keep
+  each failing test's whole block (from its first `<file>_test.go:N:` line, or gotestsum's
+  `=== FAIL: <pkg> <Test>` summary block), and the fixer should get the job URL to read the full
+  log.
+- [ ] Finding 314: master's macOS CI has been red since 2026-12-22 and nothing noticed. The last
+  master run green on both OSes is 560dd821 (2026-12-22 09:33 UTC); since 051c5e25 (the `g148`
+  merges) every master run fails on `macos-latest`: `internal/cli` hits the 20-minute test timeout
+  (Linux runs it in about 4m20s), and since 9ecc8647 (2026-12-24) `internal/host`
+  `TestReapAttemptGroupsKillsAHiddenChildOfTheRoot` and `...ThroughItsParentChain` fail. Pull
+  requests run CI on Linux only because "every task's local gate already runs make check on
+  macOS", which stopped being true when gates moved to agent-dev (Linux), and mill never reads the
+  base branch's CI after a landing. Being fixed in `g169`: the macOS failures, macOS CI on pull
+  requests that touch macOS-specific code, and a keeper watch of the base branch's CI with a Needs
+  You item and a hold on new work it reaches while it is red.
+- [ ] Finding 315: the dashboard says "no goals yet" while it is still loading. The goals pane
+  prints "no goals yet: press n to plan one" whenever its list is empty (`internal/tui/goals.go`
+  `View`), also before the first read has finished, while the actions on a goal already answer
+  "the dashboard is still loading". On 2026-12-27 the operator started `mill tui` and saw no goals
+  although two were open. The pane should say it is loading until the first read is done.
 
 ### Later
 
