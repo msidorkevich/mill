@@ -44,6 +44,8 @@ func TestProcessTableReadsParentGroupStartAndEnvironmentState(t *testing.T) {
    23    22    21 SN   Thu Dec 24 19:26:35 2026     sleep 30
    24    21    21 Z    Thu Dec 24 19:26:36 2026     <defunct>
    25    21    21 SE   Thu Dec 24 19:26:37 2026     /usr/bin/exiting MILL_ATTEMPT=m
+   26    21    21 S    Thu Dec 24 19:26:38 2026     /bin/sleep 2147483647 PATH=/usr/bin:/bin MILL_ATTEMPT=m
+   27    22    21 S    Thu Dec 24 19:26:39 2026     /bin/sleep 2147483647 PATH=/usr/bin:/bin
 `)
 	all, err := processTableFrom(ps, "m")
 	if err != nil {
@@ -54,6 +56,9 @@ func TestProcessTableReadsParentGroupStartAndEnvironmentState(t *testing.T) {
 		21: {PID: 21, PPID: 1, PGID: 21, Start: start, Command: "marked", Env: EnvMarked},
 		22: {PID: 22, PPID: 21, PGID: 21, Start: start.Add(time.Second), Command: "unmarked", Env: EnvUnmarked},
 		23: {PID: 23, PPID: 22, PGID: 21, Start: start.Add(2 * time.Second), Command: "sleep", Env: EnvHidden},
+		// A /bin/sleep whose environment ps shows is read like any other process.
+		26: {PID: 26, PPID: 21, PGID: 21, Start: start.Add(5 * time.Second), Command: "sleep", Env: EnvMarked},
+		27: {PID: 27, PPID: 22, PGID: 21, Start: start.Add(6 * time.Second), Command: "sleep", Env: EnvUnmarked},
 	}
 	if !maps.Equal(all, want) {
 		t.Fatalf("processTableFrom = %v, want %v", all, want)

@@ -152,6 +152,20 @@ func ragAlive(t *testing.T, pid int) bool {
 	return ok
 }
 
+// ragEnv returns the environment state the process table samples for pid with marker.
+func ragEnv(t *testing.T, marker string, pid int) EnvState {
+	t.Helper()
+	all, err := ProcessTable(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := all[pid]
+	if !ok {
+		t.Fatalf("process %d is not in the process table", pid)
+	}
+	return p.Env
+}
+
 // ragWaitSignal waits until p has exited and returns the signal that ended it.
 func ragWaitSignal(t *testing.T, p *ragProc) syscall.Signal {
 	t.Helper()
@@ -207,11 +221,17 @@ func TestReapAttemptGroupsKillsAHiddenChildThroughItsParentChain(t *testing.T) {
 	m := NewMarker("test", "rag")
 	since := time.Now().Add(-time.Minute)
 	p := ragStart(t, "spawn", m)
-	// macOS hides the environment of /bin/sleep, so only its marked parent ties it to the
-	// attempt; elsewhere it shows the marker it inherited.
-	childFound := "marker"
-	if runtime.GOOS == "darwin" {
+	// Where the sampler can read the environment of /bin/sleep it shows the marker the child
+	// inherited; where it is hidden (as on some macOS hosts) only the marked parent ties the
+	// child to the attempt.
+	var childFound string
+	switch env := ragEnv(t, m, p.child); env {
+	case EnvMarked:
+		childFound = "marker"
+	case EnvHidden:
 		childFound = "parent"
+	default:
+		t.Fatalf("child %d of a marked process sampled with environment state %v, want marked or hidden", p.child, env)
 	}
 	found, err := ReapAttemptGroups([]int{p.pid()}, since, m, -1, ragGrace(t), 10*time.Millisecond)
 	if err != nil {
@@ -227,21 +247,33 @@ func TestReapAttemptGroupsKillsAHiddenChildThroughItsParentChain(t *testing.T) {
 
 func TestReapAttemptGroupsKillsAHiddenChildOfTheRoot(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "darwin" {
-		t.Skip("only macOS hides the environment of /bin/sleep")
-	}
+	ragSkipUnsupported(t)
+	m := NewMarker("test", "rag")
 	since := time.Now().Add(-time.Minute)
-	// The root is unmarked, so the hidden /bin/sleep is the attempt's only through its parent.
+	// The root is unmarked, so a /bin/sleep whose environment is hidden is the attempt's only
+	// through its parent. Where its environment is readable it shows no marker and is never
+	// reaped: an unmarked readable process may belong to a recycled group.
 	root := ragStart(t, "spawn", "")
-	found, err := ReapAttemptGroups([]int{root.pid()}, since, NewMarker("test", "rag"), root.pid(), ragGrace(t), 10*time.Millisecond)
+	env := ragEnv(t, m, root.child)
+	if env != EnvHidden && env != EnvUnmarked {
+		t.Fatalf("child %d of an unmarked root sampled with environment state %v, want hidden or unmarked", root.child, env)
+	}
+	found, err := ReapAttemptGroups([]int{root.pid()}, since, m, root.pid(), ragGrace(t), 10*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Leftover{{PID: root.child, Found: "parent"}}
-	if got := ragFound(found); !slices.Equal(got, want) {
-		t.Fatalf("found %v, want %v", got, want)
+	want := []Leftover{}
+	if env == EnvHidden {
+		want = []Leftover{{PID: root.child, Found: "parent"}}
 	}
-	ragWaitGone(t, root.child)
+	if got := ragFound(found); !slices.Equal(got, want) {
+		t.Fatalf("found %v, want %v (child environment state %v)", got, want, env)
+	}
+	if env == EnvHidden {
+		ragWaitGone(t, root.child)
+	} else if !ragAlive(t, root.child) {
+		t.Fatalf("unmarked child %d with a readable environment was stopped", root.child)
+	}
 	if root.exited() {
 		t.Fatalf("unmarked root %d was stopped: %v", root.pid(), root.cmd.ProcessState)
 	}
