@@ -156,6 +156,9 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 	}
 	if held {
 		opts.RunGoals, opts.RunPID = sc.Covers, pid
+		if sc.Stale != "" {
+			opts.StaleRun = &needs.StaleRun{PID: pid, Goals: sc.Goals(), Started: sc.Started, Reason: sc.Stale}
+		}
 		if sc.Task == "" { // a lock held for one task (`mill task run`) watches nothing
 			// The run's merge tick keeps every goal with unlanded work, not only the covered ones.
 			opts.Scheduler = func(string) bool { return true }
