@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -84,6 +85,16 @@ func retryClaimed(ctx context.Context, env Env, s *store.Store, cfg config.Confi
 		return "", err
 	}
 	recordTaskOps(ctx, env, s, command, store.OpRetry, id, "")
+	rejected, err := verifierRejected(ctx, s, id)
+	if err != nil {
+		return "", err
+	}
+	if rejected {
+		if err := s.RetryTask(ctx, id); err != nil {
+			return "", err
+		}
+		return reverifyLine(id), nil
+	}
 	if publishBlocked(t) {
 		return retryPublishBlocked(ctx, env, s, cfg, paths, claimer, t)
 	}
@@ -120,6 +131,47 @@ func retryPublishBlocked(ctx context.Context, env Env, s *store.Store, cfg confi
 		what = "verified and approved, queued to publish"
 	}
 	return fmt.Sprintf("Retried %s without a new attempt: it is %s.", t.ID, what), nil
+}
+
+// verifierRejected reports whether the newest verifier verdict recorded for task id, at or after
+// its last verified status, is a failure. Such a task is never given its verified status back
+// or published by a retry: it goes back to pending (store.RetryTask), and its next attempt
+// gets the verifier's findings. A verdict or status event that cannot be read is an error, so
+// the retry fails instead of guessing.
+func verifierRejected(ctx context.Context, s *store.Store, id string) (bool, error) {
+	evs, err := s.TaskEvents(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read the events of %s to find its last verifier verdict: %w; run `mill task show %s`", id, err, id)
+	}
+	for i := len(evs) - 1; i >= 0; i-- {
+		switch evs[i].Kind {
+		case "task-verdict":
+			var d struct {
+				Verdict struct {
+					Verdict string `json:"verdict"`
+				} `json:"verdict"`
+			}
+			if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+				return false, fmt.Errorf("read the verdict event %d of %s: %w; run `mill task show %s`", evs[i].Seq, id, err, id)
+			}
+			return d.Verdict.Verdict == "fail", nil
+		case "task-status":
+			var d store.TaskStatusData
+			if err := json.Unmarshal(evs[i].Data, &d); err != nil {
+				return false, fmt.Errorf("read the status event %d of %s: %w; run `mill task show %s`", evs[i].Seq, id, err, id)
+			}
+			if d.Status == store.TaskVerified || d.Status == store.TaskPublished {
+				return false, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// reverifyLine is what a retry prints for task id, which its verifier rejected and which is
+// pending again.
+func reverifyLine(id string) string {
+	return fmt.Sprintf("Retrying %s: its verifier rejected its last head, so it is back to pending and will be implemented and verified again with the verifier's findings. Next: %s", id, retryNext(id))
 }
 
 // retryNext is the command that runs task id once it is pending again.
