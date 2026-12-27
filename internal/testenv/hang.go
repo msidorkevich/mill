@@ -3,6 +3,7 @@ package testenv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -83,6 +84,35 @@ func Eventually(t testing.TB, what string, cond func() bool) {
 // hangEventually is Eventually with a given limit and poll interval.
 func hangEventually(t testing.TB, what string, cond func() bool, limit, poll time.Duration) {
 	t.Helper()
+	hangEventuallyUntil(t, what, cond, End{}, limit, poll)
+}
+
+// End is the end of what produces an awaited value or condition, such as a goroutine running
+// mill run. A wait given an End fails at once when C is closed, as what it waits for can no
+// longer happen.
+type End struct {
+	// What names what ended, e.g. "mill run returned".
+	What string
+	// C is closed when it has ended.
+	C <-chan struct{}
+}
+
+// endedMessage is the failure of a wait for what whose producer ended first.
+func endedMessage(what string, end End) string {
+	return end.What + " while waiting for " + what + "; it can no longer happen"
+}
+
+// EventuallyUntil is Eventually that also fails at once when end.C is closed and cond is
+// still false. A cond that becomes true before end.C closes counts as success.
+func EventuallyUntil(t testing.TB, what string, cond func() bool, end End) {
+	t.Helper()
+	hangEventuallyUntil(t, what, cond, end, HangLimit(t), hangPoll)
+}
+
+// hangEventuallyUntil is EventuallyUntil with a given limit and poll interval. A zero End
+// never ends.
+func hangEventuallyUntil(t testing.TB, what string, cond func() bool, end End, limit, poll time.Duration) {
+	t.Helper()
 	expired := time.NewTimer(limit)
 	defer expired.Stop()
 	tick := time.NewTicker(poll)
@@ -90,6 +120,12 @@ func hangEventually(t testing.TB, what string, cond func() bool, limit, poll tim
 	for !cond() {
 		select {
 		case <-tick.C:
+		case <-end.C:
+			// The producer may have made cond true just before it ended.
+			if !cond() {
+				t.Fatalf("%s", endedMessage(what, end))
+			}
+			return
 		case <-expired.C:
 			// The process may not have been scheduled for the whole limit: look once more
 			// before blaming the condition.
@@ -121,5 +157,68 @@ func Receive[T any](t testing.TB, what string, ch <-chan T) T {
 	default:
 		t.Fatalf("waited %s to receive %s, and nothing arrived", limit, what)
 		panic("unreachable: Fatalf returned")
+	}
+}
+
+// ReceiveUntil is Receive that also fails at once when end.C is closed and no value is ready.
+// A value sent, or a close of ch, before end.C closes counts as success.
+func ReceiveUntil[T any](t testing.TB, what string, ch <-chan T, end End) T {
+	t.Helper()
+	return hangReceiveUntil(t, what, ch, end, HangLimit(t))
+}
+
+// hangReceiveUntil is ReceiveUntil with a given limit.
+func hangReceiveUntil[T any](t testing.TB, what string, ch <-chan T, end End, limit time.Duration) T {
+	t.Helper()
+	expired := time.NewTimer(limit)
+	defer expired.Stop()
+	msg := ""
+	select {
+	case v := <-ch:
+		return v
+	case <-end.C:
+		msg = endedMessage(what, end)
+	case <-expired.C:
+		msg = fmt.Sprintf("waited %s to receive %s, and nothing arrived", limit, what)
+	}
+	// The value may have been sent before the producer ended or while the process was not
+	// scheduled.
+	select {
+	case v := <-ch:
+		return v
+	default:
+		t.Fatalf("%s", msg)
+		panic("unreachable: Fatalf returned")
+	}
+}
+
+// SendUntil sends v on ch. It fails the test naming what if the send is not taken within
+// HangLimit, or at once when end.C is closed and the send still cannot be taken. It must be
+// called from the test goroutine, because it calls t.Fatalf.
+func SendUntil[T any](t testing.TB, what string, ch chan<- T, v T, end End) {
+	t.Helper()
+	hangSendUntil(t, what, ch, v, end, HangLimit(t))
+}
+
+// hangSendUntil is SendUntil with a given limit.
+func hangSendUntil[T any](t testing.TB, what string, ch chan<- T, v T, end End, limit time.Duration) {
+	t.Helper()
+	expired := time.NewTimer(limit)
+	defer expired.Stop()
+	msg := ""
+	select {
+	case ch <- v:
+		return
+	case <-end.C:
+		msg = endedMessage(what, end)
+	case <-expired.C:
+		msg = fmt.Sprintf("waited %s to send %s, and it was not taken", limit, what)
+	}
+	// The receiver may have become ready before the producer ended or while the process was
+	// not scheduled.
+	select {
+	case ch <- v:
+	default:
+		t.Fatalf("%s", msg)
 	}
 }
