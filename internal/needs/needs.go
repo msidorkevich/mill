@@ -96,7 +96,7 @@ const HookRunKey = "H"
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindRunStopped: 3, KindUncovered: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
 	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9,
-	KindRunStale: 9, KindRestackWait: 9}
+	KindRunStale: 9, KindRestackWait: 9, KindBaseRed: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -543,6 +543,11 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 		case h.Kind == store.RunHoldHost:
 			out = append([]Item{{Kind: KindHost, Info: true, What: HostWhat(h)}}, out...)
 		}
+	}
+	if it, ok, err := baseRedItem(ctx, s, opts, goals); err != nil {
+		return nil, err
+	} else if ok {
+		out = append([]Item{it}, out...)
 	}
 	if b := opts.Battery; b != nil {
 		out = append([]Item{{Kind: KindBattery, What: b.What, Command: b.Lift, Info: true}}, out...)
