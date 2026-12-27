@@ -14,7 +14,7 @@
 #                     the hook still publishes and only warns
 #   MILL_GITHUB_API   API base URL (default https://api.github.com; GitHub Enterprise, tests)
 #   MILL_GITHUB_DRAFT when 0, new PRs are created ready for review instead of as drafts
-#   MILL_HOOK_EVENT   the event (publish, update, status, ready, stale, rerun, pr-state,
+#   MILL_HOOK_EVENT   the event (publish, update, status, base-status, ready, stale, rerun, pr-state,
 #                     pr-list, pr-comments); overrides the document's event
 #   MILL_HOOK_CHECK   when 1, check the prerequisites and exit (mill doctor); it also probes
 #                     commit status write by posting to the all-zero SHA, which creates no status
@@ -47,6 +47,11 @@
 # keeping the first lines. When no line matches it holds the last 60 lines of the job log, cut to
 # 4096 bytes keeping the last lines. When the log cannot be fetched the check has no "log" and the
 # hook only warns on stderr.
+# On base-status it prints the same mill/status@1 object for the base branch's head_sha, with the
+# same rules (newest result per check name, mill/... contexts left out, failing Actions job logs)
+# but without looking up a pull request: "draft" and "mergeable" are left out and "url" is the
+# html_url of the workflow run (.../actions/runs/<run>) of the first failing check, else of any
+# check, "" when there is no check.
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
 # On ready it finds the open PR from review_branch and, when it is a draft, marks it ready for
@@ -439,7 +444,7 @@ if [ "$event" = pr-comments ]; then
 	exit 0
 fi
 
-if [ "$event" = status ]; then
+if [ "$event" = status ] || [ "$event" = base-status ]; then
 	head_sha=$(field head_sha)
 	[ -n "$remote_url" ] || die "remote_url missing from the hook input"
 	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
@@ -450,13 +455,15 @@ if [ "$event" = status ]; then
 	# A CI probe branch has no PR: report its head's state and print url "".
 	ci_probe=$(field ci_probe)
 	pr_url=""
-	if [ "$ci_probe" != true ] && [ -n "$branch" ]; then
+	if [ "$event" = base-status ]; then
+		ci_probe=""
+	elif [ "$ci_probe" != true ] && [ -n "$branch" ]; then
 		pr_url=$(find_pr_url "$branch")
 	fi
 	# The forge's own view of the open PR: its draft flag and whether it merges cleanly.
 	pr_draft=""
 	pr_mergeable=""
-	if [ -n "$pr_url" ]; then
+	if [ "$event" != base-status ] && [ -n "$pr_url" ]; then
 		number=$(find_pr "$branch")
 		[ -n "$number" ] || die "pull request $pr_url vanished while reading its state"
 		payload=$(jq -n --arg owner "$owner" --arg name "${repo#*/}" --argjson n "$number" '{
@@ -559,6 +566,14 @@ if [ "$event" = status ]; then
 			echo "github hook: warning: could not read the log of job $job; the check is reported without its log lines" >&2
 		fi
 	done <"$tmp/jobs"
+	if [ "$event" = base-status ]; then
+		# No PR: url is the workflow run of the first failing check, else of any check.
+		jq 'def run_url: ((.url // "") | capture("^(?<r>.*/actions/runs/[0-9]+)").r) // (.url // "");
+			(([.checks[] | select(.state == "failure")] + .checks)[0] // null) as $c
+			| del(.checks[]._job) + {url: (if $c == null then "" else ($c | run_url) end)}' \
+			"$tmp/status.json" || die "cannot print the status document"
+		exit 0
+	fi
 	jq 'del(.checks[]._job)' "$tmp/status.json" || die "cannot print the status document"
 	exit 0
 fi

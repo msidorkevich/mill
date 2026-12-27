@@ -2328,3 +2328,110 @@ func TestGitHubStatusWithoutPRLeavesOutDraftAndMergeable(t *testing.T) {
 		t.Fatalf("status = %s, want no draft and no mergeable without an open PR", res.Stdout)
 	}
 }
+
+// ghRunBaseStatus runs the base-status event and decodes its stdout, which must hold one object.
+// It returns the raw object too, to check which keys are present.
+func ghRunBaseStatus(t *testing.T, s *ghServer) (ghStatusDoc, map[string]any) {
+	t.Helper()
+	in := ghInput(t, map[string]any{"event": "base-status", "review_branch": "", "task_id": "", "goal_id": ""})
+	res := ghRunHook(t, t.TempDir(), in, ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstdout: %s\nstderr: %s", res.Code, res.Stdout, res.Stderr)
+	}
+	var doc ghStatusDoc
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("stdout is not one JSON object: %v\n%s", err, res.Stdout)
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Schema != "mill/status@1" {
+		t.Fatalf("schema = %q, want mill/status@1", doc.Schema)
+	}
+	for _, r := range s.recorded() {
+		if strings.Contains(r.Path, "/pulls") {
+			t.Fatalf("request %s %s: base-status must not call the pulls API", r.Method, r.Path)
+		}
+	}
+	return doc, raw
+}
+
+func TestBaseStatusFailingActionsCheckReportsLogAndRunURL(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	log, err := os.ReadFile(filepath.Join("testdata", "github", "base-status-failure", "job-901.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ghLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.jobLogs = map[string]string{"901": string(log)}
+		s.checkRuns = ghStatusFixtureRuns(t, "base-status-failure")
+	})
+	doc, raw := ghRunBaseStatus(t, s)
+	if doc.State != "failure" || len(doc.Checks) != 2 {
+		t.Fatalf("doc = %+v, want failure with 2 checks", doc)
+	}
+	if want := "https://github.example/acme/widgets/actions/runs/99"; doc.URL != want {
+		t.Fatalf("url = %q, want %q", doc.URL, want)
+	}
+	for _, k := range []string{"draft", "mergeable"} {
+		if _, ok := raw[k]; ok {
+			t.Errorf("%s is present, want it left out", k)
+		}
+	}
+	c := doc.Checks[1]
+	if c.Name != "test" || c.State != "failure" || c.URL != "https://github.example/acme/widgets/actions/runs/99/job/901" ||
+		!strings.Contains(c.Summary, "1 test failed") {
+		t.Fatalf("failing check = %+v", c)
+	}
+	if c.Log == nil || !strings.Contains(*c.Log, "--- FAIL: TestThing") {
+		t.Fatalf("log = %v, want the failing lines of the job log", c.Log)
+	}
+}
+
+func TestBaseStatusSuccessUsesRunURLOfAnyCheck(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.checkRuns = ghStatusFixtureRuns(t, "base-status-success") })
+	doc, _ := ghRunBaseStatus(t, s)
+	if doc.State != "success" || len(doc.Checks) != 1 {
+		t.Fatalf("doc = %+v, want success with one check", doc)
+	}
+	if want := "https://github.example/acme/widgets/actions/runs/55"; doc.URL != want {
+		t.Fatalf("url = %q, want %q", doc.URL, want)
+	}
+}
+
+func TestBaseStatusCancelledCheckLaterPassedIsSuccess(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.checkRuns = ghStatusFixtureRuns(t, "base-status-cancelled-then-passed") })
+	doc, _ := ghRunBaseStatus(t, s)
+	if doc.State != "success" || len(doc.Checks) != 1 || doc.Checks[0].State != "success" {
+		t.Fatalf("doc = %+v, want success with the newest result only", doc)
+	}
+}
+
+func TestBaseStatusRunningCheckIsPending(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() { s.checkRuns = ghStatusFixtureRuns(t, "base-status-pending") })
+	doc, _ := ghRunBaseStatus(t, s)
+	if doc.State != "pending" || len(doc.Checks) != 2 {
+		t.Fatalf("doc = %+v, want pending with 2 checks", doc)
+	}
+}
+
+func TestBaseStatusLeavesOutMillStatuses(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.statuses = []map[string]any{{"context": "mill/merge-order", "state": "failure"}}
+	})
+	doc, _ := ghRunBaseStatus(t, s)
+	if doc.State != "none" || len(doc.Checks) != 0 || doc.URL != "" {
+		t.Fatalf("doc = %+v, want state none without checks", doc)
+	}
+}
