@@ -17,10 +17,12 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/claimwork"
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
+	"github.com/msidorkevich/mill/internal/reach"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -169,6 +171,21 @@ type Options struct {
 	// Once it passes the hold ends and the tasks still blocked by the host go back to
 	// pending. Nil leaves a host-failed task blocked, with no hold.
 	HostCheck func(ctx context.Context) error
+	// BaseReach, when set, finds what paths reach at head, the head of the red base branch
+	// (reach.ReachPaths with the config's ci_reach_cmd). Each poll reads store.BaseCI for
+	// RepoDir; while it is red, a ready pending task whose owns (reach.OwnPaths) reach a
+	// failing package does not start, nor does any non-docs task while the reach is Unknown
+	// or Everything, cannot be decided, or a failing check names no package. Such a task gets
+	// a wait reason starting with store.BaseRedWaitPrefix. BaseReach runs at most once per
+	// task per base head. Once the base is no longer red the wait reasons are cleared and the
+	// tasks start. Running tasks, followed tasks and keeper work are not held. The base is
+	// read again each RunOptions.PollInterval. Nil uses reach.ReachPaths in RepoDir with
+	// ReachConfig, whose ci_reach_cmd tells what the owns reach.
+	BaseReach func(ctx context.Context, head string, paths []string) (reach.Result, error)
+	// ReachConfig is the config whose ci_reach_cmd (and gate environment) the default
+	// BaseReach runs. Nil, or an empty ci_reach_cmd, makes the reach of owns that are not only
+	// docs Unknown, so every non-docs task is held while the base is red.
+	ReachConfig *config.Config
 }
 
 // EventGateBaseFailing is the event the pipeline's gate appends when every failing gate
@@ -698,6 +715,9 @@ type runState struct {
 	unreach *unreachHold
 	// host is the hold after a task ended because the host did not work; nil when none.
 	host *hostHold
+	// base are the hold decisions for the head of the red base branch; nil while the base is
+	// not red.
+	base *baseHold
 	// gateWaiting are the tasks whose stored phase, as the latest poll read it, is
 	// store.PhaseGateWait or store.PhaseLoadWait; those running do not count in inFlight.
 	gateWaiting map[string]bool
@@ -1418,6 +1438,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	if err != nil {
 		return false, err
 	}
+	base, err := s.readBase(bg, st)
+	if err != nil {
+		return false, err
+	}
 	for _, t := range ordered {
 		if t.Status != store.TaskPending {
 			delete(st.upToDate, t.ID)
@@ -1468,6 +1492,16 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				return waiting, err
 			}
 			continue
+		}
+		if base != nil && !follow {
+			// The base branch is red: a new attempt that its failures reach waits for green.
+			if why := s.baseHeldReason(ctx, st, base, t); why != "" {
+				waiting = true
+				if err := s.setWaitReason(bg, st, t, why); err != nil {
+					return waiting, err
+				}
+				continue
+			}
 		}
 		next, err := s.nextRunner(bg, st, t.ID)
 		if err != nil {
