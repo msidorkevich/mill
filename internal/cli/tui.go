@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/needs"
@@ -63,6 +64,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
 	opts.BinaryStale = func() (bool, error) { return tuiBinaryStale(paths.Root) }
+	opts.MissingHookEnv = tuiMissingHookEnv(env)
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
 	if _, err := p.Run(); err != nil {
@@ -198,6 +200,20 @@ func tuiWaves(env Env, s *store.Store, defaultBase string) func(ctx context.Cont
 			base = cfg.BaseBranch
 		}
 		return waves.Compute(ctx, s, base, goalID)
+	}
+}
+
+// tuiMissingHookEnv is tui.Options.MissingHookEnv of `mill tui`: the hook_env names of the
+// repository at root that the dashboard's environment (env.getenv) does not set. A config that
+// cannot be read is an error naming its path.
+func tuiMissingHookEnv(env Env) func(root string) ([]string, error) {
+	return func(root string) ([]string, error) {
+		paths := project.PathsAt(root)
+		cfg, err := loadConfig(env, paths.Config)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w; fix the config", paths.Config, err)
+		}
+		return hook.MissingEnv(cfg, env.getenv), nil
 	}
 }
 
