@@ -1,0 +1,11 @@
+{
+  "501": [
+    {"id": 1001, "pull_request_review_id": 501, "user": {"login": "bob"}, "created_at": "2026-12-01T10:00:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-1001", "path": "internal/x.go", "position": 10, "original_position": 9, "body": "Rename this variable."},
+    {"id": 1002, "pull_request_review_id": 501, "user": {"login": "bob"}, "created_at": "2026-12-01T10:01:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-1002", "path": "README.md", "position": 0, "original_position": 7, "body": "Typo here."},
+    {"id": 1003, "pull_request_review_id": 501, "user": {"login": "bob"}, "created_at": "2026-12-01T10:02:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-1003", "path": "a.go", "position": 5, "original_position": 5, "body": "Add a test."}
+  ],
+  "502": [
+    {"id": 1004, "pull_request_review_id": 502, "user": {"login": "alice"}, "created_at": "2026-12-01T10:05:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-1004", "path": "internal/x.go", "position": 10, "original_position": 9, "body": "/mill fix"}
+  ],
+  "503": []
+}

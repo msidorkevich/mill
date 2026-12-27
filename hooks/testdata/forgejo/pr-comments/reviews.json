@@ -1,0 +1,5 @@
+[
+  {"id": 501, "user": {"login": "bob"}, "state": "REQUEST_CHANGES", "submitted_at": "2026-12-01T10:00:00Z", "comments_count": 3},
+  {"id": 502, "user": {"login": "alice"}, "state": "COMMENT", "submitted_at": "2026-12-01T10:05:00Z", "comments_count": 1},
+  {"id": 503, "user": {"login": "carol"}, "state": "APPROVED", "submitted_at": "2026-12-01T10:40:00Z", "comments_count": 0}
+]

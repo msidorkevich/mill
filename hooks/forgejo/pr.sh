@@ -14,11 +14,12 @@
 #                    comes from the remote URL.
 #   MILL_REMOTE      the remote read when the document names no remote_url (default origin)
 #   MILL_FORGEJO_DRAFT when 0, new PRs are opened ready for review instead of as drafts
-#   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale, rerun, pr-state, pr-list); overrides the document's event
+#   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale); overrides the document's event
 #   MILL_HOOK_CHECK  when 1, check the prerequisites and exit (mill doctor): curl, jq,
 #                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers; with
 #                    MILL_HOOK_EVENT=status also whether the token can write commit statuses
 #                    (a refusal only warns)
+#   MILL_HOOK_EVENT also takes the events rerun, pr-state, pr-list and pr-comments.
 #
 # On publish/update it finds the open PR from review_branch (head.ref) and updates its title and
 # body, and its base when base_branch changed (a stacked PR retargeted); with none it opens one
@@ -51,6 +52,9 @@
 # lookup is skipped and "url" is "". Forgejo's API serves no Actions job log, so a failing check
 # has no "log" and the hook warns on stderr. A refused or failed statuses read exits non-zero.
 #
+# An unknown event, an API error or a missing prerequisite exits non-zero with a
+# "forgejo hook: ..." message on stderr.
+#
 # On rerun it lists the Actions runs of head_sha (GET .../actions/runs?head_sha=...) and re-runs
 # each through the Actions rerun endpoint (POST .../actions/runs/{run}/rerun). A server without
 # that endpoint (HTTP 404 or 405, or no Actions API) fails with "forgejo hook: re-running CI is
@@ -65,8 +69,25 @@
 # "mill/pr-list@1", "prs": [{"number", "branch", "target", "url", "title"}]}: the open PRs whose
 # head branch matches the pattern, read page by page.
 #
-# An unknown event, an API error or a missing prerequisite exits non-zero with a
-# "forgejo hook: ..." message on stderr.
+# On pr-comments it lists the comments on PR "pr" of the query (else the open PR from "branch";
+# with no PR it prints an empty list) as {"schema": "mill/pr-comments@1", "comments": [{"id",
+# "author", "created_at", "url", "path", "line", "body", "confirmed"}]}, oldest first. Review
+# (code) comments come from GET /pulls/{n}/reviews and each review's /comments: id review-<id>
+# plus path and line (line, else position, original_line or original_position; left out when
+# there is none). Conversation comments (GET /issues/{n}/comments) have id issue-<id> and no
+# path or line. All pages are read.
+# "Me" is the account of FORGEJO_TOKEN (GET /user). A "/mill fix" comment is one whose body,
+# leading whitespace removed, starts with "/mill fix" followed by whitespace or its end. A
+# comment is confirmed when:
+#   - review comment: a later /mill fix review comment of mine on the same path and line (its
+#     thread), or one whose in_reply_to_id names it, exists;
+#   - conversation comment: a later (greater created_at) conversation comment of mine is a
+#     /mill fix comment and either links the comment's html_url (as a URL token), or quotes its
+#     whole body (its ">" lines, markers removed), or its first line is exactly "/mill fix <id>"
+#     or "/mill fix issue-<id>" with the comment's numeric id.
+# My own comments are listed like any other, except marker-only ones: those whose lines, blank
+# and quoted (">") lines left out, are a single "/mill fix" line with at most one word after it.
+# (Forgejo reactions are not read: a +1 does not confirm.)
 
 # The request helpers (urlencode) are there for the event handlers; until every one of them is
 # used, shellcheck would call them unreachable (SC2317) or never invoked (SC2329).
@@ -299,23 +320,13 @@ remote_url=$(field remote_url)
 event=${MILL_HOOK_EVENT:-$(field event)}
 
 case $event in
-publish | update | status | ready | stale | rerun | pr-state | pr-list) ;;
+publish | update | status | ready | stale) ;;
 "") die "no event: the document names none and MILL_HOOK_EVENT is unset" ;;
+rerun | pr-state | pr-list | pr-comments) ;;
 *) die "unknown event \"$event\": this hook does not handle it (check the document's event and MILL_HOOK_EVENT)" ;;
 esac
 
-branch=$(field review_branch)
-# Forgejo marks a draft by a title prefix: the PR is a draft while its title starts with it.
-wip="WIP: "
-
-# find_pr BRANCH: prints the open PR from BRANCH as one JSON object, or nothing. Forgejo's list
-# has no head filter that works across versions, so every open PR is read and matched on head.ref.
-find_pr() {
-	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
-	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
-		die "unexpected response listing the open pull requests of $1"
-}
-
+# The forge queries and rerun need no review branch: they are answered first.
 if [ "$event" = pr-state ]; then
 	query_branch=$(field branch)
 	[ -n "$query_branch" ] || die "branch missing from the pr-state query"
@@ -358,6 +369,120 @@ if [ "$event" = pr-list ]; then
 	jq -s '{schema: "mill/pr-list@1", prs: .}' "$tmp/prs" || die "cannot build the mill/pr-list@1 answer"
 	exit 0
 fi
+
+if [ "$event" = pr-comments ]; then
+	[ -n "$remote_url" ] || die "remote_url missing from the pr-comments query"
+	resolve_repo
+	number=$(field pr)
+	if [ -z "$number" ] || [ "$number" = 0 ]; then
+		query_branch=$(field branch)
+		[ -n "$query_branch" ] || die "pr and branch missing from the pr-comments query: give one of them"
+		# The open PR from the branch, matched on head.ref over every open PR (as find_pr below).
+		api_list "/repos/$repo/pulls?state=open" "$tmp/open"
+		pr=$(jq -c --arg b "$query_branch" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open") ||
+			die "unexpected response listing the open pull requests of $query_branch"
+		if [ -z "$pr" ]; then
+			jq -n '{schema: "mill/pr-comments@1", comments: []}'
+			exit 0
+		fi
+		number=$(printf '%s' "$pr" | jq -r '.number') || die "unexpected response reading the pull request of $query_branch"
+	fi
+	case $number in
+	*[!0-9]*) die "pr in the pr-comments query is not a pull request number: $number" ;;
+	esac
+	user=$(api_call GET /user)
+	me=$(printf '%s' "$user" | jq -r '.login // empty') || die "unexpected response reading the authenticated user"
+	[ -n "$me" ] || die "GET /user did not name the authenticated user: check FORGEJO_TOKEN"
+	api_list "/repos/$repo/issues/$number/comments" "$tmp/issue.json"
+	api_list "/repos/$repo/pulls/$number/reviews" "$tmp/reviews.json"
+	jq -r '.[] | .id' "$tmp/reviews.json" >"$tmp/review-ids" ||
+		die "unexpected reviews on pull request #$number"
+	: >"$tmp/review-items"
+	while read -r review_id; do
+		api_list "/repos/$repo/pulls/$number/reviews/$review_id/comments" "$tmp/review-part.json"
+		jq -c '.[]' "$tmp/review-part.json" >>"$tmp/review-items" ||
+			die "unexpected comments on review $review_id of pull request #$number"
+	done <"$tmp/review-ids"
+	jq -s '.' "$tmp/review-items" >"$tmp/review.json" || die "cannot collect the review comments of pull request #$number"
+	jq -n --arg me "$me" --slurpfile review "$tmp/review.json" --slurpfile issue "$tmp/issue.json" '
+		def norm: gsub("\r\n"; "\n") | gsub("^\\s+|\\s+$"; "");
+		def is_fix: (.body // "") | norm | test("^/mill fix(\\s|$)");
+		def mine: (.user.login // "") == $me;
+		# marker_only: apart from blank and quoted lines, one "/mill fix" line with at most one word.
+		def marker_only: [(.body // "") | norm | split("\n")[] | select(test("^\\s*(>|$)") | not)]
+			| length == 1 and (.[0] | test("^\\s*/mill fix(\\s+\\S+)?\\s*$"));
+		def quoted: [(.body // "") | norm | split("\n")[] | select(startswith(">"))
+			| ltrimstr(">") | ltrimstr(" ")] | join("\n") | norm;
+		def urls: [(.body // "") | scan("https?://[^\\s()<>\\[\\]\"'\''`]+")];
+		# line: the line of a review comment (position, else the original one; 0 is none).
+		def line: [.line, .position, .original_line, .original_position | select(. != null and . != 0)][0];
+		$review[0] as $review | $issue[0] as $issue
+		| [$review[] | select(mine and is_fix)] as $rfixes
+		| [$issue[] | select(mine and is_fix)] as $fixes
+		| ([$review[] | select((mine and marker_only) | not)
+			| . as $c
+			| {id: "review-\(.id)", author: (.user.login // ""), created_at: (.created_at // ""),
+			   url: (.html_url // "")}
+			+ (if (($c.path // "") != "") then {path: $c.path} else {} end)
+			+ ($c | line | if . != null then {line: .} else {} end)
+			+ {body: ($c.body // ""),
+			   confirmed: any($rfixes[]; .created_at > $c.created_at
+				and ((.id != $c.id) and (.path // "") == ($c.path // "") and (line == ($c | line)))
+				or (.in_reply_to_id // null) == $c.id)}]
+		 + [$issue[] | select((mine and marker_only) | not)
+			| . as $c
+			| ($c.body // "" | norm) as $cbody
+			| {id: "issue-\(.id)", author: (.user.login // ""), created_at: (.created_at // ""),
+			   url: (.html_url // ""), body: ($c.body // ""),
+			   confirmed: any($fixes[]; .created_at > $c.created_at
+					and (((($c.html_url // "") != "") and any(urls[]; . == $c.html_url))
+						or (quoted as $q | $q != "" and $q == $cbody)
+						or (((.body // "") | norm | split("\n")[0])
+							| test("^/mill fix\\s+(issue-)?\($c.id)\\s*$"))))}])
+		| sort_by(.created_at)
+		| {schema: "mill/pr-comments@1", comments: .}' ||
+		die "unexpected comments on pull request #$number"
+	exit 0
+fi
+
+if [ "$event" = rerun ]; then
+	head_sha=$(field head_sha)
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	resolve_repo
+	unsupported="re-running CI is not supported by this server"
+	api_request GET "/repos/$repo/actions/runs?head_sha=$head_sha&limit=50"
+	case $status in
+	2??) ;;
+	404 | 405) die "$unsupported" ;;
+	*) die "GET $url failed: HTTP $status: $(api_message)" ;;
+	esac
+	jq -r --arg sha "$head_sha" '(.workflow_runs // [])[]
+		| select((.head_sha // $sha) == $sha) | .id' "$out" >"$tmp/runs" ||
+		die "unexpected response listing the Actions runs of $head_sha"
+	[ -s "$tmp/runs" ] ||
+		die "no Actions run for $head_sha in $repo: nothing to re-run; wait for CI to start or check its runs on the forge"
+	while read -r run_id; do
+		api_request POST "/repos/$repo/actions/runs/$run_id/rerun"
+		case $status in
+		2??) ;;
+		404 | 405) die "$unsupported" ;;
+		*) die "re-running Actions run $run_id failed: POST $url: HTTP $status: $(api_message)" ;;
+		esac
+	done <"$tmp/runs"
+	exit 0
+fi
+
+branch=$(field review_branch)
+# Forgejo marks a draft by a title prefix: the PR is a draft while its title starts with it.
+wip="WIP: "
+
+# find_pr BRANCH: prints the open PR from BRANCH as one JSON object, or nothing. Forgejo's list
+# has no head filter that works across versions, so every open PR is read and matched on head.ref.
+find_pr() {
+	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
+	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
+		die "unexpected response listing the open pull requests of $1"
+}
 
 if [ "$event" = status ]; then
 	head_sha=$(field head_sha)
@@ -450,33 +575,6 @@ if [ "$event" = stale ]; then
 		;;
 	*) die "POST $url failed: HTTP $status: $(api_message)" ;;
 	esac
-	exit 0
-fi
-
-if [ "$event" = rerun ]; then
-	head_sha=$(field head_sha)
-	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
-	resolve_repo
-	unsupported="re-running CI is not supported by this server"
-	api_request GET "/repos/$repo/actions/runs?head_sha=$head_sha&limit=50"
-	case $status in
-	2??) ;;
-	404 | 405) die "$unsupported" ;;
-	*) die "GET $url failed: HTTP $status: $(api_message)" ;;
-	esac
-	jq -r --arg sha "$head_sha" '(.workflow_runs // [])[]
-		| select((.head_sha // $sha) == $sha) | .id' "$out" >"$tmp/runs" ||
-		die "unexpected response listing the Actions runs of $head_sha"
-	[ -s "$tmp/runs" ] ||
-		die "no Actions run for $head_sha in $repo: nothing to re-run; wait for CI to start or check its runs on the forge"
-	while read -r run_id; do
-		api_request POST "/repos/$repo/actions/runs/$run_id/rerun"
-		case $status in
-		2??) ;;
-		404 | 405) die "$unsupported" ;;
-		*) die "re-running Actions run $run_id failed: POST $url: HTTP $status: $(api_message)" ;;
-		esac
-	done <"$tmp/runs"
 	exit 0
 fi
 

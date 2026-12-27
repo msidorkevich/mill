@@ -1,0 +1,13 @@
+{
+  "schema": "mill/pr-comments@1",
+  "comments": [
+    {"id": "issue-2001", "author": "bob", "created_at": "2026-12-01T09:00:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2001", "body": "Please split this PR.", "confirmed": true},
+    {"id": "issue-2002", "author": "carol", "created_at": "2026-12-01T09:30:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2002", "body": "LGTM otherwise.", "confirmed": false},
+    {"id": "issue-2004", "author": "bob", "created_at": "2026-12-01T09:55:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2004", "body": "Add docs.", "confirmed": true},
+    {"id": "review-1001", "author": "bob", "created_at": "2026-12-01T10:00:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-1001", "path": "internal/x.go", "line": 10, "body": "Rename this variable.", "confirmed": true},
+    {"id": "review-1002", "author": "bob", "created_at": "2026-12-01T10:01:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-1002", "path": "README.md", "line": 7, "body": "Typo here.", "confirmed": false},
+    {"id": "review-1003", "author": "bob", "created_at": "2026-12-01T10:02:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-1003", "path": "a.go", "line": 5, "body": "Add a test.", "confirmed": false},
+    {"id": "issue-2006", "author": "carol", "created_at": "2026-12-01T10:30:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2006", "body": "Also bump the version.\r\nIn go.mod too.", "confirmed": true},
+    {"id": "issue-2008", "author": "alice", "created_at": "2026-12-01T10:50:00Z", "url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2008", "body": "/mill fix this in a follow-up, not here.", "confirmed": false}
+  ]
+}
