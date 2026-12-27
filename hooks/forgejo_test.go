@@ -46,6 +46,11 @@ type fjServer struct {
 	createStatus, patchStatus int
 	// statusRefusal, when set, answers POST /statuses/{sha} with this error status.
 	statusRefusal int
+	// statusReadRefusal, when set, answers GET /commits/{sha}/status with this error status.
+	statusReadRefusal int
+	// combined is the combined commit status of every commit, as Forgejo answers it; its
+	// statuses are served fjPageSize per page.
+	combined map[string]any
 	// pulls are the repository's pull requests, newest first as Forgejo lists them.
 	pulls    []map[string]any
 	requests []fjRequest
@@ -163,6 +168,27 @@ func (s *fjServer) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answer(http.StatusCreated, map[string]any{"id": 1})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoPath+"/commits/") && strings.HasSuffix(r.URL.Path, "/status"):
+		if s.statusReadRefusal != 0 {
+			answer(s.statusReadRefusal, map[string]any{"message": "token does not have at least one of required scope(s): [read:repository]"})
+			return
+		}
+		if s.combined == nil {
+			answer(http.StatusOK, map[string]any{"state": "", "total_count": 0, "statuses": nil})
+			return
+		}
+		statuses, _ := s.combined["statuses"].([]any)
+		page, err := strconv.Atoi(r.URL.Query().Get("page"))
+		if err != nil || page < 1 {
+			page = 1
+		}
+		lo, hi := min((page-1)*fjPageSize, len(statuses)), min(page*fjPageSize, len(statuses))
+		out := map[string]any{}
+		for k, v := range s.combined {
+			out[k] = v
+		}
+		out["statuses"] = append([]any{}, statuses[lo:hi]...)
+		answer(http.StatusOK, out)
 	case r.Method == http.MethodGet && r.URL.Path == repoPath:
 		if s.repoStatus != 0 {
 			answer(s.repoStatus, map[string]any{"message": "The target couldn't be found."})
@@ -910,6 +936,216 @@ func TestForgejoMergeOrderCheckModeWarnsWhenTokenCannotWriteStatuses(t *testing.
 			}
 			if !strings.Contains(res.Stderr, "forgejo hook: warning: ") || !strings.Contains(res.Stderr, tc.want) {
 				t.Errorf("stderr = %q, want a warning containing %q", res.Stderr, tc.want)
+			}
+		})
+	}
+}
+
+// fjLoadStatus gives the server the recorded combined status of testdata/forgejo/<dir>/status.json,
+// and its pull requests when the directory records them.
+func (s *fjServer) fjLoadStatus(dir string) {
+	s.t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "forgejo", dir, "status.json"))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var combined map[string]any
+	if err := json.Unmarshal(data, &combined); err != nil {
+		s.t.Fatalf("testdata/forgejo/%s/status.json: %v", dir, err)
+	}
+	s.fjLocked(func() { s.combined = combined })
+	if _, err := os.Stat(filepath.Join("testdata", "forgejo", dir, "pulls.json")); err == nil {
+		s.fjLoadPulls(dir)
+	}
+}
+
+// fjStatusDoc is a mill/status@1 document the hook printed.
+type fjStatusDoc struct {
+	Schema    string  `json:"schema"`
+	State     string  `json:"state"`
+	URL       *string `json:"url"`
+	Draft     *bool   `json:"draft"`
+	Mergeable *string `json:"mergeable"`
+	Checks    []struct {
+		Name    string  `json:"name"`
+		State   string  `json:"state"`
+		URL     string  `json:"url"`
+		Summary string  `json:"summary"`
+		Log     *string `json:"log"`
+	} `json:"checks"`
+}
+
+// fjRunStatus runs the status event with the document's extra fields and decodes its output.
+func fjRunStatus(t *testing.T, s *fjServer, extra map[string]any) (fjStatusDoc, fjResult) {
+	t.Helper()
+	in := map[string]any{"event": "status"}
+	for k, v := range extra {
+		in[k] = v
+	}
+	res := fjRunHook(t, t.TempDir(), fjInput(t, in), fjEnv(s)...)
+	fjExpectOK(t, res)
+	var doc fjStatusDoc
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("stdout %q is not a JSON document: %v", res.Stdout, err)
+	}
+	if doc.Schema != "mill/status@1" {
+		t.Fatalf("schema = %q, want mill/status@1", doc.Schema)
+	}
+	return doc, res
+}
+
+// fjCheckStates renders the checks as name=state, in order.
+func fjCheckStates(doc fjStatusDoc) string {
+	var parts []string
+	for _, c := range doc.Checks {
+		parts = append(parts, c.Name+"="+c.State)
+	}
+	return strings.Join(parts, " ")
+}
+
+func TestForgejoStatusMapsCombinedStatusToState(t *testing.T) {
+	fjRequireTools(t)
+	for _, tc := range []struct {
+		dir, state, checks string
+	}{
+		{"status-success", "success", "ci / test (push)=success ci / lint (push)=success ci / build (push)=success"},
+		{"status-failure", "failure", "ci / test (push)=failure ci / lint (push)=success ci / deploy (push)=failure"},
+		{"status-pending", "pending", "ci / test (push)=pending ci / lint (push)=success"},
+		{"status-none", "none", ""},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLoadStatus(tc.dir)
+			doc, _ := fjRunStatus(t, s, nil)
+			if doc.State != tc.state || fjCheckStates(doc) != tc.checks {
+				t.Fatalf("state %q, checks %q; want %q, %q", doc.State, fjCheckStates(doc), tc.state, tc.checks)
+			}
+		})
+	}
+}
+
+func TestForgejoStatusChecksCarryNameURLAndDescription(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadStatus("status-success")
+	doc, _ := fjRunStatus(t, s, nil)
+	if len(doc.Checks) != 3 {
+		t.Fatalf("checks = %+v, want 3", doc.Checks)
+	}
+	c := doc.Checks[0]
+	if c.Name != "ci / test (push)" || c.URL != "https://forge.example/acme/widgets/actions/runs/41/jobs/0" || c.Summary != "Successful in 2m10s" {
+		t.Fatalf("check = %+v, want the context, target_url and description of the status", c)
+	}
+}
+
+func TestForgejoStatusLeavesOutMillContexts(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadStatus("status-mill-only") // mill/merge-order pending, CI success
+	doc, _ := fjRunStatus(t, s, nil)
+	if doc.State != "success" || fjCheckStates(doc) != "ci / test (push)=success" {
+		t.Fatalf("state %q, checks %q; want success with only the CI check", doc.State, fjCheckStates(doc))
+	}
+
+	s.fjLocked(func() {
+		s.combined["statuses"] = s.combined["statuses"].([]any)[:1]
+		s.combined["total_count"] = 1
+	})
+	doc, _ = fjRunStatus(t, s, nil)
+	if doc.State != "none" || len(doc.Checks) != 0 {
+		t.Fatalf("state %q, checks %q; want none for a head with only mill's statuses", doc.State, fjCheckStates(doc))
+	}
+}
+
+func TestForgejoStatusReportsDraftAndMergeableOfOpenPR(t *testing.T) {
+	fjRequireTools(t)
+	for _, tc := range []struct {
+		dir, url, mergeable string
+		draft               bool
+	}{
+		{"status-draft", "https://forge.example/acme/widgets/pulls/12", "conflicting", true},
+		{"status-mergeable", "https://forge.example/acme/widgets/pulls/13", "mergeable", false},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLoadStatus(tc.dir)
+			doc, _ := fjRunStatus(t, s, nil)
+			if doc.URL == nil || *doc.URL != tc.url || doc.Draft == nil || *doc.Draft != tc.draft ||
+				doc.Mergeable == nil || *doc.Mergeable != tc.mergeable {
+				t.Fatalf("url %v, draft %v, mergeable %v; want %s, %v, %s", doc.URL, doc.Draft, doc.Mergeable, tc.url, tc.draft, tc.mergeable)
+			}
+		})
+	}
+
+	t.Run("unknown", func(t *testing.T) {
+		s := fjNewServer(t, "acme", "widgets")
+		s.fjLoadStatus("status-mergeable")
+		s.fjLocked(func() { delete(s.pulls[0], "mergeable") })
+		doc, _ := fjRunStatus(t, s, nil)
+		if doc.Mergeable == nil || *doc.Mergeable != "unknown" {
+			t.Fatalf("mergeable %v, want unknown for a PR without the mergeable field", doc.Mergeable)
+		}
+	})
+}
+
+func TestForgejoStatusWithoutOpenPRLeavesOutDraftAndMergeable(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadStatus("status-success")
+	doc, _ := fjRunStatus(t, s, nil)
+	if doc.URL != nil || doc.Draft != nil || doc.Mergeable != nil {
+		t.Fatalf("url %v, draft %v, mergeable %v; want none without an open PR", doc.URL, doc.Draft, doc.Mergeable)
+	}
+}
+
+func TestForgejoStatusCIProbeSkipsPRLookup(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadStatus("status-draft") // the branch has an open PR, which a probe must not read
+	doc, _ := fjRunStatus(t, s, map[string]any{"ci_probe": true})
+	if doc.State != "success" || doc.URL == nil || *doc.URL != "" || doc.Draft != nil || doc.Mergeable != nil {
+		t.Fatalf("state %q, url %v, draft %v, mergeable %v; want success, url \"\" and no PR fields", doc.State, doc.URL, doc.Draft, doc.Mergeable)
+	}
+	for _, r := range s.recorded() {
+		if strings.HasPrefix(r.Path, fjPullsPath) {
+			t.Fatalf("CI probe read %s %s, want no pull request lookup", r.Method, r.Path)
+		}
+	}
+}
+
+func TestForgejoStatusFailingCheckHasNoLogAndWarns(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLoadStatus("status-failure")
+	doc, res := fjRunStatus(t, s, nil)
+	for _, c := range doc.Checks {
+		if c.Log != nil {
+			t.Errorf("check %s has log %q, want none", c.Name, *c.Log)
+		}
+	}
+	for _, name := range []string{"ci / test (push)", "ci / deploy (push)"} {
+		if !strings.Contains(res.Stderr, "forgejo hook: ") || !strings.Contains(res.Stderr, name) {
+			t.Errorf("stderr = %q, want a forgejo hook warning naming %s", res.Stderr, name)
+		}
+	}
+	if strings.Contains(res.Stderr, "ci / lint (push)") {
+		t.Errorf("stderr = %q warns about the passing check ci / lint (push)", res.Stderr)
+	}
+}
+
+func TestForgejoStatusRefusedStatusesReadFails(t *testing.T) {
+	fjRequireTools(t)
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLoadStatus("status-success")
+			s.fjLocked(func() { s.statusReadRefusal = code })
+			res := fjRunHook(t, t.TempDir(), fjInput(t, map[string]any{"event": "status"}), fjEnv(s)...)
+			if res.Code == 0 || strings.Contains(res.Stdout, "success") {
+				t.Fatalf("exit %d, stdout %q; want non-zero and no success document", res.Code, res.Stdout)
+			}
+			if !strings.HasPrefix(res.Stderr, "forgejo hook: ") || !strings.Contains(res.Stderr, fmt.Sprintf("HTTP %d", code)) {
+				t.Fatalf("stderr = %q, want a forgejo hook error naming HTTP %d", res.Stderr, code)
 			}
 		})
 	}

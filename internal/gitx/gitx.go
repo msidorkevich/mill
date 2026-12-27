@@ -488,6 +488,7 @@ func Fetch(ctx context.Context, dir, remote string) error {
 	if strings.HasPrefix(remote, "-") || remote == "" {
 		return fmt.Errorf("fetch: invalid remote %q", remote)
 	}
+	// withGitLock holds the worktree administration lock too.
 	return withGitLock(ctx, dir, func() error {
 		_, err := runNetwork(ctx, dir, remote, "fetch", "--quiet", "--prune", remote)
 		return err

@@ -1,0 +1,13 @@
+{
+  "state": "failure",
+  "sha": "0123456789abcdef0123456789abcdef01234567",
+  "total_count": 3,
+  "statuses": [
+    {"id": 21, "status": "failure", "target_url": "https://forge.example/acme/widgets/actions/runs/42/jobs/0", "description": "Failing after 1m32s", "context": "ci / test (push)", "url": "https://forge.example/api/v1/repos/acme/widgets/statuses/0123456789abcdef0123456789abcdef01234567", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:05:00Z"},
+    {"id": 22, "status": "success", "target_url": "https://forge.example/acme/widgets/actions/runs/42/jobs/1", "description": "Successful in 38s", "context": "ci / lint (push)", "url": "https://forge.example/api/v1/repos/acme/widgets/statuses/0123456789abcdef0123456789abcdef01234567", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:05:00Z"},
+    {"id": 23, "status": "error", "target_url": "https://forge.example/acme/widgets/actions/runs/42/jobs/2", "description": "Has been cancelled", "context": "ci / deploy (push)", "url": "https://forge.example/api/v1/repos/acme/widgets/statuses/0123456789abcdef0123456789abcdef01234567", "created_at": "2026-12-20T10:00:00Z", "updated_at": "2026-12-20T10:05:00Z"}
+  ],
+  "repository": {"full_name": "acme/widgets"},
+  "commit_url": "https://forge.example/api/v1/repos/acme/widgets/commits/0123456789abcdef0123456789abcdef01234567",
+  "url": "https://forge.example/api/v1/repos/acme/widgets/commits/0123456789abcdef0123456789abcdef01234567/status"
+}

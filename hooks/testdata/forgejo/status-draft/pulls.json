@@ -1,0 +1,26 @@
+[
+  {
+    "id": 112,
+    "number": 12,
+    "url": "https://forge.example/acme/widgets/pulls/12",
+    "html_url": "https://forge.example/acme/widgets/pulls/12",
+    "state": "open",
+    "title": "WIP: Add the feature",
+    "body": "Implements the feature.",
+    "draft": true,
+    "mergeable": false,
+    "head": {
+      "ref": "mill/g1/feature",
+      "label": "mill/g1/feature",
+      "sha": "0123456789abcdef0123456789abcdef01234567"
+    },
+    "base": {
+      "ref": "main",
+      "label": "main",
+      "sha": "2222222222222222222222222222222222222222"
+    },
+    "merged": false,
+    "merged_at": null,
+    "closed_at": null
+  }
+]

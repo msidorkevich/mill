@@ -32,6 +32,19 @@
 # it targets the base branch. A refused status (HTTP 403 or 404) only warns on stderr
 # ("forgejo hook: warning: ..."): the PR is still published.
 #
+# On status it reads the combined commit status of head_sha (GET .../commits/{sha}/status, every
+# page) and prints one mill/status@1 object:
+#   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
+#    "draft": title starts with "WIP: ", "mergeable": "mergeable|conflicting|unknown",
+#    "checks": [{"name": context, "url": target_url, "state", "summary": description}]}
+# A status failure or error is failure, pending is pending, any other state success. The
+# statuses mill posts itself (context mill/...) are left out: a head with only those has state
+# none. "url", "draft" and "mergeable" come from the open PR of review_branch and are left out
+# when there is none; mergeable true is "mergeable", false "conflicting", anything else
+# "unknown". A document with "ci_probe": true names a CI probe branch that has no PR: the PR
+# lookup is skipped and "url" is "". Forgejo's API serves no Actions job log, so a failing check
+# has no "log" and the hook warns on stderr. A refused or failed statuses read exits non-zero.
+#
 # An unknown event, an API error or a missing prerequisite exits non-zero with a
 # "forgejo hook: ..." message on stderr.
 
@@ -187,6 +200,30 @@ api_list() {
 	jq -s '.' "$tmp/items" >"$2" || die "cannot collect the list $1"
 }
 
+# fetch_statuses SHA FILE: writes the statuses of the combined commit status of SHA to FILE as one
+# JSON array. The combined status is paginated (limit=50): pages are read until total_count
+# statuses are collected or a page comes back without statuses.
+fetch_statuses() {
+	: >"$tmp/status-items"
+	status_page=1
+	status_seen=0
+	while :; do
+		page_body=$(api_call GET "/repos/$repo/commits/$1/status?limit=50&page=$status_page")
+		printf '%s' "$page_body" | jq -c 'if type != "object" then error("not a combined status") else (.statuses // [])[] end' \
+			>>"$tmp/status-items" || die "unexpected response reading the combined status of $1: want a JSON object"
+		page_count=$(printf '%s' "$page_body" | jq '(.statuses // []) | length') ||
+			die "unexpected response reading the combined status of $1"
+		total=$(printf '%s' "$page_body" | jq '.total_count // 0') ||
+			die "unexpected response reading the combined status of $1"
+		status_seen=$((status_seen + page_count))
+		if [ "$page_count" -eq 0 ] || [ "$status_seen" -ge "$total" ]; then
+			break
+		fi
+		status_page=$((status_page + 1))
+	done
+	jq -s '.' "$tmp/status-items" >"$2" || die "cannot collect the statuses of $1"
+}
+
 need_token() {
 	[ -n "${FORGEJO_TOKEN:-}" ] || die "set FORGEJO_TOKEN (a Forgejo access token with the repository scope) and list it in hook_env"
 }
@@ -242,12 +279,78 @@ remote_url=$(field remote_url)
 event=${MILL_HOOK_EVENT:-$(field event)}
 
 case $event in
-publish | update) ;;
+publish | update | status) ;;
 "") die "no event: the document names none and MILL_HOOK_EVENT is unset" ;;
 *) die "unknown event \"$event\": this hook does not handle it (check the document's event and MILL_HOOK_EVENT)" ;;
 esac
 
 branch=$(field review_branch)
+
+# find_pr BRANCH: prints the open PR from BRANCH as one JSON object, or nothing. Forgejo's list
+# has no head filter that works across versions, so every open PR is read and matched on head.ref.
+find_pr() {
+	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
+	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
+		die "unexpected response listing the open pull requests of $1"
+}
+
+if [ "$event" = status ]; then
+	head_sha=$(field head_sha)
+	[ -n "$head_sha" ] || die "head_sha missing from the hook input"
+	resolve_repo
+	fetch_statuses "$head_sha" "$tmp/statuses"
+	# A CI probe branch has no PR: report its head's state and print url "".
+	ci_probe=$(field ci_probe)
+	pr=""
+	if [ "$ci_probe" != true ] && [ -n "$branch" ]; then
+		pr=$(find_pr "$branch")
+	fi
+	[ -n "$pr" ] || pr=null
+	jq --argjson pr "$pr" --arg probe "$ci_probe" '
+		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
+		def cut($n):
+			reduce explode[] as $c ({len: 0, out: [], full: false};
+				if .full then .
+				else ($c | if . < 128 then 1 elif . < 2048 then 2 elif . < 65536 then 3 else 4 end) as $w
+					| if .len + $w > $n then .full = true else .len += $w | .out += [$c] end
+				end)
+			| .out | implode;
+		def status_state:
+			if . == "failure" or . == "error" then "failure"
+			elif . == "pending" then "pending"
+			else "success" end;
+		# The statuses mill posts itself are not CI: they never count as checks.
+		[.[]
+			| select((.context // "") | startswith("mill/") | not)
+			| {name: .context, url: (.target_url // ""), state: ((.status // .state // "") | status_state)}
+			+ (if (.description // "") != "" then {summary: (.description | cut(2048))} else {} end)] as $checks
+		| {
+			schema: "mill/status@1",
+			state: (if any($checks[]; .state == "failure") then "failure"
+				elif any($checks[]; .state == "pending") then "pending"
+				elif ($checks | length) > 0 then "success"
+				else "none" end),
+			checks: $checks
+		}
+		+ (if $pr != null then {url: ($pr.html_url // "")} elif $probe == "true" then {url: ""} else {} end)
+		+ (if $pr != null then
+			{draft: (($pr.title // "") | startswith("WIP: ")),
+			 mergeable: (if $pr.mergeable == true then "mergeable"
+				elif $pr.mergeable == false then "conflicting"
+				else "unknown" end)}
+		  else {} end)' "$tmp/statuses" >"$tmp/status.json" ||
+		die "unexpected response reading the commit statuses of $head_sha"
+	# Forgejo's API serves no Actions job log, so a failing check is reported without its log
+	# lines: only its name, URL and description.
+	jq -r '.checks[] | select(.state == "failure") | .name' "$tmp/status.json" >"$tmp/failing" ||
+		die "cannot list the failing checks of $head_sha"
+	while IFS= read -r check; do
+		echo "forgejo hook: warning: the Forgejo API serves no job log for check $check; it is reported without its log lines" >&2
+	done <"$tmp/failing"
+	cat "$tmp/status.json" || die "cannot print the status document"
+	exit 0
+fi
+
 base=$(field base_branch)
 title=$(field title)
 description=$(field description)
@@ -257,14 +360,6 @@ head_sha=$(field head_sha)
 [ -n "$branch" ] || die "review_branch missing from the hook input"
 [ -n "$base" ] || die "base_branch missing from the hook input"
 resolve_repo
-
-# find_pr BRANCH: prints the open PR from BRANCH as one JSON object, or nothing. Forgejo's list
-# has no head filter that works across versions, so every open PR is read and matched on head.ref.
-find_pr() {
-	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
-	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
-		die "unexpected response listing the open pull requests of $1"
-}
 
 # merge_first: the task's published or landed dependencies, one JSON object per line, each
 # with "label" (#N, or the review branch when the PR number is unknown).
