@@ -34,6 +34,8 @@ const (
 	EventStale = "stale"
 	// EventRerun asks the status hook to re-run the failed CI of the task's published head.
 	EventRerun = "rerun"
+	// EventBaseStatus reads the CI status of the base branch's head; it belongs to no task.
+	EventBaseStatus = "base-status"
 )
 
 // The on_event events: a task reached a status, or an item needs the operator.
