@@ -23,7 +23,13 @@ type runStaleRun struct {
 	tick                 chan struct{}
 	release              chan struct{}
 	done                 chan int
+	exited               chan struct{} // closed after the exit code is sent to done
 	finished             sync.Once
+}
+
+// end is the end of every wait on the run: the run returned, so nothing it was to do happens.
+func (r *runStaleRun) end() testenv.End {
+	return testenv.End{What: "mill run returned", C: r.exited}
 }
 
 // finish lets the blocked agent go on and waits for the run to end.
@@ -45,7 +51,7 @@ func runStaleStart(t *testing.T) *runStaleRun {
 		t.Fatal(err)
 	}
 	r := &runStaleRun{root: root, worktrees: worktrees, exe: exe, stdout: &syncBuffer{}, stderr: &syncBuffer{},
-		tick: make(chan struct{}), release: make(chan struct{}), done: make(chan int, 1)}
+		tick: make(chan struct{}), release: make(chan struct{}), done: make(chan int, 1), exited: make(chan struct{})}
 	started := make(chan struct{})
 	var once sync.Once
 	liveConfigHook(t, func(req runner.Request) {
@@ -66,9 +72,17 @@ func runStaleStart(t *testing.T) *runStaleRun {
 			}
 		},
 	}
-	go func() { r.done <- Run(context.Background(), env, []string{"run", "g1"}) }()
+	go func() {
+		r.done <- Run(context.Background(), env, []string{"run", "g1"})
+		close(r.exited)
+	}()
 	t.Cleanup(func() { r.finish(t) })
-	testenv.Receive(t, "the first agent to start", started)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("mill run stdout:\n%s\nmill run stderr:\n%s", r.stdout.String(), r.stderr.String())
+		}
+	})
+	testenv.ReceiveUntil(t, "the first agent to start", started, r.end())
 	return r
 }
 
@@ -76,12 +90,8 @@ func runStaleStart(t *testing.T) *runStaleRun {
 // check goroutine is in its wait, so a second check proves the check before it finished.
 func (r *runStaleRun) check(t *testing.T) {
 	t.Helper()
-	ctx := testenv.HangContext(t)
-	select {
-	case r.tick <- struct{}{}:
-	case <-ctx.Done():
-		t.Fatalf("the stale check never waited\n%s\n%s", r.stdout.String(), r.stderr.String())
-	}
+	// The run's output is logged by the cleanup of runStaleStart when this fails.
+	testenv.SendUntil(t, "the stale check to wait", r.tick, struct{}{}, r.end())
 }
 
 func (r *runStaleRun) lockStale(t *testing.T) string {
@@ -103,7 +113,7 @@ func TestRunStaleBinaryChangePrintsOnceAndMarksTheLock(t *testing.T) {
 	}
 	// The check the second send started may still run after the change, find it and stop
 	// waiting, so tick only while the check still waits.
-	testenv.Eventually(t, "the lock to be marked stale", func() bool {
+	testenv.EventuallyUntil(t, "the lock to be marked stale", func() bool {
 		if r.lockStale(t) != "" {
 			return true
 		}
@@ -112,7 +122,7 @@ func TestRunStaleBinaryChangePrintsOnceAndMarksTheLock(t *testing.T) {
 		default:
 		}
 		return false
-	})
+	}, r.end())
 	if st := r.lockStale(t); !strings.Contains(st, r.exe) {
 		t.Fatalf("stale reason %q does not name %s", st, r.exe)
 	}
@@ -127,7 +137,7 @@ func TestRunStaleUnknownConfigKeyPrintsOnceAndMarksTheLock(t *testing.T) {
 	r := runStaleStart(t)
 	liveConfigWrite(t, r.root, "no_such_key = 1\n"+liveConfigToml(r.worktrees, 1, "8.0"))
 	r.check(t)
-	testenv.Eventually(t, "the lock to be marked stale", func() bool { return r.lockStale(t) != "" })
+	testenv.EventuallyUntil(t, "the lock to be marked stale", func() bool { return r.lockStale(t) != "" }, r.end())
 	if st := r.lockStale(t); !strings.Contains(st, "no_such_key") {
 		t.Fatalf("stale reason %q does not name the key", st)
 	}
