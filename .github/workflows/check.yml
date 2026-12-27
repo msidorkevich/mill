@@ -7,7 +7,15 @@
 # content mentions caffeinate, or a .go file with a //go:build line naming darwin or containing runtime.GOOS.
 # Otherwise the macOS leg prints why it was skipped and passes.
 # Pushes to review/*/ci-probe (the branch `mill review approve --goal <g> --ci-probe` pushes) run on Linux only.
-# -timeout=20m: internal/cli, with its slow end-to-end tests, takes 8-10 minutes on macOS runners, past go test's default 10m.
+# -timeout=20m: internal/cli, with its slow end-to-end tests, runs longer than go test's default 10m.
+# macOS runs other go test flags than Linux, because internal/cli is bound by the git processes its tests start, and
+# git is far slower to start on macOS. Measured 2026-12-27: the summed test time of internal/cli is ~2450s on macOS
+# (2495s on macos-latest, 2431s on an 8-core Mac) against 687s on ubuntu-latest. macos-latest has 3 CPUs, so go test ran
+# 3 tests at a time and the package took ~1200s of wall time (1186s on master at 560dd821), at the 20m limit.
+# So on macOS: -parallel=8, as the tests mostly wait on child processes and more of them overlap on 3 CPUs; and
+# internal/cli runs alone in two go test invocations, -run '^Test[A-P]' and -skip '^Test[A-P]' (complements, so every
+# test runs exactly once), each under its own -timeout=20m, after one invocation for every other package.
+# Linux runs everything in one make ci with -count=1 -timeout=20m. The macOS job gets 60 minutes, Linux 30.
 # The flaky job (make flaky: -count=3 -race) is in flaky.yml: master and nightly only.
 # A pull request whose changed paths are all docs/**/*.md runs only the doc tests (./internal/repotest) instead of make ci;
 # the job and its name stay the same, so every pull request still reports the same check.
@@ -37,7 +45,7 @@ jobs:
       matrix:
         os: ${{ fromJSON((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/review/') && endsWith(github.ref, '/ci-probe')) && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 30 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,8 +106,29 @@ jobs:
       # -count=1 is the check on a wrong cached result and must stay. mill's gate uses Go's test cache,
       # also across worktrees, so CI runs every test uncached to catch a stale or wrong cached pass.
       - name: make ci
-        if: steps.scope.outputs.docs_only != 'true' && (matrix.os != 'macos-latest' || github.event_name != 'pull_request' || steps.scope.outputs.macos == 'true')
+        if: steps.scope.outputs.docs_only != 'true' && matrix.os != 'macos-latest'
         run: make ci GOTESTFLAGS="-count=1 -timeout=20m" JUNITFILE=${{ runner.temp }}/junit.xml
+      # The macOS flags and the split of internal/cli are explained in the header. Every invocation runs even when an
+      # earlier one fails, so the report shows all failures; any failure fails the step.
+      - name: make ci on macOS
+        if: steps.scope.outputs.docs_only != 'true' && matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || steps.scope.outputs.macos == 'true')
+        shell: bash
+        env:
+          JUNITDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          cli=$(go list ./internal/cli)
+          others=$(go list -tags e2e ./... | grep -vxF "$cli" | tr '\n' ' ')
+          if [ -z "$others" ]; then
+            echo "go list found no package besides $cli: check the module layout" >&2
+            exit 1
+          fi
+          flags="-count=1 -timeout=20m -parallel=8"
+          status=0
+          make ci GOTESTFLAGS="$flags" CI_PKGS="$others" JUNITFILE="$JUNITDIR/junit.xml" || status=1
+          make ci GOTESTFLAGS="$flags -run '^Test[A-P]'" CI_PKGS=./internal/cli JUNITFILE="$JUNITDIR/junit-cli-1.xml" || status=1
+          make ci GOTESTFLAGS="$flags -skip '^Test[A-P]'" CI_PKGS=./internal/cli JUNITFILE="$JUNITDIR/junit-cli-2.xml" || status=1
+          exit "$status"
       - name: doc tests
         if: steps.scope.outputs.docs_only == 'true' && (matrix.os != 'macos-latest' || steps.scope.outputs.macos == 'true')
         run: gotestsum --junitfile ${{ runner.temp }}/junit.xml -- -count=1 ./internal/repotest
@@ -111,6 +140,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: junit-check-${{ matrix.os }}
-          path: ${{ runner.temp }}/junit.xml
+          path: ${{ runner.temp }}/junit*.xml
           if-no-files-found: warn
 

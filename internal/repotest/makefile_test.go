@@ -491,6 +491,18 @@ func TestMakeCIChecksFormatVetsAndRunsEveryTestWithTheE2ETag(t *testing.T) {
 	}
 }
 
+func TestMakeCITestsOnlyTheCIPkgsGiven(t *testing.T) {
+	out := mkDryRun(t, "ci", "GOTESTFLAGS=-count=1 -timeout=20m -parallel=8 -run '^Test[A-P]'", "CI_PKGS=./internal/cli")
+	for _, want := range []string{"-- -tags e2e -count=1 -timeout=20m -parallel=8 -run '^Test[A-P]' ./internal/cli", "go test -tags e2e -count=1 -timeout=20m -parallel=8 -run '^Test[A-P]' ./internal/cli"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("make ci CI_PKGS=./internal/cli does not run %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "-tags e2e -count=1 -timeout=20m -parallel=8 -run '^Test[A-P]' ./...") {
+		t.Errorf("make ci CI_PKGS=./internal/cli still tests ./...:\n%s", out)
+	}
+}
+
 func TestMakeFlakyRunsEveryTestWithTheE2ETag(t *testing.T) {
 	if out := mkDryRun(t, "flaky"); !strings.Contains(out, "-tags e2e -count=3 -race") {
 		t.Errorf("make flaky lacks -tags e2e:\n%s", out)
