@@ -71,6 +71,7 @@ var eventKinds = []EventKind{
 	{"pr-comments-seen", "task", false, PRCommentsSeenData{}},
 	{"pr-comments-sent", "task", false, PRCommentsSentData{}},
 	{"pr-comments-unsupported", "goal", false, PRCommentsUnsupportedData{}},
+	{"run-died", "goal", false, RunDiedData{}},
 	{"skipped-tests", "task", false, SkippedTestsData{}},
 	{"sync-merge-missing", "task", false, SyncMergeMissingData{}},
 	{"task-added", "task", true, TaskCreatedData{}},
@@ -425,6 +426,18 @@ type PRCommentsSentData struct {
 // PRCommentsUnsupportedData names the forge command that cannot read pull request comments.
 type PRCommentsUnsupportedData struct {
 	Command string `json:"command"`
+}
+
+// RunDiedData is written once per run (RunID) when a mill run is found dead: its process
+// PID is gone and its lock was left behind. Goals are the goals the run was working on,
+// StoppedAt (RFC3339) is when it stopped, Log is its log file and LogTail the end of it.
+type RunDiedData struct {
+	RunID     string   `json:"run_id"`
+	PID       int      `json:"pid"`
+	Goals     []string `json:"goals"`
+	StoppedAt string   `json:"stopped_at"`
+	Log       string   `json:"log"`
+	LogTail   []string `json:"log_tail"`
 }
 
 type SkippedTestsData struct {

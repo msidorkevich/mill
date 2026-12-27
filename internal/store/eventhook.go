@@ -24,8 +24,8 @@ type EventHookClaim struct {
 	// From is the cursor the claim starts after; To is the newest seq it covers. Pass To to
 	// AdvanceEventHookCursor once Events are delivered.
 	From, To int64
-	// Events are the task-status events of the repository with From < seq <= To, in seq
-	// order.
+	// Events are the task-status and run-died events of the repository with From < seq <= To,
+	// in seq order.
 	Events []Event
 }
 
@@ -62,7 +62,7 @@ const eventHookRepoCond = `(goal_id IN (SELECT id FROM goals WHERE repo_root IN 
 // the repository and claims nothing (Initialized). ok is false when another live process
 // holds the claim. A claim held by a dead process, or by holder itself, is taken over and
 // extended to the newest event. Otherwise it claims (cursor, newest] and returns the
-// task-status events of the repository in that range, in seq order.
+// task-status and run-died events of the repository in that range, in seq order.
 //
 // Like ClaimTasks it judges the holder's liveness (ps) before the write transaction, and
 // treats a claim that changed since that read as held by a live process.
@@ -137,7 +137,7 @@ func (s *Store) ClaimEventHookRange(ctx context.Context, root string, holder Cla
 	// the range to this holder and events are append-only, so the read sees the same range.
 	// If it fails the claim stays with holder, and its next claim takes the range again.
 	events, err := s.queryEvents(ctx, `SELECT seq, at, kind, COALESCE(goal_id, ''), COALESCE(task_id, ''), data
-		FROM events WHERE seq > ? AND seq <= ? AND kind = 'task-status' AND `+eventHookRepoCond+` ORDER BY seq`,
+		FROM events WHERE seq > ? AND seq <= ? AND kind IN ('task-status', 'run-died') AND `+eventHookRepoCond+` ORDER BY seq`,
 		from, to, root, root)
 	if err != nil {
 		return EventHookClaim{}, false, fmt.Errorf("read the on_event events of %s after seq %d: %w; check that the mill database is readable and claim again", root, from, err)

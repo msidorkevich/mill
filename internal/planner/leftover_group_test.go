@@ -46,13 +46,16 @@ func (b *plgSyncBuffer) String() string {
 // processes it can show belong to the attempt. The wait has no limit, as the planner may
 // sample late on a loaded machine; like testenv.WaitForFileUntilGoneScript it ends early
 // only once readyDir is gone. The file name is the sleeper's pid, known only to the script,
-// so the helper cannot build the loop.
+// so the helper cannot build the loop. The script then also waits for the sleeper's ready
+// file, which it creates only after the pgrun helper (the test binary) has made the group
+// and exec'd it: a group seen before that exec would be reaped under the helper's name.
 func plgLeaveSleep(bin, pidFile, readyDir string) string {
 	dir := testenv.Quote(readyDir)
 	return plReadyEnv + "=" + testenv.Quote(pidFile+".ready") + " " + testenv.PgrunPrefix() + " " + testenv.Quote(bin) + " 300 &\n" +
 		"plg_pid=$!\n" +
 		"echo $plg_pid > " + testenv.Quote(pidFile) + "\n" +
-		"while [ ! -e " + dir + "/$plg_pid ]; do if [ ! -d " + dir + " ]; then exit 1; fi; sleep 0.01; done\n"
+		"while [ ! -e " + dir + "/$plg_pid ]; do if [ ! -d " + dir + " ]; then exit 1; fi; sleep 0.01; done\n" +
+		testenv.WaitForFileUntilGoneScript(filepath.Dir(pidFile), filepath.Base(pidFile)+".ready") + "\n"
 }
 
 // plgOptions returns options with millisecond sampling whose group hook creates a file in

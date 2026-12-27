@@ -257,6 +257,15 @@ mill/event@1 pr-comments-sent .comments[] string
 mill/event@1 pr-comments-sent .origin string
 mill/event@1 kind=pr-comments-unsupported scope=goal status=false
 mill/event@1 pr-comments-unsupported .command string
+mill/event@1 kind=run-died scope=goal status=false
+mill/event@1 run-died .goals array
+mill/event@1 run-died .goals[] string
+mill/event@1 run-died .log string
+mill/event@1 run-died .log_tail array
+mill/event@1 run-died .log_tail[] string
+mill/event@1 run-died .pid number
+mill/event@1 run-died .run_id string
+mill/event@1 run-died .stopped_at string
 mill/event@1 kind=skipped-tests scope=task status=false
 mill/event@1 skipped-tests .attempt number
 mill/event@1 skipped-tests .head string
