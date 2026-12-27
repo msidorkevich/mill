@@ -11,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -151,7 +152,7 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		return true, sel.item.TaskID, ""
 	}
 	if key == "R" {
-		if sel.item != nil && sel.item.Kind != needs.KindRunGoal && sel.item.Kind != needs.KindStuck && sel.item.Kind != kindRunExited {
+		if sel.item != nil && sel.item.Kind != needs.KindRunGoal && sel.item.Kind != needs.KindRunStopped && sel.item.Kind != needs.KindStuck && sel.item.Kind != kindRunExited {
 			return false, sel.item.GoalID, "the selected item is not a goal to run; select a \"run the goal\" or stuck item, or the goal in Goals"
 		}
 		if !sel.goalOK {
@@ -355,7 +356,14 @@ func (m *Model) runGoal(dir, goal string) tea.Cmd {
 		case stop != nil:
 			m.notice = stop.Line("press r on it to retry")
 		default:
-			_, _, wait := m.startRun(dir, goal)
+			line, started, wait := m.startRun(dir, goal)
+			if !started {
+				m.refuse("R", goal, line)
+				return nil
+			}
+			if strings.Contains(line, "the previous run") {
+				m.notice = line
+			}
 			return wait
 		}
 	}
@@ -404,12 +412,31 @@ const kindRunExited = "run-exited"
 // drops the goal's dashboard-local item of an earlier failed run. It returns runDetached's
 // results.
 func (m *Model) startRun(dir, goal string) (string, bool, tea.Cmd) {
+	dead, isDead, deadErr := runlock.Dead(project.PathsAt(dir).RunLock)
 	line, started, wait := m.cmds.runDetached(dir, goal)
-	if started {
-		m.dropRunExit(goal)
+	if !started {
+		if isDead {
+			line += fmt.Sprintf("; the previous run (pid %d) stopped at %s", dead.PID, dead.LastWrite.Format(deadTimeFormat))
+		}
+		return line, false, nil
 	}
-	return line, started, wait
+	m.dropRunExit(goal)
+	switch {
+	case deadErr != nil:
+		line += fmt.Sprintf("; cannot tell whether the previous run stopped: %v", deadErr)
+	case isDead:
+		pid := 0
+		if n := len(m.cmds.entries); n > 0 {
+			pid = m.cmds.entries[n-1].pid
+		}
+		line = fmt.Sprintf("started %s (pid %d); the previous run (pid %d) stopped at %s",
+			runName(goal), pid, dead.PID, dead.LastWrite.Format(deadTimeFormat))
+	}
+	return line, true, wait
 }
+
+// deadTimeFormat is how the notice shows when a dead run's lock file was last written.
+const deadTimeFormat = "2006-01-02 15:04:05"
 
 // dropRunExit removes the dashboard-local Needs you item of goal's failed run.
 func (m *Model) dropRunExit(goal string) {
