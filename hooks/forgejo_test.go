@@ -1334,3 +1334,119 @@ func TestForgejoRerunFailsOnAPIErrorWithStatus(t *testing.T) {
 		})
 	}
 }
+
+// fjPR is a pull request as the fake Forgejo lists it; a merged one is closed with merged set.
+func fjPR(number int, state string, merged bool, head, base string) map[string]any {
+	url := fmt.Sprintf("https://forge.example/acme/widgets/pulls/%d", number)
+	pr := map[string]any{
+		"number": number, "state": state, "merged": merged, "merged_at": nil,
+		"title": fmt.Sprintf("PR %d", number), "html_url": url,
+		"head": map[string]any{"ref": head}, "base": map[string]any{"ref": base},
+	}
+	if merged {
+		pr["merged_at"] = "2026-12-20T10:00:00Z"
+	}
+	return pr
+}
+
+func TestForgejoPRStateReportsEachState(t *testing.T) {
+	fjRequireTools(t)
+	cases := []struct {
+		name string
+		prs  []map[string]any
+		want prStateDoc
+	}{
+		{"merged", []map[string]any{fjPR(7, "closed", true, "mill/g1/a", "main")},
+			prStateDoc{"mill/pr-state@1", 7, "merged", "main", "https://forge.example/acme/widgets/pulls/7"}},
+		{"closed", []map[string]any{fjPR(8, "closed", false, "mill/g1/a", "release")},
+			prStateDoc{"mill/pr-state@1", 8, "closed", "release", "https://forge.example/acme/widgets/pulls/8"}},
+		{"open", []map[string]any{fjPR(9, "open", false, "mill/g1/a", "progress/g1")},
+			prStateDoc{"mill/pr-state@1", 9, "open", "progress/g1", "https://forge.example/acme/widgets/pulls/9"}},
+		{"none", []map[string]any{fjPR(10, "open", false, "mill/g1/other", "main")},
+			prStateDoc{"mill/pr-state@1", 0, "none", "", ""}},
+		{"newest wins across pages", []map[string]any{
+			fjPR(3, "closed", false, "mill/g1/a", "main"), fjPR(4, "open", false, "mill/g1/b", "main"),
+			fjPR(5, "open", false, "mill/g1/c", "main"), fjPR(12, "open", false, "mill/g1/a", "main")},
+			prStateDoc{"mill/pr-state@1", 12, "open", "main", "https://forge.example/acme/widgets/pulls/12"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLocked(func() { s.pulls = c.prs })
+			in := fjInput(t, map[string]any{"event": "pr-state", "branch": "mill/g1/a"})
+			res := fjRunHook(t, t.TempDir(), in, fjEnv(s)...)
+			fjExpectOK(t, res)
+			var got prStateDoc
+			decodeOne(t, res.Stdout, &got)
+			if got != c.want {
+				t.Fatalf("pr-state = %+v, want %+v", got, c.want)
+			}
+			if writes := s.fjWrites(); len(writes) != 0 {
+				t.Fatalf("writes = %+v for a query, want none", writes)
+			}
+		})
+	}
+}
+
+func TestForgejoPRListKeepsOpenPRsMatchingPatternAcrossPages(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLocked(func() {
+		s.pulls = []map[string]any{
+			fjPR(1, "open", false, "progress/g66", "main"),
+			fjPR(2, "open", false, "review/g1/a", "main"),
+			fjPR(3, "closed", true, "progress/g65", "main"),
+			fjPR(4, "open", false, "other/progress/g1", "main"),
+			fjPR(5, "open", false, "progress/g67", "release"),
+		}
+	})
+	in := fjInput(t, map[string]any{"event": "pr-list", "branch_pattern": "progress/*"})
+	res := fjRunHook(t, t.TempDir(), in, fjEnv(s)...)
+	fjExpectOK(t, res)
+	var got prListDoc
+	decodeOne(t, res.Stdout, &got)
+	if got.Schema != "mill/pr-list@1" || len(got.PRs) != 2 {
+		t.Fatalf("pr-list = %+v, want mill/pr-list@1 with #1 and #5", got)
+	}
+	if p := got.PRs[0]; p.Number != 1 || p.Branch != "progress/g66" || p.Target != "main" ||
+		p.URL != "https://forge.example/acme/widgets/pulls/1" || p.Title != "PR 1" {
+		t.Fatalf("prs[0] = %+v, want #1 from progress/g66 to main", p)
+	}
+	if p := got.PRs[1]; p.Number != 5 || p.Branch != "progress/g67" || p.Target != "release" {
+		t.Fatalf("prs[1] = %+v, want #5 from progress/g67 to release", p)
+	}
+}
+
+func TestForgejoPRListPrintsEmptyListWhenNothingMatches(t *testing.T) {
+	fjRequireTools(t)
+	s := fjNewServer(t, "acme", "widgets")
+	s.fjLocked(func() { s.pulls = []map[string]any{fjPR(1, "open", false, "review/g1/a", "main")} })
+	in := fjInput(t, map[string]any{"event": "pr-list", "branch_pattern": "progress/*"})
+	res := fjRunHook(t, t.TempDir(), in, fjEnv(s)...)
+	fjExpectOK(t, res)
+	var got prListDoc
+	decodeOne(t, res.Stdout, &got)
+	if got.Schema != "mill/pr-list@1" || len(got.PRs) != 0 || !strings.Contains(res.Stdout, `"prs": []`) {
+		t.Fatalf("stdout = %q, want an empty mill/pr-list@1", res.Stdout)
+	}
+}
+
+func TestForgejoPRQueriesFailOnHTTPError(t *testing.T) {
+	fjRequireTools(t)
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+	}{
+		{"pr-state", map[string]any{"event": "pr-state", "branch": "mill/g1/a"}},
+		{"pr-list", map[string]any{"event": "pr-list", "branch_pattern": "progress/*"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fjNewServer(t, "acme", "widgets")
+			s.fjLocked(func() { s.wantAuth = "token other" }) // every request is answered 401
+			res := fjRunHook(t, t.TempDir(), fjInput(t, tc.extra), fjEnv(s)...)
+			if res.Code == 0 || res.Stdout != "" || !strings.HasPrefix(res.Stderr, "forgejo hook: ") || !strings.Contains(res.Stderr, "HTTP 401") {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want non-zero, no output and a forgejo hook HTTP 401 message", res.Code, res.Stdout, res.Stderr)
+			}
+		})
+	}
+}
