@@ -64,6 +64,10 @@ type snapshot struct {
 	// failed.
 	BinaryStale bool
 	BinaryErr   error
+	// HookEnvMissing lists the repositories whose hook_env names are missing from the
+	// dashboard's environment; HookEnvErr is why checking failed.
+	HookEnvMissing []hookEnvMissing
+	HookEnvErr     error
 	// goalStamps are the task stamps of the last full read, by goal id; the next read compares
 	// them to decide which landed or dropped goals keep their tasks.
 	goalStamps map[string]store.GoalTaskStamp
@@ -149,4 +153,10 @@ func (p *tasksPane) clock(now time.Time) string {
 		}
 	}
 	return b.String()
+}
+
+// hookEnvMissing is the hook_env names of the repository at Repo that the environment lacks.
+type hookEnvMissing struct {
+	Repo  string
+	Names []string
 }

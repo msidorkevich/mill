@@ -113,6 +113,12 @@ type Options struct {
 	// calls it on each full read and shows a header line when it is true or fails. nil checks
 	// nothing. It must only read.
 	BinaryStale func() (bool, error)
+	// MissingHookEnv returns the names of the hook_env variables of the repository at root that
+	// this process's environment does not set. The dashboard calls it on the first read and on
+	// each full read, for Paths.Root and for each distinct repository root of the goals shown,
+	// and warns in the header when a name is missing or the call fails. nil checks nothing. It
+	// must only read.
+	MissingHookEnv func(root string) ([]string, error)
 }
 
 // Overlays drawn over the dashboard.
@@ -127,6 +133,36 @@ const (
 
 // staleBinaryText is the header line of a dashboard that runs an older mill than bin/mill.
 const staleBinaryText = "this dashboard runs an older mill than bin/mill; restart `mill tui`"
+
+// hookEnvWarning is the header text for hook_env names missing from the dashboard's environment.
+func hookEnvWarning(m hookEnvMissing) string {
+	return fmt.Sprintf("hook_env names %s (%s), which this dashboard's environment does not set: runs started from this dashboard will fail; restart mill tui from a shell where it is set", strings.Join(m.Names, ", "), m.Repo)
+}
+
+// checkHookEnv asks opts.MissingHookEnv about the start repository and each distinct
+// repository root of goals. It stops at the first error.
+func checkHookEnv(opts Options, goals []store.Goal) ([]hookEnvMissing, error) {
+	var out []hookEnvMissing
+	seen := map[string]bool{}
+	roots := []string{opts.Paths.Root}
+	for _, g := range goals {
+		roots = append(roots, g.Repo.Root)
+	}
+	for _, root := range roots {
+		if root == "" || seen[root] {
+			continue
+		}
+		seen[root] = true
+		names, err := opts.MissingHookEnv(root)
+		if err != nil {
+			return nil, err
+		}
+		if len(names) > 0 {
+			out = append(out, hookEnvMissing{Repo: root, Names: names})
+		}
+	}
+	return out, nil
+}
 
 // defaultPollInterval is Options.PollInterval when it is 0.
 const defaultPollInterval = time.Second
@@ -396,6 +432,9 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 		msg.token, msg.read = tok, readErr == nil && err == nil
 		if opts.BinaryStale != nil {
 			next.BinaryStale, next.BinaryErr = opts.BinaryStale()
+		}
+		if opts.MissingHookEnv != nil {
+			next.HookEnvMissing, next.HookEnvErr = checkHookEnv(opts, next.Goals)
 		}
 	}
 	needsDue := full || now.Sub(needsAt) >= opts.NeedsRefresh
@@ -1019,11 +1058,24 @@ func (m *Model) buildView() string {
 		header, body = activeTab.Render("Review")+dim.Render("  esc back"), m.review.View(m.width, bodyH)
 	default:
 		header = dim.Render("mill  tab/←→ focus  ↑↓ select  enter detail  v review queue  w merge order")
+		var errs, warns []string
+		if m.snap.HookEnvErr != nil {
+			errs = append(errs, "✗ "+strx.OneLine(fmt.Sprintf("checking hook_env failed: %v", m.snap.HookEnvErr)))
+		}
+		if m.snap.BinaryErr != nil {
+			errs = append(errs, "✗ "+strx.OneLine(fmt.Sprintf("checking bin/mill failed: %v", m.snap.BinaryErr)))
+		}
+		for _, h := range m.snap.HookEnvMissing {
+			warns = append(warns, hookEnvWarning(h))
+		}
+		if m.snap.BinaryStale {
+			warns = append(warns, staleBinaryText)
+		}
 		switch {
-		case m.snap.BinaryErr != nil:
-			header = "✗ " + strx.OneLine(fmt.Sprintf("checking bin/mill failed: %v", m.snap.BinaryErr))
-		case m.snap.BinaryStale:
-			header = staleBinaryText
+		case len(errs) > 0:
+			header = strings.Join(errs, "; ")
+		case len(warns) > 0:
+			header = strings.Join(warns, "; ")
 		}
 		top := ""
 		if in := m.acts.inputView(); in != "" {
