@@ -163,6 +163,8 @@ func AcquireScoped(path string, sc Scope) (*Lock, error) {
 
 // RunID returns the identifier AcquireScoped generated for this holder.
 func (l *Lock) RunID() string {
+	heldMu.Lock()
+	defer heldMu.Unlock()
 	return l.sc.RunID
 }
 
