@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/scheduler"
@@ -112,6 +114,38 @@ func runCIPollMarkedReady(t *testing.T, s *store.Store, taskID string) int {
 	return n
 }
 
+// runCIPollGreenCombined records a green combined check of every task of g1 and g2 that has a
+// branch, at its current head on the current remote base tip.
+func runCIPollGreenCombined(t *testing.T, e *runCIPollEnv) {
+	t.Helper()
+	ctx := context.Background()
+	base, err := gitx.RevParse(ctx, e.root, "refs/remotes/origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := map[string]string{}
+	for _, g := range []string{"g1", "g2"} {
+		tasks, err := e.s.GoalTasks(ctx, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tk := range tasks {
+			br, err := e.s.GetBranch(ctx, tk.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			heads[tk.ID] = br.HeadSHA
+		}
+	}
+	if _, err := e.s.AppendEvent(ctx, "combined-checked", "", "", map[string]any{
+		"fingerprint": "earlier", "base": base, "heads": heads, "result": "green"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.T) {
 	t.Parallel()
 	e := runCIPollSetup(t)
@@ -183,6 +217,10 @@ func TestRunCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.T) {
 	if n := runCIPollMarkedReady(t, e.s, "g2/a"); n != 0 {
 		t.Fatalf("g2/a marked ready %d times while CI was pending", n)
 	}
+
+	// g2/a changes what g1's ready branches change: an earlier green combined check covers
+	// them at their heads, so that only CI holds g2/a back.
+	runCIPollGreenCombined(t, e)
 
 	// CI turns green and the live interval changes: the next round waits the new interval.
 	e.hook.ciPollScript(t, "g2/a", "success", "")

@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
+	"github.com/msidorkevich/mill/internal/overlap"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -299,8 +301,123 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 			return rs, nil
 		}
 	}
+	wait, err := k.combinedWait(ctx, id, br)
+	if err != nil {
+		return readyState{}, err
+	}
+	if wait != "" {
+		rs.skip = wait
+		return rs, nil
+	}
 	rs.head = br.PublishedSHA
 	return rs, nil
+}
+
+// combinedWait returns why green task id, whose branch is br, waits for a combined check: it
+// shares changed paths (overlap.Shared, each side read from its merge base with the base tip)
+// with the ready branch (verified or published, gated at its head) of a task of another goal,
+// and no green combined check covers id and those tasks at their current heads on the current
+// base tip. It returns "" when nothing of another goal overlaps or such a check covers them.
+func (k *keeper) combinedWait(ctx context.Context, id string, br store.Branch) (string, error) {
+	others, err := k.otherGoalsReady(ctx, id)
+	if err != nil || len(others) == 0 {
+		return "", err
+	}
+	base, err := gitx.RevParse(ctx, k.Paths.Root, "refs/remotes/"+k.upstream)
+	if err != nil {
+		return "", fmt.Errorf("read the tip of %s to check whether %s overlaps the ready branches of other goals: %w; run `git fetch` and try again", k.upstream, id, err)
+	}
+	own, err := k.changedFromBase(ctx, base, br.HeadSHA)
+	if err != nil {
+		return "", fmt.Errorf("list the paths %s changes: %w", id, err)
+	}
+	heads := map[string]string{id: br.HeadSHA}
+	var ids []string
+	path := ""
+	for _, o := range others {
+		paths, err := k.changedFromBase(ctx, base, o.HeadSHA)
+		if err != nil {
+			return "", fmt.Errorf("list the paths %s changes to check whether it overlaps %s: %w", o.TaskID, id, err)
+		}
+		shared := overlap.Shared(own, paths)
+		if len(shared) == 0 {
+			continue
+		}
+		heads[o.TaskID] = o.HeadSHA
+		ids = append(ids, o.TaskID)
+		if path == "" {
+			path = sharedFile(shared, own)
+		}
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	ok, err := k.Store.GreenCombinedCovers(ctx, heads, base)
+	if err != nil {
+		return "", fmt.Errorf("check whether a green combined check covers %s with %s: %w", id, strings.Join(ids, ", "), err)
+	}
+	if ok {
+		return "", nil
+	}
+	return fmt.Sprintf("waits for a combined check with %s (both change %s)", strings.Join(ids, ", "), path), nil
+}
+
+// sharedFile returns the first of shared that is a file own changes, or shared[0] when both
+// sides share only directories: a file names the overlap more precisely than its directory.
+func sharedFile(shared, own []string) string {
+	for _, p := range shared {
+		if slices.Contains(own, p) {
+			return p
+		}
+	}
+	return shared[0]
+}
+
+// otherGoalsReady returns, sorted by task id, the branches of the tasks of goals other than
+// id's, not landed, that are verified or published and gated at their heads.
+func (k *keeper) otherGoalsReady(ctx context.Context, id string) ([]store.Branch, error) {
+	goalID, _ := store.SplitTaskID(id)
+	goals, err := k.Store.ListGoals(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the goals to find ready branches that overlap %s: %w", id, err)
+	}
+	var out []store.Branch
+	for _, g := range goals {
+		if g.ID == goalID || g.Status == store.GoalLanded {
+			continue
+		}
+		tasks, err := k.Store.GoalTasks(ctx, g.ID)
+		if err != nil {
+			return nil, fmt.Errorf("list the tasks of goal %s to find ready branches that overlap %s: %w", g.ID, id, err)
+		}
+		for _, t := range tasks {
+			if t.Status != store.TaskVerified && !store.IsPublished(t.Status) {
+				continue
+			}
+			br, err := k.Store.GetBranch(ctx, t.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("task %s is %s but its branch cannot be loaded: %w", t.ID, t.Status, err)
+			}
+			if br.Name == "" || br.HeadSHA == "" || br.GateSHA != br.HeadSHA {
+				continue
+			}
+			out = append(out, br)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.Branch) int { return strings.Compare(a.TaskID, b.TaskID) })
+	return out, nil
+}
+
+// changedFromBase lists the paths head changes since its merge base with base.
+func (k *keeper) changedFromBase(ctx context.Context, base, head string) ([]string, error) {
+	mb, err := gitx.Run(ctx, k.Paths.Root, "merge-base", base, head)
+	if err != nil {
+		return nil, fmt.Errorf("find the common ancestor of %s and %s: %w", strx.Short(base), strx.Short(head), err)
+	}
+	return overlap.Paths(ctx, k.Paths.Root, mb, head)
 }
 
 // readySend runs the status hook with the ready event for the claimed task id at its published
