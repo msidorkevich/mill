@@ -41,6 +41,7 @@ func keeperHistory(snap snapshot, goal string, now time.Time) []string {
 	type group struct {
 		minute  time.Time
 		kind    string
+		reason  string
 		actions []store.KeeperAction // newest first
 	}
 	var groups []group
@@ -48,7 +49,7 @@ func keeperHistory(snap snapshot, goal string, now time.Time) []string {
 		minute := a.At.In(now.Location()).Truncate(time.Minute)
 		merged := false
 		for i := range groups {
-			if groups[i].minute.Equal(minute) && groups[i].kind == a.Kind {
+			if groups[i].minute.Equal(minute) && groups[i].kind == a.Kind && groups[i].reason == a.Reason {
 				groups[i].actions = append(groups[i].actions, a)
 				merged = true
 				break
@@ -57,7 +58,7 @@ func keeperHistory(snap snapshot, goal string, now time.Time) []string {
 		if merged {
 			continue
 		}
-		groups = append(groups, group{minute, a.Kind, []store.KeeperAction{a}})
+		groups = append(groups, group{minute, a.Kind, a.Reason, []store.KeeperAction{a}})
 	}
 	if len(groups) == 0 {
 		return nil
@@ -119,6 +120,31 @@ func keeperActionText(kind string, actions []store.KeeperAction, latest map[stri
 			return "CI red at " + d[:min(8, len(d))] + at + ": " + names
 		}
 		return "CI red" + at + ": " + names
+	case store.KeeperActionCIRerun:
+		// The failed tests of all the actions, in the order they happened, each once.
+		var tests []string
+		seenTest := map[string]bool{}
+		for i := len(actions) - 1; i >= 0; i-- {
+			for _, c := range actions[i].Checks {
+				if !seenTest[c] {
+					seenTest[c] = true
+					tests = append(tests, c)
+				}
+			}
+		}
+		names := "checks"
+		if len(tests) > 0 {
+			names = strings.Join(tests, ", ")
+		}
+		switch actions[0].Reason {
+		case store.CIRerunReasonUnreachable:
+			return "CI red on " + names + ", not reachable from this change: re-running CI"
+		case store.CIRerunReasonKnownFlaky:
+			return "CI red on " + names + ", known flaky: re-running CI"
+		case store.CIRerunReasonFixNothing:
+			return "re-running CI after the fixer found nothing"
+		}
+		return "CI red on " + names + ": re-running CI"
 	case store.KeeperActionCIStaleBase:
 		target := ""
 		if d := actions[0].Detail; d != "" {

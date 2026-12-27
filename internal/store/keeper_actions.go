@@ -22,9 +22,10 @@ const (
 	KeeperActionCIRed          = "ci-red"
 	KeeperActionCIStaleBase    = "ci-stale-base"
 	KeeperActionCIFixFailed    = "ci-fix-failed"
+	KeeperActionCIRerun        = "ci-rerun"
 	keeperActionEventKindsList = `'task-restacked', 'ci-republished', 'task-published', 'task-gate',
 		'gate-deferred-to-ci', 'marked-ready', 'task-landed', 'ci-fix-started', 'ci-fix-nothing',
-			'ci-status', 'ci-stale-base'`
+			'ci-status', 'ci-stale-base', 'ci-rerun'`
 )
 
 // KeeperAction is one thing the keeper did to a task, read from the events (and, for finished
@@ -36,8 +37,11 @@ type KeeperAction struct {
 	TaskID string
 	PR     string
 	Detail string
-	// Checks holds the names of the failed checks of a ci-red action, nil for other kinds.
+	// Checks holds the names of the failed checks of a ci-red action, and the failed tests of a
+	// ci-rerun action; nil for other kinds.
 	Checks []string
+	// Reason is the CIRerunReason of a ci-rerun action, "" for other kinds or when none was given.
+	Reason string
 }
 
 // RecentKeeperActions returns the newest limit keeper actions, newest first. goal "" means
@@ -46,7 +50,8 @@ type KeeperAction struct {
 // published sha), task-gate with reused (gate-reused), gate-deferred-to-ci, marked-ready,
 // task-landed (Detail the commit), ci-fix-started and ci-fix-nothing (ci-fix-started and
 // ci-fix-finished), ci-status with state failure (ci-red, Detail the sha, Checks the failed
-// check names), ci-stale-base (Detail the target sha), the finished ci-fix keeper work and the
+// check names), ci-stale-base (Detail the target sha), ci-rerun (ci-rerun, Detail the sha, Checks
+// the failed tests, Reason the rerun reason), the finished ci-fix keeper work and the
 // ci-fix keeper work that ended failed (ci-fix-failed, Detail its outcome). limit <= 0 returns none. It changes
 // nothing.
 func (s *Store) RecentKeeperActions(ctx context.Context, goal string, limit int) ([]KeeperAction, error) {
@@ -209,6 +214,12 @@ func keeperActionOf(e Event) (KeeperAction, error) {
 			return a, err
 		}
 		a.Kind, a.Detail = KeeperActionCIStaleBase, d.Target
+	case "ci-rerun":
+		var d CIRerunData
+		if err := decode(&d); err != nil {
+			return a, err
+		}
+		a.Kind, a.Detail, a.Checks, a.Reason = KeeperActionCIRerun, d.SHA, d.Failed, d.Reason
 	default:
 		return a, fmt.Errorf("event %d: kind %s is not a keeper action", e.Seq, e.Kind)
 	}
