@@ -101,8 +101,18 @@ func TestRunStaleBinaryChangePrintsOnceAndMarksTheLock(t *testing.T) {
 	if err := os.Chtimes(r.exe, later, later); err != nil {
 		t.Fatal(err)
 	}
-	r.check(t)
-	testenv.Eventually(t, "the lock to be marked stale", func() bool { return r.lockStale(t) != "" })
+	// The check the second send started may still run after the change, find it and stop
+	// waiting, so tick only while the check still waits.
+	testenv.Eventually(t, "the lock to be marked stale", func() bool {
+		if r.lockStale(t) != "" {
+			return true
+		}
+		select {
+		case r.tick <- struct{}{}:
+		default:
+		}
+		return false
+	})
 	if st := r.lockStale(t); !strings.Contains(st, r.exe) {
 		t.Fatalf("stale reason %q does not name %s", st, r.exe)
 	}
