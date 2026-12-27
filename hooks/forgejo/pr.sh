@@ -6,7 +6,8 @@
 # Input: the mill/hook@1 JSON document on stdin (mill/forge-query@1 for the forge queries).
 # Environment:
 #   FORGEJO_TOKEN    access token with the repository scope: read:repository to read, and
-#                    write:repository to open and update pull requests (list it in hook_env);
+#                    write:repository to open and update pull requests, and read:user for
+#                    pr-comments, which asks GET /user who the token is (list it in hook_env);
 #                    sent as "Authorization: token ..."
 #   MILL_FORGEJO_API API base URL; by default derived from the remote URL: https://host/o/r(.git)
 #                    gives https://host/api/v1 (a port is kept), git@host:o/r.git and
@@ -16,7 +17,7 @@
 #   MILL_FORGEJO_DRAFT when 0, new PRs are opened ready for review instead of as drafts
 #   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale); overrides the document's event
 #   MILL_HOOK_CHECK  when 1, check the prerequisites and exit (mill doctor): curl, jq,
-#                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers; with
+#                    FORGEJO_TOKEN, that GET /repos/{owner}/{repo} answers and that GET /user does (read:user); with
 #                    MILL_HOOK_EVENT=status also whether the token can write commit statuses
 #                    (a refusal only warns)
 #   MILL_HOOK_EVENT also takes the events rerun, pr-state, pr-list and pr-comments.
@@ -78,7 +79,7 @@
 # plus path and line (line, else position, original_line or original_position; left out when
 # there is none). Conversation comments (GET /issues/{n}/comments) have id issue-<id> and no
 # path or line. All pages are read.
-# "Me" is the account of FORGEJO_TOKEN (GET /user). A "/mill fix" comment is one whose body,
+# "Me" is the account of FORGEJO_TOKEN (GET /user, which needs the read:user scope). A "/mill fix" comment is one whose body,
 # leading whitespace removed, starts with "/mill fix" followed by whitespace or its end. A
 # comment is confirmed when:
 #   - review comment: a later /mill fix review comment of mine on the same path and line (its
@@ -268,7 +269,7 @@ fetch_statuses() {
 }
 
 need_token() {
-	[ -n "${FORGEJO_TOKEN:-}" ] || die "set FORGEJO_TOKEN (a Forgejo access token with the repository scope) and list it in hook_env"
+	[ -n "${FORGEJO_TOKEN:-}" ] || die "set FORGEJO_TOKEN (a Forgejo access token with the repository and read:user scopes) and list it in hook_env"
 }
 
 if [ "${MILL_HOOK_CHECK:-}" = 1 ]; then
@@ -292,6 +293,13 @@ if [ "${MILL_HOOK_CHECK:-}" = 1 ]; then
 	esac
 	name=$(jq -r '.full_name // empty' "$out") || die "unexpected response reading $repo: want a JSON repository"
 	[ -n "$name" ] || die "GET $url did not name the repository: check MILL_FORGEJO_API ($api)"
+	# pr-comments asks GET /user who the token is, which needs the read:user scope.
+	api_request GET "/user"
+	case $status in
+	2??) ;;
+	401 | 403) die "the token cannot read its own account (GET $url: HTTP $status: $(api_message)): give it the read:user scope, which pr-comments needs" ;;
+	*) die "GET $url failed: HTTP $status: $(api_message): check the token and MILL_FORGEJO_API" ;;
+	esac
 	# With the status event configured the hook also posts mill/merge-order commit statuses: a
 	# status on the all-zero SHA, which no repository holds, is answered 422 (or 400) only when
 	# the token may write statuses, so nothing is ever created. A refusal only warns.
