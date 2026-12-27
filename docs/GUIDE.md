@@ -114,7 +114,7 @@ belongs in `internal/repotest`, the one package on the allowed list: it always r
 ```sh
 cd your-repo
 mill init      # creates .mill/ (config.toml, .gitignore, runs/) and opens the shared store
-mill doctor    # checks git, repo, config, database, runner, host; --json for scripts
+mill doctor    # checks git, repo, config, hook_env, database, runner, host; --json for scripts
 ```
 
 `mill init` prints these lines:
@@ -132,6 +132,13 @@ Initialized mill in <repo>/.mill
 then a `Next:` line. The `store` line shows the shared store file (see `MILL_DB` below) and its
 schema version. If the current branch cannot be read, a note follows the `profile` line. `mill init`
 never creates a database inside the repository: the database is the shared store described next.
+
+**The hook_env check.** `mill doctor` lists the variables named in `hook_env` (see [CONFIG.md](CONFIG.md#hooks-and-ci))
+and checks that each is set in the shell that runs doctor. It fails when one is not, naming the variables and
+the fix: export it before running mill, or remove it from `hook_env`. Hooks started by `mill tui` inherit that
+shell's environment, so restart the dashboard from a shell where they are set (see **The hook_env header
+warning** under [the TUI](#tui)). When all are set it reads `hook_env: <n> variable(s) set`, and `hook_env is
+empty` when none are named. It is skipped when the config is not valid.
 
 **The shared store.** mill keeps one database per user, shared by every repository on the machine:
 `$XDG_DATA_HOME/mill/mill.db`, or `~/.local/share/mill/mill.db` when `XDG_DATA_HOME` is unset. Set
@@ -2550,18 +2557,43 @@ as `waiting: CI fixer for <task>`, with the reason in parentheses, and the dashb
 `keeper work: ci-fix <task>, waiting for an agent slot: ...` with the time it has waited. Its start is recorded
 only when the worker begins it. The fields are listed in [REFERENCE.md](REFERENCE.md#keeper-work-kinds).
 
-**Re-running failed CI.** Before mill sends a red published head back to its implementer, it asks the
-status hook to re-run the failed jobs of that head once (the `rerun` event, see
-[CI status](REFERENCE.md#ci-status)). This applies when every failing test the logs name is in a
-package the task's change does not touch; a failure whose tests cannot be named, or that lies in a
-changed package, is sent back as before. The same re-run is made for a head that an older version's
-CI fixer found nothing to change for (`ci-fix-nothing`). Each head is re-run once, and the keeper
-records a `ci-rerun` event. A hook that fails leaves nothing recorded, and the next pass tries again.
-If the re-run's CI passes at that head, the keeper records a `ci-flaky` event with the tests that
-failed in the first run and drafts a flaky-fix goal for them (see
-**Blocked by a flaky test** in the gate notes). If the CI fails again at that
-head, the task is blocked, with no send-back: `CI failed twice at <sha>: first run: <tests>; re-run:
-<tests>; fix them with mill review changes <task> or re-run CI by hand`.
+**Re-running failed CI.** Before mill sends a red published head back to its implementer, the keeper
+triages the failure and may re-run it once instead. The triage is the same in both keeper paths: when
+the keeper queues the CI fix (under `mill run` and `mill keep --watch`) and when it fixes the CI inside
+the pass.
+
+- **Failing tests.** mill names the failing tests from the check logs: the `--- FAIL:` lines of `go test`,
+  the `=== FAIL:` lines of gotestsum, and the `running tests:` block of a timeout panic. A failed check
+  whose log names no test is sent back as before.
+- **Reach.** The change reaches the packages it changed and the packages of the module that import them
+  directly. This is what `ci_reach_cmd` prints (`scripts/gate-pkgs.sh` for a Go project, see
+  [CONFIG.md](CONFIG.md)). A change to `go.mod` reaches everything (`./...`). A docs-only change, one that
+  touches only `.md` files and files under `docs/`, reaches nothing. Without a `ci_reach_cmd` for a code
+  change, mill cannot tell what it reaches, so every failing test counts as reachable.
+- **Known flaky.** A test is known flaky when the repository's history has it as flaky: a `gate-flaky`
+  event, a `ci-flaky` event, or a `flaky_fixes` row of kind test. Subtests count as their top-level test.
+
+A failure is re-run once when no failing test is reachable (reason `unreachable`), or when every reachable
+failing test is known flaky (reason `known-flaky`). Any other failure is sent back as before: a check
+whose tests cannot be named, a reach that cannot be computed, or a reachable test that is not known flaky.
+
+The re-run is the status hook's `rerun` event (see [CI status](REFERENCE.md#ci-status)): the hook re-runs the
+failed jobs of that head. The same re-run is made for a head that an older version's CI fixer found nothing
+to change for (`ci-fix-nothing`). Each head is re-run once, and the keeper records a `ci-rerun` event with
+the failing tests and the reason. A hook that fails leaves nothing recorded, and the next pass tries again.
+
+What happens after the one re-run:
+
+- **The re-run passes** at that head. The keeper records a `ci-flaky` event with the tests that failed in the
+  first run and drafts a flaky-fix goal for them, once per head (see **Blocked by a flaky test** in the gate
+  notes). The task is not sent back.
+- **The re-run fails again** at that head. The keeper triages the second run's failing tests the same way.
+  - When an open goal fixes those tests, the task is held, not blocked: it keeps its approval and its
+    published head and PR, and stays held until that fix goal lands. The hold reason reads `CI failed again at
+    <sha> on <tests>, which <task>'s change cannot reach: the failure is not caused by this task; held until
+    fix goal <goal> lands (mill goal show <goal>)`.
+  - Otherwise the task is blocked, with no send-back: `CI failed twice at <sha>: first run: <tests>; re-run:
+    <tests>; fix them with mill review changes <task> or re-run CI by hand`.
 
 **Children of a landed parent.** When a parent lands, each child that was published onto the parent's
 review branch is moved onto the base branch and pushed in the same keeper pass, so the child does not
@@ -2892,6 +2924,18 @@ A goal still waits in these cases:
   `the running mill run g1 (pid <pid>) is finishing and takes no more goals; run mill run <goal>
   (or press R) again once it has exited`. Press `R` again once it has exited.
 
+**A run that exits.** A run the dashboard started (`R`, `S`, or `r` on a task) is waited for by the dashboard
+until its process ends, and the dashboard then reports how it ended. A run started from another shell reports nothing here:
+
+- Exit 0 only marks the run's entry in the output panel as finished. The status line and Needs you do not change.
+- A non-zero exit, or a failure to wait for the process (`waiting for it failed: <error>`), is reported in three
+  places. The status line and the output panel's entry read `mill run g1 exited with code 1: <last non-empty
+  line of the log>; log .mill/runs/g1-run.log` (`mill run exited with code ...` and `.mill/runs/run.log` for `S`).
+  Needs you gets a dashboard-local `run-exited` item for the goal. Its row is the same line followed by
+  `; fix the cause and press R` (`S` for every goal), and its reason is the last log line.
+- The item is kept by this dashboard only. It is not in `mill needs`, and it goes when the goal's run is
+  started again from the dashboard, or when the dashboard quits.
+
 `R` and `r` read the holder of the run lock before they start a run:
 
 - A run that covers the goal (`mill run <goal>` of that goal, or `mill run` of every goal) already
@@ -2928,6 +2972,15 @@ The Tasks pane has one keeper line per goal, which says who keeps the goal:
 the dashboard shows a header line: ``this dashboard runs an older mill than bin/mill; restart `mill tui` ``.
 The dashboard keeps running the old binary until you quit it and start `mill tui` again.
 
+**The hook_env header warning.** A hook run from the dashboard inherits the environment of the shell that
+started `mill tui`. When a name in the repository's `hook_env` (see [CONFIG.md](CONFIG.md#hooks-and-ci)) is not
+set in that environment, the header shows ``hook_env names <names> (<repo>), which this dashboard's environment
+does not set: runs started from this dashboard will fail; restart mill tui from a shell where it is set``. One
+line is shown per repository. The environment is fixed when the dashboard starts, so the fix is to export the
+names in a shell, start `mill tui` from that shell, and quit the old dashboard. Removing the name from
+`hook_env` in `.mill/config.toml` also clears the warning. [`mill doctor`](#setup-and-tasks) reports the same
+names (see **The hook_env check** under [Setup and tasks](#setup-and-tasks)).
+
 **Keeper history.** Under the keeper line, the Tasks pane shows a `Keeper` block with the goal's recent
 keeper actions: up to eight lines, newest first, each `HH:MM <what the keeper did>`, for example
 `restacked 2 onto 1a2b3c4d` or `re-published g1/b`. Actions of the same kind in the same minute make one
@@ -2938,11 +2991,15 @@ state, for example `keeper work: ci-fix g1/a, waiting for an agent slot: ... for
 claim; a started item shows `running for <time>`. `mill goal show` lists the same actions as `Recent keeper
 actions` (see **Forge waits in `mill goal show`** in [the goal workflow](#goal-workflow-from-plan-to-verified-branches)).
 
-**Red CI in the keeper history.** The keeper records three actions for red CI, and each is one line of the
+**Red CI in the keeper history.** The keeper records four actions for red CI, and each is one line of the
 history above, newest first:
 
 - `CI red at <sha>: <test>` (kind `ci-red`): the latest final CI result for a published head is a failure;
   `<test>` names the failing tests. With more than one task the line says `CI red at <sha> for <tasks>: ...`.
+- `CI red on <tests>, not reachable from this change: re-running CI` or `CI red on <tests>, known flaky:
+  re-running CI` (kind `ci-rerun`): the keeper asked the status hook to re-run the failed CI once (see
+  **Re-running failed CI**). `re-running CI after the fixer found nothing` is the same action for a head an
+  older version's CI fixer found nothing to change for.
 - `re-testing <task> on the new master (<target>)` (kind `ci-stale-base`): the failure came from a stale
   base, so mill restacked the task onto `<target>` and re-published it to test on the new master (see
   [the CI status contract](REFERENCE.md#ci-status)).
@@ -3117,6 +3174,12 @@ failing tests. After a `;` it says what happens next:
 - `CI fix failed: <reason>`: the CI fixer failed, and `<reason>` says why. This one is in the Needs list,
   since you decide what to do with the red head; inspect the task with `mill task show <task>`.
 - `the keeper's CI fixer takes it`: nothing runs yet; the next keeper pass starts the fixer.
+
+While the keeper re-runs a red head's failed CI once (see **Re-running failed CI**), the item has no
+`waiting:` prefix and reads `CI red on <checks>, not reachable from this change: re-running CI`, or
+`CI red on <checks>, known flaky: re-running CI` when the failing tests are known flaky. A re-run that
+fails again is no longer shown this way: the task's reason then says what the keeper did (see the hold
+and `CI failed twice` reasons above).
 
 **On the dashboard.** The waiting items are not in the Needs list. The Tasks pane shows the text of
 the task's waiting item on its row, in place of the merge hint, as ` · waiting: CI running at 3f9c2a1e`.
