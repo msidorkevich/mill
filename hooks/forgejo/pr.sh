@@ -14,7 +14,7 @@
 #                    comes from the remote URL.
 #   MILL_REMOTE      the remote read when the document names no remote_url (default origin)
 #   MILL_FORGEJO_DRAFT when 0, new PRs are opened ready for review instead of as drafts
-#   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale, rerun); overrides the document's event
+#   MILL_HOOK_EVENT  the event (publish, update, status, ready, stale, rerun, pr-state, pr-list); overrides the document's event
 #   MILL_HOOK_CHECK  when 1, check the prerequisites and exit (mill doctor): curl, jq,
 #                    FORGEJO_TOKEN and that GET /repos/{owner}/{repo} answers; with
 #                    MILL_HOOK_EVENT=status also whether the token can write commit statuses
@@ -55,6 +55,15 @@
 # each through the Actions rerun endpoint (POST .../actions/runs/{run}/rerun). A server without
 # that endpoint (HTTP 404 or 405, or no Actions API) fails with "forgejo hook: re-running CI is
 # not supported by this server"; no run for head_sha is an error too. It prints nothing.
+#
+# On pr-state (a mill/forge-query@1 query with "branch") it prints the newest PR (highest number,
+# any state) from that branch as one mill/pr-state@1 object: {"schema", "number", "state":
+# "open|merged|closed|none", "target": base.ref, "url"}; merged when the PR is closed and merged
+# (merged true or merged_at set), closed when closed unmerged, none with number 0 when no PR
+# exists.
+# On pr-list (a query with "branch_pattern", a shell case glob) it prints {"schema":
+# "mill/pr-list@1", "prs": [{"number", "branch", "target", "url", "title"}]}: the open PRs whose
+# head branch matches the pattern, read page by page.
 #
 # An unknown event, an API error or a missing prerequisite exits non-zero with a
 # "forgejo hook: ..." message on stderr.
@@ -290,7 +299,7 @@ remote_url=$(field remote_url)
 event=${MILL_HOOK_EVENT:-$(field event)}
 
 case $event in
-publish | update | status | ready | stale | rerun) ;;
+publish | update | status | ready | stale | rerun | pr-state | pr-list) ;;
 "") die "no event: the document names none and MILL_HOOK_EVENT is unset" ;;
 *) die "unknown event \"$event\": this hook does not handle it (check the document's event and MILL_HOOK_EVENT)" ;;
 esac
@@ -306,6 +315,49 @@ find_pr() {
 	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
 		die "unexpected response listing the open pull requests of $1"
 }
+
+if [ "$event" = pr-state ]; then
+	query_branch=$(field branch)
+	[ -n "$query_branch" ] || die "branch missing from the pr-state query"
+	resolve_repo
+	api_list "/repos/$repo/pulls?state=all" "$tmp/all"
+	# The newest PR (highest number) of the branch decides; an unknown state is an error.
+	jq --arg b "$query_branch" '
+		map(select(.head.ref == $b)) | max_by(.number) as $pr
+		| {schema: "mill/pr-state@1"}
+		+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
+		  else {number: $pr.number,
+			state: (if $pr.state == "open" then "open"
+				elif $pr.state == "closed" then (if $pr.merged == true or $pr.merged_at != null then "merged" else "closed" end)
+				else error("unknown pull request state \($pr.state)") end),
+			target: ($pr.base.ref // ""), url: ($pr.html_url // "")} end' "$tmp/all" ||
+		die "unexpected response listing the pull requests of $query_branch"
+	exit 0
+fi
+
+if [ "$event" = pr-list ]; then
+	pattern=$(field branch_pattern)
+	[ -n "$pattern" ] || die "branch_pattern missing from the pr-list query"
+	resolve_repo
+	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
+	# One line per open PR: its head branch, a tab, its mill/pr-list@1 entry (git refuses control
+	# characters in branch names, and tojson escapes them).
+	jq -r '.[] | select(.state == "open")
+		| .head.ref + "\t" + ({number, branch: .head.ref, target: (.base.ref // ""),
+			url: (.html_url // ""), title: (.title // "")} | tojson)' "$tmp/open" >"$tmp/page" ||
+		die "unexpected response listing the open pull requests of $repo"
+	tab=$(printf '\t')
+	: >"$tmp/prs"
+	while IFS=$tab read -r ref entry; do
+		# The pattern is a shell glob on purpose.
+		# shellcheck disable=SC2254
+		case $ref in
+		$pattern) printf '%s\n' "$entry" >>"$tmp/prs" ;;
+		esac
+	done <"$tmp/page"
+	jq -s '{schema: "mill/pr-list@1", prs: .}' "$tmp/prs" || die "cannot build the mill/pr-list@1 answer"
+	exit 0
+fi
 
 if [ "$event" = status ]; then
 	head_sha=$(field head_sha)
