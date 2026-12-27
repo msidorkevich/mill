@@ -1,0 +1,13 @@
+2026-12-27T10:45:51.1769315Z ##[group]Run gotestsum --format standard-verbose ./...
+2026-12-27T10:45:51.1769316Z go: downloading github.com/example/dep v1.2.3
+2026-12-27T10:45:51.1769317Z === RUN   TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne
+2026-12-27T10:45:51.1769318Z --- FAIL: TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne (0.16s)
+2026-12-27T10:45:51.1769319Z [32m✓[0m  internal/plan (15ms)
+2026-12-27T10:45:52.1769320Z [31m✖[0m  internal/planner (790ms)
+2026-12-27T10:45:52.1769321Z 
+2026-12-27T10:45:52.1769322Z === [33mSKIP[0m: internal/runner TestY (0.00s)
+2026-12-27T10:45:52.1769323Z 
+2026-12-27T10:45:52.1769324Z === [31mFAIL[0m: internal/planner TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne (0.16s)
+2026-12-27T10:45:53.1769325Z 
+2026-12-27T10:45:53.1769326Z DONE 6436 tests, 9 skipped, 1 failure in 294.689s
+2026-12-27T10:45:53.1769327Z ##[error]Process completed with exit code 2.

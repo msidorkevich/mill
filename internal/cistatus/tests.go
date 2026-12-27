@@ -13,6 +13,12 @@ var (
 	// go test text output: a failing test, and the package line that closes its package.
 	logGoFail = regexp.MustCompile(`^\s*--- FAIL: (\S+) \(`)
 	logGoPkg  = regexp.MustCompile(`^(?:FAIL|ok)\s*\t(\S+)`)
+	// gotestsum package lines: "✖  <pkg> (dur)" fails like "FAIL\t<pkg>"; "✓  <pkg>" passes.
+	logSumPkgX  = regexp.MustCompile(`^✖ +(\S+)`)
+	logSumPkgOK = regexp.MustCompile(`^✓ +\S+`)
+	// GitHub Actions line prefix (RFC 3339 timestamp) and ANSI colour escapes.
+	logTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}) `)
+	logSGR       = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 	// gotestsum summary: "=== FAIL: <pkg> <Name> (dur)"; the name is empty for a package.
 	logSumFail    = regexp.MustCompile(`^=== FAIL: (\S+) +(\S+) \(`)
 	logSumPkgFail = regexp.MustCompile(`^=== FAIL: (\S+) +\(`)
@@ -24,14 +30,19 @@ var (
 
 // FailingTests returns the failing tests named in a CI log, sorted and without duplicates. It
 // understands go test text output, gotestsum summaries and the "running tests:" block of a
-// test-binary timeout. named is false when the log names no failing test or a failing package
+// test-binary timeout. Lines may carry a leading RFC 3339 timestamp and ANSI colour escapes (a
+// GitHub Actions log); both are removed first. A gotestsum "✖  <pkg>" line closes a failing
+// package like "FAIL\t<pkg>". named is false when the log names no failing test or a failing package
 // has no named test (a build error, another panic).
 func FailingTests(log string) (tests []FailedTest, named bool) {
 	var pending []string // tests seen since the last package line, package not yet known
 	named = true
 	listed := map[string]bool{} // packages with a test named by a gotestsum line
+	summed := map[string]bool{} // test names resolved by a gotestsum summary line
+	var bare []string           // failed packages that had no pending name when closed
 	inTimeout, inRunning := false, false
 	for _, line := range strings.Split(strings.ReplaceAll(log, "\r\n", "\n"), "\n") {
+		line = logSGR.ReplaceAllString(logTimestamp.ReplaceAllString(line, ""), "")
 		if inRunning {
 			if m := logRunTest.FindStringSubmatch(line); m != nil {
 				pending = append(pending, m[1])
@@ -50,6 +61,8 @@ func FailingTests(log string) (tests []FailedTest, named bool) {
 		if m := logSumFail.FindStringSubmatch(line); m != nil {
 			tests = append(tests, FailedTest{Pkg: m[1], Name: m[2]})
 			listed[m[1]] = true
+			summed[m[2]] = true
+			pending = slices.DeleteFunc(pending, func(n string) bool { return n == m[2] })
 			continue
 		}
 		if logSumPkgFail.MatchString(line) {
@@ -57,25 +70,37 @@ func FailingTests(log string) (tests []FailedTest, named bool) {
 			continue
 		}
 		if m := logGoFail.FindStringSubmatch(line); m != nil {
-			pending = append(pending, m[1])
+			if !summed[m[1]] {
+				pending = append(pending, m[1])
+			}
+			continue
+		}
+		if logSumPkgOK.MatchString(line) {
 			continue
 		}
 		m := logGoPkg.FindStringSubmatch(line)
+		failed := strings.HasPrefix(line, "FAIL")
 		if m == nil {
-			continue
+			if m = logSumPkgX.FindStringSubmatch(line); m == nil {
+				continue
+			}
+			failed = true
 		}
-		if strings.HasPrefix(line, "FAIL") {
-			switch {
-			case len(pending) > 0:
-				for _, name := range pending {
-					tests = append(tests, FailedTest{Pkg: m[1], Name: name})
-				}
-			case !listed[m[1]]:
-				named = false
+		if failed {
+			for _, name := range pending {
+				tests = append(tests, FailedTest{Pkg: m[1], Name: name})
+			}
+			if len(pending) == 0 {
+				bare = append(bare, m[1])
 			}
 		}
 		pending = nil
 		inTimeout = false
+	}
+	for _, pkg := range bare {
+		if !listed[pkg] {
+			named = false
+		}
 	}
 	if len(pending) > 0 || len(tests) == 0 {
 		named = false
