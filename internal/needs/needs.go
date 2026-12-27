@@ -83,6 +83,8 @@ const (
 	// KindHost is an informational item: the host workers run on does not work and the live run
 	// starts no task until it does. It has no Command and no Key.
 	KindHost = "host"
+	// KindRunStale is the item of a live run that uses an older mill binary or config: restart it.
+	KindRunStale = "run-stale"
 	// KindRestackWait is an informational item: a task waiting to restack because its parent has
 	// not moved onto its new base yet. It has no Command and no Key.
 	KindRestackWait = "restack-wait"
@@ -94,7 +96,7 @@ const HookRunKey = "H"
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindRunStopped: 3, KindUncovered: 3, KindApproveTask: 4, KindOutOfScope: 4,
 	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
 	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9,
-	KindRestackWait: 9}
+	KindRunStale: 9, KindRestackWait: 9}
 
 // staleMergesAfter is the age past which a merge check is stale.
 const staleMergesAfter = 5 * time.Minute
@@ -169,6 +171,8 @@ func (it Item) Subject() string {
 		return "network"
 	case it.Kind == KindHost:
 		return "host"
+	case it.Kind == KindRunStale:
+		return "run"
 	case it.TaskID == "":
 		return it.GoalID
 	case it.PRNumber > 0:
@@ -235,6 +239,8 @@ type Options struct {
 	// covers that no live run covers gets one run-stopped item in place of its run-goal and
 	// uncovered items.
 	DeadRun *DeadRun
+	// StaleRun is a live `mill run` on an older mill binary or config; nil lists no run-stale item.
+	StaleRun *StaleRun
 }
 
 // DeadRun is a `mill run` that stopped.
@@ -268,6 +274,30 @@ func runStoppedItem(d *DeadRun, g store.Goal, pending int) Item {
 		What: fmt.Sprintf("the run of %s (pid %d) stopped at %s; %s for a run", g.ID, d.PID,
 			d.StoppedAt.UTC().Format("2006-01-02 15:04 UTC"), tasks),
 		Reason: reason, Command: "mill run " + g.ID, Key: "R"}
+}
+
+// StaleRun is a live `mill run` that uses an older mill binary or config than the installed one.
+type StaleRun struct {
+	PID int
+	// Goals are the goals the run works on; nil means every goal.
+	Goals   []string
+	Started time.Time
+	// Reason says what is older.
+	Reason string
+}
+
+// staleRunItem is the run-stale item of the repository.
+func staleRunItem(r *StaleRun) Item {
+	goals, args := "every goal", ""
+	if r.Goals != nil {
+		goals = strings.Join(r.Goals, ", ")
+		args = " " + strings.Join(r.Goals, " ")
+	}
+	return Item{Kind: KindRunStale,
+		What: fmt.Sprintf("the run of %s uses an older mill binary (started %s): restart it", goals,
+			r.Started.UTC().Format("2006-01-02 15:04 UTC")),
+		Reason:  r.Reason,
+		Command: fmt.Sprintf("kill %d, then mill run%s", r.PID, args)}
 }
 
 // Battery is a battery state that caps or holds work.
@@ -516,6 +546,9 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 	}
 	if b := opts.Battery; b != nil {
 		out = append([]Item{{Kind: KindBattery, What: b.What, Command: b.Lift, Info: true}}, out...)
+	}
+	if r := opts.StaleRun; r != nil {
+		out = append([]Item{staleRunItem(r)}, out...)
 	}
 	return out, nil
 }
