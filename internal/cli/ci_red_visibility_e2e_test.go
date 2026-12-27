@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -125,10 +126,10 @@ func ciRedVisKeepWatch(t *testing.T, root string) (stop func()) {
 	now := time.Date(2100, 1, 1, 12, 0, 0, 0, time.UTC)
 	ctx, cancel := context.WithCancel(context.Background())
 	idle := func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false }
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
-		EventsPoll: groupBPoll, Now: func() time.Time { return now }, KeepWait: idle, MergeWait: idle}
-	go func() { r.done <- Run(ctx, env, []string{"keep", "--watch"}) }()
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
+			EventsPoll: groupBPoll, Now: func() time.Time { return now }, KeepWait: idle, MergeWait: idle}, []string{"keep", "--watch"})
+	})
 	stopped := false
 	stop = func() {
 		if stopped {

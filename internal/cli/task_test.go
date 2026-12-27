@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -326,17 +327,34 @@ func (b *syncBuffer) String() string {
 type asyncRun struct {
 	stdout, stderr *syncBuffer
 	done           chan int
+	// exited is closed once Run has returned and its exit code is on done.
+	exited chan struct{}
+}
+
+// startAsyncRun runs fn, which runs mill with the given output writers, in a goroutine. The
+// goroutine sends fn's exit code to done and then closes exited, so waits for a state the run
+// should reach fail at once when the run returns first.
+func startAsyncRun(fn func(stdout, stderr io.Writer) int) *asyncRun {
+	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1), exited: make(chan struct{})}
+	go func() {
+		r.done <- fn(r.stdout, r.stderr)
+		close(r.exited)
+	}()
+	return r
+}
+
+// ended is the End of waits for a state the run should reach.
+func (r *asyncRun) ended() testenv.End {
+	return testenv.End{What: "mill run returned", C: r.exited}
 }
 
 // startTaskRun runs `mill task run` with args in a goroutine, polling the store every few
 // milliseconds while it waits for a scheduler.
 func startTaskRun(t *testing.T, ctx context.Context, root string, args ...string) *asyncRun {
 	t.Helper()
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	go func() {
-		r.done <- Run(ctx, Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, TaskRunPoll: groupBPoll}, append([]string{"task", "run"}, args...))
-	}()
-	return r
+	return startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, TaskRunPoll: groupBPoll}, append([]string{"task", "run"}, args...))
+	})
 }
 
 // waitFor polls cond until it holds; only a hung test fails.
