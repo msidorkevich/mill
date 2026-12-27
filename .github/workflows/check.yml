@@ -105,7 +105,7 @@ jobs:
         run: gotestsum --junitfile ${{ runner.temp }}/junit.xml -- -count=1 ./internal/repotest
       - name: macOS skipped
         if: github.event_name == 'pull_request' && matrix.os == 'macos-latest' && steps.scope.outputs.macos != 'true'
-        run: echo "macOS skipped: no changed path is macOS-specific (internal/host/, internal/awake/, _darwin.go, internal/cli/run_awake*.go, caffeinate, a darwin build tag or runtime.GOOS)."
+        run: echo "macOS skipped, as no changed path is macOS-specific (internal/host/, internal/awake/, _darwin.go, internal/cli/run_awake*.go, caffeinate, a darwin build tag or runtime.GOOS)."
       - name: upload JUnit XML
         if: always()
         uses: actions/upload-artifact@v4
