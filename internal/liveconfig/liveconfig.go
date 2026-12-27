@@ -3,6 +3,7 @@
 package liveconfig
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -62,6 +63,7 @@ type Reloader struct {
 	mu      sync.Mutex
 	current config.Config
 	seen    signature
+	unknown error
 }
 
 // New returns a Reloader whose current config is initial. A nil stat means os.Stat; a nil
@@ -96,12 +98,16 @@ func (r *Reloader) Current() (config.Config, []string) {
 		return r.current, nil
 	}
 	r.seen = sig
+	r.unknown = nil
 	if sig.err != "" {
 		fmt.Fprintf(r.warn, "config: .mill/config.toml failed to load, keeping the previous config: %s\n", sig.err)
 		return r.current, nil
 	}
 	next, err := r.load(r.path)
 	if err != nil {
+		if errors.Is(err, config.ErrUnknownKeys) {
+			r.unknown = err
+		}
 		fmt.Fprintf(r.warn, "config: .mill/config.toml failed to load, keeping the previous config: %v\n", err)
 		return r.current, nil
 	}
@@ -118,6 +124,14 @@ func (r *Reloader) Current() (config.Config, []string) {
 	changed := changedKeys(r.current, next)
 	r.current = next
 	return next, changed
+}
+
+// UnknownKeys returns the error of the last load when it failed on unknown config keys. It is
+// nil after a successful load and after a load that failed for another reason.
+func (r *Reloader) UnknownKeys() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.unknown
 }
 
 // expanded names the struct fields whose sub-keys are reported on their own (budget.task).

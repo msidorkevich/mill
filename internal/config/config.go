@@ -23,6 +23,9 @@ import (
 	"github.com/msidorkevich/mill/internal/price"
 )
 
+// ErrUnknownKeys is wrapped by the error Parse returns for keys the config does not define.
+var ErrUnknownKeys = errors.New("unknown config keys")
+
 // Config is the project configuration. Every field has a default (see Default).
 type Config struct {
 	// CheckCmd is the project gate, run with `sh -c` in a task's worktree. Empty means
@@ -1039,7 +1042,7 @@ func Parse(text string) (Config, error) {
 	}
 	if len(keys) > 0 {
 		sort.Strings(keys)
-		return Config{}, fmt.Errorf("unknown config keys: %s", strings.Join(keys, ", "))
+		return Config{}, fmt.Errorf("%w: %s", ErrUnknownKeys, strings.Join(keys, ", "))
 	}
 	def := Default()
 	if !md.IsDefined("sizes") {
