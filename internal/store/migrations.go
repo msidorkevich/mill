@@ -672,7 +672,26 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 	// 52: the CI state of each repository's base branch (see RecordBaseCI). An older mill
 	// ignores the table.
 	migration{Additive: true, SQL: baseCIMigrationSQL},
+	// 53: the task a retry request covers (see RequestTaskRetry), '' for a request of a whole
+	// goal. An older mill ignores it.
+	migration{Additive: true, Backfill: addRetryRequestTaskColumn},
 )
+
+// addRetryRequestTaskColumn adds retry_requests.task_id (migration 53) when it is missing: a
+// database set back to an earlier version may still have it.
+func addRetryRequestTaskColumn(ctx context.Context, tx *sql.Tx) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('retry_requests') WHERE name = 'task_id'`).Scan(&n); err != nil {
+		return fmt.Errorf("read the columns of retry_requests: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE retry_requests ADD COLUMN task_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add column task_id to retry_requests: %w", err)
+	}
+	return nil
+}
 
 // addRestackWaitColumn adds tasks.restack_wait (migration 51) when it is missing: a database
 // set back to an earlier version may still have it.
