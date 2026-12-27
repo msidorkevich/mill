@@ -21,8 +21,9 @@
 #                    (a refusal only warns)
 #   MILL_HOOK_EVENT also takes the events rerun, pr-state, pr-list and pr-comments.
 #
-# On publish/update it finds the open PR from review_branch (head.ref) and updates its title and
-# body, and its base when base_branch changed (a stacked PR retargeted); with none it opens one
+# On publish/update it finds the open PR from review_branch (head.label, else head.ref) and updates
+# its title and body, and its base when base_branch changed (a stacked PR retargeted); with none it
+# opens one
 # from review_branch into base_branch. Forgejo marks a draft by the title prefix "WIP: ": a new PR
 # gets it unless MILL_FORGEJO_DRAFT=0, and an update keeps it while the PR still has it. A
 # stacked task's body starts with "Stacked on #N: merge that first" (#N the open PR of
@@ -47,9 +48,10 @@
 # A status failure or error is failure, pending is pending, any other state success. The
 # statuses mill posts itself (context mill/...) are left out: a head with only those has state
 # none. "url", "draft" and "mergeable" come from the open PR of review_branch and are left out
-# when there is none; mergeable true is "mergeable", false "conflicting", anything else
-# "unknown". A document with "ci_probe": true names a CI probe branch that has no PR: the PR
-# lookup is skipped and "url" is "". Forgejo's API serves no Actions job log, so a failing check
+# when there is none; for a ready PR mergeable true is "mergeable", false "conflicting",
+# anything else "unknown"; a draft (title starts with "WIP: ") is always "unknown".
+# A document with "ci_probe": true names a CI probe branch that has no PR: the PR lookup is skipped and "url" is "".
+# Forgejo's API serves no Actions job log, so a failing check
 # has no "log" and the hook warns on stderr. A refused or failed statuses read exits non-zero.
 #
 # An unknown event, an API error or a missing prerequisite exits non-zero with a
@@ -327,14 +329,20 @@ rerun | pr-state | pr-list | pr-comments) ;;
 esac
 
 # The forge queries and rerun need no review branch: they are answered first.
+# A PR is matched on its head.label, falling back to head.ref when the label is missing or empty:
+# Forgejo rewrites head.ref once the branch is deleted, while head.label keeps the branch name.
+# hb is the branch of a PR; every jq program that matches PRs by branch starts with $hb_def.
+# shellcheck disable=SC2016 # a jq program, not a shell expansion
+hb_def='def hb: (.head.label // "") as $l | if $l != "" then $l else .head.ref end;'
+
 if [ "$event" = pr-state ]; then
 	query_branch=$(field branch)
 	[ -n "$query_branch" ] || die "branch missing from the pr-state query"
 	resolve_repo
 	api_list "/repos/$repo/pulls?state=all" "$tmp/all"
 	# The newest PR (highest number) of the branch decides; an unknown state is an error.
-	jq --arg b "$query_branch" '
-		map(select(.head.ref == $b)) | max_by(.number) as $pr
+	jq --arg b "$query_branch" "$hb_def"'
+		map(select(hb == $b)) | max_by(.number) as $pr
 		| {schema: "mill/pr-state@1"}
 		+ if $pr == null then {number: 0, state: "none", target: "", url: ""}
 		  else {number: $pr.number,
@@ -353,8 +361,8 @@ if [ "$event" = pr-list ]; then
 	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
 	# One line per open PR: its head branch, a tab, its mill/pr-list@1 entry (git refuses control
 	# characters in branch names, and tojson escapes them).
-	jq -r '.[] | select(.state == "open")
-		| .head.ref + "\t" + ({number, branch: .head.ref, target: (.base.ref // ""),
+	jq -r "$hb_def"'.[] | select(.state == "open")
+		| hb + "\t" + ({number, branch: hb, target: (.base.ref // ""),
 			url: (.html_url // ""), title: (.title // "")} | tojson)' "$tmp/open" >"$tmp/page" ||
 		die "unexpected response listing the open pull requests of $repo"
 	tab=$(printf '\t')
@@ -377,9 +385,9 @@ if [ "$event" = pr-comments ]; then
 	if [ -z "$number" ] || [ "$number" = 0 ]; then
 		query_branch=$(field branch)
 		[ -n "$query_branch" ] || die "pr and branch missing from the pr-comments query: give one of them"
-		# The open PR from the branch, matched on head.ref over every open PR (as find_pr below).
+		# The open PR from the branch, matched on head.label (else head.ref) over every open PR (as find_pr below).
 		api_list "/repos/$repo/pulls?state=open" "$tmp/open"
-		pr=$(jq -c --arg b "$query_branch" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open") ||
+		pr=$(jq -c --arg b "$query_branch" "$hb_def"'map(select(hb == $b)) | max_by(.number) // empty' "$tmp/open") ||
 			die "unexpected response listing the open pull requests of $query_branch"
 		if [ -z "$pr" ]; then
 			jq -n '{schema: "mill/pr-comments@1", comments: []}'
@@ -477,10 +485,10 @@ branch=$(field review_branch)
 wip="WIP: "
 
 # find_pr BRANCH: prints the open PR from BRANCH as one JSON object, or nothing. Forgejo's list
-# has no head filter that works across versions, so every open PR is read and matched on head.ref.
+# has no head filter that works across versions, so every open PR is read and matched on head.label (else head.ref).
 find_pr() {
 	api_list "/repos/$repo/pulls?state=open" "$tmp/open"
-	jq -c --arg b "$1" 'map(select(.head.ref == $b)) | max_by(.number) // empty' "$tmp/open" ||
+	jq -c --arg b "$1" "$hb_def"'map(select(hb == $b)) | max_by(.number) // empty' "$tmp/open" ||
 		die "unexpected response listing the open pull requests of $1"
 }
 
@@ -524,8 +532,10 @@ if [ "$event" = status ]; then
 		}
 		+ (if $pr != null then {url: ($pr.html_url // "")} elif $probe == "true" then {url: ""} else {} end)
 		+ (if $pr != null then
-			{draft: (($pr.title // "") | startswith("WIP: ")),
-			 mergeable: (if $pr.mergeable == true then "mergeable"
+			(($pr.title // "") | startswith("WIP: ")) as $draft
+			| {draft: $draft,
+			 mergeable: (if $draft then "unknown"
+				elif $pr.mergeable == true then "mergeable"
 				elif $pr.mergeable == false then "conflicting"
 				else "unknown" end)}
 		  else {} end)' "$tmp/statuses" >"$tmp/status.json" ||
@@ -620,8 +630,8 @@ if [ -z "$pr" ] && [ "$event" = update ]; then
 	repo_base=$(field repo_base_branch)
 	[ -n "$repo_base" ] || repo_base=$base
 	api_list "/repos/$repo/pulls?state=all" "$tmp/all"
-	merged=$(jq -r --arg b "$branch" --arg base "$repo_base" '
-		map(select(.head.ref == $b)) | max_by(.number)
+	merged=$(jq -r --arg b "$branch" --arg base "$repo_base" "$hb_def"'
+		map(select(hb == $b)) | max_by(.number)
 		| select(. != null and (.merged == true or .merged_at != null) and .base.ref == $base)
 		| .number' "$tmp/all") ||
 		die "unexpected response listing the pull requests of $branch"
