@@ -2435,3 +2435,76 @@ func TestBaseStatusLeavesOutMillStatuses(t *testing.T) {
 		t.Fatalf("doc = %+v, want state none without checks", doc)
 	}
 }
+
+// ghStatusLogFromFixture runs the status hook on the job log testdata/github/<dir>/job.log and
+// returns the log of the failing check.
+func ghStatusLogFromFixture(t *testing.T, dir string) string {
+	t.Helper()
+	ghRequireTools(t)
+	data, err := os.ReadFile(filepath.Join("testdata", "github", dir, "job.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.jobLogs = map[string]string{"555": string(data)}
+		s.checkRuns = []map[string]any{ghFailingJobRun("test", "555")}
+	})
+	doc := ghRunStatus(t, s)
+	if len(doc.Checks) != 1 || doc.Checks[0].Log == nil {
+		t.Fatalf("checks = %+v, want one with a log", doc.Checks)
+	}
+	return *doc.Checks[0].Log
+}
+
+// checkBlockExcerpt checks the excerpt of a log whose first failing block alone is longer than
+// 4096 bytes: at most 4096 bytes cut on a line boundary, the _test.go:N: line and the want and got
+// that follow it for each block, and the second block after the start of the first.
+func checkBlockExcerpt(t *testing.T, log string) {
+	t.Helper()
+	if len(log) > 4096 {
+		t.Fatalf("log is %d bytes, want at most 4096", len(log))
+	}
+	if strings.HasSuffix(log, "\n") || strings.HasSuffix(log, "...\n") {
+		t.Fatalf("log = %q, want it cut on a line boundary", log)
+	}
+	first := strings.Index(log, "ci_e2e_test.go:212: keep-watch output differs")
+	second := strings.Index(log, "ci_e2e_test.go:301: second: got 1, want 2")
+	if first < 0 || second < first {
+		t.Fatalf("log =\n%s\nwant the _test.go:N: line of both blocks, the first one first", log)
+	}
+	for _, want := range []string{"        want: the failure", "        got:  the failure", "diff line 01"} {
+		if i := strings.Index(log, want); i < first || i > second {
+			t.Fatalf("log =\n%s\nwant %q between the two _test.go:N: lines", log, want)
+		}
+	}
+	if !strings.Contains(log, "\n...\n") {
+		t.Fatalf("log =\n%s\nwant ... where the first block is cut", log)
+	}
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "TestOk") || strings.Contains(line, "pkg7") {
+			t.Fatalf("log =\n%s\nwant passing tests left out, got %q", log, line)
+		}
+	}
+}
+
+func TestGhStatusLogKeepsGotestsumFailBlock(t *testing.T) {
+	log := ghStatusLogFromFixture(t, "ci-gotestsum-fail")
+	checkBlockExcerpt(t, log)
+	for _, want := range []string{
+		"=== FAIL: internal/cli TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix (3.21s)\n",
+		"=== FAIL: internal/cli TestCIEndToEndSecond (0.10s)\n",
+	} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("log =\n%s\nwant %q", log, want)
+		}
+	}
+}
+
+func TestGhStatusLogKeepsPlainGoTestBlock(t *testing.T) {
+	log := ghStatusLogFromFixture(t, "ci-plain-gotest-fail")
+	checkBlockExcerpt(t, log)
+	if !strings.Contains(log, "Z     ci_e2e_test.go:212:") || strings.Contains(log, "=== RUN") {
+		t.Fatalf("log =\n%s\nwant each block to start at its _test.go:N: line, before the RUN line", log)
+	}
+}

@@ -753,12 +753,17 @@ ci_fix          = false                  # act on failing checks the status hook
 - `log` is optional: the failing log lines of the check, at most 4096 bytes. From a longer `log` mill
   keeps only the last 4096 bytes, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill
   it, so the implementer that a red CI sends the task back to (`ci_fix`) is given the lines that
-  failed, not only the job URL. For each line of the job's
-  log that contains `--- FAIL`, `panic:`, `FAIL` followed by a tab, or `##[error]`, they take the 15
-  lines before it and the 5 after. Overlapping parts are merged, and a line `...` stands where lines
-  are left out. The hooks cut the result to 4096 bytes themselves and keep its first lines, because
-  the earliest failure matters most. When no line matches, they send the last 60 lines of the log,
-  cut to the last 4096 bytes.
+  failed, not only the job URL. For each failing test they keep its whole block: with gotestsum
+  its `=== FAIL: <pkg> <Test>` block, up to the next `=== ` line or summary line; with plain
+  `go test -v` the lines from the test's first `<file>_test.go:N:` line (after `=== RUN <Test>`)
+  through its `--- FAIL: <Test>` line. Other failures that name no test block (a line that
+  contains `--- FAIL`, `panic:`, `FAIL` followed by a tab, or `##[error]`) keep the 15 lines before
+  it and the 5 after. Parts are joined in log order, overlapping parts are merged, and a line `...`
+  stands where lines are left out. The hooks cut the result to 4096 bytes themselves, on a line
+  boundary. When the blocks do not all fit, each block keeps its start (the `_test.go:N:` line and
+  the want/got after it) before any later lines of any block, and later blocks are cut before
+  earlier ones. When no line matches, they send the last 60 lines of the log, cut to the last 4096
+  bytes.
 
 **Which runs count.** The bundled GitHub hook counts only the newest run of each check name: the
 run with the latest `started_at`, then the highest id, then the last in the list. A run that failed
