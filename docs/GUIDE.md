@@ -86,8 +86,12 @@ read, the run fails and asks for `BURNERS`, so a stress run never guesses.
 **Linux.** mill runs on Linux and macOS. The herdr wrapper and the tests also work under dash
 (Ubuntu's `/bin/sh`), which has no job control: the herdr host starts each worker's process group
 through the hidden `mill __pgrun` command instead of relying on the shell. CI runs `make ci` on
-ubuntu-latest and macos-latest (`.github/workflows/check.yml`): pull requests on Linux only, and
-pushes to master, the nightly run and manual runs on both. A pull request that changes only
+ubuntu-latest and macos-latest (`.github/workflows/check.yml`). Pushes to master, the nightly run and
+manual runs check both systems. A pull request always runs Linux, and runs macOS only when it is
+macOS-specific: a changed path lies under `internal/host/` or `internal/awake/`, ends in `_darwin.go`,
+matches `internal/cli/run_awake*.go`, or is a file whose content mentions `caffeinate`, or is a `.go` file
+with a `//go:build` line naming darwin or that contains `runtime.GOOS`. Otherwise the macOS leg prints why it
+was skipped and passes. Pushes to `review/*/ci-probe` run on Linux only. A pull request that changes only
 `docs/**/*.md` runs just the doc tests (`internal/repotest`) under the same `check` job, so a docs-only
 change does not run the full suite. The job keeps its name, `check`, in that case too. Pushes to master,
 the nightly run and manual runs always run everything. The `flaky` CI job runs
@@ -898,6 +902,13 @@ the flaky test (or the command, when its tests are not known), records a `gate-f
 event and names the goal in the task's reason. One goal is proposed per test; a later block of the
 same test reuses the open goal.
 
+**A second flaky failure with the same cause.** When another flaky failure has the same cause as an open
+flaky-fix goal, mill adds it to that goal's task instead of drafting a second goal. The same cause means the
+failure is in the same package and call path as the goal's failures, or in the same test file. mill records a
+`flaky-fix-folded` event (see [Event stream](REFERENCE.md#event-stream-mill-events)) and prints
+`added to <goal> (same cause: <package and call path, or test file>)`. The goal's spec then covers the new
+failure too. A failure with another cause still drafts its own goal.
+
 The fix goal has one task, which checks the flaky tests alone, narrowed by the `rerun` rule. When
 the rule also sets `stress` (the `rerun.stress` key, see [CONFIG.md](CONFIG.md)), the task gets a second check that runs
 the same tests with that command, on an overloaded machine, and its spec and acceptance say that
@@ -1685,6 +1696,14 @@ Verified tasks are not run again. The new attempt is given the failure that bloc
 command, the failing tests and the log tail, so the implementer knows what to fix. A task blocked for a
 loop (its attempts repeated or alternated, see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block
 survives `--retry-blocked`.
+
+**A retry after a failed verifier verdict.** A task whose verifier rejected its last head is never given its
+verified status back by a retry. `mill task retry`, `mill run g1 --retry-blocked` and the retry the TUI's `r`
+key starts put it back to pending instead. `mill task retry` prints `Retrying <task>: its verifier rejected its
+last head, so it is back to pending and will be implemented and verified again with the verifier's findings.
+Next: <command>`. `mill run g1 --retry-blocked` prints `<task>: its verifier rejected its last head: back to
+pending, to be implemented and verified again. Next: <command>`. The next attempt is implemented again with
+the verifier's findings, and the new head is verified again before the task can be approved or published.
 
 **Retry while a scheduler runs.** When another `mill run` holds the repository's run lock (running
 tasks, or only keeping published goals until they land) and its scope covers the goal (it was
@@ -2578,6 +2597,28 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
   ready branches are merged onto `<remote>/<base_branch>` in a throwaway worktree and the gate
   runs there. A red run is re-run once before it counts (see Combined check below). When it still
   fails, mill reports the culprit and its partner with the failed commands. Neither task is blocked.
+- **Reads the base branch's CI** after the pass's landings and merges, and again at each pass while it is
+  red (see Base branch CI below).
+
+**Base branch CI.** With a `status` hook, the keeper watches the CI of the remote base branch's head. It
+asks the status hook for that head with the `base-status` event (see [the base-status event](REFERENCE.md#the-base-status-event))
+and records what it answers: red with the failing checks and their failing tests, green, or pending. A
+green head is not read again; red and pending are read at every pass. The first red read of a head records
+a `base-red` event, and a change from red to green records `base-green`. Without a `status` hook nothing is
+watched, and no task is held for the base. When the hook cannot answer, mill prints
+`base CI of <branch> at <sha> not read: ...` once per head and keeps the stored state.
+
+**The hold on a red base.** While the base is red, `mill run` does not start a ready pending task that the
+failure reaches. For each such task mill asks what its `owns` reach at the red head, with `ci_reach_cmd`
+(see [CONFIG.md](CONFIG.md)). The task is held when that reach includes a package named by a failing test.
+It is held as well when the reach is unknown, which is the case when there is no `ci_reach_cmd`, when the
+command fails, times out or prints nothing, when it prints `./...`, and when a failing check names no test or
+package. In that case every failing test of the base counts, so the task waits for the base to turn green.
+A docs task, and a task whose `owns` are only `.md` files or files under `docs/`, is never held. A task that
+is already running is not held. The held task shows the wait reason `base branch red: <branch> at <sha> fails
+<tests>; starts when it is green` (see [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)). When the base is
+green, or no longer red, the reasons are cleared and the tasks start on the next poll. The red base is also a
+Needs-you item (see Needs you below).
 
 **Queued keeper work.** Under `mill run` (and `mill keep --watch`), the keeper does not run the work
 that can be slow inside the pass. The gate of a restacked task (`restack_gate = "local"`, or the
@@ -2676,6 +2717,15 @@ moved onto the base tip, is left out of the combined check instead of being merg
 older commits. The check prints `Combined check: <task> left out: its parent landed; waiting to be
 moved onto <base>.` for it, and the branch is checked once the keeper has moved it. A branch whose
 parents have not landed stays in the check.
+
+**Combined check: other goals.** A ready branch that changes the same paths as a branch of another open goal
+(the overlap is a shared changed path) is combined-checked with that branch, too. `mill review approve --goal`
+runs the check over the goal's verified tasks and those overlapping branches before it publishes any task, so a
+red pair is held back before any of it is published. The other goal's branches join the check but approve never
+publishes them. The combined check records its `heads`, the head of each checked task, in its
+`combined-checked` event. A task that is green but overlaps another goal's branch does not get its `ready`
+mark until a green combined check covers it at its current head. Until then the keeper pass skips it with the
+reason `waits for a combined check with <tasks> (both change <path>)`.
 
 **Combined check: deferred.** A combined check does not start while the repository's run hold is
 `unreachable` (the API or origin cannot be reached), and not on the first check after the machine slept (a
@@ -3145,6 +3195,14 @@ line with the time the step has run (`keeper: <step>, waiting on <what> for 4m`)
 `keeper work: <kind> <task>, <state>` row for each queued or running item. `mill needs --json` carries
 the same as `keeper_step`, `keeper_waits_on`, `keeper_step_since` and `keeper_work` (see
 [REFERENCE.md](REFERENCE.md#versioned-json-documents)).
+
+**Base branch red.** While the base branch's CI is red at its head, `mill needs` lists one item for it, with
+no command, because nothing in mill fixes the base: the item names the branch, the short head, each failing
+check with its failing tests, and the CI run's link. When tasks are held for the red base, the reason in
+brackets lists them (`holds 2 tasks: g1/a, g2/b`). The item has the key `base-red:<head sha>`, so a new red
+head is a new item. A `needs_you` on_event is sent for it once per key, with `item.kind` `base-red` (see
+[the base-red item](REFERENCE.md#the-base-red-item-of-mill-needs)). The held tasks also show `waiting: base
+branch red: ...` in `mill watch` and `mill goal show`. The item goes when the base turns green.
 
 **Where merges happen.** A merge item's command names the forge it merges on, from the host of the
 remote's URL (`remote`): `github.com` is GitHub, `bitbucket.org` or any host containing

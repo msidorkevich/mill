@@ -833,6 +833,31 @@ in `hook_env`. A 403 fails with `re-running CI failed: give the token Actions: R
 and without that permission every pass retries and fails the same way. No failed run of `head_sha` is
 an error.
 
+<a id="the-base-status-event"></a>
+**The base-status event.** The keeper's base watch (see [Base branch CI](GUIDE.md#keeping-branches-mergeable-mill-keep) in the GUIDE) asks the status hook for the CI of the remote base branch's head. Only the status hook answers it, so without a `status` hook the base is not watched. `MILL_HOOK_EVENT` is `base-status`, and the stdin is a `mill/hook@1` document with these fields:
+
+| field | value |
+|---|---|
+| `event` | `base-status` |
+| `head_sha` | the remote base branch's head, as the pass fetched it |
+| `base_branch`, `repo_base_branch` | the configured `base_branch` |
+| `remote`, `remote_url` | the git remote and its URL |
+| `stack_position` | `1` |
+| `goal_id`, `task_id`, `review_branch`, `title`, `description` | empty: the event belongs to no task |
+| `merge_first`, `skipped_tests` | empty lists |
+
+The hook prints one `mill/status@1` JSON object on stdout for `head_sha`:
+
+- `state`: `success`, `failure`, `pending` or `none`. mill records `success` and `none` as green, `failure` as red and `pending` as pending. `none` means the head has no CI checks.
+- `checks`: the CI checks of the head, with the same rules as the `status` event: the newest result per check name, the statuses mill posts itself (`mill/...`) left out, and a failing Actions job's `log` filled.
+- `url`: the workflow run of the first failing check, else of any check; `""` when there is no check. `draft` and `mergeable` are left out, because there is no pull request.
+
+As for `status`, the exit status and the last JSON object on stdout are what count. A non-zero exit, a timeout, no such object, or a state other than the four above is a failed read.
+
+**Which hooks implement it.** `hooks/github/pr.sh` answers `base-status`. The Forgejo hook (`hooks/forgejo/pr.sh`) and the Bitbucket hook (`hooks/bitbucket/pr.sh`) do not. To add it, a hook answers `base-status` the way it answers `status`, but for `head_sha` with no pull request lookup, and sets `url` to the run; the GitHub hook's base-status branch is the model.
+
+**What mill does when a hook does not support it.** The read fails, and nothing is recorded. The Forgejo hook exits non-zero for an event it does not handle (`unknown event "base-status": this hook does not handle it`). The Bitbucket hook has no base-status answer, so it prints no status object. mill prints on stderr, once per head, `base CI of <branch> at <sha> not read: <reason>; the stored base CI state is unchanged, fix the status hook and the next pass reads it again`. It records no `base-red` event, holds no task and lists no Needs-you item, and it reads the base again at the next pass.
+
 <a id="forge-queries-pr-state-and-pr-list"></a>
 **Forge queries: `pr-state` and `pr-list`.** The status hook also answers two questions about pull
 requests, with the event in `MILL_HOOK_EVENT` and a `mill/forge-query@1` document on stdin:
@@ -1332,6 +1357,12 @@ starts or its status changes. The texts are:
   (or `waiting: on battery, <n> agents at a time` when the cap is higher than one). The battery texts are
   the battery wait reason; the GUIDE's Battery section describes the cap.
 - `waiting for a free agent slot (max_parallel = <n>)`: every agent slot is taken.
+- `base branch red: <branch> at <sha> fails <tests>; starts when it is green`: the CI of the base branch
+  is red at `<sha>`, and the task's owns reach one of the failing packages, or mill cannot tell what they
+  reach. `<tests>` names up to five failing tests as `<pkg> <Test>` (`and <n> more` for the rest), or
+  `its checks` when no test is named. Unlike the other texts it is stored without the `waiting: ` prefix,
+  so `mill watch` shows `waiting: base branch red: ...`. The scheduler clears it when the base is no
+  longer red. The hold rule is in the GUIDE, under Base branch CI.
 
 A pending task whose dependencies are not done records no reason: the task tree shows `+ waits for
 <dep>`. A task whose next agent runs on a runner held by a usage limit or an expired login records no
@@ -1445,6 +1476,21 @@ or origin cannot be reached) or `host` (the host workers run on does not work). 
 when a task ends with a host failure and the host check fails; it ends when the check passes, and the
 tasks that were blocked by the host failure go back to pending with the reason `host works again`.
 A pending task waits with the wait reason `waiting for the host to work` while it lasts.
+
+### The base-red item of `mill needs`
+
+While the base branch's recorded CI state is red (see [The base-status event](#the-base-status-event)),
+`mill needs` lists one item of kind `base-red`. It belongs to no goal or task, so `goal_id` and `task_id`
+are empty and `command` is empty too: the item names no command, and its link is the CI run.
+
+- `key`: `base-red:<head sha>`, the full head. A new red head is a new item. The item is listed only while
+  the stored base CI state is red, so it goes when the base is green (or pending) and comes back with a new red read.
+- `what`: `base branch <branch> is red at <short sha>`, then `; failing check <name>` for each failing check
+  with `: <pkg Test>, ...` for its named tests (or `: no test named`), then `; run <url>` when the run has a URL.
+- `reason`: `holds <n> task` (or `tasks`): `<ids>` for the pending tasks the scheduler holds for the red base
+  (their wait reason is `base branch red: ...`); empty when it holds none.
+- An `on_event` `needs_you` (see [The on_event hook](#the-on_event-hook)) is sent for it once per key, with
+  `item.kind` `base-red` and `item.key` set to the key above.
 
 ### Keeper work kinds
 
@@ -1996,6 +2042,24 @@ those of `internal/store/eventkinds.go`):
   data: `for_task` (the blocked task) and `plan_sha256` (the hash of the stored plan).
 - `flaky-fix-auto-approved` (scope `goal`): mill approved that draft itself (see
   `auto_approve_flaky_fix` in [CONFIG.md](CONFIG.md)). Its data: `for_task`.
+- `flaky-fix-folded` (scope `goal`): a later flaky failure with the same cause (the same package and call path,
+  or the same test file, as the open fix goal's tasks) was added to that open goal instead of drafting another.
+  Its data: `task` (the goal's task it was added to), `test`, `package`, `test_file`, `call_path` and `log` (the
+  last 20 lines of its output). mill prints `added to <goal> (same cause: <why>)`.
+
+The base CI watch and the combined check write these kinds (the data fields are those of
+`internal/store/eventkinds.go`):
+
+- `base-red` (scope `none`): the base branch's CI is red at a head. Recorded once per repository root and head,
+  when the watch reads it red. Its data: `branch`, `head_sha`, `checks` (the failing checks, each with `name`,
+  `url`, `named` and its `tests` as `{pkg, name}` objects), `run_url` and `root`.
+- `base-green` (scope `none`): the base branch's CI went from red to green. Its data: `branch`, `head_sha`
+  and `root`.
+- `combined-checked` (scope `none`): a combined check finished with a result. Its data: `fingerprint`, `base`,
+  `branches`, `heads`, `result` (`green` or `red`), `verdict`, `culprit`, `partner`, `with`, `failed`, `probes`,
+  `log_dir` and `started_at`. `heads` maps each checked task id to the head SHA of its branch in that check
+  (for example `{"g1/a": "<sha>"}`). A green event covers a task only while the task's head and the base are
+  the ones it recorded.
 
 The `task-loop` event (scope `task`) has the fields `attempt`, `kind`, `signatures` and `reason`, and
 two new ones: `owners`, a map from each file of the loop to the tasks that own it (omitted when none),
