@@ -126,7 +126,8 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 	env.Stdout = out
 	// A config change applies to the task attempts started after it (newLiveConfig); the
 	// battery limits apply to each read of it (batteryLimited).
-	env.liveConfig, env.battery = batteryLimited(env, newLiveConfig(env, paths.Config, cfg))
+	live, reloader := newLiveConfigReloader(env, paths.Config, cfg)
+	env.liveConfig, env.battery = batteryLimited(env, live)
 
 	if *retry {
 		// A running scheduler that covers the goal takes the retry up itself.
@@ -159,6 +160,8 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 		return code
 	}
 	defer release()
+	// Stopped before release, so the check never marks a lock this run no longer holds.
+	defer startStaleCheck(ctx, env, lock, reloader)()
 	// The run holds the sleep assertion while agents, gates or keeper steps run. Closing it on
 	// any exit (an error, a signal ending ctx) stops caffeinate whatever is still held.
 	holder := newRunAwake(env)
@@ -1146,6 +1149,14 @@ func (b *batteryGuard) gates() (maxGates int, hold bool, reason string) {
 // are fixed for the run too: a change keeps the old values and prints one line naming them.
 // env.Stdout must be safe for concurrent writes.
 func newLiveConfig(env Env, path string, cfg config.Config) func() config.Config {
+	live, _ := newLiveConfigReloader(env, path, cfg)
+	return live
+}
+
+// newLiveConfigReloader is newLiveConfig that also returns the reloader the config is read
+// through, whose UnknownKeys tells the stale check (startStaleCheck) about keys this mill
+// does not know.
+func newLiveConfigReloader(env Env, path string, cfg config.Config) (func() config.Config, *liveconfig.Reloader) {
 	r := liveconfig.New(path, func(path string) (config.Config, error) { return loadConfig(env, path) }, cfg, nil, env.Stdout)
 	var mu sync.Mutex
 	prevRaw, prev := cfg, cfg
@@ -1201,7 +1212,7 @@ func newLiveConfig(env Env, path string, cfg config.Config) func() config.Config
 			fmt.Fprintf(env.Stdout, "config reloaded: %s %s to gates waiting or started from now\n", strings.Join(gates, ", "), verb)
 		}
 		return next
-	}
+	}, r
 }
 
 // fixedRunnerKey is a runner setting the runners of a run are built from: get reads it, keep
