@@ -1,0 +1,10 @@
+[
+  {"id": 2001, "user": {"login": "bob"}, "created_at": "2026-12-01T09:00:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2001", "body": "Please split this PR."},
+  {"id": 2002, "user": {"login": "carol"}, "created_at": "2026-12-01T09:30:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2002", "body": "LGTM otherwise."},
+  {"id": 2003, "user": {"login": "alice"}, "created_at": "2026-12-01T09:50:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2003", "body": "/mill fix https://forge.example/acme/widgets/pulls/42#issuecomment-2001"},
+  {"id": 2004, "user": {"login": "bob"}, "created_at": "2026-12-01T09:55:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2004", "body": "Add docs."},
+  {"id": 2005, "user": {"login": "alice"}, "created_at": "2026-12-01T09:56:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2005", "body": "/mill fix 2004"},
+  {"id": 2006, "user": {"login": "carol"}, "created_at": "2026-12-01T10:30:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2006", "body": "Also bump the version.\r\nIn go.mod too."},
+  {"id": 2007, "user": {"login": "alice"}, "created_at": "2026-12-01T10:31:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2007", "body": "/mill fix\r\n\r\n> Also bump the version.\r\n> In go.mod too.\r\n"},
+  {"id": 2008, "user": {"login": "alice"}, "created_at": "2026-12-01T10:50:00Z", "html_url": "https://forge.example/acme/widgets/pulls/42#issuecomment-2008", "body": "/mill fix this in a follow-up, not here."}
+]

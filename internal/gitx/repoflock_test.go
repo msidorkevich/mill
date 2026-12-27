@@ -195,7 +195,7 @@ func TestGitLockWaitStopsOnContextCancel(t *testing.T) {
 	})
 }
 
-func TestFetchWaitsForWorktreeAdministration(t *testing.T) {
+func TestFetchWaitsForWorktreeAddInProgress(t *testing.T) {
 	t.Parallel()
 	r := repo(t)
 	bareRemote(t, r)
