@@ -38,6 +38,45 @@ func TestCIFindingsReturnsOneFindingPerFailingCheck(t *testing.T) {
 	}
 }
 
+func TestCIFindingNamesJobURLAsFullLogWhenLogLinesAreExcerpt(t *testing.T) {
+	t.Parallel()
+	got := CIFindings("0123456789abcdef", []CICheck{{Name: "unit", State: "failure", URL: "https://ci.example/unit", Log: "unit.go:9: boom\n"}})
+	if len(got) != 1 {
+		t.Fatalf("CIFindings = %+v, want one finding", got)
+	}
+	want := "These lines are an excerpt; read the full job log at https://ci.example/unit when they do not show the assertion."
+	if !strings.Contains(got[0].Issue, want) {
+		t.Fatalf("finding lacks %q:\n%s", want, got[0].Issue)
+	}
+}
+
+func TestCIFindingSaysExcerptMayBePartialWithoutJobURL(t *testing.T) {
+	t.Parallel()
+	got := CIFindings("0123456789abcdef", []CICheck{{Name: "unit", State: "failure", Log: "unit.go:9: boom\n"}})
+	if len(got) != 1 {
+		t.Fatalf("CIFindings = %+v, want one finding", got)
+	}
+	want := "These lines are an excerpt and may be partial; no job URL was reported."
+	if !strings.Contains(got[0].Issue, want) {
+		t.Fatalf("finding lacks %q:\n%s", want, got[0].Issue)
+	}
+}
+
+func TestCIFindingWithoutLogLinesKeepsNoLogText(t *testing.T) {
+	t.Parallel()
+	got := CIFindings("0123456789abcdef", []CICheck{{Name: "unit", State: "failure", URL: "https://ci.example/unit"}})
+	if len(got) != 1 {
+		t.Fatalf("CIFindings = %+v, want one finding", got)
+	}
+	want := "The status hook reported no log lines; read the job log at https://ci.example/unit."
+	if !strings.Contains(got[0].Issue, want) {
+		t.Fatalf("finding lacks %q:\n%s", want, got[0].Issue)
+	}
+	if strings.Contains(got[0].Issue, "excerpt") {
+		t.Fatalf("finding without log lines mentions an excerpt:\n%s", got[0].Issue)
+	}
+}
+
 func TestCIFindingsWithoutFailingCheckIsEmpty(t *testing.T) {
 	t.Parallel()
 	if got := CIFindings("0123456789abcdef", []CICheck{{Name: "lint", State: "success"}}); len(got) != 0 {

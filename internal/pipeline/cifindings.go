@@ -43,6 +43,11 @@ func ciFinding(c CICheck) prompt.Finding {
 	}
 	if l := strings.TrimRight(c.Log, "\n"); strings.TrimSpace(l) != "" {
 		issue += "\nFailing log lines:\n" + indent(l)
+		if c.URL != "" {
+			issue += "\nThese lines are an excerpt; read the full job log at " + c.URL + " when they do not show the assertion."
+		} else {
+			issue += "\nThese lines are an excerpt and may be partial; no job URL was reported."
+		}
 	} else {
 		issue += "\nThe status hook reported no log lines"
 		if c.URL != "" {
