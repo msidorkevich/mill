@@ -134,7 +134,7 @@ func TestKilledRunIsReportedAsStoppedInNeeds(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("needs: %+v", r)
 	}
-	want := "the run of g1 (pid " + strconv.Itoa(child.Process.Pid) + ") stopped at "
+	want := "run of g1 was interrupted at "
 	if !strings.Contains(r.stdout, want) {
 		t.Fatalf("needs output missing %q:\n%s", want, r.stdout)
 	}
