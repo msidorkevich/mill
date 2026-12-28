@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -44,12 +45,10 @@ func mtRepo(t *testing.T) (root, bare string, g *gates) {
 func mtStart(t *testing.T, ctx context.Context, root string, g *gates, mergeWait func(context.Context, time.Duration) bool) *asyncRun {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
-		KeepWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, MergeWait: mergeWait, RunWatch: true}
-	go func() {
-		r.done <- Run(ctx, env, []string{"run", "g1"})
-	}()
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
+			KeepWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, MergeWait: mergeWait, RunWatch: true}, []string{"run", "g1"})
+	})
 	t.Cleanup(func() {
 		g.release(t, "all")
 		cancel()

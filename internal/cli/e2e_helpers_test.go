@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -231,13 +232,13 @@ func loopE2EStart(t *testing.T, root string, g *gates, w *loopE2EWaits, args ...
 	t.Helper()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, EventsPoll: groupBPoll,
-		Now:       func() time.Time { return now },
-		KeepWait:  func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) },
-		MergeWait: func(ctx context.Context, _ time.Duration) bool { w.merge.Add(1); return rwSleep(ctx) },
-		RunWatch:  true}
-	go func() { r.done <- Run(ctx, env, args) }()
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, EventsPoll: groupBPoll,
+			Now:       func() time.Time { return now },
+			KeepWait:  func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) },
+			MergeWait: func(ctx context.Context, _ time.Duration) bool { w.merge.Add(1); return rwSleep(ctx) },
+			RunWatch:  true}, args)
+	})
 	t.Cleanup(func() {
 		g.release(t, "all")
 		cancel()
@@ -379,10 +380,9 @@ func approvePlan(t *testing.T, root, id, body string) {
 // run is waited for, so no run outlives its test.
 func startRun(t *testing.T, root string, g *gates) *asyncRun {
 	t.Helper()
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	go func() {
-		r.done <- Run(context.Background(), Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}, []string{"run"})
-	}()
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(context.Background(), Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}, []string{"run"})
+	})
 	t.Cleanup(func() {
 		if err := os.WriteFile(filepath.Join(g.dir, "all"), nil, 0o644); err != nil {
 			t.Error(err)
@@ -402,11 +402,11 @@ func statusOf(t *testing.T, s *store.Store, id string) (status, phase string) {
 	return tk.Status, tk.Phase
 }
 
-// waitSched waits until cond holds, failing with the run's output only when the test binary
-// is about to reach its deadline.
+// waitSched waits until cond holds, failing with the run's output at once when the run
+// returns first, or when the test binary is about to reach its deadline.
 func waitSched(t *testing.T, r *asyncRun, what string, cond func() bool) {
 	t.Helper()
-	runwEventually(t, what, runwOutput(r.stdout, r.stderr), cond)
+	runwEventuallyUntil(t, what, runwOutput(r.stdout, r.stderr), r.ended(), cond)
 }
 
 // waitHeld waits until every task in ids is running its gate (held at its barrier).

@@ -12,7 +12,6 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // bmrE2EImplementers is the number of implementer attempts recorded for task id.
@@ -79,7 +78,7 @@ func TestBmrE2ERunRepublishesBaseMovedBlockAfterParentLands(t *testing.T) {
 
 	// c's publish is refused: it is blocked, keeps its approval and says how to retry.
 	var blocked store.Task
-	testenv.Eventually(t, "g1/c to be blocked by the refused publish", func() bool {
+	runwEventuallyUntil(t, "g1/c to be blocked by the refused publish", runwOutput(r.stdout, r.stderr), r.ended(), func() bool {
 		tk, err := s.GetTask(context.Background(), "g1/c")
 		if err != nil {
 			t.Fatal(err)

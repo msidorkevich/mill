@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"reflect"
 	"sync"
 	"testing"
@@ -133,10 +134,10 @@ func TestRunAwakeClosedOnSignalWhileTaskHeld(t *testing.T) {
 	st := &fakeAwakeStarter{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
-		KeepWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, RunWatch: true, AwakeStart: st.start}
-	go func() { r.done <- Run(ctx, env, []string{"run", "g1"}) }()
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
+			KeepWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, RunWatch: true, AwakeStart: st.start}, []string{"run", "g1"})
+	})
 	t.Cleanup(func() { g.release(t, "all") })
 
 	waitHeld(t, s, r, "g1/q")

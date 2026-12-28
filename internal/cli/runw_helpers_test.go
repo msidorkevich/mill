@@ -24,6 +24,16 @@ func runwEventually(t *testing.T, what string, logs func() string, cond func() b
 	ended = true
 }
 
+// runwEventuallyUntil is runwEventually that also fails at once when end.C is closed before
+// cond holds, such as when the run the condition depends on has returned.
+func runwEventuallyUntil(t *testing.T, what string, logs func() string, end testenv.End, cond func() bool) {
+	t.Helper()
+	ended := false
+	defer runwLogUnlessEnded(t, what, logs, &ended)
+	testenv.EventuallyUntil(t, what, cond, end)
+	ended = true
+}
+
 // runwReceive is testenv.Receive that, when nothing arrives, also logs what logs returns.
 func runwReceive[T any](t *testing.T, what string, logs func() string, ch <-chan T) T {
 	t.Helper()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -247,12 +248,11 @@ func TestBaseWatchRedHeadHoldsTheReachedTaskUntilTheBaseIsGreen(t *testing.T) {
 	}
 
 	// `mill run` does not start the task that owns the failing package.
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	go func() {
-		r.done <- Run(context.Background(), Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root,
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(context.Background(), Env{Stdout: stdout, Stderr: stderr, Dir: root,
 			SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, EventsPoll: groupBPoll,
 			Now: func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }}, []string{"run", "g1"})
-	}()
+	})
 	t.Cleanup(func() {
 		// Whatever the test reached, turn the base green so that the run can end.
 		f.green(t)

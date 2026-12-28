@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,11 +155,10 @@ func crossRepoPlanBody(t *testing.T, goal string, tasks ...crossRepoTask) string
 // barrier of g is released and the run is waited for, so no run outlives its test.
 func crossRepoStart(t *testing.T, p *crossRepoPair, root string, g *gates) *asyncRun {
 	t.Helper()
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	go func() {
-		r.done <- Run(context.Background(), Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, StorePath: p.shared,
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(context.Background(), Env{Stdout: stdout, Stderr: stderr, Dir: root, StorePath: p.shared,
 			SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}, []string{"run"})
-	}()
+	})
 	t.Cleanup(func() {
 		if err := os.WriteFile(filepath.Join(g.dir, "all"), nil, 0o644); err != nil {
 			t.Error(err)

@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -163,14 +164,14 @@ func cmdStart(t *testing.T, root string, g *gates, keeps *atomic.Int32) *asyncRu
 	t.Helper()
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &asyncRun{stdout: &syncBuffer{}, stderr: &syncBuffer{}, done: make(chan int, 1)}
-	env := Env{Stdout: r.stdout, Stderr: r.stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, EventsPoll: groupBPoll,
-		Now:        func() time.Time { return now },
-		KeepWait:   func(ctx context.Context, _ time.Duration) bool { keeps.Add(1); return rwSleep(ctx) },
-		MergeWait:  func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) },
-		CIPollWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) },
-		RunWatch:   true}
-	go func() { r.done <- Run(ctx, env, []string{"run"}) }()
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, EventsPoll: groupBPoll,
+			Now:        func() time.Time { return now },
+			KeepWait:   func(ctx context.Context, _ time.Duration) bool { keeps.Add(1); return rwSleep(ctx) },
+			MergeWait:  func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) },
+			CIPollWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) },
+			RunWatch:   true}, []string{"run"})
+	})
 	t.Cleanup(func() {
 		g.release(t, "all")
 		cancel()
