@@ -55,17 +55,16 @@ func TestRetryHeldWorkPublishesWhilePendingTaskStarts(t *testing.T) {
 	s := openTestStore(t, root)
 	rpbBlock(t, s, "g2/a")
 
-	done := make(chan result, 1)
-	go func() { done <- groupBRun(t, root, "run", "g2", "--retry-blocked") }()
-	testenv.Eventually(t, "the publish hook of g2/a to start", func() bool {
+	done, end := swuGo("mill run returned", func() result { return groupBRun(t, root, "run", "g2", "--retry-blocked") })
+	testenv.EventuallyUntil(t, "the publish hook of g2/a to start", func() bool {
 		_, err := os.Stat(started)
 		return err == nil
-	})
+	}, end)
 	// The publish cannot finish before the release: g2/b must start meanwhile.
-	testenv.Eventually(t, "g2/b to start while g2/a is being published", func() bool {
+	testenv.EventuallyUntil(t, "g2/b to start while g2/a is being published", func() bool {
 		st, _ := statusOf(t, s, "g2/b")
 		return st != store.TaskPending
-	})
+	}, end)
 	f, err := os.OpenFile(release, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)

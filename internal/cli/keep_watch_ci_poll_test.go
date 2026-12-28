@@ -87,22 +87,21 @@ func TestKeepWatchCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.
 				}}
 			ctx, cancel := context.WithCancel(testenv.HangContext(t))
 			defer cancel()
-			code := make(chan int, 1)
-			go func() { code <- Run(ctx, env, args) }()
+			code, end := swuGo("keep --watch returned", func() int { return Run(ctx, env, args) })
 
 			// The poll waits the 1m default (no --interval) before its first round: the pass
 			// polls CI at its start, and this one is blocked before it does.
-			if d := testenv.Receive(t, "the CI poll's first wait", waits); d != time.Minute {
+			if d := testenv.ReceiveUntil(t, "the CI poll's first wait", waits, end); d != time.Minute {
 				t.Errorf("first CI poll wait = %s, want the default interval 1m0s", d)
 			}
-			testenv.Receive(t, "the combined check to block on its barrier", inCheck)
+			testenv.ReceiveUntil(t, "the combined check to block on its barrier", inCheck, end)
 			s := openTestStore(t, root)
 			h.ciPollCalls(t)
 			start := clock()
 
 			// One interval of the injected clock later, the first round finds CI pending.
-			next <- true
-			if d := testenv.Receive(t, "the first CI poll round to end", waits); d != time.Minute {
+			testenv.SendUntil(t, "the first CI poll round's start", next, true, end)
+			if d := testenv.ReceiveUntil(t, "the first CI poll round to end", waits, end); d != time.Minute {
 				t.Errorf("second CI poll wait = %s, want 1m0s", d)
 			}
 			if got := clock().Sub(start); got != time.Minute {
@@ -121,8 +120,8 @@ func TestKeepWatchCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.
 			// CI turns green while the combined check is still blocked: the next round, one more
 			// interval later, records it and marks the PR ready.
 			h.ciPollScript(t, "g2/a", "success", "")
-			next <- true
-			if d := testenv.Receive(t, "the second CI poll round to end", waits); d != time.Minute {
+			testenv.SendUntil(t, "the second CI poll round's start", next, true, end)
+			if d := testenv.ReceiveUntil(t, "the second CI poll round to end", waits, end); d != time.Minute {
 				t.Errorf("third CI poll wait = %s, want 1m0s", d)
 			}
 			if got := clock().Sub(start); got != 2*time.Minute {
@@ -210,14 +209,13 @@ func TestKeepWatchCIPollKeepsJSONStdoutJSONOnly(t *testing.T) {
 		}}
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	code := make(chan int, 1)
-	go func() { code <- Run(ctx, env, []string{"keep", "g2", "--watch", "--json"}) }()
+	code, end := swuGo("keep --watch returned", func() int { return Run(ctx, env, []string{"keep", "g2", "--watch", "--json"}) })
 
-	testenv.Receive(t, "the first pass to end", passEnded)
+	testenv.ReceiveUntil(t, "the first pass to end", passEnded, end)
 	// CI turns green; the poll's round records it, printing its lines, and marks the PR ready.
 	h.ciPollScript(t, "g2/a", "success", "")
 	close(next)
-	testenv.Receive(t, "the CI poll round to end", roundDone)
+	testenv.ReceiveUntil(t, "the CI poll round to end", roundDone, end)
 	s := openTestStore(t, root)
 	if n := runCIPollMarkedReady(t, s, "g2/a"); n != 1 {
 		t.Fatalf("g2/a marked ready %d times by the CI poll, want 1\nstderr: %s", n, stderr)

@@ -391,7 +391,7 @@ func TestTaskRunWaitsForSchedulerHoldingRunLock(t *testing.T) {
 	s := openTestStore(t, root)
 
 	r := startTaskRun(t, ctx, root, "--file", tf)
-	waitFor(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") })
+	testenv.EventuallyUntil(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") }, r.ended())
 	if !strings.Contains(r.stdout.String(), "the running scheduler (pid "+strconv.Itoa(os.Getpid())+") will run it") {
 		t.Fatalf("queued line: %s", r.stdout)
 	}
@@ -445,7 +445,7 @@ func TestTaskRunWaitingForSchedulerReportsBlockedTask(t *testing.T) {
 	s := openTestStore(t, root)
 
 	r := startTaskRun(t, ctx, root, "--file", tf)
-	waitFor(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") })
+	testenv.EventuallyUntil(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") }, r.ended())
 	if err := s.SetTaskStatus(ctx, "hello", store.TaskBlocked, "", "gate kept failing"); err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +464,7 @@ func TestTaskRunRunsTaskItselfWhenSchedulerStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := startTaskRun(t, ctx, root, "--file", tf)
-	waitFor(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") })
+	testenv.EventuallyUntil(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") }, r.ended())
 	if err := l.Release(); err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestTaskRunWaitingLeavesOtherRunningAttemptsAndStaysQueuedOnInterrupt(t *te
 	ctx, cancel := context.WithCancel(bg)
 	defer cancel()
 	r := startTaskRun(t, ctx, root, "--file", tf)
-	waitFor(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") })
+	testenv.EventuallyUntil(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") }, r.ended())
 	cancel()
 	code := r.wait(t)
 	if code != ExitError || !strings.Contains(r.stderr.String(), "hello stays queued") {
@@ -585,7 +585,7 @@ func TestTaskRunRetryUnderSchedulerRequeuesBlockedTask(t *testing.T) {
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	r := startTaskRun(t, cctx, root, "--file", tf, "--retry")
-	waitFor(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") })
+	testenv.EventuallyUntil(t, "the task to be queued", func() bool { return strings.Contains(r.stdout.String(), "queued hello") }, r.ended())
 	if h, err := s.GetTask(ctx, "hello"); err != nil || h.Status != store.TaskPending {
 		t.Fatalf("hello = %+v, %v; want pending", h, err)
 	}

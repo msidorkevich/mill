@@ -39,10 +39,10 @@ func crashScript(t *testing.T, holdDir string) string {
 }}`
 }
 
-// flkWaitFor polls cond until it holds, naming what and the run's output if the test hangs.
-// The hang limit only guards against a hung run; it never decides the outcome of a run that
-// gets there.
-func flkWaitFor(t *testing.T, what string, out *syncBuffer, cond func() bool) {
+// flkWaitFor polls cond until it holds, naming what and the run's output if the test hangs or
+// end, the end of the run, comes first. The hang limit only guards against a hung run; it
+// never decides the outcome of a run that gets there.
+func flkWaitFor(t *testing.T, what string, out *syncBuffer, end testenv.End, cond func() bool) {
 	t.Helper()
 	held := false
 	defer func() {
@@ -50,7 +50,7 @@ func flkWaitFor(t *testing.T, what string, out *syncBuffer, cond func() bool) {
 			t.Logf("output:\n%s", out)
 		}
 	}()
-	testenv.Eventually(t, what, cond)
+	testenv.EventuallyUntil(t, what, cond, end)
 	held = true
 }
 
@@ -75,12 +75,11 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 	if err := first.Start(); err != nil {
 		t.Fatal(err)
 	}
-	waited := false
+	firstExited := make(chan struct{})
+	go func() { first.Wait(); close(firstExited) }()
 	defer func() {
-		if !waited {
-			first.Process.Kill()
-			first.Wait()
-		}
+		first.Process.Kill()
+		<-firstExited
 	}()
 
 	s, err := store.Open(ctx, paths.DB, store.Options{})
@@ -90,7 +89,7 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 	defer s.Close()
 
 	// Kill mill while b's implementer (held until the test ends) runs and a is verified.
-	flkWaitFor(t, "g1/b's implementer to run with g1/a verified", firstOut, func() bool {
+	flkWaitFor(t, "g1/b's implementer to run with g1/a verified", firstOut, testenv.End{What: "the first mill run exited", C: firstExited}, func() bool {
 		atts, err := s.Attempts(ctx, "g1/b")
 		if err != nil {
 			t.Fatal(err)
@@ -109,8 +108,7 @@ func TestCrashKilledRunRecoversWithoutDuplicates(t *testing.T) {
 	if err := first.Process.Signal(syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	first.Wait()
-	waited = true
+	testenv.Receive(t, "the killed mill run to be reaped", firstExited)
 
 	lock, err := runlock.Acquire(paths.RunLock)
 	if err != nil {

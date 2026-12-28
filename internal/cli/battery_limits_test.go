@@ -243,15 +243,14 @@ func TestBatteryBelowMinLevelHoldsNewAgentsAndGatesRunningOnesFinish(t *testing.
 			firstID <- req.TaskID
 		})
 	})
-	done := make(chan result, 1)
-	go func() { done <- batlRun(t, root, probe) }()
-	id := testenv.Receive(t, "the first agent", firstID)
+	done, end := swuGo("mill run returned", func() result { return batlRun(t, root, probe) })
+	id := testenv.ReceiveUntil(t, "the first agent", firstID, end)
 	s := wrdStore(t, root)
 	// The agent finished; its gate waits for the hold to end instead of starting.
-	testenv.Eventually(t, "the first task's gate to wait for the battery", func() bool {
+	testenv.EventuallyUntil(t, "the first task's gate to wait for the battery", func() bool {
 		tk, err := s.GetTask(context.Background(), id)
 		return err == nil && tk.Phase == store.PhaseGateWait && strings.Contains(tk.Reason, "holding new work")
-	})
+	}, end)
 	if n := startedWhileHeld.Load(); n != 0 {
 		t.Fatalf("%d agents started below battery_min_level", n)
 	}

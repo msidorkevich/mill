@@ -52,11 +52,17 @@ func opsRunAction(g, action string) opsCmdAction {
 // opsRunAsync runs mill in root with env under ctx in a goroutine; the returned channel
 // receives the exit code.
 func opsRunAsync(ctx context.Context, root string, env Env, args ...string) (<-chan int, *bytes.Buffer, *bytes.Buffer) {
+	done, _, out, errb := swuOpsRunAsync(ctx, root, env, args...)
+	return done, out, errb
+}
+
+// swuOpsRunAsync is opsRunAsync that also returns the End of waits for a state mill should
+// reach: it is closed once mill has returned.
+func swuOpsRunAsync(ctx context.Context, root string, env Env, args ...string) (<-chan int, testenv.End, *bytes.Buffer, *bytes.Buffer) {
 	var out, errb bytes.Buffer
 	env.Stdout, env.Stderr, env.Dir = &lockedWriter{w: &out}, &lockedWriter{w: &errb}, root
-	done := make(chan int, 1)
-	go func() { done <- Run(ctx, env, args) }()
-	return done, &out, &errb
+	done, end := swuGo("mill "+strings.Join(args, " ")+" returned", func() int { return Run(ctx, env, args) })
+	return done, end, &out, &errb
 }
 
 // opsRunBlockingWait is a keep wait that reports on waiting each time it starts waiting and
@@ -130,8 +136,8 @@ func TestRetryRequestToRunningSchedulerRecordsOneRetry(t *testing.T) {
 	waiting := make(chan struct{}, 1)
 	env := opsCmdEnv("")
 	env.RunWatch, env.KeepWait = true, opsRunBlockingWait(waiting)
-	done, out, errb := opsRunAsync(ctx, root, env, "run", "g1")
-	opsRunAwait(t, "the run to watch g1", waiting)
+	done, end, out, errb := swuOpsRunAsync(ctx, root, env, "run", "g1")
+	testenv.ReceiveUntil(t, "the run to watch g1", waiting, end)
 
 	r := runEnv(t, root, opsCmdEnv(""), "run", "g1", "--retry-blocked")
 	if r.code != ExitOK || !strings.Contains(r.stdout, fmt.Sprintf("running scheduler (pid %d)", os.Getpid())) {
@@ -230,8 +236,8 @@ func TestAutoWatchRecordsNothing(t *testing.T) {
 	waiting := make(chan struct{}, 1)
 	env := opsCmdEnv(store.OpOriginAuto)
 	env.KeepWait = opsRunBlockingWait(waiting)
-	done, out, errb := opsRunAsync(ctx, root, env, "keep", "--watch")
-	opsRunAwait(t, "the watch to wait", waiting)
+	done, end, out, errb := swuOpsRunAsync(ctx, root, env, "keep", "--watch")
+	testenv.ReceiveUntil(t, "the watch to wait", waiting, end)
 	cancel()
 	if code := opsRunAwait(t, "the watch to end", done); code != ExitOK {
 		t.Fatalf("keep --watch = %d\n%s\n%s", code, out, errb)
@@ -248,14 +254,14 @@ func TestCancelledRunRecordsKilled(t *testing.T) {
 	waiting := make(chan struct{}, 1)
 	env := opsCmdEnv("")
 	env.RunWatch, env.KeepWait = true, opsRunBlockingWait(waiting)
-	done, out, errb := opsRunAsync(ctx, root, env, "run")
-	opsRunAwait(t, "the run to watch its published goals", waiting)
+	done, end, out, errb := swuOpsRunAsync(ctx, root, env, "run")
+	testenv.ReceiveUntil(t, "the run to watch its published goals", waiting, end)
 	if k := opsRunKilled(t, root); len(k) != 0 {
 		t.Fatalf("killed events before the cancel: %v", k)
 	}
 
 	cancel()
-	waitFor(t, "a killed event for each goal", func() bool { return len(opsRunKilled(t, root)) >= 2 })
+	testenv.EventuallyUntil(t, "a killed event for each goal", func() bool { return len(opsRunKilled(t, root)) >= 2 }, end)
 	opsRunAwait(t, "the run to end", done)
 	opsCmdWant(t, root,
 		opsRunAction("g1", store.OpRunStart), opsRunAction("g2", store.OpRunStart),
@@ -275,14 +281,14 @@ func TestCancelledWatchRecordsKilled(t *testing.T) {
 		env := opsCmdEnv("")
 		env.KeepWait = opsRunBlockingWait(waiting)
 		before := len(opsRunKilled(t, root))
-		done, out, errb := opsRunAsync(ctx, root, env, args...)
-		opsRunAwait(t, "the watch to wait", waiting)
+		done, end, out, errb := swuOpsRunAsync(ctx, root, env, args...)
+		testenv.ReceiveUntil(t, "the watch to wait", waiting, end)
 		cancel()
 		want := 2
 		if len(args) == 3 {
 			want = 1
 		}
-		waitFor(t, "a killed event for each watched goal", func() bool { return len(opsRunKilled(t, root)) >= before+want })
+		testenv.EventuallyUntil(t, "a killed event for each watched goal", func() bool { return len(opsRunKilled(t, root)) >= before+want }, end)
 		if code := opsRunAwait(t, "the watch to end", done); code != ExitOK {
 			t.Fatalf("%v = %d\n%s\n%s", args, code, out, errb)
 		}

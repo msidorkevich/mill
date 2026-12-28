@@ -44,22 +44,22 @@ func TestRunAppliesRetryRequestWhenAllVerified(t *testing.T) {
 	addRemote(t, root)
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := blockedUpStart(t, ctx, root, true)
+	out, done, end := blockedUpStart(t, ctx, root, true)
 
 	s := openTestStore(t, root)
 	published := func(id string) bool {
 		st := blockedUpTask(t, s, id)
 		return st == store.TaskPublished || st == store.TaskCIGreen
 	}
-	testenv.Eventually(t, "every task of g2 is verified and published", func() bool {
+	testenv.EventuallyUntil(t, "every task of g2 is verified and published", func() bool {
 		return published("g2/a") && published("g2/b")
-	})
+	}, end)
 	// The summary is printed once the scheduler returned: from then on only the watch reads
 	// the retry requests.
-	testenv.Eventually(t, "the run keeps g2 after its scheduler ended", func() bool {
+	testenv.EventuallyUntil(t, "the run keeps g2 after its scheduler ended", func() bool {
 		o := out.String()
 		return strings.Contains(o, "Watching g2") && strings.Contains(o, "Done: all tasks are published")
-	})
+	}, end)
 	if c := attemptCount(t, s, "g2/b"); c != 1 {
 		t.Fatalf("g2/b has %d attempts before the retry, want 1", c)
 	}
@@ -76,17 +76,17 @@ func TestRunAppliesRetryRequestWhenAllVerified(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	testenv.Eventually(t, "the run consumes the retry request of g2", func() bool {
+	testenv.EventuallyUntil(t, "the run consumes the retry request of g2", func() bool {
 		reqs, err := s.RetryRequests(bg)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return !slices.ContainsFunc(reqs, func(r store.RetryRequest) bool { return r.GoalID == "g2" })
-	})
-	testenv.Eventually(t, "the retried g2/b runs again and is verified", func() bool {
+	}, end)
+	testenv.EventuallyUntil(t, "the retried g2/b runs again and is verified", func() bool {
 		st := blockedUpTask(t, s, "g2/b")
 		return attemptCount(t, s, "g2/b") == 2 && (st == store.TaskVerified || published("g2/b"))
-	})
+	}, end)
 	reqs, err := s.RetryRequests(bg)
 	if err != nil {
 		t.Fatal(err)

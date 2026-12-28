@@ -196,10 +196,10 @@ func TestRunCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.T) {
 		release()
 		testenv.Receive(t, "the keeper pass to end", passEnded)
 	}()
-	testenv.Eventually(t, "the combined check to block on its barrier", func() bool {
+	testenv.EventuallyUntil(t, "the combined check to block on its barrier", func() bool {
 		_, err := os.Stat(started)
 		return err == nil
-	})
+	}, testenv.End{What: "the keeper pass returned", C: passEnded})
 	if err := e.s.ReleaseClaims(ctx, other, []string{"g2/a"}); err != nil {
 		t.Fatal(err)
 	}

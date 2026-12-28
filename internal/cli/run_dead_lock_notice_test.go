@@ -81,14 +81,13 @@ func TestRunDeadLockNoticeFileRecordsRunLogInLock(t *testing.T) {
 		}
 		return os.Getenv(k)
 	}
-	done := make(chan result, 1)
-	go func() {
-		done <- runEnv(t, root, Env{SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, Getenv: getenv}, "run", "g1")
-	}()
-	testenv.Eventually(t, "the worker to start", func() bool {
+	done, end := swuGo("mill run returned", func() result {
+		return runEnv(t, root, Env{SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll, Getenv: getenv}, "run", "g1")
+	})
+	testenv.EventuallyUntil(t, "the worker to start", func() bool {
 		_, err := os.Stat(started)
 		return err == nil
-	})
+	}, end)
 	_, sc, held, err := runlock.Holder(project.PathsAt(root).RunLock)
 	if err != nil || !held || sc.Log != logPath {
 		t.Errorf("Holder = scope %+v held %v err %v, want Log %q", sc, held, err, logPath)

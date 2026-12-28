@@ -254,7 +254,12 @@ func TestRestartAtLoginAgentStartedWhileRunIsLiveRetriesNothing(t *testing.T) {
 	launchAtBootstrap(t, root, started)
 
 	r := runEnv(t, root, env, "run", "g2", "--no-watch")
-	agent := testenv.Receive(t, "the agent started by bootstrap", started)
+	// Bootstrap runs inside `mill run`, the only sender: once runEnv returned, no start
+	// can arrive any more.
+	runReturned := make(chan struct{})
+	close(runReturned)
+	agent := testenv.ReceiveUntil(t, "the agent started by bootstrap", started,
+		testenv.End{What: "mill run returned", C: runReturned})
 	if agent.code != ExitOK || !strings.Contains(agent.stdout, "nothing to restart") {
 		t.Errorf("the agent's run while `mill run` is live: %+v", agent)
 	}

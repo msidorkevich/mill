@@ -61,21 +61,21 @@ func rlStartMarked(t *testing.T, bin, marker string) (int, chan struct{}) {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	t.Cleanup(func() { syscall.Kill(-pid, syscall.SIGKILL); <-done })
-	rlWaitMarked(t, marker, pid)
+	rlWaitMarked(t, marker, pid, done)
 	return pid, done
 }
 
 // rlWaitMarked polls until pid shows up as sleep carrying marker, so the test does not race
-// the helper's exec.
-func rlWaitMarked(t *testing.T, marker string, pid int) {
+// the helper's exec. It fails at once when done, closed once pid has exited, is closed first.
+func rlWaitMarked(t *testing.T, marker string, pid int, done <-chan struct{}) {
 	t.Helper()
-	testenv.Eventually(t, fmt.Sprintf("process %d to appear as sleep with marker %s", pid, marker), func() bool {
+	testenv.EventuallyUntil(t, fmt.Sprintf("process %d to appear as sleep with marker %s", pid, marker), func() bool {
 		found, err := host.MarkedProcesses(marker)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return slices.ContainsFunc(found, func(l host.Leftover) bool { return l.PID == pid && l.Command == "sleep" })
-	})
+	}, testenv.End{What: fmt.Sprintf("process %d exited", pid), C: done})
 }
 
 func TestRecoveryReapsProcessesMarkedWithADeadAttemptsMarker(t *testing.T) {

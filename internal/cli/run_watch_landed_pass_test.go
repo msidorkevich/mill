@@ -41,15 +41,21 @@ func ldpRepo(t *testing.T, dir string) (root, bare string) {
 
 // ldpLandDuringGate waits for a's gate to start after its restack in the keeper pass, then
 // lands a as another step of the same pass would: its claim is released and it is landed.
-// It gives up only when ctx (the test's testenv.HangContext) ends.
-func ldpLandDuringGate(ctx context.Context, s *store.Store, dir string) error {
+// It gives up when ctx (the test's testenv.HangContext) ends, or at once when runEnded, closed
+// once mill run returned, is closed before the gate started.
+func ldpLandDuringGate(ctx context.Context, s *store.Store, dir string, runEnded <-chan struct{}) error {
 	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
-			break
-		}
+	started := func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	}
+	for !started() {
 		select {
+		case <-runEnded:
+			if !started() { // the gate may have started just before the run returned
+				return errors.New("mill run returned while waiting for a's gate to start after its restack in the keeper pass; it can no longer happen")
+			}
 		case <-ctx.Done():
 			return errors.New("a's gate did not start after its restack in the keeper pass before the test binary's deadline")
 		case <-tick.C:
@@ -87,6 +93,7 @@ func TestRunKeepsWatchingGoalWhenTaskLandsDuringKeeperPass(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	landed := make(chan error, 1)
+	runEnded := make(chan struct{})
 	hang := testenv.HangContext(t)
 	hung := runwHung(t) // only a hung watch gets this far
 	waits := 0
@@ -98,13 +105,18 @@ func TestRunKeepsWatchingGoalWhenTaskLandsDuringKeeperPass(t *testing.T) {
 			f := forge(t, bare)
 			forgeCommit(t, f, "w.txt", "main w\n", "main writes w.txt")
 			gitC(t, f, "push", "-q", "origin", "main")
-			go func() { landed <- ldpLandDuringGate(hang, s, dir) }()
+			go func() { landed <- ldpLandDuringGate(hang, s, dir, runEnded) }()
 		case hung():
 			cancel()
 		}
 		return rwSleep(ctx)
 	}
 	r := rwRun(t, ctx, root, wait, "run", "g2")
+	close(runEnded)
+	if waits == 0 {
+		// Nothing started the landing, so nothing would send on landed.
+		t.Fatalf("mill run returned before its first keep wait, so g2/a was never landed during its gate\nstdout:\n%s\nstderr:\n%s", r.stdout, r.stderr)
+	}
 	if err := testenv.Receive(t, "the landing of g2/a during its gate", landed); err != nil {
 		t.Fatalf("%v\nstdout:\n%s\nstderr:\n%s", err, r.stdout, r.stderr)
 	}
