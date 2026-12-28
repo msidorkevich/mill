@@ -48,7 +48,7 @@ M = { low = "sonnet", medium = "opus", high = "opus" }
 
 [roles]
 planner = "opus"          # model that plans goals
-verifier_min = "sonnet"   # verifiers run on the implementer's model or this, whichever tier is higher
+verifier_min = "opus"     # every verifier runs on opus (the implementer's model or this, whichever tier is higher)
 
 [budget.attempt]          # per attempt; 0 or absent = no limit in that unit
 usd = 2.0
