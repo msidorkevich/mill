@@ -1,0 +1,3 @@
+{"total_count": 1, "workflow_runs": [
+  {"id": 77, "name": "check", "path": ".github/workflows/check.yml", "head_sha": "0123456789abcdef0123456789abcdef01234567", "status": "completed", "conclusion": "failure", "html_url": "https://github.example/acme/widgets/actions/runs/77"}
+]}

@@ -52,6 +52,10 @@
 # When no line matches it holds the last 60 lines of the job log, cut to
 # 4096 bytes keeping the last lines. When the log cannot be fetched the check has no "log" and the
 # hook only warns on stderr.
+# A completed workflow run of head_sha that failed (failure or startup_failure) without any job
+# (no check run points into it and its jobs list is empty) is a workflow file issue: it becomes a
+# failure check named by the workflow path (.github/workflows/<file>), with the run's html_url and
+# a summary telling to run actionlint on the file.
 # On base-status it prints the same mill/status@1 object for the base branch's head_sha, with the
 # same rules (newest result per check name, mill/... contexts left out, failing Actions job logs)
 # but without looking up a pull request: "draft" and "mergeable" are left out and "url" is the
@@ -457,6 +461,24 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 	owner=${repo%%/*}
 	statuses=$(api_call GET "/repos/$repo/commits/$head_sha/status?per_page=100")
 	runs=$(api_call GET "/repos/$repo/commits/$head_sha/check-runs?per_page=100")
+	# A workflow run that failed without any job (a workflow file issue: invalid YAML or syntax)
+	# has no check run. Candidates are the failed runs no check run points into; each is
+	# confirmed by its jobs listing being empty.
+	wfruns=$(api_call GET "/repos/$repo/actions/runs?head_sha=$head_sha&per_page=100")
+	wf_candidates=$(printf '%s' "$wfruns" | jq -c --argjson runs "$runs" '
+		[(.workflow_runs // [])[]
+			| select(.status == "completed" and (.conclusion | IN("failure", "startup_failure")))
+			| select(.id as $id | all(($runs.check_runs // [])[]; ((.details_url // "") | contains("/actions/runs/\($id)/")) | not))]') ||
+		die "unexpected response listing the workflow runs of $head_sha"
+	wf_failed="[]"
+	for wf_id in $(printf '%s' "$wf_candidates" | jq -r '.[].id'); do
+		wf_jobs=$(api_call GET "/repos/$repo/actions/runs/$wf_id/jobs?per_page=1")
+		wf_failed=$(jq -nc --argjson acc "$wf_failed" --argjson cand "$wf_candidates" --argjson jobs "$wf_jobs" --argjson id "$wf_id" '
+			if $jobs.total_count == 0 then $acc + [$cand[] | select(.id == $id)]
+			elif ($jobs.total_count | type) == "number" then $acc
+			else error("no total_count") end') ||
+			die "unexpected response listing the jobs of workflow run $wf_id"
+	done
 	# A CI probe branch has no PR: report its head's state and print url "".
 	ci_probe=$(field ci_probe)
 	pr_url=""
@@ -484,7 +506,7 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			| if . == "MERGEABLE" then "mergeable" elif . == "CONFLICTING" then "conflicting" else "unknown" end') ||
 			die "unexpected response reading pull request #$number"
 	fi
-	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --arg url "$pr_url" --arg probe "$ci_probe" \
+	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --argjson wf "$wf_failed" --arg url "$pr_url" --arg probe "$ci_probe" \
 		--arg draft "$pr_draft" --arg mergeable "$pr_mergeable" '
 		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
 		def cut($n):
@@ -522,6 +544,9 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 				([(.details_url // "") | capture("/actions/runs/[0-9]+/job/(?<job>[0-9]+)")][0].job // null) as $job
 				| if $job != null then {_job: $job} else {} end
 			  else {} end)]
+		 + [$wf[] | (.path // .name // "workflow") as $p
+			| {name: $p, url: (.html_url // ""), state: "failure",
+			   summary: "the workflow run failed without any job: \($p) likely has a workflow file issue (invalid YAML or workflow syntax); run actionlint on it"}]
 		) as $checks
 		| {
 			schema: "mill/status@1",
