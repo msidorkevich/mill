@@ -28,6 +28,10 @@ func keepGoingPush(ctx context.Context, o Options, t store.Task, br store.Branch
 	if err != nil || !ok {
 		return "", pushErr
 	}
+	// A renew replaces the recorded commit: the branch still at it is not a push to adopt.
+	if o.Renew && tip == br.PublishedSHA {
+		return "", pushErr
+	}
 	if err := gitx.FetchRemoteCommit(ctx, root, remote, ref, tip); err != nil {
 		return "", pushErr
 	}

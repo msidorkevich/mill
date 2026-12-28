@@ -59,6 +59,10 @@ type Options struct {
 	// SkipGate publishes a head the gate did not pass at without re-running it: the review's
 	// CI checks it instead (restack_gate = "ci"). gate_sha is left unchanged.
 	SkipGate bool
+	// Renew pushes a published task again when nothing changed: a commit of the same tree and
+	// parent as its published one, with a different id (see renewedCommit). A task that is
+	// not published is refused.
+	Renew bool
 	// LandParent, when set, lands the stacked parent parentID in mill (after its review was
 	// merged) and reports whether it did. Publish and Republish then check the
 	// parent of a task stacked on review/<parent> before every push (ParentState) and
@@ -283,6 +287,9 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	if br.HeadSHA == "" {
 		return res, fmt.Errorf("task %s has no recorded head commit; run `mill task show %s`", id, id)
 	}
+	if err := checkRenew(o, t, br); err != nil {
+		return res, err
+	}
 
 	// The remote must exist in git before anything is fetched or pushed.
 	if cfg.Remote == "" {
@@ -372,11 +379,15 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 
+	renew := false
 	if res.Republish && br.PublishedSHA != "" {
 		// A published commit that cannot be read here (not fetched, or collected) is not
 		// refused as unchanged: publishing again is how it is replaced, and the push's lease
 		// still guards the remote branch.
-		if same, err := publishedMatches(ctx, root, id, br, tree, st.parentSHA); err == nil && same {
+		// A renew pushes the unchanged commit again with a new id (renewedCommit).
+		same, err := publishedMatches(ctx, root, id, br, tree, st.parentSHA)
+		renew = err == nil && same && o.Renew
+		if err == nil && same && !renew {
 			return res, &RefusedError{Rule: ruleStatus, PublishedSHA: br.PublishedSHA,
 				Msg: fmt.Sprintf("task %s is already published at %s with no new changes; nothing to publish", id, strx.Short(br.PublishedSHA))}
 		}
@@ -387,11 +398,16 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 	prevOnto := br.PublishedOnto
-	sha, err := gitx.CommitTree(ctx, root, tree, st.parentSHA, msg)
-	if err != nil {
-		return res, fmt.Errorf("create the squashed commit: %w", err)
+	var sha string
+	if renew {
+		sha, err = renewedCommit(ctx, root, id, tree, st.parentSHA, msg, br.PublishedSHA)
+	} else if sha, err = gitx.CommitTree(ctx, root, tree, st.parentSHA, msg); err != nil {
+		err = fmt.Errorf("create the squashed commit: %w", err)
 	}
-	pushed, err := keepGoingPush(ctx, o, t, br, st, tree, sha)
+	if err != nil {
+		return res, err
+	}
+	pushed, err := renewPush(ctx, o, t, br, st, tree, sha)
 	if err != nil {
 		lease := "it must not exist yet"
 		if br.PublishedSHA != "" {
