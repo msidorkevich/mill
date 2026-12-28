@@ -80,6 +80,9 @@ type ghServer struct {
 	// head_sha query; rerunStatus, when set, answers each rerun-failed-jobs POST with this code.
 	workflowRuns []map[string]any
 	rerunStatus  int
+	// runJobs holds the jobs response of each workflow run id, served to GET actions/runs/{id}/jobs;
+	// a run without an entry has no jobs (total_count 0).
+	runJobs map[int]map[string]any
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -147,6 +150,17 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(http.StatusOK, map[string]any{"total_count": len(list), "workflow_runs": list})
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoPath+"/actions/runs/") && strings.HasSuffix(r.URL.Path, "/jobs"):
+		var id int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(r.URL.Path, repoPath+"/actions/runs/"), "%d/jobs", &id); err != nil {
+			reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		jobs, ok := s.runJobs[id]
+		if !ok {
+			jobs = map[string]any{"total_count": 0, "jobs": []map[string]any{}}
+		}
+		reply(http.StatusOK, jobs)
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, repoPath+"/actions/runs/") && strings.HasSuffix(r.URL.Path, "/rerun-failed-jobs"):
 		if s.rerunStatus != 0 {
 			reply(s.rerunStatus, map[string]string{"message": "Resource not accessible by personal access token"})
@@ -993,7 +1007,8 @@ func TestGitHubStatusForCIProbeSkipsPRLookup(t *testing.T) {
 		}
 		paths = append(paths, r.Path)
 	}
-	want := []string{"/repos/acme/widgets/commits/" + ghSHA + "/status", "/repos/acme/widgets/commits/" + ghSHA + "/check-runs"}
+	want := []string{"/repos/acme/widgets/commits/" + ghSHA + "/status", "/repos/acme/widgets/commits/" + ghSHA + "/check-runs",
+		"/repos/acme/widgets/actions/runs"}
 	if strings.Join(paths, " ") != strings.Join(want, " ") {
 		t.Fatalf("requests = %v, want %v", paths, want)
 	}
@@ -2506,5 +2521,103 @@ func TestGhStatusLogKeepsPlainGoTestBlock(t *testing.T) {
 	checkBlockExcerpt(t, log)
 	if !strings.Contains(log, "Z     ci_e2e_test.go:212:") || strings.Contains(log, "=== RUN") {
 		t.Fatalf("log =\n%s\nwant each block to start at its _test.go:N: line, before the RUN line", log)
+	}
+}
+
+// ghStatusFixtureJSON decodes testdata/github/<dir>/<name> into v.
+func ghStatusFixtureJSON(t *testing.T, dir, name string, v any) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "github", dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		t.Fatalf("decode fixture %s/%s: %v", dir, name, err)
+	}
+}
+
+// ghWorkflowFileIssue serves the workflow-file-issue testdata: a failed run without check runs
+// or jobs.
+func ghWorkflowFileIssue(t *testing.T, s *ghServer) {
+	t.Helper()
+	var runs struct {
+		WorkflowRuns []map[string]any `json:"workflow_runs"`
+	}
+	var checkRuns struct {
+		CheckRuns []map[string]any `json:"check_runs"`
+	}
+	var jobs map[string]any
+	ghStatusFixtureJSON(t, "workflow-file-issue", "runs.json", &runs)
+	ghStatusFixtureJSON(t, "workflow-file-issue", "check-runs.json", &checkRuns)
+	ghStatusFixtureJSON(t, "workflow-file-issue", "jobs.json", &jobs)
+	s.ghLocked(func() {
+		s.workflowRuns = runs.WorkflowRuns
+		s.checkRuns = checkRuns.CheckRuns
+		s.runJobs = map[int]map[string]any{77: jobs}
+	})
+}
+
+func TestGitHubStatusReportsWorkflowRunWithoutJobAsFailure(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	ghWorkflowFileIssue(t, s)
+	doc := ghRunStatus(t, s)
+	if doc.State != "failure" {
+		t.Fatalf("state = %q, want failure (checks %+v)", doc.State, doc.Checks)
+	}
+	if len(doc.Checks) != 1 || doc.Checks[0].Name != ".github/workflows/check.yml" {
+		t.Fatalf("checks = %+v, want one check named .github/workflows/check.yml", doc.Checks)
+	}
+	c := doc.Checks[0]
+	if c.State != "failure" || c.URL != "https://github.example/acme/widgets/actions/runs/77" {
+		t.Fatalf("check = %+v, want failure with the run's html_url", c)
+	}
+	for _, want := range []string{"failed without any job", ".github/workflows/check.yml", "actionlint"} {
+		if !strings.Contains(c.Summary, want) {
+			t.Fatalf("summary = %q, want it to contain %q", c.Summary, want)
+		}
+	}
+}
+
+func TestGitHubBaseStatusReportsWorkflowRunWithoutJobAsFailure(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	ghWorkflowFileIssue(t, s)
+	doc, _ := ghRunBaseStatus(t, s)
+	if doc.State != "failure" {
+		t.Fatalf("state = %q, want failure (checks %+v)", doc.State, doc.Checks)
+	}
+	if len(doc.Checks) != 1 || doc.Checks[0].Name != ".github/workflows/check.yml" {
+		t.Fatalf("checks = %+v, want one check named .github/workflows/check.yml", doc.Checks)
+	}
+	c := doc.Checks[0]
+	if !strings.Contains(c.Summary, "failed without any job") || c.URL != "https://github.example/acme/widgets/actions/runs/77" {
+		t.Fatalf("checks = %+v, want the workflow file issue check with its run url and summary", doc.Checks)
+	}
+}
+
+func TestGitHubStatusWorkflowRunsThatAreNotFileIssuesAddNoCheck(t *testing.T) {
+	ghRequireTools(t)
+	run := func(id int, status, conclusion string) map[string]any {
+		return map[string]any{"id": id, "head_sha": ghSHA, "status": status, "conclusion": conclusion,
+			"path": ".github/workflows/ci.yml", "html_url": fmt.Sprintf("https://github.example/acme/widgets/actions/runs/%d", id)}
+	}
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.checkRuns = []map[string]any{
+			{"id": 1, "name": "test", "status": "completed", "conclusion": "failure", "started_at": "2026-01-01T10:00:00Z",
+				"html_url": "https://github.example/acme/widgets/actions/runs/10/job/5", "details_url": "https://github.example/acme/widgets/actions/runs/10/job/5"},
+		}
+		s.workflowRuns = []map[string]any{
+			run(10, "completed", "failure"), // has a job: reported through its check run
+			run(11, "completed", "success"),
+			run(12, "in_progress", ""),
+			run(13, "completed", "failure"), // no check run, but the jobs list has a job
+		}
+		s.runJobs = map[int]map[string]any{13: {"total_count": 1, "jobs": []map[string]any{{"id": 6}}}}
+	})
+	doc := ghRunStatus(t, s)
+	if len(doc.Checks) != 1 || doc.Checks[0].Name != "test" || doc.State != "failure" {
+		t.Fatalf("state %q checks = %+v, want only the test check", doc.State, doc.Checks)
 	}
 }
