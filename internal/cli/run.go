@@ -201,6 +201,7 @@ func runRun(ctx context.Context, env Env, args []string) (code int) {
 		recordRunOps(ctx, env, s, "run", store.OpRunStart, scope.acting)
 	}
 	defer func() { recordKilled(ctx, env, s, "run", scope.acting) }()
+	defer printSignalStop(ctx, env)
 	if err := scope.start(ctx); err != nil {
 		return fail(err)
 	}
@@ -440,6 +441,16 @@ func recordRunOps(ctx context.Context, env Env, s *store.Store, command, action 
 	if err := recordOps(ctx, env, s, action, goals, "", ""); err != nil {
 		fmt.Fprintf(env.Stderr, "mill %s: %v\n", command, err)
 	}
+}
+
+// printSignalStop prints, to the run's output (its log), which signal stopped the run when ctx
+// was cancelled with a SignalError cause.
+func printSignalStop(ctx context.Context, env Env) {
+	var sig SignalError
+	if ctx.Err() == nil || !errors.As(context.Cause(ctx), &sig) {
+		return
+	}
+	fmt.Fprintf(env.Stdout, "run stopped by %s; interrupted attempts start again on the next run, uncounted\n", signalName(sig.Signal))
 }
 
 // recordKilled records that a signal ended command's work on goals: it records only when ctx
