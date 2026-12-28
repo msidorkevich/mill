@@ -55,7 +55,7 @@ func TestNeedsDeadRunPrintsStopAndLogTail(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("needs: %+v", r)
 	}
-	if !strings.Contains(r.stdout, "the run of g1 (pid 4242) stopped at ") {
+	if !strings.Contains(r.stdout, "run of g1 was interrupted at ") {
 		t.Fatalf("no run-stopped line:\n%s", r.stdout)
 	}
 	if strings.Contains(r.stdout, "(reason:") || strings.Contains(r.stdout, "one") {
@@ -136,7 +136,7 @@ func TestNeedsDeadRunStopTimeIsLaterOfLockAndLog(t *testing.T) {
 			want = logTime
 		}
 		items := deadRunItems(t, root)
-		if len(items) != 1 || !strings.Contains(items[0].What, "stopped at "+want.Format("2006-01-02 15:04 UTC")) {
+		if len(items) != 1 || !strings.Contains(items[0].What, "interrupted at "+want.Format("2006-01-02 15:04 UTC")) {
 			t.Errorf("logLater=%v: items = %+v, want stop time %s", logLater, items, want)
 		}
 	}
@@ -180,7 +180,7 @@ func TestGoalShowSaysRunStoppedAndWhen(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("goal show: %+v", r)
 	}
-	want := fmt.Sprintf("the run of g1 (pid 4242) stopped at %s", lockTime.Format("2006-01-02 15:04 UTC"))
+	want := fmt.Sprintf("run of g1 was interrupted at %s (pid 4242)", lockTime.Format("2006-01-02 15:04 UTC"))
 	if !strings.Contains(r.stdout, want) {
 		t.Errorf("goal show lacks %q:\n%s", want, r.stdout)
 	}

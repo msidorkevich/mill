@@ -31,7 +31,7 @@ func TestRunStoppedItemReplacesPendingItem(t *testing.T) {
 	f.goal([]string{"a"}, []string{"b"})
 	got := deadItems(f, Options{DeadRun: deadRun(nil)})
 	want := []Item{{Kind: KindRunStopped, GoalID: "g1", Title: "goal",
-		What:    "the run of g1 (pid 77) stopped at 2026-03-04 05:06 UTC; 2 tasks wait for a run",
+		What:    "run of g1 was interrupted at 2026-03-04 05:06 UTC (pid 77); 2 tasks wait for a run",
 		Reason:  "line one\nline two",
 		Command: "mill run g1", Key: "R"}}
 	if !reflect.DeepEqual(got, want) {

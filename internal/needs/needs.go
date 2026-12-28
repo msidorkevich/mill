@@ -269,17 +269,20 @@ func (d *DeadRun) covers(goalID string) bool {
 
 // runStoppedItem is the run-stopped item of goal g with pending waiting tasks.
 func runStoppedItem(d *DeadRun, g store.Goal, pending int) Item {
-	tasks := fmt.Sprintf("%d tasks wait", pending)
-	if pending == 1 {
-		tasks = "1 task waits"
+	waiting := ""
+	switch {
+	case pending == 1:
+		waiting = "; 1 task waits for a run"
+	case pending > 1:
+		waiting = fmt.Sprintf("; %d tasks wait for a run", pending)
 	}
 	reason := "no run log recorded"
 	if d.Log != "" {
 		reason = strings.Join(d.LogTail, "\n")
 	}
 	return Item{Kind: KindRunStopped, GoalID: g.ID, Title: g.Title,
-		What: fmt.Sprintf("the run of %s (pid %d) stopped at %s; %s for a run", g.ID, d.PID,
-			d.StoppedAt.UTC().Format("2006-01-02 15:04 UTC"), tasks),
+		What: fmt.Sprintf("run of %s was interrupted at %s (pid %d)%s", g.ID,
+			d.StoppedAt.UTC().Format("2006-01-02 15:04 UTC"), d.PID, waiting),
 		Reason: reason, Command: "mill run " + g.ID, Key: "R"}
 }
 
@@ -500,7 +503,7 @@ func compute(ctx context.Context, s *store.Store, opts Options, goals []store.Go
 			items = append(items, runStoppedItem(opts.DeadRun, g, pending))
 		}
 		unwatched := false
-		if published && g.Status != store.GoalLanded {
+		if published && g.Status != store.GoalLanded && !stopped {
 			var it Item
 			if it, unwatched = noWatch(opts, g); unwatched {
 				items = append(items, it)
