@@ -20,8 +20,12 @@ import (
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
 	"A": "approve plan", "m": "sync", "g": "gate log", "R": "run", needs.HookRunKey: "hook run",
-	"k": "keep watch", "S": "run every goal", "b": "grant budget",
+	"k": "keep watch", "S": "run every goal", "b": "grant budget", republishKey: "republish",
 }
+
+// republishKey is the TUI key that pushes a published task again (`mill task republish`) on a
+// no-ci item: its CI run never started.
+const republishKey = "U"
 
 // budgetBlockMark is in the block reason of a task its task budget blocks: `mill task grant`
 // gives it one more attempt.
@@ -148,6 +152,12 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 	if key == needs.HookRunKey {
 		if sel.item == nil || sel.item.Kind != needs.KindHookFailed {
 			return false, sel.task, "select a \"PR not opened\" item in Needs you"
+		}
+		return true, sel.item.TaskID, ""
+	}
+	if key == republishKey {
+		if sel.item == nil || sel.item.Kind != needs.KindNoCI {
+			return false, sel.task, "select a \"no CI run since the push\" item in Needs you"
 		}
 		return true, sel.item.TaskID, ""
 	}
@@ -303,6 +313,16 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 			return nil, true
 		}
 		return m.cmds.start(dir, "hook", "run", sel.item.TaskID), true
+	case republishKey:
+		root := sel.item.Repo
+		if root == "" {
+			root = m.taskRoot(sel.item.TaskID)
+		}
+		dir, ok := m.actDir(actionVerbs[key], sel.item.TaskID, root)
+		if !ok {
+			return nil, true
+		}
+		return m.cmds.start(dir, "task", "republish", sel.item.TaskID), true
 	case "g":
 		m.openGateLog()
 		return nil, true

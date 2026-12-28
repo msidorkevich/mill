@@ -1004,6 +1004,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     m                run mill sync (merge items in Needs you)
     k                keep the goal of a no-watch item mergeable; press again to stop
     H                re-run the publish hook of a "PR not opened" item (mill hook run)
+    U                push the task of a "no CI run since the push" item again (mill task republish)
   PR comments list
     space            tick or untick the selected comment
     c                send the ticked comments back (mill review changes --comments)
