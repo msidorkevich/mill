@@ -326,6 +326,18 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 
+	// A task with no net change lands as empty without its gate: there is no code to gate.
+	tree, empty, err := netChange(ctx, root, cfg, id, br, st)
+	if err != nil {
+		return res, err
+	}
+	if empty && !res.Republish {
+		if err := emptyWaits(ctx, s, id, st); err != nil {
+			return res, err
+		}
+		return landEmpty(ctx, o, t, st, res)
+	}
+
 	// Gate green at the current head.
 	if br.GateSHA != br.HeadSHA && !o.SkipGate {
 		g, err := GateAtHead(ctx, o, t, br, "publish")
@@ -360,16 +372,6 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 
-	tree, empty, err := netChange(ctx, root, cfg, id, br, st)
-	if err != nil {
-		return res, err
-	}
-	if empty && !res.Republish {
-		if err := emptyWaits(ctx, s, id, st); err != nil {
-			return res, err
-		}
-		return landEmpty(ctx, o, t, st, res)
-	}
 	if res.Republish && br.PublishedSHA != "" {
 		pubTree, err := gitx.TreeOf(ctx, root, br.PublishedSHA)
 		if err == nil {
