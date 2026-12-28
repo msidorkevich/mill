@@ -107,7 +107,7 @@ func TestTaskGrantGivesABudgetBlockedTaskOneMoreAttempt(t *testing.T) {
 	}
 
 	r := grantRun(t, root, "", "task", "grant", "g1/a")
-	want := "Granted g1/a $1.00 / 200,000 tok (one more S attempt); retrying: back to pending. Next: mill run g1\n"
+	want := "Granted g1/a $1.00 / 200,000 tok (one more S attempt); Retrying g1/a: back to pending and ready; start (or join with) `mill run g1`.\n"
 	if r.code != ExitOK || r.stdout != want {
 		t.Fatalf("grant = %+v, want stdout %q", r, want)
 	}

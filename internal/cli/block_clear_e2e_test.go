@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -283,8 +284,23 @@ func TestBlockClearE2EUnreachablePublishIsRetriedWithItsApprovalOnceReachable(t 
 	// Nothing listens on this port: git fails with "Connection refused". The publish the
 	// operator retries meets it.
 	gitC(t, root, "remote", "set-url", "origin", "git://127.0.0.1:1/none.git")
-	if r := run(t, root, nil, "task", "retry", "solo"); r.code == ExitOK {
-		t.Fatalf("task retry published with the remote unreachable: %+v", r)
+	// A standalone task has no run to hand its retry to: task retry refuses it.
+	if r := run(t, root, nil, "task", "retry", "solo"); r.code == ExitOK || !strings.Contains(r.stderr, "mill task rebase solo") {
+		t.Fatalf("task retry of a standalone publish-blocked task: %+v; want it refused naming `mill task rebase solo`", r)
+	}
+	// The publish a run retries (republishBlocked) meets the unreachable remote.
+	paths, cfg, ps, err := openProject(context.Background(), Env{Dir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ps.Close()
+	renv := Env{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	rv, err := newMoveResolver(renv, "run", paths, cfg, ps, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := republishBlocked(context.Background(), renv, ps, cfg, paths, store.NewClaimer("run"), rv, rpbTask(t, s, "solo")); err == nil {
+		t.Fatal("the retried publish succeeded with the remote unreachable")
 	}
 	tk := rpbTask(t, s, "solo")
 	blockClearE2EWantClear(t, tk, store.BlockClear{Kind: store.ClearReachable, Free: true})

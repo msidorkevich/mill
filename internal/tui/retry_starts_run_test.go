@@ -102,16 +102,17 @@ func TestRetryThatFailsStartsNoRun(t *testing.T) {
 	}
 }
 
-func TestRetryOfFlakyHeldTaskStartsNoRun(t *testing.T) {
+// TestRetryOfFlakyHeldTaskStartsTheRunThatGatesIt: `mill task retry` of a held task runs no
+// gate but hands the task to `mill run g1`, which the dashboard starts.
+func TestRetryOfFlakyHeldTaskStartsTheRunThatGatesIt(t *testing.T) {
 	t.Parallel()
 	r := retryRunSetup(t)
-	line := "g1/b is pending again: its gate passed."
+	line := "Retrying g1/b without a new attempt: it is ready; start (or join with) `mill run g1`, which gates and publishes it."
 	r.f.Script(FakeResult{Stdout: line + "\n"}, "task", "retry", "g1/b")
 	drain(r.m, press(r.m, "r"))
 	retryRunRetries(t, r.f)
-	retryRunNoDetached(t, r.f)
-	if s := retryRunStatusLine(r.m); s != line {
-		t.Errorf("status line = %q, want %q\n%s", s, line, screen(r.m))
+	if got := detachedStarts(r.f); len(got) != 1 || !slices.Equal(got[0].Args, []string{"run", "g1"}) {
+		t.Errorf("detached starts = %+v, want one of run g1", got)
 	}
 }
 
