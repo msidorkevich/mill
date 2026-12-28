@@ -184,9 +184,35 @@ func RestackBlocked(t store.Task) bool {
 	return t.Status == store.TaskBlocked && t.RestackBlockedFrom != ""
 }
 
+// hostFailed returns an error wrapping host.ErrHost when reason or one of failure names a host
+// failure (host.IsHostFailureText, host.IsHostFailure), such as git failing with `No user
+// exists for uid 501`: the task is not to blame, so it is not blocked and is tried again once
+// the host works. Otherwise it returns nil.
+func hostFailed(id, reason string, failure ...error) error {
+	hostErr := host.IsHostFailureText(reason)
+	for _, f := range failure {
+		hostErr = hostErr || host.IsHostFailure(f)
+	}
+	if !hostErr {
+		return nil
+	}
+	return &hostNotBlocked{fmt.Sprintf("%s: not blocked: the host failed: %s; it is tried again once the host works", id, reason)}
+}
+
+// hostNotBlocked is hostFailed's error: its message names the task and the host failure, and
+// it matches host.ErrHost.
+type hostNotBlocked struct{ msg string }
+
+func (e *hostNotBlocked) Error() string { return e.msg }
+func (e *hostNotBlocked) Unwrap() error { return host.ErrHost }
+
 // Block blocks task id with reason. A task that landed or was dropped meanwhile is not
-// blocked: Block returns a *GoneError.
+// blocked: Block returns a *GoneError. A reason that names a host failure blocks nothing:
+// Block returns an error wrapping host.ErrHost (hostFailed).
 func (w *Worker) Block(ctx context.Context, id, reason string) error {
+	if err := hostFailed(id, reason); err != nil {
+		return err
+	}
 	if err := w.Gone(ctx, id); err != nil {
 		return err
 	}
@@ -205,7 +231,11 @@ func (w *Worker) Block(ctx context.Context, id, reason string) error {
 // failure is the publish's error, if the publish is what failed: a publish.BaseMovedRefusal is
 // recorded as the block's cause (store.PublishBlockBaseMoved), anything else leaves it empty. A
 // task that landed or was dropped meanwhile is not blocked: BlockPublish returns a *GoneError.
+// A reason or failure that names a host failure blocks nothing (hostFailed).
 func (w *Worker) BlockPublish(ctx context.Context, id string, attempt int, reason string, failure ...error) error {
+	if err := hostFailed(id, reason, failure...); err != nil {
+		return err
+	}
 	if err := w.Gone(ctx, id); err != nil {
 		return err
 	}
@@ -226,7 +256,11 @@ func (w *Worker) BlockPublish(ctx context.Context, id string, attempt int, reaso
 // BlockRestack blocks t because its restack could not be done, recording the status it had
 // (or had before an earlier restack blocked it) so that a later sync retries the restack. A
 // task that landed or was dropped meanwhile is not blocked: BlockRestack returns a *GoneError.
+// A reason that names a host failure blocks nothing (hostFailed).
 func (w *Worker) BlockRestack(ctx context.Context, t store.Task, reason string) error {
+	if err := hostFailed(t.ID, reason); err != nil {
+		return err
+	}
 	from := t.Status
 	if RestackBlocked(t) {
 		from = t.RestackBlockedFrom
