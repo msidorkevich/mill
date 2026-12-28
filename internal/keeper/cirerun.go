@@ -82,10 +82,14 @@ func (k *keeper) ciRerunNothingDue(ctx context.Context, id string) (cistatus.Rec
 			continue
 		}
 		var d struct {
-			SHA string `json:"sha"`
+			SHA    string `json:"sha"`
+			Reason string `json:"reason"`
 		}
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			return rec, false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
+		}
+		if e.Kind == CIRerunEvent && d.Reason == store.CIRerunReasonNoRunner {
+			continue
 		}
 		if d.SHA != rec.SHA {
 			continue
@@ -136,9 +140,11 @@ type rerunEvent struct {
 	Seq    int64    `json:"seq"`
 	SHA    string   `json:"sha"`
 	Failed []string `json:"failed"`
+	Reason string   `json:"reason,omitempty"`
 }
 
-// ciRerunOf returns the ci-rerun event of task id that names sha.
+// ciRerunOf returns the ci-rerun event of task id that names sha. Re-runs of jobs that got no
+// runner (store.CIRerunReasonNoRunner) are no flaky re-runs and are ignored.
 func (k *keeper) ciRerunOf(ctx context.Context, id, sha string) (rerunEvent, bool, error) {
 	evs, err := k.Store.TaskEvents(ctx, id)
 	if err != nil {
@@ -152,7 +158,7 @@ func (k *keeper) ciRerunOf(ctx context.Context, id, sha string) (rerunEvent, boo
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			return rerunEvent{}, false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
 		}
-		if d.SHA == sha {
+		if d.SHA == sha && d.Reason != store.CIRerunReasonNoRunner {
 			return d, true, nil
 		}
 	}
@@ -283,12 +289,13 @@ func (k *keeper) ciRerunDone(ctx context.Context, id, sha string) (bool, error) 
 			continue
 		}
 		var d struct {
-			SHA string `json:"sha"`
+			SHA    string `json:"sha"`
+			Reason string `json:"reason"`
 		}
 		if err := json.Unmarshal(e.Data, &d); err != nil {
 			return false, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", e.Kind, e.Seq, id, err)
 		}
-		if d.SHA == sha {
+		if d.SHA == sha && d.Reason != store.CIRerunReasonNoRunner {
 			return true, nil
 		}
 	}
@@ -304,8 +311,10 @@ func (k *keeper) ciRerun(ctx context.Context, id string, rec cistatus.Record, te
 	if k.Cfg.Status == "" {
 		return false, nil
 	}
-	if done, err := k.ciRerunDone(ctx, id, rec.SHA); err != nil || done {
-		return false, err
+	if reason != store.CIRerunReasonNoRunner {
+		if done, err := k.ciRerunDone(ctx, id, rec.SHA); err != nil || done {
+			return false, err
+		}
 	}
 	if len(tests) == 0 {
 		for _, c := range cistatus.FailingChecks(rec) {
@@ -348,6 +357,8 @@ func (k *keeper) ciRerun(ctx context.Context, id string, rec cistatus.Record, te
 		return true, fmt.Errorf("record that the failed CI of %s at %s was re-run: %w", id, rec.SHA, err)
 	}
 	switch reason {
+	case store.CIRerunReasonNoRunner:
+		k.claims().Logf("%s: CI jobs %s were cancelled before getting a runner at %s: re-running CI", id, strings.Join(tests, ", "), strx.Short(rec.SHA))
 	case store.CIRerunReasonUnreachable:
 		k.claims().Logf("%s: CI red on %s, not reachable from this change: re-running CI", id, strings.Join(tests, ", "))
 	case store.CIRerunReasonKnownFlaky:
