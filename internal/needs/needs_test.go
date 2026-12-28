@@ -115,7 +115,7 @@ func (f *fixture) publish(id, onto, prURL string) {
 		f.t.Fatal(err)
 	}
 	g, _ := store.SplitTaskID(id)
-	if err := f.s.RecordTaskPublished(f.ctx, g, id, store.TaskPublishedData{Ref: "review/" + id, Onto: onto}); err != nil {
+	if err := f.s.RecordTaskPublished(f.ctx, g, id, store.TaskPublishedData{SHA: "abc", Ref: "review/" + id, Onto: onto}); err != nil {
 		f.t.Fatal(err)
 	}
 	tail := "pushed\n"

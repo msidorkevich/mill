@@ -148,7 +148,7 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 // watches, whether a CI status hook is configured, the forge of the remote and the stored notes
 // PRs.
 func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Paths, cfg config.Config) (needs.Options, error) {
-	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now,
+	opts := needs.Options{Base: cfg.BaseBranch, AutoPublish: cfg.AutoPublish(), Now: env.now, CIStartGrace: cfg.CIStartGrace.Duration,
 		CIHook: strings.TrimSpace(cfg.Status) != "", Root: paths.Root}
 	pid, sc, held, err := runlock.Holder(paths.RunLock)
 	if err != nil {
