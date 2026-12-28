@@ -121,3 +121,22 @@ func shellcheckInSystemDirs() bool {
 	}
 	return false
 }
+
+func TestLintWorkflowsNeedsNoNetworkWhenActionlintIsCached(t *testing.T) {
+	version := makefileActionlintVersion(t)
+	// Fill the module cache (the first run may fetch), then lint with a proxy nobody listens on.
+	if out, err := lintRun(t, version, lintFixtures+"valid/ok.yml"); err != nil {
+		t.Fatalf("lint failed on a valid workflow: %v\n%s", err, out)
+	}
+	dir := t.TempDir()
+	repoWriteFiles(t, dir, "scripts/lint-workflows.sh")
+	if err := os.WriteFile(filepath.Join(dir, "ok.yml"), repoFile(t, lintFixtures+"valid/ok.yml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "scripts/lint-workflows.sh", ".")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "ACTIONLINT_VERSION="+version, "GOPROXY=http://127.0.0.1:1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("lint needed the network though actionlint is cached: %v\n%s", err, out)
+	}
+}
