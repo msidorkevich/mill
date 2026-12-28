@@ -89,6 +89,13 @@ type Options struct {
 	// GOOS is the operating system the sleep check runs on; "" means runtime.GOOS. The check
 	// reads pmset only on "darwin".
 	GOOS string
+	// UnitDir is the systemd user unit directory the supervisor check reads; "" means
+	// $XDG_CONFIG_HOME/systemd/user, or $HOME/.config/systemd/user.
+	UnitDir string
+	// LingerDir holds one file per user with linger on; "" means /var/lib/systemd/linger.
+	LingerDir string
+	// User is the user name whose linger file is checked; "" means $USER, then the current user.
+	User string
 }
 
 // DefaultCmdTimeout bounds each doctor_cmds command, which may first download a toolchain.
@@ -341,6 +348,11 @@ func Run(ctx context.Context, opts Options) Report {
 
 	// sleep on AC power, macOS only
 	if c, ok := checkSleep(opts); ok {
+		r.Checks = append(r.Checks, c)
+	}
+
+	// systemd user unit that keeps mill run up, Linux only
+	if c, ok := checkSupervisor(opts); ok {
 		r.Checks = append(r.Checks, c)
 	}
 
