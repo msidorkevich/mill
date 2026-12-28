@@ -233,6 +233,11 @@ func Run(ctx context.Context, opts Options) Report {
 		add("restack_gate", Warn, "restack_gate = \"ci\" but no status hook is configured: the keeper falls back to \"local\" and gates restacked tasks itself; set status = \"<command printing mill/status@1 JSON>\" in %s, or set restack_gate = \"local\"", paths.Config)
 	}
 
+	// workflow_push, only when the repository tracks files under .github/workflows/
+	if repoOK {
+		r.Checks = append(r.Checks, checkWorkflowPush(ctx, paths.Root, paths.Config, cfg.ForgeWorkflowPush, cfgOK)...)
+	}
+
 	// database
 	storePath := ""
 	var storeErr error
