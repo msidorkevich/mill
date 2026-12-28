@@ -21,7 +21,6 @@ func addedTaskSpec(id string, deps ...string) taskspec.Spec {
 		Acceptance: []string{"works"}, Checks: []string{"go test ./x/"}, Owns: []string{id + ".go"}, Size: "S", DependsOn: deps}
 }
 
-// addedTaskAwait polls until cond holds, failing at the deadline.
 // addedTaskGoal is newGoal with plan tasks that pass AddGoalTask's validation (a check each).
 func addedTaskGoal(t *testing.T, ids ...string) (*store.Store, string) {
 	t.Helper()
@@ -45,9 +44,11 @@ func addedTaskGoal(t *testing.T, ids ...string) (*store.Store, string) {
 	return s, g.ID
 }
 
-func addedTaskAwait(t *testing.T, what string, cond func() bool) {
+// addedTaskAwait polls until cond holds, failing at the deadline or at once when end, what
+// makes cond true, has ended first.
+func addedTaskAwait(t *testing.T, what string, cond func() bool, end testenv.End) {
 	t.Helper()
-	testenv.Eventually(t, what, cond)
+	testenv.EventuallyUntil(t, what, cond, end)
 }
 
 func addedTaskIs(t *testing.T, s *store.Store, id, want string) func() bool {
@@ -80,14 +81,14 @@ func TestRunningSchedulerStartsAddedTaskWithoutRestart(t *testing.T) {
 	s, g := addedTaskGoal(t, "a", "b")
 	a, b, c := g+"/a", g+"/b", g+"/c"
 	f := newFake(s, a)
-	ch := runAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
+	ch, ended := swsRunAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
 	addedTaskAwait(t, "a and b to run", func() bool {
 		return addedTaskIs(t, s, a, store.TaskRunning)() && addedTaskIs(t, s, b, store.TaskVerified)()
-	})
+	}, ended)
 	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c"), "", plan.Toolchain{}); err != nil {
 		t.Fatal(err)
 	}
-	addedTaskAwait(t, "c to verify while a is held", addedTaskIs(t, s, c, store.TaskVerified))
+	addedTaskAwait(t, "c to verify while a is held", addedTaskIs(t, s, c, store.TaskVerified), ended)
 	if got := status(t, s, a).Status; got != store.TaskRunning {
 		t.Errorf("a = %s, want still running", got)
 	}
@@ -143,8 +144,8 @@ func TestAddedTaskWaitsForRunningDependency(t *testing.T) {
 	s, g := addedTaskGoal(t, "a")
 	a, c := g+"/a", g+"/c"
 	f := newFake(s, a)
-	ch := runAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
-	addedTaskAwait(t, "a to run", addedTaskIs(t, s, a, store.TaskRunning))
+	ch, ended := swsRunAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
+	addedTaskAwait(t, "a to run", addedTaskIs(t, s, a, store.TaskRunning), ended)
 	if _, err := s.AddGoalTask(ctx, g, addedTaskSpec("c", "a"), "", plan.Toolchain{}); err != nil {
 		t.Fatal(err)
 	}

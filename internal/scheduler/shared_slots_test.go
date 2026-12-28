@@ -25,28 +25,30 @@ func (p *ssSleeper) sleep(ctx context.Context, d time.Duration) error {
 	return pollSleep(ctx, d)
 }
 
-// ssAwaitWaits polls until Run has begun at least n more waits than it had at the call.
-func (p *ssSleeper) ssAwaitWaits(t *testing.T, n int) {
+// ssAwaitWaits polls until Run has begun at least n more waits than it had at the call,
+// failing at once when end, the run, has ended first.
+func (p *ssSleeper) ssAwaitWaits(t *testing.T, n int, end testenv.End) {
 	t.Helper()
 	p.mu.Lock()
 	target := p.waits + n
 	p.mu.Unlock()
-	testenv.Eventually(t, fmt.Sprintf("Run to begin %d waits", target), func() bool {
+	testenv.EventuallyUntil(t, fmt.Sprintf("Run to begin %d waits", target), func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		return p.waits >= target
-	})
+	}, end)
 }
 
-// ssAwaitTryTake polls until TryTake succeeds and returns its release.
-func ssAwaitTryTake(t *testing.T, slots *AgentSlots) func() {
+// ssAwaitTryTake polls until TryTake succeeds and returns its release. It fails at once when
+// end, the run that frees the slot, has ended first.
+func ssAwaitTryTake(t *testing.T, slots *AgentSlots, end testenv.End) func() {
 	t.Helper()
 	var release func()
-	testenv.Eventually(t, "a free agent slot", func() bool {
+	testenv.EventuallyUntil(t, "a free agent slot", func() bool {
 		r, ok := slots.TryTake()
 		release = r
 		return ok
-	})
+	}, end)
 	return release
 }
 
@@ -62,10 +64,10 @@ func TestSchedulerSharedAgentSlotsHeldSlotDelaysStartUntilReleased(t *testing.T)
 	}
 	p := &ssSleeper{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, Slots: slots, RunTask: f.run, Sleep: p.sleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
 	// Run polls several times with the only slot held elsewhere: no task starts.
-	p.ssAwaitWaits(t, 3)
+	p.ssAwaitWaits(t, 3, ended)
 	f.noStart(t)
 	if st := status(t, s, a); st.Status != store.TaskPending {
 		t.Fatalf("a = %s while the only agent slot is held, want pending", st.Status)
@@ -73,12 +75,12 @@ func TestSchedulerSharedAgentSlotsHeldSlotDelaysStartUntilReleased(t *testing.T)
 
 	release()
 	release() // a second call must not free a slot the scheduler now holds
-	if got := f.waitStart(t); got != a {
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	// b waits for a's slot.
 	f.release[a] <- store.TaskVerified
-	if got := f.waitStart(t); got != b {
+	if got := f.waitStartUntil(t, ended); got != b {
 		t.Fatalf("started %s, want %s", got, b)
 	}
 	f.release[b] <- store.TaskVerified
@@ -99,9 +101,9 @@ func TestSchedulerSharedAgentSlotsTryTakeFailsWhileTasksHoldEverySlot(t *testing
 	f := newFake(s, a, b)
 	slots := NewAgentSlots(2)
 	sch := &Scheduler{Store: s, MaxParallel: 2, Slots: slots, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	started := map[string]bool{f.waitStart(t): true, f.waitStart(t): true}
+	started := map[string]bool{f.waitStartUntil(t, ended): true, f.waitStartUntil(t, ended): true}
 	if !started[a] || !started[b] {
 		t.Fatalf("started %v, want a and b", started)
 	}
@@ -111,7 +113,7 @@ func TestSchedulerSharedAgentSlotsTryTakeFailsWhileTasksHoldEverySlot(t *testing
 
 	// Once a ends its slot is free again.
 	f.release[a] <- store.TaskVerified
-	release := ssAwaitTryTake(t, slots)
+	release := ssAwaitTryTake(t, slots, ended)
 	if _, ok := slots.TryTake(); ok {
 		t.Fatal("TryTake succeeded with b running and the other slot taken")
 	}

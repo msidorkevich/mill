@@ -139,12 +139,12 @@ func TestStackedTaskOnRunningSiblingWaitsForItThenIsRebased(t *testing.T) {
 	var out syncBuf
 	sch := &Scheduler{Store: f.s, MaxParallel: 2, Out: &out, Sleep: pollSleep,
 		RunTask: stackRunner(f.s, f.l, f.a, f.b, release, stacked)}
-	ch := runAsync(context.Background(), sch, f.g, Options{Reprepare: f.reprepare, RepoDir: f.r.dir, BaseBranch: "main"})
-	testenv.Receive(t, "b to end stacked", stacked)
+	ch, ended := swsRunGoal(context.Background(), sch, f.g, Options{Reprepare: f.reprepare, RepoDir: f.r.dir, BaseBranch: "main"})
+	testenv.ReceiveUntil(t, "b to end stacked", stacked, ended)
 	// Release the sibling only once the scheduler has seen b's stacked outcome.
-	testenv.Eventually(t, "the scheduler to report b's stacked outcome", func() bool {
+	testenv.EventuallyUntil(t, "the scheduler to report b's stacked outcome", func() bool {
 		return strings.Contains(out.String(), "it starts again once")
-	})
+	}, ended)
 	close(release)
 	r := wait(t, ch, func() string { return strings.Join(f.l.list(), ",") + out.String() })
 	if r.err != nil {

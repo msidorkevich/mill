@@ -32,10 +32,10 @@ func TestBatteryWaitReasonNamesBatteryModeAndFollowsIt(t *testing.T) {
 				BatteryAgents: func() int { return int(battery.Load()) }}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			ch := runAsync(ctx, sch, g, Options{})
+			ch, ended := swsRunGoal(ctx, sch, g, Options{})
 
 			for range n {
-				testenv.Receive(t, "a task to start", r.started)
+				testenv.ReceiveUntil(t, "a task to start", r.started, ended)
 			}
 			want := "waiting: on battery, one agent at a time"
 			if n > 1 {
@@ -46,17 +46,17 @@ func TestBatteryWaitReasonNamesBatteryModeAndFollowsIt(t *testing.T) {
 			if n == 1 {
 				last = b
 			}
-			testenv.Eventually(t, "the battery wait reason", func() bool {
-				p.poke(t)
+			testenv.EventuallyUntil(t, "the battery wait reason", func() bool {
+				p.poke(t, ended)
 				return batteryWaitReasonOf(t, s, last) == want
-			})
+			}, ended)
 			// Battery mode stops: the same bound is reported as max_in_flight.
 			battery.Store(0)
 			want = fmt.Sprintf("waiting: max_in_flight = %d tasks started", n)
-			testenv.Eventually(t, "the max_in_flight wait reason", func() bool {
-				p.poke(t)
+			testenv.EventuallyUntil(t, "the max_in_flight wait reason", func() bool {
+				p.poke(t, ended)
 				return batteryWaitReasonOf(t, s, last) == want
-			})
+			}, ended)
 			for _, id := range []string{a, b, c} {
 				r.cmd[id] <- store.TaskVerified
 			}
@@ -78,10 +78,10 @@ func TestBatteryWaitReasonAbsentWithoutBatteryMode(t *testing.T) {
 		Limits: func() (int, int, int) { return 1, 1, 0 }}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch := runAsync(ctx, sch, g, Options{})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{})
 
-	testenv.Receive(t, "a task to start", r.started)
-	gateWaitInFlightStaysPending(t, s, p, b, 1)
+	testenv.ReceiveUntil(t, "a task to start", r.started, ended)
+	gateWaitInFlightStaysPending(t, s, p, b, 1, ended)
 	for _, id := range []string{a, b} {
 		r.cmd[id] <- store.TaskVerified
 	}

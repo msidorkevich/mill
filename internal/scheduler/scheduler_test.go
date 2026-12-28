@@ -190,12 +190,30 @@ type runResult struct {
 }
 
 func runAsync(ctx context.Context, sch *Scheduler, goalID string, o Options) chan runResult {
-	ch := make(chan runResult, 1)
+	ch, _ := swsRunGoal(ctx, sch, goalID, o)
+	return ch
+}
+
+// swsGo runs fn in a goroutine and returns an End named what that closes once fn has
+// returned, for waits on something only fn produces.
+func swsGo(what string, fn func()) testenv.End {
+	ended := make(chan struct{})
 	go func() {
+		defer close(ended)
+		fn()
+	}()
+	return testenv.End{What: what, C: ended}
+}
+
+// swsRunGoal is runAsync that also returns the End of the goroutine running RunGoal: it
+// closes once RunGoal has returned and its result is on the channel.
+func swsRunGoal(ctx context.Context, sch *Scheduler, goalID string, o Options) (chan runResult, testenv.End) {
+	ch := make(chan runResult, 1)
+	end := swsGo("Scheduler.RunGoal returned", func() {
 		r, err := sch.RunGoal(ctx, goalID, o)
 		ch <- runResult{r, err}
-	}()
-	return ch
+	})
+	return ch, end
 }
 
 // wait returns the result of a RunGoal started by runAsync. If it does not arrive before the
@@ -273,17 +291,17 @@ func TestRunsIndependentTasksConcurrentlyUpToMaxParallel(t *testing.T) {
 	ids := []string{store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "c"), store.TaskID(g, "d")}
 	f := newFake(s, ids...)
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
 	// Two tasks are running at the same time before either is released.
-	first := []string{f.waitStart(t), f.waitStart(t)}
+	first := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
 	slices.Sort(first)
 	if !slices.Equal(first, ids[:2]) {
 		t.Fatalf("first starts = %v, want plan order %v", first, ids[:2])
 	}
 	for _, id := range ids {
 		if id != ids[0] && id != ids[1] {
-			f.waitStart(t) // the next one starts only after a release below
+			f.waitStartUntil(t, ended) // the next one starts only after a release below
 		}
 		f.release[id] <- store.TaskVerified
 	}
@@ -305,15 +323,15 @@ func TestOverlappingOwnsNeverRunTogether(t *testing.T) {
 	a, b, c := store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "c")
 	f := newFake(s, a, b, c)
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	first := []string{f.waitStart(t), f.waitStart(t)}
+	first := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
 	slices.Sort(first)
 	if !slices.Equal(first, []string{a, c}) {
 		t.Fatalf("first starts = %v, want a and c (b overlaps a)", first)
 	}
 	f.release[a] <- store.TaskVerified
-	if got := f.waitStart(t); got != b {
+	if got := f.waitStartUntil(t, ended); got != b {
 		t.Fatalf("after a: started %s, want b", got)
 	}
 	f.release[b] <- store.TaskVerified
@@ -417,9 +435,9 @@ func TestCancelStopsStartsWaitsAndRequeuesInterruptedTasks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(ctx, sch, g, Options{})
-	f.waitStart(t)
-	f.waitStart(t)
+	ch, ended := swsRunGoal(ctx, sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	f.waitStartUntil(t, ended)
 	cancel()
 	r := wait(t, ch)
 	if r.err != nil || r.res.Status != store.GoalBlocked || r.res.Reason != "interrupted: run `mill run "+g+"` to continue" {
@@ -591,20 +609,20 @@ func TestRateLimitStopsNewStartsLetsRunningFinishAndBlocksGoal(t *testing.T) {
 	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.Local)
 	f.limits[a] = time.Date(2026, 11, 22, 12, 50, 0, 0, time.Local)
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Now: func() time.Time { return now }, Sleep: pollSleep}
-	ch := runAsync(ctx, sch, g, Options{})
-	f.waitStart(t)
-	f.waitStart(t)
+	ch, ended := swsRunGoal(ctx, sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	f.waitStartUntil(t, ended)
 	// a ended rate limited at once; b is still running and must be allowed to finish. The
 	// scheduler releases a's claim when it takes a's result: releasing b before that could
 	// deliver b's result first, and c would rightly start.
-	testenv.Eventually(t, "the scheduler to take a's result", func() bool {
+	testenv.EventuallyUntil(t, "the scheduler to take a's result", func() bool {
 		claims, err := s.ClaimedTasks(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, held := claims[a]
 		return !held
-	})
+	}, ended)
 	f.release[b] <- store.TaskVerified
 	r := wait(t, ch)
 	want := "rate limited: " + a + " hit the account's usage limit; resets at 12:50; run `mill run " + g + " --retry-blocked` after that"

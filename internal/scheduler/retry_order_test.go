@@ -146,8 +146,8 @@ func TestRetryBlockedChildWaitsForParentVerifiedBeforeReprepare(t *testing.T) {
 	l := &roLog{}
 	f := newFake(s, z)
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep, Out: l}
-	ch := runAsync(ctx, sch, g, Options{RetryBlocked: true, Reprepare: l.reprepare, RepoDir: r.dir, BaseBranch: "main"})
-	if got := f.waitStart(t); got != z {
+	ch, ended := swsRunGoal(ctx, sch, g, Options{RetryBlocked: true, Reprepare: l.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	if got := f.waitStartUntil(t, ended); got != z {
 		t.Fatalf("first start = %s, want %s", got, z)
 	}
 	// While the parent runs, the child waits pending: not re-prepared, not blocked.

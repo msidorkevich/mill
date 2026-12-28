@@ -57,14 +57,14 @@ func TestSchedulerPicksUpSentBackTaskOfItsGoal(t *testing.T) {
 	s, g := addedTaskGoal(t, "a", "b")
 	a, b := g+"/a", g+"/b"
 	f := newFake(s, b)
-	ch := runAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
+	ch, ended := swsRunAll(ctx, addedTaskScheduler(s, f), RunOptions{Goal: g, PollInterval: time.Millisecond})
 	addedTaskAwait(t, "a verified while b is held", func() bool {
 		return verifiedAndFree(t, s, a) && addedTaskIs(t, s, b, store.TaskRunning)()
-	})
+	}, ended)
 	sendBackTask(t, s, a)
 	addedTaskAwait(t, "a to run again and verify", func() bool {
 		return f.starts(a) == 2 && addedTaskIs(t, s, a, store.TaskVerified)()
-	})
+	}, ended)
 	f.release[b] <- store.TaskVerified
 	r := waitAll(t, ch)
 	if len(r.res.Goals) != 1 || r.res.Goals[0].Status != store.GoalDone {
@@ -90,14 +90,14 @@ func TestSchedulerPicksUpSentBackTaskInRunOfEveryGoal(t *testing.T) {
 	s, g := addedTaskGoal(t, "a", "b")
 	a, b := g+"/a", g+"/b"
 	f := newFake(s, b)
-	ch := runAll(ctx, addedTaskScheduler(s, f), RunOptions{PollInterval: time.Millisecond})
+	ch, ended := swsRunAll(ctx, addedTaskScheduler(s, f), RunOptions{PollInterval: time.Millisecond})
 	addedTaskAwait(t, "a verified while b is held", func() bool {
 		return verifiedAndFree(t, s, a) && addedTaskIs(t, s, b, store.TaskRunning)()
-	})
+	}, ended)
 	sendBackTask(t, s, a)
 	addedTaskAwait(t, "a to run again and verify", func() bool {
 		return f.starts(a) == 2 && addedTaskIs(t, s, a, store.TaskVerified)()
-	})
+	}, ended)
 	f.release[b] <- store.TaskVerified
 	waitAll(t, ch)
 }
@@ -120,10 +120,10 @@ func TestSchedulerPicksUpSentBackTaskNotOfAnotherGoal(t *testing.T) {
 	cs := &countingSleep{}
 	sch := addedTaskScheduler(s, f)
 	sch.Sleep = cs.sleep
-	ch := runAll(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond})
-	addedTaskAwait(t, "b to run", addedTaskIs(t, s, b, store.TaskRunning))
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond})
+	addedTaskAwait(t, "b to run", addedTaskIs(t, s, b, store.TaskRunning), ended)
 	sendBackTask(t, s, x)
-	cs.waitPolls(t, 2) // it has read the store at least once since
+	cs.waitPolls(t, 2, ended) // it has read the store at least once since
 	f.release[b] <- store.TaskVerified
 	waitAll(t, ch)
 	if got := f.starts(x); got != 0 {
@@ -144,10 +144,10 @@ func TestSchedulerPicksUpSentBackTaskNotInRunOfAnotherTask(t *testing.T) {
 	cs := &countingSleep{}
 	sch := addedTaskScheduler(s, f)
 	sch.Sleep = cs.sleep
-	ch := runAll(ctx, sch, RunOptions{Task: b, PollInterval: time.Millisecond})
-	addedTaskAwait(t, "b to run", addedTaskIs(t, s, b, store.TaskRunning))
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Task: b, PollInterval: time.Millisecond})
+	addedTaskAwait(t, "b to run", addedTaskIs(t, s, b, store.TaskRunning), ended)
 	sendBackTask(t, s, a)
-	cs.waitPolls(t, 2) // it has read the store at least once since
+	cs.waitPolls(t, 2, ended) // it has read the store at least once since
 	f.release[b] <- store.TaskVerified
 	waitAll(t, ch)
 	if got := f.starts(a); got != 0 {

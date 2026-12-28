@@ -82,18 +82,15 @@ func (p *poller) sleep(ctx context.Context, d time.Duration) error {
 }
 
 // poke ends one wait of Run. When it returns, Run has finished everything it did before that
-// wait began.
-func (p *poller) poke(t *testing.T) {
+// wait began. It fails at once when end, the run that waits, has ended first.
+func (p *poller) poke(t *testing.T, end testenv.End) {
 	t.Helper()
-	select {
-	case p.tick <- struct{}{}:
-	case <-testenv.HangContext(t).Done():
-		t.Fatal("waited until the test's deadline for Run to wait for the next poll")
-	}
+	testenv.SendUntil(t, "Run to wait for the next poll", p.tick, struct{}{}, end)
 }
 
-// pokeUntilStart lets Run poll until a task starts and returns its id.
-func (p *poller) pokeUntilStart(t *testing.T, f *fake) string {
+// pokeUntilStart lets Run poll until a task starts and returns its id. It fails at once when
+// end, the run that starts it, has ended first.
+func (p *poller) pokeUntilStart(t *testing.T, f *fake, end testenv.End) string {
 	t.Helper()
 	hang := testenv.HangContext(t)
 	for {
@@ -101,6 +98,14 @@ func (p *poller) pokeUntilStart(t *testing.T, f *fake) string {
 		case id := <-f.started:
 			return id
 		case p.tick <- struct{}{}:
+		case <-end.C:
+			select {
+			case id := <-f.started:
+				return id
+			default:
+			}
+			t.Fatalf("%s while waiting for a task to start; it can no longer happen", end.What)
+			return ""
 		case <-hang.Done():
 			t.Fatal("waited until the test's deadline for a task to start")
 			return ""
@@ -114,12 +119,19 @@ type runAllResult struct {
 }
 
 func runAll(ctx context.Context, sch *Scheduler, o RunOptions) chan runAllResult {
+	ch, _ := swsRunAll(ctx, sch, o)
+	return ch
+}
+
+// swsRunAll is runAll that also returns the End of the goroutine running Run: it closes
+// once Run has returned and its result is on the channel.
+func swsRunAll(ctx context.Context, sch *Scheduler, o RunOptions) (chan runAllResult, testenv.End) {
 	ch := make(chan runAllResult, 1)
-	go func() {
+	end := swsGo("Scheduler.Run returned", func() {
 		r, err := sch.Run(ctx, o)
 		ch <- runAllResult{r, err}
-	}()
-	return ch
+	})
+	return ch, end
 }
 
 func waitAll(t *testing.T, ch chan runAllResult) runAllResult {
@@ -168,9 +180,9 @@ func TestRunStartsTasksAcrossGoalsTogether(t *testing.T) {
 	f := newFake(s, a, c)
 	p := newPoller()
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: p.sleep}
-	ch := runAll(context.Background(), sch, RunOptions{})
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{})
 
-	first := []string{f.waitStart(t), f.waitStart(t)}
+	first := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
 	slices.Sort(first)
 	if !slices.Equal(first, []string{a, c}) {
 		t.Fatalf("first starts = %v, want one task of each goal (%s, %s)", first, a, c)
@@ -224,19 +236,19 @@ func TestOwnsOverlapAcrossGoalsNeverRunTogether(t *testing.T) {
 	f := newFake(s, a, b, c)
 	p := newPoller()
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, Sleep: p.sleep}
-	ch := runAll(context.Background(), sch, RunOptions{})
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{})
 
-	first := []string{f.waitStart(t), f.waitStart(t)}
+	first := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
 	slices.Sort(first)
 	if !slices.Equal(first, []string{a, c}) {
 		t.Fatalf("first starts = %v, want a and c (b overlaps a)", first)
 	}
 	// Two more polls while a runs: b still does not start.
-	p.poke(t)
-	p.poke(t)
+	p.poke(t, ended)
+	p.poke(t, ended)
 	f.noStart(t)
 	f.release[a] <- store.TaskVerified
-	if got := f.waitStart(t); got != b {
+	if got := f.waitStartUntil(t, ended); got != b {
 		t.Fatalf("after a: started %s, want b", got)
 	}
 	f.release[b] <- store.TaskVerified
@@ -264,8 +276,8 @@ func TestPollStartsGoalApprovedAndSingleTaskAddedMidRun(t *testing.T) {
 		return p.sleep(ctx, d)
 	}
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, Sleep: sleep}
-	ch := runAll(context.Background(), sch, RunOptions{})
-	if got := f.waitStart(t); got != a {
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{})
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 
@@ -275,8 +287,8 @@ func TestPollStartsGoalApprovedAndSingleTaskAddedMidRun(t *testing.T) {
 	}
 	g2 := addGoal(t, s, task{id: "b"})
 	addSingle(t, s, task{id: "s1"})
-	p.poke(t)
-	later := []string{f.waitStart(t), f.waitStart(t)}
+	p.poke(t, ended)
+	later := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
 	slices.Sort(later)
 	if want := []string{store.TaskID(g2, "b"), "s1"}; !slices.Equal(later, want) {
 		t.Fatalf("started mid-run = %v, want %v", later, want)
@@ -305,14 +317,14 @@ func TestOneGoalBlockingAcrossGoalsDoesNotStopTheOther(t *testing.T) {
 	f := newFake(s, a, c)
 	p := newPoller()
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, Sleep: p.sleep}
-	ch := runAll(context.Background(), sch, RunOptions{})
-	f.waitStart(t)
-	f.waitStart(t)
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{})
+	f.waitStartUntil(t, ended)
+	f.waitStartUntil(t, ended)
 	f.release[a] <- store.TaskBlocked
 
 	// g1 ends blocked while c of g2 still runs.
 	for goalStatus(t, s, g1).Status != store.GoalBlocked {
-		p.poke(t)
+		p.poke(t, ended)
 	}
 	if got := goalStatus(t, s, g2).Status; got != store.GoalRunning {
 		t.Fatalf("goal %s = %s, want running", g2, got)
@@ -346,11 +358,11 @@ func TestClaimedTaskStartsAfterClaimReleased(t *testing.T) {
 	out := &syncBuf{}
 	mine := store.Claimer{Owner: "mine", PID: 2, Command: "run"}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Sleep: p.sleep, Out: out, Claimer: mine}
-	ch := runAll(ctx, sch, RunOptions{})
+	ch, ended := swsRunAll(ctx, sch, RunOptions{})
 
 	// Run keeps polling while the claim is held and does not start the task.
-	p.poke(t)
-	p.poke(t)
+	p.poke(t, ended)
+	p.poke(t, ended)
 	f.noStart(t)
 	if !strings.Contains(out.String(), a+": busy (claimed by mill task run (pid 1))") {
 		t.Fatalf("output:\n%s", out)
@@ -358,7 +370,7 @@ func TestClaimedTaskStartsAfterClaimReleased(t *testing.T) {
 	if err := s.ReleaseClaims(ctx, other, []string{a}); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.pokeUntilStart(t, f); got != a {
+	if got := p.pokeUntilStart(t, f, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	claims, err := s.ClaimedTasks(ctx)
@@ -452,9 +464,9 @@ func TestCancelAcrossGoalsLeavesEachGoalInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: newPoller().sleep}
-	ch := runAll(ctx, sch, RunOptions{})
-	f.waitStart(t)
-	f.waitStart(t)
+	ch, ended := swsRunAll(ctx, sch, RunOptions{})
+	f.waitStartUntil(t, ended)
+	f.waitStartUntil(t, ended)
 	cancel()
 	r := waitAll(t, ch)
 	for _, g := range []string{g1, g2} {

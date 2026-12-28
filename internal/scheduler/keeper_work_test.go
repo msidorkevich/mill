@@ -48,6 +48,13 @@ func (k *fakeKeeperWork) waitStart(t *testing.T) store.KeeperWork {
 	return testenv.Receive(t, "keeper work to start", k.started)
 }
 
+// swsWaitStart is waitStart that fails at once, naming end, when end.C is closed before
+// keeper work starts.
+func (k *fakeKeeperWork) swsWaitStart(t *testing.T, end testenv.End) store.KeeperWork {
+	t.Helper()
+	return testenv.ReceiveUntil(t, "keeper work to start", k.started, end)
+}
+
 // kwGoal stores a goal with a verified task k, the task keeper work is queued on, and the
 // given tasks; it queues keeper work of kind on k and returns the store, goal, k and item id.
 func kwGoal(t *testing.T, kind string, tasks ...task) (*store.Store, string, string, int64) {
@@ -90,24 +97,20 @@ func TestSchedulerKeeperWorkStartsQueuedItemAndRecordsItDone(t *testing.T) {
 	f := newFake(s, a)
 	kw := newFakeKeeperWork(s)
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(context.Background(), RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	w := kw.waitStart(t)
+	w := kw.swsWaitStart(t, ended)
 	if w.ID != id || w.TaskID != k || w.State != store.KeeperWorkRunning {
 		t.Fatalf("started %+v, want running item %d on %s", w, id, k)
 	}
 	// A gate item holds no agent slot: a starts next to it.
-	if got := f.waitStart(t); got != a {
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	kw.release <- nil
-	testenv.Eventually(t, "the keeper work to be recorded done", func() bool {
+	testenv.EventuallyUntil(t, "the keeper work to be recorded done", func() bool {
 		return kwItem(t, s, id).State == store.KeeperWorkDone
-	})
+	}, ended)
 	f.release[a] <- store.TaskVerified
 	waitAll(t, ch)
 	if got := kwItem(t, s, id); got.State != store.KeeperWorkDone || got.Outcome != "" {
@@ -137,19 +140,15 @@ func TestSchedulerKeeperWorkTaskBecomingReadyStartsWithoutWaitingForIt(t *testin
 	f := newFake(s, a, b)
 	kw := newFakeKeeperWork(s)
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(context.Background(), RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	kw.waitStart(t)
-	if got := f.waitStart(t); got != a {
+	kw.swsWaitStart(t, ended)
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	f.release[a] <- store.TaskVerified
 	// b becomes ready while the keeper work is still held by its release channel.
-	if got := f.waitStart(t); got != b {
+	if got := f.waitStartUntil(t, ended); got != b {
 		t.Fatalf("started %s, want %s", got, b)
 	}
 	if got := kwItem(t, s, id); got.State != store.KeeperWorkRunning {
@@ -175,21 +174,17 @@ func kwHeldStart(t *testing.T, kind string, maxParallel, maxInFlight int) {
 	// Live limits make the run poll even when it is full, so the polls below happen.
 	limits := func() (int, int, int) { return maxParallel, maxInFlight, 0 }
 	sch := &Scheduler{Store: s, MaxParallel: maxParallel, MaxInFlight: maxInFlight, Limits: limits, RunTask: f.run, Sleep: p.sleep}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(context.Background(), RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	kw.waitStart(t)
+	kw.swsWaitStart(t, ended)
 	// Run polls several times while the keeper work holds the only room: a does not start.
-	p.ssAwaitWaits(t, 3)
+	p.ssAwaitWaits(t, 3, ended)
 	f.noStart(t)
 	if st := status(t, s, a); st.Status != store.TaskPending {
 		t.Fatalf("a = %s while keeper work holds the room, want pending", st.Status)
 	}
 	kw.release <- nil
-	if got := f.waitStart(t); got != a {
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	waitAll(t, ch)
@@ -214,13 +209,9 @@ func TestSchedulerKeeperWorkInterruptedRunLeavesItemRunning(t *testing.T) {
 	kw := newFakeKeeperWork(s)
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: newFake(s).run, Sleep: pollSleep}
 	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(ctx, RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	kw.waitStart(t)
+	kw.swsWaitStart(t, ended)
 	cancel()
 	waitAll(t, ch)
 	if got := kwItem(t, s, id); got.State != store.KeeperWorkRunning {
@@ -230,8 +221,8 @@ func TestSchedulerKeeperWorkInterruptedRunLeavesItemRunning(t *testing.T) {
 
 // kwSlotTaken runs a goal of a task a that holds the only agent slot until done is closed and
 // then returns out, queues a ci-fix item once a started and returns when a poll claimed the
-// item and found no slot for it.
-func kwSlotTaken(t *testing.T, out pipeline.Outcome) (s *store.Store, kw *fakeKeeperWork, id int64, done chan struct{}, ch chan runAllResult) {
+// item and found no slot for it. ended is the End of the goroutine running Run.
+func kwSlotTaken(t *testing.T, out pipeline.Outcome) (s *store.Store, kw *fakeKeeperWork, id int64, done chan struct{}, ch chan runAllResult, ended testenv.End) {
 	t.Helper()
 	s, g := newGoal(t, task{id: "k"}, task{id: "a"})
 	k, a := store.TaskID(g, "k"), store.TaskID(g, "a")
@@ -258,30 +249,26 @@ func kwSlotTaken(t *testing.T, out pipeline.Outcome) (s *store.Store, kw *fakeKe
 	kw = newFakeKeeperWork(s)
 	logs := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: run, Sleep: pollSleep, Out: logs}
-	ch = make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(ctx, RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
-	if got := testenv.Receive(t, "a to start", started); got != a {
+	ch, ended = swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
+	if got := testenv.ReceiveUntil(t, "a to start", started, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	id = kwQueue(t, s, store.KeeperWorkCIFix, k)
-	testenv.Eventually(t, "the ci-fix item to wait for an agent slot", func() bool {
+	testenv.EventuallyUntil(t, "the ci-fix item to wait for an agent slot", func() bool {
 		return strings.Contains(logs.String(), "keeper ci-fix waits for a free agent slot")
-	})
+	}, ended)
 	if got := kwItem(t, s, id); got.State != store.KeeperWorkRunning {
 		t.Fatalf("keeper work = %s while it waits for a slot, want running", got.State)
 	}
-	return s, kw, id, done, ch
+	return s, kw, id, done, ch, ended
 }
 
 func TestSchedulerKeeperWorkCIFixWaitsForAFreeAgentSlot(t *testing.T) {
 	t.Parallel()
-	s, kw, id, done, ch := kwSlotTaken(t, pipeline.Outcome{Status: store.TaskVerified})
+	s, kw, id, done, ch, ended := kwSlotTaken(t, pipeline.Outcome{Status: store.TaskVerified})
 	close(done)
 	// a's slot comes free: the waiting item starts with it.
-	if got := kw.waitStart(t); got.ID != id {
+	if got := kw.swsWaitStart(t, ended); got.ID != id {
 		t.Fatalf("started keeper work %d, want %d", got.ID, id)
 	}
 	kw.release <- nil
@@ -293,10 +280,10 @@ func TestSchedulerKeeperWorkCIFixWaitsForAFreeAgentSlot(t *testing.T) {
 
 func TestSchedulerKeeperWorkCIFixIsQueuedAgainWhenAgentsArePaused(t *testing.T) {
 	t.Parallel()
-	s, kw, id, done, ch := kwSlotTaken(t, pipeline.Outcome{AuthExpired: true, AuthRunner: "fake"})
+	s, kw, id, done, ch, ended := kwSlotTaken(t, pipeline.Outcome{AuthExpired: true, AuthRunner: "fake"})
 	// a's runner login expired: the slot a frees starts no agent, so the item never runs.
 	close(done)
-	r := testenv.Receive(t, "the end of Run", ch)
+	r := testenv.ReceiveUntil(t, "the end of Run", ch, ended)
 	var ae *AuthError
 	if !errors.As(r.err, &ae) {
 		t.Fatalf("Run = %v, want an AuthError", r.err)
@@ -372,14 +359,10 @@ func TestSchedulerKeeperWorkGateStartsWhileACIFixWaitsForASlot(t *testing.T) {
 	gate := kwQueue(t, s, store.KeeperWorkGate, k2)
 	kw := newFakeKeeperWork(s)
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, Slots: kwSlotHeldOutside(t), RunTask: newFake(s).run, Sleep: pollSleep}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(ctx, RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
 
 	// The ci-fix item waits for the slot held outside; the gate item behind it needs none.
-	if got := kw.waitStart(t); got.ID != gate {
+	if got := kw.swsWaitStart(t, ended); got.ID != gate {
 		t.Fatalf("started keeper work %d (%s), want the gate item %d", got.ID, got.Kind, gate)
 	}
 	if got := kwItem(t, s, fix); got.State != store.KeeperWorkRunning {

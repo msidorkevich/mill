@@ -143,9 +143,9 @@ func TestFlakyRetryWaitingForABusyTaskIsMovedOnce(t *testing.T) {
 	}
 	f, p, out := newFake(s), newPoller(), &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Sleep: p.sleep, Out: out, Claimer: mine}
-	ch := runAll(ctx, sch, RunOptions{Options: Options{BringUpToDate: move}})
-	p.poke(t)
-	p.poke(t)
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Options: Options{BringUpToDate: move}})
+	p.poke(t, ended)
+	p.poke(t, ended)
 	if got := up.called(); len(got) != 0 {
 		t.Fatalf("BringUpToDate calls = %v while the task is busy, want none", got)
 	}
@@ -153,7 +153,7 @@ func TestFlakyRetryWaitingForABusyTaskIsMovedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 4 {
-		p.poke(t)
+		p.poke(t, ended)
 	}
 	if got := up.called(); len(got) != 1 {
 		t.Fatalf("BringUpToDate calls = %v, want one\n%s", got, out)
@@ -165,7 +165,7 @@ func TestFlakyRetryWaitingForABusyTaskIsMovedOnce(t *testing.T) {
 	if err := s.ReleaseClaims(ctx, other, []string{a}); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.pokeUntilStart(t, f); got != a {
+	if got := p.pokeUntilStart(t, f, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	for done := false; !done; {

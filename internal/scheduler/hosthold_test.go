@@ -277,16 +277,16 @@ func TestHostHoldRunningTaskFinishesWhileHeld(t *testing.T) {
 	}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: h.run, Out: out, Sleep: pollSleep}
-	ch := runAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root, HostCheck: check}})
-	testenv.Eventually(t, "the hold to begin and c to wait for it", func() bool {
+	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root, HostCheck: check}})
+	testenv.EventuallyUntil(t, "the hold to begin and c to wait for it", func() bool {
 		hold, ok := runHold(t, s, root)
 		return ok && hold.Kind == store.RunHoldHost && status(t, s, c).WaitReason == WaitHost
-	})
+	}, ended)
 	if n := h.runsOf(c); n != 0 {
 		t.Fatalf("c ran %d times while held", n)
 	}
 	h.release[b] <- store.TaskVerified
-	testenv.Eventually(t, "b to finish while held", func() bool { return status(t, s, b).Status == store.TaskVerified })
+	testenv.EventuallyUntil(t, "b to finish while held", func() bool { return status(t, s, b).Status == store.TaskVerified }, ended)
 	if _, ok := runHold(t, s, root); !ok {
 		t.Fatalf("the hold ended before HostCheck passed\n%s", out)
 	}

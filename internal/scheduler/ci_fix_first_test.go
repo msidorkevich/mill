@@ -34,20 +34,16 @@ func ciFixFirst(t *testing.T, maxInFlight int, live, claimed bool) {
 		// wait reason follows the queue before a slot frees.
 		sch.Limits = func() (int, int, int) { return 2, maxInFlight, 0 }
 	}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(ctx, RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	first, second := f.waitStart(t), f.waitStart(t)
+	first, second := f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)
 	i := slices.IndexFunc(ids, func(id string) bool { return id != first && id != second })
 	held := ids[i]
 	id := kwQueue(t, s, store.KeeperWorkCIFix, k)
 	want := "waiting: CI fix of " + k + " takes the next agent slot"
-	testenv.Eventually(t, "the ready task to wait for the CI fix", func() bool {
+	testenv.EventuallyUntil(t, "the ready task to wait for the CI fix", func() bool {
 		return status(t, s, held).WaitReason == want
-	})
+	}, ended)
 	wantState := store.KeeperWorkQueued
 	if claimed {
 		wantState = store.KeeperWorkRunning
@@ -58,7 +54,7 @@ func ciFixFirst(t *testing.T, maxInFlight int, live, claimed bool) {
 
 	// One implementer ends and frees its slot: the ci-fix item takes it.
 	f.release[first] <- store.TaskVerified
-	if got := kw.waitStart(t); got.ID != id {
+	if got := kw.swsWaitStart(t, ended); got.ID != id {
 		t.Fatalf("started keeper work %d, want %d", got.ID, id)
 	}
 	f.noStart(t)
@@ -68,7 +64,7 @@ func ciFixFirst(t *testing.T, maxInFlight int, live, claimed bool) {
 
 	// The ci-fix item ends: its slot goes to the held task.
 	kw.release <- nil
-	if got := f.waitStart(t); got != held {
+	if got := f.waitStartUntil(t, ended); got != held {
 		t.Fatalf("started %s, want %s", got, held)
 	}
 	f.release[second] <- store.TaskVerified
@@ -103,18 +99,14 @@ func TestCIFixFirstQueuedItemTakesTheFreedSlotWithMaxInFlightReachedWithoutLiveL
 	f := newFake(s, ids...)
 	kw := newFakeKeeperWork(s)
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(ctx, RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	first, second := f.waitStart(t), f.waitStart(t)
+	first, second := f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)
 	i := slices.IndexFunc(ids, func(id string) bool { return id != first && id != second })
 	held := ids[i]
 	id := kwQueue(t, s, store.KeeperWorkCIFix, k)
 	f.release[first] <- store.TaskVerified
-	if got := kw.waitStart(t); got.ID != id {
+	if got := kw.swsWaitStart(t, ended); got.ID != id {
 		t.Fatalf("started keeper work %d, want %d", got.ID, id)
 	}
 	f.noStart(t)
@@ -122,7 +114,7 @@ func TestCIFixFirstQueuedItemTakesTheFreedSlotWithMaxInFlightReachedWithoutLiveL
 		t.Fatalf("%s = %s once the ci-fix item started, want pending", held, got.Status)
 	}
 	kw.release <- nil
-	if got := f.waitStart(t); got != held {
+	if got := f.waitStartUntil(t, ended); got != held {
 		t.Fatalf("started %s, want %s", got, held)
 	}
 	f.release[second] <- store.TaskVerified

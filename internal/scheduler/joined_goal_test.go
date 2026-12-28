@@ -80,10 +80,10 @@ func TestRunTakesJoinedGoalAndRunsItsTasksOneAtATime(t *testing.T) {
 	out := &syncBuf{}
 	// The first call (before the first poll) returns nothing; a later one returns g2.
 	j := &joinedTaker{plan: map[int][]string{2: {g2}}}
-	ch := runAll(context.Background(), joinedScheduler(s, f, 1, out),
+	ch, ended := swsRunAll(context.Background(), joinedScheduler(s, f, 1, out),
 		RunOptions{Goal: g1, TakeGoals: j.take, PollInterval: time.Millisecond})
 
-	if got := f.waitStart(t); got != a {
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("first start = %s, want %s", got, a)
 	}
 	if got := status(t, s, c).Status; got != store.TaskPending {
@@ -122,18 +122,18 @@ func TestRunWaitsForJoinedGoalAfterItsOwnGoalEnds(t *testing.T) {
 	a, c := store.TaskID(g1, "a"), store.TaskID(g2, "c")
 	f := newFake(s, a, c)
 	j := &joinedTaker{}
-	ch := runAll(context.Background(), joinedScheduler(s, f, 2, &syncBuf{}),
+	ch, ended := swsRunAll(context.Background(), joinedScheduler(s, f, 2, &syncBuf{}),
 		RunOptions{Goal: g1, TakeGoals: j.take, PollInterval: time.Millisecond})
 
-	if got := f.waitStart(t); got != a {
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("first start = %s, want %s", got, a)
 	}
 	j.offer(g2)
-	if got := f.waitStart(t); got != c {
+	if got := f.waitStartUntil(t, ended); got != c {
 		t.Fatalf("second start = %s, want %s", got, c)
 	}
 	f.release[a] <- store.TaskVerified
-	addedTaskAwait(t, "g1 to end", func() bool { return goalStatus(t, s, g1).Status == store.GoalDone })
+	addedTaskAwait(t, "g1 to end", func() bool { return goalStatus(t, s, g1).Status == store.GoalDone }, ended)
 	select {
 	case r := <-ch:
 		t.Fatalf("Run returned %+v (err %v) while %s still runs", r.res, r.err, c)
@@ -168,12 +168,12 @@ func TestRunSkipsJoinedGoalThatCannotRun(t *testing.T) {
 	f := newFake(s, a)
 	out := &syncBuf{}
 	j := &joinedTaker{}
-	ch := runAll(ctx, joinedScheduler(s, f, 2, out),
+	ch, ended := swsRunAll(ctx, joinedScheduler(s, f, 2, out),
 		RunOptions{Goal: g1, TakeGoals: j.take, PollInterval: time.Millisecond})
 
-	f.waitStart(t)
+	f.waitStartUntil(t, ended)
 	j.offer(draft.ID)
-	addedTaskAwait(t, "the draft to be offered", j.handedOut(1))
+	addedTaskAwait(t, "the draft to be offered", j.handedOut(1), ended)
 	f.release[a] <- store.TaskVerified
 	r := waitAll(t, ch)
 
