@@ -261,20 +261,14 @@ func TestEventsFollowPrintsNewEventsUntilCancelled(t *testing.T) {
 	out, errb := &syncBuffer{}, &syncBuffer{}
 	env := evcmdEnv(shared)
 	env.Stdout, env.Stderr, env.Dir = out, errb, root
-	done := make(chan int, 1)
-	go func() { done <- Run(ctx, env, []string{"events", "--follow"}) }()
+	done, end := swuGo("events --follow returned", func() int { return Run(ctx, env, []string{"events", "--follow"}) })
 
 	waitLines := func(n int) []evcmdLine {
 		t.Helper()
 		var lines string
-		runwEventually(t, fmt.Sprintf("events --follow to print %d lines", n), func() string {
+		runwEventuallyUntil(t, fmt.Sprintf("events --follow to print %d lines", n), func() string {
 			return fmt.Sprintf("output:\n%s\nstderr: %s", out, errb)
-		}, func() bool {
-			select {
-			case code := <-done:
-				t.Fatalf("events --follow exited %d early; stderr: %s", code, errb.String())
-			default:
-			}
+		}, end, func() bool {
 			lines = out.String()
 			return strings.Count(lines, "\n") >= n
 		})

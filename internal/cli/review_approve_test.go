@@ -313,13 +313,12 @@ func rcvFileExists(t *testing.T, path string) bool {
 // id seen once l's holder started (as `mill watch` reads it) and the command's result.
 func approveWithLatch(t *testing.T, root, id string, l approveLatch) (store.TaskClaim, result) {
 	t.Helper()
-	done := make(chan result, 1)
-	go func() {
+	done, end := swuGo("review approve returned", func() result {
 		var out, errb bytes.Buffer
 		code := Run(context.Background(), Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"review", "approve", id})
-		done <- result{code, out.String(), errb.String()}
-	}()
-	testenv.Eventually(t, "the latched step to start", func() bool { return rcvFileExists(t, l.started) })
+		return result{code, out.String(), errb.String()}
+	})
+	testenv.EventuallyUntil(t, "the latched step to start", func() bool { return rcvFileExists(t, l.started) }, end)
 	// The test binary does not run a mill command, so the observer counts every claim's
 	// process as alive.
 	ctx := context.Background()
@@ -421,12 +420,11 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan result, 1)
-	go func() {
+	done, end := swuGo("review approve returned", func() result {
 		var out, errb bytes.Buffer
 		code := Run(context.Background(), Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"review", "approve", "g1/a"})
-		done <- result{code, out.String(), errb.String()}
-	}()
+		return result{code, out.String(), errb.String()}
+	})
 
 	// The test binary does not run a mill command, so the observer counts every claim's
 	// process as alive.
@@ -445,7 +443,7 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 	}
 	// The task is in phase gate-wait only while its gate waits for a slot.
 	var c store.TaskClaim
-	testenv.Eventually(t, "the approval's gate to wait for a slot", func() bool {
+	testenv.EventuallyUntil(t, "the approval's gate to wait for a slot", func() bool {
 		tk, err := obs.GetTask(ctx, "g1/a")
 		if err != nil {
 			t.Fatal(err)
@@ -453,7 +451,7 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 		var ok bool
 		c, ok = claim()
 		return ok && tk.Phase == store.PhaseGateWait
-	})
+	}, end)
 	if c.Command != "review approve" || c.Activity != "approve: waiting for gate" {
 		t.Fatalf("claim while waiting for a gate slot = %+v, want approve: waiting for gate", c)
 	}
@@ -463,7 +461,7 @@ func TestReviewApproveClaimActivityShowsWaitingForGateUntilItHoldsASlot(t *testi
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, "the gate to start after the slot was freed", func() bool { return rcvFileExists(t, l.started) })
+	testenv.EventuallyUntil(t, "the gate to start after the slot was freed", func() bool { return rcvFileExists(t, l.started) }, end)
 	c, _ = claim()
 	if err := os.WriteFile(l.release, nil, 0o644); err != nil {
 		t.Fatal(err)

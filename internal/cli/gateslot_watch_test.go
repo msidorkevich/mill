@@ -50,7 +50,7 @@ func TestGateSlotWatchShowsTaskWaitingForGate(t *testing.T) {
 
 	// Both agents ran; one task holds the only gate slot at its barrier, the other waits.
 	var holder, waiter string
-	waitFor(t, "one task in its gate and the other waiting for a gate slot", func() bool {
+	waitSched(t, r, "one task in its gate and the other waiting for a gate slot", func() bool {
 		phases := map[string]string{}
 		for _, id := range []string{"g1/a", "g1/b"} {
 			st, ph := statusOf(t, s, id)

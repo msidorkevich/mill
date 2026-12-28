@@ -59,7 +59,7 @@ func blockedUpRepo(t *testing.T, extraCfg string) (root, bare, gate string) {
 
 // blockedUpStart starts `mill run g2` with watching after the run enabled, millisecond
 // scheduler polls and keep waits, and returns its output and a channel with its result.
-func blockedUpStart(t *testing.T, ctx context.Context, root string, watch bool) (*blockedUpBuffer, <-chan result) {
+func blockedUpStart(t *testing.T, ctx context.Context, root string, watch bool) (*blockedUpBuffer, <-chan result, testenv.End) {
 	t.Helper()
 	out, errb := &blockedUpBuffer{}, &blockedUpBuffer{}
 	env := Env{Stdout: out, Stderr: errb, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
@@ -69,12 +69,11 @@ func blockedUpStart(t *testing.T, ctx context.Context, root string, watch bool) 
 			t.Logf("stdout:\n%s\nstderr:\n%s", out.String(), errb.String())
 		}
 	})
-	done := make(chan result, 1)
-	go func() {
+	done, end := swuGo("mill run returned", func() result {
 		code := Run(ctx, env, []string{"run", "g2"})
-		done <- result{code: code, stdout: out.String(), stderr: errb.String()}
-	}()
-	return out, done
+		return result{code: code, stdout: out.String(), stderr: errb.String()}
+	})
+	return out, done, end
 }
 
 // blockedUpTask reads the status of task id.
@@ -92,11 +91,11 @@ func TestBlockedUpRunWaitsForOperatorThenRunsTheRetryAndEndsWhenLanded(t *testin
 	root, bare, gate := blockedUpRepo(t, "")
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := blockedUpStart(t, ctx, root, true)
+	out, done, end := blockedUpStart(t, ctx, root, true)
 
-	testenv.Eventually(t, "the run says it waits for the operator", func() bool {
+	testenv.EventuallyUntil(t, "the run says it waits for the operator", func() bool {
 		return strings.Contains(out.String(), blockedUpWaitLine)
-	})
+	}, end)
 	select {
 	case r := <-done:
 		t.Fatalf("the run ended while its goal waits for the operator: %+v", r)
@@ -120,10 +119,10 @@ func TestBlockedUpRunWaitsForOperatorThenRunsTheRetryAndEndsWhenLanded(t *testin
 	if _, err := s.RequestRetry(context.Background(), "g2"); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, "the run publishes the retried task", func() bool {
+	testenv.EventuallyUntil(t, "the run publishes the retried task", func() bool {
 		st := blockedUpTask(t, s, "g2/a")
 		return st == store.TaskPublished || st == store.TaskCIGreen
-	})
+	}, end)
 	mergeReview(t, forge(t, bare), "g2/a")
 	r := testenv.Receive(t, "the run's end after its goal landed", done)
 	if r.code == ExitError {
@@ -147,10 +146,10 @@ func TestBlockedUpRunEndsWhenCancelledWhileWaiting(t *testing.T) {
 	root, _, _ := blockedUpRepo(t, "")
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := blockedUpStart(t, ctx, root, true)
-	testenv.Eventually(t, "the run says it waits for the operator", func() bool {
+	out, done, end := blockedUpStart(t, ctx, root, true)
+	testenv.EventuallyUntil(t, "the run says it waits for the operator", func() bool {
 		return strings.Contains(out.String(), blockedUpWaitLine)
-	})
+	}, end)
 	cancel()
 	r := testenv.Receive(t, "the run's end after the cancel", done)
 	if r.code != ExitNotVerified {
@@ -176,7 +175,7 @@ func TestBlockedUpRunWithoutWatchingExitsAsBefore(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			root, _, _ := blockedUpRepo(t, c.cfg)
-			_, done := blockedUpStart(t, testenv.HangContext(t), root, c.watch)
+			_, done, _ := blockedUpStart(t, testenv.HangContext(t), root, c.watch)
 			r := testenv.Receive(t, "the run's end", done)
 			if r.code != ExitNotVerified {
 				t.Fatalf("run = %d, want %d: %+v", r.code, ExitNotVerified, r)
@@ -240,11 +239,11 @@ func TestRunBlockedSelfClearingGoalKeepsTheRunUpWithoutWaitingForTheOperator(t *
 	needsClearBlock(t, root, &store.BlockClear{Kind: store.ClearGoalLands, Ref: "g2"})
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := blockedUpStart(t, ctx, root, true)
+	out, done, end := blockedUpStart(t, ctx, root, true)
 	const want = "Goal g2 is blocked; g2/a clears when g2 lands."
-	testenv.Eventually(t, "the run says what clears the block", func() bool {
+	testenv.EventuallyUntil(t, "the run says what clears the block", func() bool {
 		return strings.Contains(out.String(), want)
-	})
+	}, end)
 	select {
 	case r := <-done:
 		t.Fatalf("the run ended while its goal waits for its block to clear: %+v", r)

@@ -56,13 +56,13 @@ func rgStartSleeper(t *testing.T) (int, chan struct{}) {
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	t.Cleanup(func() { syscall.Kill(-pid, syscall.SIGKILL); <-done })
-	testenv.Eventually(t, fmt.Sprintf("process %d to appear as sleep in its own group", pid), func() bool {
+	testenv.EventuallyUntil(t, fmt.Sprintf("process %d to appear as sleep in its own group", pid), func() bool {
 		found, err := host.GroupProcesses([]int{pid}, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return slices.ContainsFunc(found, func(l host.Leftover) bool { return l.PID == pid && l.Command == "sleep" })
-	})
+	}, testenv.End{What: fmt.Sprintf("process %d exited", pid), C: done})
 	return pid, done
 }
 

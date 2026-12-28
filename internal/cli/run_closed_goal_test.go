@@ -16,10 +16,10 @@ func TestRunDroppedGoalWhileWaitingStopsHoldingTheRunUp(t *testing.T) {
 	root, _, _ := blockedUpRepo(t, "")
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := blockedUpStart(t, ctx, root, true)
-	testenv.Eventually(t, "the run says it waits for the operator", func() bool {
+	out, done, end := blockedUpStart(t, ctx, root, true)
+	testenv.EventuallyUntil(t, "the run says it waits for the operator", func() bool {
 		return strings.Contains(out.String(), blockedUpWaitLine)
-	})
+	}, end)
 	s := openTestStore(t, root)
 	if _, err := s.DropGoal(context.Background(), "g2", "not wanted"); err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestRunGoalWithOnlyDroppedTasksIsNotListedAsBlocked(t *testing.T) {
 	t.Parallel()
 	root, _, _ := blockedUpRepo(t, "")
 	// g2 runs and blocks: its check passes only once the gate file exists.
-	_, done := blockedUpStart(t, testenv.HangContext(t), root, false)
+	_, done, _ := blockedUpStart(t, testenv.HangContext(t), root, false)
 	if r := testenv.Receive(t, "the run's end", done); r.code != ExitNotVerified {
 		t.Fatalf("run = %d, want %d: %+v", r.code, ExitNotVerified, r)
 	}

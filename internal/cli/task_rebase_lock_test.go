@@ -71,31 +71,25 @@ func TestTaskRebaseWaitsForHeldWorktreeAndFailsWhenContextEnds(t *testing.T) {
 	defer cancel()
 	wctx := &rcvLockWatchCtx{Context: cctx, reached: make(chan struct{})}
 	var out, errb bytes.Buffer
-	done := make(chan int, 1)
-	go func() {
-		done <- Run(wctx, Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"task", "rebase", "solo"})
-	}()
+	done, end := swuGo("task rebase returned", func() int {
+		return Run(wctx, Env{Stdout: &out, Stderr: &errb, Dir: root}, []string{"task", "rebase", "solo"})
+	})
+	t.Cleanup(func() {
+		select {
+		case <-end.C: // the output is read only once the command stopped writing it
+			if t.Failed() {
+				t.Logf("task rebase output:\nstdout: %s\nstderr: %s", out.String(), errb.String())
+			}
+		default:
+		}
+	})
 
 	// The claim is taken before the worktree is locked: the rebase holds the task while it
 	// waits.
-	testenv.Eventually(t, "task rebase to claim the task", func() bool {
-		select {
-		case code := <-done:
-			t.Fatalf("task rebase finished (%d) before claiming the task\nstdout: %s\nstderr: %s", code, out.String(), errb.String())
-		default:
-		}
+	testenv.EventuallyUntil(t, "task rebase to claim the task", func() bool {
 		return rebaseExclClaimed(t, root, "solo")
-	})
-	testenv.Eventually(t, "task rebase to reach the worktree lock", func() bool {
-		select {
-		case <-wctx.reached:
-			return true
-		case code := <-done:
-			t.Fatalf("task rebase finished (%d) before it reached the worktree lock\nstdout: %s\nstderr: %s", code, out.String(), errb.String())
-		default:
-		}
-		return false
-	})
+	}, end)
+	testenv.ReceiveUntil(t, "task rebase to reach the worktree lock", wctx.reached, end)
 	// The test holds the worktree until it ends, so the lock can only end in the context's
 	// cancellation: the error below proves the rebase waited at the lock until then.
 	cancel()

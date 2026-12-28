@@ -13,7 +13,7 @@ import (
 )
 
 // exitLandedStart starts `mill run g2` with an injected clock, millisecond polls and keep waits.
-func exitLandedStart(t *testing.T, ctx context.Context, root string, watch bool) (*blockedUpBuffer, <-chan result) {
+func exitLandedStart(t *testing.T, ctx context.Context, root string, watch bool) (*blockedUpBuffer, <-chan result, testenv.End) {
 	t.Helper()
 	out, errb := &blockedUpBuffer{}, &blockedUpBuffer{}
 	var mu sync.Mutex
@@ -31,12 +31,11 @@ func exitLandedStart(t *testing.T, ctx context.Context, root string, watch bool)
 			t.Logf("stdout:\n%s\nstderr:\n%s", out.String(), errb.String())
 		}
 	})
-	done := make(chan result, 1)
-	go func() {
+	done, end := swuGo("mill run returned", func() result {
 		code := Run(ctx, env, []string{"run", "g2"})
-		done <- result{code: code, stdout: out.String(), stderr: errb.String()}
-	}()
-	return out, done
+		return result{code: code, stdout: out.String(), stderr: errb.String()}
+	})
+	return out, done, end
 }
 
 func TestRunExitsZeroWhenBlockedGoalLandsLater(t *testing.T) {
@@ -44,11 +43,11 @@ func TestRunExitsZeroWhenBlockedGoalLandsLater(t *testing.T) {
 	root, bare, gate := blockedUpRepo(t, "")
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := exitLandedStart(t, ctx, root, true)
+	out, done, end := exitLandedStart(t, ctx, root, true)
 
-	testenv.Eventually(t, "the run says it waits for the operator", func() bool {
+	testenv.EventuallyUntil(t, "the run says it waits for the operator", func() bool {
 		return strings.Contains(out.String(), blockedUpWaitLine)
-	})
+	}, end)
 	s := openTestStore(t, root)
 	if err := os.WriteFile(gate, []byte("go\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -56,10 +55,10 @@ func TestRunExitsZeroWhenBlockedGoalLandsLater(t *testing.T) {
 	if _, err := s.RequestRetry(context.Background(), "g2"); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Eventually(t, "the run publishes the retried task", func() bool {
+	testenv.EventuallyUntil(t, "the run publishes the retried task", func() bool {
 		st := blockedUpTask(t, s, "g2/a")
 		return st == store.TaskPublished || st == store.TaskCIGreen
-	})
+	}, end)
 	mergeReview(t, forge(t, bare), "g2/a")
 	r := testenv.Receive(t, "the run's end after its goal landed", done)
 	for _, want := range []string{"Blocked:", "Landed: g2"} {
@@ -75,7 +74,7 @@ func TestRunExitsZeroWhenBlockedGoalLandsLater(t *testing.T) {
 func TestRunExitsNotVerifiedWhenGoalStaysBlocked(t *testing.T) {
 	t.Parallel()
 	root, _, _ := blockedUpRepo(t, "")
-	_, done := exitLandedStart(t, testenv.HangContext(t), root, false)
+	_, done, _ := exitLandedStart(t, testenv.HangContext(t), root, false)
 	r := testenv.Receive(t, "the run's end", done)
 	if r.code != ExitNotVerified {
 		t.Fatalf("run = %d, want %d (the goal is still blocked): %+v", r.code, ExitNotVerified, r)
