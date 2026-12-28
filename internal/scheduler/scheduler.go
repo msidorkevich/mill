@@ -20,6 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/graph"
+	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/reach"
@@ -169,8 +170,14 @@ type Options struct {
 	// the run is held as for Reach: it starts no task and no keeper work, records a
 	// store.RunHold of kind store.RunHoldHost for RepoDir and calls HostCheck each loop pass.
 	// Once it passes the hold ends and the tasks still blocked by the host go back to
-	// pending. Nil leaves a host-failed task blocked, with no hold.
+	// pending. Nil leaves a host-failed task blocked, with no hold. A keeper work item whose
+	// run fails with host.ErrHost is handled the same way: it is queued again, its task never
+	// blocked, and the next pass after the check passed runs it again.
 	HostCheck func(ctx context.Context) error
+	// KeeperHost, when set with HostCheck, carries the host failures of keeper steps run
+	// outside the scheduler (the merge timer's keeper pass) into the run: each is handled as
+	// a keeper work item's host failure, and KeeperHost.Held reports the hold to the step.
+	KeeperHost *KeeperHost
 	// BaseReach, when set, finds what paths reach at head, the head of the red base branch
 	// (reach.ReachPaths with the config's ci_reach_cmd). Each poll reads store.BaseCI for
 	// RepoDir; while it is red, a ready pending task whose owns (reach.OwnPaths) reach a
@@ -936,7 +943,9 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 		if loopErr == nil && ctx.Err() == nil {
 			// Goals joined to the run and retry requests are applied before the poll, so
 			// the tasks they bring start in it.
-			if err := s.takeGoals(bg, st); err != nil {
+			if err := s.takeKeeperHostFailures(bg, st); err != nil {
+				loopErr = err
+			} else if err := s.takeGoals(bg, st); err != nil {
 				loopErr = err
 			} else if err := s.takeFlakyFixGoals(bg, st); err != nil {
 				loopErr = err
@@ -1255,6 +1264,9 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <
 // finish records a task that ended and releases its claim.
 func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 	if f.work != nil {
+		if f.err != nil && !f.interrupted && errors.Is(f.err, host.ErrHost) && st.o.HostCheck != nil {
+			return s.keeperHostFailed(bg, st, *f.work, f.err)
+		}
 		return s.finishKeeperWork(bg, st, *f.work, f.outcome, f.err, f.interrupted)
 	}
 	goalID := st.running[f.id].GoalID

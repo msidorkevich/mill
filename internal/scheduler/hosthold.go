@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"sync"
 
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -32,15 +33,58 @@ type hostHold struct {
 	recorded bool
 }
 
+// KeeperHost carries the host failures of keeper steps a run starts outside its scheduler
+// (Options.KeeperHost) into the scheduler, and tells those steps whether the run is held on
+// the host. It is safe for concurrent use.
+type KeeperHost struct {
+	mu      sync.Mutex
+	pending []error
+	held    bool
+}
+
+// Failed reports that a keeper step failed with err, a host failure (host.ErrHost): the
+// scheduler's next loop pass handles it as a keeper work item's host failure.
+func (k *KeeperHost) Failed(err error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.pending = append(k.pending, err)
+}
+
+// Held reports whether the run is held because the host does not work: a keeper step starts
+// no work then.
+func (k *KeeperHost) Held() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.held
+}
+
+func (k *KeeperHost) take() []error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	errs := k.pending
+	k.pending = nil
+	return errs
+}
+
+func (k *KeeperHost) setHeld(held bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.held = held
+}
+
 // hostFailed handles task id ending with a host failure (pipeline.Outcome.HostFailed) and
-// block reason. Without Options.HostCheck it does nothing. During a hold the task joins it.
-// Otherwise HostCheck is called once: when it passes the task goes back to pending at once
-// (no attempt is spent), while it still has its host block; when it fails the run is held.
+// block reason; id "" is a keeper step that has no task. Without Options.HostCheck it does
+// nothing. During a hold the task joins it. Otherwise HostCheck is called once: when it passes
+// the task goes back to pending at once (no attempt is spent), while it still has its host
+// block; when it fails the run is held.
 func (s *Scheduler) hostFailed(bg context.Context, st *runState, id, reason string) error {
 	if st.o.HostCheck == nil {
 		return nil
 	}
 	if h := st.host; h != nil {
+		if id == "" {
+			return nil
+		}
 		if !slices.Contains(h.ids, id) {
 			h.ids = append(h.ids, id)
 		}
@@ -49,15 +93,53 @@ func (s *Scheduler) hostFailed(bg context.Context, st *runState, id, reason stri
 	}
 	cerr := st.o.HostCheck(bg)
 	if cerr == nil {
+		if id == "" {
+			return nil
+		}
 		return s.resumeHostBlocked(bg, id, reason)
 	}
-	st.host = &hostHold{ids: []string{id}, reasons: map[string]string{id: reason}}
+	st.host = &hostHold{reasons: map[string]string{}}
+	if id != "" {
+		st.host.ids = []string{id}
+		st.host.reasons[id] = reason
+	}
+	if k := st.o.KeeperHost; k != nil {
+		k.setHeld(true)
+	}
 	s.logf("host does not work: %v; starting no tasks until it works again", cerr)
 	err := s.Store.SetRunHold(bg, st.o.RepoDir, store.RunHold{Kind: store.RunHoldHost, What: cerr.Error(), Since: s.now(), PID: os.Getpid()})
 	if err != nil {
 		return err
 	}
 	st.host.recorded = true
+	return nil
+}
+
+// keeperHostFailed handles keeper work item w whose run failed with runErr, a host failure:
+// the item is queued again, unstarted, so a later pass runs it again, and the host is checked
+// as for a task's host failure (hostFailed). Its task is left as it is.
+func (s *Scheduler) keeperHostFailed(bg context.Context, st *runState, w store.KeeperWork, runErr error) error {
+	delete(st.keeper, w.ID)
+	s.logf("%s: keeper %s failed on the host: %v; it is queued again", w.TaskID, w.Kind, runErr)
+	if err := s.Store.RequeueKeeperWork(bg, w.ID); err != nil {
+		return err
+	}
+	return s.hostFailed(bg, st, "", "")
+}
+
+// takeKeeperHostFailures handles the host failures of the keeper steps run outside the
+// scheduler (Options.KeeperHost) reported since the last loop pass.
+func (s *Scheduler) takeKeeperHostFailures(bg context.Context, st *runState) error {
+	k := st.o.KeeperHost
+	if k == nil || st.o.HostCheck == nil {
+		return nil
+	}
+	for _, err := range k.take() {
+		s.logf("keeper step failed on the host: %v", err)
+		if err := s.hostFailed(bg, st, "", ""); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -101,6 +183,9 @@ func (s *Scheduler) probeHost(ctx, bg context.Context, st *runState) error {
 	}
 	h.recorded = false
 	st.host = nil
+	if k := st.o.KeeperHost; k != nil {
+		k.setHeld(false)
+	}
 	for _, id := range h.ids {
 		if err := s.resumeHostBlocked(bg, id, h.reasons[id]); err != nil {
 			return err
@@ -121,7 +206,13 @@ func (s *Scheduler) probeHost(ctx, bg context.Context, st *runState) error {
 
 // endHostHold clears the hold from the store when the run ends while held.
 func (s *Scheduler) endHostHold(bg context.Context, st *runState) error {
-	if st.host == nil || !st.host.recorded {
+	if st.host == nil {
+		return nil
+	}
+	if k := st.o.KeeperHost; k != nil {
+		k.setHeld(false)
+	}
+	if !st.host.recorded {
 		return nil
 	}
 	if err := s.Store.ClearRunHold(bg, st.o.RepoDir); err != nil {
