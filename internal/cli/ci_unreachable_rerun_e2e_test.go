@@ -148,7 +148,7 @@ func TestCIUnreachableRedTestRerunsCIAndDocsOnlyTaskLands(t *testing.T) {
 
 	// While CI re-runs, needs says why, and the task is neither sent back nor re-attempted.
 	var needs string
-	testenv.Eventually(t, "mill needs to say CI is re-running", func() bool {
+	runwEventuallyUntil(t, "mill needs to say CI is re-running", runwOutput(r.stdout, r.stderr), testenv.End{What: "mill keep --watch returned", C: r.exited}, func() bool {
 		needs = cseRun(t, root, "needs").stdout
 		return strings.Contains(needs, "not reachable from this change: re-running CI")
 	})

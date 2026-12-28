@@ -168,13 +168,31 @@ func crossRepoStart(t *testing.T, p *crossRepoPair, root string, g *gates) *asyn
 	return r
 }
 
-// crossRepoWait waits until cond holds, failing with both runs' output only when the test
-// binary is about to reach its deadline.
+// crossRepoWait waits until cond holds, failing with both runs' output at once when either
+// run returns first, or when the test binary is about to reach its deadline.
 func crossRepoWait(t *testing.T, ra, rb *asyncRun, what string, cond func() bool) {
 	t.Helper()
-	runwEventually(t, what, func() string {
+	runwEventuallyUntil(t, what, func() string {
 		return fmt.Sprintf("A stdout: %s\nA stderr: %s\nB stdout: %s\nB stderr: %s", ra.stdout, ra.stderr, rb.stdout, rb.stderr)
-	}, cond)
+	}, sweEitherEnded(t, testenv.End{What: "mill run in A returned", C: ra.exited}, testenv.End{What: "mill run in B returned", C: rb.exited}), cond)
+}
+
+// sweEitherEnded is an End closed once a or b has ended.
+func sweEitherEnded(t *testing.T, a, b testenv.End) testenv.End {
+	t.Helper()
+	c := make(chan struct{})
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		select {
+		case <-a.C:
+		case <-b.C:
+		case <-stop:
+			return
+		}
+		close(c)
+	}()
+	return testenv.End{What: a.What + " or " + b.What, C: c}
 }
 
 // crossRepoBranches lists the branches of root under mill/.

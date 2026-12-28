@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // These tests drive one `mill run` (cli.Run in a goroutine) as the repository's scheduler
@@ -258,7 +259,8 @@ func TestTaskRunDuringRunJoinsScheduler(t *testing.T) {
 	waitHeld(t, s, r, "g1/a")
 
 	tr := startTaskRun(t, context.Background(), root, "--file", tf)
-	waitFor(t, "the task to be queued", func() bool { return strings.Contains(tr.stdout.String(), "queued hello") })
+	testenv.EventuallyUntil(t, "the task to be queued", func() bool { return strings.Contains(tr.stdout.String(), "queued hello") },
+		testenv.End{What: "mill task run returned", C: tr.exited})
 	code := tr.wait(t)
 	out := tr.stdout.String()
 	if code != ExitOK || !strings.Contains(out, "will run it") || !strings.Contains(out, "hello: verified at ") {

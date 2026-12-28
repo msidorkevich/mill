@@ -78,7 +78,7 @@ func TestRunPublishesQueuedChildOnceAfterParentLands(t *testing.T) {
 
 	// While a's PR is open, b is queued: not pushed, no publish hook, shown as waiting.
 	waitStatus(t, s, r, "g1/a", store.TaskPublished)
-	testenv.Eventually(t, "g1/b to be queued waiting for g1/a to land", func() bool {
+	waitSched(t, r, "g1/b to be queued waiting for g1/a to land", func() bool {
 		return strings.Contains(r.stdout.String(), "queued g1/b; publishes when g1/a")
 	})
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g1/b"]; ok {
@@ -100,7 +100,7 @@ func TestRunPublishesQueuedChildOnceAfterParentLands(t *testing.T) {
 	waitStatus(t, s, r, "g1/a", store.TaskLanded)
 	waitStatus(t, s, r, "g1/b", store.TaskPublished)
 
-	testenv.Eventually(t, "the publish hook to run for g1/b", func() bool {
+	waitSched(t, r, "the publish hook to run for g1/b", func() bool {
 		return len(publishOnceLines(t, f.hookLog, "publish g1/b")) > 0
 	})
 	if got := publishOnceLines(t, f.hookLog, "publish g1/b"); len(got) != 1 || got[0] != "publish g1/b main" {

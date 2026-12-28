@@ -42,13 +42,20 @@ type inProcRunner struct {
 	mu     sync.Mutex
 	closed bool
 	wg     sync.WaitGroup // every Capture and Start still running
-	// detached holds the exit of each StartDetached command, by its space-joined args.
-	detached map[string]chan int
+	// detached holds each StartDetached command, by its space-joined args.
+	detached map[string]sweDetached
+}
+
+// sweDetached is a command started by StartDetached: code receives its exit code, and exited
+// is closed when the goroutine running it returns.
+type sweDetached struct {
+	code   chan int
+	exited chan struct{}
 }
 
 func newInProcRunner(t *testing.T, env Env) *inProcRunner {
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &inProcRunner{env: env, ctx: ctx, cancel: cancel, detached: map[string]chan int{}}
+	r := &inProcRunner{env: env, ctx: ctx, cancel: cancel, detached: map[string]sweDetached{}}
 	// Stop and wait for started commands before the temp dirs are removed.
 	t.Cleanup(func() {
 		r.mu.Lock()
@@ -126,19 +133,20 @@ func (r *inProcRunner) StartDetached(dir string, args []string, logPath, _ strin
 		log.Close()
 		return 0, nil, err
 	}
-	done := make(chan int, 1)
+	det := sweDetached{code: make(chan int, 1), exited: make(chan struct{})}
 	r.mu.Lock()
-	r.detached[strings.Join(args, " ")] = done
+	r.detached[strings.Join(args, " ")] = det
 	r.mu.Unlock()
 	env := r.envIn(dir)
 	env.Stdout, env.Stderr = log, log
 	go func() {
 		defer r.wg.Done()
+		defer close(det.exited)
 		code := Run(r.ctx, env, args)
 		if err := log.Close(); err != nil {
 			code = -1
 		}
-		done <- code
+		det.code <- code
 	}()
 	return os.Getpid(), make(chan tui.DetachedExit), nil
 }
@@ -146,13 +154,31 @@ func (r *inProcRunner) StartDetached(dir string, args []string, logPath, _ strin
 // waitDetached waits for the detached command with args to exit and returns its exit code.
 func (r *inProcRunner) waitDetached(t *testing.T, args ...string) int {
 	t.Helper()
+	det := r.sweDetachedOf(t, args)
+	return testenv.ReceiveUntil(t, "the exit code of mill "+strings.Join(args, " "), det.code, sweDetachedEnd(det, args))
+}
+
+// sweDetachedOf returns the detached command with args, failing the test if it was never started.
+func (r *inProcRunner) sweDetachedOf(t *testing.T, args []string) sweDetached {
+	t.Helper()
 	r.mu.Lock()
-	done, ok := r.detached[strings.Join(args, " ")]
+	det, ok := r.detached[strings.Join(args, " ")]
 	r.mu.Unlock()
 	if !ok {
 		t.Fatalf("mill %s was never started detached", strings.Join(args, " "))
 	}
-	return testenv.Receive(t, "the exit code of mill "+strings.Join(args, " "), done)
+	return det
+}
+
+// sweDetachedEnd is the End of the goroutine running the detached command det with args.
+func sweDetachedEnd(det sweDetached, args []string) testenv.End {
+	return testenv.End{What: "the detached mill " + strings.Join(args, " ") + " returned", C: det.exited}
+}
+
+// sweDetachedEndOf is the End of the detached command with args, which must have been started.
+func (r *inProcRunner) sweDetachedEndOf(t *testing.T, args ...string) testenv.End {
+	t.Helper()
+	return sweDetachedEnd(r.sweDetachedOf(t, args), args)
 }
 
 // inProcProc is a command started by inProcRunner; Interrupt cancels its context.
@@ -251,6 +277,13 @@ func (d *tuiDriver) press(k tea.KeyType) { d.send(tea.KeyMsg{Type: k}) }
 // screen, failing only when the test binary is about to reach its deadline.
 func (d *tuiDriver) waitFor(what string, cond func(screen string) bool) string {
 	d.t.Helper()
+	return d.sweWaitForUntil(what, cond, testenv.End{})
+}
+
+// sweWaitForUntil is waitFor that also fails at once when end.C is closed and cond still does
+// not hold once the messages already queued are fed. A zero End never ends.
+func (d *tuiDriver) sweWaitForUntil(what string, cond func(screen string) bool, end testenv.End) string {
+	d.t.Helper()
 	deadline := time.NewTimer(testenv.HangLimit(d.t))
 	defer deadline.Stop()
 	for {
@@ -260,6 +293,22 @@ func (d *tuiDriver) waitFor(what string, cond func(screen string) bool) string {
 		select {
 		case msg := <-d.msgs:
 			d.send(msg)
+		case <-end.C:
+			// The producer may have made cond true just before it ended, with the messages
+			// showing it still queued.
+			for {
+				if screen := d.m.View(); cond(screen) {
+					return screen
+				}
+				select {
+				case msg := <-d.msgs:
+					d.send(msg)
+					continue
+				default:
+				}
+				break
+			}
+			d.t.Fatalf("%s while waiting for %s; it can no longer happen; screen:\n%s", end.What, what, d.m.View())
 		case <-deadline.C:
 			if screen := d.m.View(); cond(screen) { // the process may not have run for the whole limit
 				return screen
@@ -355,7 +404,8 @@ func runGoalViaTUI(t *testing.T, d *tuiDriver, root string) {
 	d.waitFor("g1 as approved in the Goals pane", func(s string) bool { return tuiGoalRow(root, "approved").MatchString(s) })
 	d.keys("R")
 	s := openTestStore(t, root)
-	d.waitFor("every task of g1 to be verified", func(string) bool {
+	// R starts mill run g1 detached; the tasks can only become verified while it runs.
+	d.sweWaitForUntil("every task of g1 to be verified", func(string) bool {
 		for _, id := range tuiTasks {
 			tk, err := s.GetTask(context.Background(), id)
 			if err != nil || tk.Status != store.TaskVerified {
@@ -363,7 +413,7 @@ func runGoalViaTUI(t *testing.T, d *tuiDriver, root string) {
 			}
 		}
 		return true
-	})
+	}, d.r.sweDetachedEndOf(t, "run", "g1"))
 	if code := d.r.waitDetached(t, "run", "g1"); code != 0 {
 		b, _ := os.ReadFile(filepath.Join(root, ".mill", "runs", "g1-run.log"))
 		t.Fatalf("mill run g1 exited %d; its log:\n%s", code, b)

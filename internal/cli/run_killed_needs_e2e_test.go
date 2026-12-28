@@ -87,8 +87,7 @@ func TestKilledRunIsReportedAsStoppedInNeeds(t *testing.T) {
 	if err := testenv.StartRetry(child); err != nil {
 		t.Fatal(err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- child.Wait() }()
+	exited, gone := swuGo(fmt.Sprintf("the helper process %d exited", child.Process.Pid), child.Wait)
 	killed := false
 	t.Cleanup(func() {
 		if !killed {
@@ -100,10 +99,10 @@ func TestKilledRunIsReportedAsStoppedInNeeds(t *testing.T) {
 	})
 
 	for _, barrier := range barriers {
-		testenv.Eventually(t, "the child's worker to write "+filepath.Base(barrier), func() bool {
+		testenv.EventuallyUntil(t, "the child's worker to write "+filepath.Base(barrier), func() bool {
 			_, err := os.Stat(barrier)
 			return err == nil
-		})
+		}, gone)
 	}
 	pid, sc, held, err := runlock.Holder(project.PathsAt(root).RunLock)
 	if err != nil || !held || pid != child.Process.Pid || sc.Log != logPath {
@@ -115,7 +114,7 @@ func TestKilledRunIsReportedAsStoppedInNeeds(t *testing.T) {
 		t.Fatalf("SIGKILL the helper: %v", err)
 	}
 	killed = true
-	if err := testenv.Receive(t, "the killed helper to exit", exited); err == nil {
+	if err := testenv.ReceiveUntil(t, "the killed helper to exit", exited, gone); err == nil {
 		t.Fatal("the helper exited cleanly; want it killed")
 	}
 	if _, _, held, err := runlock.Holder(project.PathsAt(root).RunLock); err != nil || held {

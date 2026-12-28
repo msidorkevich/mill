@@ -26,16 +26,23 @@ import (
 // ciRedVisNeeds waits until `mill needs` prints want and returns its output.
 func ciRedVisNeeds(t *testing.T, root, want string) string {
 	t.Helper()
+	return sweCIRedVisNeedsUntil(t, root, want, testenv.End{})
+}
+
+// sweCIRedVisNeedsUntil is ciRedVisNeeds that also fails at once when end, the end of what
+// should make `mill needs` print want, comes first. A zero End never ends.
+func sweCIRedVisNeedsUntil(t *testing.T, root, want string, end testenv.End) string {
+	t.Helper()
 	var out string
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("mill needs last printed:\n%s", out)
 		}
 	})
-	testenv.Eventually(t, "mill needs to say "+want, func() bool {
+	testenv.EventuallyUntil(t, "mill needs to say "+want, func() bool {
 		out = cseRun(t, root, "needs").stdout
 		return strings.Contains(out, want)
-	})
+	}, end)
 	return out
 }
 
@@ -118,7 +125,8 @@ printf '%s' "$in" | exec sh ` + testenv.Quote(filepath.Join(h.dir, "status.sh"))
 // ciRedVisKeepWatch starts `mill keep --watch` in root with an injected clock and
 // millisecond polls. Its first pass runs and queues the CI fixer, which its keeper work worker
 // runs; no further pass and no CI poll round runs until the watch is stopped. stop cancels it and waits for it to exit.
-func ciRedVisKeepWatch(t *testing.T, root string) (stop func()) {
+// end is closed once it has returned: the End of waits for what the watch should do.
+func ciRedVisKeepWatch(t *testing.T, root string) (stop func(), end testenv.End) {
 	t.Helper()
 	// The store stamps events with its own clock: the end of the fixer's work, stamped with this
 	// one, must not come before the CI failure it is about, so this clock is fixed after any
@@ -147,7 +155,7 @@ func ciRedVisKeepWatch(t *testing.T, root string) (stop func()) {
 		}
 		stop()
 	})
-	return stop
+	return stop, testenv.End{What: "mill keep --watch returned", C: r.exited}
 }
 
 // ciRedVisRunningFix returns the ci-fix keeper work of the task, failing unless it runs.
@@ -210,22 +218,22 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 	ciRedVisNeeds(t, root, "CI red at "+fresh[:8]+": unit")
 	g := newGates(t)
 	ciRedVisHoldStatus(t, root, h, g)
-	stop := ciRedVisKeepWatch(t, root)
-	testenv.Eventually(t, "the CI fixer to query CI", func() bool {
+	stop, keepEnd := ciRedVisKeepWatch(t, root)
+	testenv.EventuallyUntil(t, "the CI fixer to query CI", func() bool {
 		_, err := os.Stat(filepath.Join(g.dir, "entered"))
 		return err == nil
-	})
+	}, keepEnd)
 	w := ciRedVisRunningFix(t, s)
 	if w.Reason != "CI failed at "+fresh {
 		t.Errorf("CI fix reason = %q, want the failure at %s", w.Reason, fresh)
 	}
-	ciRedVisNeeds(t, root, "CI fix running for unit")
+	sweCIRedVisNeedsUntil(t, root, "CI fix running for unit", keepEnd)
 
 	// The fixer fails: the base it compares the failure with is gone when it goes on.
 	gitC(t, root, "update-ref", "-d", "refs/remotes/origin/main")
 	g.release(t, "release")
 	var ended store.KeeperWork
-	testenv.Eventually(t, "the CI fixer to end", func() bool {
+	testenv.EventuallyUntil(t, "the CI fixer to end", func() bool {
 		var ok bool
 		var err error
 		ended, ok, err = s.LatestEndedKeeperWork(ctx, store.KeeperWorkCIFix, cseTask)
@@ -233,7 +241,7 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 			t.Fatal(err)
 		}
 		return ok
-	})
+	}, keepEnd)
 	stop()
 	if ended.ID != w.ID || ended.State != store.KeeperWorkFailed || !strings.Contains(ended.Outcome, "remote origin has no branch main") {
 		t.Fatalf("CI fix ended as %+v, want work %d failed for the missing base", ended, w.ID)
