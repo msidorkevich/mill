@@ -373,13 +373,12 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	}
 
 	if res.Republish && br.PublishedSHA != "" {
-		pubTree, err := gitx.TreeOf(ctx, root, br.PublishedSHA)
-		if err == nil {
-			pubParent, perr := gitx.RevParse(ctx, root, br.PublishedSHA+"^")
-			if perr == nil && pubTree == tree && pubParent == st.parentSHA {
-				return res, &RefusedError{Rule: ruleStatus, PublishedSHA: br.PublishedSHA,
-					Msg: fmt.Sprintf("task %s is already published at %s with no new changes; nothing to publish", id, strx.Short(br.PublishedSHA))}
-			}
+		// A published commit that cannot be read here (not fetched, or collected) is not
+		// refused as unchanged: publishing again is how it is replaced, and the push's lease
+		// still guards the remote branch.
+		if same, err := publishedMatches(ctx, root, id, br, tree, st.parentSHA); err == nil && same {
+			return res, &RefusedError{Rule: ruleStatus, PublishedSHA: br.PublishedSHA,
+				Msg: fmt.Sprintf("task %s is already published at %s with no new changes; nothing to publish", id, strx.Short(br.PublishedSHA))}
 		}
 	}
 
