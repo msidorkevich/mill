@@ -341,7 +341,8 @@ func landing(ctx context.Context, s *store.Store, root, id string) (string, erro
 
 // Moved reports whether the task on br needs a restack onto tg: the deepest parent moved or
 // landed since the task was based on it, another parent that has not landed got commits the
-// branch lacks, or another parent landed in a commit the branch lacks.
+// branch lacks, or another parent landed in a commit the branch lacks or after the last restack
+// while the branch still carries its merge from before it landed (carriesUnlandedMerge).
 func (tg Target) Moved(ctx context.Context, root string, br store.Branch) (bool, error) {
 	if tg.Landed {
 		if br.Base != tg.Base {
@@ -370,6 +371,13 @@ func (tg Target) Moved(ctx context.Context, root string, br store.Branch) (bool,
 			}
 			continue
 		}
+		carried, err := carriesUnlandedMerge(ctx, root, tg, br, p)
+		if err != nil {
+			return false, err
+		}
+		if carried {
+			return true, nil
+		}
 		if p.Landing != "" {
 			in, err := gitx.IsAncestor(ctx, root, p.Landing, br.HeadSHA)
 			if err != nil {
@@ -378,29 +386,84 @@ func (tg Target) Moved(ctx context.Context, root string, br store.Branch) (bool,
 			if !in {
 				return true, nil
 			}
-			continue
-		}
-		// The landing is unknown: the branch should not carry the parent's own merge any more
-		// unless its base does.
-		if p.Head == "" {
-			continue
-		}
-		in, err := gitx.IsAncestor(ctx, root, p.Head, br.HeadSHA)
-		if err != nil {
-			return false, err
-		}
-		if !in {
-			continue
-		}
-		inBase, err := gitx.IsAncestor(ctx, root, p.Head, tg.BaseSHA)
-		if err != nil {
-			return false, err
-		}
-		if !inBase {
-			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// carriesUnlandedMerge reports whether the branch still carries the merge of landed parent p
+// made before p landed: the head holds p's head, but neither the base recorded at the last
+// restack nor the target base both holds p's head and is in the head, and neither p's landing
+// commit nor a commit of the remote base branch merged in by a previous restack (tg.Upstream)
+// brings p's head into the head. That is the case when p landed after the last restack,
+// whatever its landing commit is.
+func carriesUnlandedMerge(ctx context.Context, root string, tg Target, br store.Branch, p Parent) (bool, error) {
+	if p.Head == "" {
+		return false, nil
+	}
+	in, err := gitx.IsAncestor(ctx, root, p.Head, br.HeadSHA)
+	if err != nil || !in {
+		return false, err
+	}
+	for _, base := range []string{br.BaseSHA, tg.BaseSHA} {
+		if base == "" {
+			continue
+		}
+		holds, err := gitx.IsAncestor(ctx, root, p.Head, base)
+		if err != nil {
+			return false, err
+		}
+		if !holds {
+			continue
+		}
+		on, err := gitx.IsAncestor(ctx, root, base, br.HeadSHA)
+		if err != nil {
+			return false, err
+		}
+		if on {
+			return false, nil
+		}
+	}
+	// A landing in a commit of its own (a merge, not a fast-forward to p's head) that the head
+	// holds shows the head took p's changes from the base branch.
+	if p.Landing != "" && p.Landing != p.Head {
+		holds, err := gitx.IsAncestor(ctx, root, p.Head, p.Landing)
+		if err != nil {
+			return false, err
+		}
+		if holds {
+			on, err := gitx.IsAncestor(ctx, root, p.Landing, br.HeadSHA)
+			if err != nil {
+				return false, err
+			}
+			if on {
+				return false, nil
+			}
+		}
+	}
+	// A previous restack that merged the remote base branch after p landed: the head and the
+	// remote tip share a commit of the base branch that holds p's head. p's head alone does not
+	// count, as a merge of p from before it landed shares it too, unless the remote tip is p's
+	// head itself.
+	if tg.Upstream != nil && tg.Upstream.Head != "" {
+		out, err := gitx.Run(ctx, root, "merge-base", "--all", br.HeadSHA, tg.Upstream.Head)
+		if err != nil {
+			return false, fmt.Errorf("merge base of %s and %s %s: %w", br.HeadSHA, tg.Upstream.Branch, tg.Upstream.Head, err)
+		}
+		for _, mb := range strings.Fields(out) {
+			if mb == p.Head && mb != tg.Upstream.Head {
+				continue
+			}
+			holds, err := gitx.IsAncestor(ctx, root, p.Head, mb)
+			if err != nil {
+				return false, err
+			}
+			if holds {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // Merges are what a restack merges on top of the base: the parents that are not the deepest
