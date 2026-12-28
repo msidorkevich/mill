@@ -57,6 +57,9 @@ const (
 	// KindHookFailed stands in for the merge item of a published task whose publish hook
 	// failed: no PR was opened, so there is nothing to review yet.
 	KindHookFailed = "hook-failed"
+	// KindNoCI is a published task whose push has had no CI run for longer than the CI start
+	// grace; `mill task republish` pushes it again.
+	KindNoCI = "no-ci"
 	// KindPRComments is a published task with new PR comments the operator has not confirmed or
 	// ignored yet.
 	KindPRComments = "pr-comments"
@@ -94,7 +97,7 @@ const (
 const HookRunKey = "H"
 
 var kindOrder = map[string]int{KindApprovePlan: 0, KindDecide: 1, KindStuck: 2, KindRunGoal: 3, KindRunStopped: 3, KindUncovered: 3, KindApproveTask: 4, KindOutOfScope: 4,
-	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindPRComments: 7, KindNotesPR: 8,
+	KindStaleMerges: 5, KindNoWatch: 5, KindMerge: 6, KindHookFailed: 6, KindNoCI: 6, KindPRComments: 7, KindNotesPR: 8,
 	KindMoving: 9, KindRunCovers: 9, KindKeeper: 9, KindBattery: 9, KindUnreachable: 9, KindHost: 9,
 	KindRunStale: 9, KindRestackWait: 9, KindBaseRed: 9}
 
@@ -229,6 +232,10 @@ type Options struct {
 	// CIHook is true when a CI status hook is configured, so CI results can be recorded; then a
 	// merge item is listed only when its task has a CI status record.
 	CIHook bool
+	// CIStartGrace is how long after a push the forge may take to report any CI status; a
+	// published task with none after it gets a no-ci item. It is used with Now: when either is
+	// unset no no-ci item is listed.
+	CIStartGrace time.Duration
 	// Forge names where PRs are merged: "GitHub", "Bitbucket", or "" when unknown.
 	Forge string
 	// NotesPRs are the open notes PRs, listed after the goal items.
@@ -937,6 +944,20 @@ func mergeItem(ctx context.Context, s *store.Store, opts Options, round int, t w
 		return Item{Kind: KindHookFailed, GoalID: t.GoalID, TaskID: t.TaskID,
 			What: "PR not opened: " + reason, Command: "mill hook run " + t.TaskID,
 			Key: HookRunKey, Round: round}, nil
+	}
+	if opts.Now != nil && opts.CIStartGrace > 0 {
+		now := opts.Now()
+		nr, none, err := cistatus.NoRunSincePush(ctx, s, t.TaskID, now, opts.CIStartGrace)
+		if err != nil {
+			return Item{}, err
+		}
+		if none {
+			return Item{Kind: KindNoCI, GoalID: t.GoalID, TaskID: t.TaskID,
+				What: fmt.Sprintf("no CI run since the push at %s (%s)", shortSha(nr.SHA),
+					now.Sub(nr.PushedAt).Round(time.Minute)),
+				Command: "mill task republish " + t.TaskID, PRURL: t.PRURL, CI: CINone, Round: round,
+				WaitsFor: append([]string(nil), t.WaitFor...)}, nil
+		}
 	}
 	ci := CINone
 	rec, found, err := cistatus.Latest(ctx, s, t.TaskID)

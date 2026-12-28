@@ -36,7 +36,7 @@ func wavesTPublish(t *testing.T, root, id, onto, prURL string) {
 		t.Fatal(err)
 	}
 	g, _ := store.SplitTaskID(id)
-	if err := s.RecordTaskPublished(ctx, g, id, store.TaskPublishedData{Ref: "review/" + id, Onto: onto}); err != nil {
+	if err := s.RecordTaskPublished(ctx, g, id, store.TaskPublishedData{SHA: "abc", Ref: "review/" + id, Onto: onto}); err != nil {
 		t.Fatal(err)
 	}
 	tail := "pushed\n"
