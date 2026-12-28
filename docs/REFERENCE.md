@@ -750,6 +750,11 @@ ci_fix          = false                  # act on failing checks the status hook
   itself (`mill/merge-order`): they say nothing about CI, and right after a push they are the only
   ones, so counting them would report `success` before CI has started. A head with only mill's
   statuses has the state `none`.
+- `cancelled` is optional on a check: `no-runner`, meaning the check's CI job was cancelled before any
+  runner picked it up. It is the only allowed value; any other non-empty value makes the document
+  invalid (the error names the check and `no-runner`). A check with `cancelled` must have the state
+  `pending`; with any other state the document is invalid (the error names the check and `pending`).
+  A document without the field parses as before.
 - `log` is optional: the failing log lines of the check, at most 4096 bytes. From a longer `log` mill
   keeps only the last 4096 bytes, cut on a line boundary. The bundled GitHub and Bitbucket hooks fill
   it, so the implementer that a red CI sends the task back to (`ci_fix`) is given the lines that
