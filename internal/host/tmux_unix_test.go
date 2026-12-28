@@ -602,6 +602,45 @@ func TestTmuxNameAndDefaults(t *testing.T) {
 	}
 }
 
+// killTmuxServer registers the cleanups that stop the tmux server on socket and then remove
+// its socket file. The socket path is read from the server before it is killed (falling back
+// to the path tmux computes when no server runs) and stored in *sockPath.
+func killTmuxServer(t *testing.T, bin, socket string, sockPath *string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if *sockPath == "" {
+			return
+		}
+		if err := os.Remove(*sockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("remove tmux socket %s: %v; delete it by hand", *sockPath, err)
+		}
+	})
+	t.Cleanup(func() {
+		*sockPath = tmuxSocketPath(t, bin, socket)
+		out, err := exec.Command(bin, "-L", socket, "kill-server").CombinedOutput()
+		if err != nil && !tmuxMissing(string(out)) {
+			t.Errorf("kill tmux server %s: %v: %s", socket, err, out)
+		}
+	})
+}
+
+// tmuxSocketPath returns the socket path of the tmux server on socket. It asks the running
+// server first; without one it computes the path as tmux does: $TMUX_TMPDIR or /tmp, then
+// tmux-<uid>/<socket>.
+func tmuxSocketPath(t *testing.T, bin, socket string) string {
+	t.Helper()
+	if out, err := exec.Command(bin, "-L", socket, "display-message", "-p", "#{socket_path}").Output(); err == nil {
+		if p := strings.TrimSpace(string(out)); p != "" {
+			return p
+		}
+	}
+	dir := os.Getenv("TMUX_TMPDIR")
+	if dir == "" {
+		dir = "/tmp"
+	}
+	return filepath.Join(dir, "tmux-"+strconv.Itoa(os.Getuid()), socket)
+}
+
 func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 	t.Parallel()
 	bin, err := exec.LookPath("tmux")
@@ -613,12 +652,14 @@ func TestTmuxRunsWorkerInRealTmuxOnPrivateSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket := "mill-test-" + hex.EncodeToString(b)
+	var sockPath string
+	// Registered before the kill cleanup, so it runs after the server is killed and its socket removed.
 	t.Cleanup(func() {
-		out, err := exec.Command(bin, "-L", socket, "kill-server").CombinedOutput()
-		if err != nil && !tmuxMissing(string(out)) {
-			t.Errorf("kill tmux server %s: %v: %s", socket, err, out)
+		if _, err := os.Stat(sockPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("tmux socket %s still exists after the server was killed (stat err: %v)", sockPath, err)
 		}
 	})
+	killTmuxServer(t, bin, socket, &sockPath)
 	repo := t.TempDir()
 	var hint bytes.Buffer
 	tm := &Tmux{Bin: bin, Socket: socket, RepoRoot: repo, Out: &hint, Getenv: fakeTmuxEnv(nil),
