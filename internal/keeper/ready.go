@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/overlap"
+	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -279,8 +280,27 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 		return readyState{}, fmt.Errorf("read the tree of the head of %s: %w", id, err)
 	}
 	if pubTree != headTree {
-		rs.republish = true
-		return rs, nil
+		// A head that differs from its published commit may still be published: the published
+		// commit is the head's net change on the current base (a fan-in whose head merged a
+		// dependency onto the old base, say), which is what publish would build now.
+		t, err := k.Store.GetTask(ctx, id)
+		if err != nil {
+			return readyState{}, fmt.Errorf("load %s to check whether its published commit is up to date: %w", id, err)
+		}
+		ok, err := publish.PublishedUpToDate(ctx, k.claims().PublishOptions(id), t, br)
+		var refused *publish.RefusedError
+		switch {
+		case errors.As(err, &refused):
+			// Publish refuses what it cannot build yet; re-publishing reports why.
+			rs.republish = true
+			return rs, nil
+		case err != nil:
+			rs.skip = fmt.Sprintf("its published tree differs from head %s and whether the published commit is up to date is unknown: %v", strx.Short(br.HeadSHA), err)
+			return rs, nil
+		case !ok:
+			rs.republish = true
+			return rs, nil
+		}
 	}
 	evs, err := k.Store.TaskEvents(ctx, id)
 	if err != nil {
