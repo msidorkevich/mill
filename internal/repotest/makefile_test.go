@@ -311,6 +311,14 @@ func mkRunCacheCheck(t *testing.T, exit string, extraEnv []string, args ...strin
 		t.Fatal(err)
 	}
 	testenv.WriteExecutable(t, filepath.Join(dir, "scripts", "cachecheck.sh"), []byte(mkFakeCacheCheck))
+	// make check lints the workflows: the real script runs, with the fake go as actionlint.
+	repoWriteFiles(t, dir, "scripts/lint-workflows.sh")
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "w.yml"), []byte("on: push\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(mkFakeGo))
 	testenv.WriteExecutable(t, filepath.Join(bin, "gofmt"), []byte("#!/bin/sh\nexit 0\n"))
 
@@ -443,7 +451,7 @@ func mkDryRun(t *testing.T, target string, args ...string) string {
 	cmd := exec.Command(makeBin, append([]string{"-n", target}, args...)...)
 	// A copy of the repository's Makefile and scripts: make reads nothing of the checkout.
 	cmd.Dir = t.TempDir()
-	repoWriteFiles(t, cmd.Dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/contract-tests.txt", "scripts/stress.sh", "scripts/cachecheck.sh", "scripts/cachecheck-allowed.txt")
+	repoWriteFiles(t, cmd.Dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/contract-tests.txt", "scripts/stress.sh", "scripts/cachecheck.sh", "scripts/cachecheck-allowed.txt", "scripts/lint-workflows.sh")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MILL_TEST_REPORT_DIR="}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -518,5 +526,17 @@ func TestCheckWorkflowRunsMakeCIUncachedAndUploadsTheReport(t *testing.T) {
 	}
 	if strings.Contains(wf, "run: make check") {
 		t.Error("check.yml still runs make check")
+	}
+}
+
+func TestMakeCheckAndCIRunLintWorkflowsBeforeTheTests(t *testing.T) {
+	for _, target := range []string{"check", "ci"} {
+		out := mkDryRun(t, target, "GOTESTFLAGS=-count=1")
+		lint := strings.Index(out, "ACTIONLINT_VERSION=v1.7.12 /bin/sh scripts/lint-workflows.sh .github/workflows")
+		vet := strings.Index(out, "go vet -tags e2e ./...")
+		test := strings.Index(out, "go test ")
+		if lint < 0 || vet < 0 || test < 0 || !(vet < lint && lint < test) {
+			t.Errorf("make %s does not run vet, lint-workflows and the tests in that order:\n%s", target, out)
+		}
 	}
 }

@@ -48,15 +48,16 @@ define run_contract_tests
 @[ "$$(sh scripts/gate-pkgs.sh)" = ./... ] || { test -r scripts/contract-tests.txt && { $(CONTRACT_TESTS) true; }; }
 endef
 
-.PHONY: check ci fmt vet test flaky stress cache-check build install clean
+.PHONY: check ci fmt vet lint-workflows test flaky stress cache-check build install clean
 
-# The gate for mill itself: formatting, vet, tests. Zero tokens, no network.
-check: fmt vet test
+# The gate for mill itself: formatting, vet, workflow lint, tests. Zero tokens; no network once the
+# pinned actionlint is in the Go module cache.
+check: fmt vet lint-workflows test
 
-# What CI runs: the gate's formatting and vet, then every test once, the ones behind the e2e build
+# What CI runs: the gate's formatting, vet and workflow lint, then every test once, the ones behind the e2e build
 # tag included (the slow end-to-end tests of internal/cli). check leaves those out; vet compiles
 # them, so they cannot rot unseen.
-ci: fmt vet
+ci: fmt vet lint-workflows
 	$(call run_tests,-tags e2e $(GOTESTFLAGS),$(CI_PKGS))
 
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
@@ -80,6 +81,12 @@ check ci test flaky stress cache-check: export GIT_CONFIG_GLOBAL = /dev/null
 
 fmt:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+# Lints .github/workflows with the pinned actionlint, run through go run (scripts/lint-workflows.sh):
+# not a go.mod dependency, fetched into the module cache on the first run.
+ACTIONLINT_VERSION = v1.7.12
+lint-workflows:
+	ACTIONLINT_VERSION=$(ACTIONLINT_VERSION) $(SHELL) scripts/lint-workflows.sh .github/workflows
 
 # -tags e2e compiles the test files behind //go:build e2e too, though check does not run them.
 vet:

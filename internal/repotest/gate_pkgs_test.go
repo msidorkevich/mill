@@ -197,6 +197,10 @@ func gatePkgsMake(t *testing.T, target string, withScript bool) string {
 	dir, bin := gatePkgsTree(t), t.TempDir()
 	makefile := repoFile(t, "Makefile")
 	gatePkgsWrite(t, filepath.Join(dir, "Makefile"), string(makefile))
+	// check and ci lint the workflows first; the fake go answers the go run of actionlint.
+	lint := repoFile(t, "scripts/lint-workflows.sh")
+	gatePkgsWrite(t, filepath.Join(dir, "scripts", "lint-workflows.sh"), string(lint))
+	gatePkgsWrite(t, filepath.Join(dir, ".github", "workflows", "check.yml"), "on: push\n")
 	if !withScript {
 		if err := os.Remove(filepath.Join(dir, "scripts", "gate-pkgs.sh")); err != nil {
 			t.Fatal(err)
