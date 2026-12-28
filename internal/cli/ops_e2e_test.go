@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // opsE2EScript scripts goal g1 (fan-in plan) and the added task g1/d, whose implementer
@@ -164,10 +165,10 @@ func opsE2ECancelledRun(t *testing.T, root, blocking string, args ...string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done, out, errb := opsRunAsync(ctx, root, opsCmdEnv(""), append([]string{"run"}, args...)...)
-	waitFor(t, blocking+" to run", func() bool { return opsE2EStatus(t, root, blocking) == store.TaskRunning })
+	done, end, out, errb := swuOpsRunAsync(ctx, root, opsCmdEnv(""), append([]string{"run"}, args...)...)
+	testenv.EventuallyUntil(t, blocking+" to run", func() bool { return opsE2EStatus(t, root, blocking) == store.TaskRunning }, end)
 	cancel()
-	code := opsRunAwait(t, "the cancelled run to end", done)
+	code := testenv.ReceiveUntil(t, "the cancelled run to end", done, end)
 	if strings.Contains(errb.String(), "not recorded") {
 		t.Fatalf("cancelled run = %d reported a recording failure\n%s\n%s", code, out, errb)
 	}

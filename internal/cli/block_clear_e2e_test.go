@@ -63,9 +63,9 @@ usd = 0.0
 
 // blockClearE2EStart starts mill with args in root as `mill run` runs for the operator, watching
 // after the run, with millisecond scheduler polls, merge checks and keep waits. env adds the
-// host environment (Getenv, LookPath, Reach). It returns the run's output and a channel with
-// its result.
-func blockClearE2EStart(t *testing.T, ctx context.Context, root string, env Env, args ...string) (*blockedUpBuffer, <-chan result) {
+// host environment (Getenv, LookPath, Reach). It returns the run's output, a channel with its
+// result and the End of waits for a state the run should reach, closed once the run has returned.
+func blockClearE2EStart(t *testing.T, ctx context.Context, root string, env Env, args ...string) (*blockedUpBuffer, <-chan result, testenv.End) {
 	t.Helper()
 	out, errb := &blockedUpBuffer{}, &blockedUpBuffer{}
 	env.Stdout, env.Stderr, env.Dir = out, errb, root
@@ -78,19 +78,18 @@ func blockClearE2EStart(t *testing.T, ctx context.Context, root string, env Env,
 			t.Logf("stdout:\n%s\nstderr:\n%s", out.String(), errb.String())
 		}
 	})
-	done := make(chan result, 1)
-	go func() {
+	done, end := swuGo("mill "+strings.Join(args, " ")+" returned", func() result {
 		code := Run(ctx, env, args)
-		done <- result{code: code, stdout: out.String(), stderr: errb.String()}
-	}()
-	return out, done
+		return result{code: code, stdout: out.String(), stderr: errb.String()}
+	})
+	return out, done, end
 }
 
 // blockClearE2EStop cancels the run started with cancel and waits for its end.
-func blockClearE2EStop(t *testing.T, cancel context.CancelFunc, done <-chan result) result {
+func blockClearE2EStop(t *testing.T, cancel context.CancelFunc, done <-chan result, end testenv.End) result {
 	t.Helper()
 	cancel()
-	return testenv.Receive(t, "the run's end after the cancel", done)
+	return testenv.ReceiveUntil(t, "the run's end after the cancel", done, end)
 }
 
 // blockClearE2ETask reads task id.
@@ -111,17 +110,18 @@ func blockClearE2EWantClear(t *testing.T, tk store.Task, want store.BlockClear) 
 	}
 }
 
-// blockClearE2EStatusEventually waits until task id has status want.
-func blockClearE2EStatusEventually(t *testing.T, root, id, want string) {
+// blockClearE2EStatusEventually waits until task id has status want, failing at once when
+// end, the end of the run that should set it, comes first.
+func blockClearE2EStatusEventually(t *testing.T, root, id, want string, end testenv.End) {
 	t.Helper()
 	s := openTestStore(t, root)
-	testenv.Eventually(t, id+" to be "+want, func() bool {
+	testenv.EventuallyUntil(t, id+" to be "+want, func() bool {
 		tk, err := s.GetTask(context.Background(), id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return tk.Status == want
-	})
+	}, end)
 }
 
 // blockClearE2ENoOperatorRetry fails the test when the run's output shows an operator's
@@ -155,9 +155,9 @@ func TestBlockClearE2EFlakyOwnGateIsRetriedOnceItsFixGoalLands(t *testing.T) {
 
 	rctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	_, done := blockClearE2EStart(t, rctx, e.root, Env{}, "run", "g1")
-	blockClearE2EStatusEventually(t, e.root, "g1/a", store.TaskVerified)
-	r := blockClearE2EStop(t, cancel, done)
+	_, done, end := blockClearE2EStart(t, rctx, e.root, Env{}, "run", "g1")
+	blockClearE2EStatusEventually(t, e.root, "g1/a", store.TaskVerified, end)
+	r := blockClearE2EStop(t, cancel, done, end)
 	if want := "g1/a: retried (clears when g2 lands)"; !strings.Contains(r.stdout, want) {
 		t.Errorf("output lacks %q:\n%s", want, r.stdout)
 	}
@@ -214,9 +214,9 @@ func TestBlockClearE2EChildBlockedByUnlandedParentIsRetriedWhenTheParentLands(t 
 
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	_, done := blockClearE2EStart(t, ctx, root, Env{}, "run", "g1")
-	blockClearE2EStatusEventually(t, root, "g1/b", store.TaskVerified)
-	r := blockClearE2EStop(t, cancel, done)
+	_, done, end := blockClearE2EStart(t, ctx, root, Env{}, "run", "g1")
+	blockClearE2EStatusEventually(t, root, "g1/b", store.TaskVerified, end)
+	r := blockClearE2EStop(t, cancel, done, end)
 	if want := "g1/b: retried (clears when g1/a lands)"; !strings.Contains(r.stdout, want) {
 		t.Errorf("output lacks %q:\n%s", want, r.stdout)
 	}
@@ -242,12 +242,12 @@ func TestBlockClearE2EHostFailureHoldsStartsAndResumesWithoutAnAttempt(t *testin
 
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := blockClearE2EStart(t, ctx, root, env, "run", "g1")
+	out, done, end := blockClearE2EStart(t, ctx, root, env, "run", "g1")
 	var needsOut string
-	testenv.Eventually(t, "mill needs to show the host hold", func() bool {
+	testenv.EventuallyUntil(t, "mill needs to show the host hold", func() bool {
 		needsOut = needsClearText(t, root)
 		return strings.Contains(needsOut, "host — host does not work:") && strings.Contains(needsOut, "task starts held since")
-	})
+	}, end)
 	if tk := blockClearE2ETask(t, root, "g1/a"); tk.Status == store.TaskVerified || tk.Status == store.TaskRunning {
 		t.Fatalf("g1/a = %s while the host is held, want it held", tk.Status)
 	}
@@ -256,8 +256,8 @@ func TestBlockClearE2EHostFailureHoldsStartsAndResumesWithoutAnAttempt(t *testin
 	}
 
 	testenv.WriteExecutable(t, bin, tuiHerdr)
-	blockClearE2EStatusEventually(t, root, "g1/a", store.TaskVerified)
-	r := blockClearE2EStop(t, cancel, done)
+	blockClearE2EStatusEventually(t, root, "g1/a", store.TaskVerified, end)
+	r := blockClearE2EStop(t, cancel, done, end)
 	// The scheduler's host check or a keeper pass, whichever sees the host work first, sets
 	// it back to pending.
 	if !strings.Contains(r.stdout, "g1/a: back to pending (host works again)") &&
@@ -320,10 +320,10 @@ func TestBlockClearE2EUnreachablePublishIsRetriedWithItsApprovalOnceReachable(t 
 	}
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	out, done := blockClearE2EStart(t, ctx, root, Env{Reach: reach}, "run")
-	testenv.Eventually(t, "a keeper pass to leave solo blocked while unreachable", func() bool {
+	out, done, end := blockClearE2EStart(t, ctx, root, Env{Reach: reach}, "run")
+	testenv.EventuallyUntil(t, "a keeper pass to leave solo blocked while unreachable", func() bool {
 		return strings.Contains(out.String(), "solo: stays blocked (")
-	})
+	}, end)
 	if tk := rpbTask(t, s, "solo"); tk.Status != store.TaskBlocked {
 		t.Fatalf("solo = %s while the remote is unreachable, want blocked", tk.Status)
 	}
@@ -331,8 +331,8 @@ func TestBlockClearE2EUnreachablePublishIsRetriedWithItsApprovalOnceReachable(t 
 	gitC(t, root, "remote", "set-url", "origin", bare)
 	close(reachable)
 	// Retried, it is verified again and still approved, queued to publish (publish = "manual").
-	blockClearE2EStatusEventually(t, root, "solo", store.TaskVerified)
-	r := blockClearE2EStop(t, cancel, done)
+	blockClearE2EStatusEventually(t, root, "solo", store.TaskVerified, end)
+	r := blockClearE2EStop(t, cancel, done, end)
 	tk = rpbTask(t, s, "solo")
 	if !tk.Approved || tk.PublishBlocked != 0 || tk.BlockClear != nil {
 		t.Errorf("solo = %s, approved %v, mark %d, clear %+v; want verified with its approval kept", tk.Status, tk.Approved, tk.PublishBlocked, tk.BlockClear)

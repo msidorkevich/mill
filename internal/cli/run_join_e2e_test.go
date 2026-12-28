@@ -64,11 +64,12 @@ func joinE2EEnv(out, errb *syncBuffer, root string) Env {
 		}}
 }
 
-// joinE2EWait waits until cond holds, failing with the output only when the test binary is
-// about to reach its deadline (a guard against a hung run, never what decides the outcome).
-func joinE2EWait(t *testing.T, what string, out *syncBuffer, cond func() bool) {
+// joinE2EWait waits until cond holds, failing with the output at once when end, the end of
+// the run that should make it hold, comes first, or when the test binary is about to reach
+// its deadline (a guard against a hung run, never what decides the outcome).
+func joinE2EWait(t *testing.T, what string, out *syncBuffer, end testenv.End, cond func() bool) {
 	t.Helper()
-	runwEventually(t, what, out.String, cond)
+	runwEventuallyUntil(t, what, out.String, end, cond)
 }
 
 // joinE2ERequests lists the open goal run requests of run runID.
@@ -112,7 +113,8 @@ func TestJoinedGoalRunsInTheGoalLimitedRun(t *testing.T) {
 		err  error
 	}
 	var runID string
-	done := make(chan ended, 1)
+	var done <-chan ended
+	var end testenv.End
 	released := false
 	release := func() {
 		if released {
@@ -123,11 +125,11 @@ func TestJoinedGoalRunsInTheGoalLimitedRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	go func() {
+	done, end = swuGo("mill run g1 returned", func() ended {
 		code := Run(ctx, joinE2EEnv(out, errb, root), []string{"run", "g1"})
 		task, err := s.GetTask(ctx, "g2/a")
-		done <- ended{code: code, g2a: task.Status, err: err}
-	}()
+		return ended{code: code, g2a: task.Status, err: err}
+	})
 	returned := false
 	t.Cleanup(func() {
 		release()
@@ -137,7 +139,7 @@ func TestJoinedGoalRunsInTheGoalLimitedRun(t *testing.T) {
 	})
 
 	// The g1 run holds the lock and is busy with g1/a.
-	joinE2EWait(t, "the g1 run to hold the lock with g1/a's implementer running", out, func() bool {
+	joinE2EWait(t, "the g1 run to hold the lock with g1/a's implementer running", out, end, func() bool {
 		_, sc, held, err := runlock.Holder(paths.RunLock)
 		if err != nil {
 			t.Fatal(err)
@@ -167,7 +169,7 @@ func TestJoinedGoalRunsInTheGoalLimitedRun(t *testing.T) {
 	}
 
 	// The first run takes g2 and runs it while g1/a is still held.
-	joinE2EWait(t, "g2/a to be verified by the g1 run", out, func() bool {
+	joinE2EWait(t, "g2/a to be verified by the g1 run", out, end, func() bool {
 		st, _ := statusOf(t, s, "g2/a")
 		return st == store.TaskVerified
 	})
@@ -185,7 +187,7 @@ func TestJoinedGoalRunsInTheGoalLimitedRun(t *testing.T) {
 	}
 
 	release()
-	e := <-done
+	e := testenv.ReceiveUntil(t, "the g1 run to return after the release", done, end)
 	returned = true
 	if e.err != nil {
 		t.Fatal(e.err)
