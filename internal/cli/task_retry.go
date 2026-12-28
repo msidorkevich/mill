@@ -9,6 +9,7 @@ import (
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -16,9 +17,8 @@ const taskRetryUsage = "mill task retry <id>"
 
 // runTaskRetry puts one blocked or failed task back to pending, leaving every other task of
 // its goal as it is. A rejected task, or one held by a rejected dependency, is refused with
-// the `mill review reopen` that releases it. A task held for a flaky gate never becomes pending:
-// it is checked again at once (retryHeld), and one blocked by a failed publish is moved and
-// published (republishBlocked).
+// the `mill review reopen` that releases it. A task held for a flaky gate or blocked by a failed
+// publish never becomes pending: it gets a task retry request the run applies (retryClaimed).
 func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	fs := newFlags(env, "task retry")
 	id, code, ok := goalArg(env, "task retry", taskRetryUsage, fs, args)
@@ -51,9 +51,6 @@ func runTaskRetry(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	if line == "" {
-		line = fmt.Sprintf("Retrying %s: back to pending. Next: %s", id, retryNext(id))
-	}
 	fmt.Fprintln(env.Stdout, line)
 	return ExitOK
 }
@@ -74,63 +71,62 @@ func retryable(t store.Task) error {
 }
 
 // retryClaimed retries task t, which retryable allows and whose claim the caller holds as
-// claimer, as `mill task retry` does: it records the retry under command and puts the task back
-// to pending, or, for a task held for a flaky gate, checks it again at once (retryHeld), or, for
-// one blocked by a failed publish, moves and publishes it (retryPublishBlocked). line is what to
-// print for a task retried at once, "" when the task is pending again.
+// claimer, as `mill task retry` does: it records the retry under command. A task its verifier
+// rejected, and a plain blocked or failed task, goes back to pending. A task held for a flaky
+// gate or blocked by a failed publish is left as it is with a task retry request
+// (store.RequestTaskRetry): the run gates and publishes it, never the caller. line says what
+// became of the task and which run takes it up (retryHandoffLine).
 func retryClaimed(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer, t store.Task, command string) (line string, err error) {
 	id := t.ID
 	br, err := s.GetBranch(ctx, id)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
-	recordTaskOps(ctx, env, s, command, store.OpRetry, id, "")
 	rejected, err := verifierRejected(ctx, s, id)
 	if err != nil {
 		return "", err
 	}
+	requested := !rejected && (publishBlocked(t) || claimwork.FlakyHeld(t, br))
+	if requested && t.GoalID == "" {
+		return "", fmt.Errorf("task %s belongs to no goal, so no run takes up its retry: run `mill task rebase %s` to move, gate and publish it; nothing was changed", id, id)
+	}
+	recordTaskOps(ctx, env, s, command, store.OpRetry, id, "")
 	if rejected {
 		if err := s.RetryTask(ctx, id); err != nil {
 			return "", err
 		}
 		return reverifyLine(id), nil
 	}
-	if publishBlocked(t) {
-		return retryPublishBlocked(ctx, env, s, cfg, paths, claimer, t)
-	}
-	if claimwork.FlakyHeld(t, br) {
-		status, err := retryHeld(ctx, env, s, cfg, paths, t)
-		if err != nil {
+	if requested {
+		if _, err := s.RequestTaskRetry(ctx, id); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%s is %s again: its gate passed.", id, status), nil
-	}
-	if err := s.RetryTask(ctx, id); err != nil {
+	} else if err := s.RetryTask(ctx, id); err != nil {
 		return "", err
 	}
-	return "", nil
+	return retryHandoffLine(paths, t, requested)
 }
 
-// retryPublishBlocked retries the publish-blocked task t as `mill run --retry-blocked` does
-// (republishBlocked) and returns the line that says what became of it. The caller holds the
-// task's claim as claimer.
-func retryPublishBlocked(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, claimer store.Claimer, t store.Task) (string, error) {
-	rv, err := newMoveResolver(env, "task retry", paths, cfg, s, env.Stdout)
+// retryHandoffLine says what a retry did to task t, a task with a retry request when requested
+// and a pending one otherwise, and which run applies it: the run holding the run lock when it
+// covers the task's goal, else the `mill run <goal>` to start or join.
+func retryHandoffLine(paths project.Paths, t store.Task, requested bool) (string, error) {
+	id := t.ID
+	goal, _ := store.SplitTaskID(id)
+	pid, sc, held, err := runlock.Holder(paths.RunLock)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("probing the run lock failed: %w; the retry of %s is recorded: run `%s` to apply it", err, id, retryNext(id))
 	}
-	if err := republishBlocked(ctx, env, s, cfg, paths, claimer, rv, t); err != nil {
-		return "", err
+	covered := held && goal != "" && retryCovered(sc, goal)
+	switch {
+	case requested && covered:
+		return fmt.Sprintf("Retrying %s without a new attempt: handed to the running mill run (pid %d), which gates and publishes it. Follow it with mill watch %s.", id, pid, goal), nil
+	case requested:
+		return fmt.Sprintf("Retrying %s without a new attempt: it is ready; start (or join with) `%s`, which gates and publishes it.", id, retryNext(id)), nil
+	case covered:
+		return fmt.Sprintf("Retrying %s: back to pending; the running mill run (pid %d) picks it up. Follow it with mill watch %s.", id, pid, goal), nil
 	}
-	now, err := s.GetTask(ctx, t.ID)
-	if err != nil {
-		return "", err
-	}
-	what := now.Status
-	if now.Status == store.TaskVerified {
-		what = "verified and approved, queued to publish"
-	}
-	return fmt.Sprintf("Retried %s without a new attempt: it is %s.", t.ID, what), nil
+	return fmt.Sprintf("Retrying %s: back to pending and ready; start (or join with) `%s`.", id, retryNext(id)), nil
 }
 
 // verifierRejected reports whether the newest verifier verdict recorded for task id, at or after

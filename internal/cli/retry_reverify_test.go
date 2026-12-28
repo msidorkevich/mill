@@ -114,6 +114,6 @@ func TestRetryWithAPassingVerdictAfterTheFailureRestoresVerified(t *testing.T) {
 	for _, e := range h.events(t) {
 		h.seq = e.Seq
 	}
-	r := run(t, h.root, nil, "task", "retry", "g1/a")
+	r := taskRetryThenRun(t, h.root, "g1/a")
 	h.want(t, store.TaskVerified, r)
 }

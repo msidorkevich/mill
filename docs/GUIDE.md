@@ -1698,6 +1698,24 @@ command, the failing tests and the log tail, so the implementer knows what to fi
 loop (its attempts repeated or alternated, see **Loop blocks** in the gate notes above) names the `mill task edit` fix in its reason, and that block
 survives `--retry-blocked`.
 
+**What `mill task retry` does.** `mill task retry <id>` (and `mill task grant <id>`, which retries
+the task after the grant) never runs a gate, hook or move itself; the run does:
+
+- A plain blocked or failed task goes back to pending, as does a task its verifier rejected (below).
+- A task held for a flaky gate, or blocked by a failed publish, stays as it is: mill records a retry
+  request for that task, and the run of its goal applies it (moves the task onto its base, gates it
+  and publishes it, with no new attempt).
+
+mill then checks the run lock. When a running `mill run` covers the task's goal, a held or
+publish-blocked task's line says it was handed to that run: `Retrying <task> without a new attempt:
+handed to the running mill run (pid <pid>), which gates and publishes it.`, and a pending task's line
+says `Retrying <task>: back to pending; the running mill run (pid <pid>) picks it up.` When no run
+holds the lock, or the run that holds it does not cover the goal, the line says the task is ready:
+``Retrying <task> without a new attempt: it is ready; start (or join with) `mill run <goal>`, which
+gates and publishes it.`` or ``Retrying <task>: back to pending and ready; start (or join with) `mill
+run <goal>`.``. A held or publish-blocked task without a goal has no run to take its retry: `mill task
+retry` refuses it, naming `mill task rebase <id>`.
+
 **A retry after a failed verifier verdict.** A task whose verifier rejected its last head is never given its
 verified status back by a retry. `mill task retry`, `mill run g1 --retry-blocked` and the retry the TUI's `r`
 key starts put it back to pending instead. `mill task retry` prints `Retrying <task>: its verifier rejected its
@@ -2134,8 +2152,9 @@ it, with no new attempt. Nothing is needed from you unless the retry is refused 
 once, use the command the block names.
 
 To continue after any other publish block, fix what the reason names, then run
-`mill task retry <id>` or `mill run <goal> --retry-blocked`: each moves the task onto the base again
-and publishes it. `mill task rebase <id>` does the same and prints what became of it (see
+`mill task retry <id>` or `mill run <goal> --retry-blocked`: the run moves the task onto the base again
+and publishes it (`mill task retry` records the request and hands the task to the run, see **What
+`mill task retry` does**). `mill task rebase <id>` does the same and prints what became of it (see
 [`mill task rebase`](REFERENCE.md#mill-task-rebase-and-the-retry-of-a-publish-block)). A blocked task
 cannot be sent back with `mill review changes`, which takes verified or published tasks only.
 
@@ -2980,7 +2999,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `a` | approve the selected task for publishing (`mill review approve`): it must be verified or published |
 | `c` | request changes: opens `$EDITOR` for the text (`mill review changes`) |
 | `x` | reject the task, with a reason (`mill review reject`) |
-| `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`), then it starts `mill run <goal>` in the background with its log in `.mill/runs/<goal>-run.log`, the way `R` does. It starts nothing when a run that covers the goal already runs (the notice says that run picks the task up) or when a task-limited run holds the run lock (the notice says what holds it), when the retry fails, or when `mill task retry` handled a flaky-held task whose gate passed. A task without a goal works as before; a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
+| `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`), then it starts `mill run <goal>` in the background with its log in `.mill/runs/<goal>-run.log`, the way `R` does. It starts nothing when a run that covers the goal already runs (the notice says that run picks the task up) or when a task-limited run holds the run lock (the notice says what holds it), or when the retry fails. For a flaky-held or publish-blocked task the run it starts (or the one already running) gates and publishes the task. A task without a goal works as before; a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |

@@ -119,11 +119,7 @@ func runTaskGrant(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(fmt.Errorf("granted %s, but the retry failed: %w; run `mill task retry %s`", fmtGrantLimits(grant), err, id))
 	}
-	if line != "" {
-		fmt.Fprintf(env.Stdout, "Granted %s %s (one more %s attempt); %s\n", id, fmtGrantLimits(grant), t.Size, line)
-		return ExitOK
-	}
-	fmt.Fprintf(env.Stdout, "Granted %s %s (one more %s attempt); retrying: back to pending. Next: %s\n", id, fmtGrantLimits(grant), t.Size, retryNext(id))
+	fmt.Fprintf(env.Stdout, "Granted %s %s (one more %s attempt); %s\n", id, fmtGrantLimits(grant), t.Size, line)
 	return ExitOK
 }
 

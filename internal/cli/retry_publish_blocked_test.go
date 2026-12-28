@@ -32,6 +32,16 @@ func rtpRepo(t *testing.T, resolved string) (root, bare string, s *store.Store) 
 	return root, bare, s
 }
 
+// rtpRetry retries g2/a with args: `mill task retry`, which hands it to `mill run g2`
+// (taskRetryThenRun), or `mill run --retry-blocked`.
+func rtpRetry(t *testing.T, root string, args ...string) result {
+	t.Helper()
+	if args[0] == "task" {
+		return taskRetryThenRun(t, root, args[2])
+	}
+	return groupBRun(t, root, args...)
+}
+
 // rtpAssertPublished checks that task id is published, that its branch contains main and that only its first run used the implementer.
 func rtpAssertPublished(t *testing.T, root, bare string, s *store.Store, id string, r result) {
 	t.Helper()
@@ -58,7 +68,7 @@ func rtpAssertPublished(t *testing.T, root, bare string, s *store.Store, id stri
 func rtpEach(t *testing.T, test func(t *testing.T, blocked int, args ...string)) {
 	t.Run("task retry", func(t *testing.T) {
 		t.Parallel()
-		test(t, ExitError, "task", "retry", "g2/a")
+		test(t, ExitNotVerified, "task", "retry", "g2/a")
 	})
 	t.Run("run", func(t *testing.T) {
 		t.Parallel()
@@ -70,12 +80,12 @@ func TestRetryPublishBlockedMovesAndPublishes(t *testing.T) {
 	t.Parallel()
 	rtpEach(t, func(t *testing.T, _ int, args ...string) {
 		root, bare, s := rtpRepo(t, `main\ntask\n`)
-		r := groupBRun(t, root, args...)
+		r := rtpRetry(t, root, args...)
 		rtpAssertPublished(t, root, bare, s, "g2/a", r)
 		if r.code != ExitOK || !strings.Contains(r.stdout, "g2/a is published as ") || strings.Contains(r.stdout, "back to pending") {
 			t.Errorf("retry: %+v", r)
 		}
-		if args[0] == "task" && !strings.Contains(r.stdout, "Retried g2/a without a new attempt: it is published.") {
+		if args[0] == "task" && !strings.Contains(r.stdout, "Retrying g2/a without a new attempt: it is ready; start (or join with) `mill run g2`") {
 			t.Errorf("task retry does not say what it did:\n%s", r.stdout)
 		}
 	})
@@ -86,7 +96,7 @@ func TestRetryPublishBlockedStaysBlockedWhenTheMoveFails(t *testing.T) {
 	rtpEach(t, func(t *testing.T, blocked int, args ...string) {
 		// The resolver leaves the conflict markers in place.
 		root, bare, s := rtpRepo(t, `<<<<<<< a\nmain\n=======\ntask\n>>>>>>> b\n`)
-		r := groupBRun(t, root, args...)
+		r := rtpRetry(t, root, args...)
 		tk := rpbTask(t, s, "g2/a")
 		if tk.Status != store.TaskBlocked || tk.PublishBlocked == 0 || !tk.Approved || !strings.Contains(tk.Reason, "moving onto main") {
 			t.Errorf("g2/a = %s, approved %v, mark %d: %q", tk.Status, tk.Approved, tk.PublishBlocked, tk.Reason)

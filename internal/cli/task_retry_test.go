@@ -23,7 +23,7 @@ func TestTaskRetryResetsOnlyThatTask(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t, root)
 	r := run(t, root, nil, "task", "retry", "g1/c")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "Retrying g1/c: back to pending. Next: mill run g1") {
+	if r.code != ExitOK || !strings.Contains(r.stdout, "Retrying g1/c: back to pending and ready; start (or join with) `mill run g1`.") {
 		t.Fatalf("task retry: %+v", r)
 	}
 	if c, _ := s.GetTask(ctx, "g1/c"); c.Status != store.TaskPending {

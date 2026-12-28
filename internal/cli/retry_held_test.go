@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -128,6 +127,42 @@ func (h retryHeldRepo) want(t *testing.T, status string, r result) store.Task {
 	return tk
 }
 
+// taskRetryThenRun runs `mill task retry id`, which leaves the task as it is with a retry
+// request and names `mill run <goal>`, then that run, which applies the request. It returns the
+// run's result, its stdout preceded by the retry's.
+func taskRetryThenRun(t *testing.T, root, id string) result {
+	t.Helper()
+	r := run(t, root, nil, "task", "retry", id)
+	goal, _ := store.SplitTaskID(id)
+	if r.code != ExitOK || !strings.Contains(r.stdout, "start (or join with) `mill run "+goal+"`") {
+		t.Fatalf("task retry %s: %+v; want it to name `mill run %s`", id, r, goal)
+	}
+	wantTaskRetryRequest(t, root, id)
+	rr := groupBRun(t, root, "run", goal)
+	rr.stdout = r.stdout + rr.stdout
+	return rr
+}
+
+// wantTaskRetryRequest fails the test unless a retry request of task id is pending.
+func wantTaskRetryRequest(t *testing.T, root, id string) {
+	t.Helper()
+	_, _, s, err := openProject(context.Background(), Env{Dir: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	reqs, err := s.RetryRequests(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range reqs {
+		if q.TaskID == id {
+			return
+		}
+	}
+	t.Fatalf("retry requests = %+v; want one of task %s", reqs, id)
+}
+
 // retryHeldEach runs test for each status a task is held from and each way of retrying it,
 // with the exit code of a retry that leaves it blocked.
 func retryHeldEach(t *testing.T, test func(t *testing.T, h retryHeldRepo, retry func() result, blocked int)) {
@@ -136,13 +171,17 @@ func retryHeldEach(t *testing.T, test func(t *testing.T, h retryHeldRepo, retry 
 			args    []string
 			blocked int
 		}{
-			{[]string{"task", "retry", "g1/a"}, ExitError},
+			{[]string{"task", "retry", "g1/a"}, ExitNotVerified},
 			{[]string{"run", "g1", "--retry-blocked"}, ExitNotVerified},
 		} {
 			t.Run(from+" "+strings.Join(w.args, " "), func(t *testing.T) {
 				t.Parallel()
 				h := newRetryHeldRepo(t, from)
-				test(t, h, func() result { return groupBRun(t, h.root, w.args...) }, w.blocked)
+				retry := func() result { return groupBRun(t, h.root, w.args...) }
+				if w.args[0] == "task" {
+					retry = func() result { return taskRetryThenRun(t, h.root, "g1/a") }
+				}
+				test(t, h, retry, w.blocked)
 			})
 		}
 	}
@@ -216,66 +255,52 @@ func TestTaskRetryHeldIsBlockedWithTheFailureWhenTheGateFailsTwice(t *testing.T)
 	})
 }
 
-// retryHeldInterrupt runs `mill task retry` and interrupts it while its gate runs.
-func retryHeldInterrupt(t *testing.T, h retryHeldRepo) result {
-	t.Helper()
-	script, waiting := filepath.Join(h.gateDir, "gate.sh"), filepath.Join(h.gateDir, "waiting")
-	src, err := os.ReadFile(script)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The gate ends only when it is killed.
-	if err := os.WriteFile(script, []byte("touch '"+waiting+"'\nexec tail -f /dev/null\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan result, 1)
-	go func() {
-		var out, errb bytes.Buffer
-		code := Run(ctx, Env{Stdout: &out, Stderr: &errb, Dir: h.root}, []string{"task", "retry", "g1/a"})
-		done <- result{code, out.String(), errb.String()}
-	}()
-	waitFor(t, "the gate to run", func() bool {
-		if len(done) > 0 {
-			t.Fatalf("the retry ended before its gate ran: %+v", <-done)
-		}
-		_, err := os.Stat(waiting)
-		return err == nil
-	})
-	cancel()
-	r := <-done
-	if err := os.WriteFile(script, src, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
-func TestTaskRetryHeldStaysHeldWhenInterruptedAfterItsBranchMoved(t *testing.T) {
+// TestTaskRetryHeldRunsNoGateInTheCaller retries a held task whose gate would never end: the
+// retry returns with the task held as before at the same head, and the run it names applies it.
+func TestTaskRetryHeldRunsNoGateInTheCaller(t *testing.T) {
 	t.Parallel()
-	retryHeldEach(t, func(t *testing.T, h retryHeldRepo, retry func() result, _ int) {
-		ctx := context.Background()
-		held := h.task(t, "g1/a")
-		before, err := h.s.GetBranch(ctx, "g1/a")
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := retryHeldInterrupt(t, h)
-		tk := h.want(t, store.TaskBlocked, r)
-		br, err := h.s.GetBranch(ctx, "g1/a")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if r.code != ExitError || br.HeadSHA == before.HeadSHA || !br.FlakyAtHead() || tk.RestackBlockedFrom != h.from || tk.Reason != held.Reason {
-			t.Fatalf("exit code %d; g1/a is blocked from %q (%s), head %s (was %s), flaky %s; want it held as before at its new head\n%s",
-				r.code, tk.RestackBlockedFrom, tk.Reason, br.HeadSHA, before.HeadSHA, br.FlakySHA, r.stderr)
-		}
-		r = retry()
-		h.want(t, h.from, r)
-		if r.code != ExitOK {
-			t.Errorf("retry after the interrupt: %+v", r)
-		}
-	})
+	for _, from := range []string{store.TaskVerified, store.TaskPublished} {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+			h := newRetryHeldRepo(t, from)
+			ctx := context.Background()
+			held := h.task(t, "g1/a")
+			before, err := h.s.GetBranch(ctx, "g1/a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			script, ran := filepath.Join(h.gateDir, "gate.sh"), filepath.Join(h.gateDir, "ran")
+			src, err := os.ReadFile(script)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A gate run by the caller would never end.
+			if err := os.WriteFile(script, []byte("touch '"+ran+"'\nexec tail -f /dev/null\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r := run(t, h.root, nil, "task", "retry", "g1/a")
+			tk := h.task(t, "g1/a")
+			br, err := h.s.GetBranch(ctx, "g1/a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.code != ExitOK || tk.Status != store.TaskBlocked || tk.RestackBlockedFrom != from || tk.Reason != held.Reason || br.HeadSHA != before.HeadSHA {
+				t.Fatalf("task retry: %+v; g1/a is %s from %q (%s), head %s (was %s); want it held as before", r, tk.Status, tk.RestackBlockedFrom, tk.Reason, br.HeadSHA, before.HeadSHA)
+			}
+			if _, err := os.Stat(ran); !os.IsNotExist(err) {
+				t.Fatalf("the gate ran in the caller (%v)", err)
+			}
+			wantTaskRetryRequest(t, h.root, "g1/a")
+			if err := os.WriteFile(script, src, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r = groupBRun(t, h.root, "run", "g1")
+			h.want(t, from, r)
+			if r.code != ExitOK {
+				t.Errorf("run after the retry: %+v", r)
+			}
+		})
+	}
 }
 
 func TestTaskRetryHeldStaysHeldWhenItsStatusCannotBeRestored(t *testing.T) {
@@ -297,7 +322,7 @@ func TestTaskRetryHeldStaysHeldWhenItsStatusCannotBeRestored(t *testing.T) {
 		t.Fatal("reprepareTask succeeded without a host")
 	}
 	h.want(t, store.TaskBlocked, result{})
-	r := run(t, h.root, nil, "task", "retry", "g1/a")
+	r := taskRetryThenRun(t, h.root, "g1/a")
 	h.want(t, h.from, r)
 }
 
