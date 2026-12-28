@@ -1,0 +1,4 @@
+[
+  {"path": ".github", "annotation_level": "failure", "title": "", "message": "Canceling since a higher priority waiting request for 'ci-main' exists"},
+  {"path": ".github", "annotation_level": "failure", "title": "", "message": "The run was canceled by a newer request"}
+]

@@ -83,6 +83,8 @@ type ghServer struct {
 	// runJobs holds the jobs response of each workflow run id, served to GET actions/runs/{id}/jobs;
 	// a run without an entry has no jobs (total_count 0).
 	runJobs map[int]map[string]any
+	// annotations holds the annotations of each check run id; a run without an entry has none.
+	annotations map[int][]map[string]any
 }
 
 func ghNewServer(t *testing.T, owner, repo string) *ghServer {
@@ -142,6 +144,17 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.WriteString(w, s.jobLogs[strings.TrimPrefix(r.URL.Path, "/download/job-logs/")]); err != nil {
 			s.t.Errorf("write log: %v", err)
 		}
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoPath+"/check-runs/") && strings.HasSuffix(r.URL.Path, "/annotations"):
+		var id int
+		if _, err := fmt.Sscanf(strings.TrimPrefix(r.URL.Path, repoPath+"/check-runs/"), "%d", &id); err != nil {
+			reply(http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		list := s.annotations[id]
+		if list == nil {
+			list = []map[string]any{}
+		}
+		reply(http.StatusOK, list)
 	case r.Method == http.MethodGet && r.URL.Path == repoPath+"/actions/runs":
 		list := []map[string]any{}
 		for _, run := range s.workflowRuns {
@@ -2189,6 +2202,89 @@ func TestGitHubHookRerunForbiddenNamesActionsPermission(t *testing.T) {
 	}
 }
 
+func TestGitHubHookRerunReRunsCancelledRun(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.open["mill/g1/feature"] = 7
+		s.workflowRuns = ghReadRuns(t, "rerun-cancelled")
+	})
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "rerun"}), ghEnv(s)...)
+	ghExpectSuccess(t, res, "https://github.example/acme/widgets/pull/7")
+	want := []string{
+		"/repos/acme/widgets/actions/runs/41/rerun-failed-jobs",
+		"/repos/acme/widgets/actions/runs/43/rerun-failed-jobs",
+	}
+	if got := ghRerunPosts(s); !slices.Equal(got, want) {
+		t.Fatalf("rerun POSTs = %v, want %v", got, want)
+	}
+}
+
+// ghReadRuns reads testdata/github/<dir>/workflow-runs.json.
+func ghReadRuns(t *testing.T, dir string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "github", dir, "workflow-runs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs []map[string]any
+	if err := json.Unmarshal(data, &runs); err != nil {
+		t.Fatalf("decode fixture %s: %v", dir, err)
+	}
+	return runs
+}
+
+// ghReadAnnotations reads testdata/github/<dir>/annotations.json, the annotations of check run id.
+func ghReadAnnotations(t *testing.T, dir string, id int) map[int][]map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "github", dir, "annotations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(data, &list); err != nil {
+		t.Fatalf("decode fixture %s: %v", dir, err)
+	}
+	return map[int][]map[string]any{id: list}
+}
+
+func TestGitHubStatusMarksCancelledByMissingRunner(t *testing.T) {
+	ghRequireTools(t)
+	for _, tc := range []struct {
+		dir  string
+		id   int
+		want string
+	}{
+		{"status-cancelled-no-runner", 21, hook.CancelledNoRunner},
+		{"status-cancelled-superseded", 31, ""},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() {
+				s.checkRuns = ghStatusFixtureRuns(t, tc.dir)
+				s.annotations = ghReadAnnotations(t, tc.dir, tc.id)
+			})
+			res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "status"}), ghEnv(s)...)
+			if res.Code != 0 {
+				t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+			}
+			st, err := hook.ParseStatus([]byte(res.Stdout))
+			if err != nil {
+				t.Fatalf("ParseStatus: %v\n%s", err, res.Stdout)
+			}
+			if len(st.Checks) != 1 || st.Checks[0].State != "pending" || st.Checks[0].Cancelled != tc.want {
+				t.Fatalf("checks = %+v, want one pending check with cancelled %q", st.Checks, tc.want)
+			}
+			if st.State != "pending" {
+				t.Fatalf("state = %q, want pending", st.State)
+			}
+			if tc.want == "" && strings.Contains(res.Stdout, "cancelled") {
+				t.Fatalf("stdout %s has a cancelled field, want none", res.Stdout)
+			}
+		})
+	}
+}
+
 func TestGitHubHookRerunWithoutFailedRunFails(t *testing.T) {
 	ghRequireTools(t)
 	s := ghNewServer(t, "acme", "widgets")
@@ -2203,7 +2299,7 @@ func TestGitHubHookRerunWithoutFailedRunFails(t *testing.T) {
 	if res.Code == 0 {
 		t.Fatalf("exit 0, want a failure when the head has no failed run\nstdout: %s", res.Stdout)
 	}
-	for _, want := range []string{"github hook:", "no failed workflow run", ghSHA} {
+	for _, want := range []string{"github hook:", "no failed or cancelled workflow run", ghSHA} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
 		}
