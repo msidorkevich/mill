@@ -76,6 +76,10 @@ func (f fakeEnv) opts(dir string) Options {
 		},
 		Getenv: func(k string) string { return f.getenv[k] },
 		Memory: calmMemory(),
+		// Never the real unit and linger directories of the machine running the tests.
+		UnitDir:   filepath.Join(dir, ".unit-dir-none"),
+		LingerDir: filepath.Join(dir, ".linger-dir-none"),
+		User:      "mill-test",
 	}
 }
 
@@ -131,7 +135,13 @@ func TestAllGreen(t *testing.T) {
 	t.Parallel()
 	dir := gitRepo(t)
 	initRepo(t, dir, `check_cmd = "go test ./..."`)
-	r := Run(context.Background(), fakeEnv{tools: goodTools}.opts(dir))
+	o := fakeEnv{tools: goodTools}.opts(dir)
+	o.UnitDir, o.LingerDir = t.TempDir(), t.TempDir()
+	d := supervisorDirs{o.UnitDir, o.LingerDir}
+	installUnit(t, d, millUnit)
+	enableUnit(t, d)
+	writeFile(t, filepath.Join(o.LingerDir, o.User), "")
+	r := Run(context.Background(), o)
 	if !r.OK {
 		t.Fatalf("report not OK: %+v", r.Checks)
 	}
