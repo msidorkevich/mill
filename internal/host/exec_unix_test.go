@@ -236,7 +236,19 @@ func waitForPID(t *testing.T, p string) int {
 func waitGone(t *testing.T, pid int) {
 	t.Helper()
 	testenv.Eventually(t, fmt.Sprintf("child process %d to be gone after Kill", pid), func() bool {
-		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+		if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+			return true
+		}
+		state, ppid, err := procState(pid)
+		switch {
+		case errors.Is(err, errProcGone):
+			return true
+		case err != nil:
+			t.Fatalf("process %d still exists and its state cannot be read: %v", pid, err)
+		case strings.HasPrefix(state, "Z"):
+			t.Fatalf("process %d exited but is a zombie not reaped by its parent %d", pid, ppid)
+		}
+		return false
 	})
 }
 
