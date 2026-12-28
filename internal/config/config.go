@@ -57,6 +57,11 @@ type Config struct {
 	// behaviour); false, the default, waits until all its dependencies have landed and then
 	// publishes it onto the base branch.
 	PublishStacked bool `toml:"publish_stacked"`
+	// ForgeWorkflowPush says whether the forge token can push workflow files under
+	// .github/workflows/: "yes", "no", or "unknown" (the default, when the key is absent).
+	// Anything but "unknown" is a fact the operator declares; "unknown" makes plan approve,
+	// plan show and doctor warn.
+	ForgeWorkflowPush string `toml:"forge_workflow_push"`
 	// CommitMessage is the Go text/template of a published commit's message, executed on
 	// MessageData; mill appends the Mill-* trailers after it. Empty means DefaultCommitMessage.
 	CommitMessage string `toml:"commit_message"`
@@ -559,6 +564,9 @@ var (
 	Complexities     = []string{"low", "medium", "high"}
 )
 
+// ForgeWorkflowPushModes are the values of forge_workflow_push.
+var ForgeWorkflowPushModes = []string{"yes", "no", "unknown"}
+
 // Values that used to be config keys and are now fixed. See removedKeys.
 const (
 	// StartChildrenOn is when a dependent task may start: once its parents are verified.
@@ -776,6 +784,7 @@ func Default() Config {
 		CleanOnLand:          "all",
 		Publish:              "auto",
 		PublishStacked:       false,
+		ForgeWorkflowPush:    "unknown",
 		WorktreeRoot:         "",
 		GateTimeout:          Duration{20 * time.Minute},
 		GateLoadWait:         Duration{GateLoadWait},
@@ -1302,6 +1311,9 @@ func (c Config) Validate() error {
 	}
 	if !oneOf(c.Publish, PublishModes) {
 		add("publish must be auto|manual, got %q", c.Publish)
+	}
+	if !oneOf(c.ForgeWorkflowPush, ForgeWorkflowPushModes) {
+		add("forge_workflow_push must be one of %v, got %q: set it to \"yes\" or \"no\", or remove it for \"unknown\"", ForgeWorkflowPushModes, c.ForgeWorkflowPush)
 	}
 	c.validateMessages(add)
 	if !oneOf(c.RestackGate, RestackGateModes) {

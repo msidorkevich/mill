@@ -37,6 +37,7 @@ var keyBudgetTable = map[string]keyBudgetEntry{
 	"clean_on_land":           {invalid: `clean_on_land = "some"`},
 	"publish":                 {invalid: `publish = "later"`},
 	"publish_stacked":         {invalid: `publish_stacked = "yes"`},
+	"forge_workflow_push":     {invalid: `forge_workflow_push = "maybe"`},
 	"worktree_root":           keyBudgetFreeForm,
 	"restack_gate":            {invalid: `restack_gate = "remote"`},
 	"gate_timeout":            {invalid: `gate_timeout = "0s"`},
