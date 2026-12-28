@@ -169,6 +169,9 @@ type Result struct {
 	CI []cistatus.Change `json:"ci"`
 	// HookRetries lists the failed publish hooks the pass ran again, once each.
 	HookRetries []HookRetry `json:"hook_retries"`
+	// NoCI lists the published tasks with no CI run since their push, past ci_start_grace.
+	// They are not CI pending. It is not part of the JSON document.
+	NoCI []NoCIRun `json:"-"`
 	// StaleHooks lists the stale events sent for the children of landed tasks. It is not part
 	// of the JSON document.
 	StaleHooks []StaleHook `json:"-"`
@@ -602,7 +605,10 @@ func (k *keeper) pollCI(ctx context.Context) error {
 		return err
 	}
 	// Results recorded earlier set the status of tasks the poll did not ask about.
-	return k.applyRecordedCI(ctx)
+	if err := k.applyRecordedCI(ctx); err != nil {
+		return err
+	}
+	return k.findNoCIRuns(ctx)
 }
 
 // actOnCI acts on the CI status pollCI recorded: green, re-published tasks whose dependencies
