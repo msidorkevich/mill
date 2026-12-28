@@ -241,6 +241,7 @@ mill task edit <id> [--file spec.json]              # change a pending, blocked 
 mill task rebase <id>                                # move a pending, blocked or failed task's own commits onto its base's current tip (after a fetch of origin/<base>)
 mill task rebase --no-resolve <id>                   # the same, but a conflict aborts and lists the conflicting files instead of running the resolver
 mill task retry <id>                                 # put one blocked or failed task back to pending; the rest of its goal stays as it is (a rejected or held task: use mill review reopen)
+mill task republish <id>                             # push a published task again as a new commit of the same tree, so CI runs on it (a PR with no CI run since its push)
 mill task drop <id> -m "<why>"                       # drop a blocked task, or a pending one that never ran, and remove its worktree and branch (see Dropping a task below)
 mill goal add-task <goal> --file task.json           # add a task to an approved, running, done or blocked goal (see Adding a task to a goal below)
 ```
@@ -304,6 +305,28 @@ the resolver's summary as the reason. A resolver run counts against the task's b
 second conflict in the same move blocks the task. `mill task rebase --no-resolve <id>` does not
 run the resolver: a conflict aborts, leaves the branch unchanged and lists the conflicting files,
 as it always did.
+
+`mill task republish <id>` pushes a published, `ci-green` or `ci-red` task again without changing its
+tree: it creates a new commit with the same tree as the published one, so the new commit id is new and
+the tree is unchanged, and pushes it to the task's review branch the way a publish does. Use it when a
+PR never got a CI run since its push, for example after a push made while the workflow file was invalid.
+A PR without a CI run is listed in Needs you as `no CI run since the push at <sha> (<age>)` with the
+command `mill task republish <id>` (see **No CI run since the push** below). The command prints
+`<task>: pushed again at <sha> on <remote>/<ref>; CI starts on the new commit`, then the report of the
+publish hook. The publish hook runs as `update`, as for any later push of a published task. It refuses a
+task that is not published, naming its status, and pushes nothing; a failed push also pushes nothing and
+says to run it again. The dashboard key is `U` on the item (see the dashboard keys below).
+
+**No CI run since the push.** A published task whose published commit has had no CI run past
+`ci_start_grace` (10 minutes by default, see [CONFIG](CONFIG.md)), and no CI status is recorded for it, is
+not waiting for CI: the push most likely started no CI at all. It is listed in Needs you as a `no-ci` item
+and the keeper logs one line for it, once per published commit. Such a task is not shown as
+`waiting: CI running` in the merge items.
+
+A task whose change is already on its base branch (for example merged by hand) has no net change. It lands
+as empty without a review branch and without a gate run, because there is no code to gate. A fan-in task
+is marked ready for review once its net change is published on the current base, after its dependency
+lands, when its CI is green.
 
 **Dropping a task.** `mill task drop <id> -m "<why>"` gives up a task for good. `-m` is required
 and says why; without it the command is a usage error (exit 2). It accepts two kinds of task:
@@ -3001,6 +3024,7 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `x` | reject the task, with a reason (`mill review reject`) |
 | `r` | retry the task: a blocked or failed goal task runs `mill task retry <id>` (only that task goes back to pending; a rejected task is refused naming `mill review reopen <id>`), then it starts `mill run <goal>` in the background with its log in `.mill/runs/<goal>-run.log`, the way `R` does. It starts nothing when a run that covers the goal already runs (the notice says that run picks the task up) or when a task-limited run holds the run lock (the notice says what holds it), or when the retry fails. For a flaky-held or publish-blocked task the run it starts (or the one already running) gates and publishes the task. A task without a goal works as before; a sent-back task runs `mill run <goal> --retry-blocked`, and while a scheduler of its goal runs, the status line shows `retry requested: …` and that scheduler retries it |
 | `H` | re-run the publish hook of a "PR not opened" item in Needs you (`mill hook run`) |
+| `U` | push the task of a "no CI run since the push" item in Needs you again (`mill task republish`), so CI runs on the new commit; it does nothing on other items |
 | `o` | open the task's worktree: a herdr pane inside herdr, else a tmux window when the host is tmux, else a shell |
 | `l` | show the log of the task's latest attempt |
 | `g` | open the gate log of the combined check (Tasks, on its row) |
@@ -3247,7 +3271,9 @@ for a task whose CI fixer of an older version left nothing to change.
 only when mill finds merging it safe: it targets the base branch, every dependency of its task has
 landed, CI is green at the published head and the task is `ci-green`, the PR is not a draft, and the
 forge reports it mergeable. A PR that fails one of these is not dropped: it stays in the list as an
-informational item with no command, whose text is the first rule that fails, checked in this order:
+informational item with no command, whose text is the first rule that fails, checked in this order.
+A published task with no CI run since its push, past `ci_start_grace`, is not in this list at all: it is
+the `no-ci` item of Needs you, whose command is `mill task republish <task>`.
 
 | waiting text | when |
 |---|---|
@@ -3385,12 +3411,13 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `no-watch` | a goal with published tasks and no live keeper watch covering it: `no keeper watch: merges and CI are not checked`, or `keeper pass failed` with the error, and the minutes since the last pass when there was one; it replaces `stale-merges` for that goal, since no watch checks the merges | `mill keep <goal> --watch` | `k` |
 | `merge` | an open review branch in a merge round: `review and merge`, or `waits for #M` (its PR link, CI status and the PRs it waits for) | `merge #N on GitHub` (or Bitbucket, or `the forge`); `merge #M on GitHub first` for a PR that waits for #M | none |
 | `hook-failed` | a published task whose latest publish hook failed and opened no PR: `PR not opened: <reason>` (the reason is from the failed hook run, see [Publish hooks](REFERENCE.md#publish-hooks)) | `mill hook run <task>` | `H` |
+| `no-ci` | a published task whose published commit has had no CI run since its push, past `ci_start_grace` (10 minutes by default): `no CI run since the push at <sha> (<age>)`; see **No CI run since the push** above | `mill task republish <task>` | `U` |
 | `out-of-scope` | a verified task, not yet approved, whose verifier found a problem in a file that another task owns: `verifier-out-of-scope: <finding> (owned by <tasks>)`, one item per finding | `mill review show <task>`, then `mill review approve <task>` | `a` |
 | `notes-pr` | an open PR from a `needs_branches` branch: `notes PR #N — merge when ready`; listed after every goal's items, with no goal | `merge #N on GitHub` | none |
 
 Items are listed by goal,
 newest first; within a goal by kind (`approve-plan`, `decide`, `stuck`, `run-goal`,
-`approve-task`, `stale-merges` and `no-watch`, then `merge` and `hook-failed`), then by merge round and task id;
+`approve-task`, `stale-merges` and `no-watch`, then `merge`, `hook-failed` and `no-ci`), then by merge round and task id;
 notes PRs come last. A merge or notes PR item is done on the forge: its command says where. The
 dashboard has no key for it, so the `m` shown in a merge item's brackets does nothing.
 

@@ -4738,11 +4738,12 @@ docs task ticks it and moves it into the goal's section.
   Its two dependents waited until the operator pushed the change by hand (#1324). Plan approval,
   or `mill doctor`, should check that the token can push workflow files when a task owns
   `.github/workflows/**`, and the block reason should name the missing permission and the way on.
-- [ ] Finding 317: a task whose change is already on the base branch is gated before it lands
+- [x] Finding 317: a task whose change is already on the base branch is gated before it lands
   empty. `mill task retry g169/ci-macos-on-pr`, after the same change was merged by hand, restacked
   the task onto master (no net change), then ran a full `make check` gate on a host at load 37 to
   42, holding the claim, before it landed "without a pull request: no net change". `publish.go`
   checks for an empty change only after the gate. An empty change needs no gate.
+  Fixed in `g174` (`publish-empty-before-gate`): a task with no net change lands as empty before its gate, so its `check_cmd` never runs for it; a real change is still gated.
 - [ ] Finding 318: an invalid workflow file passed the gate and the verifier, and broken CI looked
   like pending CI. `g169/ci-macos-on-pr`'s `check.yml` had an unquoted `run: echo "macOS skipped:
   ..."` (`: ` starts a mapping), so the file was not valid YAML; the repo tests only match its text.
@@ -4750,12 +4751,13 @@ docs task ticks it and moves it into the goal's section.
   each PR as "CI running", so Needs You stayed empty until #1333 fixed it. The repo tests should
   lint `.github/workflows` (actionlint), and the status hook should report a workflow run that
   failed with no jobs as a failure that names the invalid workflow file.
-- [ ] Finding 319: a PR that never gets a CI run waits forever. The PRs pushed while `check.yml` was
+- [x] Finding 319: a PR that never gets a CI run waits forever. The PRs pushed while `check.yml` was
   invalid (#1325-#1332) got no check suite at all, and mill showed "waiting: CI running" for hours.
   Closing and reopening a PR did not start a run; only a new push would, and mill has no command
   that pushes a published task again (the keeper restacks only after a CI failure). The operator
   merged #1325-#1330 on the combined check. No check suite some minutes after a push should become
   a Needs You item, with a command that pushes the task again.
+  Fixed in `g174`: `mill task republish <id>` pushes a published task again as a new commit of the same tree; a published task with no CI run past `ci_start_grace` is a `no-ci` Needs You item with that command, its dashboard key is `U`, and the keeper logs it once per commit.
 - [ ] Finding 320: a CI job that never got a runner is not re-run. On 2026-12-27 the macOS jobs of
   #1334 and #1335 were cancelled after about 15 minutes with "not acquired by Runner of type
   hosted" (GitHub's macOS capacity) and were re-run by hand. The keeper should re-run a job that
@@ -4771,7 +4773,7 @@ docs task ticks it and moves it into the goal's section.
   macOS was skipped.
   Fixed in #1343: a Linux `scope` job picks the matrix from changed paths only, so a PR that needs
   no macOS has no macOS leg.
-- [ ] Finding 323: a fan-in task's PR stayed a draft with green CI. `g169/docs-base-watch` was
+- [x] Finding 323: a fan-in task's PR stayed a draft with green CI. `g169/docs-base-watch` was
   published from the queue at 39964b02, onto master before its dependency
   `combined-cross-goal-approve` (#1340) landed; its net change (docs only) was right. Its task head
   5164c359 still held a merge of the dependency onto the old master, so every keeper pass logged
@@ -4781,6 +4783,7 @@ docs task ticks it and moves it into the goal's section.
   marked it ready and merged it. The comparison should use the head restacked onto the current
   base (or restack once a dependency lands), and the PR should be marked ready when the net change
   matches.
+  Fixed in `g174` (`keeper-fanin-restack-on-land`): a fan-in task is restacked onto the current base once a dependency lands, and its PR is marked ready when its net change is published there.
 
 ### Later
 
