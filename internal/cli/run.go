@@ -675,6 +675,9 @@ type runKeeperStep struct {
 	// failed is the error that ended the last pass for every goal (the combined check, an
 	// interrupt), already printed; nil when the pass went through.
 	failed error
+	// hostFails carries a pass's host failure (host.ErrHost) to the run's scheduler, which
+	// holds the run while the host does not work; no pass runs while it is held.
+	hostFails scheduler.KeeperHost
 
 	holds sync.Mutex // held while the tasks whose block cleared are retried (retryHolds)
 	// checks is held by the merge timer around each merge check: the end of the run takes it so
@@ -825,7 +828,7 @@ func (r *runKeeperStep) checkPass(ctx context.Context) {
 		return
 	}
 	r.mu.Lock()
-	if !r.active.Load() {
+	if !r.active.Load() || r.hostFails.Held() {
 		r.mu.Unlock()
 		return
 	}
@@ -937,6 +940,9 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 	fresh, r.said = newKeepLines(text, r.said)
 	if fresh != "" {
 		fmt.Fprint(r.env.Stdout, fresh)
+	}
+	if len(errs) > 0 && ctx.Err() == nil && errors.Is(errors.Join(errs...), host.ErrHost) {
+		r.hostFails.Failed(errors.Join(errs...))
 	}
 	if len(errs) > 0 && ctx.Err() == nil {
 		msg := strings.Join(strings.Fields(errors.Join(errs...).Error()), " ")
@@ -1708,6 +1714,10 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		TakeGoals:    takeGoals,
 		PollInterval: env.SchedulerPoll,
 		KeeperWork:   kw,
+	}
+	if r.keep != nil {
+		// A merge timer's keeper pass that fails on the host holds the run as a task would.
+		ro.KeeperHost = &r.keep.hostFails
 	}
 	res, err := sch.Run(ctx, ro)
 	if err != nil || ctx.Err() != nil {
