@@ -4785,6 +4785,22 @@ docs task ticks it and moves it into the goal's section.
   matches.
   Fixed in `g174` (`keeper-fanin-restack-on-land`): a fan-in task is restacked onto the current base once a dependency lands, and its PR is marked ready when its net change is published there.
 
+- [ ] Finding 324: a push the forge refused blocked the task, and the retry re-implemented it. On
+  2026-12-28 `g174/keeper-fanin-restack-on-land` was verified, restacked and pushed; GitHub refused
+  the push with "! [remote rejected] ... (fatal error in commit_refs_rules)", a GitHub-side error
+  (the branch did not exist, no ruleset was active, no workflow file changed). The keeper made it a
+  Needs You block at once instead of retrying the push. `mill run g174 --retry-blocked` then ran a
+  whole implementer attempt (a5, opus) instead of publishing the verified head again, and the task
+  took five attempts and $4.71 in all. A forge-side refusal (remote rejected, 5xx) should be retried
+  with backoff before it blocks, and retrying a block that failed at publish should publish again,
+  not implement again.
+- [ ] Finding 325: a run killed by a reboot is not resumed. agent-dev rebooted at 11:12 UTC on
+  2026-12-28 while `mill run g174` (detached) was keeping four published PRs; the run died without
+  a line in its log, and nothing started it again: merges were not synced and the goal's last PR was
+  not published until the operator noticed and ran `mill run g174` by hand. `mill needs` only said
+  "no keeper watch". The detached run could be supervised (a systemd user unit, or `mill doctor`
+  installing one), or a run started on boot could pick up every goal that was being run.
+
 ### Later
 
 Findings parked (triage 2026-12-27): they are specific to the Mac host (mill now runs on agent-dev),
