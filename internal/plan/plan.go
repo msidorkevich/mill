@@ -364,6 +364,9 @@ type Toolchain struct {
 	Broad []config.CheckRule
 	// NarrowCheck is an example of a narrow check, suggested in warnings; empty means none.
 	NarrowCheck string
+	// WorkflowPush says whether the forge token may push workflow files: "yes", "no" or
+	// "unknown"; empty means unknown.
+	WorkflowPush string
 }
 
 // WarningsFor is Warnings plus a warning for every task check that matches a broad rule of
@@ -381,7 +384,8 @@ func (p Plan) WarningValuesFor(checkCmd string, tc Toolchain) []Warning {
 	out = append(out, p.ParallelTestPackageWarningValues()...)
 	out = append(out, p.GoldenOwnerWarningValues()...)
 	out = append(out, p.BrokenTestOwnerWarningValues()...)
-	return append(out, p.TooBigTaskWarningValues()...)
+	out = append(out, p.TooBigTaskWarningValues()...)
+	return append(out, p.WorkflowOwnerWarningValues(tc)...)
 }
 
 // MaxAcceptance is the most acceptance items a task may have before TooBigTaskWarnings

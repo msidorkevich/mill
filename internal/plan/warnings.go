@@ -21,6 +21,8 @@ const (
 	BrokenTestOwner WarningKind = "broken-test-owner"
 	// TooBigTask: a task is size M with complexity high, or has more than 6 acceptance items.
 	TooBigTask WarningKind = "too-big-task"
+	// WorkflowOwner: a task owns workflow files and the forge token may not push them.
+	WorkflowOwner WarningKind = "workflow-owner"
 )
 
 // Warning is one plan warning: its kind, the ids of the tasks it is about and the text shown
