@@ -296,7 +296,7 @@ func ciFailureFindings(rec cistatus.Record) (findings []prompt.Finding, names st
 	checks := make([]pipeline.CICheck, len(failing))
 	for i, c := range failing {
 		list[i] = c.Name
-		checks[i] = pipeline.CICheck(c)
+		checks[i] = pipeline.CICheck{Name: c.Name, State: c.State, URL: c.URL, Summary: c.Summary, Log: c.Log}
 	}
 	// The implementer works on the task branch, not on the published squash: tell it which
 	// commit CI tested, so a failure it cannot reproduce at its head is not taken as nothing to

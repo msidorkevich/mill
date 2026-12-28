@@ -63,12 +63,17 @@ func (s Status) ForgeMergeable() string {
 // StatusCheck is one check of a review, such as a CI job. (It is not named Check because
 // the package already has the Check function.)
 type StatusCheck struct {
-	Name    string `json:"name"`
-	State   string `json:"state"`
-	URL     string `json:"url,omitempty"`
-	Summary string `json:"summary"`
-	Log     string `json:"log,omitempty"`
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	URL       string `json:"url,omitempty"`
+	Summary   string `json:"summary"`
+	Log       string `json:"log,omitempty"`
+	Cancelled string `json:"cancelled,omitempty"`
 }
+
+// CancelledNoRunner is the only allowed value of StatusCheck.Cancelled: the check's CI job was
+// cancelled before any runner picked it up.
+const CancelledNoRunner = "no-runner"
 
 // ParseStatus reads the last JSON object in stdout (one that starts a line) as a
 // mill/status@1 document and validates it. A check summary longer than 2048 bytes is cut; of
@@ -104,6 +109,14 @@ func ParseStatus(stdout []byte) (Status, error) {
 		}
 		if !validState(c.State) {
 			return Status{}, fmt.Errorf("check %q has state %q, want one of %v", c.Name, c.State, StatusStates)
+		}
+		if c.Cancelled != "" {
+			if c.Cancelled != CancelledNoRunner {
+				return Status{}, fmt.Errorf("check %q has cancelled %q, want %q", c.Name, c.Cancelled, CancelledNoRunner)
+			}
+			if c.State != "pending" {
+				return Status{}, fmt.Errorf("check %q has cancelled %q with state %q, want state \"pending\"", c.Name, c.Cancelled, c.State)
+			}
 		}
 		c.Summary = cut(c.Summary, maxSummary)
 		c.Log = cutLog(c.Log, maxLog)
