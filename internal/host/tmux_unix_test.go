@@ -33,7 +33,8 @@ func fakeTmuxEnv(env map[string]string) func(string) string {
 // process group (through the testenv pgrun helper), mirroring it to dir/window.out; the
 // window goes from the list when its command ends, as in real tmux. kill-window removes a
 // window and fails with tmux's message for an unknown one; list-windows prints the list;
-// display-message prints the session "work"; has-session and new-session use the list.
+// display-message prints the session "work", or for #{pid} a server pid (the test process,
+// for which the SIGCHLD of nudgeReap is harmless); has-session and new-session use the list.
 // Before the temp dirs are removed, the test waits for every window's wrapper and worker to
 // exit (waitStartedGone).
 func fakeTmux(t *testing.T) (tm *Tmux, log, dir string) {
@@ -63,7 +64,7 @@ func fakeTmux(t *testing.T) (tm *Tmux, log, dir string) {
 		"  if grep -qx -- \"$3\" " + windows + " 2>/dev/null; then " + shQuote(remover) + " " + windows + " \"$3\"\n" +
 		"  else echo \"can't find window: $3\" >&2; exit 1; fi ;;\n" +
 		"list-windows) cat " + windows + " 2>/dev/null; exit 0 ;;\n" +
-		"display-message) echo work ;;\n" +
+		"display-message) case \"$*\" in *'#{pid}'*) echo $PPID ;; *) echo work ;; esac ;;\n" +
 		"has-session) grep -qx -- \"${3#=}\" " + sessions + " 2>/dev/null || { echo \"can't find session: ${3#=}\" >&2; exit 1; } ;;\n" +
 		"new-session) echo \"$4\" >> " + sessions + " ;;\n" +
 		"*) echo \"unexpected tmux call: $*\" >&2; exit 2 ;;\n" +
