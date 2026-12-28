@@ -35,14 +35,14 @@ func TestLiveLimitsRaisedMaxParallelStartsMoreTasks(t *testing.T) {
 	lim := &liveCfgLimits{parallel: 1}
 	p := &ssSleeper{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, Limits: lim.get, RunTask: f.run, Sleep: p.sleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	first := f.waitStart(t)
-	p.ssAwaitWaits(t, 2)
+	first := f.waitStartUntil(t, ended)
+	p.ssAwaitWaits(t, 2, ended)
 	f.noStart(t)
 
 	lim.set(3, 0)
-	started := map[string]bool{first: true, f.waitStart(t): true, f.waitStart(t): true}
+	started := map[string]bool{first: true, f.waitStartUntil(t, ended): true, f.waitStartUntil(t, ended): true}
 	if !started[a] || !started[b] || !started[c] {
 		t.Fatalf("started %v, want a, b and c running at once", started)
 	}
@@ -66,21 +66,21 @@ func TestLiveLimitsLoweredMaxParallelOnlyStopsNewStarts(t *testing.T) {
 	lim := &liveCfgLimits{parallel: 2}
 	p := &ssSleeper{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, Limits: lim.get, RunTask: f.run, Sleep: p.sleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	one, two := f.waitStart(t), f.waitStart(t)
+	one, two := f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)
 	lim.set(1, 0)
 	// Ending one of the two running tasks frees no slot under the new limit: the other still
 	// holds the only one.
 	f.release[one] <- store.TaskVerified
-	p.ssAwaitWaits(t, 2)
+	p.ssAwaitWaits(t, 2, ended)
 	f.noStart(t)
 	f.release[two] <- store.TaskVerified
-	three := f.waitStart(t)
-	p.ssAwaitWaits(t, 2)
+	three := f.waitStartUntil(t, ended)
+	p.ssAwaitWaits(t, 2, ended)
 	f.noStart(t)
 	f.release[three] <- store.TaskVerified
-	f.release[f.waitStart(t)] <- store.TaskVerified
+	f.release[f.waitStartUntil(t, ended)] <- store.TaskVerified
 
 	r := wait(t, ch)
 	if r.err != nil || r.res.Status != store.GoalDone {
@@ -99,8 +99,8 @@ func TestLiveLimitsResizeSharedAgentSlots(t *testing.T) {
 	// set, Run resizes them instead of refusing.
 	sch := &Scheduler{Store: s, MaxParallel: 2, Slots: slots, Limits: lim.get, RunTask: f.run, Sleep: pollSleep}
 	lim.set(2, 0)
-	ch := runAsync(context.Background(), sch, g, Options{})
-	started := map[string]bool{f.waitStart(t): true, f.waitStart(t): true}
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	started := map[string]bool{f.waitStartUntil(t, ended): true, f.waitStartUntil(t, ended): true}
 	if !started[a] || !started[b] {
 		t.Fatalf("started %v, want a and b", started)
 	}
@@ -123,12 +123,12 @@ func TestLiveLimitsInvalidLimitsKeepThePreviousOnesAndArePrintedOnce(t *testing.
 	var out liveCfgBuf
 	p := &ssSleeper{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, Limits: lim.get, RunTask: f.run, Sleep: p.sleep, Out: &out}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	first := f.waitStart(t)
-	p.ssAwaitWaits(t, 3)
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	first := f.waitStartUntil(t, ended)
+	p.ssAwaitWaits(t, 3, ended)
 	f.noStart(t)
 	f.release[first] <- store.TaskVerified
-	f.release[f.waitStart(t)] <- store.TaskVerified
+	f.release[f.waitStartUntil(t, ended)] <- store.TaskVerified
 	if r := wait(t, ch); r.err != nil || r.res.Status != store.GoalDone {
 		t.Fatalf("RunGoal = %+v, %v", r.res, r.err)
 	}

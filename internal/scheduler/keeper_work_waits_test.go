@@ -130,7 +130,7 @@ func TestSchedulerKeeperWorkWaitingNoteNamesTheSlotHoldersAndStartTimeCountsFrom
 	firstAt := kwAt.Add(time.Hour)
 	kw.setNow(firstAt)
 	f.release[a] <- store.TaskVerified
-	if got := kw.waitStart(t); got.ID != first {
+	if got := kw.swsWaitStart(t, ended); got.ID != first {
 		t.Fatalf("started keeper work %d, want %d", got.ID, first)
 	}
 	kwwStarted(t, s, store.KeeperWork{ID: first}, firstAt)
@@ -140,7 +140,7 @@ func TestSchedulerKeeperWorkWaitingNoteNamesTheSlotHoldersAndStartTimeCountsFrom
 	secondAt := kwAt.Add(2 * time.Hour)
 	kw.setNow(secondAt)
 	kw.release <- nil
-	if got := kw.waitStart(t); got.ID != second {
+	if got := kw.swsWaitStart(t, ended); got.ID != second {
 		t.Fatalf("started keeper work %d, want %d", got.ID, second)
 	}
 	kwwStarted(t, s, store.KeeperWork{ID: second}, secondAt)
@@ -161,13 +161,9 @@ func TestSchedulerKeeperWorkWithAFreeSlotStartsAtOnceWithoutAWaitingNote(t *test
 	kw.setNow(startAt)
 	logs := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: newFake(s).run, Sleep: pollSleep, Out: logs}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(context.Background(), RunOptions{Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	if got := kw.waitStart(t); got.ID != id {
+	if got := kw.swsWaitStart(t, ended); got.ID != id {
 		t.Fatalf("started keeper work %d, want %d", got.ID, id)
 	}
 	kwwStarted(t, s, store.KeeperWork{ID: id}, startAt)

@@ -95,17 +95,18 @@ func (p *phased) run(ctx context.Context, id string) (pipeline.Outcome, error) {
 	}
 }
 
-// next returns the next phase event.
-func (p *phased) next(t *testing.T) string {
+// next returns the next phase event. It fails at once when end, the run whose tasks report
+// the events, has ended first.
+func (p *phased) next(t *testing.T, end testenv.End) string {
 	t.Helper()
-	return testenv.Receive(t, "a task to enter a phase", p.events)
+	return testenv.ReceiveUntil(t, "a task to enter a phase", p.events, end)
 }
 
-func (p *phased) expect(t *testing.T, want ...string) {
+func (p *phased) expect(t *testing.T, end testenv.End, want ...string) {
 	t.Helper()
 	got := map[string]bool{}
 	for range want {
-		got[p.next(t)] = true
+		got[p.next(t, end)] = true
 	}
 	for _, w := range want {
 		if !got[w] {
@@ -120,12 +121,12 @@ func TestAgentSlotIsFreeWhileTaskIsInGate(t *testing.T) {
 	a, b, c := store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "c")
 	p := newPhased(s, a, b, c)
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: p.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	p.expect(t, a+" agent", b+" agent")
+	p.expect(t, ended, a+" agent", b+" agent")
 	// a enters its gate: its agent slot goes to c, a third task started while a is gated.
 	p.cmd[a] <- "gate"
-	p.expect(t, a+" gate", c+" agent")
+	p.expect(t, ended, a+" gate", c+" agent")
 	if st := status(t, s, a); st.Status != store.TaskRunning || st.Phase != store.PhaseGate {
 		t.Fatalf("a = %s/%s, want running in its gate", st.Status, st.Phase)
 	}
@@ -134,7 +135,7 @@ func TestAgentSlotIsFreeWhileTaskIsInGate(t *testing.T) {
 	// and runs only once b has ended.
 	p.cmd[a] <- "agent"
 	p.cmd[b] <- store.TaskVerified
-	if got := []string{p.next(t), p.next(t)}; got[0] != b+" end" || got[1] != a+" agent" {
+	if got := []string{p.next(t, ended), p.next(t, ended)}; got[0] != b+" end" || got[1] != a+" agent" {
 		t.Fatalf("phase events = %v, want b to end before a's fix attempt runs", got)
 	}
 	p.cmd[c] <- store.TaskVerified
@@ -156,26 +157,26 @@ func TestInFlightTasksStayWithinMaxInFlight(t *testing.T) {
 	p := newPhased(s, a, b, c)
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: p.run, Out: out, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	p.expect(t, a+" agent")
+	p.expect(t, ended, a+" agent")
 	p.cmd[a] <- "gate"
-	p.expect(t, a+" gate", b+" agent")
+	p.expect(t, ended, a+" gate", b+" agent")
 	// a and b are both in their gates: the agent slot is free, but two tasks are in flight.
 	p.cmd[b] <- "gate"
-	p.expect(t, b+" gate")
+	p.expect(t, ended, b+" gate")
 	if st := status(t, s, c); st.Status != store.TaskPending {
 		t.Fatalf("c = %s with a and b in flight, want pending", st.Status)
 	}
 	// a takes the free slot for its verifier and ends; only then does c start.
 	p.cmd[a] <- "agent"
-	p.expect(t, a+" agent")
+	p.expect(t, ended, a+" agent")
 	p.cmd[a] <- store.TaskVerified
-	p.expect(t, a+" end", c+" agent")
+	p.expect(t, ended, a+" end", c+" agent")
 	// b waits for c's slot to run its verifier.
 	p.cmd[b] <- "agent"
 	p.cmd[c] <- store.TaskVerified
-	if got := []string{p.next(t), p.next(t)}; got[0] != c+" end" || got[1] != b+" agent" {
+	if got := []string{p.next(t, ended), p.next(t, ended)}; got[0] != c+" end" || got[1] != b+" agent" {
 		t.Fatalf("phase events = %v, want c to end before b's verifier runs", got)
 	}
 	p.cmd[b] <- store.TaskVerified
@@ -233,16 +234,16 @@ func TestBusyTaskWithFreeAgentSlotPollsOncePerInterval(t *testing.T) {
 	out := &syncBuf{}
 	mine := store.Claimer{Owner: "mine", PID: 2, Command: "run"}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: p.sleep, Out: out, Claimer: mine}
-	ch := runAll(ctx, sch, RunOptions{})
+	ch, ended := swsRunAll(ctx, sch, RunOptions{})
 
-	if got := f.waitStart(t); got != a {
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	// a runs, a slot is free and b is busy elsewhere: Run waits a full poll interval between
 	// looks at b, so each poke ends exactly one wait.
 	const pokes = 5
 	for range pokes {
-		p.poke(t)
+		p.poke(t, ended)
 	}
 	p.mu.Lock()
 	waits := p.waits
@@ -256,7 +257,7 @@ func TestBusyTaskWithFreeAgentSlotPollsOncePerInterval(t *testing.T) {
 	if err := s.ReleaseClaims(ctx, other, []string{b}); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.pokeUntilStart(t, f); got != b {
+	if got := p.pokeUntilStart(t, f, ended); got != b {
 		t.Fatalf("started %s, want %s", got, b)
 	}
 	f.release[a] <- store.TaskVerified

@@ -71,12 +71,19 @@ type runAllAsyncResult struct {
 }
 
 func runAllAsync(ctx context.Context, sch *Scheduler, o RunOptions) chan runAllAsyncResult {
+	ch, _ := swsRunAllAsync(ctx, sch, o)
+	return ch
+}
+
+// swsRunAllAsync is runAllAsync that also returns the End of the goroutine running Run: it
+// closes once Run has returned and its result is on the channel.
+func swsRunAllAsync(ctx context.Context, sch *Scheduler, o RunOptions) (chan runAllAsyncResult, testenv.End) {
 	ch := make(chan runAllAsyncResult, 1)
-	go func() {
+	end := swsGo("Scheduler.Run returned", func() {
 		r, err := sch.Run(ctx, o)
 		ch <- runAllAsyncResult{r, err}
-	}()
-	return ch
+	})
+	return ch, end
 }
 
 func waitUnreachRun(t *testing.T, ch chan runAllAsyncResult, out *syncBuf) runAllAsyncResult {
@@ -183,16 +190,16 @@ func TestUnreachableHoldLetsRunningTaskFinish(t *testing.T) {
 	}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: u.run, Out: out, Sleep: pollSleep}
-	ch := runAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root, Reach: reach}})
-	testenv.Eventually(t, "the hold to begin and c to wait for it", func() bool {
+	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root, Reach: reach}})
+	testenv.EventuallyUntil(t, "the hold to begin and c to wait for it", func() bool {
 		_, ok := runHold(t, s, root)
 		return ok && status(t, s, c).WaitReason == WaitReachable
-	})
+	}, ended)
 	if n := u.runsOf(c); n != 0 {
 		t.Fatalf("c ran %d times while held", n)
 	}
 	u.release[b] <- store.TaskVerified
-	testenv.Eventually(t, "b to finish while held", func() bool { return status(t, s, b).Status == store.TaskVerified })
+	testenv.EventuallyUntil(t, "b to finish while held", func() bool { return status(t, s, b).Status == store.TaskVerified }, ended)
 	if _, ok := runHold(t, s, root); !ok {
 		t.Fatalf("the hold ended before Reach returned nil\n%s", out)
 	}

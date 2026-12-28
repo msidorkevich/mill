@@ -53,12 +53,12 @@ func TestAwakeHeldWhileTasksRunAndReleasedWhenTheyEnd(t *testing.T) {
 		return f.run(ctx, id)
 	}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{Awake: aw})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{Awake: aw})
 
-	f.waitStart(t)
-	f.waitStart(t)
+	f.waitStartUntil(t, ended)
+	f.waitStartUntil(t, ended)
 	for range 2 {
-		if h := testenv.Receive(t, "a task run to start", heldAtStart); h < 1 {
+		if h := testenv.ReceiveUntil(t, "a task run to start", heldAtStart, ended); h < 1 {
 			t.Fatalf("assertion holders at a task's start = %d, want at least 1", h)
 		}
 	}
@@ -66,10 +66,10 @@ func TestAwakeHeldWhileTasksRunAndReleasedWhenTheyEnd(t *testing.T) {
 		t.Fatalf("assertion holders with two tasks running = %d, want 2", h)
 	}
 	f.release[a] <- store.TaskVerified
-	testenv.Eventually(t, "the ended task to release the assertion", func() bool {
+	testenv.EventuallyUntil(t, "the ended task to release the assertion", func() bool {
 		h, _, _ := aw.counts()
 		return h == 1
-	})
+	}, ended)
 	f.release[b] <- store.TaskVerified
 	r := wait(t, ch)
 	if r.err != nil || r.res.Status != store.GoalDone {
@@ -86,13 +86,9 @@ func TestAwakeHeldWhileKeeperWorkRunsAndReleasedWhenItEnds(t *testing.T) {
 	kw := newFakeKeeperWork(s)
 	aw := &countingAwake{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: newFake(s).run, Sleep: pollSleep}
-	ch := make(chan runAllResult, 1)
-	go func() {
-		r, err := sch.Run(context.Background(), RunOptions{Options: Options{Awake: aw}, Goal: g, KeeperWork: kw})
-		ch <- runAllResult{r, err}
-	}()
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Options: Options{Awake: aw}, Goal: g, KeeperWork: kw})
 
-	kw.waitStart(t)
+	kw.swsWaitStart(t, ended)
 	if h, _, _ := aw.counts(); h != 1 {
 		t.Fatalf("assertion holders while keeper work runs = %d, want 1", h)
 	}

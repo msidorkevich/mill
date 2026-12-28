@@ -51,11 +51,12 @@ func (c *countSleep) sleep(ctx context.Context, d time.Duration) error {
 	return pollSleep(ctx, d)
 }
 
-// waitPolls waits until the run has slept n more times.
-func (c *countSleep) waitPolls(t *testing.T, n int64) {
+// waitPolls waits until the run has slept n more times, failing at once when end, the run,
+// has ended first.
+func (c *countSleep) waitPolls(t *testing.T, n int64, end testenv.End) {
 	t.Helper()
 	from := c.n.Load()
-	testenv.Eventually(t, "more polls", func() bool { return c.n.Load() >= from+n })
+	testenv.EventuallyUntil(t, "more polls", func() bool { return c.n.Load() >= from+n }, end)
 }
 
 func recordBase(t *testing.T, s *store.Store, root string, b store.BaseCI) {
@@ -92,15 +93,15 @@ func TestBaseHoldHoldsReachingTaskUntilGreenAndStartsOthers(t *testing.T) {
 	cs := &countSleep{}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Out: out, Sleep: cs.sleep}
-	ch := runAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
+	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, BaseReach: dr.reach}})
 
-	if got := f.waitStart(t); got != b {
+	if got := f.waitStartUntil(t, ended); got != b {
 		t.Fatalf("first start = %s, want %s (a is held by the red base)", got, b)
 	}
-	testenv.Eventually(t, "b verified and a held", func() bool {
+	testenv.EventuallyUntil(t, "b verified and a held", func() bool {
 		return status(t, s, b).Status == store.TaskVerified && strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix)
-	})
+	}, ended)
 	want := "base branch red: master at 1111111 fails example.com/m/internal/a TestA; starts when it is green"
 	if got := waitReasonOf(t, s, a); got != want {
 		t.Errorf("wait reason of a = %q, want %q", got, want)
@@ -136,19 +137,19 @@ func TestBaseHoldRunsReachOncePerTaskPerHead(t *testing.T) {
 	cs := &countSleep{}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Out: out, Sleep: cs.sleep}
-	ch := runAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
+	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, BaseReach: dr.reach}})
 
-	testenv.Eventually(t, "a held", func() bool { return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) })
-	cs.waitPolls(t, 5)
+	testenv.EventuallyUntil(t, "a held", func() bool { return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) }, ended)
+	cs.waitPolls(t, 5, ended)
 	if n := dr.callsOf(baseHead, "internal/a/"); n != 1 {
 		t.Errorf("reach calls for a at the first head = %d, want 1", n)
 	}
 
 	next := "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	recordBase(t, s, root, redBase(next, check))
-	testenv.Eventually(t, "a held at the new head", func() bool { return strings.Contains(waitReasonOf(t, s, a), " at 2222222 ") })
-	cs.waitPolls(t, 5)
+	testenv.EventuallyUntil(t, "a held at the new head", func() bool { return strings.Contains(waitReasonOf(t, s, a), " at 2222222 ") }, ended)
+	cs.waitPolls(t, 5, ended)
 	if n := dr.callsOf(next, "internal/a/"); n != 1 {
 		t.Errorf("reach calls for a at the new head = %d, want 1", n)
 	}
@@ -175,14 +176,14 @@ func TestBaseHoldUnknownReachHoldsEveryNonDocsTask(t *testing.T) {
 	out := &syncBuf{}
 	// No BaseReach: without ci_reach_cmd the reach of code owns is Unknown.
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, Out: out, Sleep: pollSleep}
-	ch := runAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root}})
+	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond, Options: Options{RepoDir: root}})
 
-	if got := f.waitStart(t); got != c {
+	if got := f.waitStartUntil(t, ended); got != c {
 		t.Fatalf("first start = %s, want the docs task %s", got, c)
 	}
-	testenv.Eventually(t, "a and b held", func() bool {
+	testenv.EventuallyUntil(t, "a and b held", func() bool {
 		return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) && strings.HasPrefix(waitReasonOf(t, s, b), store.BaseRedWaitPrefix)
-	})
+	}, ended)
 	if got := waitReasonOf(t, s, a); !strings.Contains(got, "example.com/m/internal/z TestZ") {
 		t.Errorf("wait reason of a = %q, want it to name the failing test", got)
 	}
@@ -215,13 +216,13 @@ func TestBaseHoldFailureWithoutPackagesHoldsEveryNonDocsTask(t *testing.T) {
 		return reach.Result{Packages: []string{"internal/other"}}, nil
 	}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Out: out, Sleep: pollSleep}
-	ch := runAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
+	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, BaseReach: docs}})
 
-	if got := f.waitStart(t); got != c {
+	if got := f.waitStartUntil(t, ended); got != c {
 		t.Fatalf("first start = %s, want the docs task %s", got, c)
 	}
-	testenv.Eventually(t, "a held", func() bool { return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) })
+	testenv.EventuallyUntil(t, "a held", func() bool { return strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix) }, ended)
 	if got, want := waitReasonOf(t, s, a), "base branch red: master at 1111111 fails lint; starts when it is green"; got != want {
 		t.Errorf("wait reason of a = %q, want %q", got, want)
 	}
@@ -246,15 +247,15 @@ func TestBaseHoldDefaultReachRunsTheConfiguredReachCommand(t *testing.T) {
 	// Each changed path reaches its own directory.
 	cfg := &config.Config{CIReachCmd: `sed 's|/[^/]*$||' "$MILL_GATE_CHANGED_FILES"`}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Out: out, Sleep: pollSleep}
-	ch := runAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
+	ch, ended := swsRunAllAsync(ctx, sch, RunOptions{Goal: g, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: r.dir, ReachConfig: cfg}})
 
-	if got := f.waitStart(t); got != b {
+	if got := f.waitStartUntil(t, ended); got != b {
 		t.Fatalf("first start = %s, want %s: its owns reach no failing package\n%s", got, b, out)
 	}
-	testenv.Eventually(t, "b verified and a held", func() bool {
+	testenv.EventuallyUntil(t, "b verified and a held", func() bool {
 		return status(t, s, b).Status == store.TaskVerified && strings.HasPrefix(waitReasonOf(t, s, a), store.BaseRedWaitPrefix)
-	})
+	}, ended)
 	if got := waitReasonOf(t, s, a); !strings.Contains(got, "example.com/m/internal/a TestA") {
 		t.Errorf("wait reason of a = %q, want it to name the failing test", got)
 	}

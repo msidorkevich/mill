@@ -18,12 +18,13 @@ func swrReason(t *testing.T, s *store.Store, id string) string {
 	return tk.WaitReason
 }
 
-// swrAwait polls until the task's wait reason is want.
-func swrAwait(t *testing.T, s *store.Store, id, want string) {
+// swrAwait polls until the task's wait reason is want, failing at once when end, the run
+// that writes it, has ended first.
+func swrAwait(t *testing.T, s *store.Store, id, want string, end testenv.End) {
 	t.Helper()
-	testenv.Eventually(t, fmt.Sprintf("wait reason of %s to be %q", id, want), func() bool {
+	testenv.EventuallyUntil(t, fmt.Sprintf("wait reason of %s to be %q", id, want), func() bool {
 		return swrReason(t, s, id) == want
-	})
+	}, end)
 }
 
 // swrCountWrites makes the store's database log every non-empty wait reason written, and
@@ -74,13 +75,13 @@ func TestWaitReasonNamesOwnGlobAndRunningTask(t *testing.T) {
 	// Run poll while it is full.
 	lim := &liveCfgLimits{parallel: 2}
 	sch := &Scheduler{Store: s, MaxParallel: 2, Limits: lim.get, RunTask: f.run, Sleep: p.sleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	f.waitStart(t)
-	f.waitStart(t)
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	f.waitStartUntil(t, ended)
 	// c overlaps both running tasks; the first by id is named, at every poll.
 	want := "waiting: shares pkg/a/x.go with " + a + " (running)"
-	swrAwait(t, s, c, want)
-	p.ssAwaitWaits(t, 5)
+	swrAwait(t, s, c, want, ended)
+	p.ssAwaitWaits(t, 5, ended)
 	if got := swrReason(t, s, c); got != want {
 		t.Fatalf("wait reason = %q, want %q", got, want)
 	}
@@ -88,9 +89,9 @@ func TestWaitReasonNamesOwnGlobAndRunningTask(t *testing.T) {
 		t.Fatalf("wait reason written %d times over several polls, want once", n)
 	}
 	f.release[a] <- store.TaskVerified
-	swrAwait(t, s, c, "waiting: shares pkg/b/x.go with "+b+" (running)")
+	swrAwait(t, s, c, "waiting: shares pkg/b/x.go with "+b+" (running)", ended)
 	f.release[b] <- store.TaskVerified
-	if id := f.waitStart(t); id != c {
+	if id := f.waitStartUntil(t, ended); id != c {
 		t.Fatalf("started %s, want %s", id, c)
 	}
 	if got := swrReason(t, s, c); got != "" {
@@ -107,18 +108,18 @@ func TestWaitReasonNamesLiveMaxParallelWhenEverySlotIsHeld(t *testing.T) {
 	f := newFake(s, a, b, c)
 	lim := &liveCfgLimits{parallel: 1, in: 5}
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 5, Limits: lim.get, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	f.waitStart(t)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)")
-	swrAwait(t, s, c, "waiting for a free agent slot (max_parallel = 1)")
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
+	swrAwait(t, s, c, "waiting for a free agent slot (max_parallel = 1)", ended)
 	lim.set(2, 5)
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("started %s, want %s", id, b)
 	}
 	if got := swrReason(t, s, b); got != "" {
 		t.Fatalf("wait reason of the started task = %q, want none", got)
 	}
-	swrAwait(t, s, c, "waiting for a free agent slot (max_parallel = 2)")
+	swrAwait(t, s, c, "waiting for a free agent slot (max_parallel = 2)", ended)
 	for _, id := range []string{a, b, c} {
 		f.release[id] <- store.TaskVerified
 	}
@@ -132,12 +133,12 @@ func TestWaitReasonNamesLiveMaxInFlight(t *testing.T) {
 	f := newFake(s, a, b, c)
 	lim := &liveCfgLimits{parallel: 1, in: 1}
 	sch := &Scheduler{Store: s, MaxParallel: 1, Limits: lim.get, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	f.waitStart(t)
-	swrAwait(t, s, b, "waiting: max_in_flight = 1 tasks started")
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	swrAwait(t, s, b, "waiting: max_in_flight = 1 tasks started", ended)
 	lim.set(2, 2)
-	f.waitStart(t)
-	swrAwait(t, s, c, "waiting: max_in_flight = 2 tasks started")
+	f.waitStartUntil(t, ended)
+	swrAwait(t, s, c, "waiting: max_in_flight = 2 tasks started", ended)
 	for _, id := range []string{a, b, c} {
 		f.release[id] <- store.TaskVerified
 	}
@@ -150,15 +151,15 @@ func TestWaitReasonIsRecordedAgainAfterItWasClearedElsewhere(t *testing.T) {
 	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
 	f := newFake(s, a)
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	f.waitStart(t)
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	f.waitStartUntil(t, ended)
 	const want = "waiting for a free agent slot (max_parallel = 1)"
-	swrAwait(t, s, b, want)
+	swrAwait(t, s, b, want, ended)
 	// A status change clears the stored reason without the run knowing.
 	if err := s.SetTaskStatus(context.Background(), b, store.TaskPending, "", "touched"); err != nil {
 		t.Fatal(err)
 	}
-	swrAwait(t, s, b, want)
+	swrAwait(t, s, b, want, ended)
 	f.release[a] <- store.TaskVerified
 	swrEnd(t, s, ch, a, b)
 }
@@ -171,9 +172,9 @@ func TestWaitReasonClearedWhenRunIsCancelled(t *testing.T) {
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Sleep: pollSleep}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch := runAsync(ctx, sch, g, Options{})
-	f.waitStart(t)
-	swrAwait(t, s, b, "waiting: max_in_flight = 1 tasks started")
+	ch, ended := swsRunGoal(ctx, sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	swrAwait(t, s, b, "waiting: max_in_flight = 1 tasks started", ended)
 	cancel()
 	if r := wait(t, ch); r.err != nil || r.res.Status != store.GoalBlocked {
 		t.Fatalf("RunGoal = %+v, %v", r.res, r.err)
@@ -194,13 +195,13 @@ func TestWaitReasonClearedWhileLoadHoldStopsTheTask(t *testing.T) {
 	f := newFake(s, a)
 	h := &lhHold{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep, LoadHold: h.check}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	f.waitStart(t)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)")
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
 	h.set(true, nil)
-	swrAwait(t, s, b, "")
+	swrAwait(t, s, b, "", ended)
 	h.set(false, nil)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)")
+	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
 	f.release[a] <- store.TaskVerified
 	swrEnd(t, s, ch, a, b)
 }
@@ -213,11 +214,11 @@ func TestWaitReasonClearedWhenItsRunnerIsHeld(t *testing.T) {
 	slots := NewAgentSlots(1)
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, Slots: slots, RunTask: f.run, Sleep: pollSleep,
 		NextRunner: func(context.Context, string) (string, error) { return "codex", nil }}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	f.waitStart(t)
-	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)")
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	swrAwait(t, s, b, "waiting for a free agent slot (max_parallel = 1)", ended)
 	slots.a.pause("codex")
-	swrAwait(t, s, b, "")
+	swrAwait(t, s, b, "", ended)
 	f.release[a] <- store.TaskVerified
 	if r := wait(t, ch); r.err != nil {
 		t.Fatal(r.err)
@@ -231,18 +232,18 @@ func TestWaitReasonClearedWhenADependencyIsReopened(t *testing.T) {
 	a, b, d := store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "d")
 	f := newFake(s, a, d)
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	f.waitStart(t)
-	f.waitStart(t)
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	f.waitStartUntil(t, ended)
+	f.waitStartUntil(t, ended)
 	f.release[d] <- store.TaskVerified
-	swrAwait(t, s, b, "waiting: shares x.go with "+a+" (running)")
+	swrAwait(t, s, b, "waiting: shares x.go with "+a+" (running)", ended)
 	if err := s.SetTaskStatus(context.Background(), d, store.TaskPending, "", "reopened"); err != nil {
 		t.Fatal(err)
 	}
-	if id := f.waitStart(t); id != d {
+	if id := f.waitStartUntil(t, ended); id != d {
 		t.Fatalf("started %s, want %s", id, d)
 	}
-	swrAwait(t, s, b, "")
+	swrAwait(t, s, b, "", ended)
 	f.release[d] <- store.TaskVerified
 	f.release[a] <- store.TaskVerified
 	swrEnd(t, s, ch, a, b, d)
@@ -269,8 +270,8 @@ func TestWaitReasonTaskKeepsItsTurnWhenASlotIsReleasedDuringThePoll(t *testing.T
 			}
 			return "claude", nil
 		}}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	if id := f.waitStart(t); id != a {
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Errorf("started %s first, want %s", id, a)
 	}
 	f.release[a] <- store.TaskVerified

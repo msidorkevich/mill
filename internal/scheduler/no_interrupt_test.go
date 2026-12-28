@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // ctxWatch wraps a fake's run and records, for each run of a task, whether its context was
@@ -37,21 +38,22 @@ func (w *ctxWatch) runs(id string) []bool {
 
 // reopenWhileRunning starts b, reopens and redoes its dependency a while b is held running,
 // and lets a end verified again at a new head, which it returns. b is still held on return.
-func reopenWhileRunning(t *testing.T, s *store.Store, r *repo, f *fake, cs *countingSleep, out *syncBuf, a, b string) string {
+// ended is the End of the run.
+func reopenWhileRunning(t *testing.T, s *store.Store, r *repo, f *fake, cs *countingSleep, out *syncBuf, a, b string, ended testenv.End) string {
 	t.Helper()
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("first start = %s, want %s", id, b)
 	}
 	// a is sent back (as a CI fix or a redo does) while b runs.
 	storetest.SetStatus(t, s, a, store.TaskPending)
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("second start = %s, want %s", id, a)
 	}
 	newA := newParentHead(t, r, s, a)
 	f.release[a] <- store.TaskVerified
-	waitTaskStatus(t, s, a, store.TaskVerified)
+	waitTaskStatus(t, s, a, store.TaskVerified, ended)
 	// The run has seen a pending, running and verified again while b ran on.
-	cs.waitPolls(t, 3)
+	cs.waitPolls(t, 3, ended)
 	if got := status(t, s, b).Status; got != store.TaskRunning {
 		t.Fatalf("%s = %s after %s was reopened and verified again, want running\n%s", b, got, a, out.String())
 	}
@@ -75,9 +77,9 @@ func TestRunningDependentNotInterruptedAndFollowedWhenVerified(t *testing.T) {
 	cs := &countingSleep{}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: w.run, FollowTask: fl.follow, Sleep: cs.sleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{RepoDir: r.dir, BaseBranch: "main"})
 
-	newA := reopenWhileRunning(t, s, r, f, cs, out, a, b)
+	newA := reopenWhileRunning(t, s, r, f, cs, out, a, b, ended)
 	if got := fl.log(); len(got) != 0 {
 		t.Fatalf("%s was followed while it was running: %v\n%s", b, got, out.String())
 	}
@@ -142,14 +144,14 @@ func TestRunningDependentNotInterruptedAndRepreparedWhenFailed(t *testing.T) {
 	cs := &countingSleep{}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: run, Sleep: cs.sleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
 
-	head := reopenWhileRunning(t, s, r, f, cs, out, a, b)
+	head := reopenWhileRunning(t, s, r, f, cs, out, a, b, ended)
 	mu.Lock()
 	newA = head
 	mu.Unlock()
 	f.release[b] <- store.TaskFailed
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("third start = %s, want %s", id, b)
 	}
 	f.release[b] <- store.TaskVerified

@@ -86,13 +86,14 @@ func (c *countingSleep) sleep(ctx context.Context, d time.Duration) error {
 	return pollSleep(ctx, d)
 }
 
-// waitPolls waits until the run loop has slept at least n more times than when called.
-func (c *countingSleep) waitPolls(t *testing.T, n int64) {
+// waitPolls waits until the run loop has slept at least n more times than when called,
+// failing at once when end, the run, has ended first.
+func (c *countingSleep) waitPolls(t *testing.T, n int64, end testenv.End) {
 	t.Helper()
 	want := c.n.Load() + n
-	testenv.Eventually(t, fmt.Sprintf("the run loop to poll %d times", want), func() bool {
+	testenv.EventuallyUntil(t, fmt.Sprintf("the run loop to poll %d times", want), func() bool {
 		return c.n.Load() >= want
-	})
+	}, end)
 }
 
 func TestReopenedDependencyLeavesDependentsOfOtherTasksRunning(t *testing.T) {
@@ -107,18 +108,18 @@ func TestReopenedDependencyLeavesDependentsOfOtherTasksRunning(t *testing.T) {
 	out := &syncBuf{}
 	rc := &recorder{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: cs.sleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: rc.reprepare, RepoDir: t.TempDir(), BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{Reprepare: rc.reprepare, RepoDir: t.TempDir(), BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("first start = %s, want %s", id, b)
 	}
 	// x is no dependency of b: reopening it reruns x but leaves b running.
 	storetest.SetStatus(t, s, x, store.TaskPending)
-	if id := f.waitStart(t); id != x {
+	if id := f.waitStartUntil(t, ended); id != x {
 		t.Fatalf("second start = %s, want %s", id, x)
 	}
-	waitTaskStatus(t, s, x, store.TaskVerified)
-	cs.waitPolls(t, 5)
+	waitTaskStatus(t, s, x, store.TaskVerified, ended)
+	cs.waitPolls(t, 5, ended)
 	if got := status(t, s, b).Status; got != store.TaskRunning {
 		t.Fatalf("%s = %s while its dependency stayed verified, want running\n%s", b, got, out.String())
 	}
@@ -154,8 +155,8 @@ func TestReopenedDependencyLeavesCtrlCBlockingRunningTasksAsInterrupted(t *testi
 	defer cancel()
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{})
-	if id := f.waitStart(t); id != b {
+	ch, ended := swsRunGoal(ctx, sch, g, Options{})
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("first start = %s, want %s", id, b)
 	}
 	cancel()

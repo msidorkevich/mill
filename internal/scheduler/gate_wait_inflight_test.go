@@ -64,7 +64,8 @@ func (r *gateWaitInFlightRunner) run(ctx context.Context, id string) (pipeline.O
 }
 
 // gateWaitInFlightPark moves each task into phase and waits until the store has it there.
-func gateWaitInFlightPark(t *testing.T, r *gateWaitInFlightRunner, phase string, ids ...string) {
+// It fails at once when end, the run moving them, has ended first.
+func gateWaitInFlightPark(t *testing.T, r *gateWaitInFlightRunner, end testenv.End, phase string, ids ...string) {
 	t.Helper()
 	for _, id := range ids {
 		r.cmd[id] <- phase
@@ -74,7 +75,7 @@ func gateWaitInFlightPark(t *testing.T, r *gateWaitInFlightRunner, phase string,
 		want[id+" "+phase] = true
 	}
 	for range ids {
-		if got := testenv.Receive(t, "a task to enter "+phase, r.parked); !want[got] {
+		if got := testenv.ReceiveUntil(t, "a task to enter "+phase, r.parked, end); !want[got] {
 			t.Fatalf("parked %q, want one of %v", got, want)
 		}
 	}
@@ -90,20 +91,21 @@ func gateWaitInFlightStatus(t *testing.T, s *store.Store, id string) store.Task 
 	return tk
 }
 
-// gateWaitInFlightAwaitRunning waits with testenv.Eventually until id runs.
-func gateWaitInFlightAwaitRunning(t *testing.T, s *store.Store, id string) {
+// gateWaitInFlightAwaitRunning waits with testenv.EventuallyUntil until id runs, or end, the
+// run starting it, has ended.
+func gateWaitInFlightAwaitRunning(t *testing.T, s *store.Store, id string, end testenv.End) {
 	t.Helper()
-	testenv.Eventually(t, fmt.Sprintf("%s to start", id), func() bool {
+	testenv.EventuallyUntil(t, fmt.Sprintf("%s to start", id), func() bool {
 		return gateWaitInFlightStatus(t, s, id).Status == store.TaskRunning
-	})
+	}, end)
 }
 
 // gateWaitInFlightStaysPending lets Run poll the store twice after the state the test set, so
 // at least one whole poll saw it, and checks id is still pending, held back by max_in_flight.
-func gateWaitInFlightStaysPending(t *testing.T, s *store.Store, p *poller, id string, maxInFlight int) {
+func gateWaitInFlightStaysPending(t *testing.T, s *store.Store, p *poller, id string, maxInFlight int, end testenv.End) {
 	t.Helper()
-	p.poke(t)
-	p.poke(t)
+	p.poke(t, end)
+	p.poke(t, end)
 	tk := gateWaitInFlightStatus(t, s, id)
 	want := fmt.Sprintf("waiting: max_in_flight = %d tasks started", maxInFlight)
 	if tk.Status != store.TaskPending || tk.WaitReason != want {
@@ -111,8 +113,9 @@ func gateWaitInFlightStaysPending(t *testing.T, s *store.Store, p *poller, id st
 	}
 }
 
-// gateWaitInFlightPokeStart lets Run poll until a task starts and checks it is want.
-func gateWaitInFlightPokeStart(t *testing.T, p *poller, r *gateWaitInFlightRunner, want string) {
+// gateWaitInFlightPokeStart lets Run poll until a task starts and checks it is want. It fails
+// at once when end, the run starting it, has ended first.
+func gateWaitInFlightPokeStart(t *testing.T, p *poller, r *gateWaitInFlightRunner, want string, end testenv.End) {
 	t.Helper()
 	hang := testenv.HangContext(t)
 	for {
@@ -123,6 +126,16 @@ func gateWaitInFlightPokeStart(t *testing.T, p *poller, r *gateWaitInFlightRunne
 			}
 			return
 		case p.tick <- struct{}{}:
+		case <-end.C:
+			select {
+			case got := <-r.started:
+				if got != want {
+					t.Fatalf("started %s, want %s", got, want)
+				}
+				return
+			default:
+			}
+			t.Fatalf("%s while waiting for %s to start; it can no longer happen", end.What, want)
 		case <-hang.Done():
 			t.Fatalf("waited until the test's deadline for %s to start", want)
 		}
@@ -151,17 +164,17 @@ func TestGateWaitInFlightTasksWaitingForGateLetAThirdTaskStart(t *testing.T) {
 			a, b, c := store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "c")
 			r := gateWaitInFlightNew(s, a, b, c)
 			sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: r.run, Sleep: pollSleep}
-			ch := runAsync(context.Background(), sch, g, Options{})
+			ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-			testenv.Receive(t, "a task to start", r.started)
-			testenv.Receive(t, "a task to start", r.started)
+			testenv.ReceiveUntil(t, "a task to start", r.started, ended)
+			testenv.ReceiveUntil(t, "a task to start", r.started, ended)
 			if st := gateWaitInFlightStatus(t, s, c); st.Status != store.TaskPending {
 				t.Fatalf("c = %s with a and b running agents, want pending", st.Status)
 			}
 			// a and b wait for a gate: neither counts against max_in_flight, so c starts.
-			gateWaitInFlightPark(t, r, phase, a, b)
-			gateWaitInFlightAwaitRunning(t, s, c)
-			if got := testenv.Receive(t, "c to start", r.started); got != c {
+			gateWaitInFlightPark(t, r, ended, phase, a, b)
+			gateWaitInFlightAwaitRunning(t, s, c, ended)
+			if got := testenv.ReceiveUntil(t, "c to start", r.started, ended); got != c {
 				t.Fatalf("started %s, want %s", got, c)
 			}
 			for _, id := range []string{a, b, c} {
@@ -183,17 +196,17 @@ func TestGateWaitInFlightTaskInOtherPhaseStillCounts(t *testing.T) {
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: r.run, Sleep: p.sleep}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch := runAsync(ctx, sch, g, Options{})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{})
 
-	testenv.Receive(t, "a task to start", r.started)
-	testenv.Receive(t, "a task to start", r.started)
+	testenv.ReceiveUntil(t, "a task to start", r.started, ended)
+	testenv.ReceiveUntil(t, "a task to start", r.started, ended)
 	// a and b run their gates: both agent slots are free, but both still count in flight.
-	gateWaitInFlightPark(t, r, store.PhaseGate, a, b)
-	gateWaitInFlightStaysPending(t, s, p, c, 2)
+	gateWaitInFlightPark(t, r, ended, store.PhaseGate, a, b)
+	gateWaitInFlightStaysPending(t, s, p, c, 2, ended)
 	// Once a waits for a gate slot instead, c starts.
-	gateWaitInFlightPark(t, r, store.PhaseGateWait, a)
-	gateWaitInFlightPokeStart(t, p, r, c)
-	gateWaitInFlightAwaitRunning(t, s, c)
+	gateWaitInFlightPark(t, r, ended, store.PhaseGateWait, a)
+	gateWaitInFlightPokeStart(t, p, r, c, ended)
+	gateWaitInFlightAwaitRunning(t, s, c, ended)
 	for _, id := range []string{a, b, c} {
 		r.cmd[id] <- store.TaskVerified
 	}
@@ -213,24 +226,24 @@ func TestGateWaitInFlightKeeperWorkStillCounts(t *testing.T) {
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: r.run, Sleep: p.sleep}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch := runAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
 
-	kw.waitStart(t)
-	if got := testenv.Receive(t, "a to start", r.started); got != a {
+	kw.swsWaitStart(t, ended)
+	if got := testenv.ReceiveUntil(t, "a to start", r.started, ended); got != a {
 		t.Fatalf("started %s, want %s", got, a)
 	}
 	// a waits for a gate: it leaves room for b, next to the keeper work item.
-	gateWaitInFlightPark(t, r, store.PhaseGateWait, a)
-	gateWaitInFlightPokeStart(t, p, r, b)
+	gateWaitInFlightPark(t, r, ended, store.PhaseGateWait, a)
+	gateWaitInFlightPokeStart(t, p, r, b, ended)
 	// b runs its gate: it gives back its agent slot but still counts, and so does the keeper
 	// work item: c waits although a free agent slot is left.
-	gateWaitInFlightPark(t, r, store.PhaseGate, b)
-	gateWaitInFlightStaysPending(t, s, p, c, 2)
+	gateWaitInFlightPark(t, r, ended, store.PhaseGate, b)
+	gateWaitInFlightStaysPending(t, s, p, c, 2, ended)
 	kw.release <- nil
-	gateWaitInFlightPokeStart(t, p, r, c)
-	testenv.Eventually(t, "the keeper work to be recorded done", func() bool {
+	gateWaitInFlightPokeStart(t, p, r, c, ended)
+	testenv.EventuallyUntil(t, "the keeper work to be recorded done", func() bool {
 		return kwItem(t, s, id).State == store.KeeperWorkDone
-	})
+	}, ended)
 	for _, id := range []string{a, b, c} {
 		r.cmd[id] <- store.TaskVerified
 	}

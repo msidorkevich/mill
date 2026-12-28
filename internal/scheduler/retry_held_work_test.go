@@ -44,15 +44,15 @@ func TestRetryQueuesHeldTaskAsKeeperWorkAndStartsPendingTasksMeanwhile(t *testin
 	kw := newFakeKeeperWork(s)
 	var got []string
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: f.run, Sleep: pollSleep, Out: buf}
-	ch := runAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: heldRunner{kw, true}, PollInterval: time.Millisecond,
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: heldRunner{kw, true}, PollInterval: time.Millisecond,
 		Options: Options{Reprepare: rtpReprepare(t, s, &got)}})
 
-	w := kw.waitStart(t)
+	w := kw.swsWaitStart(t, ended)
 	if w.Kind != store.KeeperWorkRetryHeld || w.TaskID != b || w.Reason != "retry: move and publish" {
 		t.Fatalf("keeper work started %+v, want retry-held on %s (retry: move and publish)", w, b)
 	}
 	// The retry-held item is not released: a and c start next to it.
-	started := []string{f.waitStart(t), f.waitStart(t)}
+	started := []string{f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)}
 	slices.Sort(started)
 	if want := []string{a, c}; !slices.Equal(started, want) {
 		t.Fatalf("started %v, want %v", started, want)

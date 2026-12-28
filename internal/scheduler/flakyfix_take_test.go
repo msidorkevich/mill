@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // addAutoApprovedFix drafts a goal with one task fixing forTask, approves it and records the
@@ -31,10 +32,10 @@ func addAutoApprovedFix(t *testing.T, s *store.Store, forTask string, x task) st
 	return g.ID
 }
 
-func runFlakyTake(t *testing.T, opts RunOptions, out *syncBuf, s *store.Store, f *fake) chan runAllResult {
+func runFlakyTake(t *testing.T, opts RunOptions, out *syncBuf, s *store.Store, f *fake) (chan runAllResult, testenv.End) {
 	t.Helper()
 	opts.PollInterval = time.Millisecond
-	return runAll(context.Background(), joinedScheduler(s, f, 2, out), opts)
+	return swsRunAll(context.Background(), joinedScheduler(s, f, 2, out), opts)
 }
 
 func TestRunTakesFlakyFixGoalApprovedMidRun(t *testing.T) {
@@ -44,13 +45,13 @@ func TestRunTakesFlakyFixGoalApprovedMidRun(t *testing.T) {
 	a := store.TaskID(g1, "a")
 	f := newFake(s, a)
 	out := &syncBuf{}
-	ch := runFlakyTake(t, RunOptions{Goal: g1}, out, s, f)
-	if got := f.waitStart(t); got != a {
+	ch, ended := runFlakyTake(t, RunOptions{Goal: g1}, out, s, f)
+	if got := f.waitStartUntil(t, ended); got != a {
 		t.Fatalf("first start = %s, want %s", got, a)
 	}
 	g2 := addAutoApprovedFix(t, s, a, task{id: "fix"})
 	fix := store.TaskID(g2, "fix")
-	if got := f.waitStart(t); got != fix {
+	if got := f.waitStartUntil(t, ended); got != fix {
 		t.Fatalf("second start = %s, want %s", got, fix)
 	}
 	f.release[a] <- store.TaskVerified
@@ -75,12 +76,12 @@ func TestRunDoesNotTakeFlakyFixGoalOutsideScope(t *testing.T) {
 	a, o := store.TaskID(g1, "a"), store.TaskID(g3, "o")
 	f := newFake(s, a)
 	out := &syncBuf{}
-	ch := runFlakyTake(t, RunOptions{Goal: g1}, out, s, f)
-	f.waitStart(t)
+	ch, ended := runFlakyTake(t, RunOptions{Goal: g1}, out, s, f)
+	f.waitStartUntil(t, ended)
 	g2 := addAutoApprovedFix(t, s, o, task{id: "fix"})
 	// An in-scope fix appended after the outside one proves the outside event was looked at.
 	g4 := addAutoApprovedFix(t, s, a, task{id: "fix"})
-	if got := f.waitStart(t); got != store.TaskID(g4, "fix") {
+	if got := f.waitStartUntil(t, ended); got != store.TaskID(g4, "fix") {
 		t.Fatalf("second start = %s, want the in-scope fix", got)
 	}
 	f.release[a] <- store.TaskVerified
@@ -106,12 +107,12 @@ func TestRunLimitedToOneTaskTakesNoFlakyFixGoal(t *testing.T) {
 		sleeps.Add(1)
 		return pollSleep(ctx, d)
 	}
-	ch := runAll(context.Background(), sch, RunOptions{Goal: g1, Task: a, PollInterval: time.Millisecond})
-	f.waitStart(t)
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g1, Task: a, PollInterval: time.Millisecond})
+	f.waitStartUntil(t, ended)
 	g2 := addAutoApprovedFix(t, s, a, task{id: "fix"})
 	// Barrier: the run went through two more loop iterations after the approval.
 	base := sleeps.Load()
-	addedTaskAwait(t, "the run to poll again", func() bool { return sleeps.Load() >= base+2 })
+	addedTaskAwait(t, "the run to poll again", func() bool { return sleeps.Load() >= base+2 }, ended)
 	f.release[a] <- store.TaskVerified
 	waitAll(t, ch)
 	if got := status(t, s, store.TaskID(g2, "fix")).Status; got != store.TaskPending {
@@ -130,11 +131,11 @@ func TestRunDoesNotTakeFlakyFixGoalApprovedBeforeIt(t *testing.T) {
 	old := addAutoApprovedFix(t, s, a, task{id: "fix"})
 	f := newFake(s, a)
 	out := &syncBuf{}
-	ch := runFlakyTake(t, RunOptions{Goal: g1}, out, s, f)
-	f.waitStart(t)
+	ch, ended := runFlakyTake(t, RunOptions{Goal: g1}, out, s, f)
+	f.waitStartUntil(t, ended)
 	// An in-scope fix approved during the run proves the earlier event was looked past.
 	g2 := addAutoApprovedFix(t, s, a, task{id: "fix"})
-	if got := f.waitStart(t); got != store.TaskID(g2, "fix") {
+	if got := f.waitStartUntil(t, ended); got != store.TaskID(g2, "fix") {
 		t.Fatalf("second start = %s, want the fix approved during the run", got)
 	}
 	f.release[a] <- store.TaskVerified

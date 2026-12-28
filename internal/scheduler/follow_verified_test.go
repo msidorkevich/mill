@@ -158,14 +158,14 @@ func TestSchedulerFollowsVerifiedChildOfReverifiedParent(t *testing.T) {
 	cs := &countingSleep{}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, FollowTask: fl.follow, Sleep: cs.sleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{RepoDir: r.dir, BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("first start = %s, want %s", id, a)
 	}
 	// a has a new head while it still runs: b is not followed until a is verified again.
 	newA := newParentHead(t, r, s, a)
-	cs.waitPolls(t, 5)
+	cs.waitPolls(t, 5, ended)
 	if got := fl.log(); len(got) != 0 {
 		t.Fatalf("%s was followed while %s was running: %v\n%s", b, a, got, out.String())
 	}
@@ -218,9 +218,9 @@ func TestSchedulerFollowsGrandchildAfterChildOntoItsNewHead(t *testing.T) {
 	fl := newFollower(s, r.dir, map[string]string{b: a, c: b})
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, FollowTask: fl.follow, Sleep: pollSleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{RepoDir: r.dir, BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("first start = %s, want %s", id, a)
 	}
 	newA := newParentHead(t, r, s, a)
@@ -273,14 +273,14 @@ func TestSchedulerFollowsAndFallsBackToImplementerWhenFollowFails(t *testing.T) 
 	m := &merger{dir: r.dir, branches: map[string][2]string{b: {"mill/b", "mill/a"}}}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, FollowTask: fl.follow, Sleep: pollSleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("first start = %s, want %s", id, a)
 	}
 	newA := newParentHead(t, r, s, a)
 	f.release[a] <- store.TaskVerified
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("second start = %s, want %s's implementer attempt", id, b)
 	}
 
@@ -326,14 +326,14 @@ func TestSchedulerFollowsAndFallsBackToImplementerWhenFollowLeavesOldHead(t *tes
 	m := &merger{dir: r.dir, branches: map[string][2]string{b: {"mill/b", "mill/a"}}}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, FollowTask: fl.follow, Sleep: pollSleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("first start = %s, want %s", id, a)
 	}
 	newA := newParentHead(t, r, s, a)
 	f.release[a] <- store.TaskVerified
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("second start = %s, want %s's implementer attempt", id, b)
 	}
 

@@ -167,13 +167,13 @@ func TestReopenEndedBlockedDependentWaitsForPendingDependency(t *testing.T) {
 	}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: run, Sleep: pollSleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("start = %s, want %s", id, a)
 	}
 	// a is held running: b waits for it, pending and not blocked.
-	tk := waitTaskStatus(t, s, b, store.TaskPending)
+	tk := waitTaskStatus(t, s, b, store.TaskPending, ended)
 	if want := "requeued: dependency " + a + " was reopened"; tk.Reason != want {
 		t.Errorf("%s reason = %q, want %q\n%s", b, tk.Reason, want, out.String())
 	}
@@ -215,25 +215,25 @@ func TestReopenEndedVerifiedDependentIsResetAndRerun(t *testing.T) {
 	m := &merger{dir: r.dir, branches: map[string][2]string{b: {"mill/b", "mill/a"}}}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Sleep: pollSleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{Reprepare: m.reprepare, RepoDir: r.dir, BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != c {
+	if id := f.waitStartUntil(t, ended); id != c {
 		t.Fatalf("first start = %s, want %s", id, c)
 	}
 	newHead := reopenEndedMoveHead(t, r, s, a, "mill/a", "a2.txt")
 	storetest.SetStatus(t, s, a, store.TaskPending)
-	tk := waitTaskStatus(t, s, b, store.TaskPending)
+	tk := waitTaskStatus(t, s, b, store.TaskPending, ended)
 	if want := "requeued: dependency " + a + " was reopened"; tk.Reason != want {
 		t.Errorf("%s reason = %q, want %q\n%s", b, tk.Reason, want, out.String())
 	}
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("second start = %s, want %s", id, a)
 	}
 	f.release[a] <- store.TaskVerified
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("third start = %s, want %s", id, b)
 	}
-	waitTaskStatus(t, s, b, store.TaskVerified)
+	waitTaskStatus(t, s, b, store.TaskVerified, ended)
 	f.release[c] <- store.TaskVerified
 
 	res := wait(t, ch, out.String, func() string { return taskStates(s, a, b, c) })
@@ -271,17 +271,17 @@ func TestReopenEndedLeavesPublishedDependentUntouched(t *testing.T) {
 	cs := &countingSleep{}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: f.run, Sleep: cs.sleep, Out: out}
-	ch := runAsync(ctx, sch, g, Options{Reprepare: rc.reprepare, RepoDir: r.dir, BaseBranch: "main"})
+	ch, ended := swsRunGoal(ctx, sch, g, Options{Reprepare: rc.reprepare, RepoDir: r.dir, BaseBranch: "main"})
 
-	if id := f.waitStart(t); id != c {
+	if id := f.waitStartUntil(t, ended); id != c {
 		t.Fatalf("first start = %s, want %s", id, c)
 	}
 	reopenEndedMoveHead(t, r, s, a, "mill/a", "a2.txt")
 	storetest.SetStatus(t, s, a, store.TaskPending)
-	if id := f.waitStart(t); id != a {
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("second start = %s, want %s", id, a)
 	}
-	cs.waitPolls(t, 5)
+	cs.waitPolls(t, 5, ended)
 	if got := status(t, s, b).Status; got != store.TaskPublished {
 		t.Fatalf("%s = %s while %s was reopened, want published\n%s", b, got, a, out.String())
 	}

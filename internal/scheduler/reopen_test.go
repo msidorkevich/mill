@@ -40,14 +40,15 @@ func heldRun(run func(context.Context, string) (pipeline.Outcome, error), gates 
 	}
 }
 
-// waitTaskStatus polls the store until the task has want.
-func waitTaskStatus(t *testing.T, s *store.Store, id, want string) store.Task {
+// waitTaskStatus polls the store until the task has want, failing at once when end, the run
+// that sets it, has ended first.
+func waitTaskStatus(t *testing.T, s *store.Store, id, want string, end testenv.End) store.Task {
 	t.Helper()
 	var tk store.Task
-	testenv.Eventually(t, "task "+id+" to be "+want, func() bool {
+	testenv.EventuallyUntil(t, "task "+id+" to be "+want, func() bool {
 		tk = status(t, s, id)
 		return tk.Status == want
-	})
+	}, end)
 	return tk
 }
 
@@ -95,9 +96,9 @@ func TestReopenedTaskRunsAgainInSameRunAndEndsVerified(t *testing.T) {
 	// h waits until a has been reopened, so the run is still going when a returns to pending.
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: heldRun(p.Run, map[string]chan struct{}{h: gateH}),
 		Out: out, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	waitTaskStatus(t, s, a, store.TaskVerified)
+	waitTaskStatus(t, s, a, store.TaskVerified, ended)
 	firstHead := headOf(t, s, a)
 	if err := s.RequestChanges(context.Background(), a, 1, []prompt.Finding{{Source: "operator", Issue: "redo"}}, "changes requested"); err != nil {
 		t.Fatal(err)
@@ -154,9 +155,9 @@ func TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain(t *testing.T) {
 	gateH := make(chan struct{})
 	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: heldRun(p.Run, map[string]chan struct{}{h: gateH}),
 		Out: out, Sleep: pollSleep}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
-	waitTaskStatus(t, s, a, store.TaskVerified)
+	waitTaskStatus(t, s, a, store.TaskVerified, ended)
 	firstHead := headOf(t, s, a)
 	if err := s.RequestChanges(context.Background(), a, 1, []prompt.Finding{{Source: "operator", Issue: "redo"}}, "changes requested"); err != nil {
 		t.Fatal(err)

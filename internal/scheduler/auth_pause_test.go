@@ -62,10 +62,11 @@ func (r *authPauseRunner) snapshot() []string {
 	return append([]string(nil), r.events...)
 }
 
-// authPauseWait waits until cond holds.
-func authPauseWait(t *testing.T, what string, cond func() bool) {
+// authPauseWait waits until cond holds, failing at once when end, what makes it hold, has
+// ended first.
+func authPauseWait(t *testing.T, what string, cond func() bool, end testenv.End) {
 	t.Helper()
-	testenv.Eventually(t, what, cond)
+	testenv.EventuallyUntil(t, what, cond, end)
 }
 
 func authPauseStarted(r *authPauseRunner, id string) bool {
@@ -121,25 +122,25 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 		err error
 	}
 	ch := make(chan runOut, 1)
-	go func() {
+	ended := swsGo("Scheduler.RunGoal returned", func() {
 		res, err := sch.RunGoal(ctx, goal, Options{})
 		ch <- runOut{res, err}
-	}()
+	})
 
 	// g and a start; g enters its gate and frees its agent slot for b. a and b hold their
 	// agents; three tasks are in flight, so c waits.
-	authPauseWait(t, "g in its gate", func() bool { return status(t, s, g).Phase == store.PhaseGate })
-	authPauseWait(t, "a and b running their agents", func() bool { return authPauseStarted(r1, a) && authPauseStarted(r1, b) })
+	authPauseWait(t, "g in its gate", func() bool { return status(t, s, g).Phase == store.PhaseGate }, ended)
+	authPauseWait(t, "a and b running their agents", func() bool { return authPauseStarted(r1, a) && authPauseStarted(r1, b) }, ended)
 
 	close(holdA)
-	waitTaskStatus(t, s, a, store.TaskPending)
+	waitTaskStatus(t, s, a, store.TaskPending, ended)
 	close(holdB) // b's agent was already running: it finishes, with its own auth result
-	waitTaskStatus(t, s, b, store.TaskPending)
+	waitTaskStatus(t, s, b, store.TaskPending, ended)
 	if err := os.WriteFile(marker, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	ro := testenv.Receive(t, "the end of the run", ch)
+	ro := testenv.ReceiveUntil(t, "the end of the run", ch, ended)
 	var ae *AuthError
 	if !errors.As(ro.err, &ae) || ae.Runner != "fake" {
 		t.Fatalf("RunGoal error = %v, want an AuthError for the fake runner", ro.err)
@@ -236,14 +237,14 @@ func TestAuthPauseTaskWaitingForAgentSlotGoesBackToPending(t *testing.T) {
 	}
 	waiting := &taskSlot{slots: slots}
 	errc := make(chan error, 1)
-	go func() { errc <- waiting.Acquire(context.Background()) }()
+	ended := swsGo("the waiting Acquire returned", func() { errc <- waiting.Acquire(context.Background()) })
 	authPauseWait(t, "the second task to wait for a slot", func() bool {
 		slots.mu.Lock()
 		defer slots.mu.Unlock()
 		return slots.waiting == 1
-	})
+	}, ended)
 	held.PauseAgents()
-	if err := testenv.Receive(t, "the waiting Acquire to return after the pause", errc); !errors.Is(err, pipeline.ErrAgentsPaused) {
+	if err := testenv.ReceiveUntil(t, "the waiting Acquire to return after the pause", errc, ended); !errors.Is(err, pipeline.ErrAgentsPaused) {
 		t.Fatalf("Acquire = %v, want ErrAgentsPaused", err)
 	}
 	held.Release()

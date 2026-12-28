@@ -48,13 +48,14 @@ func (h *lhHold) count() int {
 	return h.calls
 }
 
-// lhAwaitCalls polls until LoadHold was asked at least n more times than at the call.
-func (h *lhHold) lhAwaitCalls(t *testing.T, n int) {
+// lhAwaitCalls polls until LoadHold was asked at least n more times than at the call,
+// failing at once when end, the run asking it, has ended first.
+func (h *lhHold) lhAwaitCalls(t *testing.T, n int, end testenv.End) {
 	t.Helper()
 	target := h.count() + n
-	testenv.Eventually(t, fmt.Sprintf("LoadHold to be asked %d times", target), func() bool {
+	testenv.EventuallyUntil(t, fmt.Sprintf("LoadHold to be asked %d times", target), func() bool {
 		return h.count() >= target
-	})
+	}, end)
 }
 
 func lhNoStart(t *testing.T, f *fake) {
@@ -73,9 +74,9 @@ func TestLoadHoldStartsNoTaskUntilItEnds(t *testing.T) {
 	h := &lhHold{held: true}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Out: out, Sleep: pollSleep, LoadHold: h.check}
-	ch := runAsync(context.Background(), sch, g, Options{})
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 	// Several polls see the hold; none starts a task.
-	h.lhAwaitCalls(t, 5)
+	h.lhAwaitCalls(t, 5, ended)
 	lhNoStart(t, f)
 	h.set(false, nil)
 	r := wait(t, ch, out.String)
@@ -103,25 +104,25 @@ func TestLoadHoldLetsRunningTaskFinishAndHoldsTheNext(t *testing.T) {
 	h := &lhHold{first: &notHeld}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: f.run, Out: out, Sleep: pollSleep, LoadHold: h.check}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	if id := f.waitStart(t); id != a {
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	if id := f.waitStartUntil(t, ended); id != a {
 		t.Fatalf("started %s, want %s", id, a)
 	}
 	// A gate begins to wait for load while a runs: a still runs to its end.
 	h.set(true, nil)
 	f.release[a] <- store.TaskVerified
-	testenv.Eventually(t, a+" to finish while held", func() bool {
+	testenv.EventuallyUntil(t, a+" to finish while held", func() bool {
 		tk, err := s.GetTask(context.Background(), a)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return tk.Status == store.TaskVerified
-	})
+	}, ended)
 	// b is ready now but held.
-	h.lhAwaitCalls(t, 5)
+	h.lhAwaitCalls(t, 5, ended)
 	lhNoStart(t, f)
 	h.set(false, nil)
-	if id := f.waitStart(t); id != b {
+	if id := f.waitStartUntil(t, ended); id != b {
 		t.Fatalf("started %s, want %s", id, b)
 	}
 	r := wait(t, ch, out.String)
@@ -137,8 +138,8 @@ func TestLoadHoldErrorHoldsStartsAndIsPrinted(t *testing.T) {
 	h := &lhHold{err: errors.New("read the claims: database is locked")}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: f.run, Out: out, Sleep: pollSleep, LoadHold: h.check}
-	ch := runAsync(context.Background(), sch, g, Options{})
-	h.lhAwaitCalls(t, 5)
+	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
+	h.lhAwaitCalls(t, 5, ended)
 	lhNoStart(t, f)
 	h.set(false, nil)
 	r := wait(t, ch, out.String)
@@ -177,22 +178,22 @@ func TestLoadHoldDelaysNextAgentPhaseOfRunningTask(t *testing.T) {
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: run, Out: out, Sleep: pollSleep, LoadHold: h.check}
 	// A running task waits for the hold on its own at the poll interval, not through Sleep.
 	ch := make(chan runResult, 1)
-	go func() {
+	ended := swsGo("Scheduler.Run returned", func() {
 		rr, err := sch.Run(context.Background(), RunOptions{Goal: g, PollInterval: time.Millisecond})
 		var res Result
 		if len(rr.Goals) == 1 {
 			res = rr.Goals[0]
 		}
 		ch <- runResult{res, err}
-	}()
-	h.lhAwaitCalls(t, 5)
+	})
+	h.lhAwaitCalls(t, 5, ended)
 	select {
 	case err := <-acquired:
 		t.Fatalf("the next agent phase took a slot while a gate waits for load (err %v)", err)
 	default:
 	}
 	h.set(false, nil)
-	if err := testenv.Receive(t, "the next agent phase to start after the hold ended", acquired); err != nil {
+	if err := testenv.ReceiveUntil(t, "the next agent phase to start after the hold ended", acquired, ended); err != nil {
 		t.Fatalf("Acquire = %v", err)
 	}
 	r := wait(t, ch, out.String)
