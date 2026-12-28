@@ -35,6 +35,10 @@
 #   {"schema": "mill/status@1", "state": "success|failure|pending|none", "url": PR html_url,
 #    "draft": PR isDraft, "mergeable": "mergeable|conflicting|unknown",
 #    "checks": [{"name", "url", "state", "summary" (failures only), "log" (failing log lines)}]}
+# A check whose newest run is cancelled stays pending. When an annotation of that run (GET
+# /repos/<repo>/check-runs/<id>/annotations) says "not acquired by Runner", the check also has
+# "cancelled": "no-runner" (no runner picked the job up); every other cancelled run, such as one
+# cancelled by a newer push or a concurrency group, has no "cancelled" field.
 # "draft" and "mergeable" are left out when there is no open PR. GitHub's MERGEABLE is
 # "mergeable", CONFLICTING is "conflicting" and anything else (UNKNOWN) is "unknown".
 # "checks" leaves out the commit statuses mill posts itself (context mill/...): mill/merge-order
@@ -72,9 +76,9 @@
 # re-publish") on head_sha and prints nothing; a refused status only warns, as on update.
 # On rerun it lists the GitHub Actions workflow runs of head_sha and asks GitHub to re-run the
 # failed jobs (POST .../actions/runs/<run>/rerun-failed-jobs) of each run whose conclusion is
-# failure, then prints the html_url of the open PR from review_branch (nothing when there is
-# none). No failed run of head_sha is an error; a 403 fails with "re-running CI failed: give the
-# token Actions: Read and write on <repo>".
+# failure or cancelled, then prints the html_url of the open PR from review_branch (nothing when
+# there is none). Having neither a failed nor a cancelled run of head_sha is an error; a 403
+# fails with "re-running CI failed: give the token Actions: Read and write on <repo>".
 # On pr-state it prints the newest PR (any state) from the query's branch as one mill/pr-state@1
 # object: {"schema", "number", "state": "open|merged|closed|none", "target": base.ref, "url"};
 # merged when merged_at is set, closed when closed unmerged, none with number 0 when no PR exists.
@@ -538,6 +542,8 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			| .value
 			| run_state as $s
 			| {name: .name, url: (.html_url // ""), state: $s}
+			# A cancelled run: its id, to read its annotations below.
+			+ (if .conclusion == "cancelled" and .status == "completed" and .id != null then {_cid: .id} else {} end)
 			+ (if $s == "failure" then {summary: (((.output.title // "") + "\n" + (.output.summary // "")) | cut(2048))} else {} end)
 			# A failing GitHub Actions job: its job id, for the log fetch below.
 			+ (if $s == "failure" then
@@ -563,6 +569,22 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 	# The failing log lines of each failing Actions job: the lines around each failure its log
 	# names, else its last 60 lines, cut to 4096 bytes on a line boundary. A log that cannot be
 	# fetched is left out with a warning.
+	# A cancelled check whose annotation says no runner picked its job up gets "cancelled":
+	# "no-runner"; any other cancelled check (a newer push, a concurrency group) gets no field.
+	jq -r '.checks | to_entries[] | select(.value._cid != null) | "\(.key) \(.value._cid)"' \
+		"$tmp/status.json" >"$tmp/cancelled" || die "cannot list the cancelled check runs of $head_sha"
+	while read -r index cid; do
+		annotations=$(api_call GET "/repos/$repo/check-runs/$cid/annotations?per_page=100") ||
+			exit 1
+		no_runner=$(printf '%s' "$annotations" | jq -r 'if type != "array" then error("not a list") else . end
+			| any(.[]; (.message // "") | contains("not acquired by Runner"))') ||
+			die "unexpected response reading the annotations of check run $cid"
+		if [ "$no_runner" = true ]; then
+			jq --argjson i "$index" '.checks[$i].cancelled = "no-runner"' "$tmp/status.json" >"$tmp/status.next" ||
+				die "cannot update the status document"
+			mv "$tmp/status.next" "$tmp/status.json" || die "cannot update the status document"
+		fi
+	done <"$tmp/cancelled"
 	jq -r '.checks | to_entries[] | select(.value._job != null) | "\(.key) \(.value._job)"' \
 		"$tmp/status.json" >"$tmp/jobs" || die "cannot list the failing jobs of $head_sha"
 	while read -r index job; do
@@ -656,11 +678,11 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 		# No PR: url is the workflow run of the first failing check, else of any check.
 		jq 'def run_url: ((.url // "") | capture("^(?<r>.*/actions/runs/[0-9]+)").r) // (.url // "");
 			(([.checks[] | select(.state == "failure")] + .checks)[0] // null) as $c
-			| del(.checks[]._job) + {url: (if $c == null then "" else ($c | run_url) end)}' \
+			| del(.checks[]._job, .checks[]._cid) + {url: (if $c == null then "" else ($c | run_url) end)}' \
 			"$tmp/status.json" || die "cannot print the status document"
 		exit 0
 	fi
-	jq 'del(.checks[]._job)' "$tmp/status.json" || die "cannot print the status document"
+	jq 'del(.checks[]._job, .checks[]._cid)' "$tmp/status.json" || die "cannot print the status document"
 	exit 0
 fi
 
@@ -726,10 +748,10 @@ if [ "$event" = rerun ]; then
 		;;
 	esac
 	jq -r --arg sha "$head_sha" '(.workflow_runs // [])[]
-		| select(.head_sha == $sha and .conclusion == "failure") | .id' "$out" >"$tmp/failed_runs" ||
+		| select(.head_sha == $sha and (.conclusion == "failure" or .conclusion == "cancelled")) | .id' "$out" >"$tmp/failed_runs" ||
 		die "unexpected response listing the workflow runs of $head_sha"
 	[ -s "$tmp/failed_runs" ] ||
-		die "no failed workflow run for $head_sha in $repo: nothing to re-run; wait for CI to finish or check its runs on GitHub"
+		die "no failed or cancelled workflow run for $head_sha in $repo: nothing to re-run; wait for CI to finish or check its runs on GitHub"
 	while read -r run_id; do
 		api_request POST "/repos/$repo/actions/runs/$run_id/rerun-failed-jobs"
 		case $status in
