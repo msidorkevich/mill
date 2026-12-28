@@ -55,7 +55,9 @@ func renewCount(msg string) int {
 // renewPush pushes sha like keepGoingPush. A renew whose branch ends at the published commit
 // old it was to replace pushed nothing new: that is a failed push, never a publish of old.
 func renewPush(ctx context.Context, o Options, t store.Task, br store.Branch, st stack, tree, sha string) (string, error) {
-	pushed, err := keepGoingPush(ctx, o, t, br, st, tree, sha)
+	pushed, err := pushRetry(ctx, o, t, func() (string, error) {
+		return keepGoingPush(ctx, o, t, br, st, tree, sha)
+	})
 	if err == nil && o.Renew && pushed == br.PublishedSHA {
 		return "", fmt.Errorf("the renewed commit %s of %s was not pushed and the branch is still at the published commit %s", strx.Short(sha), t.ID, strx.Short(pushed))
 	}

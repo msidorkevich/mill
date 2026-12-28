@@ -73,6 +73,9 @@ type Options struct {
 	// base-branch commit that brought it there, both "" when it has not. nil means the
 	// published commit must be an ancestor of the base branch.
 	DetectLanding func(ctx context.Context, parentID string) (method, commit string, err error)
+	// PushRetry sets how a push the forge refuses for a transient reason is tried again; zero
+	// values use the defaults.
+	PushRetry PushRetry
 
 	// baseTip, when set, is the commit of the base branch a task whose parent landed is
 	// published onto while its branch is still based on the parent's branch.
