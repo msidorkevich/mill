@@ -4507,7 +4507,7 @@ docs task ticks it and moves it into the goal's section.
   on master. A failure the gate misses is a gate bug to fix (finding 286), not a reason for the
   extra runs.
   Fixed in `g156`: a task that was never published and whose dependency has not landed is no longer published stacked. It waits ("publishes when <parent> lands") and is published once, onto the base branch, after its dependencies land. `publish_stacked = true` keeps the old stacked publishing, and a task already published stacked keeps republishing on its parent's review.
-- [ ] Finding 293: a test hung for 19 minutes on a zombie and blocked a gate. On 2026-12-26 from
+- [x] Finding 293: a test hung for 19 minutes on a zombie and blocked a gate. On 2026-12-26 from
   15:09 UTC, `internal/host` `TestTmuxRunsWorkerInRealTmuxOnPrivateSocket` sat at 0% CPU in the
   gate of `g156/gate-repo-scans`. After `Kill`, the wrapper shell stayed a zombie child of the
   test's tmux server, and `waitGone` checks with `kill(pid, 0)`, which succeeds on a zombie, so it
@@ -4519,6 +4519,7 @@ docs task ticks it and moves it into the goal's section.
   not at the test deadline. Shorter fixed limits are not the fix: `CLAUDE.md` forbids them, so
   tests pass on loaded machines.
   The tmux test sockets under `/tmp/tmux-<uid>/mill-test-*` are also left behind after each run.
+  Done (docs-findings-tick): `testenv` has end-aware waits (`End{What, C}` with `EventuallyUntil`, `ReceiveUntil` and `SendUntil`), so a wait whose producer ends fails at once naming what ended, and the tests that wait on a producer that can end pass its end signal; `waitGone` treats a zombie as gone, so a wrapper reaped by tmux's pane teardown no longer holds the wait to the deadline; the tmux test sockets are removed when each test ends.
 - [ ] Finding 294: a retry's prompt carries only the previous attempt's findings. In `g157`, attempt
   2's prompt had attempt 1's two verifier findings, but attempt 3's had only attempt 2's, so
   nothing kept a later attempt from undoing an earlier fix. Each of the three rejected attempts
@@ -4538,7 +4539,7 @@ docs task ticks it and moves it into the goal's section.
   live owner that is still passing as watching.
   Also covers finding 209 (triage 2026-12-27): the dashboard's `k` starts a keeper watch and its
   keeper line says `no watch running ... press k`.
-- [ ] Finding 296: an end-to-end test whose awaited event no longer happens hangs instead of
+- [x] Finding 296: an end-to-end test whose awaited event no longer happens hangs instead of
   failing. In `g156/publish-queue-until-landed` attempt 1 (opus), the implementer ran the
   `internal/cli` end-to-end tests to find the tests the new publish rule broke. Seven failed within
   1.5 seconds, but `TestBmrE2ERunRepublishesBaseMovedBlockAfterParentLands` took 570 seconds, and
@@ -4560,6 +4561,7 @@ docs task ticks it and moves it into the goal's section.
   waited") waited 1070 seconds, the package hit the 20-minute timeout and hundreds of tests were
   reported failed. The implementer was sent back for it, and the operator merged the PR on the
   green macOS leg instead of waiting another round.
+  Done (docs-findings-tick): `testenv` has end-aware waits (`EventuallyUntil`, `ReceiveUntil`, `SendUntil`, taking a `testenv.End`), which fail at once when the producer has ended instead of at the test deadline; the end-to-end and scheduler waits named here pass their run's or runner's end signal, and CLAUDE.md now says a wait whose producer can end passes that signal.
 - [ ] Finding 297: a stacked PR is labelled `ci-green` while it waits for its parent. On 2026-12-26
   the task list showed `e2e-run-publishes-once  ci-green · waiting: parent
   test-queued-child-sync-keep (#1261) to land`. CI had passed on the stacked head, against the
@@ -4638,12 +4640,13 @@ docs task ticks it and moves it into the goal's section.
   Done (docs-stale-dead-runs): a run checks once a minute for a replaced binary or unknown config keys,
   logs it, marks its lock `stale` and shows a `run-stale` Needs You item and dashboard notice asking for
   a restart; it never restarts itself (see the Guide, "Stale runs").
-- [ ] Finding 306: `mill task retry` runs the publish gate in the shell that asked for it. On
+- [x] Finding 306: `mill task retry` runs the publish gate in the shell that asked for it. On
   2026-12-27 a retry of the blocked `g160/fj-status` ran the full `make check` in the caller (an
   ssh session, so outside herdr) and held the task meanwhile ("busy (claimed by mill task)").
   `internal/host` `TestTmuxRunsWorkerInRealTmuxOnPrivateSocket` hung there for 16 minutes, and the
   flaky re-run started it again. A retry should hand the task to the run, as its message "Next:
   mill run" suggests, so its gates run where the run's gates do.
+  Done (docs-findings-tick): `mill task retry` hands the task to the run, which runs its publish gates where the run's gates run, instead of holding the task in the caller's shell.
 - [ ] Finding 307: the goal status hides a goal that a run is working on. After `mill run g160
   --retry-blocked` on 2026-12-27, `g160` showed `approved` (a retry moves a blocked goal to
   approved) while the run gated, re-checked and combined-checked its tasks; it becomes `running`
@@ -4698,7 +4701,7 @@ docs task ticks it and moves it into the goal's section.
   that" test asserts and should own it; neither task touches `internal/planner`. False warnings
   teach the operator to skip the real ones. The check should rely on the packages a task owns and
   the tests in them, not on test names found in the goal text.
-- [ ] Finding 313: the CI log excerpt drops the assertion, so the CI fixer works blind.
+- [x] Finding 313: the CI log excerpt drops the assertion, so the CI fixer works blind.
   `hooks/github/pr.sh` keeps the 15 lines before and 5 after each `--- FAIL`, `FAIL\t`, `panic:`
   or `##[error]` line, cut to 4096 bytes. `g167/keeper-triage-fallback-log` (#1308) failed
   `internal/cli` `TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix`, whose `t.Errorf` printed
@@ -4708,6 +4711,7 @@ docs task ticks it and moves it into the goal's section.
   each failing test's whole block (from its first `<file>_test.go:N:` line, or gotestsum's
   `=== FAIL: <pkg> <Test>` summary block), and the fixer should get the job URL to read the full
   log.
+  Done (docs-findings-tick): `hooks/github/pr.sh` keeps each failing test's whole block, from its first `<file>_test.go:N:` line or gotestsum's `=== FAIL:` summary block, within the excerpt size, and the CI fixer's prompt carries the job URL so it can read the full log.
 - [x] Finding 314: master's macOS CI has been red since 2026-12-22 and nothing noticed. The last
   master run green on both OSes is 560dd821 (2026-12-22 09:33 UTC); since 051c5e25 (the `g148`
   merges) every master run fails on `macos-latest`: `internal/cli` hits the 20-minute test timeout

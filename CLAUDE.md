@@ -28,6 +28,12 @@ mill is a Go CLI (Go 1.27, module `github.com/msidorkevich/mill`). Requirements:
     and no `nothing happened within N ms` as proof. Fixed quiet windows are not allowed.
   - Wait for a state with `testenv.Eventually`, `testenv.Receive` or `testenv.HangContext`.
     Their limit is the test binary's deadline and only ends a hung test.
+  - End-aware forms: `testenv.EventuallyUntil`, `testenv.ReceiveUntil` and `testenv.SendUntil`
+    take a `testenv.End{What, C}`, and fail at once when `C` is closed and the state still
+    cannot happen. Use them for every wait whose producer can end.
+  - A wait whose producer can end passes that end signal: a goroutine that runs `mill run` or a
+    fake runner's `Run` closes its `End.C` when it returns, so the wait fails naming what ended
+    instead of waiting for the deadline.
   - Prove order with barriers (files, channels) and time with an injected clock.
   - A test of a timeout passes however late the timeout is noticed. A command or hook that is
     expected to finish gets a timeout no loaded machine reaches.
