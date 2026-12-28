@@ -1147,6 +1147,50 @@ The `out-of-scope` item of `mill needs --json` (`kind` `out-of-scope`) shows for
 finding, while an owner has not landed. It clears on approval, when all owners have landed, or when
 a later verification records no such finding. See [Needs you](GUIDE.md#needs-you-mill-needs).
 
+## No-CI item in Needs you
+
+The `no-ci` item of `mill needs --json` (`kind` `no-ci`) shows for a published task whose published commit
+has had no CI run since its push for longer than `ci_start_grace` (`10m` by default, see
+[CONFIG](CONFIG.md)), while no CI status is recorded for that commit. Its `what` reads
+`no CI run since the push at <sha> (<age>)`: `<sha>` is the short published commit and `<age>` is the time
+since the push, rounded to the minute. Its `command` is `mill task republish <task>`. It is not an
+informational item: `info` is omitted. The item clears when CI reports a status for the published commit,
+and a republish starts the grace again for the new commit. The dashboard shows the item with the key `U`
+(see [Needs you](GUIDE.md#needs-you-mill-needs)).
+
+The keeper logs one line per published commit, once and not on every pass, when it finds the task:
+
+```
+<task>: no CI run since the push at <sha> (<age>); push it again with `mill task republish <task>`
+```
+
+The keeper keeps polling the status hook for the task, so a CI result that arrives later is recorded and
+applied as usual.
+
+## `mill task republish`
+
+```
+mill task republish <id>
+```
+
+It pushes a published task again: a new commit with the same tree as the published one, so the commit id
+is new and the tree is unchanged. It is for a PR that has had no CI run since its push, so that CI runs on
+the new commit. It applies to a task whose status is `published`, `ci-green` or `ci-red`; any other status
+is refused, naming the status, and nothing is pushed.
+
+Its contract:
+
+- **Push.** The commit goes to the task's review branch on the configured remote, as a publish pushes it. A
+  failed push pushes nothing and says to run the command again.
+- **Events.** The push writes one `task-published` event for the task, exactly as a publish writes it: its
+  `data.sha` is the new commit, and `data.parent`, `data.remote`, `data.ref` and `data.onto` are set as for
+  any publish (see [Event stream](#event-stream-mill-events)).
+- **Hook.** A republish is an update, not a first publish: it runs the `on_update` hook (event `update`
+  in the hook document), and never `on_publish`. With `on_update` unset, no hook runs. The hook's report is
+  printed as for any publish (see [Publish hooks](#publish-hooks)).
+- **Output.** On success it prints `<task>: pushed again at <sha> on <remote>/<ref>; CI starts on the new
+  commit`, then the hook report.
+
 ## Role limits and worktree checks
 
 The verifier and the planner are read-only on every runner:
