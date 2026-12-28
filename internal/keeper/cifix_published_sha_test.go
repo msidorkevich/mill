@@ -49,6 +49,10 @@ func publishOtherTree(t *testing.T, e *ciFixEnv) string {
 	if err := e.o.Store.SaveBranch(ctx, br); err != nil {
 		t.Fatal(err)
 	}
+	// The push is recorded like a real publish, so that the pass can tell whether it has a CI run.
+	if err := e.o.Store.RecordTaskPublished(ctx, "g1", taskID, store.TaskPublishedData{SHA: sha, Onto: br.PublishedOnto}); err != nil {
+		t.Fatal(err)
+	}
 	return sha
 }
 
