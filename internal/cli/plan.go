@@ -88,10 +88,11 @@ func absPath(env Env, p string) string {
 	return filepath.Join(env.Dir, p)
 }
 
-// planToolchain is the plan warning rules of cfg (covering_checks, broad_checks and
-// narrow_check).
+// planToolchain is the plan warning rules of cfg (covering_checks, broad_checks, narrow_check
+// and forge_workflow_push).
 func planToolchain(cfg config.Config) plan.Toolchain {
-	return plan.Toolchain{Covering: cfg.CoveringChecks, Broad: cfg.BroadChecks, NarrowCheck: cfg.NarrowCheck}
+	return plan.Toolchain{Covering: cfg.CoveringChecks, Broad: cfg.BroadChecks, NarrowCheck: cfg.NarrowCheck,
+		WorkflowPush: cfg.ForgeWorkflowPush}
 }
 
 func printWarnings(env Env, p plan.Plan, cfg config.Config) {
@@ -780,7 +781,7 @@ func runPlanApprove(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill plan approve: %v\n", err)
 		return ExitError
 	}
-	_, _, s, err := openProject(ctx, env)
+	_, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -803,6 +804,7 @@ func runPlanApprove(ctx context.Context, env Env, args []string) int {
 		return fail(err)
 	}
 	fmt.Fprintf(env.Stdout, "Approved %s: %d tasks created\n", id, len(p.Tasks))
+	printWarnings(env, p, cfg)
 	fmt.Fprintf(env.Stdout, "\nNext: `mill run %s`.\n", id)
 	return ExitOK
 }
