@@ -15,7 +15,8 @@ import (
 //
 // A task blocked by a failed publish goes back to verified with its approval at its latest
 // attempt, as RestorePublishBlocked does; any other task goes back to pending with its
-// approval left as it was, and a blocked goal goes back to approved, as a retry does. The
+// approval left as it was. A blocked goal with no blocked task left is unblocked (see
+// unblockGoalTx). The
 // reason becomes "cleared: <kind> <ref>", the clear condition is emptied, and a task-status
 // event and a retry operator action with origin auto are recorded.
 func (s *Store) RetryClearedBlock(ctx context.Context, id string, want BlockClear) (bool, error) {
@@ -73,17 +74,6 @@ func (s *Store) RetryClearedBlock(ctx context.Context, id string, want BlockClea
 			Action: OpRetry, Origin: OpOriginAuto, Task: id, Detail: reason,
 		}); err != nil {
 			return false, fmt.Errorf("retry cleared task %s: record the retry: %w", id, err)
-		}
-		if to == TaskPending {
-			var goalStatus string
-			if err := tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, goalID).Scan(&goalStatus); err != nil {
-				return false, fmt.Errorf("retry cleared task %s: read the status of goal %s: %w", id, goalID, err)
-			}
-			if goalStatus == GoalBlocked {
-				if err := s.setGoalStatusTx(ctx, tx, goalID, GoalApproved, ""); err != nil {
-					return false, fmt.Errorf("retry cleared task %s: set goal %s approved: %w", id, goalID, err)
-				}
-			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

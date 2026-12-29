@@ -205,9 +205,9 @@ func (s *Store) RetryTasks(ctx context.Context, ids []string, reason string) ([]
 	return retried, nil
 }
 
-// retryTaskTx puts task id of goal goalID back to pending and clears its approval. A blocked
-// goal goes back to approved with an empty reason and a goal-status event: its block named
-// the task now retried, and a stale block would keep `mill goal show` saying it is blocked.
+// retryTaskTx puts task id of goal goalID back to pending and clears its approval. The goal is
+// recomputed by unblockGoalTx, also when the retried task was failed rather than blocked: a
+// blocked goal leaves blocked once none of its tasks is still blocked.
 func (s *Store) retryTaskTx(ctx context.Context, tx *sql.Tx, goalID, id, reason string) error {
 	if _, _, err := s.setTaskStatusTx(ctx, tx, id, TaskPending, "", reason, statusOpts{}); err != nil {
 		return fmt.Errorf("retry %s: %w", id, err)
@@ -219,18 +219,8 @@ func (s *Store) retryTaskTx(ctx context.Context, tx *sql.Tx, goalID, id, reason 
 	if err := s.clearApprovalTx(ctx, tx, goalID, id, reason); err != nil {
 		return err
 	}
-	if goalID == "" {
-		return nil
-	}
-	var goalStatus string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, goalID).Scan(&goalStatus); err != nil {
-		return fmt.Errorf("retry %s: read the status of goal %s: %w", id, goalID, err)
-	}
-	if goalStatus != GoalBlocked {
-		return nil
-	}
-	if err := s.setGoalStatusTx(ctx, tx, goalID, GoalApproved, ""); err != nil {
-		return fmt.Errorf("retry %s: set goal %s approved: %w", id, goalID, err)
+	if err := s.unblockGoalTx(ctx, tx, goalID); err != nil {
+		return fmt.Errorf("retry %s: %w", id, err)
 	}
 	return nil
 }

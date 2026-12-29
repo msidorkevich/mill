@@ -236,5 +236,12 @@ func (s *Store) setTaskStatusTx(ctx context.Context, tx *sql.Tx, id, to, phase, 
 			return from, goalID, err
 		}
 	}
+	// A task leaving blocked may unblock its goal. A drop recomputes the goal itself (see
+	// updateGoalAfterDropTx), since an all-dropped goal becomes dropped instead.
+	if from == TaskBlocked && to != TaskBlocked && to != TaskDropped {
+		if err := s.unblockGoalTx(ctx, tx, goalID); err != nil {
+			return from, goalID, fmt.Errorf("task %s: %w", id, err)
+		}
+	}
 	return from, goalID, nil
 }

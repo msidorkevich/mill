@@ -100,22 +100,18 @@ func (s *Store) DropTask(ctx context.Context, id, reason string) error {
 }
 
 // updateGoalAfterDropTx recomputes goal g inside tx after one of its tasks was dropped. A goal
-// whose tasks are all dropped becomes dropped. A blocked goal with no blocked task left becomes
-// done when every task is finished or verified, else approved. Other goals are left alone.
+// whose tasks are all dropped becomes dropped; otherwise a blocked goal follows unblockGoalTx.
+// Other goals are left alone.
 func (s *Store) updateGoalAfterDropTx(ctx context.Context, tx *sql.Tx, g string) error {
 	if g == "" {
 		return nil
-	}
-	var gstatus string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, g).Scan(&gstatus); err != nil {
-		return fmt.Errorf("read goal %s: %w", g, err)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id, status, reason FROM tasks WHERE goal_id = ? ORDER BY id`, g)
 	if err != nil {
 		return fmt.Errorf("read the tasks of goal %s: %w", g, err)
 	}
 	defer rows.Close()
-	allDropped, anyBlocked, allDone := true, false, true
+	allDropped := true
 	var parts []string
 	for rows.Next() {
 		var tid, st, reason string
@@ -127,29 +123,15 @@ func (s *Store) updateGoalAfterDropTx(ctx context.Context, tx *sql.Tx, g string)
 		} else {
 			allDropped = false
 		}
-		switch st {
-		case TaskBlocked:
-			anyBlocked = true
-			allDone = false
-		case TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed, TaskLanded, TaskDropped:
-		default:
-			allDone = false
-		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the tasks of goal %s: %w", g, err)
 	}
 	rows.Close()
-	switch {
-	case allDropped && len(parts) > 0:
+	if allDropped && len(parts) > 0 {
 		return s.setGoalStatusTx(ctx, tx, g, GoalDropped, "every task was dropped: "+strings.Join(parts, "; "))
-	case gstatus == GoalBlocked && !anyBlocked:
-		if allDone {
-			return s.setGoalStatusTx(ctx, tx, g, GoalDone, "")
-		}
-		return s.setGoalStatusTx(ctx, tx, g, GoalApproved, "")
 	}
-	return nil
+	return s.unblockGoalTx(ctx, tx, g)
 }
 
 // DeleteDraftGoal deletes a draft goal that has no tasks, records its id in deleted_goals (so
