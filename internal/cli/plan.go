@@ -945,6 +945,11 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 		}
 		return ExitOK
 	}
+	if v.Goal.Status == store.GoalDraft && len(v.Tasks) == 0 {
+		if v.Planned, err = planview.Planned(ctx, cfg, s, v.Goal); err != nil {
+			return fail(err)
+		}
+	}
 	ids := make([]string, len(v.Tasks))
 	for i, t := range v.Tasks {
 		ids[i] = t.ID
@@ -1026,6 +1031,9 @@ type goalView struct {
 	// stopped at ..."), "" when its run did not die; only `mill goal show` (text) reads it.
 	RunStopped    string
 	KeeperActions []store.KeeperAction
+	// Planned is the planned tasks of a draft goal that has no task rows; only
+	// `mill goal show` (text) reads it.
+	Planned []planview.Task
 }
 
 func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, error) {
@@ -1066,6 +1074,42 @@ func loadGoalView(ctx context.Context, s *store.Store, id string) (goalView, err
 	return v, nil
 }
 
+// printPlannedTasks prints the tasks a draft goal's plan would create, with their estimated
+// costs and the total, as `mill plan show` estimates them.
+func printPlannedTasks(w io.Writer, goalID string, tasks []planview.Task) {
+	fmt.Fprintf(w, "\nPlanned tasks (not created until `mill plan approve %s`):\n", goalID)
+	tw := tabwriter.NewWriter(w, 2, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSIZE\tMODEL\tDEPENDS ON\tEST. COST\tTITLE")
+	var lo, hi float64
+	unpriced := 0
+	for _, t := range tasks {
+		model := t.Model
+		if model == "" {
+			model = "(none)"
+		}
+		deps := depsColumn(t.DependsOn)
+		if deps == "" {
+			deps = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Size, model, deps,
+			costRange(t.CostLowUSD, t.CostHighUSD), t.Title)
+		if t.CostLowUSD == nil || t.CostHighUSD == nil {
+			unpriced++
+			continue
+		}
+		lo, hi = lo+*t.CostLowUSD, hi+*t.CostHighUSD
+	}
+	tw.Flush()
+	switch {
+	case unpriced == len(tasks):
+		fmt.Fprintln(w, "\nEstimated cost: unknown (no task's model has prices; add [prices] to the config)")
+	case unpriced > 0:
+		fmt.Fprintf(w, "\nEstimated cost: $%.2f–$%.2f, excluding %d task(s) with unknown cost\n", lo, hi, unpriced)
+	default:
+		fmt.Fprintf(w, "\nEstimated cost: $%.2f–$%.2f\n", lo, hi)
+	}
+}
+
 // printGoalView prints a goal's status, spend and task table (`mill goal show`).
 func printGoalView(w io.Writer, v goalView) {
 	fmt.Fprintf(w, "%s: %s\n", v.Goal.ID, v.Goal.Title)
@@ -1076,6 +1120,10 @@ func printGoalView(w io.Writer, v goalView) {
 	fmt.Fprintf(w, "  spend     %s tokens (billable), $%.2f\n", fmtInt(v.Usage.Tokens(budget.CountBillable)), v.Usage.CostUSD)
 	if v.RunStopped != "" {
 		fmt.Fprintf(w, "  run       %s; start it again with `mill run %s`\n", v.RunStopped, v.Goal.ID)
+	}
+	if len(v.Tasks) == 0 && len(v.Planned) > 0 {
+		printPlannedTasks(w, v.Goal.ID, v.Planned)
+		return
 	}
 	if len(v.Tasks) == 0 {
 		fmt.Fprintf(w, "\nno tasks yet (the plan is %s)\n", v.Goal.Status)
