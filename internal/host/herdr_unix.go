@@ -218,7 +218,7 @@ type herdrTerminal struct{ h *Herdr }
 func (herdrTerminal) kind() string { return "herdr" }
 
 // open creates a tab, records it in the tab file and runs argv in the tab's root pane.
-func (t herdrTerminal) open(label, dir string, argv []string, record string) (window, error) {
+func (t herdrTerminal) open(_ context.Context, label, dir string, argv []string, record string) (window, error) {
 	// Each worker gets its own tab, never --focus: the operator's focus stays where it is.
 	ws := t.h.workspace()
 	args := []string{"tab", "create"}

@@ -792,7 +792,7 @@ type fakeTerminal struct {
 
 func (*fakeTerminal) kind() string { return "fake" }
 
-func (t *fakeTerminal) open(label, dir string, argv []string, record string) (window, error) {
+func (t *fakeTerminal) open(_ context.Context, label, dir string, argv []string, record string) (window, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	if err := cmd.Start(); err != nil {
