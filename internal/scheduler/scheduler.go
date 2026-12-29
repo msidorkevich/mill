@@ -1073,7 +1073,31 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	}
 	var out RunResult
 	for _, g := range st.order {
-		out.Goals = append(out.Goals, st.results[g])
+		res := st.results[g]
+		// A goal ended blocked may have been unblocked and settled since by the store, when
+		// keeper work gave its last blocked task a settled status back: it ends done.
+		if res.Status == store.GoalBlocked {
+			goal, err := s.Store.GetGoal(bg, g)
+			if err != nil {
+				return RunResult{}, err
+			}
+			tasks, err := s.Store.GoalTasks(bg, g)
+			if err != nil {
+				return RunResult{}, err
+			}
+			allSettled := len(tasks) > 0
+			for _, t := range tasks {
+				if !settled(t.Status) {
+					allSettled = false
+				}
+			}
+			if goal.Status == store.GoalDone && allSettled {
+				res.Status, res.Reason = store.GoalDone, ""
+				st.results[g] = res
+				s.logf("goal %s: %s", g, res.Status)
+			}
+		}
+		out.Goals = append(out.Goals, res)
 	}
 	for _, id := range st.singles {
 		if ctx.Err() != nil {
