@@ -57,6 +57,43 @@ func TestPlanDiscardRefusesApprovedGoal(t *testing.T) {
 	}
 }
 
+func TestPlanDiscardRefusesOtherRepoDraft(t *testing.T) {
+	t.Parallel()
+	shared := sharedStorePath(t)
+	rootA := sharedStoreInit(t, shared)
+	rootB := sharedStoreInit(t, shared)
+	env := Env{StorePath: shared}
+	if r := runEnv(t, rootA, env, "plan", "--file", writePlan(t, validPlan)); r.code != ExitOK {
+		t.Fatalf("plan in repository A: %+v", r)
+	}
+	st := func() *store.Store { return sharedStoreOpen(t, shared, store.Repo{Root: rootA}) }
+
+	r := runEnv(t, rootB, env, "plan", "discard", "g1")
+	if r.code != ExitError {
+		t.Fatalf("discard from repository B: code = %d, want %d: %+v", r.code, ExitError, r)
+	}
+	want := (&store.OtherRepoError{Kind: "goal", ID: "g1", Root: rootA}).Error()
+	if !strings.Contains(r.stderr, want) {
+		t.Errorf("stderr lacks %q:\n%s", want, r.stderr)
+	}
+	if strings.Contains(r.stderr, "Only a draft goal") {
+		t.Errorf("stderr gives the draft-only hint for another repository's goal:\n%s", r.stderr)
+	}
+	if strings.Contains(r.stdout, "discarded") {
+		t.Errorf("stdout claims a discard from repository B:\n%s", r.stdout)
+	}
+	if g, err := st().GetGoal(context.Background(), "g1"); err != nil || g.Status != store.GoalDraft {
+		t.Errorf("draft g1 after discard from repository B: %+v, %v; want it kept", g, err)
+	}
+
+	if r := runEnv(t, rootA, env, "plan", "discard", "g1"); r.code != ExitOK || strings.TrimSpace(r.stdout) != "discarded draft goal g1" {
+		t.Fatalf("discard from repository A: %+v", r)
+	}
+	if _, err := st().GetGoal(context.Background(), "g1"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("goal g1 after discard from repository A: err = %v, want not found", err)
+	}
+}
+
 func TestGoalListCountsDroppedTaskAsFinished(t *testing.T) {
 	t.Parallel()
 	var tasks []string

@@ -828,6 +828,12 @@ func runPlanDiscard(ctx context.Context, env Env, args []string) int {
 		if errors.Is(err, store.ErrNotFound) {
 			return fail(fmt.Errorf("%w; list goals with `mill goal list`", err))
 		}
+		var other *store.OtherRepoError
+		if errors.As(err, &other) {
+			// The error names the repository and says to run the command there; the draft-only
+			// hint below would point at `mill goal show`, which fails here too.
+			return fail(err)
+		}
 		fmt.Fprintf(env.Stderr, "mill plan discard: %v\n", err)
 		fmt.Fprintf(env.Stderr, "Only a draft goal with no tasks can be discarded; leave this goal as it is, and see its tasks with `mill goal show %s`.\n", id)
 		return ExitError
