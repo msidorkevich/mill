@@ -17,6 +17,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
@@ -93,6 +94,10 @@ type Options struct {
 	// Waves computes the merge order of a goal (waves.Compute); nil shows it as unavailable.
 	// It must only read.
 	Waves func(ctx context.Context, goalID string) (waves.Doc, error)
+	// Planned lists the planned tasks of a draft goal's stored plan (planview.Planned); nil shows
+	// none. The dashboard calls it when the goal is selected and when its stored plan changes. It
+	// must only read.
+	Planned func(ctx context.Context, goal store.Goal) ([]planview.Task, error)
 	// PollInterval is how often the dashboard checks the store's change token; 0 = 1s. The
 	// store and Needs are read again only when the token moved.
 	PollInterval time.Duration
@@ -306,6 +311,7 @@ func New(opts Options) *Model {
 	m.goals.keep = m.toggleKeepWatch
 	m.goals.color = m.tasks.color
 	m.tasks.auto = m.autoWatchLine
+	m.tasks.read = opts.Planned
 	m.review = newReviewView(m.acts)
 	m.prc = newPRCommentsView(cmds, m.taskDir)
 	m.detail = newDetailView(m.acts, opts.Store, func(task string) (project.Paths, error) {

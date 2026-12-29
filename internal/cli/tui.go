@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/tui"
@@ -62,6 +63,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.ShowClosed = showClosed
 	opts.Needs = tuiNeedsEnv(env, s)
 	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
+	opts.Planned = tuiPlanned(env, s, cfg)
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
 	opts.BinaryStale = func() (bool, error) { return tuiBinaryStale(paths.Root) }
 	opts.MissingHookEnv = tuiMissingHookEnv(env)
@@ -200,6 +202,21 @@ func tuiWaves(env Env, s *store.Store, defaultBase string) func(ctx context.Cont
 			base = cfg.BaseBranch
 		}
 		return waves.Compute(ctx, s, base, goalID)
+	}
+}
+
+// tuiPlanned is tui.Options.Planned of `mill tui`: the planned tasks of a draft goal, with the
+// model and estimate of its repository's config (defaultCfg for a goal without a repository).
+func tuiPlanned(env Env, s *store.Store, defaultCfg config.Config) func(ctx context.Context, g store.Goal) ([]planview.Task, error) {
+	return func(ctx context.Context, g store.Goal) ([]planview.Task, error) {
+		cfg := defaultCfg
+		if g.Repo.Root != "" {
+			var err error
+			if cfg, err = loadConfig(env, project.PathsAt(g.Repo.Root).Config); err != nil {
+				return nil, fmt.Errorf("repository %s: read its config: %w; run `mill init` there or fix the config", g.Repo.Root, err)
+			}
+		}
+		return planview.Planned(ctx, cfg, s, g)
 	}
 }
 
