@@ -81,6 +81,8 @@ type ghServer struct {
 	// head_sha query; rerunStatus, when set, answers each rerun-failed-jobs POST with this code.
 	workflowRuns []map[string]any
 	rerunStatus  int
+	// workflowRunsStatus, when set, answers GET actions/runs with this code.
+	workflowRunsStatus int
 	// runJobs holds the jobs response of each workflow run id, served to GET actions/runs/{id}/jobs;
 	// a run without an entry has no jobs (total_count 0).
 	runJobs map[int]map[string]any
@@ -157,6 +159,10 @@ func (s *ghServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(http.StatusOK, list)
 	case r.Method == http.MethodGet && r.URL.Path == repoPath+"/actions/runs":
+		if s.workflowRunsStatus != 0 {
+			reply(s.workflowRunsStatus, map[string]string{"message": "Server Error"})
+			return
+		}
 		list := []map[string]any{}
 		for _, run := range s.workflowRuns {
 			if run["head_sha"] == r.URL.Query().Get("head_sha") {
@@ -2857,5 +2863,201 @@ func TestGhStatusLogKeepsFailLineOfEveryLongPlainBlock(t *testing.T) {
 		if !strings.Contains(log, want) {
 			t.Fatalf("log =\n%s\nwant %q", log, want)
 		}
+	}
+}
+
+// ghCancelledUnexpandedMatrix serves the status-cancelled-unexpanded-matrix testdata: an older
+// workflow run with cancelled unexpanded check and scope jobs, a newer one with green legs.
+func ghCancelledUnexpandedMatrix(t *testing.T, s *ghServer) {
+	t.Helper()
+	var runs struct {
+		WorkflowRuns []map[string]any `json:"workflow_runs"`
+	}
+	var checkRuns struct {
+		CheckRuns []map[string]any `json:"check_runs"`
+	}
+	ghStatusFixtureJSON(t, "status-cancelled-unexpanded-matrix", "workflow-runs.json", &runs)
+	ghStatusFixtureJSON(t, "status-cancelled-unexpanded-matrix", "check-runs.json", &checkRuns)
+	s.ghLocked(func() {
+		s.workflowRuns = runs.WorkflowRuns
+		s.checkRuns = checkRuns.CheckRuns
+	})
+}
+
+// ghCheckNames lists the names of the checks of doc.
+func ghCheckNames(doc ghStatusDoc) []string {
+	var names []string
+	for _, c := range doc.Checks {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+// ghCancelledRun is a cancelled check run of check suite suite.
+func ghCancelledRun(id int, name string, suite int) map[string]any {
+	return map[string]any{"id": id, "name": name, "status": "completed", "conclusion": "cancelled",
+		"started_at": "2026-12-01T10:00:05Z", "check_suite": map[string]any{"id": suite}}
+}
+
+// ghGreenRun is a successful check run of check suite suite.
+func ghGreenRun(id int, name string, suite int) map[string]any {
+	return map[string]any{"id": id, "name": name, "status": "completed", "conclusion": "success",
+		"started_at": "2026-12-01T10:01:05Z", "check_suite": map[string]any{"id": suite}}
+}
+
+// ghWorkflowRun is a workflow run of workflow wf for the head SHA, owning check suite suite.
+func ghWorkflowRun(id, wf, suite int, created string) map[string]any {
+	return map[string]any{"id": id, "workflow_id": wf, "check_suite_id": suite, "head_sha": ghSHA,
+		"event": "pull_request", "status": "completed", "conclusion": "success", "created_at": created}
+}
+
+func TestGhStatusCancelledUnexpandedMatrixJobDoesNotKeepPending(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	ghCancelledUnexpandedMatrix(t, s)
+	doc := ghRunStatus(t, s)
+	if doc.State != "success" {
+		t.Fatalf("state = %q, want success (checks %+v)", doc.State, doc.Checks)
+	}
+	names := ghCheckNames(doc)
+	slices.Sort(names)
+	if want := []string{"check (macos-latest)", "check (ubuntu-latest)", "scope"}; !slices.Equal(names, want) {
+		t.Fatalf("checks = %v, want %v", names, want)
+	}
+	for _, c := range doc.Checks {
+		if c.State != "success" {
+			t.Fatalf("check %+v, want success", c)
+		}
+	}
+}
+
+func TestGhStatusCancelledRunOfSupersededWorkflowRunIsDropped(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.checkRuns = []map[string]any{ghCancelledRun(1, "lint", 500), ghGreenRun(2, "test", 501)}
+		s.workflowRuns = []map[string]any{
+			ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z"),
+			ghWorkflowRun(701, 42, 501, "2026-12-01T10:01:00Z"),
+		}
+	})
+	doc := ghRunStatus(t, s)
+	if doc.State != "success" {
+		t.Fatalf("state = %q, want success (checks %+v)", doc.State, doc.Checks)
+	}
+	if names := ghCheckNames(doc); !slices.Equal(names, []string{"test"}) {
+		t.Fatalf("checks = %v, want only test", names)
+	}
+}
+
+func TestGhStatusCancelledRunReplacedByMatrixLegsIsDroppedWithoutNewerRun(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.checkRuns = []map[string]any{
+			ghCancelledRun(1, "check", 500),
+			ghGreenRun(2, "check (ubuntu-latest)", 500),
+			ghGreenRun(3, "check (macos-latest)", 500),
+		}
+		s.workflowRuns = []map[string]any{ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z")}
+	})
+	doc := ghRunStatus(t, s)
+	if doc.State != "success" {
+		t.Fatalf("state = %q, want success (checks %+v)", doc.State, doc.Checks)
+	}
+	if names := ghCheckNames(doc); slices.Contains(names, "check") || len(names) != 2 {
+		t.Fatalf("checks = %v, want only the two matrix legs", names)
+	}
+}
+
+func TestGhStatusCancelledRunNeitherSupersededNorReplacedStaysPending(t *testing.T) {
+	ghRequireTools(t)
+	legRunning := ghGreenRun(2, "check (ubuntu-latest)", 500)
+	legRunning["status"] = "in_progress"
+	delete(legRunning, "conclusion")
+	for _, tc := range []struct {
+		name   string
+		checks []map[string]any
+		wfruns []map[string]any
+	}{
+		{"newer run of another workflow",
+			[]map[string]any{ghCancelledRun(1, "lint", 500), ghGreenRun(2, "test", 501)},
+			[]map[string]any{ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z"), ghWorkflowRun(701, 43, 501, "2026-12-01T10:01:00Z")}},
+		{"own run is the newest",
+			[]map[string]any{ghCancelledRun(1, "lint", 501), ghGreenRun(2, "test", 500)},
+			[]map[string]any{ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z"), ghWorkflowRun(701, 42, 501, "2026-12-01T10:01:00Z")}},
+		{"no workflow run listed",
+			[]map[string]any{ghCancelledRun(1, "lint", 500), ghGreenRun(2, "test", 501)},
+			nil},
+		{"matrix legs not completed",
+			[]map[string]any{ghCancelledRun(1, "check", 500), legRunning},
+			[]map[string]any{ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z")}},
+		{"other check with a similar name",
+			[]map[string]any{ghCancelledRun(1, "check", 500), ghGreenRun(2, "checker (ubuntu-latest)", 500)},
+			[]map[string]any{ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := ghNewServer(t, "acme", "widgets")
+			s.ghLocked(func() { s.checkRuns, s.workflowRuns = tc.checks, tc.wfruns })
+			doc := ghRunStatus(t, s)
+			if doc.State != "pending" {
+				t.Fatalf("state = %q, want pending (checks %+v)", doc.State, doc.Checks)
+			}
+			if len(doc.Checks) != 2 {
+				t.Fatalf("checks = %v, want both checks listed", ghCheckNames(doc))
+			}
+		})
+	}
+}
+
+func TestGhStatusFailedWorkflowRunsLookupNeverReportsSuccess(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	ghCancelledUnexpandedMatrix(t, s)
+	s.ghLocked(func() { s.workflowRunsStatus = http.StatusInternalServerError })
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "status"}), ghEnv(s)...)
+	if res.Code == 0 {
+		t.Fatalf("exit 0, want a failure when the workflow runs cannot be listed\nstdout: %s", res.Stdout)
+	}
+	if strings.Contains(res.Stdout, "success") {
+		t.Fatalf("stdout = %s, want no success", res.Stdout)
+	}
+	for _, want := range []string{"github hook:", "/actions/runs", "HTTP 500"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("stderr = %q, want it to contain %q", res.Stderr, want)
+		}
+	}
+}
+
+func TestGhStatusSupersededCancelledRunWithoutRunnerIsStillReported(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.checkRuns = []map[string]any{ghCancelledRun(21, "lint", 500), ghGreenRun(2, "test", 501)}
+		s.workflowRuns = []map[string]any{
+			ghWorkflowRun(700, 42, 500, "2026-12-01T10:00:00Z"),
+			ghWorkflowRun(701, 42, 501, "2026-12-01T10:01:00Z"),
+		}
+		s.annotations = ghReadAnnotations(t, "status-cancelled-no-runner", 21)
+	})
+	res := ghRunHook(t, t.TempDir(), ghInput(t, map[string]any{"event": "status"}), ghEnv(s)...)
+	if res.Code != 0 {
+		t.Fatalf("exit %d, want 0\nstderr: %s", res.Code, res.Stderr)
+	}
+	st, err := hook.ParseStatus([]byte(res.Stdout))
+	if err != nil {
+		t.Fatalf("ParseStatus: %v\n%s", err, res.Stdout)
+	}
+	if st.State != "pending" {
+		t.Fatalf("state = %q, want pending", st.State)
+	}
+	found := false
+	for _, c := range st.Checks {
+		if c.Name == "lint" {
+			found = c.State == "pending" && c.Cancelled == hook.CancelledNoRunner
+		}
+	}
+	if !found {
+		t.Fatalf("checks = %+v, want lint pending with cancelled %q", st.Checks, hook.CancelledNoRunner)
 	}
 }
