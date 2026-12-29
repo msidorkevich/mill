@@ -206,10 +206,32 @@ func (s *Store) SetGoalStatus(ctx context.Context, id, status, reason string) er
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := s.goalStatusTx(ctx, tx, id); err != nil {
+		return err
+	}
 	if err := s.setGoalStatusTx(ctx, tx, id, status, reason); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// goalStatusTx reads goal id's status inside tx. It returns ErrNotFound for an unknown id and,
+// in a store scoped to a repository, *OtherRepoError for a goal of another repository.
+func (s *Store) goalStatusTx(ctx context.Context, tx *sql.Tx, id string) (string, error) {
+	var status string
+	var repo Repo
+	err := tx.QueryRowContext(ctx, `SELECT status, repo_root, repo_remote FROM goals WHERE id = ?`, id).
+		Scan(&status, &repo.Root, &repo.Remote)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("goal %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := s.otherRepo("goal", id, repo); err != nil {
+		return "", err
+	}
+	return status, nil
 }
 
 // setGoalStatusTx changes a goal's status and reason inside tx and records a goal-status event.
@@ -233,11 +255,7 @@ func (s *Store) UpdateGoalPlan(ctx context.Context, id string, p json.RawMessage
 		return err
 	}
 	defer tx.Rollback()
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, id).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("goal %s: %w", id, ErrNotFound)
-	}
+	status, err := s.goalStatusTx(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -267,11 +285,7 @@ func (s *Store) ApproveGoal(ctx context.Context, id string, p plan.Plan) error {
 	}
 	defer tx.Rollback()
 
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, id).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("goal %s: %w", id, ErrNotFound)
-	}
+	status, err := s.goalStatusTx(ctx, tx, id)
 	if err != nil {
 		return err
 	}

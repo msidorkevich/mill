@@ -162,12 +162,12 @@ func (s *Store) DeleteDraftGoal(ctx context.Context, id string) error {
 		return fmt.Errorf("delete goal %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	var status string
-	err = tx.QueryRowContext(ctx, `SELECT status FROM goals WHERE id = ?`, id).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("goal %s: %w", id, ErrNotFound)
-	}
+	status, err := s.goalStatusTx(ctx, tx, id)
 	if err != nil {
+		var other *OtherRepoError
+		if errors.Is(err, ErrNotFound) || errors.As(err, &other) {
+			return err
+		}
 		return fmt.Errorf("delete goal %s: %w", id, err)
 	}
 	if status != GoalDraft {
