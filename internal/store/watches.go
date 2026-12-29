@@ -40,6 +40,9 @@ type KeeperWatch struct {
 	// Live is set when the watch is not stopped and its process still runs the watching mill
 	// command, judged as claims are.
 	Live bool
+	// OwnerLive is set, stopped or not, when the watch's process still runs the watching mill
+	// command, judged as claims are.
+	OwnerLive bool
 }
 
 // claim returns w as a claim, for the claim liveness check.
@@ -157,25 +160,23 @@ func (s *Store) KeeperWatches(ctx context.Context) ([]KeeperWatch, error) {
 	return ws, nil
 }
 
-// judgeKeeperWatches sets Live on each of ws: not stopped, and its process alive.
+// judgeKeeperWatches sets OwnerLive on each of ws (its process still runs the watching mill
+// command, stopped or not) and Live (not stopped and OwnerLive).
 func (s *Store) judgeKeeperWatches(ws []KeeperWatch) error {
-	var running []int
-	var cs []TaskClaim
-	for i, w := range ws {
-		if w.StoppedAt.IsZero() {
-			running = append(running, i)
-			cs = append(cs, w.claim())
-		}
-	}
-	if len(cs) == 0 {
+	if len(ws) == 0 {
 		return nil
+	}
+	cs := make([]TaskClaim, len(ws))
+	for i, w := range ws {
+		cs[i] = w.claim()
 	}
 	alive, err := s.claimsAlive(cs)
 	if err != nil {
 		return err
 	}
-	for j, i := range running {
-		ws[i].Live = alive[j]
+	for i := range ws {
+		ws[i].OwnerLive = alive[i]
+		ws[i].Live = alive[i] && ws[i].StoppedAt.IsZero()
 	}
 	return nil
 }
