@@ -26,7 +26,9 @@ make build     # bin/mill
 make install   # go install (only from a merged main)
 ```
 
-`make check` is the gate: gofmt, `go vet` and `go test` of every package. It does not run the
+`make check` is the gate: gofmt, `go vet`, `go test` of every package, and a darwin vet. The darwin vet
+(`vet-darwin`) runs `GOOS=darwin go vet ./...` and the same with `-tags e2e`, so a change that breaks the
+macOS build is caught on any host, not only on master. It does not run the
 end-to-end tests tagged `e2e`, which are slow. `go vet -tags e2e` still compiles them, so they cannot
 rot unseen. `make ci` runs every test with `-tags e2e` as well, after the same formatting and vet
 checks, and CI runs `make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file
@@ -169,6 +171,27 @@ the fix: export it before running mill, or remove it from `hook_env`. Hooks star
 shell's environment, so restart the dashboard from a shell where they are set (see **The hook_env header
 warning** under [the TUI](#tui)). When all are set it reads `hook_env: <n> variable(s) set`, and `hook_env is
 empty` when none are named. It is skipped when the config is not valid.
+
+**The claude check.** When the default runner kind or any role runs on claude, `mill doctor` checks the
+claude executable named by `runner.claude_bin`, the same one mill starts for each such role, and not a
+`claude` it finds by itself. It runs `<runner.claude_bin> --version` only. When it passes, the line names the
+version, the path it found and the roles that use it (`claude <version> at <path> for <roles>`). A missing
+executable fails with `runner.claude_bin "<name>" not found (used by <roles>)`; a failing `--version` fails
+with its error. Both name the fix: install claude or set `runner.claude_bin` in `.mill/config.toml`. The
+check spends no tokens, so it does not check the login.
+
+**Probe timeouts.** Each runner probe that `mill doctor` runs (the version, login and model listings of
+claude, opencode and codex) is bounded by one minute. A probe that does not answer in time, for example a
+CLI that waits on a credential helper, is stopped with everything it started, and its check fails with
+`<command> did not answer within 1m0s; check its login or credential helper`. The doctor command
+(`doctor_cmds`) has its own bound of 3 minutes per command.
+
+**The power check.** `mill doctor` reports a `power` line with the power state that the battery limits act
+on (see [Battery](#battery)). With `battery_mode = false` it reads `battery limits off` and reads nothing. With
+the default `battery_mode = true` it reads `on power`, `on battery at <n>%` or `on battery` when the charge is
+unknown. When mill cannot read the power state, the check fails and names the file or command that failed,
+with `battery limits are off until it can be read`. mill does not guess a state it cannot read: no battery
+limit applies, and the failed check stays in `mill doctor` until the state can be read.
 
 **The shared store.** mill keeps one database per user, shared by every repository on the machine:
 `$XDG_DATA_HOME/mill/mill.db`, or `~/.local/share/mill/mill.db` when `XDG_DATA_HOME` is unset. Set
@@ -1975,6 +1998,14 @@ and the task keeps its status. The text that marks a host failure includes git's
 uid 501` (a user lookup that fails on the machine, not in the agent), `getpwuid`, and keychain or
 credential-helper failures.
 
+**A hung herdr or tmux.** A herdr or tmux server that accepts the connection and never answers is a host
+failure too. Each herdr or tmux call is bounded by 2 minutes and its process group is killed at the
+timeout, so the call cannot hold the task's claim or the run lock. The message names the command and the
+fix: `herdr host: <command> did not answer within 2m0s; check the herdr server` (`tmux host:` for tmux). It
+stops the task like the other host failures above. **Ctrl-C during a host start** stops the start as well:
+the start is cancelled, and a herdr tab or tmux window it had already created is closed, so no worker is
+left running in it.
+
 **Stopping a run.** SIGTERM and SIGHUP stop `mill run`, as Ctrl-C (SIGINT) does. The run prints
 `run stopped by SIGTERM; interrupted attempts start again on the next run, uncounted` (with the name of
 the signal that arrived) and exits. An attempt that was running is interrupted, and the next `mill run`
@@ -3650,8 +3681,10 @@ and `battery_min_level` (see [CONFIG.md](CONFIG.md#battery)).
   when the limit is higher). That replaces the `max_in_flight` text the task would otherwise show. It shows
   in `mill watch`, the dashboard's Tasks row and the JSON as `wait_reason`, and goes when the task starts or
   the limit lifts (see [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)).
-- **Unknown state.** When mill cannot read the power state, no battery limit applies. mill reads the
-  power source from `pmset` on macOS and from the power supplies in `/sys/class/power_supply` on Linux.
+- **Unknown state.** mill reads the power source from `pmset` on macOS and from the power supplies in
+  `/sys/class/power_supply` on Linux. When it cannot read the state (a `pmset` that fails, or a supply file
+  that cannot be read), no battery limit applies and `mill doctor` fails its `power` check, naming the
+  file or command, so the gap is visible and not taken for power.
 
 **What you see.** When the battery caps or holds work, `mill needs` lists a `battery` item first. It is
 informational and asks nothing of you, and it says what applies and how to lift it:

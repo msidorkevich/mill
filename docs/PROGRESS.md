@@ -4885,34 +4885,43 @@ docs task ticks it and moves it into the goal's section.
   "before" backup may already hold the new schema. Serialize read, backup and migrate (BEGIN
   IMMEDIATE or a lock file) and skip steps another process committed.
   Fixed in `g179`: `Store.migrate` (`internal/store/migrations.go`) takes an exclusive `flock` on `<db>-migrate.lock`, reads the version again under it, and backs up and migrates only when the database is still outdated, so one process backs up and each step runs once. Test: `TestTwoStoresMigrateOutdatedDatabaseOnce` (`internal/store/migrate_concurrent_test.go`).
-- [ ] Finding 331: herdr and tmux calls ignore cancellation. From the outside review (R3),
+- [x] Finding 331: herdr and tmux calls ignore cancellation. From the outside review (R3),
   confirmed in the code: `Herdr.herdr` runs with `context.Background()`, and tab creation, `pane
   run` and workspace lookup go through it; `Tmux.tmux` uses `exec.Command` for `has-session`,
   `new-session` and `new-window`. A herdr or tmux server that accepts the connection and never
   answers keeps the task's claim and the run lock until the process is killed, Ctrl-C included.
   Pass the worker's context, bound each call, and close a tab or window that was created when the
   start is cancelled.
-- [ ] Finding 332: `doctor_cmds` and `ci_reach_cmd` leave background children running. From the
+  Fixed in `g180`: herdr and tmux calls take the caller's context and are bounded by 2 minutes, with
+  their process group killed on timeout or cancel; a cancelled start (Ctrl-C) closes the tab or window it created.
+- [x] Finding 332: `doctor_cmds` and `ci_reach_cmd` leave background children running. From the
   outside review (R4), confirmed in the code: both run `sh -c` with `exec.CommandContext` and no
   process group, so a timeout kills the shell but not `tool &`; the doctor timeout test works
   around it with `exec`. `internal/hook/run.go` already runs commands in their own process group
   and kills the group; use one shell runner for hooks, doctor commands and `ci_reach_cmd`.
-- [ ] Finding 333: doctor checks a `claude` that mill may not run, and its probes have no time
+  Fixed in `g180`: hooks, `doctor_cmds` and `ci_reach_cmd` share one shell runner (`internal/shellcmd`) that
+  kills the whole process group on timeout, cancel or the end of the command.
+- [x] Finding 333: doctor checks a `claude` that mill may not run, and its probes have no time
   limit. From the outside review (R5, R6), confirmed in the code: the runner check calls
   `LookPath("claude")` and `claude --version` instead of `runner.claude_bin`, and it runs only when
   the default runner kind is claude, not for a role overridden to claude. The version, login and
   model probes of all runners use `exec.Command` without a context, so a CLI waiting on a
   credential helper hangs `mill doctor`.
-- [ ] Finding 334: an unreadable Linux power-supply file reads as "on power". From the outside
+  Fixed in `g180`: the claude check runs `runner.claude_bin` for every role on claude, and each runner probe
+  is bounded by 1 minute and killed on timeout.
+- [x] Finding 334: an unreadable Linux power-supply file reads as "on power". From the outside
   review (R7), confirmed in the code: `sysfsProbe.State` ignores `os.ReadFile` errors, so an
   unreadable `type` of a discharging battery gives no battery and no error, and battery limits
   are off. A check that cannot decide must fail: return an error and say so in `mill doctor`.
-- [ ] Finding 335: a pull request without macOS paths is not even built for macOS. From the
+  Fixed in `g180`: an unreadable power-supply file is a probe error, no battery limit applies, and the
+  `mill doctor` `power` check fails and names the file.
+- [x] Finding 335: a pull request without macOS paths is not even built for macOS. From the
   outside review (R8): since #1343 a PR runs macOS only when it changes `internal/host`,
   `internal/awake`, `*_darwin.go` or `internal/cli/run_awake*.go`, which keeps PRs fast (a
   decision kept), but a change that breaks the darwin build elsewhere (`internal/power`,
   `internal/sysload`, a caller of a darwin-only function) is found only on master. `make check`
   could also run `GOOS=darwin go vet ./...` (and `-tags e2e`), which needs no workflow change.
+  Fixed in `g180`: `make check` runs `vet-darwin`, which vets `GOOS=darwin` with and without `-tags e2e`.
 - [ ] Finding 336: `mill events` loads the whole selected history before printing. From the
   outside review (R9), confirmed in the code: `runEvents` prints only after `QueryEvents` has
   returned every matching event. The store on agent-dev holds 73,250 events (32 MB of data), so a
