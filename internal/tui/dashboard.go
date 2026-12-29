@@ -83,6 +83,16 @@ func (p *tasksPane) SelectedTask() string {
 	return p.rows[i].ID
 }
 
+// SelectedPlanned returns the selected planned task of a draft goal, or nil.
+func (p *tasksPane) SelectedPlanned() *planview.Task {
+	i := p.cursor - p.top()
+	if !p.showsPlanned() || p.plannedErr != nil || i < 0 || i >= len(p.planned) {
+		return nil
+	}
+	t := p.planned[i]
+	return &t
+}
+
 // top is the number of rows above the task rows: 1 with the combined check row.
 func (p *tasksPane) top() int {
 	if p.combined {

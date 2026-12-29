@@ -14,6 +14,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/graph"
+	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/runner"
@@ -67,6 +68,9 @@ type detailView struct {
 	logOn  bool
 	logs   []string
 	logErr string
+	// planned is the planned (not created) task shown instead of a task; nil otherwise.
+	planned     *planview.Task
+	plannedGoal string
 }
 
 func newDetailView(acts *taskActions, s Store, repo func(string) (project.Paths, error)) *detailView {
@@ -75,11 +79,45 @@ func newDetailView(acts *taskActions, s Store, repo func(string) (project.Paths,
 
 func (v *detailView) CapturingInput() bool { return v.acts.capturing() }
 
-func (v *detailView) SelectedTask() string { return v.task }
+func (v *detailView) SelectedTask() string {
+	if v.planned != nil {
+		return ""
+	}
+	return v.task
+}
+
+// openPlanned shows the planned task t of draft goal goal.
+func (v *detailView) openPlanned(goal string, t planview.Task) {
+	v.planned, v.plannedGoal = &t, goal
+	v.task, v.data, v.logs, v.logErr, v.logOn = "", nil, nil, "", false
+	v.vp.SetContent("")
+	v.vp.GotoTop()
+}
+
+// updatePlannedKey handles a key while a planned task is shown: esc closes the detail and
+// every action says the task is only planned.
+func (v *detailView) updatePlannedKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc":
+		return func() tea.Msg { return backToReviewMsg{} }
+	case "a", "c", "x", "r", "b", "l", "o":
+		v.acts.cmds.note("%s", plannedOnly(v.planned.ID))
+	case "up":
+		v.vp.ScrollUp(1)
+	case "down":
+		v.vp.ScrollDown(1)
+	case "pgup":
+		v.vp.PageUp()
+	case "pgdown":
+		v.vp.PageDown()
+	}
+	return nil
+}
 
 func (v *detailView) Update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case openDetailMsg:
+		v.planned = nil
 		if msg.task != v.task {
 			v.task, v.data, v.logs, v.logErr = msg.task, nil, nil, ""
 			v.vp.SetContent("")
@@ -103,6 +141,9 @@ func (v *detailView) Update(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	case tea.KeyMsg:
+		if v.planned != nil {
+			return v.updatePlannedKey(msg)
+		}
 		if v.acts.capturing() {
 			return v.acts.updateInput(msg)
 		}
@@ -209,6 +250,9 @@ func (v *detailView) readLog() {
 }
 
 func (v *detailView) View(width, height int) string {
+	if v.planned != nil {
+		return v.plannedView(width, height)
+	}
 	if v.task == "" {
 		return "no task selected: pick one in the Tasks pane and press enter"
 	}
@@ -287,6 +331,63 @@ func (v *detailView) View(width, height int) string {
 	}
 	b.WriteString(keys)
 	return clip(b.String(), width, height)
+}
+
+// plannedView draws the planned task: what the plan says, as no task exists yet.
+func (v *detailView) plannedView(width, height int) string {
+	t := v.planned
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  planned (not created)  %s\n", t.ID, t.Title)
+	fmt.Fprintf(&b, "goal: %s: the task is created when the plan is approved with A\n", v.plannedGoal)
+	fmt.Fprintf(&b, "kind: %s  size: %s  complexity: %s\n", dash(t.Kind), dash(t.Size), dash(t.Complexity))
+	if t.ComplexityReason != "" {
+		fmt.Fprintf(&b, "complexity why: %s\n", strx.OneLine(t.ComplexityReason))
+	}
+	fmt.Fprintf(&b, "model: %s\n", dash(t.Model))
+	if t.ModelWhy != "" {
+		fmt.Fprintf(&b, "model why: %s\n", strx.OneLine(t.ModelWhy))
+	}
+	fmt.Fprintf(&b, "depends on: %s\n", dash(strings.Join(t.DependsOn, ", ")))
+	est := "no estimate"
+	if t.CostLowUSD != nil && t.CostHighUSD != nil {
+		est = fmt.Sprintf("$%.2f-$%.2f", *t.CostLowUSD, *t.CostHighUSD)
+		switch t.CostBasis {
+		case "stats":
+			est += fmt.Sprintf(" (from %d past tasks, mean $%.2f)", t.CostTasks, t.CostAvgUSD)
+		case "budget":
+			est += " (from budget limits)"
+		}
+	}
+	fmt.Fprintf(&b, "estimate: %s\n", est)
+	b.WriteString("\nSpec:\n")
+	for _, l := range strings.Split(strings.TrimRight(t.Spec, "\n"), "\n") {
+		b.WriteString("  " + l + "\n")
+	}
+	for _, sec := range []struct {
+		name  string
+		items []string
+	}{{"Acceptance", t.Acceptance}, {"Owns", t.Owns}, {"Checks", t.Checks}} {
+		b.WriteString(sec.name + ":\n")
+		if len(sec.items) == 0 {
+			b.WriteString("  -\n")
+		}
+		for _, it := range sec.items {
+			b.WriteString("  - " + it + "\n")
+		}
+	}
+	v.vp.Width = max(1, width)
+	v.vp.Height = max(1, height-1)
+	v.vp.SetContent(b.String())
+	v.vp.SetYOffset(v.vp.YOffset) // clamp after a resize
+	return clip(v.vp.View()+"\nesc back  ↑/↓ pgup/pgdn scroll  A (in the dashboard) approves the plan", width, height)
+}
+
+// dash returns s, or "-" when it is empty.
+func dash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 // blockClears says what clears blocked task t: the Clears of its needs item in the latest

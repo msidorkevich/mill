@@ -10,6 +10,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/joinrun"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
@@ -61,6 +62,13 @@ type selection struct {
 	waiting string
 	// combined is set when the Tasks pane's combined check row is selected.
 	combined bool
+	// planned is the selected planned task of a draft goal (not created yet), nil otherwise.
+	planned *planview.Task
+}
+
+// plannedOnly is the refusal of an action that needs a created task, on a planned one.
+func plannedOnly(id string) string {
+	return fmt.Sprintf("task %s is only planned, not created; approve the plan with A first", id)
 }
 
 // selection returns what the focused pane points at, with the task's state from the last poll.
@@ -72,6 +80,7 @@ func (m *Model) selection() selection {
 	case paneTasks:
 		sel.task = m.tasks.SelectedTask()
 		sel.combined = m.tasks.combinedSelected()
+		sel.planned = m.tasks.SelectedPlanned()
 		sel.goal, sel.goalOK = m.findGoal(m.tasks.goal)
 	case paneNeeds:
 		id, it := m.needs.selected()
@@ -185,6 +194,9 @@ func allowed(key string, sel selection) (ok bool, target, why string) {
 		}
 		return true, sel.goal.ID, ""
 	}
+	if sel.planned != nil {
+		return false, sel.planned.ID, plannedOnly(sel.planned.ID)
+	}
 	if sel.task == "" {
 		switch {
 		case sel.item != nil && sel.item.Kind == needs.KindApprovePlan:
@@ -263,6 +275,14 @@ func (m *Model) refuse(key, target, why string) {
 // action runs the dashboard action key on the focused pane's selection, or refuses it on the
 // status line. ok is false for keys that are not actions.
 func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
+	if key == "enter" && m.focus == paneTasks && m.overlay == overlayNone {
+		if t := m.tasks.SelectedPlanned(); t != nil {
+			m.detail.openPlanned(m.tasks.goal, *t)
+			m.detailFrom = m.overlay
+			m.overlay = overlayDetail
+			return nil, true
+		}
+	}
 	if _, isAction := actionVerbs[key]; !isAction {
 		return nil, false
 	}
