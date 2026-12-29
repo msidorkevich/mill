@@ -9,14 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/shellcmd"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -31,6 +30,10 @@ const (
 	// waitDelay bounds how long Wait waits for output pipes after the process is gone.
 	waitDelay = 2 * time.Second
 )
+
+// killGroup kills a hook's process group; nil means host.KillGroup. Tests replace it to make
+// the kill fail.
+var killGroup func(pgid int) error
 
 // Result describes one hook run. Skipped is set when no command is configured.
 type Result struct {
@@ -222,81 +225,67 @@ type outcome struct {
 	stdout   string // set only when stdout was captured separately
 }
 
-// run executes `sh -c command` in its own process group, killing the group after timeout.
-// A nil stdin gives the command no input. With splitStdout, stdout is also kept on its own.
-// after starts the timeout; nil means time.After.
+// run executes `sh -c command` through shellcmd, which kills its process group after timeout
+// and again once the command ends. A nil stdin gives the command no input. With splitStdout,
+// stdout is also kept on its own. after starts the timeout; nil means time.After.
 func run(ctx context.Context, dir, command string, env []string, stdin []byte, timeout time.Duration, after func(time.Duration) <-chan time.Time, splitStdout bool) outcome {
-	if after == nil {
-		after = time.After
+	spec := shellcmd.Spec{
+		Argv:      shellcmd.Shell(command),
+		Dir:       dir,
+		Env:       env,
+		Timeout:   timeout,
+		After:     after,
+		WaitDelay: waitDelay,
+		KillGroup: killGroup,
 	}
-	// tctx ends with cause DeadlineExceeded when the timeout fires or ctx's own deadline passes.
-	tctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	expired := after(timeout)
-	go func() {
-		select {
-		case <-expired:
-			cancel(context.DeadlineExceeded)
-		case <-tctx.Done():
-		}
-	}()
-
-	cmd := exec.CommandContext(tctx, "sh", "-c", command)
-	cmd.Dir = dir
-	cmd.Env = env
 	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
+		spec.Stdin = bytes.NewReader(stdin)
 	}
 	buf := &tailBuffer{}
 	var stdout *tailBuffer
-	cmd.Stdout = buf
-	cmd.Stderr = buf
+	spec.Stdout = buf
+	spec.Stderr = buf
 	if splitStdout {
 		stdout = &tailBuffer{}
-		// Separate writers make exec copy stdout and stderr concurrently; tailBuffer locks.
-		cmd.Stdout = io.MultiWriter(stdout, buf)
+		// Separate writers are written concurrently; tailBuffer locks.
+		spec.Stdout = io.MultiWriter(stdout, buf)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return host.KillGroup(cmd.Process.Pid) }
-	cmd.WaitDelay = waitDelay
-
-	if err := cmd.Start(); err != nil {
-		// A deadline (the hook's or ctx's) that passed before or during Start is a timeout.
-		if errors.Is(context.Cause(tctx), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
-			return outcome{exitCode: -1, timedOut: true}
-		}
-		return outcome{exitCode: -1, tail: tail(fmt.Sprintf("start sh -c: %v", err))}
-	}
-	err := cmd.Wait()
-	// Kill anything the hook left running in its group (e.g. backgrounded children).
-	killErr := host.KillGroup(cmd.Process.Pid)
+	res := shellcmd.Run(ctx, spec)
 
 	out := outcome{tail: tail(buf.String())}
 	if stdout != nil {
 		out.stdout = stdout.String()
 	}
-	if errors.Is(context.Cause(tctx), context.DeadlineExceeded) && ctx.Err() == nil {
+	if res.TimedOut {
 		out.exitCode = -1
 		out.timedOut = true
 		return out
 	}
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-		out.exitCode = 0
-	case errors.As(err, &ee):
-		out.exitCode = ee.ExitCode()
-	default:
-		out.exitCode = -1
+	out.exitCode = res.ExitCode
+	if res.Canceled {
+		// shellcmd does not report the context error that ended the hook; say why it ended.
+		out.tail = appendLine(out.tail, ctx.Err().Error())
+	}
+	for _, err := range splitErrors(res.Err) {
+		var leftover *shellcmd.LeftoverError
+		if errors.As(err, &leftover) {
+			out.tail = appendLine(out.tail, fmt.Sprintf("kill leftover hook processes: %v", leftover.Err))
+			continue
+		}
 		out.tail = appendLine(out.tail, err.Error())
 	}
-	if killErr != nil {
-		if out.exitCode == 0 {
-			out.exitCode = -1
-		}
-		out.tail = appendLine(out.tail, fmt.Sprintf("kill leftover hook processes: %v", killErr))
-	}
 	return out
+}
+
+// splitErrors returns the errors joined in err, or err alone when it is not a join.
+func splitErrors(err error) []error {
+	if err == nil {
+		return nil
+	}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
+	}
+	return []error{err}
 }
 
 func appendLine(s, line string) string {
