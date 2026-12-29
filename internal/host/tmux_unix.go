@@ -217,7 +217,7 @@ func tmuxRecordPath(record string) string {
 
 // open creates a detached window labelled label running argv and records it in a window
 // file. The window is never selected: the operator's focus stays where it is.
-func (tt tmuxTerminal) open(label, dir string, argv []string, record string) (window, error) {
+func (tt tmuxTerminal) open(_ context.Context, label, dir string, argv []string, record string) (window, error) {
 	session, err := tt.t.session()
 	if err != nil {
 		return nil, err

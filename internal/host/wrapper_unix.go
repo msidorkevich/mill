@@ -53,10 +53,10 @@ func pgrunPrefix(kind string, pgrun []string) ([]string, error) {
 type terminal interface {
 	// kind names the terminal in errors, e.g. "herdr".
 	kind() string
-	// open opens a new window labelled label in dir and runs argv in it. record is a file
-	// next to the wrapper's files where the terminal may record the window for crash
-	// recovery. On failure open leaves no window open.
-	open(label, dir string, argv []string, record string) (window, error)
+	// open opens a new window labelled label in dir and runs argv in it. ctx is the context
+	// Start was given. record is a file next to the wrapper's files where the terminal may
+	// record the window for crash recovery. On failure open leaves no window open.
+	open(ctx context.Context, label, dir string, argv []string, record string) (window, error)
 }
 
 // window is a terminal window running one worker.
@@ -117,12 +117,15 @@ func startWrapped(ctx context.Context, term terminal, cfg wrapperConfig, spec Pr
 			return nil, fmt.Errorf("%s host: working directory: %w", kind, err)
 		}
 	}
-	win, err := term.open("mill "+workerName(spec), dir, []string{"sh", files.wrapper}, files.tab)
+	win, err := term.open(ctx, "mill "+workerName(spec), dir, []string{"sh", files.wrapper}, files.tab)
 	if err != nil {
 		return nil, err
 	}
 	hd := &wrapperHandle{kind: kind, cfg: cfg, ctx: ctx, win: win, files: files, done: make(chan struct{}), watched: make(chan struct{})}
 	pid, wrapperPID, err := hd.waitPID()
+	if errors.Is(err, errStartCancelled) || (err == nil && ctx.Err() != nil) {
+		return nil, hd.abandonStart()
+	}
 	if err != nil {
 		return nil, errors.Join(err, hd.closeWindow())
 	}
@@ -308,19 +311,65 @@ func (h *wrapperHandle) releaseWindow(failed bool) error {
 	return nil
 }
 
+// errStartCancelled is returned by waitPID when Start's context is done before the pid file
+// appears.
+var errStartCancelled = errors.New("start cancelled")
+
+// readPID returns the pids in the pid file, or ok=false while it is missing or incomplete.
+func (h *wrapperHandle) readPID() (pid, wrapperPID int, ok bool) {
+	b, err := os.ReadFile(h.files.pid)
+	if err != nil {
+		return 0, 0, false
+	}
+	f := strings.Fields(string(b))
+	if len(f) != 2 {
+		return 0, 0, false
+	}
+	pid, err1 := strconv.Atoi(f[0])
+	wpid, err2 := strconv.Atoi(f[1])
+	if err1 != nil || err2 != nil || pid <= 0 || wpid <= 0 {
+		return 0, 0, false
+	}
+	return pid, wpid, true
+}
+
+// abandonStart ends a start whose context was done after the window opened: it kills the
+// worker's process group once the wrapper has named it, closes the window, which ends the
+// wrapper, and kills the group again in case the wrapper named it meanwhile. The error, a
+// host failure, names the cancellation.
+func (h *wrapperHandle) abandonStart() error {
+	var errs []error
+	killed := 0
+	kill := func() {
+		pid, _, ok := h.readPID()
+		if !ok || pid == killed {
+			return
+		}
+		killed = pid
+		if err := KillGroup(pid); err != nil {
+			errs = append(errs, fmt.Errorf("%s host: kill process group %d of the cancelled worker: %w; stop it by hand", h.kind, pid, err))
+		}
+	}
+	kill()
+	if err := h.closeWindow(); err != nil {
+		errs = append(errs, fmt.Errorf("%s host: close %s of the cancelled worker: %w; close it by hand", h.kind, h.win, err))
+	}
+	kill()
+	cause := fmt.Errorf("%s host: start cancelled after %s opened (%w): closed it without running the worker", h.kind, h.win, context.Cause(h.ctx))
+	return hostFailure(errors.Join(append([]error{cause}, errs...)...))
+}
+
 // waitPID waits for the pid file, which holds the pid of the worker's process group leader
-// and the pid of the outer wrapper that writes the exit file.
+// and the pid of the outer wrapper that writes the exit file. It returns errStartCancelled
+// once Start's context is done.
 func (h *wrapperHandle) waitPID() (pid, wrapperPID int, err error) {
 	deadline := time.Now().Add(h.cfg.startTimeout)
 	for {
-		if b, err := os.ReadFile(h.files.pid); err == nil {
-			if f := strings.Fields(string(b)); len(f) == 2 {
-				pid, err1 := strconv.Atoi(f[0])
-				wpid, err2 := strconv.Atoi(f[1])
-				if err1 == nil && err2 == nil && pid > 0 && wpid > 0 {
-					return pid, wpid, nil
-				}
-			}
+		if pid, wpid, ok := h.readPID(); ok {
+			return pid, wpid, nil
+		}
+		if h.ctx.Err() != nil {
+			return 0, 0, errStartCancelled
 		}
 		if time.Now().After(deadline) {
 			return 0, 0, fmt.Errorf("%s host: the wrapper never wrote its pid to %s within %s: check %s for errors", h.kind, h.files.pid, h.cfg.startTimeout, h.win)

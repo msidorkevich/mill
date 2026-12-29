@@ -39,7 +39,7 @@ type reapingTerminal struct {
 
 func (*reapingTerminal) kind() string { return "reaping" }
 
-func (t *reapingTerminal) open(label, dir string, argv []string, record string) (window, error) {
+func (t *reapingTerminal) open(_ context.Context, label, dir string, argv []string, record string) (window, error) {
 	// Sourcing the wrapper keeps its pid ($$) and its path on the command line; what follows
 	// runs once it has written the exit file.
 	script := `. "$0"; while [ ! -f "$1" ]; do sleep 1; done`
