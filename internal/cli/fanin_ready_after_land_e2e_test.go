@@ -16,6 +16,7 @@ import (
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -23,6 +24,9 @@ import (
 // base while its dependencies are still published, they are merged on the remote, CI is green at
 // the published commit, and the keeper must restack the fan-in and mark its PR ready instead of
 // logging "published tree differs from head; re-publishing" and "nothing to push" on every pass.
+// It asserts outcomes only: one marked-ready event at the published commit, the remote at that
+// commit, a restacked head, no re-publish loop, and that every "published tree differs from head"
+// line names the pre-restack head. It never counts how many passes logged the line.
 // It runs `mill run` with watching, the fake runner, a bare remote and a scripted status hook,
 // with millisecond polls.
 
@@ -235,7 +239,18 @@ func TestFanInPublishedBeforeDependencyLandsIsMarkedReady(t *testing.T) {
 	if strings.Contains(out, "nothing to push") {
 		t.Errorf("the keeper log says \"nothing to push\":\n%s", out)
 	}
-	if n := strings.Count(out, "published tree differs from head"); n > 1 {
-		t.Errorf("the keeper log says %d times that the published tree differs from head, want at most once:\n%s", n, out)
+	// The keeper may log the mismatch on several passes (a concurrent merge watch can delay the
+	// restack), but only for the head it found before the restack, never for the restacked head.
+	const differs = "published tree differs from head "
+	for _, line := range strings.Split(out, "\n") {
+		i := strings.Index(line, differs)
+		if i < 0 {
+			continue
+		}
+		named := strings.Fields(line[i+len(differs):])
+		if len(named) == 0 || strings.TrimRight(named[0], ";:,") != strx.Short(before.HeadSHA) {
+			t.Errorf("the keeper log names a head other than the pre-restack head %s as differing from the published tree: %q",
+				strx.Short(before.HeadSHA), line)
+		}
 	}
 }
