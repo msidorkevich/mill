@@ -14,8 +14,17 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
+
+// defaultHerdrCallTimeout bounds each herdr call when Herdr.CallTimeout is unset: a herdr
+// whose server does not answer must not block a start or a close for ever.
+const defaultHerdrCallTimeout = 2 * time.Minute
+
+// herdrWaitDelay is how long a herdr call waits, once its process group was killed, for its
+// output to close before Wait gives up on it.
+const herdrWaitDelay = 5 * time.Second
 
 // Herdr runs each worker in its own new herdr tab in the operator's workspace (HO3). The
 // tab only shows the worker: stdout, stderr, the pid and the exit code all go through files
@@ -29,6 +38,9 @@ type Herdr struct {
 	Poll          time.Duration // how often pid and exit files are polled
 	StartTimeout  time.Duration // how long Start waits for the pid file
 	Grace         time.Duration // how long Wait waits for the exit file once the wrapper is gone
+	// CallTimeout bounds each herdr call (workspace list, tab create, pane run, tab close);
+	// 0 = defaultHerdrCallTimeout.
+	CallTimeout time.Duration
 	// Pgrun is the argv prefix that runs a command as the leader of a new process group, in
 	// place; empty = the running mill binary with `__pgrun --`.
 	Pgrun []string
@@ -44,7 +56,8 @@ type Herdr struct {
 	// Out receives the warning when WorkspaceName cannot be resolved; nil = os.Stderr.
 	Out io.Writer
 
-	resolveOnce sync.Once // guards the resolved* fields: tabs start concurrently
+	resolveMu   sync.Mutex // guards the resolved* fields: tabs start concurrently
+	resolved    bool       // the workspace list answered or failed for good
 	resolvedID  string
 	resolvedSrc string
 	resolvedErr error
@@ -69,21 +82,57 @@ func (h *Herdr) startTimeout() time.Duration { return orDefault(h.StartTimeout, 
 // pgrun returns the argv prefix that starts the worker in a new process group.
 func (h *Herdr) pgrun() ([]string, error) { return pgrunPrefix("herdr", h.Pgrun) }
 
-// herdr runs the herdr binary and returns its stdout. A failure includes herdr's stderr and
-// is a host failure (ErrHost): herdr or its server does not work, whatever the worker does.
-func (h *Herdr) herdr(args ...string) ([]byte, error) {
-	return h.herdrContext(context.Background(), args...)
+func (h *Herdr) callTimeout() time.Duration {
+	return orDefault(h.CallTimeout, defaultHerdrCallTimeout)
 }
 
-// herdrContext is herdr, stopped when ctx is done.
+// herdrContext runs the herdr binary and returns its stdout. A failure includes herdr's
+// stderr and is a host failure (ErrHost): herdr or its server does not work, whatever the
+// worker does. A call stopped because ctx is done is not a host failure.
 func (h *Herdr) herdrContext(ctx context.Context, args ...string) ([]byte, error) {
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, h.Bin, args...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, hostFailure(fmt.Errorf("herdr host: %s %s: %w: %s", h.Bin, strings.Join(args, " "), err, strings.TrimSpace(stderr.String())))
+	stdout, stderr, err := herdrCall(ctx, h.Bin, h.callTimeout(), args...)
+	if err != nil {
+		if errors.Is(err, ErrHost) || ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, hostFailure(fmt.Errorf("herdr host: %s %s: %w: %s", h.Bin, strings.Join(args, " "), err, strings.TrimSpace(string(stderr))))
 	}
-	return stdout.Bytes(), nil
+	return stdout, nil
+}
+
+// herdrCall runs bin with args, bounded by timeout and stopped when ctx is done. herdr runs
+// in its own process group, killed whole on timeout or cancel, so nothing it started outlives
+// the call. A timeout returns a host failure naming the herdr command and the timeout; a done
+// ctx returns an error wrapping ctx's error.
+func herdrCall(ctx context.Context, bin string, timeout time.Duration, args ...string) (stdout, stderr []byte, err error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var out, errb bytes.Buffer
+	cmd := exec.CommandContext(cctx, bin, args...)
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return KillGroup(cmd.Process.Pid) }
+	cmd.WaitDelay = herdrWaitDelay
+	err = cmd.Run()
+	if err == nil {
+		return out.Bytes(), errb.Bytes(), nil
+	}
+	name := "herdr " + herdrCommand(args)
+	switch {
+	case ctx.Err() != nil:
+		return out.Bytes(), errb.Bytes(), fmt.Errorf("herdr host: %s stopped: %w", name, ctx.Err())
+	case errors.Is(cctx.Err(), context.DeadlineExceeded):
+		return out.Bytes(), errb.Bytes(), hostFailure(fmt.Errorf("herdr host: %s did not answer within %v; check the herdr server: %w", name, timeout, context.DeadlineExceeded))
+	}
+	return out.Bytes(), errb.Bytes(), err
+}
+
+// herdrCommand names the herdr subcommand args run, e.g. "tab create".
+func herdrCommand(args []string) string {
+	if len(args) > 2 {
+		args = args[:2]
+	}
+	return strings.Join(args, " ")
 }
 
 // ResolveWorkspace returns the id of the herdr workspace worker tabs open in and where it
@@ -92,16 +141,28 @@ func (h *Herdr) herdrContext(ctx context.Context, args ...string) ([]byte, error
 // When that fails, it returns Workspace with an error saying so. The list runs at most once
 // per Herdr; later calls return the first result.
 func (h *Herdr) ResolveWorkspace() (id, source string, err error) {
+	return h.resolveWorkspaceContext(context.Background())
+}
+
+// resolveWorkspaceContext is ResolveWorkspace with the list stopped when ctx is done. A list
+// stopped that way is not remembered: the next call lists again.
+func (h *Herdr) resolveWorkspaceContext(ctx context.Context) (id, source string, err error) {
 	if h.WorkspaceName == "" {
 		return h.Workspace, "HERDR_WORKSPACE_ID", nil
 	}
-	h.resolveOnce.Do(func() {
-		h.resolvedID, h.resolvedSrc, h.resolvedErr = h.resolveWorkspace()
-	})
+	h.resolveMu.Lock()
+	defer h.resolveMu.Unlock()
+	if !h.resolved {
+		id, source, err := h.resolveWorkspace(ctx)
+		if ctx.Err() != nil {
+			return id, source, err
+		}
+		h.resolved, h.resolvedID, h.resolvedSrc, h.resolvedErr = true, id, source, err
+	}
 	return h.resolvedID, h.resolvedSrc, h.resolvedErr
 }
 
-func (h *Herdr) resolveWorkspace() (id, source string, err error) {
+func (h *Herdr) resolveWorkspace(ctx context.Context) (id, source string, err error) {
 	name := h.WorkspaceName
 	source = fmt.Sprintf("host.workspace %q", name)
 	fallback := "herdr's default workspace"
@@ -111,7 +172,7 @@ func (h *Herdr) resolveWorkspace() (id, source string, err error) {
 	fail := func(what string) (string, string, error) {
 		return h.Workspace, "HERDR_WORKSPACE_ID", fmt.Errorf("herdr host: %s; worker tabs open in %s instead: set host.workspace to the label or id of a workspace in `herdr workspace list`", what, fallback)
 	}
-	out, err := h.herdr("workspace", "list")
+	out, err := h.herdrContext(ctx, "workspace", "list")
 	if err != nil {
 		return fail(fmt.Sprintf("resolve %s: %v", source, err))
 	}
@@ -173,9 +234,12 @@ func parseWorkspaceList(out []byte) ([]herdrWorkspace, error) {
 }
 
 // workspace returns the resolved workspace id for a tab and writes the fallback warning to
-// Out once.
-func (h *Herdr) workspace() string {
-	id, _, err := h.ResolveWorkspace()
+// Out once. It fails only when ctx is done.
+func (h *Herdr) workspace(ctx context.Context) (string, error) {
+	id, _, err := h.resolveWorkspaceContext(ctx)
+	if cerr := ctx.Err(); cerr != nil {
+		return "", fmt.Errorf("herdr host: resolve the workspace for a worker tab: %w", cerr)
+	}
 	if err != nil {
 		h.warnOnce.Do(func() {
 			var out io.Writer = os.Stderr
@@ -185,7 +249,7 @@ func (h *Herdr) workspace() string {
 			fmt.Fprintf(out, "warning: %v\n", err)
 		})
 	}
-	return id
+	return id, nil
 }
 
 // herdrHandle is a worker running in a herdr tab.
@@ -218,15 +282,19 @@ type herdrTerminal struct{ h *Herdr }
 func (herdrTerminal) kind() string { return "herdr" }
 
 // open creates a tab, records it in the tab file and runs argv in the tab's root pane.
-func (t herdrTerminal) open(_ context.Context, label, dir string, argv []string, record string) (window, error) {
+// Every herdr call runs under ctx; a tab created before ctx is done is closed again.
+func (t herdrTerminal) open(ctx context.Context, label, dir string, argv []string, record string) (window, error) {
 	// Each worker gets its own tab, never --focus: the operator's focus stays where it is.
-	ws := t.h.workspace()
+	ws, err := t.h.workspace(ctx)
+	if err != nil {
+		return nil, err
+	}
 	args := []string{"tab", "create"}
 	if ws != "" {
 		args = append(args, "--workspace", ws)
 	}
 	args = append(args, "--label", label, "--cwd", dir)
-	out, err := t.h.herdr(args...)
+	out, err := t.h.herdrContext(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +308,7 @@ func (t herdrTerminal) open(_ context.Context, label, dir string, argv []string,
 	if err := writeTabFile(record, HerdrTab{Tab: tab, Workspace: ws, MillPID: os.Getpid()}); err != nil {
 		return nil, errors.Join(err, w.close())
 	}
-	if _, err := t.h.herdr(append([]string{"pane", "run", pane}, argv...)...); err != nil {
+	if _, err := t.h.herdrContext(ctx, append([]string{"pane", "run", pane}, argv...)...); err != nil {
 		return nil, errors.Join(err, w.close())
 	}
 	return w, nil
@@ -254,9 +322,10 @@ type herdrWindow struct {
 }
 
 // close closes the tab. A closed tab's tab file goes with it, so recovery never closes a
-// later tab that reuses its id.
+// later tab that reuses its id. The close runs under a fresh context bounded by CallTimeout:
+// it also closes the tab of a start that was cancelled.
 func (w *herdrWindow) close() error {
-	if _, err := w.host.herdr("tab", "close", w.tab); err != nil {
+	if _, err := w.host.herdrContext(context.Background(), "tab", "close", w.tab); err != nil {
 		return err
 	}
 	if err := os.Remove(w.file); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -360,14 +429,15 @@ func CloseHerdrTab(t HerdrTab) (closed bool, err error) {
 			return false, nil
 		}
 	}
-	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(bin, "tab", "close", t.Tab)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	stdout, stderr, err := herdrCall(context.Background(), bin, defaultHerdrCallTimeout, "tab", "close", t.Tab)
+	if err != nil {
+		if errors.Is(err, ErrHost) {
+			return false, fmt.Errorf("%w; close herdr tab %s by hand", err, t.Tab)
+		}
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
-		msg := strings.TrimSpace(stderr.String() + " " + stdout.String())
+		msg := strings.TrimSpace(string(stderr) + " " + string(stdout))
 		if tabMissing(msg) {
 			return false, nil
 		}
