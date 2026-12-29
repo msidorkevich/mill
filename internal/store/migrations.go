@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"syscall"
+	"time"
 )
 
 // migration is one schema step. Additive marks a migration that only adds tables, columns
@@ -812,15 +815,60 @@ func minReaderVersion(list []migration) int {
 	return min
 }
 
+// migrateAfterVersionRead, when set, is called by migrate right after it first reads the
+// schema version and before it takes the migration lock. Tests use it to hold stores at a
+// barrier.
+var migrateAfterVersionRead func()
+
+// migrateLockPoll is how often a held migration lock is retried.
+const migrateLockPoll = 20 * time.Millisecond
+
+// migrateLockTimeout bounds the wait for the migration lock. It only guards against a hang:
+// a migration holding it normally finishes long before.
+var migrateLockTimeout = 10 * time.Minute
+
 // migrate brings the database up to len(list). A database newer than list opens unmigrated
 // when its recorded minimum reader version is at most len(list); otherwise it is refused.
 // When the database has a schema (version > 0) and a migration is pending, backup is called
 // first with the old and new versions; if it fails nothing is migrated.
-func (s *Store) migrate(ctx context.Context, list []migration, backup func(old, new int) error) error {
+//
+// When lockPath is set, the backup and the migrations run holding an exclusive flock on
+// lockPath, and the version is read again once the lock is held: of several processes that
+// open an outdated database at once, the first migrates it (and takes the backup) and the
+// others find it current and do nothing.
+func (s *Store) migrate(ctx context.Context, list []migration, lockPath string, backup func(old, new int) error) (err error) {
 	latest := len(list)
 	cur, err := s.SchemaVersion(ctx)
 	if err != nil {
 		return fmt.Errorf("read schema version: %w", err)
+	}
+	if migrateAfterVersionRead != nil {
+		migrateAfterVersionRead()
+	}
+	if cur == latest {
+		return nil
+	}
+	if cur < latest && lockPath != "" {
+		f, err := lockMigrations(ctx, lockPath)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			// Closing the descriptor releases the flock too; unlock first so the release does
+			// not depend on close succeeding.
+			uerr := syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			cerr := f.Close()
+			if uerr != nil || cerr != nil {
+				err = errors.Join(err, fmt.Errorf("release the migration lock %s: %w", lockPath, errors.Join(uerr, cerr)))
+			}
+		}()
+		// Another process may have migrated while this one waited for the lock.
+		if cur, err = s.SchemaVersion(ctx); err != nil {
+			return fmt.Errorf("read schema version after taking the migration lock %s: %w", lockPath, err)
+		}
+		if cur == latest {
+			return nil
+		}
 	}
 	if cur > latest {
 		min, ok, err := s.recordedMinReader(ctx, cur)
@@ -832,7 +880,7 @@ func (s *Store) migrate(ctx context.Context, list []migration, backup func(old, 
 		}
 		return fmt.Errorf("database schema version %d is newer than this mill (%d); upgrade mill", cur, latest)
 	}
-	if cur > 0 && cur < latest && backup != nil {
+	if cur > 0 && backup != nil {
 		if err := backup(cur, latest); err != nil {
 			return fmt.Errorf("backup before migrating schema v%d to v%d failed, nothing was migrated (the database is still at v%d); fix the backups directory or free disk space and retry: %w", cur, latest, cur, err)
 		}
@@ -840,7 +888,7 @@ func (s *Store) migrate(ctx context.Context, list []migration, backup func(old, 
 	for v := cur; v < latest; v++ {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
-			return err
+			return fmt.Errorf("migration %d: begin transaction: %w", v+1, err)
 		}
 		if _, err := tx.ExecContext(ctx, list[v].SQL); err != nil {
 			tx.Rollback()
@@ -873,6 +921,36 @@ func (s *Store) migrate(ctx context.Context, list []migration, backup func(old, 
 		}
 	}
 	return nil
+}
+
+// lockMigrations opens lockPath (creating it if missing) and takes an exclusive flock on it,
+// retrying until it succeeds, migrateLockTimeout passes or ctx is done. The returned file
+// holds the lock. The file is never deleted.
+func lockMigrations(ctx context.Context, lockPath string) (*os.File, error) {
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open the migration lock %s: %w; check that its directory is writable", lockPath, err)
+	}
+	deadline := time.NewTimer(migrateLockTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(migrateLockPoll)
+	defer tick.Stop()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, errors.Join(fmt.Errorf("flock the migration lock %s: %w", lockPath, err), f.Close())
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			return nil, errors.Join(fmt.Errorf("migration lock %s still held after %v: another mill process may be stuck migrating the database; stop it and retry", lockPath, migrateLockTimeout), f.Close())
+		case <-ctx.Done():
+			return nil, errors.Join(fmt.Errorf("wait for the migration lock %s: %w; another mill process is migrating the database, retry when it finishes", lockPath, ctx.Err()), f.Close())
+		}
+	}
 }
 
 // recordedMinReader returns the minimum reader version the database records; ok is false
