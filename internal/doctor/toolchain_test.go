@@ -99,8 +99,8 @@ func TestDoctorFailsWhenDoctorCmdFails(t *testing.T) {
 func TestDoctorCmdTimesOut(t *testing.T) {
 	t.Parallel()
 	script, running := hangingScript(t)
-	// One process from start to end: doctor kills the shell it starts, not that shell's children.
-	cfg := "check_cmd = \"make check\"\ndoctor_cmds = [\"exec sh ./tool\"]\n"
+	// The shell starts a child; the timeout kills the whole process group.
+	cfg := "check_cmd = \"make check\"\ndoctor_cmds = [\"sh ./tool\"]\n"
 	r := runToolchainDoctor(toolchainRepo(t, cfg, "", script), 200*time.Millisecond)
 	testenv.Eventually(t, "every process of the timed-out command to be gone", func() bool { return !running() })
 	c := byName(r)["toolchain"]

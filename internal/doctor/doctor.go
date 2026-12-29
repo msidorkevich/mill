@@ -4,6 +4,7 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/shellcmd"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/sysload"
 )
@@ -77,6 +79,9 @@ type Options struct {
 	OutputEnv func(env []string, name string, args ...string) (string, error)
 	// CmdTimeout bounds each doctor_cmds command; zero means DefaultCmdTimeout.
 	CmdTimeout time.Duration
+	// CmdAfter starts each doctor_cmds timeout; the returned channel fires when it expires.
+	// Nil means time.After. Tests inject it to time a command out at a moment they choose.
+	CmdAfter func(time.Duration) <-chan time.Time
 	// StorePath overrides the shared store path; "" resolves it with project.StorePath from
 	// os.Getenv and the home directory.
 	StorePath string
@@ -375,7 +380,7 @@ func Run(ctx context.Context, opts Options) Report {
 	// toolchain and ignored_paths, only when the config names commands or paths
 	if cfgOK {
 		for _, cmd := range cfg.DoctorCmds {
-			if out, err := runDoctorCmd(ctx, cmd, paths.Root, opts.CmdTimeout); err != nil {
+			if out, err := runDoctorCmd(ctx, cmd, paths.Root, opts.CmdTimeout, opts.CmdAfter); err != nil {
 				add("toolchain", Fail, "%s in %s failed: %v; check that the command runs (and any tool environment such as env_allow variables)", cmd, paths.Root, err)
 			} else {
 				add("toolchain", OK, "%s: %s", cmd, out)
@@ -514,20 +519,24 @@ func tmuxSession(opts Options, bin, root string) (string, error) {
 }
 
 // runDoctorCmd runs cmd with `sh -c` in root, bounded by timeout, and returns the first
-// line of its output with a letter or digit in it.
-func runDoctorCmd(ctx context.Context, command, root string, timeout time.Duration) (string, error) {
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, "sh", "-c", command)
-	cmd.Dir = root
-	// The command may leave a child holding the output pipe; do not wait on it forever.
-	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.CombinedOutput()
-	if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+// line of its output with a letter or digit in it. after starts the timeout; nil means
+// time.After.
+func runDoctorCmd(ctx context.Context, command, root string, timeout time.Duration, after func(time.Duration) <-chan time.Time) (string, error) {
+	var buf bytes.Buffer
+	res := shellcmd.Run(ctx, shellcmd.Spec{Argv: shellcmd.Shell(command), Dir: root, Stdout: &buf, Stderr: &buf, Timeout: timeout, After: after})
+	out := buf.Bytes()
+	switch {
+	case res.TimedOut:
 		return "", fmt.Errorf("timed out after %s", timeout)
-	}
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", err, lastLines(string(out), 5))
+	case res.Err != nil:
+		return "", fmt.Errorf("%w: %s", res.Err, lastLines(string(out), 5))
+	case res.Canceled:
+		return "", fmt.Errorf("canceled: %s", lastLines(string(out), 5))
+	case res.ExitCode == -1:
+		// shellcmd reports -1 for a command a signal ended (outside a timeout or cancel).
+		return "", fmt.Errorf("killed by a signal: %s", lastLines(string(out), 5))
+	case res.ExitCode != 0:
+		return "", fmt.Errorf("exit status %d: %s", res.ExitCode, lastLines(string(out), 5))
 	}
 	for _, l := range strings.Split(string(out), "\n") {
 		if l = strings.TrimSpace(l); strings.IndexFunc(l, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0 {
