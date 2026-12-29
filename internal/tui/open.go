@@ -31,6 +31,10 @@ func runCapture(ctx context.Context, bin string, args []string) (string, string,
 // in a new tmux window when the selected host is tmux, otherwise in a shell that suspends the
 // TUI until it exits. A tmux window opened from outside tmux needs an attach to be seen.
 func (m *Model) openWorktree(taskID string) tea.Cmd {
+	if m.overlay == overlayDetail && m.detail.planned != nil {
+		m.cmds.note("%s", plannedOnly(m.detail.planned.ID))
+		return nil
+	}
 	if taskID == "" {
 		m.cmds.note("open worktree: select a task first")
 		return nil
