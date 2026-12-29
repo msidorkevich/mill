@@ -928,6 +928,16 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 			errs = append(errs, err)
 			r.failed = err
 		}
+	} else if need, err := baseNeedsRefresh(ctx, r.s, r.paths.Root); err != nil {
+		errs = append(errs, err)
+	} else if need {
+		// No keeper pass watched the base: read it here so a red state that went green
+		// releases the scheduler's hold at its next poll.
+		ko := keeper.Options{Store: r.s, Cfg: cfg, Config: r.env.liveConfig, Paths: r.paths,
+			Host: r.p.Host, Pipeline: r.p, Out: out, Stderr: r.env.Stderr, Sleep: r.env.FetchSleep}
+		if err := keeper.RefreshBase(ctx, ko); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	out.mu.Lock()
 	text := buf.String()
