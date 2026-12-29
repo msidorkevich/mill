@@ -4967,6 +4967,54 @@ docs task ticks it and moves it into the goal's section.
   and the next pass logged the line again for the same head b5c793de. The test passed on Ubuntu and
   on the macOS re-run. It should assert the outcome (the PR is marked ready, no re-publish loop)
   rather than how many passes saw the head.
+- [ ] Finding 342: `TestRetryHeldWorkPublishesWhilePendingTaskStarts`
+  (`internal/cli/retry_held_work_test.go`) hangs until the package timeout when its publish hook is
+  gone, instead of failing. On the macOS run of #1444 (`g183/host-reap-injected-clock`, head
+  84ccf3fa) it sat for 14m40s until the 20-minute `go test` timeout: the test opens the FIFO
+  `release` for writing, and that open blocks forever once the hook (`cat release`) has exited.
+  The reap change was what killed the hook (the CI fixer's rework passed), but the wait is not
+  end-aware: a wait whose producer can end must fail at once when it ends (CLAUDE.md). Open the FIFO
+  so that a missing reader fails the test, or wait on the hook's exit as well.
+- [ ] Finding 343: a `go test` timeout makes the CI triage "cannot decide" though the log names the
+  running test. On a package timeout gotestsum prints `=== FAIL: internal/cli  (0.00s)` for the
+  package (no test name) as well as `=== FAIL: internal/cli <Test> (unknown)`.
+  `cistatus.FailingTests` returns the test but `named=false` because of the package-level line, so
+  `ciTriage` said "the log of check ... names no failing test" and queued a CI fixer (#1444,
+  84ccf3fa). A package-level FAIL line next to a named running test (or `panic: test timed out ...
+  running tests:`) should count as named.
+- [ ] Finding 344: a matrix job cancelled before it expanded keeps a PR "pending" forever. On #1444
+  (head 46afac44) an earlier workflow run was cancelled by the concurrency group before its matrix
+  expanded, so GitHub recorded one check run named plain `check` (cancelled). The newer run's jobs
+  are named `check (ubuntu-latest)` and `check (macos-latest)`, so nothing ever supersedes `check`.
+  `hooks/github/pr.sh` maps the newest run of each name, and a cancelled run with no `no-runner`
+  mark becomes `pending`; the overall state stayed `pending` with both legs green, and the PR
+  stayed a draft for more than two hours until the operator stepped in. A cancelled check run whose
+  check suite (workflow run) is superseded by a newer run of the same workflow for the head, or
+  whose name is the unexpanded prefix of completed runs (`check` vs `check (...)`), should be
+  dropped rather than read as pending.
+- [ ] Finding 345: a red combined check holds green drafts that a probe proved green. `g184`
+  `plan-records-planning` (#1457) shares paths with two `g183` tasks, so `combinedWait` holds it
+  until `Store.GreenCombinedCovers` finds a green `combined-checked` event that covers them. The
+  combined check on aa0394c6 was red only because of `g184/tui-planned-tasks-list` (merge conflict
+  in `internal/tui`); probes 3, 5 and 7, each with `plan-records-planning` and the overlapping
+  `g183` branches on the same base, were green. `GreenCombinedCovers` reads only the overall
+  `result`, so #1457 stayed a draft. It can also never clear: the culprit is a descendant of
+  `plan-records-planning` (through `planview-builder`, which publishes only when #1457 lands). A
+  green probe that holds every overlapping branch at its current head on the current base should
+  count as covering them.
+- [ ] Finding 346: plans are deep chains, and each level costs about 40 minutes of wall time after
+  verification. In `g179`-`g181` the late tasks waited 50-153 minutes from verified to published,
+  one CI run, merge, restack and re-gate per level of the DAG, and docs tasks depend on every
+  sibling, so they publish last. `g184` has chains of six levels (`store-goal-unblock` ->
+  `store-plan-runs` -> `plan-records-planning` -> `planview-builder` -> `goal-show-planned` ->
+  `goal-cli-shown-status` -> `e2e-goal-truth`). The planner prompt and plan rules should prefer
+  wide graphs (a dependency only where a task needs another's code), and a docs task could publish
+  stacked while its siblings are still in CI.
+- [ ] Finding 347: every restack re-gates locally, though most restacks move the base past commits
+  that do not reach the task's packages. Late tasks in `g179`-`g181` were restacked 1-5 times and
+  gated 2-5 times, 5-9 minutes a gate, on the critical path. `restack_gate` defaults to `local`
+  (CONFIG.md); `ci` was used three times. mill could skip the local gate after a clean rebase when
+  the new base commits do not reach the task's packages (`ci_reach_cmd`), and leave the rest to CI.
 
 ### Later
 
