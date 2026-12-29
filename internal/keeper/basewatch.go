@@ -17,6 +17,22 @@ var baseWatchLogged sync.Map // baseWatchKey -> struct{}
 
 type baseWatchKey struct{ root, head string }
 
+// RefreshBase fetches the configured remote and records the base CI state of the current remote
+// base head, without a goal pass: the same read a pass makes at its end (the status hook, then
+// RecordBaseCI; a hook failure is logged once per head and changes nothing). Without a status
+// hook it does nothing and returns nil. A failed fetch is an error.
+func RefreshBase(ctx context.Context, o Options) error {
+	if o.Cfg.Status == "" {
+		return nil
+	}
+	if err := gitx.FetchRetry(ctx, o.Fetch, o.Sleep, o.Paths.Root, o.Cfg.Remote); err != nil {
+		return fmt.Errorf("fetch %s to read the CI of its base branch %q: %w; check the network and that the remote %q is reachable, then run it again",
+			o.Cfg.Remote, o.Cfg.BaseBranch, err, o.Cfg.Remote)
+	}
+	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch}
+	return k.watchBase(ctx)
+}
+
 // watchBase reads the CI status of the remote base head (already fetched by the pass) with the
 // status hook and records it as the base CI state: red with the failing checks, their parsed
 // tests and the run URL, green, or pending. It skips a head whose stored state is final (green);

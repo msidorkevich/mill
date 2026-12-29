@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -177,5 +178,75 @@ func TestWatchBaseWithoutStatusHookDoesNothing(t *testing.T) {
 	}
 	if n := bwCalls(t, calls); n != 0 {
 		t.Fatalf("hook runs = %d", n)
+	}
+}
+
+func TestRefreshBaseRecordsGreenForNewHeadReplacingRed(t *testing.T) {
+	k, e, status, _, _ := bwSetup(t)
+	bwWrite(t, status, bwRed)
+	if err := k.watchBase(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	old := bwState(t, k)
+	if old.State != store.BaseCIRed {
+		t.Fatalf("state = %+v, want red", old)
+	}
+	newHead := e.moveMain(t, "other.txt", "x\n")
+	bwWrite(t, status, bwGreen)
+	if err := RefreshBase(context.Background(), e.o); err != nil {
+		t.Fatal(err)
+	}
+	b := bwState(t, k)
+	if b.State != store.BaseCIGreen || b.HeadSHA != newHead || b.HeadSHA == old.HeadSHA {
+		t.Fatalf("state = %+v, want green at %s", b, newHead)
+	}
+}
+
+func TestRefreshBaseWithoutStatusHookChangesNothing(t *testing.T) {
+	k, e, status, calls, _ := bwSetup(t)
+	bwWrite(t, status, bwRed)
+	if err := k.watchBase(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := bwState(t, k)
+	e.moveMain(t, "other.txt", "x\n")
+	e.o.Cfg.Status = ""
+	if err := RefreshBase(context.Background(), e.o); err != nil {
+		t.Fatal(err)
+	}
+	after := bwState(t, k)
+	if after.State != before.State || after.HeadSHA != before.HeadSHA {
+		t.Fatalf("state = %+v, want %+v", after, before)
+	}
+	if n := bwCalls(t, calls); n != 1 {
+		t.Fatalf("hook runs = %d, want 1", n)
+	}
+}
+
+func TestRefreshBaseRecordsRedWithNewHead(t *testing.T) {
+	k, e, status, _, _ := bwSetup(t)
+	bwWrite(t, status, bwGreen)
+	if err := k.watchBase(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	newHead := e.moveMain(t, "other.txt", "x\n")
+	bwWrite(t, status, bwRed)
+	if err := RefreshBase(context.Background(), e.o); err != nil {
+		t.Fatal(err)
+	}
+	b := bwState(t, k)
+	if b.State != store.BaseCIRed || b.HeadSHA != newHead || len(b.Checks) != 1 {
+		t.Fatalf("state = %+v, want red at %s", b, newHead)
+	}
+}
+
+func TestRefreshBaseFetchFailureNamesRemoteAndNextStep(t *testing.T) {
+	_, e, status, _, _ := bwSetup(t)
+	bwWrite(t, status, bwGreen)
+	e.o.Fetch = func(context.Context, string, string) error { return os.ErrPermission }
+	e.o.Sleep = func(context.Context, time.Duration) error { return nil }
+	err := RefreshBase(context.Background(), e.o)
+	if err == nil || !strings.Contains(err.Error(), "origin") || !strings.Contains(err.Error(), "main") || !strings.Contains(err.Error(), "run it again") {
+		t.Fatalf("err = %v, want one naming the remote and branch and what to do", err)
 	}
 }
