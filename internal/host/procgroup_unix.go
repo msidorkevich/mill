@@ -255,18 +255,23 @@ func withinWindow(procs []GroupProcess, since, until time.Time) []Leftover {
 // process is left alone. It returns the processes found at the start, with Found "marker" or
 // "parent". An empty marker fails.
 func ReapAttemptGroups(pgids []int, since time.Time, marker string, rootPID int, grace, poll time.Duration) ([]Leftover, error) {
-	return reapAttemptGroups(pgids, func() ([]Leftover, error) { return GroupProcesses(pgids, since) }, marker, rootPID, grace, poll)
+	return rclkReapAttemptGroups(pgids, since, marker, rootPID, grace, poll, rclkReal)
+}
+
+// rclkReapAttemptGroups is ReapAttemptGroups waiting out the grace on clk.
+func rclkReapAttemptGroups(pgids []int, since time.Time, marker string, rootPID int, grace, poll time.Duration, clk rclkClock) ([]Leftover, error) {
+	return reapAttemptGroups(pgids, func() ([]Leftover, error) { return GroupProcesses(pgids, since) }, marker, rootPID, grace, poll, clk)
 }
 
 // ReapAttemptGroupsWithin is ReapAttemptGroups for processes that started within
 // [since, until], as GroupProcessesWithin finds them.
 func ReapAttemptGroupsWithin(pgids []int, since, until time.Time, marker string, rootPID int, grace, poll time.Duration) ([]Leftover, error) {
-	return reapAttemptGroups(pgids, func() ([]Leftover, error) { return GroupProcessesWithin(pgids, since, until) }, marker, rootPID, grace, poll)
+	return reapAttemptGroups(pgids, func() ([]Leftover, error) { return GroupProcessesWithin(pgids, since, until) }, marker, rootPID, grace, poll, rclkReal)
 }
 
 // reapAttemptGroups reaps the processes of group that attemptOwned accepts, checking the
 // same filter during the grace.
-func reapAttemptGroups(pgids []int, group func() ([]Leftover, error), marker string, rootPID int, grace, poll time.Duration) ([]Leftover, error) {
+func reapAttemptGroups(pgids []int, group func() ([]Leftover, error), marker string, rootPID int, grace, poll time.Duration, clk rclkClock) ([]Leftover, error) {
 	if marker == "" {
 		return nil, fmt.Errorf("reap leftover processes of process groups %v: no attempt marker given: pass the marker the attempt was started with", pgids)
 	}
@@ -295,7 +300,7 @@ func reapAttemptGroups(pgids []int, group func() ([]Leftover, error), marker str
 	if err != nil {
 		return nil, fmt.Errorf("reap leftover process groups: %w", err)
 	}
-	if errs := reapFound(found, list, grace, poll); errs != nil {
+	if errs := reapFound(found, list, grace, poll, clk); errs != nil {
 		return found, fmt.Errorf("reap leftover processes of process groups %v: %w: stop them by hand with kill", pgids, errs)
 	}
 	return found, nil

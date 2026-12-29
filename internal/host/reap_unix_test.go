@@ -166,6 +166,50 @@ func TestReapMarkedKillsOnlyProcessesWithTheExactMarker(t *testing.T) {
 	}
 }
 
+// rclkFake is a fake clock for the reap grace: sleep advances now by d and adds d to slept.
+// Before each sleep it records whether p had already ended, so a SIGKILL sent before the
+// grace is seen. It yields so the real process can be polled.
+type rclkFake struct {
+	p          *reapProc
+	now        time.Time
+	slept      time.Duration
+	endedEarly time.Duration // slept when p was first seen ended during the grace, or -1
+}
+
+func rclkNewFake(p *reapProc) *rclkFake {
+	return &rclkFake{p: p, now: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), endedEarly: -1}
+}
+
+func (c *rclkFake) clock() rclkClock {
+	return rclkClock{
+		now: func() time.Time { return c.now },
+		sleep: func(d time.Duration) {
+			if c.endedEarly < 0 && c.p.exited() {
+				c.endedEarly = c.slept
+			}
+			c.now = c.now.Add(d)
+			c.slept += d
+			runtime.Gosched()
+		},
+	}
+}
+
+// rclkCheckKilledAfterGrace fails t unless p stayed alive while the fake clock waited out
+// grace, the clock advanced by at least grace before the reap returned, and p ended by
+// SIGKILL.
+func rclkCheckKilledAfterGrace(t *testing.T, c *rclkFake, p *reapProc, grace time.Duration) {
+	t.Helper()
+	if c.endedEarly >= 0 {
+		t.Fatalf("process ended after %v of the grace of %v on the fake clock, want it alive until SIGKILL", c.endedEarly, grace)
+	}
+	if c.slept < grace {
+		t.Fatalf("reap slept %v on the fake clock before SIGKILL, want at least the grace of %v", c.slept, grace)
+	}
+	if sig := reapWaitExit(t, p); sig != syscall.SIGKILL {
+		t.Fatalf("process ended by %v, want SIGKILL", sig)
+	}
+}
+
 func TestReapMarkedKillsAProcessThatIgnoresTermAfterGrace(t *testing.T) {
 	t.Parallel()
 	bin := reapSleepBin(t)
@@ -173,20 +217,15 @@ func TestReapMarkedKillsAProcessThatIgnoresTermAfterGrace(t *testing.T) {
 	p := reapStart(t, bin, m, true)
 
 	const grace = 200 * time.Millisecond
-	start := time.Now()
-	found, err := ReapMarked(m, grace, 5*time.Millisecond)
+	clk := rclkNewFake(p)
+	found, err := rclkReapMarked(m, grace, 5*time.Millisecond, clk.clock())
 	if err != nil {
 		t.Fatalf("ReapMarked: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed < grace {
-		t.Fatalf("ReapMarked returned after %v, before the grace of %v", elapsed, grace)
 	}
 	if want := []Leftover{{PID: p.pid(), Command: "sleep", Found: "marker"}}; !slices.Equal(found, want) {
 		t.Fatalf("found %v, want %v", found, want)
 	}
-	if sig := reapWaitExit(t, p); sig != syscall.SIGKILL {
-		t.Fatalf("process ended by %v, want SIGKILL", sig)
-	}
+	rclkCheckKilledAfterGrace(t, clk, p, grace)
 }
 
 func TestReapMarkedWithNoProcessesFindsNone(t *testing.T) {
