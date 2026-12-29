@@ -201,6 +201,10 @@ func (o RestackOps) Republish(ctx context.Context, t store.Task, rp Republishing
 		if errors.As(err, &de) {
 			return o.DeletedReviewBranch(ctx, t, err, rp.Failed)
 		}
+		var pe *publish.PushRefusedError
+		if errors.As(err, &pe) {
+			return o.BlockPushRefused(ctx, t, pe)
+		}
 		return o.Worker.Block(ctx, t.ID, fmt.Sprintf("%s %s: %v", o.Prefix, rp.Failed, err))
 	}
 	res := Republished{TaskID: t.ID, Ref: pr.Ref, SHA: pr.SHA, Parent: pr.Parent}
@@ -219,6 +223,47 @@ func (o RestackOps) Republish(ctx context.Context, t store.Task, rp Republishing
 		o.Worker.Logf("%s: republished %s at %s (parent %s)", t.ID, pr.Ref, strx.Short(pr.SHA), strx.Short(pr.Parent))
 	}
 	publish.PrintHookReport(o.Worker.Out, os.Stderr, pr)
+	return nil
+}
+
+// BlockPushRefused blocks t, whose re-publish the forge refused with pe, as a publish block at
+// its approved attempt (claimwork.Worker.BlockPublish), with "<Prefix> push refused by the forge
+// after N tries: <err>": `mill task retry` and `mill run --retry-blocked` then publish the
+// verified head again without a new attempt. The approved attempt of a published task is its
+// latest; a task with neither an approval nor a publish is blocked plainly.
+func (o RestackOps) BlockPushRefused(ctx context.Context, t store.Task, pe *publish.PushRefusedError) error {
+	tries := fmt.Sprintf("%d tries", pe.Tries)
+	if pe.Tries == 1 {
+		tries = "1 try"
+	}
+	reason := fmt.Sprintf("%s push refused by the forge after %s: %v", o.Prefix, tries, pe)
+	if t.Status == store.TaskVerified && t.Approved && t.ApprovedAttempt > 0 {
+		return o.Worker.BlockPublish(ctx, t.ID, t.ApprovedAttempt, reason, pe)
+	}
+	// A published task's approval was used up by its publish: the attempt it was published at,
+	// its latest, is the approved one.
+	attempt := 0
+	if t.Approved {
+		attempt = t.ApprovedAttempt
+	}
+	if store.IsPublished(t.Status) {
+		n, err := o.Store.MaxAttemptN(ctx, t.ID)
+		if err != nil {
+			return fmt.Errorf("read the latest attempt of %s to block it after its refused push (%s): %w", t.ID, reason, err)
+		}
+		attempt = max(attempt, n)
+	}
+	if attempt <= 0 {
+		return o.Worker.Block(ctx, t.ID, reason)
+	}
+	// The store takes a publish block of a blocked task only (store.BlockPublish): a published
+	// one is blocked first, then marked with its approved attempt.
+	if err := o.Worker.Block(ctx, t.ID, reason); err != nil {
+		return err
+	}
+	if err := o.Store.BlockPublish(ctx, t.ID, attempt, reason); err != nil {
+		return fmt.Errorf("%s is blocked (%s) but marking it a publish block failed: %w; run `mill task rebase %s` to publish it", t.ID, reason, err, t.ID)
+	}
 	return nil
 }
 
