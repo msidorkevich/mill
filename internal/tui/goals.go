@@ -198,7 +198,29 @@ func (v *goalsView) planningLines() string {
 		fmt.Fprintf(&b, "planning: %q (pid %d, started %s ago)\n",
 			frameFitTitle(strx.OneLine(r.GoalText), planningTextMax), r.PID, keeperDur(v.snap.At.Sub(r.StartedAt)))
 	}
+	for _, e := range v.snap.RunsErr {
+		fmt.Fprintf(&b, "✗ reading the run lock of %s failed: %v\n", e.Repo, e.Err)
+	}
+	for _, r := range v.snap.Runs {
+		b.WriteString(runServesLine(r) + "\n")
+	}
 	return b.String()
+}
+
+// runServesLine is the line of a held run: its pid, the goals it serves and when it started.
+func runServesLine(r runServes) string {
+	serves := "every goal of " + r.Repo
+	if !r.Every {
+		serves = strings.Join(r.Goals, ", ")
+	}
+	line := fmt.Sprintf("run: pid %d serves %s", r.PID, serves)
+	if !r.Started.IsZero() {
+		line += " (started " + r.Started.Local().Format("15:04") + ")"
+	}
+	if r.Stale != "" {
+		line += " [stale: " + strx.OneLine(r.Stale) + "]"
+	}
+	return line
 }
 
 // goalColumns holds the widths of the goal rows' columns that depend on the goals.
