@@ -34,13 +34,15 @@ var (
 // test-binary timeout. Lines may carry a leading RFC 3339 timestamp and ANSI colour escapes (a
 // GitHub Actions log); both are removed first. A gotestsum "✖  <pkg>" line closes a failing
 // package like "FAIL\t<pkg>". named is false when the log names no failing test or a failing package
-// has no named test (a build error, another panic).
+// has no named test (a build error, another panic). A package-level
+// gotestsum "=== FAIL: <pkg>" line is named when the log names a failing test of that package.
 func FailingTests(log string) (tests []FailedTest, named bool) {
 	var pending []string // tests seen since the last package line, package not yet known
 	named = true
 	listed := map[string]bool{} // packages with a test named by a gotestsum line
 	summed := map[string]bool{} // test names resolved by a gotestsum summary line
 	var bare []string           // failed packages that had no pending name when closed
+	var pkgFailed []string      // packages of "=== FAIL: <pkg>" lines without a test
 	inTimeout, inRunning := false, false
 	for _, line := range strings.Split(strings.ReplaceAll(log, "\r\n", "\n"), "\n") {
 		line = logSGR.ReplaceAllString(logTimestamp.ReplaceAllString(line, ""), "")
@@ -66,8 +68,8 @@ func FailingTests(log string) (tests []FailedTest, named bool) {
 			pending = slices.DeleteFunc(pending, func(n string) bool { return n == m[2] })
 			continue
 		}
-		if logSumPkgFail.MatchString(line) {
-			named = false
+		if m := logSumPkgFail.FindStringSubmatch(line); m != nil {
+			pkgFailed = append(pkgFailed, m[1])
 			continue
 		}
 		if m := logGoFail.FindStringSubmatch(line); m != nil {
@@ -89,6 +91,7 @@ func FailingTests(log string) (tests []FailedTest, named bool) {
 		}
 		if failed {
 			for _, name := range pending {
+				listed[m[1]] = true
 				tests = append(tests, FailedTest{Pkg: m[1], Name: name})
 			}
 			if len(pending) == 0 {
@@ -97,6 +100,11 @@ func FailingTests(log string) (tests []FailedTest, named bool) {
 		}
 		pending = nil
 		inTimeout = false
+	}
+	for _, pkg := range pkgFailed {
+		if !listed[pkg] {
+			named = false
+		}
 	}
 	for _, pkg := range bare {
 		if !listed[pkg] {

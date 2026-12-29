@@ -1,0 +1,15 @@
+2026-12-27T10:45:51.1769315Z ##[group]Run gotestsum --format standard-verbose ./...
+2026-12-27T10:50:51.1769316Z === RUN   TestX
+2026-12-27T10:50:51.1769317Z panic: test timed out after 20m0s
+2026-12-27T10:50:51.1769318Z 	running tests:
+2026-12-27T10:50:51.1769319Z 		TestX (20m0s)
+2026-12-27T10:50:51.1769320Z 
+2026-12-27T10:50:51.1769321Z goroutine 1 [running]:
+2026-12-27T10:50:52.1769322Z [31m✖[0m  internal/cli (20m0.01s)
+2026-12-27T10:50:52.1769323Z 
+2026-12-27T10:50:52.1769324Z === [31mFAIL[0m: internal/cli TestX (unknown)
+2026-12-27T10:50:52.1769325Z 
+2026-12-27T10:50:52.1769326Z === [31mFAIL[0m: internal/cli  (0.00s)
+2026-12-27T10:50:52.1769327Z 
+2026-12-27T10:50:53.1769328Z DONE 1 tests, 1 failure in 1200.1s
+2026-12-27T10:50:53.1769329Z ##[error]Process completed with exit code 1.
