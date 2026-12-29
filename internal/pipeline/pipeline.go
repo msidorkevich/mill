@@ -34,6 +34,7 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/sysload"
+	"github.com/msidorkevich/mill/internal/wtsave"
 )
 
 // Tools each role may use.
@@ -584,6 +585,14 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				}
 				if ar.rateLimited {
 					out.LimitRunner = p.runnerName(runner.RoleImplementer)
+				}
+				// A stopped attempt leaves nothing behind: its changes go to a patch.
+				saved, err := wtsave.Save(ctx, p.Store, p.Paths.Runs, t.ID, br.Worktree, br.HeadSHA, ar.stop)
+				if err != nil {
+					return out, fmt.Errorf("attempt %d of %s stopped (%s), and saving worktree %s failed: %w", n, t.ID, ar.stop, br.Worktree, err)
+				}
+				if saved.Saved {
+					p.logf("%s a%d saved uncommitted changes to %s (%d file(s)); worktree reset to %s", t.ID, n, saved.Patch, len(saved.Files), strx.ShortN(br.HeadSHA, 10))
 				}
 				return p.block(ctx, t.ID, store.PhaseImplement, ar.stop, out, nil)
 			}
@@ -1726,6 +1735,30 @@ func (p *Pipeline) prepare(ctx context.Context, t store.Task) (store.Branch, err
 		if br.Worktree != "" {
 			wt = br.Worktree
 		}
+		// A killed run may have left uncommitted work or a merge or rebase halfway: save it as
+		// a patch and start from the branch's head. A rebase halfway detaches HEAD, so it is
+		// aborted before the worktree is checked to be on the branch. Resetting to the branch
+		// ref, not HEAD, never moves the branch to the commit a rebase stopped at.
+		head := "refs/heads/" + name
+		save := func() error {
+			saved, err := wtsave.Save(ctx, p.Store, p.Paths.Runs, t.ID, wt, head, "prepare found uncommitted changes")
+			if err != nil {
+				return fmt.Errorf("prepare worktree %s: %w", wt, err)
+			}
+			if saved.Saved {
+				p.logf("%s: saved uncommitted changes to %s (%d file(s)); worktree reset to %s", t.ID, saved.Patch, len(saved.Files), name)
+			}
+			return nil
+		}
+		savedEarly := false
+		if _, statErr := os.Stat(wt); statErr == nil && !gitx.IsWorktreeOn(ctx, wt, name) {
+			if rebase, rerr := gitx.RebaseInProgress(ctx, wt); rerr == nil && rebase {
+				if err := save(); err != nil {
+					return br, err
+				}
+				savedEarly = true
+			}
+		}
 		if !gitx.IsWorktreeOn(ctx, wt, name) {
 			if !gitx.BranchExists(ctx, p.Paths.Root, name) {
 				return br, fmt.Errorf("branch %s is recorded but missing from git", name)
@@ -1741,14 +1774,10 @@ func (p *Pipeline) prepare(ctx context.Context, t store.Task) (store.Branch, err
 			}
 		}
 		br.Worktree = wt
-		// A killed run may have left uncommitted work; keep it so the next attempt builds on it.
-		msg := fmt.Sprintf("mill: %s interrupted attempt\n\nMill-Task: %s\n", t.ID, t.ID)
-		_, changed, err := commitWorktree(ctx, wt, msg)
-		if err != nil {
-			return br, fmt.Errorf("commit interrupted work in %s: %w", wt, err)
-		}
-		if changed {
-			p.logf("%s: committed uncommitted work from an interrupted attempt", t.ID)
+		if !savedEarly {
+			if err := save(); err != nil {
+				return br, err
+			}
 		}
 		if head, err := gitx.RevParse(ctx, wt, "HEAD"); err == nil {
 			br.HeadSHA = head

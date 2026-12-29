@@ -149,7 +149,7 @@ func TestRetryAfterHeadMovedStartsImplementer(t *testing.T) {
 	assertRetryImplements(t, e)
 }
 
-func TestRetryWithDirtyWorktreeStartsImplementer(t *testing.T) {
+func TestRetryWithDirtyWorktreeSavesItAndResumesAtTheVerifier(t *testing.T) {
 	t.Parallel()
 	e, _ := resumeSetup(t, "grep -q hello hello.txt", resumeScript(verdict("pass")), nil)
 	br, err := e.p.Store.GetBranch(context.Background(), "r")
@@ -159,7 +159,20 @@ func TestRetryWithDirtyWorktreeStartsImplementer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(br.Worktree, "extra.txt"), []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	assertRetryImplements(t, e)
+	callsBefore := len(e.fake.Calls())
+	// prepare saves the dirty change as a patch and resets to the head the gate passed at.
+	if out := e.run(t, "r"); out.Status != store.TaskVerified {
+		t.Fatalf("retry = %+v\n%s", out, e.out)
+	}
+	if calls := e.fake.Calls()[callsBefore:]; len(calls) != 1 || calls[0].Role != runner.RoleVerifier {
+		t.Fatalf("retry runner calls = %+v, want exactly one verifier call", calls)
+	}
+	if evs := e.events(t, "r", "worktree-saved"); len(evs) != 1 {
+		t.Fatalf("worktree-saved events = %v, want 1", evs)
+	}
+	if _, err := os.Stat(filepath.Join(br.Worktree, "extra.txt")); !os.IsNotExist(err) {
+		t.Fatalf("extra.txt left in the worktree: %v", err)
+	}
 }
 
 func TestRetryBlockedInImplementOrGateStartsImplementer(t *testing.T) {
