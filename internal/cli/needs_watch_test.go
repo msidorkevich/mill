@@ -13,7 +13,7 @@ import (
 )
 
 // cnwLine is the no-watch line of g1 in needsRepo when no pass was recorded.
-const cnwLine = "g1     g1 — no keeper watch: merges and CI are not checked  ->  mill keep g1 --watch\n"
+const cnwLine = "g1     g1 — no keeper watch: merges and CI are not checked  ->  mill run g1\n"
 
 // cnwWatch records a watch of g1 held by this test process, so it is live, whose pass ended at
 // end with passErr.
@@ -59,7 +59,7 @@ func TestNeedsWatchListsPublishedGoalWithoutWatch(t *testing.T) {
 		t.Fatalf("needs lacks %q: %+v", cnwLine, r)
 	}
 	items := cnwItems(t, root, Env{})
-	if len(items) != 1 || items[0].GoalID != "g1" || items[0].Command != "mill keep g1 --watch" || items[0].Key != "k" {
+	if len(items) != 1 || items[0].GoalID != "g1" || items[0].Command != "mill run g1" || items[0].Key != "k" {
 		t.Fatalf("no-watch items = %+v, want one for g1 with key k", items)
 	}
 }
@@ -84,7 +84,7 @@ func TestNeedsWatchShowsErrorOfFailedPass(t *testing.T) {
 	cnwWatch(t, root, end, "fetch origin: no route to host")
 	env := Env{Now: func() time.Time { return end.Add(3 * time.Minute) }}
 	r := runEnv(t, root, env, "needs")
-	want := "g1     g1 — keeper pass failed; last pass 3 minutes ago (reason: fetch origin: no route to host)  ->  mill keep g1 --watch\n"
+	want := "g1     g1 — keeper pass failed; last pass 3 minutes ago (reason: fetch origin: no route to host)  ->  mill run g1\n"
 	if r.code != ExitOK || !strings.Contains(r.stdout, want) {
 		t.Fatalf("needs lacks %q: %+v", want, r)
 	}

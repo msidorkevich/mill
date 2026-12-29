@@ -46,7 +46,7 @@ func TestNeedsNoWatchItemShownForGoalOutsideSchedulerScope(t *testing.T) {
 	if item == nil {
 		t.Fatalf("items = %+v, want a no-watch item for g1", got)
 	}
-	if item.Command != "mill keep g1 --watch" || item.Key != "k" {
-		t.Errorf("item = %+v, want command `mill keep g1 --watch` and key k", *item)
+	if item.Command != "mill run g1" || item.Key != "k" {
+		t.Errorf("item = %+v, want command `mill run g1` and key k", *item)
 	}
 }
