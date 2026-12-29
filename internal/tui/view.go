@@ -72,6 +72,11 @@ type snapshot struct {
 	// read failed (Planning is then empty).
 	Planning    []store.PlanRun
 	PlanningErr error
+	// Runs are the held run locks not limited to one task, one per repository root (the start
+	// repository and the roots of the goals shown), read on each full read; RunsErr holds the
+	// roots whose lock could not be read.
+	Runs    []runServes
+	RunsErr []runReadErr
 	// goalStamps are the task stamps of the last full read, by goal id; the next read compares
 	// them to decide which landed or dropped goals keep their tasks.
 	goalStamps map[string]store.GoalTaskStamp
@@ -80,6 +85,23 @@ type snapshot struct {
 	ClosedHidden int
 	// Unread is true until the first poll has finished (a failed one included).
 	Unread bool
+}
+
+// runServes is a held run lock: the run of pid in repository Repo serves Goals, or every goal
+// when Every is set. Stale is why the run was marked stale, empty when it was not.
+type runServes struct {
+	Repo    string
+	PID     int
+	Goals   []string
+	Every   bool
+	Started time.Time
+	Stale   string
+}
+
+// runReadErr is why the run lock of repository Repo could not be read.
+type runReadErr struct {
+	Repo string
+	Err  error
 }
 
 // goalTask is a goal's task with its dependencies (full task ids).

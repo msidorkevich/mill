@@ -18,6 +18,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 	"github.com/msidorkevich/mill/internal/waves"
@@ -713,7 +714,36 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 	s.goalStamps = stamps
 	s.ClosedHidden = closedHidden
 	s.Planning, s.PlanningErr = readPlanning(ctx, opts.Store)
+	s.Runs, s.RunsErr = readRuns(opts.Paths.Root, goals)
 	return nil
+}
+
+// readRuns reads the run lock of root and of each distinct repository root of goals. It returns
+// the held runs that are not limited to one task, and the roots whose lock could not be read.
+func readRuns(root string, goals []store.Goal) ([]runServes, []runReadErr) {
+	var runs []runServes
+	var errs []runReadErr
+	seen := map[string]bool{}
+	roots := []string{root}
+	for _, g := range goals {
+		roots = append(roots, g.Repo.Root)
+	}
+	for _, r := range roots {
+		if r == "" || seen[r] {
+			continue
+		}
+		seen[r] = true
+		pid, sc, held, err := runlock.Holder(project.PathsAt(r).RunLock)
+		if err != nil {
+			errs = append(errs, runReadErr{Repo: r, Err: err})
+			continue
+		}
+		if !held || sc.Task != "" {
+			continue
+		}
+		runs = append(runs, runServes{Repo: r, PID: pid, Goals: sc.Goals(), Every: sc.Goal == "", Started: sc.Started, Stale: sc.Stale})
+	}
+	return runs, errs
 }
 
 // readPlanning returns the planning runs that are live. A failed read returns the error and no
