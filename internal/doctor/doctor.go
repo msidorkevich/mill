@@ -363,14 +363,6 @@ func Run(ctx context.Context, opts Options) Report {
 		add("runner", Skip, "needs a valid config")
 	} else {
 		switch cfg.Runner.Kind {
-		case "claude":
-			if _, err := opts.LookPath("claude"); err != nil {
-				add("runner", Fail, "runner.kind = claude but `claude` is not on PATH")
-			} else if out, err := opts.Output("claude", "--version"); err != nil {
-				add("runner", Fail, "claude --version failed: %v", err)
-			} else {
-				add("runner", OK, "claude %s (login not checked: that would spend tokens)", strings.TrimSpace(out))
-			}
 		case "fake":
 			p := cfg.Runner.FakeScript
 			if !filepath.IsAbs(p) {
@@ -382,6 +374,7 @@ func Run(ctx context.Context, opts Options) Report {
 				add("runner", OK, "fake runner, script %s", p)
 			}
 		}
+		r.Checks = append(r.Checks, checkClaude(opts, cfg)...)
 		r.Checks = append(r.Checks, checkOpencode(opts, cfg)...)
 		r.Checks = append(r.Checks, checkCodex(opts, cfg)...)
 	}

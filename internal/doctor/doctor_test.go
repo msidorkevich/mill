@@ -241,8 +241,8 @@ func TestMissingClaudeFails(t *testing.T) {
 	dir := gitRepo(t)
 	initRepo(t, dir, `check_cmd = "true"`)
 	r := Run(context.Background(), fakeEnv{tools: map[string]string{"git": "git version 2.50.1"}}.opts(dir))
-	if c := byName(r)["runner"]; c.Status != Fail {
-		t.Fatalf("runner = %+v, want fail", c)
+	if c := byName(r)["claude"]; c.Status != Fail || !strings.Contains(c.Detail, "runner.claude_bin") {
+		t.Fatalf("claude = %+v, want fail naming runner.claude_bin", c)
 	}
 }
 
