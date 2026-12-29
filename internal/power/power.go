@@ -124,13 +124,39 @@ func (p sysfsProbe) State() (State, error) {
 	var supplies []Supply
 	for _, e := range entries {
 		d := filepath.Join(p.dir, e.Name())
-		rd := func(f string) string {
-			b, _ := os.ReadFile(filepath.Join(d, f))
-			return string(b)
+		typ, err := readSupplyFile(filepath.Join(d, "type"), true)
+		if err != nil {
+			return State{Level: -1}, err
 		}
-		supplies = append(supplies, Supply{Type: rd("type"), Online: rd("online"), Capacity: rd("capacity"), Status: rd("status")})
+		online, err := readSupplyFile(filepath.Join(d, "online"), false)
+		if err != nil {
+			return State{Level: -1}, err
+		}
+		capacity, err := readSupplyFile(filepath.Join(d, "capacity"), false)
+		if err != nil {
+			return State{Level: -1}, err
+		}
+		status, err := readSupplyFile(filepath.Join(d, "status"), false)
+		if err != nil {
+			return State{Level: -1}, err
+		}
+		supplies = append(supplies, Supply{Type: typ, Online: online, Capacity: capacity, Status: status})
 	}
 	return ParseSupplies(supplies), nil
+}
+
+// readSupplyFile reads one sysfs file of a power supply. A missing file is an
+// empty value when it is optional; any other read error, and a missing
+// required file, is returned.
+func readSupplyFile(path string, required bool) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) && !required {
+			return "", nil
+		}
+		return "", fmt.Errorf("read %s: %w; power state unknown, battery limits are off", path, err)
+	}
+	return string(b), nil
 }
 
 // Decision is the policy outcome for one power state.
@@ -142,7 +168,9 @@ type Decision struct {
 	Reason    string
 }
 
-// Limits applies the battery policy. A probe error counts as on power.
+// Limits applies the battery policy. A probe error means the power state is
+// unknown: no limits apply, and the reason reports the unknown state with the
+// error.
 func Limits(mode bool, minLevel int, st State, err error) Decision {
 	if !mode {
 		return Decision{Reason: "battery limits off"}
