@@ -2807,8 +2807,11 @@ a run and leaves a task that is being worked on alone, naming it as busy. One pa
 
 **Base branch CI.** With a `status` hook, the keeper watches the CI of the remote base branch's head. It
 asks the status hook for that head with the `base-status` event (see [the base-status event](REFERENCE.md#the-base-status-event))
-and records what it answers: red with the failing checks and their failing tests, green, or pending. A
-green head is not read again; red and pending are read at every pass. The first red read of a head records
+and records what it answers: red with the failing checks and their failing tests, green, or pending. Only
+the checks that gate a PR count toward the base state: scheduled and manually dispatched workflow runs
+(for example the nightly `flaky` workflow) do not make the base red or hold tasks, while a check that the
+GitHub hook cannot match to a workflow run still counts. A green head is not read again; red and pending
+are read at every pass. The first red read of a head records
 a `base-red` event, and a change from red to green records `base-green`. Without a `status` hook nothing is
 watched, and no task is held for the base. When the hook cannot answer, mill prints
 `base CI of <branch> at <sha> not read: ...` once per head and keeps the stored state.
@@ -2884,8 +2887,10 @@ What happens after the one re-run:
   - Otherwise the task is blocked, with no send-back: `CI failed twice at <sha>: first run: <tests>; re-run:
     <tests>; fix them with mill review changes <task> or re-run CI by hand`.
 
-**CI jobs cancelled before a runner started.** A red published head whose CI jobs were cancelled before
-any runner picked them up is not a failure of the change. The keeper re-runs those jobs itself, up to 3
+**CI jobs cancelled before a runner started.** A published head whose CI jobs were cancelled before
+any runner picked them up is not a failure of the change. The keeper sees such a cancellation even
+while the head's overall CI state stays pending, because a change of a check's cancelled mark is
+recorded as a new CI status (see [CI status](REFERENCE.md#ci-status)). The keeper re-runs those jobs itself, up to 3
 times per head, and logs `<task>: CI jobs <names> were cancelled before getting a runner at <sha>:
 re-running CI`. Each re-run is a status hook `rerun` of the same kind as above, and it never counts as a
 CI failure: the CI fixer does not start and the task is not sent back. Once the 3 re-runs of a head are
