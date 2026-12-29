@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -1261,9 +1262,55 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 			}
 			return gate.Result{}, fe
 		}
-		return out.Triage.Gate, nil
+		return heldForFixGoal(ctx, o, t, br, phase, out.Triage.Gate)
 	}
-	return out.Result, err
+	if err != nil {
+		return out.Result, err
+	}
+	return heldForFixGoal(ctx, o, t, br, phase, out.Result)
+}
+
+// heldForFixGoal returns g, a gate result of phase, unchanged unless it is a failed sync or
+// keeper gate whose failures an open flaky-fix goal covers: then it returns a
+// *FlakyGateError naming that goal, so that the caller holds the task and mill retries it
+// when the goal lands. A failure the matcher cannot read is an error, never a pass.
+func heldForFixGoal(ctx context.Context, o Options, t store.Task, br store.Branch, phase string, g gate.Result) (gate.Result, error) {
+	if g.Passed || (phase != "sync" && phase != "keeper") {
+		return g, nil
+	}
+	goal, ok, err := flakyfix.OpenGoalFor(ctx, o.Store, flakyfix.GateFailures(g))
+	if err != nil {
+		return gate.Result{}, fmt.Errorf("find whether an open fix goal covers the failures of the %s gate of %s: %w; the gate failed: %s", phase, t.ID, err, strings.ReplaceAll(failedCmds(g), "\n", "; "))
+	}
+	if !ok {
+		return g, nil
+	}
+	var cmds []string
+	tests := map[string][]string{}
+	for _, c := range g.Commands {
+		if c.Skipped || (c.Exit == 0 && c.Error == "") {
+			continue
+		}
+		cmds = append(cmds, c.Cmd)
+		f := flakyfix.GateFailures(gate.Result{Commands: []gate.CmdResult{c}})
+		for _, ft := range f.Tests {
+			if !slices.Contains(tests[c.Cmd], ft.Name) {
+				tests[c.Cmd] = append(tests[c.Cmd], ft.Name)
+			}
+		}
+	}
+	var fixes []string
+	for _, n := range goal.FlakyNames {
+		fixes = append(fixes, n.Name)
+	}
+	what := "its flaky failures"
+	if len(fixes) > 0 {
+		what = strings.Join(fixes, ", ")
+	}
+	return gate.Result{}, &FlakyGateError{TaskID: t.ID, Phase: phase, Head: br.HeadSHA, Commands: cmds, Tests: tests,
+		Goals: []string{goal.ID},
+		Reason: fmt.Sprintf("the %s gate failed on what open goal %s fixes (%s); mill retries this task when %s lands",
+			phase, goal.ID, what, goal.ID)}
 }
 
 // proposeFix proposes a draft goal that fixes the flaky tests of runs, recorded in the
