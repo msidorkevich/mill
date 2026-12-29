@@ -34,7 +34,7 @@ func newGoalsView(cmds *commands, dir func(string, store.Goal) (string, bool)) *
 	in := textinput.New()
 	in.Placeholder = "describe the goal"
 	in.Prompt = "new goal: "
-	return &goalsView{cmds: cmds, dir: dir, input: in}
+	return &goalsView{cmds: cmds, dir: dir, input: in, snap: snapshot{Unread: true}}
 }
 
 func (v *goalsView) CapturingInput() bool { return v.inputing }
@@ -139,6 +139,27 @@ func (v *goalsView) noGoal(verb, text string) {
 	v.cmds.note("%s: %s", verb, text)
 }
 
+const (
+	goalsLoadingText = "loading goals…"
+	goalsNoneText    = "no goals yet: press n to plan one"
+)
+
+// goalsClosedHiddenText is the line shown when only closed goals exist and they are hidden.
+func goalsClosedHiddenText(n int) string {
+	return fmt.Sprintf("no open goals: %d closed goals are hidden; `mill tui --all` shows them; press n to plan one", n)
+}
+
+// emptyText is the line shown when no goal is listed.
+func (v *goalsView) emptyText() string {
+	switch {
+	case v.snap.Unread:
+		return goalsLoadingText
+	case v.snap.ClosedHidden > 0:
+		return goalsClosedHiddenText(v.snap.ClosedHidden)
+	}
+	return goalsNoneText
+}
+
 func (v *goalsView) View(width, height int) string {
 	var b strings.Builder
 	if v.snap.Err != nil {
@@ -148,7 +169,7 @@ func (v *goalsView) View(width, height int) string {
 		b.WriteString(v.input.View() + "\n")
 	}
 	if len(v.snap.Goals) == 0 {
-		b.WriteString("no goals yet: press n to plan one\n")
+		b.WriteString(v.emptyText() + "\n")
 		return clip(b.String(), width, height)
 	}
 	cols := v.columns()

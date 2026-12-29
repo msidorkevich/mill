@@ -291,6 +291,9 @@ func New(opts Options) *Model {
 		tasks:  newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
 		needs:  &needsPane{color: opts.Getenv("NO_COLOR") == ""},
 		merge:  &mergeOrderView{},
+		// Unread until readSnapshot clears it, so a redraw during the first read keeps
+		// "loading goals" in every pane handed this snapshot.
+		snap:   snapshot{Unread: true},
 		width:  100,
 		height: 30,
 	}
@@ -428,6 +431,7 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 			next.At = now
 			next.Err = readErr
 		}
+		next.Unread = false
 		// Remember the token only when it and the read are good; otherwise read again next tick.
 		msg.token, msg.read = tok, readErr == nil && err == nil
 		if opts.BinaryStale != nil {
@@ -620,8 +624,15 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 		return err
 	}
 	slices.Reverse(goals) // newest first
+	closedHidden := 0
 	if !opts.ShowClosed {
-		goals = slices.DeleteFunc(goals, func(g store.Goal) bool { return store.GoalClosed(g.Status) })
+		goals = slices.DeleteFunc(goals, func(g store.Goal) bool {
+			closed := store.GoalClosed(g.Status)
+			if closed {
+				closedHidden++
+			}
+			return closed
+		})
 	}
 	stamps, err := opts.Store.GoalTaskStamps(ctx)
 	if err != nil {
@@ -698,6 +709,7 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 	s.Goals, s.Tasks, s.Review, s.Running, s.Stages, s.Spend = goals, tasks, review, running, stages, spend
 	s.Claims, s.Combined = claims, combined
 	s.goalStamps = stamps
+	s.ClosedHidden = closedHidden
 	return nil
 }
 
@@ -1145,7 +1157,8 @@ func (m *Model) dashboard(width, height int) string {
 		goalsWidth := func(titleMax int) int {
 			w := m.goals.rowWidth(titleMax)
 			if len(m.goals.snap.Goals) == 0 {
-				w = lipgloss.Width("no goals yet: press n to plan one")
+				w = max(lipgloss.Width(goalsLoadingText), lipgloss.Width(goalsNoneText),
+					lipgloss.Width(goalsClosedHiddenText(m.goals.snap.ClosedHidden)))
 			}
 			if err := m.goals.snap.Err; err != nil {
 				w = max(w, lipgloss.Width(fmt.Sprintf("✗ reading the store failed: %v", err)))

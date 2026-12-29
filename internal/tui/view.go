@@ -71,6 +71,11 @@ type snapshot struct {
 	// goalStamps are the task stamps of the last full read, by goal id; the next read compares
 	// them to decide which landed or dropped goals keep their tasks.
 	goalStamps map[string]store.GoalTaskStamp
+	// ClosedHidden counts the closed (landed, dropped) goals the last read left out because
+	// Options.ShowClosed is off.
+	ClosedHidden int
+	// Unread is true until the first poll has finished (a failed one included).
+	Unread bool
 }
 
 // goalTask is a goal's task with its dependencies (full task ids).
