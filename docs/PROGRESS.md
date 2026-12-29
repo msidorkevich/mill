@@ -4938,6 +4938,33 @@ docs task ticks it and moves it into the goal's section.
   dependencies stay fixed, but `mill task edit` adds them; CL1 lists `status`, which is `watch`.
   Mark the intended changes in the requirements, so that "requirements complete" means something.
 
+- [ ] Finding 339: the re-run of CI jobs that got no runner (finding 320) never fires. In `g180`,
+  the macOS job of `host-terminal-open-ctx` (#1412) was cancelled with "The job was not acquired by
+  Runner of type hosted even after multiple attempts". The status hook reported the check with
+  `"cancelled": "no-runner"`, but mill stored no new CI status: `cistatus.unchanged` compares only
+  the head, the overall state, mergeable and draft, and the overall state stayed `pending` (queued
+  before, no-runner after). `ciRerunNoRunner` reads the latest stored record, which still held the
+  queued check, so it never re-ran the job; the PR stayed a draft until the operator re-ran it by
+  hand, twice. A change in any check's state or `cancelled` mark should count as a change.
+- [ ] Finding 340: the CI log excerpt names no failing test when the test prints a long log, so
+  the CI triage cannot decide and queues a CI fixer. In `g180`, `herdr-cancellable` (#1433, head
+  4a697acf) failed on macOS in `internal/cli`
+  `TestFanInPublishedBeforeDependencyLandsIsMarkedReady`; mill said "the log of check check
+  (macos-latest) names no failing test". `cistatus.FailingTests` names the test from the full job
+  log; the excerpt that `hooks/github/pr.sh` builds lost it twice. The gotestsum line is
+  `=== \e[31mFAIL\e[0m: internal/cli <Test> (...)`, and the hook matches `^=== FAIL: ` after
+  stripping only the timestamp, so it finds no gotestsum block. The plain block, from the first
+  `_test.go:N:` line through `--- FAIL: <Test>`, was 27 KB because the test prints the keeper log on
+  failure, and the 4096-byte cut dropped its `--- FAIL:` line. The hook should strip colour escapes
+  and always keep the line that names each failing test.
+- [ ] Finding 341: `TestFanInPublishedBeforeDependencyLandsIsMarkedReady`
+  (`internal/cli/fanin_ready_after_land_e2e_test.go`) depends on timing. It asserts that the keeper
+  logs "published tree differs from head" at most once. On the macOS runner of #1433 a concurrent
+  `mill mergewatch` held `g1/c` ("busy (claimed by mill mergewatch)"), the restack waited a pass,
+  and the next pass logged the line again for the same head b5c793de. The test passed on Ubuntu and
+  on the macOS re-run. It should assert the outcome (the PR is marked ready, no re-publish loop)
+  rather than how many passes saw the head.
+
 ### Later
 
 Findings parked (triage 2026-12-27): they are specific to the Mac host (mill now runs on agent-dev),
