@@ -100,3 +100,41 @@ func TestFailingTestsReadsGitHubActionsGotestsumLog(t *testing.T) {
 		t.Errorf("FailingTests = %v, named=%v; want %v, named=true", got, named, want)
 	}
 }
+
+func TestFailingTestsPackageTimeoutIsNamedByItsTests(t *testing.T) {
+	data, err := os.ReadFile("testdata/github-gotestsum-timeout.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, named := FailingTests(string(data))
+	want := []FailedTest{{"internal/cli", "TestX"}}
+	if !named || !slices.Equal(got, want) {
+		t.Errorf("FailingTests = %v, named=%v; want %v, named=true", got, named, want)
+	}
+}
+
+func TestFailingTestsPackageFailLineNamedByTestLines(t *testing.T) {
+	got, named := FailingTests("=== FAIL: internal/p  (0.00s)\n=== FAIL: internal/p TestX (0.01s)\n")
+	if want := []FailedTest{{"internal/p", "TestX"}}; !named || !slices.Equal(got, want) {
+		t.Errorf("FailingTests = %v, named=%v; want %v, named=true", got, named, want)
+	}
+}
+
+func TestFailingTestsPackageFailLineNamedByTimeoutRunningTests(t *testing.T) {
+	for _, closer := range []string{"✖  internal/cli (20m0.01s)", "FAIL\tinternal/cli\t1200.010s"} {
+		log := "panic: test timed out after 20m0s\n\trunning tests:\n\t\tTestX (20m0s)\n\n" +
+			"goroutine 1 [running]:\n" + closer + "\n\n=== FAIL: internal/cli  (0.00s)\n"
+		got, named := FailingTests(log)
+		if want := []FailedTest{{"internal/cli", "TestX"}}; !named || !slices.Equal(got, want) {
+			t.Errorf("closer %q: FailingTests = %v, named=%v; want %v, named=true", closer, got, named, want)
+		}
+	}
+}
+
+func TestFailingTestsPackageFailWithoutNamedTestIsNotNamed(t *testing.T) {
+	log := "=== FAIL: internal/a TestA (0.01s)\n=== FAIL: internal/b  (0.00s)\n"
+	got, named := FailingTests(log)
+	if want := []FailedTest{{"internal/a", "TestA"}}; named || !slices.Equal(got, want) {
+		t.Errorf("FailingTests = %v, named=%v; want %v, named=false", got, named, want)
+	}
+}
