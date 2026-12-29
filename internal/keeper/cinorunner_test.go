@@ -161,3 +161,42 @@ func TestCINoRunnerRerunThenFailureIsFirstFailure(t *testing.T) {
 		t.Fatalf("task is blocked; a failure after a no-runner re-run is a first failure\n%s", e.out)
 	}
 }
+
+// nrpQueued is a check that waits for a runner.
+func nrpQueued() hook.StatusCheck {
+	return hook.StatusCheck{Name: "unit", State: "pending", URL: "https://ci.example/unit", Summary: "queued"}
+}
+
+func TestNoRunnerRerunFiresWhenOverallStateStaysPending(t *testing.T) {
+	t.Parallel()
+	e := rerunSetup(t)
+	pub := e.ciFixPublished(t)
+	e.ciFixScript(t, "pending", nrpQueued())
+	e.pass(t)
+	if n, evs := e.reruns(t), cnrEvents(t, e); n != 0 || len(evs) != 0 {
+		t.Fatalf("reruns = %d, events = %v; want none while the check is queued\n%s", n, evs, e.out)
+	}
+	e.ciFixScript(t, "pending", cnrCheck())
+	e.nextPass(t)
+	evs := cnrEvents(t, e)
+	if len(evs) != 1 || evs[0]["sha"] != pub || strings.Join(strs(evs[0]["failed"]), ",") != "unit" {
+		t.Fatalf("no-runner ci-rerun events = %v; want one for unit at %s\n%s", evs, pub, e.out)
+	}
+	if n := e.reruns(t); n != 1 {
+		t.Fatalf("reruns sent = %d, want 1\n%s", n, e.out)
+	}
+}
+
+func TestIdenticalQueuedStatusStoresOneRecordAndNoRerun(t *testing.T) {
+	t.Parallel()
+	e := rerunSetup(t)
+	e.ciFixScript(t, "pending", nrpQueued())
+	e.pass(t)
+	e.nextPass(t)
+	if n := len(cbmEvents(t, e.ciFixEnv, taskID, cistatus.Event)); n != 1 {
+		t.Fatalf("ci-status events = %d, want 1\n%s", n, e.out)
+	}
+	if n, evs := e.reruns(t), cbmEvents(t, e.ciFixEnv, taskID, CIRerunEvent); n != 0 || len(evs) != 0 {
+		t.Fatalf("reruns = %d, ci-rerun events = %v; want none\n%s", n, evs, e.out)
+	}
+}
