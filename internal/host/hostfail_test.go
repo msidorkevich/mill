@@ -29,7 +29,7 @@ func TestHostFailureClosedHerdrPane(t *testing.T) {
 	if err := KillGroup(waitForPID(t, filepath.Join(fake, "wrapper.pid"))); err != nil {
 		t.Fatal(err)
 	}
-	_, err, _ = waitHerdrResult(t, h)
+	_, err = waitHerdrResult(t, h)
 	if err == nil || !IsHostFailure(err) || !errors.Is(err, ErrHost) {
 		t.Fatalf("Wait err = %v, want a host failure", err)
 	}

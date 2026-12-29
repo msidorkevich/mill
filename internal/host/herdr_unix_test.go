@@ -336,18 +336,48 @@ func TestSelect(t *testing.T) {
 	}
 }
 
-// waitHerdrResult waits for Wait and returns its result and how long it took.
-func waitHerdrResult(t *testing.T, h Handle) (Exit, error, time.Duration) {
+// waitHerdrResult waits for Wait and returns its result.
+func waitHerdrResult(t *testing.T, h Handle) (Exit, error) {
 	t.Helper()
 	type res struct {
 		ex  Exit
 		err error
 	}
-	start := time.Now()
 	c := make(chan res, 1)
 	go func() { ex, err := h.Wait(); c <- res{ex, err} }()
 	r := testenv.Receive(t, "Wait to return", c)
-	return r.ex, r.err, time.Since(start)
+	return r.ex, r.err
+}
+
+// wclkClock is a fake clock for a wrapper handle's deadlines and polls: each sleep advances
+// it by the poll and yields briefly, so the real files and processes the handle polls can
+// change meanwhile.
+type wclkClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *wclkClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *wclkClock) sleep(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+	// A yield, not a wait for a state: the fake time decides every deadline.
+	time.Sleep(time.Millisecond)
+}
+
+// wclkInstall installs a fake clock as the clock of hd's deadlines and polls. Call it before
+// anything reads the handle's settings again (before Wait, and before a cancel the context
+// watcher acts on).
+func wclkInstall(hd *wrapperHandle) *wclkClock {
+	c := &wclkClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	hd.cfg.now, hd.cfg.sleep = c.now, c.sleep
+	return c
 }
 
 func TestHerdrRunsEachWorkerInOwnLabelledTabWithNotice(t *testing.T) {
@@ -419,7 +449,11 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 	}
 	// The closed pane error is only returned once Wait has seen the wrapper gone and waited
 	// Grace for the exit file; Wait has no other way to end here (no cancel, no exit file).
-	ex, err, took := waitHerdrResult(t, h)
+	// Grace runs on a fake clock, so the check holds however slow the machine is.
+	clk := wclkInstall(wrapperOf(t, h))
+	start := clk.now()
+	ex, err := waitHerdrResult(t, h)
+	took := clk.now().Sub(start)
 	if err == nil || !strings.Contains(err.Error(), "herdr pane running the worker") || !strings.Contains(err.Error(), "was closed or killed") {
 		t.Fatalf("Wait err = %v, want the closed pane error", err)
 	}
@@ -427,11 +461,11 @@ func TestHerdrWaitReportsClosedPane(t *testing.T) {
 		t.Fatalf("exit = %+v, want code -1 signaled", ex)
 	}
 	// Wait notices the closed pane by itself and waits out Grace for the exit file: it
-	// returns at least Grace after it started. That it returns at all proves it noticed: a
+	// returns at least Grace of fake time after it started. That it returns at all proves it noticed: a
 	// Wait that missed the closed pane would never return on its own, as the worker runs
 	// until it is killed.
 	if took < hh.Grace {
-		t.Fatalf("Wait took %s, less than Grace %s: it did not wait for the exit file", took, hh.Grace)
+		t.Fatalf("Wait took %s on the fake clock, less than Grace %s: it did not wait for the exit file", took, hh.Grace)
 	}
 	waitGone(t, childPID)
 	waitFakeGone(t, fake)
@@ -473,6 +507,7 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	// watcher reads it only after the cancel below.
 	hd := wrapperOf(t, h)
 	hd.cfg.startTimeout = 300 * time.Millisecond
+	clk := wclkInstall(hd)
 	// The stuck wrapper only ends when killed: kill it and wait for it and its worker before
 	// the test's temp dirs (whose removal was registered earlier) are removed.
 	t.Cleanup(func() {
@@ -481,8 +516,10 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 		}
 		waitFakeGone(t, fake)
 	})
+	start := clk.now()
 	cancel()
-	ex, err, took := waitHerdrResult(t, h)
+	ex, err := waitHerdrResult(t, h)
+	took := clk.now().Sub(start)
 	if err == nil || !strings.Contains(err.Error(), "cancelled") {
 		t.Fatalf("Wait err = %v, want the cancelled error", err)
 	}
@@ -492,7 +529,7 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	// Wait gives the wrapper StartTimeout plus Grace after the cancel to write the exit file;
 	// that it returns at all proves the limit, as the stuck wrapper never writes it.
 	if limit := hd.cfg.startTimeout + hh.Grace; took < limit {
-		t.Fatalf("Wait took %s after cancel, less than StartTimeout plus Grace %s", took, limit)
+		t.Fatalf("Wait took %s on the fake clock after cancel, less than StartTimeout plus Grace %s", took, limit)
 	}
 	if calls := herdrLog(t, log); calls[len(calls)-1] != "tab close w8:t2" {
 		t.Fatalf("herdr calls = %q, want tab close w8:t2 last", calls)
@@ -854,7 +891,7 @@ func TestWrapperProtocolRunsInAnyTerminalAndReportsClosedWindow(t *testing.T) {
 	term.mu.Lock()
 	term.gone = true
 	term.mu.Unlock()
-	ex, err, _ := waitHerdrResult(t, h)
+	ex, err := waitHerdrResult(t, h)
 	if err == nil || !strings.Contains(err.Error(), "fake host:") || !strings.Contains(err.Error(), "fake window w1") || !strings.Contains(err.Error(), "was closed or killed") {
 		t.Fatalf("Wait err = %v, want the closed window error", err)
 	}

@@ -587,7 +587,7 @@ func TestTmuxWaitReportsClosedWindow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fake, "windows"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ex, err, _ := waitHerdrResult(t, h)
+	ex, err := waitHerdrResult(t, h)
 	if err == nil || !strings.Contains(err.Error(), "tmux window @1") || !ex.Signaled {
 		t.Fatalf("Wait = %+v, %v, want a lost attempt naming the window", ex, err)
 	}
