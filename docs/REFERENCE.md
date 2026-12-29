@@ -776,6 +776,13 @@ and was re-run therefore no longer reports `failure`. A run that was cancelled (
 by a newer push) is `pending`, not `failure`: it says nothing about the code, so it never sends a task
 back to the implementer, and when it is the newest run the check stays pending until a run finishes.
 
+A cancelled check whose job never got a runner is the exception that carries a field. When the newest
+run of a check is cancelled, the hook reads that run's annotations (`GET .../check-runs/<id>/annotations`).
+An annotation that says `not acquired by Runner` (GitHub's hosted runners, for example when macOS capacity
+is short) gives the check `"cancelled": "no-runner"`, and the check stays `pending`. Every other cancelled
+run has no `cancelled` field. The keeper reads that field and re-runs the CI of the head (see
+[The rerun event](#the-ready-and-stale-events) and the `ci-rerun` event below).
+
 mill reads the last JSON object that starts a line on stdout. Invalid output is a failed run: a
 hook that exits non-zero, times out, prints no such object, or has a wrong `schema`, a state
 other than the four above, or a check without a name, is reported on stderr like any failed hook,
@@ -838,7 +845,11 @@ head. `MILL_HOOK_EVENT` is `rerun`, and the stdin is a `mill/hook@1` document wh
 with `head_sha` (the published head) and `review_branch` set. The keeper sends it only for a failed
 head whose failing tests the logs name and that the change does not reach (or reaches only through known
 flaky tests), or for a head with a `ci-fix-nothing` event, and only once per head (see **Re-running failed
-CI** in the GUIDE's keeper notes). Only the exit
+CI** in the GUIDE's keeper notes). It also sends it for a published head with a check that is `pending`
+with `cancelled: "no-runner"` (the job was cancelled before any runner picked it up). That re-run is
+not a CI failure: no fixer starts and the task is not sent back. It is sent at most three times per
+published head (`ci-rerun` with reason `no-runner`, below); after the third, the keeper logs once per
+head that the jobs got no runner again and does not re-run them. Only the exit
 status counts; mill reads no output. Exit 0 is success: mill records a `ci-rerun` event (see
 [Event stream](#event-stream-mill-events)). A non-zero exit or a timeout is a
 failure, printed as `<task>: the failed CI of <sha> was not re-run: <reason>; it is tried again in the next pass`,
@@ -846,11 +857,12 @@ and nothing is recorded. Without a `status` hook no re-run is attempted, and the
 as before.
 
 The bundled GitHub hook (`hooks/github/pr.sh`) answers `rerun` by listing the workflow runs of
-`head_sha` and asking GitHub to re-run the failed jobs of each run whose conclusion is `failure`
-(`POST .../actions/runs/<run>/rerun-failed-jobs`). **Permission:** its token needs **Actions: Read and
+`head_sha` and asking GitHub to re-run the failed jobs of each run whose conclusion is `failure` or
+`cancelled` (`POST .../actions/runs/<run>/rerun-failed-jobs`). A cancelled run is included so that a
+job cancelled before it got a runner (the `no-runner` check above) is started again. **Permission:** its token needs **Actions: Read and
 write** on the repository, in addition to the pull requests and commit statuses permissions; list it
 in `hook_env`. A 403 fails with `re-running CI failed: give the token Actions: Read and write on <repo>`,
-and without that permission every pass retries and fails the same way. No failed run of `head_sha` is
+and without that permission every pass retries and fails the same way. Having neither a failed nor a cancelled run of `head_sha` is
 an error.
 
 <a id="the-base-status-event"></a>
@@ -1287,6 +1299,12 @@ keeps its recorded cost and tokens.
 - The other codes are the general ones: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not
   verified (see the GUIDE's [Goal workflow](GUIDE.md#goal-workflow-from-plan-to-verified-branches)).
 
+**The signal line of a run log.** When a signal ends `mill run` (SIGINT, SIGTERM or SIGHUP), the run's
+output, which is its log, ends with the line `run stopped by <signal>; interrupted attempts start again
+on the next run, uncounted`, where `<signal>` is the name of the signal (`SIGINT`, `SIGTERM`, `SIGHUP`, or
+the signal's own text for any other). The line is printed once, when the run ends, and only when the signal
+cancelled it. The interrupted attempts keep the `interrupted` reason and use no attempt.
+
 ## Goal statuses
 
 A goal's `status` is one of `draft`, `approved`, `running`, `done`, `blocked`, `landed` or `dropped`
@@ -1364,6 +1382,7 @@ reasons that mill writes most often:
 | `changed <files>, which task <id> owns` | the task changed files that another task owns | edit the task's `owns`, or leave the change to its owner |
 | `gate interrupted` | a gate was cancelled | retry the task |
 | `publishing the approved task failed: the forge token cannot push workflow files (<paths>): it lacks the Workflows permission; the push of <ref> to <remote> was refused. Way 1: ... Way 2: ...` | the forge refused the push of a change to `.github/workflows/**`: the token lacks the Workflows permission. A publish block: the approval is kept, and retrying the push cannot help until the token or the base changes | grant the token Workflows: Read and write, then `mill task retry <id>`; or put the change on the base branch yourself (the reason gives the commands), then `mill task retry <id>` (see [Build and test](GUIDE.md#build-and-test)) |
+| `keeper: push refused by the forge after <n> tries: <error>` (`sync:` in place of `keeper:` when `mill sync` made the push) | the forge refused the push of the verified head. A refusal the forge caused and a retry can fix (a 5xx, a timeout, a `fatal error in ...` from the forge) is pushed again with a backoff of 5, 10 and 20 seconds, up to 4 tries; a refusal it cannot fix (a protected branch, a 403, a non-fast-forward, a missing workflow scope) is tried once. A task with an approved attempt gets a publish block, which keeps its approval; a task with none is blocked plainly. The reason says `1 try` for a single push | `mill task retry <id>` or `mill run <goal> --retry-blocked`: publishes the verified head again with no new attempt |
 
 A failed gate blocks the task with its own failure text. The `reason` of a rejected task (`rejected:
 ...`) and of a task on hold (`on hold: dependency ... was rejected`) is for display only; see
@@ -1541,6 +1560,17 @@ or origin cannot be reached) or `host` (the host workers run on does not work). 
 when a task ends with a host failure and the host check fails; it ends when the check passes, and the
 tasks that were blocked by the host failure go back to pending with the reason `host works again`.
 A pending task waits with the wait reason `waiting for the host to work` while it lasts.
+
+### The run-stopped item of `mill needs`
+
+When a `mill run` stopped without finishing (its pid is gone and it left its lock behind, for example
+after a reboot or a kill), a goal it covered that no live `mill run` covers gets one `run-stopped` item
+in place of its run-goal and uncovered items. Its `what` is `run of <goal> was interrupted at <YYYY-MM-DD
+HH:MM UTC> (pid <pid>)`, followed by `; 1 task waits for a run` or `; <n> tasks wait for a run` when
+tasks are pending. Its `reason` is the last lines of the run's log, or `no run log recorded` when the
+run left none. Its `command` is `mill run <goal>` and its key is `R`; `mill run <goal>` resumes the
+interrupted attempts at their phase. Nothing restarts a run by itself: see the `supervisor` doctor check
+below for keeping one running.
 
 ### The base-red item of `mill needs`
 
@@ -1979,6 +2009,15 @@ results. On `--dry-run` the counts are what the run would remove.
 `.mill/runs` as the `runs size` check: `ok` with the size, or `warn` above 1 GB with the hint
 `run mill gc to remove old run logs`. It is skipped before `mill init`.
 
+**Doctor check `supervisor`.** On Linux, `mill doctor` (and `mill doctor --json`) reports the `supervisor`
+check: whether a systemd user unit runs `mill run`, so that a run which stops (a crash, a reboot) is started
+again. It reads the unit directory `$XDG_CONFIG_HOME/systemd/user`, or `~/.config/systemd/user` when that is
+unset, and passes (`ok`) when a unit whose `ExecStart` runs `mill run` is enabled (a symlink in a `*.wants`
+directory) and linger is on for the user, so the unit survives logout. Otherwise it warns and names what is
+missing: no such unit, a unit that is not enabled, or linger off. A directory it cannot read, or a home
+directory that is not set, warns too, because the check cannot decide. The check reads files only and never
+runs `systemctl`; it is not shown off Linux.
+
 ## Event stream: `mill events`
 
 ```
@@ -2090,8 +2129,12 @@ those of `internal/store/eventkinds.go`):
   head. Its data: `seq` (the `ci-status` event it acted on), `sha` (the published head) and `failed`
   (the failing tests the first run named, or the failing check names) and `reason` (omitted when
   not given): `unreachable` (every failing test is in a package the change cannot reach, or the
-  change is docs only), `known-flaky` (every failing test is unreachable or known flaky) or
-  `fix-nothing` (the `ci-fix-nothing` path).
+  change is docs only), `known-flaky` (every failing test is unreachable or known flaky),
+  `fix-nothing` (the `ci-fix-nothing` path) or `no-runner` (the check's CI job was cancelled before any
+  runner picked it up; `failed` names those checks). A `no-runner` re-run is limited to three per
+  published head: the keeper counts the `ci-rerun` events of that head with this reason, and the
+  limit is logged once per head as `CI jobs [...] got no runner at <sha> again after 3 re-runs; not
+  re-running them again`.
 - `ci-flaky` (scope `task`): the CI of the head passed on the re-run. Its data: `sha` and `tests`
   (the tests that failed in the first run; `[]` when none were named).
   - A re-run that fails again at the same head records no event of its own. When an open goal fixes the
