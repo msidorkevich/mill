@@ -600,8 +600,10 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			# w: the bytes line $i takes in the excerpt, with its newline.
 			def w($lines; $i): ($lines[$i] | utf8bytelength) + 1;
 			def names_failure: contains("--- FAIL") or contains("panic:") or contains("FAIL\t") or contains("##[error]");
-				def stripts: sub("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z "; "");
-				(split("\n") | if .[-1] == "" then .[:-1] else . end) as $lines
+				# sgr: a line without ANSI SGR colour escapes (ESC [ digits and semicolons m).
+				def sgr: gsub("\u001b\\[[0-9;]*m"; "");
+				def stripts: sub("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z "; "") | sgr;
+				(split("\n") | if .[-1] == "" then .[:-1] else . end | map(sgr)) as $lines
 				| ($lines | map(stripts)) as $t
 				| ($lines | length) as $n
 				# gotestsum: each "=== FAIL: <pkg> <Test>" line up to the next "=== ", DONE or FAIL<tab> line.

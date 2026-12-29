@@ -1,0 +1,12 @@
+2026-12-08T10:00:00Z ##[group]Run make test
+2026-12-08T10:00:01Z gotestsum --format standard-quiet ./...
+2026-12-08T10:00:02Z ok  	github.com/acme/widgets/pkg1	0.01s
+2026-12-08T10:00:03Z === [31mFAIL[0m: internal/cli TestX (27.98s)
+2026-12-08T10:00:04Z     ci_test.go:42: got 1, want 2
+2026-12-08T10:00:05Z     [31m--- FAIL[0m: TestX (27.98s)
+2026-12-08T10:00:06Z 
+2026-12-08T10:00:07Z === [31mFAIL[0m: internal/cli TestX/sub (0.00s)
+2026-12-08T10:00:08Z     ci_test.go:43: sub got 1, want 2
+2026-12-08T10:00:09Z 
+2026-12-08T10:00:10Z DONE 2 tests, 2 failures in 30.000s
+2026-12-08T10:00:11Z ##[error]Process completed with exit code 1.
