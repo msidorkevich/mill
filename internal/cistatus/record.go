@@ -10,7 +10,7 @@ import (
 )
 
 // RecordIfChanged records st, the status a status hook reported for taskID at published head
-// sha, as a ci-status event when its state or sha differs from the task's latest record, and
+// sha, as a ci-status event when it differs from the task's latest record (see unchanged), and
 // makes the task ci-green or ci-red when the recorded state is final and sha is still its
 // published head. It reports whether it recorded an event, also when setting the task's status
 // then failed; an unchanged status records nothing.
@@ -36,8 +36,10 @@ func RecordIfChanged(ctx context.Context, s *store.Store, taskID, sha string, st
 	return true, nil
 }
 
-// unchanged reports whether st at sha equals latest record rec in sha, state, draft flag and
-// mergeability.
+// unchanged reports whether st at sha equals latest record rec in sha, state, draft flag,
+// mergeability and checks. The checks are compared as a multiset of (name, state, cancelled),
+// so their order, url, summary and log do not count. A record whose checks are missing or
+// cannot be read never equals st.
 func unchanged(rec Record, sha string, st hook.Status) bool {
 	if rec.SHA != sha || rec.State != st.State || rec.Mergeable != st.ForgeMergeable() {
 		return false
@@ -46,7 +48,31 @@ func unchanged(rec Record, sha string, st hook.Status) bool {
 	if (rec.Draft != nil) != known {
 		return false
 	}
-	return rec.Draft == nil || *rec.Draft == draft
+	if rec.Draft != nil && *rec.Draft != draft {
+		return false
+	}
+	return !rec.checksUnread && sameChecks(rec.Checks, st.Checks)
+}
+
+// sameChecks reports whether a and b hold the same checks by name, state and cancelled mark,
+// in any order.
+func sameChecks(a, b []hook.StatusCheck) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	type key struct{ name, state, cancelled string }
+	count := make(map[key]int, len(a))
+	for _, c := range a {
+		count[key{c.Name, c.State, c.Cancelled}]++
+	}
+	for _, c := range b {
+		k := key{c.Name, c.State, c.Cancelled}
+		if count[k] == 0 {
+			return false
+		}
+		count[k]--
+	}
+	return true
 }
 
 // eventData is the data of the ci-status event for st at sha. draft is left out when unknown.

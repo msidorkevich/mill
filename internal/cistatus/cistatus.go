@@ -39,6 +39,9 @@ type Record struct {
 	Draft     *bool     `json:"draft,omitempty"`
 	Mergeable string    `json:"mergeable"`
 	LastQuery time.Time `json:"-"`
+	// checksUnread is set when the event's checks are missing or cannot be read; Checks is
+	// then nil and the record never equals a reported status (see unchanged).
+	checksUnread bool
 }
 
 // Change is a ci-status event Poll appended. Previous is the state recorded before it ("" when
@@ -107,15 +110,17 @@ func latest(evs []store.Event, taskID string) (Record, bool, error) {
 	return rec, found, nil
 }
 
-// decode reads ci-status event e of taskID. It leaves LastQuery unset.
+// decode reads ci-status event e of taskID. It leaves LastQuery unset. Checks that are missing
+// or cannot be read leave Checks nil and mark the record's checks unread, so the next status
+// is recorded again.
 func decode(e store.Event, taskID string) (Record, error) {
 	var d struct {
-		SHA       string             `json:"sha"`
-		State     string             `json:"state"`
-		URL       string             `json:"url"`
-		Checks    []hook.StatusCheck `json:"checks"`
-		Draft     *bool              `json:"draft"`
-		Mergeable string             `json:"mergeable"`
+		SHA       string          `json:"sha"`
+		State     string          `json:"state"`
+		URL       string          `json:"url"`
+		Checks    json.RawMessage `json:"checks"`
+		Draft     *bool           `json:"draft"`
+		Mergeable string          `json:"mergeable"`
 	}
 	if err := json.Unmarshal(e.Data, &d); err != nil {
 		return Record{}, fmt.Errorf("corrupt %s event %d of %s: %w; check the mill database", Event, e.Seq, taskID, err)
@@ -123,8 +128,12 @@ func decode(e store.Event, taskID string) (Record, error) {
 	if d.Mergeable == "" {
 		d.Mergeable = hook.MergeableUnknown
 	}
-	return Record{Seq: e.Seq, At: e.At, SHA: d.SHA, State: d.State, URL: d.URL, Checks: d.Checks,
-		Draft: d.Draft, Mergeable: d.Mergeable}, nil
+	rec := Record{Seq: e.Seq, At: e.At, SHA: d.SHA, State: d.State, URL: d.URL,
+		Draft: d.Draft, Mergeable: d.Mergeable}
+	if len(d.Checks) == 0 || string(d.Checks) == "null" || json.Unmarshal(d.Checks, &rec.Checks) != nil {
+		rec.Checks, rec.checksUnread = nil, true
+	}
+	return rec, nil
 }
 
 // Due reports whether the status hook should run for a task whose published head is
@@ -167,7 +176,7 @@ func FailingChecks(rec Record) []hook.StatusCheck {
 }
 
 // Poll runs the status hook for every due published task (of o.Goal when set), in publish
-// order, and records each changed state or head as a ci-status event, printing one line per
+// order, and records each changed status (see unchanged) as a ci-status event, printing one line per
 // change to o.Out. A recorded final result of the published head also makes the task ci-green or
 // ci-red. A failing hook is reported on o.Stderr and recorded by the hook runner;
 // it changes nothing and Poll goes on with the next task. It also goes on after a task it
