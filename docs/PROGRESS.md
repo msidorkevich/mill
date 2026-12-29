@@ -3562,13 +3562,16 @@ docs task ticks it and moves it into the goal's section.
   attempt. `g123/run-one-loop` was stopped at the limit twice before any commit ($2.13), and `b`
   granted another attempt at the same limit.
   Triage 2026-12-29: fixed. `[budget.size.S]` allows $2.00 an attempt (.mill/config.toml).
-- [ ] Finding 202: the scheduler starts ready tasks goal by goal in the order the goals were
+- [x] Finding 202: the scheduler starts ready tasks goal by goal in the order the goals were
   created, so a flaky-fix goal waits behind every ready task of older goals. On 2026-12-15 `g130`
   (the fix that `g123/docs-one-loop` waited for) did not start for over an hour while `g129` took
   every slot; the run had to be restarted with `g130` first and `max_in_flight` raised.
   Triage 2026-12-29: still open, and now the other way round: the scheduler orders ready tasks of all goals by the
   length of their dependent chain (`graph.DependentChains` in internal/scheduler/scheduler.go), so
   a one-task flaky-fix goal, whose fix other tasks wait for outside the plan, sorts last.
+  Done (docs-and-progress): the tasks of a flaky-fix goal that other tasks are held for start first, ahead
+  of every other ready task, and the critical path order applies within each group (the Guide, Plans and
+  goals, the paragraph on when several tasks are ready).
 - [x] Finding 203: a run stopped while a task's verifier was finishing left the task `failed` with
   "mill error: read HEAD of worktree ... context canceled" instead of interrupted, so it needed
   `mill task retry` instead of continuing with the run.
@@ -3638,7 +3641,7 @@ docs task ticks it and moves it into the goal's section.
   found a stale base, restacked, re-published and ended without running an agent. That was three
   CI runs and about half an hour before a fix attempt ran. When CI fails the same check again
   after a re-publish, the fixer should run.
-- [ ] Finding 215: an attempt that ends without committing leaves its changes in the task's
+- [x] Finding 215: an attempt that ends without committing leaves its changes in the task's
   worktree, and the next prepare refuses to rebase over them and blocks the task. On 2026-12-16
   the CI fixer reopened `g115/scheduler-wait-reason`; its dependent `g115/cli-status-lines` was
   interrupted mid-implement (16:41) and requeued, which the guide says rebases it onto the new
@@ -3671,6 +3674,11 @@ docs task ticks it and moves it into the goal's section.
   having spent only $0.03, apparently stuck in a test. It was requeued because its parent was
   reopened and blocked the same way on 6 modified files and a new test. Both times the operator
   saved a patch, stashed and retried.
+  Done (docs-and-progress): an attempt that ends without committing (interrupted, timed out, over budget, a
+  merge left halfway), a stopped or killed run, and a prepare or restack that finds a dirty worktree save the
+  changes as `.mill/runs/<task>/a<N>/uncommitted-<k>.patch`, record a `worktree-saved` event and reset the
+  worktree to the branch head; the next implementer attempt gets the patch in its prompt, and `mill task show`
+  lists it (the Guide, "Saved uncommitted changes"; REFERENCE, the event stream).
 - [x] Finding 216: the run's merge check waits for whatever its keeper pass is doing, so merges go
   unnoticed for as long as the pass takes. On 2026-12-16 during `g115`: the pass ran the CI fixer
   for `g115/scheduler-wait-reason` inside itself (implement, wait for load and the gate slot,
@@ -3709,7 +3717,7 @@ docs task ticks it and moves it into the goal's section.
   check, keeper gate, CI fixer) and what it waits on. Finding 193 covers the same gap for tasks.
   Triage 2026-12-29: fixed. Keeper passes record their step and what they wait on (`keeper_watches.step` and
   `waits_on`, `g154`); `mill watch` shows them on the claimed tasks.
-- [ ] Finding 222: `max_attempts` blocks a task that is converging. `g115/docs-conflicts-and-waits`
+- [x] Finding 222: `max_attempts` blocks a task that is converging. `g115/docs-conflicts-and-waits`
   (docs, S) failed verification three times on 2026-12-17 (08:26-08:40 UTC, $3.15) and was blocked,
   which blocked the goal at its last task. Each attempt fixed every finding of the one before: the
   verifier named four gaps in `docs/REFERENCE.md`, then two other gaps there, then two stale
@@ -3723,6 +3731,11 @@ docs task ticks it and moves it into the goal's section.
   appear, then one status list in REQUIREMENTS UI7; the last verdict said almost everything was
   correct. `g131/red-ci-sends-back` came close the same day: its third attempt in the run passed
   only after each verifier found a new real issue.
+  Done (docs-and-progress): a failing verdict whose verifier findings are all new does not count toward
+  `max_attempts`, at most `max_attempts` such attempts per run; a finding repeats an earlier one by the repeat
+  rule of `internal/findingrepeat` (same file, word-set Jaccard >= 0.5, verifier findings only). The run log
+  and `mill task show` report each uncounted attempt, and the task budget still applies (the Guide, "Uncounted
+  attempts" in Plans and goals).
 - [ ] Finding 223: a loop block that one added dependency would fix waits for the operator.
   `g131/poll-published-statuses` was blocked on 2026-12-17 (11:52 UTC) after two gates failed the
   same way: its new test polls `ci-green` and `ci-red` tasks through `hook.Build`, and
