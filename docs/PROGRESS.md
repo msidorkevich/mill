@@ -4852,13 +4852,14 @@ docs task ticks it and moves it into the goal's section.
   recorded 9d4730f as pending and the run started tasks at once. The run should read the base CI
   state whenever it holds tasks for it, whatever goals it watches.
   Fixed in `g179`: `baseNeedsRefresh` (`internal/cli/base_refresh.go`) asks for a refresh at each merge check while the stored state is red or a goal is approved, and `keeper.RefreshBase` reads the base head (`internal/cli/run.go`). Tests: `TestBaseNeedsRefreshWhenAnApprovedGoalExists` and `TestRunStartsPendingTasksHeldForAStaleRedBase`.
-- [ ] Finding 327: the scheduled `flaky` workflow counts as a red base. Its run at f8a106c on
+- [x] Finding 327: the scheduled `flaky` workflow counts as a red base. Its run at f8a106c on
   2026-12-28 failed (`TestExecWaitKillsChildLeftInGroup`,
   `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` at 756 seconds,
   `TestPRCommentsSendBackDuringRunWatchIsPickedUpByTheScheduler`, and an `internal/cli` 30-minute
   timeout). Its failure named no package, so the base watch held every task of the next run (see
   finding 326). A stress run that finds flakes should start flaky-fix goals; only `check` (or the
   required checks) should make the base red.
+  Fixed in `g182`: the `hook-base-gating-checks` task (`hooks/github/pr.sh`, PR not yet on master) and the `docs-ci-reading` task (docs; PR not yet on master).
 - [x] Finding 328: a gate failure that a running fix goal is already fixing still waits for the
   operator. On 2026-12-28 `g175/keeper-rerun-no-runner` failed its sync gate because
   `make lint-workflows` could not reach proxy.golang.org; the same cause made four lint tests
@@ -4938,7 +4939,7 @@ docs task ticks it and moves it into the goal's section.
   dependencies stay fixed, but `mill task edit` adds them; CL1 lists `status`, which is `watch`.
   Mark the intended changes in the requirements, so that "requirements complete" means something.
 
-- [ ] Finding 339: the re-run of CI jobs that got no runner (finding 320) never fires. In `g180`,
+- [x] Finding 339: the re-run of CI jobs that got no runner (finding 320) never fires. In `g180`,
   the macOS job of `host-terminal-open-ctx` (#1412) was cancelled with "The job was not acquired by
   Runner of type hosted even after multiple attempts". The status hook reported the check with
   `"cancelled": "no-runner"`, but mill stored no new CI status: `cistatus.unchanged` compares only
@@ -4946,7 +4947,8 @@ docs task ticks it and moves it into the goal's section.
   before, no-runner after). `ciRerunNoRunner` reads the latest stored record, which still held the
   queued check, so it never re-ran the job; the PR stayed a draft until the operator re-ran it by
   hand, twice. A change in any check's state or `cancelled` mark should count as a change.
-- [ ] Finding 340: the CI log excerpt names no failing test when the test prints a long log, so
+  Fixed in PR #1446 (`record-check-changes`) and the `keeper-no-runner-pending-test` task (test in `internal/keeper/cinorunner_test.go`, PR not yet on master).
+- [x] Finding 340: the CI log excerpt names no failing test when the test prints a long log, so
   the CI triage cannot decide and queues a CI fixer. In `g180`, `herdr-cancellable` (#1433, head
   4a697acf) failed on macOS in `internal/cli`
   `TestFanInPublishedBeforeDependencyLandsIsMarkedReady`; mill said "the log of check check
@@ -4957,6 +4959,7 @@ docs task ticks it and moves it into the goal's section.
   `_test.go:N:` line through `--- FAIL: <Test>`, was 27 KB because the test prints the keeper log on
   failure, and the 4096-byte cut dropped its `--- FAIL:` line. The hook should strip colour escapes
   and always keep the line that names each failing test.
+  Fixed in PR #1442 (`hook-strip-sgr`) and PR #1445 (`hook-keep-fail-line`).
 - [ ] Finding 341: `TestFanInPublishedBeforeDependencyLandsIsMarkedReady`
   (`internal/cli/fanin_ready_after_land_e2e_test.go`) depends on timing. It asserts that the keeper
   logs "published tree differs from head" at most once. On the macOS runner of #1433 a concurrent
