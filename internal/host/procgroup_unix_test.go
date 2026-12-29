@@ -267,16 +267,33 @@ func lo2StartSleeper(t *testing.T) (shell, sleeper int) {
 func TestGroupWatchStartedLateStillCountsWhatTheWorkerStartedBefore(t *testing.T) {
 	t.Parallel()
 	root, sleeper := lo2StartSleeper(t)
-	started := time.Now()
-	// Start times have whole seconds and may read up to a second early.
-	pgPoll(t, "the clock to leave the second the sleeper started in", func() bool {
-		return time.Now().Unix() >= started.Unix()+2
-	})
+	sample := func() ([]int, error) { return DescendantGroups(root) }
+	ignore := func(int, time.Time) {}
+	onErr := func(err error) { t.Errorf("group watch: %v", err) }
 
-	w := StartGroupWatch(root, time.Hour, func(int, time.Time) {}, func(err error) { t.Errorf("group watch: %v", err) })
+	// The watch that starts late counts from the start of the worker, not from the moment it
+	// starts: the injected begin time stands for a late start, many seconds after the sleeper.
+	late := time.Now().Add(10 * time.Second)
+	naive := startGroupWatch(late, sample, time.Hour, ignore, onErr)
+	naive.Stop()
+	if found, err := GroupProcesses([]int{sleeper}, naive.Since()); err != nil || len(found) != 0 {
+		t.Fatalf("GroupProcesses from the late start found %v, %v, want nothing: the sleeper started before it", found, err)
+	}
+
+	// The watch itself starts at the same late time: its start-time lookup sees the injected
+	// now, so a lookup that fell back to now would make it count from the late time.
+	since, err := watchSinceAt(root, late)
+	if err != nil {
+		t.Fatalf("watchSinceAt: %v", err)
+	}
+	w := startGroupWatch(since, sample, time.Hour, ignore, onErr)
 	groups := w.Stop()
 	if !slices.Contains(groups, sleeper) {
 		t.Fatalf("watched groups %v, want the sleeper's group %d", groups, sleeper)
+	}
+	sleeperStart := gwlStartOf(t, sleeper)
+	if w.Since().After(sleeperStart) {
+		t.Fatalf("Since = %v, want at or before the sleeper's start %v (the late start was %v)", w.Since(), sleeperStart, late)
 	}
 	found, err := GroupProcesses([]int{sleeper}, w.Since())
 	if err != nil {
@@ -285,6 +302,22 @@ func TestGroupWatchStartedLateStillCountsWhatTheWorkerStartedBefore(t *testing.T
 	if len(found) != 1 || found[0].PID != sleeper {
 		t.Fatalf("GroupProcesses found %v, want the sleeper %d", found, sleeper)
 	}
+}
+
+// gwlStartOf returns the start time ps reports for process pid, which leads its own group.
+func gwlStartOf(t *testing.T, pid int) time.Time {
+	t.Helper()
+	procs, err := ListGroupProcesses([]int{pid})
+	if err != nil {
+		t.Fatalf("read the start time of process %d: %v", pid, err)
+	}
+	for _, p := range procs {
+		if p.PID == pid {
+			return p.Start
+		}
+	}
+	t.Fatalf("process %d not in its group %v", pid, procs)
+	return time.Time{}
 }
 
 func TestGroupWatchOfAProcessThatIsGoneCountsFromNow(t *testing.T) {
