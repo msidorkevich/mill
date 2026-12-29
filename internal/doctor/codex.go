@@ -47,8 +47,9 @@ func checkCodex(opts Options, cfg config.Config) []Check {
 
 	out, err = opts.CombinedOutput(bin, "login", "status")
 	var exitErr *exec.ExitError
+	var probeExit *ptimeExitError
 	switch {
-	case err != nil && !errors.As(err, &exitErr):
+	case err != nil && !errors.As(err, &exitErr) && !errors.As(err, &probeExit):
 		add("codex_auth", Fail, "`%s login status` failed: %v; run `codex login`", bin, err)
 	case err != nil:
 		detail := firstLine(out)
