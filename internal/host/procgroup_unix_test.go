@@ -315,20 +315,15 @@ func TestReapAttemptGroupsKillsAMarkedProcessThatIgnoresTermAfterGrace(t *testin
 	since := time.Now().Truncate(time.Second)
 	p := reapStart(t, reapSleepBin(t), m, true)
 	const grace = 300 * time.Millisecond
-	begin := time.Now()
-	found, err := ReapAttemptGroups([]int{p.pid()}, since, m, -1, grace, 5*time.Millisecond)
+	clk := rclkNewFake(p)
+	found, err := rclkReapAttemptGroups([]int{p.pid()}, since, m, -1, grace, 5*time.Millisecond, clk.clock())
 	if err != nil {
 		t.Fatalf("ReapAttemptGroups: %v", err)
-	}
-	if elapsed := time.Since(begin); elapsed < grace {
-		t.Fatalf("ReapAttemptGroups returned after %v, before the grace of %v", elapsed, grace)
 	}
 	if want := []Leftover{{PID: p.pid(), Command: "sleep", Found: "marker"}}; !slices.Equal(found, want) {
 		t.Fatalf("found %v, want %v", found, want)
 	}
-	if sig := reapWaitExit(t, p); sig != syscall.SIGKILL {
-		t.Fatalf("process ended by %v, want SIGKILL", sig)
-	}
+	rclkCheckKilledAfterGrace(t, clk, p, grace)
 }
 
 func TestReapAttemptGroupsWithinReapsMarkedProcessesOnlyInItsWindow(t *testing.T) {
