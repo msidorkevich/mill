@@ -587,6 +587,10 @@ func Pass(ctx context.Context, o Options) (Result, error) {
 	if err := k.ciRerunAfterNothing(ctx); err != nil {
 		return res, err
 	}
+	// Jobs cancelled before they got a runner are re-run, a few times per head.
+	if err := k.ciRerunNoRunner(ctx); err != nil {
+		return res, err
+	}
 	if res.CIReruns, err = k.ciReruns(ctx); err != nil {
 		return res, err
 	}
