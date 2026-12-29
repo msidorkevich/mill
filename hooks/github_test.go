@@ -2734,3 +2734,60 @@ func TestGitHubStatusWorkflowRunsThatAreNotFileIssuesAddNoCheck(t *testing.T) {
 		t.Fatalf("state %q checks = %+v, want only the test check", doc.State, doc.Checks)
 	}
 }
+
+// kflLog runs the status hook on a job log and returns the log of the failing check.
+func kflLog(t *testing.T, data string) string {
+	t.Helper()
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	s.ghLocked(func() {
+		s.jobLogs = map[string]string{"555": data}
+		s.checkRuns = []map[string]any{ghFailingJobRun("test", "555")}
+	})
+	doc := ghRunStatus(t, s)
+	if len(doc.Checks) != 1 || doc.Checks[0].Log == nil {
+		t.Fatalf("checks = %+v, want one with a log", doc.Checks)
+	}
+	return *doc.Checks[0].Log
+}
+
+func TestGhStatusLogKeepsFailLineOfLongPlainBlock(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "github", "ci-plain-gotest-long", "job.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := kflLog(t, string(data))
+	if len(log) > 4096 {
+		t.Fatalf("log is %d bytes, want at most 4096", len(log))
+	}
+	if !strings.Contains(log, "long_test.go:88:") || !strings.Contains(log, "\n...\n") ||
+		!strings.Contains(log, "--- FAIL: TestY (4.20s)") {
+		t.Fatalf("log =\n%s\nwant the _test.go:N: line, a ... line and the --- FAIL: TestY line", log)
+	}
+	tests, named := cistatus.FailingTests(log)
+	if !named || !slices.ContainsFunc(tests, func(f cistatus.FailedTest) bool { return f.Name == "TestY" }) {
+		t.Fatalf("FailingTests = %v, %v, want TestY", tests, named)
+	}
+}
+
+func TestGhStatusLogKeepsFailLineOfEveryLongPlainBlock(t *testing.T) {
+	var b strings.Builder
+	for _, name := range []string{"TestA", "TestB"} {
+		fmt.Fprintf(&b, "2026-12-08T10:00:00.1234567Z === RUN   %s\n", name)
+		fmt.Fprintf(&b, "2026-12-08T10:00:00.1234567Z     %s_test.go:10: first check failed\n", name)
+		for i := 0; i < 200; i++ {
+			fmt.Fprintf(&b, "2026-12-08T10:00:00.1234567Z     %s_test.go:%d: step %03d of the replay of the request\n", name, 20+i, i)
+		}
+		fmt.Fprintf(&b, "2026-12-08T10:00:00.1234567Z --- FAIL: %s (1.00s)\n", name)
+	}
+	b.WriteString("2026-12-08T10:00:00.1234567Z FAIL\n")
+	log := kflLog(t, b.String())
+	if len(log) > 4096 {
+		t.Fatalf("log is %d bytes, want at most 4096", len(log))
+	}
+	for _, want := range []string{"--- FAIL: TestA (1.00s)", "--- FAIL: TestB (1.00s)", "TestA_test.go:10:", "TestB_test.go:10:"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("log =\n%s\nwant %q", log, want)
+		}
+	}
+}
