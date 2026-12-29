@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -562,9 +563,13 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 					return out, errors.Join(err, p.cancelStart(ctx, st.id))
 				}
 			}
+			savedPatch, err := p.offeredPatch(ctx, t.ID, n)
+			if err != nil {
+				return out, errors.Join(err, p.cancelStart(ctx, st.id))
+			}
 			implPrompt, err := p.implementerPrompt(ctx, t, prompt.ImplementerInput{
 				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
-				NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint,
+				NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint, SavedPatch: savedPatch,
 			})
 			if err != nil {
 				return out, errors.Join(err, p.cancelStart(ctx, st.id))
@@ -936,6 +941,33 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		return p.block(ctx, t.ID, "", fmt.Sprintf("transient agent errors (API timeouts or overload) exhausted the %d attempt(s); run again later with `mill run --retry-blocked`", p.Cfg.MaxAttempts), out, nil)
 	}
 	return p.block(ctx, t.ID, "", fmt.Sprintf("not verified after %d attempt(s); see `mill task show %s` for the last findings", p.Cfg.MaxAttempts, t.ID), out, nil)
+}
+
+// offeredPatch returns the patch saved for implementer attempt n, read and cut to
+// prompt.SavedPatchLimit, or nil when there is none or its file is gone.
+func (p *Pipeline) offeredPatch(ctx context.Context, id string, n int) (*prompt.SavedPatch, error) {
+	path, files, ok, err := wtsave.Offered(ctx, p.Store, id, n)
+	if err != nil || !ok {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the saved patch %s of %s: %w; check that it is readable", path, id, err)
+	}
+	sp := &prompt.SavedPatch{Files: files}
+	// The patch lives in <runs>/<id>/a<m>/.
+	if m, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(filepath.Dir(path)), "a")); err == nil {
+		sp.Attempt = m
+	}
+	if len(data) > prompt.SavedPatchLimit {
+		data, sp.Truncated = data[:prompt.SavedPatchLimit], true
+	}
+	sp.Content = string(data)
+	p.logf("%s a%d implement offered the saved patch of attempt %d (%d file(s))", id, n, sp.Attempt, len(files))
+	return sp, nil
 }
 
 // implementerPrompt sets the task running in implement and builds the prompt of its next
