@@ -50,9 +50,11 @@
 # first "<file>_test.go:N:" line after "=== RUN <Test>" through its "--- FAIL: <Test>" line), then
 # for each other line containing "--- FAIL", "panic:", "FAIL<tab>" or "##[error]", the 15 lines
 # before it and the 5 after, overlapping parts merged, in log order with a line "..." where lines
-# are left out, cut to 4096 bytes on a line boundary. When they do not all fit, each block keeps its
-# start (its _test.go:N: line and the lines after it) first and later blocks are cut before earlier
-# ones.
+# are left out, cut to 4096 bytes on a line boundary. Each block always keeps the line that names its
+# failing test ("--- FAIL: <Test>", or gotestsum's "=== FAIL: <pkg> <Test>") and each "FAIL<tab><pkg>" line, reserved first (when
+# they alone do not fit, the first ones in log order are kept); then each block keeps its start (its
+# _test.go:N: line and the lines after it), then the rest in log order, later blocks being cut before
+# earlier ones.
 # When no line matches it holds the last 60 lines of the job log, cut to
 # 4096 bytes keeping the last lines. When the log cannot be fetched the check has no "log" and the
 # hook only warns on stderr.
@@ -611,7 +613,7 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 					| (first(range($s + 1; $n) | select($t[.] | test("^(=== |DONE |FAIL\t)"))) // $n) as $e0
 					| ([range($s + 1; $e0) | select($t[.] | test("^\\s*$") | not)] | (.[-1] // $s) + 1) as $e
 					| {from: $s, to: $e,
-						start: (first(range($s + 1; $e) | select($t[.] | test("_test\\.go:[0-9]+:"))) // $s)}] as $gblocks
+						start: (first(range($s + 1; $e) | select($t[.] | test("_test\\.go:[0-9]+:"))) // $s), names: [$s]}] as $gblocks
 				# plain go test: from the first _test.go:N: line after "=== RUN <Test>" through "--- FAIL: <Test>".
 				| [range($n) | select($t[.] | test("^\\s*--- FAIL: \\S+")) | . as $j
 					| ($t[$j] | capture("^\\s*--- FAIL: (?<name>\\S+)").name) as $name
@@ -619,9 +621,9 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 					| select($r != null)
 					| (first(range($r + 1; $j) | select($t[.] | test("_test\\.go:[0-9]+:"))) // null) as $f
 					| select($f != null)
-					| {from: $f, to: ($j + 1), start: $f}] as $pblocks
+					| {from: $f, to: ($j + 1), start: $f, names: [$j]}] as $pblocks
 				| ([$gblocks[], $pblocks[]] | sort_by(.from)
-					| reduce .[] as $b ([]; if length > 0 and $b.from < .[-1].to then .[-1].to = ([.[-1].to, $b.to] | max) else . + [$b] end)
+					| reduce .[] as $b ([]; if length > 0 and $b.from < .[-1].to then .[-1].to = ([.[-1].to, $b.to] | max) | .[-1].names += $b.names else . + [$b] end)
 					| map(. + {head: ([.to - .from, .start - .from + 5] | min)})) as $blocks
 				| (reduce ($blocks[] | range(.from; .to)) as $i ({}; .[$i | tostring] = true)) as $cov
 				| [range($n) | select(($cov[tostring] | not) and ($lines[.] | names_failure))] as $hits
@@ -638,35 +640,36 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 							else . + [{from: $i, to: ($i + 1), head: 0}] end))[]]) as $windows
 				| ([$blocks[], $windows[]] | sort_by(.from)) as $items
 				| (if ($items | length) > 0 then
-						# Heads first (the start of a block: its _test.go:N: line and what follows), then the
-						# rest of each item in log order; "..." costs 4 bytes with its newline.
-						(reduce $items[] as $it ({used: 0, g: [], any: false, full: false};
-							if $it.head == 0 or .full then .g += [0]
-							else (([range($it.from; $it.from + $it.head) | w($lines; .)] | add) + (if .any then 4 else 0 end)) as $c
-								| if .used + $c > 4096 then .full = true | .g += [0]
-									else .used += $c | .any = true | .g += [$it.head] end
+						# Lines are kept as a set of indexes; the cost is their bytes with newlines plus 4 for
+						# each "..." line between two runs of kept lines.
+						def sadd($i): ($i | tostring) as $k
+							| if .sel[$k] then .
+								else .sel[$k] = true | .bytes += w($lines; $i)
+									| .runs += 1 - (if .sel[($i - 1 | tostring)] then 1 else 0 end) - (if .sel[($i + 1 | tostring)] then 1 else 0 end)
+								end;
+						def scost: .bytes + 4 * ([.runs - 1, 0] | max);
+						# 1. The line that names each failing test and the "FAIL<tab><pkg>" lines that name its
+						# package, in log order, while they fit.
+						(reduce (([$items[] | (.names // [])[]] + [range($n) | select(($cov[tostring] | not) and ($t[.] | test("^FAIL\t")))]) | sort[]) as $i ({sel: {}, bytes: 0, runs: 0, full: false};
+							if .full then .
+							else sadd($i) as $n | if ($n | scost) > 4096 then .full = true else $n end end)
+						# 2. The head of each block (its start line and what follows), whole or not at all.
+						| .full = false
+						| reduce $items[] as $it (.;
+							if $it.head == 0 or .full then .
+							else (reduce range($it.from; $it.from + $it.head) as $i (.; sadd($i))) as $n
+								| if ($n | scost) > 4096 then .full = true else $n end
 							end)
-						| .full = false | .lastto = null
-						| reduce range($items | length) as $k (.;
-							$items[$k] as $it
-							| if .full then .
-								else (.g[$k] == 0 and .lastto != null and $it.from > .lastto) as $sep
-									| (reduce range($it.from + .g[$k]; $it.to) as $i (. + {sep: $sep};
-										if .full then .
-										else (w($lines; $i) + (if .g[$k] == 0 and .sep then 4 else 0 end)) as $c
-											| if .used + $c > 4096 then .full = true
-												else .used += $c | .g[$k] += 1 end
-										end))
-									| if .g[$k] > 0 then .lastto = $it.to else . end
-								end)
-						| .g) as $g
-						| (reduce range($items | length) as $k ({out: [], prev: null};
-							if $g[$k] == 0 then .
-							else $items[$k] as $it
-								| (if .prev != null and ($it.from > .prev.to or .prev.cut) then ["..."] else [] end) as $sep
-								| .out += $sep + $lines[$it.from:$it.from + $g[$k]]
-								| .prev = {to: $it.to, cut: ($g[$k] < ($it.to - $it.from))}
-							end) | .out)
+						# 3. The rest of each item in log order.
+						| .full = false
+						| reduce $items[] as $it (.;
+							reduce range($it.from; $it.to) as $i (.;
+								if .full then .
+								else sadd($i) as $n | if ($n | scost) > 4096 then .full = true else $n end end))
+						| [.sel | keys[] | tonumber] | sort) as $keep
+						| (reduce $keep[] as $i ({out: [], prev: null};
+							.out += (if .prev != null and $i != .prev + 1 then ["...", $lines[$i]] else [$lines[$i]] end)
+							| .prev = $i) | .out)
 					else $lines[-60:] | reverse | cut_lines | reverse end
 					| join("\n")) as $log
 			| $doc[0] | if $log != "" then .checks[$i].log = $log else . end' \
