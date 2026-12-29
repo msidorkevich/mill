@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/msidorkevich/mill/internal/goalstatus"
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
@@ -280,10 +281,11 @@ func (v *goalsView) rows(c goalColumns, titleMax int) []string {
 			name := repoName(g.Repo.Root)
 			repo = name + strings.Repeat(" ", c.repo-lipgloss.Width(name)+1)
 		}
-		cell := goalStatusCell(g.Status)
+		shown, _ := shownStatus(v.snap, g)
+		cell := goalStatusCell(shown)
 		pad := strings.Repeat(" ", max(0, c.status-lipgloss.Width(cell)))
 		rows = append(rows, fmt.Sprintf("%s%-*s %s%s%s %s %-*s %*s %s %s", mark, c.id, g.ID, repo,
-			graph.PaintStatus(cell, goalTaskStatus(g.Status), v.color), pad,
+			graph.PaintStatus(cell, goalTaskStatus(shown), v.color), pad,
 			progressBar(done, total), c.count, fmt.Sprintf("%d/%d", done, total),
 			c.cost, fmt.Sprintf("$%.2f", v.snap.Spend[g.ID]), need,
 			frameFitTitle(strx.OneLine(g.Title), titleMax)))
@@ -311,6 +313,17 @@ func goalTaskStatus(status string) string {
 		return "published"
 	}
 	return status // running, blocked and landed are task statuses too
+}
+
+// shownStatus returns the status shown for g: its stored status corrected by the live claims
+// of its tasks and by a held run that serves it (see goalstatus.Shown).
+func shownStatus(snap snapshot, g store.Goal) (status, reason string) {
+	tasks := make([]store.Task, 0, len(snap.Tasks[g.ID]))
+	for _, t := range snap.Tasks[g.ID] {
+		tasks = append(tasks, t.Task)
+	}
+	_, served := runKeeps(snap.Runs, g.Repo.Root, g.ID)
+	return goalstatus.Shown(g, tasks, snap.Claims, served)
 }
 
 // goalStatusCell is the text of the status column: the mark and the status name.

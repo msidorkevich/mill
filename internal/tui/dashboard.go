@@ -158,7 +158,7 @@ func (p *tasksPane) View(width, height int, now time.Time) string {
 		status := ""
 		for _, g := range p.snap.Goals {
 			if g.ID == p.goal {
-				status = g.Status
+				status, _ = shownStatus(p.snap, g)
 			}
 		}
 		return clip(p.keeperHeader(now)+fmt.Sprintf("%s has no tasks yet (the plan is %s): press A to approve it", p.goal, status), width, height)
