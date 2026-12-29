@@ -316,8 +316,9 @@ dependency landed), the other dependencies that have not landed are merged again
 commits (the non-merge commits after its recorded start) are replayed on top; the commit after
 the merges becomes its new starting point. It prints the old and new starting points and the next
 step (`mill task run --file <file> --retry`, or `mill run <goal> --retry-blocked`). It refuses
-running and verified tasks, tasks without a branch, a worktree with uncommitted changes, and
-dependencies that are not verified, published or landed. On a conflict it runs the resolver once,
+running and verified tasks, tasks without a branch, and dependencies that are not verified, published
+or landed. A worktree with uncommitted changes is not refused: its changes are saved as a patch and the
+worktree is reset to the branch head first (see [Saved uncommitted changes](#saved-uncommitted-changes)). On a conflict it runs the resolver once,
 as described under Conflicts with the base below. A branch that already contains the new tip (or
 every dependency) is reported as up to date and left alone, unless the base has moved past the tip
 its unlanded dependencies are on. Then the command does not say "already up to date": it refuses,
@@ -773,7 +774,10 @@ starts a task once all its dependencies are verified, and never runs two tasks w
 overlap together; both limits apply across all goals. When several tasks are ready, the one with the
 longest remaining chain of unfinished dependents starts first (the critical path, the same chain
 `mill plan show` prints as its longest chain); a queued task gate is served in that order too, so the
-critical path never waits behind work with slack. `max_parallel` (default `2`) counts agents
+critical path never waits behind work with slack. The tasks of a flaky-fix goal that other tasks are
+held for (a task blocked by a flaky gate waits for the fix goal, see **Blocked by a flaky test**) come
+first, ahead of every other ready task, so a hold ends sooner; within each group the critical path
+order applies. `max_parallel` (default `2`) counts agents
 only: at most that many tasks run an agent at the same time, and a task in its gate holds no agent
 slot, so another task can run its agent meanwhile. `max_in_flight` caps the tasks started and not
 yet finished that hold an agent slot or keeper work; a task waiting for a gate slot or for the
@@ -1076,6 +1080,30 @@ pending, moves its branch onto the dependency's head and retries it once. The lo
 When the retry blocks again, or a refusal applies (the dependency was added before, a cycle, or the
 dependency is not verified or published), the task stays blocked, the log says
 `loop: not retrying with dependency <dep>`, and the reason still names both fixes.
+
+**Uncounted attempts.** A failing verdict does not always use up one of the task's `max_attempts`.
+An attempt is not counted when every finding of its verdict is a verifier finding and none of them
+repeats a verifier finding of an earlier attempt. The first failing verdict of a task has no earlier
+findings, so it always counts. Otherwise the repeat rule decides, as `internal/findingrepeat`
+documents it: a finding repeats an earlier one when both come from the verifier, both name the same
+file after `filepath.Clean` (or both name no file), and the words of their texts are similar. The
+words of a text are its letters and digits, lowercased, with the words shorter than 3 characters
+dropped; the texts are similar when the Jaccard index of the two word sets (the size of the
+intersection divided by the size of the union) is at least 0.5. Two empty word sets are similar. Gate,
+mill, ci and operator findings are ignored on both sides. A verdict with any non-verifier finding
+always counts.
+
+A verdict counts as soon as one of its findings repeats an earlier one, so the task is blocked as
+before when the verifier keeps naming the same gap. An uncounted attempt is an ordinary attempt: its
+findings go to the next one like any other. At most `max_attempts` attempts go uncounted per
+run; after that the next failing verdict counts. The task budget still applies: an uncounted attempt
+spends from it like any other, and when the budget does not cover another attempt the task is blocked
+with the usual reason. Mill records an `attempt-uncounted` event (see [Event stream](REFERENCE.md#event-stream-mill-events))
+and logs `<task> a<n> verdict   not counted toward max_attempts: <reason>`, where the reason reads
+`all <k> verifier finding(s) are new; none repeats a finding of attempts 1-<n-1>`. A verdict that counts
+because a finding repeats logs `<task> a<n> verdict   counted toward max_attempts: repeats an earlier
+finding: <issue>`. `mill task show` lists each uncounted attempt as
+`attempt <n> not counted toward max_attempts: <reason>` among the attempt notes.
 
 **Gate niceness.** `gate_nice` in `.mill/config.toml` runs every gate command under
 `nice -n <value>`, so gates yield the CPU to your editor and running agents. The default is `10`
@@ -1703,6 +1731,35 @@ agent wrote, under `## Where the previous attempt got to`, with the instruction 
 there instead of starting over. mill passes the last 4096 bytes of that text. An attempt that
 produced a result passes its findings instead, and an attempt with no text passes no notes.
 
+### Saved uncommitted changes
+
+The worktree of a task belongs to mill, and the next attempt starts from the branch head. So when an
+attempt ends without committing, mill does not leave its changes in the worktree, where they would
+block the next prepare or restack. The attempt ends without committing when it is interrupted, times
+out, runs over budget, or leaves a merge halfway; a prepare or a restack (`mill task rebase`, a sync,
+a keep pass or a run's restack) that finds a dirty worktree does the same. mill then:
+
+- writes the uncommitted and untracked changes (gitignored files aside) as a patch to
+  `.mill/runs/<task>/a<N>/uncommitted-<k>.patch`, where `<N>` is the task's highest attempt number and
+  `<k>` counts from 1 for each attempt. A merge or rebase left halfway is aborted first, and the patch
+  holds the changes it had;
+- resets the worktree to the branch head and removes its untracked files;
+- records a `worktree-saved` event (see [Event stream](REFERENCE.md#event-stream-mill-events)) and
+  logs `<task> a<n> saved uncommitted changes to <patch> (<k> file(s)); worktree reset to <sha>`, or
+  `<task>: saved uncommitted changes to <patch> ...` for a prepare.
+
+A clean worktree with no operation halfway is left alone and nothing is saved. Nothing needs committing
+or discarding first: the changes are kept in the patch. To look at them, run
+`mill task show <task>`, which lists each saved patch as `attempt <n> ended with uncommitted changes,
+saved to <patch> (<k> file(s))`. Apply a patch by hand with `git apply <patch>` only if you want that
+work back on the branch.
+
+The next implementer attempt of the task gets the newest saved patch in its prompt, under
+`## Uncommitted work from attempt <n>`: the attempt number, the files of the patch and its diff (cut
+to 64 KiB, with a note when it is cut). The agent is told that the patch may be reused if it still
+fits the spec, or ignored. A patch is offered to that one attempt only, and only while its file
+exists.
+
 ## Goal workflow: from plan to verified branches
 
 The commands are listed above; this is the order to use them in.
@@ -1921,7 +1978,8 @@ credential-helper failures.
 **Stopping a run.** SIGTERM and SIGHUP stop `mill run`, as Ctrl-C (SIGINT) does. The run prints
 `run stopped by SIGTERM; interrupted attempts start again on the next run, uncounted` (with the name of
 the signal that arrived) and exits. An attempt that was running is interrupted, and the next `mill run`
-starts it again without counting it against `max_attempts`.
+starts it again without counting it against `max_attempts`. Its uncommitted changes are saved to a patch
+and the worktree is reset first (see [Saved uncommitted changes](#saved-uncommitted-changes)).
 
 **Sleep.** While `mill run` has an agent, a gate or a keeper step in flight it holds a macOS sleep
 assertion (`caffeinate -i`, tied to the run's process), so an idle Mac does not sleep mid-task. The
@@ -2013,11 +2071,16 @@ also leaves tasks claimed by live processes (for example a running `mill keep`) 
 Recovery keeps the spend recorded while an interrupted attempt ran: it reads the attempt's raw
 log with the parser of the runner that wrote it (claude, codex or opencode; attempts recorded
 before mill stored the runner are read as claude logs) and records the recovered usage only where
-it is higher than what was already recorded.
+it is higher than what was already recorded. An attempt a killed run left with uncommitted changes gets
+them saved to a patch and its worktree reset when the next run prepares the task (see
+[Saved uncommitted changes](#saved-uncommitted-changes)).
 
 **Stopped runs.** A `mill run` that is stopped (Ctrl-C or a termination signal) leaves
 the task it was working on blocked with the reason `interrupted` in its phase. The stop uses no
-attempt, so `mill run <goal>` resumes the task at that phase without spending one.
+attempt, so `mill run <goal>` resumes the task at that phase without spending one. The uncommitted
+changes of the interrupted attempt are saved to `.mill/runs/<task>/a<N>/uncommitted-<k>.patch` and the
+worktree is reset to the branch head; the next implementer attempt gets the patch in its prompt (see
+[Saved uncommitted changes](#saved-uncommitted-changes)).
 
 **Dead runs.** A run that dies without releasing its lock (a crash, `kill -9`, a machine that went
 down) is reported, not silently replaced. The next `mill run` prints `mill run: the previous run of

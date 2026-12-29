@@ -2222,6 +2222,25 @@ The `task-loop` event (scope `task`) has the fields `attempt`, `kind`, `signatur
 two new ones: `owners`, a map from each file of the loop to the tasks that own it (omitted when none),
 and `dependency`, the task the loop waits on when one was found (omitted otherwise).
 
+Two kinds record the uncommitted work of a task's worktree and the attempts that do not count toward
+`max_attempts`. Both have the scope `task` (see [Saved uncommitted changes](GUIDE.md#saved-uncommitted-changes)
+and the uncounted attempts paragraph of the Guide's plans and goals section):
+
+- `worktree-saved` says the task's worktree had uncommitted or untracked changes, or a merge or rebase
+  left halfway, when mill saved them to a patch and reset the worktree. It is written by an attempt that
+  ended without committing (interrupted, timed out, over budget, a merge left halfway), and by a prepare
+  or a restack that found a dirty worktree. A clean worktree writes no event. Its data: `attempt` (the
+  task's highest attempt number, which names the run directory `.mill/runs/<task>/a<attempt>/`), `reason`
+  (why it was saved, for example `interrupted` or `prepare found uncommitted changes`), `patch` (the
+  absolute path of the patch, `.../uncommitted-<k>.patch`), `files` (the changed and untracked paths in the
+  patch), `head` (the branch head the worktree was reset to) and `aborted` (`merge` or `rebase` when an
+  operation left halfway was aborted first; omitted otherwise). The next implementer attempt gets the newest
+  saved patch in its prompt (see the implementer prompt in the Guide).
+- `attempt-uncounted` says an attempt does not count toward `max_attempts`. It is written after a failing
+  verdict whose verifier findings are all new (none repeats a verifier finding of an earlier attempt, by the
+  repeat rule in the Guide), at most `max_attempts` times per run. Its data: `attempt` (the attempt number)
+  and `reason` (for example `all 2 verifier finding(s) are new; none repeats a finding of attempts 1-2`).
+
 Flags:
 
 - `--since <seq>` prints only the events with `seq` greater than the value (default 0, all events).
