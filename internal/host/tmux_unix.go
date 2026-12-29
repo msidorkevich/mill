@@ -19,6 +19,14 @@ import (
 	"time"
 )
 
+// defaultTmuxCallTimeout bounds each tmux call when Tmux.CallTimeout is unset: a tmux whose
+// server does not answer must not block a start or a close for ever.
+const defaultTmuxCallTimeout = 2 * time.Minute
+
+// tmuxWaitDelay is how long a tmux call waits, once its process group was killed, for its
+// output to close before Wait gives up on it.
+const tmuxWaitDelay = 5 * time.Second
+
 // Tmux runs each worker in its own new detached tmux window. Like the herdr host, the window
 // only shows the worker: stdout, stderr, the pid and the exit code all go through files
 // written by the shared wrapper script, so results never depend on the window.
@@ -36,6 +44,9 @@ type Tmux struct {
 	Poll         time.Duration // how often pid and exit files are polled
 	StartTimeout time.Duration // how long Start waits for the pid file
 	Grace        time.Duration // how long Wait waits for the exit file once the wrapper is gone
+	// CallTimeout bounds each tmux call (session lookup, new-window, kill-window, ...);
+	// 0 = defaultTmuxCallTimeout.
+	CallTimeout time.Duration
 	// Pgrun is the argv prefix that runs a command as the leader of a new process group, in
 	// place; empty = the running mill binary with `__pgrun --`.
 	Pgrun []string
@@ -80,20 +91,62 @@ func tmuxArgs(socket string, args ...string) []string {
 	return append([]string{"-L", socket}, args...)
 }
 
-// tmux runs the tmux binary and returns its stdout. A failure includes tmux's stderr.
-func (t *Tmux) tmux(args ...string) ([]byte, error) {
+// tmux runs the tmux binary and returns its stdout, bounded by CallTimeout and stopped when
+// ctx is done. A failure includes tmux's stderr; a timeout is a host failure (ErrHost) naming
+// the tmux subcommand.
+func (t *Tmux) tmux(ctx context.Context, args ...string) ([]byte, error) {
 	bin := t.Bin
 	if bin == "" {
 		bin = "tmux"
 	}
 	args = tmuxArgs(t.Socket, args...)
-	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(bin, args...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, &tmuxError{call: bin + " " + strings.Join(args, " "), err: err, stderr: strings.TrimSpace(stderr.String())}
+	stdout, stderr, err := tmuxCall(ctx, bin, orDefault(t.CallTimeout, defaultTmuxCallTimeout), args...)
+	if err != nil {
+		if errors.Is(err, ErrHost) || ctx.Err() != nil {
+			return nil, err
+		}
+		return nil, &tmuxError{call: bin + " " + strings.Join(args, " "), err: err, stderr: strings.TrimSpace(string(stderr))}
 	}
-	return stdout.Bytes(), nil
+	return stdout, nil
+}
+
+// tmuxCall runs bin with args (which may start with `-L <socket>`), bounded by timeout and
+// stopped when ctx is done. tmux runs in its own process group, killed whole on timeout or
+// cancel, so nothing it started outlives the call. A timeout returns a host failure naming the
+// tmux subcommand and the timeout; a done ctx returns an error wrapping ctx's error. Any other
+// failure is returned as is, with tmux's output.
+func tmuxCall(ctx context.Context, bin string, timeout time.Duration, args ...string) (stdout, stderr []byte, err error) {
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var out, errb bytes.Buffer
+	cmd := exec.CommandContext(cctx, bin, args...)
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return KillGroup(cmd.Process.Pid) }
+	cmd.WaitDelay = tmuxWaitDelay
+	err = cmd.Run()
+	if err == nil {
+		return out.Bytes(), errb.Bytes(), nil
+	}
+	name := "tmux " + tmuxCommand(args)
+	switch {
+	case ctx.Err() != nil:
+		return out.Bytes(), errb.Bytes(), fmt.Errorf("tmux host: %s stopped: %w", name, ctx.Err())
+	case errors.Is(cctx.Err(), context.DeadlineExceeded):
+		return out.Bytes(), errb.Bytes(), hostFailure(fmt.Errorf("tmux host: %s did not answer within %v; check the tmux server: %w", name, timeout, context.DeadlineExceeded))
+	}
+	return out.Bytes(), errb.Bytes(), err
+}
+
+// tmuxCommand names the tmux subcommand args run, e.g. "new-window", skipping `-L <socket>`.
+func tmuxCommand(args []string) string {
+	if len(args) >= 2 && args[0] == "-L" {
+		args = args[2:]
+	}
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
 }
 
 // tmuxError is a failed tmux call.
@@ -125,8 +178,8 @@ func tmuxMissing(msg string) bool {
 
 // session returns the session worker windows open in, creating the detached session
 // outside tmux when it does not exist yet. The name is prefixed with '=' so tmux matches it
-// exactly, never as a prefix of another session's name.
-func (t *Tmux) session() (string, error) {
+// exactly, never as a prefix of another session's name. Every tmux call runs under ctx.
+func (t *Tmux) session(ctx context.Context) (string, error) {
 	if t.Session != "" {
 		return "=" + t.Session, nil
 	}
@@ -139,7 +192,7 @@ func (t *Tmux) session() (string, error) {
 		if pane := getenv("TMUX_PANE"); pane != "" {
 			args = append(args, "-t", pane)
 		}
-		out, err := t.tmux(append(args, "#{session_name}")...)
+		out, err := t.tmux(ctx, append(args, "#{session_name}")...)
 		if err != nil {
 			return "", fmt.Errorf("%w; mill runs inside tmux ($TMUX is set) but could not find its session: unset TMUX or set host.kind = \"exec\"", err)
 		}
@@ -163,8 +216,12 @@ func (t *Tmux) session() (string, error) {
 	defer t.mu.Unlock()
 	// has-session fails when the session (or the whole server) does not exist yet; any other
 	// problem makes new-session fail too, with tmux's own message.
-	if _, err := t.tmux("has-session", "-t", "="+name); err != nil {
-		if _, err := t.tmux("new-session", "-d", "-s", name, "-c", root); err != nil {
+	if _, err := t.tmux(ctx, "has-session", "-t", "="+name); err != nil {
+		// A cancelled or hung has-session says nothing about the session: stop here.
+		if errors.Is(err, ErrHost) || ctx.Err() != nil {
+			return "", err
+		}
+		if _, err := t.tmux(ctx, "new-session", "-d", "-s", name, "-c", root); err != nil {
 			return "", fmt.Errorf("%w; create the session by hand with `tmux new-session -d -s %s` or set host.kind = \"exec\"", err, name)
 		}
 	}
@@ -216,9 +273,10 @@ func tmuxRecordPath(record string) string {
 }
 
 // open creates a detached window labelled label running argv and records it in a window
-// file. The window is never selected: the operator's focus stays where it is.
-func (tt tmuxTerminal) open(_ context.Context, label, dir string, argv []string, record string) (window, error) {
-	session, err := tt.t.session()
+// file. The window is never selected: the operator's focus stays where it is. Every tmux call
+// runs under ctx.
+func (tt tmuxTerminal) open(ctx context.Context, label, dir string, argv []string, record string) (window, error) {
+	session, err := tt.t.session(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +286,7 @@ func (tt tmuxTerminal) open(_ context.Context, label, dir string, argv []string,
 	for i, a := range argv {
 		words[i] = shQuote(a)
 	}
-	out, err := tt.t.tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-n", label, "-c", dir, "-t", session+":", strings.Join(words, " "))
+	out, err := tt.t.tmux(ctx, "new-window", "-d", "-P", "-F", "#{window_id}", "-n", label, "-c", dir, "-t", session+":", strings.Join(words, " "))
 	if err != nil {
 		return nil, err
 	}
@@ -255,8 +313,10 @@ type tmuxWindow struct {
 
 // close kills the window; a window that no longer exists is already closed. A closed
 // window's file goes with it, so recovery never closes a later window that reuses its id.
+// The kill runs under a fresh context bounded by CallTimeout: it also closes the window of a
+// start that was cancelled.
 func (w *tmuxWindow) close() error {
-	if _, err := w.host.tmux("kill-window", "-t", w.id); err != nil {
+	if _, err := w.host.tmux(context.Background(), "kill-window", "-t", w.id); err != nil {
 		var te *tmuxError
 		if !errors.As(err, &te) || !te.missing() {
 			return fmt.Errorf("%w; close tmux window %s by hand", err, w.id)
@@ -270,7 +330,7 @@ func (w *tmuxWindow) close() error {
 
 // exists asks tmux whether the window is still open.
 func (w *tmuxWindow) exists() (bool, error) {
-	out, err := w.host.tmux("list-windows", "-a", "-F", "#{window_id}")
+	out, err := w.host.tmux(context.Background(), "list-windows", "-a", "-F", "#{window_id}")
 	if err != nil {
 		var te *tmuxError
 		if errors.As(err, &te) && te.missing() {
@@ -291,7 +351,7 @@ func (w *tmuxWindow) exists() (bool, error) {
 // libutempter helper (see waitWrapperExited), e.g. when a worker ends right after its window
 // opened, and would leave that process a zombie. A server that is gone has nothing to reap.
 func (w *tmuxWindow) nudgeReap() error {
-	out, err := w.host.tmux("display-message", "-p", "#{pid}")
+	out, err := w.host.tmux(context.Background(), "display-message", "-p", "#{pid}")
 	if err != nil {
 		var te *tmuxError
 		if errors.As(err, &te) && te.missing() {
@@ -368,7 +428,8 @@ func RecordedTmuxWindows(dir string) ([]TmuxWindow, error) {
 	return windows, nil
 }
 
-// CloseTmuxWindow runs `tmux [-L <socket>] kill-window -t <window>`. It returns closed=false
+// CloseTmuxWindow runs `tmux [-L <socket>] kill-window -t <window>`, bounded by
+// defaultTmuxCallTimeout. It returns closed=false
 // and no error when tmux is not installed or reports that the window, or its server, no
 // longer exists.
 func CloseTmuxWindow(w TmuxWindow) (closed bool, err error) {
@@ -379,14 +440,15 @@ func CloseTmuxWindow(w TmuxWindow) (closed bool, err error) {
 		}
 	}
 	args := tmuxArgs(w.Socket, "kill-window", "-t", w.Window)
-	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(bin, args...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	stdout, stderr, err := tmuxCall(context.Background(), bin, defaultTmuxCallTimeout, args...)
+	if err != nil {
+		if errors.Is(err, ErrHost) {
+			return false, fmt.Errorf("%w; close tmux window %s by hand", err, w.Window)
+		}
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
-		msg := strings.TrimSpace(stderr.String() + " " + stdout.String())
+		msg := strings.TrimSpace(string(stderr) + " " + string(stdout))
 		if tmuxMissing(msg) {
 			return false, nil
 		}
