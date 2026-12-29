@@ -412,6 +412,9 @@ func publishOnce(ctx context.Context, o Options) (Result, error) {
 	}
 	pushed, err := renewPush(ctx, o, t, br, st, tree, sha)
 	if err != nil {
+		if paths, ok := gitx.WorkflowPermissionRefusal(err); ok {
+			return res, &WorkflowPermissionError{TaskID: id, Ref: res.Ref, Remote: cfg.Remote, SHA: sha, Base: cfg.BaseBranch, Paths: paths}
+		}
 		lease := "it must not exist yet"
 		if br.PublishedSHA != "" {
 			lease = "it must still be at " + strx.Short(br.PublishedSHA)
