@@ -1446,7 +1446,21 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	// slotsFull is set once a ready task found no free agent slot. A slot released later in
 	// this poll is left to the next one, so no later task takes it before that task.
 	slotsFull := false
-	ordered, err := critPathOrder(sch, status)
+	// The goals blocked tasks are held for: their tasks start first, so a hold ends sooner.
+	fixGoals := map[string]bool{}
+	for _, t := range sch.Tasks {
+		if t.Status != store.TaskBlocked {
+			continue
+		}
+		_, goals, err := s.Store.FlakyHeldFor(bg, t.ID)
+		if err != nil {
+			return false, fmt.Errorf("read what task %s is held for: %w", t.ID, err)
+		}
+		for _, g := range goals {
+			fixGoals[g] = true
+		}
+	}
+	ordered, err := critPathOrder(sch, status, fixGoals)
 	if err != nil {
 		return false, err
 	}
@@ -1768,8 +1782,10 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 
 // critPathOrder returns sch.Tasks in the order they are considered for starting: the longest
 // chain of unfinished dependents within the task's goal first. Equal chains keep the order of
-// sch.Tasks, so plan order, with single tasks after goal tasks.
-func critPathOrder(sch store.Schedule, status map[string]string) ([]store.Task, error) {
+// sch.Tasks, so plan order, with single tasks after goal tasks. Tasks of the goals in fixGoals,
+// the goals that blocked tasks are held for, come ahead of every other task; within each of the
+// two groups the order is the one above. With no such goals the order is the one above alone.
+func critPathOrder(sch store.Schedule, status map[string]string, fixGoals map[string]bool) ([]store.Task, error) {
 	graphs := map[string]*graph.Graph{} // by goal id; "" holds the single tasks
 	goalOf := map[string]string{}
 	for _, t := range sch.Tasks {
@@ -1798,7 +1814,15 @@ func critPathOrder(sch store.Schedule, status map[string]string) ([]store.Task, 
 		maps.Copy(chain, c)
 	}
 	ordered := slices.Clone(sch.Tasks)
-	slices.SortStableFunc(ordered, func(a, b store.Task) int { return chain[b.ID] - chain[a.ID] })
+	slices.SortStableFunc(ordered, func(a, b store.Task) int {
+		if fa, fb := fixGoals[a.GoalID], fixGoals[b.GoalID]; fa != fb {
+			if fa {
+				return -1
+			}
+			return 1
+		}
+		return chain[b.ID] - chain[a.ID]
+	})
 	return ordered, nil
 }
 
