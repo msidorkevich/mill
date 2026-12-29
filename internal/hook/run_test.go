@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -479,5 +483,110 @@ func TestRunUpdateThatOpensNoPRForMergedOneSucceedsAndKeepsPRURL(t *testing.T) {
 	}
 	if reason, failed, err := PublishFailure(evs); failed || err != nil {
 		t.Errorf("PublishFailure = %q, %v, %v, want no failure", reason, failed, err)
+	}
+}
+
+func TestHookTimeoutKillsBackgroundChild(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	cfg := hookConfig(t)
+	fifo := f.path("fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pidfile := f.path("pid")
+	// The shell blocks opening the FIFO (nobody writes it); the sleep child outlives it.
+	cfg.OnPublish = "sleep 300 & echo $! > '" + pidfile + "'; echo started; read x < '" + fifo + "'"
+
+	// The test fires the timeout itself, once the child has written its pid.
+	expire := make(chan time.Time, 1)
+	r := f.runner(cfg, 0)
+	r.After = func(time.Duration) <-chan time.Time { return expire }
+	type ran struct {
+		res Result
+		err error
+	}
+	done := make(chan ran, 1)
+	ctx := testenv.HangContext(t)
+	go func() {
+		res, err := r.Run(ctx, "publish", "g1", "g1/a", struct{}{})
+		done <- ran{res, err}
+	}()
+
+	var pid int
+	testenv.Eventually(t, "the hook to write its child's pid", func() bool {
+		select {
+		case got := <-done:
+			t.Fatalf("hook ended before its timeout: result = %+v, err = %v", got.res, got.err)
+		default:
+		}
+		b, err := os.ReadFile(pidfile)
+		if err != nil || !bytes.HasSuffix(b, []byte("\n")) {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil
+	})
+	// A failing test leaves no sleep behind.
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	expire <- time.Time{}
+
+	got := testenv.Receive(t, "the result of the timed-out hook", done)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if !got.res.TimedOut || got.res.ExitCode != -1 {
+		t.Fatalf("result = %+v, want timed out with exit -1", got.res)
+	}
+	testenv.Eventually(t, "the background child to be gone", func() bool {
+		return syscall.Kill(pid, 0) == syscall.ESRCH
+	})
+}
+
+// Not parallel: it replaces the package's killGroup.
+func TestHookReportsLeftoverKillFailure(t *testing.T) {
+	saved := killGroup
+	t.Cleanup(func() { killGroup = saved })
+	killGroup = func(pgid int) error {
+		// Still kill the group so nothing is left behind, but report a failure.
+		if err := host.KillGroup(pgid); err != nil {
+			t.Errorf("kill group %d: %v", pgid, err)
+		}
+		return errors.New("operation not permitted")
+	}
+
+	out := run(t.Context(), t.TempDir(), "echo done", nil, nil, time.Hour, nil, false)
+	if out.exitCode != -1 || out.timedOut {
+		t.Fatalf("outcome = %+v, want exit -1 for a hook whose leftovers could not be killed", out)
+	}
+	if want := "done\nkill leftover hook processes: operation not permitted"; out.tail != want {
+		t.Fatalf("tail = %q, want %q", out.tail, want)
+	}
+}
+
+func TestHookCancelledContextIsNamedInTail(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan outcome, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- run(ctx, dir, "echo started; : > '"+started+"'; exec sleep 300", nil, nil, time.Hour, nil, false)
+	}()
+	testenv.EventuallyUntil(t, "the hook to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	}, testenv.End{What: "run returned", C: ended})
+	cancel()
+
+	out := testenv.Receive(t, "the outcome of the cancelled hook", done)
+	if out.exitCode != -1 || out.timedOut {
+		t.Fatalf("outcome = %+v, want exit -1 and not timed out", out)
+	}
+	if want := "started\ncontext canceled"; out.tail != want {
+		t.Fatalf("tail = %q, want %q", out.tail, want)
 	}
 }

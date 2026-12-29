@@ -20,8 +20,9 @@ import (
 // DefaultWaitDelay is the WaitDelay used when Spec.WaitDelay is zero.
 const DefaultWaitDelay = 2 * time.Second
 
-// killGroup kills a process group; tests replace it to make the kill fail.
-var killGroup = host.KillGroup
+// defaultKillGroup kills a process group when Spec.KillGroup is nil; tests replace it to
+// make the kill fail.
+var defaultKillGroup = host.KillGroup
 
 // Spec describes one command to run.
 type Spec struct {
@@ -44,6 +45,9 @@ type Spec struct {
 	// WaitDelay bounds how long Wait waits for the output pipes after the process is gone
 	// (held open, say, by a backgrounded child). Zero means DefaultWaitDelay.
 	WaitDelay time.Duration
+	// KillGroup kills a process group; nil means host.KillGroup. Callers' tests inject it to
+	// make the kill fail.
+	KillGroup func(pgid int) error
 }
 
 // Result describes how a command ended.
@@ -60,6 +64,21 @@ type Result struct {
 	// exit status.
 	Err error
 }
+
+// LeftoverError is the part of Result.Err that says the processes the command left in its
+// group could not be killed after it ended.
+type LeftoverError struct {
+	// Name is the command, its argv joined with spaces.
+	Name string
+	// Err is why the kill failed.
+	Err error
+}
+
+func (e *LeftoverError) Error() string {
+	return fmt.Sprintf("kill leftover processes of %s: %v", e.Name, e.Err)
+}
+
+func (e *LeftoverError) Unwrap() error { return e.Err }
 
 // Shell returns the argv that runs command with sh -c.
 func Shell(command string) []string {
@@ -82,6 +101,10 @@ func Run(ctx context.Context, spec Spec) Result {
 		waitDelay = DefaultWaitDelay
 	}
 	name := strings.Join(spec.Argv, " ")
+	killGroup := spec.KillGroup
+	if killGroup == nil {
+		killGroup = defaultKillGroup
+	}
 
 	// tctx ends with cause DeadlineExceeded when the timeout fires or ctx's own deadline passes.
 	tctx, cancel := context.WithCancelCause(ctx)
@@ -143,7 +166,7 @@ func Run(ctx context.Context, spec Spec) Result {
 		errs = append(errs, fmt.Errorf("kill process group of %s on timeout or cancel: %w", name, cancelErr))
 	}
 	if killErr != nil {
-		errs = append(errs, fmt.Errorf("kill leftover processes of %s: %w", name, killErr))
+		errs = append(errs, &LeftoverError{Name: name, Err: killErr})
 	}
 	res.Err = errors.Join(errs...)
 	res = ended(ctx, tctx, res)

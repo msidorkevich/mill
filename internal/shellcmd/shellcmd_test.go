@@ -229,9 +229,9 @@ func TestRunReportsStartFailure(t *testing.T) {
 
 func TestRunReportsKillFailure(t *testing.T) {
 	killFailed := errors.New("kill failed")
-	saved := killGroup
-	t.Cleanup(func() { killGroup = saved })
-	killGroup = func(pgid int) error {
+	saved := defaultKillGroup
+	t.Cleanup(func() { defaultKillGroup = saved })
+	defaultKillGroup = func(pgid int) error {
 		// Still kill the group so nothing is left behind, but report a failure.
 		if err := saved(pgid); err != nil {
 			t.Errorf("kill group %d: %v", pgid, err)
