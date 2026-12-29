@@ -781,6 +781,16 @@ hook that exits non-zero, times out, prints no such object, or has a wrong `sche
 other than the four above, or a check without a name, is reported on stderr like any failed hook,
 and no CI status is recorded for that run. The last recorded status stays in place.
 
+**A workflow run without jobs.** A workflow file that GitHub cannot load (invalid YAML or a workflow
+syntax error) gives a run that fails with no job. The bundled GitHub hook reports a completed run of the
+head that failed (or `startup_failure`) with an empty jobs list as a failed check named after the
+workflow file, for example `.github/workflows/check.yml`. Its `url` is the run's page, and its `summary`
+is `the workflow run failed without any job: <path> likely has a workflow file issue (invalid YAML or
+workflow syntax); run actionlint on it`. The review's state is then `failure`, so a broken workflow file
+shows as failed CI and not as pending CI. A run that failed with jobs is reported through those jobs, as
+before. The workflow lint of `make check` catches such a file before it is pushed (see
+[the workflow lint](GUIDE.md#build-and-test)).
+
 **When mill queries it.** Mill queries the status hook for published tasks in two places, and
 both run after the pass has published, so a task that was just published or re-published is
 queried at its new head:
@@ -1353,6 +1363,7 @@ reasons that mill writes most often:
 | `merge check failed against sibling task(s) <ids>` | the merge check with the verified siblings failed | `mill run <goal> --retry-blocked` |
 | `changed <files>, which task <id> owns` | the task changed files that another task owns | edit the task's `owns`, or leave the change to its owner |
 | `gate interrupted` | a gate was cancelled | retry the task |
+| `publishing the approved task failed: the forge token cannot push workflow files (<paths>): it lacks the Workflows permission; the push of <ref> to <remote> was refused. Way 1: ... Way 2: ...` | the forge refused the push of a change to `.github/workflows/**`: the token lacks the Workflows permission. A publish block: the approval is kept, and retrying the push cannot help until the token or the base changes | grant the token Workflows: Read and write, then `mill task retry <id>`; or put the change on the base branch yourself (the reason gives the commands), then `mill task retry <id>` (see [Build and test](GUIDE.md#build-and-test)) |
 
 A failed gate blocks the task with its own failure text. The `reason` of a rejected task (`rejected:
 ...`) and of a task on hold (`on hold: dependency ... was rejected`) is for display only; see
