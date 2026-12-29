@@ -68,6 +68,10 @@ type snapshot struct {
 	// dashboard's environment; HookEnvErr is why checking failed.
 	HookEnvMissing []hookEnvMissing
 	HookEnvErr     error
+	// Planning are the live planning runs, read on each full read; PlanningErr is why that
+	// read failed (Planning is then empty).
+	Planning    []store.PlanRun
+	PlanningErr error
 	// goalStamps are the task stamps of the last full read, by goal id; the next read compares
 	// them to decide which landed or dropped goals keep their tasks.
 	goalStamps map[string]store.GoalTaskStamp

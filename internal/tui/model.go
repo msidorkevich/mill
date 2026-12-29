@@ -48,6 +48,8 @@ type Store interface {
 	LatestEvent(ctx context.Context, kind string) (store.Event, bool, error)
 	KeeperWatches(ctx context.Context) ([]store.KeeperWatch, error)
 	KeeperWorkQueue(ctx context.Context) ([]store.KeeperWork, error)
+	// PlanRuns lists the planning runs that have not ended, with Live judged.
+	PlanRuns(ctx context.Context) ([]store.PlanRun, error)
 	RecentKeeperActions(ctx context.Context, goal string, limit int) ([]store.KeeperAction, error)
 	// ApprovalWaitingReasons returns why each of the verified, approved tasks ids waits in the
 	// approval queue; ids without a reason are left out.
@@ -710,7 +712,18 @@ func readStore(ctx context.Context, opts Options, s *snapshot) error {
 	s.Claims, s.Combined = claims, combined
 	s.goalStamps = stamps
 	s.ClosedHidden = closedHidden
+	s.Planning, s.PlanningErr = readPlanning(ctx, opts.Store)
 	return nil
+}
+
+// readPlanning returns the planning runs that are live. A failed read returns the error and no
+// runs: the Goals pane then shows the error instead of stale runs.
+func readPlanning(ctx context.Context, st Store) ([]store.PlanRun, error) {
+	runs, err := st.PlanRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(runs, func(r store.PlanRun) bool { return !r.Live }), nil
 }
 
 // reusableGoal says whether g, a goal of the new read, can keep the tasks of the previous

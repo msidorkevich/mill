@@ -168,6 +168,7 @@ func (v *goalsView) View(width, height int) string {
 	if v.inputing {
 		b.WriteString(v.input.View() + "\n")
 	}
+	b.WriteString(v.planningLines())
 	if len(v.snap.Goals) == 0 {
 		b.WriteString(v.emptyText() + "\n")
 		return clip(b.String(), width, height)
@@ -182,6 +183,22 @@ func (v *goalsView) View(width, height int) string {
 	b.WriteString(window(rows, v.cursor, height-strings.Count(b.String(), "\n")-1))
 	b.WriteString("\nn new plan  A/enter approve  R run  k keep (again: stop)\n")
 	return clip(b.String(), width, height)
+}
+
+// planningTextMax is the most cells of a goal text shown in a planning line.
+const planningTextMax = 60
+
+// planningLines draws one line per live planning run, or the error of reading them.
+func (v *goalsView) planningLines() string {
+	var b strings.Builder
+	if v.snap.PlanningErr != nil {
+		fmt.Fprintf(&b, "✗ reading planning runs failed: %v\n", v.snap.PlanningErr)
+	}
+	for _, r := range v.snap.Planning {
+		fmt.Fprintf(&b, "planning: %q (pid %d, started %s ago)\n",
+			frameFitTitle(strx.OneLine(r.GoalText), planningTextMax), r.PID, keeperDur(v.snap.At.Sub(r.StartedAt)))
+	}
+	return b.String()
 }
 
 // goalColumns holds the widths of the goal rows' columns that depend on the goals.
