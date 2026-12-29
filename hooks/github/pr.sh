@@ -39,6 +39,11 @@
 # /repos/<repo>/check-runs/<id>/annotations) says "not acquired by Runner", the check also has
 # "cancelled": "no-runner" (no runner picked the job up); every other cancelled run, such as one
 # cancelled by a newer push or a concurrency group, has no "cancelled" field.
+# A cancelled run without that annotation is left out of "checks" and "state" when its check suite
+# belongs to a superseded workflow run (a newer run, by created_at then id, of the same workflow_id
+# is listed by GET /repos/<repo>/actions/runs?head_sha=<sha>; runs matched by check_suite_id), or
+# when completed runs named "<name> (...)" exist for its name (an unexpanded matrix job replaced by
+# its legs). A failed workflow-runs lookup fails the hook.
 # "draft" and "mergeable" are left out when there is no open PR. GitHub's MERGEABLE is
 # "mergeable", CONFLICTING is "conflicting" and anything else (UNKNOWN) is "unknown".
 # "checks" leaves out the commit statuses mill posts itself (context mill/...): mill/merge-order
@@ -524,7 +529,7 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			| if . == "MERGEABLE" then "mergeable" elif . == "CONFLICTING" then "conflicting" else "unknown" end') ||
 			die "unexpected response reading pull request #$number"
 	fi
-	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --argjson wf "$wf_failed" --argjson skip "$skip_runs" --arg url "$pr_url" --arg probe "$ci_probe" \
+	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --argjson wfruns "$wfruns" --argjson wf "$wf_failed" --argjson skip "$skip_runs" --arg url "$pr_url" --arg probe "$ci_probe" \
 		--arg draft "$pr_draft" --arg mergeable "$pr_mergeable" '
 		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
 		def cut($n):
@@ -543,6 +548,19 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			elif .conclusion == "cancelled" then "pending"
 			elif (.conclusion | IN("failure", "timed_out", "action_required", "startup_failure")) then "failure"
 			else "success" end;
+		# superseded: the check run belongs to a workflow run (matched by check_suite.id) of which a
+		# newer run (by created_at, then id) of the same workflow exists for the head SHA.
+		def superseded:
+			(.check_suite.id // null) as $suite
+			| ($wfruns.workflow_runs // []) as $wruns
+			| ($suite != null) and any($wruns[] | select(.check_suite_id == $suite and .workflow_id != null); . as $w
+				| any($wruns[]; .workflow_id == $w.workflow_id
+					and [(.created_at // ""), (.id // 0)] > [($w.created_at // ""), ($w.id // 0)]));
+		# unexpanded: completed runs named "<name> (...)" exist, the legs of this matrix job.
+		def unexpanded($all):
+			(.name // "") as $n
+			| ($n != "") and any($all[]; .status == "completed"
+				and ((.name // "") | startswith($n + " (") and endswith(")")));
 		# The statuses mill posts itself are not CI: they never count as checks.
 		([($statuses.statuses // [])[]
 			| select((.context // "") | startswith("mill/") | not)
@@ -560,6 +578,9 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			| {name: .name, url: (.html_url // ""), state: $s}
 			# A cancelled run: its id, to read its annotations below.
 			+ (if .conclusion == "cancelled" and .status == "completed" and .id != null then {_cid: .id} else {} end)
+			# A cancelled run that is superseded or replaced by matrix legs: dropped below unless
+			# its annotations say no runner picked it up.
+			+ (if .conclusion == "cancelled" and .status == "completed" and (superseded or unexpanded($all)) then {_drop: true} else {} end)
 			+ (if $s == "failure" then {summary: (((.output.title // "") + "\n" + (.output.summary // "")) | cut(2048))} else {} end)
 			# A failing GitHub Actions job: its job id, for the log fetch below.
 			+ (if $s == "failure" then
@@ -601,6 +622,15 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			mv "$tmp/status.next" "$tmp/status.json" || die "cannot update the status document"
 		fi
 	done <"$tmp/cancelled"
+	# A superseded or matrix-replaced cancelled check without the no-runner mark is left out.
+	jq 'del(.checks[] | select(._drop == true and .cancelled == null)) | del(.checks[]._drop)
+		| .checks as $checks
+		| .state = (if any($checks[]; .state == "failure") then "failure"
+			elif any($checks[]; .state == "pending") then "pending"
+			elif ($checks | length) > 0 then "success"
+			else "none" end)' "$tmp/status.json" >"$tmp/status.next" ||
+		die "cannot update the status document"
+	mv "$tmp/status.next" "$tmp/status.json" || die "cannot update the status document"
 	jq -r '.checks | to_entries[] | select(.value._job != null) | "\(.key) \(.value._job)"' \
 		"$tmp/status.json" >"$tmp/jobs" || die "cannot list the failing jobs of $head_sha"
 	while read -r index job; do

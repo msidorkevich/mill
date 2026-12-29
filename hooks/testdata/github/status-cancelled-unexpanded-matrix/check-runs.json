@@ -1,0 +1,25 @@
+{
+  "total_count": 5,
+  "check_runs": [
+    {"id": 9001, "name": "check", "head_sha": "0123456789abcdef0123456789abcdef01234567", "status": "completed", "conclusion": "cancelled",
+     "started_at": "2026-12-01T10:00:05Z", "completed_at": "2026-12-01T10:00:20Z",
+     "html_url": "https://github.example/acme/widgets/actions/runs/700/job/9001", "details_url": "https://github.example/acme/widgets/actions/runs/700/job/9001",
+     "check_suite": {"id": 500}, "app": {"slug": "github-actions"}, "output": {"title": null, "summary": null, "annotations_count": 0}},
+    {"id": 9002, "name": "scope", "head_sha": "0123456789abcdef0123456789abcdef01234567", "status": "completed", "conclusion": "cancelled",
+     "started_at": "2026-12-01T10:00:05Z", "completed_at": "2026-12-01T10:00:20Z",
+     "html_url": "https://github.example/acme/widgets/actions/runs/700/job/9002", "details_url": "https://github.example/acme/widgets/actions/runs/700/job/9002",
+     "check_suite": {"id": 500}, "app": {"slug": "github-actions"}, "output": {"title": null, "summary": null, "annotations_count": 0}},
+    {"id": 9011, "name": "check (ubuntu-latest)", "head_sha": "0123456789abcdef0123456789abcdef01234567", "status": "completed", "conclusion": "success",
+     "started_at": "2026-12-01T10:01:10Z", "completed_at": "2026-12-01T10:06:00Z",
+     "html_url": "https://github.example/acme/widgets/actions/runs/701/job/9011", "details_url": "https://github.example/acme/widgets/actions/runs/701/job/9011",
+     "check_suite": {"id": 501}, "app": {"slug": "github-actions"}, "output": {"title": null, "summary": null, "annotations_count": 0}},
+    {"id": 9012, "name": "check (macos-latest)", "head_sha": "0123456789abcdef0123456789abcdef01234567", "status": "completed", "conclusion": "success",
+     "started_at": "2026-12-01T10:01:12Z", "completed_at": "2026-12-01T10:08:00Z",
+     "html_url": "https://github.example/acme/widgets/actions/runs/701/job/9012", "details_url": "https://github.example/acme/widgets/actions/runs/701/job/9012",
+     "check_suite": {"id": 501}, "app": {"slug": "github-actions"}, "output": {"title": null, "summary": null, "annotations_count": 0}},
+    {"id": 9013, "name": "scope", "head_sha": "0123456789abcdef0123456789abcdef01234567", "status": "completed", "conclusion": "success",
+     "started_at": "2026-12-01T10:01:05Z", "completed_at": "2026-12-01T10:01:40Z",
+     "html_url": "https://github.example/acme/widgets/actions/runs/701/job/9013", "details_url": "https://github.example/acme/widgets/actions/runs/701/job/9013",
+     "check_suite": {"id": 501}, "app": {"slug": "github-actions"}, "output": {"title": null, "summary": null, "annotations_count": 0}}
+  ]
+}
