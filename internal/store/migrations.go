@@ -678,6 +678,9 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 	// 53: the task a retry request covers (see RequestTaskRetry), '' for a request of a whole
 	// goal. An older mill ignores it.
 	migration{Additive: true, Backfill: addRetryRequestTaskColumn},
+	// 54: planning runs: a mill process planning a goal of a repository (see StartPlanRun),
+	// and the goal it created ('' until then or when none). An older mill ignores the table.
+	migration{Additive: true, SQL: planRunsMigrationSQL},
 )
 
 // addRetryRequestTaskColumn adds retry_requests.task_id (migration 53) when it is missing: a
