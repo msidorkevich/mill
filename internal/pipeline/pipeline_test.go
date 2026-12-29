@@ -699,7 +699,7 @@ func TestParallelGoalTasksShareOnePipeline(t *testing.T) {
 	}
 }
 
-func TestReattachCommitsInterruptedWork(t *testing.T) {
+func TestPrepareSavesUncommittedWorkAndStartsFromHead(t *testing.T) {
 	t.Parallel()
 	e := setup(t, `true`, runner.Script{
 		runner.RoleImplementer: {impl(map[string]string{"a": "1"})},
@@ -723,12 +723,30 @@ func TestReattachCommitsInterruptedWork(t *testing.T) {
 	if out := e.run(t, "crash"); out.Status != store.TaskVerified {
 		t.Fatalf("outcome = %+v\n%s", out, e.out)
 	}
-	log, _ := gitx.Run(ctx, br.Worktree, "log", "--format=%B")
-	if !strings.Contains(log, "mill: crash interrupted attempt") || !strings.Contains(log, "Mill-Task: crash") {
-		t.Fatalf("no interrupted-attempt commit:\n%s", log)
+	evs := e.events(t, "crash", "worktree-saved")
+	if len(evs) != 1 {
+		t.Fatalf("worktree-saved events = %v, want 1\n%s", evs, e.out)
 	}
-	if out, _ := gitx.Run(ctx, br.Worktree, "show", "HEAD~1:partial.txt"); strings.TrimSpace(out) != "wip" {
-		t.Fatalf("partial.txt not committed before the next attempt: %q", out)
+	if evs[0]["reason"] != "prepare found uncommitted changes" {
+		t.Fatalf("worktree-saved event = %v", evs[0])
+	}
+	patch, _ := evs[0]["patch"].(string)
+	if !strings.HasPrefix(patch, filepath.Join(e.p.Paths.Runs, "crash")+string(filepath.Separator)) {
+		t.Fatalf("patch %q is not under the task's runs directory", patch)
+	}
+	data, err := os.ReadFile(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "partial.txt") || !strings.Contains(string(data), "+wip") {
+		t.Fatalf("patch does not hold partial.txt:\n%s", data)
+	}
+	log, _ := gitx.Run(ctx, br.Worktree, "log", "--format=%B")
+	if strings.Contains(log, "interrupted attempt") {
+		t.Fatalf("an interrupted-attempt commit was made:\n%s", log)
+	}
+	if files, _ := gitx.Run(ctx, br.Worktree, "log", "--name-only", "--format=", "HEAD"); strings.Contains(files, "partial.txt") {
+		t.Fatalf("partial.txt is in the branch history:\n%s", files)
 	}
 }
 
