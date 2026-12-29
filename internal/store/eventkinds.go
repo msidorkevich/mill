@@ -30,6 +30,7 @@ var eventKinds = []EventKind{
 	{"attempt-findings", "task", false, AttemptFindingsData{}},
 	{"attempt-run-abandoned", "task", false, AttemptRunAbandonedData{}},
 	{"attempt-signature", "task", false, AttemptSignatureData{}},
+	{"attempt-uncounted", "task", false, AttemptUncountedData{}},
 	{"base-changed", "task", false, BaseChangedData{}},
 	{"base-green", "none", false, BaseGreenData{}},
 	{"base-red", "none", false, BaseRedData{}},
@@ -100,6 +101,7 @@ var eventKinds = []EventKind{
 	{"task-status", "task", true, TaskStatusData{}},
 	{"task-verdict", "task", false, TaskVerdictData{}},
 	{"verifier-out-of-scope", "task", false, VerifierOutOfScopeData{}},
+	{"worktree-saved", "task", false, WorktreeSavedData{}},
 }
 
 // EventKinds returns every declared event kind, sorted by Kind.
@@ -140,6 +142,13 @@ type AttemptSignatureData struct {
 	Kind    string   `json:"kind"`
 	Tests   []string `json:"tests"`
 	Files   []string `json:"files"`
+}
+
+// AttemptUncountedData is written when an attempt does not count against the task's attempt
+// budget: Reason says why.
+type AttemptUncountedData struct {
+	Attempt int    `json:"attempt"`
+	Reason  string `json:"reason"`
 }
 
 type BaseChangedData struct {
@@ -672,4 +681,17 @@ type VerifierOutOfScopeData struct {
 	Attempt  int                 `json:"attempt"`
 	Findings json.RawMessage     `json:"findings"`
 	Owners   map[string][]string `json:"owners"`
+}
+
+// WorktreeSavedData is written when the task's worktree had changes that were saved to a patch
+// before the worktree was reset to Head. Patch is the absolute path of the saved patch, Files
+// the changed and untracked paths. Aborted is "merge" or "rebase" when an operation left
+// halfway was aborted first.
+type WorktreeSavedData struct {
+	Attempt int      `json:"attempt"`
+	Reason  string   `json:"reason"`
+	Patch   string   `json:"patch"`
+	Files   []string `json:"files"`
+	Head    string   `json:"head"`
+	Aborted string   `json:"aborted,omitempty"`
 }

@@ -19,6 +19,9 @@ mill/event@1 attempt-signature .files[] string
 mill/event@1 attempt-signature .kind string
 mill/event@1 attempt-signature .tests array
 mill/event@1 attempt-signature .tests[] string
+mill/event@1 kind=attempt-uncounted scope=task status=false
+mill/event@1 attempt-uncounted .attempt number
+mill/event@1 attempt-uncounted .reason string
 mill/event@1 kind=base-changed scope=task status=false
 mill/event@1 base-changed .attempt number
 mill/event@1 base-changed .base string
@@ -429,3 +432,11 @@ mill/event@1 verifier-out-of-scope .findings raw
 mill/event@1 verifier-out-of-scope .owners map
 mill/event@1 verifier-out-of-scope .owners{} array
 mill/event@1 verifier-out-of-scope .owners{}[] string
+mill/event@1 kind=worktree-saved scope=task status=false
+mill/event@1 worktree-saved .aborted string,omitempty
+mill/event@1 worktree-saved .attempt number
+mill/event@1 worktree-saved .files array
+mill/event@1 worktree-saved .files[] string
+mill/event@1 worktree-saved .head string
+mill/event@1 worktree-saved .patch string
+mill/event@1 worktree-saved .reason string
