@@ -181,6 +181,8 @@ func TestCombinedRecordsStoppedWhenBranchMergesDuringCheck(t *testing.T) {
 // fetch must update to see the merge. The lock is removed only after FetchAttempts fetches
 // failed on it (a barrier, not a timer). The check therefore passes only when a lock error
 // does not use up the fetch's network attempts and is not reported as an unreachable remote.
+// FetchRetry's lock wait now lasts until the lock is released, whoever holds it, so the
+// outcome does not depend on how long the other process takes on a loaded machine.
 func TestCombinedRecordsStoppedWhenGitLockIsHeldDuringFetch(t *testing.T) {
 	t.Parallel()
 	e := cmsSetup(t, cmsRedGate, nil)
