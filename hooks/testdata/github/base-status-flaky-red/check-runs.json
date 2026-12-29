@@ -1,0 +1,4 @@
+[
+  {"id": 31, "name": "check", "status": "completed", "conclusion": "success", "started_at": "2026-01-01T10:00:00Z", "html_url": "https://github.example/acme/widgets/actions/runs/1/job/101", "details_url": "https://github.example/acme/widgets/actions/runs/1/job/101"},
+  {"id": 32, "name": "flaky", "status": "completed", "conclusion": "failure", "started_at": "2026-01-01T10:00:00Z", "html_url": "https://github.example/acme/widgets/actions/runs/2/job/102", "details_url": "https://github.example/acme/widgets/actions/runs/2/job/102", "output": {"title": "Process completed with exit code 1", "summary": "flaky failed"}}
+]

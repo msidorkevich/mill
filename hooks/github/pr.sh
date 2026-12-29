@@ -66,7 +66,9 @@
 # same rules (newest result per check name, mill/... contexts left out, failing Actions job logs)
 # but without looking up a pull request: "draft" and "mergeable" are left out and "url" is the
 # html_url of the workflow run (.../actions/runs/<run>) of the first failing check, else of any
-# check, "" when there is no check.
+# check, "" when there is no check. It also leaves out the check runs and failed no-job workflow
+# runs of workflow runs (listed for head_sha) whose event is schedule or workflow_dispatch: they do
+# not gate a PR. Check runs matching no listed workflow run, and commit statuses, still count.
 # A status document with "ci_probe": true names a CI probe branch that has no PR: the hook
 # reports the CI state of head_sha, skips the pull request lookup and prints "url": "".
 # On ready it finds the open PR from review_branch and, when it is a draft, marks it ready for
@@ -471,8 +473,18 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 	# has no check run. Candidates are the failed runs no check run points into; each is
 	# confirmed by its jobs listing being empty.
 	wfruns=$(api_call GET "/repos/$repo/actions/runs?head_sha=$head_sha&per_page=100")
-	wf_candidates=$(printf '%s' "$wfruns" | jq -c --argjson runs "$runs" '
+	# On base-status, scheduled and manually dispatched workflow runs do not gate a PR: their
+	# check runs and failed no-job runs are left out. A check run counts as theirs when its
+	# details_url points into one of these listed runs.
+	skip_runs="[]"
+	if [ "$event" = base-status ]; then
+		skip_runs=$(printf '%s' "$wfruns" | jq -c '[(.workflow_runs // [])[]
+			| select(.event | IN("schedule", "workflow_dispatch")) | .id]') ||
+			die "unexpected response listing the workflow runs of $head_sha"
+	fi
+	wf_candidates=$(printf '%s' "$wfruns" | jq -c --argjson runs "$runs" --argjson skip "$skip_runs" '
 		[(.workflow_runs // [])[]
+			| select(.id as $id | $skip | index($id) | not)
 			| select(.status == "completed" and (.conclusion | IN("failure", "startup_failure")))
 			| select(.id as $id | all(($runs.check_runs // [])[]; ((.details_url // "") | contains("/actions/runs/\($id)/")) | not))]') ||
 		die "unexpected response listing the workflow runs of $head_sha"
@@ -512,7 +524,7 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 			| if . == "MERGEABLE" then "mergeable" elif . == "CONFLICTING" then "conflicting" else "unknown" end') ||
 			die "unexpected response reading pull request #$number"
 	fi
-	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --argjson wf "$wf_failed" --arg url "$pr_url" --arg probe "$ci_probe" \
+	jq -n --argjson statuses "$statuses" --argjson runs "$runs" --argjson wf "$wf_failed" --argjson skip "$skip_runs" --arg url "$pr_url" --arg probe "$ci_probe" \
 		--arg draft "$pr_draft" --arg mergeable "$pr_mergeable" '
 		# cut: s cut to at most n bytes of UTF-8, on a character boundary.
 		def cut($n):
@@ -535,7 +547,9 @@ if [ "$event" = status ] || [ "$event" = base-status ]; then
 		([($statuses.statuses // [])[]
 			| select((.context // "") | startswith("mill/") | not)
 			| {name: .context, url: (.target_url // ""), state: (.state | status_state)}]
-		 + [($runs.check_runs // []) as $all
+		 + [($runs.check_runs // [])
+			| map(select(([(.details_url // "") | capture("/actions/runs/(?<r>[0-9]+)/") | .r | tonumber] | .[0]) as $r
+				| $r == null or ($skip | index($r) | not))) as $all
 			# Only the newest run of each check counts: by started_at, then id, then position.
 			| def newest_key: [(.value.started_at // ""), (.value.id // 0), .key];
 			  ($all | to_entries) as $entries

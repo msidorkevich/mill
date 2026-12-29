@@ -1,0 +1,4 @@
+{"workflow_runs": [
+  {"id": 1, "head_sha": "0123456789abcdef0123456789abcdef01234567", "event": "push", "status": "completed", "conclusion": "success", "path": ".github/workflows/check.yml", "html_url": "https://github.example/acme/widgets/actions/runs/1"},
+  {"id": 2, "head_sha": "0123456789abcdef0123456789abcdef01234567", "event": "schedule", "status": "completed", "conclusion": "failure", "path": ".github/workflows/flaky.yml", "html_url": "https://github.example/acme/widgets/actions/runs/2"}
+]}

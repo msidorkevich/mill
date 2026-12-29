@@ -2536,6 +2536,74 @@ func TestBaseStatusRunningCheckIsPending(t *testing.T) {
 	}
 }
 
+// bgcServe serves testdata/github/base-status-flaky-red; swap makes `check` red and `flaky` green.
+func bgcServe(t *testing.T, s *ghServer, swap bool) {
+	t.Helper()
+	var runs struct {
+		WorkflowRuns []map[string]any `json:"workflow_runs"`
+	}
+	ghStatusFixtureJSON(t, "base-status-flaky-red", "runs.json", &runs)
+	checks := ghStatusFixtureRuns(t, "base-status-flaky-red")
+	if swap {
+		for _, c := range checks {
+			if c["name"] == "check" {
+				c["conclusion"] = "failure"
+			} else {
+				c["conclusion"] = "success"
+			}
+		}
+	}
+	s.ghLocked(func() {
+		s.workflowRuns = runs.WorkflowRuns
+		s.checkRuns = checks
+		s.jobLogs = map[string]string{"101": "check log\n", "102": "flaky log\n"}
+	})
+}
+
+// bgcLogFetches counts the job log requests the hook made.
+func bgcLogFetches(s *ghServer) int {
+	n := 0
+	for _, r := range s.recorded() {
+		if strings.HasSuffix(r.Path, "/logs") {
+			n++
+		}
+	}
+	return n
+}
+
+func TestGitHubBaseStatusLeavesOutScheduledWorkflowChecks(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	bgcServe(t, s, false)
+	doc, _ := ghRunBaseStatus(t, s)
+	if doc.State != "success" || len(doc.Checks) != 1 || doc.Checks[0].Name != "check" {
+		t.Fatalf("doc = %+v, want success with only the check job", doc)
+	}
+	if n := bgcLogFetches(s); n != 0 {
+		t.Fatalf("%d job log fetches, want none", n)
+	}
+}
+
+func TestGitHubStatusStillCountsScheduledWorkflowChecks(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	bgcServe(t, s, false)
+	doc := ghRunStatus(t, s)
+	if doc.State != "failure" || len(doc.Checks) != 2 {
+		t.Fatalf("doc = %+v, want failure with 2 checks", doc)
+	}
+}
+
+func TestGitHubBaseStatusFailsOnRedPushCheck(t *testing.T) {
+	ghRequireTools(t)
+	s := ghNewServer(t, "acme", "widgets")
+	bgcServe(t, s, true)
+	doc, _ := ghRunBaseStatus(t, s)
+	if doc.State != "failure" || len(doc.Checks) != 1 || doc.Checks[0].Name != "check" {
+		t.Fatalf("doc = %+v, want failure from check alone", doc)
+	}
+}
+
 func TestBaseStatusLeavesOutMillStatuses(t *testing.T) {
 	ghRequireTools(t)
 	s := ghNewServer(t, "acme", "widgets")
