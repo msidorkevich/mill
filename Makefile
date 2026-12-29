@@ -48,16 +48,16 @@ define run_contract_tests
 @[ "$$(sh scripts/gate-pkgs.sh)" = ./... ] || { test -r scripts/contract-tests.txt && { $(CONTRACT_TESTS) true; }; }
 endef
 
-.PHONY: check ci fmt vet lint-workflows test flaky stress cache-check build install clean
+.PHONY: check ci fmt vet vet-darwin lint-workflows test flaky stress cache-check build install clean
 
-# The gate for mill itself: formatting, vet, workflow lint, tests. Zero tokens; no network once the
+# The gate for mill itself: formatting, vet, the darwin vet, workflow lint, tests. Zero tokens; no network once the
 # pinned actionlint is in the Go module cache.
-check: fmt vet lint-workflows test
+check: fmt vet vet-darwin lint-workflows test
 
-# What CI runs: the gate's formatting, vet and workflow lint, then every test once, the ones behind the e2e build
+# What CI runs: the gate's formatting, vet, darwin vet and workflow lint, then every test once, the ones behind the e2e build
 # tag included (the slow end-to-end tests of internal/cli). check leaves those out; vet compiles
 # them, so they cannot rot unseen.
-ci: fmt vet lint-workflows
+ci: fmt vet vet-darwin lint-workflows
 	$(call run_tests,-tags e2e $(GOTESTFLAGS),$(CI_PKGS))
 
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
@@ -91,6 +91,12 @@ lint-workflows:
 # -tags e2e compiles the test files behind //go:build e2e too, though check does not run them.
 vet:
 	go vet -tags e2e ./...
+
+# Vets the darwin build on any host, with and without the e2e tag, so a darwin-only compile error
+# fails the gate on Linux too. CGO is off: the cross-compile needs no darwin C toolchain.
+vet-darwin:
+	GOOS=darwin CGO_ENABLED=0 go vet ./...
+	GOOS=darwin CGO_ENABLED=0 go vet -tags e2e ./...
 
 test:
 	$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests))
