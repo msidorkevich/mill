@@ -4830,7 +4830,7 @@ docs task ticks it and moves it into the goal's section.
   installing one), or a run started on boot could pick up every goal that was being run.
   Fixed in `mill doctor`'s `supervisor` check (`internal/doctor/supervisor.go`, REFERENCE): it warns when no enabled systemd user unit runs `mill run` or linger is off, so the gap is reported before a reboot. mill does not install the unit and does not start a run on boot.
 
-- [ ] Finding 326: a base-red hold never clears when nothing in the run is published. The stored
+- [x] Finding 326: a base-red hold never clears when nothing in the run is published. The stored
   base CI state (`base_ci`) is refreshed only by `watchBase`, at the end of a keeper pass, and a run
   passes only the goals `watchedGoals` lists (a task published, verified or worked on). On
   2026-12-28 `g175` and `g176` had only pending tasks, so from 19:34 the run logged only "merge
@@ -4838,6 +4838,7 @@ docs task ticks it and moves it into the goal's section.
   19:14 by the previous run, while master was at 9d4730f. A manual `mill keep g175` at 19:58
   recorded 9d4730f as pending and the run started tasks at once. The run should read the base CI
   state whenever it holds tasks for it, whatever goals it watches.
+  Fixed in `g179`: `baseNeedsRefresh` (`internal/cli/base_refresh.go`) asks for a refresh at each merge check while the stored state is red or a goal is approved, and `keeper.RefreshBase` reads the base head (`internal/cli/run.go`). Tests: `TestBaseNeedsRefreshWhenAnApprovedGoalExists` and `TestRunStartsPendingTasksHeldForAStaleRedBase`.
 - [ ] Finding 327: the scheduled `flaky` workflow counts as a red base. Its run at f8a106c on
   2026-12-28 failed (`TestExecWaitKillsChildLeftInGroup`,
   `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` at 756 seconds,
@@ -4845,14 +4846,15 @@ docs task ticks it and moves it into the goal's section.
   timeout). Its failure named no package, so the base watch held every task of the next run (see
   finding 326). A stress run that finds flakes should start flaky-fix goals; only `check` (or the
   required checks) should make the base red.
-- [ ] Finding 328: a gate failure that a running fix goal is already fixing still waits for the
+- [x] Finding 328: a gate failure that a running fix goal is already fixing still waits for the
   operator. On 2026-12-28 `g175/keeper-rerun-no-runner` failed its sync gate because
   `make lint-workflows` could not reach proxy.golang.org; the same cause made four lint tests
   flaky, and mill drafted, ran and published the fix itself (`g177`, #1390, $0.38). The task stayed
   blocked "waits for the operator" until it was retried by hand after #1390 merged. A sync-gate
   failure whose failing tests or make step a fix goal covers should be held for that goal and
   retried when it lands (compare finding 197).
-- [ ] Finding 329: store mutations do not check the repository. From an outside review on
+  Fixed in `g179`: `heldForFixGoal` (`internal/publish/publish.go`) turns a failed sync or keeper gate that an open fix goal covers (`flakyfix.OpenGoalFor`) into a `FlakyGateError`, held for that goal and retried when it lands; a publish gate and an uncovered failure are not held, and a matcher error fails the gate. Tests: `TestSyncGateFailureCoveredByFixGoalIsHeldAndRetriedWhenItLands` and `TestGateHeldForFixGoalSyncMakeTargetCovered`.
+- [x] Finding 329: store mutations do not check the repository. From an outside review on
   2026-12-28 (R1, R13), confirmed in the code: `DeleteDraftGoal` (`internal/store/drop.go`) deletes
   by goal id without reading `repo_root`, and `mill plan discard` calls it with no scoped
   `GetGoal` first, so `mill plan discard g3` run in one repository deletes another repository's
@@ -4861,13 +4863,15 @@ docs task ticks it and moves it into the goal's section.
   `SetGoalStatus` also rely on their callers to check, and `GoalOpsList` (`mill stats ops --goal`)
   reads another repository's events by id. Every store mutation should refuse a row of another
   repository itself (`OtherRepoError`), with one table-driven test over the store's methods.
-- [ ] Finding 330: two processes can apply the same migration. From the outside review (R2),
+  Fixed in `g179`: a scoped store refuses a goal or task of another repository with `*OtherRepoError` (`otherRepo` in `internal/store/repo.go`) in each mutation and in `GoalOpsList`, and `DeleteDraftGoal` checks before it deletes, so `mill plan discard` refuses too. Tests: `TestStoreRefusesOtherRepoRows` (table over the methods) and `TestPlanDiscardRefusesOtherRepoDraft`.
+- [x] Finding 330: two processes can apply the same migration. From the outside review (R2),
   confirmed in the code: `Store.migrate` reads `user_version` once, backs up, then runs each step
   in a deferred transaction without reading the version again. Two mill commands that open an
   outdated database at once (a rebuilt binary while a run, the dashboard or a hook starts) can
   both back up and both run migration N+1; the second fails ("duplicate column name") and its
   "before" backup may already hold the new schema. Serialize read, backup and migrate (BEGIN
   IMMEDIATE or a lock file) and skip steps another process committed.
+  Fixed in `g179`: `Store.migrate` (`internal/store/migrations.go`) takes an exclusive `flock` on `<db>-migrate.lock`, reads the version again under it, and backs up and migrates only when the database is still outdated, so one process backs up and each step runs once. Test: `TestTwoStoresMigrateOutdatedDatabaseOnce` (`internal/store/migrate_concurrent_test.go`).
 - [ ] Finding 331: herdr and tmux calls ignore cancellation. From the outside review (R3),
   confirmed in the code: `Herdr.herdr` runs with `context.Background()`, and tab creation, `pane
   run` and workspace lookup go through it; `Tmux.tmux` uses `exec.Command` for `has-session`,
