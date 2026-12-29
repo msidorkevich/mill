@@ -18,6 +18,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -2617,6 +2618,22 @@ func TestGhStatusLogKeepsPlainGoTestBlock(t *testing.T) {
 	checkBlockExcerpt(t, log)
 	if !strings.Contains(log, "Z     ci_e2e_test.go:212:") || strings.Contains(log, "=== RUN") {
 		t.Fatalf("log =\n%s\nwant each block to start at its _test.go:N: line, before the RUN line", log)
+	}
+}
+
+func TestGhStatusLogStripsColourEscapesAndKeepsGotestsumBlock(t *testing.T) {
+	log := ghStatusLogFromFixture(t, "ci-gotestsum-colour")
+	if strings.Contains(log, "\x1b") {
+		t.Fatalf("log = %q, want no ESC byte", log)
+	}
+	for _, want := range []string{"=== FAIL: internal/cli TestX", "ci_test.go:42:"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("log =\n%s\nwant %q", log, want)
+		}
+	}
+	tests, named := cistatus.FailingTests(log)
+	if !named || !slices.Contains(tests, cistatus.FailedTest{Pkg: "internal/cli", Name: "TestX"}) {
+		t.Fatalf("FailingTests = %v, %v, want TestX in internal/cli", tests, named)
 	}
 }
 
