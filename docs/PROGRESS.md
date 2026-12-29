@@ -4814,6 +4814,88 @@ docs task ticks it and moves it into the goal's section.
   installing one), or a run started on boot could pick up every goal that was being run.
   Fixed in `mill doctor`'s `supervisor` check (`internal/doctor/supervisor.go`, REFERENCE): it warns when no enabled systemd user unit runs `mill run` or linger is off, so the gap is reported before a reboot. mill does not install the unit and does not start a run on boot.
 
+- [ ] Finding 326: a base-red hold never clears when nothing in the run is published. The stored
+  base CI state (`base_ci`) is refreshed only by `watchBase`, at the end of a keeper pass, and a run
+  passes only the goals `watchedGoals` lists (a task published, verified or worked on). On
+  2026-12-28 `g175` and `g176` had only pending tasks, so from 19:34 the run logged only "merge
+  check" every minute and held all 25 tasks on "master at f8a106c fails flaky", a state recorded at
+  19:14 by the previous run, while master was at 9d4730f. A manual `mill keep g175` at 19:58
+  recorded 9d4730f as pending and the run started tasks at once. The run should read the base CI
+  state whenever it holds tasks for it, whatever goals it watches.
+- [ ] Finding 327: the scheduled `flaky` workflow counts as a red base. Its run at f8a106c on
+  2026-12-28 failed (`TestExecWaitKillsChildLeftInGroup`,
+  `TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns` at 756 seconds,
+  `TestPRCommentsSendBackDuringRunWatchIsPickedUpByTheScheduler`, and an `internal/cli` 30-minute
+  timeout). Its failure named no package, so the base watch held every task of the next run (see
+  finding 326). A stress run that finds flakes should start flaky-fix goals; only `check` (or the
+  required checks) should make the base red.
+- [ ] Finding 328: a gate failure that a running fix goal is already fixing still waits for the
+  operator. On 2026-12-28 `g175/keeper-rerun-no-runner` failed its sync gate because
+  `make lint-workflows` could not reach proxy.golang.org; the same cause made four lint tests
+  flaky, and mill drafted, ran and published the fix itself (`g177`, #1390, $0.38). The task stayed
+  blocked "waits for the operator" until it was retried by hand after #1390 merged. A sync-gate
+  failure whose failing tests or make step a fix goal covers should be held for that goal and
+  retried when it lands (compare finding 197).
+- [ ] Finding 329: store mutations do not check the repository. From an outside review on
+  2026-12-28 (R1, R13), confirmed in the code: `DeleteDraftGoal` (`internal/store/drop.go`) deletes
+  by goal id without reading `repo_root`, and `mill plan discard` calls it with no scoped
+  `GetGoal` first, so `mill plan discard g3` run in one repository deletes another repository's
+  draft. The shared store holds goals of three repositories (mill on the Mac, mill and tack on
+  agent-dev). `UpdateGoalPlan`, `ApproveGoal`, `UpdateTaskSpec`, `UpdateGoalTaskSpec` and
+  `SetGoalStatus` also rely on their callers to check, and `GoalOpsList` (`mill stats ops --goal`)
+  reads another repository's events by id. Every store mutation should refuse a row of another
+  repository itself (`OtherRepoError`), with one table-driven test over the store's methods.
+- [ ] Finding 330: two processes can apply the same migration. From the outside review (R2),
+  confirmed in the code: `Store.migrate` reads `user_version` once, backs up, then runs each step
+  in a deferred transaction without reading the version again. Two mill commands that open an
+  outdated database at once (a rebuilt binary while a run, the dashboard or a hook starts) can
+  both back up and both run migration N+1; the second fails ("duplicate column name") and its
+  "before" backup may already hold the new schema. Serialize read, backup and migrate (BEGIN
+  IMMEDIATE or a lock file) and skip steps another process committed.
+- [ ] Finding 331: herdr and tmux calls ignore cancellation. From the outside review (R3),
+  confirmed in the code: `Herdr.herdr` runs with `context.Background()`, and tab creation, `pane
+  run` and workspace lookup go through it; `Tmux.tmux` uses `exec.Command` for `has-session`,
+  `new-session` and `new-window`. A herdr or tmux server that accepts the connection and never
+  answers keeps the task's claim and the run lock until the process is killed, Ctrl-C included.
+  Pass the worker's context, bound each call, and close a tab or window that was created when the
+  start is cancelled.
+- [ ] Finding 332: `doctor_cmds` and `ci_reach_cmd` leave background children running. From the
+  outside review (R4), confirmed in the code: both run `sh -c` with `exec.CommandContext` and no
+  process group, so a timeout kills the shell but not `tool &`; the doctor timeout test works
+  around it with `exec`. `internal/hook/run.go` already runs commands in their own process group
+  and kills the group; use one shell runner for hooks, doctor commands and `ci_reach_cmd`.
+- [ ] Finding 333: doctor checks a `claude` that mill may not run, and its probes have no time
+  limit. From the outside review (R5, R6), confirmed in the code: the runner check calls
+  `LookPath("claude")` and `claude --version` instead of `runner.claude_bin`, and it runs only when
+  the default runner kind is claude, not for a role overridden to claude. The version, login and
+  model probes of all runners use `exec.Command` without a context, so a CLI waiting on a
+  credential helper hangs `mill doctor`.
+- [ ] Finding 334: an unreadable Linux power-supply file reads as "on power". From the outside
+  review (R7), confirmed in the code: `sysfsProbe.State` ignores `os.ReadFile` errors, so an
+  unreadable `type` of a discharging battery gives no battery and no error, and battery limits
+  are off. A check that cannot decide must fail: return an error and say so in `mill doctor`.
+- [ ] Finding 335: a pull request without macOS paths is not even built for macOS. From the
+  outside review (R8): since #1343 a PR runs macOS only when it changes `internal/host`,
+  `internal/awake`, `*_darwin.go` or `internal/cli/run_awake*.go`, which keeps PRs fast (a
+  decision kept), but a change that breaks the darwin build elsewhere (`internal/power`,
+  `internal/sysload`, a caller of a darwin-only function) is found only on master. `make check`
+  could also run `GOOS=darwin go vet ./...` (and `-tags e2e`), which needs no workflow change.
+- [ ] Finding 336: `mill events` loads the whole selected history before printing. From the
+  outside review (R9), confirmed in the code: `runEvents` prints only after `QueryEvents` has
+  returned every matching event. The store on agent-dev holds 73,250 events (32 MB of data), so a
+  full replay holds all of it in memory before the first line. Read and print in pages by `seq`.
+- [ ] Finding 337: the restack, gate and publish steps are written twice. From the outside review
+  (R10), confirmed in the code: `keeper.gateAndPublish` (`internal/keeper/keeper.go`) and
+  `syncer.gateAndPublish` (`internal/syncer/syncer.go`) carry the same state machine (stale and
+  landed checks, parent gates, flaky handling, the gate sha, republish) with different failure
+  reports, so a fix in one path is easily missed in the other. One implementation with the
+  keeper's and the syncer's differences as options would remove a class of drift.
+- [ ] Finding 338: docs/REQUIREMENTS.md no longer matches mill. From the outside review (R16-R18),
+  confirmed: PL3 says vague acceptance items are rejected, but validation only checks that items
+  are not empty; UI3 lists `s` skip, which mill does not have (the Guide says so); TP9 says
+  dependencies stay fixed, but `mill task edit` adds them; CL1 lists `status`, which is `watch`.
+  Mark the intended changes in the requirements, so that "requirements complete" means something.
+
 ### Later
 
 Findings parked (triage 2026-12-27): they are specific to the Mac host (mill now runs on agent-dev),
