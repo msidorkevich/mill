@@ -150,7 +150,11 @@ func startGroupWatch(since time.Time, sample func() ([]int, error), interval tim
 // watchSince returns the time process pid started. When the process is gone, so that it has
 // no descendants to watch, or when its start time cannot be read, it is the current time.
 func watchSince(pid int) (time.Time, error) {
-	now := time.Now()
+	return watchSinceAt(pid, time.Now())
+}
+
+// watchSinceAt is watchSince with the current time injected.
+func watchSinceAt(pid int, now time.Time) (time.Time, error) {
 	pgid, err := syscall.Getpgid(pid)
 	if errors.Is(err, syscall.ESRCH) {
 		return now, nil
