@@ -5021,6 +5021,33 @@ docs task ticks it and moves it into the goal's section.
   gated 2-5 times, 5-9 minutes a gate, on the critical path. `restack_gate` defaults to `local`
   (CONFIG.md); `ci` was used three times. mill could skip the local gate after a clean rebase when
   the new base commits do not reach the task's packages (`ci_reach_cmd`), and leave the rest to CI.
+- [ ] Finding 348: keeper work for tasks that are about to merge waits behind the first gates of a
+  new goal. After #1444 and #1457 landed (19:32), the combined check of the `g183`/`g184` branches
+  that were next to publish waited for a gate slot for more than 8 minutes, because `g185`'s three
+  new tasks had taken every slot (`max_parallel_gates = 3`). While it waited it held the claims of
+  five branches, so the children of the tasks that had just landed could not be restacked either.
+  Keeper work (combined check, keeper gates after a restack) is on the critical path to a merge and
+  should get a free gate slot before a new task's first gate; the combined check should not hold
+  branch claims while it waits for a slot.
+- [ ] Finding 349: two schedulers can work one repository at once. When the operator stopped the
+  run at 20:07:33 to restart it on a new binary, `mill tui` saw published work and no run, and
+  started `mill keep --watch` (`internal/tui/autowatch.go`) at 20:07:35. The new `mill run` started
+  seconds later. `keep --watch` yields to a run only between passes, and its pass, with gates on a
+  loaded host, took about 25 minutes, so two keepers held claims and gate slots side by side.
+  `mill run` already covers the keeper (KP0) and keeps watching until its goals land, so
+  `mill keep --watch` is not needed: the dashboard should start, or adopt, the one `mill run` of the
+  repository (which takes the run lock), and the one-shot `mill keep` pass can become part of
+  `mill sync` or go.
+- [ ] Finding 350: a branch that the combined check leaves out holds every green draft that
+  overlaps it. `combinedWait` (`internal/keeper/ready.go`) counts as ready every verified or
+  published task of another goal that is gated at its head (`otherGoalsReady`), but the combined
+  check leaves out a task whose parent landed and which has not been moved onto the base yet
+  (`internal/keeper/combined.go`, "its parent landed; waiting to be moved onto master"). No combined
+  check can cover such a task, so the overlapping drafts wait until it moves, which for a fan-in or
+  docs task is when every other task of its goal has landed. In this run it held #1465, #1469 and
+  #1473 (docs only) for 30-60 minutes each, with green combined checks over every branch that could
+  be merged; the operator merged them by hand. `combinedWait` should skip the branches the combined check
+  leaves out (the same rule), and check them once they have moved.
 
 ### Later
 
