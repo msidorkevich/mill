@@ -33,23 +33,29 @@ func TestRunRecordsWatchFromStart(t *testing.T) {
 	if r := rwRun(t, context.Background(), root, wait, "run", "g2"); r.code != ExitOK {
 		t.Fatalf("run: %+v", r)
 	}
-	// While the run watches, its one record (made at its start) covers goal g2 and is live.
-	if len(during) != 1 {
-		t.Fatalf("keeper watches while mill run watched = %+v, want exactly one", during)
+	// While the run watches, its own record (made at its start, so the first) and the per-goal
+	// record of its watch of g2 are live.
+	if len(during) != 2 {
+		t.Fatalf("keeper watches while mill run watched = %+v, want the run's record and its record of g2", during)
 	}
-	w := during[0]
-	if w.Command != "run" || w.GoalID != "g2" || w.RepoRoot != root || !w.StoppedAt.IsZero() {
-		t.Errorf("watch = %+v, want an unstopped mill run record of g2 in %s", w, root)
+	for _, w := range during {
+		if w.Command != "run" || w.GoalID != "g2" || w.RepoRoot != root || !w.StoppedAt.IsZero() {
+			t.Errorf("watch = %+v, want an unstopped mill run record of g2 in %s", w, root)
+		}
 	}
+	own, goal := during[0], during[1]
 	after, err := openTestStore(t, root).KeeperWatches(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(after) != 1 || after[0].ID != w.ID {
-		t.Fatalf("keeper watches after the run = %+v, want only record %d", after, w.ID)
+	if len(after) != 2 || after[0].ID != own.ID || after[1].ID != goal.ID {
+		t.Fatalf("keeper watches after the run = %+v, want only records %d and %d", after, own.ID, goal.ID)
 	}
-	if after[0].Live || after[0].StopReason != watchLanded {
-		t.Errorf("record after the run = %+v, want stopped as %q", after[0], watchLanded)
+	if after[0].Live || after[0].StopReason != watchRunEnded {
+		t.Errorf("run's record after the run = %+v, want stopped as %q", after[0], watchRunEnded)
+	}
+	if after[1].Live || after[1].StopReason != watchLanded {
+		t.Errorf("record of g2 after the run = %+v, want stopped as %q", after[1], watchLanded)
 	}
 }
 

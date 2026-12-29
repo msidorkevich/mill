@@ -1521,19 +1521,17 @@ func mergeRunResults(a, b scheduler.RunResult) scheduler.RunResult {
 }
 
 // runRecord is the keeper watch record `mill run` writes from its start (the record of its goal,
-// or of every goal without one). The run's loop keeps using it as the record of the run's
-// goal, instead of adding a second one.
+// or of every goal without one). It stays live for the whole run: the run's loop records each
+// watched goal, the run's goal too, on a per-goal record of its own.
 type runRecord struct {
 	*keepWatch
-	watched    bool // the run's loop keeps goals
-	handedOver bool // the run's loop ends the record
+	watched bool // the run's loop keeps goals
 }
 
 // end ends the record when the run ends: a run that never watched leaves none behind (it kept no
-// goal), one that did stops it, unless the run's loop already owns it.
+// goal), one that did stops it.
 func (r *runRecord) end(ctx context.Context) {
 	switch {
-	case r.handedOver:
 	case !r.watched:
 		if err := r.s.DeleteKeeperWatch(context.WithoutCancel(ctx), r.id); err != nil {
 			fmt.Fprintf(r.env.Stderr, "%s: remove the record of the finished run: %v\n", r.name, err)
@@ -1999,21 +1997,24 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			return code
 		}
 	}
-	seen := step.passes.Load()         // the passes done when the last work ended or the last wait began
+	seen := step.passes.Load() // the passes done when the last work ended or the last wait began
+	// The run's own record (rs.record) stays live until the run ends, whatever its goal does:
+	// each watched goal, the run's goal too, has a per-goal record of its own, started when it
+	// enters the watch and ended when it leaves it.
 	records := map[string]*keepWatch{} // the record of each watched goal's watch
 	if rs.record != nil {
 		rs.record.watched = true
-		if goal != "" {
-			// The record the run started with is the watch record of its goal.
-			records[goal] = rs.record.keepWatch
-			rs.record.handedOver = true
-		}
 	}
-	// endRecord ends goal g's record for reason: after the pass last[g] when there is one.
+	// endRecord ends goal g's record for reason: after the pass last[g] when there is one. The
+	// passes of the run's goal record their step on the run's own record again.
 	endRecord := func(g string, last map[string]watchGoalPass, reason string) bool {
 		w := records[g]
 		delete(records, g)
-		step.setWatch(g, nil)
+		if rs.record != nil && g == goal {
+			step.setWatch(g, rs.record.keepWatch)
+		} else {
+			step.setWatch(g, nil)
+		}
 		if p, ok := last[g]; ok {
 			return w.finish(ctx, p.actions, p.err, reason, ExitOK) == ExitOK
 		}

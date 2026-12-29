@@ -158,7 +158,7 @@ func TestWatchRecordRunWatchStopsWhenLanded(t *testing.T) {
 	wait := func(ctx context.Context, d time.Duration) bool {
 		waits++
 		if waits == 1 {
-			w := cwrOnly(t, root)
+			w := cwrGoalRecord(t, root)
 			if w.Command != "run" || w.GoalID != "g2" || !slices.Contains(w.Actions, "checked merges") ||
 				!w.NextPassAt.Equal(w.PassEndedAt.Add(time.Minute)) {
 				t.Errorf("watch during the wait = %+v, want a finished pass of run's watch of g2", w)
@@ -175,11 +175,22 @@ func TestWatchRecordRunWatchStopsWhenLanded(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "Landed: g2") {
 		t.Fatalf("run: %+v", r)
 	}
-	w := cwrOnly(t, root)
+	w := cwrGoalRecord(t, root)
 	if w.Command != "run" || w.GoalID != "g2" || w.StopReason != "landed" || w.StoppedAt.IsZero() ||
 		!w.NextPassAt.IsZero() || w.PassEndedAt.IsZero() {
 		t.Errorf("watch = %+v, want run's watch of g2 stopped as landed", w)
 	}
+}
+
+// cwrGoalRecord returns the per-goal record of a `mill run <goal>` in root: of the two records
+// stored, the second, after the run's own record made at its start.
+func cwrGoalRecord(t *testing.T, root string) store.KeeperWatch {
+	t.Helper()
+	ws := cwrWatches(t, root)
+	if len(ws) != 2 {
+		t.Fatalf("keeper watches = %+v, want the run's record and its record of the goal", ws)
+	}
+	return ws[1]
 }
 
 func TestWatchRecordSingleKeepRecordsNothing(t *testing.T) {

@@ -88,7 +88,13 @@ func waVerify(t *testing.T, s *store.Store, id string) {
 func waWatch(t *testing.T, root, goal string) store.KeeperWatch {
 	t.Helper()
 	ws := cwrWatches(t, root)
-	i := slices.IndexFunc(ws, func(w store.KeeperWatch) bool { return w.GoalID == goal })
+	// The newest: the per-goal record of `mill run <goal>`, made after the run's own record.
+	i := -1
+	for j, w := range ws {
+		if w.GoalID == goal {
+			i = j
+		}
+	}
 	if i < 0 {
 		t.Fatalf("keeper watches = %+v, want one of goal %q", ws, goal)
 	}
