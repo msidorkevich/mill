@@ -2,6 +2,8 @@ package power
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -119,6 +121,107 @@ func TestLimitsProbeErrorNoCapNoHold(t *testing.T) {
 	}
 	if !strings.Contains(d.Reason, "pmset exploded") {
 		t.Fatalf("reason %q", d.Reason)
+	}
+}
+
+// writeSupply creates one power supply entry under root with the given files.
+func writeSupply(t *testing.T, root, name string, files map[string]string) string {
+	t.Helper()
+	d := filepath.Join(root, name)
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for f, v := range files {
+		if err := os.WriteFile(filepath.Join(d, f), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return d
+}
+
+func TestSysfsUnreadableTypeReturnsError(t *testing.T) {
+	root := t.TempDir()
+	d := writeSupply(t, root, "BAT0", map[string]string{"capacity": "80\n", "status": "Discharging\n"})
+	// A directory named "type" cannot be read as a file.
+	if err := os.Mkdir(filepath.Join(d, "type"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := sysfsProbe{dir: root}.State()
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("BAT0", "type")) {
+		t.Fatalf("want error naming BAT0/type, got %v", err)
+	}
+	if st.OnBattery || st.Level != -1 {
+		t.Fatalf("got %+v", st)
+	}
+}
+
+func TestSysfsUnreadableChmodTypeReturnsError(t *testing.T) {
+	root := t.TempDir()
+	d := writeSupply(t, root, "BAT0", map[string]string{"type": "Battery\n", "capacity": "80\n"})
+	if err := os.Chmod(filepath.Join(d, "type"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(d, "type")); err == nil {
+		t.Skipf("file mode 000 is still readable here (%q), e.g. running as root", b)
+	}
+	st, err := sysfsProbe{dir: root}.State()
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("BAT0", "type")) {
+		t.Fatalf("want error naming BAT0/type, got %v", err)
+	}
+	if st.Level != -1 {
+		t.Fatalf("got %+v", st)
+	}
+}
+
+func TestSysfsUnreadableMissingTypeReturnsError(t *testing.T) {
+	root := t.TempDir()
+	writeSupply(t, root, "BAT0", map[string]string{"capacity": "80\n"})
+	_, err := sysfsProbe{dir: root}.State()
+	if err == nil || !strings.Contains(err.Error(), filepath.Join("BAT0", "type")) {
+		t.Fatalf("want error naming BAT0/type, got %v", err)
+	}
+}
+
+func TestSysfsUnreadableMissingDirIsNoBattery(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "power_supply")
+	st, err := sysfsProbe{dir: missing}.State()
+	if err != nil {
+		t.Fatalf("missing dir must not be an error: %v", err)
+	}
+	if st.OnBattery || st.Level != -1 {
+		t.Fatalf("got %+v", st)
+	}
+}
+
+func TestSysfsUnreadableOptionalFileMissingIsFine(t *testing.T) {
+	root := t.TempDir()
+	// A Mains entry has no capacity or status file.
+	writeSupply(t, root, "AC", map[string]string{"type": "Mains\n", "online": "0\n"})
+	st, err := sysfsProbe{dir: root}.State()
+	if err != nil {
+		t.Fatalf("missing optional files must not be an error: %v", err)
+	}
+	if st.OnBattery || st.Level != -1 {
+		t.Fatalf("mains without battery must be on power with unknown level, got %+v", st)
+	}
+}
+
+func TestSysfsUnreadableLimitsReportUnknownState(t *testing.T) {
+	root := t.TempDir()
+	d := writeSupply(t, root, "BAT0", map[string]string{"capacity": "10\n", "status": "Discharging\n"})
+	if err := os.Mkdir(filepath.Join(d, "type"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := sysfsProbe{dir: root}.State()
+	if err == nil {
+		t.Fatal("want error")
+	}
+	d2 := Limits(true, 20, st, err)
+	if d2.Battery || d2.MaxAgents != 0 || d2.MaxGates != 0 || d2.Hold {
+		t.Fatalf("unknown state must give no limits: %+v", d2)
+	}
+	if !strings.Contains(d2.Reason, "power state unknown") {
+		t.Fatalf("reason %q", d2.Reason)
 	}
 }
 
