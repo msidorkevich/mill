@@ -21,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/planner"
 	"github.com/msidorkevich/mill/internal/price"
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -195,6 +196,27 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 		return fail(err)
 	}
 	defer s.Close()
+	runID, err := s.StartPlanRun(context.WithoutCancel(ctx), store.NewClaimer("plan"), paths.Root, goal, env.now())
+	if err != nil {
+		return fail(fmt.Errorf("record the planning run: %w; nothing was planned, run `mill plan` again", err))
+	}
+	code, goalID := planGoal(ctx, env, paths, cfg, s, goal)
+	if err := s.EndPlanRun(context.WithoutCancel(ctx), runID, env.now(), goalID); err != nil {
+		fmt.Fprintf(env.Stderr, "mill plan: record the end of the planning run: %v; the dashboard may list this run as planning until another `mill plan` starts in this repository\n", err)
+		if code == ExitOK {
+			code = ExitError
+		}
+	}
+	return code
+}
+
+// planGoal runs the planner for goal and creates the draft goal. It returns the exit code and
+// the id of the created goal, "" when none was created.
+func planGoal(ctx context.Context, env Env, paths project.Paths, cfg config.Config, s *store.Store, goal string) (int, string) {
+	fail := func(err error) (int, string) {
+		fmt.Fprintf(env.Stderr, "mill plan: %v\n", err)
+		return ExitError, ""
+	}
 	p, agentEnv, err := newPipelineAllow(env, "plan", paths, cfg, "", s, env.Stdout)
 	if err != nil {
 		return fail(err)
@@ -246,11 +268,11 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 			fmt.Fprintf(env.Stderr, "The last plan is saved in %s\nFix it and run `mill plan --file %s`.\n", path, path)
 		}
 		fmt.Fprintf(env.Stderr, "No goal was created (%s).\n", cost)
-		return ExitError
+		return ExitError, ""
 	}
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill plan: %v\nNo goal was created (%s); logs are in %s.\n", err, cost, logDir)
-		return ExitError
+		return ExitError, ""
 	}
 	g, err := createDraftGoal(ctx, s, res.Plan)
 	if err != nil {
@@ -267,7 +289,7 @@ func runPlanGoal(ctx context.Context, env Env, goal string) int {
 	}
 	printDraftGoal(env, g, res.Plan, cfg)
 	fmt.Fprintf(env.Stdout, "%s\n", strings.ToUpper(cost[:1])+cost[1:])
-	return ExitOK
+	return ExitOK, g.ID
 }
 
 // newPlanLogDir creates .mill/runs/plans/<timestamp>/, adding a suffix if it exists.
