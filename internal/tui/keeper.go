@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,9 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 		}
 	}
 	w, ok := store.WatchForGoal(snap.Keeper, root, goal)
+	if ok && !w.Live && watching(w) {
+		w.Live = true
+	}
 	if r, held := schedulerWatch(snap.Keeper, root); held {
 		if step := keeperStep(r, now); step != "" {
 			return step, false, true
@@ -46,6 +50,9 @@ func keeperLine(snap snapshot, goal, root string, now time.Time) (line string, w
 			}
 		}
 		return line, false, true
+	}
+	if r, held := runKeeps(snap.Runs, root, goal); held {
+		return fmt.Sprintf("keeper: mill run (pid %d) is watching", r.PID), false, true
 	}
 	if !ok && !published {
 		return "", false, false
@@ -158,7 +165,7 @@ func schedulerWatch(ws []store.KeeperWatch, root string) (store.KeeperWatch, boo
 	var best store.KeeperWatch
 	found := false
 	for _, w := range ws {
-		if w.Command != "run" || !w.Live || w.RepoRoot != root {
+		if w.Command != "run" || !watching(w) || w.RepoRoot != root {
 			continue
 		}
 		if !found || lastPass(w).After(lastPass(best)) {
@@ -166,6 +173,29 @@ func schedulerWatch(ws []store.KeeperWatch, root string) (store.KeeperWatch, boo
 		}
 	}
 	return best, found
+}
+
+// watching reports whether w still watches: it is live, or it was stopped while its process
+// still runs and passed after it was stopped.
+func watching(w store.KeeperWatch) bool {
+	if w.Live {
+		return true
+	}
+	return w.OwnerLive && (w.PassStartedAt.After(w.StoppedAt) || w.PassEndedAt.After(w.StoppedAt))
+}
+
+// runKeeps returns the held run lock of the repository at root whose run keeps goal: it serves
+// every goal or a set including goal, and is not marked stale.
+func runKeeps(runs []runServes, root, goal string) (runServes, bool) {
+	for _, r := range runs {
+		if r.Repo != root || r.Stale != "" {
+			continue
+		}
+		if r.Every || slices.Contains(r.Goals, goal) {
+			return r, true
+		}
+	}
+	return runServes{}, false
 }
 
 // lastPass returns when w's last pass ended, or started when it never ended; zero before any.
