@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
+	"github.com/msidorkevich/mill/internal/wtsave"
 )
 
 // Background is the pipelined step of the task being worked on (syncer.Step): work it defers
@@ -345,9 +346,12 @@ func LockWorktree(ctx context.Context, wt, branch string, body func(ctx context.
 	return body(lctx)
 }
 
-// Preflight checks the task's worktree can be restacked onto onto: it has a starting point,
-// is a clean checkout of the branch at the recorded head. A failed check blocks the task
-// (a task blocked by an earlier restack stays a restack block) and returns ok false.
+// Preflight checks the task's worktree can be restacked onto onto: it has a starting point and
+// is a checkout of the branch at the recorded head. Uncommitted changes, or a merge or rebase
+// left halfway, are saved to a patch under Paths.Runs and the worktree is reset (wtsave.Save)
+// before the head is checked; without a runs directory they block the task instead. A failed
+// check blocks the task (a task blocked by an earlier restack stays a restack block) and
+// returns ok false. A failed save is returned as the error.
 func (w *Worker) Preflight(ctx context.Context, t store.Task, br store.Branch, onto string) (bool, error) {
 	if br.StartSHA == "" && br.BaseSHA == "" {
 		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: no recorded starting point, so its own commits cannot be told apart; run `mill task rebase %s` once its branch is where it should start from", w.Who, t.ID))
@@ -359,8 +363,22 @@ func (w *Worker) Preflight(ctx context.Context, t store.Task, br store.Branch, o
 	if err != nil {
 		return false, err
 	}
+	if !dirty {
+		if dirty, err = halfway(ctx, br.Worktree); err != nil {
+			return false, err
+		}
+	}
 	if dirty {
-		return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: worktree %s has uncommitted changes, so it cannot be %s onto %s; commit or discard them", w.Who, br.Worktree, w.Verb, onto))
+		if w.Paths.Runs == "" {
+			return false, w.blockPreflight(ctx, t, fmt.Sprintf("%s: worktree %s has uncommitted changes, so it cannot be %s onto %s; commit or discard them (mill has no runs directory to save them to)", w.Who, br.Worktree, w.Verb, onto))
+		}
+		saved, err := wtsave.Save(ctx, w.Store, w.Paths.Runs, t.ID, br.Worktree, "", fmt.Sprintf("%s found uncommitted changes before the task was %s onto %s", w.Who, w.Verb, onto))
+		if err != nil {
+			return false, err
+		}
+		if saved.Saved {
+			w.Logf("%s: saved the uncommitted changes of %s to %s and reset it; apply them with `git apply %s`", t.ID, br.Worktree, saved.Patch, saved.Patch)
+		}
 	}
 	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
 	if err != nil {
@@ -374,6 +392,22 @@ func (w *Worker) Preflight(ctx context.Context, t store.Task, br store.Branch, o
 		return false, w.blockPreflight(ctx, t, reason)
 	}
 	return true, nil
+}
+
+// halfway reports whether a merge or rebase is left halfway in worktree wt.
+func halfway(ctx context.Context, wt string) (bool, error) {
+	rebase, err := gitx.RebaseInProgress(ctx, wt)
+	if err != nil {
+		return false, fmt.Errorf("check for a rebase left halfway in %s: %w; check that it is a git worktree", wt, err)
+	}
+	if rebase {
+		return true, nil
+	}
+	merge, err := gitx.GitPathExists(ctx, wt, "MERGE_HEAD")
+	if err != nil {
+		return false, fmt.Errorf("check for a merge left halfway in %s: %w; check that it is a git worktree", wt, err)
+	}
+	return merge, nil
 }
 
 // movedHeadReason says why a branch at head, not at its recorded head, is not restacked. When
