@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,9 +36,10 @@ func TestRetryHeldWorkPublishesWhilePendingTaskStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := filepath.Join(dir, "hook-started")
-	// The first publish hook says it started, then waits for the test to write to the release
-	// pipe; later ones return at once.
-	hook := "mkdir '" + filepath.Join(dir, "first") + "' 2>/dev/null && { touch '" + started + "'; cat '" + release + "'; }; true"
+	hookExited := filepath.Join(dir, "hook-exited")
+	// The first publish hook says it started, waits for the test to write to the release pipe,
+	// then says it is done reading; later ones return at once.
+	hook := "mkdir '" + filepath.Join(dir, "first") + "' 2>/dev/null && { touch '" + started + "'; cat '" + release + "'; touch '" + hookExited + "'; }; true"
 	script := `{"tasks": {"g2/a": ` + taskSteps(`{"w.txt": "w\n"}`) + `, "g2/b": ` + taskSteps(`{"b.txt": "b\n"}`) + `}}`
 	root := goalRepo(t, script, "on_publish = \""+hook+"\"\n")
 	if r := run(t, root, nil, "plan", "--file", writePlan(t, rwPlan)); r.code != ExitOK {
@@ -65,11 +68,9 @@ func TestRetryHeldWorkPublishesWhilePendingTaskStarts(t *testing.T) {
 		st, _ := statusOf(t, s, "g2/b")
 		return st != store.TaskPending
 	}, end)
-	f, err := os.OpenFile(release, os.O_WRONLY, 0)
-	if err != nil {
+	if err := rhwRelease(release, hookExited, end); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
 	r := testenv.Receive(t, "the run to end", done)
 	if st, _ := statusOf(t, s, "g2/a"); st != store.TaskPublished {
 		t.Errorf("g2/a = %s, want published\n%s%s", st, r.stdout, r.stderr)
@@ -88,6 +89,85 @@ func TestRetryHeldWorkPublishesWhilePendingTaskStarts(t *testing.T) {
 		t.Errorf("retry-held item of g2/a ended %+v, want done with outcome %s", got, store.TaskPublished)
 	}
 	assertNoClaims(t, root)
+}
+
+// rhwReleasePoll is how long rhwRelease waits between two tries to open the release pipe.
+// It only paces the retries; whether the hook can still read is decided by the marker and the
+// End, never by how long it took.
+const rhwReleasePoll = 5 * time.Millisecond
+
+// rhwRelease writes to the FIFO the publish hook reads, and closes it, so the hook can return.
+// It opens the FIFO without blocking and tries again while there is no reader yet. It fails
+// at once, naming the publish hook, when the hook has exited (hookExited exists) or end.C is
+// closed, as nothing can read the FIFO any more.
+func rhwRelease(fifo, hookExited string, end testenv.End) error {
+	tick := time.NewTicker(rhwReleasePoll)
+	defer tick.Stop()
+	for {
+		f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			_, werr := f.Write([]byte("release\n"))
+			cerr := f.Close()
+			if werr != nil {
+				return fmt.Errorf("release the publish hook: write %s: %w", fifo, werr)
+			}
+			if cerr != nil {
+				return fmt.Errorf("release the publish hook: close %s: %w", fifo, cerr)
+			}
+			return nil
+		}
+		if !errors.Is(err, syscall.ENXIO) {
+			return fmt.Errorf("release the publish hook: open %s: %w", fifo, err)
+		}
+		if _, serr := os.Stat(hookExited); serr == nil {
+			return fmt.Errorf("release the publish hook: it exited (%s exists) and no longer reads %s", hookExited, fifo)
+		} else if !errors.Is(serr, os.ErrNotExist) {
+			return fmt.Errorf("release the publish hook: check %s: %w", hookExited, serr)
+		}
+		select {
+		case <-end.C:
+			return fmt.Errorf("release the publish hook: %s, and nothing reads %s any more", end.What, fifo)
+		case <-tick.C:
+		}
+	}
+}
+
+func TestRetryHeldWorkReleaseFailsWhenHookIsGone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		gone func(t *testing.T, hookExited string, end chan struct{})
+	}{
+		{"hook exited", func(t *testing.T, hookExited string, _ chan struct{}) {
+			if err := os.WriteFile(hookExited, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"run ended", func(_ *testing.T, _ string, end chan struct{}) { close(end) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			fifo := filepath.Join(dir, "release")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			hookExited := filepath.Join(dir, "hook-exited")
+			end := make(chan struct{})
+			// Nothing ever opens the FIFO for reading: only the marker or the End stops the
+			// release.
+			tc.gone(t, hookExited, end)
+			errc := make(chan error, 1)
+			go func() { errc <- rhwRelease(fifo, hookExited, testenv.End{What: "mill run returned", C: end}) }()
+			err := testenv.Receive(t, "the release to return", errc)
+			if err == nil {
+				t.Fatal("rhwRelease succeeded with no reader, want an error naming the publish hook")
+			}
+			if !strings.Contains(err.Error(), "publish hook") {
+				t.Errorf("rhwRelease error = %q, want it to name the publish hook", err)
+			}
+		})
+	}
 }
 
 // keeperWorkEnd is the state and outcome a keeper work item ended with.
