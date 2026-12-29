@@ -1198,7 +1198,7 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		Reuse: gateReuse(ctx, o, t, br, phase, tree),
 		Load:  load,
 		Slot: &gate.Slot{
-			Store: o.Store, Holder: store.GateHolder{TaskID: t.ID, PID: os.Getpid()}, Max: max, Poll: poll,
+			Store: o.Store, Holder: store.GateHolder{TaskID: t.ID, PID: os.Getpid(), Priority: store.KeeperGatePriority}, Max: max, Poll: poll,
 			OnWait: func() {
 				if cur, waitErr = o.Store.GetTask(ctx, t.ID); waitErr != nil {
 					return

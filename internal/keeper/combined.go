@@ -989,7 +989,7 @@ func (c *combined) gateRequest(opts gate.Options) gate.Request {
 // gateSlot is the gate slot (max_parallel_gates) of the current probe: its gate and re-run
 // run inside it.
 func (c *combined) gateSlot() *gate.Slot {
-	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.n, PID: os.Getpid()}
+	h := store.GateHolder{TaskID: combinedGateHolder, Attempt: c.n, PID: os.Getpid(), Priority: store.KeeperGatePriority}
 	onWait := func() {
 		c.steps.set("combined check", "gate slot")
 		c.logf("combined check: probe %d waits for a free gate slot", c.n)
