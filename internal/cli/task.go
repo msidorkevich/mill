@@ -798,8 +798,36 @@ func runTaskShow(ctx context.Context, env Env, args []string) int {
 		}
 		return ExitOK
 	}
-	printTask(env, v)
+	notes, err := attemptNotes(evs)
+	if err != nil {
+		return fail(fmt.Errorf("task %s: %w", id, err))
+	}
+	printTask(env, v, notes)
 	return ExitOK
+}
+
+// attemptNotes returns the lines that tell about attempts whose outcome does not show in the
+// attempts table: each attempt not counted toward max_attempts, and each worktree saved to a
+// patch, in event order.
+func attemptNotes(evs []store.Event) ([]string, error) {
+	var notes []string
+	for _, e := range evs {
+		switch e.Kind {
+		case "attempt-uncounted":
+			var d store.AttemptUncountedData
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return nil, fmt.Errorf("corrupt attempt-uncounted event %d: %w", e.Seq, err)
+			}
+			notes = append(notes, fmt.Sprintf("  attempt %d not counted toward max_attempts: %s", d.Attempt, d.Reason))
+		case "worktree-saved":
+			var d store.WorktreeSavedData
+			if err := json.Unmarshal(e.Data, &d); err != nil {
+				return nil, fmt.Errorf("corrupt worktree-saved event %d: %w", e.Seq, err)
+			}
+			notes = append(notes, fmt.Sprintf("  attempt %d ended with uncommitted changes, saved to %s (%d file(s))", d.Attempt, d.Patch, len(d.Files)))
+		}
+	}
+	return notes, nil
 }
 
 // taskCPUView is the mill/task@1 document of mill task show --json: the taskView with the CPU
@@ -1083,7 +1111,7 @@ func nextImplementerModel(cfg config.Config, t store.Task, attempts []store.Atte
 	return base, baseWhy, nil
 }
 
-func printTask(env Env, v taskView) {
+func printTask(env Env, v taskView, notes []string) {
 	w := env.Stdout
 	t := v.Task
 	fmt.Fprintf(w, "%s: %s\n", t.ID, t.Title)
@@ -1159,6 +1187,9 @@ func printTask(env Env, v taskView) {
 				fmtInt(a.Usage.CacheWriteTokens), fmtInt(a.Usage.CacheReadTokens), mark, a.Usage.CostUSD, dur, fmtAttemptCPU(a.CPU))
 		}
 		tw.Flush()
+	}
+	for _, n := range notes {
+		fmt.Fprintln(w, n)
 	}
 	if len(v.Verdict) > 0 {
 		var vd prompt.VerifierOutput
