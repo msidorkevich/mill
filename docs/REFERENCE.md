@@ -47,7 +47,9 @@ Mill reads the reports after the command exits and uses them in two ways:
   its `-timeout`, which names no failing test, is load, not flakiness. When its re-run passes, it goes to
   the gate's load list (the gate passes, with no `gate-flaky` event and no draft); when the re-run fails
   too, the command fails as any failure does. A timed-out command whose report names failing tests is
-  flaky for those tests.
+  flaky for those tests. A package timeout counts as naming its tests when the log names the test that
+  was running: a package-level `=== FAIL:` line next to a named failing test, or `panic: test timed out`
+  followed by `running tests:` and the test's name. Such a timeout is flaky for those tests, not load.
 - When the gate passes, mill uses them to name the skipped tests among the test skips the task added
   (see **Skipped tests** in [GUIDE.md](GUIDE.md#plans-and-goals)). The names are stored in the `skipped-tests` event and appear in
   the `test` field of each entry of `skipped_tests` in `mill task show --json` and in the
@@ -782,6 +784,15 @@ run with the latest `started_at`, then the highest id, then the last in the list
 and was re-run therefore no longer reports `failure`. A run that was cancelled (for example superseded
 by a newer push) is `pending`, not `failure`: it says nothing about the code, so it never sends a task
 back to the implementer, and when it is the newest run the check stays pending until a run finishes.
+A cancelled run that the hook can show was replaced is dropped instead, as described next.
+
+A cancelled run is dropped from `checks` and from the overall `state` (so it does not keep a PR
+pending) when its check suite belongs to a workflow run that a newer run of the same workflow has
+superseded for `head_sha` (the newer run is ordered by `created_at`, then id), or when completed runs
+named `<name> (...)` exist for its name (a matrix job cancelled before it expanded, whose legs ran
+instead). These rules apply only to a cancelled run without a `no-runner` mark. No-runner cancels are
+unchanged: they are still reported as `pending` with `cancelled: "no-runner"`, as below, even when one
+of the rules above also matches.
 
 A cancelled check whose job never got a runner is the exception that carries a field. When the newest
 run of a check is cancelled, the hook reads that run's annotations (`GET .../check-runs/<id>/annotations`).
@@ -835,7 +846,8 @@ mill reads no output from them. Neither is sent without a `status` hook.
 
 - `ready`: sent for a published task whose dependencies have all landed (so its PR targets the base
   branch), whose published head is its current head, whose CI status is `ci-green` at that head, and
-  that has no `marked-ready` event for that head yet. The hook marks the task's PR ready for review;
+  that has no `marked-ready` event for that head yet, and that a combined check does not hold (see
+  `combined-checked` below). The hook marks the task's PR ready for review;
   the bundled GitHub, Bitbucket and Forgejo hooks mark a draft and leave a PR that is already ready alone. On
   success mill records a `marked-ready` event for the head and does not send `ready` for it again.
   On failure mill prints `<task>: the PR was not marked ready for review: <reason>; it is sent again
@@ -2249,7 +2261,9 @@ The base CI watch and the combined check write these kinds (the data fields are 
   `branches`, `heads`, `result` (`green` or `red`), `verdict`, `culprit`, `partner`, `with`, `failed`, `probes`,
   `log_dir` and `started_at`. `heads` maps each checked task id to the head SHA of its branch in that check
   (for example `{"g1/a": "<sha>"}`). A green event covers a task only while the task's head and the base are
-  the ones it recorded.
+  the ones it recorded. A red event covers the tasks of a green probe too: a green probe in a red combined
+  check covers every task it merged at the heads and base it recorded, even when the combined check is red
+  because of another branch, so a draft held for that task is no longer held by the red check.
 
 The `task-loop` event (scope `task`) has the fields `attempt`, `kind`, `signatures` and `reason`, and
 two new ones: `owners`, a map from each file of the loop to the tasks that own it (omitted when none),
