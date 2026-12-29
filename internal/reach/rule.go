@@ -3,16 +3,15 @@ package reach
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/shellcmd"
 )
 
 // changedFilesEnv tells ci_reach_cmd which file lists the changed paths (the variable gate
@@ -24,7 +23,11 @@ const changedFilesEnv = "MILL_GATE_CHANGED_FILES"
 var baseEnvAllow = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TERM", "LANG", "LC_ALL", "LC_CTYPE"}
 
 // cmdTimeout bounds one run of ci_reach_cmd.
-const cmdTimeout = 2 * time.Minute
+var cmdTimeout = 2 * time.Minute
+
+// cmdAfter starts the timeout of ci_reach_cmd; nil means time.After. Tests set it to time the
+// command out at a moment they choose.
+var cmdAfter func(time.Duration) <-chan time.Time
 
 // Result says which code a change reaches.
 type Result struct {
@@ -162,22 +165,26 @@ func runCmd(ctx context.Context, cfg *config.Config, dir, head string, paths []s
 	env = append(env, cfg.GateEnv...)
 	env = append(env, changedFilesEnv+"="+list)
 
-	cctx, cancel := context.WithTimeout(ctx, cmdTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, "sh", "-c", cfg.CIReachCmd)
-	cmd.Dir = wt
-	cmd.Env = env
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = 5 * time.Second
-	if err := cmd.Run(); err != nil {
-		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
-			return "", fmt.Errorf("ci_reach_cmd %q timed out after %s; make it faster", cfg.CIReachCmd, cmdTimeout)
-		}
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("ci_reach_cmd %q was interrupted: %w", cfg.CIReachCmd, ctx.Err())
-		}
-		return "", fmt.Errorf("ci_reach_cmd %q failed: %w: %s; fix the command", cfg.CIReachCmd, err, strings.TrimSpace(stderr.String()))
+	res := shellcmd.Run(ctx, shellcmd.Spec{
+		Argv:      shellcmd.Shell(cfg.CIReachCmd),
+		Dir:       wt,
+		Env:       env,
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		Timeout:   cmdTimeout,
+		After:     cmdAfter,
+		WaitDelay: 5 * time.Second,
+	})
+	switch {
+	case res.TimedOut:
+		return "", fmt.Errorf("ci_reach_cmd %q timed out after %s; make it faster", cfg.CIReachCmd, cmdTimeout)
+	case res.Canceled:
+		return "", fmt.Errorf("ci_reach_cmd %q was interrupted: %w", cfg.CIReachCmd, ctx.Err())
+	case res.Err != nil:
+		return "", fmt.Errorf("ci_reach_cmd %q failed: %w: %s; fix the command", cfg.CIReachCmd, res.Err, strings.TrimSpace(stderr.String()))
+	case res.ExitCode != 0:
+		return "", fmt.Errorf("ci_reach_cmd %q failed: exit status %d: %s; fix the command", cfg.CIReachCmd, res.ExitCode, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
 }
