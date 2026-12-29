@@ -21,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/fanin"
+	"github.com/msidorkevich/mill/internal/findingrepeat"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/graph"
@@ -483,8 +484,9 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 	// transient is set when the latest attempt ended on a transient implementer error.
 	// reran counts the attempt numbers verifier re-runs took: they are not implementer attempts.
 	var transient bool
-	reran := 0
-	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra+reran; n++ {
+	// uncounted counts the attempts that failed with only new verifier findings: they do not use up max_attempts.
+	reran, uncounted := 0, 0
+	for n := prev + 1; n <= prev+p.Cfg.MaxAttempts+extra+reran+uncounted; n++ {
 		gateOnly := gateFirst && n == prev+1
 		if !gateOnly {
 			out.Attempts++
@@ -568,7 +570,7 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 				return out, errors.Join(err, p.cancelStart(ctx, st.id))
 			}
 			implPrompt, err := p.implementerPrompt(ctx, t, prompt.ImplementerInput{
-				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
+				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran - uncounted, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
 				NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint, SavedPatch: savedPatch,
 			})
 			if err != nil {
@@ -936,6 +938,15 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 		}
 		reran += v.n - n
 		n = v.n
+		if reason, err := p.uncountedReason(ctx, t.ID, n, findings, uncounted < p.Cfg.MaxAttempts); err != nil {
+			return out, err
+		} else if reason != "" {
+			if _, err := p.Store.AppendEvent(ctx, "attempt-uncounted", "", t.ID, map[string]any{"attempt": n, "reason": reason}); err != nil {
+				return out, fmt.Errorf("record that attempt %d of %s is not counted: %w", n, t.ID, err)
+			}
+			uncounted++
+			p.logf("%s a%d verdict   not counted toward max_attempts: %s", t.ID, n, reason)
+		}
 	}
 	if transient {
 		return p.block(ctx, t.ID, "", fmt.Sprintf("transient agent errors (API timeouts or overload) exhausted the %d attempt(s); run again later with `mill run --retry-blocked`", p.Cfg.MaxAttempts), out, nil)
@@ -2352,6 +2363,53 @@ func (p *Pipeline) hostName() string {
 func (p *Pipeline) recordFindings(ctx context.Context, taskID string, n int, f []prompt.Finding) error {
 	_, err := p.Store.AppendEvent(ctx, "attempt-findings", "", taskID, map[string]any{"attempt": n, "findings": f})
 	return err
+}
+
+// uncountedReason returns why attempt n does not count toward max_attempts, or "" when it counts:
+// every finding is a verifier finding and none repeats a verifier finding of an earlier attempt.
+// A repeated finding is logged. room is false once max_attempts attempts went uncounted.
+func (p *Pipeline) uncountedReason(ctx context.Context, taskID string, n int, findings []prompt.Finding, room bool) (string, error) {
+	if len(findings) == 0 {
+		return "", nil
+	}
+	for _, f := range findings {
+		if f.Source != "verifier" {
+			return "", nil
+		}
+	}
+	evs, err := p.Store.TaskEvents(ctx, taskID)
+	if err != nil {
+		return "", fmt.Errorf("read the earlier findings of %s: %w", taskID, err)
+	}
+	var earlier []prompt.Finding
+	for _, ev := range evs {
+		if ev.Kind != "attempt-findings" {
+			continue
+		}
+		var d struct {
+			Attempt  int              `json:"attempt"`
+			Findings []prompt.Finding `json:"findings"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return "", fmt.Errorf("read the attempt-findings event %d of %s: %w", ev.Seq, taskID, err)
+		}
+		if d.Attempt >= n {
+			continue
+		}
+		for _, f := range d.Findings {
+			if f.Source == "verifier" {
+				earlier = append(earlier, f)
+			}
+		}
+	}
+	if rep := findingrepeat.Repeats(findings, earlier); len(rep) > 0 {
+		p.logf("%s a%d verdict   counted toward max_attempts: repeats an earlier finding: %s", taskID, n, strx.ShortN(rep[0].Issue, 80))
+		return "", nil
+	}
+	if len(earlier) == 0 || !room {
+		return "", nil
+	}
+	return fmt.Sprintf("all %d verifier finding(s) are new; none repeats a finding of attempts 1-%d", len(findings), n-1), nil
 }
 
 // lastFindings returns the findings of the most recent failed attempt (for a retry).
