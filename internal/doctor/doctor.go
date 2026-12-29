@@ -77,6 +77,12 @@ type Options struct {
 	// OutputEnv runs a command with env added to the process environment and returns its
 	// stdout. Opencode commands use it for runner.opencode.data_dir.
 	OutputEnv func(env []string, name string, args ...string) (string, error)
+	// ProbeTimeout bounds each runner probe (version, login, model listing) run by the default
+	// Output, CombinedOutput and OutputEnv; zero means DefaultProbeTimeout.
+	ProbeTimeout time.Duration
+	// ProbeAfter starts each probe timeout; the returned channel fires when it expires. Nil
+	// means time.After. Tests inject it to time a probe out at a moment they choose.
+	ProbeAfter func(time.Duration) <-chan time.Time
 	// CmdTimeout bounds each doctor_cmds command; zero means DefaultCmdTimeout.
 	CmdTimeout time.Duration
 	// CmdAfter starts each doctor_cmds timeout; the returned channel fires when it expires.
@@ -103,10 +109,20 @@ type Options struct {
 	User string
 }
 
+// DefaultProbeTimeout bounds each runner probe.
+const DefaultProbeTimeout = time.Minute
+
 // DefaultCmdTimeout bounds each doctor_cmds command, which may first download a toolchain.
 const DefaultCmdTimeout = 3 * time.Minute
 
-func (o *Options) defaults() {
+func (o *Options) defaults() { o.defaultsCtx(context.Background()) }
+
+// defaultsCtx fills the zero values of o; the default Output, CombinedOutput and OutputEnv
+// run their command under ctx and o.ProbeTimeout.
+func (o *Options) defaultsCtx(ctx context.Context) {
+	if o.ProbeTimeout <= 0 {
+		o.ProbeTimeout = DefaultProbeTimeout
+	}
 	if o.GitBin == nil {
 		o.GitBin = gitx.Bin
 	}
@@ -115,14 +131,12 @@ func (o *Options) defaults() {
 	}
 	if o.Output == nil {
 		o.Output = func(name string, args ...string) (string, error) {
-			out, err := exec.Command(name, args...).Output()
-			return string(out), err
+			return ptimeRun(ctx, o.ProbeTimeout, o.ProbeAfter, nil, false, name, args)
 		}
 	}
 	if o.CombinedOutput == nil {
 		o.CombinedOutput = func(name string, args ...string) (string, error) {
-			out, err := exec.Command(name, args...).CombinedOutput()
-			return string(out), err
+			return ptimeRun(ctx, o.ProbeTimeout, o.ProbeAfter, nil, true, name, args)
 		}
 	}
 	if o.Getenv == nil {
@@ -142,17 +156,54 @@ func (o *Options) defaults() {
 	}
 	if o.OutputEnv == nil {
 		o.OutputEnv = func(env []string, name string, args ...string) (string, error) {
-			cmd := exec.Command(name, args...)
-			cmd.Env = append(os.Environ(), env...)
-			out, err := cmd.Output()
-			return string(out), err
+			return ptimeRun(ctx, o.ProbeTimeout, o.ProbeAfter, append(os.Environ(), env...), false, name, args)
 		}
 	}
 }
 
+// ptimeExitError is the error of a probe that ran and exited non-zero.
+type ptimeExitError struct {
+	Cmd    string
+	Code   int
+	Stderr string
+}
+
+func (e *ptimeExitError) Error() string {
+	msg := fmt.Sprintf("%s: exit status %d", e.Cmd, e.Code)
+	if e.Stderr != "" {
+		msg += ": " + e.Stderr
+	}
+	return msg
+}
+
+// ptimeRun runs a probe under ctx and timeout in its own process group, which a timeout or
+// cancel kills. after starts the timeout; nil means time.After. env nil means the current
+// environment. combined returns stdout and stderr together; otherwise only stdout.
+func ptimeRun(ctx context.Context, timeout time.Duration, after func(time.Duration) <-chan time.Time, env []string, combined bool, name string, args []string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	spec := shellcmd.Spec{Argv: append([]string{name}, args...), Env: env, Stdout: &stdout, Stderr: &stderr, Timeout: timeout, After: after}
+	if combined {
+		spec.Stderr = &stdout // one writer: no concurrent writes
+	}
+	res := shellcmd.Run(ctx, spec)
+	cmd := strings.Join(spec.Argv, " ")
+	out := stdout.String()
+	switch {
+	case res.TimedOut:
+		return out, fmt.Errorf("%s did not answer within %s; check its login or credential helper", cmd, timeout)
+	case res.Canceled:
+		return out, fmt.Errorf("%s was cancelled before it answered: %w", cmd, ctx.Err())
+	case res.Err != nil:
+		return out, res.Err
+	case res.ExitCode != 0:
+		return out, &ptimeExitError{Cmd: cmd, Code: res.ExitCode, Stderr: strings.TrimSpace(stderr.String())}
+	}
+	return out, nil
+}
+
 // Run performs every check. Later checks are skipped when the ones they depend on fail.
 func Run(ctx context.Context, opts Options) Report {
-	opts.defaults()
+	opts.defaultsCtx(ctx)
 	var r Report
 	add := func(name string, st Status, format string, a ...any) {
 		r.Checks = append(r.Checks, Check{Name: name, Status: st, Detail: fmt.Sprintf(format, a...)})
