@@ -1872,6 +1872,18 @@ records a run hold of kind `host` that `mill needs` shows as an informational `h
 probes the host again and, once it works, resumes by itself and sets the host-blocked tasks back to
 pending.
 
+The same failures hold, instead of blocking, when a keeper pass or `mill sync` meets them. A keeper
+pass of a running `mill run` (its merge check) that fails with one holds the run as above. A sync
+restack or republish that fails with one does not block its task: `mill sync` returns the host error
+and the task keeps its status. The text that marks a host failure includes git's `No user exists for
+uid 501` (a user lookup that fails on the machine, not in the agent), `getpwuid`, and keychain or
+credential-helper failures.
+
+**Stopping a run.** SIGTERM and SIGHUP stop `mill run`, as Ctrl-C (SIGINT) does. The run prints
+`run stopped by SIGTERM; interrupted attempts start again on the next run, uncounted` (with the name of
+the signal that arrived) and exits. An attempt that was running is interrupted, and the next `mill run`
+starts it again without counting it against `max_attempts`.
+
 **Sleep.** While `mill run` has an agent, a gate or a keeper step in flight it holds a macOS sleep
 assertion (`caffeinate -i`, tied to the run's process), so an idle Mac does not sleep mid-task. The
 assertion ends when the last piece of work ends and when the run exits, however it exits. On Linux
@@ -1892,7 +1904,12 @@ run unloads the agent and deletes its plist file.
 
 **What `mill needs` shows for this.** A blocked or failed task's item carries what clears it:
 `mill needs` prints the phrase (for example `clears when g143 lands`, or `waits for the operator`)
-and `mill needs --json` adds `clear_kind` and `clears`. Two further kinds belong here:
+and `mill needs --json` adds `clear_kind` and `clears`. The `run-stopped` item is the one an interrupted run
+leaves: `run of <goal> was interrupted at <time UTC> (pid <pid>)`, with `; N tasks wait for a run` when
+tasks are pending. The dashboard's Needs you pane shows it with the key `R`, which starts the goal's run
+in the background, and `mill run <goal>` is the same command typed in a terminal. The reason is the last
+lines of the run's log. An attempt the stop interrupted starts again on that run, uncounted (see
+**Stopping a run** above). Two further kinds belong here:
 `uncovered` is a goal with unfinished work (a pending, running or published task, or a blocked task
 whose block clears by itself) that no live `mill run` covers; its command is
 `mill run <goal> --retry-blocked`. `host` is the informational item of the host hold above; it has no
@@ -2180,6 +2197,18 @@ and publishes it (`mill task retry` records the request and hands the task to th
 `mill task retry` does**). `mill task rebase <id>` does the same and prints what became of it (see
 [`mill task rebase`](REFERENCE.md#mill-task-rebase-and-the-retry-of-a-publish-block)). A blocked task
 cannot be sent back with `mill review changes`, which takes verified or published tasks only.
+
+**A push the forge refuses.** A publish push that the forge refuses for a reason it caused and a retry
+can fix is tried again: a 5xx (an internal server error, `HTTP 503`, `unavailable`), a timeout, a
+dropped connection, an early EOF or an `RPC failed`. mill makes up to 4 pushes in all, waiting 5 s, 10 s
+and 20 s before the second, third and fourth, and prints `<task>: push to <remote>/<ref> refused by the
+forge (<reason>); retrying in <wait> (try <n> of 4)` before each wait. A refusal a retry cannot fix is
+blocked at once, with no further push: a protected branch, a non-fast-forward or stale lease, a 403 or
+`permission denied`, a workflow file the token may not change (`refusing to allow ... workflow`), and
+any text mill does not recognise. The block reads `push refused by the forge after <n> tries: <reason>`
+and the task keeps its verified head. Retrying it publishes that same head again, without a new attempt: `mill task retry <id>`, `mill run <goal> --retry-blocked`, or
+`r` on the task in the dashboard, which runs the goal and publishes it. Fix the cause first (the
+token's scope, the branch protection), because a retry that is refused again blocks again.
 
 **The approval queue.** Approving a verified task whose parent is not published or landed yet
 does not fail: mill records the approval and prints
@@ -2713,6 +2742,15 @@ What happens after the one re-run:
     fix goal <goal> lands (mill goal show <goal>)`.
   - Otherwise the task is blocked, with no send-back: `CI failed twice at <sha>: first run: <tests>; re-run:
     <tests>; fix them with mill review changes <task> or re-run CI by hand`.
+
+**CI jobs cancelled before a runner started.** A red published head whose CI jobs were cancelled before
+any runner picked them up is not a failure of the change. The keeper re-runs those jobs itself, up to 3
+times per head, and logs `<task>: CI jobs <names> were cancelled before getting a runner at <sha>:
+re-running CI`. Each re-run is a status hook `rerun` of the same kind as above, and it never counts as a
+CI failure: the CI fixer does not start and the task is not sent back. Once the 3 re-runs of a head are
+used up, the keeper logs `CI jobs <names> got no runner at <sha> again after 3 re-runs; not re-running them
+again` and does nothing more for that head. A new head starts the count again. It needs a `status` hook
+(see [CI status](REFERENCE.md#ci-status)); without one there is no re-run.
 
 **Children of a landed parent.** When a parent lands, each child that was published onto the parent's
 review branch is moved onto the base branch and pushed in the same keeper pass, so the child does not
@@ -3405,7 +3443,7 @@ in place of the task. The title of the task is shown in its detail view. The ite
 | `approve-task` | a verified task that is not approved yet; only with `publish = "manual"` | `mill review approve <task>` | `a` |
 | `stuck` | a running task that no live process claims: `stuck: no run is working on it` | `mill run <goal>` | `R` |
 | `decide` | a task sent back by `mill review changes`, or a blocked or failed task (the reason is shown) | `mill run <goal>`, with `--retry-blocked` for blocked or failed tasks; `mill review reopen <id>` (no key) for a rejected task | `r` |
-| `run-stopped` | a goal with pending work whose last `mill run` died without releasing its lock: `the run of <goal> (pid <pid>) stopped at <time UTC>; N tasks wait for a run`, with the last lines of its log as the reason | `mill run <goal>` | `R` |
+| `run-stopped` | a goal with pending work whose last `mill run` was interrupted without releasing its lock (a signal, a crash): `run of <goal> was interrupted at <time UTC> (pid <pid>); N tasks wait for a run`, with the last lines of its log as the reason | `mill run <goal>` | `R` |
 | `run-stale` | a live `mill run` that uses an older mill binary or config than the installed one: `the run of <goals> uses an older mill binary (started <time>): restart it`, with the reason (the newer binary or the unknown config keys) | `kill <pid>, then mill run <goals>` | none |
 | `stale-merges` | a goal with open PRs whose merges were last checked more than 5 minutes ago, or never: `merges last checked N minutes ago` | `mill run <goal>` | `R` |
 | `no-watch` | a goal with published tasks and no live keeper watch covering it: `no keeper watch: merges and CI are not checked`, or `keeper pass failed` with the error, and the minutes since the last pass when there was one; it replaces `stale-merges` for that goal, since no watch checks the merges | `mill keep <goal> --watch` | `k` |
@@ -3695,6 +3733,48 @@ also only when something was killed:
 
 On macOS mill reads each process's environment with `ps -E`; on Linux it reads
 `/proc/<pid>/environ`. A process whose environment cannot be read is left alone.
+
+## Keep mill run running
+
+`mill run` stops when you log out, when the machine reboots, or when it crashes, and then nothing
+starts the unfinished work again until you run it. On Linux a systemd user unit restarts it. Write the
+unit to `~/.config/systemd/user/mill-run.service`, with the absolute path of your `mill` binary (systemd
+does not read your shell's `PATH`) and the repository's directory:
+
+```ini
+[Unit]
+Description=mill run for my repository
+
+[Service]
+ExecStart=/home/you/.local/bin/mill run
+WorkingDirectory=/home/you/src/myrepo
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+```
+
+`Restart=on-failure` restarts the run after a crash or a failure exit, `RestartSec=30` waits 30 seconds
+first, and `WantedBy=default.target` starts it with your user session. Then load and start it:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now mill-run.service
+loginctl enable-linger $USER
+```
+
+`daemon-reload` reads the new unit. `enable --now` starts the unit at each login and starts it now.
+`enable-linger` keeps your user services running while you are logged out; without it the run stops at
+logout. The unit runs `mill run` with no goal, so it covers every goal of the repository with unfinished
+work. A run that exits with status 0 is not restarted by `Restart=on-failure`.
+
+`mill doctor` has a `supervisor` check. It reads the unit files and the linger state without calling
+`systemctl`, and it is OK with `<unit> installed and enabled; linger on`. It warns when no unit in
+`~/.config/systemd/user` runs `mill run` (its hint points to this section), when the unit is installed but
+not enabled (`run systemctl --user enable --now <unit>`), or when linger is off (`run loginctl enable-linger
+<user>`). The check runs on Linux only. On macOS, `restart_at_login = true` in `.mill/config.toml` installs
+a launchd agent instead (see [CONFIG.md](CONFIG.md)).
 
 ## Git in the operator's repository
 
