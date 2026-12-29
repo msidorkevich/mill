@@ -32,6 +32,31 @@ rot unseen. `make ci` runs every test with `-tags e2e` as well, after the same f
 checks, and CI runs `make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file
 that starts with `//go:build e2e`.
 
+**The workflow lint.** `make check` and `make ci` lint every `*.yml` and `*.yaml` file of
+`.github/workflows` with [actionlint](https://github.com/rhysd/actionlint) (`make lint-workflows`, which
+runs `scripts/lint-workflows.sh`). The version is pinned in the `Makefile` (`ACTIONLINT_VERSION`), and
+actionlint runs through `go run`, so nothing is installed and `go.mod` does not change. The first run
+fetches it into the Go module cache, which needs the network once; later runs use the cache and need no
+network. Invalid YAML or a workflow syntax error fails the lint and prints the file, line and column. When
+`shellcheck` is on your PATH, actionlint also checks the `run:` scripts with it; when it is not, the lint
+prints `shellcheck is not on PATH; the shellcheck pass of run: scripts was skipped` and still runs. A
+directory without workflow files fails the lint, and so does an actionlint that go cannot build or fetch:
+the lint never reports success without linting.
+
+**Workflow files in a task.** The forge token must have the Workflows permission to push a change to
+`.github/workflows/**` (a fine-grained GitHub token needs it). A task whose `owns` matches that path is
+a workflow owner. Unless `forge_workflow_push` is `"yes"` in the config (see [CONFIG.md](CONFIG.md)),
+`mill plan approve` and `mill plan show` print a plan warning for the task, and `mill doctor` reports a
+`workflow_push` warning when the repository tracks workflow files. The warnings do not stop anything. When
+the token lacks the permission, the publish is refused and the task is blocked with a reason that names
+the permission (see [Block reasons](REFERENCE.md#block-reasons)). The approval is kept. Continue in one of
+two ways, then run `mill task retry <id>`:
+
+1. Grant the token Workflows: Read and write on the repository. Then run `mill task retry <id>`, which
+   publishes the same change again.
+2. Put the change on the base branch yourself: the reason gives the `git fetch`, `git cherry-pick` and
+   `git push` commands. Then run `mill task retry <id>`; the task lands as empty once the change is on the base.
+
 **Gates run only what changed.** A task's gate names its changed files in `MILL_GATE_CHANGED_FILES`
 (see [Changed files of a task](REFERENCE.md#changed-files-of-a-task)), and `make test` (so `make check`)
 then runs only the packages holding those files and the module's packages that import one of them, test

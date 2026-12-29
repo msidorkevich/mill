@@ -4732,25 +4732,27 @@ docs task ticks it and moves it into the goal's section.
   "the dashboard is still loading". On 2026-12-27 the operator started `mill tui` and saw no goals
   although two were open. The pane should say it is loading until the first read is done.
 
-- [ ] Finding 316: a task that changes a workflow file is blocked only when it publishes. On
+- [x] Finding 316: a task that changes a workflow file is blocked only when it publishes. On
   2026-12-27 `g169/ci-macos-on-pr` was implemented and verified, then GitHub refused the push of
   `.github/workflows/check.yml`: the fine-grained token mill uses lacks the Workflows permission.
   Its two dependents waited until the operator pushed the change by hand (#1324). Plan approval,
   or `mill doctor`, should check that the token can push workflow files when a task owns
   `.github/workflows/**`, and the block reason should name the missing permission and the way on.
+  Fixed in `g176` (`config-forge-workflow-push`, `gitx-workflow-push-refusal`, `plan-workflow-owner-warning`, `plan-cli-workflow-warning`, `publish-workflow-permission-block`, `doctor-workflow-push`, `docs-workflow-checks`): a push the forge refused for the missing Workflows permission blocks the task with a reason that names the permission and both ways on; `plan approve`, `plan show` and `mill doctor` warn about a task that owns workflow files.
 - [x] Finding 317: a task whose change is already on the base branch is gated before it lands
   empty. `mill task retry g169/ci-macos-on-pr`, after the same change was merged by hand, restacked
   the task onto master (no net change), then ran a full `make check` gate on a host at load 37 to
   42, holding the claim, before it landed "without a pull request: no net change". `publish.go`
   checks for an empty change only after the gate. An empty change needs no gate.
   Fixed in `g174` (`publish-empty-before-gate`): a task with no net change lands as empty before its gate, so its `check_cmd` never runs for it; a real change is still gated.
-- [ ] Finding 318: an invalid workflow file passed the gate and the verifier, and broken CI looked
+- [x] Finding 318: an invalid workflow file passed the gate and the verifier, and broken CI looked
   like pending CI. `g169/ci-macos-on-pr`'s `check.yml` had an unquoted `run: echo "macOS skipped:
   ..."` (`: ` starts a mapping), so the file was not valid YAML; the repo tests only match its text.
   From 15:11 every CI run, on master and on every PR, failed at once with no jobs, and mill showed
   each PR as "CI running", so Needs You stayed empty until #1333 fixed it. The repo tests should
   lint `.github/workflows` (actionlint), and the status hook should report a workflow run that
   failed with no jobs as a failure that names the invalid workflow file.
+  Fixed in `g176` (`lint-workflows-make`, `gh-status-workflow-file-issue`, `docs-workflow-checks`): `make check` lints `.github/workflows` with the pinned actionlint through `go run`, and the GitHub status hook reports a workflow run that failed with no jobs as a failed check named after the workflow file.
 - [x] Finding 319: a PR that never gets a CI run waits forever. The PRs pushed while `check.yml` was
   invalid (#1325-#1332) got no check suite at all, and mill showed "waiting: CI running" for hours.
   Closing and reopening a PR did not start a run; only a new push would, and mill has no command
