@@ -149,6 +149,22 @@ type ImplementerInput struct {
 	// SiblingFiles are the files (ID and Owns) of the goal's other unfinished tasks; empty
 	// when there are none.
 	SiblingFiles []SiblingTask
+	// SavedPatch is the uncommitted work the previous attempt left behind; nil when mill
+	// saved none.
+	SavedPatch *SavedPatch
+}
+
+// SavedPatchLimit is the most patch content a SavedPatch carries; callers cut the patch to
+// this size and set Truncated.
+const SavedPatchLimit = 64 << 10
+
+// SavedPatch is the uncommitted work of an attempt that ended without committing. mill saved
+// it and reset the worktree to the branch head.
+type SavedPatch struct {
+	Attempt   int      // the attempt that ended without committing
+	Files     []string // files the patch changes
+	Content   string   // the patch, possibly cut to SavedPatchLimit
+	Truncated bool     // Content is the part of the patch that fits SavedPatchLimit
 }
 
 // Implementer builds the implementer prompt.
@@ -206,6 +222,9 @@ func Implementer(in ImplementerInput) string {
 		}
 		b.WriteString("\n")
 	}
+	if in.SavedPatch != nil {
+		writeSavedPatch(&b, in.SavedPatch)
+	}
 	if notes := strings.TrimSpace(in.PreviousNotes); notes != "" {
 		fmt.Fprintf(&b, "## Where the previous attempt got to\n%s\n\nContinue from there instead of starting over.\n\n", notes)
 	}
@@ -220,6 +239,23 @@ func Implementer(in ImplementerInput) string {
 	b.WriteString(`- When you are done, give your final answer as the structured output: summary, files_changed, notes.
 `)
 	return b.String()
+}
+
+// writeSavedPatch writes the section that offers the uncommitted work of an attempt that
+// ended without committing.
+func writeSavedPatch(b *strings.Builder, sp *SavedPatch) {
+	fmt.Fprintf(b, "## Uncommitted work from attempt %d\n", sp.Attempt)
+	fmt.Fprintf(b, "Attempt %d ended without committing. mill saved its uncommitted changes and reset the worktree to the branch head.\n\n", sp.Attempt)
+	b.WriteString("Files in the saved patch:\n")
+	for _, f := range sp.Files {
+		fmt.Fprintf(b, "- %s\n", f)
+	}
+	b.WriteString("\n")
+	if sp.Truncated {
+		fmt.Fprintf(b, "The patch was cut off at %d KiB. The part kept is below; recreate the rest from the file list above.\n\n", SavedPatchLimit>>10)
+	}
+	fmt.Fprintf(b, "```diff\n%s\n```\n\n", strings.TrimRight(sp.Content, "\n"))
+	b.WriteString("You may reuse this patch (for example with `git apply`) if it still fits the spec, or ignore it.\n\n")
 }
 
 // processRules are the rules on processes and scratch files shared by the implementer,
