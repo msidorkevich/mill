@@ -2018,6 +2018,47 @@ missing: no such unit, a unit that is not enabled, or linger off. A directory it
 directory that is not set, warns too, because the check cannot decide. The check reads files only and never
 runs `systemctl`; it is not shown off Linux.
 
+## Repository scope and migrations
+
+**Repository scope (`OtherRepoError`).** The shared store holds goals and tasks of several repositories.
+Each goal and task row records its repository (`repo_root`, `repo_remote`). A store opened for one repository
+refuses a row of another with `*store.OtherRepoError`, whose fields are `Kind` (`goal` or `task`), `ID`,
+`Root` and `Remote`. Its message is `<kind> <id> belongs to repository <root> (<remote>); run this command in
+that repository`, and the remote part is omitted when there is none. The refused call changes nothing, and
+`errors.As` finds the error. A store opened without a repository accepts every row, and a row with no
+repository belongs to every store.
+
+Every mutation and every read by id that the scoped store performs refuses a row of another repository. The
+methods the review of finding 329 named are these:
+
+| Method | Kind | Refuses |
+| --- | --- | --- |
+| `DeleteDraftGoal` | `goal` | a draft of another repository, before anything is deleted |
+| `SetGoalStatus` | `goal` | a goal's status change |
+| `UpdateGoalPlan` | `goal` | a plan edit |
+| `ApproveGoal` | `goal` | an approval |
+| `UpdateTaskSpec` | `task` | a task spec edit |
+| `UpdateGoalTaskSpec` | `task` | a goal task's spec edit |
+| `GoalOpsList` | `goal` | the reads of `mill stats ops --goal <id>` and its `--json` document |
+
+The other goal and task mutations (`DropGoal`, `DropTask`, and the block, claim, wait and status transitions)
+check the repository the same way. `internal/store/repo_mutation_scope_test.go` runs each method of the table
+against a row of another repository, an empty repository, an unscoped store and an unknown id.
+
+**Migration lock and backup.** Opening the shared store migrates an outdated database forward, and that
+is serialized across processes. The migrating process takes an exclusive `flock` on `<database>-migrate.lock`
+beside the database, waiting for it while it is held. A process that waits is cancelled by its command's
+context: it fails with `wait for the migration lock ...` and changes nothing. A lock held for ten minutes fails
+with `still held after 10m0s`; stop the process that holds it and retry.
+
+Once it holds the lock, the process reads the schema version again. If another process already migrated the
+database to the current version, it takes no backup and migrates nothing. Otherwise it takes exactly one backup,
+`backups/mill-v<old>-to-v<new>-<ts>.db` (see **Backups** under Use in the guide), and then applies the
+remaining migrations, each in its own transaction. A new database (schema version 0) has nothing to back up. A
+failed backup stops the migration and leaves the database at its old version. Two commands that open an outdated
+database together therefore make one backup and run each migration once. The second does not fail with a
+duplicate column.
+
 ## Event stream: `mill events`
 
 ```
@@ -2091,6 +2132,14 @@ Two kinds record a flaky gate (a command that failed and then passed). Both have
   lacks: the task is moved onto its base instead of waiting for `goals`; omitted when none), and
   `phase` and `head` (the gate that held a verified or published task and the branch head, omitted
   for a task gate).
+  - A sync or keeper gate failure covered by an open flaky-fix goal holds the task the same way, with
+    `phase` `sync` or `keeper`, `head` the branch head, `goals` the one covering goal, `tests` (per command,
+    the failing tests the goal covers) and `commands` (the failing commands), and `attempt` the latest attempt.
+    `landed` is omitted. The task is held, not blocked: its reason is `the <phase> gate failed on what open goal
+    <goal> fixes (<tests, or "its flaky failures">); mill retries this task when <goal> lands`. The task keeps its
+    status, approval and published commit, and the branch head is marked flaky (`branches.flaky_sha`), so the gate
+    is not run again at that head. When the goal lands, the automatic retry gives the task its status back. A
+    failure no open goal covers is a failed gate, and a publish gate is never held this way.
 
 The kind `marked-ready` (scope `task`) records that the keeper's `ready` event succeeded for a head:
 `data.head` is the published commit. A head with this event is not sent `ready` again (see

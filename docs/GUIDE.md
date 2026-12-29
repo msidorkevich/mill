@@ -174,8 +174,11 @@ empty` when none are named. It is skipped when the config is not valid.
 `$XDG_DATA_HOME/mill/mill.db`, or `~/.local/share/mill/mill.db` when `XDG_DATA_HOME` is unset. Set
 `MILL_DB` to another path to use that file instead (an absolute path; a relative one is resolved
 against the repository root). Each goal records the repository it belongs to, and goal and task IDs
-are unique across the store, so `mill needs --all` and `mill tui` see every repository in it. Run
-files stay in each repository's `.mill/runs/`. The run lock is per repository; claims and gate
+are unique across the store, so `mill needs --all` and `mill tui` see every repository in it. A goal or
+task command run in one repository refuses a goal or task of another with `<kind> <id> belongs to
+repository <root>; run this command in that repository`, and changes nothing (see
+[Repository scope](REFERENCE.md#repository-scope-and-migrations)). Run files stay in each repository's
+`.mill/runs/`. The run lock is per repository; claims and gate
 slots are machine-wide, held in the shared store.
 
 **First use and the legacy store.** Earlier mill versions kept a database in each repository,
@@ -457,7 +460,8 @@ accepts only a draft goal with no tasks; it prints `discarded draft goal <goal>`
 been approved (`mill plan approve` creates its tasks) or that has tasks is refused: the message says
 to drop its unfinished tasks instead, and to see its tasks with `mill goal show <goal>`. An unknown
 goal fails and lists the existing goals with `mill goal list`. The goal's earlier events stay in the
-event log.
+event log. A draft of another repository is refused, not deleted: the message names that repository
+and says to run the command there.
 
 **Dropping a goal.** `mill goal drop <goal> -m "<why>"` closes a goal that has no unlanded work left,
 such as a goal whose only task was dropped or blocked and gave up. It drops each pending and blocked
@@ -999,6 +1003,16 @@ A verified or published task whose publish, sync or keep gate was flaky is held,
 keeps its status, approval, published commit and pull request, and the same automatic retry gives
 it its status back after the gate passes. A sync or keep pass tries the gate again when the task's
 base has moved.
+
+**A sync or keeper gate failure covered by a fix goal.** When a sync or keeper gate fails on tests, or
+on a make step, that an open flaky-fix goal covers, mill does not fail the gate: it holds the task for
+that goal (the hold is recorded as `gate-flaky-blocked` with `phase` `sync` or `keeper`, see
+[REFERENCE](REFERENCE.md#event-stream-mill-events)). The task keeps its status, its approval and its
+published commit, and its reason names the goal: `the <phase> gate failed on what open goal <goal>
+fixes (<tests>); mill retries this task when <goal> lands`. When the goal lands, the automatic retry
+described above gives the task its status back, with no action from you. A failure that no open goal
+covers still fails the gate as any failure does, and a publish gate is never held this way. A failure mill
+cannot match to a goal is an error, never a pass.
 
 **Retrying a base-failing block.** A task blocked with `gate-base-failing` is not retried until the
 base is fixed, and the retry does not spend an implementer attempt to find out. `mill run <goal>
@@ -2716,6 +2730,14 @@ is already running is not held. The held task shows the wait reason `base branch
 <tests>; starts when it is green` (see [Wait reasons](REFERENCE.md#wait-reasons-wait_reason)). When the base is
 green, or no longer red, the reasons are cleared and the tasks start on the next poll. The red base is also a
 Needs-you item (see Needs you below).
+
+**Refreshing the base state during a run.** The hold reads the stored base CI state, and a keeper pass
+refreshes it only when the pass watches the base. A run that holds tasks for a red base, or that has an
+approved goal, therefore refreshes the base CI state at each merge check when no keeper pass did: it fetches
+the remote and asks the status hook for the current base head. The hold ends at the first merge check after
+the base head is no longer red, whatever goals the run watches, so a run whose tasks are all pending no
+longer waits on a base that has turned green. Without a `status` hook nothing is read and nothing is held.
+A failed fetch fails the merge check and is printed; retry the run once the remote is reachable.
 
 **Queued keeper work.** Under `mill run` (and `mill keep --watch`), the keeper does not run the work
 that can be slow inside the pass. The gate of a restacked task (`restack_gate = "local"`, or the
