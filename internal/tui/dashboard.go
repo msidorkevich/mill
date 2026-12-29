@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -58,6 +61,13 @@ type tasksPane struct {
 	// 0 is then that row.
 	combined bool
 	cursor   int
+	// read lists a draft goal's planned tasks (Options.Planned); nil = none. The planned fields
+	// hold the last read: for goal plannedGoal whose stored plan was plannedPlan.
+	read        func(ctx context.Context, goal store.Goal) ([]planview.Task, error)
+	plannedGoal string
+	plannedPlan []byte
+	planned     []planview.Task
+	plannedErr  error
 }
 
 func newTasksPane(paths project.Paths, color bool) *tasksPane {
@@ -107,7 +117,8 @@ func (p *tasksPane) set(snap snapshot, goal string) {
 	if len(gr.Nodes) > 0 {
 		p.rows, p.err = graph.Tree(gr)
 	}
-	p.cursor = min(max(p.cursor, 0), max(len(p.rows)-1+p.top(), 0))
+	p.readPlanned(snap, goal)
+	p.cursor = min(max(p.cursor, 0), max(len(p.rows)+len(p.planned)-1+p.top(), 0))
 	for i, r := range p.rows {
 		if r.ID == sel {
 			p.cursor = i + p.top()
@@ -119,7 +130,80 @@ func (p *tasksPane) set(snap snapshot, goal string) {
 }
 
 func (p *tasksPane) move(delta int) {
-	p.cursor = min(max(p.cursor+delta, 0), max(len(p.rows)-1+p.top(), 0))
+	p.cursor = min(max(p.cursor+delta, 0), max(len(p.rows)+len(p.planned)-1+p.top(), 0))
+}
+
+// showsPlanned reports whether the pane lists the planned tasks of the selected draft goal: it
+// has no tasks yet and a plan read is available.
+func (p *tasksPane) showsPlanned() bool {
+	return p.read != nil && len(p.rows) == 0 && p.err == nil && p.plannedGoal == p.goal && p.goal != ""
+}
+
+// readPlanned reads goal's planned tasks when it is a draft goal without tasks and the goal or
+// its stored plan differs from the last read. Otherwise it keeps the last read or clears it.
+func (p *tasksPane) readPlanned(snap snapshot, goal string) {
+	var g store.Goal
+	for _, c := range snap.Goals {
+		if c.ID == goal {
+			g = c
+		}
+	}
+	if p.read == nil || len(p.rows) > 0 || g.ID == "" || g.Status != store.GoalDraft {
+		p.plannedGoal, p.plannedPlan, p.planned, p.plannedErr = "", nil, nil, nil
+		return
+	}
+	if p.plannedGoal == g.ID && bytes.Equal(p.plannedPlan, g.Plan) {
+		return
+	}
+	p.plannedGoal, p.plannedPlan = g.ID, bytes.Clone(g.Plan)
+	p.planned, p.plannedErr = p.read(context.Background(), g)
+}
+
+// plannedView draws the planned tasks of a draft goal: a header, one row per task and the
+// total estimate.
+func (p *tasksPane) plannedView(width, height int, now time.Time) string {
+	var b strings.Builder
+	b.WriteString(p.keeperHeader(now))
+	fmt.Fprintf(&b, "%s: planned (not created until approved): press A to approve\n", p.goal)
+	if p.plannedErr != nil {
+		fmt.Fprintf(&b, "✗ reading the planned tasks of %s failed: %v\n", p.goal, p.plannedErr)
+		return clip(b.String(), width, height)
+	}
+	var rows []string
+	var lo, hi float64
+	known := true
+	for i, t := range p.planned {
+		mark := " "
+		if i+p.top() == p.cursor {
+			mark = markSelected
+		}
+		model, deps := t.Model, "-"
+		if model == "" {
+			model = "-"
+		}
+		if len(t.DependsOn) > 0 {
+			deps = strings.Join(t.DependsOn, ",")
+		}
+		est := "no estimate"
+		if t.CostLowUSD != nil && t.CostHighUSD != nil {
+			est = fmt.Sprintf("$%.2f-$%.2f", *t.CostLowUSD, *t.CostHighUSD)
+			lo += *t.CostLowUSD
+			hi += *t.CostHighUSD
+		} else {
+			known = false
+		}
+		rows = append(rows, fmt.Sprintf("%s %s  %s  %s  deps: %s  %s  planned", mark, t.ID, t.Size, model, deps, est))
+	}
+	total := "total estimate: none"
+	if known && len(p.planned) > 0 {
+		total = fmt.Sprintf("total estimate: $%.2f-$%.2f", lo, hi)
+	} else if len(p.planned) > 0 {
+		total = fmt.Sprintf("total estimate: $%.2f-$%.2f (some tasks have no estimate)", lo, hi)
+	}
+	cursorRow := max(p.cursor-p.top(), 0)
+	b.WriteString(window(rows, cursorRow, height-strings.Count(b.String(), "\n")-1))
+	b.WriteString("\n" + total)
+	return clip(b.String(), width, height)
 }
 
 // related returns the selected task's ancestors (every task it depends on, directly or not)
@@ -153,6 +237,9 @@ func (p *tasksPane) related() (ancestors, descendants map[string]bool) {
 func (p *tasksPane) View(width, height int, now time.Time) string {
 	if p.goal == "" {
 		return "no goal selected"
+	}
+	if p.showsPlanned() && (p.plannedErr != nil || len(p.planned) > 0) {
+		return p.plannedView(width, height, now)
 	}
 	if len(p.rows) == 0 && p.err == nil {
 		status := ""
