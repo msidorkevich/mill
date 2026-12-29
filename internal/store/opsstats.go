@@ -132,15 +132,20 @@ func (s *Store) GoalOps(ctx context.Context) (rows []GoalOps, total GoalOps, err
 // actions are recorded. Edits, plan edits, added and dropped tasks have origin cli; the
 // retries of a goal whose actions are not recorded have origin "not recorded", one entry per
 // group of task-status retry events sharing a second. It returns ErrNotFound for an unknown
-// goal and changes nothing.
+// goal, *OtherRepoError for a goal of another repository than the store's, and changes nothing.
 func (s *Store) GoalOpsList(ctx context.Context, goalID string) ([]OpEntry, bool, error) {
 	var rec int
-	err := s.db.QueryRowContext(ctx, `SELECT ops_recorded FROM goals WHERE id = ?`, goalID).Scan(&rec)
+	var repo Repo
+	err := s.db.QueryRowContext(ctx, `SELECT ops_recorded, repo_root, repo_remote FROM goals WHERE id = ?`, goalID).
+		Scan(&rec, &repo.Root, &repo.Remote)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, fmt.Errorf("goal %s: %w", goalID, ErrNotFound)
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read interventions of goal %s: %w", goalID, err)
+	}
+	if err := s.otherRepo("goal", goalID, repo); err != nil {
+		return nil, false, err
 	}
 	entries, err := s.opEntries(ctx, goalID, map[string]bool{goalID: rec != 0})
 	if err != nil {

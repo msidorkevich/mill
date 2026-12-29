@@ -602,7 +602,9 @@ func (s *Store) ResetGoalTasks(ctx context.Context, goalID string, statuses []st
 
 // UpdateGoalTaskSpec replaces a goal task's spec in the task row and records
 // task-spec-updated, in one transaction. The id and the dependencies of the task are not
-// changed: its deps rows are kept. The goal's stored plan is neither read nor changed.
+// changed: its deps rows are kept. The goal's stored plan is neither read nor changed. A store
+// scoped to a repository returns *OtherRepoError for a task of another repository and changes
+// nothing.
 func (s *Store) UpdateGoalTaskSpec(ctx context.Context, taskID string, spec taskspec.Spec) error {
 	goalID, local := SplitTaskID(taskID)
 	if goalID == "" {
@@ -620,6 +622,9 @@ func (s *Store) UpdateGoalTaskSpec(ctx context.Context, taskID string, spec task
 	}
 	if n == 0 {
 		return fmt.Errorf("goal %s: %w", goalID, ErrNotFound)
+	}
+	if err := s.taskRepoTx(ctx, tx, taskID); err != nil {
+		return err
 	}
 	deps, err := tx.QueryContext(ctx, `SELECT depends_on FROM deps WHERE task_id = ? ORDER BY rowid`, taskID)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -102,6 +103,10 @@ func TestStoreRefusesOtherRepoRows(t *testing.T) {
 		// other and empty pick the id of the row of A and of the row without a repository.
 		other, empty func(f rmsFixture) string
 		call         func(s *Store, id string) error
+		// readOnly marks a method that changes no row even when it succeeds.
+		readOnly bool
+		// unknown is an id that matches no row; "g999" when empty.
+		unknown string
 	}{
 		{
 			name:  "DeleteDraftGoal",
@@ -133,6 +138,44 @@ func TestStoreRefusesOtherRepoRows(t *testing.T) {
 			empty: func(f rmsFixture) string { return f.approvedEmpty },
 			call:  func(s *Store, id string) error { return s.SetGoalStatus(ctx, id, GoalBlocked, "changed") },
 		},
+		{
+			name:  "UpdateTaskSpec",
+			kind:  "task",
+			other: func(f rmsFixture) string { return f.approvedA + "/a" },
+			empty: func(f rmsFixture) string { return f.approvedEmpty + "/a" },
+			call: func(s *Store, id string) error {
+				sp := spec("a")
+				sp.ID = id
+				sp.Spec = "changed"
+				return s.UpdateTaskSpec(ctx, sp)
+			},
+		},
+		{
+			name:    "UpdateGoalTaskSpec",
+			kind:    "task",
+			other:   func(f rmsFixture) string { return f.approvedA + "/a" },
+			empty:   func(f rmsFixture) string { return f.approvedEmpty + "/a" },
+			unknown: "g999/a",
+			call: func(s *Store, id string) error {
+				sp := spec("a")
+				sp.Spec = "changed"
+				return s.UpdateGoalTaskSpec(ctx, id, sp)
+			},
+		},
+		{
+			name:     "GoalOpsList",
+			kind:     "goal",
+			other:    func(f rmsFixture) string { return f.approvedA },
+			empty:    func(f rmsFixture) string { return f.approvedEmpty },
+			readOnly: true,
+			call: func(s *Store, id string) error {
+				entries, _, err := s.GoalOpsList(ctx, id)
+				if err != nil && entries != nil {
+					return fmt.Errorf("GoalOpsList(%s) returned %d entries with error %w", id, len(entries), err)
+				}
+				return err
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"/other repository", func(t *testing.T) {
@@ -160,7 +203,7 @@ func TestStoreRefusesOtherRepoRows(t *testing.T) {
 			if err := tc.call(f.b, id); err != nil {
 				t.Fatalf("%s(%s) of a row without a repository from repository B: %v", tc.name, id, err)
 			}
-			if after := rmsSnapshot(t, f); reflect.DeepEqual(after, before) {
+			if after := rmsSnapshot(t, f); !tc.readOnly && reflect.DeepEqual(after, before) {
 				t.Errorf("%s(%s) succeeded but changed no row", tc.name, id)
 			}
 		})
@@ -175,8 +218,12 @@ func TestStoreRefusesOtherRepoRows(t *testing.T) {
 		t.Run(tc.name+"/unknown id", func(t *testing.T) {
 			t.Parallel()
 			f := rmsSetup(t)
-			if err := tc.call(f.b, "g999"); !errors.Is(err, ErrNotFound) {
-				t.Fatalf("%s(g999) = %v, want ErrNotFound", tc.name, err)
+			unknown := tc.unknown
+			if unknown == "" {
+				unknown = "g999"
+			}
+			if err := tc.call(f.b, unknown); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("%s(%s) = %v, want ErrNotFound", tc.name, unknown, err)
 			}
 		})
 	}
