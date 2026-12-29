@@ -771,8 +771,11 @@ ci_fix          = false                  # act on failing checks the status hook
   stands where lines are left out. The hooks cut the result to 4096 bytes themselves, on a line
   boundary. When the blocks do not all fit, each block keeps its start (the `_test.go:N:` line and
   the want/got after it) before any later lines of any block, and later blocks are cut before
-  earlier ones. When no line matches, they send the last 60 lines of the log, cut to the last 4096
-  bytes.
+  earlier ones. The naming line of every failing test (`--- FAIL: <Test>` or `=== FAIL: <pkg> <Test>`)
+  is always kept within the 4096 bytes, even when the rest of its block is cut; `...` stands where
+  lines of a block were dropped. The bundled GitHub hook removes ANSI colour escapes (SGR) from the
+  log before it selects lines. When no line matches, they send the last 60 lines of the log, cut to
+  the last 4096 bytes.
 
 **Which runs count.** The bundled GitHub hook counts only the newest run of each check name: the
 run with the latest `started_at`, then the highest id, then the last in the list. A run that failed
@@ -786,6 +789,12 @@ An annotation that says `not acquired by Runner` (GitHub's hosted runners, for e
 is short) gives the check `"cancelled": "no-runner"`, and the check stays `pending`. Every other cancelled
 run has no `cancelled` field. The keeper reads that field and re-runs the CI of the head (see
 [The rerun event](#the-ready-and-stale-events) and the `ci-rerun` event below).
+
+**When a CI status is recorded.** mill stores a new `ci-status` record when the head, the overall
+`state`, `mergeable`, `draft`, or the checks change. A check changes when the set of check names
+changes, when any check's `state` changes, or when any check's `cancelled` mark changes. A change of
+only a `url`, a `summary` or a `log` is not recorded. Because a change of the `cancelled` mark is
+recorded, a no-runner cancellation is seen even while the overall state stays `pending`.
 
 mill reads the last JSON object that starts a line on stdout. Invalid output is a failed run: a
 hook that exits non-zero, times out, prints no such object, or has a wrong `schema`, a state
@@ -885,12 +894,12 @@ an error.
 The hook prints one `mill/status@1` JSON object on stdout for `head_sha`:
 
 - `state`: `success`, `failure`, `pending` or `none`. mill records `success` and `none` as green, `failure` as red and `pending` as pending. `none` means the head has no CI checks.
-- `checks`: the CI checks of the head, with the same rules as the `status` event: the newest result per check name, the statuses mill posts itself (`mill/...`) left out, and a failing Actions job's `log` filled.
+- `checks`: the CI checks of the head, with the same rules as the `status` event: the newest result per check name, the statuses mill posts itself (`mill/...`) left out, and a failing Actions job's `log` filled. Only the checks that gate a PR count toward the base state. The bundled GitHub hook leaves out the check runs of workflow runs triggered by `schedule` or `workflow_dispatch` (for example the nightly `flaky` workflow), so their failures do not make the base red or hold tasks. A check that the hook cannot match to a workflow run still counts.
 - `url`: the workflow run of the first failing check, else of any check; `""` when there is no check. `draft` and `mergeable` are left out, because there is no pull request.
 
 As for `status`, the exit status and the last JSON object on stdout are what count. A non-zero exit, a timeout, no such object, or a state other than the four above is a failed read.
 
-**Which hooks implement it.** `hooks/github/pr.sh` answers `base-status`. The Forgejo hook (`hooks/forgejo/pr.sh`) and the Bitbucket hook (`hooks/bitbucket/pr.sh`) do not. To add it, a hook answers `base-status` the way it answers `status`, but for `head_sha` with no pull request lookup, and sets `url` to the run; the GitHub hook's base-status branch is the model.
+**Which hooks implement it.** `hooks/github/pr.sh` answers `base-status`. The Forgejo hook (`hooks/forgejo/pr.sh`) and the Bitbucket hook (`hooks/bitbucket/pr.sh`) do not. To add it, a hook answers `base-status` the way it answers `status`, but for `head_sha` with no pull request lookup, and sets `url` to the run; the GitHub hook's base-status branch is the model. A hook that implements it reports only the required checks, the ones that gate a PR, so that the base state counts the same checks that a PR does.
 
 **What mill does when a hook does not support it.** The read fails, and nothing is recorded. The Forgejo hook exits non-zero for an event it does not handle (`unknown event "base-status": this hook does not handle it`). The Bitbucket hook has no base-status answer, so it prints no status object. mill prints on stderr, once per head, `base CI of <branch> at <sha> not read: <reason>; the stored base CI state is unchanged, fix the status hook and the next pass reads it again`. It records no `base-red` event, holds no task and lists no Needs-you item, and it reads the base again at the next pass.
 
