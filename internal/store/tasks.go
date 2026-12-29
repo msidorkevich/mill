@@ -1288,7 +1288,8 @@ func (s *Store) TaskEvents(ctx context.Context, taskID string) ([]Event, error) 
 }
 
 // UpdateTaskSpec replaces a task's spec fields (used when the operator edits the task file
-// before a retry) and records a task-spec-updated event.
+// before a retry) and records a task-spec-updated event. A store scoped to a repository returns
+// *OtherRepoError for a task of another repository and changes nothing.
 func (s *Store) UpdateTaskSpec(ctx context.Context, spec taskspec.Spec) error {
 	set, args, err := setSpecColumns(spec, s.ts())
 	if err != nil {
@@ -1299,6 +1300,9 @@ func (s *Store) UpdateTaskSpec(ctx context.Context, spec taskspec.Spec) error {
 		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
 	}
 	defer tx.Rollback()
+	if err := s.taskRepoTx(ctx, tx, spec.ID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE tasks SET `+set+` WHERE id = ?`, append(args, spec.ID)...)
 	if err != nil {
 		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
@@ -1317,6 +1321,21 @@ func (s *Store) UpdateTaskSpec(ctx context.Context, spec taskspec.Spec) error {
 		return fmt.Errorf("update spec of %s: %w", spec.ID, err)
 	}
 	return nil
+}
+
+// taskRepoTx checks task id inside tx: it returns ErrNotFound for an unknown id and, in a store
+// scoped to a repository, *OtherRepoError for a task of another repository.
+func (s *Store) taskRepoTx(ctx context.Context, tx *sql.Tx, id string) error {
+	var repo Repo
+	err := tx.QueryRowContext(ctx, `SELECT repo_root, repo_remote FROM tasks WHERE id = ?`, id).
+		Scan(&repo.Root, &repo.Remote)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("task %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("read repository of task %s: %w", id, err)
+	}
+	return s.otherRepo("task", id, repo)
 }
 
 // AbandonedUsage is the usage recovered for an attempt abandoned by RecoverInterrupted.
