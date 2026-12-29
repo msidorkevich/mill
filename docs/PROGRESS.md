@@ -4061,7 +4061,7 @@ docs task ticks it and moves it into the goal's section.
   published commit as it was ("already published at 9cb6df9e with no new changes; left
   unchanged"); the same two runs were read again, the PR stayed a draft, and its dependents stayed
   blocked until the operator marked it ready and merged it on 2026-12-22 at 06:18 UTC.
-- [ ] Finding 244: a machine that is shutting down fails tasks and uses up their attempts in
+- [x] Finding 244: a machine that is shutting down fails tasks and uses up their attempts in
   seconds. On 2026-12-21 at 16:32:48 UTC, while the Mac was going down for a restart, the herdr
   server had stopped and user lookups failed. Within two seconds the run counted the closed herdr
   pane of `g142/test-cache-misses` attempt 3 as a failed attempt, then started attempts 4 and 5,
@@ -4078,7 +4078,15 @@ docs task ticks it and moves it into the goal's section.
   several tasks in the same second is a sign of the machine, not of the work.
   Partly fixed (docs-stale-dead-runs, the fixed part): a task stopped by a host failure is blocked
   without using an attempt (`blockStopped` in `internal/pipeline/pipeline.go`), and task starts are held
-  while the host does not work (the host hold in the Guide). The other parts of this finding are still open.
+  while the host does not work (the host hold in the Guide). The keeper and sync parts were fixed
+  in g175.
+  Fixed in `g175/claimwork-hostfail-no-block` (`hostFailed` in `internal/claimwork/claimwork.go`):
+  keeper and sync work that fails with a host failure, such as `git fetch` failing with "No user
+  exists for uid 501", no longer blocks the task; and in `g175/scheduler-hold-keeper-hostfail`
+  (`KeeperHost` and `keeperHostFailed` in `internal/scheduler/hosthold.go`): a host failure of
+  keeper work starts the host hold, which holds every task until the host works again. Together
+  with `docs-stale-dead-runs` (`blockStopped` in `internal/pipeline/pipeline.go`), no host failure
+  uses an attempt or blocks a task.
 - [ ] Finding 246: a real CI failure on an older base is first restacked, not fixed, so the fix
   starts one CI run late, and then waits for a free agent slot. On 2026-12-21 #1129
   (`g142/store-publish-block-cause`) failed CI at 71ec8375 at 19:44 UTC. The failure was the
@@ -4760,10 +4768,11 @@ docs task ticks it and moves it into the goal's section.
   merged #1325-#1330 on the combined check. No check suite some minutes after a push should become
   a Needs You item, with a command that pushes the task again.
   Fixed in `g174`: `mill task republish <id>` pushes a published task again as a new commit of the same tree; a published task with no CI run past `ci_start_grace` is a `no-ci` Needs You item with that command, its dashboard key is `U`, and the keeper logs it once per commit.
-- [ ] Finding 320: a CI job that never got a runner is not re-run. On 2026-12-27 the macOS jobs of
+- [x] Finding 320: a CI job that never got a runner is not re-run. On 2026-12-27 the macOS jobs of
   #1334 and #1335 were cancelled after about 15 minutes with "not acquired by Runner of type
   hosted" (GitHub's macOS capacity) and were re-run by hand. The keeper should re-run a job that
   was cancelled before it started.
+  Fixed in `g175/keeper-rerun-no-runner`: the GitHub hook marks a check cancelled before any runner picked it up `cancelled: "no-runner"`, and the keeper re-runs its CI at most three times per published head (`ciRerunNoRunner` in `internal/keeper/cinorunner.go`); the GitHub hook's rerun answer includes cancelled runs.
 - [x] Finding 321: master CI runs cancelled each other. `check.yml`'s `cancel-in-progress` also
   applied to master, so from 17:37 to 18:18 on 2026-12-27 every master run was cancelled by the
   next merge, and with a macOS leg of about 25 minutes no master run reported a result, which also
@@ -4787,7 +4796,7 @@ docs task ticks it and moves it into the goal's section.
   matches.
   Fixed in `g174` (`keeper-fanin-restack-on-land`): a fan-in task is restacked onto the current base once a dependency lands, and its PR is marked ready when its net change is published there.
 
-- [ ] Finding 324: a push the forge refused blocked the task, and the retry re-implemented it. On
+- [x] Finding 324: a push the forge refused blocked the task, and the retry re-implemented it. On
   2026-12-28 `g174/keeper-fanin-restack-on-land` was verified, restacked and pushed; GitHub refused
   the push with "! [remote rejected] ... (fatal error in commit_refs_rules)", a GitHub-side error
   (the branch did not exist, no ruleset was active, no workflow file changed). The keeper made it a
@@ -4796,12 +4805,14 @@ docs task ticks it and moves it into the goal's section.
   took five attempts and $4.71 in all. A forge-side refusal (remote rejected, 5xx) should be retried
   with backoff before it blocks, and retrying a block that failed at publish should publish again,
   not implement again.
-- [ ] Finding 325: a run killed by a reboot is not resumed. agent-dev rebooted at 11:12 UTC on
+  Fixed in `g175/publish-block-push-refused`: a push the forge refused for a reason it can fix is tried again with backoff (up to four tries) before it blocks, and `mill task retry` or `mill run <goal> --retry-blocked` publishes the verified head again with no new attempt (`BlockPushRefused` in `internal/syncer/restackops.go`).
+- [x] Finding 325: a run killed by a reboot is not resumed. agent-dev rebooted at 11:12 UTC on
   2026-12-28 while `mill run g174` (detached) was keeping four published PRs; the run died without
   a line in its log, and nothing started it again: merges were not synced and the goal's last PR was
   not published until the operator noticed and ran `mill run g174` by hand. `mill needs` only said
   "no keeper watch". The detached run could be supervised (a systemd user unit, or `mill doctor`
   installing one), or a run started on boot could pick up every goal that was being run.
+  Fixed in `mill doctor`'s `supervisor` check (`internal/doctor/supervisor.go`, REFERENCE): it warns when no enabled systemd user unit runs `mill run` or linger is off, so the gap is reported before a reboot. mill does not install the unit and does not start a run on boot.
 
 ### Later
 
