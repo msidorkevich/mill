@@ -102,7 +102,9 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("read schema version of %s: %w", path, err)
 	}
-	if err := s.migrate(ctx, list, backup); err != nil {
+	// The "-" suffix keeps the lock file under the mill.db-* pattern of .mill/.gitignore,
+	// like the -wal and -shm files.
+	if err := s.migrate(ctx, list, path+"-migrate.lock", backup); err != nil {
 		db.Close()
 		return nil, err
 	}
