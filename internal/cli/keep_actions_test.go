@@ -77,7 +77,7 @@ func TestKeepActionsOfAPassThatOnlyRestackedAreRecorded(t *testing.T) {
 			waited := false
 			wait := func(context.Context, time.Duration) bool {
 				waited = true
-				if w := cwrOnly(t, tc.root); w.Command != tc.args[0] || !slices.Contains(w.Actions, "restacked 1") {
+				if w := waWatch(t, tc.root, tc.args[1]); w.Command != tc.args[0] || !slices.Contains(w.Actions, "restacked 1") {
 					t.Errorf("watch = %+v, want one of %s with the action \"restacked 1\"", w, tc.args[0])
 				}
 				cancel()
