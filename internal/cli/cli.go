@@ -609,6 +609,9 @@ func runDoctor(ctx context.Context, env Env, args []string) int {
 		opts = *env.Doctor
 	}
 	opts.Dir = env.Dir
+	if opts.Power == nil {
+		opts.Power = env.powerProbe()
+	}
 	r := doctor.Run(ctx, opts)
 
 	if *asJSON {

@@ -22,6 +22,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/power"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/shellcmd"
 	"github.com/msidorkevich/mill/internal/store"
@@ -107,6 +108,8 @@ type Options struct {
 	LingerDir string
 	// User is the user name whose linger file is checked; "" means $USER, then the current user.
 	User string
+	// Power reads the power state for the power check; nil means power.Real().
+	Power power.Probe
 }
 
 // DefaultProbeTimeout bounds each runner probe.
@@ -153,6 +156,9 @@ func (o *Options) defaultsCtx(ctx context.Context) {
 	}
 	if o.CmdTimeout <= 0 {
 		o.CmdTimeout = DefaultCmdTimeout
+	}
+	if o.Power == nil {
+		o.Power = power.Real()
 	}
 	if o.OutputEnv == nil {
 		o.OutputEnv = func(env []string, name string, args ...string) (string, error) {
@@ -403,6 +409,13 @@ func Run(ctx context.Context, opts Options) Report {
 	// sleep on AC power, macOS only
 	if c, ok := checkSleep(opts); ok {
 		r.Checks = append(r.Checks, c)
+	}
+
+	// power: whether battery limits can be applied, from the battery_mode setting
+	if !cfgOK {
+		add("power", Skip, "needs a valid config")
+	} else {
+		r.Checks = append(r.Checks, checkPower(opts.Power, cfg))
 	}
 
 	// systemd user unit that keeps mill run up, Linux only
@@ -729,3 +742,29 @@ func atLeast(v, min [3]int) bool {
 }
 
 func fmtVer(v [3]int) string { return fmt.Sprintf("%d.%d.%d", v[0], v[1], v[2]) }
+
+// checkPower reports the power state the battery limits act on. With battery_mode off no
+// state is read. With it on, a probe error fails the check: mill cannot tell whether the
+// machine runs on battery, so the limits do not apply.
+func checkPower(probe power.Probe, cfg config.Config) Check {
+	c := Check{Name: "power", Status: OK}
+	if !cfg.BatteryMode {
+		c.Detail = "battery limits off"
+		return c
+	}
+	st, err := probe.State()
+	if err != nil {
+		c.Status = Fail
+		c.Detail = fmt.Sprintf("%v; battery limits are off until it can be read", err)
+		return c
+	}
+	switch {
+	case !st.OnBattery:
+		c.Detail = "on power"
+	case st.Level >= 0:
+		c.Detail = fmt.Sprintf("on battery at %d%%", st.Level)
+	default:
+		c.Detail = "on battery"
+	}
+	return c
+}
