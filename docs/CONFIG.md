@@ -64,7 +64,7 @@ profile.
 | --- | --- | --- | --- | --- |
 | `narrow_check` | `""` | free-form shell command | Command agents run to check only what they changed. Empty means none. | To give agents a fast check, e.g. `go test ./internal/...`. |
 | `verify_hint` | `""` | free-form text | Tells the verifier how to verify the project's changes. Empty means none. | When verification needs project knowledge, e.g. which tests to run. |
-| `doctor_cmds` | `[]` | list of free-form shell commands | Commands `mill doctor` runs to check the toolchain. | To make `mill doctor` check tools the gate needs, e.g. `go version`. |
+| `doctor_cmds` | `[]` | list of free-form shell commands | Commands `mill doctor` runs to check the toolchain. Each runs with `sh -c` in its own process group, bounded by 3 minutes; a timeout or a cancel kills the whole group, so a background child (`tool &`) does not keep running. | To make `mill doctor` check tools the gate needs, e.g. `go version`. |
 | `broad_checks[].pattern` | none (no rules) | regexp (Go RE2), not empty | Matches gate or check commands that check the whole project. A rule matches when `pattern` matches and `except` does not. | When your whole-project command is not recognised. |
 | `broad_checks[].except` | `""` | regexp (Go RE2) | Commands that `pattern` matches but that are not whole-project checks, e.g. `-run`. | To exclude narrowed forms of a broad command. |
 | `covering_checks[].pattern` | none (no rules) | regexp (Go RE2), not empty | Matches commands that cover the task's checks. | When a broad command makes running the task's own checks redundant. |
@@ -102,7 +102,7 @@ profile.
 | `status_interval` | `"2m"` | duration > 0 | How often the status hook runs for a published task. | Shorter for faster reaction; longer to ease API rate limits. |
 | `ci_probe_timeout` | `"30m"` | duration > 0 | How long `mill review approve --ci-probe` waits for CI on the probe branch to report. | When your CI takes longer than 30 minutes. |
 | `ci_start_grace` | `"10m"` | duration > 0 | How long after a push mill waits for the forge to report any CI status before it reports "no CI run since the push". Read on each pass, so a change applies without a restart. | When your CI takes longer than 10 minutes to start after a push. |
-| `ci_reach_cmd` | `""` | free-form shell command | Run with `sh -c` in a detached checkout of a published head to find which packages a code change reaches. `MILL_GATE_CHANGED_FILES` names a file listing the changed paths, one per line; the command prints each reached package or path, separated by newlines or spaces, or `./...` for everything. A non-zero exit, a timeout (2 minutes) or empty output means the reach cannot be decided. Empty means mill cannot tell what a code change reaches. A change only to `.md` files or files under `docs/` reaches nothing, whatever this says. | `sh scripts/gate-pkgs.sh` for a Go project that has that script. |
+| `ci_reach_cmd` | `""` | free-form shell command | Run with `sh -c` in a detached checkout of a published head to find which packages a code change reaches. `MILL_GATE_CHANGED_FILES` names a file listing the changed paths, one per line; the command prints each reached package or path, separated by newlines or spaces, or `./...` for everything. A non-zero exit, a timeout (2 minutes) or empty output means the reach cannot be decided. The timeout kills the whole process group, so a background child (`tool &`) does not keep running. Empty means mill cannot tell what a code change reaches. A change only to `.md` files or files under `docs/` reaches nothing, whatever this says. | `sh scripts/gate-pkgs.sh` for a Go project that has that script. |
 | `ci_fix` | `false` | `true`, `false` | Lets mill send a published task back to its implementer when CI fails on its published head: the failing checks the status hook reports become its findings. Needs a `status` hook. | `true` when you want a red CI to send the task back to be fixed. |
 
 ## Keeper
@@ -118,7 +118,7 @@ profile.
 
 | Key | Default | Accepted values | What it does | When to change it |
 | --- | --- | --- | --- | --- |
-| `battery_mode` | `true` | `true`, `false` | On battery power mill runs one agent and one gate at a time: no second agent or gate starts while one runs. Read live. | `false` to keep the normal parallelism on battery. |
+| `battery_mode` | `true` | `true`, `false` | On battery power mill runs one agent and one gate at a time: no second agent or gate starts while one runs. Read live. An unreadable power supply means no battery limit applies, and `mill doctor` reports it as a failed `power` check. | `false` to keep the normal parallelism on battery. |
 | `battery_min_level` | `20` | integer 0-100 (percent charge) | On battery below this charge no new agent or gate starts; running ones finish. `0` turns the floor off. Read live. | Higher to stop work earlier, `0` to run on battery down to empty. |
 
 Both keys are read live: a running `mill run` applies a change to the agents and gates that start
@@ -130,7 +130,7 @@ after it (see [Live and restart-only settings](#live-and-restart-only-settings))
 | --- | --- | --- | --- | --- |
 | `runner.kind` | `"claude"` | `"claude"`, `"opencode"`, `"codex"`, `"fake"` | Runner of every role not listed in `runner.roles`. `fake` is scripted, spends no tokens and needs `fake_script`. | To run agents on another tool; `fake` for tests. |
 | `runner.fake_script` | `""` | free-form path, relative to the repository root; required when a role runs on `fake` | Script the fake runner plays back. | Only with the `fake` runner. |
-| `runner.claude_bin` | `"claude"` | free-form executable name or path, looked up on PATH; not empty when a role runs on claude | The claude executable. | When claude is installed outside PATH or under another name. |
+| `runner.claude_bin` | `"claude"` | free-form executable name or path, looked up on PATH; not empty when a role runs on claude | The claude executable mill starts for each role whose kind is `claude`. `mill doctor` checks this executable (its `--version` and path), not a `claude` found on PATH by itself. | When claude is installed outside PATH or under another name. |
 | `runner.attempt_timeout` | `"30m"` | duration > 0 | Bound on one agent run. | Longer for big tasks; shorter to cut off stuck agents sooner. |
 
 ## [runner.roles]

@@ -137,7 +137,7 @@ means off.
 | `skip_patterns` | tables with `files` (git pathspec globs), `pattern`, `comments`, and optionally `declarations`, `not_methods`, `next_declaration` | the skipped-test check on the task's added lines |
 | `gate_env` | `NAME=VALUE` entries | set for every gate command |
 | `env_allow` | extra environment variable names | kept for workers and gate commands, on top of the built-in allowlist |
-| `doctor_cmds` | commands | `mill doctor` runs each and shows the output; a failing command fails the check |
+| `doctor_cmds` | commands | `mill doctor` runs each and shows the output; a failing command fails the check. Each runs in its own process group, killed at its 3-minute timeout or when doctor is cancelled (see [Publish hooks](#publish-hooks)) |
 | `ignored_paths` | paths such as `build/` | `mill doctor` warns when git does not ignore them |
 | `spare_processes` | regexps of process command lines | the leftover-process reaper after a gate command: a matching process (such as a build daemon) is neither killed nor reported |
 | `agent_env` | `NAME=VALUE` entries, e.g. `["GOFLAGS=-p=2"]` | set for the implementer, verifier and fixer processes (not for gates; use `gate_env` for those). Empty means none |
@@ -238,6 +238,10 @@ hook_timeout = "60s"                  # per hook command; the default is 60s, mu
   first too.
 - A hook that runs past `hook_timeout` is killed, with everything it started in its process group,
   and counts as timed out.
+- **Process groups of shell commands.** A hook, a `doctor_cmds` command and `ci_reach_cmd` each run with
+  `sh -c` in their own process group. A timeout or a cancelled context kills the whole group, and so does
+  the end of the command: a background child (`tool &`) does not outlive the command it was started by. A
+  group that cannot be killed is a failure that names the pids to stop by hand.
 
 **The environment.** A hook gets the input document on stdin and the variable `MILL_HOOK_EVENT`
 (`publish` or `update`). It does not inherit your whole environment: it gets the same
@@ -1561,6 +1565,13 @@ when a task ends with a host failure and the host check fails; it ends when the 
 tasks that were blocked by the host failure go back to pending with the reason `host works again`.
 A pending task waits with the wait reason `waiting for the host to work` while it lasts.
 
+**A hung herdr or tmux.** A herdr or tmux call that does not answer is a host failure. Each call is bounded
+by 2 minutes; at the timeout its process group is killed and the call returns an error that reads
+`herdr host: <command> did not answer within 2m0s; check the herdr server` (`tmux host:` and `check the tmux
+server` for tmux), wrapping `context.DeadlineExceeded`. A cancelled start (Ctrl-C) returns an error wrapping
+the context's error and closes the herdr tab or tmux window it created. The message is a host failure, so
+the task ends and the `host` hold applies as above.
+
 ### The run-stopped item of `mill needs`
 
 When a `mill run` stopped without finishing (its pid is gone and it left its lock behind, for example
@@ -2017,6 +2028,19 @@ directory) and linger is on for the user, so the unit survives logout. Otherwise
 missing: no such unit, a unit that is not enabled, or linger off. A directory it cannot read, or a home
 directory that is not set, warns too, because the check cannot decide. The check reads files only and never
 runs `systemctl`; it is not shown off Linux.
+
+**Doctor check `power`.** `mill doctor` (and `mill doctor --json`) reports the `power` check, the power state
+the battery limits act on. Its JSON check name is `power`. With `battery_mode = false` it is `ok` with the detail
+`battery limits off`, and no state is read. With `battery_mode = true` it is `ok` with `on power`, `on battery at
+<n>%` or `on battery` (the charge unknown). A power state that cannot be read is `fail`: the detail names the
+file or command that failed and says `battery limits are off until it can be read`. The check is skipped when the
+config is not valid.
+
+**Doctor check `claude`.** The `claude` check (JSON name `claude`) checks the executable named by
+`runner.claude_bin`, for the default runner kind or any role whose kind is `claude`. It runs `--version` only
+and is `ok` with the version, the path and the roles, or `fail` naming `runner.claude_bin` and the fix. Each
+doctor probe (the version, login and model listings) is bounded by 1 minute; a probe that does not answer is
+`fail` with `did not answer within 1m0s`.
 
 ## Repository scope and migrations
 
