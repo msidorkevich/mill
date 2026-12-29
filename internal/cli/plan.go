@@ -20,7 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/needs"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/planner"
-	"github.com/msidorkevich/mill/internal/price"
+	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -403,43 +403,24 @@ func runPlanShow(ctx context.Context, env Env, args []string) int {
 			g.Plan = nil // not valid JSON, so it cannot be embedded in the document
 		}
 	}
-	order, err := p.Order()
-	if err != nil {
-		return fail(fmt.Errorf("plan of %s has no valid order: %w; fix it with `mill plan edit %s`", id, err, id))
+	var views []planview.Task
+	if g.Status == store.GoalDraft {
+		views, err = planview.Planned(ctx, cfg, s, g)
+	} else {
+		views, err = planview.FromPlan(ctx, cfg, s, g.ID, p)
 	}
-	byID := map[string]int{}
-	for i, t := range p.Tasks {
-		byID[t.ID] = i
+	if err != nil {
+		return fail(err)
 	}
 	var tasks []planTask
-	for _, tid := range order {
-		t := p.Tasks[byID[tid]]
-		pt := planTask{ID: t.ID, Title: t.Title, Kind: t.Kind, Size: t.Size, DependsOn: nz(t.DependsOn),
-			Owns: nz(t.Owns), Checks: nz(t.Checks), Acceptance: nz(t.Acceptance),
-			Complexity: t.Complexity, ComplexityReason: t.ComplexityReason}
-		pt.Model, pt.ModelWhy = cfg.TaskModel(t.Size, t.Complexity, t.Model)
-		var past []float64
-		if pt.Model != "" {
-			if past, err = s.GroupTaskCosts(ctx, t.Size, t.Complexity, pt.Model); err != nil {
-				return fail(err)
-			}
-		}
-		if len(past) >= minStatsTasks {
-			lo, hi := percentile(past, 0.25), percentile(past, 0.90)
-			pt.CostLowUSD, pt.CostHighUSD = &lo, &hi
-			pt.CostBasis, pt.CostTasks = "stats", len(past)
-			for _, c := range past {
-				pt.costAvgUSD += c
-			}
-			pt.costAvgUSD /= float64(len(past))
-		} else {
-			pt.CostBasis = "budget"
-			if lo, hi, ok := taskCostRange(cfg, pt.Model, t.Size); ok {
-				pt.CostLowUSD, pt.CostHighUSD = &lo, &hi
-			}
-		}
+	for _, v := range views {
+		pt := planTask{ID: v.ID, Title: v.Title, Kind: v.Kind, Size: v.Size, DependsOn: nz(v.DependsOn),
+			Owns: nz(v.Owns), Checks: nz(v.Checks), Acceptance: nz(v.Acceptance),
+			Complexity: v.Complexity, ComplexityReason: v.ComplexityReason,
+			Model: v.Model, ModelWhy: v.ModelWhy, CostLowUSD: v.CostLowUSD, CostHighUSD: v.CostHighUSD,
+			CostBasis: v.CostBasis, CostTasks: v.CostTasks, costAvgUSD: v.CostAvgUSD}
 		if g.Status != store.GoalDraft {
-			st, err := s.GetTask(ctx, store.TaskID(g.ID, t.ID))
+			st, err := s.GetTask(ctx, store.TaskID(g.ID, v.ID))
 			if err != nil {
 				return fail(err)
 			}
@@ -653,50 +634,6 @@ func median(sorted []int64) int64 {
 		return sorted[n/2]
 	}
 	return (sorted[n/2-1] + sorted[n/2]) / 2
-}
-
-// minStatsTasks is how many finished past tasks of a task's size, complexity and model plan
-// show needs before it estimates the task's cost from their costs instead of budget limits.
-const minStatsTasks = 3
-
-// percentile returns the p-th (0..1) percentile of the ascending values, interpolating
-// linearly between the closest ranks.
-func percentile(sorted []float64, p float64) float64 {
-	pos := p * float64(len(sorted)-1)
-	i := int(pos)
-	if i+1 >= len(sorted) {
-		return sorted[len(sorted)-1]
-	}
-	return sorted[i] + (pos-float64(i))*(sorted[i+1]-sorted[i])
-}
-
-// taskCostRange estimates a task's cost on model. Low is one attempt using half its token
-// limit, with a verifier doing the same; high is every attempt (escalating) using its whole
-// limit with its verifier, capped at budget.task.usd when set. ok is false when any model
-// involved has no rates.
-func taskCostRange(cfg config.Config, model, size string) (lo, hi float64, ok bool) {
-	limit := cfg.AttemptBudget(size).Tokens
-	pair := func(m string, tokens int64) (float64, bool) {
-		a, ok1 := price.TokenCost(m, tokens, cfg.Prices)
-		b, ok2 := price.TokenCost(cfg.VerifierModel(m), tokens, cfg.Prices)
-		return a + b, ok1 && ok2
-	}
-	lo, ok = pair(model, limit/2)
-	if !ok {
-		return 0, 0, false
-	}
-	for i := 0; i < cfg.MaxAttempts; i++ {
-		c, ok := pair(cfg.Escalate(model, i), limit)
-		if !ok {
-			return 0, 0, false
-		}
-		hi += c
-	}
-	if cap := cfg.Budget.Task.USD; cap > 0 {
-		hi = min(hi, cap)
-		lo = min(lo, hi)
-	}
-	return lo, hi, true
 }
 
 func costRange(lo, hi *float64) string {
