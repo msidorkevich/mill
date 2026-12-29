@@ -14,14 +14,25 @@ import (
 // two tasks landed and a Needs-you item.
 func gcolView(status, title string, spend float64) *goalsView {
 	v := newGoalsView(nil, nil)
+	// The status shown follows the live work: a blocked goal needs a blocked task and a running
+	// one a live claim.
+	second := store.Task{ID: "g1/b", Status: store.TaskPending}
+	claims := map[string]store.TaskClaim{}
+	switch status {
+	case store.GoalBlocked:
+		second.Status = store.TaskBlocked
+	case store.GoalRunning:
+		claims[second.ID] = store.TaskClaim{}
+	}
 	v.Update(snapshot{
 		Goals: []store.Goal{{ID: "g1", Status: status, Title: title}},
 		Tasks: map[string][]goalTask{"g1": {
-			{Task: store.Task{Status: store.TaskLanded}},
-			{Task: store.Task{Status: store.TaskPending}},
+			{Task: store.Task{ID: "g1/a", Status: store.TaskLanded}},
+			{Task: second},
 		}},
-		Spend: map[string]float64{"g1": spend},
-		Needs: []needs.Item{{GoalID: "g1"}},
+		Claims: claims,
+		Spend:  map[string]float64{"g1": spend},
+		Needs:  []needs.Item{{GoalID: "g1"}},
 	})
 	return v
 }

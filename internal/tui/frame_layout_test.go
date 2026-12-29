@@ -135,7 +135,7 @@ func TestDashboardGoalRowsNotTruncatedAt160(t *testing.T) {
 	for _, want := range [][]string{
 		{"g1", "○ approved", "1/3", "$12345.67"},
 		{"g2", "○ draft", "0/0", "$0.00"},
-		{g.ID, "✖ blocked", "0/0", "$0.00"},
+		{g.ID, "○ approved", "0/0", "$0.00"}, // stored blocked, but no task is blocked
 	} {
 		row, _ := fltFind(t, inside, " "+want[0]+" ")
 		for _, cell := range want[1:] {
