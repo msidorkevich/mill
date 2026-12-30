@@ -7,8 +7,9 @@ CLI. M4 makes parallel work safe at scale, M5 makes it pleasant to use, M6 conne
 agent runners and Java + Gradle projects, M7 turns the TUI into a one-screen operator
 dashboard, C5 brings reconciliation back to one path before more surface is added, C6 works
 through the second-pass audit, M8 opens mill to other tools, M9 lets mill watch and steer
-itself so the operator only decides, M10 makes a task show that its tests prove it, and M11 makes
-mill's own gate faster.
+itself so the operator only decides, M10 makes a task show that its tests prove it, M11 makes
+mill's own gate faster, and M12 makes every action a command in one queue, so that only
+slots and inputs make work wait.
 
 ## Dogfood gate
 
@@ -484,3 +485,59 @@ for that would gain little. The time goes to packages that rerun without need, a
 - every case moved out of `internal/cli` is still covered in the package it moved to;
 - the median time of `internal/cli` and of the test step is measured before and after on the same
   quiet machine, and recorded in PROGRESS.md.
+
+## M12. One command queue
+
+On 2026-12-29 most of the time between a merge and the next PR went to actions waiting behind
+other actions, not to work. `mill run` and the keeper run one serial pass (`keeper.Pass`: fetch
+and reconcile, restack and gate, the fixer, the publish queue, merge watching, hook retries, CI
+polls, marking PRs ready, CI fixes and re-runs), and a goal request is taken only between passes.
+So a combined check waiting for a gate slot held five restacks for 8 minutes (finding 348), PRs
+whose combined check had passed stayed drafts behind keeper gates, a newly approved goal waited
+4.5 minutes for a pass to end, and a dashboard `keep --watch` ran beside a new run for 25 minutes
+because it could stop only between passes (finding 349). Task gates, gates after a restack and
+combined probes are three code paths for one operation.
+
+The design is a reconcile loop and a work queue (CQ1–CQ9): a fast pass decides and enqueues, and
+commands run as soon as their slot class and their task allow. Only two classes load the machine
+and have limits: agents (`max_parallel`) and gates (`max_parallel_gates`), together capped by
+`max_in_flight`. Everything else (fetch, restack, publish, CI polls, marking ready, landing,
+taking up a goal) needs no slot. An event-driven dispatcher was considered and not taken: forge
+state has to be polled anyway, and a dispatcher that may miss an event needs a periodic sweep,
+which is this pass.
+
+The queue is built in steps, each a goal that mill runs on itself while it keeps working. **Each
+step deletes the inline code it replaces**; no step leaves the old path as a fallback.
+
+1. **The queue and gates.** The command table and its executor in `mill run`, the three slot
+   classes, priority (CQ4) and start checks (CQ5), with one kind moved: the gate (CQ6). Task
+   gates, keeper gates and combined probes become `gate <commit>` commands; the combined check
+   holds no claims while its probes wait.
+2. **The queue is visible.** The TUI dashboard gets a Running now pane to the right of the
+   Tasks tree (Tasks 2/3 of the width, the pane 1/3; below Tasks when the terminal is narrow). It
+   is the queue: every running and queued command of every goal and repository, with kind, task,
+   holder, elapsed time and, for a queued one, why it waits (CQ9); enter on a row opens the task.
+   `mill watch` and `mill needs` read the queue too. It shows gates at first and every further
+   kind as the next steps move it into the queue.
+3. **Agents.** Implement, verify, fix and resolve attempts become commands; starting a task is
+   enqueueing its first attempt.
+4. **Quick commands.** Fetch, landing, restack, publish and re-publish, marking ready, CI polls
+   and re-runs, PR comments and hook retries become commands.
+5. **The pass only decides.** `keeper.Pass` enqueues and returns; the run loop is the pass on its
+   timer plus the executor, and takes up goals on every pass. The pass's catch-up logic (tasks gone
+   stale during a pass, "again" passes, re-checks that a task landed while a fixer ran) goes.
+   `mill keep --watch` goes (finding 349); `mill sync` and the other one-shot commands enqueue
+   (CQ8).
+
+**Requirements:** CQ1–CQ9, KP0, KP8.
+**Exit criteria:**
+
+- a test with a gate slot busy for a long time shows that, meanwhile, a green PR of another task
+  is marked ready, a merged PR is landed and its children restacked, and a newly approved goal
+  starts, each within one pass;
+- a queued combined probe holds no task's claim, and a probe and a task gate of the same tree run
+  `check_cmd` once;
+- the serial steps of `keeper.Pass` are gone from the code, and no command runs inside the pass;
+- the TUI's Running now pane and `mill watch` list every running and queued command with why it
+  waits;
+- a restart of `mill run` while commands are queued and running loses none and runs none twice.

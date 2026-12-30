@@ -346,10 +346,9 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 
 ### Keeper (KP)
 
-- **KP0.** The keeper runs inside `mill run`: every tick of the run is a full keeper pass over
-  every goal with unlanded verified or published work, and its agents (resolver, fixers) share the
-  run's `max_parallel` slots with the tasks. `mill keep` and `mill keep --watch` run the same
-  pass without starting tasks.
+- **KP0.** The keeper is part of the reconcile pass of the command queue (CQ2): its fetches,
+  landings, restacks, gates, fixers, resolvers, combined probes, publishes, CI polls and ready marks
+  are commands, run by `mill run` under the same limits as the tasks' commands (CQ3).
 - **KP1.** A reconcile loop over all open task branches. Desired state: the branch contains its
   base's tip, has no conflicts, and its gate is green.
 - **KP2.** After a parent lands: rebase the children onto `main` via `base_sha`, update their
@@ -376,8 +375,53 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
   as findings. Each failure is sent back once. No fixer agent runs in the keeper for CI; the
   implementer's attempts are capped by `max_attempts`, and a task it does not get verified is blocked.
 - **KP8. Combined check:** merge `main` plus all ready branches onto a throwaway worktree and
-  run the gate. If it's red, bisect to find the conflicting pair and flag both tasks.
+  run the gate. If it's red, bisect to find the conflicting pair and flag both tasks. Building
+  each merge is a command, and each probe is a gate command on that merge (CQ6); the check holds
+  no task's claim while its probes wait for a slot.
 - **KP9.** An optional external CI signal comes only through the `status` hook.
+
+### Command queue (CQ)
+
+- **CQ1. One queue.** Everything mill does to a task or a repository is a command in one queue
+  in the shared store (ST1): implement, verify, fix and resolve attempts; gates; fetch, landing,
+  restack, publish, re-publish, marking a PR ready, CI polls and re-runs, reading PR comments,
+  hook retries, and taking up a goal. A command has a kind, its task (or repository), a key that
+  names its input (`gate <tree>`, `restack <task> onto <sha>`), a status (`queued`, `running`,
+  `done`, `skipped`, `failed`), its holder process, and its result (an event, with large output
+  under `.mill/runs/`, ST3).
+- **CQ2. The pass decides; commands do.** The reconcile pass reads the store and enqueues, for
+  each task and repository, the commands its state needs, unless a command with the same key is
+  queued or running. It runs nothing itself, so it never waits for a command. It runs when a
+  command finishes and at least every 5 seconds. A CI poll of a head is enqueued at most every
+  `merge_check_interval`, as today.
+- **CQ3. Only slots and inputs make a command wait.** A queued command starts as soon as its
+  limits allow. Agent commands (implement, verify, fix, resolve) are limited by `max_parallel`,
+  gate commands by `max_parallel_gates` (machine-wide, GR7), and the two together by
+  `max_in_flight`. Every other command needs no slot. A command never waits for another
+  command, except that a task runs one command at a time, in queue order, through its claim. A
+  forge call that the forge rate-limits backs off rather than holding anything.
+- **CQ4. Work near a merge goes first.** When a slot frees, a queued command of a task that is
+  verified or published runs before a command of a task that is not verified yet; otherwise
+  queue order.
+- **CQ5. Inputs are checked at start.** A command checks its inputs when it starts, not when it
+  was queued: a gate whose commit is no longer the task's head, a restack whose target moved, a
+  publish of a head that is not the gated head. Such a command finishes as `skipped` with the
+  reason, changes no state, and the next pass decides again.
+- **CQ6. One gate command.** `gate <commit>` runs `check_cmd` on that commit in a worktree and
+  records the result by tree. A task's gate, the gate after a restack and a combined-check
+  probe are the same command, and a result is reused for any commit with the same tree while
+  `check_cmd` is unchanged. What follows a result (the verifier, a fixer, a re-publish, a
+  combined verdict) is the next pass's decision, not the gate's.
+- **CQ7. Restart.** Queued commands survive a restart of `mill run`. A running command whose
+  holder died goes back to `queued`, and its partial work is discarded as for an interrupted
+  attempt (GR6).
+- **CQ8. One executor per repository.** The holder of the run lock (`mill run`) runs the
+  repository's commands. Other mill commands that act on a task (`mill task retry`,
+  `mill review approve`, `mill sync`) enqueue commands, and run them themselves only when no run
+  holds the lock.
+- **CQ9. The queue shows what mill is doing.** `mill watch`, `mill needs` and the TUI show the
+  running and queued commands: kind, task, holder, elapsed time, and for a queued command why it
+  waits (its slot class is full, its task runs another command, or its input is not ready).
 
 ### Hooks (HK)
 
