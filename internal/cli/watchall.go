@@ -3,14 +3,10 @@ package cli
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
-	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/keeper"
-	"github.com/msidorkevich/mill/internal/project"
-	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -19,7 +15,7 @@ import (
 // every goal without landing (it no longer has a published, verified or queued task).
 const watchNotWatched = "not watched"
 
-// watchedGoals lists the goals of the current repository that the watch of every goal keeps, in
+// watchedGoals lists the goals of the current repository that the keeper passes of `mill run` keep, in
 // goal order: those not landed with at least one published, verified or queued (approved and
 // verified) task, a task with queued or running keeper work (a fixer that runs leaves its
 // task out of the published statuses until it ends, and the watch waits for it), or a task
@@ -91,11 +87,6 @@ type keepPassOpts struct {
 	Session *keepSession
 	// StepOf, when set, returns the keeper.Options.Step of each goal's pass (nil for none).
 	StepOf func(goal string) func(step, waitsOn string)
-}
-
-// keepWatchPass is keepPass without slots or a claimer over goals, for command who.
-func keepWatchPass(ctx context.Context, env Env, goals []string, who string) ([]watchGoalPass, []string, error) {
-	return keepPass(ctx, env, keepPassOpts{Goals: goals, Who: who})
 }
 
 // keepPass runs one pass of command o.Who over o.Goals: a keeper pass scoped
@@ -184,66 +175,6 @@ func addKeeperResult(all *keeper.Result, r keeper.Result) {
 	all.Republished = append(all.Republished, r.Republished...)
 	all.Sync.Republished = append(all.Sync.Republished, r.Sync.Republished...)
 	all.Queue.Published = append(all.Queue.Published, r.Queue.Published...)
-}
-
-// keepWatchAll runs `mill keep --watch` without a goal: a watch pass over watchedGoals every
-// interval until interrupted. A goal whose pass fails does not end the watch. It records the
-// watch of every goal, and one watch per watched goal holding that goal's own outcome.
-func keepWatchAll(ctx context.Context, env Env, interval time.Duration) int {
-	const again = "mill keep --watch"
-	paths, cfg, s, err := openProject(ctx, env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
-		return ExitError
-	}
-	defer s.Close()
-	if pid, ok, err := runningScheduler(paths); err != nil || ok {
-		return deferToScheduler(env, pid, err)
-	}
-	ws, err := s.KeeperWatches(ctx)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
-		return ExitError
-	}
-	if by, ok := watchedBy(ws, paths.Root); ok {
-		fmt.Fprintf(env.Stdout, "already watched by mill %s (pid %d)\n", by.Command, by.PID)
-		return ExitOK
-	}
-	if hookEnvPreflight(env, "keep", cfg) {
-		return ExitError
-	}
-	w := startKeepWatch(ctx, env, s, "keep", paths.Root, "", again)
-	if w == nil {
-		return ExitError
-	}
-	return keepLoop(ctx, env, paths, cfg, s, w, interval)
-}
-
-// keepLoop is the loop of `mill run` with task starts disabled (runScheduler.noStarts): every
-// interval a keeper pass over watchedGoals, with the resolvers and fixers it starts sharing
-// max_parallel agent slots. No agent implements or verifies a pending task. w is the record of
-// the watch of every goal; the loop stops it.
-func keepLoop(ctx context.Context, env Env, paths project.Paths, cfg config.Config, s *store.Store, w *keepWatch, interval time.Duration) int {
-	out := &lockedWriter{w: env.Stdout}
-	env.Stdout = out
-	env.liveConfig, env.battery = batteryLimited(env, newLiveConfig(env, paths.Config, cfg))
-	step := &runKeeperStep{env: env, s: s, cfg: cfg, paths: paths, claimer: store.NewClaimer("keep"), who: "keep", verbatim: true}
-	if err := step.start(scheduler.NewAgentSlots(cfg.MaxParallel)); err != nil {
-		w.stop(ctx, watchPassFailed)
-		fmt.Fprintf(env.Stderr, "mill keep: %v; fix the cause and run `mill keep --watch` again\n", err)
-		return ExitError
-	}
-	// The passes queue the CI fixers and gates (keeper.Options.QueueWork); one worker of its
-	// own runs them, so a long fixer holds up no merge check.
-	stop := drainKeeperWork(ctx, env, s, stepKeeperWork(env, s, paths, step, out), step.slots, nil)
-	defer stop()
-	// CI is polled and green PRs marked ready on a loop of their own, so a long combined check
-	// of a pass never delays them.
-	stopCI := startKeepCIPoll(ctx, env, out, s, paths, "", interval)
-	defer stopCI()
-	rs := runScheduler{env: env, paths: paths, cfg: cfg, s: s, live: env.liveConfig, keep: step,
-		noStarts: true, all: w, again: "mill keep --watch"}
-	return runLoop(ctx, rs, "", interval, nil)
 }
 
 // drainKeeperWork runs the queued keeper work of kw on one goroutine until ctx ends or stop is
@@ -337,89 +268,4 @@ func drainOne(ctx context.Context, env Env, s *store.Store, kw *runKeeperWork, s
 		fmt.Fprintf(env.Stdout, "%s: keeper %s done\n", w.TaskID, w.Kind)
 	}
 	return true, nil
-}
-
-// watchedBy returns a live watch in ws that covers every watched goal of the repository at
-// root: a watch of every goal of root, or a `mill run` watch of root (mill run watches every
-// unlanded goal of its repository). Another `mill keep --watch` there would only repeat it.
-func watchedBy(ws []store.KeeperWatch, root string) (store.KeeperWatch, bool) {
-	for _, w := range ws {
-		if w.Live && w.RepoRoot == root && w.GoalID == "" {
-			return w, true
-		}
-	}
-	for _, w := range ws {
-		if w.Live && w.RepoRoot == root && w.Command == "run" {
-			return w, true
-		}
-	}
-	return store.KeeperWatch{}, false
-}
-
-// watchTakenOver is the stop reason of a `mill keep --watch` that a starting scheduler took over.
-const watchTakenOver = "scheduler took over"
-
-// runningScheduler returns the pid of the scheduler (`mill run`, the holder of the run lock)
-// running in the repository of paths, and whether one runs. While it runs it is the
-// repository's watcher: it drains the approval queue and keeps every unlanded goal, so a
-// `mill keep --watch` there would race it for the same tasks. A run lock held for one task
-// (`mill task run`) watches nothing and does not count.
-func runningScheduler(paths project.Paths) (int, bool, error) {
-	pid, sc, held, err := runlock.Holder(paths.RunLock)
-	if err != nil {
-		return 0, false, fmt.Errorf("check whether mill run watches this repository: %w; retry, or check who holds %s", err, paths.RunLock)
-	}
-	return pid, held && sc.Task == "", nil
-}
-
-// deferToScheduler ends a `mill keep --watch` that does not start: the scheduler pid watches
-// the repository, or err says why that could not be checked (a check that cannot decide fails).
-func deferToScheduler(env Env, pid int, err error) int {
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
-		return ExitError
-	}
-	fmt.Fprintf(env.Stdout, "already watched by mill run (pid %d)\n", pid)
-	return ExitOK
-}
-
-// schedulerTookOver checks, before a pass of a running `mill keep --watch`, whether a
-// scheduler started in the repository of paths since. When one did (or the check failed) it
-// prints one line saying so, stops the watch w and the goals' watches, and returns true with
-// the exit code.
-func schedulerTookOver(ctx context.Context, env Env, paths project.Paths, w *keepWatch, perGoal map[string]*keepWatch) (bool, int) {
-	pid, ok, err := runningScheduler(paths)
-	if err == nil && !ok {
-		return false, ExitOK
-	}
-	reason, code := watchTakenOver, ExitOK
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill keep: %v; the watch stopped, run `mill keep --watch` again\n", err)
-		reason, code = watchPassFailed, ExitError
-	} else {
-		fmt.Fprintf(env.Stdout, "mill run (pid %d) took over the watch of this repository; mill keep --watch stops\n", pid)
-	}
-	for _, g := range slices.Sorted(maps.Keys(perGoal)) {
-		if !perGoal[g].stop(ctx, reason) {
-			code = ExitError
-		}
-	}
-	if !w.stop(ctx, reason) {
-		return true, ExitError
-	}
-	return true, code
-}
-
-// finishStop stops the watch w and the goals' watches as interrupted after a finished pass.
-func finishStop(ctx context.Context, w *keepWatch, perGoal map[string]*keepWatch) int {
-	code := ExitOK
-	for _, g := range slices.Sorted(maps.Keys(perGoal)) {
-		if !perGoal[g].stop(ctx, watchInterrupted) {
-			code = ExitError
-		}
-	}
-	if !w.stop(ctx, watchInterrupted) {
-		return ExitError
-	}
-	return code
 }

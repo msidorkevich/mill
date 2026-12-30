@@ -445,7 +445,7 @@ func TestRunMergeTimerLandsMergesOfOtherGoalsWithGoalArgument(t *testing.T) {
 		t.Errorf("the merge timer did not land goal g2:\n%s", r.stdout)
 	}
 	rwaWantGoal(t, s, "g2", store.GoalLanded)
-	if !strings.Contains(r.stdout, "Stopped watching g3; it has not landed yet. Run `mill run` or `mill keep --watch` to watch it again.") {
+	if !strings.Contains(r.stdout, "Stopped watching g3; it has not landed yet. Run `mill run` to watch it again.") {
 		t.Errorf("output does not say which goals were still unlanded:\n%s", r.stdout)
 	}
 }

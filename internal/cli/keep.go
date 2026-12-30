@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/config"
@@ -18,31 +18,24 @@ import (
 	"github.com/msidorkevich/mill/internal/syncer"
 )
 
-const (
-	keepUsage       = "Usage: mill keep [<goal>] [--watch] [--interval 1m] [--combined] [--json]"
-	keepMinInterval = 10 * time.Second
-)
+const keepUsage = "Usage: mill keep [<goal>] [--combined] [--json]"
 
 type keepOpts struct {
 	goal     string
 	combined bool
 	asJSON   bool
-	// retryHeld retries the tasks whose flaky fix landed after the pass
-	// (retryLandedFlakyHolds); a watch does it when each pass ends instead.
-	retryHeld bool
-	// step, when set, is the keeper.Options.Step of the pass (the watch's stepFunc).
-	step func(step, waitsOn string)
-	// hold, when set, is the combined check's hold, kept across the passes of a watch so each
-	// hold is reported once; nil makes the pass a hold of its own.
-	hold *combinedHold
 }
 
 func runKeep(ctx context.Context, env Env, args []string) int {
+	// The removed watch is named before the flags are parsed, so an old `--watch --interval 1m`
+	// says to use `mill run` too.
+	if slices.ContainsFunc(args, isWatchFlag) {
+		fmt.Fprintln(env.Stderr, "mill keep: --watch is removed; run `mill run` (or `mill run <goal>`) to watch the repository until its goals land")
+		return ExitUsage
+	}
 	fs := newFlags(env, "keep")
-	watch := fs.Bool("watch", false, "repeat every --interval until interrupted")
-	interval := fs.Duration("interval", time.Minute, "time between passes, and between CI polls, with --watch (at least 10s)")
 	combined := fs.Bool("combined", false, "only fetch and run the combined check (no rebases)")
-	asJSON := fs.Bool("json", false, "print one JSON document per pass")
+	asJSON := fs.Bool("json", false, "print the pass as one JSON document")
 	var goal string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		goal, args = args[0], args[1:]
@@ -60,189 +53,24 @@ func runKeep(ctx context.Context, env Env, args []string) int {
 	if fs.NArg() == 1 {
 		goal = fs.Arg(0)
 	}
-	if *interval < keepMinInterval {
-		fmt.Fprintf(env.Stderr, "mill keep: --interval %s is too short; use at least %s\n%s\n", *interval, keepMinInterval, keepUsage)
-		return ExitUsage
-	}
 	o := keepOpts{goal: goal, combined: *combined, asJSON: *asJSON}
-	if !*watch {
-		// A watch retries the tasks whose flaky fix landed when each pass ends (passEnded).
-		o.retryHeld = true
-		// Each pass looks git up afresh: remotes and identities may change between passes.
-		code, busy, _, _ := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
-		if code == ExitOK && busy {
-			return ExitError
-		}
-		return code
-	}
-	all := goal == "" && !o.combined && !o.asJSON
-	ops, err := startWatchOps(ctx, env, goal, all)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
+	// Each pass looks git up afresh: remotes and identities may change between passes.
+	code, busy, _, _ := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
+	if code == ExitOK && busy {
 		return ExitError
-	}
-	if ops != nil {
-		defer ops.s.Close()
-	}
-	code := keepWatchLoop(ctx, env, o, *interval, all)
-	if ops != nil {
-		recordKilled(ctx, env, ops.s, "keep", ops.goals)
 	}
 	return code
 }
 
-// watchOps is the store and the goals a `mill keep --watch` records its operator actions on.
-type watchOps struct {
-	s     *store.Store
-	goals []string
-}
-
-// startWatchOps records the start of `mill keep --watch` of goal ("" for every goal; all when
-// the watch of every goal runs) for each goal with unfinished work, and returns them with the
-// store to record a kill in; the caller closes it. It is nil when nothing is recorded: mill
-// itself runs the watch (origin auto), or all and another process already watches the
-// repository, so this one does not start.
-func startWatchOps(ctx context.Context, env Env, goal string, all bool) (*watchOps, error) {
-	if opsOrigin(env) == store.OpOriginAuto {
-		return nil, nil
-	}
-	paths, _, s, err := openProject(ctx, env)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok, err := runningScheduler(paths); err != nil || ok {
-		s.Close()
-		return nil, err // the watch itself says so and does not start
-	}
-	if all {
-		ws, err := s.KeeperWatches(ctx)
-		if err != nil {
-			s.Close()
-			return nil, err
-		}
-		if _, ok := watchedBy(ws, paths.Root); ok {
-			s.Close()
-			return nil, nil
-		}
-	}
-	ops := &watchOps{s: s, goals: runOpsGoals(ctx, env, s, "keep", goal, unfinishedWork)}
-	recordRunOps(ctx, env, s, "keep", store.OpWatchStart, ops.goals)
-	return ops, nil
-}
-
-// keepWatchLoop runs `mill keep --watch` with o every interval: the watch of every goal when
-// all is set, otherwise the watch of o.goal (or of the combined check, or with JSON output).
-func keepWatchLoop(ctx context.Context, env Env, o keepOpts, interval time.Duration, all bool) int {
-	goal := o.goal
-	if all {
-		return keepWatchAll(ctx, env, interval)
-	}
-	w, paths, code := startKeepWatchOf(ctx, env, goal)
-	if w == nil {
-		return code
-	}
-	defer w.s.Close()
-	if o.asJSON {
-		w.progress = env.Stderr // stdout holds only the JSON documents
-	}
-	o.step = w.stepFunc(ctx) // each pass records its step on the watch's record
-	// One hold for all passes, so each hold is reported once and a sleep between passes seen.
-	var progress io.Writer = env.Stdout
-	if o.asJSON {
-		progress = env.Stderr
-	}
-	o.hold = newCombinedHold(context.WithoutCancel(ctx), w.s, paths.Root, progress)
-	// CI is polled and green PRs marked ready on a loop of their own, so a long combined check
-	// of a pass never delays them.
-	ciOut := w.progress
-	if ciOut == nil {
-		ciOut = env.Stdout
-	}
-	stopCI := startKeepCIPoll(ctx, env, ciOut, w.s, paths, goal, interval)
-	defer stopCI()
-	for {
-		if stop, code := schedulerTookOver(ctx, env, paths, w, nil); stop {
-			return code
-		}
-		if !w.passStarted(ctx) {
-			return ExitError
-		}
-		// Each pass looks git up afresh: remotes and identities may change between passes.
-		code, _, actions, passErr := keepOnce(gitx.WithCache(ctx, gitx.NewCache()), env, o)
-		if code != ExitOK {
-			if ctx.Err() != nil {
-				return w.finish(ctx, actions, passErr, watchInterrupted, ExitOK)
-			}
-			return w.finish(ctx, actions, passErr, watchPassFailed, code)
-		}
-		if goal != "" {
-			landed, err := watchPublishedLanded(ctx, env, goal)
-			if err != nil {
-				if ctx.Err() != nil {
-					return w.finish(ctx, actions, nil, watchInterrupted, ExitOK)
-				}
-				fmt.Fprintf(env.Stderr, "mill keep: read goal %s: %v; run `mill keep %s --watch` again\n", goal, err, goal)
-				return w.finish(ctx, actions, err, watchPassFailed, ExitError)
-			}
-			if landed {
-				fmt.Fprintf(env.Stdout, "Landed: %s\n", goal)
-				return w.finish(ctx, actions, nil, watchLanded, ExitOK)
-			}
-		}
-		end := env.now()
-		if !w.passEnded(ctx, end, actions, nil, end.Add(interval)) {
-			return ExitError
-		}
-		if !env.keepWait(ctx, interval) || ctx.Err() != nil {
-			if !w.stop(ctx, watchInterrupted) {
-				return ExitError
-			}
-			return ExitOK
-		}
-	}
-}
-
-// startKeepWatchOf opens the project's store and records the start of `mill keep --watch`
-// of goal, with the project's paths. On failure, or when a scheduler watches the repository
-// (it does not start then), it prints why and returns a nil watch and the exit code.
-func startKeepWatchOf(ctx context.Context, env Env, goal string) (*keepWatch, project.Paths, int) {
-	paths, _, s, err := openProject(ctx, env)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "mill keep: %v\n", err)
-		return nil, paths, ExitError
-	}
-	if pid, ok, err := runningScheduler(paths); err != nil || ok {
-		s.Close()
-		return nil, paths, deferToScheduler(env, pid, err)
-	}
-	again := "mill keep --watch"
-	if goal != "" {
-		again = "mill keep " + goal + " --watch"
-	}
-	w := startKeepWatch(ctx, env, s, "keep", paths.Root, goal, again)
-	if w == nil {
-		s.Close()
-		return nil, paths, ExitError
-	}
-	return w, paths, ExitOK
-}
-
-// watchPublishedLanded reports whether goal has landed, reading it after a keeper pass.
-func watchPublishedLanded(ctx context.Context, env Env, goal string) (bool, error) {
-	_, _, s, err := openProject(ctx, env)
-	if err != nil {
-		return false, err
-	}
-	defer s.Close()
-	g, err := s.GetGoal(ctx, goal)
-	if err != nil {
-		return false, err
-	}
-	return g.Status == store.GoalLanded, nil
+// isWatchFlag reports whether arg is the removed --watch flag, in any form the flag package
+// accepts (-watch, --watch, --watch=<bool>).
+func isWatchFlag(arg string) bool {
+	name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+	return strings.HasPrefix(arg, "-") && name == "watch"
 }
 
 // keepSession is an opened project with the keeper options of one `mill keep` pass. The
-// single-goal pass and the watch of every goal share it.
+// single-goal pass and the keeper passes of `mill run` share it.
 type keepSession struct {
 	paths project.Paths
 	cfg   config.Config
@@ -330,11 +158,7 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 		return ExitError, false, nil, err
 	}
 	defer k.s.Close()
-	k.ko.Step = o.step
-	k.hold = o.hold
-	if k.hold == nil {
-		k.hold = newCombinedHold(context.WithoutCancel(ctx), k.s, k.paths.Root, progress)
-	}
+	k.hold = newCombinedHold(context.WithoutCancel(ctx), k.s, k.paths.Root, progress)
 	var (
 		kres *keeper.Result
 		cres *keeper.CombinedResult
@@ -389,11 +213,9 @@ func keepOnce(ctx context.Context, env Env, o keepOpts) (code int, busy bool, ac
 		}
 	}
 	cres = &c
-	if o.retryHeld {
-		// A fix goal the pass landed releases the tasks held for its flake.
-		if err := retryLandedFlakyHolds(ctx, env, k.s, k.cfg, k.paths, "keep", progress); err != nil {
-			return fail(err)
-		}
+	// A fix goal the pass landed releases the tasks held for its flake.
+	if err := retryLandedFlakyHolds(ctx, env, k.s, k.cfg, k.paths, "keep", progress); err != nil {
+		return fail(err)
 	}
 	if o.asJSON {
 		if code := encodeJSON(env, "mill keep", keepDoc{Schema: schemaKeep, Keeper: kres, Combined: cres}); code != ExitOK {

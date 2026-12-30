@@ -640,7 +640,7 @@ func (h *combinedHold) hold() (string, bool) {
 }
 
 // runKeeperStep is the keeper step of `mill run`: from the start of the run to its end, each
-// merge check is followed by the keeper pass of `mill keep --watch` (keepPass) over every goal
+// merge check is followed by a keeper pass (keepPass) over every goal
 // with unlanded work (watchedGoals), whatever the run's scope and whether or not tasks run. The
 // run's loop runs the pass itself (passSince) only when no merge check did since it last waited.
 type runKeeperStep struct {
@@ -653,9 +653,6 @@ type runKeeperStep struct {
 	claimer store.Claimer
 	// who is the command name in messages and claims; "" is "run".
 	who string
-	// verbatim makes a pass print all it reports, as `mill keep` does, instead of only what the
-	// pass before it did not report.
-	verbatim bool
 
 	active  atomic.Bool
 	passes  atomic.Int64             // the passes done
@@ -672,9 +669,6 @@ type runKeeperStep struct {
 	p     *pipeline.Pipeline
 	slots *scheduler.AgentSlots // the run's, shared with its scheduler
 	said  map[string]bool       // what the last step's pass reported (newKeepLines); a step repeats none of it
-	// failed is the error that ended the last pass for every goal (the combined check, an
-	// interrupt), already printed; nil when the pass went through.
-	failed error
 	// hostFails carries a pass's host failure (host.ErrHost) to the run's scheduler, which
 	// holds the run while the host does not work; no pass runs while it is held.
 	hostFails scheduler.KeeperHost
@@ -875,7 +869,6 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 	r.p.MaxParallelGates = cfg.MaxParallelGates
 	r.last = map[string]watchGoalPass{}
 	r.did = nil
-	r.failed = nil
 	defer r.passes.Add(1)
 	if r.awake != nil {
 		r.awake.Acquire()
@@ -926,7 +919,6 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 		}
 		if err != nil {
 			errs = append(errs, err)
-			r.failed = err
 		}
 	} else if need, err := baseNeedsRefresh(ctx, r.s, r.paths.Root); err != nil {
 		errs = append(errs, err)
@@ -942,10 +934,6 @@ func (r *runKeeperStep) pass(ctx context.Context, also []string) {
 	out.mu.Lock()
 	text := buf.String()
 	out.mu.Unlock()
-	if r.verbatim {
-		fmt.Fprint(r.env.Stdout, text)
-		return
-	}
 	var fresh string
 	fresh, r.said = newKeepLines(text, r.said)
 	if fresh != "" {
@@ -1044,17 +1032,9 @@ type runScheduler struct {
 	keep *runKeeperStep
 	// afterTask, when set, is called after each task run, from several goroutines.
 	afterTask func(ctx context.Context)
-	// noStarts makes runLoop a watch only (`mill keep --watch`): no task is started, the loop
-	// never ends on its own and it keeps the goals watchedGoals lists.
-	noStarts bool
 	// awake, when set, is the run's sleep assertion: the scheduler holds it while tasks or
 	// keeper work items run (scheduler.Options.Awake).
 	awake scheduler.Awake
-	// all, with noStarts, is the record of the watch of every goal: the loop records each
-	// pass in it and stops it with the other records.
-	all *keepWatch
-	// again, when set, is the command that starts the loop again, for the records' errors.
-	again string
 	// ran, when set, collects the goals the scheduler runs reported: runLoop decides the exit
 	// code from their final status.
 	ran *ranGoals
@@ -1749,8 +1729,8 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	return mergeRunResults(res, one), err
 }
 
-// runKeeperWork is the keeper work queue a run's scheduler (scheduler.KeeperWork) or the worker
-// of `mill keep --watch` (drainKeeperWork) takes items from: it claims them with claimer and
+// runKeeperWork is the keeper work queue a run's scheduler (scheduler.KeeperWork) or the run's
+// own worker (drainKeeperWork) takes items from: it claims them with claimer and
 // runs each with keeper.RunWork and the options opts returns at its start; retry-held items
 // it runs itself (retryHeld).
 type runKeeperWork struct {
@@ -1948,23 +1928,12 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		rs.ran = &ranGoals{}
 	}
 	env, s, step := rs.env, rs.s, rs.keep
-	noStarts := rs.noStarts
 	listGoals, who := runWatchedGoals, "run"
-	if noStarts {
-		listGoals, who = watchedGoals, "keep"
-	}
-	all := rs.all
-	if all != nil {
-		step.setWatch("", all) // the passes record their step on it
-	}
 	var shownMu sync.Mutex
 	var shown []string // the goals the last Watching line listed
 	// show prints the goals the run keeps until they land when they changed: as the run starts
 	// and from a goal's first publish on, whether or not tasks run.
 	show := func(ctx context.Context) {
-		if noStarts {
-			return
-		}
 		shownMu.Lock()
 		defer shownMu.Unlock()
 		goals, err := listGoals(ctx, s)
@@ -1987,11 +1956,8 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	if goal != "" {
 		again += " " + goal
 	}
-	if rs.again != "" {
-		again = rs.again
-	}
 	code := ExitOK
-	if own != nil && !noStarts {
+	if own != nil {
 		c, goOn := own(rs)
 		if code = c; !goOn || (ctx.Err() != nil && len(shown) == 0) {
 			return code
@@ -2027,13 +1993,6 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				c = ExitError
 			}
 		}
-		if all != nil {
-			if !all.stop(ctx, reason) {
-				c = ExitError
-			}
-			all = nil
-			step.setWatch("", nil)
-		}
 		return c
 	}
 	interrupted := func(last map[string]watchGoalPass) int {
@@ -2041,9 +2000,6 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		// since the last refresh: it is reported as landed, not as still unlanded. The store is
 		// read without ctx, which is cancelled here.
 		for _, g := range slices.Sorted(maps.Keys(records)) {
-			if noStarts {
-				break // a watch prints no landed lines: the keeper passes did
-			}
 			gl, err := s.GetGoal(context.WithoutCancel(ctx), g)
 			if err != nil || gl.Status != store.GoalLanded {
 				continue
@@ -2053,8 +2009,8 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				code = ExitError
 			}
 		}
-		if ids := slices.Sorted(maps.Keys(records)); len(ids) > 0 && !noStarts {
-			fmt.Fprintf(env.Stdout, "Stopped watching %s; %s not landed yet. Run `mill run` or `mill keep --watch` to watch %s again.\n",
+		if ids := slices.Sorted(maps.Keys(records)); len(ids) > 0 {
+			fmt.Fprintf(env.Stdout, "Stopped watching %s; %s not landed yet. Run `mill run` to watch %s again.\n",
 				strings.Join(ids, ", "), pick(len(ids), "it has", "they have"), pick(len(ids), "it", "them"))
 		}
 		return stopAll(last, watchInterrupted, finalCode(ctx, rs, code))
@@ -2064,7 +2020,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		if ctx.Err() != nil {
 			return interrupted(last)
 		}
-		fmt.Fprintf(env.Stderr, "mill %s: watching: %s: %v; fix the cause, then run `mill run` or `mill keep --watch` to watch again\n", who, step, err)
+		fmt.Fprintf(env.Stderr, "mill %s: watching: %s: %v; fix the cause, then run `mill run` to watch again\n", who, step, err)
 		return stopAll(last, watchPassFailed, ExitError)
 	}
 	// refresh lists the watched goals and ends the records of the goals that left the watch
@@ -2090,9 +2046,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			}
 			reason := watchNotWatched
 			if gl.Status == store.GoalLanded {
-				if !noStarts {
-					fmt.Fprintf(env.Stdout, "Landed: %s\n", g)
-				}
+				fmt.Fprintf(env.Stdout, "Landed: %s\n", g)
 				reason = watchLanded
 			} else if l, err := allLanded(ctx, s, g); err != nil {
 				return nil, false, true, err
@@ -2113,11 +2067,9 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	// The keeper work the passes queue (CI fixers, gates) while no scheduler runs is run by one
 	// worker of the run's own; while the scheduler runs tasks, it claims that work itself.
 	var scheduling atomic.Bool
-	if !noStarts {
-		stop := drainKeeperWork(ctx, env, s, stepKeeperWork(env, s, rs.paths, step, env.Stdout), step.slots,
-			func() bool { return !scheduling.Load() })
-		defer stop()
-	}
+	stop := drainKeeperWork(ctx, env, s, stepKeeperWork(env, s, rs.paths, step, env.Stdout), step.slots,
+		func() bool { return !scheduling.Load() })
+	defer stop()
 	// runAdded runs the tasks found while watching; stop is true when the watch ends with c.
 	runAdded := func() (c int, stop bool) {
 		scheduling.Store(true)
@@ -2268,11 +2220,6 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		if ctx.Err() != nil {
 			return interrupted(nil)
 		}
-		if noStarts {
-			if stop, c := schedulerTookOver(ctx, env, rs.paths, all, records); stop {
-				return c
-			}
-		}
 		show(ctx)
 		ids, _, ok, err := refresh(nil)
 		if !ok {
@@ -2281,14 +2228,11 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		if err != nil {
 			return failed(nil, "list the watched goals", err)
 		}
-		if len(ids) == 0 && !noStarts {
+		if len(ids) == 0 {
 			if c, stop := endOrWait(); stop {
 				return c
 			}
 			continue
-		}
-		if all != nil && !all.passStarted(ctx) {
-			return ExitError
 		}
 		for _, g := range ids {
 			if records[g] == nil {
@@ -2296,7 +2240,6 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				if w == nil {
 					return stopAll(nil, watchPassFailed, ExitError)
 				}
-				w.delivers = false // the watch of every goal delivers once per pass
 				records[g] = w
 				step.setWatch(g, w) // the passes record g's step on it
 			}
@@ -2305,34 +2248,24 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			}
 		}
 		// A failed pass is printed by the step; the next one may succeed.
-		last, did := step.passSince(ctx, seen, ids)
+		last, _ := step.passSince(ctx, seen, ids)
 		seen = step.passes.Load()
 		if ctx.Err() != nil {
 			return interrupted(last)
 		}
-		if noStarts && step.failed != nil {
-			// A watch ends when a pass fails for every goal (its error is printed).
-			return stopAll(last, watchPassFailed, ExitError)
-		}
-		var ready []string
-		if !noStarts {
-			ready, err = readyGoals(ctx, s, rs.scope.goals())
-			if err != nil {
-				return failed(last, "list the ready tasks", err)
-			}
+		ready, err := readyGoals(ctx, s, rs.scope.goals())
+		if err != nil {
+			return failed(last, "list the ready tasks", err)
 		}
 		// A retry request (`mill run --retry-blocked` while this run holds the lock) is
 		// applied by the run of ready tasks below: the scheduler consumes it as it starts.
-		var retries []string
-		if !noStarts {
-			retries, err = requestedRetryGoals(ctx, s, rs.scope.goals())
-			if err != nil {
-				return failed(last, "read the retry requests", err)
-			}
+		retries, err := requestedRetryGoals(ctx, s, rs.scope.goals())
+		if err != nil {
+			return failed(last, "read the retry requests", err)
 		}
 		// So is a goal requested for this run (`mill run <goal>`): the run takes it into its scope.
 		var requested []string
-		if !noStarts && rs.scope.limited() {
+		if rs.scope.limited() {
 			reqs, err := s.GoalRunRequests(ctx, rs.scope.lock.RunID())
 			if err != nil {
 				return failed(last, "read the goal run requests", err)
@@ -2357,7 +2290,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		}
 		// The pass after a run of ready tasks follows it, at a time not known yet.
 		end, next := env.now(), time.Time{}
-		rush := landing && !rushed && !noStarts
+		rush := landing && !rushed
 		if len(ready) == 0 && len(retries) == 0 && len(requested) == 0 && len(approved) == 0 && !rush {
 			next = end.Add(interval)
 		}
@@ -2366,13 +2299,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				return ExitError
 			}
 		}
-		if all != nil {
-			if !all.passEnded(ctx, end, did, nil, next) { // delivers the pending events
-				return ExitError
-			}
-		} else {
-			deliverPass(ctx, env, s, rs.paths.Root, "mill run")
-		}
+		deliverPass(ctx, env, s, rs.paths.Root, "mill run")
 		if len(ready) > 0 || len(retries) > 0 || len(requested) > 0 || len(approved) > 0 {
 			if len(ready) > 0 {
 				fmt.Fprintf(env.Stdout, "%s %s %s new tasks; running them.\n", pick(len(ready), "Goal", "Goals"),
@@ -2389,7 +2316,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			}
 			continue
 		}
-		if len(left) == 0 && !noStarts {
+		if len(left) == 0 {
 			if c, stop := endOrWait(); stop {
 				return c
 			}
