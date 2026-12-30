@@ -90,7 +90,7 @@ func TestKeepFailedLeavesLostAttemptsTabOpenUntilTimerFires(t *testing.T) {
 	if err := syscall.Kill(h.(*herdrHandle).wrapperPID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	ex, err, _ := waitHerdrResult(t, h)
+	ex, err := waitHerdrResult(t, h)
 	if err == nil || ex.Code != -1 {
 		t.Fatalf("Wait = %+v, %v, want a lost attempt", ex, err)
 	}

@@ -80,6 +80,9 @@ type wrapperConfig struct {
 	keepFailed time.Duration               // how long a failed worker's window stays open; 0 = close at once
 	afterFunc  func(time.Duration, func()) // schedules the delayed close; nil = time.AfterFunc
 	errors     io.Writer                   // receives errors of delayed closes; nil = os.Stderr
+
+	now   func() time.Time    // the clock of every deadline and grace period; nil = time.Now
+	sleep func(time.Duration) // waits between polls; nil = time.Sleep
 }
 
 // startWrapped writes the wrapper for spec, runs it in a new window of term and waits for
@@ -277,6 +280,23 @@ type wrapperHandle struct {
 
 func (h *wrapperHandle) PID() int { return h.pid }
 
+// now reads the handle's clock.
+func (h *wrapperHandle) now() time.Time {
+	if h.cfg.now == nil {
+		return time.Now()
+	}
+	return h.cfg.now()
+}
+
+// pause waits one poll interval on the handle's clock.
+func (h *wrapperHandle) pause() {
+	if h.cfg.sleep == nil {
+		time.Sleep(h.cfg.poll)
+		return
+	}
+	h.cfg.sleep(h.cfg.poll)
+}
+
 // closeWindow closes the worker's window once; later calls return the first result.
 func (h *wrapperHandle) closeWindow() error {
 	h.closeOnce.Do(func() { h.closeErr = h.win.close() })
@@ -363,7 +383,7 @@ func (h *wrapperHandle) abandonStart() error {
 // and the pid of the outer wrapper that writes the exit file. It returns errStartCancelled
 // once Start's context is done.
 func (h *wrapperHandle) waitPID() (pid, wrapperPID int, err error) {
-	deadline := time.Now().Add(h.cfg.startTimeout)
+	deadline := h.now().Add(h.cfg.startTimeout)
 	for {
 		if pid, wpid, ok := h.readPID(); ok {
 			return pid, wpid, nil
@@ -371,10 +391,10 @@ func (h *wrapperHandle) waitPID() (pid, wrapperPID int, err error) {
 		if h.ctx.Err() != nil {
 			return 0, 0, errStartCancelled
 		}
-		if time.Now().After(deadline) {
+		if h.now().After(deadline) {
 			return 0, 0, fmt.Errorf("%s host: the wrapper never wrote its pid to %s within %s: check %s for errors", h.kind, h.files.pid, h.cfg.startTimeout, h.win)
 		}
-		time.Sleep(h.cfg.poll)
+		h.pause()
 	}
 }
 
@@ -467,7 +487,7 @@ func (h *wrapperHandle) pollWrapperReaped(deadline time.Time) (bool, error) {
 		if reaped {
 			return true, nil
 		}
-		if time.Now().After(deadline) {
+		if h.now().After(deadline) {
 			return false, nil
 		}
 		if nudger != nil && polls%5 == 0 {
@@ -475,7 +495,7 @@ func (h *wrapperHandle) pollWrapperReaped(deadline time.Time) (bool, error) {
 				return false, fmt.Errorf("%s host: make the terminal reap wrapper %d: %w; close %s by hand", h.kind, h.wrapperPID, err, h.win)
 			}
 		}
-		time.Sleep(h.cfg.poll)
+		h.pause()
 	}
 }
 
@@ -509,7 +529,7 @@ func (h *wrapperHandle) waitExit() (code int, lost bool, err error) {
 		if err != nil || ok {
 			return code, false, err
 		}
-		now := time.Now()
+		now := h.now()
 		if cancelDeadline.IsZero() && h.ctx.Err() != nil {
 			cancelDeadline = now.Add(h.cfg.startTimeout + grace)
 		}
@@ -529,7 +549,7 @@ func (h *wrapperHandle) waitExit() (code int, lost bool, err error) {
 		if !goneAt.IsZero() && now.Sub(goneAt) >= grace {
 			return -1, true, fmt.Errorf("%s host: the %s pane running the worker (%s) was closed or killed before %s was written: the attempt is lost", h.kind, h.kind, h.win, h.files.exit)
 		}
-		time.Sleep(h.cfg.poll)
+		h.pause()
 	}
 }
 
@@ -558,7 +578,7 @@ func (h *wrapperHandle) Wait() (Exit, error) {
 	// server already tidied up. A wrapper still not reaped after StartTimeout is not an error
 	// here, the attempt's result is known; the window is closed regardless.
 	if _, ok := h.win.(reapNudger); ok {
-		if _, err := h.pollWrapperReaped(time.Now().Add(h.cfg.startTimeout)); err != nil {
+		if _, err := h.pollWrapperReaped(h.now().Add(h.cfg.startTimeout)); err != nil {
 			killErr = errors.Join(killErr, err)
 		}
 	}
@@ -579,7 +599,7 @@ func (h *wrapperHandle) stopLost() error {
 	if err := KillGroup(h.pid); err != nil {
 		return fmt.Errorf("%s host: kill process group %d of the lost worker: %w", h.kind, h.pid, err)
 	}
-	deadline := time.Now().Add(h.cfg.startTimeout)
+	deadline := h.now().Add(h.cfg.startTimeout)
 	for {
 		wrapperUp, err := h.wrapperRunning()
 		if err != nil {
@@ -592,7 +612,7 @@ func (h *wrapperHandle) stopLost() error {
 		if !wrapperUp && len(members) == 0 {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		if h.now().After(deadline) {
 			var left []string
 			if wrapperUp {
 				left = append(left, fmt.Sprintf("wrapper %d is still running", h.wrapperPID))
@@ -602,7 +622,7 @@ func (h *wrapperHandle) stopLost() error {
 			}
 			return fmt.Errorf("%s host: killed the lost worker's process group %d, but after %s %s: stop them by hand", h.kind, h.pid, h.cfg.startTimeout, strings.Join(left, " and "))
 		}
-		time.Sleep(h.cfg.poll)
+		h.pause()
 	}
 }
 
@@ -615,7 +635,7 @@ func (h *wrapperHandle) Kill() error {
 	if err := KillGroup(h.pid); err != nil {
 		return fmt.Errorf("%s host: kill process group %d: %w", h.kind, h.pid, err)
 	}
-	deadline := time.Now().Add(h.cfg.startTimeout)
+	deadline := h.now().Add(h.cfg.startTimeout)
 	for {
 		_, ok, err := h.readExit()
 		if err != nil {
@@ -627,10 +647,10 @@ func (h *wrapperHandle) Kill() error {
 			}
 			return h.closeWindow()
 		}
-		if time.Now().After(deadline) {
+		if h.now().After(deadline) {
 			return fmt.Errorf("%s host: process group %d killed but %s never appeared: close %s by hand", h.kind, h.pid, h.files.exit, h.win)
 		}
-		time.Sleep(h.cfg.poll)
+		h.pause()
 	}
 }
 
