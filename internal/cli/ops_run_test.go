@@ -207,40 +207,41 @@ func TestRunOfFinishedGoalRecordsNothing(t *testing.T) {
 	opsCmdWant(t, root)
 }
 
-func TestWatchStartedByHandRecordsWatchStart(t *testing.T) {
+func TestRunWatchStartedByHandRecordsRunStart(t *testing.T) {
 	t.Parallel()
-	root := keepRepo(t, "true")
+	root := ktwPublishedRepo(t)
 	setup := opsCmdActions(t, root) // the run that set the repository up
-	// The wait ends each watch after its first pass, without a signal.
+	// The wait ends each run's watch after its first pass, without a signal.
 	env := opsCmdEnv("")
+	env.RunWatch = true
 	env.KeepWait = func(context.Context, time.Duration) bool { return false }
 
-	if r := runEnv(t, root, env, "keep", "--watch"); r.code != ExitOK {
-		t.Fatalf("keep --watch: %+v", r)
+	if r := runEnv(t, root, env, "run"); r.code != ExitOK {
+		t.Fatalf("run: %+v", r)
 	}
-	opsRunWantAfter(t, root, setup, opsRunAction("g1", store.OpWatchStart), opsRunAction("g2", store.OpWatchStart))
+	opsRunWantAfter(t, root, setup, opsRunAction("g1", store.OpRunStart), opsRunAction("g2", store.OpRunStart))
 
-	if r := runEnv(t, root, env, "keep", "g2", "--watch"); r.code != ExitOK {
-		t.Fatalf("keep g2 --watch: %+v", r)
+	if r := runEnv(t, root, env, "run", "g2"); r.code != ExitOK {
+		t.Fatalf("run g2: %+v", r)
 	}
-	opsRunWantAfter(t, root, setup, opsRunAction("g1", store.OpWatchStart), opsRunAction("g2", store.OpWatchStart),
-		opsRunAction("g2", store.OpWatchStart))
+	opsRunWantAfter(t, root, setup, opsRunAction("g1", store.OpRunStart), opsRunAction("g2", store.OpRunStart),
+		opsRunAction("g2", store.OpRunStart))
 }
 
-func TestAutoWatchRecordsNothing(t *testing.T) {
+func TestAutoRunWatchRecordsNothing(t *testing.T) {
 	t.Parallel()
-	root := keepRepo(t, "true")
+	root := ktwPublishedRepo(t)
 	setup := opsCmdActions(t, root) // the run that set the repository up
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	waiting := make(chan struct{}, 1)
 	env := opsCmdEnv(store.OpOriginAuto)
-	env.KeepWait = opsRunBlockingWait(waiting)
-	done, end, out, errb := swuOpsRunAsync(ctx, root, env, "keep", "--watch")
-	testenv.ReceiveUntil(t, "the watch to wait", waiting, end)
+	env.RunWatch, env.KeepWait = true, opsRunBlockingWait(waiting)
+	done, end, out, errb := swuOpsRunAsync(ctx, root, env, "run")
+	testenv.ReceiveUntil(t, "the run's watch to wait", waiting, end)
 	cancel()
-	if code := opsRunAwait(t, "the watch to end", done); code != ExitOK {
-		t.Fatalf("keep --watch = %d\n%s\n%s", code, out, errb)
+	if code := opsRunAwait(t, "the run to end", done); code != ExitOK {
+		t.Fatalf("run = %d\n%s\n%s", code, out, errb)
 	}
 	opsRunWantAfter(t, root, setup)
 }
@@ -271,32 +272,32 @@ func TestCancelledRunRecordsKilled(t *testing.T) {
 	}
 }
 
-func TestCancelledWatchRecordsKilled(t *testing.T) {
+func TestCancelledRunWatchRecordsKilled(t *testing.T) {
 	t.Parallel()
-	root := keepRepo(t, "true")
+	root := ktwPublishedRepo(t)
 	setup := opsCmdActions(t, root) // the run that set the repository up
-	for _, args := range [][]string{{"keep", "--watch"}, {"keep", "g1", "--watch"}} {
+	for _, args := range [][]string{{"run"}, {"run", "g1"}} {
 		ctx, cancel := context.WithCancel(context.Background())
 		waiting := make(chan struct{}, 1)
 		env := opsCmdEnv("")
-		env.KeepWait = opsRunBlockingWait(waiting)
+		env.RunWatch, env.KeepWait = true, opsRunBlockingWait(waiting)
 		before := len(opsRunKilled(t, root))
 		done, end, out, errb := swuOpsRunAsync(ctx, root, env, args...)
-		testenv.ReceiveUntil(t, "the watch to wait", waiting, end)
+		testenv.ReceiveUntil(t, "the run's watch to wait", waiting, end)
 		cancel()
 		want := 2
-		if len(args) == 3 {
+		if len(args) == 2 {
 			want = 1
 		}
 		testenv.EventuallyUntil(t, "a killed event for each watched goal", func() bool { return len(opsRunKilled(t, root)) >= before+want }, end)
-		if code := opsRunAwait(t, "the watch to end", done); code != ExitOK {
+		if code := opsRunAwait(t, "the run to end", done); code != ExitOK {
 			t.Fatalf("%v = %d\n%s\n%s", args, code, out, errb)
 		}
 	}
 	opsRunWantAfter(t, root, setup,
-		opsRunAction("g1", store.OpWatchStart), opsRunAction("g2", store.OpWatchStart),
+		opsRunAction("g1", store.OpRunStart), opsRunAction("g2", store.OpRunStart),
 		opsRunAction("g1", store.OpKilled), opsRunAction("g2", store.OpKilled),
-		opsRunAction("g1", store.OpWatchStart), opsRunAction("g1", store.OpKilled))
+		opsRunAction("g1", store.OpRunStart), opsRunAction("g1", store.OpKilled))
 	if k := opsRunKilled(t, root); !slices.Equal(k, []string{"g1", "g2", "g1"}) {
 		t.Errorf("killed goals = %v", k)
 	}

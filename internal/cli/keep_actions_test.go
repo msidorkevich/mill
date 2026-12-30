@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/config"
-	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/syncer"
@@ -62,31 +62,20 @@ func TestKeepActionsOfAPassThatOnlyRestackedAreRecorded(t *testing.T) {
 		return r, err
 	}
 	t.Cleanup(func() { keeperPassFn = orig })
-	keepRoot := keepRepo(t, "true")
-	runRoot, _ := rwRepo(t, "")
-	for _, tc := range []struct {
-		root string
-		args []string
-	}{
-		{keepRoot, []string{"keep", "g1", "--watch", "--interval", "10s"}},
-		{runRoot, []string{"run", "g2"}},
-	} {
-		t.Run(tc.args[0], func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			waited := false
-			wait := func(context.Context, time.Duration) bool {
-				waited = true
-				if w := waWatch(t, tc.root, tc.args[1]); w.Command != tc.args[0] || !slices.Contains(w.Actions, "restacked 1") {
-					t.Errorf("watch = %+v, want one of %s with the action \"restacked 1\"", w, tc.args[0])
-				}
-				cancel()
-				return false
-			}
-			if r := cwrRun(t, ctx, tc.root, wait, cwrNewClock().now, tc.args...); !waited {
-				t.Errorf("no pass ended: %+v", r)
-			}
-		})
+	root, _ := rwRepo(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waited := false
+	wait := func(context.Context, time.Duration) bool {
+		waited = true
+		if w := waWatch(t, root, "g2"); w.Command != "run" || !slices.Contains(w.Actions, "restacked 1") {
+			t.Errorf("watch = %+v, want one of run with the action \"restacked 1\"", w)
+		}
+		cancel()
+		return false
+	}
+	if r := cwrRun(t, ctx, root, wait, cwrNewClock().now, "run", "g2"); !waited {
+		t.Errorf("no pass ended: %+v", r)
 	}
 }
 
@@ -94,9 +83,15 @@ func TestKeepActionsOfAPassThatOnlyRestackedAreRecorded(t *testing.T) {
 func TestKeepActionsOfThePassOverEveryGoalAddUpItsGoals(t *testing.T) {
 	root, _ := waSetupTwoGoals(t)
 	orig := keeperPassFn
-	failAll := false
+	var failAll atomic.Bool
+	release := make(chan struct{}) // closed once the second merge check is recorded
 	keeperPassFn = func(ctx context.Context, o keeper.Options) (keeper.Result, error) {
-		if failAll {
+		if failAll.Load() {
+			// The failed pass ends only after the test read the record of the check that started it.
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
 			return keeper.Result{}, errors.New("tkf injected failure")
 		}
 		r, err := orig(ctx, o)
@@ -113,44 +108,65 @@ func TestKeepActionsOfThePassOverEveryGoalAddUpItsGoals(t *testing.T) {
 		return r, err
 	}
 	t.Cleanup(func() { keeperPassFn = orig })
-	for _, tc := range []struct {
-		args  []string
-		waits int // mill run records its merge checks, of which only the first is due here
-	}{{[]string{"keep", "--watch", "--interval", "10s"}, 2}, {[]string{"run"}, 1}} {
-		args := tc.args
-		t.Run(args[0], func(t *testing.T) {
-			failAll = false
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			waits := 0
-			wait := func(context.Context, time.Duration) bool {
-				waits++
-				all := tkfEndedPass(t, root, args[0], "", waits < 2).Actions
-				if waits == 2 { // no goal's pass succeeded
-					if slices.Contains(all, "checked merges") {
-						t.Errorf("actions of a pass that failed for every goal = %q, want no \"checked merges\"", all)
-					}
-					cancel()
-					return false
-				}
-				want := []string{"checked merges", "restacked 3", "resolved 4", "fixed 1", "re-published 2", "re-ran CI 2", "combined check passed"}
-				if !slices.Equal(all, want) {
-					t.Errorf("actions of the watch of every goal = %q, want %q", all, want)
-				}
-				if g2 := tkfEndedPass(t, root, args[0], "g2", true).Actions; !slices.Contains(g2, "restacked 1") || !slices.Contains(g2, "re-ran CI 1") {
-					t.Errorf("actions of g2's watch = %q, want its own counts", g2)
-				}
-				if waits == tc.waits {
-					cancel()
-					return false
-				}
-				failAll = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The merge timer checks a second time only once the test allows it (second), and then
+	// tells the test that it recorded that check (checked).
+	second, checked := make(chan struct{}), make(chan struct{})
+	var checks atomic.Int32
+	merge := func(ctx context.Context, _ time.Duration) bool {
+		switch checks.Add(1) {
+		case 1:
+			select {
+			case <-second:
 				return true
+			case <-ctx.Done():
+				return false
 			}
-			if r := cwrRun(t, ctx, root, wait, cwrNewClock().now, args...); waits != tc.waits {
-				t.Errorf("waits = %d, want %d: %+v", waits, tc.waits, r)
-			}
-		})
+		case 2:
+			close(checked)
+		}
+		<-ctx.Done()
+		return false
+	}
+	waits := 0
+	wait := func(context.Context, time.Duration) bool {
+		waits++
+		all := tkfEndedPass(t, root, "run", "", true).Actions
+		want := []string{"checked merges", "restacked 3", "resolved 4", "fixed 1", "re-published 2", "re-ran CI 2", "combined check passed"}
+		if !slices.Equal(all, want) {
+			t.Errorf("actions of the watch of every goal = %q, want %q", all, want)
+		}
+		if g2 := tkfEndedPass(t, root, "run", "g2", true).Actions; !slices.Contains(g2, "restacked 1") || !slices.Contains(g2, "re-ran CI 1") {
+			t.Errorf("actions of g2's watch = %q, want its own counts", g2)
+		}
+		// A later merge check starts a keeper pass that fails for every goal.
+		failAll.Store(true)
+		close(second)
+		hang := testenv.HangContext(t)
+		select {
+		case <-checked:
+		case <-hang.Done():
+			t.Errorf("the merge timer did not check a second time")
+			cancel()
+			return false
+		}
+		before := tkfEndedPass(t, root, "run", "", false)
+		close(release)
+		var after store.KeeperWatch
+		if !runwPoll(hang, func() bool {
+			after = tkfEndedPass(t, root, "run", "", false)
+			return after.PassEndedAt.After(before.PassEndedAt)
+		}) {
+			t.Errorf("the watch of every goal = %+v, want the pass of the second merge check recorded after %v", after, before.PassEndedAt)
+		} else if slices.Contains(after.Actions, "checked merges") {
+			t.Errorf("actions of a pass that failed for every goal = %q, want no \"checked merges\"", after.Actions)
+		}
+		cancel()
+		return false
+	}
+	if r := ktwRunWatch(t, ctx, root, wait, merge, cwrNewClock().now, "run"); waits != 1 {
+		t.Errorf("waits = %d, want 1: %+v", waits, r)
 	}
 }
 
@@ -184,31 +200,38 @@ func tkfEndedPass(t *testing.T, root, command, goal string, checked bool) store.
 
 func TestKeepActionsNameTheCIRerunOfAFailureAnEarlierSyncRecorded(t *testing.T) {
 	t.Parallel()
-	root, _, h := ciE2ESetup(t)
-	ciE2EStatus(t, h, "failure", hook.StatusCheck{Name: "unit", State: "failure", Summary: "FAIL TestA"})
+	root, bare := chainPublished(t, true)
+	h := ciPollConfigure(t, root, "1h")
+	// The run's own keeper pass re-publishes the restacked child for its CI to check
+	// (restack_gate = "ci") rather than queueing a local gate as keeper work.
+	ktwPrependConfig(t, root, "restack_gate = \"ci\"\n")
+	h.ciPollScript(t, "g2/a", "success", "")
+	h.ciPollScript(t, "g2/b", "failure", "")
 	if r := run(t, root, nil, "sync"); r.code != ExitOK {
 		t.Fatalf("sync: %+v", r)
 	}
-	if got := ciE2EColumn(t, root); got != "failure" {
-		t.Fatalf("review CI after the sync = %q, want failure", got)
+	s := openTestStore(t, root)
+	if n := ciPollEventCount(t, s, "g2/b"); n != 1 {
+		t.Fatalf("g2/b has %d CI events after the sync, want its failure recorded", n)
 	}
-	commitOnMain(t, root, "other.txt", "other\n")
-	gitC(t, root, "push", "-q", "origin", "main")
+	// The parent lands: the run's pass restacks g2/b, whose CI the sync recorded red.
+	h.ciPollScript(t, "g2/b", "pending", "")
+	mergeReview(t, forge(t, bare), "g2/a")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	waited := false
+	waits := 0
 	wait := func(context.Context, time.Duration) bool {
-		waited = true
-		got := cwrOnly(t, root).Actions
+		waits++
+		got := tkfEndedPass(t, root, "run", "g2", true).Actions
 		for _, want := range []string{"restacked 1", "re-published 1", "re-ran CI 1"} {
 			if !slices.Contains(got, want) {
-				t.Errorf("actions = %q, want %q", got, want)
+				t.Errorf("actions of g2's watch = %q, want %q", got, want)
 			}
 		}
 		cancel()
 		return false
 	}
-	if r := cwrRun(t, ctx, root, wait, time.Now, "keep", "g1", "--watch", "--interval", "10s"); !waited {
-		t.Errorf("no pass ended: %+v", r)
+	if r := ktwRunWatch(t, ctx, root, wait, nil, time.Now, "run", "g2"); waits != 1 {
+		t.Errorf("waits = %d, want 1: %+v", waits, r)
 	}
 }

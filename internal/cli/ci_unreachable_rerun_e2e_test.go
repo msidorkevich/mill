@@ -134,7 +134,7 @@ func TestCIUnreachableRedTestRerunsCIAndDocsOnlyTaskLands(t *testing.T) {
 	}
 	published := ciPollPublishedSHA(t, s, cseTask)
 
-	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "keep", "--watch")
+	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "run")
 
 	// The failing test is in a package the docs-only change cannot reach: CI is re-run.
 	var reruns []map[string]any
@@ -148,7 +148,7 @@ func TestCIUnreachableRedTestRerunsCIAndDocsOnlyTaskLands(t *testing.T) {
 
 	// While CI re-runs, needs says why, and the task is neither sent back nor re-attempted.
 	var needs string
-	runwEventuallyUntil(t, "mill needs to say CI is re-running", runwOutput(r.stdout, r.stderr), testenv.End{What: "mill keep --watch returned", C: r.exited}, func() bool {
+	runwEventuallyUntil(t, "mill needs to say CI is re-running", runwOutput(r.stdout, r.stderr), testenv.End{What: "mill run returned", C: r.exited}, func() bool {
 		needs = cseRun(t, root, "needs").stdout
 		return strings.Contains(needs, "not reachable from this change: re-running CI")
 	})

@@ -3,7 +3,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -166,15 +165,13 @@ func TestOnEventReadOnlyCommandsDeliverNothing(t *testing.T) {
 	}
 }
 
-func TestOnEventKeepWatchDeliversEachPass(t *testing.T) {
+func TestOnEventRunWatchDeliversAfterEveryPass(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "events.jsonl")
-	root := onEventRepo(t, onEventScript, recordingOnEvent(t, file))
-	for _, args := range [][]string{{"plan", "--file", writePlan(t, onEventPlan)}, {"plan", "approve", "g1"}} {
-		if r := run(t, root, nil, args...); r.code != ExitOK {
-			t.Fatalf("%v: %+v", args, r)
-		}
-	}
+	root, _ := rwRepo(t, recordingOnEvent(t, file))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The loop of the watch of `mill run` waits after each pass has delivered the pending events.
 	waits := 0
 	wait := func(ctx context.Context, _ time.Duration) bool {
 		waits++
@@ -193,18 +190,15 @@ func TestOnEventKeepWatchDeliversEachPass(t *testing.T) {
 		if n := countContaining(readLines(t, file), `"event":"blocked"`, `"reason":"second pass"`); n != 1 {
 			t.Errorf("after the third pass: %d blocked lines, want 1: %q", n, readLines(t, file))
 		}
+		cancel()
 		return false
 	}
-	var out, errb bytes.Buffer
-	env := Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait}
-	if code := Run(context.Background(), env, []string{"keep", "--watch"}); code != ExitOK {
-		t.Fatalf("keep --watch = %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
-	}
+	r := ktwRunWatch(t, ctx, root, wait, nil, time.Now, "run", "g2")
 	if waits != 3 {
-		t.Errorf("waits = %d, want 3", waits)
+		t.Errorf("waits = %d, want 3: %+v", waits, r)
 	}
-	if strings.Contains(errb.String(), "deliver on_event") {
-		t.Errorf("stderr reports a delivery failure:\n%s", errb.String())
+	if strings.Contains(r.stderr, "deliver on_event") {
+		t.Errorf("stderr reports a delivery failure:\n%s", r.stderr)
 	}
 }
 

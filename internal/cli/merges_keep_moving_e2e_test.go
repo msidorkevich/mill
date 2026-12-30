@@ -272,19 +272,28 @@ func TestLandedParentChildIsRepublishedAndMarkedReady(t *testing.T) {
 	forgeMerge(t, bare, func(f string) {
 		gitC(t, f, "merge", "-q", "--no-ff", "-m", "Merge review/g1/p", "origin/review/g1/p")
 	})
-	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "keep", "--watch")
-
-	waitStatus(t, s, r, "g1/p", store.TaskLanded)
-	var head string
-	waitSched(t, r, "g1/c to be re-published onto main", func() bool {
-		for _, d := range fg.docs(t) {
-			if d.Event == "update" && d.TaskID == "g1/c" && d.BaseBranch == "main" {
-				head = d.HeadSHA
-				return true
-			}
+	// One-shot keeper passes: a pass of `mill keep` re-publishes what it restacks itself, where
+	// the passes of `mill run` queue that as keeper work.
+	pass := func(what string) {
+		t.Helper()
+		if r := run(t, root, nil, "keep"); r.code != ExitOK {
+			t.Fatalf("keep (%s): %+v", what, r)
 		}
-		return false
-	})
+	}
+
+	pass("lands g1/p")
+	if st, _ := statusOf(t, s, "g1/p"); st != store.TaskLanded {
+		t.Fatalf("g1/p = %s after the pass, want landed", st)
+	}
+	var head string
+	for _, d := range fg.docs(t) {
+		if d.Event == "update" && d.TaskID == "g1/c" && d.BaseBranch == "main" {
+			head = d.HeadSHA
+		}
+	}
+	if head == "" {
+		t.Fatalf("g1/c was not re-published onto main in the pass that landed g1/p: %+v", fg.docs(t))
+	}
 	if got := remoteRefs(t, bare)["refs/heads/review/g1/c"]; got != head {
 		t.Fatalf("remote review/g1/c = %q, want the updated head %q", got, head)
 	}
@@ -295,10 +304,17 @@ func TestLandedParentChildIsRepublishedAndMarkedReady(t *testing.T) {
 
 	// CI turns green at c's new head: c is marked ready once, for that head.
 	fg.setState(t, "g1/c", "success")
-	waitSched(t, r, "g1/c to be marked ready", func() bool { return fg.count(t, "ready", "g1/c") > 0 })
+	pass("marks g1/c ready")
+	if n := fg.count(t, "ready", "g1/c"); n == 0 {
+		t.Fatalf("g1/c was not marked ready once its CI was green: %+v", fg.docs(t))
+	}
 	// Later passes query c again and send no second ready event.
 	seen := fg.count(t, "status", "g1/c")
-	waitSched(t, r, "two more status queries of g1/c", func() bool { return fg.count(t, "status", "g1/c") >= seen+2 })
+	pass("queries g1/c again")
+	pass("queries g1/c once more")
+	if n := fg.count(t, "status", "g1/c"); n < seen+2 {
+		t.Fatalf("g1/c was queried %d times in two later passes, want at least 2", n-seen)
+	}
 	var ready []mkmDoc
 	for _, d := range fg.docs(t) {
 		if d.Event == "ready" {

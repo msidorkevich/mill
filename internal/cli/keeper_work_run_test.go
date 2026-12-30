@@ -144,15 +144,15 @@ func TestRunStartsTaskWhileCIFixerRuns(t *testing.T) {
 	kwrFixed(t, s, r, bare)
 }
 
-func TestKeepWatchDrainsKeeperWork(t *testing.T) {
+func TestRunWatchDrainsKeeperWork(t *testing.T) {
 	t.Parallel()
 	g := newGates(t)
 	root, bare, log := kwrRepo(t, g)
 	s := openTestStore(t, root)
 	f := forge(t, bare)
-	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "keep", "--watch")
+	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "run")
 
-	// The watch's pass queues p's fixer and its worker runs it; it is held.
+	// The run's watch pass queues p's fixer and its worker runs it; it is held.
 	waitSched(t, r, "p's queued fixer to start", func() bool { return kwrFixerHeld(t, log) })
 	if got := kwrRunning(t, s); len(got) != 1 || !strings.HasSuffix(got[0], " g1/p") {
 		t.Fatalf("running keeper work = %v, want the queued gate or CI fixer of g1/p", got)
