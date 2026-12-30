@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/restack"
 	"github.com/msidorkevich/mill/internal/store"
@@ -108,9 +109,9 @@ func (e *NotReadyError) Error() string { return e.msg }
 // unchanged; a dependency that is not done returns a *NotReadyError. The caller holds the
 // task's claim and checks its status.
 //
-// With rv set, a conflict of a linear move is resolved instead (MoveResolving): a move that
-// fails blocks the task and returns a *BlockedError, and one that finds no agent slot returns
-// ErrNoAgentSlot. A fan-in restack never resolves.
+// With rv set, a conflict is resolved instead (MoveResolving for a linear move, Restack for a
+// fan-in restack): a move that fails blocks the task and returns a *BlockedError, and one that
+// finds no agent slot returns ErrNoAgentSlot.
 func Move(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, rv *Resolver) (Result, error) {
 	id := t.ID
 	var mr Result
@@ -186,7 +187,9 @@ func Move(ctx context.Context, s *store.Store, cfg config.Config, paths project.
 		}
 	default:
 		mr.Restacked = true
-		return Restack(ctx, s, cfg, paths, t, br, mr)
+		// Restack holds the worktree itself, and runs the gate and the verifier without it.
+		unlock()
+		return Restack(octx, s, cfg, paths, t, br, mr, rv)
 	}
 
 	if err := CheckWorktree(ctx, br); err != nil {
@@ -270,16 +273,7 @@ func MoveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths
 		// which must be verified or published; the plain block below replaces it.
 		mt.Status = store.TaskVerified
 	}
-	o := restack.Options{
-		Pipeline: rv.Pipeline, Store: s, Cfg: cfg, Origin: store.OriginResolve, Verify: true,
-		Claims: &claimwork.Worker{Store: s, Out: rv.Out, Cfg: cfg, Paths: paths, Host: rv.Pipeline.Host,
-			MaxParallelGates: cfg.MaxParallelGates, Who: rv.Who, Verb: "rebased"},
-		Gate: func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error) {
-			po := publish.Options{Store: s, Cfg: cfg, Paths: paths, Host: rv.Pipeline.Host, TaskID: t.ID, Out: rv.Out,
-				MaxParallelGates: cfg.MaxParallelGates}
-			return publish.GateAtHead(ctx, po, t, br, "rebase")
-		},
-	}
+	o := resolveOptions(s, cfg, paths, rv)
 	res, noSlot, err := restack.MoveWithSlot(ctx, o, mt, br, restack.Target{Onto: mr.Onto, OntoSHA: mr.OntoSHA, Landed: landed}, rv.TryAgent)
 	if err != nil {
 		return mr, err
@@ -316,6 +310,21 @@ func MoveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths
 	return mr, nil
 }
 
+// resolveOptions are the restack options of a move with the resolver rv: resolutions are
+// checked by the publish gate at the new head (phase "rebase") and the verifier.
+func resolveOptions(s *store.Store, cfg config.Config, paths project.Paths, rv *Resolver) restack.Options {
+	return restack.Options{
+		Pipeline: rv.Pipeline, Store: s, Cfg: cfg, Origin: store.OriginResolve, Verify: true,
+		Claims: &claimwork.Worker{Store: s, Out: rv.Out, Cfg: cfg, Paths: paths, Host: rv.Pipeline.Host,
+			MaxParallelGates: cfg.MaxParallelGates, Who: rv.Who, Verb: "rebased"},
+		Gate: func(ctx context.Context, t store.Task, br store.Branch) (gate.Result, error) {
+			po := publish.Options{Store: s, Cfg: cfg, Paths: paths, Host: rv.Pipeline.Host, TaskID: t.ID, Out: rv.Out,
+				MaxParallelGates: cfg.MaxParallelGates}
+			return publish.GateAtHead(ctx, po, t, br, "rebase")
+		},
+	}
+}
+
 // CurrentBaseTip fetches the remote, when one is configured in git, and returns the tip of
 // the base branch that holds landed work (see LandedBaseTip).
 func CurrentBaseTip(ctx context.Context, cfg config.Config, root string) (string, error) {
@@ -347,12 +356,27 @@ func LandedBaseTip(ctx context.Context, cfg config.Config, root string) (string,
 
 // Restack moves a task with several dependencies: it resets the branch to its deepest
 // dependency (or the remote base branch when that one landed), merges the other dependencies
-// that have not landed and replays the task's own commits. A conflict aborts and leaves the
-// branch unchanged. It is the fan-in step of Move, which fills mr; call Move instead.
-func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, br store.Branch, mr Result) (_ Result, err error) {
+// that have not landed and replays the task's own commits, reusing rerere's recorded
+// resolutions. Without rv a conflict aborts, leaves the branch unchanged and returns a
+// *ConflictError. With rv the resolver resolves it (pipeline.FanInResolver), asking
+// rv.TryAgent for a slot first: without one the task and branch are unchanged and it returns
+// ErrNoAgentSlot. A resolution is checked as MoveResolving checks one (restack.Check); a
+// failed resolution or check restores the branch and blocks the task with a *BlockedError, and
+// a resolution the verifier rejects sends the task back to its implementer. It is the fan-in
+// step of Move, which fills mr; call Move instead.
+func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, t store.Task, br store.Branch, mr Result, rv *Resolver) (_ Result, err error) {
 	id := t.ID
 	root := paths.Root
-	tg, err := fanin.Plan(ctx, s, cfg, root, t)
+	// Hold the worktree from the checks through the restack, as Move does.
+	lctx, unlock, err := gitx.LockWorktree(ctx, br.Worktree)
+	if err != nil {
+		if ctx.Err() != nil || gitx.IsWorktreeOn(ctx, br.Worktree, br.Name) {
+			return mr, fmt.Errorf("task %s: %w; wait for the step using it to finish, then rebase again", id, err)
+		}
+		lctx, unlock = ctx, func() {}
+	}
+	defer unlock()
+	tg, err := fanin.Plan(lctx, s, cfg, root, t)
 	if err != nil {
 		return mr, err
 	}
@@ -364,7 +388,7 @@ func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths proje
 		if p.Landed {
 			continue
 		}
-		tip, err := gitx.RevParse(ctx, root, p.Branch)
+		tip, err := gitx.RevParse(lctx, root, p.Branch)
 		if err != nil {
 			return mr, fmt.Errorf("dependency branch %q: %w", p.Branch, err)
 		}
@@ -375,10 +399,10 @@ func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths proje
 	}
 	mr.Onto, mr.OntoSHA = tg.Onto, tg.BaseSHA
 
-	if err := CheckWorktree(ctx, br); err != nil {
+	if err := CheckWorktree(lctx, br); err != nil {
 		return mr, err
 	}
-	head, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
+	head, err := gitx.RevParse(lctx, br.Worktree, "HEAD")
 	if err != nil {
 		return mr, err
 	}
@@ -386,7 +410,7 @@ func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths proje
 		return mr, fmt.Errorf("branch %s is at %s but mill recorded head %s; reset it to the recorded head before rebasing", br.Name, strx.ShortN(head, 10), strx.ShortN(br.HeadSHA, 10))
 	}
 	mr.OldHead = head
-	moved, err := tg.Moved(ctx, root, br)
+	moved, err := tg.Moved(lctx, root, br)
 	if err != nil {
 		return mr, err
 	}
@@ -401,22 +425,64 @@ func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths proje
 			err = errors.Join(err, fmt.Errorf("%s: clear the move phase on its claim: %w", id, perr))
 		}
 	}()
-	if err := s.SetMovePhase(ctx, id, store.MovePhaseRebasing(tg.Onto), ""); err != nil {
+	if err := s.SetMovePhase(lctx, id, store.MovePhaseRebasing(tg.Onto), ""); err != nil {
 		return mr, fmt.Errorf("%s: record the move phase on its claim: %w", id, err)
 	}
-	fr, err := fanin.Restack(ctx, fanin.Options{Branch: br, Target: tg})
+	fo := fanin.Options{Branch: br, Target: tg}
+	var fr fanin.Result
 	var ce *fanin.ConflictError
+	resolve := rv != nil && rv.TryAgent == nil
+	if !resolve {
+		// Without the resolver first: rerere may resolve every stop, and then no agent slot is
+		// needed.
+		fr, err = fanin.Restack(lctx, fo)
+		if rv != nil && errors.As(err, &ce) {
+			release, ok := rv.TryAgent(id)
+			if !ok {
+				mr.ConflictFiles, mr.ConflictStep = ce.Files, ce.Step
+				return mr, fmt.Errorf("restacking %s onto %s needs the resolver (%s conflicts in %s), but %w; the task is unchanged, move it again when a slot is free",
+					id, tg.Onto, ce.Step, strings.Join(ce.Files, ", "), ErrNoAgentSlot)
+			}
+			// Released once the resolver, the gate and the verifier ended.
+			defer release()
+			resolve = true
+		}
+	}
+	if resolve {
+		bc, berr := faninBaseCommits(lctx, root, br, tg)
+		if berr != nil {
+			return mr, berr
+		}
+		fo.Resolve = rv.Pipeline.FanInResolver(t, br.Worktree, bc, store.OriginResolve)
+		fr, err = fanin.Restack(lctx, fo)
+	}
 	if errors.As(err, &ce) {
 		mr.ConflictFiles, mr.ConflictStep = ce.Files, ce.Step
-		return mr, &ConflictError{Task: id, Onto: tg.Onto, Files: ce.Files, Step: ce.Step}
+		if rv == nil {
+			return mr, &ConflictError{Task: id, Onto: tg.Onto, Files: ce.Files, Step: ce.Step}
+		}
+		detail := "conflicts the resolver did not resolve"
+		if ce.Err != nil {
+			detail = ce.Err.Error()
+		}
+		return mr, blockFanIn(ctx, s, cfg, paths, rv, t, tg, restack.Failure{Step: "the resolver (" + ce.Step + ")", Files: ce.Files, Detail: detail})
 	}
 	if err != nil {
 		return mr, err
 	}
 
+	old := br
 	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, fr.StartSHA, fr.Head
-	if err := s.SaveBranch(ctx, br); err != nil {
+	if err := s.SaveBranch(lctx, br); err != nil {
 		return mr, fmt.Errorf("the branch was restacked to %s but recording it failed: %w; run `git reset --hard %s` in %s, or record the new head", strx.ShortN(fr.Head, 10), err, head, br.Worktree)
+	}
+	if fr.Resolved {
+		// The resolver changed code: the gate and the verifier check it, without the move's lock.
+		unlock()
+		if err := checkFanIn(ctx, s, cfg, paths, rv, t, old, br, tg); err != nil {
+			return mr, err
+		}
+		mr.Resolved = true
 	}
 	mr.NewStart, mr.NewHead, mr.Merged = fr.StartSHA, fr.Head, fr.Merged
 	goalID, _ := store.SplitTaskID(id)
@@ -424,6 +490,104 @@ func Restack(ctx context.Context, s *store.Store, cfg config.Config, paths proje
 		return mr, err
 	}
 	return mr, nil
+}
+
+// faninBaseCommits summarises, for the resolver's prompt, the commits of the restack's new
+// tips (its base and the dependencies it merges) that br's old base lacks.
+func faninBaseCommits(ctx context.Context, root string, br store.Branch, tg fanin.Target) ([]prompt.BaseCommit, error) {
+	from := br.BaseSHA
+	if from == "" {
+		from = br.StartSHA
+	}
+	tips := []string{tg.BaseSHA}
+	for _, p := range tg.Merges() {
+		tips = append(tips, p.Head)
+	}
+	var out []prompt.BaseCommit
+	seen := map[string]bool{}
+	for _, tip := range tips {
+		sums, err := gitx.CommitSummaries(ctx, root, from, tip)
+		if err != nil {
+			return nil, fmt.Errorf("%s: read the commits between %s and %s for the resolver: %w", br.TaskID, strx.Short(from), strx.Short(tip), err)
+		}
+		for _, c := range sums {
+			if !seen[c.SHA] {
+				seen[c.SHA] = true
+				out = append(out, prompt.BaseCommit{SHA: c.SHA, Subject: c.Subject, Trailers: strings.Join(c.Trailers, "\n")})
+			}
+		}
+	}
+	return out, nil
+}
+
+// checkFanIn checks the resolved restack of task t from old to br (recorded) with restack.Check.
+// A failed check restores old and blocks the task, or sends it back when the verifier rejected
+// the resolution, and returns a *BlockedError; a flaky gate holds the task, leaving the
+// resolution, and returns a *BlockedError too. A pass records the gate at br's head.
+func checkFanIn(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, rv *Resolver, t store.Task, old, br store.Branch, tg fanin.Target) error {
+	o := resolveOptions(s, cfg, paths, rv)
+	mt := moveTask(t)
+	f, flaky, err := restack.Check(ctx, o, mt, br)
+	if err != nil {
+		return err
+	}
+	if f != nil {
+		if err := restack.Restore(ctx, s, old); err != nil {
+			return fmt.Errorf("%s: the resolution onto %s failed its check (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, f.Step, f.Detail, err)
+		}
+		if f.Rejected != nil {
+			res, err := restack.SendBack(ctx, o, mt, restack.Target{Onto: tg.Onto, OntoSHA: tg.BaseSHA}, *f.Rejected, restack.Result{})
+			if err != nil {
+				return err
+			}
+			return &BlockedError{Task: t.ID, Reason: res.Reason, SentBack: true}
+		}
+		return blockFanIn(ctx, s, cfg, paths, rv, t, tg, *f)
+	}
+	if flaky != nil {
+		// The resolution stands; only its flaky gate holds the task.
+		if err := o.Claims.Hold(ctx, mt, flaky); err != nil {
+			return err
+		}
+		return &BlockedError{Task: t.ID, Reason: flaky.Reason}
+	}
+	if err := s.SetBranchGate(ctx, br.TaskID, br.HeadSHA); err != nil {
+		return fmt.Errorf("record the gate result of %s at %s: %w", t.ID, strx.Short(br.HeadSHA), err)
+	}
+	return nil
+}
+
+// moveTask is t as restack records a block or a hold of it: a task that a restack did not
+// block counts as verified.
+func moveTask(t store.Task) store.Task {
+	if !claimwork.RestackBlocked(t) {
+		t.Status = store.TaskVerified
+	}
+	return t
+}
+
+// blockFanIn blocks task t because step f of its restack onto tg failed (the branch is already
+// unchanged) and returns the *BlockedError. A task a restack had blocked stays a restack block;
+// any other is blocked plainly, as MoveResolving blocks it.
+func blockFanIn(ctx context.Context, s *store.Store, cfg config.Config, paths project.Paths, rv *Resolver, t store.Task, tg fanin.Target, f restack.Failure) error {
+	who := rv.Who
+	if who == "" {
+		who = "task rebase"
+	}
+	where := ""
+	if len(f.Files) > 0 {
+		where = " in " + strings.Join(f.Files, ", ")
+	}
+	reason := fmt.Sprintf("%s: restacking fan-in task onto %s (%s) failed at %s%s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
+		who, tg.Onto, strx.Short(tg.BaseSHA), f.Step, where, f.Detail)
+	if claimwork.RestackBlocked(t) {
+		if err := resolveOptions(s, cfg, paths, rv).Claims.BlockRestack(ctx, t, reason); err != nil {
+			return err
+		}
+	} else if err := s.SetTaskStatus(ctx, t.ID, store.TaskBlocked, "", reason); err != nil {
+		return fmt.Errorf("block %s (%s): %w", t.ID, reason, err)
+	}
+	return &BlockedError{Task: t.ID, Reason: reason}
 }
 
 // CheckWorktree refuses to move a branch whose worktree is not on it or has uncommitted
