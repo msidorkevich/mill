@@ -5,46 +5,104 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
-// claimCommandRunning is a running item read before the transaction of ClaimCommand,
-// with the claim its owner holds on the item's task (Owner ” when it holds none).
+// claimCommandRunning is a running command read before the transaction of ClaimCommand,
+// with the claim its holder holds on the command's task (Owner "" when it holds none), or, for
+// a command that takes no task claim, the holder's process to judge.
 type claimCommandRunning struct {
-	id            int64
-	owner, taskID string
-	claim         TaskClaim
+	id                  int64
+	kind, owner, taskID string
+	claim               TaskClaim
 }
 
-// ClaimCommand takes the oldest queued keeper work of the store's repository whose task has
-// no live claim of another claimer and is not busy, marks it running with owner c from at,
-// claims its task for c (as ClaimTasks does) and returns it. ok is false when nothing can be
-// taken. A gate item whose task has a parent (a dependency) with keeper work queued or running
-// is not taken until that work is done.
+// ClaimFilter says which commands a claim may take: only those of Kinds. An executor passes
+// the kinds of the slot classes that have room.
+type ClaimFilter struct {
+	Kinds []string
+}
+
+// CommandKinds lists every kind of command.
+var CommandKinds = []string{CommandCIFix, CommandKeeperGate, CommandRetryHeld, CommandGate}
+
+// ClaimAll is the filter that lets a claim take a command of any kind.
+func ClaimAll() ClaimFilter {
+	return ClaimFilter{Kinds: append([]string(nil), CommandKinds...)}
+}
+
+// takesTaskClaim reports whether a command of kind on taskID claims its task while it runs:
+// gate commands and repository commands do not; their holder is only the claimer's owner.
+func takesTaskClaim(kind, taskID string) bool {
+	return kind != CommandGate && taskID != ""
+}
+
+// holderClaim returns what the liveness of holder, the owner of a claimer, is judged by when
+// no task claim records its process: the pid an owner made by NewClaimer starts with. An owner
+// without one gets pid 0, which counts as dead.
+func holderClaim(taskID, holder string) TaskClaim {
+	pid := 0
+	if head, _, ok := strings.Cut(holder, "-"); ok {
+		if n, err := strconv.Atoi(head); err == nil {
+			pid = n
+		}
+	}
+	return TaskClaim{TaskID: taskID, Owner: holder, PID: pid}
+}
+
+// ClaimCommand takes the next queued command of the store's repository that f lets it take,
+// marks it running with holder c.Owner from at and returns it. ok is false when nothing can
+// be taken. When f is omitted, a command of any kind may be taken.
 //
-// An item running under a claimer whose process has died goes back to queued first, so the
-// work of a crashed run is redone; one running under a live process is left alone. The owner
-// of a running item holds the claim on its task, so its liveness is that of the claim; an
-// item whose owner holds no claim on its task has lost it and counts as dead.
+// Commands come in this order: first those with a priority above 0 or whose task is verified
+// or published (published, ci-green or ci-red) at the claim; then by queued_at and id. A command whose task already has a
+// running command is not taken.
+//
+// A ci-fix, retry-held or keeper-gate command is taken only when its task has no live claim
+// of another claimer and is not busy, and the claim claims its task for c (as ClaimTasks
+// does). A keeper-gate command whose task has a parent (a dependency) with a command queued
+// or running is not taken until that command is done. A gate command and a repository
+// command take no task claim.
+//
+// A command running under a holder whose process has died goes back to queued first, so the
+// work of a crashed run is redone; one running under a live process is left alone. The holder
+// of a running claim-holding command holds the claim on its task, so its liveness is that of
+// the claim; one whose holder holds no claim on its task has lost it and counts as dead. A
+// gate or repository command is judged by the process of its holder.
 //
 // Like ClaimTasks it judges liveness (ps) before the write transaction, and inside it acts
-// only on what is unchanged since that read: a claim or item taken since then is held by a
-// process that has just taken it, so it is alive.
-func (s *Store) ClaimCommand(ctx context.Context, c Claimer, at time.Time) (Command, bool, error) {
-	return s.claimCommand(ctx, c, at, true)
+// only on what is unchanged since that read: a claim or command taken since then is held by
+// a process that has just taken it, so it is alive.
+func (s *Store) ClaimCommand(ctx context.Context, c Claimer, at time.Time, f ...ClaimFilter) (Command, bool, error) {
+	return s.claimCommand(ctx, c, at, true, f)
 }
 
-// ClaimCommandPending takes keeper work as ClaimCommand does, but records only that it
-// was claimed at at: its start stays unset until StartCommand, so an item that waits after
-// its claim (for a gate slot, say) is told apart from one whose work runs.
-func (s *Store) ClaimCommandPending(ctx context.Context, c Claimer, at time.Time) (Command, bool, error) {
-	return s.claimCommand(ctx, c, at, false)
+// ClaimCommandPending takes a command as ClaimCommand does, but records only that it was
+// claimed at at: its start stays unset until StartCommand, so a command that waits after its
+// claim (for a gate slot, say) is told apart from one whose work runs.
+func (s *Store) ClaimCommandPending(ctx context.Context, c Claimer, at time.Time, f ...ClaimFilter) (Command, bool, error) {
+	return s.claimCommand(ctx, c, at, false, f)
 }
 
 // claimCommand is ClaimCommand, and ClaimCommandPending when start is false.
-func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start bool) (Command, bool, error) {
+func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start bool, filters []ClaimFilter) (Command, bool, error) {
 	if c.Owner == "" {
-		return Command{}, false, errors.New("claim keeper work: the claimer has no owner; build it with NewClaimer")
+		return Command{}, false, errors.New("claim command: the claimer has no owner; build it with NewClaimer")
+	}
+	if len(filters) > 1 {
+		return Command{}, false, errors.New("claim command: more than one filter; pass one ClaimFilter with every kind the claim may take")
+	}
+	kinds := map[string]bool{}
+	if len(filters) == 0 {
+		for _, k := range CommandKinds {
+			kinds[k] = true
+		}
+	} else {
+		for _, k := range filters[0].Kinds {
+			kinds[k] = true
+		}
 	}
 	running, held, err := s.keeperWorkClaims(ctx, c)
 	if err != nil {
@@ -59,7 +117,7 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 	judge = append(judge, held...)
 	alive, err := s.claimsAlive(judge)
 	if err != nil {
-		return Command{}, false, fmt.Errorf("claim keeper work: %w", err)
+		return Command{}, false, fmt.Errorf("claim command: %w", err)
 	}
 	deadClaims := map[string]string{} // task id -> owner of its claim judged dead
 	var deadItems []claimCommandRunning
@@ -71,7 +129,9 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 		}
 		if !alive[i] {
 			deadItems = append(deadItems, r)
-			deadClaims[r.taskID] = r.claim.Owner
+			if takesTaskClaim(r.kind, r.taskID) {
+				deadClaims[r.taskID] = r.claim.Owner
+			}
 		}
 		i++
 	}
@@ -84,21 +144,22 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Command{}, false, fmt.Errorf("claim keeper work: %w; check that the mill database is writable and retry", err)
+		return Command{}, false, fmt.Errorf("claim command: %w; check that the mill database is writable and retry", err)
 	}
 	defer tx.Rollback()
 	for _, r := range deadItems {
-		// Only the item as it was read: one finished or taken again since is left alone.
+		// Only the command as it was read: one finished or taken again since is left alone.
 		if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = '', claimed_at = NULL, started_at = NULL,
 			waiting = '' WHERE id = ? AND status = ? AND holder = ?`, CommandQueued, r.id, CommandRunning, r.owner); err != nil {
-			return Command{}, false, fmt.Errorf("queue keeper work %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
+			return Command{}, false, fmt.Errorf("queue command %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, kind, task_id FROM commands
-		WHERE status = ? AND `+s.commandCond("")+` ORDER BY queued_at, id`,
-		s.withCommandScope(CommandQueued)...)
+	rows, err := tx.QueryContext(ctx, `SELECT c.id, c.kind, c.task_id FROM commands c LEFT JOIN tasks t ON t.id = c.task_id
+		WHERE c.status = ? AND `+s.commandCond("c.")+`
+		ORDER BY CASE WHEN c.priority > 0 OR (c.task_id != '' AND t.status IN (?, ?, ?, ?)) THEN 0 ELSE 1 END, c.queued_at, c.id`,
+		append(s.withCommandScope(CommandQueued), TaskVerified, TaskPublished, TaskCIGreen, TaskCIRed)...)
 	if err != nil {
-		return Command{}, false, fmt.Errorf("claim keeper work: list the queue: %w; check that the mill database is readable and retry", err)
+		return Command{}, false, fmt.Errorf("claim command: list the queue: %w; check that the mill database is readable and retry", err)
 	}
 	type queued struct {
 		id           int64
@@ -109,49 +170,39 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 		var q queued
 		if err := rows.Scan(&q.id, &q.kind, &q.taskID); err != nil {
 			rows.Close()
-			return Command{}, false, fmt.Errorf("claim keeper work: read the queue: %w", err)
+			return Command{}, false, fmt.Errorf("claim command: read the queue: %w", err)
 		}
-		candidates = append(candidates, q)
+		if kinds[q.kind] {
+			candidates = append(candidates, q)
+		}
 	}
 	if err := rows.Close(); err != nil {
-		return Command{}, false, fmt.Errorf("claim keeper work: read the queue: %w", err)
+		return Command{}, false, fmt.Errorf("claim command: read the queue: %w", err)
 	}
 	if err := rows.Err(); err != nil {
-		return Command{}, false, fmt.Errorf("claim keeper work: read the queue: %w; check that the mill database is readable and retry", err)
+		return Command{}, false, fmt.Errorf("claim command: read the queue: %w; check that the mill database is readable and retry", err)
 	}
 	for _, q := range candidates {
-		busy, doing, err := s.claimTaskState(ctx, tx, q.taskID)
-		if err != nil {
-			return Command{}, false, fmt.Errorf("claim keeper work %d: %w", q.id, err)
-		}
-		if busy != nil || doing != "" {
-			continue // the task is worked on, or gone: not now
-		}
-		if q.kind == CommandKeeperGate {
-			// A gate waits while a parent has keeper work queued or running: the parent is
-			// about to change.
+		if q.taskID != "" {
+			// One command of a task runs at a time.
 			var n int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM commands w JOIN deps d ON d.depends_on = w.task_id
-				WHERE d.task_id = ? AND w.status IN (?, ?)`, q.taskID, CommandQueued, CommandRunning).Scan(&n); err != nil {
-				return Command{}, false, fmt.Errorf("claim keeper work %d: read the keeper work of the parents of %s: %w; check that the mill database is readable and retry", q.id, q.taskID, err)
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM commands WHERE task_id = ? AND status = ?`,
+				q.taskID, CommandRunning).Scan(&n); err != nil {
+				return Command{}, false, fmt.Errorf("claim command %d: read the running commands of %s: %w; check that the mill database is readable and retry", q.id, q.taskID, err)
 			}
 			if n > 0 {
 				continue
 			}
 		}
-		claim, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
-			FROM task_claims WHERE task_id = ?`, q.taskID))
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-		case err != nil:
-			return Command{}, false, fmt.Errorf("claim keeper work %d: read the claim on %s: %w", q.id, q.taskID, err)
-		case claim.Owner == c.Owner:
-		case deadClaims[q.taskID] == claim.Owner:
-			if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, q.taskID, claim.Owner); err != nil {
-				return Command{}, false, fmt.Errorf("claim keeper work %d: delete the dead claim on %s: %w", q.id, q.taskID, err)
+		claimTask := takesTaskClaim(q.kind, q.taskID)
+		if claimTask {
+			ok, err := s.claimableTask(ctx, tx, c, q.id, q.kind, q.taskID, deadClaims)
+			if err != nil {
+				return Command{}, false, err
 			}
-		default:
-			continue // held by a live claimer, or claimed since the read
+			if !ok {
+				continue
+			}
 		}
 		claimed := at.UTC().Format(timeLayout)
 		var started any // NULL until StartCommand for a pending claim
@@ -160,80 +211,130 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = ?, claimed_at = ?, started_at = ?,
 			waiting = '' WHERE id = ?`, CommandRunning, c.Owner, claimed, started, q.id); err != nil {
-			return Command{}, false, fmt.Errorf("claim keeper work %d: %w; check that the mill database is writable and retry", q.id, err)
+			return Command{}, false, fmt.Errorf("claim command %d: %w; check that the mill database is writable and retry", q.id, err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO task_claims (task_id, owner, pid, command, executable, claimed_at)
+		if claimTask {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO task_claims (task_id, owner, pid, command, executable, claimed_at)
 			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (task_id) DO UPDATE SET owner = excluded.owner, pid = excluded.pid,
 			command = excluded.command, executable = excluded.executable, claimed_at = excluded.claimed_at,
 			activity = '', activity_since = NULL`,
-			q.taskID, c.Owner, c.PID, c.Command, c.Executable, s.ts()); err != nil {
-			return Command{}, false, fmt.Errorf("claim keeper work %d: claim task %s: %w; check that the mill database is writable and retry", q.id, q.taskID, err)
+				q.taskID, c.Owner, c.PID, c.Command, c.Executable, s.ts()); err != nil {
+				return Command{}, false, fmt.Errorf("claim command %d: claim task %s: %w; check that the mill database is writable and retry", q.id, q.taskID, err)
+			}
 		}
 		w, err := readCommand(ctx, tx, q.id)
 		if err != nil {
-			return Command{}, false, fmt.Errorf("claim keeper work %d: %w", q.id, err)
+			return Command{}, false, fmt.Errorf("claim command %d: %w", q.id, err)
 		}
 		if err := tx.Commit(); err != nil {
-			return Command{}, false, fmt.Errorf("claim keeper work %d: %w; check that the mill database is writable and retry", q.id, err)
+			return Command{}, false, fmt.Errorf("claim command %d: %w; check that the mill database is writable and retry", q.id, err)
 		}
 		return w, true, nil
 	}
-	// Nothing to take, but items of dead processes may have been queued again.
+	// Nothing to take, but commands of dead processes may have been queued again.
 	if err := tx.Commit(); err != nil {
-		return Command{}, false, fmt.Errorf("claim keeper work: %w; check that the mill database is writable and retry", err)
+		return Command{}, false, fmt.Errorf("claim command: %w; check that the mill database is writable and retry", err)
 	}
 	return Command{}, false, nil
 }
 
-// keeperWorkClaims reads, for ClaimCommand by c, the running keeper work of the store's
-// repository with the claim each owner holds on its task, and the claims of other owners than
-// c on the tasks of queued items.
+// claimableTask reports, inside the transaction of a claim by c, whether command id of kind
+// on taskID may claim its task: the task is not busy, a keeper gate's parents have no command
+// queued or running, and the task has no live claim of another claimer. A claim judged dead
+// (deadClaims) is deleted.
+func (s *Store) claimableTask(ctx context.Context, tx *sql.Tx, c Claimer, id int64, kind, taskID string, deadClaims map[string]string) (bool, error) {
+	busy, doing, err := s.claimTaskState(ctx, tx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("claim command %d: %w", id, err)
+	}
+	if busy != nil || doing != "" {
+		return false, nil // the task is worked on, or gone: not now
+	}
+	if kind == CommandKeeperGate {
+		// A keeper gate waits while a parent has a command queued or running: the parent is
+		// about to change.
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM commands w JOIN deps d ON d.depends_on = w.task_id
+			WHERE d.task_id = ? AND w.status IN (?, ?)`, taskID, CommandQueued, CommandRunning).Scan(&n); err != nil {
+			return false, fmt.Errorf("claim command %d: read the commands of the parents of %s: %w; check that the mill database is readable and retry", id, taskID, err)
+		}
+		if n > 0 {
+			return false, nil
+		}
+	}
+	claim, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
+		FROM task_claims WHERE task_id = ?`, taskID))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return false, fmt.Errorf("claim command %d: read the claim on %s: %w", id, taskID, err)
+	case claim.Owner == c.Owner:
+	case deadClaims[taskID] == claim.Owner:
+		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, taskID, claim.Owner); err != nil {
+			return false, fmt.Errorf("claim command %d: delete the dead claim on %s: %w", id, taskID, err)
+		}
+	default:
+		return false, nil // held by a live claimer, or claimed since the read
+	}
+	return true, nil
+}
+
+// keeperWorkClaims reads, for ClaimCommand by c, the running commands of the store's
+// repository, each with the claim its holder holds on its task (or, for a command that takes
+// no task claim, the holder's process), and the claims of other owners than c on the tasks of
+// queued commands.
 func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommandRunning, []TaskClaim, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.holder, w.task_id,
+	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.kind, w.holder, w.task_id,
 		COALESCE(c.task_id, ''), COALESCE(c.owner, ''), COALESCE(c.pid, 0), COALESCE(c.command, ''),
 		COALESCE(c.executable, '')
 		FROM commands w LEFT JOIN task_claims c ON c.task_id = w.task_id AND c.owner = w.holder
 		WHERE w.status = ? AND `+s.commandCond("w.")+` ORDER BY w.id`,
 		s.withCommandScope(CommandRunning)...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("claim keeper work: list the running items: %w; check that the mill database is readable and retry", err)
+		return nil, nil, fmt.Errorf("claim command: list the running commands: %w; check that the mill database is readable and retry", err)
 	}
 	var running []claimCommandRunning
 	for rows.Next() {
 		var r claimCommandRunning
-		if err := rows.Scan(&r.id, &r.owner, &r.taskID, &r.claim.TaskID, &r.claim.Owner, &r.claim.PID,
+		if err := rows.Scan(&r.id, &r.kind, &r.owner, &r.taskID, &r.claim.TaskID, &r.claim.Owner, &r.claim.PID,
 			&r.claim.Command, &r.claim.Executable); err != nil {
 			rows.Close()
-			return nil, nil, fmt.Errorf("claim keeper work: read the running items: %w", err)
+			return nil, nil, fmt.Errorf("claim command: read the running commands: %w", err)
+		}
+		if !takesTaskClaim(r.kind, r.taskID) {
+			r.claim = holderClaim(r.taskID, r.owner)
+			if r.owner == "" {
+				r.claim.Owner = ""
+			}
 		}
 		running = append(running, r)
 	}
 	if err := rows.Close(); err != nil {
-		return nil, nil, fmt.Errorf("claim keeper work: read the running items: %w", err)
+		return nil, nil, fmt.Errorf("claim command: read the running commands: %w", err)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("claim keeper work: read the running items: %w; check that the mill database is readable and retry", err)
+		return nil, nil, fmt.Errorf("claim command: read the running commands: %w; check that the mill database is readable and retry", err)
 	}
 
 	rows, err = s.db.QueryContext(ctx, `SELECT DISTINCT c.task_id, c.owner, c.pid, c.command, c.executable
 		FROM task_claims c JOIN commands w ON w.task_id = c.task_id
-		WHERE w.status = ? AND c.owner != ? AND `+s.commandCond("w.")+` ORDER BY c.task_id`,
-		s.withCommandScope(CommandQueued, c.Owner)...)
+		WHERE w.status = ? AND w.kind != ? AND c.owner != ? AND `+s.commandCond("w.")+` ORDER BY c.task_id`,
+		s.withCommandScope(CommandQueued, CommandGate, c.Owner)...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("claim keeper work: list the claims on queued work: %w; check that the mill database is readable and retry", err)
+		return nil, nil, fmt.Errorf("claim command: list the claims on queued commands: %w; check that the mill database is readable and retry", err)
 	}
 	defer rows.Close()
 	var held []TaskClaim
 	for rows.Next() {
 		var h TaskClaim
 		if err := rows.Scan(&h.TaskID, &h.Owner, &h.PID, &h.Command, &h.Executable); err != nil {
-			return nil, nil, fmt.Errorf("claim keeper work: read the claims on queued work: %w", err)
+			return nil, nil, fmt.Errorf("claim command: read the claims on queued commands: %w", err)
 		}
 		held = append(held, h)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("claim keeper work: read the claims on queued work: %w; check that the mill database is readable and retry", err)
+		return nil, nil, fmt.Errorf("claim command: read the claims on queued commands: %w; check that the mill database is readable and retry", err)
 	}
 	return running, held, nil
 }

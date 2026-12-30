@@ -1821,14 +1821,14 @@ func (w *runCommand) retried(goal string) bool {
 
 // Claim takes the next queued item the claimer can take (store.ClaimCommand).
 func (w *runCommand) Claim(ctx context.Context) (store.Command, bool, error) {
-	return w.s.ClaimCommand(ctx, w.claimer, w.now())
+	return w.s.ClaimCommand(ctx, w.claimer, w.now(), store.ClaimAll())
 }
 
 // ClaimPending takes the next queued item the claimer can take without starting it
 // (store.ClaimCommandPending), for the scheduler to start once it has room
 // (scheduler.CommandTracker).
 func (w *runCommand) ClaimPending(ctx context.Context) (store.Command, bool, error) {
-	return w.s.ClaimCommandPending(ctx, w.claimer, w.now())
+	return w.s.ClaimCommandPending(ctx, w.claimer, w.now(), store.ClaimAll())
 }
 
 // Waiting records note as what the claimed, unstarted item waits on.
