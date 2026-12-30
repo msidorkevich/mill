@@ -5,6 +5,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -127,6 +128,12 @@ type Options struct {
 	// and warns in the header when a name is missing or the call fails. nil checks nothing. It
 	// must only read.
 	MissingHookEnv func(root string) ([]string, error)
+	// SchemaCheck reports whether the database is still readable by this binary
+	// (store.CheckSchema). The dashboard calls it on each refresh tick before any store read.
+	// An error matching store.ErrSchemaNewer is fatal: the dashboard stops reading, shows the
+	// message and quits (Model.Fatal returns it). Any other error is shown as a read error and
+	// the dashboard keeps running. nil checks nothing. It must only read.
+	SchemaCheck func(context.Context) error
 }
 
 // Overlays drawn over the dashboard.
@@ -213,6 +220,9 @@ type Model struct {
 	notice   string
 	snap     snapshot
 	quitting bool
+	// fatal is the error that stopped the dashboard (a database schema newer than this mill);
+	// the view shows it and the program quits.
+	fatal error
 	// token is the store's change token at the last full read; read says one succeeded.
 	// needsAt is when Needs was last computed; fullAt when the store was last read in full.
 	token   int64
@@ -323,6 +333,10 @@ func New(opts Options) *Model {
 func (m *Model) tick() tea.Cmd {
 	return tea.Tick(m.opts.PollInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
+
+// Fatal returns the error that stopped the dashboard, or nil: a database schema newer than
+// this mill (store.ErrSchemaNewer).
+func (m *Model) Fatal() error { return m.fatal }
 
 // Init polls at once; handling that tick starts the next one, so only one tick chain runs.
 func (m *Model) Init() tea.Cmd {
@@ -817,6 +831,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.reuseFrame = false
 	switch msg := msg.(type) {
 	case tickMsg:
+		if m.fatal != nil {
+			return m, tea.Quit
+		}
+		if m.opts.SchemaCheck != nil {
+			if err := m.opts.SchemaCheck(context.Background()); err != nil {
+				if errors.Is(err, store.ErrSchemaNewer) {
+					m.fatal = err
+					return m, tea.Quit
+				}
+				// Shown like a read error; no store read this tick, and the next good check
+				// reads in full again so the error clears.
+				m.snap.Err = err
+				m.snap.At = m.opts.Now()
+				m.read = false
+				return m, tea.Batch(m.render(), m.tick())
+			}
+		}
 		starts := !m.reading
 		cmd := m.refresh(false)
 		if starts {
@@ -1076,6 +1107,9 @@ const helpText = `Keys (actions act on the selection of the focused pane)
 // followed by the output panel; then the status line. After an Update that changed nothing
 // shown it returns the last frame without building the panes.
 func (m *Model) View() string {
+	if m.fatal != nil {
+		return m.fatal.Error() + "\n"
+	}
 	if m.quitting {
 		return ""
 	}
