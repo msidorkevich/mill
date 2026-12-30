@@ -21,7 +21,7 @@ import (
 var actionVerbs = map[string]string{
 	"a": "approve", "c": "changes", "x": "reject", "r": "retry", "o": "open worktree", "l": "log",
 	"A": "approve plan", "m": "sync", "g": "gate log", "R": "run", needs.HookRunKey: "hook run",
-	"k": "keep watch", "S": "run every goal", "b": "grant budget", republishKey: "republish",
+	"k": "run goal", "S": "run every goal", "b": "grant budget", republishKey: "republish",
 }
 
 // republishKey is the TUI key that pushes a published task again (`mill task republish`) on a
@@ -307,7 +307,7 @@ func (m *Model) action(key string) (cmd tea.Cmd, ok bool) {
 		}
 		return m.runGoal(dir, sel.goal.ID), true
 	case "k":
-		return m.toggleKeepWatch(sel.goal), true
+		return m.toggleGoalRun(sel.goal), true
 	case "S":
 		return m.runEveryGoal(sel), true
 	case "m":

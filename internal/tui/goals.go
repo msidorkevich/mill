@@ -20,15 +20,15 @@ type goalsView struct {
 	cmds *commands
 	// dir returns the directory a command on the goal runs in; ok is false when its repository
 	// is gone (the status line then says why).
-	dir      func(verb string, g store.Goal) (dir string, ok bool)
-	run      func(dir, goal string) tea.Cmd // runs the goal (Model.runGoal)
-	keep     func(g store.Goal) tea.Cmd     // starts or stops the goal's watch (Model.toggleKeepWatch)
-	snap     snapshot
-	cursor   int
-	input    textinput.Model
-	inputing bool
-	loading  bool // a read is in flight or pending: a missing goal may not be listed yet
-	color    bool // draw the status column in its status colour
+	dir       func(verb string, g store.Goal) (dir string, ok bool)
+	run       func(dir, goal string) tea.Cmd // runs the goal (Model.runGoal)
+	toggleRun func(g store.Goal) tea.Cmd     // starts or interrupts the goal's mill run (Model.toggleGoalRun)
+	snap      snapshot
+	cursor    int
+	input     textinput.Model
+	inputing  bool
+	loading   bool // a read is in flight or pending: a missing goal may not be listed yet
+	color     bool // draw the status column in its status colour
 }
 
 func newGoalsView(cmds *commands, dir func(string, store.Goal) (string, bool)) *goalsView {
@@ -124,10 +124,10 @@ func (v *goalsView) updateKey(msg tea.KeyMsg) tea.Cmd {
 	case "k":
 		g, ok := v.selected()
 		if !ok {
-			v.noGoal("keep", "no goal selected")
+			v.noGoal("run", "no goal selected")
 			return nil
 		}
-		return v.keep(g)
+		return v.toggleRun(g)
 	}
 	return nil
 }
@@ -182,7 +182,7 @@ func (v *goalsView) View(width, height int) string {
 	}
 	rows := v.rows(cols, titleMax)
 	b.WriteString(window(rows, v.cursor, height-strings.Count(b.String(), "\n")-1))
-	b.WriteString("\nn new plan  A/enter approve  R run  k keep (again: stop)\n")
+	b.WriteString("\nn new plan  A/enter approve  R run  k run goal (again: interrupt)\n")
 	return clip(b.String(), width, height)
 }
 

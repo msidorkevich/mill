@@ -229,8 +229,6 @@ type Model struct {
 	tornForced bool
 	// autos is what the dashboard knows of the mill runs it started, by repository root.
 	autos map[string]*autoWatch
-	// keeps are the watches k started, by goal id.
-	keeps map[string]*startedKeep
 	// frame is the last frame View built and frameClock the elapsed times it showed (see
 	// tasksPane.clock); reuseFrame says the last Update changed nothing it shows, so View
 	// returns frame as it is.
@@ -308,7 +306,7 @@ func New(opts Options) *Model {
 	m.acts = newTaskActions(cmds, m.taskDir, opts.Getenv, opts.Edit, opts.TempDir)
 	m.goals = newGoalsView(cmds, m.goalDir)
 	m.goals.run = m.runGoal
-	m.goals.keep = m.toggleKeepWatch
+	m.goals.toggleRun = m.toggleGoalRun
 	m.goals.color = m.tasks.color
 	m.tasks.auto = m.autoWatchLine
 	m.tasks.read = opts.Planned
@@ -515,7 +513,6 @@ func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 		}
 		return nil
 	}
-	m.reportPasses()
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
 	if m.overlay == overlayMerge && (msg.full || msg.needsRan) {
@@ -1043,7 +1040,7 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     n                plan a new goal
     A / enter        approve the selected draft plan
     R                run the selected goal in the background (log .mill/runs/<goal>-run.log)
-    k                keep the goal mergeable; press again to stop
+    k                run the goal in the background (mill run <goal>); press again to interrupt it
   Tasks
     enter            open the task detail (esc returns)
     a                approve the selected task (verified or published)
@@ -1056,14 +1053,14 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     l                show the log of its latest attempt (task detail)
     g                on the combined check row: show its newest gate log (esc returns)
     A                approve the plan of the shown goal (draft)
-    k                keep the shown goal mergeable; press again to stop
+    k                run the shown goal in the background; press again to interrupt it
   Needs you
     enter            open the task detail; on a PR comments item, its comment list (esc returns)
     a c x r o l      act on the item's task, as in Tasks
     A                approve the plan of an "approve the plan" item
     R                run the goal of a "run the goal" or stuck item in the background
     m                run mill sync (merge items in Needs you)
-    k                keep the goal of a no-watch item mergeable; press again to stop
+    k                run the goal of a no-watch item in the background; press again to interrupt it
     H                re-run the publish hook of a "PR not opened" item (mill hook run)
     U                push the task of a "no CI run since the push" item again (mill task republish)
   PR comments list

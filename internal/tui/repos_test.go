@@ -248,7 +248,7 @@ func TestTUIReposActionKeysRunInSelectedGoalsRepository(t *testing.T) {
 	}{
 		{"g1", "R", fx.alpha, "run g1"},
 		{"g2", "R", fx.beta, "run g2"},
-		{"g2", "k", fx.beta, "keep g2 --watch"},
+		{"g2", "k", fx.beta, "run g2"},
 		{"g1", "m", fx.alpha, "sync"},
 	} {
 		tuiReposSelectGoal(t, r, tc.goal)
@@ -345,7 +345,7 @@ func TestTUIReposActionOnGoneRepositoryRunsNothingAndSaysWhy(t *testing.T) {
 	for _, key := range []string{"R", "k"} {
 		tuiReposSelectGoal(t, r, "g3")
 		press(r.m, key)
-		if s := actStatus(r.m); !strings.Contains(s, actionVerbs[key]+" g3: "+why) && !strings.Contains(s, "keep g3: "+why) {
+		if s := actStatus(r.m); !strings.Contains(s, actionVerbs[key]+" g3: "+why) && !strings.Contains(s, "run g3: "+why) {
 			t.Errorf("%s on g3: status = %q, want it to say %q", key, s, why)
 		}
 	}

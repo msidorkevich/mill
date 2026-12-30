@@ -320,10 +320,10 @@ func TestAutoWatchOffStartsNothingAndKeepsTheWarningAndK(t *testing.T) {
 	if l := tklLine(m); !strings.Contains(l, "⚠ keeper: no watch running") || !strings.Contains(l, "press k") {
 		t.Errorf("keeper line = %q, want the no-watch warning:\n%s", l, screen(m))
 	}
-	fx.f.Script(FakeResult{Running: true}, "keep", "g1", "--watch")
+	fx.f.Script(FakeResult{Running: true}, "run", "g1")
 	press(m, "k")
 	calls := fx.f.Calls()
-	if len(calls) != 1 || calls[0].Method != "Start" || !slices.Equal(calls[0].Args, []string{"keep", "g1", "--watch"}) {
-		t.Errorf("k ran %+v, want one Start of keep g1 --watch", calls)
+	if len(calls) != 1 || calls[0].Method != "Start" || !slices.Equal(calls[0].Args, []string{"run", "g1"}) {
+		t.Errorf("k ran %+v, want one Start of run g1", calls)
 	}
 }

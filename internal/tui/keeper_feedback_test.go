@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,40 +24,13 @@ func tkfOpen(t *testing.T) *tawFixture {
 	return fx
 }
 
-// tkfPressK presses k on g1 and records the started process's watch, whose id it returns.
-func tkfPressK(t *testing.T) (*tawFixture, int64) {
+// tkfPressK presses k on g1 with the fake runner's start of `mill run g1` running.
+func tkfPressK(t *testing.T) *tawFixture {
 	t.Helper()
 	fx := tkfOpen(t)
-	fx.f.Script(FakeResult{Running: true}, "keep", "g1", "--watch")
+	fx.f.Script(FakeResult{Running: true}, "run", "g1")
 	press(fx.m, "k")
-	return fx, fx.watch(t, "k", 4343, "g1")
-}
-
-// tkfEndPass records that a pass of watch id ended now and refreshes the dashboard.
-func tkfEndPass(t *testing.T, fx *tawFixture, id int64, passErr string, actions ...string) {
-	t.Helper()
-	if err := fx.s.KeeperPassEnded(context.Background(), id, fx.now, actions, passErr, fx.now.Add(5*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	fx.tick(time.Second)
-}
-
-// tkfWantPasses fails unless want are the pass reports of g1 in the output panel, with the
-// last one on the screen.
-func tkfWantPasses(t *testing.T, m *Model, want ...string) {
-	t.Helper()
-	var got []string
-	for _, e := range m.cmds.entries {
-		if e.proc == nil && strings.Contains(e.note, "keep g1: ") {
-			got = append(got, e.note)
-		}
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("pass lines = %q, want %q", got, want)
-	}
-	if v := screen(m); len(want) > 0 && !strings.Contains(v, want[len(want)-1]) {
-		t.Errorf("the screen lacks %q:\n%s", want[len(want)-1], v)
-	}
+	return fx
 }
 
 // tkfHold takes the run lock of the repository at root for sc until the test ends.
@@ -79,52 +51,46 @@ func tkfHold(t *testing.T, root string, sc runlock.Scope) {
 	})
 }
 
-func TestKeepKeySaysTheWatchStarted(t *testing.T) {
+func TestKeepKeySaysTheRunStarted(t *testing.T) {
 	t.Parallel()
-	fx, _ := tkfPressK(t)
-	want := "started a keeper watch of g1; the output panel shows what each pass did"
+	fx := tkfPressK(t)
+	want := "started mill run g1; press k again to interrupt it; log " + filepath.Join(".mill", "runs", "g1-run.log")
 	if s := statusLine(fx.m); s != want {
 		t.Errorf("status line = %q, want %q", s, want)
 	}
 }
 
-func TestKeeperPassIsReportedOnceWithWhatItDid(t *testing.T) {
-	t.Parallel()
-	fx, id := tkfPressK(t)
-	fx.tick(time.Second)
-	tkfWantPasses(t, fx.m) // no pass ended yet
-	first := "keep g1: restacked 1, re-published 1, re-ran CI 1"
-	tkfEndPass(t, fx, id, "", "checked merges", "polled CI", "restacked 1", "re-published 1", "re-ran CI 1")
-	tkfWantPasses(t, fx.m, first)
-	fx.tick(time.Second)
-	fx.tick(31 * time.Second) // reads the watches again
-	tkfWantPasses(t, fx.m, first)
-	tkfEndPass(t, fx, id, "", "checked merges", "polled CI", "combined check passed")
-	fx.tick(31 * time.Second)
-	tkfWantPasses(t, fx.m, first, "keep g1: nothing to do")
-	tkfEndPass(t, fx, id, "fetch origin:\ntimeout", "checked merges")
-	fx.tick(31 * time.Second)
-	tkfWantPasses(t, fx.m, first, "keep g1: nothing to do", "✗ keep g1: the pass failed: fetch origin: timeout")
-}
-
-func TestKeeperPassOfAWatchStartedElsewhereIsNotReported(t *testing.T) {
+func TestKeepKeyRunLogsUnderMillRunsAndStaysInterruptible(t *testing.T) {
 	t.Parallel()
 	fx := tkfOpen(t)
-	tkfEndPass(t, fx, fx.watch(t, "terminal", 99, "g1"), "", "restacked 1")
-	tkfWantPasses(t, fx.m)
+	fx.f.Script(FakeResult{Stdout: "g1: picking tasks\n", Running: true}, "run", "g1")
+	press(fx.m, "k")
+	log := filepath.Join(fx.root, ".mill", "runs", "g1-run.log")
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("k wrote no run log: %v", err)
+	}
+	if !strings.Contains(string(b), "g1: picking tasks") {
+		t.Errorf("run log %s = %q, want the run's output", log, b)
+	}
+	press(fx.m, "k")
+	if n := fx.f.Procs()[0].Interrupts(); n != 1 {
+		t.Errorf("interrupts after the second k = %d, want 1", n)
+	}
 }
 
-func TestKeepKeyStartsNoWatchWhileARunHoldsTheLock(t *testing.T) {
+func TestKeepKeyStartsNothingWhileARunHoldsTheLock(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		sc     runlock.Scope
 		holder string
+		want   string
 		keys   []string
 	}{
-		"every goal":                  {runlock.Scope{}, "mill run", []string{"k"}},
-		"same goal":                   {runlock.Scope{Goal: "g1"}, "mill run g1", []string{"k"}},
-		"another goal":                {runlock.Scope{Goal: "g99"}, "mill run g99", []string{"k"}},
-		"another goal, in Tasks pane": {runlock.Scope{Goal: "g99"}, "mill run g99", []string{"tab", "k"}},
+		"every goal":                  {runlock.Scope{}, "mill run", "already runs g1", []string{"k"}},
+		"same goal":                   {runlock.Scope{Goal: "g1"}, "mill run g1", "already runs g1", []string{"k"}},
+		"another goal":                {runlock.Scope{Goal: "g99"}, "mill run g99", "holds the run lock and runs only g99: g1 starts when it ends", []string{"k"}},
+		"another goal, in Tasks pane": {runlock.Scope{Goal: "g99"}, "mill run g99", "holds the run lock and runs only g99: g1 starts when it ends", []string{"tab", "k"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -134,27 +100,30 @@ func TestKeepKeyStartsNoWatchWhileARunHoldsTheLock(t *testing.T) {
 			if calls := fx.f.Calls(); len(calls) != 0 {
 				t.Errorf("k started %+v, want nothing", calls)
 			}
-			want := fmt.Sprintf("%s (pid %d) already keeps g1: it watches every goal of the repository, so no second watch was started", tc.holder, os.Getpid())
-			if s := statusLine(fx.m); s != want {
-				t.Errorf("status line = %q, want %q", s, want)
+			want := fmt.Sprintf("%s (pid %d) ", tc.holder, os.Getpid())
+			if s := statusLine(fx.m); !strings.HasPrefix(s, want) || !strings.Contains(s, tc.want) {
+				t.Errorf("status line = %q, want it to start with %q and say %q", s, want, tc.want)
 			}
 		})
 	}
 }
 
-func TestKeepKeyStartsWatchWhileATaskHoldsTheLock(t *testing.T) {
+func TestKeepKeyStartsNothingWhileATaskHoldsTheLock(t *testing.T) {
 	t.Parallel()
 	fx := tkfOpen(t)
 	tkfHold(t, fx.root, runlock.Scope{Task: "g1/b"})
 	press(fx.m, "k")
-	if got, want := lastStart(t, fx.f), []string{"keep", "g1", "--watch"}; !slices.Equal(got, want) {
-		t.Errorf("k started %q, want %q", got, want)
+	if calls := fx.f.Calls(); len(calls) != 0 {
+		t.Errorf("k started %+v, want nothing", calls)
+	}
+	if s := statusLine(fx.m); !strings.Contains(s, "mill task run g1/b") || !strings.Contains(s, "runs only g1/b") {
+		t.Errorf("status line = %q, want it to say the task run holds the lock", s)
 	}
 }
 
-func TestKeepKeyStopsItsWatchWhileARunHoldsTheLock(t *testing.T) {
+func TestKeepKeyInterruptsItsRunWhileARunHoldsTheLock(t *testing.T) {
 	t.Parallel()
-	fx, _ := tkfPressK(t)
+	fx := tkfPressK(t)
 	tkfHold(t, fx.root, runlock.Scope{Goal: "g99"})
 	press(fx.m, "k")
 	if n := fx.f.Procs()[0].Interrupts(); n != 1 {
@@ -179,7 +148,7 @@ func TestKeepKeyStartsNothingWhenTheLockCannotBeRead(t *testing.T) {
 	if calls := fx.f.Calls(); len(calls) != 0 {
 		t.Errorf("k started %+v, want nothing", calls)
 	}
-	if s := actStatus(fx.m); !strings.Contains(s, "keep watch g1: cannot tell whether mill run holds the run lock") {
+	if s := actStatus(fx.m); !strings.Contains(s, "run goal g1: cannot tell whether mill run holds the run lock") {
 		t.Errorf("status line = %q, want it to say that the lock cannot be read", s)
 	}
 }

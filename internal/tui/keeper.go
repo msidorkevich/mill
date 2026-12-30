@@ -1,7 +1,11 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -206,25 +210,18 @@ func lastPass(w store.KeeperWatch) time.Time {
 	return w.PassEndedAt
 }
 
-// startedKeep is the `mill keep <goal> --watch` k started for a goal.
-type startedKeep struct {
-	started time.Time // when k started it: its watch record is not older
-	watch   int64     // the id of its watch record; 0 until the record is seen
-	// reported is the end of the last pass reported in the output panel; zero before any.
-	reported time.Time
-}
-
-// toggleKeepWatch is k on goal g: it interrupts the goal's `mill keep <goal> --watch` when this
-// dashboard runs it, and otherwise starts it in the goal's repository. While a `mill run` that
-// is not limited to one task holds the run lock it starts nothing and says that the run keeps
-// the goal; nothing is started either when the holder cannot be read.
-func (m *Model) toggleKeepWatch(g store.Goal) tea.Cmd {
-	args := []string{"keep", g.ID, "--watch"}
+// toggleGoalRun is k on goal g: it interrupts the goal's `mill run <goal>` when this dashboard
+// started it, and otherwise starts it in the goal's repository. When a run that covers the goal
+// holds the run lock it starts nothing and says which run covers the goal; when the holder runs
+// something else it says what the holder runs. Nothing is started either when the holder cannot
+// be read.
+func (m *Model) toggleGoalRun(g store.Goal) tea.Cmd {
+	args := []string{"run", g.ID}
 	if e := m.cmds.latestRunning(isArgs(args...)); e != nil {
-		m.cmds.interrupt(e, "keep "+g.ID)
+		m.cmds.interrupt(e, "run "+g.ID)
 		return nil
 	}
-	dir, ok := m.goalDir("keep", g)
+	dir, ok := m.goalDir("run", g)
 	if !ok {
 		return nil
 	}
@@ -233,60 +230,66 @@ func (m *Model) toggleKeepWatch(g store.Goal) tea.Cmd {
 	case err != nil:
 		m.refuse("k", g.ID, fmt.Sprintf("%v; nothing was started: press k to try again", err))
 		return nil
-	case lock.state != lockFree && lock.scope.Task == "":
-		m.notice = fmt.Sprintf("%s (pid %d) already keeps %s: it watches every goal of the repository, so no second watch was started", lock.holderCmd(), lock.pid, g.ID)
+	case lock.state == lockCovered:
+		m.notice = fmt.Sprintf("%s (pid %d) already runs %s: no second run was started", lock.holderCmd(), lock.pid, g.ID)
+		return nil
+	case lock.state == lockOther:
+		m.notice = lock.otherLine(g.ID)
 		return nil
 	}
-	now := m.opts.Now()
-	cmd := m.cmds.start(dir, args...)
+	cmd, shown := m.cmds.startLogged(dir, g.ID+"-run.log", args...)
 	if m.cmds.latestRunning(isArgs(args...)) != nil { // nil when it could not start
-		if m.keeps == nil {
-			m.keeps = map[string]*startedKeep{}
-		}
-		m.keeps[g.ID] = &startedKeep{started: now}
-		m.notice = fmt.Sprintf("started a keeper watch of %s; the output panel shows what each pass did", g.ID)
+		m.notice = fmt.Sprintf("started mill run %s; press k again to interrupt it; log %s", g.ID, shown)
 	}
 	return cmd
 }
 
-// reportPasses adds one line to the output panel for each pass that ended since the last
-// refresh in a watch k started.
-func (m *Model) reportPasses() {
-	for _, w := range m.snap.Keeper {
-		k := m.keeps[w.GoalID]
-		if k == nil || w.Command != "keep" || w.StartedAt.Before(k.started) {
-			continue
-		}
-		if k.watch == 0 {
-			k.watch = w.ID
-		}
-		if w.ID != k.watch || !w.PassEndedAt.After(k.reported) {
-			continue
-		}
-		k.reported = w.PassEndedAt
-		if w.PassError != "" {
-			m.cmds.note("✗ keep %s: the pass failed: %s", w.GoalID, strx.OneLine(w.PassError))
-			continue
-		}
-		m.cmds.note("keep %s: %s", w.GoalID, passDid(w.Actions))
+// startLogged is start whose output also goes to <repo>/.mill/runs/<logName>, appended, where
+// dir is the repository root. The command stays in the output panel
+// and can be interrupted like any started command. It returns the wait command (nil when
+// nothing started) and the log as the panel shows it. A log that cannot be opened starts
+// nothing; a log that cannot be closed makes the wait report an error.
+func (c *commands) startLogged(dir, logName string, args ...string) (tea.Cmd, string) {
+	paths := project.PathsAt(dir)
+	logPath := filepath.Join(paths.Runs, logName)
+	shown := logPath
+	if rel, err := filepath.Rel(dir, logPath); err == nil {
+		shown = rel
 	}
+	name := "mill " + strings.Join(args, " ")
+	if err := os.MkdirAll(paths.Runs, 0o755); err != nil {
+		c.note("✗ %s: could not start: create the log directory: %v", name, err)
+		return nil, shown
+	}
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		c.note("✗ %s: could not start: open its log: %v", name, err)
+		return nil, shown
+	}
+	out := &lockedBuffer{}
+	p, err := c.runner.Start(dir, args, io.MultiWriter(out, log))
+	if err != nil {
+		c.note("✗ %s: could not start: %v", name, errors.Join(err, closeLog(log)))
+		return nil, shown
+	}
+	c.nextID++
+	e := &entry{id: c.nextID, args: args, proc: p, out: out}
+	c.entries = append(c.entries, e)
+	return func() tea.Msg {
+		code, err := p.Wait()
+		if cerr := closeLog(log); cerr != nil && err == nil {
+			err = cerr
+		}
+		return procDoneMsg{id: e.id, code: code, err: err}
+	}, shown
 }
 
-// passDid names what a keeper pass with the recorded actions changed, or "nothing to do" when
-// it only checked.
-func passDid(actions []string) string {
-	var did []string
-	for _, a := range actions {
-		switch a {
-		case "checked merges", "polled CI", "combined check passed":
-		default:
-			did = append(did, a)
-		}
+// closeLog closes the log f and says which log failed to close.
+func closeLog(f *os.File) error {
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close log %s: %w", f.Name(), err)
 	}
-	if len(did) == 0 {
-		return "nothing to do"
-	}
-	return strings.Join(did, ", ")
+	return nil
 }
 
 // keeperDur is fmtElapsed without its zero parts: "40s", "4m", "4m05s", "2h", "1h05m".

@@ -21,10 +21,10 @@ func tkkNeeds(t *testing.T, fx *tuiReposFix, item needs.Item) *tuiReposRig {
 // dir and the second interrupts it.
 func tkkCheckToggle(t *testing.T, r *tuiReposRig, goal, dir string) {
 	t.Helper()
-	r.f.Script(FakeResult{Running: true}, "keep", goal, "--watch")
+	r.f.Script(FakeResult{Running: true}, "run", goal)
 	press(r.m, "k")
 	c := tuiReposLastStart(t, r.f)
-	if want := []string{"keep", goal, "--watch"}; !slices.Equal(c.Args, want) || c.Dir != dir {
+	if want := []string{"run", goal}; !slices.Equal(c.Args, want) || c.Dir != dir {
 		t.Fatalf("k ran %q in %q, want %q in %q", c.Args, c.Dir, want, dir)
 	}
 	press(r.m, "k")
@@ -63,7 +63,7 @@ func TestKeepKeyRefusesOtherNeedsItem(t *testing.T) {
 	fx := tuiReposStore(t)
 	r := tkkNeeds(t, fx, needs.Item{Kind: needs.KindApproveTask, GoalID: "g2", TaskID: "g2/v", What: "approve", Key: "a"})
 	press(r.m, "k")
-	want := "✗ keep watch g2: the selected item is not a goal without a watch; select a no-watch item or the goal in Goals"
+	want := "✗ run goal g2: the selected item is not a goal without a watch; select a no-watch item or the goal in Goals"
 	if got := actStatus(r.m); got != want {
 		t.Errorf("status line = %q, want %q", got, want)
 	}
