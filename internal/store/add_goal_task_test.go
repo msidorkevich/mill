@@ -124,6 +124,7 @@ func TestAddGoalTaskToApprovedGoal(t *testing.T) {
 	c := addTaskSpec("c")
 	c.DependsOn = []string{"a", "b"}
 	c.Size = ""
+	c.Spec = "build on a.go and b.go"
 	got, err := s.AddGoalTask(ctx, g, c, "make check", plan.Toolchain{})
 	if err != nil {
 		t.Fatal(err)

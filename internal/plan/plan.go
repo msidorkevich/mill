@@ -372,7 +372,8 @@ type Toolchain struct {
 // WarningsFor is Warnings plus a warning for every task check that matches a broad rule of
 // tc while checkCmd matches a covering rule of tc (the gate already runs it), the acceptance
 // warnings, the ParallelTestPackageWarnings, the GoldenOwnerWarnings, the
-// BrokenTestOwnerWarnings and the TooBigTaskWarnings.
+// BrokenTestOwnerWarnings, the TooBigTaskWarnings, the WorkflowOwnerWarnings and the
+// DeepChainWarnings.
 func (p Plan) WarningsFor(checkCmd string, tc Toolchain) []string {
 	return texts(p.WarningValuesFor(checkCmd, tc))
 }
@@ -385,7 +386,8 @@ func (p Plan) WarningValuesFor(checkCmd string, tc Toolchain) []Warning {
 	out = append(out, p.GoldenOwnerWarningValues()...)
 	out = append(out, p.BrokenTestOwnerWarningValues()...)
 	out = append(out, p.TooBigTaskWarningValues()...)
-	return append(out, p.WorkflowOwnerWarningValues(tc)...)
+	out = append(out, p.WorkflowOwnerWarningValues(tc)...)
+	return append(out, p.DeepChainWarningValues()...)
 }
 
 // MaxAcceptance is the most acceptance items a task may have before TooBigTaskWarnings
