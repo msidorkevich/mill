@@ -5075,6 +5075,63 @@ docs task ticks it and moves it into the goal's section.
   #1473 (docs only) for 30-60 minutes each, with green combined checks over every branch that could
   be merged; the operator merged them by hand. `combinedWait` should skip the branches the combined check
   leaves out (the same rule), and check them once they have moved.
+- [ ] Finding 351: the run does not retry a CI send-back in a goal it only watches.
+  `g184/goal-cli-shown-status` was sent back by CI (KP7a) at 21:37 and sat pending for about
+  11 hours. `mill needs` said "retry with the findings, or drop -> mill run g184", but the running
+  run had taken `g184` up only to watch it ("already done: all tasks verified"), so nothing restarted
+  the task until the operator ran `mill run g184`. A send-back is the goal's own work: the run that
+  covers the goal should retry it.
+- [ ] Finding 352: a conflict while moving a task onto its changed dependencies at prepare time blocks
+  without the resolver. `g184/docs-dashboard-truth` blocked with "rebasing onto them failed: moving
+  ... onto origin/master conflicts at replaying d5d139c4 in docs/PROGRESS.md; the move was aborted",
+  and waited for the operator (`mill run g184 --retry-blocked`). The keeper's restack runs rerere,
+  then the resolver agent, then the operator (KP6); the prepare-time move should do the same, since
+  a `docs/PROGRESS.md` conflict is routine when every docs task ticks findings.
+- [ ] Finding 353: two different flaky failures in a row block a task, and a flaky hold in one goal
+  stalls another. CI of #1493 (`g189`) failed with `TestHerdrCancelStopsBlockedCall`, and its re-run
+  with `TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistory`; neither test
+  is touched by the change, yet the task blocked for the operator. Meanwhile
+  `g188/publish-gate-command` was blocked "until g189 lands" because its gate hit the flaky test
+  `g189` fixes, so `g188` waited on another goal's flakes. Failures in tests the change does not
+  reach, and a different test on each run, point at flakiness: mill should re-run (and file the
+  flake) rather than block, and should not hold a task on a fix that is itself stuck.
+- [ ] Finding 354: `procState` (`internal/host/zombie_unix_test.go`) treats only `ENOENT` from
+  reading `/proc/<pid>/stat` as "the process is gone". A process that exits while the file is opened
+  gives `ESRCH`, so `waitGone` fails with "process N still exists and its state cannot be read: ...
+  no such process", and `TestHerdrCancelStopsBlockedCall` flakes on any pull request (twice on
+  #1493). `g190` fixes it. The flaky
+  `TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistory` ("keeper work =
+  [], want a running ci-fix for g1/a") failed CI of #1493 and #1494 and needs its own fix.
+- [ ] Finding 355: a blocked task's CI is no longer read, so the advice mill gives cannot work.
+  `g189` blocked at 10:06 with "fix them with mill review changes g189/fix-flaky-test or re-run CI
+  by hand". The operator re-ran CI and #1493 went green about 10:45, but the last CI status mill
+  recorded was the 10:04 failure, so the task stayed blocked until the operator merged the pull
+  request by hand. Also, #1494 (`g190`) failed CI on that known flaky test and was sent back to its
+  implementer, which wasted an attempt on a failure the change did not cause.
+- [ ] Finding 356: two goals' branches that conflict with each other hold both drafts. #1489
+  (`g187/remove-keep-watch`) and #1491 (`g188/rename-command-api`) were each green alone (probes 4
+  and 5) but conflicted together (`internal/cli/run.go`, `internal/cli/watchall.go`,
+  `internal/cli/ci_red_visibility_e2e_test.go`). The combined check named `rename-command-api` the
+  culprit and then reported "unchanged since the last check" for more than an hour, marking neither
+  ready; the operator merged #1489 by hand. The check should mark the branches that are green without
+  the culprit ready, and move the culprit onto the base (with the resolver) after they land.
+- [ ] Finding 357: mill should not reach a state where it waits on the operator for anything but a
+  merge. In one morning (findings 351-356) tasks waited for a person because of a send-back nobody
+  retried, a routine docs conflict, two unrelated flaky tests, a green re-run mill never read, and
+  two goals that conflicted with each other; each time the operator's action was mechanical (re-run,
+  retry, merge the obvious one first). Every "waits for the operator" exit should have an automatic
+  way out first: re-poll, re-run, the resolver, retry with the findings, or replan and drop. A state
+  that still needs a person should be rare, name the one decision only a person can make, and keep
+  being re-checked so it clears by itself when the cause goes away.
+- [ ] Finding 358: mill marked a pull request ready while its branch conflicted with the base.
+  When #1489 landed (about 12:08), the combined check's conflict partner of #1491
+  (`g188/rename-command-api`) was gone, so the keeper marked #1491 ready at 12:08:43 at its old
+  head, which had been made on the old base and conflicted with the new one. One pass later (12:09)
+  the run found it had to restack the branch onto the new base, did so locally, and started to gate
+  it again, but left the pull request ready, so GitHub showed a ready pull request with conflicts
+  until the new head was published. Marking ready should check that the head still merges into the
+  current base, and a restack of a ready pull request should turn it back to a draft until its new
+  head is published and green.
 
 ### Later
 
