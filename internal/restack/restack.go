@@ -2,7 +2,8 @@
 // task's own commits (gitx.SquashOwn, then a rebase with rerere), runs the resolver agent at
 // most once on a stop, and checks a resolution with the caller's gate and the verifier. Any
 // failure puts the branch back at its old head and blocks the task as a restack block, so a
-// later keep or retry tries again.
+// later keep or retry tries again; a resolution the verifier rejects (verdict fail) instead
+// sends the task back to its implementer with the verifier's findings (sendback.Send).
 //
 // Without a pipeline (Options.Pipeline nil) no agent runs: a stop that rerere did not resolve
 // is a failure, and a move never runs the gate or the verifier. With Options.ReturnConflict a
@@ -17,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/restack/restore"
+	"github.com/msidorkevich/mill/internal/sendback"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
 )
@@ -74,9 +77,13 @@ type Target struct {
 type Result struct {
 	Old, New store.Branch
 	OldStart string
-	Agent    bool   // the resolver agent resolved the stop
-	Rerere   int    // stops rerere resolved
-	Blocked  bool   // also when the gate of a resolution was flaky: New is then the moved branch
+	Agent    bool // the resolver agent resolved the stop
+	Rerere   int  // stops rerere resolved
+	Blocked  bool // also when the gate of a resolution was flaky: New is then the moved branch
+	// SentBack (with Blocked) means the verifier rejected the resolution: the branch is at its
+	// old head and the task was sent back to its implementer, pending with the verifier's
+	// findings. The caller leaves the task alone.
+	SentBack bool
 	Reason   string // why the task was blocked, or with Options.ReturnConflict why the move failed
 	// Conflict names the files of the failed step when Options.ReturnConflict is set and the
 	// move failed (non-nil, possibly empty, exactly then); the branch is then at its old head
@@ -94,11 +101,15 @@ type failure struct {
 	step   string
 	files  []string
 	detail string
+	// rejected is set when the verifier returned verdict fail: the task is sent back instead
+	// of blocked.
+	rejected *prompt.VerifierOutput
 }
 
 // Move moves branch br of task t onto tg. A conflict is resolved at most once by the resolver
 // agent; any failure restores the branch to its old head and blocks the task
-// (claimwork.BlockRestack). A resolution whose gate was flaky and that the verifier passed
+// (claimwork.BlockRestack), except a resolution the verifier rejects, which sends the task
+// back to its implementer (Result.SentBack). A resolution whose gate was flaky and that the verifier passed
 // stays, and the task is held (claimwork.Hold). A returned error means mill itself failed.
 func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target) (res Result, err error) {
 	defer func() {
@@ -204,6 +215,9 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 			return res, fmt.Errorf("%s: the resolution onto %s failed its check (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, f.step, f.detail, err)
 		}
 		res.New = old
+		if f.rejected != nil && !o.ReturnConflict {
+			return sendBack(ctx, o, t, tg, *f.rejected, res)
+		}
 		return block(ctx, o, t, tg, *f, res)
 	}
 	if flaky != nil {
@@ -344,7 +358,11 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 		return &failure{step: "the verifier", detail: "it stopped: " + stop}, nil, nil
 	}
 	if v.Verdict != "pass" {
-		return &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}, nil, nil
+		f := &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}
+		if v.Verdict == "fail" {
+			f.rejected = &v
+		}
+		return f, nil, nil
 	}
 	return nil, flaky, nil
 }
@@ -373,6 +391,39 @@ func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, r
 		return res, err
 	}
 	res.Blocked, res.Reason = true, reason
+	return res, nil
+}
+
+// sendBack sends t back to its implementer because the verifier rejected (v) the resolution
+// of the move onto tg; the branch is already back at its old head. The caller holds t's
+// claim. It works as a CI send-back does: the verifier's findings plus one naming the move.
+func sendBack(ctx context.Context, o Options, t store.Task, tg Target, v prompt.VerifierOutput, res Result) (Result, error) {
+	who := o.Claims.Who
+	if who == "" {
+		who = "restack"
+	}
+	summary := strx.OneLine(v.Summary)
+	findings := make([]prompt.Finding, 0, len(v.Findings)+1)
+	for _, f := range v.Findings {
+		f.Source = "verifier"
+		findings = append(findings, f)
+	}
+	findings = append(findings, prompt.Finding{Source: "verifier",
+		Issue: fmt.Sprintf("rebasing onto %s at %s: %s", tg.Onto, strx.Short(tg.OntoSHA), summary)})
+	reason := fmt.Sprintf("the verifier rejected the rebase onto %s: %s", tg.Onto, summary)
+	out := o.Claims.Out
+	if out == nil {
+		out = io.Discard
+	}
+	sb, err := sendback.Send(ctx, sendback.Options{Store: o.Store, TaskID: t.ID, Findings: findings, Reason: reason,
+		Claimer: &o.Claims.Claimer, Origin: store.OpOriginAuto, Command: who, Out: out})
+	if sb.Sent {
+		o.Claims.Logf("%s: the verifier rejected the rebase onto %s; sent back to its implementer", t.ID, tg.Onto)
+	}
+	if err != nil {
+		return res, fmt.Errorf("%s: the verifier rejected the rebase onto %s (%s) and the branch is unchanged, but sending the task back failed: %w", t.ID, tg.Onto, summary, err)
+	}
+	res.Blocked, res.SentBack, res.Reason = true, true, "sent back to its implementer: "+reason
 	return res, nil
 }
 

@@ -75,7 +75,8 @@ type Options struct {
 	//   - taskmove.ErrNoAgentSlot when no agent slot was free: the task is unchanged and stays
 	//     queued for the next drain;
 	//   - a *taskmove.BlockedError when the resolver, the gate or the verifier failed, or a
-	//     *taskmove.ConflictError when nothing resolved the conflict: it blocks the task;
+	//     *taskmove.ConflictError when nothing resolved the conflict: it blocks the task, except
+	//     a BlockedError with SentBack, whose task the move sent back to its implementer;
 	//   - any other error when the move could not be done: it blocks the task too.
 	// With a nil Move such a conflict blocks the task.
 	Move func(ctx context.Context, task store.Task) error
@@ -346,6 +347,12 @@ func (d *drainer) moveOntoBase(ctx context.Context, id string, attempt int) (lat
 		reason := fmt.Sprintf("publishing the approved task failed: it conflicts with the base branch and moving it failed: %v", merr)
 		var be *taskmove.BlockedError
 		if errors.As(merr, &be) {
+			if be.SentBack {
+				// The verifier rejected the resolution: the move sent the task back to its
+				// implementer, pending with the findings; it is not blocked.
+				d.logf("%s: %s", id, be.Reason)
+				return attempt, false, nil
+			}
 			reason = be.Reason
 		}
 		return attempt, false, d.blockPublish(ctx, id, attempt, reason)

@@ -63,10 +63,12 @@ type Resolver struct {
 var ErrNoAgentSlot = errors.New("no agent slot is free (max_parallel)")
 
 // BlockedError reports that a move with the resolver failed: the branch is unchanged and
-// the task was blocked with Reason.
+// the task was blocked with Reason, or, with SentBack, sent back to its implementer (the
+// verifier rejected the resolution) and left pending: the caller does not block it.
 type BlockedError struct {
-	Task   string
-	Reason string
+	Task     string
+	Reason   string
+	SentBack bool
 }
 
 func (e *BlockedError) Error() string { return e.Reason }
@@ -253,7 +255,9 @@ func Move(ctx context.Context, s *store.Store, cfg config.Config, paths project.
 // resolver once, and a resolution must pass the publish gate at the new head and the verifier.
 // It records the branch as a plain rebase does and appends a task-rebased event. A failed move
 // leaves the branch unchanged, blocks the task and returns a *BlockedError; a task that was
-// not blocked by a restack is blocked plainly, so that sync never restores it. Without a free
+// not blocked by a restack is blocked plainly, so that sync never restores it. A resolution
+// the verifier rejects sends the task back to its implementer instead (restack.Result.SentBack):
+// the task is left pending and the *BlockedError says so. Without a free
 // agent slot (Resolver.TryAgent) a conflicting move changes nothing and returns
 // ErrNoAgentSlot. It is the
 // conflict-resolving step of Move, which fills mr; call Move instead.
@@ -285,7 +289,9 @@ func MoveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths
 		return mr, fmt.Errorf("moving %s onto %s needs the resolver, but %w; the task is unchanged, move it again when a slot is free", id, mr.Onto, ErrNoAgentSlot)
 	}
 	if res.Blocked {
-		if !restackBlocked {
+		// A send-back (the verifier rejected the resolution) left the task pending with the
+		// verifier's findings: it is not blocked again.
+		if !restackBlocked && !res.SentBack {
 			now, err := s.GetTask(ctx, id)
 			if err != nil {
 				return mr, err
@@ -296,7 +302,7 @@ func MoveResolving(ctx context.Context, s *store.Store, cfg config.Config, paths
 				}
 			}
 		}
-		return mr, &BlockedError{Task: id, Reason: res.Reason}
+		return mr, &BlockedError{Task: id, Reason: res.Reason, SentBack: res.SentBack}
 	}
 	if res.UpToDate {
 		mr.UpToDate, mr.NewStart, mr.NewHead = true, mr.OldStart, mr.OldHead

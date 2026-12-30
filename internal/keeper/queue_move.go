@@ -84,13 +84,14 @@ func (k *keeper) moveQueued(ctx context.Context, t store.Task) error {
 		return fmt.Errorf("moving %s onto %s needs the resolver, but %w", t.ID, tg.Onto, taskmove.ErrNoAgentSlot)
 	}
 	if res.Blocked {
-		// A queued approval is not a restack block, which a later sync would restore.
-		if !claimwork.RestackBlocked(t) {
+		// A queued approval is not a restack block, which a later sync would restore. A task
+		// the verifier sent back is already pending with its findings.
+		if !res.SentBack && !claimwork.RestackBlocked(t) {
 			if err := k.Store.SetTaskStatus(ctx, t.ID, store.TaskBlocked, "", res.Reason); err != nil {
 				return fmt.Errorf("block %s (%s): %w", t.ID, res.Reason, err)
 			}
 		}
-		return &taskmove.BlockedError{Task: t.ID, Reason: res.Reason}
+		return &taskmove.BlockedError{Task: t.ID, Reason: res.Reason, SentBack: res.SentBack}
 	}
 	if res.UpToDate {
 		return nil
