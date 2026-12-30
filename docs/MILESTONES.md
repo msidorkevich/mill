@@ -513,17 +513,21 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
    classes, priority (CQ4) and start checks (CQ5), with one kind moved: the gate (CQ6). Task
    gates, keeper gates and combined probes become `gate <commit>` commands; the combined check
    holds no claims while its probes wait.
-2. **Agents.** Implement, verify, fix and resolve attempts become commands; starting a task is
+2. **The queue is visible.** The TUI dashboard gets a Running now pane to the right of the
+   Tasks tree (Tasks 2/3 of the width, the pane 1/3; below Tasks when the terminal is narrow). It
+   is the queue: every running and queued command of every goal and repository, with kind, task,
+   holder, elapsed time and, for a queued one, why it waits (CQ9); enter on a row opens the task.
+   `mill watch` and `mill needs` read the queue too. It shows gates at first and every further
+   kind as the next steps move it into the queue.
+3. **Agents.** Implement, verify, fix and resolve attempts become commands; starting a task is
    enqueueing its first attempt.
-3. **Quick commands.** Fetch, landing, restack, publish and re-publish, marking ready, CI polls
+4. **Quick commands.** Fetch, landing, restack, publish and re-publish, marking ready, CI polls
    and re-runs, PR comments and hook retries become commands.
-4. **The pass only decides.** `keeper.Pass` enqueues and returns; the run loop is the pass on its
+5. **The pass only decides.** `keeper.Pass` enqueues and returns; the run loop is the pass on its
    timer plus the executor, and takes up goals on every pass. The pass's catch-up logic (tasks gone
    stale during a pass, "again" passes, re-checks that a task landed while a fixer ran) goes.
    `mill keep --watch` goes (finding 349); `mill sync` and the other one-shot commands enqueue
    (CQ8).
-5. **The queue is visible.** `mill watch`, `mill needs` and the TUI's Running now pane read the
-   queue (CQ9).
 
 **Requirements:** CQ1–CQ9, KP0, KP8.
 **Exit criteria:**
@@ -534,5 +538,6 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
 - a queued combined probe holds no task's claim, and a probe and a task gate of the same tree run
   `check_cmd` once;
 - the serial steps of `keeper.Pass` are gone from the code, and no command runs inside the pass;
-- `mill watch` lists every running and queued command with why it waits;
+- the TUI's Running now pane and `mill watch` list every running and queued command with why it
+  waits;
 - a restart of `mill run` while commands are queued and running loses none and runs none twice.
