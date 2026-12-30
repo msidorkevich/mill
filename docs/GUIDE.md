@@ -26,17 +26,22 @@ make build     # bin/mill
 make install   # go install (only from a merged main)
 ```
 
-`make check` is the gate: gofmt, `go vet`, `go test` of every package, and a darwin vet. The darwin vet
-(`vet-darwin`) runs `GOOS=darwin go vet ./...` and the same with `-tags e2e`, so a change that breaks the
-macOS build is caught on any host, not only on master. It does not run the
+`make check` is the gate: gofmt, `go vet`, a darwin vet, the workflow lint and `go test`, in that order.
+In the gate (with `MILL_GATE_CHANGED_FILES` set) it runs only the steps and packages the change can
+affect. Run by hand, without the variable, it runs every step on every package. Each step prints its
+duration, for example `vet: 41s`, or a `<step> skipped: <reason>` line when the gate skips it. The
+darwin vet (`vet-darwin`) runs `GOOS=darwin go vet` and the same with `-tags e2e`, so a change that
+breaks the macOS build is caught on any host, not only on master. `make check` does not run the
 end-to-end tests tagged `e2e`, which are slow. `go vet -tags e2e` still compiles them, so they cannot
-rot unseen. `make ci` runs every test with `-tags e2e` as well, after the same formatting and vet
-checks, and CI runs `make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file
-that starts with `//go:build e2e`.
+rot unseen. `make ci` runs every step on everything, and every test with `-tags e2e` as well; CI runs
+`make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file that starts with
+`//go:build e2e`.
 
-**The workflow lint.** `make check` and `make ci` lint every `*.yml` and `*.yaml` file of
-`.github/workflows` with [actionlint](https://github.com/rhysd/actionlint) (`make lint-workflows`, which
-runs `scripts/lint-workflows.sh`). The version is pinned in the `Makefile` (`ACTIONLINT_VERSION`), and
+**The workflow lint.** `make check` lints every `*.yml` and `*.yaml` file of `.github/workflows` with
+[actionlint](https://github.com/rhysd/actionlint) (`make lint-workflows`, which runs
+`scripts/lint-workflows.sh`) only when the change touches `.github/workflows/`, `scripts/lint-workflows.sh`
+or the `Makefile`. Otherwise it prints `lint-workflows skipped: no change to .github/workflows/,
+scripts/lint-workflows.sh or the Makefile`. `make ci` always lints. The version is pinned in the `Makefile` (`ACTIONLINT_VERSION`), and
 actionlint runs through `go run`, so nothing is installed and `go.mod` does not change. The first run
 fetches it into the Go module cache, which needs the network once; later runs use the cache and need no
 network. Invalid YAML or a workflow syntax error fails the lint and prints the file, line and column. When
@@ -77,6 +82,15 @@ the gate of the change that adds it, until its line is added. A change that brea
 package it did not touch therefore fails its own gate. Packages that only reach the changed code through a longer import
 chain are left to CI, which runs `make ci` (every package, with `-tags e2e`) on every PR and catches what
 a task gate does not. Run by hand, without `MILL_GATE_CHANGED_FILES`, `make check` runs every package as before.
+
+**Which steps a change runs.** The rules live in `scripts/gate-steps.sh`, which decides fmt, vet and
+lint-workflows. When every changed path is docs-only (`docs/*`, `README.md`, `CLAUDE.md`, `AUDIT.md` or
+`.mill/*`, but not a `docs/*.go` file), the gate skips fmt, `vet` and `vet-darwin` (each prints a
+`skipped` line): no Go file changed. Its tests are then only the ones `scripts/gate-pkgs.sh` selects for
+docs, `./internal/repotest` and the contract tests. Any other change runs fmt and vet. `vet` and
+`vet-darwin` vet the packages `scripts/gate-pkgs.sh` selects, the same ones `make test` tests, or `./...`
+when the script prints `./...`. A missing or empty list, and a decision the script cannot make, run the
+step.
 
 `make check` shows live progress when [gotestsum](https://github.com/gotestyourself/gotestsum) is on
 your PATH. Install it with `brew install gotestsum` or
