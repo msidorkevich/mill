@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -233,5 +235,83 @@ func TestKeepActionsNameTheCIRerunOfAFailureAnEarlierSyncRecorded(t *testing.T) 
 	}
 	if r := ktwRunWatch(t, ctx, root, wait, nil, time.Now, "run", "g2"); waits != 1 {
 		t.Errorf("waits = %d, want 1: %+v", waits, r)
+	}
+}
+
+// The loop of `mill run` takes the pass of the merge timer's first check as its first pass: with
+// that check held until the run recorded the start of its watch, the pass that restacks is the
+// check's, the loop reads it, and no pass of the loop's own repeats it and records nothing done.
+func TestRunTakesTheFirstMergeChecksPassAsItsFirstPass(t *testing.T) {
+	t.Parallel()
+	root, bare := chainPublished(t, true)
+	h := ciPollConfigure(t, root, "1h")
+	ktwPrependConfig(t, root, "restack_gate = \"ci\"\n")
+	h.ciPollScript(t, "g2/a", "success", "")
+	h.ciPollScript(t, "g2/b", "pending", "")
+	mergeReview(t, forge(t, bare), "g2/a")
+	var held sync.Mutex
+	held.Lock()
+	var unlockOnce sync.Once
+	unlock := func() { unlockOnce.Do(held.Unlock) }
+	defer unlock()
+	// The check is let go once the run's watch of g2 is recorded, so the loop has reached its
+	// first pass.
+	hang := testenv.HangContext(t)
+	s := openTestStore(t, root)
+	go func() {
+		defer unlock()
+		runwPoll(hang, func() bool {
+			ws, err := s.KeeperWatches(hang)
+			if err != nil {
+				t.Errorf("KeeperWatches: %v", err)
+				return true
+			}
+			return slices.ContainsFunc(ws, func(w store.KeeperWatch) bool {
+				return w.Command == "run" && w.GoalID == "g2" && w.StoppedAt.IsZero()
+			})
+		})
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waits := 0
+	var read store.KeeperWatch
+	// The timer waits right after its check kicked the check's pass: that check has ended.
+	checked := make(chan struct{})
+	var checkedOnce sync.Once
+	merge := func(ctx context.Context, d time.Duration) bool {
+		checkedOnce.Do(func() { close(checked) })
+		return ktwIdle(ctx, d)
+	}
+	wait := func(context.Context, time.Duration) bool {
+		waits++
+		select {
+		case <-checked:
+		default:
+			t.Error("the loop's first pass ended before the merge timer's first check ended")
+		}
+		read = tkfEndedPass(t, root, "run", "g2", true)
+		cancel()
+		return false
+	}
+	var out, errb bytes.Buffer
+	code := Run(ctx, Env{Stdout: &out, Stderr: &errb, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
+		KeepWait: wait, MergeWait: merge, CIPollWait: ktwIdle, Now: time.Now, RunWatch: true, mergeCheckLock: &held},
+		[]string{"run", "g2"})
+	if waits != 1 {
+		t.Fatalf("waits = %d, want 1: code %d\nstdout: %s\nstderr: %s", waits, code, out.String(), errb.String())
+	}
+	if !slices.Contains(read.Actions, "restacked 1") {
+		t.Errorf("actions of g2's watch at the loop's first wait = %q, want the first check's pass with \"restacked 1\"", read.Actions)
+	}
+	// The run ended only after every pass it started ended: a later pass, which would find
+	// nothing left to do, would show here.
+	var last store.KeeperWatch
+	for _, w := range cwrWatches(t, root) {
+		if w.Command == "run" && w.GoalID == "g2" {
+			last = w
+		}
+	}
+	if !slices.Equal(last.Actions, read.Actions) {
+		t.Errorf("actions of g2's watch after the run = %q, want only the first check's pass %q", last.Actions, read.Actions)
 	}
 }

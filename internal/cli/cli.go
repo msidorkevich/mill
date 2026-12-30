@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -84,6 +85,9 @@ type Env struct {
 	// MergeWait blocks for d or until ctx is done and reports whether the wait completed
 	// (between the merge checks `mill run` makes on a timer); nil = a real timer.
 	MergeWait func(ctx context.Context, d time.Duration) bool
+	// mergeCheckLock, when set, is held by `mill run`'s merge timer around each merge check too,
+	// so a test that holds it holds the checks; nil holds nothing more.
+	mergeCheckLock sync.Locker
 	// CIPollWait blocks for d or until ctx is done and reports whether the wait completed
 	// (between the CI poll rounds `mill run` makes every merge_check_interval); nil = a real
 	// timer, or inside a test binary a wait until ctx is done, so only a test that sets it polls

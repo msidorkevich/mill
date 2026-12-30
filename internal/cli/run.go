@@ -453,6 +453,19 @@ func printSignalStop(ctx context.Context, env Env) {
 	fmt.Fprintf(env.Stdout, "run stopped by %s; interrupted attempts start again on the next run, uncounted\n", signalName(sig.Signal))
 }
 
+// bothLocks locks its first lock, then its second; it unlocks them in the reverse order.
+type bothLocks [2]sync.Locker
+
+func (b bothLocks) Lock() {
+	b[0].Lock()
+	b[1].Lock()
+}
+
+func (b bothLocks) Unlock() {
+	b[1].Unlock()
+	b[0].Unlock()
+}
+
 // recordKilled records that a signal ended command's work on goals: it records only when ctx
 // was cancelled (cmd/mill cancels it on SIGINT and SIGTERM only), without that cancellation.
 func recordKilled(ctx context.Context, env Env, s *store.Store, command string, goals []string) {
@@ -470,11 +483,14 @@ func recordKilled(ctx context.Context, env Env, s *store.Store, command string, 
 // check the timer also retries the tasks held for a flaky gate whose fix landed
 // (step.retryHolds). Each finished check is recorded as a pass of rec (nil records none) with
 // the next check due one interval later, and so is each keeper pass the checks start, with what
-// it did, when it ends.
+// it did, when it ends. It returns at once; the loop's first passSince waits for the first check
+// to end and start its keeper pass (step.firstCheck), so it finds that pass instead of racing it.
 func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Config, paths project.Paths, goal string, rec *keepWatch,
 	step *runKeeperStep) (stop func()) {
 	tctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	first := make(chan struct{}) // closed once the first check was recorded
+	var firstOnce sync.Once
 	wait := env.mergeWait
 	if wait == nil {
 		wait = mergewatch.Wait
@@ -491,10 +507,15 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 			}
 		}
 	}
+	var checkLock sync.Locker = &step.checks
+	if env.mergeCheckLock != nil {
+		checkLock = bothLocks{env.mergeCheckLock, &step.checks}
+	}
+	step.firstCheck, step.timerEnd = first, done
 	go func() {
 		defer close(done)
 		mergewatch.Loop(tctx, mergewatch.Options{Store: s, Cfg: cfg, Paths: paths, Goal: goal, Out: env.Stdout, AfterCheck: step.afterCheck,
-			CheckLock: &step.checks},
+			CheckLock: checkLock},
 			cfg.MergeCheckInterval.Duration, func(ctx context.Context, d time.Duration) bool {
 				// A fix goal the check landed releases the tasks held for its flake.
 				if err := step.retryHolds(ctx); err != nil && ctx.Err() == nil {
@@ -510,6 +531,7 @@ func startMergeTimer(ctx context.Context, env Env, s *store.Store, cfg config.Co
 					}
 					recMu.Unlock()
 				}
+				firstOnce.Do(func() { close(first) })
 				return wait(ctx, d)
 			})
 	}()
@@ -659,6 +681,9 @@ type runKeeperStep struct {
 	last    map[string]watchGoalPass // the outcome of the last pass, by goal
 	did     []string                 // what the last pass did over all its goals (keepActions)
 	passing passLoop                 // runs the passes the merge checks start (afterCheck)
+	// firstCheck is closed once the merge timer's first check ended and kicked its pass, timerEnd
+	// when the timer ended; both nil without a timer (startMergeTimer sets them).
+	firstCheck, timerEnd <-chan struct{}
 	// recordPass, when set, records the actions of a pass a merge check started once it ended:
 	// those for goal recordGoal, "" for what the pass did over all its goals.
 	recordPass func(ctx context.Context, actions []string)
@@ -783,6 +808,10 @@ type passLoop struct {
 	mu               sync.Mutex
 	running, pending bool
 	wg               sync.WaitGroup // the goroutine, while it runs
+	// queued counts the passes kicked so far (a coalesced kick adds none), ended those that
+	// ended or were dropped; ends is signalled when ended grows.
+	queued, ended int64
+	ends          *sync.Cond
 }
 
 // kick runs pass(ctx) on the loop's goroutine, at once when none runs, else after the running
@@ -791,21 +820,29 @@ func (l *passLoop) kick(ctx context.Context, pass func(context.Context)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.running {
-		l.pending = true
+		if !l.pending {
+			l.pending = true
+			l.queued++
+		}
 		return
 	}
 	l.running = true
+	l.queued++
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
 		for {
 			pass(ctx)
 			l.mu.Lock()
+			l.ended++
 			if !l.pending || ctx.Err() != nil {
 				l.running, l.pending = false, false
+				l.ended = l.queued // a pending pass dropped with ctx never runs
+				l.signal()
 				l.mu.Unlock()
 				return
 			}
+			l.signal()
 			l.pending = false
 			l.mu.Unlock()
 		}
@@ -814,6 +851,26 @@ func (l *passLoop) kick(ctx context.Context, pass func(context.Context)) {
 
 // wait waits for the loop's goroutine to end; the caller makes sure no more kicks come.
 func (l *passLoop) wait() { l.wg.Wait() }
+
+// signal wakes the callers of waitQueued; the caller holds l.mu.
+func (l *passLoop) signal() {
+	if l.ends != nil {
+		l.ends.Broadcast()
+	}
+}
+
+// waitQueued waits for the passes kicked before it was called to end; it does not wait for
+// those kicked after.
+func (l *passLoop) waitQueued() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ends == nil {
+		l.ends = sync.NewCond(&l.mu)
+	}
+	for target := l.queued; l.ended < target; {
+		l.ends.Wait()
+	}
+}
 
 // checkPass runs the pass a merge check started, unless the step is stopped, and records what
 // it did (recordPass).
@@ -850,10 +907,20 @@ func (r *runKeeperStep) retryHolds(ctx context.Context) error {
 	return clearBlocks(ctx, r.env, r.s, r.cfg, r.paths, r.name(), r.env.Stdout)
 }
 
-// passSince makes sure a pass ended since the step had done seen passes: it waits for a running
-// one and runs one over goals too when none did. It returns the outcome of the last pass, by
-// goal, and what that pass did over all its goals.
+// passSince makes sure a pass ended since the step had done seen passes: it waits for the merge
+// timer's first check, for a running pass and for those the merge checks started and have not run yet, and runs one over goals too
+// when none did. A pass a check started is never followed by one of its own that repeats it.
+// It returns the outcome of the last pass, by goal, and what that pass did over all its goals.
 func (r *runKeeperStep) passSince(ctx context.Context, seen int64, goals []string) (last map[string]watchGoalPass, did []string) {
+	// The first pass of the loop is the first merge check's: the run's tasks and CI poll start
+	// meanwhile, only this wait is held by the check.
+	if r.firstCheck != nil {
+		select {
+		case <-r.firstCheck:
+		case <-r.timerEnd: // the timer ended (ctx) before its first check ended
+		}
+	}
+	r.passing.waitQueued()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.passes.Load() == seen {
