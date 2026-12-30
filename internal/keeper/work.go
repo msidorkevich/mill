@@ -47,11 +47,11 @@ type WorkOutcome struct {
 
 // queueCIFix queues the CI fixer of task id for reason as keeper work and reports it.
 func (k *keeper) queueCIFix(ctx context.Context, id, reason string) error {
-	wid, queued, err := k.Store.QueueKeeperWork(ctx, store.KeeperWorkCIFix, id, reason, k.now())
+	wid, queued, err := k.Store.QueueCommand(ctx, store.CommandCIFix, id, reason, k.now())
 	if err != nil {
 		return err
 	}
-	k.res.Queued = append(k.res.Queued, QueuedWork{ID: wid, Kind: store.KeeperWorkCIFix, TaskID: id, Reason: reason, Queued: queued})
+	k.res.Queued = append(k.res.Queued, QueuedWork{ID: wid, Kind: store.CommandCIFix, TaskID: id, Reason: reason, Queued: queued})
 	if queued {
 		k.claims().Logf("queued CI fixer for %s", id)
 	} else {
@@ -74,7 +74,7 @@ func (k *keeper) queueGate(ctx context.Context, id, head string) error {
 // queueGateItem queues the gate of task id at head, logs it and returns it.
 func (k *keeper) queueGateItem(ctx context.Context, id, head string) (QueuedWork, error) {
 	reason := gateReasonHead + head
-	wid, queued, err := k.Store.QueueKeeperWork(ctx, store.KeeperWorkGate, id, reason, k.now())
+	wid, queued, err := k.Store.QueueCommand(ctx, store.CommandKeeperGate, id, reason, k.now())
 	if err != nil {
 		return QueuedWork{}, fmt.Errorf("%s: queue its gate at %s: %w", id, strx.Short(head), err)
 	}
@@ -83,7 +83,7 @@ func (k *keeper) queueGateItem(ctx context.Context, id, head string) (QueuedWork
 	} else {
 		k.claims().Logf("%s: gate already queued (keeper work %d)", id, wid)
 	}
-	return QueuedWork{ID: wid, Kind: store.KeeperWorkGate, TaskID: id, Reason: reason, Queued: queued}, nil
+	return QueuedWork{ID: wid, Kind: store.CommandKeeperGate, TaskID: id, Reason: reason, Queued: queued}, nil
 }
 
 // syncQueuedGates collects the gates the sync of a pass queues (syncer.Options.QueueGate)
@@ -128,8 +128,8 @@ func (k *keeper) queueGateFix(ctx context.Context, t store.Task, g gate.Result) 
 	})
 }
 
-// RunWork runs the keeper work w, a store.KeeperWorkCIFix or store.KeeperWorkGate item that a
-// pass with QueueWork queued and that o.Claimer has claimed (store.ClaimKeeperWork): it runs under the claim the
+// RunWork runs the keeper work w, a store.CommandCIFix or store.CommandKeeperGate item that a
+// pass with QueueWork queued and that o.Claimer has claimed (store.ClaimCommand): it runs under the claim the
 // work holds, which it neither takes again nor releases. It first checks that the task still
 // needs the fixer: one that landed meanwhile, whose CI is no longer red at its published head
 // or whose red gate was left behind (its head moved) is left alone, and the outcome says why.
@@ -139,28 +139,28 @@ func (k *keeper) queueGateFix(ctx context.Context, t store.Task, g gate.Result) 
 //
 // A gate item is run as runGateWork says: the gate at the task's recorded head, the
 // re-publish of a published task on green, the fixer on red.
-func RunWork(ctx context.Context, o Options, w store.KeeperWork) (WorkOutcome, error) {
+func RunWork(ctx context.Context, o Options, w store.Command) (WorkOutcome, error) {
 	steps := &stepper{fn: o.Step}
 	defer steps.finish()
 	o.steps = steps
 	o.TryAgent = nil
 	res := newResult()
 	out := WorkOutcome{Result: res}
-	if w.Kind != store.KeeperWorkCIFix && w.Kind != store.KeeperWorkGate {
-		return out, fmt.Errorf("run keeper work %d on %s: RunWork does not run %q work; only %q and %q", w.ID, w.TaskID, w.Kind, store.KeeperWorkCIFix, store.KeeperWorkGate)
+	if w.Kind != store.CommandCIFix && w.Kind != store.CommandKeeperGate {
+		return out, fmt.Errorf("run keeper work %d on %s: RunWork does not run %q work; only %q and %q", w.ID, w.TaskID, w.Kind, store.CommandCIFix, store.CommandKeeperGate)
 	}
 	if o.Claimer.Owner == "" {
-		return out, fmt.Errorf("run keeper work %d on %s: no claimer; pass the claimer that claimed the work (store.ClaimKeeperWork)", w.ID, w.TaskID)
+		return out, fmt.Errorf("run keeper work %d on %s: no claimer; pass the claimer that claimed the work (store.ClaimCommand)", w.ID, w.TaskID)
 	}
-	if w.Owner != "" && w.Owner != o.Claimer.Owner {
-		return out, fmt.Errorf("run keeper work %d on %s: it is claimed by %s, not by %s; run it with the claimer that claimed it", w.ID, w.TaskID, w.Owner, o.Claimer.Owner)
+	if w.Holder != "" && w.Holder != o.Claimer.Owner {
+		return out, fmt.Errorf("run keeper work %d on %s: it is claimed by %s, not by %s; run it with the claimer that claimed it", w.ID, w.TaskID, w.Holder, o.Claimer.Owner)
 	}
 	if o.Pipeline == nil {
 		return out, errors.New("keeper: no pipeline to run the fixer with")
 	}
 	k := &keeper{Options: o, upstream: o.Cfg.Remote + "/" + o.Cfg.BaseBranch, res: &res, recheck: &mergeRecheck{}, fanInBad: map[string]bool{}}
 	run, what := k.runCIFixWork, "CI fixer"
-	if w.Kind == store.KeeperWorkGate {
+	if w.Kind == store.CommandKeeperGate {
 		run, what = k.runGateWork, "gate"
 	}
 	ran, why, err := run(ctx, w)
@@ -176,7 +176,7 @@ func RunWork(ctx context.Context, o Options, w store.KeeperWork) (WorkOutcome, e
 
 // runCIFixWork checks that task w.TaskID still needs the ci-fix work w and runs it. It reports
 // whether it ran and what it did, or why it did not.
-func (k *keeper) runCIFixWork(ctx context.Context, w store.KeeperWork) (ran bool, outcome string, err error) {
+func (k *keeper) runCIFixWork(ctx context.Context, w store.Command) (ran bool, outcome string, err error) {
 	id := w.TaskID
 	sha, gateRed := strings.CutPrefix(w.Reason, ciFixReasonGate)
 	if !gateRed {
@@ -271,7 +271,7 @@ func (k *keeper) runGateFixWork(ctx context.Context, t store.Task, head string) 
 // the item names, or whose parent has keeper work queued or running (the parent is about to
 // change, and its change restacks the task again) is left alone. It reports whether it ran
 // and what it did, or why it did not.
-func (k *keeper) runGateWork(ctx context.Context, w store.KeeperWork) (ran bool, outcome string, err error) {
+func (k *keeper) runGateWork(ctx context.Context, w store.Command) (ran bool, outcome string, err error) {
 	id := w.TaskID
 	head, ok := strings.CutPrefix(w.Reason, gateReasonHead)
 	if !ok {
@@ -315,7 +315,7 @@ func (k *keeper) parentWithWork(ctx context.Context, id string) (string, error) 
 	if len(deps) == 0 {
 		return "", nil
 	}
-	q, err := k.Store.KeeperWorkQueue(ctx)
+	q, err := k.Store.CommandQueue(ctx)
 	if err != nil {
 		return "", err
 	}

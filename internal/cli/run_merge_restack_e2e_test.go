@@ -272,9 +272,9 @@ cat "$f"
 		t.Fatal(err)
 	}
 	waitSched(t, r, "g1/p's CI fix to be queued", func() bool {
-		q, err := s.KeeperWorkQueue(context.Background())
-		return err == nil && slices.ContainsFunc(q, func(w store.KeeperWork) bool {
-			return w.TaskID == "g1/p" && w.Kind == store.KeeperWorkCIFix
+		q, err := s.CommandQueue(context.Background())
+		return err == nil && slices.ContainsFunc(q, func(w store.Command) bool {
+			return w.TaskID == "g1/p" && w.Kind == store.CommandCIFix
 		})
 	})
 	if st, _ := statusOf(t, s, "g1/p"); st != store.TaskCIRed {

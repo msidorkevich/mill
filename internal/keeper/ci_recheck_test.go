@@ -104,7 +104,7 @@ func TestCIRecheckSuccessSinceQueuesNoFixer(t *testing.T) {
 	e.ciFixScript(t, "success")
 	res := e.pass(t)
 	crWantStoodDown(t, e, res, pub, store.TaskCIGreen, approved)
-	q, err := e.o.Store.KeeperWorkQueue(context.Background())
+	q, err := e.o.Store.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

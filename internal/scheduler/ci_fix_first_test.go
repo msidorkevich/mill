@@ -27,26 +27,26 @@ func ciFixFirst(t *testing.T, maxInFlight int, live, claimed bool) {
 		}
 	}
 	f := newFake(s, ids...)
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: maxInFlight, RunTask: f.run, Sleep: pollSleep}
 	if live {
 		// Live limits make the run poll while max_in_flight is reached, so the held task's
 		// wait reason follows the queue before a slot frees.
 		sch.Limits = func() (int, int, int) { return 2, maxInFlight, 0 }
 	}
-	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, Commands: kw})
 
 	first, second := f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)
 	i := slices.IndexFunc(ids, func(id string) bool { return id != first && id != second })
 	held := ids[i]
-	id := kwQueue(t, s, store.KeeperWorkCIFix, k)
+	id := kwQueue(t, s, store.CommandCIFix, k)
 	want := "waiting: CI fix of " + k + " takes the next agent slot"
 	testenv.EventuallyUntil(t, "the ready task to wait for the CI fix", func() bool {
 		return status(t, s, held).WaitReason == want
 	}, ended)
-	wantState := store.KeeperWorkQueued
+	wantState := store.CommandQueued
 	if claimed {
-		wantState = store.KeeperWorkRunning
+		wantState = store.CommandRunning
 	}
 	if got := kwItem(t, s, id); got.State != wantState {
 		t.Fatalf("ci-fix item = %s while both slots are held, want %s", got.State, wantState)
@@ -70,7 +70,7 @@ func ciFixFirst(t *testing.T, maxInFlight int, live, claimed bool) {
 	f.release[second] <- store.TaskVerified
 	f.release[held] <- store.TaskVerified
 	waitAll(t, ch)
-	if got := kwItem(t, s, id); got.State != store.KeeperWorkDone {
+	if got := kwItem(t, s, id); got.State != store.CommandDone {
 		t.Fatalf("ci-fix item = %s, want done", got.State)
 	}
 }
@@ -97,14 +97,14 @@ func TestCIFixFirstQueuedItemTakesTheFreedSlotWithMaxInFlightReachedWithoutLiveL
 		}
 	}
 	f := newFake(s, ids...)
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: f.run, Sleep: pollSleep}
-	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, Commands: kw})
 
 	first, second := f.waitStartUntil(t, ended), f.waitStartUntil(t, ended)
 	i := slices.IndexFunc(ids, func(id string) bool { return id != first && id != second })
 	held := ids[i]
-	id := kwQueue(t, s, store.KeeperWorkCIFix, k)
+	id := kwQueue(t, s, store.CommandCIFix, k)
 	f.release[first] <- store.TaskVerified
 	if got := kw.swsWaitStart(t, ended); got.ID != id {
 		t.Fatalf("started keeper work %d, want %d", got.ID, id)

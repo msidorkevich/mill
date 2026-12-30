@@ -366,7 +366,7 @@ func TestMigrationAddsTaskBudgetGrantsToAnExistingDatabase(t *testing.T) {
 	}
 }
 
-func TestKeeperWorkMigrationAddsClaimAndWaitingColumnsToAnExistingDatabase(t *testing.T) {
+func TestCommandMigrationAddsClaimAndWaitingColumnsToAnExistingDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "mill.db")
@@ -394,9 +394,9 @@ func TestKeeperWorkMigrationAddsClaimAndWaitingColumnsToAnExistingDatabase(t *te
 	if v, err := st.SchemaVersion(ctx); err != nil || v != LatestVersion {
 		t.Fatalf("schema version = %d, %v; want %d", v, err, LatestVersion)
 	}
-	ws, err := st.KeeperWorkQueue(ctx)
+	ws, err := st.CommandQueue(ctx)
 	if err != nil {
-		t.Fatalf("KeeperWorkQueue after migrating an older database: %v", err)
+		t.Fatalf("CommandQueue after migrating an older database: %v", err)
 	}
 	if len(ws) != 1 || !ws[0].ClaimedAt.IsZero() || ws[0].Waiting != "" {
 		t.Errorf("queue = %+v; want the old item, unclaimed and waiting on nothing", ws)

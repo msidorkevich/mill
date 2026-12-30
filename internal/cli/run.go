@@ -1715,7 +1715,7 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	// the run's own keeper work claimer (keeperWorkClaimer), pipeline, live config and agent
 	// slots.
 	kwClaimer := keeperWorkClaimer("run")
-	kw := &runKeeperWork{env: env, who: "run", s: s, claimer: kwClaimer, now: env.now, opts: func() keeper.Options {
+	kw := &runCommand{env: env, who: "run", s: s, claimer: kwClaimer, now: env.now, opts: func() keeper.Options {
 		c := cfg
 		if r.live != nil {
 			c = r.live()
@@ -1768,7 +1768,7 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		Goals:        goals,
 		TakeGoals:    takeGoals,
 		PollInterval: env.SchedulerPoll,
-		KeeperWork:   kw,
+		Commands:     kw,
 	}
 	if r.keep != nil {
 		// A merge timer's keeper pass that fails on the host holds the run as a task would.
@@ -1796,11 +1796,11 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 	return mergeRunResults(res, one), err
 }
 
-// runKeeperWork is the keeper work queue a run's scheduler (scheduler.KeeperWork) or the run's
-// own worker (drainKeeperWork) takes items from: it claims them with claimer and
+// runCommand is the keeper work queue a run's scheduler (scheduler.Commands) or the run's
+// own worker (drainCommand) takes items from: it claims them with claimer and
 // runs each with keeper.RunWork and the options opts returns at its start; retry-held items
 // it runs itself (retryHeld).
-type runKeeperWork struct {
+type runCommand struct {
 	env     Env
 	who     string // the command that moves a retried task (taskmove.Resolver.Who)
 	s       *store.Store
@@ -1813,40 +1813,40 @@ type runKeeperWork struct {
 }
 
 // retried reports whether a retry-held item gave a held task of goal its status back.
-func (w *runKeeperWork) retried(goal string) bool {
+func (w *runCommand) retried(goal string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.freed[goal]
 }
 
-// Claim takes the next queued item the claimer can take (store.ClaimKeeperWork).
-func (w *runKeeperWork) Claim(ctx context.Context) (store.KeeperWork, bool, error) {
-	return w.s.ClaimKeeperWork(ctx, w.claimer, w.now())
+// Claim takes the next queued item the claimer can take (store.ClaimCommand).
+func (w *runCommand) Claim(ctx context.Context) (store.Command, bool, error) {
+	return w.s.ClaimCommand(ctx, w.claimer, w.now())
 }
 
 // ClaimPending takes the next queued item the claimer can take without starting it
-// (store.ClaimKeeperWorkPending), for the scheduler to start once it has room
-// (scheduler.KeeperWorkTracker).
-func (w *runKeeperWork) ClaimPending(ctx context.Context) (store.KeeperWork, bool, error) {
-	return w.s.ClaimKeeperWorkPending(ctx, w.claimer, w.now())
+// (store.ClaimCommandPending), for the scheduler to start once it has room
+// (scheduler.CommandTracker).
+func (w *runCommand) ClaimPending(ctx context.Context) (store.Command, bool, error) {
+	return w.s.ClaimCommandPending(ctx, w.claimer, w.now())
 }
 
 // Waiting records note as what the claimed, unstarted item waits on.
-func (w *runKeeperWork) Waiting(ctx context.Context, item store.KeeperWork, note string) error {
-	return w.s.SetKeeperWorkWaiting(ctx, item.ID, w.claimer.Owner, note)
+func (w *runCommand) Waiting(ctx context.Context, item store.Command, note string) error {
+	return w.s.SetCommandWaiting(ctx, item.ID, w.claimer.Owner, note)
 }
 
 // Start records that the claimed item starts its work now, by the run's clock.
-func (w *runKeeperWork) Start(ctx context.Context, item store.KeeperWork) error {
-	return w.s.StartKeeperWork(ctx, item.ID, w.claimer.Owner, w.now())
+func (w *runCommand) Start(ctx context.Context, item store.Command) error {
+	return w.s.StartCommand(ctx, item.ID, w.claimer.Owner, w.now())
 }
 
-// stepKeeperWork is the keeper work queue of the watch whose keeper step is step: claimed with
+// stepCommand is the keeper work queue of the watch whose keeper step is step: claimed with
 // a claimer of its own (keeperWorkClaimer) and run with the step's pipeline and the live
 // config, writing to out.
-func stepKeeperWork(env Env, s *store.Store, paths project.Paths, step *runKeeperStep, out io.Writer) *runKeeperWork {
+func stepCommand(env Env, s *store.Store, paths project.Paths, step *runKeeperStep, out io.Writer) *runCommand {
 	claimer := keeperWorkClaimer(step.name())
-	return &runKeeperWork{env: env, who: step.name(), s: s, claimer: claimer, now: env.now, opts: func() keeper.Options {
+	return &runCommand{env: env, who: step.name(), s: s, claimer: claimer, now: env.now, opts: func() keeper.Options {
 		c := env.liveConfig()
 		return keeper.Options{Store: s, Cfg: c, Config: env.liveConfig, Paths: paths, Host: step.p.Host, Pipeline: step.p,
 			Out: out, Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: claimer, Sleep: env.FetchSleep}
@@ -1854,7 +1854,7 @@ func stepKeeperWork(env Env, s *store.Store, paths project.Paths, step *runKeepe
 }
 
 // keeperWorkClaimer is the claimer the queued keeper work of command (run, keep) is claimed
-// and run with. It is the work's own, shared with no pass, sync or scheduler: ClaimKeeperWork
+// and run with. It is the work's own, shared with no pass, sync or scheduler: ClaimCommand
 // takes an item whose task its claimer already holds, and the holder releasing that claim
 // when it is done would take it from the running item too, leaving the task free for another
 // claimer and the item to find it busy and drop the work.
@@ -1864,29 +1864,29 @@ func keeperWorkClaimer(command string) store.Claimer {
 
 // RunsRetryHeld makes the scheduler queue a retry of a held task as a retry-held item
 // (scheduler.RetryHeldRunner) instead of re-preparing it inline.
-func (w *runKeeperWork) RunsRetryHeld() bool { return true }
+func (w *runCommand) RunsRetryHeld() bool { return true }
 
 // Run runs the claimed item. What it did, or why it did nothing, is in the run's output.
-func (w *runKeeperWork) Run(ctx context.Context, item store.KeeperWork) error {
+func (w *runCommand) Run(ctx context.Context, item store.Command) error {
 	_, err := w.RunOutcome(ctx, item)
 	return err
 }
 
 // RunOutcome runs the claimed item (scheduler.OutcomeRunner). A retry-held item's outcome is
 // its task's new status, or `nothing to do`; other items have none.
-func (w *runKeeperWork) RunOutcome(ctx context.Context, item store.KeeperWork) (string, error) {
-	if item.Kind == store.KeeperWorkRetryHeld {
+func (w *runCommand) RunOutcome(ctx context.Context, item store.Command) (string, error) {
+	if item.Kind == store.CommandRetryHeld {
 		return w.retryHeld(ctx, item)
 	}
 	_, err := keeper.RunWork(ctx, w.opts(), item)
 	return "", err
 }
 
-// retryHeld runs the retry-held item under the claim ClaimKeeperWork took on its task. A task
+// retryHeld runs the retry-held item under the claim ClaimCommand took on its task. A task
 // that still keeps its approval (publish-blocked, or held for a flaky gate) is re-published
 // (republishBlocked) or moved (reprepareTask), as a retry does inline; the outcome is the
 // task's new status. One that no longer does has nothing to do.
-func (w *runKeeperWork) retryHeld(ctx context.Context, item store.KeeperWork) (string, error) {
+func (w *runCommand) retryHeld(ctx context.Context, item store.Command) (string, error) {
 	const nothing = "nothing to do"
 	o := w.opts()
 	t, err := w.s.GetTask(ctx, item.TaskID)
@@ -2134,7 +2134,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	// The keeper work the passes queue (CI fixers, gates) while no scheduler runs is run by one
 	// worker of the run's own; while the scheduler runs tasks, it claims that work itself.
 	var scheduling atomic.Bool
-	stop := drainKeeperWork(ctx, env, s, stepKeeperWork(env, s, rs.paths, step, env.Stdout), step.slots,
+	stop := drainCommand(ctx, env, s, stepCommand(env, s, rs.paths, step, env.Stdout), step.slots,
 		func() bool { return !scheduling.Load() })
 	defer stop()
 	// runAdded runs the tasks found while watching; stop is true when the watch ends with c.

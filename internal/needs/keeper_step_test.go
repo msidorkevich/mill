@@ -59,13 +59,13 @@ func TestNeedsKeeperStepItemListsQueuedAndRunningWork(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	f.goal([]string{"a"}, []string{"b"})
-	work := []store.KeeperWork{
-		{Kind: store.KeeperWorkCIFix, TaskID: "g1/a", State: store.KeeperWorkQueued},
-		{Kind: store.KeeperWorkGate, TaskID: "g1/b", State: store.KeeperWorkRunning},
-		{Kind: store.KeeperWorkGate, TaskID: "g9/z", State: store.KeeperWorkQueued},
-		{Kind: store.KeeperWorkGate, TaskID: "g1/a", State: store.KeeperWorkDone},
+	work := []store.Command{
+		{Kind: store.CommandCIFix, TaskID: "g1/a", State: store.CommandQueued},
+		{Kind: store.CommandKeeperGate, TaskID: "g1/b", State: store.CommandRunning},
+		{Kind: store.CommandKeeperGate, TaskID: "g9/z", State: store.CommandQueued},
+		{Kind: store.CommandKeeperGate, TaskID: "g1/a", State: store.CommandDone},
 	}
-	got, err := Compute(f.ctx, f.s, Options{Base: "main", KeeperWork: work})
+	got, err := Compute(f.ctx, f.s, Options{Base: "main", Commands: work})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,8 +74,8 @@ func TestNeedsKeeperStepItemListsQueuedAndRunningWork(t *testing.T) {
 		t.Fatalf("items = %+v, want one keeper item", got)
 	}
 	want := []string{"queued: CI fixer for g1/a", "running: gate g1/b"}
-	if len(ks[0].KeeperWork) != 2 || ks[0].KeeperWork[0] != want[0] || ks[0].KeeperWork[1] != want[1] {
-		t.Errorf("KeeperWork = %q, want %q", ks[0].KeeperWork, want)
+	if len(ks[0].Commands) != 2 || ks[0].Commands[0] != want[0] || ks[0].Commands[1] != want[1] {
+		t.Errorf("Command = %q, want %q", ks[0].Commands, want)
 	}
 	if ks[0].KeeperStep != "" {
 		t.Errorf("KeeperStep = %q, want empty", ks[0].KeeperStep)

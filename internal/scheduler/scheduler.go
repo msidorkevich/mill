@@ -477,7 +477,7 @@ type finished struct {
 	err error
 	// work, when set, is the keeper work item that ended (id and out are unused); err is
 	// what its Run returned.
-	work *store.KeeperWork
+	work *store.Command
 	// interrupted is set when the keeper work's run failed after the run's context ended.
 	interrupted bool
 	// outcome is the keeper work item's outcome (OutcomeRunner), recorded when it ends done.
@@ -555,51 +555,51 @@ type RunOptions struct {
 	// PollInterval is how often the store is read for new work (a goal approved or a task
 	// added mid-run, a claim released); defaults to DefaultPollInterval. Waited through Sleep.
 	PollInterval time.Duration
-	// KeeperWork, when set, is the queued keeper work the run starts next to tasks whenever
+	// Command, when set, is the queued keeper work the run starts next to tasks whenever
 	// it has room; nil means none.
-	KeeperWork KeeperWork
+	Commands Commands
 }
 
-// KeeperWork is the keeper work queue a run takes items from.
-type KeeperWork interface {
+// Command is the keeper work queue a run takes items from.
+type Commands interface {
 	// Claim takes the next queued item and sets it running; ok is false when none is queued.
-	Claim(ctx context.Context) (w store.KeeperWork, ok bool, err error)
+	Claim(ctx context.Context) (w store.Command, ok bool, err error)
 	// Run does the claimed item. The scheduler records its end: done when it returns nil,
 	// failed with the error text otherwise, and left running when the run was interrupted.
-	Run(ctx context.Context, w store.KeeperWork) error
+	Run(ctx context.Context, w store.Command) error
 }
 
-// KeeperWorkTracker is implemented by a KeeperWork that records when a claimed item starts
+// CommandTracker is implemented by a Command that records when a claimed item starts
 // its work and what it waits on before then. A run claims through ClaimPending instead of
 // Claim, so an item's running time does not count while it waits for an agent slot; Waiting
 // records what a waiting item waits on whenever that changes, and Start records its start
 // right before its run begins, also for an item that starts at once.
-type KeeperWorkTracker interface {
+type CommandTracker interface {
 	// ClaimPending takes the next queued item and sets it running without starting it.
-	ClaimPending(ctx context.Context) (w store.KeeperWork, ok bool, err error)
+	ClaimPending(ctx context.Context) (w store.Command, ok bool, err error)
 	// Waiting records note as what claimed item w waits on.
-	Waiting(ctx context.Context, w store.KeeperWork, note string) error
+	Waiting(ctx context.Context, w store.Command, note string) error
 	// Start records that claimed item w starts its work now.
-	Start(ctx context.Context, w store.KeeperWork) error
+	Start(ctx context.Context, w store.Command) error
 }
 
-// RetryHeldRunner is implemented by a KeeperWork that runs store.KeeperWorkRetryHeld items
-// itself. A retry queues such an item for a held task only when the run's KeeperWork
+// RetryHeldRunner is implemented by a Command that runs store.CommandRetryHeld items
+// itself. A retry queues such an item for a held task only when the run's Command
 // implements it and RunsRetryHeld returns true; otherwise the task is re-prepared inline.
 type RetryHeldRunner interface {
 	RunsRetryHeld() bool
 }
 
-// OutcomeRunner is implemented by a KeeperWork whose items end with an outcome worth
+// OutcomeRunner is implemented by a Command whose items end with an outcome worth
 // recording: RunOutcome does the claimed item as Run does, and the outcome it returns is
 // stored with the item when it ends done.
 type OutcomeRunner interface {
-	RunOutcome(ctx context.Context, w store.KeeperWork) (outcome string, err error)
+	RunOutcome(ctx context.Context, w store.Command) (outcome string, err error)
 }
 
-// RunKeeperWork runs claimed item w with kw: through RunOutcome when kw implements
+// RunCommand runs claimed item w with kw: through RunOutcome when kw implements
 // OutcomeRunner, otherwise through Run with no outcome.
-func RunKeeperWork(ctx context.Context, kw KeeperWork, w store.KeeperWork) (string, error) {
+func RunCommand(ctx context.Context, kw Commands, w store.Command) (string, error) {
 	if r, ok := kw.(OutcomeRunner); ok {
 		return r.RunOutcome(ctx, w)
 	}
@@ -607,7 +607,7 @@ func RunKeeperWork(ctx context.Context, kw KeeperWork, w store.KeeperWork) (stri
 }
 
 // runsRetryHeld reports whether kw runs retry-held keeper work items itself.
-func runsRetryHeld(kw KeeperWork) bool {
+func runsRetryHeld(kw Commands) bool {
 	r, ok := kw.(RetryHeldRunner)
 	return ok && r.RunsRetryHeld()
 }
@@ -649,12 +649,12 @@ type runState struct {
 	claimer store.Claimer
 	running map[string]store.Task
 	// keeper are the keeper work items running, by id; each counts against max_in_flight.
-	keeper map[int64]store.KeeperWork
+	keeper map[int64]store.Command
 	// keeperWait are ci-fix items claimed while no agent slot was free, oldest first: running
 	// in the store under this run, each starts once a poll finds a slot for it. They do not
 	// count in flight and hold back no other item. When the run ends they go back to queued.
-	keeperWait []store.KeeperWork
-	// keeperNotes are the waiting notes last recorded (KeeperWorkTracker.Waiting) for the
+	keeperWait []store.Command
+	// keeperNotes are the waiting notes last recorded (CommandTracker.Waiting) for the
 	// items in keeperWait, by id.
 	keeperNotes map[int64]string
 	// cancels cancels each running task's own context, so one task can be interrupted alone.
@@ -889,7 +889,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	}
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
-	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.KeeperWork{}, keeperNotes: map[int64]string{}, stuck: map[string]bool{},
+	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
@@ -1041,7 +1041,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	// Items still waiting for an agent slot never started: they go back to the queue, so the
 	// next claim of this or another process takes them up.
 	for _, w := range st.keeperWait {
-		if err := s.Store.RequeueKeeperWork(bg, w.ID); err != nil {
+		if err := s.Store.RequeueCommand(bg, w.ID); err != nil {
 			loopErr = errors.Join(loopErr, err)
 			continue
 		}
@@ -1291,7 +1291,7 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		if f.err != nil && !f.interrupted && errors.Is(f.err, host.ErrHost) && st.o.HostCheck != nil {
 			return s.keeperHostFailed(bg, st, *f.work, f.err)
 		}
-		return s.finishKeeperWork(bg, st, *f.work, f.outcome, f.err, f.interrupted)
+		return s.finishCommand(bg, st, *f.work, f.outcome, f.err, f.interrupted)
 	}
 	goalID := st.running[f.id].GoalID
 	delete(st.running, f.id)
@@ -1440,7 +1440,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	}
 	s.applyLimits(st)
 	if st.unreach == nil && st.host == nil {
-		if err := s.startKeeperWork(ctx, bg, st); err != nil {
+		if err := s.startCommand(ctx, bg, st); err != nil {
 			return false, err
 		}
 	}
@@ -1850,20 +1850,20 @@ func critPathOrder(sch store.Schedule, status map[string]string, fixGoals map[st
 	return ordered, nil
 }
 
-// startKeeperWork claims and starts queued keeper work while fewer than max_in_flight tasks
+// startCommand claims and starts queued keeper work while fewer than max_in_flight tasks
 // and items are started. A ci-fix item runs an agent: it starts only with an agent slot, taken
 // here ahead of new task starts. One claimed while no slot is free (all held, or a runner
 // limited or logged out) waits in st.keeperWait, still running in the store, and claiming goes
 // on: items that need no agent slot keep starting. Each started item ends on st.done. With a
-// KeeperWorkTracker, items are claimed unstarted, each waiting item's note names what holds
+// CommandTracker, items are claimed unstarted, each waiting item's note names what holds
 // the agent slots (keeperWaitNote) and is updated when that changes, and each item's start is
 // recorded right before its run begins.
-func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st *runState) error {
-	kw := st.o.KeeperWork
+func (s *Scheduler) startCommand(ctx context.Context, bg context.Context, st *runState) error {
+	kw := st.o.Commands
 	if kw == nil {
 		return nil
 	}
-	tr, _ := kw.(KeeperWorkTracker)
+	tr, _ := kw.(CommandTracker)
 	for len(st.keeperWait) > 0 && st.inFlight() < s.maxInFlight() {
 		if st.heldRunner("") || !st.slots.tryTake("") {
 			break
@@ -1878,7 +1878,7 @@ func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st 
 	for st.inFlight() < s.maxInFlight() {
 		// Taken before the claim, whose kind is not known yet; a gate item gives it back.
 		slot := !st.heldRunner("") && st.slots.tryTake("")
-		var w store.KeeperWork
+		var w store.Command
 		var ok bool
 		var err error
 		if tr != nil {
@@ -1895,7 +1895,7 @@ func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st 
 			}
 			break
 		}
-		agent := w.Kind == store.KeeperWorkCIFix
+		agent := w.Kind == store.CommandCIFix
 		if slot && !agent {
 			st.slots.untake()
 			slot = false
@@ -1927,27 +1927,27 @@ func (s *Scheduler) startKeeperWork(ctx context.Context, bg context.Context, st 
 
 // ciFixFirst returns the task of the ci-fix keeper item that takes the next free agent slot
 // before any task starts: the oldest one claimed and waiting for a slot (st.keeperWait) or,
-// while max_in_flight keeps startKeeperWork from claiming, the oldest one queued in the store.
+// while max_in_flight keeps startCommand from claiming, the oldest one queued in the store.
 // It returns "" when there is none, or when no slot could start the item anyway: no keeper
 // work starts in this poll, or its runner is limited, logged out or paused. Items that need
 // no agent slot are left out.
 func (s *Scheduler) ciFixFirst(bg context.Context, st *runState) (string, error) {
-	if st.o.KeeperWork == nil || st.unreach != nil || st.host != nil || st.heldRunner("") || st.slots.isPaused("") {
+	if st.o.Commands == nil || st.unreach != nil || st.host != nil || st.heldRunner("") || st.slots.isPaused("") {
 		return "", nil
 	}
 	if len(st.keeperWait) > 0 {
 		return st.keeperWait[0].TaskID, nil
 	}
 	if st.inFlight() < s.maxInFlight() {
-		// startKeeperWork claimed every item it could: one still queued cannot be claimed.
+		// startCommand claimed every item it could: one still queued cannot be claimed.
 		return "", nil
 	}
-	ws, err := s.Store.KeeperWorkQueue(bg)
+	ws, err := s.Store.CommandQueue(bg)
 	if err != nil {
 		return "", fmt.Errorf("read the keeper work queue: %w", err)
 	}
 	for _, w := range ws {
-		if w.State == store.KeeperWorkQueued && w.Kind == store.KeeperWorkCIFix {
+		if w.State == store.CommandQueued && w.Kind == store.CommandCIFix {
 			return w.TaskID, nil
 		}
 	}
@@ -1979,13 +1979,13 @@ func (st *runState) keeperWaitNote() string {
 		}
 	}
 	slices.Sort(tasks)
-	var items []store.KeeperWork
+	var items []store.Command
 	for _, w := range st.keeper {
-		if w.Kind == store.KeeperWorkCIFix {
+		if w.Kind == store.CommandCIFix {
 			items = append(items, w)
 		}
 	}
-	slices.SortFunc(items, func(a, b store.KeeperWork) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(items, func(a, b store.Command) int { return cmp.Compare(a.ID, b.ID) })
 	holders := tasks
 	for _, w := range items {
 		holders = append(holders, "keeper "+w.Kind+" on "+w.TaskID)
@@ -2020,17 +2020,17 @@ func runnerNames(names []string) string {
 
 // startKeeperItem starts keeper work item w in a goroutine, counted in flight; slot is set
 // when it holds an agent slot, released when its run returns. It ends on st.done. With a
-// KeeperWorkTracker its start is recorded first; when that fails the item is queued again,
+// CommandTracker its start is recorded first; when that fails the item is queued again,
 // the slot given back and the error returned.
-func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st *runState, w store.KeeperWork, slot bool) error {
-	kw := st.o.KeeperWork
-	if tr, ok := kw.(KeeperWorkTracker); ok {
+func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st *runState, w store.Command, slot bool) error {
+	kw := st.o.Commands
+	if tr, ok := kw.(CommandTracker); ok {
 		if err := tr.Start(bg, w); err != nil {
 			if slot {
 				st.slots.untake()
 			}
 			err = fmt.Errorf("start keeper %s on %s: %w", w.Kind, w.TaskID, err)
-			if rerr := s.Store.RequeueKeeperWork(bg, w.ID); rerr != nil {
+			if rerr := s.Store.RequeueCommand(bg, w.ID); rerr != nil {
 				err = errors.Join(err, rerr)
 			}
 			return err
@@ -2040,7 +2040,7 @@ func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st 
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
 	release := s.holdAwake(st.o.Options, w.TaskID+": keeper "+w.Kind)
 	go func() {
-		outcome, err := RunKeeperWork(ctx, kw, w)
+		outcome, err := RunCommand(ctx, kw, w)
 		release()
 		if slot {
 			st.slots.release()
@@ -2070,20 +2070,20 @@ func (s *Scheduler) logReprepared(ctx context.Context, t store.Task, rerr error)
 	return nil
 }
 
-// finishKeeperWork records the end of a keeper work item: done when its run returned nil,
+// finishCommand records the end of a keeper work item: done when its run returned nil,
 // with outcome, failed with the error text otherwise. An item whose run was interrupted stays running, so
 // a later run recovers it once this process is gone.
-func (s *Scheduler) finishKeeperWork(bg context.Context, st *runState, w store.KeeperWork, done string, runErr error, interrupted bool) error {
+func (s *Scheduler) finishCommand(bg context.Context, st *runState, w store.Command, done string, runErr error, interrupted bool) error {
 	delete(st.keeper, w.ID)
 	if interrupted {
 		s.logf("%s: keeper %s interrupted; a later run takes it up again", w.TaskID, w.Kind)
 		return nil
 	}
-	state, outcome := store.KeeperWorkDone, done
+	state, outcome := store.CommandDone, done
 	if runErr != nil {
-		state, outcome = store.KeeperWorkFailed, runErr.Error()
+		state, outcome = store.CommandFailed, runErr.Error()
 	}
-	if err := s.Store.FinishKeeperWork(bg, w.ID, state, outcome, s.now()); err != nil {
+	if err := s.Store.FinishCommand(bg, w.ID, state, outcome, s.now()); err != nil {
 		return err
 	}
 	if runErr != nil {
@@ -3137,12 +3137,12 @@ func (s *Scheduler) retryDeferredHeld(bg context.Context, st *runState) error {
 // held, Reprepare moves it onto its current base and gives it the status it had back, or
 // publishes it when a failed publish blocked it, or leaves it blocked with the reason. A task
 // that is busy, or no longer blocked that way, is left as it is. A returned error means mill
-// itself failed. In a run whose RunOptions.KeeperWork runs retry-held items (RetryHeldRunner)
+// itself failed. In a run whose RunOptions.Commands runs retry-held items (RetryHeldRunner)
 // the task is not re-prepared here: a retry-held keeper work item is queued for it, so its
 // moves, gates and publish run as keeper work next to the tasks the retry put back to pending.
 func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) error {
-	if st.o.KeeperWork != nil && runsRetryHeld(st.o.KeeperWork) {
-		if _, _, err := s.Store.QueueKeeperWork(bg, store.KeeperWorkRetryHeld, id, "retry: move and publish", s.now()); err != nil {
+	if st.o.Commands != nil && runsRetryHeld(st.o.Commands) {
+		if _, _, err := s.Store.QueueCommand(bg, store.CommandRetryHeld, id, "retry: move and publish", s.now()); err != nil {
 			return fmt.Errorf("task %s: queue its retry as keeper work: %w", id, err)
 		}
 		s.logf("%s: retry queued: moved and published by keeper work", id)

@@ -7,12 +7,12 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-func TestKeeperWorkWaitingShowsNoteFromClaim(t *testing.T) {
+func TestCommandWaitingShowsNoteFromClaim(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
 	snap := snapshot{
 		Tasks: map[string][]goalTask{"g1": {{Task: store.Task{ID: "g1/a"}}}},
-		KeeperWork: []store.KeeperWork{{Kind: store.KeeperWorkCIFix, TaskID: "g1/a", State: store.KeeperWorkRunning,
+		Commands: []store.Command{{Kind: store.CommandCIFix, TaskID: "g1/a", State: store.CommandRunning,
 			QueuedAt: now.Add(-10 * time.Minute), ClaimedAt: now.Add(-3 * time.Minute),
 			Waiting: "waiting for an agent slot: held by g1/b, g1/c"}},
 	}
@@ -23,12 +23,12 @@ func TestKeeperWorkWaitingShowsNoteFromClaim(t *testing.T) {
 	}
 }
 
-func TestKeeperWorkWaitingShowsRunningFromStart(t *testing.T) {
+func TestCommandWaitingShowsRunningFromStart(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
 	snap := snapshot{
 		Tasks: map[string][]goalTask{"g1": {{Task: store.Task{ID: "g1/a"}}}},
-		KeeperWork: []store.KeeperWork{{Kind: store.KeeperWorkCIFix, TaskID: "g1/a", State: store.KeeperWorkRunning,
+		Commands: []store.Command{{Kind: store.CommandCIFix, TaskID: "g1/a", State: store.CommandRunning,
 			ClaimedAt: now.Add(-10 * time.Minute), StartedAt: now.Add(-2 * time.Minute)}},
 	}
 	got := keeperWorkRows(snap, "g1", now)

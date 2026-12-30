@@ -95,7 +95,7 @@ func TestCIPassQueuesCIFixForRedPR(t *testing.T) {
 	seq := ciPassLastSeq(t, e)
 
 	res := e.ciPass(t)
-	if len(res.Queued) != 1 || res.Queued[0].TaskID != taskID || !res.Queued[0].Queued || res.Queued[0].Kind != store.KeeperWorkCIFix ||
+	if len(res.Queued) != 1 || res.Queued[0].TaskID != taskID || !res.Queued[0].Queued || res.Queued[0].Kind != store.CommandCIFix ||
 		res.Queued[0].Reason != "CI failed at "+pub {
 		t.Fatalf("queued = %+v; want the CI fixer of %s at %s\n%s", res.Queued, taskID, pub, e.out)
 	}

@@ -80,13 +80,13 @@ func TestAwakeHeldWhileTasksRunAndReleasedWhenTheyEnd(t *testing.T) {
 	}
 }
 
-func TestAwakeHeldWhileKeeperWorkRunsAndReleasedWhenItEnds(t *testing.T) {
+func TestAwakeHeldWhileCommandRunsAndReleasedWhenItEnds(t *testing.T) {
 	t.Parallel()
-	s, g, _, id := kwGoal(t, store.KeeperWorkGate)
-	kw := newFakeKeeperWork(s)
+	s, g, _, id := kwGoal(t, store.CommandKeeperGate)
+	kw := newFakeCommand(s)
 	aw := &countingAwake{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: newFake(s).run, Sleep: pollSleep}
-	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Options: Options{Awake: aw}, Goal: g, KeeperWork: kw})
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Options: Options{Awake: aw}, Goal: g, Commands: kw})
 
 	kw.swsWaitStart(t, ended)
 	if h, _, _ := aw.counts(); h != 1 {
@@ -94,7 +94,7 @@ func TestAwakeHeldWhileKeeperWorkRunsAndReleasedWhenItEnds(t *testing.T) {
 	}
 	kw.release <- nil
 	waitAll(t, ch)
-	if got := kwItem(t, s, id); got.State != store.KeeperWorkDone {
+	if got := kwItem(t, s, id); got.State != store.CommandDone {
 		t.Fatalf("keeper work = %s, want done", got.State)
 	}
 	if h, acq, rel := aw.counts(); h != 0 || acq != 1 || rel != 1 {

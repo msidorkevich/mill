@@ -20,9 +20,9 @@ import (
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
-func TestRunKeeperWorkRunsRetryHeldItems(t *testing.T) {
+func TestRunCommandRunsRetryHeldItems(t *testing.T) {
 	t.Parallel()
-	var kw scheduler.KeeperWork = &runKeeperWork{}
+	var kw scheduler.Commands = &runCommand{}
 	if r, ok := kw.(scheduler.RetryHeldRunner); !ok || !r.RunsRetryHeld() {
 		t.Fatalf("the run's keeper work does not run retry-held items: %T", kw)
 	}
@@ -82,10 +82,10 @@ func TestRetryHeldWorkPublishesWhilePendingTaskStarts(t *testing.T) {
 		!strings.Contains(r.stdout, "g2/a: published; retried without a new attempt") {
 		t.Errorf("g2/a was not published by retry-held keeper work:\n%s%s", r.stdout, r.stderr)
 	}
-	if q, err := s.KeeperWorkQueue(context.Background()); err != nil || len(q) != 0 {
+	if q, err := s.CommandQueue(context.Background()); err != nil || len(q) != 0 {
 		t.Errorf("keeper work left = %+v, %v; want none", q, err)
 	}
-	if got := finishedRetryHeld(t, root, "g2/a"); got != (keeperWorkEnd{store.KeeperWorkDone, store.TaskPublished}) {
+	if got := finishedRetryHeld(t, root, "g2/a"); got != (keeperWorkEnd{store.CommandDone, store.TaskPublished}) {
 		t.Errorf("retry-held item of g2/a ended %+v, want done with outcome %s", got, store.TaskPublished)
 	}
 	assertNoClaims(t, root)
@@ -182,7 +182,7 @@ func finishedRetryHeld(t *testing.T, root, task string) keeperWorkEnd {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT state, outcome FROM keeper_work WHERE kind = ? AND task_id = ?`, store.KeeperWorkRetryHeld, task)
+	rows, err := db.Query(`SELECT state, outcome FROM keeper_work WHERE kind = ? AND task_id = ?`, store.CommandRetryHeld, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,18 +219,18 @@ func TestRetryHeldWorkWithoutApprovalHasNothingToDo(t *testing.T) {
 	}
 	s := openTestStore(t, root)
 	// g2/a is verified, not blocked: a retry has nothing to move or publish.
-	if _, queued, err := s.QueueKeeperWork(context.Background(), store.KeeperWorkRetryHeld, "g2/a", "retry requested", time.Now()); err != nil || !queued {
+	if _, queued, err := s.QueueCommand(context.Background(), store.CommandRetryHeld, "g2/a", "retry requested", time.Now()); err != nil || !queued {
 		t.Fatalf("queue retry-held work: queued %v, %v", queued, err)
 	}
 	var out bytes.Buffer
 	env := Env{Stdout: &out, Stderr: &out}
-	w := &runKeeperWork{env: env, who: "keep", s: s, claimer: keeperWorkClaimer("keep"), now: time.Now,
+	w := &runCommand{env: env, who: "keep", s: s, claimer: keeperWorkClaimer("keep"), now: time.Now,
 		opts: func() keeper.Options { return keeper.Options{} }}
 	ran, err := drainOne(context.Background(), env, s, w, scheduler.NewAgentSlots(1))
 	if err != nil || !ran {
 		t.Fatalf("drainOne = %v, %v; want the item run\n%s", ran, err, out.String())
 	}
-	if got := finishedRetryHeld(t, root, "g2/a"); got != (keeperWorkEnd{store.KeeperWorkDone, "nothing to do"}) {
+	if got := finishedRetryHeld(t, root, "g2/a"); got != (keeperWorkEnd{store.CommandDone, "nothing to do"}) {
 		t.Errorf("retry-held item of g2/a ended %+v, want done with outcome nothing to do\n%s", got, out.String())
 	}
 	if st, _ := statusOf(t, s, "g2/a"); st != store.TaskVerified {

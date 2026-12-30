@@ -102,9 +102,9 @@ type Options struct {
 	// when the pass ends, also on error. Nil reports nothing.
 	Step func(step, waitsOn string)
 	// QueueWork, when set, makes a pass queue the CI fixer of a task (its CI failure, or its
-	// gate red after the sync's restack) as store.KeeperWorkCIFix work instead of running it;
+	// gate red after the sync's restack) as store.CommandCIFix work instead of running it;
 	// RunWork runs it later. It also makes a pass queue the local gate of a restacked task
-	// (restack_gate = "local", or the sync's re-gate) as store.KeeperWorkGate work: the moved
+	// (restack_gate = "local", or the sync's re-gate) as store.CommandKeeperGate work: the moved
 	// branch is recorded, the gate and the re-publish are left to RunWork. False runs the
 	// fixer and the gate inline, in the pass.
 	QueueWork bool

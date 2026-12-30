@@ -25,15 +25,15 @@ func retryPubSetup(t *testing.T, cause string) *env {
 }
 
 // retryPubItems is the queued and running retry-held keeper work of the task.
-func retryPubItems(t *testing.T, s *store.Store) []store.KeeperWork {
+func retryPubItems(t *testing.T, s *store.Store) []store.Command {
 	t.Helper()
-	q, err := s.KeeperWorkQueue(context.Background())
+	q, err := s.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []store.KeeperWork
+	var out []store.Command
 	for _, w := range q {
-		if w.Kind == store.KeeperWorkRetryHeld && w.TaskID == taskID {
+		if w.Kind == store.CommandRetryHeld && w.TaskID == taskID {
 			out = append(out, w)
 		}
 	}
@@ -75,12 +75,12 @@ func TestRetryPubQueuesOneRetryHeldItemAcrossPasses(t *testing.T) {
 		if len(items) != 1 {
 			t.Fatalf("pass %d: retry-held items = %+v, want exactly one\n%s", pass, items, e.out)
 		}
-		if items[0].Reason != "retry: publish refused after the base moved" || items[0].State != store.KeeperWorkQueued {
+		if items[0].Reason != "retry: publish refused after the base moved" || items[0].State != store.CommandQueued {
 			t.Errorf("pass %d: item = %+v, want a queued retry for the refused publish", pass, items[0])
 		}
 		var got []QueuedWork
 		for _, q := range res.Queued {
-			if q.Kind == store.KeeperWorkRetryHeld {
+			if q.Kind == store.CommandRetryHeld {
 				got = append(got, q)
 			}
 		}

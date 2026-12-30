@@ -62,20 +62,20 @@ func TestMergeItemOfSafePRIsReviewAndMergeWithCommand(t *testing.T) {
 
 func TestMergeItemWaitsUntilSafe(t *testing.T) {
 	t.Parallel()
-	ciFix := func(state string) []store.KeeperWork {
-		return []store.KeeperWork{{Kind: store.KeeperWorkCIFix, TaskID: "g1/a", State: state}}
+	ciFix := func(state string) []store.Command {
+		return []store.Command{{Kind: store.CommandCIFix, TaskID: "g1/a", State: state}}
 	}
 	for _, tc := range []struct {
 		name   string
 		fields map[string]any
-		work   []store.KeeperWork
+		work   []store.Command
 		want   string
 	}{
 		{"older head", map[string]any{"sha": "old"}, nil, "waiting: CI running at abc"},
 		{"pending", map[string]any{"state": "pending"}, nil, "waiting: CI running at abc"},
 		{"red", map[string]any{"state": "failure"}, nil, "waiting: CI red at abc: checks; the keeper's CI fixer takes it"},
-		{"ci fix queued", map[string]any{"state": "failure"}, ciFix(store.KeeperWorkQueued), "waiting: CI red at abc: checks; CI fix running for checks"},
-		{"ci fix running", map[string]any{"state": "failure"}, ciFix(store.KeeperWorkRunning), "waiting: CI red at abc: checks; CI fix running for checks"},
+		{"ci fix queued", map[string]any{"state": "failure"}, ciFix(store.CommandQueued), "waiting: CI red at abc: checks; CI fix running for checks"},
+		{"ci fix running", map[string]any{"state": "failure"}, ciFix(store.CommandRunning), "waiting: CI red at abc: checks; CI fix running for checks"},
 		{"draft", map[string]any{"draft": true}, nil, "waiting: still a draft"},
 		{"draft unknown", map[string]any{"draft": nil}, nil, "waiting: draft state unknown"},
 		{"conflicting", map[string]any{"mergeable": "conflicting"}, nil, "waiting: forge reports conflicting"},
@@ -88,7 +88,7 @@ func TestMergeItemWaitsUntilSafe(t *testing.T) {
 			f.goal([]string{"a"})
 			f.publish("g1/a", "main", prURL("12"))
 			smRecord(f, "g1/a", tc.fields)
-			it := smMerge(t, f, Options{KeeperWork: tc.work}, "g1/a")
+			it := smMerge(t, f, Options{Commands: tc.work}, "g1/a")
 			if it.What != tc.want || !it.Info || it.Command != "" || it.Key != "" || it.Mergeable {
 				t.Errorf("item = %+v, want an informational %q without command", it, tc.want)
 			}
@@ -102,9 +102,9 @@ func TestMergeItemIgnoresFinishedCIFix(t *testing.T) {
 	f.goal([]string{"a"})
 	f.publish("g1/a", "main", prURL("12"))
 	smRecord(f, "g1/a", nil)
-	work := []store.KeeperWork{{Kind: store.KeeperWorkCIFix, TaskID: "g1/a", State: store.KeeperWorkDone},
-		{Kind: store.KeeperWorkCIFix, TaskID: "g1/z", State: store.KeeperWorkRunning}}
-	if it := smMerge(t, f, Options{KeeperWork: work}, "g1/a"); it.What != "review and merge" || it.Info {
+	work := []store.Command{{Kind: store.CommandCIFix, TaskID: "g1/a", State: store.CommandDone},
+		{Kind: store.CommandCIFix, TaskID: "g1/z", State: store.CommandRunning}}
+	if it := smMerge(t, f, Options{Commands: work}, "g1/a"); it.What != "review and merge" || it.Info {
 		t.Errorf("item = %+v, want review and merge", it)
 	}
 }

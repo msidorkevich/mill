@@ -39,11 +39,11 @@ func redCI(f *fixture, sha string, failing ...string) {
 // keeper work.
 func redCompute(f *fixture) Item {
 	f.t.Helper()
-	work, err := f.s.KeeperWorkQueue(f.ctx)
+	work, err := f.s.CommandQueue(f.ctx)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	got, err := Compute(f.ctx, f.s, Options{Base: "main", AutoPublish: true, KeeperWork: work})
+	got, err := Compute(f.ctx, f.s, Options{Base: "main", AutoPublish: true, Commands: work})
 	if err != nil {
 		f.t.Fatalf("Compute: %v", err)
 	}
@@ -119,15 +119,15 @@ func TestNeedsCIRedSaysFixRunningWhileQueuedOrRunning(t *testing.T) {
 	f.goal([]string{"a"})
 	redPublished(f, redHead)
 	redCI(f, redHead, "unit")
-	if _, _, err := f.s.QueueKeeperWork(f.ctx, store.KeeperWorkCIFix, "g1/a", "CI failed", time.Now()); err != nil {
+	if _, _, err := f.s.QueueCommand(f.ctx, store.CommandCIFix, "g1/a", "CI failed", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	want := "waiting: CI red at 11111111: unit; CI fix running for unit"
 	if got := redCompute(f).What; got != want {
 		t.Fatalf("queued: What = %q, want %q", got, want)
 	}
-	if _, ok, err := f.s.ClaimKeeperWork(f.ctx, store.Claimer{Owner: "o1", PID: 1, Command: "keep", Executable: "mill"}, time.Now()); err != nil || !ok {
-		t.Fatalf("ClaimKeeperWork = %v, %v", ok, err)
+	if _, ok, err := f.s.ClaimCommand(f.ctx, store.Claimer{Owner: "o1", PID: 1, Command: "keep", Executable: "mill"}, time.Now()); err != nil || !ok {
+		t.Fatalf("ClaimCommand = %v, %v", ok, err)
 	}
 	if got := redCompute(f).What; got != want {
 		t.Fatalf("running: What = %q, want %q", got, want)
@@ -143,14 +143,14 @@ func TestNeedsCIRedFixFailedNeedsTheOperator(t *testing.T) {
 	f.goal([]string{"a"})
 	redPublished(f, redHead)
 	redCI(f, redHead, "unit")
-	if _, _, err := f.s.QueueKeeperWork(f.ctx, store.KeeperWorkCIFix, "g1/a", "CI failed", at); err != nil {
+	if _, _, err := f.s.QueueCommand(f.ctx, store.CommandCIFix, "g1/a", "CI failed", at); err != nil {
 		t.Fatal(err)
 	}
-	w, ok, err := f.s.ClaimKeeperWork(f.ctx, store.Claimer{Owner: "o1", PID: 1, Command: "keep", Executable: "mill"}, at)
+	w, ok, err := f.s.ClaimCommand(f.ctx, store.Claimer{Owner: "o1", PID: 1, Command: "keep", Executable: "mill"}, at)
 	if err != nil || !ok {
-		t.Fatalf("ClaimKeeperWork = %v, %v", ok, err)
+		t.Fatalf("ClaimCommand = %v, %v", ok, err)
 	}
-	if err := f.s.FinishKeeperWork(f.ctx, w.ID, store.KeeperWorkFailed, "agent gave up", at.Add(time.Hour)); err != nil {
+	if err := f.s.FinishCommand(f.ctx, w.ID, store.CommandFailed, "agent gave up", at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	it := redCompute(f)

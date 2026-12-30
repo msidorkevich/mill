@@ -123,21 +123,21 @@ func keeperStep(w store.KeeperWatch, now time.Time) string {
 
 // keeperWorkRows returns one row for each queued or running keeper work item on a task of goal.
 func keeperWorkRows(snap snapshot, goal string, now time.Time) []string {
-	if snap.KeeperWorkErr != nil {
-		return []string{"✗ reading keeper work failed: " + snap.KeeperWorkErr.Error()}
+	if snap.CommandErr != nil {
+		return []string{"✗ reading keeper work failed: " + snap.CommandErr.Error()}
 	}
 	in := map[string]bool{}
 	for _, t := range snap.Tasks[goal] {
 		in[t.ID] = true
 	}
 	var rows []string
-	for _, w := range snap.KeeperWork {
+	for _, w := range snap.Commands {
 		if !in[w.TaskID] {
 			continue
 		}
 		row := fmt.Sprintf("keeper work: %s %s, %s", w.Kind, w.TaskID, w.State)
 		switch {
-		case w.State == store.KeeperWorkRunning && w.StartedAt.IsZero():
+		case w.State == store.CommandRunning && w.StartedAt.IsZero():
 			// Claimed, not started: it waits, from its claim.
 			note := "waiting"
 			if w.Waiting != "" {
@@ -147,7 +147,7 @@ func keeperWorkRows(snap snapshot, goal string, now time.Time) []string {
 			if !w.ClaimedAt.IsZero() {
 				row += " for " + keeperDur(now.Sub(w.ClaimedAt))
 			}
-		case w.State == store.KeeperWorkRunning:
+		case w.State == store.CommandRunning:
 			row += " for " + keeperDur(now.Sub(w.StartedAt))
 		case !w.QueuedAt.IsZero():
 			row += " for " + keeperDur(now.Sub(w.QueuedAt))

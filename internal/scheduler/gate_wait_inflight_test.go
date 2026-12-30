@@ -216,17 +216,17 @@ func TestGateWaitInFlightTaskInOtherPhaseStillCounts(t *testing.T) {
 	}
 }
 
-func TestGateWaitInFlightKeeperWorkStillCounts(t *testing.T) {
+func TestGateWaitInFlightCommandStillCounts(t *testing.T) {
 	t.Parallel()
-	s, g, _, id := kwGoal(t, store.KeeperWorkGate, task{id: "a"}, task{id: "b"}, task{id: "c"})
+	s, g, _, id := kwGoal(t, store.CommandKeeperGate, task{id: "a"}, task{id: "b"}, task{id: "c"})
 	a, b, c := store.TaskID(g, "a"), store.TaskID(g, "b"), store.TaskID(g, "c")
 	r := gateWaitInFlightNew(s, a, b, c)
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	p := newPoller()
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 2, RunTask: r.run, Sleep: p.sleep}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, KeeperWork: kw})
+	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, Commands: kw})
 
 	kw.swsWaitStart(t, ended)
 	if got := testenv.ReceiveUntil(t, "a to start", r.started, ended); got != a {
@@ -242,7 +242,7 @@ func TestGateWaitInFlightKeeperWorkStillCounts(t *testing.T) {
 	kw.release <- nil
 	gateWaitInFlightPokeStart(t, p, r, c, ended)
 	testenv.EventuallyUntil(t, "the keeper work to be recorded done", func() bool {
-		return kwItem(t, s, id).State == store.KeeperWorkDone
+		return kwItem(t, s, id).State == store.CommandDone
 	}, ended)
 	for _, id := range []string{a, b, c} {
 		r.cmd[id] <- store.TaskVerified

@@ -58,16 +58,16 @@ func khfWaitHeld(t *testing.T, s *store.Store, root string, c *khfCheck, ended t
 func TestKeeperHostFailureHoldsRunUntilHostWorksThenRunsItemAgain(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	s, g, k, id := kwGoal(t, store.KeeperWorkGate, task{id: "a"})
+	s, g, k, id := kwGoal(t, store.CommandKeeperGate, task{id: "a"})
 	a := store.TaskID(g, "a")
 	f := newFake(s)
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	kw.release <- khfHostErr()
 	c := newKhfCheck()
 	out := &syncBuf{}
 	// One in flight: the keeper item starts first and a waits for it.
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 1, RunTask: f.run, Out: out, Sleep: pollSleep}
-	ch, ended := swsRunAllAsync(context.Background(), sch, RunOptions{Goal: g, KeeperWork: kw, PollInterval: time.Millisecond,
+	ch, ended := swsRunAllAsync(context.Background(), sch, RunOptions{Goal: g, Commands: kw, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, HostCheck: c.check}})
 
 	if w := kw.swsWaitStart(t, ended); w.ID != id {
@@ -80,7 +80,7 @@ func TestKeeperHostFailureHoldsRunUntilHostWorksThenRunsItemAgain(t *testing.T) 
 		t.Fatalf("keeper work %d started while held", w.ID)
 	default:
 	}
-	if got := kwItem(t, s, id); got.State != store.KeeperWorkQueued {
+	if got := kwItem(t, s, id); got.State != store.CommandQueued {
 		t.Fatalf("keeper work = %s, want queued again while held", got.State)
 	}
 	if tk, err := s.GetTask(context.Background(), k); err != nil || tk.Status != store.TaskVerified {
@@ -99,7 +99,7 @@ func TestKeeperHostFailureHoldsRunUntilHostWorksThenRunsItemAgain(t *testing.T) 
 	if r.err != nil {
 		t.Fatalf("Run: %v\n%s", r.err, out)
 	}
-	if got := kwItem(t, s, id); got.State != store.KeeperWorkDone {
+	if got := kwItem(t, s, id); got.State != store.CommandDone {
 		t.Fatalf("keeper work = %s %q, want done", got.State, got.Outcome)
 	}
 	if got := f.starts(a); got != 1 {
@@ -113,9 +113,9 @@ func TestKeeperHostFailureHoldsRunUntilHostWorksThenRunsItemAgain(t *testing.T) 
 func TestKeeperHostFailureCheckPassingRetriesItemWithoutHold(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	s, g, k, id := kwGoal(t, store.KeeperWorkGate)
+	s, g, k, id := kwGoal(t, store.CommandKeeperGate)
 	f := newFake(s)
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	kw.release <- khfHostErr()
 	var calls atomic.Int64
 	check := func(ctx context.Context) error {
@@ -127,7 +127,7 @@ func TestKeeperHostFailureCheckPassingRetriesItemWithoutHold(t *testing.T) {
 	}
 	out := &syncBuf{}
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 1, RunTask: f.run, Out: out, Sleep: pollSleep}
-	ch, ended := swsRunAllAsync(context.Background(), sch, RunOptions{Goal: g, KeeperWork: kw, PollInterval: time.Millisecond,
+	ch, ended := swsRunAllAsync(context.Background(), sch, RunOptions{Goal: g, Commands: kw, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, HostCheck: check}})
 
 	kw.swsWaitStart(t, ended)
@@ -145,7 +145,7 @@ func TestKeeperHostFailureCheckPassingRetriesItemWithoutHold(t *testing.T) {
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("HostCheck called %d times, want once", got)
 	}
-	if got := kwItem(t, s, id); got.State != store.KeeperWorkDone {
+	if got := kwItem(t, s, id); got.State != store.CommandDone {
 		t.Fatalf("keeper work = %s %q, want done", got.State, got.Outcome)
 	}
 	if tk, err := s.GetTask(context.Background(), k); err != nil || tk.Status != store.TaskVerified {
