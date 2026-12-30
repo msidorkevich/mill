@@ -96,14 +96,14 @@ type Result struct {
 // it as left behind by a crashed git; a younger one may belong to a running git.
 const staleIndexLockAge = time.Minute
 
-// failure is a failed step of a move, which blocks the task.
-type failure struct {
-	step   string
-	files  []string
-	detail string
-	// rejected is set when the verifier returned verdict fail: the task is sent back instead
+// Failure is a failed step of a move, which blocks the task.
+type Failure struct {
+	Step   string   // what failed: "the resolver", "the gate", "the verifier", ...
+	Files  []string // the files of the step, when it names any
+	Detail string
+	// Rejected is set when the verifier returned verdict fail: the task is sent back instead
 	// of blocked.
-	rejected *prompt.VerifierOutput
+	Rejected *prompt.VerifierOutput
 }
 
 // Move moves branch br of task t onto tg. A conflict is resolved at most once by the resolver
@@ -138,7 +138,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 	}
 	res.OldStart = oldStart
 
-	var fail *failure
+	var fail *Failure
 	var preflightBlocked bool
 	body := func(lctx context.Context) error {
 		ok, err := o.Claims.Preflight(lctx, t, br, tg.Onto)
@@ -163,7 +163,7 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		}
 		if fail != nil {
 			if err := RestoreLocked(context.WithoutCancel(lctx), o.Store, br); err != nil {
-				return fmt.Errorf("%s: moving onto %s failed (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, fail.step, fail.detail, err)
+				return fmt.Errorf("%s: moving onto %s failed (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, fail.Step, fail.Detail, err)
 			}
 		}
 		return nil
@@ -206,17 +206,17 @@ func Move(ctx context.Context, o Options, t store.Task, br store.Branch, tg Targ
 		return res, nil
 	}
 	// The agent changed code: the gate and the verifier check it, without the move's lock.
-	f, flaky, err := check(ctx, o, t, br)
+	f, flaky, err := Check(ctx, o, t, br)
 	if err != nil || f != nil {
 		if err != nil {
 			return res, err
 		}
 		if err := Restore(ctx, o.Store, old); err != nil {
-			return res, fmt.Errorf("%s: the resolution onto %s failed its check (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, f.step, f.detail, err)
+			return res, fmt.Errorf("%s: the resolution onto %s failed its check (%s: %s) and the branch could not be restored: %w", t.ID, tg.Onto, f.Step, f.Detail, err)
 		}
 		res.New = old
-		if f.rejected != nil && !o.ReturnConflict {
-			return sendBack(ctx, o, t, tg, *f.rejected, res)
+		if f.Rejected != nil && !o.ReturnConflict {
+			return SendBack(ctx, o, t, tg, *f.Rejected, res)
 		}
 		return block(ctx, o, t, tg, *f, res)
 	}
@@ -247,25 +247,25 @@ func setPhase(ctx context.Context, o Options, id, phase string) error {
 // rebase squashes the task's own commits and rebases them onto tg, running the resolver on
 // the first stop. ctx holds the worktree. On success it sets res.New.HeadSHA, res.Agent and
 // res.Rerere; a failed step is returned for the caller to restore and block.
-func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target, oldStart, oldBase string, res *Result) (*failure, error) {
+func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Target, oldStart, oldBase string, res *Result) (*Failure, error) {
 	wt := br.Worktree
 	if _, err := gitx.ClearStaleIndexLock(ctx, wt, staleIndexLockAge, o.now(), func(format string, a ...any) {
 		o.Claims.Logf("%s: %s", t.ID, fmt.Sprintf(format, a...))
 	}); err != nil {
-		return &failure{step: "clearing a stale index.lock", detail: err.Error()}, nil
+		return &Failure{Step: "clearing a stale index.lock", Detail: err.Error()}, nil
 	}
 	if _, _, err := gitx.SquashOwn(ctx, wt, t.ID, oldStart); err != nil {
-		return &failure{step: "squashing the own commits", detail: err.Error()}, nil
+		return &Failure{Step: "squashing the own commits", Detail: err.Error()}, nil
 	}
 	st, err := gitx.RebaseStart(ctx, wt, tg.OntoSHA, oldStart, true)
 	if err != nil {
-		return &failure{step: "the rebase", detail: err.Error()}, nil
+		return &Failure{Step: "the rebase", Detail: err.Error()}, nil
 	}
 	res.Rerere = st.RerereResolved
 	if !st.Done {
 		files := st.Files
 		if o.Pipeline == nil {
-			return &failure{step: "the rebase", files: files, detail: "conflicts rerere did not resolve; no resolver runs"}, nil
+			return &Failure{Step: "the rebase", Files: files, Detail: "conflicts rerere did not resolve; no resolver runs"}, nil
 		}
 		o.Claims.Logf("%s: stopped at %s on conflicts in %s; running the resolver", t.ID, strx.Short(st.Stopped), strings.Join(files, ", "))
 		if err := setPhase(ctx, o, t.ID, store.MovePhaseResolving(files)); err != nil {
@@ -277,12 +277,12 @@ func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Ta
 		}
 		res.Agent = true
 		if st, err = gitx.RebaseContinue(ctx, wt, files, true); err != nil {
-			return &failure{step: "continuing the rebase", files: files, detail: err.Error()}, nil
+			return &Failure{Step: "continuing the rebase", Files: files, Detail: err.Error()}, nil
 		}
 		res.Rerere += st.RerereResolved
 		if !st.Done {
-			return &failure{step: "continuing the rebase", files: st.Files,
-				detail: fmt.Sprintf("a second conflict in the same move stopped at %s in %s; the resolver runs once per move",
+			return &Failure{Step: "continuing the rebase", Files: st.Files,
+				Detail: fmt.Sprintf("a second conflict in the same move stopped at %s in %s; the resolver runs once per move",
 					strx.Short(st.Stopped), strings.Join(st.Files, ", "))}, nil
 		}
 	}
@@ -292,10 +292,10 @@ func rebase(ctx context.Context, o Options, t store.Task, br store.Branch, tg Ta
 
 // resolve runs the resolver once on the conflicted files in wt and checks no conflict markers
 // are left.
-func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target, oldBase string, files []string) (*failure, error) {
+func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target, oldBase string, files []string) (*Failure, error) {
 	sums, err := gitx.CommitSummaries(ctx, wt, oldBase, tg.OntoSHA)
 	if err != nil {
-		return &failure{step: "reading the base commits", files: files, detail: err.Error()}, nil
+		return &Failure{Step: "reading the base commits", Files: files, Detail: err.Error()}, nil
 	}
 	in := prompt.ResolverInput{Task: t.Spec, Onto: tg.Onto, NarrowCheck: o.Cfg.NarrowCheck, VerifyHint: o.Cfg.VerifyHint}
 	for _, c := range sums {
@@ -304,7 +304,7 @@ func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target,
 	for _, f := range files {
 		h, err := gitx.ConflictHunks(ctx, wt, f)
 		if err != nil {
-			return &failure{step: "reading the conflicts", files: files, detail: err.Error()}, nil
+			return &Failure{Step: "reading the conflicts", Files: files, Detail: err.Error()}, nil
 		}
 		in.Conflicts = append(in.Conflicts, prompt.ConflictFile{Path: f, Hunks: h})
 	}
@@ -313,24 +313,24 @@ func resolve(ctx context.Context, o Options, t store.Task, wt string, tg Target,
 		return nil, fmt.Errorf("%s: run the resolver on the conflicts in %s: %w", t.ID, strings.Join(files, ", "), err)
 	}
 	if out.Stop != "" {
-		return &failure{step: "the resolver", files: files, detail: "it stopped: " + out.Stop}, nil
+		return &Failure{Step: "the resolver", Files: files, Detail: "it stopped: " + out.Stop}, nil
 	}
 	if out.Reason != "" {
-		return &failure{step: "the resolver", files: files, detail: out.Reason}, nil
+		return &Failure{Step: "the resolver", Files: files, Detail: out.Reason}, nil
 	}
 	left, err := gitx.HasConflictMarkers(ctx, wt, files)
 	if err != nil {
-		return &failure{step: "checking the resolution", files: files, detail: err.Error()}, nil
+		return &Failure{Step: "checking the resolution", Files: files, Detail: err.Error()}, nil
 	}
 	if len(left) > 0 {
-		return &failure{step: "the resolver", files: left, detail: "conflict markers are left (the resolver said: " + strx.OneLine(out.Output.Summary) + ")"}, nil
+		return &Failure{Step: "the resolver", Files: left, Detail: "conflict markers are left (the resolver said: " + strx.OneLine(out.Output.Summary) + ")"}, nil
 	}
 	return nil, nil
 }
 
-// check runs the caller's gate at br's head, then the verifier. flaky is set when
+// Check runs the caller's gate at br's head, then the verifier. flaky is set when
 // the gate was flaky and nothing failed.
-func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *failure, flaky *publish.FlakyGateError, err error) {
+func Check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *Failure, flaky *publish.FlakyGateError, err error) {
 	if err := o.Claims.Activity(ctx, t.ID, "waiting for gate"); err != nil {
 		return nil, nil, err
 	}
@@ -339,10 +339,10 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 	}
 	g, err := o.Gate(ctx, t, br)
 	if err != nil && !errors.As(err, &flaky) {
-		return &failure{step: "the gate", detail: err.Error()}, nil, nil
+		return &Failure{Step: "the gate", Detail: err.Error()}, nil, nil
 	}
 	if flaky == nil && !g.Passed {
-		return &failure{step: "the gate", detail: "it failed after the resolution:\n" + publish.FailedCommands(g)}, nil, nil
+		return &Failure{Step: "the gate", Detail: "it failed after the resolution:\n" + publish.FailedCommands(g)}, nil, nil
 	}
 	if err := o.Claims.Activity(ctx, t.ID, "verify"); err != nil {
 		return nil, nil, err
@@ -352,15 +352,15 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 	}
 	v, stop, err := o.Pipeline.Verify(pipeline.WithAttemptOrigin(ctx, o.Origin), t.ID)
 	if err != nil {
-		return &failure{step: "the verifier", detail: err.Error()}, nil, nil
+		return &Failure{Step: "the verifier", Detail: err.Error()}, nil, nil
 	}
 	if stop != "" {
-		return &failure{step: "the verifier", detail: "it stopped: " + stop}, nil, nil
+		return &Failure{Step: "the verifier", Detail: "it stopped: " + stop}, nil, nil
 	}
 	if v.Verdict != "pass" {
-		f := &failure{step: "the verifier", detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}
+		f := &Failure{Step: "the verifier", Detail: fmt.Sprintf("verdict %s: %s", v.Verdict, strx.OneLine(v.Summary))}
 		if v.Verdict == "fail" {
-			f.rejected = &v
+			f.Rejected = &v
 		}
 		return f, nil, nil
 	}
@@ -369,19 +369,19 @@ func check(ctx context.Context, o Options, t store.Task, br store.Branch) (f *fa
 
 // block blocks t as a restack block because step f of the move onto tg failed. With
 // o.ReturnConflict it leaves t alone and returns f's files and the reason in res.
-func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, res Result) (Result, error) {
+func block(ctx context.Context, o Options, t store.Task, tg Target, f Failure, res Result) (Result, error) {
 	who := o.Claims.Who
 	if who == "" {
 		who = "restack"
 	}
 	where := ""
-	if len(f.files) > 0 {
-		where = " in " + strings.Join(f.files, ", ")
+	if len(f.Files) > 0 {
+		where = " in " + strings.Join(f.Files, ", ")
 	}
 	reason := fmt.Sprintf("%s: moving onto %s (%s) failed at %s%s: %s; the branch is unchanged; run `mill keep` or `mill run --retry-blocked` to try again",
-		who, tg.Onto, strx.Short(tg.OntoSHA), f.step, where, f.detail)
+		who, tg.Onto, strx.Short(tg.OntoSHA), f.Step, where, f.Detail)
 	if o.ReturnConflict {
-		res.Conflict, res.Reason = f.files, reason
+		res.Conflict, res.Reason = f.Files, reason
 		if res.Conflict == nil {
 			res.Conflict = []string{}
 		}
@@ -394,10 +394,10 @@ func block(ctx context.Context, o Options, t store.Task, tg Target, f failure, r
 	return res, nil
 }
 
-// sendBack sends t back to its implementer because the verifier rejected (v) the resolution
+// SendBack sends t back to its implementer because the verifier rejected (v) the resolution
 // of the move onto tg; the branch is already back at its old head. The caller holds t's
 // claim. It works as a CI send-back does: the verifier's findings plus one naming the move.
-func sendBack(ctx context.Context, o Options, t store.Task, tg Target, v prompt.VerifierOutput, res Result) (Result, error) {
+func SendBack(ctx context.Context, o Options, t store.Task, tg Target, v prompt.VerifierOutput, res Result) (Result, error) {
 	who := o.Claims.Who
 	if who == "" {
 		who = "restack"
