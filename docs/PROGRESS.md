@@ -3820,6 +3820,21 @@ docs task ticks it and moves it into the goal's section.
   `TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore` are gone and the two herdr
   tests no longer read the clock; `TestReapMarkedKillsAProcessThatIgnoresTermAfterGrace` still
   does. The rest of the list was not checked.
+  Audit (g183, `audit-wallclock-tests`): every `time.Since`, `time.Until`, `time.Now` and
+  `time.Sleep` in `*_test.go` was classified; no test file contains `time.Since` or `time.Until`.
+  Fixed: `TestNeedsNoCIShowsRepublishPastGrace` (`internal/cli/needs_no_ci_test.go`) read the wall
+  clock on every call of its injected clock; it now reads it once as the seed. Safe, so left as is:
+  helper processes that sleep until killed or until their directory is gone
+  (`internal/publish/leftover_test.go`, `internal/gate/reap_test.go`, `internal/host/reap_unix_test.go`,
+  `internal/cli/recover_leftover_test.go`); pacing sleeps in a loop that ends on a barrier
+  (`internal/notify/notify_test.go`, `internal/store/gateslots_test.go`); a one-millisecond yield
+  while a fake clock decides every deadline (`internal/host/herdr_unix_test.go`); a wall-clock value
+  that only seeds an injected clock or is a fixture timestamp (`internal/cli/no_ci_republish_e2e_test.go`,
+  `internal/cli/needs_keeper_step_test.go`, `internal/restack/clock_test.go`,
+  `internal/keeper/worktree_exclusive_test.go`); a deadline or time set in the past or far in the
+  future (`internal/gitx/command_test.go`, `internal/hook/run_test.go`,
+  `internal/host/reap_attempt_groups_unix_test.go`); a one-sided `>=` check against a truncated
+  now (`internal/runlock/runlock_test.go`, `internal/host/procgroup_unix_test.go`).
 - [x] Finding 228: the operator marks every PR ready for review by hand. Stacked PRs are opened as
   drafts so that a child cannot be merged before its parent (finding 120), and mill never removes
   the draft flag. On 2026-12-18 the operator clicked "Ready for review" on about 20 `g114` PRs, each

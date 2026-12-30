@@ -10,7 +10,9 @@ func TestNeedsNoCIShowsRepublishPastGrace(t *testing.T) {
 	t.Parallel()
 	root := goalRepo(t, rebaseScript(`{"solo.txt": "s\n"}`), `status = "true"`)
 	wavesTPublish(t, root, "g1/a", "main", "")
-	at := func(d time.Duration) Env { return Env{Now: func() time.Time { return time.Now().Add(d) }} }
+	// One wall-clock reading seeds the injected clock; no later reading decides the outcome.
+	base := time.Now()
+	at := func(d time.Duration) Env { return Env{Now: func() time.Time { return base.Add(d) }} }
 
 	r := runEnv(t, root, at(2*time.Hour), "needs")
 	if r.code != ExitOK {
