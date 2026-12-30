@@ -163,7 +163,10 @@ Rules for the plan:
 - 1 to 20 tasks; prefer size S (small), and use M (medium) only for a change that cannot be
   split into S tasks that each pass the gate on their own.
 - One concern per task: a new mechanism, its wiring into a caller, and end-to-end tests that
-  exercise several pieces are separate tasks, and the e2e test task depends on the others.
+  exercise several pieces are separate tasks. The e2e test task depends only on the tasks whose
+  features it tests, never on another e2e or test task.
+- A task's own tests go in the task itself, or in a test task that depends only on the feature
+  it tests.
 - A task rated complexity high is size S: split concurrency, crash-recovery and cross-cutting
   state work into the smallest steps that each pass the gate (e.g. a store method with its
   unit tests and the existing tests its change breaks; then the code that calls it; then the
@@ -192,16 +195,21 @@ Rules for the plan:
 - Test tasks must use injected millisecond polling intervals (fast polling); never production
   default intervals or sleeps to wait for state.
 - owns lists the files the task may change, as file globs (e.g. "internal/foo/**", "README.md").
-- depends_on lists only tasks whose code this task needs; leave it empty otherwise.
-- Prefer tasks that can run in parallel: chain tasks with depends_on only when one needs
-  the other's code.
+- depends_on is only for a task that needs another task's code, never for ordering. A test
+  task never depends on another test task ("tests after tests" is wrong), and an e2e test
+  never depends on another e2e test. Leave depends_on empty otherwise.
+- Prefer tasks that can run in parallel: a wide plan has many tasks side by side, not one long
+  chain. Chain tasks with depends_on only when one needs the other's code. A plan whose
+  longest dependency chain is much longer than needed is flagged with a deep-chain warning
+  that prints the chain; shorten it by removing dependencies that are not needed.
 - Also, whatever the two rules above say: when a task's tests exercise a command or behaviour
   that another task in the plan changes, make it depend on that task, even if they share no
   files.
 - Tasks that change a shared contract (how something is opened, published or reported) come
   before the tasks that rely on that behaviour, and those tasks depend on them.
 - Tasks that can run in parallel must not own test files of the same Go package or Gradle
-  module: make one depend on the other instead.
+  module: put the tests of one package or module in one test task, or in tasks that own
+  different packages. Never chain test tasks to separate them.
 - A task that changes behaviour also updates the existing tests that the change breaks, in the
   same task. It owns those test files, even when they are in another package (for example a
   change to internal/needs that breaks a test in internal/tui). The change cannot pass the full
