@@ -27,6 +27,7 @@ import (
 	"github.com/msidorkevich/mill/internal/power"
 	"github.com/msidorkevich/mill/internal/profile"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // Version is set at build time: -ldflags "-X github.com/msidorkevich/mill/internal/cli.Version=v0.1.0".
@@ -39,6 +40,7 @@ const (
 	ExitUsage       = 2 // bad command line
 	ExitCheckFailed = 3 // a check reported failure (doctor)
 	ExitNotVerified = 4 // the task ran but ended blocked or failed
+	ExitSchemaNewer = 5 // the database was migrated by a newer mill; restart onto the new binary
 )
 
 // Env is what a command needs from the outside world. Tests pass their own.
@@ -68,6 +70,8 @@ type Env struct {
 	SchedulerPoll time.Duration
 	// warned dedupes config warnings within one Run; set by Run.
 	warned *warnedSet
+	// schema stops the invocation when its database was migrated by a newer mill; set by Run.
+	schema *schemaGuard
 	// liveConfig, when set (by `mill run`), gives the run's current config: the keeper passes
 	// of its watch phase use it instead of loading the file (openKeepProject).
 	liveConfig func() config.Config
@@ -316,6 +320,33 @@ func Run(ctx context.Context, env Env, args []string) int {
 	if env.warned == nil {
 		env.warned = &warnedSet{}
 	}
+	if env.schema == nil {
+		env.schema = &schemaGuard{}
+	}
+	if env.schema.cancel != nil {
+		// A nested Run: the outer one stops on a newer schema.
+		return dispatch(ctx, env, args)
+	}
+	ctx, env.schema.cancel = context.WithCancelCause(ctx)
+	defer env.schema.cancel(nil)
+	stderr := &schemaNewerWriter{w: env.Stderr}
+	env.Stderr = stderr
+	code := dispatch(ctx, env, args)
+	err := env.schema.openErr()
+	if err == nil && errors.Is(context.Cause(ctx), store.ErrSchemaNewer) {
+		err = context.Cause(ctx)
+	}
+	if err == nil {
+		return code
+	}
+	if !stderr.printed(err.Error()) {
+		fmt.Fprintf(stderr, "mill: %s\n", err.Error())
+	}
+	return ExitSchemaNewer
+}
+
+// dispatch runs the command named by args[0], or the bare-mill behaviour without args.
+func dispatch(ctx context.Context, env Env, args []string) int {
 	if len(args) == 0 {
 		if env.terminal() {
 			return runTUI(ctx, env, nil)
@@ -337,6 +368,93 @@ func Run(ctx context.Context, env Env, args []string) int {
 	fmt.Fprintf(env.Stderr, "mill: unknown command %q\n\n", args[0])
 	usage(env.Stderr)
 	return ExitUsage
+}
+
+// schemaGuard is one invocation's stop for a database migrated by a newer mill: it holds the
+// cancel of the command's context, the stores openStore opened (so long-running commands can
+// check their schema) and the newer-schema error openStore saw.
+type schemaGuard struct {
+	cancel context.CancelCauseFunc
+
+	mu     sync.Mutex
+	stores []*store.Store
+	err    error
+}
+
+// stopNewerSchema cancels the command's context with err as the cause, so Run exits with
+// ExitSchemaNewer and err's message.
+func (g *schemaGuard) stopNewerSchema(err *store.SchemaNewerError) {
+	g.cancel(err)
+}
+
+// opened records a store openStore opened; a nil guard (openStore outside Run) records nothing.
+func (g *schemaGuard) opened(s *store.Store) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stores = append(g.stores, s)
+}
+
+// openedStores returns the stores openStore opened in this invocation.
+func (g *schemaGuard) openedStores() []*store.Store {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.stores)
+}
+
+// recordOpenErr records err, an error from opening a store, when it is store.ErrSchemaNewer;
+// the first one wins.
+func (g *schemaGuard) recordOpenErr(err error) {
+	if g == nil || !errors.Is(err, store.ErrSchemaNewer) {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.err == nil {
+		g.err = err
+	}
+}
+
+// openErr returns the store.ErrSchemaNewer error openStore saw, or nil.
+func (g *schemaGuard) openErr() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.err
+}
+
+// schemaNewerWriter passes writes to w and remembers what was written that names a newer
+// schema, so Run prints the newer-schema message only when the command has not.
+type schemaNewerWriter struct {
+	w io.Writer
+
+	mu   sync.Mutex
+	seen []string
+}
+
+func (s *schemaNewerWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), store.ErrSchemaNewer.Error()) {
+		s.mu.Lock()
+		s.seen = append(s.seen, string(p))
+		s.mu.Unlock()
+	}
+	return s.w.Write(p)
+}
+
+// printed reports whether a write carried msg.
+func (s *schemaNewerWriter) printed(msg string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range s.seen {
+		if strings.Contains(w, msg) {
+			return true
+		}
+	}
+	return false
 }
 
 // pgrunCommand is the hidden helper that runs a command as the leader of a new process
@@ -366,7 +484,7 @@ func usage(w io.Writer) {
 		fmt.Fprintf(w, "  %-8s %s\n", c.name, c.summary)
 	}
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Exit codes: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not verified.")
+	fmt.Fprintln(w, "Exit codes: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not verified, 5 database migrated by a newer mill (restart onto the new binary).")
 }
 
 func newFlags(env Env, name string) *flag.FlagSet {

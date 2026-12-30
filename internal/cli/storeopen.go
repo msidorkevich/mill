@@ -55,7 +55,13 @@ func openStore(ctx context.Context, env Env, paths project.Paths, cfg config.Con
 	case hasLegacy:
 		return migrateLegacyStore(ctx, env, paths, legacy, path, repo)
 	}
-	return store.Open(ctx, path, store.Options{Log: env.Stderr, Repo: repo})
+	s, err := store.Open(ctx, path, store.Options{Log: env.Stderr, Repo: repo})
+	if err != nil {
+		env.schema.recordOpenErr(err)
+		return nil, err
+	}
+	env.schema.opened(s)
+	return s, nil
 }
 
 // migrateLegacyStore backs the legacy store up into its .mill/backups, copies it to the shared
@@ -64,6 +70,7 @@ func openStore(ctx context.Context, env Env, paths project.Paths, cfg config.Con
 func migrateLegacyStore(ctx context.Context, env Env, paths project.Paths, legacy, path string, repo store.Repo) (*store.Store, error) {
 	old, err := store.Open(ctx, legacy, store.Options{Log: env.Stderr})
 	if err != nil {
+		env.schema.recordOpenErr(err)
 		return nil, fmt.Errorf("open the legacy store %s to move it to the shared store: %w", legacy, err)
 	}
 	backup, err := old.Backup(ctx, filepath.Join(paths.MillDir, "backups"), store.BackupName("manual", time.Now()))
@@ -84,8 +91,10 @@ func migrateLegacyStore(ctx context.Context, env Env, paths project.Paths, legac
 	}
 	s, err := store.Open(ctx, path, store.Options{Log: env.Stderr, Repo: repo})
 	if err != nil {
+		env.schema.recordOpenErr(err)
 		return fail(err)
 	}
+	env.schema.opened(s)
 	if _, err := s.AssignRepo(ctx, repo); err != nil {
 		return fail(errors.Join(err, s.Close()))
 	}
