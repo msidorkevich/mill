@@ -101,13 +101,13 @@ func TestUnreachableHoldsStartsUntilReachThenRunsTaskAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
-	s, g, _, _ := kwGoal(t, store.KeeperWorkCIFix, task{id: "a"}, task{id: "b"})
+	s, g, _, _ := kwGoal(t, store.CommandCIFix, task{id: "a"}, task{id: "b"})
 	// The queued item would start in the first poll: it is done first, so the item that
 	// matters is the one queued during the hold.
 	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
 	u := newUnreachFake(s)
 	u.unreach[a] = 1
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	kw.release <- nil
 	kw.release <- nil
 	out := &syncBuf{}
@@ -127,8 +127,8 @@ func TestUnreachableHoldsStartsUntilReachThenRunsTaskAgain(t *testing.T) {
 			t.Errorf("Reach call %d: b ran %d times while held", calls, n)
 		}
 		if calls == 1 {
-			item = kwQueue(t, s, store.KeeperWorkCIFix, store.TaskID(g, "k"))
-		} else if got := kwItem(t, s, item); got.State != store.KeeperWorkQueued {
+			item = kwQueue(t, s, store.CommandCIFix, store.TaskID(g, "k"))
+		} else if got := kwItem(t, s, item); got.State != store.CommandQueued {
 			t.Errorf("Reach call %d: keeper work = %s while held, want queued", calls, got.State)
 		}
 		if calls <= fails {
@@ -138,7 +138,7 @@ func TestUnreachableHoldsStartsUntilReachThenRunsTaskAgain(t *testing.T) {
 	}
 	onReachable := func(ctx context.Context) error { resumes++; return nil }
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: u.run, Out: out, Sleep: pollSleep}
-	r := waitUnreachRun(t, runAllAsync(ctx, sch, RunOptions{Goal: g, KeeperWork: kw, PollInterval: time.Millisecond,
+	r := waitUnreachRun(t, runAllAsync(ctx, sch, RunOptions{Goal: g, Commands: kw, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, Reach: reach, OnReachable: onReachable}}), out)
 	if r.err != nil || len(r.res.Goals) != 1 || r.res.Goals[0].Status != store.GoalDone {
 		t.Fatalf("Run = %+v, %v\n%s", r.res, r.err, out)
@@ -154,7 +154,7 @@ func TestUnreachableHoldsStartsUntilReachThenRunsTaskAgain(t *testing.T) {
 			t.Errorf("%s = %s, wait reason %q; want verified without one", id, got.Status, got.WaitReason)
 		}
 	}
-	if got := kwItem(t, s, item); got.State != store.KeeperWorkDone {
+	if got := kwItem(t, s, item); got.State != store.CommandDone {
 		t.Errorf("keeper work queued during the hold = %s, want done after it", got.State)
 	}
 	if h, ok := runHold(t, s, root); ok {

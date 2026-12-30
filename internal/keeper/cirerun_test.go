@@ -60,7 +60,7 @@ func failing(test, pkg string) hook.StatusCheck {
 
 func (e *rerunEnv) queued(t *testing.T) int {
 	t.Helper()
-	q, err := e.o.Store.KeeperWorkQueue(context.Background())
+	q, err := e.o.Store.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

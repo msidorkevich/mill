@@ -51,10 +51,10 @@ type snapshot struct {
 	// KeeperErr is why the last read of them failed (Keeper then keeps the previous watches).
 	Keeper    []store.KeeperWatch
 	KeeperErr error
-	// KeeperWork are the queued and running keeper work items, read with the watches;
-	// KeeperWorkErr is why the last read failed (KeeperWork then keeps the previous items).
-	KeeperWork    []store.KeeperWork
-	KeeperWorkErr error
+	// Commands are the queued and running keeper work items, read with the watches;
+	// CommandErr is why the last read failed (Commands then keeps the previous items).
+	Commands   []store.Command
+	CommandErr error
 	// KeeperActions are the recent keeper actions of each goal, newest first, by goal id, read
 	// with the watches; KeeperActionsErr is why the last read failed (KeeperActions then keeps
 	// the previous actions).

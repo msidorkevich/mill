@@ -49,7 +49,7 @@ type Store interface {
 	GetBranch(ctx context.Context, taskID string) (store.Branch, error)
 	LatestEvent(ctx context.Context, kind string) (store.Event, bool, error)
 	KeeperWatches(ctx context.Context) ([]store.KeeperWatch, error)
-	KeeperWorkQueue(ctx context.Context) ([]store.KeeperWork, error)
+	CommandQueue(ctx context.Context) ([]store.Command, error)
 	// PlanRuns lists the planning runs that have not ended, with Live judged.
 	PlanRuns(ctx context.Context) ([]store.PlanRun, error)
 	RecentKeeperActions(ctx context.Context, goal string, limit int) ([]store.KeeperAction, error)
@@ -457,10 +457,10 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 		if err == nil {
 			next.Keeper = ws
 		}
-		work, err := opts.Store.KeeperWorkQueue(ctx)
-		next.KeeperWorkErr = err
+		work, err := opts.Store.CommandQueue(ctx)
+		next.CommandErr = err
 		if err == nil {
-			next.KeeperWork = work
+			next.Commands = work
 		}
 		next.KeeperActions, next.KeeperActionsErr = readKeeperActions(ctx, opts, next.Goals, prev.KeeperActions)
 	}
@@ -551,7 +551,7 @@ func tornReread(ctx context.Context, opts Options, prev, next snapshot, now time
 		again.At = now
 		again.Err = err
 		again.Keeper, again.KeeperErr = next.Keeper, next.KeeperErr
-		again.KeeperWork, again.KeeperWorkErr = next.KeeperWork, next.KeeperWorkErr
+		again.Commands, again.CommandErr = next.Commands, next.CommandErr
 		again.KeeperActions, again.KeeperActionsErr = next.KeeperActions, next.KeeperActionsErr
 		again.Needs, again.NeedsErr, again.Waiting = next.Needs, next.NeedsErr, next.Waiting
 		msg.read = false

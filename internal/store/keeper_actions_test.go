@@ -119,10 +119,10 @@ func TestRecentKeeperActionsIncludesFinishedCIFixWork(t *testing.T) {
 	env := kaSeed(t)
 	ctx := context.Background()
 	a := TaskID(env.goals[0], "a")
-	id, _ := kwQueue(t, env.s, KeeperWorkCIFix, a, env.clock)
+	id, _ := kwQueue(t, env.s, CommandCIFix, a, env.clock)
 	kwStart(t, env.s, id, "w", env.clock)
 	end := env.clock.Add(time.Hour)
-	if err := env.s.FinishKeeperWork(ctx, id, KeeperWorkDone, "fixed", end); err != nil {
+	if err := env.s.FinishCommand(ctx, id, CommandDone, "fixed", end); err != nil {
 		t.Fatal(err)
 	}
 	got, err := env.s.RecentKeeperActions(ctx, env.goals[0], 10)

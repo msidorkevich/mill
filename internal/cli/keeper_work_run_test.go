@@ -91,13 +91,13 @@ func kwrFixerHeld(t *testing.T, log string) bool {
 // p's queued gate (red at the restacked head) or ci-fix item.
 func kwrRunning(t *testing.T, s *store.Store) []string {
 	t.Helper()
-	q, err := s.KeeperWorkQueue(context.Background())
+	q, err := s.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []string
 	for _, w := range q {
-		if w.State == store.KeeperWorkRunning {
+		if w.State == store.CommandRunning {
 			out = append(out, w.Kind+" "+w.TaskID)
 		}
 	}
@@ -109,7 +109,7 @@ func kwrRunning(t *testing.T, s *store.Store) []string {
 func kwrFixed(t *testing.T, s *store.Store, r *asyncRun, bare string) {
 	t.Helper()
 	waitSched(t, r, "p's queued fixer to finish and p to be re-published with the fix", func() bool {
-		q, err := s.KeeperWorkQueue(context.Background())
+		q, err := s.CommandQueue(context.Background())
 		if err != nil || len(q) != 0 {
 			return false
 		}
@@ -144,7 +144,7 @@ func TestRunStartsTaskWhileCIFixerRuns(t *testing.T) {
 	kwrFixed(t, s, r, bare)
 }
 
-func TestRunWatchDrainsKeeperWork(t *testing.T) {
+func TestRunWatchDrainsCommand(t *testing.T) {
 	t.Parallel()
 	g := newGates(t)
 	root, bare, log := kwrRepo(t, g)
@@ -178,7 +178,7 @@ func TestKeepOnceRunsGateFixerInline(t *testing.T) {
 		t.Fatalf("mill keep: %+v", res)
 	}
 	// The one-shot pass ran the fixer itself: nothing is left queued, and p is re-published.
-	if q, err := s.KeeperWorkQueue(context.Background()); err != nil || len(q) != 0 {
+	if q, err := s.CommandQueue(context.Background()); err != nil || len(q) != 0 {
 		t.Fatalf("keeper work queue = %+v (%v), want empty", q, err)
 	}
 	if _, started := rmrMaxConcurrent(t, log); started != 1 {

@@ -12,18 +12,18 @@ import (
 
 // queuedCIFixClaim takes the one queued ci-fix item of g1/a for a new claimer, as a worker
 // would, and returns it with the claimer.
-func queuedCIFixClaim(t *testing.T, s *store.Store) (store.KeeperWork, store.Claimer) {
+func queuedCIFixClaim(t *testing.T, s *store.Store) (store.Command, store.Claimer) {
 	t.Helper()
 	ctx := context.Background()
-	q, err := s.KeeperWorkQueue(ctx)
+	q, err := s.CommandQueue(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(q) != 1 || q[0].Kind != store.KeeperWorkCIFix || q[0].TaskID != taskID || q[0].State != store.KeeperWorkQueued {
+	if len(q) != 1 || q[0].Kind != store.CommandCIFix || q[0].TaskID != taskID || q[0].State != store.CommandQueued {
 		t.Fatalf("keeper work queue = %+v; want one queued ci-fix item for %s", q, taskID)
 	}
 	c := store.NewClaimer("keep")
-	w, ok, err := s.ClaimKeeperWork(ctx, c, q[0].QueuedAt)
+	w, ok, err := s.ClaimCommand(ctx, c, q[0].QueuedAt)
 	if err != nil || !ok || w.ID != q[0].ID {
 		t.Fatalf("claim keeper work = %+v, %v, %v; want item %d", w, ok, err, q[0].ID)
 	}
@@ -31,7 +31,7 @@ func queuedCIFixClaim(t *testing.T, s *store.Store) (store.KeeperWork, store.Cla
 }
 
 // queuedCIFixRun runs the claimed item w with claimer c.
-func queuedCIFixRun(t *testing.T, o Options, w store.KeeperWork, c store.Claimer) WorkOutcome {
+func queuedCIFixRun(t *testing.T, o Options, w store.Command, c store.Claimer) WorkOutcome {
 	t.Helper()
 	o.Claimer = c
 	out, err := RunWork(context.Background(), o, w)
@@ -48,7 +48,7 @@ func queuedCIFixPass(t *testing.T, e *env) Result {
 	e.o.QueueWork = true
 	defer func() { e.o.QueueWork = false }()
 	res := e.pass(t)
-	if len(res.Queued) != 1 || res.Queued[0].TaskID != taskID || !res.Queued[0].Queued || res.Queued[0].Kind != store.KeeperWorkCIFix {
+	if len(res.Queued) != 1 || res.Queued[0].TaskID != taskID || !res.Queued[0].Queued || res.Queued[0].Kind != store.CommandCIFix {
 		t.Fatalf("queued = %+v; want the CI fixer of %s\n%s", res.Queued, taskID, e.out)
 	}
 	if !strings.Contains(e.out.String(), "queued CI fixer for "+taskID+"\n") {

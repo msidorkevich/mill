@@ -16,7 +16,7 @@ import (
 // queuedGatePass restacks g1/a onto a moved main in a pass with QueueWork, which must record
 // the moved branch and queue its gate without running it. It returns the queued item, claimed
 // by a new claimer as a worker would, with the claimer.
-func queuedGatePass(t *testing.T, e *env) (store.KeeperWork, store.Claimer) {
+func queuedGatePass(t *testing.T, e *env) (store.Command, store.Claimer) {
 	t.Helper()
 	ctx := context.Background()
 	tip := e.moveMain(t, "shared.txt", mainSide)
@@ -32,7 +32,7 @@ func queuedGatePass(t *testing.T, e *env) (store.KeeperWork, store.Claimer) {
 	if br.HeadSHA == e.head || br.StartSHA != tip || br.HeadSHA != git(t, e.wt, "rev-parse", "HEAD") {
 		t.Fatalf("branch = %+v; want the restacked head recorded onto %s\n%s", br, tip, e.out)
 	}
-	if len(res.Queued) != 1 || res.Queued[0].Kind != store.KeeperWorkGate || res.Queued[0].TaskID != taskID ||
+	if len(res.Queued) != 1 || res.Queued[0].Kind != store.CommandKeeperGate || res.Queued[0].TaskID != taskID ||
 		!res.Queued[0].Queued || res.Queued[0].Reason != "restacked to "+br.HeadSHA {
 		t.Fatalf("queued = %+v; want the gate of %s at %s\n%s", res.Queued, taskID, br.HeadSHA, e.out)
 	}
@@ -47,15 +47,15 @@ func queuedGatePass(t *testing.T, e *env) (store.KeeperWork, store.Claimer) {
 		t.Fatalf("output does not report the queued gate:\n%s", e.out)
 	}
 
-	q, err := e.o.Store.KeeperWorkQueue(ctx)
+	q, err := e.o.Store.CommandQueue(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(q) != 1 || q[0].ID != res.Queued[0].ID || q[0].State != store.KeeperWorkQueued {
+	if len(q) != 1 || q[0].ID != res.Queued[0].ID || q[0].State != store.CommandQueued {
 		t.Fatalf("keeper work queue = %+v; want the one queued gate item", q)
 	}
 	c := store.NewClaimer("keep")
-	w, ok, err := e.o.Store.ClaimKeeperWork(ctx, c, q[0].QueuedAt)
+	w, ok, err := e.o.Store.ClaimCommand(ctx, c, q[0].QueuedAt)
 	if err != nil || !ok || w.ID != q[0].ID {
 		t.Fatalf("claim keeper work = %+v, %v, %v; want item %d", w, ok, err, q[0].ID)
 	}
@@ -63,7 +63,7 @@ func queuedGatePass(t *testing.T, e *env) (store.KeeperWork, store.Claimer) {
 }
 
 // queuedGateRun runs the claimed item w with claimer c.
-func queuedGateRun(t *testing.T, e *env, w store.KeeperWork, c store.Claimer) WorkOutcome {
+func queuedGateRun(t *testing.T, e *env, w store.Command, c store.Claimer) WorkOutcome {
 	t.Helper()
 	o := e.o
 	o.Claimer = c
@@ -178,7 +178,7 @@ func TestQueuedGateRunWorkDropsTaskWhoseHeadMoved(t *testing.T) {
 	}
 }
 
-func TestQueuedGateChildWaitsForParentKeeperWork(t *testing.T) {
+func TestQueuedGateChildWaitsForParentCommand(t *testing.T) {
 	t.Parallel()
 	e := setupWith(t, "true", runner.Script{}, taskspec.Spec{ID: "c", Title: "Task c", Kind: "implement", Spec: "on a",
 		Acceptance: []string{"c works"}, Owns: []string{}, DependsOn: []string{"a"}, Size: "S"})
@@ -190,38 +190,38 @@ func TestQueuedGateChildWaitsForParentKeeperWork(t *testing.T) {
 	}
 	t0 := time.Unix(100, 0)
 	// The child's gate is queued before its parent's work, so it is the oldest item.
-	gid, queued, err := s.QueueKeeperWork(ctx, store.KeeperWorkGate, child, "restacked to "+e.head, t0)
+	gid, queued, err := s.QueueCommand(ctx, store.CommandKeeperGate, child, "restacked to "+e.head, t0)
 	if err != nil || !queued {
 		t.Fatalf("queue the child's gate = %v, %v", queued, err)
 	}
-	pid, queued, err := s.QueueKeeperWork(ctx, store.KeeperWorkCIFix, taskID, "CI failed at "+e.head, t0.Add(time.Second))
+	pid, queued, err := s.QueueCommand(ctx, store.CommandCIFix, taskID, "CI failed at "+e.head, t0.Add(time.Second))
 	if err != nil || !queued {
 		t.Fatalf("queue the parent's work = %v, %v", queued, err)
 	}
 
 	// The parent's queued work goes first; the child's gate waits while it runs.
 	pc := store.NewClaimer("keep")
-	w, ok, err := s.ClaimKeeperWork(ctx, pc, t0.Add(2*time.Second))
+	w, ok, err := s.ClaimCommand(ctx, pc, t0.Add(2*time.Second))
 	if err != nil || !ok || w.ID != pid {
 		t.Fatalf("claim = %+v, %v, %v; want the parent's item %d, not the child's gate %d", w, ok, err, pid, gid)
 	}
 	cc := store.NewClaimer("keep")
-	if w, ok, err := s.ClaimKeeperWork(ctx, cc, t0.Add(3*time.Second)); err != nil || ok {
+	if w, ok, err := s.ClaimCommand(ctx, cc, t0.Add(3*time.Second)); err != nil || ok {
 		t.Fatalf("claim = %+v, %v, %v; want nothing while the parent's work runs", w, ok, err)
 	}
 
 	// A gate item of the child that is run while its parent's work runs is left alone.
-	out := queuedGateRun(t, e, store.KeeperWork{ID: gid, Kind: store.KeeperWorkGate, TaskID: child, Reason: "restacked to " + e.head,
-		State: store.KeeperWorkRunning, Owner: cc.Owner}, cc)
+	out := queuedGateRun(t, e, store.Command{ID: gid, Kind: store.CommandKeeperGate, TaskID: child, Reason: "restacked to " + e.head,
+		State: store.CommandRunning, Holder: cc.Owner}, cc)
 	if out.Ran || !strings.Contains(out.Outcome, "its parent "+taskID+" has keeper work queued or running") {
 		t.Fatalf("outcome = %+v; want the child's gate not run while its parent has keeper work", out)
 	}
 
 	// Once the parent's work is done, the child's gate is taken.
-	if err := s.FinishKeeperWork(ctx, pid, store.KeeperWorkDone, "done", t0.Add(4*time.Second)); err != nil {
+	if err := s.FinishCommand(ctx, pid, store.CommandDone, "done", t0.Add(4*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if w, ok, err := s.ClaimKeeperWork(ctx, cc, t0.Add(5*time.Second)); err != nil || !ok || w.ID != gid {
+	if w, ok, err := s.ClaimCommand(ctx, cc, t0.Add(5*time.Second)); err != nil || !ok || w.ID != gid {
 		t.Fatalf("claim = %+v, %v, %v; want the child's gate %d once its parent's work is done", w, ok, err, gid)
 	}
 }
@@ -251,7 +251,7 @@ func TestQueuedGateSyncRestackOfPublishedTaskQueuesItsGate(t *testing.T) {
 	if br.HeadSHA == e.head || br.StartSHA != tip || br.HeadSHA != git(t, e.wt, "rev-parse", "HEAD") {
 		t.Fatalf("branch = %+v; want the restacked head recorded onto %s\n%s", br, tip, e.out)
 	}
-	if len(res.Queued) != 1 || res.Queued[0].Kind != store.KeeperWorkGate || res.Queued[0].TaskID != taskID ||
+	if len(res.Queued) != 1 || res.Queued[0].Kind != store.CommandKeeperGate || res.Queued[0].TaskID != taskID ||
 		!res.Queued[0].Queued || res.Queued[0].Reason != "restacked to "+br.HeadSHA {
 		t.Fatalf("queued = %+v; want the gate of %s at %s\n%s", res.Queued, taskID, br.HeadSHA, e.out)
 	}
@@ -270,15 +270,15 @@ func TestQueuedGateSyncRestackOfPublishedTaskQueuesItsGate(t *testing.T) {
 		t.Fatalf("review branch = %s; want it left at %s until the gate runs", remote, pr.SHA)
 	}
 
-	q, err := e.o.Store.KeeperWorkQueue(ctx)
+	q, err := e.o.Store.CommandQueue(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(q) != 1 || q[0].ID != res.Queued[0].ID || q[0].State != store.KeeperWorkQueued {
+	if len(q) != 1 || q[0].ID != res.Queued[0].ID || q[0].State != store.CommandQueued {
 		t.Fatalf("keeper work queue = %+v; want the one queued gate item", q)
 	}
 	c := store.NewClaimer("keep")
-	w, ok, err := e.o.Store.ClaimKeeperWork(ctx, c, q[0].QueuedAt)
+	w, ok, err := e.o.Store.ClaimCommand(ctx, c, q[0].QueuedAt)
 	if err != nil || !ok || w.ID != q[0].ID {
 		t.Fatalf("claim keeper work = %+v, %v, %v; want item %d", w, ok, err, q[0].ID)
 	}

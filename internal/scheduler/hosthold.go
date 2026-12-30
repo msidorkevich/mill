@@ -118,10 +118,10 @@ func (s *Scheduler) hostFailed(bg context.Context, st *runState, id, reason stri
 // keeperHostFailed handles keeper work item w whose run failed with runErr, a host failure:
 // the item is queued again, unstarted, so a later pass runs it again, and the host is checked
 // as for a task's host failure (hostFailed). Its task is left as it is.
-func (s *Scheduler) keeperHostFailed(bg context.Context, st *runState, w store.KeeperWork, runErr error) error {
+func (s *Scheduler) keeperHostFailed(bg context.Context, st *runState, w store.Command, runErr error) error {
 	delete(st.keeper, w.ID)
 	s.logf("%s: keeper %s failed on the host: %v; it is queued again", w.TaskID, w.Kind, runErr)
-	if err := s.Store.RequeueKeeperWork(bg, w.ID); err != nil {
+	if err := s.Store.RequeueCommand(bg, w.ID); err != nil {
 		return err
 	}
 	return s.hostFailed(bg, st, "", "")

@@ -107,11 +107,11 @@ func TestHostHoldCheckFailingHoldsStartsUntilItPasses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
-	s, g, _, _ := kwGoal(t, store.KeeperWorkCIFix, task{id: "a"}, task{id: "b"})
+	s, g, _, _ := kwGoal(t, store.CommandCIFix, task{id: "a"}, task{id: "b"})
 	a, b := store.TaskID(g, "a"), store.TaskID(g, "b")
 	h := newHostFake(s)
 	h.fail[a] = 1
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	kw.release <- nil
 	kw.release <- nil
 	out := &syncBuf{}
@@ -138,8 +138,8 @@ func TestHostHoldCheckFailingHoldsStartsUntilItPasses(t *testing.T) {
 			t.Errorf("HostCheck call %d: b ran %d times while held", calls, n)
 		}
 		if calls == 2 {
-			item = kwQueue(t, s, store.KeeperWorkCIFix, store.TaskID(g, "k"))
-		} else if got := kwItem(t, s, item); got.State != store.KeeperWorkQueued {
+			item = kwQueue(t, s, store.CommandCIFix, store.TaskID(g, "k"))
+		} else if got := kwItem(t, s, item); got.State != store.CommandQueued {
 			t.Errorf("HostCheck call %d: keeper work = %s while held, want queued", calls, got.State)
 		}
 		if calls <= fails {
@@ -148,7 +148,7 @@ func TestHostHoldCheckFailingHoldsStartsUntilItPasses(t *testing.T) {
 		return nil
 	}
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: h.run, Out: out, Sleep: pollSleep}
-	r := waitUnreachRun(t, runAllAsync(ctx, sch, RunOptions{Goal: g, KeeperWork: kw, PollInterval: time.Millisecond,
+	r := waitUnreachRun(t, runAllAsync(ctx, sch, RunOptions{Goal: g, Commands: kw, PollInterval: time.Millisecond,
 		Options: Options{RepoDir: root, HostCheck: check}}), out)
 	if r.err != nil || len(r.res.Goals) != 1 || r.res.Goals[0].Status != store.GoalDone {
 		t.Fatalf("Run = %+v, %v\n%s", r.res, r.err, out)
@@ -164,7 +164,7 @@ func TestHostHoldCheckFailingHoldsStartsUntilItPasses(t *testing.T) {
 			t.Errorf("%s = %s, wait reason %q; want verified without one", id, got.Status, got.WaitReason)
 		}
 	}
-	if got := kwItem(t, s, item); got.State != store.KeeperWorkDone {
+	if got := kwItem(t, s, item); got.State != store.CommandDone {
 		t.Errorf("keeper work queued during the hold = %s, want done after it", got.State)
 	}
 	if hold, ok := runHold(t, s, root); ok {

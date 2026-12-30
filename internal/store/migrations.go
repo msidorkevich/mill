@@ -484,7 +484,7 @@ CREATE INDEX IF NOT EXISTS task_budget_grants_task ON task_budget_grants(task_id
 	// 41: why a ready pending task does not start (see SetWaitReason), '' when nothing is
 	// recorded. An older mill ignores it.
 	{Additive: true, Backfill: addWaitReasonColumn},
-	// 42: the queue of keeper work (see QueueKeeperWork): a CI fix or a gate the keeper asks
+	// 42: the queue of keeper work (see QueueCommand): a CI fix or a gate the keeper asks
 	// for on a task, queued until a worker runs it. At most one item of a kind per task is
 	// queued or running. An older mill ignores the table.
 	{Additive: true, SQL: `
@@ -666,9 +666,9 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 );
 `},
 	// 50: when a keeper work item was claimed, apart from when its work started (see
-	// ClaimKeeperWorkPending and StartKeeperWork), and what a claimed item waits on before it
-	// starts (see SetKeeperWorkWaiting), '' when nothing. An older mill ignores them.
-	migration{Additive: true, Backfill: addKeeperWorkClaimColumns},
+	// ClaimCommandPending and StartCommand), and what a claimed item waits on before it
+	// starts (see SetCommandWaiting), '' when nothing. An older mill ignores them.
+	migration{Additive: true, Backfill: addCommandClaimColumns},
 	// 51: why a task waits to be restacked (see SetRestackWait), NULL when it does not. An
 	// older mill ignores it.
 	migration{Additive: true, Backfill: addRestackWaitColumn},
@@ -715,9 +715,9 @@ func addRestackWaitColumn(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// addKeeperWorkClaimColumns adds keeper_work.claimed_at and waiting (migration 50) when they
+// addCommandClaimColumns adds keeper_work.claimed_at and waiting (migration 50) when they
 // are missing: a database set back to an earlier version may still have them.
-func addKeeperWorkClaimColumns(ctx context.Context, tx *sql.Tx) error {
+func addCommandClaimColumns(ctx context.Context, tx *sql.Tx) error {
 	for _, c := range []struct{ name, def string }{
 		{"claimed_at", "TEXT NULL"},
 		{"waiting", "TEXT NOT NULL DEFAULT ''"},

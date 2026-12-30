@@ -94,12 +94,12 @@ func stallWaitingOn(ctx context.Context, s *store.Store, pid int) string {
 		}
 		parts = append(parts, p)
 	}
-	work, err := s.KeeperWorkQueue(ctx)
+	work, err := s.CommandQueue(ctx)
 	if err != nil {
 		parts = append(parts, fmt.Sprintf("keeper work unreadable (%v)", err))
 	}
 	for _, w := range work {
-		if w.State == store.KeeperWorkRunning {
+		if w.State == store.CommandRunning {
 			parts = append(parts, fmt.Sprintf("keeper work %s on %s", w.Kind, w.TaskID))
 		}
 	}

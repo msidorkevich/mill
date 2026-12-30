@@ -154,7 +154,7 @@ type Item struct {
 	KeeperStep      string   `json:"keeper_step,omitempty"`
 	KeeperWaitsOn   string   `json:"keeper_waits_on,omitempty"`
 	KeeperStepSince string   `json:"keeper_step_since,omitempty"`
-	KeeperWork      []string `json:"keeper_work,omitempty"`
+	Commands        []string `json:"keeper_work,omitempty"`
 	// KeeperSince is KeeperStepSince as a time, for listings.
 	KeeperSince time.Time `json:"-"`
 	// hidden is true for a merge item that is not listed because CI has not reported yet. It
@@ -219,9 +219,9 @@ type Options struct {
 	// Watch returns the keeper watch that covers the goal, false when none does; nil means
 	// watches are not checked and no no-watch items are listed.
 	Watch func(goalID string) (store.KeeperWatch, bool)
-	// KeeperWork is the queued and running keeper work; items for tasks of a listed goal are
+	// Commands is the queued and running keeper work; items for tasks of a listed goal are
 	// shown on its keeper item.
-	KeeperWork []store.KeeperWork
+	Commands []store.Command
 	// Scheduler reports whether a live scheduler (`mill run`) watches the goal: it holds the run
 	// lock and is not limited to one task. Such a goal has no no-watch or stale-merges item; nil
 	// means no scheduler runs.
@@ -584,27 +584,27 @@ func keeperItem(opts Options, g store.Goal, tasks []store.Task) (it Item, ok boo
 	for _, t := range tasks {
 		own[t.ID] = true
 	}
-	for _, w := range opts.KeeperWork {
-		if !own[w.TaskID] || (w.State != store.KeeperWorkQueued && w.State != store.KeeperWorkRunning) {
+	for _, w := range opts.Commands {
+		if !own[w.TaskID] || (w.State != store.CommandQueued && w.State != store.CommandRunning) {
 			continue
 		}
 		what := "gate"
-		if w.Kind == store.KeeperWorkCIFix {
+		if w.Kind == store.CommandCIFix {
 			what = "CI fixer for"
 		}
-		if w.Kind == store.KeeperWorkCIFix && w.State == store.KeeperWorkRunning && w.StartedAt.IsZero() {
+		if w.Kind == store.CommandCIFix && w.State == store.CommandRunning && w.StartedAt.IsZero() {
 			line := "waiting: CI fixer for " + w.TaskID
 			if w.Waiting != "" {
 				line += " (" + w.Waiting + ")"
 			}
-			it.KeeperWork = append(it.KeeperWork, line)
-		} else if w.Kind == store.KeeperWorkGate {
-			it.KeeperWork = append(it.KeeperWork, fmt.Sprintf("%s: gate %s", w.State, w.TaskID))
+			it.Commands = append(it.Commands, line)
+		} else if w.Kind == store.CommandKeeperGate {
+			it.Commands = append(it.Commands, fmt.Sprintf("%s: gate %s", w.State, w.TaskID))
 		} else {
-			it.KeeperWork = append(it.KeeperWork, fmt.Sprintf("%s: %s %s", w.State, what, w.TaskID))
+			it.Commands = append(it.Commands, fmt.Sprintf("%s: %s %s", w.State, what, w.TaskID))
 		}
 	}
-	if it.KeeperStep == "" && len(it.KeeperWork) == 0 {
+	if it.KeeperStep == "" && len(it.Commands) == 0 {
 		return Item{}, false
 	}
 	it.What = "the keeper is working"
@@ -1078,9 +1078,9 @@ func mergeFacts(opts Options, t waves.Task, br store.Branch, task store.Task, re
 		}
 		f.Unlanded = append(f.Unlanded, d)
 	}
-	for _, w := range opts.KeeperWork {
-		if w.Kind == store.KeeperWorkCIFix && w.TaskID == t.TaskID &&
-			(w.State == store.KeeperWorkQueued || w.State == store.KeeperWorkRunning) {
+	for _, w := range opts.Commands {
+		if w.Kind == store.CommandCIFix && w.TaskID == t.TaskID &&
+			(w.State == store.CommandQueued || w.State == store.CommandRunning) {
 			f.CIFixActive = true
 		}
 	}
@@ -1144,12 +1144,12 @@ func redFacts(ctx context.Context, s *store.Store, evs []store.Event, id string,
 			stale = true
 		}
 	}
-	w, ok, err := s.LatestEndedKeeperWork(ctx, store.KeeperWorkCIFix, id)
+	w, ok, err := s.LatestEndedCommand(ctx, store.CommandCIFix, id)
 	if err != nil {
 		return err
 	}
 	failed := ""
-	if ok && w.State == store.KeeperWorkFailed && !w.EndedAt.Before(red.at) {
+	if ok && w.State == store.CommandFailed && !w.EndedAt.Before(red.at) {
 		failed = w.Outcome
 		if failed == "" {
 			failed = "no reason recorded"

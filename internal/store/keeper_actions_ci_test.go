@@ -19,10 +19,10 @@ func TestRecentKeeperActionsReportsRedCIStaleBaseAndFailedFix(t *testing.T) {
 	env.event(t, "ci-status", g, a, map[string]any{"sha": "s1", "state": "pending", "checks": checks})
 	t2 := env.event(t, "ci-status", g, a, map[string]any{"sha": "s2", "state": "failure", "checks": checks})
 	t3 := env.event(t, "ci-stale-base", g, a, map[string]any{"seq": 1, "sha": "s2", "target": "tip"})
-	id, _ := kwQueue(t, env.s, KeeperWorkCIFix, a, env.clock)
+	id, _ := kwQueue(t, env.s, CommandCIFix, a, env.clock)
 	kwStart(t, env.s, id, "w", env.clock)
 	end := env.clock.Add(time.Hour)
-	if err := env.s.FinishKeeperWork(ctx, id, KeeperWorkFailed, "no fix found", end); err != nil {
+	if err := env.s.FinishCommand(ctx, id, CommandFailed, "no fix found", end); err != nil {
 		t.Fatal(err)
 	}
 	got, err := env.s.RecentKeeperActions(ctx, g, 10)

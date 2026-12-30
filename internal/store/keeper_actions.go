@@ -92,12 +92,12 @@ func (s *Store) RecentKeeperActions(ctx context.Context, goal string, limit int)
 		out = append(out, a)
 	}
 
-	work, err := s.finishedCIFixWork(ctx, goal, limit, KeeperWorkDone)
+	work, err := s.finishedCIFixWork(ctx, goal, limit, CommandDone)
 	if err != nil {
 		return fail(err)
 	}
 	out = append(out, work...)
-	failed, err := s.finishedCIFixWork(ctx, goal, limit, KeeperWorkFailed)
+	failed, err := s.finishedCIFixWork(ctx, goal, limit, CommandFailed)
 	if err != nil {
 		return fail(err)
 	}
@@ -231,7 +231,7 @@ func keeperActionOf(e Event) (KeeperAction, error) {
 func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int, state string) ([]KeeperAction, error) {
 	query := `SELECT id, task_id, ended_at, COALESCE(outcome, '') FROM keeper_work
 		WHERE kind = ? AND state = ? AND ended_at IS NOT NULL AND ended_at != ''`
-	args := []any{KeeperWorkCIFix, state}
+	args := []any{CommandCIFix, state}
 	if goal != "" {
 		query += ` AND task_id IN (SELECT id FROM tasks WHERE goal_id = ?)`
 		args = append(args, goal)
@@ -256,7 +256,7 @@ func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int, s
 			return nil, err
 		}
 		a := KeeperAction{At: at, Kind: KeeperActionCIFixFinished, TaskID: task}
-		if state == KeeperWorkFailed {
+		if state == CommandFailed {
 			a.Kind, a.Detail = KeeperActionCIFixFailed, outcome
 		}
 		out = append(out, a)

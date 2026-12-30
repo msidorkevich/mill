@@ -161,31 +161,31 @@ func ciRedVisRunWatch(t *testing.T, root string) (stop func(), end testenv.End) 
 	return stop, testenv.End{What: "mill run returned", C: r.exited}
 }
 
-// ciRedVisRunningFix returns the ci-fix keeper work of the task, failing unless it runs.
-func ciRedVisRunningFix(t *testing.T, s *store.Store) store.KeeperWork {
+// ciRedVisRunningFix returns the ci-fix keeper work of the task and whether it runs.
+func ciRedVisRunningFix(t *testing.T, s *store.Store) store.Command {
 	t.Helper()
-	q, err := s.KeeperWorkQueue(context.Background())
+	q, err := s.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, w := range q {
-		if w.Kind == store.KeeperWorkCIFix && w.TaskID == cseTask && w.State == store.KeeperWorkRunning {
+		if w.Kind == store.CommandCIFix && w.TaskID == cseTask && w.State == store.CommandRunning {
 			return w
 		}
 	}
-	t.Fatalf("keeper work = %+v, want a running %s for %s", q, store.KeeperWorkCIFix, cseTask)
-	return store.KeeperWork{}
+	t.Fatalf("keeper work = %+v, want a running %s for %s", q, store.CommandCIFix, cseTask)
+	return store.Command{}
 }
 
 // ciRedVisCIFixRunning reports whether the ci-fix keeper work of the task runs.
 func ciRedVisCIFixRunning(t *testing.T, s *store.Store) bool {
 	t.Helper()
-	q, err := s.KeeperWorkQueue(context.Background())
+	q, err := s.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return slices.ContainsFunc(q, func(w store.KeeperWork) bool {
-		return w.Kind == store.KeeperWorkCIFix && w.TaskID == cseTask && w.State == store.KeeperWorkRunning
+	return slices.ContainsFunc(q, func(w store.Command) bool {
+		return w.Kind == store.CommandCIFix && w.TaskID == cseTask && w.State == store.CommandRunning
 	})
 }
 
@@ -267,11 +267,11 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 	gitC(t, root, "config", "remote.origin.fetch", "+refs/heads/none/*:refs/remotes/origin/none/*")
 	gitC(t, root, "update-ref", "-d", "refs/remotes/origin/main")
 	g.release(t, "all")
-	var ended store.KeeperWork
+	var ended store.Command
 	testenv.EventuallyUntil(t, "the CI fixer to end", func() bool {
 		var ok bool
 		var err error
-		ended, ok, err = s.LatestEndedKeeperWork(ctx, store.KeeperWorkCIFix, cseTask)
+		ended, ok, err = s.LatestEndedCommand(ctx, store.CommandCIFix, cseTask)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +280,7 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 	stop()
 	missingBase := strings.Contains(ended.Outcome, "remote origin has no branch main") ||
 		strings.Contains(ended.Outcome, "bad revision '"+fresh+"..origin/main'")
-	if ended.ID != w.ID || ended.State != store.KeeperWorkFailed || !missingBase {
+	if ended.ID != w.ID || ended.State != store.CommandFailed || !missingBase {
 		t.Fatalf("CI fix ended as %+v, want work %d failed for the missing base", ended, w.ID)
 	}
 	out = ciRedVisNeeds(t, root, "CI fix failed: "+ended.Outcome)

@@ -193,7 +193,7 @@ func needsOptions(ctx context.Context, env Env, s *store.Store, paths project.Pa
 	opts.Watch = func(goalID string) (store.KeeperWatch, bool) {
 		return store.WatchForGoal(watches, paths.Root, goalID)
 	}
-	if opts.KeeperWork, err = s.KeeperWorkQueue(ctx); err != nil {
+	if opts.Commands, err = s.CommandQueue(ctx); err != nil {
 		return opts, err
 	}
 	opts.BaseConflicts = func(ctx context.Context, id string) ([]string, error) {
@@ -406,7 +406,7 @@ func printKeeperItem(w io.Writer, it needs.Item) {
 		}
 		fmt.Fprintf(w, "%-6s %s\n", it.GoalID, line)
 	}
-	for _, k := range it.KeeperWork {
+	for _, k := range it.Commands {
 		fmt.Fprintf(w, "%-6s %s\n", it.GoalID, k)
 	}
 }

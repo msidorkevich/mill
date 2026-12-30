@@ -181,10 +181,10 @@ func TestLandedParentMovesChildrenAndQueuesGateWithLocalGate(t *testing.T) {
 	}
 	// The child's gate is queued; the grandchild is not gated onto a child still to be
 	// re-published: it is left for the child's work.
-	if len(res.Queued) != 1 || res.Queued[0].TaskID != "g1/c" || res.Queued[0].Kind != store.KeeperWorkGate {
+	if len(res.Queued) != 1 || res.Queued[0].TaskID != "g1/c" || res.Queued[0].Kind != store.CommandKeeperGate {
 		t.Fatalf("queued = %+v, want only the gate of g1/c\n%s", res.Queued, e.out)
 	}
-	q, err := e.o.Store.KeeperWorkQueue(ctx)
+	q, err := e.o.Store.CommandQueue(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

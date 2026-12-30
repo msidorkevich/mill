@@ -29,26 +29,26 @@ func rhwGoal(t *testing.T) (s *store.Store, g, a, b, c string) {
 	return s, g, a, b, c
 }
 
-// heldRunner is a fake KeeperWork that says whether it runs retry-held items itself.
+// heldRunner is a fake Command that says whether it runs retry-held items itself.
 type heldRunner struct {
-	*fakeKeeperWork
+	*fakeCommand
 	runs bool
 }
 
 func (h heldRunner) RunsRetryHeld() bool { return h.runs }
 
-func TestRetryQueuesHeldTaskAsKeeperWorkAndStartsPendingTasksMeanwhile(t *testing.T) {
+func TestRetryQueuesHeldTaskAsCommandAndStartsPendingTasksMeanwhile(t *testing.T) {
 	t.Parallel()
 	s, g, a, b, c := rhwGoal(t)
 	f, buf := newFake(s, a, c), &syncBuf{}
-	kw := newFakeKeeperWork(s)
+	kw := newFakeCommand(s)
 	var got []string
 	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: f.run, Sleep: pollSleep, Out: buf}
-	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: heldRunner{kw, true}, PollInterval: time.Millisecond,
+	ch, ended := swsRunAll(context.Background(), sch, RunOptions{Goal: g, Commands: heldRunner{kw, true}, PollInterval: time.Millisecond,
 		Options: Options{Reprepare: rtpReprepare(t, s, &got)}})
 
 	w := kw.swsWaitStart(t, ended)
-	if w.Kind != store.KeeperWorkRetryHeld || w.TaskID != b || w.Reason != "retry: move and publish" {
+	if w.Kind != store.CommandRetryHeld || w.TaskID != b || w.Reason != "retry: move and publish" {
 		t.Fatalf("keeper work started %+v, want retry-held on %s (retry: move and publish)", w, b)
 	}
 	// The retry-held item is not released: a and c start next to it.
@@ -57,7 +57,7 @@ func TestRetryQueuesHeldTaskAsKeeperWorkAndStartsPendingTasksMeanwhile(t *testin
 	if want := []string{a, c}; !slices.Equal(started, want) {
 		t.Fatalf("started %v, want %v", started, want)
 	}
-	if got := kwItem(t, s, w.ID); got.State != store.KeeperWorkRunning {
+	if got := kwItem(t, s, w.ID); got.State != store.CommandRunning {
 		t.Fatalf("retry-held item = %s while a and c run, want running", got.State)
 	}
 	f.release[a] <- store.TaskVerified
@@ -68,7 +68,7 @@ func TestRetryQueuesHeldTaskAsKeeperWorkAndStartsPendingTasksMeanwhile(t *testin
 	if len(got) != 0 {
 		t.Errorf("Reprepare called inline for %v, want none: the keeper work moves and publishes", got)
 	}
-	if got := kwItem(t, s, w.ID); got.State != store.KeeperWorkDone {
+	if got := kwItem(t, s, w.ID); got.State != store.CommandDone {
 		t.Errorf("retry-held item = %s, want done", got.State)
 	}
 	if out := buf.String(); !strings.Contains(out, b+": retry queued: moved and published by keeper work") {
@@ -79,13 +79,13 @@ func TestRetryQueuesHeldTaskAsKeeperWorkAndStartsPendingTasksMeanwhile(t *testin
 	}
 }
 
-func TestRetryQueuesHeldWorkOnlyWhenTheKeeperWorkRunsItElseReprepareRunsInline(t *testing.T) {
+func TestRetryQueuesHeldWorkOnlyWhenTheCommandRunsItElseReprepareRunsInline(t *testing.T) {
 	t.Parallel()
-	for name, kw := range map[string]func(*store.Store) KeeperWork{
-		"no keeper work":                 func(*store.Store) KeeperWork { return nil },
-		"keeper work without the runner": func(s *store.Store) KeeperWork { return newFakeKeeperWork(s) },
-		"keeper work that does not run it": func(s *store.Store) KeeperWork {
-			return heldRunner{newFakeKeeperWork(s), false}
+	for name, kw := range map[string]func(*store.Store) Commands{
+		"no keeper work":                 func(*store.Store) Commands { return nil },
+		"keeper work without the runner": func(s *store.Store) Commands { return newFakeCommand(s) },
+		"keeper work that does not run it": func(s *store.Store) Commands {
+			return heldRunner{newFakeCommand(s), false}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -94,7 +94,7 @@ func TestRetryQueuesHeldWorkOnlyWhenTheKeeperWorkRunsItElseReprepareRunsInline(t
 			f := newFake(s)
 			var got []string
 			sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: f.run, Sleep: pollSleep, Out: &syncBuf{}}
-			waitAll(t, runAll(context.Background(), sch, RunOptions{Goal: g, KeeperWork: kw(s), PollInterval: time.Millisecond,
+			waitAll(t, runAll(context.Background(), sch, RunOptions{Goal: g, Commands: kw(s), PollInterval: time.Millisecond,
 				Options: Options{Reprepare: rtpReprepare(t, s, &got)}}))
 
 			if !slices.Equal(got, []string{b}) {
@@ -103,7 +103,7 @@ func TestRetryQueuesHeldWorkOnlyWhenTheKeeperWorkRunsItElseReprepareRunsInline(t
 			if tk := status(t, s, b); tk.Status != store.TaskPublished {
 				t.Errorf("b = %s: %s, want published", tk.Status, tk.Reason)
 			}
-			q, err := s.KeeperWorkQueue(context.Background())
+			q, err := s.CommandQueue(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -46,17 +46,17 @@ func TestDashboardKeeperStepListsQueuedAndRunningWork(t *testing.T) {
 	t.Parallel()
 	fx := tklSetup(t)
 	ctx := context.Background()
-	if _, _, err := fx.s.QueueKeeperWork(ctx, store.KeeperWorkCIFix, "g1/a", "CI failed", fx.now); err != nil {
+	if _, _, err := fx.s.QueueCommand(ctx, store.CommandCIFix, "g1/a", "CI failed", fx.now); err != nil {
 		t.Fatal(err)
 	}
 	c := store.Claimer{Owner: "worker", PID: 4242, Command: "run", Executable: "mill"}
-	if _, ok, err := fx.s.ClaimKeeperWork(ctx, c, fx.now); err != nil || !ok {
+	if _, ok, err := fx.s.ClaimCommand(ctx, c, fx.now); err != nil || !ok {
 		t.Fatalf("claim keeper work: ok=%v err=%v", ok, err)
 	}
-	if _, _, err := fx.s.QueueKeeperWork(ctx, store.KeeperWorkGate, "g1/c", "", fx.now); err != nil {
+	if _, _, err := fx.s.QueueCommand(ctx, store.CommandKeeperGate, "g1/c", "", fx.now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := fx.s.QueueKeeperWork(ctx, store.KeeperWorkGate, "g2/d", "", fx.now); err != nil {
+	if _, _, err := fx.s.QueueCommand(ctx, store.CommandKeeperGate, "g2/d", "", fx.now); err != nil {
 		t.Fatal(err)
 	}
 	m := fx.tklOpen(t, nil)

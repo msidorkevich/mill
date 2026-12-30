@@ -270,9 +270,9 @@ func TestCIMovesDuringCombinedCheckAndHoldStopsNewChecks(t *testing.T) {
 	}
 }
 
-// cmdRoomForKeeperWork has two agent slots and room for a third item in flight: a CI fix is
+// cmdRoomForCommand has two agent slots and room for a third item in flight: a CI fix is
 // claimed while two tasks hold both slots, and waits for one.
-const cmdRoomForKeeperWork = "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 3\n"
+const cmdRoomForCommand = "max_parallel = 2\nmax_parallel_gates = 2\nmax_in_flight = 3\n"
 
 func TestCIMovesDuringCombinedQueuedCIFixWaitsNamingSlotHolders(t *testing.T) {
 	t.Parallel()
@@ -284,7 +284,7 @@ func TestCIMovesDuringCombinedQueuedCIFixWaitsNamingSlotHolders(t *testing.T) {
  "verifier": [{"output": {"verdict": "pass", "summary": "ok", "findings": []}}]}`
 	}
 	script := `{"tasks": {"g1/c": ` + taskSteps(`{"c.txt": "x\n"}`) + `, "g2/x": ` + held("x.txt") + `, "g2/y": ` + held("y.txt") + `}}`
-	root, _, fg := cmdRepo(t, g, cmdRoomForKeeperWork, script, schedPlan(t, g, "Red PR", schedTask{id: "c", file: "c.txt"}), "g1/c")
+	root, _, fg := cmdRepo(t, g, cmdRoomForCommand, script, schedPlan(t, g, "Red PR", schedTask{id: "c", file: "c.txt"}), "g1/c")
 	// c's CI is red; g2's two tasks hold both agent slots, their implementers held on a barrier.
 	fg.setState(t, "g1/c", "failure")
 	approvePlan(t, root, "g2", schedPlan(t, g, "Slot holders", schedTask{id: "x", file: "x.txt"}, schedTask{id: "y", file: "y.txt"}))
@@ -309,11 +309,11 @@ func TestCIMovesDuringCombinedQueuedCIFixWaitsNamingSlotHolders(t *testing.T) {
 		t.Fatalf("agents most=%d started=%d, want g2/x and g2/y still holding both slots:\n%s", most, started, out)
 	}
 	s := openTestStore(t, root)
-	q, err := s.KeeperWorkQueue(context.Background())
+	q, err := s.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(q) != 1 || q[0].Kind != store.KeeperWorkCIFix || q[0].TaskID != "g1/c" || !q[0].StartedAt.IsZero() {
+	if len(q) != 1 || q[0].Kind != store.CommandCIFix || q[0].TaskID != "g1/c" || !q[0].StartedAt.IsZero() {
 		t.Fatalf("keeper work = %+v, want c's CI fix claimed and not started", q)
 	}
 }

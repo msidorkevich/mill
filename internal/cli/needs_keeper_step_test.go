@@ -78,13 +78,13 @@ func TestNeedsKeeperStepListsQueuedAndRunningWork(t *testing.T) {
 	root := needsRepo(t)
 	s := openTestStore(t, root)
 	ctx := context.Background()
-	if _, _, err := s.QueueKeeperWork(ctx, store.KeeperWorkCIFix, "g1/b", "ci red", time.Now()); err != nil {
+	if _, _, err := s.QueueCommand(ctx, store.CommandCIFix, "g1/b", "ci red", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.QueueKeeperWork(ctx, store.KeeperWorkGate, "g1/a", "gate", time.Now()); err != nil {
+	if _, _, err := s.QueueCommand(ctx, store.CommandKeeperGate, "g1/a", "gate", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.ClaimKeeperWork(ctx, store.Claimer{Owner: "w", PID: os.Getpid(), Executable: os.Args[0]}, time.Now()); err != nil {
+	if _, _, err := s.ClaimCommand(ctx, store.Claimer{Owner: "w", PID: os.Getpid(), Executable: os.Args[0]}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	r := run(t, root, nil, "needs")
@@ -94,7 +94,7 @@ func TestNeedsKeeperStepListsQueuedAndRunningWork(t *testing.T) {
 		}
 	}
 	items := cnwItemsKind(t, root, needs.KindKeeper)
-	if len(items) != 1 || len(items[0].KeeperWork) != 2 {
+	if len(items) != 1 || len(items[0].Commands) != 2 {
 		t.Fatalf("keeper items = %+v, want one with two work lines", items)
 	}
 }
