@@ -73,8 +73,9 @@ check_cmd = "pytest --junitxml=\"$MILL_TEST_REPORT_DIR/junit.xml\""
 check_cmd = "./gradlew check"
 ```
 
-mill's own `make check` already does this, with or without gotestsum (see
-[Build and test](GUIDE.md#build-and-test)).
+mill's own `make check` already does this, with or without gotestsum: its vet and test steps cover only the
+packages the changed paths need, and its fmt, vet and workflow lint steps are skipped when the change cannot
+affect them (see [Build and test](GUIDE.md#build-and-test)).
 
 ## Changed files of a task
 
@@ -85,7 +86,8 @@ empty when the task changed no file. A `check_cmd` may use it to run only the ch
 need. The repository's `make test` does so: `scripts/gate-pkgs.sh` prints the packages holding those
 paths and the module's packages that import one of them (test imports included, found with `go list`).
 It prints every package when the list is missing or empty, when a changed path is `go.mod`, `go.sum`,
-`Makefile`, under `scripts/` or under `.github/`, or when `go list` fails. `make ci` runs every package.
+`Makefile`, under `scripts/` or under `.github/`, or when `go list` fails. The gate's `vet` and `vet-darwin`
+steps vet the same packages. `make ci` runs every package and every step, whatever the list says.
 
 The variable is set only for a task attempt's gate. In every other gate it is absent, even when the
 environment mill itself runs in has it. A `check_cmd` that ignores it runs everything, and a script
@@ -819,8 +821,9 @@ workflow file, for example `.github/workflows/check.yml`. Its `url` is the run's
 is `the workflow run failed without any job: <path> likely has a workflow file issue (invalid YAML or
 workflow syntax); run actionlint on it`. The review's state is then `failure`, so a broken workflow file
 shows as failed CI and not as pending CI. A run that failed with jobs is reported through those jobs, as
-before. The workflow lint of `make check` catches such a file before it is pushed (see
-[the workflow lint](GUIDE.md#build-and-test)).
+before. The workflow lint of `make check` catches such a file before it is pushed, when the change touches
+`.github/workflows/` (the gate skips the lint for any other change; see
+[the workflow lint](GUIDE.md#build-and-test)). CI runs `make ci`, which always lints.
 
 **When mill queries it.** Mill queries the status hook for published tasks in two places, and
 both run after the pass has published, so a task that was just published or re-published is

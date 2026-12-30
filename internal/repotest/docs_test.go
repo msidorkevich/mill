@@ -101,3 +101,76 @@ func TestGuideAndReferenceMissingHeadingIsReported(t *testing.T) {
 		t.Errorf("problems = %q, want %q", got, want)
 	}
 }
+
+// scopedGateProblems reports each phrase of want that body lacks, and each phrase of banned that body
+// holds, so a sentence that claims the gate always lints the workflows fails the check.
+func scopedGateProblems(file, body string, want, banned []string) []string {
+	flat := flatText(body)
+	var problems []string
+	for _, w := range want {
+		if !strings.Contains(flat, w) {
+			problems = append(problems, fmt.Sprintf("%s lacks %q", file, w))
+		}
+	}
+	for _, b := range banned {
+		if strings.Contains(flat, b) {
+			problems = append(problems, fmt.Sprintf("%s still says %q", file, b))
+		}
+	}
+	return problems
+}
+
+// guideScopedGateWant and guideScopedGateBanned are the GUIDE phrases of the scoped gate of mill
+// itself: when each step runs or is skipped, which packages vet covers, and the step durations.
+var guideScopedGateWant = []string{
+	"`make check` is the gate: gofmt, `go vet`, a darwin vet, the workflow lint and `go test`, in that order.",
+	"Each step prints its duration, for example `vet: 41s`",
+	"`make ci` runs every step on everything, and every test with `-tags e2e` as well",
+	"`make check` lints every `*.yml` and `*.yaml` file of `.github/workflows` with",
+	"only when the change touches `.github/workflows/`, `scripts/lint-workflows.sh`",
+	"`lint-workflows skipped: no change to .github/workflows/, scripts/lint-workflows.sh or the Makefile`",
+	"`make ci` always lints.",
+	"The rules live in `scripts/gate-steps.sh`",
+	"the gate skips fmt, `vet` and `vet-darwin`",
+	"`vet` and `vet-darwin` vet the packages `scripts/gate-pkgs.sh` selects, the same ones `make test` tests, or `./...`",
+	"`./internal/repotest` and the contract tests.",
+}
+
+var guideScopedGateBanned = []string{
+	"`make check` and `make ci` lint every",
+	"`make check` is the gate: gofmt, `go vet`, `go test` of every package",
+}
+
+// referenceScopedGateWant and referenceScopedGateBanned are the REFERENCE phrases of mill's own
+// make check: the workflow lint is not always run, and the vet packages follow gate-pkgs.sh.
+var referenceScopedGateWant = []string{
+	"its fmt, vet and workflow lint steps are skipped when the change cannot",
+	"The gate's `vet` and `vet-darwin`",
+	"steps vet the same packages.",
+	"when the change touches `.github/workflows/` (the gate skips the lint for any other change;",
+	"CI runs `make ci`, which always lints.",
+}
+
+var referenceScopedGateBanned = []string{
+	"The workflow lint of `make check` catches such a file before it is pushed (see",
+}
+
+func TestGuideDocumentsTheScopedGate(t *testing.T) {
+	for _, p := range scopedGateProblems("docs/GUIDE.md", string(repoFile(t, "docs/GUIDE.md")), guideScopedGateWant, guideScopedGateBanned) {
+		t.Error(p)
+	}
+}
+
+func TestReferenceDocumentsTheScopedGate(t *testing.T) {
+	for _, p := range scopedGateProblems("docs/REFERENCE.md", string(repoFile(t, "docs/REFERENCE.md")), referenceScopedGateWant, referenceScopedGateBanned) {
+		t.Error(p)
+	}
+}
+
+func TestScopedGateProblemsReportsMissingAndStaleText(t *testing.T) {
+	got := scopedGateProblems("GUIDE.md", "`make check` and `make ci` lint every file.\n", []string{"`make ci` always lints."}, []string{"`make check` and `make ci` lint every"})
+	want := []string{"GUIDE.md lacks \"`make ci` always lints.\"", "GUIDE.md still says \"`make check` and `make ci` lint every\""}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
+	}
+}
