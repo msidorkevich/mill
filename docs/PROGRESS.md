@@ -3806,7 +3806,7 @@ docs task ticks it and moves it into the goal's section.
   task once, since a flaky failure often passes the second time.
   Triage 2026-12-29: fixed. `auto_approve_flaky_fix` (default true) approves an unedited flaky-fix draft mill created;
   on 2026-12-28 `g177` and `g178` were drafted, run and published without the operator.
-- [ ] Finding 227: tests that still depend on real time after `g114` (finding 182). Each proves a
+- [x] Finding 227: tests that still depend on real time after `g114` (finding 182). Each proves a
   grace or deadline with the wall clock (`time.Since`) instead of an injected clock, or waits for the
   wall clock: `internal/host/procgroup_unix_test.go` `TestReapGroupsKillsAProcessThatIgnoresTermAfterGrace`
   and `TestGroupWatchStartedLateStillReapsWhatTheWorkerStartedBefore` (the second waits for the wall
@@ -3835,6 +3835,8 @@ docs task ticks it and moves it into the goal's section.
   future (`internal/gitx/command_test.go`, `internal/hook/run_test.go`,
   `internal/host/reap_attempt_groups_unix_test.go`); a one-sided `>=` check against a truncated
   now (`internal/runlock/runlock_test.go`, `internal/host/procgroup_unix_test.go`).
+  Fixed in PR #1444 (`host-reap-injected-clock`), PR #1468 (`host-groupwatch-late-start`), PR #1471
+  (`host-wrapper-wait-clock`) and `audit-wallclock-tests` (g183; its PR number is not in git history yet, so record it here when the branch lands).
 - [x] Finding 228: the operator marks every PR ready for review by hand. Stacked PRs are opened as
   drafts so that a child cannot be merged before its parent (finding 120), and mill never removes
   the draft flag. On 2026-12-18 the operator clicked "Ready for review" on about 20 `g114` PRs, each
@@ -4280,12 +4282,14 @@ docs task ticks it and moves it into the goal's section.
   normally takes. While it runs, `mill needs` and the dashboard should show the probe and the
   command it is in (finding 218).
   Merged into finding 296 (triage 2026-12-27).
-- [ ] Finding 258: `TestCombinedRecordsStoppedWhenBranchMergesDuringCheck` (`internal/keeper`)
+- [x] Finding 258: `TestCombinedRecordsStoppedWhenBranchMergesDuringCheck` (`internal/keeper`)
   fails on a git lock race. In the CI of #1161 on 2026-12-23, its combined check's fetch failed
   with "Another git process seems to be running in this repository, or the lock file may be
   stale". The check returned that error instead of the stopped result the test wants. It passed
   when the job was re-run. The test, or the check's fetch, should wait for the lock instead of
   failing.
+  Fixed in #1452 (`gitx-fetch-lock-wait`): FetchRetry waits for a git lock until the lock file is
+  released, and reports it as stale only from its age on an injectable clock.
 - [ ] Finding 259: a draft goal's planned tasks can be seen only with `mill plan show`. `mill goal
   show` prints "no tasks yet (the plan is draft)", `mill goal list` shows `0/0`, and the dashboard
   says "g151 has no tasks yet (the plan is draft): press A to approve it". Tasks are created only
@@ -4975,13 +4979,15 @@ docs task ticks it and moves it into the goal's section.
   failure, and the 4096-byte cut dropped its `--- FAIL:` line. The hook should strip colour escapes
   and always keep the line that names each failing test.
   Fixed in PR #1442 (`hook-strip-sgr`) and PR #1445 (`hook-keep-fail-line`).
-- [ ] Finding 341: `TestFanInPublishedBeforeDependencyLandsIsMarkedReady`
+- [x] Finding 341: `TestFanInPublishedBeforeDependencyLandsIsMarkedReady`
   (`internal/cli/fanin_ready_after_land_e2e_test.go`) depends on timing. It asserts that the keeper
   logs "published tree differs from head" at most once. On the macOS runner of #1433 a concurrent
   `mill mergewatch` held `g1/c` ("busy (claimed by mill mergewatch)"), the restack waited a pass,
   and the next pass logged the line again for the same head b5c793de. The test passed on Ubuntu and
   on the macOS re-run. It should assert the outcome (the PR is marked ready, no re-publish loop)
   rather than how many passes saw the head.
+  Fixed in #1449 (`fanin-e2e-outcomes`): the test asserts outcomes (marked ready at the published
+  commit, restacked head without the dependency heads, no re-publish loop).
 - [x] Finding 342: `TestRetryHeldWorkPublishesWhilePendingTaskStarts`
   (`internal/cli/retry_held_work_test.go`) hangs until the package timeout when its publish hook is
   gone, instead of failing. On the macOS run of #1444 (`g183/host-reap-injected-clock`, head
