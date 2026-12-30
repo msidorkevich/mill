@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ func TestRefusesNewerSchema(t *testing.T) {
 	}
 	s.Close()
 	_, err := Open(ctx, path, Options{})
-	if err == nil || !strings.Contains(err.Error(), "newer than this mill") {
+	if !errors.Is(err, ErrSchemaNewer) {
 		t.Fatalf("err = %v, want refusal of newer schema", err)
 	}
 }

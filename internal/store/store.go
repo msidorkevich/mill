@@ -28,6 +28,9 @@ type Store struct {
 	commands func(pids []int) (map[int]string, error)
 	// repo is the repository the store is scoped to; an empty Root means all repositories.
 	repo Repo
+	// known is the number of migrations the store opened with: the schema version this
+	// binary knows (see CheckSchema).
+	known int
 }
 
 // Options configure Open.
@@ -85,6 +88,7 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	if list == nil {
 		list = migrations[:LatestVersion]
 	}
+	s.known = len(list)
 	backup := func(old, new int) error {
 		dst, err := s.Backup(ctx, filepath.Join(filepath.Dir(path), "backups"), MigrationBackupName(old, new, s.now()))
 		if err != nil {
