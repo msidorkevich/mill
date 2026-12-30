@@ -113,7 +113,7 @@ func tcancelGone(t *testing.T, pid int) {
 		}
 		state, _, err := procState(pid)
 		switch {
-		case errors.Is(err, errProcGone), errors.Is(err, syscall.ESRCH):
+		case errors.Is(err, errProcGone):
 			return true
 		case err != nil:
 			t.Fatalf("process %d still exists and its state cannot be read: %v", pid, err)
