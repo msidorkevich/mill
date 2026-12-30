@@ -23,6 +23,8 @@ const (
 	ClearSlept = "slept"
 	// ClearOperator: no condition; only an operator clears the block.
 	ClearOperator = "operator"
+	// ClearCIGreen: CI turns green on the published head; Ref is the head SHA whose CI failed.
+	ClearCIGreen = "ci-green"
 )
 
 // BlockClear is what clears a blocked task: a condition Kind (one of the Clear* kinds), the
@@ -67,6 +69,61 @@ func (s *Store) SetBlockClear(ctx context.Context, id string, c BlockClear) erro
 		return fmt.Errorf("record what clears task %s: %w", id, err)
 	}
 	return nil
+}
+
+// BlockWithClear blocks task id with reason and records c as what clears it, in one
+// transaction, and appends a task-status event as SetTaskStatus does. The task's approval and
+// its published branch (review ref, published SHA) are kept. A task that cannot become
+// blocked is refused and nothing changes.
+func (s *Store) BlockWithClear(ctx context.Context, id, reason string, c BlockClear) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("block task %s with a clear condition: %w", id, err)
+	}
+	defer tx.Rollback()
+	_, goalID, err := s.setTaskStatusTx(ctx, tx, id, TaskBlocked, "", reason, statusOpts{})
+	if err != nil {
+		return fmt.Errorf("block task %s with a clear condition: %w", id, err)
+	}
+	if err := clearRestackWaitTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET clear_kind = ?, clear_ref = ?, clear_free = ? WHERE id = ?`,
+		c.Kind, c.Ref, c.Free, id); err != nil {
+		return fmt.Errorf("block task %s with a clear condition: record what clears it: %w", id, err)
+	}
+	if err := s.appendEventTx(ctx, tx, "task-status", goalID, id,
+		map[string]string{"status": TaskBlocked, "phase": "", "reason": reason}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("block task %s with a clear condition: %w", id, err)
+	}
+	return nil
+}
+
+// BlockedUntilCIGreen lists the blocked tasks of the repository at root whose clear
+// condition is ClearCIGreen, in id order.
+func (s *Store) BlockedUntilCIGreen(ctx context.Context, root string) ([]Task, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskCols+` FROM tasks
+		WHERE repo_root = ? AND status = ? AND clear_kind = ?
+		ORDER BY id`, root, TaskBlocked, ClearCIGreen)
+	if err != nil {
+		return nil, fmt.Errorf("list the blocked tasks of %s waiting for green CI: %w", root, err)
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := s.scanTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list the blocked tasks of %s waiting for green CI: %w", root, err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the blocked tasks of %s waiting for green CI: %w", root, err)
+	}
+	return out, nil
 }
 
 // BlockedWithClear lists the blocked tasks of the repository at root that have a recorded

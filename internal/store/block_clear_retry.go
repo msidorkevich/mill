@@ -14,10 +14,11 @@ import (
 // replaced the block meanwhile.
 //
 // A task blocked by a failed publish goes back to verified with its approval at its latest
-// attempt, as RestorePublishBlocked does; any other task goes back to pending with its
-// approval left as it was. A blocked goal with no blocked task left is unblocked (see
-// unblockGoalTx). The
-// reason becomes "cleared: <kind> <ref>", the clear condition is emptied, and a task-status
+// attempt, as RestorePublishBlocked does. A task whose condition is ClearCIGreen goes to
+// ci-green with its approval and published branch kept, but only while its published SHA
+// still equals want.Ref; otherwise it returns false and changes nothing. Any other task goes
+// back to pending with its approval left as it was. A blocked goal with no blocked task left
+// is unblocked (see unblockGoalTx). The reason becomes "cleared: <kind> <ref>", the clear condition is emptied, and a task-status
 // event and a retry operator action with origin auto are recorded.
 func (s *Store) RetryClearedBlock(ctx context.Context, id string, want BlockClear) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -46,7 +47,20 @@ func (s *Store) RetryClearedBlock(ctx context.Context, id string, want BlockClea
 	}
 	reason := strings.TrimSpace("cleared: " + want.Kind + " " + want.Ref)
 	to := TaskPending
-	if mark > 0 {
+	switch {
+	case want.Kind == ClearCIGreen:
+		// Green CI clears only the head whose CI failed: a task published again since then
+		// waits for the CI of its new head.
+		var published string
+		err := tx.QueryRowContext(ctx, `SELECT published_sha FROM branches WHERE task_id = ?`, id).Scan(&published)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("retry cleared task %s: read its published commit: %w", id, err)
+		}
+		if published == "" || published != want.Ref {
+			return false, nil
+		}
+		to = TaskCIGreen
+	case mark > 0:
 		to = TaskVerified
 	}
 	_, goalID, err := s.setTaskStatusTx(ctx, tx, id, to, "", reason, statusOpts{})
