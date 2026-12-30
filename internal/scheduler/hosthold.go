@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -119,9 +120,11 @@ func (s *Scheduler) hostFailed(bg context.Context, st *runState, id, reason stri
 // the item is queued again, unstarted, so a later pass runs it again, and the host is checked
 // as for a task's host failure (hostFailed). Its task is left as it is.
 func (s *Scheduler) keeperHostFailed(bg context.Context, st *runState, w store.Command, runErr error) error {
-	delete(st.keeper, w.ID)
 	s.logf("%s: keeper %s failed on the host: %v; it is queued again", w.TaskID, w.Kind, runErr)
 	if err := s.Store.RequeueCommand(bg, w.ID); err != nil {
+		return errors.Join(err, s.endCommandSlots(st, w))
+	}
+	if err := s.endCommandSlots(st, w); err != nil {
 		return err
 	}
 	return s.hostFailed(bg, st, "", "")

@@ -41,6 +41,8 @@ var eventKinds = []EventKind{
 	{"ci-republished", "task", false, CIRepublishedData{}},
 	{"ci-stale-base", "task", false, CIStaleBaseData{}},
 	{"ci-status", "task", false, CIStatusData{}},
+	{"command-ended", "task", false, CommandEndedData{}},
+	{"command-started", "task", false, CommandStartedData{}},
 	{"combined-checked", "none", false, CombinedCheckedData{}},
 	{"combined-conflict", "task", false, CombinedConflictData{}},
 	{"combined-flaky", "none", false, CombinedFlakyData{}},
@@ -208,6 +210,26 @@ type CIRerunData struct {
 	SHA    string   `json:"sha"`
 	Failed []string `json:"failed"`
 	Reason string   `json:"reason,omitempty"`
+}
+
+// CommandStartedData is written when the run's executor starts a queued command: its kind,
+// key, task and the holder that claimed it.
+type CommandStartedData struct {
+	Kind   string `json:"kind"`
+	Key    string `json:"key"`
+	Task   string `json:"task"`
+	Holder string `json:"holder"`
+}
+
+// CommandEndedData is written when a command started by the run's executor ends: Status is
+// the command's end status (done, failed or skipped), Outcome and ResultRef what it recorded.
+type CommandEndedData struct {
+	Kind      string `json:"kind"`
+	Key       string `json:"key"`
+	Task      string `json:"task"`
+	Status    string `json:"status"`
+	Outcome   string `json:"outcome"`
+	ResultRef string `json:"result_ref"`
 }
 
 type CIRepublishedData struct {
