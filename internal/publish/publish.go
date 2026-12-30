@@ -20,6 +20,7 @@ import (
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/flakyfix"
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
@@ -1127,35 +1128,6 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 		}
 		return o.Cfg
 	}
-	load := &gate.LoadWait{
-		Probe: probe, Poll: loadPoll,
-		Logf: func(format string, a ...any) {
-			if o.Out != nil {
-				fmt.Fprintf(o.Out, t.ID+": "+format+"\n", a...)
-			}
-		},
-	}
-	if liveFn != nil {
-		// Only the load wait reads through the live config; the command logs' load line
-		// reads the machine's real load from probe.
-		load.Probe = &liveLoadProbe{Probe: probe, lw: load, cfg: liveFn}
-	}
-	liveCfg := loadCfg()
-	load.Max, load.Wait = liveCfg.MaxLoad(probe.CPUs()), liveCfg.GateLoadWait.Duration
-	if load.Wait <= 0 {
-		load.Max = 0
-	}
-	load.OnWait = func(l float64) {
-		if err := gateActivity(o, store.PhaseLoadWait); err != nil && waitErr == nil {
-			waitErr = err
-		}
-		if err := advance(store.MovePhaseGating, logDir); err != nil && waitErr == nil {
-			waitErr = err
-		}
-		if o.Out != nil {
-			fmt.Fprintf(o.Out, "%s: waiting for load (%.2f > gate_max_load %g)\n", t.ID, l, load.Max)
-		}
-	}
 	var triage *gate.Triage
 	var fix flakyfix.Proposal // how a flaky gate is fixed
 	if o.Cfg.GateRerun {
@@ -1182,21 +1154,23 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 			},
 		}
 	}
-	out, err := gate.Check(ctx, gate.Request{
-		Options: gate.Options{
-			Host: h, Fallback: host.NewExec(), Dir: br.Worktree, Cmds: strx.NonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
-			LogDir:         logDir,
-			Env:            host.AllowEnv(os.Environ(), append(append([]string{}, host.DefaultEnvAllow...), o.Cfg.EnvAllow...)),
-			ExtraEnv:       o.Cfg.GateEnv,
-			SpareProcesses: o.Cfg.SpareProcessRegexps(),
-			Timeout:        o.Cfg.GateTimeout.Duration,
-			Nice:           o.Cfg.GateNice,
-			Label:          t.ID + " " + phase + " gate",
-			TestReports:    o.Cfg.TestReports,
-			Probe:          probe,
+	in, err := gateInput(ctx, o, t, br, phase, logDir)
+	if err != nil {
+		return gate.Result{}, err
+	}
+	d := gatecmd.Deps{Store: o.Store, Config: loadCfg, Paths: o.Paths, Host: h, Log: o.Out, LoadProbe: probe, LoadPoll: loadPoll}
+	out, err := gatecmd.RunSpec(ctx, d, in, gatecmd.Hooks{
+		Prefix: t.ID,
+		Triage: triage,
+		OnLoadWait: func(float64) {
+			if err := gateActivity(o, store.PhaseLoadWait); err != nil && waitErr == nil {
+				waitErr = err
+			}
+			if err := advance(store.MovePhaseGating, logDir); err != nil && waitErr == nil {
+				waitErr = err
+			}
 		},
-		Reuse: gateReuse(ctx, o, t, br, phase, tree),
-		Load:  load,
+		OnReuse: gateReuse(o, t, br, phase, tree),
 		Slot: &gate.Slot{
 			Store: o.Store, Holder: store.GateHolder{TaskID: t.ID, PID: os.Getpid(), Priority: store.KeeperGatePriority}, Max: max, Poll: poll,
 			OnWait: func() {
@@ -1232,8 +1206,6 @@ func GateAtHead(ctx context.Context, o Options, t store.Task, br store.Branch, p
 			}
 			return recordGate(ctx, o, t, br, g, phase, map[string]any{"tree": tree})
 		},
-		RecordPass: true,
-		Triage:     triage,
 	})
 	if !acquired && err != nil {
 		// The wait ended without a slot (interrupted, or a failed acquire): give the phase
@@ -1372,40 +1344,45 @@ func headTree(ctx context.Context, br store.Branch, t store.Task) (string, error
 	return gitx.HeadTree(ctx, br.Worktree)
 }
 
-// errNoReuse stops a reuse-only gate.Check before it runs anything.
-var errNoReuse = errors.New("no gate to reuse")
-
 // reuseGate reuses a gate with the same commands that already passed on tree; ok is false
 // when there is none. A reuse runs no command, so it takes no gate slot and tells
 // GateActivity nothing.
 func reuseGate(ctx context.Context, o Options, t store.Task, br store.Branch, phase, tree string) (gate.Result, bool, error) {
-	out, err := gate.Check(ctx, gate.Request{
-		Reuse:      gateReuse(ctx, o, t, br, phase, tree),
-		OnAcquired: func() error { return errNoReuse },
-	})
-	if errors.Is(err, errNoReuse) {
-		return gate.Result{}, false, nil
-	}
+	in, err := gateInput(ctx, o, t, br, phase, "")
 	if err != nil {
-		return out.Result, false, err
+		return gate.Result{}, false, err
 	}
-	return out.Result, out.Reused, nil
+	out, ok, err := gatecmd.ReusedSpec(ctx, gatecmd.Deps{Store: o.Store, Paths: o.Paths}, in, gatecmd.Hooks{OnReuse: gateReuse(o, t, br, phase, tree)})
+	if err != nil || !ok {
+		return gate.Result{}, false, err
+	}
+	return out.Result, true, nil
+}
+
+// gateInput is the gate of the head of br: the check commands of t at the worktree's HEAD.
+func gateInput(ctx context.Context, o Options, t store.Task, br store.Branch, phase, logDir string) (gatecmd.Input, error) {
+	commit, err := gitx.RevParse(ctx, br.Worktree, "HEAD")
+	if err != nil {
+		return gatecmd.Input{}, fmt.Errorf("read the head of %s in %s: %w", t.ID, br.Worktree, err)
+	}
+	return gatecmd.Input{
+		Commit: commit, TaskID: t.ID, Dir: br.Worktree,
+		Cmds:        strx.NonEmpty(append([]string{o.Cfg.CheckCmd}, t.Checks...)),
+		Fingerprint: fp(o, t), Label: t.ID + " " + phase + " gate", LogDir: logDir,
+	}, nil
 }
 
 // gateReuse is the reuse step of a gate at the head of br: a hit records the task-gate event
 // marked reused and prints "gate reused (tree <sha>)".
-func gateReuse(ctx context.Context, o Options, t store.Task, br store.Branch, phase, tree string) *gate.Reuse {
-	return &gate.Reuse{
-		Store: o.Store, Tree: tree, Fingerprint: fp(o, t),
-		OnReuse: func(ctx context.Context, g gate.Result, reusedFrom string) error {
-			if err := recordGate(ctx, o, t, br, g, phase, map[string]any{"reused": true, "tree": tree, "reused_from": reusedFrom}); err != nil {
-				return err
-			}
-			if o.Out != nil {
-				fmt.Fprintf(o.Out, "%s: gate reused (tree %s)\n", t.ID, tree)
-			}
-			return nil
-		},
+func gateReuse(o Options, t store.Task, br store.Branch, phase, tree string) func(context.Context, gate.Result, string) error {
+	return func(ctx context.Context, g gate.Result, reusedFrom string) error {
+		if err := recordGate(ctx, o, t, br, g, phase, map[string]any{"reused": true, "tree": tree, "reused_from": reusedFrom}); err != nil {
+			return err
+		}
+		if o.Out != nil {
+			fmt.Fprintf(o.Out, "%s: gate reused (tree %s)\n", t.ID, tree)
+		}
+		return nil
 	}
 }
 
@@ -1500,28 +1477,6 @@ func message(ctx context.Context, s *store.Store, cfg config.Config, root string
 	fmt.Fprintf(&b, "Mill-Repo: %s\n", repoID)
 	fmt.Fprintf(&b, "Mill-Base: %s\n", st.parentSHA)
 	return b.String(), nil
-}
-
-// liveLoadProbe re-reads gate_max_load and gate_load_wait into its load wait before every
-// reading, so a config change applies to the next poll. A limit of 0 (or no wait) reads as an
-// idle machine, which ends a wait in progress.
-type liveLoadProbe struct {
-	sysload.Probe
-	lw  *gate.LoadWait
-	cfg func() config.Config
-}
-
-func (p *liveLoadProbe) Load1() (float64, error) {
-	cfg := p.cfg()
-	p.lw.Max = cfg.MaxLoad(p.Probe.CPUs())
-	p.lw.Wait = cfg.GateLoadWait.Duration
-	if p.lw.Wait <= 0 {
-		p.lw.Max = 0
-	}
-	if p.lw.Max <= 0 {
-		return 0, nil
-	}
-	return p.Probe.Load1()
 }
 
 type configKey struct{}

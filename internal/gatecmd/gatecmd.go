@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -172,98 +171,62 @@ func RunQueued(ctx context.Context, d Deps, cmd store.Command) (Outcome, error) 
 		}
 	}
 
-	tree, err := gitx.TreeOf(ctx, root, in.Commit)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("run gate command %d: read the tree of %s: %w; check that the commit exists", cmd.ID, strx.Short(in.Commit), err)
-	}
 	ref := filepath.Join(d.Paths.Runs, "gates", fmt.Sprintf("%d.json", cmd.ID))
-
-	// Reuse a recorded pass of the same tree and inputs.
-	if prev, ok, err := d.Store.PassedGate(ctx, tree, in.Fingerprint); err != nil {
-		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
-	} else if ok {
-		var g gate.Result
-		if err := json.Unmarshal(prev.Result, &g); err != nil {
-			return Outcome{}, fmt.Errorf("run gate command %d: read the recorded pass of tree %s: %w", cmd.ID, strx.Short(tree), err)
-		}
-		g.Passed = true
-		if err := writeResult(ref, g); err != nil {
-			return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
-		}
-		reason := fmt.Sprintf("passed: reused the pass of tree %s", strx.Short(tree))
-		if prev.TaskID != "" {
-			reason += " recorded by " + prev.TaskID
-		}
-		if err := d.Store.FinishCommand(ctx, cmd.ID, store.CommandDone, reason, ref, d.now()); err != nil {
-			return Outcome{}, err
-		}
-		d.logf("gate %d: %s", cmd.ID, reason)
-		return Outcome{Status: store.CommandDone, Reason: reason, Result: g, Reused: true, ResultRef: ref}, nil
-	}
-
-	cfg := d.Config()
-	if err := waitPower(ctx, d, cmd.ID); err != nil {
-		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
-	}
-	g, err := run(ctx, d, cfg, cmd.ID, in)
+	out, err := RunSpec(ctx, d, in, Hooks{Prefix: fmt.Sprintf("gate %d", cmd.ID), LogID: cmd.ID, Rerun: true})
 	if err != nil {
-		return Outcome{}, err
+		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
 	}
-
+	g := out.Result
 	if err := writeResult(ref, g); err != nil {
 		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
 	}
 	status, reason := store.CommandFailed, "red: "+failReason(g)
-	if g.Passed {
+	if out.Reused {
+		status, reason = store.CommandDone, out.Reason
+	} else if g.Passed {
 		status, reason = store.CommandDone, "passed"
 		if g.Reason != "" {
 			reason = "passed: " + g.Reason
-		}
-		// Only a pass outright is reused: a flaky pass or one with skipped commands is not.
-		if g.Reason == "" && !slices.ContainsFunc(g.Commands, func(c gate.CmdResult) bool { return c.Skipped }) {
-			res, err := json.Marshal(g)
-			if err != nil {
-				return Outcome{}, fmt.Errorf("run gate command %d: encode the result: %w", cmd.ID, err)
-			}
-			if err := d.Store.RecordGatePass(ctx, tree, in.Fingerprint, in.TaskID, res); err != nil {
-				return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
-			}
 		}
 	}
 	if err := d.Store.FinishCommand(ctx, cmd.ID, status, reason, ref, d.now()); err != nil {
 		return Outcome{}, err
 	}
 	d.logf("gate %d: %s", cmd.ID, reason)
-	return Outcome{Status: status, Reason: reason, Result: g, ResultRef: ref}, nil
+	return Outcome{Status: status, Reason: reason, Result: g, Reused: out.Reused, ResultRef: ref}, nil
 }
 
 // run runs in's commands in in.Dir or in a throwaway worktree at in.Commit, which it removes.
 // A failure that passes on its re-run counts as a pass, with Reason naming the re-run. A gate
-// that cannot run is a failure with Reason saying why.
-func run(ctx context.Context, d Deps, cfg config.Config, id int64, in Input) (g gate.Result, err error) {
+// that cannot run is a failure with Reason saying why. Errors of the hooks are returned as
+// they are.
+func run(ctx context.Context, d Deps, cfg config.Config, in Input, h Hooks) (out ran, err error) {
 	dir := in.Dir
 	if dir == "" {
 		home := d.Home
 		if home == "" {
 			if home, err = os.UserHomeDir(); err != nil {
-				return g, fmt.Errorf("run gate command %d: no home directory for the default worktree root; set worktree_root: %w", id, err)
+				return out, fmt.Errorf("no home directory for the default worktree root; set worktree_root: %w", err)
 			}
 		}
 		parent := filepath.Join(cfg.Worktrees(d.Paths.Root, home), ".gate")
-		wt, err := integrate.Add(ctx, d.Paths.Root, parent, fmt.Sprintf("gate-%d-", id), in.Commit, nil)
+		wt, err := integrate.Add(ctx, d.Paths.Root, parent, fmt.Sprintf("gate-%d-", h.LogID), in.Commit, nil)
 		if err != nil {
-			return g, fmt.Errorf("run gate command %d: %w", id, err)
+			return out, err
 		}
 		defer func() {
 			if rerr := wt.Remove(ctx); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("run gate command %d: %w", id, rerr))
+				err = errors.Join(err, rerr)
 			}
 		}()
 		dir = wt.Dir()
 	}
 	logDir := in.LogDir
 	if logDir == "" {
-		logDir = filepath.Join(d.Paths.Runs, "gates", fmt.Sprintf("%d", id))
+		if h.LogID == 0 {
+			return out, errors.New("no log directory for the gate; set the input's log_dir")
+		}
+		logDir = filepath.Join(d.Paths.Runs, "gates", fmt.Sprintf("%d", h.LogID))
 	}
 	env := d.Env
 	if env == nil {
@@ -278,11 +241,14 @@ func run(ctx context.Context, d Deps, cfg config.Config, id int64, in Input) (g 
 		probe = sysload.System()
 	}
 	load := &gate.LoadWait{Probe: probe, Poll: d.LoadPoll, Now: d.Now,
-		Logf: func(format string, a ...any) { d.logf("gate %d: "+format, append([]any{id}, a...)...) }}
+		Logf: func(format string, a ...any) { d.logf(h.Prefix+": "+format, a...) }}
 	load.Probe = &liveLoadProbe{Probe: probe, lw: load, cfg: d.Config}
 	load.Probe.(*liveLoadProbe).refresh()
 	load.OnWait = func(l float64) {
-		d.logf("gate %d: waiting for load (%.2f > gate_max_load %g)", id, l, load.Max)
+		if h.OnLoadWait != nil {
+			h.OnLoadWait(l)
+		}
+		d.logf("%s: waiting for load (%.2f > gate_max_load %g)", h.Prefix, l, load.Max)
 	}
 	req := gate.Request{
 		Options: gate.Options{
@@ -291,31 +257,24 @@ func run(ctx context.Context, d Deps, cfg config.Config, id int64, in Input) (g 
 			Nice: cfg.GateNice, Label: lbl, TestReports: cfg.TestReports, Probe: probe,
 			ReapGrace: d.ReapGrace, ReapPoll: d.ReapPoll,
 		},
-		Now:  d.Now,
-		Load: load,
+		Now:        d.Now,
+		Load:       load,
+		Slot:       h.Slot,
+		OnAcquired: h.OnAcquired,
+		Leftovers:  h.Leftovers,
+		Record:     h.Record,
+		Triage:     h.Triage,
 	}
-	out, err := integrate.Run(ctx, req, true, cfg.Rerun)
-	if err != nil {
-		return g, fmt.Errorf("run gate command %d: %w", id, err)
+	if h.Triage != nil {
+		co, err := gate.Check(ctx, req)
+		return ran{Result: co.Result, Triage: co.Triage}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return g, fmt.Errorf("gate command %d interrupted: %w", id, err)
-	}
-	g = out.Result
-	if err := integrate.CannotRun(g); err != nil {
-		g.Passed = false
-		g.Reason = "the gate could not run: " + err.Error()
-		return g, nil
-	}
-	if !g.Passed && out.Rerun.Passed {
-		g.Passed = true
-		g.Reason = "the failing commands passed on a re-run: " + strings.Join(out.Rerun.Commands, ", ")
-	}
-	return g, nil
+	ro, err := integrate.Run(ctx, req, h.Rerun, cfg.Rerun)
+	return ran{Result: ro.Result, Rerun: ro.Rerun}, err
 }
 
 // waitPower returns once d.GatePower holds no gate, or with ctx's error when ctx ends first.
-func waitPower(ctx context.Context, d Deps, id int64) error {
+func waitPower(ctx context.Context, d Deps, prefix string) error {
 	if d.GatePower == nil {
 		return nil
 	}
@@ -331,7 +290,7 @@ func waitPower(ctx context.Context, d Deps, id int64) error {
 		}
 		if !waited {
 			waited = true
-			d.logf("gate %d: waiting: %s", id, reason)
+			d.logf("%s: waiting: %s", prefix, reason)
 		}
 		t := time.NewTimer(poll)
 		select {
@@ -476,3 +435,6 @@ func Await(ctx context.Context, s *store.Store, id int64, poll time.Duration, en
 		}
 	}
 }
+
+// joinCmds lists commands for a reason text.
+func joinCmds(cmds []string) string { return strings.Join(cmds, ", ") }
