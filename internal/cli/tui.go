@@ -67,10 +67,27 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
 	opts.BinaryStale = func() (bool, error) { return tuiBinaryStale(paths.Root) }
 	opts.MissingHookEnv = tuiMissingHookEnv(env)
+	opts.SchemaCheck = s.CheckSchema
 	m := tui.New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithContext(ctx), tea.WithOutput(env.Stdout))
-	if _, err := p.Run(); err != nil {
-		return fail(fmt.Errorf("the terminal UI stopped: %w", err))
+	final, err := p.Run()
+	return tuiExitCode(final, err, env.Stderr)
+}
+
+// tuiExitCode maps the end of the dashboard program to the exit code of `mill tui`: a program
+// error is ExitError, a dashboard stopped on a newer database schema (tui.Model.Fatal) prints
+// `mill tui: <message>` and is ExitSchemaNewer, and any other end is ExitOK.
+func tuiExitCode(final tea.Model, runErr error, stderr io.Writer) int {
+	if runErr != nil {
+		fmt.Fprintf(stderr, "mill tui: the terminal UI stopped: %v\n", runErr)
+		return ExitError
+	}
+	if fm, ok := final.(*tui.Model); ok && fm.Fatal() != nil {
+		fmt.Fprintf(stderr, "mill tui: %v\n", fm.Fatal())
+		if errors.Is(fm.Fatal(), store.ErrSchemaNewer) {
+			return ExitSchemaNewer
+		}
+		return ExitError
 	}
 	return ExitOK
 }
