@@ -1345,7 +1345,9 @@ keeps its recorded cost and tokens.
 - `mill keep --watch` is removed: it exits 2 (usage error) and says to use `mill run`, the repository's
   one scheduler and watcher.
 - The other codes are the general ones: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not
-  verified (see the GUIDE's [Goal workflow](GUIDE.md#goal-workflow-from-plan-to-verified-branches)).
+  verified (see the GUIDE's [Goal workflow](GUIDE.md#goal-workflow-from-plan-to-verified-branches)), and
+  5 the database was migrated by a newer mill. `mill run` and the dashboard stop with that exit (or
+  message) instead of retrying a query; restart them onto the new binary.
 
 **The signal line of a run log.** When a signal ends `mill run` (SIGINT, SIGTERM or SIGHUP), the run's
 output, which is its log, ends with the line `run stopped by <signal>; interrupted attempts start again
@@ -1404,6 +1406,13 @@ There is no transition from `verified` to `failed`.
 **Retry findings.** A retry that puts a blocked task back to pending (`mill run <goal> --retry-blocked`,
 `mill task retry`) gives its new attempt the failure that blocked the task: the gate command, the failing
 tests and the log tail, as findings for the implementer.
+
+**Earlier-findings section.** An implementer attempt after a failed one also gets the findings of every earlier
+attempt of the task. They are written under the heading `## Findings from earlier attempts (do not reintroduce
+these mistakes)`, one `- (attempt <n>) <finding>` line each, newest attempt first. A finding several attempts
+reported is listed once, under the newest of them, and a finding already among the attempt's own findings or
+requests is left out. The section is followed by the line `Check each change against every caller of a function
+you change, so a fix does not undo an earlier one.` It is omitted when no earlier attempt had findings.
 
 ## Block, wait and move reasons
 
@@ -1836,7 +1845,10 @@ from being created or approved. The kinds are `owns-overlap`, `test-file-overlap
 `depends_on` chain is at least 2 levels longer than it would be without the dependencies a task
 does not need (a test task on a test task, or a task on one whose files it neither shares nor
 names); its text gives both lengths, the chain as `a -> b -> c` and each such dependency with its
-reason. `broken-test-owner` fires when a task's spec or
+reason. The text is `the longest dependency chain has <n> levels where <m> would do: <a -> b -> c>; unneeded
+dependencies on it: "<task>" on "<dep>" (<reason>), ...; depend only on tasks whose code a task needs`, where
+`<n>` counts the full chain and `<m>` the chain without the unneeded dependencies. `mill plan show` prints it as
+a `warning:` line. `broken-test-owner` fires when a task's spec or
 acceptance names a `_test.go` file, or a Go test function, that only another task owns: keep the change and
 the update of the test it breaks in one task. `too-big-task` fires for a task that is
 size `M` with complexity `high`, or that has more than 6 acceptance items (exactly 6 is fine; size

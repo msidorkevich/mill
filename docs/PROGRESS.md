@@ -4578,13 +4578,14 @@ docs task ticks it and moves it into the goal's section.
   tests pass on loaded machines.
   The tmux test sockets under `/tmp/tmux-<uid>/mill-test-*` are also left behind after each run.
   Done (docs-findings-tick): `testenv` has end-aware waits (`End{What, C}` with `EventuallyUntil`, `ReceiveUntil` and `SendUntil`), so a wait whose producer ends fails at once naming what ended, and the tests that wait on a producer that can end pass its end signal; `waitGone` treats a zombie as gone, so a wrapper reaped by tmux's pane teardown no longer holds the wait to the deadline; the tmux test sockets are removed when each test ends.
-- [ ] Finding 294: a retry's prompt carries only the previous attempt's findings. In `g157`, attempt
+- [x] Finding 294: a retry's prompt carries only the previous attempt's findings. In `g157`, attempt
   2's prompt had attempt 1's two verifier findings, but attempt 3's had only attempt 2's, so
   nothing kept a later attempt from undoing an earlier fix. Each of the three rejected attempts
   failed on a different gap: the third added the reap wait to `Wait` as well as `Kill`, which the
   verifier called a regression. A retry should get every unresolved finding of the task's earlier
   attempts, labelled by attempt, and the prompt could ask the implementer to check a change
   against every caller of the function it changes.
+  Fixed in `g192/pipeline-earlier-findings` (a retry gets every earlier attempt's findings, labelled by attempt) and `g192/prompt-earlier-findings` (the prompt side: the earlier-findings section); documented by `g192/docs-findings`.
 - [x] Finding 295: the dashboard says "no watch running" while `mill run` is watching. On
   2026-12-26 from about 16:55 UTC the Tasks pane showed "⚠ keeper: no watch running (last pass 41s
   ago); press k to start one" for `g156`, while `mill run g156` was alive and passing every minute.
@@ -4756,12 +4757,13 @@ docs task ticks it and moves it into the goal's section.
   Fixed in `g167` (#1306, #1308, #1311): timestamps and escapes are stripped, gotestsum summary and
   package lines resolve pending names, a fixture with the real log shape is tested, and the keeper
   logs why whenever the triage cannot decide.
-- [ ] Finding 312: the planner warns about tests that are only named as evidence. Planning `g167`,
+- [x] Finding 312: the planner warns about tests that are only named as evidence. Planning `g167`,
   whose goal text quoted `TestPlannerKillsLeftoverInNewProcessGroupAndSparesUnrelatedOne` as the
   unrelated failure, gave two warnings that the `cistatus` and `keeper` tasks "change behaviour
   that" test asserts and should own it; neither task touches `internal/planner`. False warnings
   teach the operator to skip the real ones. The check should rely on the packages a task owns and
   the tests in them, not on test names found in the goal text.
+  Fixed in `g192/plan-test-evidence` (commit 15c23e98: the broken-test-owner warning ignores tests only named as evidence).
 - [x] Finding 313: the CI log excerpt drops the assertion, so the CI fixer works blind.
   `hooks/github/pr.sh` keeps the 15 lines before and 5 after each `--- FAIL`, `FAIL\t`, `panic:`
   or `##[error]` line, cut to 4096 bytes. `g167/keeper-triage-fallback-log` (#1308) failed
@@ -5035,7 +5037,7 @@ docs task ticks it and moves it into the goal's section.
   green probe that holds every overlapping branch at its current head on the current base should
   count as covering them.
   Fixed in PR #1467 (`combined-probe-covers`).
-- [ ] Finding 346: plans are deep chains, and each level costs about 40 minutes of wall time after
+- [x] Finding 346: plans are deep chains, and each level costs about 40 minutes of wall time after
   verification. In `g179`-`g181` the late tasks waited 50-153 minutes from verified to published,
   one CI run, merge, restack and re-gate per level of the DAG, and docs tasks depend on every
   sibling, so they publish last. `g184` has chains of six levels (`store-goal-unblock` ->
@@ -5043,6 +5045,7 @@ docs task ticks it and moves it into the goal's section.
   `goal-cli-shown-status` -> `e2e-goal-truth`). The planner prompt and plan rules should prefer
   wide graphs (a dependency only where a task needs another's code), and a docs task could publish
   stacked while its siblings are still in CI.
+  Fixed in `g192/planner-wide-rules` (the planner prompt prefers wide graphs) and `g192/plan-deep-chain-warning` (the `deep-chain` warning prints the longest chain and its unneeded dependencies); documented by `g192/docs-findings`.
 - [ ] Finding 347: every restack re-gates locally, though most restacks move the base past commits
   that do not reach the task's packages. Late tasks in `g179`-`g181` were restacked 1-5 times and
   gated 2-5 times, 5-9 minutes a gate, on the critical path. `restack_gate` defaults to `local`
@@ -5109,13 +5112,14 @@ docs task ticks it and moves it into the goal's section.
   `g189` fixes, so `g188` waited on another goal's flakes. Failures in tests the change does not
   reach, and a different test on each run, point at flakiness: mill should re-run (and file the
   flake) rather than block, and should not hold a task on a fix that is itself stuck.
-- [ ] Finding 354: `procState` (`internal/host/zombie_unix_test.go`) treats only `ENOENT` from
+- [x] Finding 354: `procState` (`internal/host/zombie_unix_test.go`) treats only `ENOENT` from
   reading `/proc/<pid>/stat` as "the process is gone". A process that exits while the file is opened
   gives `ESRCH`, so `waitGone` fails with "process N still exists and its state cannot be read: ...
   no such process", and `TestHerdrCancelStopsBlockedCall` flakes on any pull request (twice on
   #1493). `g190` fixes it. The flaky
   `TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistory` ("keeper work =
   [], want a running ci-fix for g1/a") failed CI of #1493 and #1494 and needs its own fix.
+  Fixed in g190 (#1494).
 - [ ] Finding 355: a blocked task's CI is no longer read, so the advice mill gives cannot work.
   `g189` blocked at 10:06 with "fix them with mill review changes g189/fix-flaky-test or re-run CI
   by hand". The operator re-ran CI and #1493 went green about 10:45, but the last CI status mill
@@ -5164,7 +5168,7 @@ docs task ticks it and moves it into the goal's section.
   through nine merges of mill until the operator restarted it. The run should restart itself onto
   the new binary at a moment when none of its agents or gates is running, keeping the run lock and
   its goals (the command queue's executor, M12 step 5, makes that moment easy to find).
-- [ ] Finding 361: a new binary's schema migration breaks the older binaries that are still running.
+- [x] Finding 361: a new binary's schema migration breaks the older binaries that are still running.
   #1491 and #1497 renamed the table `keeper_work` to `commands`. The first command of the rebuilt
   `bin/mill` (12:49) migrated the shared database, and from then on every keeper pass of the
   running `mill run` (the 08:08 binary) failed with "list keeper work: SQL logic error: no such
@@ -5175,6 +5179,7 @@ docs task ticks it and moves it into the goal's section.
   restart onto it") and, for `mill run`, restart onto the new binary (finding 360) or stop, instead of
   retrying a query that can no longer work; a migration should not drop or rename what a binary one
   version older still reads while it runs.
+  Fixed in `g192/store-schema-newer` (the typed store error), `g192/cli-schema-exit` (exit 5 and the restart message), `g192/run-schema-stop` (`mill run` stops instead of retrying) and `g192/tui-schema-stop` (the dashboard stops too); documented by `g192/docs-findings`.
 - [ ] Finding 362: an implementer that times out because the host is overloaded blocks its task.
   `g188/pipeline-gate-command` attempt 6 ran the `internal/cli` and `internal/keeper` tests itself
   and polled their log while the host's load was 80-100; the tests never finished, the implementer

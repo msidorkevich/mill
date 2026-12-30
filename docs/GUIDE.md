@@ -238,7 +238,9 @@ delete the blocks it names (see [Models](#models)).
 The database is migrated forward when mill opens it. Each migration is either additive (a new
 table or column that older versions ignore) or not, and the database records the newest
 non-additive one. An older mill opens a newer database when its own schema reaches that
-migration; otherwise it refuses with `upgrade mill`.
+migration; otherwise it stops with `the mill database was migrated by a newer mill (schema N, this
+binary knows M): restart onto the new binary` and exits 5. A running `mill run` and the dashboard
+stop with that message instead of retrying: restart them on the new binary.
 
 **Backups.** Backups of the shared store are written to a `backups/` directory next to it
 (`$XDG_DATA_HOME/mill/backups/`, or the directory of `MILL_DB`), by these commands:
@@ -639,6 +641,17 @@ concern each`, and `mill plan show --json` lists its text in `warnings` (see
 [Plan warnings and limits](REFERENCE.md#versioned-json-documents)). The warning does not stop the plan.
 Before you approve, split the task yourself or lower its size, complexity or acceptance items with
 `mill plan edit <goal>`; approving as it is runs the task as planned.
+
+**Wide plans.** The planner prefers wide graphs: a task depends on another only when it needs that task's
+code, so independent tasks run side by side instead of in a chain. When the longest dependency chain is
+at least two levels longer than it would be without the dependencies a task does not need (a test task on
+a test task, or a task on one whose files it neither shares nor names), `mill plan` and `mill plan show`
+print one `deep-chain` warning that names the chain, for example
+`warning: the longest dependency chain has 6 levels where 4 would do: a -> b -> c -> d -> e -> f; unneeded
+dependencies on it: "c" on "b" (...); depend only on tasks whose code a task needs`. The chain runs from
+the first dependency to the last task, and each unneeded dependency on it is listed with its reason. The
+warning does not stop the plan: remove the dependencies it names, with `mill plan edit <goal>`, to shorten
+the chain.
 
 `mill plan` and `mill plan show` also warn when a task depends on another task and their `owns`
 overlap only on test files, for example `b depends on a but they share only test files (...)`:
@@ -1139,6 +1152,14 @@ pending, moves its branch onto the dependency's head and retries it once. The lo
 When the retry blocks again, or a refusal applies (the dependency was added before, a cycle, or the
 dependency is not verified or published), the task stays blocked, the log says
 `loop: not retrying with dependency <dep>`, and the reason still names both fixes.
+
+**Earlier findings.** An implementer retry gets the findings of every earlier attempt of the task, not only
+the previous one, so a later attempt cannot quietly undo an earlier fix. They go in a section headed
+`## Findings from earlier attempts (do not reintroduce these mistakes)`, one line per finding labelled by
+its attempt (`- (attempt 2) <finding>`), newest attempt first. A finding that several attempts reported is
+listed once, under the newest of them, and a finding the attempt already gets as its own findings or
+requests is left out. The section asks the implementer to check each change against every caller of a
+function it changes. It is omitted when no earlier attempt had findings.
 
 **Uncounted attempts.** A failing verdict does not always use up one of the task's `max_attempts`.
 An attempt is not counted when every finding of its verdict is a verifier finding and none of them
@@ -3091,7 +3112,7 @@ A crash can leave `index.lock` in a task worktree. When a restack finds one that
 minute and no git process is running in that worktree, mill removes it and logs a line saying so.
 A younger `index.lock`, or one while a git process may still be running there, is left alone.
 
-Exit codes: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not verified.
+Exit codes: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not verified, 5 database migrated by a newer mill (restart onto the new binary).
 
 ## TUI
 
