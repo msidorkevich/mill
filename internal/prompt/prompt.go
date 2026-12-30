@@ -74,6 +74,12 @@ type Finding struct {
 	Commit string `json:"commit,omitempty"`
 }
 
+// AttemptFindings are the findings one attempt of a task reported.
+type AttemptFindings struct {
+	Attempt  int
+	Findings []Finding
+}
+
 func (f Finding) String() string {
 	loc := ""
 	switch {
@@ -143,6 +149,8 @@ type ImplementerInput struct {
 	// Requests are the operator, merge-check and ci findings recorded after planning,
 	// oldest first. They are part of the task's scope.
 	Requests []Finding
+	// EarlierFindings are the findings of the task's earlier attempts, in any order.
+	EarlierFindings []AttemptFindings
 	// PreviousNotes is the last text the previous attempt's agent wrote; empty when there
 	// is none.
 	PreviousNotes string
@@ -222,6 +230,7 @@ func Implementer(in ImplementerInput) string {
 		}
 		b.WriteString("\n")
 	}
+	writeEarlierFindings(&b, in)
 	if in.SavedPatch != nil {
 		writeSavedPatch(&b, in.SavedPatch)
 	}
@@ -239,6 +248,32 @@ func Implementer(in ImplementerInput) string {
 	b.WriteString(`- When you are done, give your final answer as the structured output: summary, files_changed, notes.
 `)
 	return b.String()
+}
+
+// writeEarlierFindings writes the findings of the task's earlier attempts, newest attempt
+// first. A finding reported by several attempts is listed once, with the newest attempt; a
+// finding already in in.Findings or in.Requests is left out.
+func writeEarlierFindings(b *strings.Builder, in ImplementerInput) {
+	attempts := slices.Clone(in.EarlierFindings)
+	slices.SortStableFunc(attempts, func(a, c AttemptFindings) int { return c.Attempt - a.Attempt })
+	seen := slices.Concat(in.Findings, in.Requests)
+	wrote := false
+	for _, a := range attempts {
+		for _, f := range a.Findings {
+			if slices.Contains(seen, f) {
+				continue
+			}
+			seen = append(seen, f)
+			if !wrote {
+				b.WriteString("## Findings from earlier attempts (do not reintroduce these mistakes)\n")
+				wrote = true
+			}
+			fmt.Fprintf(b, "- (attempt %d) %s\n", a.Attempt, f)
+		}
+	}
+	if wrote {
+		b.WriteString("Check each change against every caller of a function you change, so a fix does not undo an earlier one.\n\n")
+	}
 }
 
 // writeSavedPatch writes the section that offers the uncommitted work of an attempt that
