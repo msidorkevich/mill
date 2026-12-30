@@ -4290,7 +4290,7 @@ docs task ticks it and moves it into the goal's section.
   failing.
   Fixed in #1452 (`gitx-fetch-lock-wait`): FetchRetry waits for a git lock until the lock file is
   released, and reports it as stale only from its age on an injectable clock.
-- [ ] Finding 259: a draft goal's planned tasks can be seen only with `mill plan show`. `mill goal
+- [x] Finding 259: a draft goal's planned tasks can be seen only with `mill plan show`. `mill goal
   show` prints "no tasks yet (the plan is draft)", `mill goal list` shows `0/0`, and the dashboard
   says "g151 has no tasks yet (the plan is draft): press A to approve it". Tasks are created only
   at `mill plan approve`. That is by design, but in the dashboard the operator approves a plan
@@ -4299,6 +4299,7 @@ docs task ticks it and moves it into the goal's section.
   tasks from its plan: id, title, size, model, dependencies and the cost estimate, marked as
   planned, not created. The dashboard should open the plan's detail (spec, owns, checks) the way
   it opens a task's.
+  Fixed in `g184` (`goal-show-planned`, `planview-builder`, `tui-planned-tasks-list`, `tui-planned-task-detail`): `mill goal show` lists a draft's planned tasks from its plan under "Planned tasks (not created until `mill plan approve`)", and the dashboard's Tasks pane lists them with Enter opening the planned detail; the Guide, "Planned tasks", describes both.
 - [x] Finding 260: the attempt leftover reaper kills unrelated processes of the user. On
   2026-12-23 at 21:06, `g151/tui-hides-closed`'s implementer timed out after an hour, and its
   `leftover_killed` event lists CommCenter (pid 250; launchd restarted it as pid 283) and parsecd
@@ -4376,12 +4377,13 @@ docs task ticks it and moves it into the goal's section.
   master. A publish after a dependency lands should fetch the base first. A green task whose
   published tree differs from its head's should be re-published, never skipped silently.
   Fixed in `g152`: a publish that follows a dependency landing fetches the base first, and the keeper re-publishes a green task whose published tree differs from its head's tree instead of skipping it. An end-to-end test covers the #1188 case.
-- [ ] Finding 269: with no open goal the dashboard is empty and says "no goals yet: press n to
+- [x] Finding 269: with no open goal the dashboard is empty and says "no goals yet: press n to
   plan one". On 2026-12-24, after `g151` landed and three old goals were dropped, the store held
   151 closed goals, and a `mill plan` started from the CLI was running. The operator saw an
   empty dashboard and asked whether landed goals had stopped being shown (finding 242 hides
   them by default). The Goals pane should say that closed goals are hidden and that `mill tui
   --all` shows them. It should also show a planning run in progress, wherever it was started.
+  Fixed in `g184` (`store-plan-runs`, `plan-records-planning`, `tui-planning-runs`, `tui-goals-loading-closed`): the Goals pane says `no open goals: <n> closed goals are hidden; `mill tui --all` shows them` when only hidden closed goals exist, and lists a live planning run as `planning: "<goal text>"`, whichever process started it.
 - [x] Finding 270: the gate's `make check` skips packages that import a changed package. On
   2026-12-24 `g152/needs-lists-only-safe-merges` changed `internal/needs` and `internal/cli`, and
   its attempt gate ran the tests of those two packages only. `internal/tui` imports
@@ -4583,7 +4585,7 @@ docs task ticks it and moves it into the goal's section.
   verifier called a regression. A retry should get every unresolved finding of the task's earlier
   attempts, labelled by attempt, and the prompt could ask the implementer to check a change
   against every caller of the function it changes.
-- [ ] Finding 295: the dashboard says "no watch running" while `mill run` is watching. On
+- [x] Finding 295: the dashboard says "no watch running" while `mill run` is watching. On
   2026-12-26 from about 16:55 UTC the Tasks pane showed "⚠ keeper: no watch running (last pass 41s
   ago); press k to start one" for `g156`, while `mill run g156` was alive and passing every minute.
   Its watch row for `g156` had been stopped at 15:52 with the reason "not watched" when the goal
@@ -4595,6 +4597,7 @@ docs task ticks it and moves it into the goal's section.
   live owner that is still passing as watching.
   Also covers finding 209 (triage 2026-12-27): the dashboard's `k` starts a keeper watch and its
   keeper line says `no watch running ... press k`.
+  Fixed in `g184` (`run-watch-records`, `store-watch-owner-live`, `tui-keeper-owner-live`): a live `mill run` that is still passing counts as watching in the keeper line, whatever its watch row says, so the dashboard shows no `no watch running` for it; the Guide's TUI section, the keeper line, says so.
 - [x] Finding 296: an end-to-end test whose awaited event no longer happens hangs instead of
   failing. In `g156/publish-queue-until-landed` attempt 1 (opus), the implementer ran the
   `internal/cli` end-to-end tests to find the tests the new publish rule broke. Seven failed within
@@ -4703,7 +4706,7 @@ docs task ticks it and moves it into the goal's section.
   flaky re-run started it again. A retry should hand the task to the run, as its message "Next:
   mill run" suggests, so its gates run where the run's gates do.
   Done (docs-findings-tick): `mill task retry` hands the task to the run, which runs its publish gates where the run's gates run, instead of holding the task in the caller's shell.
-- [ ] Finding 307: the goal status hides a goal that a run is working on. After `mill run g160
+- [x] Finding 307: the goal status hides a goal that a run is working on. After `mill run g160
   --retry-blocked` on 2026-12-27, `g160` showed `approved` (a retry moves a blocked goal to
   approved) while the run gated, re-checked and combined-checked its tasks; it becomes `running`
   only when an agent starts. Earlier the same goal stayed `blocked`, with the reason "g160/fj-rerun
@@ -4713,6 +4716,7 @@ docs task ticks it and moves it into the goal's section.
   blocked (push refused ...)", for about 30 minutes after that task had landed empty through
   `mill task retry`, while the run published the goal's last tasks; the dashboard showed it as
   blocked the whole time.
+  Fixed in `g184` (`goal-shown-status`, `store-goal-unblock`, `goal-cli-shown-status`, `tui-goal-shown-status`, `e2e-goal-truth`): the derived goal status is `running` while a live claim or a live run that serves the goal works on it, `blocked` only while a task waits for the operator, and `approved` again once the blocking task lands or is cleared; `mill goal list`, `mill goal show` and the dashboard agree. The Guide, "Goal status", describes it.
 - [x] Finding 308: a run that dies is not reported unless the dashboard started it. On 2026-12-27
   the run of another repository's goal on agent-dev had died overnight with a stale `run.lock`;
   Needs You only said "4 tasks wait for a run -> mill run <goal>", the same as for a goal never
@@ -4722,11 +4726,12 @@ docs task ticks it and moves it into the goal's section.
   dashboard, `S` started nothing and said nothing.
   Done (docs-stale-dead-runs): a dead run is reported with its stop time and log tail (`run-stopped` in
   Needs you, `run_died` for on_event), and the next run says it replaced it (see the Guide, "Dead runs").
-- [ ] Finding 309: starting a run gives little sign of where it went. `mill run g160` while the run
+- [x] Finding 309: starting a run gives little sign of where it went. `mill run g160` while the run
   of `g159` was alive printed "the running mill run g159 (pid 941011) takes it up", and later
   `mill run` detached by default ("Started a detached run of g160 (pid ...)"), leaving the herdr
   tab it was started from idle. Both are correct, but the dashboard should show which run serves
   which goals, and a run started from a herdr pane could stay in that pane.
+  Fixed in `g184` (`tui-run-serves`): the dashboard shows a `run: pid <pid> serves <goals>` line for each live `mill run` of the repository (every goal of the repository for a run without a goal), and the Guide, "Which run serves which goals", describes the lines.
 - [x] Finding 310: the Forgejo hook misreports drafts, cannot read comments with its token, and
   loses a merged PR whose branch was deleted. Seen on 2026-12-27 by the session that runs the
   `tack` repository on agent-dev, which uses `hooks/forgejo/pr.sh` (`g160`). The status event
@@ -4782,11 +4787,12 @@ docs task ticks it and moves it into the goal's section.
   pass on macOS, `internal/cli` runs on macOS in two halves with `-parallel=8` (about 400 seconds
   each), pull requests that change macOS-specific paths run macOS, and the keeper watches the
   base branch's CI. Master was green on both OSes again at 484561b7 (2026-12-27, run 52158905304).
-- [ ] Finding 315: the dashboard says "no goals yet" while it is still loading. The goals pane
+- [x] Finding 315: the dashboard says "no goals yet" while it is still loading. The goals pane
   prints "no goals yet: press n to plan one" whenever its list is empty (`internal/tui/goals.go`
   `View`), also before the first read has finished, while the actions on a goal already answer
   "the dashboard is still loading". On 2026-12-27 the operator started `mill tui` and saw no goals
   although two were open. The pane should say it is loading until the first read is done.
+  Fixed in `g184` (`tui-goals-loading-closed`): the Goals pane says `loading goals…` until the first read has finished, and says `no goals yet` only after it.
 
 - [x] Finding 316: a task that changes a workflow file is blocked only when it publishes. On
   2026-12-27 `g169/ci-macos-on-pr` was implemented and verified, then GitHub refused the push of
