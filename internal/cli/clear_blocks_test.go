@@ -208,3 +208,34 @@ func TestClearBlocksRunPassesAHostCheck(t *testing.T) {
 		t.Fatalf("run: %+v", r)
 	}
 }
+
+func TestClearBlocksCIGreenProbeReadsLatestRecordedResult(t *testing.T) {
+	h := newClearBlocksRepo(t)
+	ctx := context.Background()
+	p := &clearBlocksProbes{ctx: ctx, s: h.s}
+	id := "g1/a"
+	record := func(sha, state string) {
+		t.Helper()
+		data := map[string]any{"sha": sha, "state": state, "checks": []any{}, "mergeable": "unknown"}
+		if _, err := h.s.AppendEvent(ctx, "ci-status", "g1", id, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ok, err := p.CIGreen(ctx, id, "s1"); err != nil || ok {
+		t.Fatalf("no record: CIGreen = %v, %v; want false, nil", ok, err)
+	}
+	for _, tc := range []struct {
+		sha, state string
+		want       bool
+	}{
+		{"s1", "failure", false},
+		{"s1", "pending", false},
+		{"s2", "success", false},
+		{"s1", "success", true},
+	} {
+		record(tc.sha, tc.state)
+		if ok, err := p.CIGreen(ctx, id, "s1"); err != nil || ok != tc.want {
+			t.Errorf("latest %s at %s: CIGreen(s1) = %v, %v; want %v, nil", tc.state, tc.sha, ok, err, tc.want)
+		}
+	}
+}

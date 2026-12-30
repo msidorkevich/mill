@@ -13,6 +13,7 @@ type fake struct {
 	task, goal, tipErr bool
 	err                error
 	tip                string
+	ci                 bool
 }
 
 func (f fake) TaskLanded(string) (bool, error) { return f.task, f.err }
@@ -21,7 +22,8 @@ func (f fake) Reachable(context.Context) error { return f.err }
 func (f fake) BaseTip(context.Context, string) (string, error) {
 	return f.tip, f.err
 }
-func (f fake) HostWorks(context.Context) error { return f.err }
+func (f fake) CIGreen(context.Context, string, string) (bool, error) { return f.ci, f.err }
+func (f fake) HostWorks(context.Context) error                       { return f.err }
 
 func TestHoldsEachKind(t *testing.T) {
 	ctx := context.Background()
@@ -41,21 +43,23 @@ func TestHoldsEachKind(t *testing.T) {
 		{"base moved", store.BlockClear{Kind: store.ClearBaseMoved, Ref: "aaa"}, fake{tip: "bbb"}, true},
 		{"host works", store.BlockClear{Kind: store.ClearHostWorks}, fake{}, true},
 		{"slept", store.BlockClear{Kind: store.ClearSlept}, fake{}, true},
+		{"ci green", store.BlockClear{Kind: store.ClearCIGreen, Ref: "abc"}, fake{ci: true}, true},
+		{"ci not green", store.BlockClear{Kind: store.ClearCIGreen, Ref: "abc"}, fake{}, false},
 		{"operator", store.BlockClear{Kind: store.ClearOperator}, fake{task: true, goal: true}, false},
 	}
 	for _, tc := range cases {
-		got, err := Holds(ctx, tc.c, tc.p)
+		got, err := Holds(ctx, "g/t", tc.c, tc.p)
 		if err != nil || got != tc.want {
 			t.Errorf("%s: Holds = %v, %v; want %v, nil", tc.name, got, err, tc.want)
 		}
 	}
-	for _, k := range []string{store.ClearTaskLands, store.ClearGoalLands, store.ClearReachable, store.ClearBaseMoved, store.ClearHostWorks} {
-		got, err := Holds(ctx, store.BlockClear{Kind: k, Ref: "x"}, fake{err: boom, task: true, goal: true, tip: "y"})
+	for _, k := range []string{store.ClearTaskLands, store.ClearGoalLands, store.ClearReachable, store.ClearBaseMoved, store.ClearHostWorks, store.ClearCIGreen} {
+		got, err := Holds(ctx, "g/t", store.BlockClear{Kind: k, Ref: "x"}, fake{err: boom, task: true, goal: true, tip: "y", ci: true})
 		if !errors.Is(err, boom) || got {
 			t.Errorf("%s: a probe error gave %v, %v; want false and the error", k, got, err)
 		}
 	}
-	if got, err := Holds(ctx, store.BlockClear{Kind: "nonsense"}, fake{}); err == nil || got {
+	if got, err := Holds(ctx, "g/t", store.BlockClear{Kind: "nonsense"}, fake{}); err == nil || got {
 		t.Errorf("unknown kind gave %v, %v; want an error", got, err)
 	}
 }
@@ -106,6 +110,7 @@ func TestDescribeEveryKindNamesItsRef(t *testing.T) {
 		{Kind: store.ClearTaskLands, Ref: "g143/a"},
 		{Kind: store.ClearGoalLands, Ref: "g143"},
 		{Kind: store.ClearBaseMoved, Ref: "abc123"},
+		{Kind: store.ClearCIGreen, Ref: "abc12345"},
 	} {
 		if d := Describe(c); !strings.Contains(d, c.Ref) {
 			t.Errorf("Describe(%+v) = %q, want it to name %s", c, d, c.Ref)
@@ -124,11 +129,18 @@ func TestDescribeEveryKindNamesItsRef(t *testing.T) {
 func TestDescribeSelfClearingMatchesKinds(t *testing.T) {
 	for k, want := range map[string]bool{
 		store.ClearTaskLands: true, store.ClearGoalLands: true, store.ClearReachable: true,
-		store.ClearBaseMoved: true, store.ClearHostWorks: true, store.ClearSlept: true,
+		store.ClearBaseMoved: true, store.ClearHostWorks: true, store.ClearSlept: true, store.ClearCIGreen: true,
 		store.ClearOperator: false,
 	} {
 		if SelfClearing(store.BlockClear{Kind: k}) != want {
 			t.Errorf("SelfClearing(%s) != %v", k, want)
 		}
+	}
+}
+
+func TestDescribeCIGreenNamesShortSHA(t *testing.T) {
+	d := Describe(store.BlockClear{Kind: store.ClearCIGreen, Ref: "0123456789abcdef"})
+	if d != "clears when CI at 01234567 passes" {
+		t.Errorf("Describe = %q", d)
 	}
 }
