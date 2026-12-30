@@ -263,7 +263,8 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 
 	// The fixer fails: the base is gone when it goes on. Whether the fixer is still before its
 	// check that the task did not merge (which fetches) or already past it is not known, so
-	// the fetch no longer brings origin/main back, and either step finds it missing.
+	// the fetch no longer brings origin/main back. Whichever step finds the base gone reports
+	// the same reason: the remote has no branch main.
 	gitC(t, root, "config", "remote.origin.fetch", "+refs/heads/none/*:refs/remotes/origin/none/*")
 	gitC(t, root, "update-ref", "-d", "refs/remotes/origin/main")
 	g.release(t, "all")
@@ -278,10 +279,11 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 		return ok
 	}, keepEnd)
 	stop()
-	missingBase := strings.Contains(ended.Outcome, "remote origin has no branch main") ||
-		strings.Contains(ended.Outcome, "bad revision '"+fresh+"..origin/main'")
-	if ended.ID != w.ID || ended.State != store.CommandFailed || !missingBase {
-		t.Fatalf("CI fix ended as %+v, want work %d failed for the missing base", ended, w.ID)
+	if !strings.Contains(ended.Outcome, "remote origin has no branch main") {
+		t.Fatalf("CI fix outcome = %q, want it to say remote origin has no branch main", ended.Outcome)
+	}
+	if ended.ID != w.ID || ended.State != store.CommandFailed {
+		t.Fatalf("CI fix ended as %+v, want work %d failed for the missing base (outcome %q)", ended, w.ID, ended.Outcome)
 	}
 	out = ciRedVisNeeds(t, root, "CI fix failed: "+ended.Outcome)
 	if strings.Contains(out, "CI fix running") {
