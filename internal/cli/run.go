@@ -25,6 +25,7 @@ import (
 	"github.com/msidorkevich/mill/internal/blockclear"
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
@@ -1805,6 +1806,26 @@ func (r runScheduler) runOnce(ctx context.Context, goal string, goals []string) 
 		return keeper.Options{Store: s, Cfg: c, Config: r.live, Paths: paths, Host: p.Host, Pipeline: p, Out: out,
 			Stderr: env.Stderr, MaxParallelGates: c.MaxParallelGates, Claimer: kwClaimer, Sleep: env.FetchSleep}
 	}}
+	// Only the run runs gate commands (it holds the run lock): `mill keep --watch` never claims
+	// them. The gate host is selected at the first one.
+	var gateHost struct {
+		once sync.Once
+		h    host.Host
+		err  error
+	}
+	kw.gates = func() (gatecmd.Deps, error) {
+		gateHost.once.Do(func() { gateHost.h, gateHost.err = selectGateHost(env, paths, cfg) })
+		if gateHost.err != nil {
+			return gatecmd.Deps{}, fmt.Errorf("select the host of the gate: %w; check host.kind in the config", gateHost.err)
+		}
+		live := func() config.Config {
+			if r.live != nil {
+				return r.live()
+			}
+			return cfg
+		}
+		return gatecmd.Deps{Store: s, Config: live, Paths: paths, Host: gateHost.h, Now: env.now, Log: out}, nil
+	}
 	ro := scheduler.RunOptions{
 		Options: scheduler.Options{RetryBlocked: r.retry, WaitOnLimit: r.waitLimit,
 			// The run's sleep assertion, held while an agent, a gate or a keeper item runs.
@@ -1889,6 +1910,9 @@ type runCommand struct {
 	claimer store.Claimer
 	now     func() time.Time
 	opts    func() keeper.Options
+	// gates, when set, makes the queue run gate commands (gatecmd.RunQueued) with the deps it
+	// returns; nil leaves them queued, as `mill keep --watch` does.
+	gates func() (gatecmd.Deps, error)
 
 	mu    sync.Mutex
 	freed map[string]bool // goals a retry-held item gave a held task's status back in
@@ -1901,16 +1925,46 @@ func (w *runCommand) retried(goal string) bool {
 	return w.freed[goal]
 }
 
-// Claim takes the next queued item the claimer can take (store.ClaimCommand).
+// filter is the claim filter for kinds: without the gate kind unless w runs gate commands.
+func (w *runCommand) filter(kinds []string) store.ClaimFilter {
+	f := store.ClaimFilter{}
+	for _, k := range kinds {
+		if k != store.CommandGate || w.gates != nil {
+			f.Kinds = append(f.Kinds, k)
+		}
+	}
+	return f
+}
+
+// Claim takes the next queued item the claimer can take (store.ClaimCommand), never a gate
+// command: the scheduler claims those by kind (ClaimKinds), with a gate slot held.
 func (w *runCommand) Claim(ctx context.Context) (store.Command, bool, error) {
-	return w.s.ClaimCommand(ctx, w.claimer, w.now(), store.ClaimAll())
+	return w.s.ClaimCommand(ctx, w.claimer, w.now(), w.filter(slices.DeleteFunc(store.ClaimAll().Kinds, isGateKind)))
+}
+
+func isGateKind(k string) bool { return k == store.CommandGate }
+
+// ClaimKinds takes the next queued item of f's kinds (scheduler.KindClaimer); pending leaves
+// it unstarted.
+func (w *runCommand) ClaimKinds(ctx context.Context, f store.ClaimFilter, pending bool) (store.Command, bool, error) {
+	// With room in flight (retry-held is offered then) a ci-fix is claimed even when no agent
+	// slot is free: the scheduler records that it waits for one, which mill needs shows.
+	kinds := f.Kinds
+	if slices.Contains(kinds, store.CommandRetryHeld) && !slices.Contains(kinds, store.CommandCIFix) {
+		kinds = append(slices.Clone(kinds), store.CommandCIFix)
+	}
+	f = w.filter(kinds)
+	if pending {
+		return w.s.ClaimCommandPending(ctx, w.claimer, w.now(), f)
+	}
+	return w.s.ClaimCommand(ctx, w.claimer, w.now(), f)
 }
 
 // ClaimPending takes the next queued item the claimer can take without starting it
 // (store.ClaimCommandPending), for the scheduler to start once it has room
 // (scheduler.CommandTracker).
 func (w *runCommand) ClaimPending(ctx context.Context) (store.Command, bool, error) {
-	return w.s.ClaimCommandPending(ctx, w.claimer, w.now(), store.ClaimAll())
+	return w.s.ClaimCommandPending(ctx, w.claimer, w.now(), w.filter(slices.DeleteFunc(store.ClaimAll().Kinds, isGateKind)))
 }
 
 // Waiting records note as what the claimed, unstarted item waits on.
@@ -1952,6 +2006,29 @@ func (w *runCommand) RunsRetryHeld() bool { return true }
 func (w *runCommand) Run(ctx context.Context, item store.Command) error {
 	_, err := w.RunOutcome(ctx, item)
 	return err
+}
+
+// RunResult runs the claimed item (scheduler.ResultRunner). A gate command runs through
+// gatecmd.RunQueued, which ends it itself (done, failed or skipped) and writes its result
+// file; the error returned wraps scheduler.ErrCommandSkipped so the scheduler records the
+// end the command already has instead of ending it again.
+func (w *runCommand) RunResult(ctx context.Context, item store.Command) (string, string, error) {
+	if item.Kind != store.CommandGate {
+		out, err := w.RunOutcome(ctx, item)
+		return out, "", err
+	}
+	if w.gates == nil {
+		return "", "", fmt.Errorf("gate command %d: this command does not run gate commands; run `mill run`", item.ID)
+	}
+	d, err := w.gates()
+	if err != nil {
+		return "", "", fmt.Errorf("gate command %d: %w", item.ID, err)
+	}
+	o, err := gatecmd.RunQueued(ctx, d, item)
+	if err != nil {
+		return "", "", err
+	}
+	return "", "", fmt.Errorf("gate %s: %s: %w", o.Status, o.Reason, scheduler.ErrCommandSkipped)
 }
 
 // RunOutcome runs the claimed item (scheduler.OutcomeRunner). A retry-held item's outcome is
