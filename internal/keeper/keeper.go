@@ -1623,7 +1623,41 @@ func (k *keeper) republishWith(ctx context.Context, id string, skipGate bool) er
 		Failed: "re-publishing failed",
 		Log: func(rp syncer.Republished) {
 			w.Logf("%s: republished %s at %s", rp.TaskID, rp.Ref, strx.Short(rp.SHA))
-		}})
+		},
+		OnConflict: k.republishConflict})
+}
+
+// republishConflict moves the published task t, whose re-publish was refused for a conflict,
+// onto its current target with the keeper's restack (restackFanIn for a fan-in task, else
+// rebase onto its parent or the base tip): rerere, then the resolver, then a block for the
+// operator (KP6). moved is always false once the restack has run: the restack path re-publishes
+// the task itself (settle, gateAndPublish), defers that to its pipelined step, the queued work
+// or a pending parent, or blocks the task or makes it wait, and that state is left as it is.
+// Publishing again here would push twice, or push a head before its deferred gate and verifier.
+func (k *keeper) republishConflict(ctx context.Context, t store.Task) (moved bool, err error) {
+	br, err := k.Store.GetBranch(ctx, t.ID)
+	if err != nil {
+		return false, fmt.Errorf("task %s is published but its branch cannot be loaded to restack it: %w", t.ID, err)
+	}
+	deps, err := k.Store.TaskDeps(ctx, t.ID)
+	if err != nil {
+		return false, fmt.Errorf("read the dependencies of %s to find its restack target: %w", t.ID, err)
+	}
+	if len(deps) > 1 {
+		err = k.restackFanIn(ctx, t, br)
+	} else {
+		c, cerr := k.ciRestackTarget(ctx, t.ID)
+		if cerr != nil {
+			return false, cerr
+		}
+		if c.wait {
+			k.skip(t.ID, "its parent is not ready to restack onto yet")
+			return false, nil
+		}
+		k.claims().Logf("%s: re-publish conflicts; rebasing onto %s (%s)", t.ID, c.onto, strx.Short(c.tip))
+		err = k.rebase(ctx, t, br, c.onto, c.tip, c.landed)
+	}
+	return false, err
 }
 
 // stepper reports the current step of a pass to Options.Step, once per change. The zero
