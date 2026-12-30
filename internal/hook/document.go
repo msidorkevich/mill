@@ -146,7 +146,9 @@ func Build(ctx context.Context, s *store.Store, cfg config.Config, root string, 
 	if err != nil {
 		return Document{}, fmt.Errorf("build the hook document of %s: %w", taskID, err)
 	}
-	if !store.IsPublished(t.Status) {
+	// A task blocked until CI is green keeps its published head, which Poll still queries.
+	waitsForCI := t.Status == store.TaskBlocked && t.BlockClear != nil && t.BlockClear.Kind == store.ClearCIGreen
+	if !store.IsPublished(t.Status) && !waitsForCI {
 		return Document{}, fmt.Errorf("task %s is %s, not published, so there is nothing for a hook to describe; publish it first with `mill review approve %s`",
 			taskID, t.Status, taskID)
 	}

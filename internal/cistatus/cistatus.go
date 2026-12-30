@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -176,7 +177,9 @@ func FailingChecks(rec Record) []hook.StatusCheck {
 }
 
 // Poll runs the status hook for every due published task (of o.Goal when set), in publish
-// order, and records each changed status (see unchanged) as a ci-status event, printing one line per
+// order, then for the blocked tasks waiting for green CI at their published head on the same
+// rule; a blocked task's result is recorded but never sets its status. It records each changed
+// status (see unchanged) as a ci-status event, printing one line per
 // change to o.Out. A recorded final result of the published head also makes the task ci-green or
 // ci-red. A failing hook is reported on o.Stderr and recorded by the hook runner;
 // it changes nothing and Poll goes on with the next task. It also goes on after a task it
@@ -199,10 +202,14 @@ func Poll(ctx context.Context, o Options) ([]Change, error) {
 	if err != nil {
 		return nil, err
 	}
+	blocked, err := blockedTasks(ctx, o.Store, o.Root, o.Goal, ids)
+	if err != nil {
+		return nil, err
+	}
 	runner := hook.Runner{Store: o.Store, Cfg: o.Cfg, Root: o.Root, Stderr: stderr, Now: now}
 	var changes []Change
-	for _, id := range ids {
-		c, err := pollTask(ctx, o, runner, id, now)
+	for _, id := range append(ids[:len(ids):len(ids)], blocked...) {
+		c, err := pollTask(ctx, o, runner, id, now, slices.Contains(blocked, id))
 		if c != nil {
 			changes = append(changes, *c)
 			fmt.Fprintln(out, line(*c))
@@ -220,10 +227,13 @@ func Poll(ctx context.Context, o Options) ([]Change, error) {
 // pollTask runs the status hook for published task id when it is due and records its changed
 // state or head, which it returns; nil when there is none. It returns the recorded change
 // together with the error when only setting the task's status failed.
-func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now func() time.Time) (*Change, error) {
+func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now func() time.Time, blocked bool) (*Change, error) {
 	br, err := o.Store.GetBranch(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("task %s is published but its branch cannot be loaded: %w", id, err)
+	}
+	if blocked && br.PublishedSHA == "" {
+		return nil, fmt.Errorf("task %s is blocked until CI is green but has no published head to query; publish it again with `mill review approve %s`", id, id)
 	}
 	rec, found, err := Latest(ctx, o.Store, id)
 	if err != nil {
@@ -259,10 +269,31 @@ func pollTask(ctx context.Context, o Options, runner hook.Runner, id string, now
 	if _, err := o.Store.AppendEvent(ctx, Event, goalID, id, eventData(c.SHA, *st, c.Checks)); err != nil {
 		return nil, fmt.Errorf("record the CI status %s of %s: %w", c.State, id, err)
 	}
+	if blocked {
+		// Only clearing the block moves a blocked task on.
+		return &c, nil
+	}
 	if _, err := setStatus(ctx, o.Store, id, c.SHA, c.State); err != nil {
 		return &c, err
 	}
 	return &c, nil
+}
+
+// blockedTasks lists the ids of the blocked tasks waiting for green CI (of goal when set) that
+// are not in published, in id order.
+func blockedTasks(ctx context.Context, s *store.Store, root, goal string, published []string) ([]string, error) {
+	tasks, err := s.BlockedUntilCIGreen(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, t := range tasks {
+		if g, _ := store.SplitTaskID(t.ID); goal != "" && g != goal || slices.Contains(published, t.ID) {
+			continue
+		}
+		ids = append(ids, t.ID)
+	}
+	return ids, nil
 }
 
 // TaskError is why Poll could not query or record the CI status of one task, or ApplyRecorded
