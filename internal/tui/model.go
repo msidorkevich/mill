@@ -110,9 +110,9 @@ type Options struct {
 	NeedsRefresh time.Duration
 	// Renderer draws the pane frames; nil = lipgloss.DefaultRenderer().
 	Renderer *lipgloss.Renderer
-	// AutoWatch reports whether the dashboard starts `mill keep --watch` on its own in the
+	// AutoWatch reports whether the dashboard starts `mill run` on its own in the
 	// repository at root (its auto_watch config) when a goal there has published or verified
-	// tasks and no live watch; nil never starts one.
+	// tasks and no run holds the run lock; nil never starts one.
 	AutoWatch func(root string) (bool, error)
 	// ShowClosed lists the landed and dropped goals in the Goals pane too (mill tui --all). Off,
 	// they are left out of the snapshot, so neither their tasks nor their spend are read.
@@ -208,7 +208,7 @@ type Model struct {
 	// status is the status line's message: why the last action key did not run. Cleared by
 	// the next key.
 	status string
-	// notice is the status line's note on what the dashboard did on its own (a watch it
+	// notice is the status line's note on what the dashboard did on its own (a mill run it
 	// started); status wins over it. Cleared by the next key.
 	notice   string
 	snap     snapshot
@@ -227,7 +227,7 @@ type Model struct {
 	// is torn again asks for none, so a goal Needs names but the store never lists does not
 	// keep the dashboard reading. An untorn read clears it.
 	tornForced bool
-	// autos is what the dashboard knows of the watches it started, by repository root.
+	// autos is what the dashboard knows of the mill runs it started, by repository root.
 	autos map[string]*autoWatch
 	// keeps are the watches k started, by goal id.
 	keeps map[string]*startedKeep

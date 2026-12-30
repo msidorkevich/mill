@@ -20,7 +20,7 @@ func TestAutoWatchCountsSchedulerAsCovering(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(paths.RunLock), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// A scheduler (`mill run`) runs in the repository: it is its watcher, so nothing starts.
+	// A scheduler (`mill run`) runs in the repository: it covers every goal, so nothing starts.
 	lock, err := runlock.AcquireScoped(paths.RunLock, runlock.Scope{Goal: "g1"})
 	if err != nil {
 		t.Fatal(err)
@@ -29,12 +29,27 @@ func TestAutoWatchCountsSchedulerAsCovering(t *testing.T) {
 	fx.tick(31 * time.Second)
 	fx.tick(10 * time.Minute)
 	fx.wantStarts(t, 0)
-	// The scheduler ended: the auto watch starts as before.
+	// The scheduler ended: the dashboard starts mill run.
 	if err := lock.Release(); err != nil {
 		t.Fatal(err)
 	}
 	fx.tick(31 * time.Second)
 	fx.wantStarts(t, 1)
+}
+
+// holdRunLock makes the test process hold the run lock of fx's repository with sc until cleanup.
+func holdRunLock(t *testing.T, fx *tawFixture, sc runlock.Scope) *runlock.Lock {
+	t.Helper()
+	paths := project.PathsAt(fx.root)
+	if err := os.MkdirAll(filepath.Dir(paths.RunLock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := runlock.AcquireScoped(paths.RunLock, sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Release() })
+	return lock
 }
 
 func TestAutoWatchIgnoresTaskScopedRunLock(t *testing.T) {
