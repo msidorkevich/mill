@@ -217,6 +217,10 @@ func runShell(ctx context.Context, req Request, command string, usage budget.Usa
 	// A nil Env would make exec inherit the parent environment; the fake must see exactly req.Env.
 	cmd.Env = append([]string{}, req.Env...)
 	cmd.SysProcAttr = fsgSysProcAttr()
+	// A stopped run stops the shell's whole tree, not only the shell; WaitDelay lets Wait
+	// return even if a survivor still holds the output pipes.
+	cmd.Cancel = fsgCancel(cmd)
+	cmd.WaitDelay = fsgWaitDelay
 	err := cmd.Start()
 	if err == nil {
 		if req.OnStart != nil {
@@ -233,3 +237,7 @@ func runShell(ctx context.Context, req Request, command string, usage budget.Usa
 	}
 	return Result{}, true
 }
+
+// fsgWaitDelay is how long Wait lingers after the context ends before it gives up on the
+// shell's pipes. It only bounds a hang; the tree is stopped by cmd.Cancel.
+const fsgWaitDelay = 10 * time.Second
