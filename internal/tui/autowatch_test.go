@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/plan"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
 	"github.com/msidorkevich/mill/internal/taskspec"
@@ -124,48 +126,46 @@ func statusLine(m *Model) string {
 	return lines[len(lines)-2]
 }
 
-func TestAutoWatchStartsOneWatchForPublishedGoal(t *testing.T) {
+func TestDashboardStartsRunForPublishedWork(t *testing.T) {
 	t.Parallel()
 	fx := tawSetup(t)
 	storetest.SetStatus(t, fx.s, "g1/a", store.TaskPublished)
 	m := fx.open(t)
 	fx.wantStarts(t, 1)
 	c := fx.starts()[0]
-	if !slices.Equal(c.Args, []string{"keep", "--watch"}) || c.Dir != fx.root {
-		t.Errorf("started %q in %q, want [keep --watch] in %q", c.Args, c.Dir, fx.root)
+	if !slices.Equal(c.Args, []string{"run"}) || c.Dir != fx.root {
+		t.Errorf("started %q in %q, want [run] in %q", c.Args, c.Dir, fx.root)
 	}
 	if dir, base := filepath.Split(c.LogPath); filepath.Clean(dir) != filepath.Join(fx.root, ".mill", "runs") ||
-		!strings.HasPrefix(base, "keep-watch-") || !strings.HasSuffix(base, ".log") {
-		t.Errorf("log = %q, want .mill/runs/keep-watch-<timestamp>.log in %s", c.LogPath, fx.root)
+		!strings.HasPrefix(base, "run-auto-") || !strings.HasSuffix(base, ".log") {
+		t.Errorf("log = %q, want .mill/runs/run-auto-<timestamp>.log in %s", c.LogPath, fx.root)
 	}
-	want := fmt.Sprintf("started a watch for %s (pid %d)", filepath.Base(fx.root), FakeDetachedPID)
+	want := fmt.Sprintf("started mill run for %s (pid %d)", filepath.Base(fx.root), FakeDetachedPID)
 	if s := statusLine(m); s != want {
 		t.Errorf("status line = %q, want %q", s, want)
 	}
-	// Not recorded yet: the watch is starting, so nothing starts again.
+	// Not holding the lock yet, within the grace: the run is starting, so nothing starts again.
 	fx.tick(31 * time.Second)
-	fx.wantStarts(t, 1)
-	// Recorded and live: nothing starts either.
-	fx.watch(t, "dash", FakeDetachedPID, "")
-	fx.tick(31 * time.Second)
-	fx.tick(31 * time.Second)
-	fx.tick(10 * time.Minute)
 	fx.wantStarts(t, 1)
 }
 
-func TestAutoWatchStartsNothingWhenLiveWatchCoversTheGoal(t *testing.T) {
+func TestDashboardStartsNothingWhileRunHoldsLock(t *testing.T) {
 	t.Parallel()
-	for name, goal := range map[string]string{"goal watch": "g1", "repo-wide watch": ""} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			fx := tawSetup(t)
-			storetest.SetStatus(t, fx.s, "g1/a", store.TaskPublished)
-			fx.watch(t, "run", 777, goal)
-			fx.open(t)
-			fx.tick(31 * time.Second)
-			fx.wantStarts(t, 0)
-		})
-	}
+	fx := tawSetup(t)
+	storetest.SetStatus(t, fx.s, "g1/a", store.TaskPublished)
+	holdRunLock(t, fx, runlock.Scope{})
+	fx.open(t)
+	fx.tick(31 * time.Second)
+	fx.tick(10 * time.Minute)
+	fx.wantStarts(t, 0)
+}
+
+func TestAutoWatchStartsVerifiedGoalsRun(t *testing.T) {
+	t.Parallel()
+	fx := tawSetup(t)
+	storetest.SetStatus(t, fx.s, "g1/a", store.TaskVerified)
+	fx.open(t)
+	fx.wantStarts(t, 1)
 }
 
 func TestAutoWatchStartsNothingWithoutPublishedOrVerifiedTasks(t *testing.T) {
@@ -196,39 +196,104 @@ func TestAutoWatchStartsNothingWithoutPublishedOrVerifiedTasks(t *testing.T) {
 	})
 }
 
-func TestAutoWatchStartsVerifiedGoalsWatch(t *testing.T) {
+func TestAutoWatchBacksOffWhenStartedRunExitsWithoutTakingLock(t *testing.T) {
 	t.Parallel()
-	fx := tawSetup(t)
-	storetest.SetStatus(t, fx.s, "g1/a", store.TaskVerified)
-	fx.open(t)
-	fx.wantStarts(t, 1)
-}
-
-func TestAutoWatchBacksOffAfterTheStartedWatchFails(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
 	fx := tawSetup(t)
 	storetest.SetStatus(t, fx.s, "g1/a", store.TaskPublished)
 	m := fx.open(t)
 	fx.wantStarts(t, 1)
-	id := fx.watch(t, "dash", FakeDetachedPID, "")
-	if err := fx.s.KeeperPassEnded(ctx, id, fx.now, nil, "fetch origin: boom", time.Time{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := fx.s.StopKeeperWatch(ctx, id, fx.now, "pass failed"); err != nil {
-		t.Fatal(err)
-	}
-	fx.dead["dash"] = true
-	fx.tick(31 * time.Second)
+	fx.tick(autoWatchGrace) // the run never took the lock: it failed
 	fx.wantStarts(t, 1)
 	press(m, "tab") // focus Tasks: the keeper line is there either way
-	if l := tklLine(m); !strings.Contains(l, "fetch origin: boom") {
-		t.Errorf("keeper line = %q, want the error in it:\n%s", l, screen(m))
+	if l := tklLine(m); !strings.Contains(l, "mill run (pid") || !strings.Contains(l, "without taking the run lock") {
+		t.Errorf("keeper line = %q, want the failure naming mill run:\n%s", l, screen(m))
 	}
-	fx.tick(25 * time.Second) // 56s after the failure was seen
+	fx.tick(autoWatchBackoff - 5*time.Second)
 	fx.wantStarts(t, 1)
 	fx.tick(35 * time.Second) // past the 1m backoff
 	fx.wantStarts(t, 2)
+}
+
+func TestAutoWatchBacksOffWhenAdoptedRunReleasesLockWithGoalsUnlanded(t *testing.T) {
+	t.Parallel()
+	fx := tawSetup(t)
+	storetest.SetStatus(t, fx.s, "g1/a", store.TaskPublished)
+	m := fx.open(t)
+	fx.wantStarts(t, 1)
+	st := m.autos[fx.root]
+	// The started run took the lock: adopted.
+	st.pid = os.Getpid()
+	lock := holdRunLock(t, fx, runlock.Scope{})
+	fx.tick(31 * time.Second)
+	if !st.recorded || st.pid == 0 {
+		t.Fatalf("started run not adopted while holding the lock: %+v", st)
+	}
+	fx.wantStarts(t, 1)
+	// It released the lock with the goal unlanded: a failure, with backoff.
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	fx.tick(31 * time.Second)
+	fx.wantStarts(t, 1)
+	if !strings.Contains(st.err, "mill run (pid") || !strings.Contains(st.err, "released the run lock") {
+		t.Errorf("failure = %q, want it to name mill run and the released lock", st.err)
+	}
+	fx.tick(autoWatchBackoff)
+	fx.wantStarts(t, 2)
+}
+
+func TestAutoWatchStartsNewRunAfterAdoptedRunLandsEverything(t *testing.T) {
+	t.Parallel()
+	fx := tawSetup(t)
+	storetest.SetStatus(t, fx.s, "g1/a", store.TaskPublished)
+	m := fx.open(t)
+	fx.wantStarts(t, 1)
+	st := m.autos[fx.root]
+	st.pid = os.Getpid()
+	lock := holdRunLock(t, fx, runlock.Scope{})
+	fx.tick(31 * time.Second)
+	if !st.recorded {
+		t.Fatalf("started run not adopted while holding the lock: %+v", st)
+	}
+	// The run lands the published work and releases the lock: nothing is left unlanded.
+	storetest.SetStatus(t, fx.s, "g1/a", store.TaskLanded)
+	fx.tick(31 * time.Second)
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	fx.tick(31 * time.Second)
+	if st.err != "" || st.pid != 0 {
+		t.Fatalf("run that released the lock with nothing unlanded: %+v, want forgotten with no failure", st)
+	}
+	// New published work: a new run starts at once.
+	storetest.SetStatus(t, fx.s, "g1/b", store.TaskPublished)
+	fx.tick(31 * time.Second)
+	fx.wantStarts(t, 2)
+	if st.err != "" {
+		t.Errorf("failure = %q, want none", st.err)
+	}
+	press(m, "tab")
+	if l := tklLine(m); strings.Contains(l, "failed") {
+		t.Errorf("keeper line = %q, want no failure line", l)
+	}
+}
+
+func TestAutoWatchStartFailureNamesMillRun(t *testing.T) {
+	t.Parallel()
+	fx := tawSetup(t)
+	storetest.SetStatus(t, fx.s, "g1/a", store.TaskPublished)
+	opts := dashOptions(t, fx.s)
+	opts.Runner.(*FakeRunner).Script(FakeResult{StartErr: fmt.Errorf("boom")}, "run")
+	fx.f = opts.Runner.(*FakeRunner)
+	opts.Now = func() time.Time { return fx.now }
+	opts.AutoWatch = func(string) (bool, error) { return true, nil }
+	fx.m = New(opts)
+	fx.m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
+	asyncTick(fx.m, fx.now)
+	if s := statusLine(fx.m); !strings.Contains(s, "could not start mill run: boom") {
+		t.Errorf("status line = %q, want could not start mill run", s)
+	}
+	fx.wantStarts(t, 1)
 }
 
 func TestAutoWatchBackoffDoublesUpToFifteenMinutes(t *testing.T) {

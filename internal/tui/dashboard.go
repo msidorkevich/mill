@@ -48,7 +48,7 @@ var (
 type tasksPane struct {
 	paths project.Paths
 	root  string // the selected goal's repository root, for its keeper watch
-	// auto returns the note on the watch the dashboard started in the repository at root
+	// auto returns the note on the mill run the dashboard started in the repository at root
 	// (autoWatchLine); nil = none.
 	auto  func(root string, now time.Time) string
 	color bool

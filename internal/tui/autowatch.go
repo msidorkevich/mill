@@ -13,32 +13,32 @@ import (
 	"github.com/msidorkevich/mill/internal/store"
 )
 
-// The dashboard starts `mill keep --watch` (every goal) in a repository on its own when some
-// unlanded goal of the repository has a published or verified task and no live watch covers
-// it. A running scheduler (`mill run`, the holder of the run lock) covers every goal of its
-// repository: it is the repository's watcher, so nothing starts while it runs. A watch it started that stops with an error is not started again before a backoff.
+// The dashboard starts `mill run` (every goal) in a repository on its own when some unlanded
+// goal of the repository has a published or verified task and no run holds the run lock. A
+// running scheduler (`mill run`, the holder of the run lock) covers every goal of its
+// repository, so nothing starts while it runs. The run the dashboard started is judged by the
+// run lock: once its pid holds the lock it is adopted. A run that exits without taking the lock,
+// or releases it while goals are unlanded, is not started again before a backoff.
 const (
-	// autoWatchBackoff is the first wait after a failed watch; it doubles up to autoWatchMaxBackoff.
+	// autoWatchBackoff is the first wait after a failed run; it doubles up to autoWatchMaxBackoff.
 	autoWatchBackoff    = time.Minute
 	autoWatchMaxBackoff = 15 * time.Minute
-	// autoWatchGrace is how long a started watch may take to record itself before the
+	// autoWatchGrace is how long a started run may take to take the run lock before the
 	// dashboard takes it for one that exited at once.
 	autoWatchGrace = time.Minute
-	// autoWatchStopFailed is the stop reason of a watch whose pass failed (internal/cli).
-	autoWatchStopFailed = "pass failed"
 )
 
-// autoWatch is what the dashboard knows of the watch it started in one repository.
+// autoWatch is what the dashboard knows of the run it started in one repository.
 type autoWatch struct {
 	pid       int       // the started process; 0 when none runs
 	startedAt time.Time // when it was started
-	recorded  bool      // its watch record was seen
-	failures  int       // failed watches in a row
+	recorded  bool      // it was seen holding the run lock (adopted)
+	failures  int       // failed runs in a row
 	err       string    // why the last one failed; "" when it did not
-	retryAt   time.Time // no new watch starts before this after a failure
+	retryAt   time.Time // no new run starts before this after a failure
 }
 
-// autoWatchWait returns the wait after n failed watches in a row: 1m, 2m, 4m, ... up to 15m.
+// autoWatchWait returns the wait after n failed runs in a row: 1m, 2m, 4m, ... up to 15m.
 func autoWatchWait(n int) time.Duration {
 	d := autoWatchBackoff
 	for i := 1; i < n && d < autoWatchMaxBackoff; i++ {
@@ -47,18 +47,18 @@ func autoWatchWait(n int) time.Duration {
 	return min(d, autoWatchMaxBackoff)
 }
 
-// autoWatchArgs are the mill arguments of the watch the dashboard starts.
-var autoWatchArgs = []string{"keep", "--watch"}
+// autoWatchArgs are the mill arguments of the run the dashboard starts.
+var autoWatchArgs = []string{"run"}
 
-// autoWatches starts the watches of the repositories shown that need one (see autoWatch). It
-// reads only the snapshot; the start is the only command it runs. It does nothing when the
-// keeper watches could not be read.
+// autoWatches starts the runs of the repositories shown that need one (see autoWatch). It
+// reads the snapshot and the run locks; the start is the only command it runs. It does nothing
+// when the keeper watches could not be read.
 func (m *Model) autoWatches(now time.Time) {
 	if m.opts.AutoWatch == nil || m.snap.KeeperErr != nil {
 		return
 	}
 	var roots []string
-	watched := map[string][]string{} // goals to watch by repository root
+	watched := map[string][]string{} // goals to run by repository root
 	for _, g := range m.snap.Goals {
 		if !slices.Contains(roots, g.Repo.Root) {
 			roots = append(roots, g.Repo.Root)
@@ -77,34 +77,35 @@ func (m *Model) autoWatches(now time.Time) {
 	}
 }
 
-// autoWatchRepo starts a watch in the repository at root ("" = the start repository) when one
-// of goals has no live watch and none started by this dashboard runs or waits out a backoff.
+// autoWatchRepo starts `mill run` in the repository at root ("" = the start repository) when
+// one of goals is unlanded with published or verified work, no run holds the run lock and none
+// started by this dashboard runs or waits out a backoff.
 func (m *Model) autoWatchRepo(root string, goals []string, now time.Time) {
-	if len(goals) == 0 || repoGone(root) != nil {
+	st := m.autos[root]
+	if repoGone(root) != nil {
+		return
+	}
+	if len(goals) == 0 {
+		if st != nil && st.pid != 0 {
+			m.autoWatchSettle(root, st, now)
+		}
 		return
 	}
 	paths := m.repoPaths(root)
-	covered, err := schedulerRuns(paths)
+	pid, covered, err := schedulerRuns(paths)
 	if err != nil {
-		m.status = fmt.Sprintf("auto watch %s: %v", repoName(paths.Root), err)
+		m.status = fmt.Sprintf("auto start %s: %v", repoName(paths.Root), err)
 		return // a check that cannot decide starts nothing
 	}
-	if !covered {
-		covered = !slices.ContainsFunc(goals, func(g string) bool {
-			w, ok := store.WatchForGoal(m.snap.Keeper, paths.Root, g)
-			return !ok || !w.Live
-		})
-	}
-	st := m.autos[root]
 	if st != nil && st.pid != 0 {
-		m.autoWatchCheck(st, paths.Root, covered, now)
+		m.autoWatchCheck(st, pid, covered, now)
 	}
 	if covered || (st != nil && (st.pid != 0 || now.Before(st.retryAt))) {
 		return
 	}
 	on, err := m.opts.AutoWatch(paths.Root)
 	if err != nil {
-		m.status = fmt.Sprintf("auto watch %s: %v; press k to start a watch by hand", repoName(paths.Root), err)
+		m.status = fmt.Sprintf("auto start %s: %v; press k to start mill run by hand", repoName(paths.Root), err)
 		return
 	}
 	if !on {
@@ -117,26 +118,27 @@ func (m *Model) autoWatchRepo(root string, goals []string, now time.Time) {
 		}
 		m.autos[root] = st
 	}
-	logPath := filepath.Join(paths.Runs, "keep-watch-"+now.UTC().Format("20060102-150405")+".log")
-	pid, _, err := m.cmds.runner.StartDetached(paths.Root, slices.Clone(autoWatchArgs), logPath, store.OpOriginAuto)
+	logPath := filepath.Join(paths.Runs, "run-auto-"+now.UTC().Format("20060102-150405")+".log")
+	started, _, err := m.cmds.runner.StartDetached(paths.Root, slices.Clone(autoWatchArgs), logPath, store.OpOriginAuto)
 	if err != nil {
-		m.autoWatchFailed(st, fmt.Sprintf("could not start mill keep --watch: %v", err), now)
-		m.status = fmt.Sprintf("auto watch %s: %s; retrying in %s", repoName(paths.Root), st.err, keeperDur(st.retryAt.Sub(now)))
+		m.autoWatchFailed(st, fmt.Sprintf("could not start mill run: %v", err), now)
+		m.status = fmt.Sprintf("auto start %s: %s; retrying in %s", repoName(paths.Root), st.err, keeperDur(st.retryAt.Sub(now)))
 		return
 	}
-	st.pid, st.startedAt, st.recorded = pid, now, false
-	m.notice = fmt.Sprintf("started a watch for %s (pid %d)", repoName(paths.Root), pid)
-	m.cmds.note("started mill keep --watch in %s in the background; log %s", paths.Root, shownLog(paths, logPath))
+	st.pid, st.startedAt, st.recorded = started, now, false
+	m.notice = fmt.Sprintf("started mill run for %s (pid %d)", repoName(paths.Root), started)
+	m.cmds.note("started mill run in %s in the background; log %s", paths.Root, shownLog(paths, logPath))
 }
 
-// schedulerRuns reports whether a scheduler (`mill run`) holds the run lock of the repository
-// of paths; a lock held for one task (`mill task run`) watches nothing and does not count.
-func schedulerRuns(paths project.Paths) (bool, error) {
-	_, sc, held, err := runlock.Holder(paths.RunLock)
+// schedulerRuns returns the pid of the scheduler (`mill run`) that holds the run lock of the
+// repository of paths, if one does; a lock held for one task (`mill task run`) runs no
+// scheduler and does not count.
+func schedulerRuns(paths project.Paths) (int, bool, error) {
+	pid, sc, held, err := runlock.Holder(paths.RunLock)
 	if err != nil {
-		return false, fmt.Errorf("check whether mill run watches it: %w", err)
+		return 0, false, fmt.Errorf("check whether mill run holds the run lock: %w", err)
 	}
-	return held && sc.Task == "", nil
+	return pid, held && sc.Task == "", nil
 }
 
 // How the run lock of a repository relates to a goal (lockScope.state).
@@ -203,47 +205,45 @@ func (l lockScope) otherLine(goal string) string {
 		l.holderCmd(), l.pid, l.what(), goal)
 }
 
-// autoWatchCheck follows the watch st started in the repository at root: live, it clears the
-// failures; stopped with an error or exited without recording itself, it waits out a backoff
-// before the next start; stopped otherwise, the next refresh may start one again. covered says
-// another live watch covers the repository's goals: a watch that never recorded itself then
-// most likely left it to that one ("already watched"), which is no failure.
-func (m *Model) autoWatchCheck(st *autoWatch, root string, covered bool, now time.Time) {
-	var w store.KeeperWatch
-	found := false
-	for _, x := range m.snap.Keeper {
-		if x.RepoRoot == root && x.GoalID == "" && x.PID == st.pid {
-			w, found = x, true
-		}
-	}
+// autoWatchCheck follows the run st started: holderPid is the pid of the scheduler holding the
+// run lock when held. Once st's pid holds it, the run is adopted. Before that, a run that has
+// not taken the lock within autoWatchGrace is a failure, unless another scheduler holds it
+// (that run covers the repository). An adopted run that no longer holds the lock while goals
+// are unlanded is a failure too: autoWatchRepo calls this only for unlanded goals.
+func (m *Model) autoWatchCheck(st *autoWatch, holderPid int, held bool, now time.Time) {
 	switch {
-	case !found && !st.recorded:
-		if covered && now.Sub(st.startedAt) >= autoWatchGrace {
-			st.pid = 0
-		} else if now.Sub(st.startedAt) >= autoWatchGrace {
-			m.autoWatchFailed(st, fmt.Sprintf("mill keep --watch (pid %d) exited without recording its watch; see .mill/runs/keep-watch-*.log", st.pid), now)
-		}
-	case !found:
-		st.pid = 0 // another watch replaced its record
-	case w.Live:
+	case held && holderPid == st.pid:
 		st.recorded = true
-		if w.PassError == "" && !w.PassEndedAt.IsZero() {
-			st.failures, st.err = 0, ""
-		}
-	case w.PassError != "" || w.StopReason == autoWatchStopFailed:
-		msg := w.PassError
-		if msg == "" {
-			msg = "mill keep --watch stopped: " + w.StopReason
-		}
-		m.autoWatchFailed(st, msg, now)
-	case w.StoppedAt.IsZero():
-		m.autoWatchFailed(st, fmt.Sprintf("mill keep --watch (pid %d) exited without stopping its watch", st.pid), now)
-	default:
-		st.pid = 0
+		st.failures, st.err = 0, ""
+	case held:
+		st.pid = 0 // another run took the lock and covers the repository
+	case st.recorded:
+		m.autoWatchFailed(st, fmt.Sprintf("mill run (pid %d) released the run lock with goals unlanded; see .mill/runs/run-auto-*.log", st.pid), now)
+	case now.Sub(st.startedAt) >= autoWatchGrace:
+		m.autoWatchFailed(st, fmt.Sprintf("mill run (pid %d) exited without taking the run lock; see .mill/runs/run-auto-*.log", st.pid), now)
 	}
 }
 
-// autoWatchFailed records that the watch of st failed with msg at now and starts its backoff.
+// autoWatchSettle follows the run st started in the repository at root once no goal there has
+// published or verified work left: a run that released the run lock (or never took it within
+// autoWatchGrace) has nothing unlanded to run, so it is forgotten with no failure.
+func (m *Model) autoWatchSettle(root string, st *autoWatch, now time.Time) {
+	paths := m.repoPaths(root)
+	pid, held, err := schedulerRuns(paths)
+	if err != nil {
+		m.status = fmt.Sprintf("auto start %s: %v", repoName(paths.Root), err)
+		return // a check that cannot decide keeps what it knows
+	}
+	switch {
+	case held && pid == st.pid:
+		st.recorded = true
+		st.failures, st.err = 0, ""
+	case held, st.recorded, now.Sub(st.startedAt) >= autoWatchGrace:
+		st.pid, st.recorded = 0, false
+	}
+}
+
+// autoWatchFailed records that the run of st failed with msg at now and starts its backoff.
 func (m *Model) autoWatchFailed(st *autoWatch, msg string, now time.Time) {
 	st.pid = 0
 	st.failures++
@@ -251,14 +251,14 @@ func (m *Model) autoWatchFailed(st *autoWatch, msg string, now time.Time) {
 	st.retryAt = now.Add(autoWatchWait(st.failures))
 }
 
-// autoWatchLine returns the keeper line's note on the watch this dashboard started in the
+// autoWatchLine returns the keeper line's note on the run this dashboard started in the
 // repository at root: why it failed and when the next one starts, or "".
 func (m *Model) autoWatchLine(root string, now time.Time) string {
 	st := m.autos[root]
 	if st == nil || st.err == "" || st.pid != 0 {
 		return ""
 	}
-	line := "⚠ keeper: the watch the dashboard started failed: " + st.err
+	line := "⚠ keeper: the mill run the dashboard started failed: " + st.err
 	if now.Before(st.retryAt) {
 		return line + "; next start in " + keeperDur(st.retryAt.Sub(now)) + " (k starts one now)"
 	}
