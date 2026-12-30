@@ -79,8 +79,9 @@ func TestDroppingReplacedTaskAndSyncingLandsGoal(t *testing.T) {
 			t.Fatalf("setup: %s = %s (%q), want %s", id, st, why, want)
 		}
 	}
-	if row := tdseGoalRow(t, root, "g1"); row[1] != store.GoalApproved || row[2] != "2/3" {
-		t.Fatalf("goal list before drop = %v, want approved 2/3", row)
+	// g1/c is blocked and nothing serves g1, so the list shows the derived status blocked.
+	if row := tdseGoalRow(t, root, "g1"); row[1] != store.GoalBlocked || row[2] != "2/3" {
+		t.Fatalf("goal list before drop = %v, want blocked 2/3", row)
 	}
 
 	br, err := s.GetBranch(ctx, "g1/c")
