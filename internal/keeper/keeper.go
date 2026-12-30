@@ -251,9 +251,17 @@ func (k *keeper) landedMeanwhile(ctx context.Context, id, action string) (bool, 
 	if err := k.fetchBase(ctx, id, action); err != nil {
 		return false, err
 	}
+	var missing *gitx.MissingRemoteBranchError
+	if err := gitx.CheckRemoteTrackingBranch(ctx, k.Paths.Root, k.Cfg.Remote, k.Cfg.BaseBranch); errors.As(err, &missing) {
+		return false, fmt.Errorf("check whether %s merged before %s: %w", id, action, err)
+	}
 	landed, method, err := syncer.LandIfMerged(ctx, syncer.Options{Store: k.Store, Cfg: k.Cfg, Paths: k.Paths, Host: k.Host, Out: k.Out,
 		Stderr: k.Stderr, Now: k.Now, Claimer: k.Claimer}, id)
 	if err != nil {
+		// The base may have vanished under the check: report that one reason, not git's text.
+		if cerr := gitx.CheckRemoteTrackingBranch(ctx, k.Paths.Root, k.Cfg.Remote, k.Cfg.BaseBranch); errors.As(cerr, &missing) {
+			return false, fmt.Errorf("check whether %s merged before %s: %w", id, action, cerr)
+		}
 		return false, fmt.Errorf("check whether %s merged before %s: %w", id, action, err)
 	}
 	if !landed {

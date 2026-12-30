@@ -418,7 +418,7 @@ func (k *keeper) ciRestackTarget(ctx context.Context, id string) (ciTarget, erro
 	if c.tip == "" {
 		c.onto = k.upstream
 		if c.tip, err = gitx.RevParse(ctx, root, "refs/remotes/"+k.upstream); err != nil {
-			return ciTarget{}, fmt.Errorf("remote %s has no branch %s: %w", k.Cfg.Remote, k.Cfg.BaseBranch, err)
+			return ciTarget{}, &gitx.MissingRemoteBranchError{Remote: k.Cfg.Remote, Branch: k.Cfg.BaseBranch, Err: err}
 		}
 	}
 	return c, nil
