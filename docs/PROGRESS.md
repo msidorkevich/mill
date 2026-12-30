@@ -5146,6 +5146,35 @@ docs task ticks it and moves it into the goal's section.
   until the new head was published. Marking ready should check that the head still merges into the
   current base, and a restack of a ready pull request should turn it back to a draft until its new
   head is published and green.
+- [ ] Finding 359: a conflict when the keeper re-publishes a task blocks without the resolver, and
+  so does a verifier failure after a rebase. `g187/docs-findings-348-350` blocked with "keeper:
+  re-publishing failed: refused (must not conflict with the base): ... conflicts with origin/master in
+  docs/PROGRESS.md", a routine conflict with another findings commit. The advice was to run
+  `mill review changes`, then `mill task rebase`, but `mill review changes` refuses a blocked task
+  ("only a verified or published task can be sent back"). `mill task rebase` resolved the conflict,
+  and then its verifier failed the task, rightly, because its text said #1489 had not merged; the
+  task blocked again instead of going back to its implementer with the verifier's findings, and
+  needed `mill run g187 --retry-blocked`. The re-publish should go through rerere, the resolver and
+  then the operator like a restack (KP6), a verifier failure after a rebase should send the task
+  back, and every piece of advice mill prints for a blocked task should be a command that works on
+  it.
+- [ ] Finding 360: a running `mill run` keeps its old binary, and only says so. After every merge
+  of mill itself the operator rebuilds `bin/mill`, and `mill needs` then says "the run ... uses an
+  older mill binary (started 08:08 UTC): restart it". On this day the run stayed on the 08:08 binary
+  through nine merges of mill until the operator restarted it. The run should restart itself onto
+  the new binary at a moment when none of its agents or gates is running, keeping the run lock and
+  its goals (the command queue's executor, M12 step 5, makes that moment easy to find).
+- [ ] Finding 361: a new binary's schema migration breaks the older binaries that are still running.
+  #1491 and #1497 renamed the table `keeper_work` to `commands`. The first command of the rebuilt
+  `bin/mill` (12:49) migrated the shared database, and from then on every keeper pass of the
+  running `mill run` (the 08:08 binary) failed with "list keeper work: SQL logic error: no such
+  table: keeper_work (1); check that the mill database is readable and retry", once a minute, and
+  the dashboard (08:13) showed "reading Needs you failed" with the same error. Nothing landed or
+  published until the operator restarted the run. A binary that finds the database at a newer
+  schema version than it knows should say so plainly ("the database was migrated by a newer mill:
+  restart onto it") and, for `mill run`, restart onto the new binary (finding 360) or stop, instead of
+  retrying a query that can no longer work; a migration should not drop or rename what a binary one
+  version older still reads while it runs.
 
 ### Later
 
