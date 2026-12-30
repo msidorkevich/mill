@@ -117,9 +117,12 @@ func TestCIAgainReachableFailureBlocksTask(t *testing.T) {
 	t.Parallel()
 	e, pub, _ := ciAgainRerun(t, failing("TestMine", "example.test/m"))
 	tk := ciFixStatus(t, e.ciFixEnv)
-	want := "CI failed twice at " + short(pub) + ": first run: TestFlaky; re-run: TestMine; fix them with mill review changes " + taskID + " or re-run CI by hand"
+	want := "CI failed twice at " + short(pub) + ": first run: TestFlaky; re-run: TestMine; it clears by itself once CI at " + short(pub) + " passes (re-run it), or send it back with mill review changes " + taskID
 	if tk.Status != store.TaskBlocked || tk.Reason != want || tk.RestackBlockedFrom != "" {
 		t.Fatalf("status = %s (restack from %q), reason = %q; want blocked with %q\n%s", tk.Status, tk.RestackBlockedFrom, tk.Reason, want, e.out)
+	}
+	if tk.BlockClear == nil || *tk.BlockClear != (store.BlockClear{Kind: store.ClearCIGreen, Ref: pub}) {
+		t.Fatalf("block clear = %+v; want ci-green at %s", tk.BlockClear, pub)
 	}
 	if fixes := ciAgainFixGoals(t, e, "TestMine"); len(fixes) != 0 {
 		t.Fatalf("%d fix goals for TestMine; want none", len(fixes))
