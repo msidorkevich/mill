@@ -681,7 +681,57 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 	// 54: planning runs: a mill process planning a goal of a repository (see StartPlanRun),
 	// and the goal it created ('' until then or when none). An older mill ignores the table.
 	migration{Additive: true, SQL: planRunsMigrationSQL},
+	// 55: the command queue (see QueueCommand) replaces keeper_work, keeping its rows and
+	// ids: state becomes status, owner becomes holder, a former gate item becomes a
+	// keeper-gate command, and each row is keyed kind || ' ' || task_id. A repository command
+	// has task_id '' and names its repository in repo. Not additive: an older mill reads
+	// and writes keeper_work.
+	migration{Additive: false, Backfill: migrateCommands},
 )
+
+// commandsTableSQL creates the commands table of migration 55. task_id has no foreign key:
+// a repository command has none. repo is the repository root of the command's task, or of
+// the repository a repository command belongs to.
+const commandsTableSQL = `
+CREATE TABLE IF NOT EXISTS commands (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	kind       TEXT NOT NULL,
+	task_id    TEXT NOT NULL DEFAULT '',
+	repo       TEXT NOT NULL DEFAULT '',
+	key        TEXT NOT NULL,
+	input      TEXT NOT NULL DEFAULT '{}',
+	status     TEXT NOT NULL,
+	holder     TEXT NOT NULL DEFAULT '',
+	priority   INTEGER NOT NULL DEFAULT 0,
+	reason     TEXT NOT NULL DEFAULT '',
+	outcome    TEXT NOT NULL DEFAULT '',
+	waiting    TEXT NOT NULL DEFAULT '',
+	result_ref TEXT NOT NULL DEFAULT '',
+	queued_at  TEXT NOT NULL,
+	claimed_at TEXT,
+	started_at TEXT,
+	ended_at   TEXT
+);
+`
+
+// commandsCopySQL moves the rows of keeper_work into commands (migration 55), keeping ids.
+const commandsCopySQL = `
+INSERT INTO commands (id, kind, task_id, repo, key, status, holder, reason, outcome, waiting,
+	queued_at, claimed_at, started_at, ended_at)
+SELECT w.id, CASE WHEN w.kind = 'gate' THEN 'keeper-gate' ELSE w.kind END, w.task_id,
+	COALESCE((SELECT t.repo_root FROM tasks t WHERE t.id = w.task_id), ''),
+	(CASE WHEN w.kind = 'gate' THEN 'keeper-gate' ELSE w.kind END) || ' ' || w.task_id,
+	w.state, w.owner, w.reason, w.outcome, w.waiting, w.queued_at, w.claimed_at, w.started_at, w.ended_at
+FROM keeper_work w ORDER BY w.id;
+UPDATE sqlite_sequence SET seq = COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'keeper_work'), 0)
+	WHERE name = 'commands' AND seq < COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'keeper_work'), 0);
+`
+
+// commandsIndexSQL indexes commands (migration 55).
+const commandsIndexSQL = `
+CREATE UNIQUE INDEX IF NOT EXISTS commands_active ON commands(repo, key) WHERE status IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS commands_status ON commands(status, queued_at);
+`
 
 // addRetryRequestTaskColumn adds retry_requests.task_id (migration 53) when it is missing: a
 // database set back to an earlier version may still have it.
@@ -715,9 +765,42 @@ func addRestackWaitColumn(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// migrateCommands is migration 55: it creates commands and moves the rows of keeper_work into
+// it. A database set back to an earlier version may have commands and no keeper_work; it
+// keeps its commands.
+func migrateCommands(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, commandsTableSQL); err != nil {
+		return fmt.Errorf("create table commands: %w", err)
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'keeper_work'`).Scan(&n); err != nil {
+		return fmt.Errorf("look up table keeper_work: %w", err)
+	}
+	if n > 0 {
+		if _, err := tx.ExecContext(ctx, commandsCopySQL); err != nil {
+			return fmt.Errorf("copy keeper_work into commands: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE keeper_work`); err != nil {
+			return fmt.Errorf("drop table keeper_work: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, commandsIndexSQL); err != nil {
+		return fmt.Errorf("index commands: %w", err)
+	}
+	return nil
+}
+
 // addCommandClaimColumns adds keeper_work.claimed_at and waiting (migration 50) when they
-// are missing: a database set back to an earlier version may still have them.
+// are missing: a database set back to an earlier version may still have them, or may have
+// moved keeper_work into commands (migration 55) already.
 func addCommandClaimColumns(ctx context.Context, tx *sql.Tx) error {
+	var tables int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'keeper_work'`).Scan(&tables); err != nil {
+		return fmt.Errorf("look up table keeper_work: %w", err)
+	}
+	if tables == 0 {
+		return nil
+	}
 	for _, c := range []struct{ name, def string }{
 		{"claimed_at", "TEXT NULL"},
 		{"waiting", "TEXT NOT NULL DEFAULT ''"},

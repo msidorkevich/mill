@@ -89,14 +89,14 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 	defer tx.Rollback()
 	for _, r := range deadItems {
 		// Only the item as it was read: one finished or taken again since is left alone.
-		if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = '', claimed_at = NULL, started_at = NULL,
-			waiting = '' WHERE id = ? AND state = ? AND owner = ?`, CommandQueued, r.id, CommandRunning, r.owner); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = '', claimed_at = NULL, started_at = NULL,
+			waiting = '' WHERE id = ? AND status = ? AND holder = ?`, CommandQueued, r.id, CommandRunning, r.owner); err != nil {
 			return Command{}, false, fmt.Errorf("queue keeper work %d again, left running by a dead process: %w; check that the mill database is writable and retry", r.id, err)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, kind, task_id FROM keeper_work
-		WHERE state = ? AND `+s.repoTaskCond("task_id")+` ORDER BY queued_at, id`,
-		s.withRepo(CommandQueued)...)
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, task_id FROM commands
+		WHERE status = ? AND `+s.commandCond("")+` ORDER BY queued_at, id`,
+		s.withCommandScope(CommandQueued)...)
 	if err != nil {
 		return Command{}, false, fmt.Errorf("claim keeper work: list the queue: %w; check that the mill database is readable and retry", err)
 	}
@@ -131,8 +131,8 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 			// A gate waits while a parent has keeper work queued or running: the parent is
 			// about to change.
 			var n int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM keeper_work w JOIN deps d ON d.depends_on = w.task_id
-				WHERE d.task_id = ? AND w.state IN (?, ?)`, q.taskID, CommandQueued, CommandRunning).Scan(&n); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM commands w JOIN deps d ON d.depends_on = w.task_id
+				WHERE d.task_id = ? AND w.status IN (?, ?)`, q.taskID, CommandQueued, CommandRunning).Scan(&n); err != nil {
 				return Command{}, false, fmt.Errorf("claim keeper work %d: read the keeper work of the parents of %s: %w; check that the mill database is readable and retry", q.id, q.taskID, err)
 			}
 			if n > 0 {
@@ -158,7 +158,7 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 		if start {
 			started = claimed
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE keeper_work SET state = ?, owner = ?, claimed_at = ?, started_at = ?,
+		if _, err := tx.ExecContext(ctx, `UPDATE commands SET status = ?, holder = ?, claimed_at = ?, started_at = ?,
 			waiting = '' WHERE id = ?`, CommandRunning, c.Owner, claimed, started, q.id); err != nil {
 			return Command{}, false, fmt.Errorf("claim keeper work %d: %w; check that the mill database is writable and retry", q.id, err)
 		}
@@ -190,12 +190,12 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 // repository with the claim each owner holds on its task, and the claims of other owners than
 // c on the tasks of queued items.
 func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommandRunning, []TaskClaim, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.owner, w.task_id,
+	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.holder, w.task_id,
 		COALESCE(c.task_id, ''), COALESCE(c.owner, ''), COALESCE(c.pid, 0), COALESCE(c.command, ''),
 		COALESCE(c.executable, '')
-		FROM keeper_work w LEFT JOIN task_claims c ON c.task_id = w.task_id AND c.owner = w.owner
-		WHERE w.state = ? AND `+s.repoTaskCond("w.task_id")+` ORDER BY w.id`,
-		s.withRepo(CommandRunning)...)
+		FROM commands w LEFT JOIN task_claims c ON c.task_id = w.task_id AND c.owner = w.holder
+		WHERE w.status = ? AND `+s.commandCond("w.")+` ORDER BY w.id`,
+		s.withCommandScope(CommandRunning)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("claim keeper work: list the running items: %w; check that the mill database is readable and retry", err)
 	}
@@ -217,9 +217,9 @@ func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommand
 	}
 
 	rows, err = s.db.QueryContext(ctx, `SELECT DISTINCT c.task_id, c.owner, c.pid, c.command, c.executable
-		FROM task_claims c JOIN keeper_work w ON w.task_id = c.task_id
-		WHERE w.state = ? AND c.owner != ? AND `+s.repoTaskCond("w.task_id")+` ORDER BY c.task_id`,
-		s.withRepo(CommandQueued, c.Owner)...)
+		FROM task_claims c JOIN commands w ON w.task_id = c.task_id
+		WHERE w.status = ? AND c.owner != ? AND `+s.commandCond("w.")+` ORDER BY c.task_id`,
+		s.withCommandScope(CommandQueued, c.Owner)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("claim keeper work: list the claims on queued work: %w; check that the mill database is readable and retry", err)
 	}
@@ -240,7 +240,7 @@ func (s *Store) keeperWorkClaims(ctx context.Context, c Claimer) ([]claimCommand
 
 // readCommand reads keeper work id through tx.
 func readCommand(ctx context.Context, tx *sql.Tx, id int64) (Command, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT `+keeperWorkCols+` FROM keeper_work WHERE id = ?`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT `+keeperWorkCols+` FROM commands WHERE id = ?`, id)
 	if err != nil {
 		return Command{}, fmt.Errorf("read keeper work %d: %w", id, err)
 	}

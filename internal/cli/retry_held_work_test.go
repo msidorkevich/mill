@@ -182,7 +182,7 @@ func finishedRetryHeld(t *testing.T, root, task string) keeperWorkEnd {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	rows, err := db.Query(`SELECT state, outcome FROM keeper_work WHERE kind = ? AND task_id = ?`, store.CommandRetryHeld, task)
+	rows, err := db.Query(`SELECT status, outcome FROM commands WHERE kind = ? AND task_id = ?`, store.CommandRetryHeld, task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestRetryHeldWorkWithoutApprovalHasNothingToDo(t *testing.T) {
 	}
 	s := openTestStore(t, root)
 	// g2/a is verified, not blocked: a retry has nothing to move or publish.
-	if _, queued, err := s.QueueCommand(context.Background(), store.CommandRetryHeld, "g2/a", "retry requested", time.Now()); err != nil || !queued {
+	if _, queued, err := s.QueueCommand(context.Background(), store.QueueSpec{Kind: store.CommandRetryHeld, TaskID: "g2/a", Reason: "retry requested"}, time.Now()); err != nil || !queued {
 		t.Fatalf("queue retry-held work: queued %v, %v", queued, err)
 	}
 	var out bytes.Buffer

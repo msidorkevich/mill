@@ -190,11 +190,11 @@ func TestQueuedGateChildWaitsForParentCommand(t *testing.T) {
 	}
 	t0 := time.Unix(100, 0)
 	// The child's gate is queued before its parent's work, so it is the oldest item.
-	gid, queued, err := s.QueueCommand(ctx, store.CommandKeeperGate, child, "restacked to "+e.head, t0)
+	gid, queued, err := s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandKeeperGate, TaskID: child, Reason: "restacked to " + e.head}, t0)
 	if err != nil || !queued {
 		t.Fatalf("queue the child's gate = %v, %v", queued, err)
 	}
-	pid, queued, err := s.QueueCommand(ctx, store.CommandCIFix, taskID, "CI failed at "+e.head, t0.Add(time.Second))
+	pid, queued, err := s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandCIFix, TaskID: taskID, Reason: "CI failed at " + e.head}, t0.Add(time.Second))
 	if err != nil || !queued {
 		t.Fatalf("queue the parent's work = %v, %v", queued, err)
 	}
@@ -218,7 +218,7 @@ func TestQueuedGateChildWaitsForParentCommand(t *testing.T) {
 	}
 
 	// Once the parent's work is done, the child's gate is taken.
-	if err := s.FinishCommand(ctx, pid, store.CommandDone, "done", t0.Add(4*time.Second)); err != nil {
+	if err := s.FinishCommand(ctx, pid, store.CommandDone, "done", "", t0.Add(4*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if w, ok, err := s.ClaimCommand(ctx, cc, t0.Add(5*time.Second)); err != nil || !ok || w.ID != gid {

@@ -12,7 +12,7 @@ import (
 func kwpRow(t *testing.T, s *Store, id int64) (claimed, started, waiting string) {
 	t.Helper()
 	if err := s.DB().QueryRow(`SELECT COALESCE(claimed_at, ''), COALESCE(started_at, ''), waiting
-		FROM keeper_work WHERE id = ?`, id).Scan(&claimed, &started, &waiting); err != nil {
+		FROM commands WHERE id = ?`, id).Scan(&claimed, &started, &waiting); err != nil {
 		t.Fatalf("read keeper work %d: %v", id, err)
 	}
 	return claimed, started, waiting

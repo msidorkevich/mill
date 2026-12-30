@@ -59,11 +59,17 @@ func TestFreshStoreHasEventsKindIndex(t *testing.T) {
 func TestMigrationAddsEventsKindIndexToPreviousSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if !migrations[LatestVersion-1].Additive {
-		t.Fatalf("migration %d (events kind index) is not marked Additive", LatestVersion)
+	i := -1
+	for n, m := range migrations[:LatestVersion] {
+		if strings.Contains(m.SQL, "events_kind_seq") {
+			i = n
+		}
+	}
+	if i < 0 || !migrations[i].Additive {
+		t.Fatalf("migration %d (events kind index) is missing or not marked Additive", i+1)
 	}
 	path := filepath.Join(t.TempDir(), "mill.db")
-	old, err := openWith(ctx, path, migrations[:LatestVersion-1])
+	old, err := openWith(ctx, path, migrations[:i])
 	if err != nil {
 		t.Fatal(err)
 	}
