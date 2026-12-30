@@ -1,17 +1,13 @@
 package cli
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/hook"
-	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 const (
@@ -56,26 +52,13 @@ func TestNeedsWorkflowFileCIShowsAsFailedCINotRunning(t *testing.T) {
 	sha := ciPollPublishedSHA(t, s, ciE2ETask)
 	nwfStatus(t, h)
 
-	// One keeper pass (a watch interrupted after its first pass) records the failure. The CI
-	// poll loop of the watch never polls: its wait blocks until the watch ends, so only the
-	// keeper pass acts, however slow the machine is.
-	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangLimit(t))
-	defer cancel()
-	passes := 0
-	wait := func(ctx context.Context, _ time.Duration) bool {
-		passes++
-		cancel()
-		return false
+	// One one-shot keeper pass records the failure.
+	keep := run(t, root, nil, "keep", "g1")
+	if keep.code != ExitOK {
+		t.Fatalf("keep g1: %+v", keep)
 	}
-	idle := func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false }
-	var out, errb bytes.Buffer
-	env := Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait, MergeWait: idle,
-		SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll}
-	if code := Run(ctx, env, []string{"keep", "g1", "--watch", "--interval", keepMinInterval.String()}); code != ExitOK || passes != 1 {
-		t.Fatalf("keep --watch = %d after %d passes\nstdout:\n%s\nstderr:\n%s", code, passes, &out, &errb)
-	}
-	if !strings.Contains(out.String(), nwfCheck) {
-		t.Errorf("keeper output does not name %s:\n%s", nwfCheck, &out)
+	if !strings.Contains(keep.stdout, nwfCheck) {
+		t.Errorf("keeper output does not name %s:\n%s", nwfCheck, keep.stdout)
 	}
 
 	rsbWantSentBack(t, s, ciE2ETask, sha, nwfCheck)

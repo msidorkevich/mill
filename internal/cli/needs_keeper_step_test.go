@@ -175,16 +175,12 @@ func TestNeedsKeeperStepIsRecordedOnTheWatchDuringAPassAndClearedAtItsEnd(t *tes
 		return orig(ctx, o)
 	}
 	t.Cleanup(func() { keeperPassFn = orig })
-	keepRoot := keepRepo(t, "true")
 	runRoot, _ := rwRepo(t, "")
-	allRoot, _ := waSetupTwoGoals(t)
 	for _, tc := range []struct {
 		name string
 		root string
 		args []string
 	}{
-		{"keep goal", keepRoot, []string{"keep", "g1", "--watch", "--interval", "10s"}},
-		{"keep every goal", allRoot, []string{"keep", "--watch", "--interval", "10s"}},
 		{"run", runRoot, []string{"run", "g2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

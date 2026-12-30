@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -85,23 +86,24 @@ func ciRedVisMoveBase(t *testing.T, bare string) string {
 	return strings.TrimSpace(gitC(t, other, "rev-parse", "HEAD"))
 }
 
-// ciRedVisHoldStatus puts a barrier in front of the status hook h: from now on its third CI
-// status query, the CI fixer's own check that CI is still red before it acts (the keeper pass
-// makes the first two: its CI poll and its re-check before it queues the fixer), creates
-// "entered" in g's directory and waits until the test releases "release". Each status query
-// is logged to "queries" there; other events pass straight through. The test checks that the
-// held query is the fixer's: the fixer's work runs while it waits, and fails on what the test
-// changes before releasing it.
+// ciRedVisHoldStatus puts a barrier in front of the status hook h: from now on each CI status
+// query takes the next number n (counted atomically, as concurrent queries may race), creates
+// "entered-<n>" in g's directory and waits until the test releases "release-<n>" or "all";
+// other events pass straight through. Which query is the CI fixer's is not known in advance:
+// the CI poll round and the merge timer's keeper pass of `mill run` query concurrently, and
+// each re-checks before queueing the fixer, so ciRedVisHoldFixer decides per query.
 func ciRedVisHoldStatus(t *testing.T, root string, h *ciPollHook, g *gates) {
 	t.Helper()
-	q := testenv.Quote(filepath.Join(g.dir, "queries"))
+	q := filepath.Join(g.dir, "queries")
+	// The barrier's file name holds the query's number, which the quoted path cannot expand.
+	hold := strings.ReplaceAll(g.hold("release-@N@"), "@N@", `'"$n"'`)
 	script := `in=$(cat); case "$in" in *'"event":"ready"'*) printf '%s' "$in" | exec sh ` + testenv.Quote(filepath.Join(h.dir, "status.sh")) + `;; esac
 case "$in" in *'"event":"status"'*)
-echo q >> ` + q + `
-if [ "$(wc -l < ` + q + ` | tr -d ' ')" = 3 ]; then
-  : > ` + testenv.Quote(filepath.Join(g.dir, "entered")) + `
-  ` + g.hold("release") + `
-fi;;
+mkdir -p ` + testenv.Quote(q) + `
+n=1; until mkdir ` + testenv.Quote(q) + `/"$n" 2>/dev/null; do n=$((n+1)); done
+export n
+: > ` + testenv.Quote(g.dir) + `/entered-"$n"
+` + hold + `;;
 esac
 printf '%s' "$in" | exec sh ` + testenv.Quote(filepath.Join(h.dir, "status.sh")) + `
 `
@@ -175,6 +177,38 @@ func ciRedVisRunningFix(t *testing.T, s *store.Store) store.KeeperWork {
 	return store.KeeperWork{}
 }
 
+// ciRedVisCIFixRunning reports whether the ci-fix keeper work of the task runs.
+func ciRedVisCIFixRunning(t *testing.T, s *store.Store) bool {
+	t.Helper()
+	q, err := s.KeeperWorkQueue(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(q, func(w store.KeeperWork) bool {
+		return w.Kind == store.KeeperWorkCIFix && w.TaskID == cseTask && w.State == store.KeeperWorkRunning
+	})
+}
+
+// ciRedVisHoldFixer releases the status queries held by ciRedVisHoldStatus, in order, while
+// the task's ci-fix work does not run: those are the keeper pass's and the CI poll round's.
+// It returns once a held query finds the work running and keeps that query held. The fixer
+// queries CI only while its work runs, so its query has not been released: the fixer is held
+// at its query or before it until the test releases "all".
+func ciRedVisHoldFixer(t *testing.T, s *store.Store, g *gates, end testenv.End) {
+	t.Helper()
+	for n := 1; ; n++ {
+		entered := filepath.Join(g.dir, fmt.Sprintf("entered-%d", n))
+		testenv.EventuallyUntil(t, fmt.Sprintf("status query %d to be held", n), func() bool {
+			_, err := os.Stat(entered)
+			return err == nil
+		}, end)
+		if ciRedVisCIFixRunning(t, s) {
+			return
+		}
+		g.release(t, fmt.Sprintf("release-%d", n))
+	}
+}
+
 func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistory(t *testing.T) {
 	t.Parallel()
 	root, bare, s, h := cseSetup(t)
@@ -213,26 +247,26 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 	}
 
 	// CI fails again on the new head. The watch of `mill run` queues the CI fixer and runs it
-	// as keeper work; the fake forge holds the fixer's own CI query on a barrier.
+	// as keeper work; the fake forge holds the fixer at its own CI query or before it.
 	cseStatus(t, h, "failure", unit)
 	cseRun(t, root, "sync")
 	ciRedVisNeeds(t, root, "CI red at "+fresh[:8]+": unit")
 	g := newGates(t)
 	ciRedVisHoldStatus(t, root, h, g)
 	stop, keepEnd := ciRedVisRunWatch(t, root)
-	testenv.EventuallyUntil(t, "the CI fixer to query CI", func() bool {
-		_, err := os.Stat(filepath.Join(g.dir, "entered"))
-		return err == nil
-	}, keepEnd)
+	ciRedVisHoldFixer(t, s, g, keepEnd)
 	w := ciRedVisRunningFix(t, s)
 	if w.Reason != "CI failed at "+fresh {
 		t.Errorf("CI fix reason = %q, want the failure at %s", w.Reason, fresh)
 	}
 	sweCIRedVisNeedsUntil(t, root, "CI fix running for unit", keepEnd)
 
-	// The fixer fails: the base it compares the failure with is gone when it goes on.
+	// The fixer fails: the base is gone when it goes on. Whether the fixer is still before its
+	// check that the task did not merge (which fetches) or already past it is not known, so
+	// the fetch no longer brings origin/main back, and either step finds it missing.
+	gitC(t, root, "config", "remote.origin.fetch", "+refs/heads/none/*:refs/remotes/origin/none/*")
 	gitC(t, root, "update-ref", "-d", "refs/remotes/origin/main")
-	g.release(t, "release")
+	g.release(t, "all")
 	var ended store.KeeperWork
 	testenv.EventuallyUntil(t, "the CI fixer to end", func() bool {
 		var ok bool
@@ -244,7 +278,9 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 		return ok
 	}, keepEnd)
 	stop()
-	if ended.ID != w.ID || ended.State != store.KeeperWorkFailed || !strings.Contains(ended.Outcome, "remote origin has no branch main") {
+	missingBase := strings.Contains(ended.Outcome, "remote origin has no branch main") ||
+		strings.Contains(ended.Outcome, "bad revision '"+fresh+"..origin/main'")
+	if ended.ID != w.ID || ended.State != store.KeeperWorkFailed || !missingBase {
 		t.Fatalf("CI fix ended as %+v, want work %d failed for the missing base", ended, w.ID)
 	}
 	out = ciRedVisNeeds(t, root, "CI fix failed: "+ended.Outcome)

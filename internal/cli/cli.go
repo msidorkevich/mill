@@ -65,8 +65,6 @@ type Env struct {
 	// SchedulerPoll is how often mill run reads the store for new work; 0 =
 	// scheduler.DefaultPollInterval.
 	SchedulerPoll time.Duration
-	// KeepWait blocks for d or until ctx is done and reports whether the wait completed
-	// (keep --watch between passes); nil = a real timer.
 	// warned dedupes config warnings within one Run; set by Run.
 	warned *warnedSet
 	// liveConfig, when set (by `mill run`), gives the run's current config: the keeper passes
@@ -78,7 +76,9 @@ type Env struct {
 	// PowerProbe reads whether the machine runs on battery (battery_mode); nil = power.Real(),
 	// or a machine on power inside a test binary, so no test depends on the machine's battery.
 	PowerProbe power.Probe
-	KeepWait   func(ctx context.Context, d time.Duration) bool
+	// KeepWait blocks for d or until ctx is done and reports whether the wait completed
+	// (the watch of `mill run` between passes); nil = a real timer.
+	KeepWait func(ctx context.Context, d time.Duration) bool
 	// FetchSleep waits between the attempts of a failed fetch; nil = gitx.SleepContext.
 	FetchSleep func(ctx context.Context, d time.Duration) error
 	// MergeWait blocks for d or until ctx is done and reports whether the wait completed
@@ -282,7 +282,7 @@ func init() {
 		{"needs", "list what waits for you: plans and tasks to approve, sent-back, blocked or failed tasks, merges (--goal, --json)", runNeeds},
 		{"events", "print the event log as mill/event@1 JSON lines (--follow, --since, --goal, --task, --all)", runEvents},
 		{"sync", "detect merged reviews, mark them landed, restack and re-publish children (--json)", runSync},
-		{"keep", "keep branches mergeable: sync, rebase, fix, re-publish, combined check (--watch, --interval, --combined, --json)", runKeep},
+		{"keep", "keep branches mergeable: sync, rebase, fix, re-publish, combined check (--combined, --json)", runKeep},
 		{"hook", "re-run a publish hook for a published task (run --event)", runHook},
 		{"clean", "remove worktrees and branches of landed tasks (--remote, --dry-run)", runClean},
 		{"gc", "remove old run logs and gate results (--dry-run, --json)", runGC},

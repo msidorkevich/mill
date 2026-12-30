@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/project"
@@ -177,42 +176,90 @@ func TestKeepReportsBusyTaskAndLeavesItUnchanged(t *testing.T) {
 	assertNoClaims(t, root)
 }
 
-func TestKeepWatchRepeatsPassesUntilCancelled(t *testing.T) {
+// kwsStoreFiles returns the bytes of root's store files (the database and its journals).
+func kwsStoreFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	db := project.PathsAt(root).DB
+	out := map[string]string{}
+	for _, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
+		b, err := os.ReadFile(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[p] = string(b)
+	}
+	if len(out) == 0 {
+		t.Fatalf("no store files at %s", db)
+	}
+	return out
+}
+
+func TestKeepWatchSaysUseRun(t *testing.T) {
 	t.Parallel()
 	root := keepRepo(t, "true")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	waits := 0
-	var got []time.Duration
-	wait := func(ctx context.Context, d time.Duration) bool {
-		got = append(got, d)
-		waits++
-		if waits == 2 {
-			cancel()
-			return false
+	before := kwsStoreFiles(t, root)
+	for _, args := range [][]string{
+		{"keep", "--watch"},
+		{"keep", "g1", "--watch"},
+		{"keep", "--watch", "--interval", "1m"},
+		{"keep", "g1", "--json", "-watch=true"},
+	} {
+		r := run(t, root, nil, args...)
+		if r.code != ExitUsage {
+			t.Errorf("%v exited %d, want %d (usage): %+v", args, r.code, ExitUsage, r)
 		}
-		return true
+		if !strings.Contains(r.stderr, "--watch is removed") || !strings.Contains(r.stderr, "`mill run`") {
+			t.Errorf("%v stderr does not say to use `mill run`:\n%s", args, r.stderr)
+		}
+		if r.stdout != "" {
+			t.Errorf("%v printed to stdout:\n%s", args, r.stdout)
+		}
 	}
-
-	var out, errb bytes.Buffer
-	code := Run(ctx, Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait}, []string{"keep", "--watch", "--interval", "10s"})
-	if code != ExitOK {
-		t.Fatalf("code = %d\n%s", code, errb.String())
+	after := kwsStoreFiles(t, root)
+	if len(after) != len(before) {
+		t.Errorf("store files changed from %d to %d", len(before), len(after))
 	}
-	if n := strings.Count(out.String(), "Combined check:"); n < 2 {
-		t.Errorf("passes printed = %d, want >= 2:\n%s", n, out.String())
+	for p, b := range before {
+		if after[p] != b {
+			t.Errorf("%s changed after mill keep --watch", p)
+		}
 	}
-	if len(got) == 0 || got[0] != 10*time.Second {
-		t.Errorf("waits = %v", got)
+	if ws := cwrWatches(t, root); len(ws) != 0 {
+		t.Errorf("keeper watches = %+v, want none", ws)
 	}
 }
 
-func TestKeepRejectsShortInterval(t *testing.T) {
+func TestKeepHasNoIntervalFlag(t *testing.T) {
 	t.Parallel()
 	root := keepRepo(t, "true")
-	r := run(t, root, nil, "keep", "--watch", "--interval", "5s")
-	if r.code != ExitUsage || !strings.Contains(r.stderr, "at least 10s") {
-		t.Fatalf("keep --interval 5s: %+v", r)
+	r := run(t, root, nil, "keep", "--interval", "1m")
+	if r.code != ExitUsage || !strings.Contains(r.stderr, "interval") {
+		t.Errorf("keep --interval 1m: %+v, want a usage error naming the unknown flag", r)
+	}
+	if strings.Contains(keepUsage, "watch") || strings.Contains(keepUsage, "interval") {
+		t.Errorf("usage %q names a watch flag", keepUsage)
+	}
+	var out, errb bytes.Buffer
+	if code := Run(context.Background(), Env{Stdout: &out, Stderr: &errb, Dir: t.TempDir()}, []string{"keep", "--help"}); code != ExitOK {
+		t.Fatalf("keep --help = %d\n%s", code, &errb)
+	}
+	help := out.String() + errb.String()
+	if strings.Contains(help, "-watch") || strings.Contains(help, "-interval") {
+		t.Errorf("keep --help names a watch flag:\n%s", help)
+	}
+}
+
+func TestKeepSingleRecordsNoWatch(t *testing.T) {
+	t.Parallel()
+	root := keepRepo(t, "true")
+	if r := run(t, root, nil, "keep"); r.code != ExitOK {
+		t.Fatalf("keep: %+v", r)
+	}
+	if ws := cwrWatches(t, root); len(ws) != 0 {
+		t.Errorf("keeper watches = %+v, want none after a single keep", ws)
 	}
 }
 
