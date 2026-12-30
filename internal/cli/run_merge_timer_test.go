@@ -177,3 +177,66 @@ func TestRunMergeTimerStopWaitsForARunningPass(t *testing.T) {
 		t.Error("stop returned before the running keeper pass ended")
 	}
 }
+
+// A pass the run's loop asks for after a merge check queued its keeper pass (passSince) waits
+// for that pass, including one queued behind a running pass, instead of running one of its own
+// that repeats it.
+func TestPassSinceWaitsForTheQueuedPassOfAMergeCheck(t *testing.T) {
+	t.Parallel()
+	var l passLoop
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var ended atomic.Int64
+	pass := func(context.Context) {
+		started <- struct{}{}
+		<-release
+		ended.Add(1)
+	}
+	l.kick(context.Background(), pass)
+	testenv.Receive(t, "the first pass to start", started)
+	l.kick(context.Background(), pass) // queued behind the running pass
+	waited := make(chan int64)
+	go func() {
+		l.waitQueued()
+		waited <- ended.Load()
+	}()
+	close(release)
+	if n := testenv.Receive(t, "waitQueued to return", waited); n != 2 {
+		t.Errorf("passes ended when waitQueued returned = %d, want 2: the queued pass too", n)
+	}
+	l.wait()
+}
+
+// The run's tasks do not wait for the merge timer's first check: a task runs to published while
+// that check is held, and the check runs once it is let go.
+func TestRunStartsATaskWhileTheFirstMergeCheckIsHeld(t *testing.T) {
+	t.Parallel()
+	root, _, g := mtRepo(t)
+	s := openTestStore(t, root)
+	var held sync.Mutex
+	held.Lock()
+	var unlockOnce sync.Once
+	unlock := func() { unlockOnce.Do(held.Unlock) }
+	checked := make(chan struct{})
+	var checkedOnce sync.Once
+	ctx, cancel := context.WithCancel(context.Background())
+	r := startAsyncRun(func(stdout, stderr io.Writer) int {
+		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
+			KeepWait: func(ctx context.Context, _ time.Duration) bool { return rwSleep(ctx) }, RunWatch: true, mergeCheckLock: &held,
+			MergeWait: func(ctx context.Context, _ time.Duration) bool {
+				checkedOnce.Do(func() { close(checked) })
+				<-ctx.Done()
+				return false
+			}}, []string{"run", "g1"})
+	})
+	t.Cleanup(func() {
+		unlock()
+		g.release(t, "all")
+		cancel()
+		r.finish(t)
+	})
+
+	waitStatus(t, s, r, "g1/p", store.TaskPublished)
+	unlock()
+	runwReceive(t, "the merge timer's first check to end once let go", runwOutput(r.stdout, r.stderr), checked)
+}
