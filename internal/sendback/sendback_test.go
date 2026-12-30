@@ -167,7 +167,7 @@ func TestSendOnTaskNotReviewableFailsAndChangesNothing(t *testing.T) {
 		var out bytes.Buffer
 		res, err := Send(ctx, Options{Store: s, TaskID: id, Notes: []string{"note"}, Comments: comments,
 			Origin: store.OpOriginCLI, Command: "review changes", Out: &out})
-		want := "task " + id + " is pending: only a verified or published task can be sent back for changes; see `mill task show " + id + "`"
+		want := "task " + id + " is pending: only a verified, published or blocked task can be sent back for changes; see `mill task show " + id + "`"
 		if err == nil || err.Error() != want {
 			t.Fatalf("Send (comments %v) error = %v, want %q", comments, err, want)
 		}
@@ -296,16 +296,74 @@ func TestSendSendsBackCIRedTask(t *testing.T) {
 	}
 }
 
+func TestSendBackedBlockedTaskIsPendingWithoutBlockMarkers(t *testing.T) {
+	for name, block := range map[string]func(*testing.T, *store.Store, string){
+		"plain": func(t *testing.T, s *store.Store, id string) {
+			storetest.SetStatus(t, s, id, store.TaskBlocked)
+			if err := s.SetBlockClear(context.Background(), id, store.BlockClear{Kind: store.ClearOperator}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"restack": func(t *testing.T, s *store.Store, id string) {
+			if err := s.BlockRestack(context.Background(), id, store.TaskVerified, "conflict"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"publish": func(t *testing.T, s *store.Store, id string) {
+			if err := s.ApproveTask(context.Background(), id, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.BlockPublishCause(context.Background(), id, 0, "push refused", store.PublishBlockBaseMoved); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, id := newGoalTask(t, store.TaskVerified)
+			block(t, s, id)
+			if b, err := s.GetTask(ctx, id); err != nil || b.Status != store.TaskBlocked {
+				t.Fatalf("setup: task = %+v, err %v; want blocked", b, err)
+			}
+			var out bytes.Buffer
+			res, err := Send(ctx, Options{Store: s, TaskID: id, Notes: []string{"note"},
+				Origin: store.OpOriginCLI, Command: "review changes", Out: &out})
+			if err != nil || !res.Sent {
+				t.Fatalf("Send = %+v, %v; want sent", res, err)
+			}
+			got, err := s.GetTask(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != store.TaskPending || got.RestackBlockedFrom != "" || got.PublishBlocked != 0 ||
+				got.PublishBlockCause != "" || got.HeldBy != "" || got.BlockClear != nil {
+				t.Fatalf("task = %+v, want pending without block markers", got)
+			}
+			if n := len(eventsOfKind(t, s, id, "attempt-findings")); n != 1 {
+				t.Fatalf("attempt-findings events = %d, want 1", n)
+			}
+		})
+	}
+}
+
 func TestSendRefusesTaskOutsideVerifiedAndPublishedStatus(t *testing.T) {
-	for _, status := range []string{store.TaskLanded, store.TaskPending} {
+	for _, status := range []string{store.TaskLanded, store.TaskPending, store.TaskRunning, store.TaskFailed} {
 		t.Run(status, func(t *testing.T) {
 			ctx := context.Background()
 			s, id := newGoalTask(t, status)
 			var out bytes.Buffer
 			res, err := Send(ctx, Options{Store: s, TaskID: id, Notes: []string{"note"},
 				Origin: store.OpOriginCLI, Command: "review changes", Out: &out})
-			want := "task " + id + " is " + status + ": only a verified or published task can be sent back for changes; see `mill task show " + id + "`"
-			if err == nil || err.Error() != want {
+			want := "task " + id + " is " + status + ": only a verified, published or blocked task can be sent back for changes; see `mill task show " + id + "`"
+			if status == store.TaskRunning {
+				// A running task is busy: Send's claim refuses it before the status check.
+				if err == nil {
+					t.Fatalf("Send on a running task succeeded, want a refusal")
+				}
+				if _, err := SendBackable(ctx, s, id); err == nil || err.Error() != want {
+					t.Fatalf("SendBackable error = %v, want %q", err, want)
+				}
+			} else if err == nil || err.Error() != want {
 				t.Fatalf("Send error = %v, want %q", err, want)
 			}
 			got, err := s.GetTask(ctx, id)
@@ -316,5 +374,84 @@ func TestSendRefusesTaskOutsideVerifiedAndPublishedStatus(t *testing.T) {
 				t.Fatalf("result = %+v, status = %s, want nothing sent", res, got.Status)
 			}
 		})
+	}
+}
+
+// newRejectedPair returns a store whose goal has task a and task b depending on it, both
+// verified, after a was rejected: a is held by itself and b by a.
+func newRejectedPair(t *testing.T) (s *store.Store, a, b string) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	s, err := store.Open(ctx, filepath.Join(dir, "mill.db"), store.Options{
+		Now:        func() time.Time { return fixed },
+		ClaimAlive: func(store.TaskClaim) (bool, error) { return true, nil },
+		Repo:       store.Repo{Root: dir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	g, err := s.CreateGoal(ctx, "goal", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := func(id string, deps ...string) taskspec.Spec {
+		return taskspec.Spec{ID: id, Title: "Title " + id, Kind: "implement", Spec: "do it", DependsOn: deps,
+			Acceptance: []string{"works"}, Checks: []string{"go test ./x/"}, Owns: []string{id + ".go"}, Size: "S"}
+	}
+	if err := s.ApproveGoal(ctx, g.ID, plan.Plan{Goal: "goal", Assumptions: []string{},
+		Tasks: []taskspec.Spec{spec("a"), spec("b", "a")}}); err != nil {
+		t.Fatal(err)
+	}
+	a, b = store.TaskID(g.ID, "a"), store.TaskID(g.ID, "b")
+	storetest.SetStatus(t, s, a, store.TaskVerified)
+	storetest.SetStatus(t, s, b, store.TaskVerified)
+	if _, err := s.RejectTask(ctx, store.NewClaimer("review reject"), a, "wrong approach"); err != nil {
+		t.Fatal(err)
+	}
+	return s, a, b
+}
+
+func TestSendRefusesRejectedAndHeldTasksAndKeepsTheirHolds(t *testing.T) {
+	ctx := context.Background()
+	s, a, b := newRejectedPair(t)
+	for id, want := range map[string]string{
+		a: "task " + a + " was rejected: a rejected task is not sent back for changes; reopen it with `mill review reopen " + a + "`",
+		b: "task " + b + " is on hold because its dependency " + a + " was rejected: it is not sent back for changes; run `mill review reopen " + a + "` to release it",
+	} {
+		var out bytes.Buffer
+		res, err := Send(ctx, Options{Store: s, TaskID: id, Notes: []string{"note"},
+			Origin: store.OpOriginCLI, Command: "review changes", Out: &out})
+		if err == nil || err.Error() != want || res.Sent {
+			t.Fatalf("Send(%s) = %+v, %v; want refusal %q", id, res, err, want)
+		}
+		if err := s.RequestChanges(ctx, id, 1, []prompt.Finding{{Source: SourceOperator, Issue: "note"}}, "changes requested"); err == nil {
+			t.Fatalf("store RequestChanges(%s) succeeded, want a refusal", id)
+		}
+	}
+	for id, holder := range map[string]string{a: a, b: a} {
+		got, err := s.GetTask(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Status != store.TaskBlocked || got.HeldBy != holder {
+			t.Fatalf("task %s = %s held by %q, want blocked held by %s", id, got.Status, got.HeldBy, holder)
+		}
+		if n := len(eventsOfKind(t, s, id, "attempt-findings")); n != 0 {
+			t.Fatalf("task %s: attempt-findings events = %d, want 0", id, n)
+		}
+	}
+	// The holds stay intact, so reopening the rejected task still releases its dependent.
+	released, err := s.ReopenRejected(ctx, a)
+	if err != nil {
+		t.Fatalf("ReopenRejected: %v", err)
+	}
+	if len(released) != 1 || released[0] != b {
+		t.Fatalf("released = %v, want [%s]", released, b)
+	}
+	if got, err := s.GetTask(ctx, b); err != nil || got.Status != store.TaskVerified || got.HeldBy != "" {
+		t.Fatalf("task %s after reopen = %+v, %v; want verified, not held", b, got, err)
 	}
 }

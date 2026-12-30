@@ -151,7 +151,6 @@ func TestReviewRefusesTasksNotVerifiedOrPublished(t *testing.T) {
 	setStatus(t, root, "g1/a", store.TaskBlocked)
 	for _, args := range [][]string{
 		{"review", "show", "g1/a"},
-		{"review", "changes", "g1/a", "-m", "x"},
 		{"review", "reject", "g1/a", "-m", "x"},
 	} {
 		r := run(t, root, nil, args...)
@@ -161,6 +160,19 @@ func TestReviewRefusesTasksNotVerifiedOrPublished(t *testing.T) {
 	}
 	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskBlocked || tk.Reason != "test" {
 		t.Errorf("refused command changed the task: %+v", tk)
+	}
+}
+
+func TestReviewChangesSendsBackBlockedTask(t *testing.T) {
+	t.Parallel()
+	root := verifiedGoal(t)
+	setStatus(t, root, "g1/a", store.TaskBlocked)
+	r := run(t, root, nil, "review", "changes", "g1/a", "-m", "x")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "Recorded 1 finding(s) for g1/a; it is pending again.") {
+		t.Fatalf("review changes on a blocked task: %+v", r)
+	}
+	if tk, _ := openTestStore(t, root).GetTask(context.Background(), "g1/a"); tk.Status != store.TaskPending {
+		t.Errorf("task = %+v, want pending", tk)
 	}
 }
 
