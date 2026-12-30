@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -105,6 +106,13 @@ type Scheduler struct {
 	// valid, printed once. Run resets both.
 	liveInFlight int
 	badLimits    *[2]int
+	// MaxParallelGates bounds the gate commands of the run (and every other gate on this
+	// database) running at the same time, through store.TryGateSlot; zero means 1. Limits
+	// overrides it with each live max_parallel_gates above 0.
+	MaxParallelGates int
+	// liveGates is the max_parallel_gates Limits last gave above 0; zero until then. Run
+	// resets it.
+	liveGates int
 	// Slots, when set, are the agent slots Run uses instead of making its own, so other work
 	// in the same process that takes a slot (AgentSlots.TryTake) counts against MaxParallel.
 	// They must have been made with NewAgentSlots(MaxParallel), unless Limits is set: Run
@@ -482,6 +490,8 @@ type finished struct {
 	interrupted bool
 	// outcome is the keeper work item's outcome (OutcomeRunner), recorded when it ends done.
 	outcome string
+	// resultRef is the path under .mill/runs of what the item produced (ResultRunner).
+	resultRef string
 	// follow, for a task run through Scheduler.FollowTask, is the dependency it followed.
 	follow string
 }
@@ -597,6 +607,36 @@ type OutcomeRunner interface {
 	RunOutcome(ctx context.Context, w store.Command) (outcome string, err error)
 }
 
+// KindClaimer is implemented by a Commands that can claim only commands of some kinds. A run
+// claims through ClaimKinds instead of Claim and ClaimPending, with the kinds of the slot
+// classes that have room; pending is set when the Commands is a CommandTracker, for a claim
+// that does not start the command (as ClaimPending).
+type KindClaimer interface {
+	ClaimKinds(ctx context.Context, f store.ClaimFilter, pending bool) (w store.Command, ok bool, err error)
+}
+
+// ResultRunner is implemented by a Commands whose commands produce a result under .mill/runs:
+// RunResult does the claimed command as RunOutcome does and also returns that result's path,
+// stored with the command when it ends done.
+type ResultRunner interface {
+	RunResult(ctx context.Context, w store.Command) (outcome, resultRef string, err error)
+}
+
+// ErrCommandSkipped is returned (wrapped) by a Commands run that skipped its command: the run
+// recorded the skip itself (store.SkipCommand), and the scheduler only releases the
+// command's slots and records its end event.
+var ErrCommandSkipped = errors.New("command skipped")
+
+// runCommandResult runs claimed command w with kw, through RunResult when kw implements
+// ResultRunner, otherwise through RunCommand with no result.
+func runCommandResult(ctx context.Context, kw Commands, w store.Command) (outcome, resultRef string, err error) {
+	if r, ok := kw.(ResultRunner); ok {
+		return r.RunResult(ctx, w)
+	}
+	outcome, err = RunCommand(ctx, kw, w)
+	return outcome, "", err
+}
+
 // RunCommand runs claimed item w with kw: through RunOutcome when kw implements
 // OutcomeRunner, otherwise through Run with no outcome.
 func RunCommand(ctx context.Context, kw Commands, w store.Command) (string, error) {
@@ -657,6 +697,9 @@ type runState struct {
 	// keeperNotes are the waiting notes last recorded (CommandTracker.Waiting) for the
 	// items in keeperWait, by id.
 	keeperNotes map[int64]string
+	// gateSlots are the release functions of the gate slots held by running gate commands,
+	// by command id; each is called once its command has ended in the store.
+	gateSlots map[int64]func() error
 	// cancels cancels each running task's own context, so one task can be interrupted alone.
 	cancels map[string]context.CancelFunc
 	// reopened names, for a running task one of whose dependencies was reopened, that
@@ -736,7 +779,23 @@ type runState struct {
 // count against max_in_flight: a running task whose phase (as the latest poll read it) is
 // waiting for a gate slot or for load is left out, so it does not hold back other starts.
 func (st *runState) inFlight() int {
-	return len(st.running) - st.gateWaitingRunning() + len(st.keeper)
+	n := len(st.running) - st.gateWaitingRunning()
+	for _, w := range st.keeper {
+		if !st.ownGate(w) {
+			n++
+		}
+	}
+	return n
+}
+
+// ownGate reports whether w is a gate command of a task the run has in flight: it takes no
+// in-flight unit of its own.
+func (st *runState) ownGate(w store.Command) bool {
+	if w.Kind != store.CommandGate || w.TaskID == "" {
+		return false
+	}
+	_, ok := st.running[w.TaskID]
+	return ok
 }
 
 // gateWaitingRunning is the number of running tasks in st.gateWaiting.
@@ -872,7 +931,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	if s.MaxInFlight != 0 && s.MaxInFlight < s.MaxParallel {
 		return RunResult{}, fmt.Errorf("max_in_flight must be >= max_parallel (%d), got %d", s.MaxParallel, s.MaxInFlight)
 	}
-	s.liveInFlight, s.badLimits, s.batteryAgents = 0, nil, 0
+	s.liveInFlight, s.badLimits, s.batteryAgents, s.liveGates = 0, nil, 0, 0
 	slots := newAgentSlots(s.MaxParallel)
 	if s.Slots != nil {
 		if s.Limits != nil {
@@ -889,7 +948,7 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	}
 	// Store writes must land even after ctx is cancelled.
 	bg := context.WithoutCancel(ctx)
-	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, stuck: map[string]bool{},
+	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
 		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
@@ -1038,14 +1097,14 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 			loopErr = errors.Join(loopErr, err)
 		}
 	}
-	// Items still waiting for an agent slot never started: they go back to the queue, so the
-	// next claim of this or another process takes them up.
+	// Items still waiting for a slot or for room never started: they go back to the queue, so
+	// the next claim of this or another process takes them up.
 	for _, w := range st.keeperWait {
 		if err := s.Store.RequeueCommand(bg, w.ID); err != nil {
 			loopErr = errors.Join(loopErr, err)
 			continue
 		}
-		s.logf("%s: keeper %s did not start: no agent slot came free; it is queued again", w.TaskID, w.Kind)
+		s.logf("%s: keeper %s did not start: %s; it is queued again", w.TaskID, w.Kind, didNotStart(w))
 	}
 	st.keeperWait = nil
 	clear(st.keeperNotes)
@@ -1231,7 +1290,10 @@ func (s *Scheduler) applyLimits(st *runState) {
 	if s.Limits == nil {
 		return
 	}
-	mp, mif, _ := s.Limits()
+	mp, mif, mpg := s.Limits()
+	if mpg >= 1 {
+		s.liveGates = mpg
+	}
 	s.batteryAgents = 0
 	if s.BatteryAgents != nil {
 		s.batteryAgents = s.BatteryAgents()
@@ -1249,6 +1311,18 @@ func (s *Scheduler) applyLimits(st *runState) {
 	}
 	s.liveInFlight = mif
 	st.slots.setMax(mp)
+}
+
+// maxParallelGates is the number of gate slots gate commands share with every gate on the
+// database: the live max_parallel_gates, else MaxParallelGates, else 1.
+func (s *Scheduler) maxParallelGates() int {
+	if s.liveGates > 0 {
+		return s.liveGates
+	}
+	if s.MaxParallelGates > 0 {
+		return s.MaxParallelGates
+	}
+	return 1
 }
 
 func (s *Scheduler) maxInFlight() int {
@@ -1291,7 +1365,7 @@ func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
 		if f.err != nil && !f.interrupted && errors.Is(f.err, host.ErrHost) && st.o.HostCheck != nil {
 			return s.keeperHostFailed(bg, st, *f.work, f.err)
 		}
-		return s.finishCommand(bg, st, *f.work, f.outcome, f.err, f.interrupted)
+		return s.finishCommand(bg, st, *f.work, f.outcome, f.resultRef, f.err, f.interrupted)
 	}
 	goalID := st.running[f.id].GoalID
 	delete(st.running, f.id)
@@ -1440,7 +1514,7 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	}
 	s.applyLimits(st)
 	if st.unreach == nil && st.host == nil {
-		if err := s.startCommand(ctx, bg, st); err != nil {
+		if err := s.startCommands(ctx, bg, st); err != nil {
 			return false, err
 		}
 	}
@@ -1850,70 +1924,147 @@ func critPathOrder(sch store.Schedule, status map[string]string, fixGoals map[st
 	return ordered, nil
 }
 
-// startCommand claims and starts queued keeper work while fewer than max_in_flight tasks
-// and items are started. A ci-fix item runs an agent: it starts only with an agent slot, taken
-// here ahead of new task starts. One claimed while no slot is free (all held, or a runner
-// limited or logged out) waits in st.keeperWait, still running in the store, and claiming goes
-// on: items that need no agent slot keep starting. Each started item ends on st.done. With a
-// CommandTracker, items are claimed unstarted, each waiting item's note names what holds
-// the agent slots (keeperWaitNote) and is updated when that changes, and each item's start is
-// recorded right before its run begins.
-func (s *Scheduler) startCommand(ctx context.Context, bg context.Context, st *runState) error {
+// Slot classes of commands: what a command needs besides room in flight to start.
+const (
+	classAgent  = "agent"   // ci-fix: an agent slot under max_parallel
+	classGate   = "gate"    // gate: a machine-wide gate slot under max_parallel_gates
+	classNoSlot = "no-slot" // retry-held and keeper-gate: nothing more
+)
+
+// commandClass returns the slot class of a command of kind.
+func commandClass(kind string) string {
+	switch kind {
+	case store.CommandCIFix:
+		return classAgent
+	case store.CommandGate:
+		return classGate
+	}
+	return classNoSlot
+}
+
+// commandRoom is what startCommands took for the command it claims next: an agent slot, a
+// gate slot (gate, its release) or neither.
+type commandRoom struct {
+	agent bool
+	gate  func() error
+}
+
+// give gives back what r holds; the agent slot when agent is set, the gate slot when gate is.
+func (s *Scheduler) give(st *runState, r *commandRoom, agent, gate bool) error {
+	if agent && r.agent {
+		st.slots.untake()
+		r.agent = false
+	}
+	if gate && r.gate != nil {
+		rel := r.gate
+		r.gate = nil
+		if err := rel(); err != nil {
+			return fmt.Errorf("release a gate slot taken for a command: %w", err)
+		}
+	}
+	return nil
+}
+
+// startCommands is the command executor of the run. Each poll it starts every command it
+// can, each on its own goroutine, and never waits for one to start another. A command needs
+// room in flight (under max_in_flight; a gate command of a task the run has in flight needs
+// none) and room in its slot class: a ci-fix command an agent slot, a gate command a gate
+// slot (store.TryGateSlot under max_parallel_gates, with store.KeeperGatePriority for a
+// verified or published task), a retry-held or keeper-gate command nothing more.
+//
+// Commands claimed earlier and still waiting for room (st.keeperWait, running in the store
+// under this run) start first, oldest first. Then, with a KindClaimer, the room of each class
+// is taken and the claim is filtered to the kinds of the classes with room; what the claimed
+// command does not need is given back at once. Without one, a command of any kind is claimed
+// while there is room in flight and one whose class has no room waits in st.keeperWait. A
+// started gate command keeps its gate slot until it has ended in the store. With a
+// CommandTracker, commands are claimed unstarted, each waiting command's note says what it
+// waits on, and each start is recorded right before its run begins.
+func (s *Scheduler) startCommands(ctx context.Context, bg context.Context, st *runState) error {
 	kw := st.o.Commands
 	if kw == nil {
 		return nil
 	}
 	tr, _ := kw.(CommandTracker)
-	for len(st.keeperWait) > 0 && st.inFlight() < s.maxInFlight() {
-		if st.heldRunner("") || !st.slots.tryTake("") {
-			break
+	waiting := st.keeperWait
+	st.keeperWait = nil
+	for i, w := range waiting {
+		r, ok, err := s.takeRoom(bg, st, w)
+		if err == nil && ok {
+			delete(st.keeperNotes, w.ID)
+			err = s.startKeeperItem(ctx, bg, st, w, r)
+		} else if err == nil {
+			st.keeperWait = append(st.keeperWait, w)
 		}
-		w := st.keeperWait[0]
-		st.keeperWait = st.keeperWait[1:]
-		delete(st.keeperNotes, w.ID)
-		if err := s.startKeeperItem(ctx, bg, st, w, true); err != nil {
+		if err != nil {
+			st.keeperWait = append(st.keeperWait, waiting[i+1:]...)
 			return err
 		}
 	}
-	for st.inFlight() < s.maxInFlight() {
-		// Taken before the claim, whose kind is not known yet; a gate item gives it back.
-		slot := !st.heldRunner("") && st.slots.tryTake("")
+	kc, filtered := kw.(KindClaimer)
+	for {
+		var r commandRoom
+		var kinds []string
+		if filtered {
+			var err error
+			if kinds, err = s.roomByClass(bg, st, &r); err != nil {
+				return err
+			}
+			if len(kinds) == 0 {
+				break
+			}
+		} else if st.inFlight() >= s.maxInFlight() {
+			break
+		}
 		var w store.Command
 		var ok bool
 		var err error
-		if tr != nil {
+		switch {
+		case filtered:
+			w, ok, err = kc.ClaimKinds(bg, store.ClaimFilter{Kinds: kinds}, tr != nil)
+		case tr != nil:
 			w, ok, err = tr.ClaimPending(bg)
-		} else {
+		default:
 			w, ok, err = kw.Claim(bg)
 		}
 		if err != nil || !ok {
-			if slot {
-				st.slots.untake()
-			}
+			gerr := s.give(st, &r, true, true)
 			if err != nil {
-				return fmt.Errorf("claim keeper work: %w", err)
+				return errors.Join(fmt.Errorf("claim a command: %w", err), gerr)
+			}
+			if gerr != nil {
+				return gerr
 			}
 			break
 		}
-		agent := w.Kind == store.CommandCIFix
-		if slot && !agent {
-			st.slots.untake()
-			slot = false
+		class := commandClass(w.Kind)
+		if err := s.give(st, &r, class != classAgent, class != classGate); err != nil {
+			return errors.Join(err, s.requeue(bg, w))
 		}
-		if agent && !slot {
-			st.keeperWait = append(st.keeperWait, w)
-			s.logf("%s: keeper %s waits for a free agent slot (%s)", w.TaskID, w.Kind, w.Reason)
-			continue
+		if !filtered || !st.fits(w, s.maxInFlight()) || (class == classAgent && !r.agent) || (class == classGate && r.gate == nil) {
+			if err := s.give(st, &r, true, true); err != nil {
+				return errors.Join(err, s.requeue(bg, w))
+			}
+			nr, ok, err := s.takeRoom(bg, st, w)
+			if err != nil {
+				return errors.Join(err, s.requeue(bg, w))
+			}
+			if !ok {
+				st.keeperWait = append(st.keeperWait, w)
+				s.logf("%s: keeper %s waits for %s (%s)", w.TaskID, w.Kind, didNotStartFor(w), w.Reason)
+				continue
+			}
+			r = nr
 		}
-		if err := s.startKeeperItem(ctx, bg, st, w, slot); err != nil {
+		if err := s.startKeeperItem(ctx, bg, st, w, r); err != nil {
 			return err
 		}
 	}
 	if tr == nil || len(st.keeperWait) == 0 {
 		return nil
 	}
-	note := st.keeperWaitNote()
 	for _, w := range st.keeperWait {
+		note := s.commandWaitNote(st, w)
 		if st.keeperNotes[w.ID] == note {
 			continue
 		}
@@ -1925,9 +2076,143 @@ func (s *Scheduler) startCommand(ctx context.Context, bg context.Context, st *ru
 	return nil
 }
 
+// requeue gives claimed command w back to the queue after its start failed.
+func (s *Scheduler) requeue(bg context.Context, w store.Command) error {
+	if err := s.Store.RequeueCommand(bg, w.ID); err != nil {
+		return fmt.Errorf("queue keeper %s on %s again: %w", w.Kind, w.TaskID, err)
+	}
+	return nil
+}
+
+// fits reports whether claimed command w has room in flight under max.
+func (st *runState) fits(w store.Command, max int) bool {
+	return st.inFlight() < max || st.ownGate(w)
+}
+
+// takeRoom takes what claimed command w needs to start now: room in flight and the slot of
+// its class. ok is false, with nothing taken, when it cannot start yet.
+func (s *Scheduler) takeRoom(bg context.Context, st *runState, w store.Command) (commandRoom, bool, error) {
+	if !st.fits(w, s.maxInFlight()) {
+		return commandRoom{}, false, nil
+	}
+	switch commandClass(w.Kind) {
+	case classAgent:
+		if st.heldRunner("") || !st.slots.tryTake("") {
+			return commandRoom{}, false, nil
+		}
+		return commandRoom{agent: true}, true, nil
+	case classGate:
+		pri, err := s.gatePriority(bg, w.TaskID)
+		if err != nil {
+			return commandRoom{}, false, err
+		}
+		rel, ok, err := s.Store.TryGateSlot(bg, store.GateHolder{TaskID: w.TaskID, PID: os.Getpid(), Priority: pri}, s.maxParallelGates())
+		if err != nil || !ok {
+			return commandRoom{}, false, err
+		}
+		return commandRoom{gate: rel}, true, nil
+	}
+	return commandRoom{}, true, nil
+}
+
+// roomByClass takes the room of each slot class into r and returns the kinds of the classes
+// with room, for a filtered claim: ci-fix with an agent slot, gate with a gate slot (taken only
+// while a gate command is queued, for the holder priority of the queued gate commands' tasks)
+// and retry-held and keeper-gate always; all of them only with room in flight, except that a
+// gate command of a task the run has in flight needs none.
+func (s *Scheduler) roomByClass(bg context.Context, st *runState, r *commandRoom) ([]string, error) {
+	var kinds []string
+	room := st.inFlight() < s.maxInFlight()
+	if room {
+		if !st.heldRunner("") && st.slots.tryTake("") {
+			r.agent = true
+			kinds = append(kinds, store.CommandCIFix)
+		}
+		kinds = append(kinds, store.CommandRetryHeld, store.CommandKeeperGate)
+	}
+	ws, err := s.Store.CommandQueue(bg)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("read the command queue: %w", err), s.give(st, r, true, false))
+	}
+	var gateTask string
+	found, pri := false, 0
+	for _, w := range ws {
+		if w.State != store.CommandQueued || w.Kind != store.CommandGate {
+			continue
+		}
+		if !room && !st.ownGate(w) {
+			continue
+		}
+		p, err := s.gatePriority(bg, w.TaskID)
+		if err != nil {
+			return nil, errors.Join(err, s.give(st, r, true, false))
+		}
+		if !found || p > pri {
+			gateTask, pri, found = w.TaskID, p, true
+		}
+	}
+	if !found {
+		return kinds, nil
+	}
+	rel, ok, err := s.Store.TryGateSlot(bg, store.GateHolder{TaskID: gateTask, PID: os.Getpid(), Priority: pri}, s.maxParallelGates())
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("take a gate slot for a gate command: %w", err), s.give(st, r, true, false))
+	}
+	if ok {
+		r.gate = rel
+		kinds = append(kinds, store.CommandGate)
+	}
+	return kinds, nil
+}
+
+// gatePriority is the gate slot priority of a gate command on taskID: store.KeeperGatePriority
+// when the task is verified or published, 0 otherwise and for a repository command.
+func (s *Scheduler) gatePriority(bg context.Context, taskID string) (int, error) {
+	if taskID == "" {
+		return 0, nil
+	}
+	t, err := s.Store.GetTask(bg, taskID)
+	if err != nil {
+		return 0, fmt.Errorf("read task %s of a gate command: %w", taskID, err)
+	}
+	switch t.Status {
+	case store.TaskVerified, store.TaskPublished, store.TaskCIGreen, store.TaskCIRed:
+		return store.KeeperGatePriority, nil
+	}
+	return 0, nil
+}
+
+// didNotStartFor names what claimed command w waits for.
+func didNotStartFor(w store.Command) string {
+	switch commandClass(w.Kind) {
+	case classAgent:
+		return "a free agent slot"
+	case classGate:
+		return "a free gate slot"
+	}
+	return "room in flight"
+}
+
+// didNotStart says why a command still waiting when the run ends did not start.
+func didNotStart(w store.Command) string {
+	return "no " + strings.TrimPrefix(didNotStartFor(w), "a ") + " came free"
+}
+
+// commandWaitNote says what claimed command w waits on: a ci-fix command the agent slots
+// (keeperWaitNote), another the room in flight or the gate slots.
+func (s *Scheduler) commandWaitNote(st *runState, w store.Command) string {
+	if commandClass(w.Kind) == classAgent {
+		return st.keeperWaitNote()
+	}
+	if !st.fits(w, s.maxInFlight()) {
+		return fmt.Sprintf("waiting for room in flight: max_in_flight %d is reached", s.maxInFlight())
+	}
+	return fmt.Sprintf("waiting for a gate slot: all %d are held", s.maxParallelGates())
+}
+
 // ciFixFirst returns the task of the ci-fix keeper item that takes the next free agent slot
 // before any task starts: the oldest one claimed and waiting for a slot (st.keeperWait) or,
-// while max_in_flight keeps startCommand from claiming, the oldest one queued in the store.
+// while max_in_flight keeps startCommands from claiming, the oldest one queued in the store.
 // It returns "" when there is none, or when no slot could start the item anyway: no keeper
 // work starts in this poll, or its runner is limited, logged out or paused. Items that need
 // no agent slot are left out.
@@ -1935,11 +2220,13 @@ func (s *Scheduler) ciFixFirst(bg context.Context, st *runState) (string, error)
 	if st.o.Commands == nil || st.unreach != nil || st.host != nil || st.heldRunner("") || st.slots.isPaused("") {
 		return "", nil
 	}
-	if len(st.keeperWait) > 0 {
-		return st.keeperWait[0].TaskID, nil
+	for _, w := range st.keeperWait {
+		if w.Kind == store.CommandCIFix {
+			return w.TaskID, nil
+		}
 	}
 	if st.inFlight() < s.maxInFlight() {
-		// startCommand claimed every item it could: one still queued cannot be claimed.
+		// startCommands claimed every item it could: one still queued cannot be claimed.
 		return "", nil
 	}
 	ws, err := s.Store.CommandQueue(bg)
@@ -2018,35 +2305,61 @@ func runnerNames(names []string) string {
 	return "runners " + strings.Join(out, ", ")
 }
 
-// startKeeperItem starts keeper work item w in a goroutine, counted in flight; slot is set
-// when it holds an agent slot, released when its run returns. It ends on st.done. With a
-// CommandTracker its start is recorded first; when that fails the item is queued again,
-// the slot given back and the error returned.
-func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st *runState, w store.Command, slot bool) error {
+// startKeeperItem starts command w in a goroutine, counted in flight unless it is a gate
+// command of a task in flight; r is what it holds: an agent slot, released when its run
+// returns, or a gate slot, released once it has ended in the store (endCommandSlots). It ends
+// on st.done. With a CommandTracker its start is recorded first; when that fails the command
+// is queued again, its slots given back and the error returned. A command-started event is
+// appended for it.
+func (s *Scheduler) startKeeperItem(ctx context.Context, bg context.Context, st *runState, w store.Command, r commandRoom) error {
 	kw := st.o.Commands
 	if tr, ok := kw.(CommandTracker); ok {
 		if err := tr.Start(bg, w); err != nil {
-			if slot {
-				st.slots.untake()
-			}
 			err = fmt.Errorf("start keeper %s on %s: %w", w.Kind, w.TaskID, err)
 			if rerr := s.Store.RequeueCommand(bg, w.ID); rerr != nil {
 				err = errors.Join(err, rerr)
 			}
-			return err
+			return errors.Join(err, s.give(st, &r, true, true))
 		}
 	}
+	if _, err := s.Store.AppendEvent(bg, "command-started", "", w.TaskID, map[string]string{
+		"kind": w.Kind, "key": w.Key, "task": w.TaskID, "holder": w.Holder,
+	}); err != nil {
+		err = fmt.Errorf("record the start of keeper %s on %s: %w", w.Kind, w.TaskID, err)
+		if rerr := s.Store.RequeueCommand(bg, w.ID); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+		return errors.Join(err, s.give(st, &r, true, true))
+	}
 	st.keeper[w.ID] = w
+	if r.gate != nil {
+		st.gateSlots[w.ID] = r.gate
+	}
 	s.logf("%s: keeper %s started (%s)", w.TaskID, w.Kind, w.Reason)
 	release := s.holdAwake(st.o.Options, w.TaskID+": keeper "+w.Kind)
+	agent := r.agent
 	go func() {
-		outcome, err := RunCommand(ctx, kw, w)
+		outcome, ref, err := runCommandResult(ctx, kw, w)
 		release()
-		if slot {
+		if agent {
 			st.slots.release()
 		}
-		st.done <- finished{work: &w, outcome: outcome, err: err, interrupted: err != nil && ctx.Err() != nil}
+		st.done <- finished{work: &w, outcome: outcome, resultRef: ref, err: err, interrupted: err != nil && ctx.Err() != nil}
 	}()
+	return nil
+}
+
+// endCommandSlots forgets running command w and releases the gate slot it holds, if any.
+func (s *Scheduler) endCommandSlots(st *runState, w store.Command) error {
+	delete(st.keeper, w.ID)
+	rel := st.gateSlots[w.ID]
+	delete(st.gateSlots, w.ID)
+	if rel == nil {
+		return nil
+	}
+	if err := rel(); err != nil {
+		return fmt.Errorf("release the gate slot of keeper %s on %s: %w", w.Kind, w.TaskID, err)
+	}
 	return nil
 }
 
@@ -2070,25 +2383,47 @@ func (s *Scheduler) logReprepared(ctx context.Context, t store.Task, rerr error)
 	return nil
 }
 
-// finishCommand records the end of a keeper work item: done when its run returned nil,
-// with outcome, failed with the error text otherwise. An item whose run was interrupted stays running, so
-// a later run recovers it once this process is gone.
-func (s *Scheduler) finishCommand(bg context.Context, st *runState, w store.Command, done string, runErr error, interrupted bool) error {
-	delete(st.keeper, w.ID)
+// finishCommand records the end of a command: done when its run returned nil, with outcome
+// and resultRef, failed with the error text otherwise. One whose run returned
+// ErrCommandSkipped was skipped by its runner (store.SkipCommand); a runner that did not skip
+// it gets it skipped here with the error text. A command whose run was interrupted stays
+// running, so a later run recovers it once this process is gone. The command's gate slot is
+// released after its end is recorded, and a command-ended event is appended.
+func (s *Scheduler) finishCommand(bg context.Context, st *runState, w store.Command, done, resultRef string, runErr error, interrupted bool) error {
 	if interrupted {
 		s.logf("%s: keeper %s interrupted; a later run takes it up again", w.TaskID, w.Kind)
-		return nil
+		return s.endCommandSlots(st, w)
 	}
 	state, outcome := store.CommandDone, done
-	if runErr != nil {
-		state, outcome = store.CommandFailed, runErr.Error()
+	var err error
+	switch {
+	case errors.Is(runErr, ErrCommandSkipped):
+		var cur store.Command
+		if cur, err = s.Store.CommandByID(bg, w.ID); err == nil && cur.State == store.CommandRunning {
+			err = s.Store.SkipCommand(bg, w.ID, runErr.Error(), s.now())
+			cur.State, cur.Outcome, cur.ResultRef = store.CommandSkipped, runErr.Error(), ""
+		}
+		state, outcome, resultRef = cur.State, cur.Outcome, cur.ResultRef
+	case runErr != nil:
+		state, outcome, resultRef = store.CommandFailed, runErr.Error(), ""
+		err = s.Store.FinishCommand(bg, w.ID, state, outcome, resultRef, s.now())
+	default:
+		err = s.Store.FinishCommand(bg, w.ID, state, outcome, resultRef, s.now())
 	}
-	if err := s.Store.FinishCommand(bg, w.ID, state, outcome, "", s.now()); err != nil {
-		return err
+	if rerr := s.endCommandSlots(st, w); rerr != nil || err != nil {
+		return errors.Join(err, rerr)
 	}
-	if runErr != nil {
+	if _, err := s.Store.AppendEvent(bg, "command-ended", "", w.TaskID, map[string]string{
+		"kind": w.Kind, "key": w.Key, "task": w.TaskID, "status": state, "outcome": outcome, "result_ref": resultRef,
+	}); err != nil {
+		return fmt.Errorf("record the end of keeper %s on %s: %w", w.Kind, w.TaskID, err)
+	}
+	switch state {
+	case store.CommandSkipped:
+		s.logf("%s: keeper %s skipped: %s", w.TaskID, w.Kind, outcome)
+	case store.CommandFailed:
 		s.logf("%s: keeper %s failed: %v", w.TaskID, w.Kind, runErr)
-	} else {
+	default:
 		s.logf("%s: keeper %s done", w.TaskID, w.Kind)
 	}
 	return nil
