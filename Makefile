@@ -12,8 +12,10 @@ CI_PKGS ?= ./...
 # Optional path of a JUnit XML report; only gotestsum can write it.
 JUNITFILE ?=
 # The packages make test runs: those of the changed files the gate names in MILL_GATE_CHANGED_FILES
-# and the packages that import them directly. Should the script fail, everything runs.
+# and the packages that import them directly. Should the script fail, everything runs. vet and
+# vet-darwin vet the same packages in the gate (VET_PKGS).
 TEST_PKGS = $(if $(MILL_GATE_CHANGED_FILES),$$(sh scripts/gate-pkgs.sh || echo ./...),./...)
+VET_PKGS = $(TEST_PKGS)
 # The cheap cross-package contract tests: one "<package> <test regex>" line each in
 # scripts/contract-tests.txt. A scoped run may leave their packages out, so make test runs each one
 # with go test -run in its package, before the scoped packages. awk writes the commands from the list
@@ -89,14 +91,17 @@ lint-workflows:
 	ACTIONLINT_VERSION=$(ACTIONLINT_VERSION) $(SHELL) scripts/lint-workflows.sh .github/workflows
 
 # -tags e2e compiles the test files behind //go:build e2e too, though check does not run them.
+# In the gate (MILL_GATE_CHANGED_FILES set) it vets the packages make test tests; otherwise, or when
+# the script prints ./... or fails, ./....
 vet:
-	go vet -tags e2e ./...
+	go vet -tags e2e $(VET_PKGS)
 
 # Vets the darwin build on any host, with and without the e2e tag, so a darwin-only compile error
 # fails the gate on Linux too. CGO is off: the cross-compile needs no darwin C toolchain.
+# Scoped to the packages of make test in the gate, like vet.
 vet-darwin:
-	GOOS=darwin CGO_ENABLED=0 go vet ./...
-	GOOS=darwin CGO_ENABLED=0 go vet -tags e2e ./...
+	GOOS=darwin CGO_ENABLED=0 go vet $(VET_PKGS)
+	GOOS=darwin CGO_ENABLED=0 go vet -tags e2e $(VET_PKGS)
 
 test:
 	$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests))
