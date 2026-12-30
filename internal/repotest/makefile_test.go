@@ -451,7 +451,7 @@ func mkDryRun(t *testing.T, target string, args ...string) string {
 	cmd := exec.Command(makeBin, append([]string{"-n", target}, args...)...)
 	// A copy of the repository's Makefile and scripts: make reads nothing of the checkout.
 	cmd.Dir = t.TempDir()
-	repoWriteFiles(t, cmd.Dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/contract-tests.txt", "scripts/stress.sh", "scripts/cachecheck.sh", "scripts/cachecheck-allowed.txt", "scripts/lint-workflows.sh")
+	repoWriteFiles(t, cmd.Dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/gate-steps.sh", "scripts/contract-tests.txt", "scripts/stress.sh", "scripts/cachecheck.sh", "scripts/cachecheck-allowed.txt", "scripts/lint-workflows.sh")
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "MILL_TEST_REPORT_DIR="}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -537,6 +537,140 @@ func TestMakeCheckAndCIRunLintWorkflowsBeforeTheTests(t *testing.T) {
 		test := strings.Index(out, "go test ")
 		if lint < 0 || vet < 0 || test < 0 || !(vet < lint && lint < test) {
 			t.Errorf("make %s does not run vet, lint-workflows and the tests in that order:\n%s", target, out)
+		}
+	}
+}
+
+// mkGateStepTool records its name and arguments, one line per call, and exits 0. As go, it answers
+// the go list -m of scripts/gate-pkgs.sh with a module in the current directory.
+const mkGateStepTool = `#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "$FAKE_LOG"
+if [ "${0##*/} $1 $2" = "go list -m" ]; then echo "example.com/m $PWD"; fi
+exit 0
+`
+
+// mkGateStepsRun runs make check in a copy of the Makefile and its gate scripts, with fake go and
+// gofmt tools and a fake scripts/lint-workflows.sh that record their calls. changed is the content
+// of the MILL_GATE_CHANGED_FILES list. A non-empty gateSteps replaces scripts/gate-steps.sh. It
+// returns what make printed and the recorded calls.
+func mkGateStepsRun(t *testing.T, changed, gateSteps string) (output, calls string) {
+	t.Helper()
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	repoWriteFiles(t, dir, "Makefile", "scripts/gate-pkgs.sh", "scripts/gate-steps.sh", "scripts/contract-tests.txt")
+	if gateSteps != "" {
+		testenv.WriteExecutable(t, filepath.Join(dir, "scripts", "gate-steps.sh"), []byte(gateSteps))
+	}
+	testenv.WriteExecutable(t, filepath.Join(dir, "scripts", "lint-workflows.sh"), []byte(mkGateStepTool))
+	for _, name := range []string{"go", "gofmt"} {
+		testenv.WriteExecutable(t, filepath.Join(bin, name), []byte(mkGateStepTool))
+	}
+	list := filepath.Join(t.TempDir(), "changed-files.txt")
+	if err := os.WriteFile(list, []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "calls.log")
+	cmd := exec.Command(makeBin, "check")
+	cmd.Dir = dir
+	// The fake tools come first; sh and the other utilities the scripts use come from the system.
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + dir, "FAKE_LOG=" + log,
+		"MILL_TEST_REPORT_DIR=", "MILL_GATE_CHANGED_FILES=" + list}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make check: %v\n%s", err, out)
+	}
+	recorded, err := os.ReadFile(log)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return string(out), string(recorded)
+}
+
+// mkLines returns the lines of s that start with prefix.
+func mkLines(s, prefix string) []string {
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func TestMakeCheckSkipsLintWorkflowsWhenNoWorkflowInputChanged(t *testing.T) {
+	out, calls := mkGateStepsRun(t, "internal/cli/cli.go\n", "")
+	want := []string{"lint-workflows skipped: no change to .github/workflows/, scripts/lint-workflows.sh or the Makefile"}
+	if got := mkLines(out, "lint-workflows skipped:"); !slices.Equal(got, want) {
+		t.Errorf("make check printed %q, want %q:\n%s", got, want, out)
+	}
+	if strings.Contains(calls, "lint-workflows.sh") {
+		t.Errorf("make check ran scripts/lint-workflows.sh:\n%s", calls)
+	}
+	if len(mkLines(calls, "gofmt ")) != 1 || len(mkLines(calls, "go vet ")) != 3 {
+		t.Errorf("make check did not run gofmt once and go vet three times for a Go change:\n%s", calls)
+	}
+}
+
+func TestMakeCheckSkipsFmtAndVetForADocsOnlyChange(t *testing.T) {
+	out, calls := mkGateStepsRun(t, "docs/GUIDE.md\n", "")
+	for _, target := range []string{"fmt", "vet", "vet-darwin"} {
+		if got := mkLines(out, target+" skipped: "); len(got) != 1 {
+			t.Errorf("make check printed %d %q skipped lines, want 1:\n%s", len(got), target, out)
+		}
+	}
+	if strings.Contains(calls, "gofmt") || strings.Contains(calls, "go vet") {
+		t.Errorf("make check ran gofmt or go vet for a docs-only change:\n%s", calls)
+	}
+	if !strings.Contains(calls, "./internal/repotest") || len(mkLines(calls, "go test ")) == 0 {
+		t.Errorf("make check did not test ./internal/repotest for a docs-only change:\n%s", calls)
+	}
+}
+
+func TestMakeCheckLintsWorkflowsWhenAWorkflowInputChanged(t *testing.T) {
+	for _, changed := range []string{".github/workflows/check.yml\n", "Makefile\n", "docs/GUIDE.md\nMakefile\n"} {
+		out, calls := mkGateStepsRun(t, changed, "")
+		if strings.Contains(out, "lint-workflows skipped") || len(mkLines(calls, "lint-workflows.sh ")) != 1 {
+			t.Errorf("make check with %q did not lint the workflows:\n%s\ncalls:\n%s", changed, out, calls)
+		}
+	}
+}
+
+func TestMakeCheckRunsEveryStepWhenTheGateStepsScriptCannotDecide(t *testing.T) {
+	for name, script := range map[string]string{
+		"fails after a skip": "#!/bin/sh\necho \"skip: $1: nothing\"\nexit 1\n",
+		"fails":              "#!/bin/sh\nexit 3\n",
+		"prints maybe":       "#!/bin/sh\necho maybe\n",
+		"prints a skip late": "#!/bin/sh\necho run\necho \"skip: $1: nothing\"\n",
+	} {
+		out, calls := mkGateStepsRun(t, "docs/GUIDE.md\n", script)
+		if strings.Contains(out, "skipped") {
+			t.Errorf("gate-steps.sh that %s: make check skipped a step:\n%s", name, out)
+		}
+		if len(mkLines(calls, "gofmt ")) != 1 || len(mkLines(calls, "go vet ")) != 3 || len(mkLines(calls, "lint-workflows.sh ")) != 1 {
+			t.Errorf("gate-steps.sh that %s: make check did not run every step:\n%s", name, calls)
+		}
+	}
+}
+
+func TestMakeCheckAndCIWithoutAChangedFilesListDoNotCallTheGateStepsScript(t *testing.T) {
+	for _, target := range []string{"check", "ci"} {
+		out := mkDryRun(t, target, "GOTESTFLAGS=-count=1")
+		for _, want := range []string{
+			`out=$(gofmt -l .); if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi`,
+			"\ngo vet -tags e2e ./...\n",
+			"\n" + darwinVet + "\n",
+			"\n" + darwinVetE2E + "\n",
+			"\nACTIONLINT_VERSION=v1.7.12 /bin/sh scripts/lint-workflows.sh .github/workflows\n",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("make -n %s does not print %q:\n%s", target, want, out)
+			}
+		}
+		if strings.Contains(out, "gate-steps") || strings.Contains(out, "skipped") {
+			t.Errorf("make -n %s without a list calls the gate steps script:\n%s", target, out)
 		}
 	}
 }
