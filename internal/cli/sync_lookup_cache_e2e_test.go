@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -229,27 +231,37 @@ func TestLookupCacheDoesNotServeChangedRemoteToNextCommand(t *testing.T) {
 	}
 }
 
-func TestKeepWatchPassGetsFreshLookupCache(t *testing.T) {
+func TestRunWatchPassGetsFreshLookupCache(t *testing.T) {
 	t.Parallel()
-	root := keepRepo(t, "true")
-	passes := 0
-	wait := func(ctx context.Context, d time.Duration) bool {
-		passes++
-		if passes == 1 {
-			// Between passes the remote goes away: the second pass must look it up again
-			// rather than reuse the URL the first pass found.
-			gitC(t, root, "remote", "remove", "origin")
+	root, _ := rwRepo(t, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waits := 0
+	var removeErr error
+	wait := func(ctx context.Context, _ time.Duration) bool {
+		waits++
+		if waits == 1 {
+			// Between passes of the one watch the remote goes away: the second pass must look
+			// it up again rather than reuse the URL the first pass found.
+			out, err := exec.Command("git", "-C", root, "remote", "remove", "origin").CombinedOutput()
+			if err != nil {
+				removeErr = fmt.Errorf("git remote remove origin: %v: %s", err, out)
+				cancel()
+				return false
+			}
 			return true
 		}
+		cancel()
 		return false
 	}
-
-	var out, errb bytes.Buffer
-	code := Run(context.Background(), Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait}, []string{"keep", "--watch", "--interval", "10s"})
-	if passes != 1 {
-		t.Fatalf("waited %d times, want 1 (the second pass should fail)\nstdout:\n%s\nstderr:\n%s", passes, out.String(), errb.String())
+	r := ktwRunWatch(t, ctx, root, wait, nil, time.Now, "run", "g2")
+	if removeErr != nil {
+		t.Fatal(removeErr)
 	}
-	if code != ExitError || !strings.Contains(errb.String(), `remote "origin" is not configured`) {
-		t.Fatalf("second pass after the remote was removed: code %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
+	if waits != 2 {
+		t.Fatalf("waited %d times, want 2 (once after each of two passes): %+v", waits, r)
+	}
+	if !strings.Contains(r.stdout, "keeper pass after merge check failed") || !strings.Contains(r.stdout, `remote "origin" is not configured`) {
+		t.Fatalf("second pass after the remote was removed did not fail looking it up: %+v", r)
 	}
 }

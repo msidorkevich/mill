@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -9,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
@@ -262,7 +260,7 @@ func TestCIPollKeepQueriesRepublishedTaskAtItsNewHead(t *testing.T) {
 	}
 }
 
-func TestCIPollKeepWatchQueriesOnEveryPass(t *testing.T) {
+func TestCIPollKeepQueriesOnEveryPass(t *testing.T) {
 	t.Parallel()
 	root, h := ciPollPublished(t, "1h")
 	s := openTestStore(t, root)
@@ -271,34 +269,22 @@ func TestCIPollKeepWatchQueriesOnEveryPass(t *testing.T) {
 	h.ciPollScript(t, "g2/b", "pending", "")
 	h.ciPollCalls(t)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// Two one-shot keeper passes, g2/b turning green between them.
 	var passes [][]string
-	wait := func(ctx context.Context, d time.Duration) bool {
-		passes = append(passes, h.ciPollCalls(t))
-		if len(passes) == 2 {
-			cancel()
-			return false
+	var o string
+	for i := range 2 {
+		r := run(t, root, nil, "keep")
+		if r.code != ExitOK {
+			t.Fatalf("keep pass %d = %d\n%s\n%s", i+1, r.code, r.stdout, r.stderr)
 		}
+		o += r.stdout
+		passes = append(passes, h.ciPollCalls(t))
 		h.ciPollScript(t, "g2/b", "success", "")
-		return true
-	}
-	var out, errb bytes.Buffer
-	// The watch's own CI poll waits until the watch ends: only the passes query CI.
-	ciWait := func(ctx context.Context, d time.Duration) bool {
-		<-ctx.Done()
-		return false
-	}
-	code := Run(ctx, Env{Stdout: &out, Stderr: &errb, Dir: root, KeepWait: wait, MergeWait: ciWait},
-		[]string{"keep", "--watch", "--interval", "10s"})
-	if code != ExitOK {
-		t.Fatalf("code = %d\n%s", code, errb.String())
 	}
 	// Pending g2/b is queried on every pass; final g2/a not again within status_interval.
 	if want := [][]string{{"g2/a", "g2/b"}, {"g2/b"}}; !reflect.DeepEqual(passes, want) {
 		t.Errorf("hook ran for %v per pass, want %v", passes, want)
 	}
-	o := out.String()
 	for _, want := range []string{
 		"g2/a: CI success at " + a[:8] + "\n", "g2/b: CI pending at " + b[:8] + "\n", "g2/b: CI success at " + b[:8] + "\n",
 		"CI:\n  g2/a  success at " + a[:8] + "\n  g2/b  pending at " + b[:8] + "\n",

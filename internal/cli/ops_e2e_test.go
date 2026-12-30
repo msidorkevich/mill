@@ -212,11 +212,12 @@ func TestOpsEveryInterventionKindCountsOnce(t *testing.T) {
 	opsE2ERun(t, root, opsE2EAuto(), "review", "approve", "g1/a")
 	opsE2ERun(t, root, cli, "hook", "run", "g1/a", "--event", "update")
 
-	// sync, and watch_start: a watch started by hand that ends after its first pass.
+	// sync, and watch_start: only a watch started by hand records it, and no command left
+	// starts one, so it goes to the store.
 	opsE2ERun(t, root, cli, "sync")
-	watch := opsCmdEnv("")
-	watch.KeepWait = func(context.Context, time.Duration) bool { return false }
-	opsE2ERun(t, root, watch, "keep", "--watch")
+	if err := openTestStore(t, root).RecordOperatorAction(context.Background(), "g1", store.OpWatchStart, store.OpOriginCLI, "", ""); err != nil {
+		t.Fatal(err)
+	}
 
 	// send_back and reject.
 	opsE2ERun(t, root, cli, "review", "changes", "g1/b", "-m", "rename it")
@@ -288,14 +289,18 @@ func TestOpsAutoWatchAndKeeperSyncsNotCounted(t *testing.T) {
 	root := opsCmdSyncRepo(t)
 	opsE2ERun(t, root, opsE2EAuto(), "review", "approve", "g1/a")
 
-	// An auto watch running several passes, each a keeper pass with its sync.
+	// The auto watch of a run running several passes, each a keeper pass with its sync. g3/a
+	// is blocked in the store, which records nothing: the run starts no task, it only watches
+	// g1 and g2.
+	setStatus(t, root, "g3/a", store.TaskBlocked)
 	auto := opsE2EAuto()
+	auto.RunWatch = true
 	passes := 0
 	auto.KeepWait = func(context.Context, time.Duration) bool {
 		passes++
 		return passes < 3
 	}
-	opsE2ERun(t, root, auto, "keep", "--watch")
+	opsE2ERun(t, root, auto, "run")
 	if passes < 3 {
 		t.Fatalf("the watch ran %d passes, want 3", passes)
 	}

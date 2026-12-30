@@ -122,11 +122,12 @@ printf '%s' "$in" | exec sh ` + testenv.Quote(filepath.Join(h.dir, "status.sh"))
 	}
 }
 
-// ciRedVisKeepWatch starts `mill keep --watch` in root with an injected clock and
-// millisecond polls. Its first pass runs and queues the CI fixer, which its keeper work worker
-// runs; no further pass and no CI poll round runs until the watch is stopped. stop cancels it and waits for it to exit.
+// ciRedVisRunWatch starts `mill run` with watching enabled in root, with an injected clock and
+// millisecond polls. Its first merge check's keeper pass and its first CI poll round run and
+// queue the CI fixer, which its keeper work worker runs; no further check, pass or CI poll round
+// runs until the run is stopped. stop cancels it and waits for it to exit.
 // end is closed once it has returned: the End of waits for what the watch should do.
-func ciRedVisKeepWatch(t *testing.T, root string) (stop func(), end testenv.End) {
+func ciRedVisRunWatch(t *testing.T, root string) (stop func(), end testenv.End) {
 	t.Helper()
 	// The store stamps events with its own clock: the end of the fixer's work, stamped with this
 	// one, must not come before the CI failure it is about, so this clock is fixed after any
@@ -136,7 +137,7 @@ func ciRedVisKeepWatch(t *testing.T, root string) (stop func(), end testenv.End)
 	idle := func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false }
 	r := startAsyncRun(func(stdout, stderr io.Writer) int {
 		return Run(ctx, Env{Stdout: stdout, Stderr: stderr, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
-			EventsPoll: groupBPoll, Now: func() time.Time { return now }, KeepWait: idle, MergeWait: idle}, []string{"keep", "--watch"})
+			EventsPoll: groupBPoll, Now: func() time.Time { return now }, KeepWait: idle, MergeWait: idle, CIPollWait: idle, RunWatch: true}, []string{"run"})
 	})
 	stopped := false
 	stop = func() {
@@ -146,16 +147,16 @@ func ciRedVisKeepWatch(t *testing.T, root string) (stop func(), end testenv.End)
 		stopped = true
 		cancel()
 		if code := r.finish(t); code != ExitOK {
-			t.Errorf("mill keep --watch = %d\nstdout:\n%s\nstderr:\n%s", code, r.stdout, r.stderr)
+			t.Errorf("mill run = %d\nstdout:\n%s\nstderr:\n%s", code, r.stdout, r.stderr)
 		}
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("mill keep --watch printed:\n%s\nstderr:\n%s", r.stdout, r.stderr)
+			t.Logf("mill run printed:\n%s\nstderr:\n%s", r.stdout, r.stderr)
 		}
 		stop()
 	})
-	return stop, testenv.End{What: "mill keep --watch returned", C: r.exited}
+	return stop, testenv.End{What: "mill run returned", C: r.exited}
 }
 
 // ciRedVisRunningFix returns the ci-fix keeper work of the task, failing unless it runs.
@@ -211,14 +212,14 @@ func TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistor
 		t.Errorf("ci-stale-base action = %+v, want target %s (all: %+v)", a, newBase, acts)
 	}
 
-	// CI fails again on the new head. `mill keep --watch` queues the CI fixer and runs it as
-	// keeper work; the fake forge holds the fixer's own CI query on a barrier.
+	// CI fails again on the new head. The watch of `mill run` queues the CI fixer and runs it
+	// as keeper work; the fake forge holds the fixer's own CI query on a barrier.
 	cseStatus(t, h, "failure", unit)
 	cseRun(t, root, "sync")
 	ciRedVisNeeds(t, root, "CI red at "+fresh[:8]+": unit")
 	g := newGates(t)
 	ciRedVisHoldStatus(t, root, h, g)
-	stop, keepEnd := ciRedVisKeepWatch(t, root)
+	stop, keepEnd := ciRedVisRunWatch(t, root)
 	testenv.EventuallyUntil(t, "the CI fixer to query CI", func() bool {
 		_, err := os.Stat(filepath.Join(g.dir, "entered"))
 		return err == nil

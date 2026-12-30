@@ -103,40 +103,79 @@ func TestCombinedHoldDefersRunMergeTickWhileUnreachable(t *testing.T) {
 }
 
 // Not parallel: it replaces combinedSleepWatch.
-func TestCombinedHoldDefersKeepWatchDuringDarkWake(t *testing.T) {
+func TestCombinedHoldDefersRunMergeTickDuringDarkWake(t *testing.T) {
 	clk := chInjectSleep(t)
 	root := keepRepo(t, "true")
+	// Published, g2 is watched by `mill run g2` until it lands.
+	for _, id := range []string{"g2/a", "g2/b"} {
+		if r := run(t, root, nil, "review", "approve", id); r.code != ExitOK {
+			t.Fatalf("approve %s: %+v", id, r)
+		}
+	}
 	ctx, cancel := context.WithCancel(testenv.HangContext(t))
 	defer cancel()
-	waits := 0
-	wait := func(ctx context.Context, d time.Duration) bool {
-		waits++
-		switch waits {
-		case 1:
-			clk.sleep() // the next pass comes on a dark wake
-		case 3:
-			cancel()
+	// Each merge wait of the run's watch hands its tick to the test and goes on once the
+	// test has seen what the pass that tick started printed.
+	ticks := make(chan int)
+	proceed := make(chan struct{})
+	n := 0
+	merge := func(ctx context.Context, _ time.Duration) bool {
+		n++
+		select {
+		case ticks <- n:
+		case <-ctx.Done():
+			return false
 		}
-		return rwSleep(ctx)
+		select {
+		case <-proceed:
+			return ctx.Err() == nil
+		case <-ctx.Done():
+			return false
+		}
 	}
-	r := cwrRun(t, ctx, root, wait, cwrNewClock().now, "keep", "--watch", "--interval", "10s")
-	if r.code != ExitOK {
-		t.Fatalf("keep --watch: %+v", r)
+	out := &syncBuffer{}
+	env := Env{Stdout: out, Stderr: &syncBuffer{}, Dir: root, SchedulerPoll: groupBPoll, TaskRunPoll: groupBPoll,
+		KeepWait: ktwIdle, MergeWait: merge, CIPollWait: ktwIdle, Now: cwrNewClock().now, RunWatch: true}
+	ended := make(chan struct{})
+	code := make(chan int, 1)
+	go func() {
+		defer close(ended)
+		code <- Run(ctx, env, []string{"run", "g2"})
+	}()
+	end := testenv.End{What: "mill run returned", C: ended}
+	checks := func() int {
+		return strings.Count(out.String(), "Combined check: passed (2 branches merged: g2/a, g2/b)")
 	}
-	if waits != 3 {
-		t.Fatalf("waits = %d, want 3 passes", waits)
+
+	// Tick 1 checks; the machine then sleeps, so the pass of tick 2 comes on a dark wake.
+	testenv.ReceiveUntil(t, "merge tick 1", ticks, end)
+	testenv.EventuallyUntil(t, "the combined check of tick 1", func() bool { return checks() == 1 }, end)
+	clk.sleep()
+	testenv.SendUntil(t, "go on to tick 2", proceed, struct{}{}, end)
+	testenv.ReceiveUntil(t, "merge tick 2", ticks, end)
+	testenv.EventuallyUntil(t, "the dark wake deferral of tick 2", func() bool {
+		return strings.Contains(out.String(), "combined check deferred: the machine slept")
+	}, end)
+	testenv.SendUntil(t, "go on to tick 3", proceed, struct{}{}, end)
+	testenv.ReceiveUntil(t, "merge tick 3", ticks, end)
+	testenv.EventuallyUntil(t, "the combined check of tick 3", func() bool { return checks() == 2 }, end)
+	cancel()
+	<-ended
+	if c := <-code; c != ExitOK {
+		t.Fatalf("mill run g2 = %d:\n%s", c, out.String())
 	}
-	if n := strings.Count(r.stdout, "combined check deferred: the machine slept"); n != 1 {
-		t.Errorf("the dark wake deferral is printed %d times, want once:\n%s", n, r.stdout)
+	text := out.String()
+	if n := strings.Count(text, "combined check deferred: the machine slept"); n != 1 {
+		t.Errorf("the dark wake deferral is printed %d times, want once:\n%s", n, text)
 	}
-	// Passes 1 and 3 check; pass 2, on the dark wake, does not.
-	if n := strings.Count(r.stdout, "Combined check: passed (2 branches merged: g2/a, g2/b)"); n != 2 {
-		t.Errorf("combined checks = %d, want 2 (none on the dark wake):\n%s", n, r.stdout)
+	// Ticks 1 and 3 check; tick 2, on the dark wake, does not.
+	if n := checks(); n != 2 {
+		t.Errorf("combined checks = %d, want 2 (none on the dark wake):\n%s", n, text)
 	}
-	deferAt := strings.Index(r.stdout, "combined check deferred:")
-	if first := strings.Index(r.stdout, "Combined check: passed"); first < 0 || deferAt < first ||
-		!strings.Contains(r.stdout[deferAt:], "Combined check: passed") {
-		t.Errorf("want a check, the deferral, then a check once awake:\n%s", r.stdout)
+	deferAt := strings.Index(text, "combined check deferred:")
+	if first := strings.Index(text, "Combined check: passed"); first < 0 || deferAt < first ||
+		!strings.Contains(text[deferAt:], "Combined check: passed") {
+		t.Errorf("want a check, the deferral, then a check once awake:\n%s", text)
 	}
 }
 

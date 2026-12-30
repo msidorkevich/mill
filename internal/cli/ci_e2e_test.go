@@ -9,13 +9,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/store"
-	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // ciE2EShows asserts the CI block of `mill task show` for g1/a.
@@ -28,7 +26,7 @@ func ciE2EShows(t *testing.T, root, state, sha string) {
 	}
 }
 
-func TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix(t *testing.T) {
+func TestCIEndToEndKeepSendsAFailureBackAndShowsTheFix(t *testing.T) {
 	t.Parallel()
 	root, bare, h := ciE2ESetup(t)
 	s := openTestStore(t, root)
@@ -39,11 +37,10 @@ func TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix(t *testing.T) {
 	out := &bytes.Buffer{}
 	var fixed string // the head published after the fix
 	var queries []int
-	passes := 0
-	wait := func(ctx context.Context, _ time.Duration) bool {
-		passes++
+	// afterPass checks the state the n-th keeper pass left and sets up the next one.
+	afterPass := func(n int) {
 		queries = append(queries, len(h.ciPollCalls(t)))
-		switch passes {
+		switch n {
 		case 1: // pending was reported; a non-final state stays due
 			if got := ciE2EColumn(t, root); got != "pending" {
 				t.Errorf("review CI after pass 1 = %q, want pending", got)
@@ -77,24 +74,17 @@ func TestCIEndToEndKeepWatchSendsAFailureBackAndShowsTheFix(t *testing.T) {
 				t.Errorf("review CI after pass 3 = %q, want success", got)
 			}
 		case 4: // success is final at the published head: nothing was due
-			return false
-		}
-		select {
-		case <-time.After(time.Millisecond):
-			return true
-		case <-ctx.Done():
-			return false
 		}
 	}
 
-	// The deadline, the test binary's, only ends a watch that stopped calling wait.
-	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangLimit(t))
-	defer cancel()
-	var errb bytes.Buffer
-	env := Env{Stdout: out, Stderr: &errb, Dir: root, KeepWait: wait}
-	code := Run(ctx, env, []string{"keep", "g1", "--watch", "--interval", keepMinInterval.String()})
-	if code != ExitOK || passes != 4 {
-		t.Fatalf("code = %d after %d passes\nstdout:\n%s\nstderr:\n%s", code, passes, out, errb.String())
+	// Four one-shot keeper passes of g1, each checked before the next.
+	for n := 1; n <= 4; n++ {
+		r := run(t, root, nil, "keep", "g1")
+		out.WriteString(r.stdout)
+		if r.code != ExitOK {
+			t.Fatalf("keep g1 pass %d = %d\nstdout:\n%s\nstderr:\n%s", n, r.code, out, r.stderr)
+		}
+		afterPass(n)
 	}
 	// Pass 2 reads the failure, then reads CI again before the fix starts.
 	if want := []int{1, 2, 1, 0}; !reflect.DeepEqual(queries, want) {

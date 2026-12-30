@@ -337,7 +337,7 @@ func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
 	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
 		t.Fatalf("g2/q = %s/%s after g1/c published, want running in its gate", st, ph)
 	}
-	// Each check's work is printed as `mill keep --watch` prints it: below the goal's header,
+	// Each check's work is printed as a keeper pass prints it: below the goal's header,
 	// also at the later check, although an earlier one printed that header too.
 	const restacked = "\ng1/c: restacked onto main ("
 	var blocks []string
