@@ -79,9 +79,12 @@ func TestCIRerunResultRedAtSameHeadBlocksWithBothFailuresAndQueuesNoFixer(t *tes
 	e.nextPass(t)
 
 	st := ciFixStatus(t, e.ciFixEnv)
-	want := "CI failed twice at " + short(pub) + ": first run: TestFlaky; re-run: TestMine; fix them with mill review changes " + taskID + " or re-run CI by hand"
+	want := "CI failed twice at " + short(pub) + ": first run: TestFlaky; re-run: TestMine; it clears by itself once CI at " + short(pub) + " passes (re-run it), or send it back with mill review changes " + taskID
 	if st.Status != store.TaskBlocked || st.Reason != want {
 		t.Fatalf("status = %s, reason = %q; want blocked with %q\n%s", st.Status, st.Reason, want, e.out)
+	}
+	if st.BlockClear == nil || *st.BlockClear != (store.BlockClear{Kind: store.ClearCIGreen, Ref: pub}) {
+		t.Fatalf("block clear = %+v; want ci-green at %s", st.BlockClear, pub)
 	}
 	if q := e.queued(t); q != 0 {
 		t.Fatalf("queued fixers = %d, want 0", q)

@@ -191,9 +191,9 @@ func (k *keeper) ciFailedTwice(ctx context.Context, id string, rec cistatus.Reco
 		}
 	}
 	slices.Sort(second)
-	reason := fmt.Sprintf("CI failed twice at %s: first run: %s; re-run: %s; fix them with mill review changes %s or re-run CI by hand",
-		strx.Short(rec.SHA), strings.Join(rr.Failed, ", "), strings.Join(slices.Compact(second), ", "), id)
-	return k.claims().Block(ctx, id, reason)
+	reason := fmt.Sprintf("CI failed twice at %s: first run: %s; re-run: %s; it clears by itself once CI at %s passes (re-run it), or send it back with mill review changes %s",
+		strx.Short(rec.SHA), strings.Join(rr.Failed, ", "), strings.Join(slices.Compact(second), ", "), strx.Short(rec.SHA), id)
+	return k.claims().BlockWithClear(ctx, id, reason, store.BlockClear{Kind: store.ClearCIGreen, Ref: rec.SHA})
 }
 
 // ciHoldFlaky proposes the goal that fixes tests, which failed again in the re-run of the CI

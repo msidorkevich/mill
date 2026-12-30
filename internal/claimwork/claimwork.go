@@ -227,6 +227,27 @@ func (w *Worker) Block(ctx context.Context, id, reason string) error {
 	return nil
 }
 
+// BlockWithClear blocks task id with reason and records c as what clears the block
+// (store.BlockWithClear). It applies Block's guards: a task that landed or was dropped
+// meanwhile is not blocked (a *GoneError), and a reason that names a host failure blocks
+// nothing (hostFailed).
+func (w *Worker) BlockWithClear(ctx context.Context, id, reason string, c store.BlockClear) error {
+	if err := hostFailed(id, reason); err != nil {
+		return err
+	}
+	if err := w.Gone(ctx, id); err != nil {
+		return err
+	}
+	if err := w.Store.BlockWithClear(ctx, id, reason, c); err != nil {
+		if gerr := w.Gone(ctx, id); gerr != nil {
+			return gerr
+		}
+		return fmt.Errorf("block %s (%s): %w", id, reason, err)
+	}
+	w.blocked(id, reason)
+	return nil
+}
+
 // BlockPublish blocks task id with reason because publishing its approved, verified attempt
 // failed, keeping the approval (store.BlockPublishCause). attempt is the approved attempt.
 // failure is the publish's error, if the publish is what failed: a publish.BaseMovedRefusal is
