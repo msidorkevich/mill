@@ -401,7 +401,19 @@ func TestGateRunsInGivenDirAndLeavesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dir := strings.TrimSpace(string(b)); dir != e.wt {
+	// The shell reports the physical path, which differs from the given one when the temp
+	// directory is reached through a symlink (/var is /private/var on macOS), so the two are
+	// compared as files.
+	dir := strings.TrimSpace(string(b))
+	ran, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("the gate ran in %s: %v", dir, err)
+	}
+	given, err := os.Stat(e.wt)
+	if err != nil {
+		t.Fatalf("the given worktree is gone: %v", err)
+	}
+	if !os.SameFile(ran, given) {
 		t.Fatalf("the gate ran in %s; want the given %s", dir, e.wt)
 	}
 	if _, err := os.Stat(e.wt); err != nil {
