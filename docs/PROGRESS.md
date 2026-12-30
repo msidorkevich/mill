@@ -5175,6 +5175,50 @@ docs task ticks it and moves it into the goal's section.
   restart onto it") and, for `mill run`, restart onto the new binary (finding 360) or stop, instead of
   retrying a query that can no longer work; a migration should not drop or rename what a binary one
   version older still reads while it runs.
+- [ ] Finding 362: an implementer that times out because the host is overloaded blocks its task.
+  `g188/pipeline-gate-command` attempt 6 ran the `internal/cli` and `internal/keeper` tests itself
+  and polled their log while the host's load was 80-100; the tests never finished, the implementer
+  hit its one-hour limit, and the task blocked ("implementer timed out after 1h0m0s"). A timeout
+  under a load far above the host's cores is the host's, not the task's: the task should go back
+  to pending and start again when the load is down, without spending an attempt.
+- [ ] Finding 363: a test timeout under load counts as the change's failure, and its triage adds
+  load. With four goals and four gates on 8 cores, `internal/cli` (and once `internal/keeper`) hit
+  `go test`'s 20-minute limit in five gates in a row; mill sent the tasks back as failed, then
+  re-ran the failing tests and ran the whole suite again on the task's starting point to see
+  whether the base fails too, each another 20 minutes of full load. A package that timed out is
+  not evidence about the change: mill should re-run it once the load is down, and not triage a
+  timeout on the base.
+- [ ] Finding 364: a stopped agent's processes keep running. When `g188/pipeline-gate-command`
+  attempt 6 timed out at 13:56, the `go test ./internal/cli/ ./internal/keeper/` it had started kept
+  running for 25 more minutes (the operator killed it), next to attempt 7's own tests in the same
+  worktree, and test helper shells it had started were left behind with parent 1. Stopping an
+  agent should stop its whole process group.
+- [ ] Finding 365: a check on the base that did not finish is read as "the base fails too". When
+  the operator stopped two triage checks on the base, mill blocked both tasks with "gate command(s)
+  `make check` fail on the task's starting point ... too, so this task did not cause them; fix it
+  on master". A base check that was killed or timed out says nothing about the base, and should
+  not block the task.
+- [ ] Finding 366: re-runs of failed tests and triage checks on the base run outside
+  `max_parallel_gates`. With the limit at 2, five full test suites ran at once (load 97): two
+  gates, two re-runs and a base check, and a lowered limit did not touch gates that already ran.
+  Each timeout started a re-run and a base check, which timed out in turn. A gate's re-run and its
+  base check should hold the task's gate slot. The dashboard meanwhile showed the first run's
+  `make: *** [Makefile:103: test] Error 1` as the task's latest action for 40 minutes, while a
+  different step was running.
+- [ ] Finding 367: a failure that shows only on macOS reaches master unseen, and nothing fixes it.
+  `TestGateRunsInGivenDirAndLeavesIt` (`internal/gatecmd`, from #1500) compared the directory the
+  shell reported with the one the test gave as strings; on macOS `/var` is `/private/var`, so it
+  failed on every macOS run. Pull requests run only the Linux check, so it landed, and master's
+  macOS check was red from 13:09. `mill needs` reported "base branch master is red", but mill
+  did not plan a fix as it does for a flaky test (`g189`); the operator planned `g194`. A master
+  that is red in a test should get a fix goal by itself, and a path comparison in tests should
+  compare files (`os.SameFile`), not strings.
+- [ ] Finding 368: the fix for a red base is held because the base is red. While master was red,
+  the scheduler held every task whose owns reach `internal/gatecmd` (`internal/scheduler/
+  basehold.go`), nine tasks of five goals, including `g194/gatecmd-symlink-dir`, the one task that
+  fixes the failing test: it owns `internal/gatecmd/gatecmd_test.go`. Nothing could make the base
+  green, so the hold could never clear; the operator fixed the test by hand. A task that owns the
+  failing test's file or package, or a goal made to fix the red base, must not be held by it.
 
 ### Later
 
