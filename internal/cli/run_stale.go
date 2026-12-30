@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 	"github.com/msidorkevich/mill/internal/binstale"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/runlock"
+	"github.com/msidorkevich/mill/internal/store"
 )
 
 // staleCheckInterval is how often a run checks for a replaced mill binary or config keys
@@ -24,8 +26,11 @@ type unknownKeysReporter interface {
 // startStaleCheck watches, on each wait of env.StaleWait, whether the mill binary
 // (env.Executable) was replaced since the run started and whether .mill/config.toml has keys
 // this mill does not know. On the first finding it prints one line saying to restart the run
-// and marks lock stale; it then stops checking. env.liveConfig, when set, is read before each
-// config check so a changed file is reloaded. The returned stop ends the check and waits for it.
+// and marks lock stale; it then checks only the schema. env.liveConfig, when set, is read
+// before each config check so a changed file is reloaded. On every wait it also checks the
+// schema of the stores the invocation opened (env.schema): a database migrated by a newer
+// mill prints one line, marks lock stale and stops the run through env.schema, so Run exits
+// with ExitSchemaNewer. The returned stop ends the check and waits for it.
 func startStaleCheck(ctx context.Context, env Env, lock *runlock.Lock, reloader unknownKeysReporter) (stop func()) {
 	var watch *binstale.Watch
 	exe, err := env.executable()
@@ -40,8 +45,20 @@ func startStaleCheck(ctx context.Context, env Env, lock *runlock.Lock, reloader 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		lastErr := ""
+		lastErr, lastSchemaErr := "", ""
+		stale := false
 		for env.staleWait(ctx, staleCheckInterval) {
+			if newer := schemaFinding(ctx, env, &lastSchemaErr); newer != nil {
+				fmt.Fprintf(env.Stdout, "mill run: %s\n", newer.Error())
+				if err := lock.MarkStale(newer.Error()); err != nil {
+					fmt.Fprintf(env.Stdout, "mill run: %v\n", err)
+				}
+				env.schema.stopNewerSchema(newer)
+				return
+			}
+			if stale {
+				continue
+			}
 			line, reason := staleFinding(env, exe, watch, reloader, &lastErr)
 			if line == "" {
 				continue
@@ -50,13 +67,37 @@ func startStaleCheck(ctx context.Context, env Env, lock *runlock.Lock, reloader 
 			if err := lock.MarkStale(reason); err != nil {
 				fmt.Fprintf(env.Stdout, "mill run: %v\n", err)
 			}
-			return
+			stale = true
 		}
 	}()
 	return func() {
 		cancel()
 		wg.Wait()
 	}
+}
+
+// schemaFinding checks the schema of each store the invocation opened and returns the first
+// newer-schema error. A check that cannot read the version is printed once per distinct
+// error and is not a finding.
+func schemaFinding(ctx context.Context, env Env, lastErr *string) *store.SchemaNewerError {
+	for _, s := range env.schema.openedStores() {
+		err := s.CheckSchema(ctx)
+		if err == nil {
+			continue
+		}
+		var newer *store.SchemaNewerError
+		if errors.As(err, &newer) {
+			return newer
+		}
+		if ctx.Err() != nil {
+			return nil // the run is ending; the failed read says nothing about the database
+		}
+		if msg := err.Error(); msg != *lastErr {
+			*lastErr = msg
+			fmt.Fprintf(env.Stdout, "mill run: checking the mill database for a newer schema failed: %v; the check runs again in a minute\n", err)
+		}
+	}
+	return nil
 }
 
 // staleFinding returns the line to print and the lock's stale reason when the run is stale,

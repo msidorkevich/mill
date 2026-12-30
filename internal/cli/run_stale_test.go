@@ -12,6 +12,7 @@ import (
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/runner"
+	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
 
@@ -179,5 +180,52 @@ func TestRunStaleNothingChangedNeverMarksTheLock(t *testing.T) {
 	}
 	if out := r.stdout.String(); strings.Contains(out, "restart it") || strings.Contains(out, "cannot watch") {
 		t.Fatalf("unexpected stale output\n%s", out)
+	}
+}
+
+func TestRunStaleNewerSchemaMarksTheLockAndStopsTheRun(t *testing.T) {
+	r := runStaleStart(t)
+	s := wrdStore(t, r.root)
+	if err := store.SimulateNewerSchema(context.Background(), s, store.LatestVersion+1, store.LatestVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	r.check(t)
+	// The blocked agent keeps the run, and so its lock, up after the stop.
+	testenv.EventuallyUntil(t, "the lock to be marked stale", func() bool { return r.lockStale(t) != "" }, r.end())
+	if st := r.lockStale(t); !strings.Contains(st, "migrated by a newer mill") {
+		t.Fatalf("stale reason %q does not name the newer schema", st)
+	}
+	close(r.release)
+	r.finished.Do(func() {})
+	if code := testenv.ReceiveUntil(t, "the run to end", r.done, r.end()); code != ExitSchemaNewer {
+		t.Fatalf("mill run exit = %d, want %d", code, ExitSchemaNewer)
+	}
+	if n := strings.Count(r.stdout.String(), "mill run: the mill database was migrated by a newer mill"); n != 1 {
+		t.Fatalf("%d schema lines, want 1\n%s", n, r.stdout.String())
+	}
+}
+
+func TestStaleSchemaReadFailurePrintsOnceAndIsNoFinding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "mill.db"), store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil { // a closed store cannot read its schema version
+		t.Fatal(err)
+	}
+	guard := &schemaGuard{}
+	guard.opened(s)
+	out := &syncBuffer{}
+	env := Env{Stdout: out, schema: guard}
+	last := ""
+	for range 3 {
+		if newer := schemaFinding(ctx, env, &last); newer != nil {
+			t.Fatalf("a read failure was a newer-schema finding: %v", newer)
+		}
+	}
+	if n := strings.Count(out.String(), "checking the mill database for a newer schema failed"); n != 1 {
+		t.Fatalf("%d read failure lines, want 1\n%s", n, out.String())
 	}
 }
