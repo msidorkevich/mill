@@ -50,15 +50,28 @@ define run_contract_tests
 @[ "$$(sh scripts/gate-pkgs.sh)" = ./... ] || { test -r scripts/contract-tests.txt && { $(CONTRACT_TESTS) true; }; }
 endef
 
+# In the gate (MILL_GATE_CHANGED_FILES set), scripts/gate-steps.sh decides whether step $(1) (fmt, vet
+# or lint-workflows) can be skipped. gate_skip is the reason when the script succeeds and prints a line
+# starting "skip: ", without that prefix and the step name; it is empty when the script prints run or
+# anything else, or fails, so an answer it cannot decide never skips. Without MILL_GATE_CHANGED_FILES
+# it is empty and the script is not called. Only shell builtins run.
+gate_skip = $(if $(MILL_GATE_CHANGED_FILES),$(call gate_reason,$(1),$(shell MILL_GATE_CHANGED_FILES='$(subst ','\'',$(MILL_GATE_CHANGED_FILES))'; export MILL_GATE_CHANGED_FILES; out=$$(sh scripts/gate-steps.sh $(1) 2>/dev/null) && printf '%s\n' "$$out")))
+gate_reason = $(if $(filter skip:,$(firstword $(2))),$(subst skip: $(1): ,,$(2)))
+# The recipe line $(2), or, when the gate skips step $(1), one line saying why: "<target> skipped: <reason>".
+gate_step = $(if $(call gate_skip,$(1)),@echo '$@ skipped: $(subst ','\'',$(call gate_skip,$(1)))',$(2))
+
 .PHONY: check ci fmt vet vet-darwin lint-workflows test flaky stress cache-check build install clean
 
 # The gate for mill itself: formatting, vet, the darwin vet, workflow lint, tests. Zero tokens; no network once the
-# pinned actionlint is in the Go module cache.
+# pinned actionlint is in the Go module cache. In the gate (MILL_GATE_CHANGED_FILES set) it skips the
+# steps the change cannot affect (scripts/gate-steps.sh): fmt and both vets for a docs-only change,
+# lint-workflows unless .github/workflows/, scripts/lint-workflows.sh or the Makefile changed. Run by
+# hand, without the variable, it runs every step.
 check: fmt vet vet-darwin lint-workflows test
 
 # What CI runs: the gate's formatting, vet, darwin vet and workflow lint, then every test once, the ones behind the e2e build
 # tag included (the slow end-to-end tests of internal/cli). check leaves those out; vet compiles
-# them, so they cannot rot unseen.
+# them, so they cannot rot unseen. CI sets no MILL_GATE_CHANGED_FILES, so ci always runs every step.
 ci: fmt vet vet-darwin lint-workflows
 	$(call run_tests,-tags e2e $(GOTESTFLAGS),$(CI_PKGS))
 
@@ -81,27 +94,32 @@ check ci test flaky stress cache-check: export GIT_CONFIG_VALUE_2 = true
 check ci test flaky stress cache-check: export GIT_CONFIG_NOSYSTEM = 1
 check ci test flaky stress cache-check: export GIT_CONFIG_GLOBAL = /dev/null
 
+# Skipped in the gate when only docs changed (scripts/gate-steps.sh fmt); always runs in ci.
 fmt:
-	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	$(call gate_step,fmt,@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi)
 
 # Lints .github/workflows with the pinned actionlint, run through go run (scripts/lint-workflows.sh):
-# not a go.mod dependency, fetched into the module cache on the first run.
+# not a go.mod dependency, fetched into the module cache on the first run. Skipped in the gate unless
+# .github/workflows/, scripts/lint-workflows.sh or the Makefile changed (scripts/gate-steps.sh
+# lint-workflows); always runs in ci.
 ACTIONLINT_VERSION = v1.7.12
 lint-workflows:
-	ACTIONLINT_VERSION=$(ACTIONLINT_VERSION) $(SHELL) scripts/lint-workflows.sh .github/workflows
+	$(call gate_step,lint-workflows,ACTIONLINT_VERSION=$(ACTIONLINT_VERSION) $(SHELL) scripts/lint-workflows.sh .github/workflows)
 
 # -tags e2e compiles the test files behind //go:build e2e too, though check does not run them.
 # In the gate (MILL_GATE_CHANGED_FILES set) it vets the packages make test tests; otherwise, or when
-# the script prints ./... or fails, ./....
+# the script prints ./... or fails, ./.... Skipped in the gate when only docs changed
+# (scripts/gate-steps.sh vet); always runs in ci.
 vet:
-	go vet -tags e2e $(VET_PKGS)
+	$(call gate_step,vet,go vet -tags e2e $(VET_PKGS))
 
 # Vets the darwin build on any host, with and without the e2e tag, so a darwin-only compile error
 # fails the gate on Linux too. CGO is off: the cross-compile needs no darwin C toolchain.
-# Scoped to the packages of make test in the gate, like vet.
+# Scoped to the packages of make test in the gate, and skipped there with vet when only docs changed
+# (scripts/gate-steps.sh vet); always runs in ci.
 vet-darwin:
-	GOOS=darwin CGO_ENABLED=0 go vet $(VET_PKGS)
-	GOOS=darwin CGO_ENABLED=0 go vet -tags e2e $(VET_PKGS)
+	$(call gate_step,vet,GOOS=darwin CGO_ENABLED=0 go vet $(VET_PKGS))
+	$(if $(call gate_skip,vet),,GOOS=darwin CGO_ENABLED=0 go vet -tags e2e $(VET_PKGS))
 
 test:
 	$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests))
