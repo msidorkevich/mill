@@ -35,7 +35,11 @@ func (*Exec) Start(ctx context.Context, spec ProcSpec) (Handle, error) {
 		cmd.Env = []string{} // nil would inherit mill's environment
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return KillGroup(cmd.Process.Pid) }
+	// A cancelled worker gets StopGrace to exit, then its whole tree is killed.
+	cmd.Cancel = func() error { return StopTree(cmd.Process.Pid, StopGrace, ReapPoll) }
+	// Wait gives up on a worker that outlives the stop by this much and kills it, so a
+	// cancelled worker can never hang Wait.
+	cmd.WaitDelay = 2 * StopGrace
 
 	var files []*os.File
 	closeAll := func() {
@@ -146,4 +150,5 @@ func cpuOf(ps *os.ProcessState) (time.Duration, bool) {
 	return ps.UserTime() + ps.SystemTime(), true
 }
 
-func (h *execHandle) Kill() error { return KillGroup(h.cmd.Process.Pid) }
+// Kill stops the worker's whole process tree: SIGTERM, then SIGKILL after StopGrace.
+func (h *execHandle) Kill() error { return StopTree(h.cmd.Process.Pid, StopGrace, ReapPoll) }
