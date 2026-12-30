@@ -30,7 +30,7 @@ CONTRACT_TESTS = $(shell awk 'NF >= 2 { printf "go test $(GOTESTFLAGS) -run \047
 # When MILL_TEST_REPORT_DIR is set, the go test JSON stream is written there as go-test.json.
 # Each branch ends in the test run itself, so its exit status is the recipe's.
 define run_tests
-@if command -v gotestsum >/dev/null 2>&1; then \
+if command -v gotestsum >/dev/null 2>&1; then \
 	fmt=pkgname-and-test-fails; [ -t 1 ] && fmt=dots-v2; fmt=$${GOTESTSUM_FORMAT:-$$fmt}; \
 	set -x; \
 	gotestsum --format "$$fmt" $${MILL_TEST_REPORT_DIR:+--jsonfile "$$MILL_TEST_REPORT_DIR/go-test.json"} $(if $(JUNITFILE),--junitfile "$(JUNITFILE)") -- $(1) $(2); \
@@ -47,7 +47,14 @@ endef
 # already). A script that fails prints something else, so the contract tests run then. The list must
 # exist: test -r fails the recipe when it does not.
 define run_contract_tests
-@[ "$$(sh scripts/gate-pkgs.sh)" = ./... ] || { test -r scripts/contract-tests.txt && { $(CONTRACT_TESTS) true; }; }
+[ "$$(sh scripts/gate-pkgs.sh)" = ./... ] || { test -r scripts/contract-tests.txt && { $(CONTRACT_TESTS) true; }; }
+endef
+
+# Runs the shell commands $(2) as the step named $(1) and prints one line "<step>: <N>s" with its
+# duration in whole seconds (date +%s) whether it passes or fails. The commands run in a subshell, so
+# an exit in them ends the step, not the line; the line's exit status is theirs.
+define timed
+@start=$$(date +%s); ( $(2) ); st=$$?; echo "$(1): $$(( $$(date +%s) - start ))s"; exit $$st
 endef
 
 # In the gate (MILL_GATE_CHANGED_FILES set), scripts/gate-steps.sh decides whether step $(1) (fmt, vet
@@ -57,8 +64,9 @@ endef
 # it is empty and the script is not called. Only shell builtins run.
 gate_skip = $(if $(MILL_GATE_CHANGED_FILES),$(call gate_reason,$(1),$(shell MILL_GATE_CHANGED_FILES='$(subst ','\'',$(MILL_GATE_CHANGED_FILES))'; export MILL_GATE_CHANGED_FILES; out=$$(sh scripts/gate-steps.sh $(1) 2>/dev/null) && printf '%s\n' "$$out")))
 gate_reason = $(if $(filter skip:,$(firstword $(2))),$(subst skip: $(1): ,,$(2)))
-# The recipe line $(2), or, when the gate skips step $(1), one line saying why: "<target> skipped: <reason>".
-gate_step = $(if $(call gate_skip,$(1)),@echo '$@ skipped: $(subst ','\'',$(call gate_skip,$(1)))',$(2))
+# The shell commands $(2) of step $(1), timed as $@, or, when the gate skips the step, one line saying
+# why: "<target> skipped: <reason>" (and no duration line).
+gate_step = $(if $(call gate_skip,$(1)),@echo '$@ skipped: $(subst ','\'',$(call gate_skip,$(1)))',$(call timed,$@,$(2)))
 
 .PHONY: check ci fmt vet vet-darwin lint-workflows test flaky stress cache-check build install clean
 
@@ -73,7 +81,7 @@ check: fmt vet vet-darwin lint-workflows test
 # tag included (the slow end-to-end tests of internal/cli). check leaves those out; vet compiles
 # them, so they cannot rot unseen. CI sets no MILL_GATE_CHANGED_FILES, so ci always runs every step.
 ci: fmt vet vet-darwin lint-workflows
-	$(call run_tests,-tags e2e $(GOTESTFLAGS),$(CI_PKGS))
+	$(call timed,test,$(call run_tests,-tags e2e $(GOTESTFLAGS),$(CI_PKGS)))
 
 # Every git a test starts runs without automatic maintenance or gc, so none leaves a
 # detached process behind (the same settings internal/testenv.DisableGitMaintenance adds).
@@ -96,7 +104,7 @@ check ci test flaky stress cache-check: export GIT_CONFIG_GLOBAL = /dev/null
 
 # Skipped in the gate when only docs changed (scripts/gate-steps.sh fmt); always runs in ci.
 fmt:
-	$(call gate_step,fmt,@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi)
+	$(call gate_step,fmt,out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi)
 
 # Lints .github/workflows with the pinned actionlint, run through go run (scripts/lint-workflows.sh):
 # not a go.mod dependency, fetched into the module cache on the first run. Skipped in the gate unless
@@ -118,17 +126,15 @@ vet:
 # Scoped to the packages of make test in the gate, and skipped there with vet when only docs changed
 # (scripts/gate-steps.sh vet); always runs in ci.
 vet-darwin:
-	$(call gate_step,vet,GOOS=darwin CGO_ENABLED=0 go vet $(VET_PKGS))
-	$(if $(call gate_skip,vet),,GOOS=darwin CGO_ENABLED=0 go vet -tags e2e $(VET_PKGS))
+	$(call gate_step,vet,GOOS=darwin CGO_ENABLED=0 go vet $(VET_PKGS) && GOOS=darwin CGO_ENABLED=0 go vet -tags e2e $(VET_PKGS))
 
 test:
-	$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests))
-	$(call run_tests,$(GOTESTFLAGS),$(TEST_PKGS))
+	$(call timed,test,$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests) && )$(call run_tests,$(GOTESTFLAGS),$(TEST_PKGS)))
 
 # Repeats every test, the e2e ones included, three times under the race detector to expose flaky
 # tests. Not part of check.
 flaky:
-	$(call run_tests,-tags e2e -count=3 -race -timeout 30m,./...)
+	@$(call run_tests,-tags e2e -count=3 -race -timeout 30m,./...)
 
 # Repeats tests while busy loops overload the CPUs (scripts/stress.sh), to expose tests that depend
 # on the speed of the machine. TESTS, PKGS, COUNT and BURNERS are make or environment variables; make

@@ -62,6 +62,7 @@ func mkRunMake(t *testing.T, r mkRun) mkResult {
 	if err := os.WriteFile(filepath.Join(dir, "Makefile"), makefile, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	mkLinkDate(t, bin)
 	tools := []string{"go"}
 	if r.gotestsum {
 		tools = append(tools, "gotestsum")
@@ -319,6 +320,7 @@ func mkRunCacheCheck(t *testing.T, exit string, extraEnv []string, args ...strin
 	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "w.yml"), []byte("on: push\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	mkLinkDate(t, bin)
 	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(mkFakeGo))
 	testenv.WriteExecutable(t, filepath.Join(bin, "gofmt"), []byte("#!/bin/sh\nexit 0\n"))
 
@@ -660,10 +662,9 @@ func TestMakeCheckAndCIWithoutAChangedFilesListDoNotCallTheGateStepsScript(t *te
 		out := mkDryRun(t, target, "GOTESTFLAGS=-count=1")
 		for _, want := range []string{
 			`out=$(gofmt -l .); if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi`,
-			"\ngo vet -tags e2e ./...\n",
-			"\n" + darwinVet + "\n",
-			"\n" + darwinVetE2E + "\n",
-			"\nACTIONLINT_VERSION=v1.7.12 /bin/sh scripts/lint-workflows.sh .github/workflows\n",
+			"( go vet -tags e2e ./... )",
+			"( " + darwinVet + " && " + darwinVetE2E + " )",
+			"( ACTIONLINT_VERSION=v1.7.12 /bin/sh scripts/lint-workflows.sh .github/workflows )",
 		} {
 			if !strings.Contains(out, want) {
 				t.Errorf("make -n %s does not print %q:\n%s", target, want, out)
@@ -672,5 +673,91 @@ func TestMakeCheckAndCIWithoutAChangedFilesListDoNotCallTheGateStepsScript(t *te
 		if strings.Contains(out, "gate-steps") || strings.Contains(out, "skipped") {
 			t.Errorf("make -n %s without a list calls the gate steps script:\n%s", target, out)
 		}
+	}
+}
+
+// mkLinkDate puts the real date into bin, a PATH of fake tools: the timing of every Makefile step
+// calls it.
+func mkLinkDate(t *testing.T, bin string) {
+	t.Helper()
+	date, err := exec.LookPath("date")
+	if err != nil {
+		t.Skip("date is not installed")
+	}
+	if err := os.Symlink(date, filepath.Join(bin, "date")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mkDurSteps are the steps of make check, in order. Each prints one duration line.
+var mkDurSteps = []string{"fmt", "vet", "vet-darwin", "lint-workflows", "test"}
+
+// mkDurRun runs make target in a copy of the Makefile with a fake go that runs goScript, a fake
+// gofmt and a fake gotestsum on PATH, next to the real scripts/lint-workflows.sh (the fake go acts as
+// actionlint). It returns what make printed and its error.
+func mkDurRun(t *testing.T, target, goScript string) (string, error) {
+	t.Helper()
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	repoWriteFiles(t, dir, "Makefile", "scripts/lint-workflows.sh")
+	if err := os.MkdirAll(filepath.Join(dir, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".github", "workflows", "w.yml"), []byte("on: push\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mkLinkDate(t, bin)
+	testenv.WriteExecutable(t, filepath.Join(bin, "go"), []byte(goScript))
+	testenv.WriteExecutable(t, filepath.Join(bin, "gofmt"), []byte("#!/bin/sh\nexit 0\n"))
+	testenv.WriteExecutable(t, filepath.Join(bin, "gotestsum"), []byte("#!/bin/sh\nexit 0\n"))
+	cmd := exec.Command(makeBin, target)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + bin, "HOME=" + dir, "MILL_TEST_REPORT_DIR="}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// mkDurCount returns how many lines of out are exactly "<step>: <N>s".
+func mkDurCount(out, step string) int {
+	n := 0
+	for _, line := range strings.Split(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, step+": "); ok && strings.HasSuffix(rest, "s") {
+			digits := strings.TrimSuffix(rest, "s")
+			if digits != "" && strings.Trim(digits, "0123456789") == "" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func TestMakeCheckPrintsOneDurationPerStep(t *testing.T) {
+	for _, target := range []string{"check", "ci"} {
+		out, err := mkDurRun(t, target, "#!/bin/sh\nexit 0\n")
+		if err != nil {
+			t.Fatalf("make %s: %v\n%s", target, err, out)
+		}
+		for _, step := range mkDurSteps {
+			if got := mkDurCount(out, step); got != 1 {
+				t.Errorf("make %s printed %d %q duration lines, want 1:\n%s", target, got, step, out)
+			}
+		}
+	}
+}
+
+func TestMakeStepDurationKeepsTheFailureStatus(t *testing.T) {
+	out, err := mkDurRun(t, "check", "#!/bin/sh\nexit 3\n")
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("make check with a failing go did not fail: %v\n%s", err, out)
+	}
+	if got := mkDurCount(out, "vet"); got != 1 {
+		t.Errorf("make check printed %d vet duration lines, want 1:\n%s", got, out)
+	}
+	if !strings.Contains(out, "Error 3") {
+		t.Errorf("make check did not fail with the status 3 of go vet:\n%s", out)
 	}
 }
