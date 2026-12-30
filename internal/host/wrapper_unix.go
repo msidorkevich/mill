@@ -75,6 +75,7 @@ type wrapperConfig struct {
 	poll         time.Duration // how often pid and exit files are polled
 	startTimeout time.Duration // how long Start waits for the pid file
 	grace        time.Duration // how long Wait waits for the exit file once the wrapper is gone
+	stopGrace    time.Duration // how long a stopped worker's tree has to exit after SIGTERM; 0 = StopGrace
 	pgrun        []string      // argv prefix that starts the worker in a new process group; empty = pgrunPrefix's default
 
 	keepFailed time.Duration               // how long a failed worker's window stays open; 0 = close at once
@@ -297,6 +298,17 @@ func (h *wrapperHandle) pause() {
 	h.cfg.sleep(h.cfg.poll)
 }
 
+// stopTree stops the process tree of pid with StopTree, waiting out the stop grace on the
+// handle's clock.
+func (h *wrapperHandle) stopTree(pid int) error {
+	clk := rclkClock{now: h.now, sleep: h.cfg.sleep}
+	if clk.sleep == nil {
+		clk.sleep = time.Sleep
+	}
+	table := func() (map[int]ProcInfo, error) { return ProcessTable("") }
+	return stopTree(pid, orDefault(h.cfg.stopGrace, StopGrace), orDefault(h.cfg.poll, defaultPoll), clk, table)
+}
+
 // closeWindow closes the worker's window once; later calls return the first result.
 func (h *wrapperHandle) closeWindow() error {
 	h.closeOnce.Do(func() { h.closeErr = h.win.close() })
@@ -353,9 +365,9 @@ func (h *wrapperHandle) readPID() (pid, wrapperPID int, ok bool) {
 	return pid, wpid, true
 }
 
-// abandonStart ends a start whose context was done after the window opened: it kills the
-// worker's process group once the wrapper has named it, closes the window, which ends the
-// wrapper, and kills the group again in case the wrapper named it meanwhile. The error, a
+// abandonStart ends a start whose context was done after the window opened: it stops the
+// worker's process tree once the wrapper has named it, closes the window, which ends the
+// wrapper, and stops the tree again in case the wrapper named it meanwhile. The error, a
 // host failure, names the cancellation.
 func (h *wrapperHandle) abandonStart() error {
 	var errs []error
@@ -366,8 +378,8 @@ func (h *wrapperHandle) abandonStart() error {
 			return
 		}
 		killed = pid
-		if err := KillGroup(pid); err != nil {
-			errs = append(errs, fmt.Errorf("%s host: kill process group %d of the cancelled worker: %w; stop it by hand", h.kind, pid, err))
+		if err := h.stopTree(pid); err != nil {
+			errs = append(errs, fmt.Errorf("%s host: stop the process tree of the cancelled worker %d: %w; stop it by hand", h.kind, pid, err))
 		}
 	}
 	kill()
@@ -591,13 +603,13 @@ func (h *wrapperHandle) Wait() (Exit, error) {
 	return ex, errors.Join(killErr, h.releaseWindow(code != 0))
 }
 
-// stopLost ends a lost attempt: it kills the worker's process group and waits, up to
+// stopLost ends a lost attempt: it stops the worker's process tree and waits, up to
 // StartTimeout, until the outer wrapper has exited and no process is left in the group.
 // The wrapper outlives a closed window when the terminal does not kill it (it then writes
 // the exit file once the worker dies), so without the wait it could write after Wait.
 func (h *wrapperHandle) stopLost() error {
-	if err := KillGroup(h.pid); err != nil {
-		return fmt.Errorf("%s host: kill process group %d of the lost worker: %w", h.kind, h.pid, err)
+	if err := h.stopTree(h.pid); err != nil {
+		return fmt.Errorf("%s host: stop the process tree of the lost worker %d: %w", h.kind, h.pid, err)
 	}
 	deadline := h.now().Add(h.cfg.startTimeout)
 	for {
@@ -626,14 +638,14 @@ func (h *wrapperHandle) stopLost() error {
 	}
 }
 
-// Kill stops the process group, waits for the wrapper to record the exit and to be reaped,
+// Kill stops the worker's process tree (SIGTERM, then SIGKILL after the stop grace), waits for the wrapper to record the exit and to be reaped,
 // and closes the window.
 func (h *wrapperHandle) Kill() error {
 	h.mu.Lock()
 	h.killed = true
 	h.mu.Unlock()
-	if err := KillGroup(h.pid); err != nil {
-		return fmt.Errorf("%s host: kill process group %d: %w", h.kind, h.pid, err)
+	if err := h.stopTree(h.pid); err != nil {
+		return fmt.Errorf("%s host: stop the process tree of worker %d: %w", h.kind, h.pid, err)
 	}
 	deadline := h.now().Add(h.cfg.startTimeout)
 	for {

@@ -227,6 +227,41 @@ func TestHerdrKillStopsProcessGroupAndClosesPane(t *testing.T) {
 	}
 }
 
+func TestWrapperKillGivesWorkerTheStopGraceBeforeKillingIt(t *testing.T) {
+	t.Parallel()
+	hh, _, fake := fakeHerdr(t, "")
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "ready")
+	// The worker ignores SIGTERM, and so does the sleep it execs, so only the SIGKILL after
+	// the stop grace ends it.
+	h, err := hh.Start(context.Background(), ProcSpec{
+		Argv:       []string{"/bin/sh", "-c", "trap '' TERM; echo $$ > " + ready + ".tmp && mv " + ready + ".tmp " + ready + " && exec sleep " + sleepUntilKilled},
+		Env:        []string{"PATH=/usr/bin:/bin"},
+		Dir:        t.TempDir(),
+		StdoutPath: filepath.Join(dir, "out"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerPID := waitForPID(t, ready)
+	hd := wrapperOf(t, h)
+	grace := time.Second
+	hd.cfg.stopGrace = grace
+	clk := wclkInstall(hd)
+	start := clk.now()
+	if err := h.Kill(); err != nil {
+		t.Fatalf("Kill: %v", err)
+	}
+	if took := clk.now().Sub(start); took < grace {
+		t.Fatalf("Kill took %s on the fake clock, less than the stop grace %s a worker ignoring SIGTERM gets", took, grace)
+	}
+	if ex := waitHerdr(t, h); !ex.Signaled {
+		t.Fatalf("exit = %+v, want signaled", ex)
+	}
+	waitGone(t, workerPID)
+	waitFakeGone(t, fake)
+}
+
 func TestHerdrContextCancelKills(t *testing.T) {
 	t.Parallel()
 	hh, log, fake := fakeHerdr(t, "")
@@ -481,10 +516,12 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	// A wrapper that reports a worker pid, stays alive and never writes its exit file; its
 	// command line carries the wrapper path, as the host checks. It runs in its own process
 	// group (through the testenv pgrun helper), killed at cleanup, and gives up on its own
-	// only once the fake's directory is gone, so it is alive whenever Wait checks it.
+	// only once the fake's directory is gone, so it is alive whenever Wait checks it. The
+	// worker it names leads a process group of its own, as a real wrapper's worker does, so
+	// stopping the worker's tree on cancel leaves the stuck wrapper running.
 	wpid := filepath.Join(fake, "wrapper.pid")
 	stuck := filepath.Join(fake, "stuck-wrapper.sh")
-	body := "sleep " + sleepUntilKilled + " & echo \"$! $$\" > \"$1\"\n" + testenv.WaitForFileUntilGoneScript(fake, "never") + "\n"
+	body := testenv.PgrunPrefix() + " sleep " + sleepUntilKilled + " & echo \"$! $$\" > \"$1\"\n" + testenv.WaitForFileUntilGoneScript(fake, "never") + "\n"
 	testenv.WriteExecutable(t, stuck, []byte(body))
 	script := "#!/bin/sh\necho \"$*\" >> " + shQuote(log) + "\n" +
 		"case \"$1 $2\" in\n" +

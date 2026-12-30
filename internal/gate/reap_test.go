@@ -96,7 +96,9 @@ func grRead(path string) string {
 
 // grLeave returns a script that leaves a sleeper (see grReadyEnv), with args on its command
 // line, running in its own process group with its output redirected, and waits until it runs.
-// Its pid is written to <dir>/pid.
+// Its pid is written to <dir>/pid. A subshell starts the sleeper and exits, so the sleeper is
+// orphaned like a daemon: it is no longer part of the command's process tree, which the host
+// stops on a timeout or interrupt, and only the reaper can find it.
 func grLeave(t *testing.T, bin, dir string, args ...string) string {
 	t.Helper()
 	// The line the sleeper writes to the ready pipe ends the script's read of it.
@@ -106,9 +108,9 @@ func grLeave(t *testing.T, bin, dir string, args ...string) string {
 	for _, a := range args {
 		cmd += " " + testenv.Quote(a)
 	}
-	return grReadyEnv + "=" + testenv.Quote(ready) + " " + grOwnerEnv + "=" + strconv.Itoa(os.Getpid()) + " " +
+	return "(" + grReadyEnv + "=" + testenv.Quote(ready) + " " + grOwnerEnv + "=" + strconv.Itoa(os.Getpid()) + " " +
 		testenv.PgrunPrefix() + " " + cmd + " >/dev/null 2>&1 &\n" +
-		"echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + "\n" +
+		"echo $! > " + testenv.Quote(filepath.Join(dir, "pid")) + ")\n" +
 		grRead(ready)
 }
 
