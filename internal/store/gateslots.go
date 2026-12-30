@@ -24,6 +24,12 @@ type GateHolder struct {
 	Priority int
 }
 
+// KeeperGatePriority is the GateHolder.Priority of keeper gate work: the combined check's
+// probe and the gate of publish, keeper, sync and rebase. It is above every task-gate
+// priority (the pipeline's gatePriority returns dependent-chain lengths, far below it), so a
+// freed slot goes to a waiting keeper gate before a new task's gate.
+const KeeperGatePriority = 1 << 30
+
 // withProcess fills the holder's empty Executable and Command from this process.
 func (h GateHolder) withProcess() GateHolder {
 	if h.Executable == "" && len(os.Args) > 0 {
