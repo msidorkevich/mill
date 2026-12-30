@@ -45,3 +45,28 @@ func TestBaseConflictIgnoresOtherErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestConflictRecognisesBaseAndOwnChangeConflicts(t *testing.T) {
+	t.Parallel()
+	o, _ := conflictHintFixture(t, "g1/a")
+	conflictHintMoveMain(t, o.Paths.Root)
+	_, baseErr := Publish(context.Background(), o)
+	if !Conflict(fmt.Errorf("publish: %w", baseErr)) {
+		t.Errorf("Conflict(%v) = false, want true for a conflict with the base", baseErr)
+	}
+
+	f := pocStack(t, "merged", "parent\nother\n")
+	_, ownErr := Publish(context.Background(), f.o)
+	if !strings.Contains(fmt.Sprint(ownErr), "the own change of") || !Conflict(ownErr) {
+		t.Errorf("Conflict(%v) = false, want true for a conflict of the own change", ownErr)
+	}
+}
+
+func TestConflictIgnoresOtherErrors(t *testing.T) {
+	t.Parallel()
+	for _, err := range []error{nil, errors.New("boom"), refuse(ruleGate, "red"), refuse(ruleParent, "waits")} {
+		if Conflict(err) {
+			t.Errorf("Conflict(%v) = true, want false", err)
+		}
+	}
+}

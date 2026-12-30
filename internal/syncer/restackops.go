@@ -130,6 +130,13 @@ type Republishing struct {
 	PrevPRURL func(ctx context.Context, id string) (string, error)
 	// Log, when set, logs a successful republish instead of the default line.
 	Log func(rp Republished)
+	// OnConflict, when set, receives a task whose re-publish was refused for a conflict (with the
+	// base or with the commit it goes on, publish.Conflict) instead of Worker.Block. It moves the
+	// task, e.g. resolves the conflict, and reports moved=true when the task has a new head:
+	// Republish then publishes once more, on the reloaded task, and a failure of that publish goes
+	// the usual way without another OnConflict. With moved=false and a nil error it has left the
+	// task in its final state (blocked or waiting) and Republish returns nil without blocking.
+	OnConflict func(ctx context.Context, t store.Task) (moved bool, err error)
 }
 
 // Republish pushes the published task t again. A refusal by the dependency rule leaves it
@@ -165,6 +172,24 @@ func (o RestackOps) Republish(ctx context.Context, t store.Task, rp Republishing
 	// Republish checks the parent first (publish.ParentState): never into a parent branch
 	// merged or deleted since the pass fetched.
 	r := publish.Republish(ctx, po, rp.Serialize)
+	if rp.OnConflict != nil && r.Outcome != publish.Published && publish.Conflict(r.Err) {
+		moved, cerr := rp.OnConflict(ctx, t)
+		if cerr != nil {
+			return errors.Join(r.Err, fmt.Errorf("%s: moving the task after its re-publish was refused for a conflict failed: %w", t.ID, cerr))
+		}
+		if !moved {
+			return nil
+		}
+		nt, gerr := o.Store.GetTask(ctx, t.ID)
+		if gerr != nil {
+			return errors.Join(r.Err, fmt.Errorf("%s was moved after a conflict but reloading it to publish it again failed: %w", t.ID, gerr))
+		}
+		t = nt
+		po = o.Worker.PublishOptions(t.ID)
+		po.Out = nil
+		po.SkipGate = rp.SkipGate
+		r = publish.Republish(ctx, po, rp.Serialize)
+	}
 	pr, err := r.Result, r.Err
 	if r.Outcome == publish.WaitingForParent {
 		if o.OnNeedsRepublish != nil {

@@ -14,6 +14,13 @@ func BaseConflict(err error) (what string, ok bool) {
 	return "", false
 }
 
+// Conflict reports whether err is a refusal by the conflict rule: the task's branch conflicts
+// with the base branch or its own change conflicts with the commit it goes on.
+func Conflict(err error) bool {
+	var re *RefusedError
+	return errors.As(err, &re) && re.Rule == ruleConflict
+}
+
 // RedGate reports whether err is a refusal because the gate failed at the task's head. A
 // flaky gate is not one (see FlakyHeld).
 func RedGate(err error) bool {
