@@ -117,8 +117,8 @@ func TestKeeperOwnerLiveRunLockOfTheGoalIsWatching(t *testing.T) {
 			if calls := fx.f.Calls(); len(calls) != 0 {
 				t.Errorf("k started %+v, want nothing", calls)
 			}
-			if s := statusLine(fx.m); !strings.Contains(s, "already keeps g1") {
-				t.Errorf("status line = %q, want it to say the run already keeps g1", s)
+			if s := statusLine(fx.m); !strings.Contains(s, "already runs g1") {
+				t.Errorf("status line = %q, want it to say the run already runs g1", s)
 			}
 		})
 	}

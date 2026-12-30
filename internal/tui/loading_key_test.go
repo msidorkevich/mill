@@ -32,7 +32,7 @@ func loadingShown(r *actRig, verb string) bool {
 
 func TestActionKeyWhileReadInFlightSaysDashboardIsLoading(t *testing.T) {
 	t.Parallel()
-	for key, verb := range map[string]string{"A": "approve plan", "R": "run", "k": "keep"} {
+	for key, verb := range map[string]string{"A": "approve plan", "R": "run", "k": "run"} {
 		t.Run(key, func(t *testing.T) {
 			r := actModel(t, loadingEmptyStore(t))
 			r.m.refresh(false) // a read is now in flight; its result is not applied
