@@ -98,7 +98,7 @@ func TestSendGivenFindingsRecordsNeitherWhenItCannotSendBack(t *testing.T) {
 		change func(*Options)
 		want   string
 	}{
-		"not reviewable":  {status: store.TaskPending, want: "only a verified or published task"},
+		"not reviewable":  {status: store.TaskPending, want: "only a verified, published or blocked task"},
 		"unwritable data": {status: store.TaskVerified, data: make(chan int), want: "chan int"},
 		"with comments": {status: store.TaskVerified, change: func(o *Options) { o.Comments = true },
 			want: "cannot be recorded when sending pull request comments"},

@@ -459,7 +459,7 @@ func runReviewChanges(ctx context.Context, env Env, args []string) int {
 			return fail(err)
 		}
 		// Refuse a task that cannot be sent back before confirming any comment.
-		if _, err := sendback.Reviewable(ctx, s, id, "sent back for changes"); err != nil {
+		if _, err := sendback.SendBackable(ctx, s, id); err != nil {
 			return fail(err)
 		}
 		if len(confirm) > 0 {

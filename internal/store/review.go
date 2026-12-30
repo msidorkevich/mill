@@ -195,7 +195,9 @@ func (s *Store) RejectTask(ctx context.Context, c Claimer, id, reason string) (R
 // RequestChanges is the operator send-back (`mill review changes`): it records the findings
 // (an attempt-findings event with the given attempt number) and sets the task pending with
 // reason, marked sent back, in one transaction. The task-status event carries sent_back: true,
-// so the send-back is still found after later status changes clear the task's flag.
+// so the send-back is still found after later status changes clear the task's flag. A rejected
+// task is refused with ErrTaskRejected and a task held by a rejected dependency with
+// ErrTaskHeld; nothing changes then.
 func (s *Store) RequestChanges(ctx context.Context, id string, attempt int, findings any, reason string) error {
 	return s.requestChanges(ctx, id, attempt, findings, reason, true, nil)
 }
@@ -226,9 +228,17 @@ func (s *Store) requestChanges(ctx context.Context, id string, attempt int, find
 		return fmt.Errorf("request changes on %s: %w", id, err)
 	}
 	defer tx.Rollback()
-	var g string
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(goal_id, '') FROM tasks WHERE id = ?`, id).Scan(&g); err != nil {
+	var g, heldBy string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(goal_id, ''), held_by FROM tasks WHERE id = ?`, id).Scan(&g, &heldBy); err != nil {
 		return fmt.Errorf("task %s: %w", id, err)
+	}
+	// A rejected task holds its dependents and a held task waits on its rejected dependency:
+	// only ReopenRejected releases them, so a send-back here would strand the holds.
+	switch {
+	case heldBy == id:
+		return fmt.Errorf("request changes on %s: %w: reopen it with `mill review reopen %s`; nothing was changed", id, ErrTaskRejected, id)
+	case heldBy != "":
+		return fmt.Errorf("request changes on %s: %w by the rejected dependency %s: run `mill review reopen %s` to release it; nothing was changed", id, ErrTaskHeld, heldBy, heldBy)
 	}
 	if err := s.appendEventTx(ctx, tx, "attempt-findings", g, id,
 		map[string]any{"attempt": attempt, "findings": findings}); err != nil {

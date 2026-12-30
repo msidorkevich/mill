@@ -1,4 +1,4 @@
-// Package sendback sends a verified or published task back to its agent with findings: the
+// Package sendback sends a verified, published or blocked task back to its agent with findings: the
 // operator's notes and, when asked, the confirmed comments of its pull request. Both the CLI
 // (`mill review changes`) and the keeper use it.
 package sendback
@@ -101,7 +101,7 @@ func Send(ctx context.Context, o Options) (Result, error) {
 			}
 		}()
 	}
-	t, err := Reviewable(ctx, s, id, "sent back for changes")
+	t, err := SendBackable(ctx, s, id)
 	if err != nil {
 		return res, err
 	}
@@ -232,6 +232,26 @@ func Reviewable(ctx context.Context, s *store.Store, id, verb string) (store.Tas
 	}
 	if t.Status != store.TaskVerified && !store.IsPublished(t.Status) {
 		return t, fmt.Errorf("task %s is %s: only a verified or published task can be %s; see `mill task show %s`", id, t.Status, verb, id)
+	}
+	return t, nil
+}
+
+// SendBackable returns task id when it can be sent back for changes: it is verified, published
+// (see store.IsPublished) or blocked. A rejected task, or one held by a rejected dependency,
+// is refused with an error that says to reopen the rejected task: only that releases the holds.
+func SendBackable(ctx context.Context, s *store.Store, id string) (store.Task, error) {
+	t, err := s.GetTask(ctx, id)
+	if err != nil {
+		return t, err
+	}
+	if t.Status != store.TaskVerified && !store.IsPublished(t.Status) && t.Status != store.TaskBlocked {
+		return t, fmt.Errorf("task %s is %s: only a verified, published or blocked task can be sent back for changes; see `mill task show %s`", id, t.Status, id)
+	}
+	switch {
+	case t.HeldBy == id:
+		return t, fmt.Errorf("task %s was rejected: a rejected task is not sent back for changes; reopen it with `mill review reopen %s`", id, id)
+	case t.HeldBy != "":
+		return t, fmt.Errorf("task %s is on hold because its dependency %s was rejected: it is not sent back for changes; run `mill review reopen %s` to release it", id, t.HeldBy, t.HeldBy)
 	}
 	return t, nil
 }
