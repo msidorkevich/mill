@@ -119,7 +119,7 @@ func TestNeedsCIRedSaysFixRunningWhileQueuedOrRunning(t *testing.T) {
 	f.goal([]string{"a"})
 	redPublished(f, redHead)
 	redCI(f, redHead, "unit")
-	if _, _, err := f.s.QueueCommand(f.ctx, store.CommandCIFix, "g1/a", "CI failed", time.Now()); err != nil {
+	if _, _, err := f.s.QueueCommand(f.ctx, store.QueueSpec{Kind: store.CommandCIFix, TaskID: "g1/a", Reason: "CI failed"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	want := "waiting: CI red at 11111111: unit; CI fix running for unit"
@@ -143,14 +143,14 @@ func TestNeedsCIRedFixFailedNeedsTheOperator(t *testing.T) {
 	f.goal([]string{"a"})
 	redPublished(f, redHead)
 	redCI(f, redHead, "unit")
-	if _, _, err := f.s.QueueCommand(f.ctx, store.CommandCIFix, "g1/a", "CI failed", at); err != nil {
+	if _, _, err := f.s.QueueCommand(f.ctx, store.QueueSpec{Kind: store.CommandCIFix, TaskID: "g1/a", Reason: "CI failed"}, at); err != nil {
 		t.Fatal(err)
 	}
 	w, ok, err := f.s.ClaimCommand(f.ctx, store.Claimer{Owner: "o1", PID: 1, Command: "keep", Executable: "mill"}, at)
 	if err != nil || !ok {
 		t.Fatalf("ClaimCommand = %v, %v", ok, err)
 	}
-	if err := f.s.FinishCommand(f.ctx, w.ID, store.CommandFailed, "agent gave up", at.Add(time.Hour)); err != nil {
+	if err := f.s.FinishCommand(f.ctx, w.ID, store.CommandFailed, "agent gave up", "", at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	it := redCompute(f)

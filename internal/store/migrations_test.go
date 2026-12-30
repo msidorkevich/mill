@@ -402,3 +402,60 @@ func TestCommandMigrationAddsClaimAndWaitingColumnsToAnExistingDatabase(t *testi
 		t.Errorf("queue = %+v; want the old item, unclaimed and waiting on nothing", ws)
 	}
 }
+
+func TestCommandsMigrationKeepsKeeperWorkRowsAndIds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "mill.db")
+	// Migration 55 moves keeper_work into commands: open the database as the mill just before it.
+	const i = 54
+	old, err := openWith(ctx, path, migrations[:i])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserveGoal(t, old, 2)
+	ts := func(d time.Duration) string { return fixed.Add(d).UTC().Format(timeLayout) }
+	if _, err := old.DB().Exec(`INSERT INTO keeper_work (id, kind, task_id, reason, state, owner, queued_at, claimed_at, started_at, waiting)
+		VALUES (5, 'gate', 'g1/t0', 'restacked', 'running', 'owner-1', ?, ?, ?, ''),
+		       (9, 'ci-fix', 'g1/t1', 'CI failed', 'queued', '', ?, NULL, NULL, '')`,
+		ts(0), ts(time.Second), ts(2*time.Second), ts(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st := open(t, path)
+	if v, err := st.SchemaVersion(ctx); err != nil || v != LatestVersion {
+		t.Fatalf("schema version = %d, %v; want %d", v, err, LatestVersion)
+	}
+	var n int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'keeper_work'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("keeper_work still exists (%d, %v); want it replaced", n, err)
+	}
+	ws, err := st.CommandQueue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws) != 2 {
+		t.Fatalf("queue = %+v; want the two old items", ws)
+	}
+	gate, fix := ws[0], ws[1]
+	if gate.ID != 5 || gate.Kind != CommandKeeperGate || gate.TaskID != "g1/t0" || gate.State != CommandRunning ||
+		gate.Holder != "owner-1" || gate.Key != "keeper-gate g1/t0" || gate.Reason != "restacked" ||
+		!gate.QueuedAt.Equal(fixed) || !gate.ClaimedAt.Equal(fixed.Add(time.Second)) || !gate.StartedAt.Equal(fixed.Add(2*time.Second)) {
+		t.Errorf("former gate item = %+v; want id 5, keeper-gate, running for owner-1 with its times", gate)
+	}
+	if fix.ID != 9 || fix.Kind != CommandCIFix || fix.State != CommandQueued || fix.Holder != "" || fix.Key != "ci-fix g1/t1" ||
+		!fix.QueuedAt.Equal(fixed.Add(3*time.Second)) || !fix.ClaimedAt.IsZero() || string(fix.Input) != "{}" {
+		t.Errorf("former ci-fix item = %+v; want id 9, queued, unclaimed", fix)
+	}
+	// The migrated active rows still keep a second command of their key out.
+	if id, queued, err := st.QueueCommand(ctx, QueueSpec{Kind: CommandKeeperGate, TaskID: "g1/t0"}, fixed); err != nil || queued || id != 5 {
+		t.Errorf("QueueCommand(keeper-gate g1/t0) = (%d, %v, %v); want (5, false, nil)", id, queued, err)
+	}
+	// New ids continue after the migrated ones.
+	id, queued, err := st.QueueCommand(ctx, QueueSpec{Kind: CommandRetryHeld, TaskID: "g1/t0"}, fixed)
+	if err != nil || !queued || id <= 9 {
+		t.Errorf("QueueCommand(retry-held) = (%d, %v, %v); want a new id after 9", id, queued, err)
+	}
+}

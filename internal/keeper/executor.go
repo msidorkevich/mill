@@ -270,7 +270,7 @@ func (e *executor) RetryPublish(ctx context.Context, a reconcile.Action) error {
 		k.skip(a.TaskID, "no longer blocked by a publish refused after the base moved")
 		return nil
 	}
-	wid, queued, err := k.Store.QueueCommand(ctx, store.CommandRetryHeld, a.TaskID, retryPublishReason, k.now())
+	wid, queued, err := k.Store.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandRetryHeld, TaskID: a.TaskID, Reason: retryPublishReason}, k.now())
 	if err != nil {
 		return fmt.Errorf("%s: queue the retry of its publish: %w", a.TaskID, err)
 	}

@@ -13,7 +13,7 @@ import (
 // kwQueue queues work of kind on task at at and fails the test on an error.
 func kwQueue(t *testing.T, s *Store, kind, task string, at time.Time) (int64, bool) {
 	t.Helper()
-	id, queued, err := s.QueueCommand(context.Background(), kind, task, "reason "+task, at)
+	id, queued, err := s.QueueCommand(context.Background(), QueueSpec{Kind: kind, TaskID: task, Reason: "reason " + task}, at)
 	if err != nil {
 		t.Fatalf("QueueCommand(%s, %s): %v", kind, task, err)
 	}
@@ -23,7 +23,7 @@ func kwQueue(t *testing.T, s *Store, kind, task string, at time.Time) (int64, bo
 // kwStart marks item id running for owner at at, as a worker taking it would.
 func kwStart(t *testing.T, s *Store, id int64, owner string, at time.Time) {
 	t.Helper()
-	res, err := s.DB().Exec(`UPDATE keeper_work SET state = 'running', owner = ?, started_at = ? WHERE id = ?`,
+	res, err := s.DB().Exec(`UPDATE commands SET status = 'running', holder = ?, started_at = ? WHERE id = ?`,
 		owner, at.UTC().Format(timeLayout), id)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestCommandQueueAgainAfterFinishAddsANewItem(t *testing.T) {
 	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	id, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", at)
 	kwStart(t, st.a, id, "worker", at)
-	if err := st.a.FinishCommand(ctx, id, CommandDone, "passed", at.Add(time.Minute)); err != nil {
+	if err := st.a.FinishCommand(ctx, id, CommandDone, "passed", "", at.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if id2, queued := kwQueue(t, st.a, CommandKeeperGate, "a-run", at.Add(2*time.Minute)); id2 == id || !queued {
@@ -133,7 +133,7 @@ func TestCommandQueueAgainAfterFinishAddsANewItem(t *testing.T) {
 func TestCommandQueueRejectsUnknownKind(t *testing.T) {
 	t.Parallel()
 	st := repoScopeSetup(t, nil)
-	_, _, err := st.a.QueueCommand(context.Background(), "deploy", "a-run", "", fixed)
+	_, _, err := st.a.QueueCommand(context.Background(), QueueSpec{Kind: "deploy", TaskID: "a-run", Reason: ""}, fixed)
 	if err == nil || !strings.Contains(err.Error(), "deploy") {
 		t.Errorf("QueueCommand(deploy) error = %v, want one naming the kind", err)
 	}
@@ -150,7 +150,7 @@ func TestCommandQueueListsActiveItemsOfTheRepositoryOldestFirst(t *testing.T) {
 	kwStart(t, st.a, running, "worker", t0.Add(4*time.Minute))
 	finished, _ := kwQueue(t, st.a, CommandKeeperGate, "a-rev", t0)
 	kwStart(t, st.a, finished, "worker", t0)
-	if err := st.a.FinishCommand(ctx, finished, CommandFailed, "gate failed", t0.Add(5*time.Minute)); err != nil {
+	if err := st.a.FinishCommand(ctx, finished, CommandFailed, "gate failed", "", t0.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	other, _ := kwQueue(t, st.b, CommandKeeperGate, "b-run", t0)
@@ -183,11 +183,11 @@ func TestCommandFinishRecordsStateOutcomeAndEnd(t *testing.T) {
 	id, _ := kwQueue(t, st.a, CommandCIFix, "a-run", at)
 	kwStart(t, st.a, id, "worker", at)
 	end := at.Add(time.Hour)
-	if err := st.a.FinishCommand(ctx, id, CommandFailed, "could not fix", end); err != nil {
+	if err := st.a.FinishCommand(ctx, id, CommandFailed, "could not fix", "", end); err != nil {
 		t.Fatal(err)
 	}
 	var state, outcome, endedAt string
-	if err := st.a.DB().QueryRow(`SELECT state, outcome, ended_at FROM keeper_work WHERE id = ?`, id).Scan(&state, &outcome, &endedAt); err != nil {
+	if err := st.a.DB().QueryRow(`SELECT status, outcome, ended_at FROM commands WHERE id = ?`, id).Scan(&state, &outcome, &endedAt); err != nil {
 		t.Fatal(err)
 	}
 	if state != CommandFailed || outcome != "could not fix" || endedAt != end.Format(timeLayout) {
@@ -202,8 +202,8 @@ func TestCommandFinishRejectsAStateOtherThanDoneOrFailed(t *testing.T) {
 	id, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", fixed)
 	kwStart(t, st.a, id, "worker", fixed)
 	for _, state := range []string{CommandQueued, CommandRunning, "cancelled", ""} {
-		err := st.a.FinishCommand(ctx, id, state, "", fixed)
-		if err == nil || !strings.Contains(err.Error(), "keeper work "+strconv.FormatInt(id, 10)) {
+		err := st.a.FinishCommand(ctx, id, state, "", "", fixed)
+		if err == nil || !strings.Contains(err.Error(), "command "+strconv.FormatInt(id, 10)) {
 			t.Errorf("FinishCommand(%q) error = %v, want one naming item %d", state, err, id)
 		}
 	}
@@ -223,7 +223,7 @@ func TestCommandFinishRejectsAnItemNotRunning(t *testing.T) {
 	queued, _ := kwQueue(t, st.a, CommandKeeperGate, "a-run", fixed)
 	done, _ := kwQueue(t, st.a, CommandCIFix, "a-run", fixed)
 	kwStart(t, st.a, done, "worker", fixed)
-	if err := st.a.FinishCommand(ctx, done, CommandDone, "ok", fixed); err != nil {
+	if err := st.a.FinishCommand(ctx, done, CommandDone, "ok", "", fixed); err != nil {
 		t.Fatal(err)
 	}
 	other, _ := kwQueue(t, st.b, CommandKeeperGate, "b-run", fixed)
@@ -235,16 +235,16 @@ func TestCommandFinishRejectsAnItemNotRunning(t *testing.T) {
 	}{
 		{"queued", queued, "is queued"},
 		{"done", done, "is done"},
-		{"unknown", 9999, "no such keeper work"},
-		{"other repository", other, "no such keeper work"},
+		{"unknown", 9999, "no such command"},
+		{"other repository", other, "no such command"},
 	} {
-		err := st.a.FinishCommand(ctx, c.id, CommandDone, "", fixed)
-		if err == nil || !strings.Contains(err.Error(), "keeper work "+strconv.FormatInt(c.id, 10)) || !strings.Contains(err.Error(), c.want) {
+		err := st.a.FinishCommand(ctx, c.id, CommandDone, "", "", fixed)
+		if err == nil || !strings.Contains(err.Error(), "command "+strconv.FormatInt(c.id, 10)) || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: FinishCommand error = %v, want one naming item %d and %q", c.name, err, c.id, c.want)
 		}
 	}
 	var state string
-	if err := st.a.DB().QueryRow(`SELECT state FROM keeper_work WHERE id = ?`, queued).Scan(&state); err != nil {
+	if err := st.a.DB().QueryRow(`SELECT status FROM commands WHERE id = ?`, queued).Scan(&state); err != nil {
 		t.Fatal(err)
 	}
 	if state != CommandQueued {

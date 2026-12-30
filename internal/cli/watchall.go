@@ -259,7 +259,7 @@ func drainOne(ctx context.Context, env Env, s *store.Store, kw *runCommand, slot
 	if runErr != nil {
 		state, outcome = store.CommandFailed, runErr.Error()
 	}
-	if err := s.FinishCommand(context.WithoutCancel(ctx), w.ID, state, outcome, env.now()); err != nil {
+	if err := s.FinishCommand(context.WithoutCancel(ctx), w.ID, state, outcome, "", env.now()); err != nil {
 		return true, err
 	}
 	if runErr != nil {

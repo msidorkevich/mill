@@ -229,15 +229,15 @@ func keeperActionOf(e Event) (KeeperAction, error) {
 // finishedCIFixWork lists the newest limit ci-fix keeper work items that ended in state (done
 // or failed), as ci-fix-finished actions, or ci-fix-failed actions with their outcome as Detail.
 func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int, state string) ([]KeeperAction, error) {
-	query := `SELECT id, task_id, ended_at, COALESCE(outcome, '') FROM keeper_work
-		WHERE kind = ? AND state = ? AND ended_at IS NOT NULL AND ended_at != ''`
+	query := `SELECT id, task_id, ended_at, COALESCE(outcome, '') FROM commands
+		WHERE kind = ? AND status = ? AND ended_at IS NOT NULL AND ended_at != ''`
 	args := []any{CommandCIFix, state}
 	if goal != "" {
 		query += ` AND task_id IN (SELECT id FROM tasks WHERE goal_id = ?)`
 		args = append(args, goal)
 	}
-	query += ` AND ` + s.repoTaskCond("task_id") + ` ORDER BY ended_at DESC, id DESC LIMIT ?`
-	args = append(args, s.withRepo()...)
+	query += ` AND ` + s.commandCond("") + ` ORDER BY ended_at DESC, id DESC LIMIT ?`
+	args = append(args, s.commandArgs()...)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -251,7 +251,7 @@ func (s *Store) finishedCIFixWork(ctx context.Context, goal string, limit int, s
 		if err := rows.Scan(&id, &task, &ended, &outcome); err != nil {
 			return nil, err
 		}
-		at, err := rowTime("keeper_work", id, "ended_at", ended)
+		at, err := rowTime("commands", id, "ended_at", ended)
 		if err != nil {
 			return nil, err
 		}

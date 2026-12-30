@@ -22,7 +22,7 @@ func TestRecentKeeperActionsReportsRedCIStaleBaseAndFailedFix(t *testing.T) {
 	id, _ := kwQueue(t, env.s, CommandCIFix, a, env.clock)
 	kwStart(t, env.s, id, "w", env.clock)
 	end := env.clock.Add(time.Hour)
-	if err := env.s.FinishCommand(ctx, id, CommandFailed, "no fix found", end); err != nil {
+	if err := env.s.FinishCommand(ctx, id, CommandFailed, "no fix found", "", end); err != nil {
 		t.Fatal(err)
 	}
 	got, err := env.s.RecentKeeperActions(ctx, g, 10)

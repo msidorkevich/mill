@@ -2083,7 +2083,7 @@ func (s *Scheduler) finishCommand(bg context.Context, st *runState, w store.Comm
 	if runErr != nil {
 		state, outcome = store.CommandFailed, runErr.Error()
 	}
-	if err := s.Store.FinishCommand(bg, w.ID, state, outcome, s.now()); err != nil {
+	if err := s.Store.FinishCommand(bg, w.ID, state, outcome, "", s.now()); err != nil {
 		return err
 	}
 	if runErr != nil {
@@ -3142,7 +3142,7 @@ func (s *Scheduler) retryDeferredHeld(bg context.Context, st *runState) error {
 // moves, gates and publish run as keeper work next to the tasks the retry put back to pending.
 func (s *Scheduler) reprepareHeld(bg context.Context, st *runState, id string) error {
 	if st.o.Commands != nil && runsRetryHeld(st.o.Commands) {
-		if _, _, err := s.Store.QueueCommand(bg, store.CommandRetryHeld, id, "retry: move and publish", s.now()); err != nil {
+		if _, _, err := s.Store.QueueCommand(bg, store.QueueSpec{Kind: store.CommandRetryHeld, TaskID: id, Reason: "retry: move and publish"}, s.now()); err != nil {
 			return fmt.Errorf("task %s: queue its retry as keeper work: %w", id, err)
 		}
 		s.logf("%s: retry queued: moved and published by keeper work", id)

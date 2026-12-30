@@ -239,15 +239,17 @@ func TestCPUTimeMigrationIsAdditiveAndOldRowsReadUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err := Open(ctx, path, Options{Now: func() time.Time { return fixed }})
+	// Migrate up to the cpu_ms migration only: a later migration that is not additive would
+	// keep the older mill out for its own reason.
+	s, err := openWith(ctx, path, migrations[:i+1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != LatestVersion {
-		t.Fatalf("SchemaVersion = %d, %v; want %d", v, err, LatestVersion)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != i+1 {
+		t.Fatalf("SchemaVersion = %d, %v; want %d", v, err, i+1)
 	}
-	if _, minReader := readMinReader(t, s); minReader != blockStateMinReaderAfter(oldMinReader) {
-		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, blockStateMinReaderAfter(oldMinReader))
+	if _, minReader := readMinReader(t, s); minReader != oldMinReader {
+		t.Fatalf("min_reader = %d, want %d (unchanged)", minReader, oldMinReader)
 	}
 	if a := cpuAttempt(t, s, ids[0]); a.CPU != nil {
 		t.Fatalf("CPU = %v on a row from before the migration, want unknown", *a.CPU)

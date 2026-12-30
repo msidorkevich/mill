@@ -45,7 +45,7 @@ func kwcClaimOwner(t *testing.T, s *Store, task string) string {
 func kwcState(t *testing.T, s *Store, id int64) (string, string) {
 	t.Helper()
 	var state, owner string
-	if err := s.DB().QueryRow(`SELECT state, owner FROM keeper_work WHERE id = ?`, id).Scan(&state, &owner); err != nil {
+	if err := s.DB().QueryRow(`SELECT status, holder FROM commands WHERE id = ?`, id).Scan(&state, &owner); err != nil {
 		t.Fatalf("read keeper work %d: %v", id, err)
 	}
 	return state, owner
@@ -225,7 +225,7 @@ func TestCommandClaimConcurrentClaimersNeverShareAnItem(t *testing.T) {
 		// One item on each of tasks[:n]: with n = 1 only one claimer gets it.
 		n := r%len(tasks) + 1
 		for i, task := range tasks[:n] {
-			if _, queued, err := stores[0].QueueCommand(ctx, CommandKeeperGate, task, "r", kwcAt.Add(time.Duration(i)*time.Second)); err != nil || !queued {
+			if _, queued, err := stores[0].QueueCommand(ctx, QueueSpec{Kind: CommandKeeperGate, TaskID: task, Reason: "r"}, kwcAt.Add(time.Duration(i)*time.Second)); err != nil || !queued {
 				t.Fatalf("round %d: queue on %s: %v, %v", r, task, queued, err)
 			}
 		}
@@ -269,7 +269,7 @@ func TestCommandClaimConcurrentClaimersNeverShareAnItem(t *testing.T) {
 		// Finish everything claimed and drain what is left, releasing the claims.
 		for i, res := range results {
 			if res.ok {
-				if err := stores[i].FinishCommand(ctx, res.w.ID, CommandDone, "", kwcAt); err != nil {
+				if err := stores[i].FinishCommand(ctx, res.w.ID, CommandDone, "", "", kwcAt); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -282,7 +282,7 @@ func TestCommandClaimConcurrentClaimersNeverShareAnItem(t *testing.T) {
 			if !ok {
 				break
 			}
-			if err := stores[0].FinishCommand(ctx, w.ID, CommandDone, "", kwcAt); err != nil {
+			if err := stores[0].FinishCommand(ctx, w.ID, CommandDone, "", "", kwcAt); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -301,7 +301,7 @@ func TestCommandClaimFinishReleasesTheTaskClaim(t *testing.T) {
 	if owner := kwcClaimOwner(t, s, "a"); owner != c.Owner {
 		t.Fatalf("claim on a owned by %q, want %q", owner, c.Owner)
 	}
-	if err := s.FinishCommand(ctx, id, CommandFailed, "ci still red", kwcAt); err != nil {
+	if err := s.FinishCommand(ctx, id, CommandFailed, "ci still red", "", kwcAt); err != nil {
 		t.Fatalf("FinishCommand: %v", err)
 	}
 	if owner := kwcClaimOwner(t, s, "a"); owner != "" {

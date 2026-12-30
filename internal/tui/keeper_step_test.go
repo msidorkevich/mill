@@ -46,17 +46,17 @@ func TestDashboardKeeperStepListsQueuedAndRunningWork(t *testing.T) {
 	t.Parallel()
 	fx := tklSetup(t)
 	ctx := context.Background()
-	if _, _, err := fx.s.QueueCommand(ctx, store.CommandCIFix, "g1/a", "CI failed", fx.now); err != nil {
+	if _, _, err := fx.s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandCIFix, TaskID: "g1/a", Reason: "CI failed"}, fx.now); err != nil {
 		t.Fatal(err)
 	}
 	c := store.Claimer{Owner: "worker", PID: 4242, Command: "run", Executable: "mill"}
 	if _, ok, err := fx.s.ClaimCommand(ctx, c, fx.now); err != nil || !ok {
 		t.Fatalf("claim keeper work: ok=%v err=%v", ok, err)
 	}
-	if _, _, err := fx.s.QueueCommand(ctx, store.CommandKeeperGate, "g1/c", "", fx.now); err != nil {
+	if _, _, err := fx.s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandKeeperGate, TaskID: "g1/c", Reason: ""}, fx.now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := fx.s.QueueCommand(ctx, store.CommandKeeperGate, "g2/d", "", fx.now); err != nil {
+	if _, _, err := fx.s.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandKeeperGate, TaskID: "g2/d", Reason: ""}, fx.now); err != nil {
 		t.Fatal(err)
 	}
 	m := fx.tklOpen(t, nil)
@@ -64,7 +64,7 @@ func TestDashboardKeeperStepListsQueuedAndRunningWork(t *testing.T) {
 	screen := strings.Join(dashLines(m), "\n")
 	for _, want := range []string{
 		"keeper work: ci-fix g1/a, running for 2m: CI failed",
-		"keeper work: gate g1/c, queued for 2m",
+		"keeper work: keeper-gate g1/c, queued for 2m",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Errorf("dashboard lacks %q:\n%s", want, screen)

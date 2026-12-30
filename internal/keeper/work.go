@@ -47,7 +47,7 @@ type WorkOutcome struct {
 
 // queueCIFix queues the CI fixer of task id for reason as keeper work and reports it.
 func (k *keeper) queueCIFix(ctx context.Context, id, reason string) error {
-	wid, queued, err := k.Store.QueueCommand(ctx, store.CommandCIFix, id, reason, k.now())
+	wid, queued, err := k.Store.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandCIFix, TaskID: id, Reason: reason}, k.now())
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (k *keeper) queueGate(ctx context.Context, id, head string) error {
 // queueGateItem queues the gate of task id at head, logs it and returns it.
 func (k *keeper) queueGateItem(ctx context.Context, id, head string) (QueuedWork, error) {
 	reason := gateReasonHead + head
-	wid, queued, err := k.Store.QueueCommand(ctx, store.CommandKeeperGate, id, reason, k.now())
+	wid, queued, err := k.Store.QueueCommand(ctx, store.QueueSpec{Kind: store.CommandKeeperGate, TaskID: id, Reason: reason}, k.now())
 	if err != nil {
 		return QueuedWork{}, fmt.Errorf("%s: queue its gate at %s: %w", id, strx.Short(head), err)
 	}

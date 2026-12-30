@@ -164,8 +164,8 @@ func TestMigrationAddsEmptyMovePhaseToExistingClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "mill.db")
-	// The move phase columns are the latest migration.
-	i := LatestVersion - 1
+	// Migration 39 adds the move phase columns.
+	const i = 38
 	if !migrations[i].Additive {
 		t.Fatalf("migration %d (move phase) is not marked Additive", i+1)
 	}

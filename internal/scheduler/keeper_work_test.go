@@ -73,7 +73,7 @@ func kwGoal(t *testing.T, kind string, tasks ...task) (*store.Store, string, str
 // kwQueue queues keeper work of kind on task k and returns its id.
 func kwQueue(t *testing.T, s *store.Store, kind, k string) int64 {
 	t.Helper()
-	id, _, err := s.QueueCommand(context.Background(), kind, k, "reason", kwAt)
+	id, _, err := s.QueueCommand(context.Background(), store.QueueSpec{Kind: kind, TaskID: k, Reason: "reason"}, kwAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func kwQueue(t *testing.T, s *store.Store, kind, k string) int64 {
 func kwItem(t *testing.T, s *store.Store, id int64) store.Command {
 	t.Helper()
 	var state, outcome string
-	if err := s.DB().QueryRow(`SELECT state, outcome FROM keeper_work WHERE id = ?`, id).Scan(&state, &outcome); err != nil {
+	if err := s.DB().QueryRow(`SELECT status, outcome FROM commands WHERE id = ?`, id).Scan(&state, &outcome); err != nil {
 		t.Fatalf("read keeper work %d: %v", id, err)
 	}
 	return store.Command{ID: id, State: state, Outcome: outcome}
