@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -118,6 +119,23 @@ func TestQueueDrainMoveFailureBlocksWithResolverFailure(t *testing.T) {
 	if len(res.Blocked) != 1 || res.Blocked[0].Reason != tk.Reason || len(res.Queue.Published) != 0 {
 		t.Fatalf("result = %+v", res)
 	}
+}
+
+func TestQueueDrainMoveVerifierRejectionSendsTaskBack(t *testing.T) {
+	t.Parallel()
+	e := kdmSetup(t, runner.Script{
+		runner.RoleResolver: {resolverStep(map[string]string{"shared.txt": resolved})},
+		runner.RoleVerifier: {{Output: json.RawMessage(`{"verdict":"fail","summary":"the resolution drops a line","findings":[{"source":"verifier","file":"shared.txt","issue":"the main side is lost"}]}`)}},
+	})
+	res := kdmDrain(t, e)
+	tk := kdmTask(t, e)
+	if tk.Status != store.TaskPending || !strings.HasPrefix(tk.Reason, "the verifier rejected the rebase onto") || tk.RestackBlockedFrom != "" {
+		t.Fatalf("task = %s (%q) restack blocked from %q, want pending and sent back\n%s", tk.Status, tk.Reason, tk.RestackBlockedFrom, e.out)
+	}
+	if len(res.Queue.Published) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	e.assertUnchanged(t)
 }
 
 func TestQueueWithoutPipelineRunsNoAgent(t *testing.T) {

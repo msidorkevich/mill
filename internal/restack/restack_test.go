@@ -21,6 +21,7 @@ import (
 	"github.com/msidorkevich/mill/internal/pipeline"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/prompt"
 	"github.com/msidorkevich/mill/internal/publish"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -431,7 +432,7 @@ func TestMoveBlocksOnSecondConflictWithoutResolvingAgain(t *testing.T) {
 	}
 }
 
-func TestMoveRestoresBranchWhenVerifierFailsAfterResolution(t *testing.T) {
+func TestMoveSendsTaskBackWhenVerifierFailsAfterResolution(t *testing.T) {
 	t.Parallel()
 	e := restackEngSetup(t, runner.Script{
 		runner.RoleResolver: {restackEngResolverStep(map[string]string{"shared.txt": restackEngResolved})},
@@ -439,10 +440,59 @@ func TestMoveRestoresBranchWhenVerifierFailsAfterResolution(t *testing.T) {
 	}, true)
 	onto := e.restackEngMoveMain(t, "shared.txt", restackEngMainSide)
 	res := e.restackEngMove(t, onto)
-	e.restackEngAssertBlocked(t, res, "verifier", "the resolution drops the task's change")
 	e.restackEngAssertUnchanged(t)
+	want := "sent back to its implementer: the verifier rejected the rebase onto main: the resolution drops the task's change"
+	if !res.Blocked || !res.SentBack || res.Reason != want {
+		t.Fatalf("result = %+v, want blocked and sent back with reason %q\n%s", res, want, e.out)
+	}
+	ctx := context.Background()
+	tk, err := e.o.Store.GetTask(ctx, restackEngTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tk.Status != store.TaskPending || tk.RestackBlockedFrom != "" ||
+		!strings.HasPrefix(tk.Reason, "the verifier rejected the rebase onto main") {
+		t.Fatalf("task = %s from %q: %q, want pending with no restack block", tk.Status, tk.RestackBlockedFrom, tk.Reason)
+	}
+	evs, err := e.o.Store.TaskEvents(ctx, restackEngTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var findings []prompt.Finding
+	for _, ev := range evs {
+		if ev.Kind != "attempt-findings" {
+			continue
+		}
+		var d struct {
+			Findings []prompt.Finding `json:"findings"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			t.Fatal(err)
+		}
+		findings = append(findings, d.Findings...)
+	}
+	move := fmt.Sprintf("rebasing onto main at %s: the resolution drops the task's change", strx.Short(onto))
+	if len(findings) != 2 || findings[0].Source != "verifier" || findings[0].File != "shared.txt" ||
+		findings[1].Source != "verifier" || findings[1].Issue != move {
+		t.Fatalf("findings = %+v, want the verifier's finding and %q", findings, move)
+	}
 	if e.gates != 1 {
 		t.Fatalf("gates = %d, want 1", e.gates)
+	}
+}
+
+func TestMoveBlocksWhenVerifierErrorsAfterResolution(t *testing.T) {
+	t.Parallel()
+	e := restackEngSetup(t, runner.Script{
+		runner.RoleResolver: {restackEngResolverStep(map[string]string{"shared.txt": restackEngResolved})},
+		runner.RoleVerifier: {{Error: "the verifier crashed"}},
+	}, true)
+	onto := e.restackEngMoveMain(t, "shared.txt", restackEngMainSide)
+	res := e.restackEngMove(t, onto)
+	e.restackEngAssertBlocked(t, res, "the verifier")
+	e.restackEngAssertUnchanged(t)
+	if res.SentBack {
+		t.Fatalf("result = %+v, want a block, not a send-back", res)
 	}
 }
 
