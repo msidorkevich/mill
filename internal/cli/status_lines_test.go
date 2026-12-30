@@ -192,7 +192,8 @@ func TestGoalShowAndWatchOutputUnchangedWithoutMovePhaseOrWaitReason(t *testing.
 
 	r := run(t, root, nil, "goal", "show", "g1")
 	wantShow := `g1: goal
-  status    approved
+  status    running
+  reason    g1/b blocked
   spend     1,234 tokens (billable), $0.50
 
 ID  STATUS               DEPENDS ON  ATTEMPTS  TOKENS  COST

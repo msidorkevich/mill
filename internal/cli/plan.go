@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/goalstatus"
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/needs"
@@ -22,6 +24,7 @@ import (
 	"github.com/msidorkevich/mill/internal/planner"
 	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
+	"github.com/msidorkevich/mill/internal/runlock"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -853,12 +856,16 @@ func runGoalList(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill goal list: %v\n", err)
 		return ExitError
 	}
-	_, _, s, err := openProject(ctx, env)
+	paths, _, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
 	defer s.Close()
 	goals, err := s.ListGoals(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	sh, err := loadShownState(ctx, s, paths)
 	if err != nil {
 		return fail(err)
 	}
@@ -875,7 +882,8 @@ func runGoalList(ctx context.Context, env Env, args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		r := goalSummary{ID: g.ID, Title: g.Title, Status: g.Status, TasksTotal: len(tasks), Usage: u}
+		status, _ := sh.shown(g, tasks)
+		r := goalSummary{ID: g.ID, Title: g.Title, Status: status, TasksTotal: len(tasks), Usage: u}
 		for _, t := range tasks {
 			switch {
 			case store.Done(t.Status):
@@ -936,6 +944,15 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
+	sh, err := loadShownState(ctx, s, paths)
+	if err != nil {
+		return fail(err)
+	}
+	goalTasks, err := s.GoalTasks(ctx, id)
+	if err != nil {
+		return fail(err)
+	}
+	v.Goal.Status, v.Goal.Reason = sh.shown(v.Goal, goalTasks)
 
 	if *asJSON {
 		enc := json.NewEncoder(env.Stdout)
@@ -1004,6 +1021,38 @@ func runGoalShow(ctx context.Context, env Env, args []string) int {
 	}
 	printGoalView(env.Stdout, v)
 	return ExitOK
+}
+
+// shownState is what the shown status of a goal derives from besides its tasks: the live
+// task claims and the scope of the live `mill run` of the repository, if any.
+type shownState struct {
+	claims map[string]store.TaskClaim
+	held   bool
+	scope  runlock.Scope
+}
+
+// loadShownState reads the live claims and probes the run lock. A lock that cannot be read
+// fails: the shown status cannot be decided without it.
+func loadShownState(ctx context.Context, s *store.Store, paths project.Paths) (shownState, error) {
+	claims, err := s.ClaimedTasks(ctx)
+	if err != nil {
+		return shownState{}, fmt.Errorf("read the live task claims: %w; retry", err)
+	}
+	_, sc, held, err := runlock.Holder(paths.RunLock)
+	if err != nil {
+		return shownState{}, fmt.Errorf("read the run lock: %w; retry, or check who holds %s", err, paths.RunLock)
+	}
+	return shownState{claims: claims, held: held, scope: sc}, nil
+}
+
+// shown returns the status and reason to print for g with its tasks.
+func (st shownState) shown(g store.Goal, tasks []store.Task) (string, string) {
+	served := false
+	if st.held && st.scope.Task == "" {
+		goals := st.scope.Goals()
+		served = len(goals) == 0 || slices.Contains(goals, g.ID)
+	}
+	return goalstatus.Shown(g, tasks, st.claims, served)
 }
 
 // goalShowKeeperActions is how many recent keeper actions `mill goal show` lists.
