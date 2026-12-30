@@ -5048,7 +5048,7 @@ docs task ticks it and moves it into the goal's section.
   gated 2-5 times, 5-9 minutes a gate, on the critical path. `restack_gate` defaults to `local`
   (CONFIG.md); `ci` was used three times. mill could skip the local gate after a clean rebase when
   the new base commits do not reach the task's packages (`ci_reach_cmd`), and leave the rest to CI.
-- [ ] Finding 348: keeper work for tasks that are about to merge waits behind the first gates of a
+- [x] Finding 348: keeper work for tasks that are about to merge waits behind the first gates of a
   new goal. After #1444 and #1457 landed (19:32), the combined check of the `g183`/`g184` branches
   that were next to publish waited for a gate slot for more than 8 minutes, because `g185`'s three
   new tasks had taken every slot (`max_parallel_gates = 3`). While it waited it held the claims of
@@ -5056,7 +5056,12 @@ docs task ticks it and moves it into the goal's section.
   Keeper work (combined check, keeper gates after a restack) is on the critical path to a merge and
   should get a free gate slot before a new task's first gate; the combined check should not hold
   branch claims while it waits for a slot.
-- [ ] Finding 349: two schedulers can work one repository at once. When the operator stopped the
+  Fixed in g187 (`keeper-gate-priority`: keeper gate work gets a priority above every task gate in
+  `store.GateHolder`; `combined-claims-at-probe`: the combined check claims a probe's branches only
+  while the probe holds its slot; `test-combined-slot-order` covers the order). Fixed in PR #1478
+  (`keeper-gate-priority`), PR #1484 (`combined-claims-at-probe`) and PR #1486
+  (`test-combined-slot-order`).
+- [x] Finding 349: two schedulers can work one repository at once. When the operator stopped the
   run at 20:07:33 to restart it on a new binary, `mill tui` saw published work and no run, and
   started `mill keep --watch` (`internal/tui/autowatch.go`) at 20:07:35. The new `mill run` started
   seconds later. `keep --watch` yields to a run only between passes, and its pass, with gates on a
@@ -5065,7 +5070,13 @@ docs task ticks it and moves it into the goal's section.
   `mill keep --watch` is not needed: the dashboard should start, or adopt, the one `mill run` of the
   repository (which takes the run lock), and the one-shot `mill keep` pass can become part of
   `mill sync` or go.
-- [ ] Finding 350: a branch that the combined check leaves out holds every green draft that
+  Fixed in g187: `mill keep --watch` is removed (exit 2, use `mill run`); the dashboard's auto-watch
+  starts or adopts `mill run`, and `k` starts `mill run <goal>`; `mill needs` suggests `mill run <goal>`;
+  the one-shot `mill keep` pass stays. Branches: `remove-keep-watch`, `tui-autostart-run`,
+  `tui-k-starts-run`, `needs-suggests-run`, `cli-tests-watch-with-run`. Fixed in PR #1489
+  (`remove-keep-watch`), PR #1483 (`tui-autostart-run`), PR #1487 (`tui-k-starts-run`), PR #1479
+  (`needs-suggests-run`) and PR #1482 (`cli-tests-watch-with-run`).
+- [x] Finding 350: a branch that the combined check leaves out holds every green draft that
   overlaps it. `combinedWait` (`internal/keeper/ready.go`) counts as ready every verified or
   published task of another goal that is gated at its head (`otherGoalsReady`), but the combined
   check leaves out a task whose parent landed and which has not been moved onto the base yet
@@ -5075,6 +5086,9 @@ docs task ticks it and moves it into the goal's section.
   #1473 (docs only) for 30-60 minutes each, with green combined checks over every branch that could
   be merged; the operator merged them by hand. `combinedWait` should skip the branches the combined check
   leaves out (the same rule), and check them once they have moved.
+  Fixed in g187 (`combined-wait-skips-unmoved`): `combinedWait` does not count a branch that the combined
+  check leaves out, and counts it again once it has moved (`combined-wait-skips-unmoved` covers it). Fixed
+  in PR #1480 (`combined-wait-skips-unmoved`).
 - [ ] Finding 351: the run does not retry a CI send-back in a goal it only watches.
   `g184/goal-cli-shown-status` was sent back by CI (KP7a) at 21:37 and sat pending for about
   11 hours. `mill needs` said "retry with the findings, or drop -> mill run g184", but the running

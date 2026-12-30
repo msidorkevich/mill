@@ -348,7 +348,11 @@ keys that a built-in profile can fill in, not built-in behaviour (TC3). Decided 
 
 - **KP0.** The keeper is part of the reconcile pass of the command queue (CQ2): its fetches,
   landings, restacks, gates, fixers, resolvers, combined probes, publishes, CI polls and ready marks
-  are commands, run by `mill run` under the same limits as the tasks' commands (CQ3).
+  are commands, run by `mill run` under the same limits as the tasks' commands (CQ3). One
+  repository has one scheduler: the `mill run` that holds the repository's run lock. It is the only
+  long-running command; `mill keep --watch` is removed. Keeper gate work (the combined check's
+  probes and the publish, keeper, sync and rebase gates) takes a freed `max_parallel_gates` slot
+  before a task's first gate. `mill keep` runs one such pass without starting tasks.
 - **KP1.** A reconcile loop over all open task branches. Desired state: the branch contains its
   base's tip, has no conflicts, and its gate is green.
 - **KP2.** After a parent lands: rebase the children onto `main` via `base_sha`, update their

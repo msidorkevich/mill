@@ -84,7 +84,7 @@ After each merge:
 
 ```sh
 mill sync            # mark merged tasks landed, restack and re-publish their children
-mill keep --watch    # or keep this running: it syncs, restacks and resolves conflicts for you
+mill run g1          # or keep this running until the goal lands: it syncs, restacks and resolves conflicts for you
 mill goal show g1    # the goal is landed once every task is merged
 ```
 

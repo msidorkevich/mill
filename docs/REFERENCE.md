@@ -368,7 +368,7 @@ For `run_died` the document has `goal_id` set and `task_id` empty. Its `reason` 
 log (`log_tail`); the `status` is empty.
 
 **Delivery.** Mill keeps a cursor per repository: the last event it delivered. Delivery runs once
-at the end of every state-changing command, after each pass of `mill keep --watch`, and after a
+at the end of every state-changing command, after each `mill keep` pass, and after a
 keeper pass of `mill run`'s loop, once every `watch_interval` (one minute). While the run's tasks
 are working, the merge checks' keeper passes deliver nothing: the events wait until the tasks end.
 The hook does not poll and is not a daemon: it is started once per new event, in event
@@ -390,7 +390,7 @@ does not touch the cursor.
 
 **Retrying a failed publish hook.** When a publish hook fails and opens no PR, the task shows as
 `PR not opened: <reason>` in [Needs you](GUIDE.md#needs-you-mill-needs), with `mill hook run <task>` as its
-command (key `H` in the dashboard). Each `mill keep` pass, including `mill keep --watch`, runs such a
+command (key `H` in the dashboard). Each `mill keep` pass, and each keeper pass of `mill run`, runs such a
 hook again once, for each published task whose latest publish hook failed, and prints
 `retried publish hook for <task>: PR opened`, or `... still failing: <reason>` with the same
 `mill hook run` advice. A retry that fails again does not fail the pass. A task that this pass
@@ -604,7 +604,7 @@ source branch on merge, so that open child PRs are retargeted:
 **Merge a stack bottom-up, after all its PRs exist.** A PR cannot be opened against a parent
 branch that is already gone. If you merge and delete a parent's branch before its child's PR
 exists, the hook cannot open that child's PR. So first let every PR of the stack exist (run
-`mill review approve --goal` or `mill keep --watch`), then merge from the bottom of the stack up.
+`mill review approve --goal` or keep `mill run` going), then merge from the bottom of the stack up.
 
 **Refresh a child PR after its parent merges.** When you merge a parent PR, GitHub retargets its
 open child PR to the base branch. A merge clicked while that switch is still running fails with
@@ -631,7 +631,7 @@ parent landed). It also runs the resolver and the gate fixer, sends red CI back 
 verified task refused by auto-publish only because it is still based on a landed parent is moved
 onto the base and published in the same pass. Task starts are limited to the run's goals (its goal
 and goals joined to it, or every approved goal for `mill run` without a goal); the keeper pass is
-not. `mill keep` and `mill keep --watch` run the same pass but start no task. With `--no-watch` or
+not. `mill keep` runs the same pass once and starts no task; `mill keep --watch` is removed (exit 2). With `--no-watch` or
 `watch_after_run = false` the run does no merge checks and no keeper passes, and exits when its own
 work is done. Limits:
 
@@ -827,7 +827,7 @@ both run after the pass has published, so a task that was just published or re-p
 queried at its new head:
 
 - at the end of `mill sync`;
-- at the end of each `mill keep` pass (including `mill keep --watch`).
+- at the end of each `mill keep` pass and each keeper pass of `mill run`.
 
 A task is queried when nothing is recorded for its published head, the latest record is for an
 older head, its state is not final (`pending` or `none`), or the last query is at least
@@ -1192,6 +1192,24 @@ reused. When a command fails and `gate_rerun` is on, the rerun is narrowed to th
 failed in the test reports (Go test output when no report exists); a command that cannot be
 narrowed runs whole.
 
+## Keeper gate slots and the combined check
+
+The gate slots (`max_parallel_gates`) are shared by all gates on the machine. A waiting gate holds a
+priority, and a freed slot goes to the waiter with the highest priority, then to the one that waited
+first. Keeper gate work has a priority above every task gate: the combined check's probes and the gates of
+the keeper's publish, keeper, sync and rebase steps. So a freed slot goes to a waiting keeper gate before
+a new task's first gate. A slot that a running gate holds is not taken away.
+
+The combined check claims the tasks of a probe's branches only once the probe holds its gate slot, and
+releases them when the probe ends. It holds no claim while it waits for a slot, so the branches stay open
+to the scheduler and the other keeper steps between probes. A busy branch (one that another live process
+claims when the check starts) is still left out, as before.
+
+The combined wait (`combinedWait` in `internal/keeper/ready.go`) does not count a ready branch that the
+combined check leaves out, so that branch holds back no green draft that overlaps it. A branch is left out
+when its parent has landed and it is not yet moved onto the base branch (its reason reads `its parent landed;
+waiting to be moved onto <base>`). Once it has moved onto the base it is counted again.
+
 ## Out-of-scope item in Needs you
 
 The `out-of-scope` item of `mill needs --json` (`kind` `out-of-scope`) shows for a task that is
@@ -1321,6 +1339,8 @@ keeps its recorded cost and tokens.
   the same run. It exits 4 when a goal ends blocked and not done.
 - `mill sync` and `mill keep` exit 0 when the pass completes, even with blocked tasks, and also while a
   task waits to restack (`restack_wait`). A pass that fails exits 1.
+- `mill keep --watch` is removed: it exits 2 (usage error) and says to use `mill run`, the repository's
+  one scheduler and watcher.
 - The other codes are the general ones: 0 ok, 1 error, 2 usage error, 3 check failed, 4 task or goal not
   verified (see the GUIDE's [Goal workflow](GUIDE.md#goal-workflow-from-plan-to-verified-branches)).
 
