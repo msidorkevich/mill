@@ -337,11 +337,22 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 // shares changed paths (overlap.Shared, each side read from its merge base with the base tip)
 // with the ready branch (verified or published, gated at its head) of a task of another goal,
 // and no green combined check covers id and those tasks at their current heads on the current
-// base tip. It returns "" when nothing of another goal overlaps or such a check covers them.
+// base tip. A ready branch the combined check leaves out (leaveOutUnmoved: its parent landed and
+// it is not yet moved onto the base) is not counted; once moved it is counted again. It returns
+// "" when nothing of another goal overlaps or such a check covers them.
 func (k *keeper) combinedWait(ctx context.Context, id string, br store.Branch) (string, error) {
-	others, err := k.otherGoalsReady(ctx, id)
-	if err != nil || len(others) == 0 {
+	found, err := k.otherGoalsReady(ctx, id)
+	if err != nil || len(found) == 0 {
 		return "", err
+	}
+	quiet := k.Options
+	quiet.Out = nil // nothing is logged here
+	kept, _, err := leaveOutUnmoved(ctx, quiet, found)
+	if err != nil {
+		return "", fmt.Errorf("decide which ready branches of other goals the combined check covers for %s: %w", id, err)
+	}
+	if len(kept) == 0 {
+		return "", nil
 	}
 	base, err := gitx.RevParse(ctx, k.Paths.Root, "refs/remotes/"+k.upstream)
 	if err != nil {
@@ -354,7 +365,8 @@ func (k *keeper) combinedWait(ctx context.Context, id string, br store.Branch) (
 	heads := map[string]string{id: br.HeadSHA}
 	var ids []string
 	path := ""
-	for _, o := range others {
+	for _, r := range kept {
+		o := r.br
 		paths, err := k.changedFromBase(ctx, base, o.HeadSHA)
 		if err != nil {
 			return "", fmt.Errorf("list the paths %s changes to check whether it overlaps %s: %w", o.TaskID, id, err)
@@ -394,14 +406,14 @@ func sharedFile(shared, own []string) string {
 }
 
 // otherGoalsReady returns, sorted by task id, the branches of the tasks of goals other than
-// id's, not landed, that are verified or published and gated at their heads.
-func (k *keeper) otherGoalsReady(ctx context.Context, id string) ([]store.Branch, error) {
+// id's, not landed, that are verified or published and gated at their heads, with their tasks.
+func (k *keeper) otherGoalsReady(ctx context.Context, id string) ([]readyBranch, error) {
 	goalID, _ := store.SplitTaskID(id)
 	goals, err := k.Store.ListGoals(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list the goals to find ready branches that overlap %s: %w", id, err)
 	}
-	var out []store.Branch
+	var out []readyBranch
 	for _, g := range goals {
 		if g.ID == goalID || g.Status == store.GoalLanded {
 			continue
@@ -424,10 +436,10 @@ func (k *keeper) otherGoalsReady(ctx context.Context, id string) ([]store.Branch
 			if br.Name == "" || br.HeadSHA == "" || br.GateSHA != br.HeadSHA {
 				continue
 			}
-			out = append(out, br)
+			out = append(out, readyBranch{task: t, br: br})
 		}
 	}
-	slices.SortFunc(out, func(a, b store.Branch) int { return strings.Compare(a.TaskID, b.TaskID) })
+	slices.SortFunc(out, func(a, b readyBranch) int { return strings.Compare(a.task.ID, b.task.ID) })
 	return out, nil
 }
 
