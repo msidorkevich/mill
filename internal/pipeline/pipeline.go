@@ -569,8 +569,15 @@ func (p *Pipeline) run(ctx context.Context, t store.Task) (Outcome, error) {
 			if err != nil {
 				return out, errors.Join(err, p.cancelStart(ctx, st.id))
 			}
+			var earlier []prompt.AttemptFindings
+			if n > 1 {
+				if earlier, err = EarlierFindings(ctx, p.Store, t.ID); err != nil {
+					return out, errors.Join(err, p.cancelStart(ctx, st.id))
+				}
+			}
 			implPrompt, err := p.implementerPrompt(ctx, t, prompt.ImplementerInput{
-				Task: t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran - uncounted, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
+				EarlierFindings: earlier,
+				Task:            t.Spec, CheckCmd: p.Cfg.CheckCmd, RunsCheck: p.Cfg.ImplementerRunsCheck, Attempt: n - prev - extra - reran - uncounted, MaxAttempts: p.Cfg.MaxAttempts, Findings: findings, Requests: requests,
 				NarrowCheck: p.Cfg.NarrowCheck, VerifyHint: p.Cfg.VerifyHint, SavedPatch: savedPatch,
 			})
 			if err != nil {
@@ -2436,6 +2443,30 @@ func LastFindings(ctx context.Context, s *store.Store, taskID string) ([]prompt.
 		return d.Findings, nil
 	}
 	return nil, nil
+}
+
+// EarlierFindings returns the findings each recorded attempt of a task reported, oldest
+// attempt first.
+func EarlierFindings(ctx context.Context, s *store.Store, taskID string) ([]prompt.AttemptFindings, error) {
+	evs, err := s.TaskEvents(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the events of %s for its earlier findings failed: %w; check the mill database and run again", taskID, err)
+	}
+	var out []prompt.AttemptFindings
+	for _, ev := range evs {
+		if ev.Kind != "attempt-findings" {
+			continue
+		}
+		var d struct {
+			Attempt  int              `json:"attempt"`
+			Findings []prompt.Finding `json:"findings"`
+		}
+		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return nil, fmt.Errorf("decoding an attempt-findings event of %s failed: %w; the event data is damaged, so restore the mill database or discard the task and run again", taskID, err)
+		}
+		out = append(out, prompt.AttemptFindings{Attempt: d.Attempt, Findings: d.Findings})
+	}
+	return out, nil
 }
 
 func (p *Pipeline) env(extra []string) []string {

@@ -21,6 +21,19 @@ func requestsVerified(t *testing.T, e *env, id string) {
 	}
 }
 
+// requestsSection returns the requests section of a prompt, up to the next heading.
+func requestsSection(p string) string {
+	i := strings.Index(p, requestsHeading)
+	if i < 0 {
+		return ""
+	}
+	s := p[i+len(requestsHeading):]
+	if j := strings.Index(s, "\n## "); j >= 0 {
+		s = s[:j]
+	}
+	return s
+}
+
 // requestsSendBack records findings against id's attempt n and puts the task back to pending.
 func requestsSendBack(t *testing.T, e *env, id string, n int, findings ...prompt.Finding) {
 	t.Helper()
@@ -110,7 +123,7 @@ func TestRequestsBeforeLandingAreDropped(t *testing.T) {
 	if strings.Contains(ip[0], requestsHeading) || strings.Contains(vp[0], requestsHeading) {
 		t.Fatalf("first attempt got the request recorded before landing:\n%s\n%s", ip[0], vp[0])
 	}
-	for _, p := range []string{ip[1], vp[1]} {
+	for _, p := range []string{requestsSection(ip[1]), requestsSection(vp[1])} {
 		if !strings.Contains(p, "[operator] say hello there") || strings.Contains(p, "old lint failure") {
 			t.Fatalf("second attempt prompt:\n%s", p)
 		}

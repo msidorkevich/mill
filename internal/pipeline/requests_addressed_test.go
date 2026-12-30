@@ -73,7 +73,7 @@ func TestAddressedRequestIsNotInPromptAfterPassingVerdictOfLaterAttempt(t *testi
 	if !strings.Contains(ip[1], "[operator] say hello world") {
 		t.Fatalf("second implementer prompt lacks the request:\n%s", ip[1])
 	}
-	if strings.Contains(ip[2], "say hello world") {
+	if strings.Contains(requestsSection(ip[2]), "say hello world") {
 		t.Fatalf("third implementer prompt still has the addressed request:\n%s", ip[2])
 	}
 	if !strings.Contains(ip[2], "[operator] add an exclamation mark") {
