@@ -517,8 +517,13 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
    Tasks tree (Tasks 2/3 of the width, the pane 1/3; below Tasks when the terminal is narrow). It
    is the queue: every running and queued command of every goal and repository, with kind, task,
    holder, elapsed time and, for a queued one, why it waits (CQ9); enter on a row opens the task.
-   `mill watch` and `mill needs` read the queue too. It shows gates at first and every further
-   kind as the next steps move it into the queue.
+   `mill watch` and `mill needs` read the queue too. From this step it shows everything mill is
+   doing, not only what is already in the queue: next to the queue's commands (gates at first),
+   the running agent attempts (implement, verify, fix, resolve), read from the attempts until step 3
+   moves them into the queue, and operations started from the command line (`mill task rebase`,
+   `mill task retry`) with the step they are in. Each task that waits gets one line saying on what:
+   a combined check with the named tasks, a red base, a gate slot, its budget, or the operator. As
+   the next steps move each kind into the queue, its rows come from the queue instead.
 3. **Agents.** Implement, verify, fix and resolve attempts become commands; starting a task is
    enqueueing its first attempt.
 4. **Quick commands.** Fetch, landing, restack, publish and re-publish, marking ready, CI polls
@@ -539,5 +544,6 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
   `check_cmd` once;
 - the serial steps of `keeper.Pass` are gone from the code, and no command runs inside the pass;
 - the TUI's Running now pane and `mill watch` list every running and queued command with why it
-  waits;
+  waits, every running agent attempt and command-line operation, and for every waiting task what
+  it waits on;
 - a restart of `mill run` while commands are queued and running loses none and runs none twice.
