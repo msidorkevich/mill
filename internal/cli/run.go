@@ -1369,6 +1369,80 @@ type runScope struct {
 	// known are the goals approved before a limited run started: only a request takes them.
 	known  map[string]bool
 	closed bool // the run closed itself to requests
+	// extra are the watched goals with ready tasks that the next scheduler run of a run of every
+	// goal runs too: goals ScheduleCandidates does not list (adopt).
+	extra []string
+}
+
+// lookGoals is the one decision that lists the goals the run looks for ready pending tasks in:
+// the goals of its scope (goals, or for a run of every goal those ScheduleCandidates lists),
+// then every goal it watches (watched: the goals its keep-watch records cover) not among them.
+// A task a CI send-back put back to pending in a goal the run took up already verified is run
+// by the run, as one of its own goals is.
+func (sc *runScope) lookGoals(ctx context.Context, s *store.Store, watched []string) ([]string, error) {
+	ids := sc.goals()
+	if !sc.limited() {
+		var err error
+		if ids, err = scheduleGoals(ctx, s); err != nil {
+			return nil, err
+		}
+	}
+	for _, g := range watched {
+		if !slices.Contains(ids, g) {
+			ids = append(ids, g)
+		}
+	}
+	return ids, nil
+}
+
+// scheduleGoals lists the goals the scheduler of every goal runs (store.ScheduleCandidates).
+func scheduleGoals(ctx context.Context, s *store.Store) ([]string, error) {
+	sch, err := s.ScheduleCandidates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, g := range sch.Goals {
+		ids = append(ids, g.ID)
+	}
+	return ids, nil
+}
+
+// adopt makes the scheduler run of the run accept the goals of ready (goals with ready tasks
+// lookGoals found) it does not cover: a run limited to goals takes each into its scope as a
+// join does; a run of every goal runs those ScheduleCandidates does not list along with the
+// others (extra).
+func (sc *runScope) adopt(ctx context.Context, s *store.Store, ready []string) error {
+	if sc == nil {
+		return nil
+	}
+	if !sc.limited() {
+		ids, err := scheduleGoals(ctx, s)
+		if err != nil {
+			return err
+		}
+		sc.extra = nil
+		for _, g := range ready {
+			if !slices.Contains(ids, g) {
+				sc.extra = append(sc.extra, g)
+			}
+		}
+		return nil
+	}
+	for _, g := range ready {
+		if slices.Contains(sc.goals(), g) {
+			continue
+		}
+		if err := sc.lock.Join(g); err != nil {
+			return fmt.Errorf("take watched goal %s into the run: %w; run `mill run %s` once this run has ended", g, err, g)
+		}
+		sc.joined = append(sc.joined, g)
+		recordRunOps(ctx, sc.env, sc.s, "run", store.OpRunStart, []string{g})
+		if !slices.Contains(sc.acting, g) {
+			sc.acting = append(sc.acting, g)
+		}
+	}
+	return nil
 }
 
 // start notes the goals already approved as a limited run starts: one approved later joins it.
@@ -1602,7 +1676,15 @@ const watchRunEnded = "run ended"
 func (r runScheduler) run(ctx context.Context, goal string) (res scheduler.RunResult, err error) {
 	defer func() { r.ran.add(res) }()
 	if !r.scope.limited() {
-		return r.runOnce(ctx, goal, nil)
+		res, err = r.runOnce(ctx, goal, nil)
+		if r.scope == nil || len(r.scope.extra) == 0 || goal != "" || err != nil || ctx.Err() != nil {
+			return res, err
+		}
+		// Watched goals with ready tasks the scheduler of every goal does not list (adopt).
+		extra := r.scope.extra
+		r.scope.extra = nil
+		one, err := r.runOnce(ctx, extra[0], extra[1:])
+		return mergeRunResults(res, one), err
 	}
 	for {
 		if _, err := r.scope.take(context.WithoutCancel(ctx)); err != nil {
@@ -2035,6 +2117,10 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	// each watched goal, the run's goal too, has a per-goal record of its own, started when it
 	// enters the watch and ended when it leaves it.
 	records := map[string]*keepWatch{} // the record of each watched goal's watch
+	// watched are the goals the run's keep-watch records cover, kept after a record ends: a CI
+	// send-back puts a task of such a goal back to pending, which can take the goal out of the
+	// watch, and the run looks for ready tasks in it (runScope.lookGoals).
+	var watched []string
 	if rs.record != nil {
 		rs.record.watched = true
 	}
@@ -2189,7 +2275,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			clear(offeredRetry)
 			return 0, false // the pass or the retry that just ended published
 		}
-		tasks, err := readyTasks(ctx, s, rs.scope.goals())
+		tasks, err := readyTasks(ctx, s, rs.scope, watched)
 		if err != nil {
 			return failed(nil, "list the ready tasks", err), true
 		}
@@ -2220,6 +2306,9 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			}
 			if len(retries) > 0 {
 				fmt.Fprintf(env.Stdout, "Retry requested for %s; putting the blocked and failed tasks back to pending and running them.\n", retryRequestTargets(retries))
+			}
+			if err := rs.scope.adopt(ctx, s, ready); err != nil {
+				return failed(nil, "take the watched goals with ready tasks", err), true
 			}
 			step.resume()
 			return runAdded()
@@ -2309,6 +2398,9 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 				}
 				records[g] = w
 				step.setWatch(g, w) // the passes record g's step on it
+				if !slices.Contains(watched, g) {
+					watched = append(watched, g)
+				}
 			}
 			if !records[g].passStarted(ctx) {
 				return ExitError
@@ -2320,7 +2412,7 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		if ctx.Err() != nil {
 			return interrupted(last)
 		}
-		ready, err := readyGoals(ctx, s, rs.scope.goals())
+		ready, err := readyGoals(ctx, s, rs.scope, watched)
 		if err != nil {
 			return failed(last, "list the ready tasks", err)
 		}
@@ -2377,6 +2469,9 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 			}
 			for _, g := range requested {
 				fmt.Fprintf(env.Stdout, "Goal %s requested; running it.\n", g)
+			}
+			if err := rs.scope.adopt(ctx, s, ready); err != nil {
+				return failed(last, "take the watched goals with ready tasks", err)
 			}
 			if c, stop := runAdded(); stop {
 				return c
@@ -2541,8 +2636,8 @@ func pick(n int, one, many string) string {
 }
 
 // readyGoals lists the goals with a pending task the scheduler would start (readyTasks).
-func readyGoals(ctx context.Context, s *store.Store, goals []string) ([]string, error) {
-	tasks, err := readyTasks(ctx, s, goals)
+func readyGoals(ctx context.Context, s *store.Store, sc *runScope, watched []string) ([]string, error) {
+	tasks, err := readyTasks(ctx, s, sc, watched)
 	if err != nil {
 		return nil, err
 	}
@@ -2555,20 +2650,12 @@ func readyGoals(ctx context.Context, s *store.Store, goals []string) ([]string, 
 	return out, nil
 }
 
-// readyTasks lists the pending tasks the scheduler would start (readyPendingTasks): those of
-// goals when it is set (the scope of a run limited to goals), otherwise those of every goal the
-// scheduler runs.
-func readyTasks(ctx context.Context, s *store.Store, goals []string) ([]store.Task, error) {
-	ids := goals
-	if goals == nil {
-		sch, err := s.ScheduleCandidates(ctx)
-		if err != nil {
-			return nil, err
-		}
-		ids = nil
-		for _, g := range sch.Goals {
-			ids = append(ids, g.ID)
-		}
+// readyTasks lists the pending tasks the scheduler would start (readyPendingTasks) in the goals
+// the run looks in (runScope.lookGoals with watched, the goals the run watches).
+func readyTasks(ctx context.Context, s *store.Store, sc *runScope, watched []string) ([]store.Task, error) {
+	ids, err := sc.lookGoals(ctx, s, watched)
+	if err != nil {
+		return nil, err
 	}
 	var out []store.Task
 	for _, id := range ids {
