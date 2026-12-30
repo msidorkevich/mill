@@ -479,6 +479,28 @@ mill import                     # back up the shared store, merge this repositor
 A command that has to migrate the database first backs it up; see **Backups** under Use for the
 copy's name, retention and how to restore it.
 
+**Planned tasks.** A draft goal has no task rows yet, so `mill goal show <goal>` lists its planned tasks
+from the plan instead, under ``Planned tasks (not created until `mill plan approve <goal>`):``: one row per
+task with its ID, SIZE, MODEL, DEPENDS ON, EST. COST and TITLE, then `Estimated cost:` for the goal. Each
+row is a plan entry, not a task: nothing is created until `mill plan approve`. An approved goal shows its
+task rows as before, with no planned section. The dashboard shows the same planned tasks in the Tasks pane
+of a selected draft, under `planned (not created until approved): press A to approve`, one row each with
+ID, size, model, dependencies, estimate and `planned`, and the total estimate below them. Enter opens the
+planned task's detail: its spec, owns, checks and acceptance criteria, marked `planned (not created)` with
+its model, estimate, kind, size and complexity. Keys that act on a task refuse a planned one and say it is
+only planned: approve the plan with `A`. A draft whose plan cannot be read shows the read error in the pane.
+
+**Goal status.** `mill goal list` and `mill goal show` (and the dashboard's Goals pane) give a goal a
+derived status, which is `approved`, `running`, `blocked`, `done`, `landed`, `dropped` or `draft`. A goal
+is `running` while a live run works on any of its tasks or serves it: a live claim on one of its tasks
+shows `running`, and so does a run lock of a live `mill run` that serves the goal, even while that run is
+between agent attempts (for example gating, re-checking or combining its tasks after `--retry-blocked`).
+A goal is `blocked` only while one of its tasks waits for the operator (a blocked task, with the reason
+of that task as `reason` in `--json`). When the blocking task lands or is cleared (`mill task retry`, a
+`--retry-blocked` that takes it back to pending), the goal shows `approved` again, unless a run serves it
+and so shows `running`. A goal whose only blocked task was dropped is not `blocked`. `mill goal show`
+prints `status` and, for a blocked goal, `reason`.
+
 **Discarding a draft.** `mill plan discard <goal>` deletes a draft goal you no longer want. It
 accepts only a draft goal with no tasks; it prints `discarded draft goal <goal>`. A goal that has
 been approved (`mill plan approve` creates its tasks) or that has tasks is refused: the message says
@@ -3081,6 +3103,14 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   tasks, spend and title. Landed and dropped goals are hidden unless you start with `--all`, as
   `mill goal list` hides them. The bar fills with tasks that are landed or verified; dropped tasks
   are not counted. A `!` after the spend means the goal has items in Needs you.
+  While the first read has not finished, an empty pane says `loading goals…`; the actions on a goal
+  not listed yet say `the dashboard is still loading`. With no open goal, the pane says
+  `no goals yet: press n to plan one`, or, when closed goals exist and are hidden,
+  ``no open goals: <n> closed goals are hidden; `mill tui --all` shows them; press n to plan one``.
+  A planning run in progress is listed at the top of the pane, above the goals or the empty-pane text,
+  wherever it was started, as
+  `planning: "<goal text>" (pid <pid>, started <age> ago)`. A run that has stopped is not listed; a
+  failure to read the planning runs shows as `✗ reading planning runs failed: <error>`.
 - **Tasks**: the task tree of the goal selected in Goals (the same tree as
   `mill goal graph`). Each row shows the attempt (`#2`, or `-` before the first attempt), the
   cost and the task's status colour. A running task also shows its current step and how long
@@ -3104,7 +3134,9 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   dashboard's `k`, or the dashboard's auto-watch (below). Its forms:
   - `keeper: mill run (pid N) is watching; last check 3m ago, next check in 2m` (or `next check due`):
     a `mill run` is live in the repository. This form replaces all the others while it runs, and
-    has no times before the first check;
+    has no times before the first check. A live `mill run` counts as watching even when its watch row
+    was stopped (for example while the goal was blocked) or replaced by a new watch: the line does not
+    show `no watch running` while the run is alive and its keeper passes go on;
   - `keeper: pass running 40s`: a keeper pass is working now, for how long;
   - `keeper: <what the last pass did> 2m ago, next pass in 4m`: the watch is live; what its last pass
     did, when that pass ended, and when the next one is due (or `next pass due`);
@@ -3214,6 +3246,15 @@ the output panel, so locking and recovery behave exactly as on the command line.
 | `g` | open the gate log of the combined check (Tasks, on its row) |
 | `p` | pause: interrupt the latest `mill run --retry-blocked` (`r`) or `mill keep` started from the TUI (not a run started with `R`, which runs in the background) |
 | `m` | run `mill sync` (any pane). A refusal, for example a held lock, is printed by `mill sync` in the output panel, not on the status line |
+
+**Which run serves which goals.** The dashboard shows each live `mill run` of the repository on a
+`run:` line: `run: pid <pid> serves g159 (started 15:04)` for a run of one goal, `run: pid <pid> serves g159, g160`
+when a goal was added to it (a goal requested while the run held the lock, as below), and
+`run: pid <pid> serves every goal of <repo>` for a `mill run` without a goal. A run whose
+lock is stale carries a suffix, `[stale: <reason>]`. A run started for a single
+task (`mill task run`) serves no goals and is not listed as serving any. A lock that cannot be read shows
+an error line instead of the run. A goal that a live run serves is `running` (see **Goal status**). `R` on a goal
+that a live run already serves is taken up by that run, as described below.
 
 **Running several goals at once.** A repository has one run lock, so one `mill run` at a time, but
 a goal-limited run takes more goals. While `mill run g1` holds the lock, `R` on another goal, or
