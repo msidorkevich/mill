@@ -73,6 +73,16 @@ type combinedEvent struct {
 	Verdict     string    `json:"verdict"`
 	Culprit     string    `json:"culprit"`
 	Partner     string    `json:"partner"`
+	// Owner, PID, Command and Executable name the process running a started check.
+	Owner      string `json:"owner"`
+	PID        int    `json:"pid"`
+	Command    string `json:"command"`
+	Executable string `json:"executable"`
+}
+
+// claimerAliveStore judges whether the process of a claimer still runs (*store.Store does).
+type claimerAliveStore interface {
+	ClaimerAlive(ctx context.Context, c store.Claimer) (bool, error)
 }
 
 // latestCombined reads the newest event of kind; ok is false when there is none.
@@ -92,8 +102,10 @@ func latestCombined(ctx context.Context, s Store, kind string) (store.Event, com
 }
 
 // readCombined describes the latest combined check. It runs while its combined-started event
-// is newer than every combined-checked and combined-stopped event and a live claim's activity
-// ends in "combined check"; otherwise the newer of those two is its result.
+// is newer than every combined-checked and combined-stopped event and either a live claim's
+// activity ends in "combined check" or the process that recorded combined-started still runs
+// (the check holds no claim while it waits for a gate slot or runs the base); otherwise the
+// newer of those two is its result.
 func readCombined(ctx context.Context, s Store, claims map[string]store.TaskClaim) (combinedCheck, error) {
 	var evs [4]store.Event
 	var data [4]combinedEvent
@@ -115,6 +127,16 @@ func readCombined(ctx context.Context, s Store, claims map[string]store.TaskClai
 	newer := func(a, b int) bool { return ok[a] && (!ok[b] || evs[a].Seq > evs[b].Seq) }
 	if ok[started] {
 		c.Goals, c.Branches, c.LogDir, c.Started = data[started].Goals, data[started].BranchCount, data[started].LogDir, data[started].StartedAt
+	}
+	if !live && ok[started] && newer(started, checked) && newer(started, stopped) {
+		if a, can := s.(claimerAliveStore); can && data[started].PID > 0 {
+			d := data[started]
+			var err error
+			live, err = a.ClaimerAlive(ctx, store.Claimer{Owner: d.Owner, PID: d.PID, Command: d.Command, Executable: d.Executable})
+			if err != nil {
+				return combinedCheck{}, fmt.Errorf("tell whether the combined check started at %s still runs: %w", d.StartedAt.Format(time.RFC3339), err)
+			}
+		}
 	}
 	if newer(started, checked) && newer(started, stopped) && live {
 		c.Running = true

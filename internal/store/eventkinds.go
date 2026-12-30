@@ -280,6 +280,10 @@ type CombinedStartedData struct {
 	Base        string   `json:"base"`
 	LogDir      string   `json:"log_dir"`
 	StartedAt   string   `json:"started_at"`
+	Owner       string   `json:"owner"`
+	PID         int      `json:"pid"`
+	Command     string   `json:"command"`
+	Executable  string   `json:"executable"`
 }
 
 type CombinedStoppedData struct {

@@ -119,9 +119,13 @@ mill/event@1 combined-probe .started_at string
 mill/event@1 kind=combined-started scope=none status=false
 mill/event@1 combined-started .base string
 mill/event@1 combined-started .branch_count number
+mill/event@1 combined-started .command string
+mill/event@1 combined-started .executable string
 mill/event@1 combined-started .goals array
 mill/event@1 combined-started .goals[] string
 mill/event@1 combined-started .log_dir string
+mill/event@1 combined-started .owner string
+mill/event@1 combined-started .pid number
 mill/event@1 combined-started .started_at string
 mill/event@1 combined-started .tasks array
 mill/event@1 combined-started .tasks[] string

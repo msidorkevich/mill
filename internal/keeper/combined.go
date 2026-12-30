@@ -53,7 +53,8 @@ type CombinedResult struct {
 	// they are not yet moved onto the base tip. Like Stopped it stays out of the JSON document.
 	LeftOut []LeftOutBranch `json:"-"`
 	// Deferred is why the check did not start, or stopped before a probe: the host was held
-	// (Options.Hold). Empty when it was not. Like Stopped it stays out of the JSON document.
+	// (Options.Hold), or a ready branch was busy or moved when its probe began. Empty when it
+	// was not. Like Stopped it stays out of the JSON document.
 	Deferred string `json:"-"`
 }
 
@@ -67,6 +68,10 @@ type LeftOutBranch struct {
 // between probes by stopIfMerged, or while a probe's gate runs by its merge watcher, which
 // then cancels the gate's commands.
 var errCombinedStopped = errors.New("combined check stopped: a ready branch merged during the check")
+
+// errCombinedMoved stops the search when a probe, once it holds its gate slot and claims its
+// branches, finds one of them busy or moved since the check began; res.Deferred says which.
+var errCombinedMoved = errors.New("combined check stopped: a ready branch changed while it waited for a gate slot")
 
 // errCombinedHeld stops the search when Options.Hold reports the host held before a probe.
 var errCombinedHeld = errors.New("combined check deferred: the host is held")
@@ -120,9 +125,10 @@ type combined struct {
 	res    *CombinedResult
 	n      int // the number of the current probe, counting from 1
 	ready  []readyBranch
-	// claimer holds the ready branches' tasks; while a gate waits for the load their claim
-	// activity is store.PhaseLoadWait.
+	// claimer holds the tasks of the current probe's branches, claimed lists them; while a
+	// gate waits for the load their claim activity is store.PhaseLoadWait.
 	claimer store.Claimer
+	claimed []string
 
 	// lastFetch is when the remote was last fetched; the caller fetched before the check. mu
 	// guards it: a probe's merge watcher fetches from its own goroutine.
@@ -175,7 +181,7 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		return res, err
 	}
 	quiet := o
-	quiet.Out = nil // the second pass below logs
+	quiet.Out = nil // logged below, after the busy branches
 	if ready, res.LeftOut, err = leaveOutUnmoved(ctx, quiet, ready); err != nil {
 		return res, err
 	}
@@ -191,27 +197,22 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 		}
 		return res, nil
 	}
+	// The check holds no claims while it waits: each probe claims its branches once it holds
+	// its gate slot, and releases them when it ends. A branch busy now is left out.
 	claimer := o.Claimer
 	if claimer.Owner == "" {
 		claimer = store.NewClaimer("keep")
 	}
-	claimed, err := claimReady(ctx, o, claimer, ready)
-	defer func() {
-		if rerr := o.Store.ReleaseClaims(context.WithoutCancel(ctx), claimer, claimed); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("combined check: %w", rerr))
-		}
-	}()
+	free, err := leaveOutBusy(ctx, o, claimer, ready)
 	if err != nil {
 		return res, err
 	}
-	// A branch may have changed before it was claimed: read the ready set again.
-	if ready, err = readyBranches(ctx, o, badGoals); err != nil {
-		return res, err
+	for _, l := range res.LeftOut {
+		if o.Out != nil {
+			fmt.Fprintf(o.Out, "combined check: %s left out: %s\n", l.Task, l.Reason)
+		}
 	}
-	if ready, res.LeftOut, err = leaveOutUnmoved(ctx, o, ready); err != nil {
-		return res, err
-	}
-	ready = slices.DeleteFunc(ready, func(r readyBranch) bool { return !slices.Contains(claimed, r.task.ID) })
+	ready = slices.DeleteFunc(ready, func(r readyBranch) bool { return !slices.Contains(free, r.task.ID) })
 	res.Branches = []string{}
 	for _, r := range ready {
 		res.Branches = append(res.Branches, r.task.ID)
@@ -340,7 +341,10 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	}
 	if _, err := o.Store.AppendEvent(ctx, "combined-started", "", "", map[string]any{
 		"tasks": res.Branches, "goals": goals, "branch_count": len(ready), "base": base,
-		"log_dir": logDir, "started_at": startedAt}); err != nil {
+		"log_dir": logDir, "started_at": startedAt,
+		// The process running the check: it holds no claim while it waits for a gate slot,
+		// so the dashboard judges this process to tell that the check still runs.
+		"owner": claimer.Owner, "pid": claimer.PID, "command": claimer.Command, "executable": claimer.Executable}); err != nil {
 		return res, fmt.Errorf("record the combined check's start: %w", err)
 	}
 	started = true
@@ -371,6 +375,9 @@ func Combined(ctx context.Context, o Options) (res CombinedResult, err error) {
 	if errors.Is(err, errCombinedHeld) {
 		c.logf("combined check: stopped before the next probe: %s", res.Deferred)
 		return res, nil
+	}
+	if errors.Is(err, errCombinedMoved) {
+		return res, nil // the probe logged which branch moved
 	}
 	if errors.Is(err, errCombinedStopped) {
 		c.logf("combined check: stopped, %s merged during the check; the next pass rechecks", strings.Join(res.Stopped, " "))
@@ -508,7 +515,7 @@ func (c *combined) runBase(ctx context.Context) error {
 // stopIfMerged runs before every probe after the first: it returns errCombinedStopped, with
 // res.Stopped set, when mergedReady finds a ready branch merged into the base meanwhile. While
 // a probe's gate runs, watchMerges makes the same check. The merged tasks are not landed here:
-// the check holds their claims, and the next sync lands them. A failed fetch is an error.
+// the next sync lands them. A failed fetch is an error.
 func (c *combined) stopIfMerged(ctx context.Context) error {
 	if c.n == 0 {
 		return nil
@@ -685,11 +692,54 @@ func branchIDs(branches []readyBranch) []string {
 	return ids
 }
 
-// claimReady claims each ready branch's task for c, so that nothing changes it during the
-// check, and records "<role>: combined check" (c's role, or its command when it has no role)
-// as what c is doing with it. A busy task is
-// left out of the check. claimed lists the tasks c holds, also when err is set.
-func claimReady(ctx context.Context, o Options, c store.Claimer, ready []readyBranch) (claimed []string, err error) {
+// claimProbe claims the task of each of branches for c.claimer, once the probe holds its gate
+// slot, and records "<role>: combined check" (the claimer's role, or its command when it has
+// no role) as what it is doing with it. It then reads each branch again: one that is busy, or
+// whose head or base changed since the check began, ends the check with errCombinedMoved and
+// res.Deferred set, and is logged. c.claimed lists the tasks claimed, also when err is set.
+func (c *combined) claimProbe(ctx context.Context, branches []readyBranch) error {
+	for _, r := range branches {
+		id := r.task.ID
+		err := c.Store.ClaimTasks(ctx, c.claimer, []string{id})
+		var busy *store.BusyError
+		if errors.As(err, &busy) {
+			return c.moved(fmt.Sprintf("%s is busy (%s) while it waited for a gate slot", id, busy.Doing))
+		}
+		if err != nil {
+			return fmt.Errorf("combined check: %w", err)
+		}
+		c.claimed = append(c.claimed, id)
+		if err := c.Store.SetClaimActivity(ctx, c.claimer, id, combinedActivity(c.claimer)); err != nil {
+			return fmt.Errorf("combined check: %s: record step %q on its claim: %w", id, "combined check", err)
+		}
+	}
+	for _, r := range branches {
+		br, err := c.Store.GetBranch(ctx, r.task.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return c.moved(fmt.Sprintf("%s lost its branch while it waited for a gate slot", r.task.ID))
+		}
+		if err != nil {
+			return fmt.Errorf("combined check: read the branch of %s again: %w", r.task.ID, err)
+		}
+		if br.HeadSHA != r.br.HeadSHA || br.Base != r.br.Base || br.BaseSHA != r.br.BaseSHA {
+			return c.moved(fmt.Sprintf("%s moved while it waited for a gate slot", r.task.ID))
+		}
+	}
+	return nil
+}
+
+// moved ends the check for reason: it sets res.Deferred, logs it and returns errCombinedMoved.
+// No result is recorded for the heads the check began with.
+func (c *combined) moved(reason string) error {
+	c.res.Deferred = reason
+	c.logf("combined check: %s; checked again next pass", reason)
+	return errCombinedMoved
+}
+
+// leaveOutBusy returns the ready tasks that are not busy, and logs each busy one as left out.
+// It tells them apart by claiming each task for c and releasing it at once: the check holds
+// no claim until a probe holds its gate slot.
+func leaveOutBusy(ctx context.Context, o Options, c store.Claimer, ready []readyBranch) (free []string, err error) {
 	for _, r := range ready {
 		id := r.task.ID
 		err := o.Store.ClaimTasks(ctx, c, []string{id})
@@ -701,14 +751,27 @@ func claimReady(ctx context.Context, o Options, c store.Claimer, ready []readyBr
 			continue
 		}
 		if err != nil {
-			return claimed, fmt.Errorf("combined check: %w", err)
+			return nil, fmt.Errorf("combined check: %w", err)
 		}
-		claimed = append(claimed, id)
-		if err := o.Store.SetClaimActivity(ctx, c, id, combinedActivity(c)); err != nil {
-			return claimed, fmt.Errorf("combined check: %s: record step %q on its claim: %w", id, "combined check", err)
+		if err := o.Store.ReleaseClaims(context.WithoutCancel(ctx), c, []string{id}); err != nil {
+			return nil, fmt.Errorf("combined check: %w", err)
 		}
+		free = append(free, id)
 	}
-	return claimed, nil
+	return free, nil
+}
+
+// releaseProbe releases the claims the current probe took, also when its context is done.
+func (c *combined) releaseProbe(ctx context.Context) error {
+	if len(c.claimed) == 0 {
+		return nil
+	}
+	err := c.Store.ReleaseClaims(context.WithoutCancel(ctx), c.claimer, c.claimed)
+	c.claimed = nil
+	if err != nil {
+		return fmt.Errorf("combined check: %w", err)
+	}
+	return nil
 }
 
 // combinedActivity is c's claim activity during a combined check: "<role>: combined check",
@@ -852,6 +915,35 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		"probe": c.n, "branch_count": len(branches), "started_at": combinedNow(c.Options), "log_dir": c.logDir}); err != nil {
 		return probeResult{}, fmt.Errorf("record the start of combined check probe %d: %w", c.n, err)
 	}
+	// The probe holds its gate slot before it claims its branches, so that the check holds no
+	// claim while it waits; the merge and the gate run inside the slot and the claims.
+	var p probeResult
+	ran := false
+	err := gate.WithSlot(ctx, c.gateSlot(), nil, func(ctx context.Context) (err error) {
+		ran = true
+		defer func() {
+			if rerr := c.releaseProbe(ctx); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}()
+		if err := c.claimProbe(ctx, branches); err != nil {
+			return err
+		}
+		p, err = c.mergeAndGate(ctx, branches)
+		return err
+	})
+	if err != nil && !ran {
+		if ctx.Err() != nil {
+			return probeResult{}, fmt.Errorf("combined check interrupted: %w", err)
+		}
+		return probeResult{}, fmt.Errorf("combined check: %w", err)
+	}
+	return p, err
+}
+
+// mergeAndGate merges branches into the throwaway worktree and runs the gate there, inside the
+// probe's gate slot.
+func (c *combined) mergeAndGate(ctx context.Context, branches []readyBranch) (probeResult, error) {
 	ids := make([]string, 0, len(branches))
 	merges := make([]integrate.Branch, 0, len(branches))
 	cmds := []string{c.Cfg.CheckCmd}
@@ -875,7 +967,6 @@ func (c *combined) probe(ctx context.Context, branches []readyBranch) (probeResu
 		Fallback: host.NewExec(), TestReports: c.Cfg.TestReports,
 	}
 	req := c.gateRequest(opts)
-	req.Slot = c.gateSlot()
 	req.Load, opts.Probe = c.gateLoad()
 	req.OnAcquired = c.loadWaitDone
 	req.Options = opts
@@ -1062,21 +1153,20 @@ func (p *liveLoadProbe) Load1() (float64, error) {
 	return p.Probe.Load1()
 }
 
-// claimActivity records activity on the claims of the ready branches' tasks.
+// claimActivity records activity on the claims of the current probe's tasks.
 func (c *combined) claimActivity(activity string) error {
 	if c.Store == nil || c.claimer.Owner == "" {
 		return nil
 	}
-	for _, r := range c.ready {
-		if err := c.Store.SetClaimActivity(context.Background(), c.claimer, r.task.ID, activity); err != nil {
-			return fmt.Errorf("combined check: %s: record step %q on its claim: %w", r.task.ID, activity, err)
+	for _, id := range c.claimed {
+		if err := c.Store.SetClaimActivity(context.Background(), c.claimer, id, activity); err != nil {
+			return fmt.Errorf("combined check: %s: record step %q on its claim: %w", id, activity, err)
 		}
 	}
 	return nil
 }
 
-// loadWaitDone runs when the gate starts: after a load wait it gives the ready branches'
-// tasks their "<role>: combined check" activity back.
+// loadWaitDone runs when the gate starts: after a load wait it gives the probe's tasks their "<role>: combined check" activity back.
 func (c *combined) loadWaitDone() error {
 	c.steps.set("combined check", "")
 	if !c.loadWaited {
