@@ -48,7 +48,9 @@ func taskTexts(t taskspec.Spec) []string {
 }
 
 // brokenTestOwned returns the test file or test name that t names (words are t's texts) and
-// u owns without t owning it, or "" when there is none.
+// u owns without t owning it, or "" when there is none. A test name counts only when both tasks
+// name it, t owns non-test code in the package of a test glob of u, and t owns no test there:
+// a test that t only names as evidence is not changed by t.
 func brokenTestOwned(t, u taskspec.Spec, words []string) string {
 	for _, w := range words {
 		for _, f := range criterionPaths(w) {
@@ -74,7 +76,7 @@ func brokenTestOwned(t, u taskspec.Spec, words []string) string {
 	}
 	for _, w := range words {
 		for _, n := range testFuncName.FindAllString(w, -1) {
-			if uNames[n] && !ownsTestInPackages(t.Owns, globs) {
+			if uNames[n] && ownsCodeInPackages(t.Owns, globs) && !ownsTestInPackages(t.Owns, globs) {
 				return n
 			}
 		}
@@ -85,6 +87,21 @@ func brokenTestOwned(t, u taskspec.Spec, words []string) string {
 // ownsMatch reports whether some owns pattern matches file.
 func ownsMatch(owns []string, file string) bool {
 	return slices.ContainsFunc(owns, func(o string) bool { return MatchOwns(o, file) })
+}
+
+// ownsCodeInPackages reports whether owns has a non-test glob in the package of one of globs.
+func ownsCodeInPackages(owns, globs []string) bool {
+	for _, o := range owns {
+		if strings.HasSuffix(o, "_test.go") {
+			continue
+		}
+		for _, g := range globs {
+			if GlobsOverlap(path.Dir(o), path.Dir(g)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ownsTestInPackages reports whether owns has a *_test.go glob in the package of one of globs.

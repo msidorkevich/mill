@@ -95,3 +95,36 @@ func TestBrokenTestOwnerIsPartOfWarningValuesFor(t *testing.T) {
 		t.Errorf("%d broken-test-owner values, want 1", n)
 	}
 }
+
+func TestBrokenTestOwnerIgnoresTestNamedOnlyAsEvidence(t *testing.T) {
+	t.Parallel()
+	const name = "TestPlannerKillsLeftoverProcess"
+	cistatus := task("cistatus")
+	cistatus.Spec = "the goal quoted " + name + " as an unrelated failure"
+	cistatus.Owns = []string{"internal/cistatus/cistatus.go", "internal/cistatus/*_test.go"}
+	keeper := task("keeper")
+	keeper.Acceptance = []string{name + " is not caused by this change"}
+	keeper.Owns = []string{"internal/keeper/keeper.go"}
+	planner := task("planner")
+	planner.Spec = "fix the leftover kill; " + name + " asserts it"
+	planner.Owns = []string{"internal/planner/planner.go", "internal/planner/*_test.go"}
+	if got := mk(cistatus, keeper, planner).BrokenTestOwnerWarningValues(); len(got) != 0 {
+		t.Errorf("warnings = %+v, want none", got)
+	}
+}
+
+func TestBrokenTestOwnerWarnsWhenNamingTaskChangesTheTestsPackage(t *testing.T) {
+	t.Parallel()
+	const name = "TestPlannerKillsLeftoverProcess"
+	a := task("a")
+	a.Spec = "change the planner; " + name + " must keep passing"
+	a.Owns = []string{"internal/planner/planner.go"}
+	b := task("b")
+	b.Spec = name + " asserts the new behaviour"
+	b.Owns = []string{"internal/planner/*_test.go"}
+	want := `task "a" changes behaviour that ` + name + ` asserts, but task "b" owns that test: keep the change and the update of the test it breaks in one task`
+	got := mk(a, b).BrokenTestOwnerWarningValues()
+	if len(got) != 1 || got[0].Text != want {
+		t.Errorf("warnings = %+v, want %q", got, want)
+	}
+}
