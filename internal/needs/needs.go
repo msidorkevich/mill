@@ -673,7 +673,7 @@ func noWatch(opts Options, g store.Goal) (it Item, ok bool) {
 		what += fmt.Sprintf("; last pass %d minutes ago", int(opts.Now().Sub(last)/time.Minute))
 	}
 	return Item{Kind: KindNoWatch, GoalID: g.ID, Title: g.Title, What: what, Reason: w.PassError,
-		Command: "mill keep " + g.ID + " --watch", Key: "k"}, true
+		Command: "mill run " + g.ID, Key: "k"}, true
 }
 
 // forgeMerge is the command that merges PR number n on forge: "merge #N on GitHub", with

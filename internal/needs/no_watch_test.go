@@ -75,7 +75,7 @@ func TestNoWatchItemForMissingDeadOrFailedWatch(t *testing.T) {
 	} {
 		got := nnwCompute(f, c.watch)
 		want := Item{Kind: KindNoWatch, GoalID: "g1", What: c.what, Reason: c.reason,
-			Command: "mill keep g1 --watch", Key: "k"}
+			Command: "mill run g1", Key: "k"}
 		if len(got) != 2 || got[1].Kind != KindMerge {
 			t.Fatalf("%s: Compute = %+v, want a no-watch then a merge item", c.name, got)
 		}
