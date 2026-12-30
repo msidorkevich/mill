@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/msidorkevich/mill/internal/blockclear"
+	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
@@ -50,7 +51,7 @@ func clearBlocks(ctx context.Context, env Env, s *store.Store, cfg config.Config
 		if !blockclear.SelfClearing(c) {
 			continue
 		}
-		ok, err := blockclear.Holds(ctx, c, p)
+		ok, err := blockclear.Holds(ctx, t.ID, c, p)
 		if err != nil {
 			fmt.Fprintf(out, "%s: stays blocked (%s): %v\n", t.ID, blockclear.Describe(c), err)
 			continue
@@ -122,4 +123,13 @@ func (p *clearBlocksProbes) HostWorks(ctx context.Context) error {
 		p.host = h
 	}
 	return host.Check(ctx, p.host)
+}
+
+// CIGreen reads the latest ci-status record of task from the store; it makes no network call.
+func (p *clearBlocksProbes) CIGreen(ctx context.Context, task, sha string) (bool, error) {
+	rec, found, err := cistatus.Latest(ctx, p.s, task)
+	if err != nil {
+		return false, err
+	}
+	return found && rec.SHA == sha && rec.State == "success", nil
 }

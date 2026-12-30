@@ -8,6 +8,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/strx"
 )
 
 // Probes answers the questions a condition asks of the world. A probe that cannot decide
@@ -20,10 +21,13 @@ type Probes interface {
 	// Reachable returns nil when the API and origin can be reached.
 	Reachable(ctx context.Context) error
 	// BaseTip returns the current tip of the base branch of the blocked task the probes were
-	// made for; Holds passes task "" because the condition does not name the task.
+	// made for; Holds passes the task the condition is checked for.
 	BaseTip(ctx context.Context, task string) (string, error)
 	// HostWorks returns nil when the host runs agents.
 	HostWorks(ctx context.Context) error
+	// CIGreen reports whether the latest recorded final CI result of task is success at sha.
+	// It reads what is recorded and makes no network call.
+	CIGreen(ctx context.Context, task, sha string) (bool, error)
 }
 
 const unreachablePrefix = "unreachable:"
@@ -55,7 +59,7 @@ func Of(t store.Task, br store.Branch) store.BlockClear {
 
 // Holds reports whether condition c holds now. A probe that cannot decide gives an error and
 // false; an unknown kind is an error too.
-func Holds(ctx context.Context, c store.BlockClear, p Probes) (bool, error) {
+func Holds(ctx context.Context, task string, c store.BlockClear, p Probes) (bool, error) {
 	switch c.Kind {
 	case store.ClearTaskLands:
 		ok, err := p.TaskLanded(c.Ref)
@@ -75,7 +79,7 @@ func Holds(ctx context.Context, c store.BlockClear, p Probes) (bool, error) {
 		}
 		return true, nil
 	case store.ClearBaseMoved:
-		tip, err := p.BaseTip(ctx, "")
+		tip, err := p.BaseTip(ctx, task)
 		if err != nil {
 			return false, fmt.Errorf("read the base tip: %w", err)
 		}
@@ -85,6 +89,12 @@ func Holds(ctx context.Context, c store.BlockClear, p Probes) (bool, error) {
 			return false, fmt.Errorf("the host does not work: %w", err)
 		}
 		return true, nil
+	case store.ClearCIGreen:
+		ok, err := p.CIGreen(ctx, task, c.Ref)
+		if err != nil {
+			return false, fmt.Errorf("check whether CI of %s passes at %s: %w", task, strx.Short(c.Ref), err)
+		}
+		return ok, nil
 	case store.ClearSlept:
 		return true, nil
 	case store.ClearOperator:
@@ -107,6 +117,8 @@ func Describe(c store.BlockClear) string {
 			return "clears when the base branch moves"
 		}
 		return "clears when the base branch moves past " + c.Ref
+	case store.ClearCIGreen:
+		return "clears when CI at " + strx.Short(c.Ref) + " passes"
 	case store.ClearHostWorks:
 		return "clears when the host works again"
 	case store.ClearSlept:
@@ -121,7 +133,7 @@ func Describe(c store.BlockClear) string {
 func SelfClearing(c store.BlockClear) bool {
 	switch c.Kind {
 	case store.ClearTaskLands, store.ClearGoalLands, store.ClearReachable, store.ClearBaseMoved,
-		store.ClearHostWorks, store.ClearSlept:
+		store.ClearHostWorks, store.ClearSlept, store.ClearCIGreen:
 		return true
 	}
 	return false
