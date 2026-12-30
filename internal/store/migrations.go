@@ -964,7 +964,7 @@ func (s *Store) migrate(ctx context.Context, list []migration, lockPath string, 
 		if ok && latest >= min {
 			return nil
 		}
-		return fmt.Errorf("database schema version %d is newer than this mill (%d); upgrade mill", cur, latest)
+		return &SchemaNewerError{DB: cur, Known: latest}
 	}
 	if cur > 0 && backup != nil {
 		if err := backup(cur, latest); err != nil {
@@ -1037,6 +1037,47 @@ func lockMigrations(ctx context.Context, lockPath string) (*os.File, error) {
 			return nil, errors.Join(fmt.Errorf("wait for the migration lock %s: %w; another mill process is migrating the database, retry when it finishes", lockPath, ctx.Err()), f.Close())
 		}
 	}
+}
+
+// ErrSchemaNewer matches a *SchemaNewerError with errors.Is.
+var ErrSchemaNewer = errors.New("the mill database was migrated by a newer mill")
+
+// SchemaNewerError reports a database whose schema version DB is above the Known version of
+// this binary and whose recorded minimum reader version does not admit it: a newer mill
+// migrated it, and this process must restart onto that binary.
+type SchemaNewerError struct {
+	DB    int
+	Known int
+}
+
+func (e *SchemaNewerError) Error() string {
+	return fmt.Sprintf("the mill database was migrated by a newer mill (schema %d, this binary knows %d): restart onto the new binary", e.DB, e.Known)
+}
+
+// Is makes errors.Is(err, ErrSchemaNewer) hold for a *SchemaNewerError.
+func (e *SchemaNewerError) Is(target error) bool { return target == ErrSchemaNewer }
+
+// CheckSchema reports whether the database is still readable by this binary: nil when its
+// schema version is the one the store opened with or a newer one whose recorded minimum
+// reader version is at most that, *SchemaNewerError when a newer mill migrated it beyond
+// what this binary can read. It reads only PRAGMA user_version and schema_min_reader, so a
+// newer schema cannot break it.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	cur, err := s.SchemaVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("read the schema version of the mill database: %w", err)
+	}
+	if cur <= s.known {
+		return nil
+	}
+	min, ok, err := s.recordedMinReader(ctx, cur)
+	if err != nil {
+		return fmt.Errorf("read the minimum reader schema version of the mill database: %w", err)
+	}
+	if ok && s.known >= min {
+		return nil
+	}
+	return &SchemaNewerError{DB: cur, Known: s.known}
 }
 
 // recordedMinReader returns the minimum reader version the database records; ok is false

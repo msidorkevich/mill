@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -125,8 +126,8 @@ func TestRefusesNewerSchemaWithNonAdditiveMigration(t *testing.T) {
 	s.Close()
 
 	_, err = Open(ctx, path, Options{})
-	if err == nil || !strings.Contains(err.Error(), "newer than this mill") || !strings.Contains(err.Error(), "upgrade mill") {
-		t.Fatalf("err = %v, want refusal asking to upgrade mill", err)
+	if !errors.Is(err, ErrSchemaNewer) || !strings.Contains(err.Error(), "restart onto the new binary") {
+		t.Fatalf("err = %v, want refusal asking to restart onto the new binary", err)
 	}
 	// A mill that knows the non-additive migration opens it.
 	s2, err := openWith(ctx, path, newer[:LatestVersion+1])
@@ -150,8 +151,8 @@ func TestRefusesNewerSchemaWithoutMinimumReaderRecord(t *testing.T) {
 	s.Close()
 
 	_, err = Open(ctx, path, Options{})
-	if err == nil || !strings.Contains(err.Error(), "upgrade mill") {
-		t.Fatalf("err = %v, want refusal asking to upgrade mill", err)
+	if !errors.Is(err, ErrSchemaNewer) || !strings.Contains(err.Error(), "restart onto the new binary") {
+		t.Fatalf("err = %v, want refusal asking to restart onto the new binary", err)
 	}
 }
 
