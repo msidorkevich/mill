@@ -687,6 +687,16 @@ CREATE TABLE IF NOT EXISTS task_scope_files (
 	// has task_id '' and names its repository in repo. Not additive: an older mill reads
 	// and writes keeper_work.
 	migration{Additive: false, Backfill: migrateCommands},
+	// 56: the gate command replaces keeper-gate: every queued or running keeper-gate command
+	// ends skipped, its reason in outcome as SkipCommand records it. Rows only change state, so
+	// an older mill can read the result.
+	migration{Additive: true, SQL: `
+UPDATE commands
+SET status = 'skipped',
+	outcome = 'replaced by the gate command; the next pass queues it again',
+	ended_at = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')
+WHERE kind = 'keeper-gate' AND status IN ('queued', 'running');
+`},
 )
 
 // commandsTableSQL creates the commands table of migration 55. task_id has no foreign key:

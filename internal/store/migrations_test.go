@@ -385,7 +385,7 @@ func TestCommandMigrationAddsClaimAndWaitingColumnsToAnExistingDatabase(t *testi
 		t.Fatalf("keeper_work has %d of the new columns before migration %d (%v); want none", n, i+1, err)
 	}
 	reserveGoal(t, old, 1)
-	if _, err := old.DB().Exec(`INSERT INTO keeper_work (kind, task_id, state, queued_at) VALUES ('gate', 'g1/t0', 'queued', ?)`, fixed.UTC().Format(timeLayout)); err != nil {
+	if _, err := old.DB().Exec(`INSERT INTO keeper_work (kind, task_id, state, queued_at) VALUES ('ci-fix', 'g1/t0', 'queued', ?)`, fixed.UTC().Format(timeLayout)); err != nil {
 		t.Fatal(err)
 	}
 	if err := old.Close(); err != nil {
@@ -437,22 +437,23 @@ func TestCommandsMigrationKeepsKeeperWorkRowsAndIds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ws) != 2 {
-		t.Fatalf("queue = %+v; want the two old items", ws)
+	// The former gate item is a keeper-gate command that migration 56 ended; the queue holds
+	// the ci-fix item only.
+	if len(ws) != 1 {
+		t.Fatalf("queue = %+v; want the ci-fix item only", ws)
 	}
-	gate, fix := ws[0], ws[1]
-	if gate.ID != 5 || gate.Kind != CommandKeeperGate || gate.TaskID != "g1/t0" || gate.State != CommandRunning ||
-		gate.Holder != "owner-1" || gate.Key != "keeper-gate g1/t0" || gate.Reason != "restacked" ||
-		!gate.QueuedAt.Equal(fixed) || !gate.ClaimedAt.Equal(fixed.Add(time.Second)) || !gate.StartedAt.Equal(fixed.Add(2*time.Second)) {
-		t.Errorf("former gate item = %+v; want id 5, keeper-gate, running for owner-1 with its times", gate)
-	}
+	fix := ws[0]
 	if fix.ID != 9 || fix.Kind != CommandCIFix || fix.State != CommandQueued || fix.Holder != "" || fix.Key != "ci-fix g1/t1" ||
 		!fix.QueuedAt.Equal(fixed.Add(3*time.Second)) || !fix.ClaimedAt.IsZero() || string(fix.Input) != "{}" {
 		t.Errorf("former ci-fix item = %+v; want id 9, queued, unclaimed", fix)
 	}
-	// The migrated active rows still keep a second command of their key out.
-	if id, queued, err := st.QueueCommand(ctx, QueueSpec{Kind: CommandKeeperGate, TaskID: "g1/t0"}, fixed); err != nil || queued || id != 5 {
-		t.Errorf("QueueCommand(keeper-gate g1/t0) = (%d, %v, %v); want (5, false, nil)", id, queued, err)
+	var kind, key, status, holder, reason string
+	if err := st.DB().QueryRow(`SELECT kind, key, status, holder, reason FROM commands WHERE id = 5`).
+		Scan(&kind, &key, &status, &holder, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if kind != CommandKeeperGate || key != "keeper-gate g1/t0" || status != CommandSkipped || holder != "owner-1" || reason != "restacked" {
+		t.Errorf("former gate item = %s %q %s %q %q; want id 5 keeper-gate, skipped, keeping holder and reason", kind, key, status, holder, reason)
 	}
 	// New ids continue after the migrated ones.
 	id, queued, err := st.QueueCommand(ctx, QueueSpec{Kind: CommandRetryHeld, TaskID: "g1/t0"}, fixed)
