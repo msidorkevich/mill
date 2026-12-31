@@ -31,9 +31,9 @@ In the gate (with `MILL_GATE_CHANGED_FILES` set) it runs only the steps and pack
 affect. Run by hand, without the variable, it runs every step on every package. Each step prints its
 duration, for example `vet: 41s`, or a `<step> skipped: <reason>` line when the gate skips it. The
 darwin vet (`vet-darwin`) runs `GOOS=darwin go vet` and the same with `-tags e2e`, so a change that
-breaks the macOS build is caught on any host, not only on master. `make check` does not run the
-end-to-end tests tagged `e2e`, which are slow. `go vet -tags e2e` still compiles them, so they cannot
-rot unseen. `make ci` runs every step on everything, and every test with `-tags e2e` as well; CI runs
+breaks the macOS build is caught on any host, not only on master. `make check` runs the end-to-end
+tests tagged `e2e` too, for the packages it tests, so the gate runs the same tests as CI for them and
+finds a broken end-to-end test before the PR is published. `make ci` runs every step on everything, and every test with `-tags e2e` as well; CI runs
 `make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file that starts with
 `//go:build e2e`.
 
