@@ -21,7 +21,7 @@ func kwpRow(t *testing.T, s *Store, id int64) (claimed, started, waiting string)
 func TestCommandClaimPendingSetsTheClaimButNotTheStart(t *testing.T) {
 	t.Parallel()
 	s := claimStore(t, nil, "a")
-	id, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	id, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	c := kwcClaimer(101)
 	at := kwcAt.Add(time.Hour)
 	w, ok, err := s.ClaimCommandPending(context.Background(), c, at)
@@ -42,7 +42,7 @@ func TestCommandClaimPendingSetsTheClaimButNotTheStart(t *testing.T) {
 func TestCommandClaimSetsBothTheClaimAndTheStart(t *testing.T) {
 	t.Parallel()
 	s := claimStore(t, nil, "a")
-	kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	at := kwcAt.Add(time.Hour)
 	w, ok := kwcClaim(t, s, kwcClaimer(101), at)
 	if !ok || !w.ClaimedAt.Equal(at) || !w.StartedAt.Equal(at) {
@@ -54,7 +54,7 @@ func TestCommandStartSetsTheStartAndClearsWaiting(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := claimStore(t, nil, "a")
-	id, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	id, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	c := kwcClaimer(101)
 	if _, ok, err := s.ClaimCommandPending(ctx, c, kwcAt); err != nil || !ok {
 		t.Fatalf("ClaimCommandPending = %v, %v", ok, err)
@@ -79,8 +79,8 @@ func TestCommandStartRejectsAnItemNotRunningForTheOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := claimStore(t, nil, "a", "b")
-	queued, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
-	running, _ := kwQueue(t, s, CommandKeeperGate, "b", kwcAt.Add(time.Minute))
+	queued, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
+	running, _ := kwQueue(t, s, CommandRetryHeld, "b", kwcAt.Add(time.Minute))
 	kwStart(t, s, running, "other", kwcAt)
 	for _, tc := range []struct {
 		id    int64
@@ -124,7 +124,7 @@ func TestCommandRequeueResetsClaimStartAndWaiting(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := claimStore(t, nil, "a")
-	id, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	id, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	c := kwcClaimer(101)
 	if _, ok, err := s.ClaimCommandPending(ctx, c, kwcAt); err != nil || !ok {
 		t.Fatalf("ClaimCommandPending = %v, %v", ok, err)
@@ -148,7 +148,7 @@ func TestCommandClaimRecoveryOfADeadOwnerResetsClaimStartAndWaiting(t *testing.T
 	ctx := context.Background()
 	dead := map[int]bool{}
 	s := claimStore(t, dead, "a", "b")
-	id, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	id, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	crashed := kwcClaimer(201)
 	if _, ok, err := s.ClaimCommandPending(ctx, crashed, kwcAt); err != nil || !ok {
 		t.Fatalf("ClaimCommandPending = %v, %v", ok, err)

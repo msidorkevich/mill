@@ -92,7 +92,7 @@ func kwItem(t *testing.T, s *store.Store, id int64) store.Command {
 
 func TestSchedulerCommandStartsQueuedItemAndRecordsItDone(t *testing.T) {
 	t.Parallel()
-	s, g, k, id := kwGoal(t, store.CommandKeeperGate, task{id: "a"})
+	s, g, k, id := kwGoal(t, store.CommandRetryHeld, task{id: "a"})
 	a := store.TaskID(g, "a")
 	f := newFake(s, a)
 	kw := newFakeCommand(s)
@@ -195,7 +195,7 @@ func kwHeldStart(t *testing.T, kind string, maxParallel, maxInFlight int) {
 
 func TestSchedulerCommandCountsAgainstMaxInFlight(t *testing.T) {
 	t.Parallel()
-	kwHeldStart(t, store.CommandKeeperGate, 1, 1)
+	kwHeldStart(t, store.CommandRetryHeld, 1, 1)
 }
 
 func TestSchedulerCommandCIFixHoldsAnAgentSlot(t *testing.T) {
@@ -205,7 +205,7 @@ func TestSchedulerCommandCIFixHoldsAnAgentSlot(t *testing.T) {
 
 func TestSchedulerCommandInterruptedRunLeavesItemRunning(t *testing.T) {
 	t.Parallel()
-	s, g, _, id := kwGoal(t, store.CommandKeeperGate)
+	s, g, _, id := kwGoal(t, store.CommandRetryHeld)
 	kw := newFakeCommand(s)
 	sch := &Scheduler{Store: s, MaxParallel: 1, RunTask: newFake(s).run, Sleep: pollSleep}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -356,7 +356,7 @@ func TestSchedulerCommandGateStartsWhileACIFixWaitsForASlot(t *testing.T) {
 		}
 	}
 	// Queued after the ci-fix item, so it is claimed only once the ci-fix item was.
-	gate := kwQueue(t, s, store.CommandKeeperGate, k2)
+	gate := kwQueue(t, s, store.CommandRetryHeld, k2)
 	kw := newFakeCommand(s)
 	sch := &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 2, Slots: kwSlotHeldOutside(t), RunTask: newFake(s).run, Sleep: pollSleep}
 	ch, ended := swsRunAll(ctx, sch, RunOptions{Goal: g, Commands: kw})

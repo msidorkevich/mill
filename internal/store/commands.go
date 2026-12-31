@@ -11,10 +11,9 @@ import (
 
 // Kinds of commands.
 const (
-	CommandCIFix      = "ci-fix"      // fix the failing CI of a task's pull request
-	CommandKeeperGate = "keeper-gate" // run the gate of a task for the keeper
-	CommandRetryHeld  = "retry-held"  // re-prepare a task that keeps its approval
-	CommandGate       = "gate"        // run a gate; a repository command when it has no task
+	CommandCIFix     = "ci-fix"     // fix the failing CI of a task's pull request
+	CommandRetryHeld = "retry-held" // re-prepare a task that keeps its approval
+	CommandGate      = "gate"       // run a gate; a repository command when it has no task
 )
 
 // Statuses of commands.
@@ -88,9 +87,9 @@ func (s *Store) withCommandScope(args ...any) []any {
 func (s *Store) QueueCommand(ctx context.Context, spec QueueSpec, at time.Time) (id int64, queued bool, err error) {
 	kind, taskID := spec.Kind, spec.TaskID
 	switch kind {
-	case CommandCIFix, CommandKeeperGate, CommandRetryHeld, CommandGate:
+	case CommandCIFix, CommandRetryHeld, CommandGate:
 	default:
-		return 0, false, fmt.Errorf("queue command on %s: unknown kind %q; use %q, %q, %q or %q", taskID, kind, CommandCIFix, CommandKeeperGate, CommandRetryHeld, CommandGate)
+		return 0, false, fmt.Errorf("queue command on %s: unknown kind %q; use %q, %q or %q", taskID, kind, CommandCIFix, CommandRetryHeld, CommandGate)
 	}
 	if taskID == "" && kind != CommandGate {
 		return 0, false, fmt.Errorf("queue %s command: the task id is empty; pass the task the command is for (only a %s command may be a repository command)", kind, CommandGate)

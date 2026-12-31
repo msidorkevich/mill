@@ -61,9 +61,9 @@ func TestNeedsKeeperStepItemListsQueuedAndRunningWork(t *testing.T) {
 	f.goal([]string{"a"}, []string{"b"})
 	work := []store.Command{
 		{Kind: store.CommandCIFix, TaskID: "g1/a", State: store.CommandQueued},
-		{Kind: store.CommandKeeperGate, TaskID: "g1/b", State: store.CommandRunning},
-		{Kind: store.CommandKeeperGate, TaskID: "g9/z", State: store.CommandQueued},
-		{Kind: store.CommandKeeperGate, TaskID: "g1/a", State: store.CommandDone},
+		{Kind: store.CommandRetryHeld, TaskID: "g1/b", State: store.CommandRunning},
+		{Kind: store.CommandRetryHeld, TaskID: "g9/z", State: store.CommandQueued},
+		{Kind: store.CommandRetryHeld, TaskID: "g1/a", State: store.CommandDone},
 	}
 	got, err := Compute(f.ctx, f.s, Options{Base: "main", Commands: work})
 	if err != nil {

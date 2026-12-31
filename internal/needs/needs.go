@@ -598,8 +598,6 @@ func keeperItem(opts Options, g store.Goal, tasks []store.Task) (it Item, ok boo
 				line += " (" + w.Waiting + ")"
 			}
 			it.Commands = append(it.Commands, line)
-		} else if w.Kind == store.CommandKeeperGate {
-			it.Commands = append(it.Commands, fmt.Sprintf("%s: gate %s", w.State, w.TaskID))
 		} else {
 			it.Commands = append(it.Commands, fmt.Sprintf("%s: %s %s", w.State, what, w.TaskID))
 		}

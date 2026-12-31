@@ -452,7 +452,7 @@ func TestCommandsMigrationKeepsKeeperWorkRowsAndIds(t *testing.T) {
 		Scan(&kind, &key, &status, &holder, &reason); err != nil {
 		t.Fatal(err)
 	}
-	if kind != CommandKeeperGate || key != "keeper-gate g1/t0" || status != CommandSkipped || holder != "owner-1" || reason != "restacked" {
+	if kind != "keeper-gate" || key != "keeper-gate g1/t0" || status != CommandSkipped || holder != "owner-1" || reason != "restacked" {
 		t.Errorf("former gate item = %s %q %s %q %q; want id 5 keeper-gate, skipped, keeping holder and reason", kind, key, status, holder, reason)
 	}
 	// New ids continue after the migrated ones.

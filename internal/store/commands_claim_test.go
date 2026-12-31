@@ -54,7 +54,7 @@ func kwcState(t *testing.T, s *Store, id int64) (string, string) {
 func TestCommandClaimTakesTheOldestQueuedItemAndClaimsItsTask(t *testing.T) {
 	t.Parallel()
 	s := claimStore(t, nil, "a", "b")
-	newer, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt.Add(time.Minute))
+	newer, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt.Add(time.Minute))
 	older, _ := kwQueue(t, s, CommandCIFix, "b", kwcAt)
 	c := kwcClaimer(101)
 	start := kwcAt.Add(time.Hour)
@@ -92,8 +92,8 @@ func TestCommandClaimSkipsAnItemWhoseTaskALiveClaimerHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := claimStore(t, map[int]bool{}, "a", "b")
-	held, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
-	free, _ := kwQueue(t, s, CommandKeeperGate, "b", kwcAt.Add(time.Minute))
+	held, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
+	free, _ := kwQueue(t, s, CommandRetryHeld, "b", kwcAt.Add(time.Minute))
 	other := kwcClaimer(201)
 	if err := s.ClaimTasks(ctx, other, []string{"a"}); err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestCommandClaimTakesOverTheTaskClaimOfADeadClaimer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := claimStore(t, map[int]bool{201: true}, "a")
-	id, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	id, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	if err := s.ClaimTasks(ctx, kwcClaimer(201), []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
@@ -138,8 +138,8 @@ func TestCommandClaimQueuesAgainTheItemOfADeadProcess(t *testing.T) {
 	dead := map[int]bool{}
 	s := claimStore(t, dead, "a", "b")
 	crashed, live := kwcClaimer(201), kwcClaimer(202)
-	deadItem, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
-	liveItem, _ := kwQueue(t, s, CommandKeeperGate, "b", kwcAt.Add(time.Minute))
+	deadItem, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
+	liveItem, _ := kwQueue(t, s, CommandRetryHeld, "b", kwcAt.Add(time.Minute))
 	if w, ok := kwcClaim(t, s, crashed, kwcAt); !ok || w.ID != deadItem {
 		t.Fatalf("crashed claimer took %+v, %v; want item %d", w, ok, deadItem)
 	}
@@ -171,7 +171,7 @@ func TestCommandClaimQueuesAgainTheItemOfADeadProcess(t *testing.T) {
 func TestCommandClaimQueuesAgainARunningItemWhoseOwnerHoldsNoClaim(t *testing.T) {
 	t.Parallel()
 	s := claimStore(t, nil, "a")
-	id, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	id, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	kwStart(t, s, id, "vanished", kwcAt)
 	c := kwcClaimer(101)
 	w, ok := kwcClaim(t, s, c, kwcAt)
@@ -184,7 +184,7 @@ func TestCommandClaimLeavesNothingQueuedAfterARequeueWhenTheTaskIsBusy(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	s := claimStore(t, map[int]bool{201: true}, "a")
-	id, _ := kwQueue(t, s, CommandKeeperGate, "a", kwcAt)
+	id, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt)
 	if _, ok := kwcClaim(t, s, kwcClaimer(201), kwcAt); !ok {
 		t.Fatal("dead claimer took nothing")
 	}
@@ -225,7 +225,7 @@ func TestCommandClaimConcurrentClaimersNeverShareAnItem(t *testing.T) {
 		// One item on each of tasks[:n]: with n = 1 only one claimer gets it.
 		n := r%len(tasks) + 1
 		for i, task := range tasks[:n] {
-			if _, queued, err := stores[0].QueueCommand(ctx, QueueSpec{Kind: CommandKeeperGate, TaskID: task, Reason: "r"}, kwcAt.Add(time.Duration(i)*time.Second)); err != nil || !queued {
+			if _, queued, err := stores[0].QueueCommand(ctx, QueueSpec{Kind: CommandRetryHeld, TaskID: task, Reason: "r"}, kwcAt.Add(time.Duration(i)*time.Second)); err != nil || !queued {
 				t.Fatalf("round %d: queue on %s: %v, %v", r, task, queued, err)
 			}
 		}

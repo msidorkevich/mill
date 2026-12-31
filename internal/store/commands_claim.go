@@ -26,7 +26,7 @@ type ClaimFilter struct {
 }
 
 // CommandKinds lists every kind of command.
-var CommandKinds = []string{CommandCIFix, CommandKeeperGate, CommandRetryHeld, CommandGate}
+var CommandKinds = []string{CommandCIFix, CommandRetryHeld, CommandGate}
 
 // ClaimAll is the filter that lets a claim take a command of any kind.
 func ClaimAll() ClaimFilter {
@@ -60,10 +60,9 @@ func holderClaim(taskID, holder string) TaskClaim {
 // or published (published, ci-green or ci-red) at the claim; then by queued_at and id. A command whose task already has a
 // running command is not taken.
 //
-// A ci-fix, retry-held or keeper-gate command is taken only when its task has no live claim
+// A ci-fix or retry-held command is taken only when its task has no live claim
 // of another claimer and is not busy, and the claim claims its task for c (as ClaimTasks
-// does). A keeper-gate command whose task has a parent (a dependency) with a command queued
-// or running is not taken until that command is done. A gate command and a repository
+// does). A gate command and a repository
 // command take no task claim.
 //
 // A command running under a holder whose process has died goes back to queued first, so the
@@ -240,8 +239,7 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 }
 
 // claimableTask reports, inside the transaction of a claim by c, whether command id of kind
-// on taskID may claim its task: the task is not busy, a keeper gate's parents have no command
-// queued or running, and the task has no live claim of another claimer. A claim judged dead
+// on taskID may claim its task: the task is not busy, and the task has no live claim of another claimer. A claim judged dead
 // (deadClaims) is deleted.
 func (s *Store) claimableTask(ctx context.Context, tx *sql.Tx, c Claimer, id int64, kind, taskID string, deadClaims map[string]string) (bool, error) {
 	busy, doing, err := s.claimTaskState(ctx, tx, taskID)
@@ -250,18 +248,6 @@ func (s *Store) claimableTask(ctx context.Context, tx *sql.Tx, c Claimer, id int
 	}
 	if busy != nil || doing != "" {
 		return false, nil // the task is worked on, or gone: not now
-	}
-	if kind == CommandKeeperGate {
-		// A keeper gate waits while a parent has a command queued or running: the parent is
-		// about to change.
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM commands w JOIN deps d ON d.depends_on = w.task_id
-			WHERE d.task_id = ? AND w.status IN (?, ?)`, taskID, CommandQueued, CommandRunning).Scan(&n); err != nil {
-			return false, fmt.Errorf("claim command %d: read the commands of the parents of %s: %w; check that the mill database is readable and retry", id, taskID, err)
-		}
-		if n > 0 {
-			return false, nil
-		}
 	}
 	claim, err := scanClaim(tx.QueryRowContext(ctx, `SELECT task_id, owner, pid, command, executable, claimed_at, activity, activity_since
 		FROM task_claims WHERE task_id = ?`, taskID))
