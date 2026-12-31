@@ -104,6 +104,7 @@ func followSetup(t *testing.T, scripts map[string]runner.Script) *followEnv {
 	p := &pipeline.Pipeline{Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(), Out: out}
 	p.LoadProbe = sysload.NewFake(0, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4)
 	p.LoadPoll = time.Millisecond
+	pipeline.PipelineGateExecutor(t, p)
 	e := &followEnv{p: p, s: s, fake: fake, out: out, root: root}
 	for _, id := range []string{"g1/a", "g1/b"} {
 		o, err := p.Run(ctx, id)

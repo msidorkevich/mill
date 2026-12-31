@@ -17,6 +17,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/plan"
@@ -92,7 +93,56 @@ func setup(t *testing.T, checkCmd string, script runner.Script, tweak func(*conf
 	// test runs or agents can push above any limit. The load-wait tests set their own probe.
 	p.LoadProbe = sysload.NewFake(0, sysload.Memory{TotalRAM: 16 << 30, Available: 8 << 30}, 4)
 	p.LoadPoll = time.Millisecond
+	pipelineGateExecutor(t, p)
 	return &env{p: p, fake: fake, out: out, root: root}
+}
+
+// pipelineGateExecutor starts a gate executor on the database, config, paths and host of p, and
+// stops it at cleanup, so the gate commands a test queues run as they do under mill run.
+//
+// The executor opens its own store on p.Paths.DB, as another mill process would: a test that
+// closes p.Store to make a read or write fail must not make the executor's polls fail too.
+func pipelineGateExecutor(t testing.TB, p *Pipeline) {
+	t.Helper()
+	s, err := store.Open(context.Background(), p.Paths.DB, store.Options{})
+	if err != nil {
+		t.Fatalf("open the store of the gate executor: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	cfg := p.Cfg
+	ex := &gatecmd.Executor{
+		Deps:    gatecmd.Deps{Store: s, Config: func() config.Config { return cfg }, Paths: p.Paths, Host: p.Host},
+		Claimer: store.NewClaimer("run"),
+		Poll:    time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ex.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := testenv.Receive(t, "the gate executor to stop", done); err != nil {
+			t.Errorf("gate executor: %v", err)
+		}
+	})
+}
+
+// PipelineGateExecutor is pipelineGateExecutor for the files of package pipeline_test, which
+// cannot call unexported helpers.
+func PipelineGateExecutor(t testing.TB, p *Pipeline) { pipelineGateExecutor(t, p) }
+
+// openGateTestStore opens the store of paths for a test that builds a Pipeline without setup,
+// so pipelineGateExecutor has a database to run on.
+func openGateTestStore(t testing.TB, paths project.Paths) *store.Store {
+	t.Helper()
+	if err := os.MkdirAll(paths.MillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(context.Background(), paths.DB, store.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
 }
 
 func (e *env) task(t *testing.T, id string, checks ...string) {
@@ -1170,7 +1220,9 @@ func TestLiveUsageWritesAreThrottledAndNewestTotalLands(t *testing.T) {
 
 func TestLiveUsageIntervalDefaultsToTwoSeconds(t *testing.T) {
 	t.Parallel()
-	p := &Pipeline{}
+	paths := project.PathsAt(t.TempDir())
+	p := &Pipeline{Store: openGateTestStore(t, paths), Paths: paths, Cfg: config.Default(), Host: host.NewExec()}
+	pipelineGateExecutor(t, p)
 	if got := p.liveUsageInterval(); got != 2*time.Second || DefaultLiveUsageInterval != 2*time.Second {
 		t.Fatalf("default live usage interval = %s (DefaultLiveUsageInterval %s), want 2s", got, DefaultLiveUsageInterval)
 	}
