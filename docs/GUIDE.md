@@ -34,7 +34,10 @@ darwin vet (`vet-darwin`) runs `GOOS=darwin go vet` and the same with `-tags e2e
 breaks the macOS build is caught on any host, not only on master. `make check` runs the end-to-end
 tests tagged `e2e` too, for the packages it tests, so the gate runs the same tests as CI for them and
 finds a broken end-to-end test before the PR is published. `make ci` runs every step on everything, and every test with `-tags e2e` as well; CI runs
-`make ci`. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file that starts with
+`make ci`. The Gradle end-to-end test (`TestGradleE2EFailedJUnitTestIsFoundInTheReport`) runs only with
+`MILL_GRADLE_E2E=1 go test -run GradleE2E ./internal/gate/`. It needs `java`, `gradle` on PATH and a JUnit 5.10.2
+already in the Gradle cache (`caches/modules-2` under `GRADLE_USER_HOME`, or `~/.gradle`); without the cache it skips
+and names the path it looked at. A new end-to-end test of `internal/cli` goes in a `*_e2e_test.go` file that starts with
 `//go:build e2e`.
 
 **The workflow lint.** `make check` lints every `*.yml` and `*.yaml` file of `.github/workflows` with
