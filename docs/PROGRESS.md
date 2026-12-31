@@ -5294,13 +5294,14 @@ docs task ticks it and moves it into the goal's section.
   operator re-ran the cancelled run by hand both times. Mill should not mark a pull request ready
   while a check run on its head is cancelled: it should re-run the cancelled run (the token can),
   and the workflow should start once per push.
-- [ ] Finding 380: the gate does not run the end-to-end tests, so a run-loop bug is first found by
+- [x] Finding 380: the gate does not run the end-to-end tests, so a run-loop bug is first found by
   CI. `g198/keeper-regate-commands` passed its gate and its verifier, then CI failed six
   `internal/cli` end-to-end tests ("waited 15m for g1/c to be restacked and re-published"), which
   the gate only compiles (`//go:build e2e`). The CI fix then blamed the base, restacked and waited
   for CI again (finding 246) before an implementer saw the failure: about 45 minutes per miss,
   twice. The gate should run the end-to-end tests the change can reach, scoped like the rest of
-  its packages.
+  its packages. Fixed in #1573: `make test`, and so the gate, runs `-tags e2e` on the packages it
+  tests, as `make ci` does.
 - [ ] Finding 381: gates are throttled on the load average, which mixes running and waiting
   threads. A load of 37 on 8 cores was mostly tests waiting on I/O and processes starting; CPU
   pressure (`/proc/pressure/cpu`, some avg10) was 80% and IO pressure 25%. A gate should wait for a
@@ -5309,6 +5310,61 @@ docs task ticks it and moves it into the goal's section.
   the CPU time was system time: test helpers run git, shells and `mill` itself many times per
   test. Shared fixtures (one template repository copied per test) and fewer subprocesses per test
   would make every gate cheaper.
+- [ ] Finding 383: a task is gated on the base it was prepared on, and CI is the first to test it on
+  the current base. g198/pipeline-task-gate-command was prepared on 40d6cc9; #1568 then deleted
+  `CommandKeeperGate`, which one of its tests used, and #1572 changed `mill run`'s command
+  drain. Its gates passed and CI failed twice (a vet error, then seven end-to-end tests), each
+  after a publish, a stale-base restack that left the check to CI, and a second red CI: about an
+  hour per miss. Before the gate of an attempt, mill should rebase the task onto its base's
+  current tip (as `mill task rebase` does) when the base moved, so the gate tests what CI will
+  test. Related: finding 370.
+- [ ] Finding 384: the verifier fails an attempt for any finding, so a working change can loop.
+  g198/pipeline-task-gate-command attempts 9, 10 and 12 passed their gates and were each failed
+  for new, smaller points (a test that proves an error path, the order of one check, one missing
+  end signal); every round cost an implementer, a gate and a verifier, and two needed budget
+  grants. The verifier should mark each finding blocking (an acceptance criterion is not met, a
+  bug) or not; only blocking findings fail the attempt, and the others are recorded as follow-ups
+  of the goal.
+- [ ] Finding 385: a flaky failure on the base branch holds tasks until someone re-runs CI. Master
+  at 0c99888 failed `TestMergeLandsAndTaskStartsWhileCIFixerQueued`; the base-red hold kept
+  g198/pipeline-task-gate-command from starting, and mill drafted no fix goal. The operator re-ran
+  the failed jobs by hand. When the base is red, mill should re-run its failed jobs once through
+  the status hook's rerun event (as `ci-rerun` does for task PRs) and draft a fix goal only when
+  the re-run fails the same tests.
+- [ ] Finding 386: a gate re-runs failed tests even when they fail deterministically. Attempt 7 of
+  g198/pipeline-task-gate-command failed 22 internal/keeper tests, all with one message ("the
+  pipeline has no GateEnd"); the re-run of those tests took ten more minutes and failed them
+  again. When every failure has the same message, or the message names code the change added,
+  the re-run should be skipped.
+- [ ] Finding 387: the re-run of failed tests is invisible. Its herdr tab has the same label as the
+  gate ("... a7 gate 1"), and it runs plain `go test -run ...`, which prints nothing until a
+  package ends, so the tab stayed empty for nine minutes; `mill watch` kept showing the gate's
+  last line ("make: *** Error 1"). The re-run should have its own label ("re-run of 22 failed
+  tests"), stream its output (`-json` or `-v`), and show as its own step in `mill watch`.
+- [ ] Finding 388: a task stacked on a parent that is sent back is blocked, not held.
+  g198/test-shared-gate-once and docs-gate-commands were verified on top of
+  pipeline-task-gate-command; when it went back to pending they became `blocked (prepare)`
+  with "dependency ... is pending ... run it first", and `mill watch` showed "waiting: the
+  operator". Nothing was needed from the operator: the tasks should wait for their parent and
+  continue on their own once it is published again.
+- [ ] Finding 389: a grant does not restart a goal that a running `mill run` has given up on. After
+  `mill task grant` on g198/pipeline-task-gate-command, the task was pending but the run
+  (`mill run`, all goals) printed "Goal g198 is blocked; waiting for the operator: run mill run
+  g198 --retry-blocked" and never started it; a restart with `--retry-blocked` did. A grant or
+  retry should wake the running scheduler for that goal.
+- [ ] Finding 390: macOS runs the whole suite on every push to master, about 40 minutes, and holds
+  mill's base state pending or red that long (a slow macOS runner queued ten minutes on top). A
+  push to master should run on macOS only the platform-sensitive packages (those with
+  `_darwin`/`_unix` files or `runtime.GOOS` branches, and those that start processes, send
+  signals or compare paths), and the nightly run the whole suite, which does not count toward the
+  base state. The `internal/repotest` workflow tests pin today's matrix and need the same change.
+- [ ] Finding 391: `TestGradleE2EFailedJUnitTestIsFoundInTheReport` takes 28 seconds on every CI run
+  and then skips: `gradle --offline` cannot resolve JUnit from the runner's empty cache. It should
+  check for the cached dependency first and skip at once, and run only when asked
+  (`MILL_GRADLE_E2E=1`, like the live runner tests).
+- [x] Finding 392: the macOS runner image has neither `shellcheck` nor `tmux`, so the four
+  hook-script shellcheck tests and the real-tmux test skipped on every macOS run. Fixed in #1571:
+  the macOS check job installs both with Homebrew.
 
 ### Later
 
