@@ -102,6 +102,7 @@ var eventKinds = []EventKind{
 	{"task-stacked", "task", false, TaskStackedData{}},
 	{"task-status", "task", true, TaskStatusData{}},
 	{"task-verdict", "task", false, TaskVerdictData{}},
+	{"verifier-follow-up", "task", false, VerifierFollowUpData{}},
 	{"verifier-out-of-scope", "task", false, VerifierOutOfScopeData{}},
 	{"worktree-saved", "task", false, WorktreeSavedData{}},
 }
@@ -701,6 +702,13 @@ type TaskVerdictData struct {
 	Attempt int             `json:"attempt"`
 	Head    string          `json:"head"`
 	Verdict json.RawMessage `json:"verdict"`
+}
+
+// VerifierFollowUpData is written when a verifier of a task at Attempt reports findings that do
+// not block the verdict: Findings are the verifier's findings as it gave them.
+type VerifierFollowUpData struct {
+	Attempt  int             `json:"attempt"`
+	Findings json.RawMessage `json:"findings"`
 }
 
 type VerifierOutOfScopeData struct {

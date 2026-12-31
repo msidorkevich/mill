@@ -442,6 +442,9 @@ mill/event@1 kind=task-verdict scope=task status=false
 mill/event@1 task-verdict .attempt number
 mill/event@1 task-verdict .head string
 mill/event@1 task-verdict .verdict raw
+mill/event@1 kind=verifier-follow-up scope=task status=false
+mill/event@1 verifier-follow-up .attempt number
+mill/event@1 verifier-follow-up .findings raw
 mill/event@1 kind=verifier-out-of-scope scope=task status=false
 mill/event@1 verifier-out-of-scope .attempt number
 mill/event@1 verifier-out-of-scope .findings raw
