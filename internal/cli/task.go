@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/cistatus"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/hook"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/needs"
@@ -186,7 +187,43 @@ func runTaskHere(ctx context.Context, env Env, paths project.Paths, cfg config.C
 	} else if !moved {
 		return ExitNotVerified
 	}
-	out, err := p.Run(ctx, id)
+	// The run holds the run lock, so it runs the gate commands queued while the task runs.
+	gateCfg := cfg
+	if hostKind != "" {
+		gateCfg.Host.Kind = hostKind
+	}
+	gateHost, err := selectGateHost(env, paths, gateCfg)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "mill task run: select the host of the gate: %v; check host.kind in the config\n", err)
+		return ExitError
+	}
+	exec := &gatecmd.Executor{
+		Deps: gatecmd.Deps{Store: s, Config: func() config.Config { return cfg }, Paths: paths, Host: gateHost,
+			Now: env.now, Log: env.Stdout},
+		Claimer: keeperWorkClaimer("task run"),
+	}
+	// An executor that fails ends the attempt too: no gate command queued after it would run.
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	exCtx, stopExec := context.WithCancel(ctx)
+	execDone := make(chan error, 1)
+	go func() {
+		err := exec.Run(exCtx)
+		if err != nil {
+			stopRun()
+		}
+		execDone <- err
+	}()
+	out, err := p.Run(runCtx, id)
+	stopExec()
+	execErr := <-execDone
+	if execErr != nil {
+		if err != nil {
+			fmt.Fprintf(env.Stderr, "mill task run: %v\n", err)
+		}
+		fmt.Fprintf(env.Stderr, "mill task run: the gate executor failed: %v; check that the mill database is readable and run the task again\n", execErr)
+		return ExitError
+	}
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "mill task run: %v\n", err)
 		return ExitError
