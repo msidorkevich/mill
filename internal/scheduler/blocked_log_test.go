@@ -13,6 +13,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/pipeline"
@@ -58,6 +59,15 @@ func newPipeline(t *testing.T, s *store.Store, script runner.FakeScript, out *sy
 		Paths: paths, Home: t.TempDir(), Out: out, GateSlotPoll: time.Millisecond}
 }
 
+// pipelineGates is the Scheduler.Gates of a run of p: gate commands run on p's store,
+// config, repository, host and home, logging to p's output.
+func pipelineGates(p *pipeline.Pipeline) func() (gatecmd.Deps, error) {
+	return func() (gatecmd.Deps, error) {
+		return gatecmd.Deps{Store: p.Store, Config: func() config.Config { return p.Cfg }, Paths: p.Paths,
+			Host: p.Host, Home: p.Home, Log: p.Out}, nil
+	}
+}
+
 // A blocked task is logged once, by the pipeline; the scheduler adds no line of its own for it,
 // while a failed task still gets the scheduler's status line.
 func TestBlockedTaskIsLoggedOnceByPipeline(t *testing.T) {
@@ -79,7 +89,7 @@ func TestBlockedTaskIsLoggedOnceByPipeline(t *testing.T) {
 	}}
 	out := &syncBuf{}
 	p := newPipeline(t, s, script, out)
-	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: p.Run, Out: out, Sleep: pollSleep}
+	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: p.Run, Out: out, Sleep: pollSleep, Gates: pipelineGates(p)}
 	res, err := sch.RunGoal(context.Background(), g, Options{})
 	log := out.String()
 	if err != nil || res.Status != store.GoalBlocked {
