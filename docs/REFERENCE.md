@@ -1437,6 +1437,7 @@ reasons that mill writes most often:
 | `the verifier changed the worktree in 2 runs ...` | the verifier's checks left files behind | fix the checks, or name their outputs in `build_outputs`, then `--retry-blocked` |
 | `merge check failed against sibling task(s) <ids>` | the merge check with the verified siblings failed | `mill run <goal> --retry-blocked` |
 | `changed <files>, which task <id> owns` | the task changed files that another task owns | edit the task's `owns`, or leave the change to its owner |
+| `the verifier rejected the rebase onto <base>: <summary>` | the verifier rejected the result of a move (`mill task rebase`, or a keeper restack) onto the base. Not a block: the task is `pending`, its branch is at its old head, and the verifier's findings (source `verifier`) are the implementer's next attempt's findings | nothing: a run of its goal (or one that watches the goal) starts the implementer with the findings; `mill review show` lists the reason |
 | `gate interrupted` | a gate was cancelled | retry the task |
 | `publishing the approved task failed: the forge token cannot push workflow files (<paths>): it lacks the Workflows permission; the push of <ref> to <remote> was refused. Way 1: ... Way 2: ...` | the forge refused the push of a change to `.github/workflows/**`: the token lacks the Workflows permission. A publish block: the approval is kept, and retrying the push cannot help until the token or the base changes | grant the token Workflows: Read and write, then `mill task retry <id>`; or put the change on the base branch yourself (the reason gives the commands), then `mill task retry <id>` (see [Build and test](GUIDE.md#build-and-test)) |
 | `keeper: push refused by the forge after <n> tries: <error>` (`sync:` in place of `keeper:` when `mill sync` made the push) | the forge refused the push of the verified head. A refusal the forge caused and a retry can fix (a 5xx, a timeout, a `fatal error in ...` from the forge) is pushed again with a backoff of 5, 10 and 20 seconds, up to 4 tries; a refusal it cannot fix (a protected branch, a 403, a non-fast-forward, a missing workflow scope) is tried once. A task with an approved attempt gets a publish block, which keeps its approval; a task with none is blocked plainly. The reason says `1 try` for a single push | `mill task retry <id>` or `mill run <goal> --retry-blocked`: publishes the verified head again with no new attempt |
@@ -1605,9 +1606,18 @@ Every other item has `info` omitted, and its `command` and `key` name what to do
 
 **Clear fields and kinds.** The item of a blocked or failed task has two more fields, omitted on other
 items: `clear_kind` is the kind of the condition that clears the block (`task-lands`, `goal-lands`,
-`reachable`, `base-moved`, `host-works`, `slept` or `operator`, as in `block_clear.kind` of
+`reachable`, `base-moved`, `host-works`, `slept`, `ci-green` or `operator`, as in `block_clear.kind` of
 `mill/task@1`) and `clears` is its phrase, such as `clears when g143 lands` or `waits for the
-operator`. The kind `uncovered` (not informational) is a goal with unfinished work that no live
+operator`.
+
+<a id="the-ci-green-clear-condition"></a>
+**The `ci-green` clear condition.** A task blocked with `CI failed twice at <sha>` (see the CI status
+section, [CI task statuses](#task-status-from-ci)) has `block_clear` `{"kind": "ci-green", "ref": "<sha>"}`,
+where `ref` is the full published head whose CI failed twice. It is listed as `clears when CI at <sha8>
+passes`. It holds when the latest recorded final CI result for that head is `success`; the check reads
+what is recorded and makes no network call, and the keeper keeps reading CI for the task until then. A
+block the probe cannot decide stays blocked, with the failure printed. When it holds, the block clears
+and the task goes back to pending with no `--retry-blocked`. The kind `uncovered` (not informational) is a goal with unfinished work that no live
 `mill run` covers: its `what` is `unfinished work and no live mill run covers this goal` and its
 `command` is `mill run <goal> --retry-blocked`. A goal that already has an item offering `mill run
 <goal>` gets no `uncovered` item.
@@ -2275,8 +2285,9 @@ those of `internal/store/eventkinds.go`):
     change cannot reach: the failure is not caused by this task; held until fix goal <goal> lands (mill goal
     show <goal>)`, and the hold records a `gate-flaky-blocked` event with `phase` `ci` and the `head` (see
     `gate-flaky-blocked` below). The task keeps its approval and its published head. Otherwise the task is
-    blocked with the reason `CI failed twice at <sha>: first run: <tests>; re-run: <tests>; fix them with mill
-    review changes <task> or re-run CI by hand`.
+    blocked with the reason `CI failed twice at <sha>: first run: <tests>; re-run: <tests>; it clears by itself
+    once CI at <sha> passes (re-run it), or send it back with mill review changes <task>`. Its `block_clear` is
+    `ci-green` at `<sha>` (see [the ci-green clear condition](#the-ci-green-clear-condition)).
 - `loop-dependency-added` (scope `task`): mill made a looping task depend on the task that owns its
   files, once per task. Its data: `dependency` (the task id) and `files` (the failing files it owns).
 - `flaky-fix-drafted` (scope `goal`): mill drafted the goal that fixes the flaky tests of a task. Its
