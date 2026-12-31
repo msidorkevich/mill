@@ -1,0 +1,46 @@
+package nowrun
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/msidorkevich/mill/internal/store"
+)
+
+// commandRows lists every queued and running command of the command queue. A claimed command
+// that has not started waits on its Waiting note; a queued one on what o.QueuedWaits says.
+func commandRows(ctx context.Context, s *store.Store, o Options) ([]Row, error) {
+	if o.QueuedWaits == nil {
+		return nil, errors.New("Options.QueuedWaits is nil; pass a closure over store.QueuedCommandWaits with the configured max_parallel_gates")
+	}
+	cmds, err := s.CommandQueue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(cmds) == 0 {
+		return nil, nil
+	}
+	waits, err := o.QueuedWaits(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read why queued commands wait: %w", err)
+	}
+	var out []Row
+	for _, c := range cmds {
+		r := Row{Kind: KindCommand, TaskID: c.TaskID, What: c.Kind, State: c.State, Holder: c.Holder}
+		switch {
+		case !c.StartedAt.IsZero():
+			r.Since = c.StartedAt
+		case !c.ClaimedAt.IsZero():
+			r.Since = c.ClaimedAt
+			r.Waits = c.Waiting
+		default:
+			r.Since = c.QueuedAt
+		}
+		if c.State == store.CommandQueued {
+			r.Waits = waits[c.ID]
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
