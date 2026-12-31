@@ -227,8 +227,8 @@ func gatePkgsMake(t *testing.T, target string, withScript bool) string {
 
 func TestGatePkgsScopesMakeTestAndCheckButNotCI(t *testing.T) {
 	for _, tt := range []struct{ target, want string }{
-		{"test", " -count=1 ./internal/store"},
-		{"check", " -count=1 ./internal/store"},
+		{"test", " -tags e2e -count=1 ./internal/store"},
+		{"check", " -tags e2e -count=1 ./internal/store"},
 		{"ci", " -tags e2e -count=1 ./..."},
 	} {
 		if got := gatePkgsMake(t, tt.target, true); !strings.HasSuffix(got, tt.want) {

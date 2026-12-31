@@ -3,7 +3,8 @@ LDFLAGS := -X github.com/msidorkevich/mill/internal/cli.Version=$(VERSION)
 # CI passes GOTESTFLAGS=-count=1 so master is always tested uncached, and runs everything. The mill
 # gate scopes the packages of make test to those of the changed files and their direct importers
 # (scripts/gate-pkgs.sh) and uses the test cache; CI catches what that leaves out, such as broken
-# indirect dependents.
+# indirect dependents. make test runs the end-to-end tests (-tags e2e) as make ci does, so the gate
+# runs the same tests as CI for the packages it tests.
 # The default raises go test's 10m limit per package: internal/cli, with its slow end-to-end tests
 # (make ci), takes about 20 minutes on a 3-CPU macOS runner. GOTESTFLAGS=... replaces it, so pass -timeout again with other flags.
 GOTESTFLAGS ?= -timeout=20m
@@ -114,7 +115,7 @@ ACTIONLINT_VERSION = v1.7.12
 lint-workflows:
 	$(call gate_step,lint-workflows,ACTIONLINT_VERSION=$(ACTIONLINT_VERSION) $(SHELL) scripts/lint-workflows.sh .github/workflows)
 
-# -tags e2e compiles the test files behind //go:build e2e too, though check does not run them.
+# -tags e2e compiles the test files behind //go:build e2e too.
 # In the gate (MILL_GATE_CHANGED_FILES set) it vets the packages make test tests; otherwise, or when
 # the script prints ./... or fails, ./.... Skipped in the gate when only docs changed
 # (scripts/gate-steps.sh vet); always runs in ci.
@@ -129,7 +130,7 @@ vet-darwin:
 	$(call gate_step,vet,GOOS=darwin CGO_ENABLED=0 go vet $(VET_PKGS) && GOOS=darwin CGO_ENABLED=0 go vet -tags e2e $(VET_PKGS))
 
 test:
-	$(call timed,test,$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests) && )$(call run_tests,$(GOTESTFLAGS),$(TEST_PKGS)))
+	$(call timed,test,$(if $(MILL_GATE_CHANGED_FILES),$(call run_contract_tests) && )$(call run_tests,-tags e2e $(GOTESTFLAGS),$(TEST_PKGS)))
 
 # Repeats every test, the e2e ones included, three times under the race detector to expose flaky
 # tests. Not part of check.

@@ -26,7 +26,7 @@ exit "$FAKE_EXIT"
 
 // mkTargets maps each make target to the go test arguments it must pass.
 var mkTargets = map[string][]string{
-	"test":  {"-count=1", "./..."},
+	"test":  {"-tags", "e2e", "-count=1", "./..."},
 	"flaky": {"-tags", "e2e", "-count=3", "-race", "-timeout", "30m", "./..."},
 }
 
@@ -198,9 +198,9 @@ func TestMakeTestTimeoutDefaultsTo20mAndIsReplacedByGOTESTFLAGS(t *testing.T) {
 			if res.err != nil {
 				t.Fatalf("make test: %v\n%s", res.err, res.output)
 			}
-			want := []string{"go", "test", flag, "./..."}
+			want := []string{"go", "test", "-tags", "e2e", flag, "./..."}
 			if gotestsum {
-				want = []string{"gotestsum", "--format", "pkgname-and-test-fails", "--", flag, "./..."}
+				want = []string{"gotestsum", "--format", "pkgname-and-test-fails", "--", "-tags", "e2e", flag, "./..."}
 			}
 			if !slices.Equal(res.argv, want) {
 				t.Errorf("make test (gotestsum=%v defaults=%v) ran %q, want %q", gotestsum, defaults, res.argv, want)
@@ -468,14 +468,13 @@ func TestMakeVetCompilesE2ETaggedTests(t *testing.T) {
 	}
 }
 
-func TestMakeTestAndCheckRunWithoutTheE2ETag(t *testing.T) {
+// The gate (make check) runs the same tests as CI (make ci) for the packages it tests, the
+// end-to-end tests included, so a broken end-to-end test fails the gate before the PR is published.
+func TestMakeTestAndCheckRunTheE2ETests(t *testing.T) {
 	for _, target := range []string{"test", "check"} {
 		out := mkDryRun(t, target, "GOTESTFLAGS=-count=1")
-		if !strings.Contains(out, "-- -count=1 ./...") || !strings.Contains(out, "go test -count=1 ./...") {
-			t.Errorf("make %s does not run the tests with GOTESTFLAGS:\n%s", target, out)
-		}
-		if strings.Contains(out, "go test -tags") || strings.Contains(out, "-- -tags") {
-			t.Errorf("make %s runs the tests with a build tag:\n%s", target, out)
+		if !strings.Contains(out, "-- -tags e2e -count=1 ./...") || !strings.Contains(out, "go test -tags e2e -count=1 ./...") {
+			t.Errorf("make %s does not run the tests with -tags e2e and GOTESTFLAGS:\n%s", target, out)
 		}
 	}
 }
