@@ -2,10 +2,15 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/gatecmd"
+	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/keeper"
 	"github.com/msidorkevich/mill/internal/scheduler"
 	"github.com/msidorkevich/mill/internal/store"
@@ -187,6 +192,9 @@ func addKeeperResult(all *keeper.Result, r keeper.Result) {
 func drainCommand(ctx context.Context, env Env, s *store.Store, kw *runCommand, slots *scheduler.AgentSlots, may func() bool) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	if kw.gates == nil {
+		kw.gates = drainGateDeps(env, s, kw)
+	}
 	poll := env.SchedulerPoll
 	if poll <= 0 {
 		poll = scheduler.DefaultPollInterval
@@ -227,6 +235,11 @@ func drainCommand(ctx context.Context, env Env, s *store.Store, kw *runCommand, 
 
 // drainOne claims and runs one item of kw's queue; ran is false when it claimed none.
 func drainOne(ctx context.Context, env Env, s *store.Store, kw *runCommand, slots *scheduler.AgentSlots) (ran bool, err error) {
+	if kw.gates != nil {
+		if ran, err := drainGate(ctx, env, s, kw); ran || err != nil {
+			return ran, err
+		}
+	}
 	// Taken before the claim, whose kind is not known yet; a gate item gives it back.
 	release, ok := slots.TryTake()
 	if !ok {
@@ -267,5 +280,65 @@ func drainOne(ctx context.Context, env Env, s *store.Store, kw *runCommand, slot
 	} else {
 		fmt.Fprintf(env.Stdout, "%s: keeper %s done\n", w.TaskID, w.Kind)
 	}
+	return true, nil
+}
+
+// drainGateDeps returns the deps the drain worker of kw runs gate commands with; the gate host
+// is selected at the first one.
+func drainGateDeps(env Env, s *store.Store, kw *runCommand) func() (gatecmd.Deps, error) {
+	var gateHost struct {
+		once sync.Once
+		h    host.Host
+		err  error
+	}
+	return func() (gatecmd.Deps, error) {
+		o := kw.opts()
+		gateHost.once.Do(func() { gateHost.h, gateHost.err = selectGateHost(env, o.Paths, o.Cfg) })
+		if gateHost.err != nil {
+			return gatecmd.Deps{}, fmt.Errorf("select the host of the gate: %w; check host.kind in the config", gateHost.err)
+		}
+		return gatecmd.Deps{Store: s, Config: env.liveConfig, Paths: o.Paths, Host: gateHost.h, Now: env.now, Log: env.Stdout}, nil
+	}
+}
+
+// drainGate claims and runs one queued gate command of kw's queue with a gate slot held for
+// it (store.KeeperGatePriority: the passes queue gates of verified or published tasks). ran
+// is false when it claimed none, or no gate slot was free and the command went back to the
+// queue. gatecmd.RunQueued ends the command itself; one it could not run ends failed.
+func drainGate(ctx context.Context, env Env, s *store.Store, kw *runCommand) (ran bool, err error) {
+	w, ok, err := s.ClaimCommand(ctx, kw.claimer, env.now(), store.ClaimFilter{Kinds: []string{store.CommandGate}})
+	if err != nil || !ok {
+		if err != nil {
+			err = fmt.Errorf("claim a gate command: %w", err)
+		}
+		return false, err
+	}
+	release, ok, err := s.TryGateSlot(ctx, store.GateHolder{TaskID: w.TaskID, PID: os.Getpid(), Priority: store.KeeperGatePriority}, max(kw.opts().MaxParallelGates, 1))
+	if err != nil || !ok {
+		if rerr := s.RequeueCommand(context.WithoutCancel(ctx), w.ID); rerr != nil {
+			return false, errors.Join(err, fmt.Errorf("queue gate command %d again: %w", w.ID, rerr))
+		}
+		if err != nil {
+			err = fmt.Errorf("take a gate slot for gate command %d: %w", w.ID, err)
+		}
+		return false, err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	fmt.Fprintf(env.Stdout, "%s: gate command %d started (%s)\n", w.TaskID, w.ID, w.Reason)
+	defer kw.endedGate(ctx, w)
+	d, err := kw.gates()
+	var o gatecmd.Outcome
+	if err == nil {
+		o, err = gatecmd.RunQueued(ctx, d, w)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			fmt.Fprintf(env.Stdout, "%s: gate command %d interrupted; a later watch or run takes it up again\n", w.TaskID, w.ID)
+			return true, nil
+		}
+		fmt.Fprintf(env.Stdout, "%s: gate command %d failed: %v\n", w.TaskID, w.ID, err)
+		return true, s.FinishCommand(context.WithoutCancel(ctx), w.ID, store.CommandFailed, err.Error(), "", env.now())
+	}
+	fmt.Fprintf(env.Stdout, "%s: gate command %d %s: %s\n", w.TaskID, w.ID, o.Status, o.Reason)
 	return true, nil
 }

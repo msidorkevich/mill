@@ -65,7 +65,9 @@ func kwrRepo(t *testing.T, g *gates) (root, bare, log string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := strings.Replace(string(raw), `check_cmd = "true"`, `check_cmd = "! test -f p.txt || grep -q fixed p.txt"`, 1)
+	// The keeper's re-gate of p is a gate command, which reads the machine's load: with
+	// gate_max_load = 0 it never waits for a loaded machine's load to drop.
+	cfg := "gate_max_load = 0\n" + strings.Replace(string(raw), `check_cmd = "true"`, `check_cmd = "! test -f p.txt || grep -q fixed p.txt"`, 1)
 	if err := os.WriteFile(path, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}

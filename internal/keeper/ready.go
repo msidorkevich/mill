@@ -287,6 +287,14 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 		return readyState{}, fmt.Errorf("read the tree of the head of %s: %w", id, err)
 	}
 	if pubTree != headTree {
+		// A head the keeper re-gates as a gate command is re-published on that command's end
+		// (endedGates), not here: re-publishing it now would publish an ungated head.
+		if pending, err := k.regateAtHead(ctx, id, br.HeadSHA, br.GateSHA); err != nil {
+			return readyState{}, err
+		} else if pending {
+			rs.skip = fmt.Sprintf("its head %s is re-gated; it is re-published when the gate ends", strx.Short(br.HeadSHA))
+			return rs, nil
+		}
 		// A head that differs from its published commit may still be published: the published
 		// commit is the head's net change on the current base (a fan-in whose head merged a
 		// dependency onto the old base, say), which is what publish would build now.
