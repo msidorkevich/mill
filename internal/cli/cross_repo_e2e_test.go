@@ -332,7 +332,7 @@ func TestCrossRepoConcurrentRunsClaimOnlyOwnTasks(t *testing.T) {
 	rb := crossRepoStart(t, p, p.b, g)
 	crossRepoWait(t, ra, rb, "every task of A and B held in its gate", func() bool {
 		for _, id := range append(append([]string{}, idsA...), idsB...) {
-			if st, ph := statusOf(t, p.s, id); st != store.TaskRunning || ph != store.PhaseGate {
+			if st, ph := statusOf(t, p.s, id); !inGate(t, p.s, id, st, ph) {
 				return false
 			}
 		}
@@ -413,7 +413,7 @@ func TestCrossRepoOneGateSlotNeverRunsTwoGatesAtOnce(t *testing.T) {
 		gated, waiting := 0, 0
 		for _, id := range ids {
 			switch st, ph := statusOf(t, p.s, id); {
-			case st == store.TaskRunning && ph == store.PhaseGate:
+			case inGate(t, p.s, id, st, ph):
 				gated++
 			case st == store.TaskRunning && ph == store.PhaseGateWait:
 				waiting++

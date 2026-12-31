@@ -207,8 +207,11 @@ func runTaskHere(ctx context.Context, env Env, paths project.Paths, cfg config.C
 	defer stopRun()
 	exCtx, stopExec := context.WithCancel(ctx)
 	execDone := make(chan error, 1)
+	execEnd := make(chan struct{}) // closed when the executor returns: the pipeline's GateEnd
+	p.GateEnd = execEnd
 	go func() {
 		err := exec.Run(exCtx)
+		close(execEnd)
 		if err != nil {
 			stopRun()
 		}

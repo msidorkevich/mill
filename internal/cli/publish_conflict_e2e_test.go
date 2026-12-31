@@ -246,7 +246,7 @@ func TestPublishConflictWaitsForTheTakenSlotUntilALaterMergeCheck(t *testing.T) 
 	waitStatus(t, s, r, "g1/a", store.TaskPublished)
 	pceAssertPublished(t, root, bare, "g1/a", "a.txt")
 	pceAssertAttempts(t, root, "g1/a", map[string]int{"implementer": 1, "resolver": 1, "verifier": 2})
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Errorf("g2/q = %s/%s, want still held in its gate", st, ph)
 	}
 }

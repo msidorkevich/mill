@@ -78,6 +78,21 @@ func authPauseStarted(r *authPauseRunner, id string) bool {
 	return false
 }
 
+// authPauseGateRunning reports whether the gate command of task id is running.
+func authPauseGateRunning(t *testing.T, s *store.Store, id string) bool {
+	t.Helper()
+	cs, err := s.CommandQueue(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cs {
+		if c.TaskID == id && c.Kind == store.CommandGate && c.State == store.CommandRunning {
+			return true
+		}
+	}
+	return false
+}
+
 func authPauseImpl(file string) runner.Step {
 	return runner.Step{
 		Output: json.RawMessage(`{"summary":"wrote ` + file + `","files_changed":[],"notes":""}`),
@@ -129,7 +144,7 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 
 	// g and a start; g enters its gate and frees its agent slot for b. a and b hold their
 	// agents; three tasks are in flight, so c waits.
-	authPauseWait(t, "g in its gate", func() bool { return status(t, s, g).Phase == store.PhaseGate }, ended)
+	authPauseWait(t, "g in its gate", func() bool { return status(t, s, g).Phase == store.PhaseGateWait && authPauseGateRunning(t, s, g) }, ended)
 	authPauseWait(t, "a and b running their agents", func() bool { return authPauseStarted(r1, a) && authPauseStarted(r1, b) }, ended)
 
 	close(holdA)

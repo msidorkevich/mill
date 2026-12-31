@@ -87,6 +87,8 @@ func TestLiveCfgSnapshotCopiesEveryField(t *testing.T) {
 			fv.SetString("x")
 		case reflect.Int, reflect.Int64:
 			fv.SetInt(7)
+		case reflect.Chan:
+			fv.Set(reflect.MakeChan(reflect.ChanOf(reflect.BothDir, f.Type.Elem()), 0).Convert(f.Type))
 		case reflect.Struct:
 			// Paths: set its first string field.
 			fv.Field(0).SetString("x")

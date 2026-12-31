@@ -183,10 +183,15 @@ func (s *Store) claimCommand(ctx context.Context, c Claimer, at time.Time, start
 	}
 	for _, q := range candidates {
 		if q.taskID != "" {
-			// One command of a task runs at a time.
+			// One command of a task runs at a time. A gate command waits only for a running gate
+			// command of its task: the gate a task's running command (a CI fixer's pipeline run,
+			// say) queued and waits for would otherwise never run.
+			query, args := `SELECT COUNT(*) FROM commands WHERE task_id = ? AND status = ?`, []any{q.taskID, CommandRunning}
+			if q.kind == CommandGate {
+				query, args = query+` AND kind = ?`, append(args, CommandGate)
+			}
 			var n int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM commands WHERE task_id = ? AND status = ?`,
-				q.taskID, CommandRunning).Scan(&n); err != nil {
+			if err := tx.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
 				return Command{}, false, fmt.Errorf("claim command %d: read the running commands of %s: %w; check that the mill database is readable and retry", q.id, q.taskID, err)
 			}
 			if n > 0 {

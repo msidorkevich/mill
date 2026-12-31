@@ -51,6 +51,7 @@ type SpecOutcome struct {
 	ReusedFrom string              // the task that recorded the reused pass
 	Reason     string              // for a reuse, why it passed
 	Triage     *gate.TriageOutcome // what triage found; nil when it did not run
+	Ran        gate.Result         // the first run of the commands, before a re-run or a triage
 	Tree       string              // the tree gated
 }
 
@@ -122,7 +123,7 @@ func RunSpec(ctx context.Context, d Deps, in Input, h Hooks) (SpecOutcome, error
 		}
 	}
 	// Only a pass outright is reused: a flaky pass or one with skipped commands is not.
-	if g.Passed && g.Reason == "" && r.Triage == nil && !slices.ContainsFunc(g.Commands, func(c gate.CmdResult) bool { return c.Skipped }) {
+	if !in.NoRecordPass && g.Passed && g.Reason == "" && r.Triage == nil && !slices.ContainsFunc(g.Commands, func(c gate.CmdResult) bool { return c.Skipped }) {
 		res, err := json.Marshal(g)
 		if err != nil {
 			return SpecOutcome{}, fmt.Errorf("encode the gate result of %s: %w", label(in), err)
@@ -131,5 +132,5 @@ func RunSpec(ctx context.Context, d Deps, in Input, h Hooks) (SpecOutcome, error
 			return SpecOutcome{}, err
 		}
 	}
-	return SpecOutcome{Result: g, Triage: r.Triage, Tree: tree}, nil
+	return SpecOutcome{Result: g, Triage: r.Triage, Ran: r.Result, Tree: tree}, nil
 }

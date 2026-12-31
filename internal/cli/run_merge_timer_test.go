@@ -74,7 +74,7 @@ func TestRunMergeTimerLandsMergeWhileAnotherTaskIsInItsGate(t *testing.T) {
 		return strings.Contains(out, "g1/p: merged on the forge; landed") || strings.Contains(out, "g1/p: landed in ")
 	})
 	// The timer landed p while q's gate still runs: the run has not reached its summary.
-	if st, ph := statusOf(t, s, "g1/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g1/q"); !inGate(t, s, "g1/q", st, ph) {
 		t.Fatalf("g1/q = %s/%s after g1/p landed, want running in its gate", st, ph)
 	}
 	if out := r.stdout.String(); strings.Contains(out, "Done:") {
@@ -116,7 +116,7 @@ func TestRunMergeTimerStartsWithTheRunAndStopsOnCancel(t *testing.T) {
 
 	waitHeld(t, s, r, "g1/q")
 	runwReceive(t, "the merge timer to check twice while g1/q is in its gate", runwOutput(r.stdout, r.stderr), waiting)
-	if st, ph := statusOf(t, s, "g1/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g1/q"); !inGate(t, s, "g1/q", st, ph) {
 		t.Fatalf("g1/q = %s/%s, want running in its gate while the timer runs", st, ph)
 	}
 

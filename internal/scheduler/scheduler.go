@@ -786,8 +786,12 @@ type runState struct {
 	// not red.
 	base *baseHold
 	// gateWaiting are the tasks whose stored phase, as the latest poll read it, is
-	// store.PhaseGateWait or store.PhaseLoadWait; those running do not count in inFlight.
+	// store.PhaseGateWait (and not inGate) or store.PhaseLoadWait; those running do not count in inFlight.
 	gateWaiting map[string]bool
+	// inGate are the tasks in store.PhaseGateWait whose gate command a poll saw running (or
+	// queued with a gate slot free): they are in their gate and count in inFlight until they
+	// leave the phase.
+	inGate map[string]bool
 	// taskSlots are the agent slots of the running tasks.
 	taskSlots map[string]*taskSlot
 }
@@ -947,7 +951,13 @@ func (st *runState) inScope(goalID string) bool {
 // gate commands while the run lasts; it is stopped and waited for before Run returns. An error
 // of the executor interrupts the run, which then ends with that error.
 func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
-	if s.Gates == nil || runsGates(o.Commands) {
+	if runsGates(o.Commands) {
+		// The run's command executor runs the gate commands: it ends with the run.
+		end := make(chan struct{})
+		defer close(end)
+		return s.run(pipeline.WithGateEnd(ctx, end), o)
+	}
+	if s.Gates == nil {
 		return s.run(ctx, o)
 	}
 	d, err := s.Gates()
@@ -964,8 +974,13 @@ func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
 	defer stopExec()
 	ex := &gatecmd.Executor{Deps: d, Claimer: store.NewClaimer("gate"), Poll: poll}
 	exDone := make(chan error, 1)
+	// The pipelines of the run wait for their gate commands on this executor: exEnd ends
+	// their waits at once when it returns.
+	exEnd := make(chan struct{})
+	runCtx = pipeline.WithGateEnd(runCtx, exEnd)
 	go func() {
 		err := ex.Run(execCtx)
+		close(exEnd)
 		if err != nil {
 			// No gate command runs any more: the tasks waiting for one would wait forever.
 			cancelRun()
@@ -1563,9 +1578,41 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	if err != nil {
 		return false, err
 	}
+	// A task in phase PhaseGateWait waits (and does not count in inFlight) while its queued
+	// gate command waits for a gate slot. Once that command runs (or is queued while a slot is
+	// free) the task is in its gate, until it leaves the phase: it counts as a task running its
+	// gate itself does, also while it reads the result of its ended command.
+	cmds, err := s.Store.CommandQueue(bg)
+	if err != nil {
+		return false, fmt.Errorf("read the command queue: %w; check that the mill database is readable", err)
+	}
+	queued, running := map[string]bool{}, 0
+	if st.inGate == nil {
+		st.inGate = map[string]bool{}
+	}
+	for _, c := range cmds {
+		if c.Kind != store.CommandGate || c.TaskID == "" {
+			continue
+		}
+		switch c.State {
+		case store.CommandRunning:
+			running++
+			st.inGate[c.TaskID] = true
+		case store.CommandQueued:
+			queued[c.TaskID] = true
+		}
+	}
+	if running < s.maxParallelGates() {
+		for id := range queued {
+			st.inGate[id] = true
+		}
+	}
 	st.gateWaiting = map[string]bool{}
 	for _, t := range sch.Tasks {
-		if t.Phase == store.PhaseGateWait || t.Phase == store.PhaseLoadWait {
+		if t.Phase != store.PhaseGateWait {
+			delete(st.inGate, t.ID)
+		}
+		if (t.Phase == store.PhaseGateWait && !st.inGate[t.ID]) || t.Phase == store.PhaseLoadWait {
 			st.gateWaiting[t.ID] = true
 		}
 	}

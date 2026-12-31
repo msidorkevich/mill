@@ -71,7 +71,8 @@ func TestClaimCommandSkipsATaskWithARunningCommandUntilItEnds(t *testing.T) {
 	if !ok || w.ID != first {
 		t.Fatalf("claimed %+v, %v; want %d", w, ok, first)
 	}
-	second, _ := kwQueue(t, s, CommandGate, "a", kwcAt.Add(time.Minute))
+	// A gate command of the task is not held back by it (TestCommandClaimTakesTheGateCommandOfATaskWhoseCIFixRuns).
+	second, _ := kwQueue(t, s, CommandRetryHeld, "a", kwcAt.Add(time.Minute))
 
 	if w, ok := cqClaimAs(t, s, kwcClaimer(102), ClaimAll()); ok {
 		t.Fatalf("claimed %+v while command %d of the same task runs; want nothing", w, first)

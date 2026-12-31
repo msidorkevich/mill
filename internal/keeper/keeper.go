@@ -23,6 +23,7 @@ import (
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/mergewatch"
@@ -1330,6 +1331,47 @@ func (k *keeper) recordGateFailure(ctx context.Context, id string, g gate.Result
 	return true, nil
 }
 
+// withGateExecutor runs fn, the fixer's pipeline run, with a gate executor to wait on for the
+// gate commands it queues. Under a run (the scheduler's or `mill task run`'s) the pipeline
+// already has one (pipeline.WithGateEnd) and fn runs as is. Otherwise (a pass run inline, as
+// `mill keep` does) a gatecmd.Executor runs the queued gate commands while fn runs, and its
+// end is fn's gate end; an error of the executor ends fn and is returned.
+func (k *keeper) withGateExecutor(ctx context.Context, fn func(context.Context) error) error {
+	if k.Pipeline.HasGateEnd(ctx) {
+		return fn(ctx)
+	}
+	h := k.Pipeline.Host
+	if h == nil {
+		h = k.Host
+	}
+	ex := &gatecmd.Executor{
+		// The pipeline's config, as its inline gate had.
+		Deps: gatecmd.Deps{Store: k.Store, Config: func() config.Config { return k.Pipeline.Cfg }, Paths: k.Paths, Host: h, Now: k.Now,
+			Log: k.Pipeline.Out, Home: k.Pipeline.Home},
+		Claimer: store.NewClaimer("gate"),
+	}
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	exCtx, stopExec := context.WithCancel(ctx)
+	defer stopExec()
+	end := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		err := ex.Run(exCtx)
+		close(end)
+		if err != nil {
+			stopRun()
+		}
+		done <- err
+	}()
+	err := fn(pipeline.WithGateEnd(runCtx, end))
+	stopExec()
+	if exErr := <-done; exErr != nil {
+		return errors.Join(fmt.Errorf("the gate executor of the fixer failed: %w; check that the mill database is readable and run the keeper again", exErr), err)
+	}
+	return err
+}
+
 // fixRecorded is fix once the gate failure is recorded as the fixer's findings.
 func (k *keeper) fixRecorded(ctx context.Context, t store.Task, wasPublished bool) (fixed bool, err error) {
 	if err := k.claims().Activity(ctx, t.ID, "fix"); err != nil {
@@ -1346,10 +1388,12 @@ func (k *keeper) fixRecorded(ctx context.Context, t store.Task, wasPublished boo
 	}
 	var out pipeline.Outcome
 	if err := k.lockTask(ctx, t.ID, func(lctx context.Context) (err error) {
-		if out, err = k.Pipeline.Run(pipeline.WithAttemptOrigin(lctx, store.OriginKeepFix), t.ID); err != nil {
-			return fmt.Errorf("fixer for %s: %w", t.ID, err)
-		}
-		return nil
+		return k.withGateExecutor(lctx, func(rctx context.Context) error {
+			if out, err = k.Pipeline.Run(pipeline.WithAttemptOrigin(rctx, store.OriginKeepFix), t.ID); err != nil {
+				return fmt.Errorf("fixer for %s: %w", t.ID, err)
+			}
+			return nil
+		})
 	}); err != nil {
 		return false, err
 	}

@@ -63,6 +63,10 @@ func keeperWorkTasks(ctx context.Context, s *store.Store) (map[string]bool, erro
 	}
 	out := map[string]bool{}
 	for _, w := range q {
+		// The gate command of a task's attempt is the attempt's, not keeper work: its task runs.
+		if gatecmd.AwaitedByAttempt(w) {
+			continue
+		}
 		out[w.TaskID] = true
 	}
 	return out, nil

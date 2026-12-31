@@ -414,7 +414,7 @@ func waitHeld(t *testing.T, s *store.Store, r *asyncRun, ids ...string) {
 	t.Helper()
 	waitSched(t, r, strings.Join(ids, ", ")+" to be held in the gate", func() bool {
 		for _, id := range ids {
-			if st, ph := statusOf(t, s, id); st != store.TaskRunning || ph != store.PhaseGate {
+			if st, ph := statusOf(t, s, id); !inGate(t, s, id, st, ph) {
 				return false
 			}
 		}
@@ -423,6 +423,32 @@ func waitHeld(t *testing.T, s *store.Store, r *asyncRun, ids ...string) {
 	if strings.Contains(r.stdout.String(), "mill error") {
 		t.Fatalf("run reported a mill error:\n%s", r.stdout)
 	}
+}
+
+// inGate reports whether task id, read as status st in phase ph, is running its gate: in
+// phase gate (a gate it runs itself, say on a move), or in phase gate-wait while its queued
+// gate command runs.
+func inGate(t *testing.T, s *store.Store, id, st, ph string) bool {
+	t.Helper()
+	if st != store.TaskRunning {
+		return false
+	}
+	if ph == store.PhaseGate {
+		return true
+	}
+	if ph != store.PhaseGateWait {
+		return false
+	}
+	cs, err := s.CommandQueue(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cs {
+		if c.TaskID == id && c.Kind == store.CommandGate && c.State == store.CommandRunning {
+			return true
+		}
+	}
+	return false
 }
 
 // waitStatus waits until task id has status want.

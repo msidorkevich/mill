@@ -49,7 +49,7 @@ func TestRunAutoPublishMovesDependentOfLandedParentWhileOtherGoalRuns(t *testing
 	waitStatus(t, s, r, "g1/c", store.TaskPublished)
 
 	// Published while goal B's task still runs: not after the scheduler or the run ended.
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Fatalf("g2/q = %s/%s after g1/c published, want still running in its gate", st, ph)
 	}
 	ramAssertPublishedOnMain(t, s, root, bare)

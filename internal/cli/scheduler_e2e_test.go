@@ -161,7 +161,7 @@ func TestApproveDuringRunLeavesOtherGoalRunning(t *testing.T) {
 	if st, _ := statusOf(t, s, "g1/a"); st != store.TaskLanded {
 		t.Errorf("g1/a = %s, want landed", st)
 	}
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Fatalf("g2/q = %s (%s) after approve and sync, want still running its gate", st, ph)
 	}
 
@@ -174,7 +174,7 @@ func TestApproveDuringRunLeavesOtherGoalRunning(t *testing.T) {
 	if _, ok := remoteRefs(t, bare)["refs/heads/review/g2/q"]; ok {
 		t.Error("approve pushed the running g2/q")
 	}
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Fatalf("g2/q = %s (%s) after the refused approve, want still running its gate", st, ph)
 	}
 
@@ -201,7 +201,7 @@ func TestSyncDuringRunReportsRunningChildBusy(t *testing.T) {
 	if !strings.Contains(sy.stdout, "Landed:\n  g2/p  ") {
 		t.Fatalf("sync during the run did not land g2/p: %+v", sy)
 	}
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Fatalf("g2/q = %s (%s) after sync, want still running its gate", st, ph)
 	}
 	if sy.code != ExitError || !strings.Contains(sy.stdout, "Busy (being worked on; run `mill sync` again later):\n  g2/q  ") {
@@ -410,12 +410,14 @@ func TestWatchAndGoalShowDuringRunListBothGoals(t *testing.T) {
 	rows := map[string]string{}
 	for _, line := range strings.Split(w.stdout, "\n") {
 		if f := strings.Fields(line); len(f) > 2 {
-			rows[f[0]] = f[2]
+			rows[f[0]] = strings.Join(f[2:], " ")
 		}
 	}
+	// A task waiting for its queued gate command shows the gate-wait phase, "waiting for
+	// gate", as its stage; the phase name has spaces, so the row is matched by prefix.
 	for _, id := range []string{"g1/a", "g2/b"} {
-		if rows[id] != store.PhaseGate {
-			t.Errorf("watch row of %s has stage %q, want %s:\n%s", id, rows[id], store.PhaseGate, w.stdout)
+		if !strings.HasPrefix(rows[id], store.PhaseGateWait+" ") {
+			t.Errorf("watch row of %s has stage %q, want %s:\n%s", id, rows[id], store.PhaseGateWait, w.stdout)
 		}
 	}
 
@@ -460,7 +462,7 @@ func TestSchedulerStartsThirdTaskWhileOneIsInGate(t *testing.T) {
 		gated, waiting := 0, 0
 		for _, id := range ids {
 			switch st, ph := statusOf(t, s, id); {
-			case st == store.TaskRunning && ph == store.PhaseGate:
+			case inGate(t, s, id, st, ph):
 				gated++
 			case st == store.TaskRunning && ph == store.PhaseGateWait:
 				waiting++

@@ -241,7 +241,7 @@ func TestPrepareResolverDoesNotBlockOtherTasks(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, cleanup, err := e.p.baseWorktree(ctx, task, br.BaseSHA)
+		_, cleanup, err := baseWorktree(ctx, t, e.p, task, br.BaseSHA)
 		if err == nil {
 			cleanup()
 		}

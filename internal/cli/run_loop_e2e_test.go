@@ -119,7 +119,7 @@ func TestRunLoopRestacksPublishedConflictWhileAnotherGoalsTaskRuns(t *testing.T)
 	waitSched(t, r, "g1/c to be restacked by the resolver and re-published on main", func() bool {
 		return loopE2ERepublishedOnMain(t, s, bare, "g1/c", before)
 	})
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Fatalf("g2/q = %s/%s after g1/c was re-published, want still running in its gate", st, ph)
 	}
 	if n := joinE2EAttempts(t, s, "g1/c", "resolver"); n != 1 {

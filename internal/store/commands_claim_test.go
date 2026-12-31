@@ -315,3 +315,57 @@ func TestCommandClaimFinishReleasesTheTaskClaim(t *testing.T) {
 		t.Errorf("ClaimTasks after finishing: %v", err)
 	}
 }
+
+func TestCommandClaimTakesTheGateCommandOfATaskWhoseCIFixRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := claimStore(t, nil, "a")
+	fix, _ := kwQueue(t, s, CommandCIFix, "a", kwcAt)
+	c := kwcClaimer(101)
+	if w, ok := kwcClaim(t, s, c, kwcAt); !ok || w.ID != fix {
+		t.Fatalf("claimed %+v, %v; want the ci-fix item %d", w, ok, fix)
+	}
+	// The fixer's pipeline run queues the task's gate and waits for it.
+	g, _ := kwQueue(t, s, CommandGate, "a", kwcAt.Add(time.Minute))
+	w, ok, err := s.ClaimCommand(ctx, kwcClaimer(102), kwcAt.Add(time.Hour), ClaimFilter{Kinds: []string{CommandGate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || w.ID != g {
+		t.Fatalf("gate claim = %+v, %v; want gate command %d while the ci-fix of its task runs", w, ok, g)
+	}
+	other, _ := kwQueue(t, s, CommandGate, "a", kwcAt.Add(2*time.Minute))
+	if _, ok, err := s.ClaimCommand(ctx, kwcClaimer(102), kwcAt.Add(time.Hour), ClaimFilter{Kinds: []string{CommandGate}}); err != nil || ok {
+		t.Fatalf("second gate claim = %v, %v; want gate command %d to wait for the running gate of its task", ok, err, other)
+	}
+}
+
+func TestCommandFinishOfAGateKeepsTheTaskClaimOfItsHoldersCIFix(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := claimStore(t, nil, "a")
+	fix, _ := kwQueue(t, s, CommandCIFix, "a", kwcAt)
+	c := kwcClaimer(101)
+	if w, ok := kwcClaim(t, s, c, kwcAt); !ok || w.ID != fix {
+		t.Fatalf("claimed %+v, %v; want the ci-fix item %d", w, ok, fix)
+	}
+	// The fixer's pipeline queues the task's gate, and the same claimer's gate worker runs it.
+	g, _ := kwQueue(t, s, CommandGate, "a", kwcAt.Add(time.Minute))
+	if w, ok, err := s.ClaimCommand(ctx, c, kwcAt.Add(time.Hour), ClaimFilter{Kinds: []string{CommandGate}}); err != nil || !ok || w.ID != g {
+		t.Fatalf("gate claim = %+v, %v, %v; want gate command %d", w, ok, err, g)
+	}
+	if err := s.FinishCommand(ctx, g, CommandDone, "passed", "", kwcAt.Add(time.Hour)); err != nil {
+		t.Fatalf("FinishCommand(gate): %v", err)
+	}
+	if owner := kwcClaimOwner(t, s, "a"); owner != c.Owner {
+		t.Fatalf("claim on a owned by %q after the gate ended, want %q (the running ci-fix holds it)", owner, c.Owner)
+	}
+	// The next claim does not judge the ci-fix dead and queue it again.
+	kwcClaim(t, s, c, kwcAt.Add(2*time.Hour))
+	if state, owner := kwcState(t, s, fix); state != CommandRunning || owner != c.Owner {
+		t.Errorf("ci-fix %d is %s under %q after the gate ended, want still running under %q", fix, state, owner, c.Owner)
+	}
+	if err := s.FinishCommand(ctx, fix, CommandDone, "fixed", "", kwcAt.Add(3*time.Hour)); err != nil {
+		t.Errorf("FinishCommand(ci-fix): %v", err)
+	}
+}

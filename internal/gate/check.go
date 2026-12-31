@@ -175,6 +175,10 @@ func Check(ctx context.Context, r Request) (out Outcome, err error) {
 	return out, err
 }
 
+// WaitLoad is the load wait of Check on its own, for a gate that runs elsewhere (a queued
+// gate command): it waits as waitLoad does.
+func WaitLoad(ctx context.Context, l *LoadWait) error { return waitLoad(ctx, l) }
+
 // waitLoad waits until the load of l.Probe is at most l.Max, l.Wait passes or ctx is done;
 // only the last returns an error, which wraps ctx.Err(). A load that cannot be read is
 // logged and ends the wait.

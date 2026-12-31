@@ -120,7 +120,7 @@ func TestStackFollowsRedoneParent(t *testing.T) {
 		st, _ := statusOf(t, s, "g1/b")
 		return st == store.TaskVerified && followE2EHas(t, root, newHead, bBranch)
 	})
-	if st, ph := statusOf(t, s, "g1/c"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g1/c"); !inGate(t, s, "g1/c", st, ph) {
 		t.Fatalf("g1/c = %s (%s) while b followed a, want still running its gate", st, ph)
 	}
 
