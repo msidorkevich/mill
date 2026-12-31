@@ -42,9 +42,9 @@ func TestRunningLayoutWideBesideTasks(t *testing.T) {
 		fltCheckFrameLines(t, lines, width)
 		tr, tc, tw, th := rpnFrame(t, lines, "Tasks ")
 		rr, rc, rw, rh := rpnFrame(t, lines, "Running now (3) ")
-		if tc != 0 || tw != width*2/3 {
-			t.Errorf("width %d: Tasks starts at column %d and is %d wide, want column 0 and %d wide:\n%s",
-				width, tc, tw, width*2/3, screen(m))
+		if tc != 0 || tw < 1 || tw >= width {
+			t.Errorf("width %d: Tasks starts at column %d and is %d wide, want column 0 and a width below %d:\n%s",
+				width, tc, tw, width, screen(m))
 		}
 		if rr != tr || rc != tw || rw != width-tw || rh != th {
 			t.Errorf("width %d: Running now is at line %d column %d, %dx%d; want line %d column %d, %dx%d:\n%s",

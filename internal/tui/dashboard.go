@@ -499,8 +499,8 @@ func wideHeights(goalsRows, needsRows, height int) (goalsH, tasksH, needsH, outp
 // layoutWide draws panes (Goals, Tasks, Needs you, Running now) and the output panel into
 // width x height, for terminals of at least sideBySideWidth columns: Goals, the Tasks row,
 // Needs you and output stacked in that order, with the heights of wideHeights. The Tasks row
-// holds Tasks (2/3 of the width, rounded down) and Running now (the rest) side by side, both
-// as tall as the Tasks area. Goals is sized to the lines its body draws, so the goal row width
+// holds Tasks and Running now side by side, both as tall as the Tasks area; their widths
+// follow the content (wideSplit). Goals is sized to the lines its body draws, so the goal row width
 // the caller passes is not used. needsRows is the number of Needs you rows. The focused pane's
 // frame uses the focus style; output is never focused.
 func layoutWide(panes []pane, output func(w, h int) string, _ func(titleMax int) int, needsRows, focus, width, height int, st frameStyles) string {
@@ -509,12 +509,56 @@ func layoutWide(panes []pane, output func(w, h int) string, _ func(titleMax int)
 	box := func(i, w, h int) []string {
 		return frameBox(panes[i].title, panes[i].body, w, h, i == focus, st)
 	}
-	tasksW := width * 2 / 3
+	tasksW := wideSplit(naturalWidth(panes[paneTasks].body, width, tasksH), naturalWidth(panes[paneRunning].body, width, tasksH), width)
 	lines := box(paneGoals, width, goalsH)
 	lines = append(lines, sideBySide(box(paneTasks, tasksW, tasksH), box(paneRunning, width-tasksW, tasksH))...)
 	lines = append(lines, box(paneNeeds, width, needsH)...)
 	lines = append(lines, frameBox("output", output, width, outputH, false, st)...)
 	return strings.Join(lines, "\n")
+}
+
+const (
+	// wideSplitMin is the least width (borders included) a pane of the Tasks row keeps when
+	// both want more than the terminal has.
+	wideSplitMin = 30
+	// wideSplitQuantum is what natural widths are rounded up to a multiple of, so small content
+	// changes do not move the split on every frame.
+	wideSplitQuantum = 4
+)
+
+// wideSplit returns the width of Tasks in a Tasks row of width columns, given the natural
+// widths (borders included) of Tasks and Running now. Natural widths are rounded up to a
+// multiple of wideSplitQuantum. When both fit, Running now gets its natural width and Tasks the
+// rest. Otherwise each pane gets at least min(wideSplitMin, width/2); a pane at or below the
+// minimum keeps it and the other gets the rest, and two larger panes share the columns left
+// after the minimums in proportion to their natural widths (the remainder to Tasks). The result
+// is in [1, width-1]; Running now gets width - tasksW.
+func wideSplit(tasksNat, runningNat, width int) (tasksW int) {
+	up := func(n int) int { return (max(n, 0) + wideSplitQuantum - 1) / wideSplitQuantum * wideSplitQuantum }
+	tasksNat, runningNat = up(tasksNat), up(runningNat)
+	least := min(wideSplitMin, width/2)
+	switch {
+	case tasksNat+runningNat <= width:
+		tasksW = width - runningNat
+	case runningNat <= least:
+		tasksW = width - least
+	case tasksNat <= least:
+		tasksW = least
+	default:
+		extraRunning := (width - 2*least) * runningNat / (tasksNat + runningNat)
+		tasksW = width - least - extraRunning
+	}
+	return max(1, min(width-1, tasksW))
+}
+
+// naturalWidth is the width a pane needs to show body without cutting: the widest line body
+// draws at (width-2, height) once trailing spaces are trimmed, plus 2 for the border.
+func naturalWidth(body func(w, h int) string, width, height int) int {
+	widest := 0
+	for _, l := range strings.Split(body(width-2, height), "\n") {
+		widest = max(widest, lipgloss.Width(strings.TrimRight(l, " ")))
+	}
+	return widest + 2
 }
 
 // sideBySide joins the lines of two frames of the same height: each left line followed by the
