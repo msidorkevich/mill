@@ -186,6 +186,23 @@ func (p *Pipeline) followParentHead(ctx context.Context, t store.Task, br store.
 		return br, nil
 	}
 	oldStart := branchStart(br)
+	if br, err = p.moveOnto(ctx, t, br, tg); err != nil {
+		var ce *fanin.ConflictError
+		if errors.As(err, &ce) {
+			return br, &blockedError{err.Error() + "; resolve the conflict by hand or retry the task"}
+		}
+		return br, err
+	}
+	p.logMoved(t, oldStart, tg)
+	return br, nil
+}
+
+// moveOnto moves the own commits of task t's branch br onto tg with fanin.Restack, running the
+// resolver on a conflict, and returns br with the new base, StartSHA and head; it records
+// nothing. On a failure it returns br unchanged with a *stoppedError when the resolver had to
+// stop, an error wrapping the *fanin.ConflictError when a conflict was not resolved, and any
+// other failure as it is.
+func (p *Pipeline) moveOnto(ctx context.Context, t store.Task, br store.Branch, tg fanin.Target) (store.Branch, error) {
 	res, err := fanin.Restack(ctx, fanin.Options{Branch: br, Target: tg, Resolve: p.prepareFollowResolver(t, br)})
 	if err != nil {
 		var se *stoppedError
@@ -194,17 +211,21 @@ func (p *Pipeline) followParentHead(ctx context.Context, t store.Task, br store.
 		}
 		var ce *fanin.ConflictError
 		if errors.As(err, &ce) {
-			return br, &blockedError{fmt.Sprintf("moving %s onto %s (%s) conflicts: %v; resolve the conflict by hand or retry the task", t.ID, tg.Onto, strx.ShortN(tg.BaseSHA, 10), err)}
+			return br, fmt.Errorf("moving %s onto %s (%s) conflicts: %w", t.ID, tg.Onto, strx.ShortN(tg.BaseSHA, 10), err)
 		}
 		return br, fmt.Errorf("move %s onto %s (%s): %w", t.ID, tg.Onto, strx.ShortN(tg.BaseSHA, 10), err)
 	}
-	p.logf("%s: moved its own commits from %s onto %s (%s)", t.ID, strx.ShortN(oldStart, 10), tg.Onto, strx.ShortN(tg.BaseSHA, 10))
 	br.Base, br.BaseSHA, br.StartSHA, br.HeadSHA = tg.Base, tg.BaseSHA, res.StartSHA, res.Head
 	return br, nil
 }
 
-// prepareFollowResolver runs the resolver agent on a stop of followParentHead's move. A
-// resolver that had to stop returns a *stoppedError; one that failed or left conflict markers
+// logMoved logs that moveOnto moved task t from oldStart onto tg.
+func (p *Pipeline) logMoved(t store.Task, oldStart string, tg fanin.Target) {
+	p.logf("%s: moved its own commits from %s onto %s (%s)", t.ID, strx.ShortN(oldStart, 10), tg.Onto, strx.ShortN(tg.BaseSHA, 10))
+}
+
+// prepareFollowResolver runs the resolver agent on a stop of moveOnto's move. A resolver
+// that had to stop returns a *stoppedError; one that failed or left conflict markers
 // an error that fails the move.
 func (p *Pipeline) prepareFollowResolver(t store.Task, br store.Branch) fanin.Resolver {
 	return func(ctx context.Context, stop fanin.Stop) error {
