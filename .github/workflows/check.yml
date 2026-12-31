@@ -114,6 +114,11 @@ jobs:
           go-version-file: go.mod
       - name: install gotestsum
         run: go install gotest.tools/gotestsum@v1.13.0
+      # The macOS image has neither shellcheck nor tmux (the Ubuntu image has shellcheck), so without them the
+      # hook-script shellcheck tests and the real-tmux test skip on macOS.
+      - name: install shellcheck and tmux on macOS
+        if: needs.scope.outputs.docs_only != 'true' && matrix.os == 'macos-latest'
+        run: brew install shellcheck tmux
       # -count=1 is the check on a wrong cached result and must stay. mill's gate uses Go's test cache,
       # also across worktrees, so CI runs every test uncached to catch a stale or wrong cached pass.
       - name: make ci
