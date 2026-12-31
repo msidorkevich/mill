@@ -58,6 +58,10 @@ func (k *keeper) readyForReview(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		// SetReadyWait writes only when the value changes; "" clears a reason that no longer holds.
+		if err := k.Store.SetReadyWait(ctx, ts.ID, rc.combined); err != nil {
+			return fmt.Errorf("record what %s waits for: %w; the next pass will retry it", ts.ID, err)
+		}
 		if rc.skip != "" {
 			k.logReadySkip(ts.ID, rc.published, rc.skip)
 		}
@@ -230,6 +234,9 @@ type readyState struct {
 	published, headSHA string
 	// skip is why a green task is neither marked ready nor re-published; "" otherwise.
 	skip string
+	// combined is the reason the task waits for a combined check; "" when it does not. skip
+	// has the same text then.
+	combined string
 }
 
 // readyCheck reads what readyForReview does with task id: mark its published commit ready,
@@ -327,6 +334,7 @@ func (k *keeper) readyCheck(ctx context.Context, id string) (readyState, error) 
 	}
 	if wait != "" {
 		rs.skip = wait
+		rs.combined = wait
 		return rs, nil
 	}
 	rs.head = br.PublishedSHA
