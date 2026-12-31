@@ -587,6 +587,10 @@ a goal), holds the repository it says the running scheduler (with its pid) picks
 follow it with `mill watch`; when a scheduler for another goal or a single task holds it, it says
 `` Next: `mill run g1` after that scheduler ends `` and names that scheduler's pid and goal or task.
 
+`mill watch` shows the same rows as the TUI's [Running now](#running-now) pane: every running and queued
+command, the running agent attempts and the command-line operations, each queued row with its reason,
+and the waits of each task.
+
 `mill watch` also lists tasks that a mill command holds a claim on without running them (for
 example `mill review approve` while it gates, or `mill task edit`), one line each: the task, the
 command and pid holding it, what it says it is doing (`-` when it says nothing) and how long it
@@ -3208,6 +3212,9 @@ and exits with code 2. It has three panes, and the output panel that shows the r
   and with `k`, which starts `mill run <goal>` in the background, as `R` does. While a `mill run` is in
   progress in the repository, `k` starts nothing, and the status line says that the run already runs the
   goal. Pressing `k` again interrupts a `mill run <goal>` that this dashboard started (see **Waits and the keeper line** below).
+- **Running now**: the queue of mill's commands, every running and queued one, with the reason a
+  queued one waits and the waits of each task. Its rows and layout are under
+  [Running now](#running-now) below.
 - **Needs you**: the items across all goals that wait for you, and nothing else. Each
   row reads `<task> #<PR> — <what>` (the goal id for a goal-level item) and in brackets the
   key that does it; the task's title is in its detail view. The pane says `nothing needs you`
@@ -3254,7 +3261,50 @@ and then the output panel. From 120 columns (wide terminals):
 - Needs you is sized to its items, up to 30% of the height, and it scrolls beyond that;
 - the output panel is 8 lines. On short terminals it shrinks first, then Needs you, then Goals.
 
-Narrower terminals keep the same order and divide the height in fixed shares.
+Narrower terminals keep the same order and divide the height in fixed shares. The Running now pane is
+the exception: it sits beside Tasks, as described under [Running now](#running-now).
+
+### Running now
+
+The Running now pane lists the commands mill is running or has queued, across every goal of the
+repository. It is the queue that `mill run` works through, so it shows what mill is doing and why
+something waits.
+
+**Placement.** On a wide terminal, Running now sits to the right of Tasks: Tasks takes 2/3 of the width
+and the pane 1/3. On a narrow terminal it sits below Tasks instead.
+
+**Rows.** Each row is one command or operation, with its kind, task, holder, elapsed time and, for a
+queued row, why it waits. There are four kinds of row, for example:
+
+- a running command, such as a gate: `gate g1/a  running 3m  holder: run (pid 4242)`;
+- a queued command: `gate g1/b  queued 40s  waits: gate slot (max_parallel_gates = 2)`;
+- a running agent attempt (implement, verify, fix or resolve): `implement g1/c  #2  running 5m`;
+- an operation started from the command line, such as `mill task rebase`, with the step it is in:
+  `rebase g1/d  step: restack  held 1m`.
+
+The examples show the kind of information each row carries; the pane shows the exact wording.
+
+**Why a queued command waits.** A queued row gives one of these reasons:
+
+- the slot class is full: every slot of the command's class is taken (for example all gate slots, see
+  `max_parallel_gates` below);
+- the task runs another command: the task already has a command running, and this one waits for it;
+- the input is not ready: the command needs something that is not there yet;
+- the task is claimed: another mill command holds the task's claim (see `mill watch` below).
+
+**Waits of a task.** Each task that waits gets one line that says on what:
+
+- a combined check, with the named tasks it merges (`combined check with g1/a, g1/b`);
+- a red base: the base branch's CI is red at its head;
+- a gate slot: the task is waiting for a free gate slot;
+- its budget: a goal or task budget does not cover its next attempt (see the budget limits in
+  [CONFIG.md](CONFIG.md#budget));
+- the operator: the task waits for you.
+
+A green draft that waits for a combined check shows that wait on its row. Before this, mill only logged
+the wait.
+
+**Enter.** `enter` on a row opens the task, the same detail view as `enter` in Tasks.
 
 **Pane navigation.** `tab` and `shift+tab` (also `→` and `←`) move the focus between Goals, Tasks and
 Needs you, and the focused pane's border is highlighted.
@@ -3479,6 +3529,9 @@ mill needs [--all] [--goal g1] [--json]
 
 `--all` lists the items of every repository in the shared store, not only the current one. It
 changes nothing, like the rest of `mill needs`.
+
+The text output of `mill needs` shows the same rows as the TUI's [Running now](#running-now) pane
+and `mill watch`: the running and queued commands with their reasons, and the waits of each task.
 
 `mill needs` lists what waits for you, one line per item, in the form
 `<goal> <task> #<PR> — <what>  ->  <command>`: the goal, the task (the goal id for a goal-level item),
