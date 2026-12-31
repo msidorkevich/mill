@@ -1195,13 +1195,38 @@ reused. When a command fails and `gate_rerun` is on, the rerun is narrowed to th
 failed in the test reports (Go test output when no report exists); a command that cannot be
 narrowed runs whole.
 
-## Keeper gate slots and the combined check
+## Gate commands, gate slots and the combined check
 
-The gate slots (`max_parallel_gates`) are shared by all gates on the machine. A waiting gate holds a
+A gate is a command of kind `gate` in the command queue, keyed `gate <commit>`: it runs `check_cmd`
+(and the task's `checks`) on that commit in a worktree and records the result by tree. Three kinds of
+caller queue one:
+
+- the task gate, queued for a task's attempt by `mill run` and `mill task run` with priority 0 (a task that
+  is verified or published gets the top slot priority of a gate, as described below);
+- the re-gate of a restacked task, queued with priority 1 by the keeper's pass (including the sync step it runs under
+  `mill run`) when a restack needs its gate run again; publish runs its gate in-process;
+- a combined-check probe, queued with priority 1: the probe is the gate of one merge of the ready branches,
+  and the merge is kept alive by the ref `refs/mill/combined/<n>` for the check `<n>` while the probe runs.
+
+The scheduler's executor, which `mill run` runs, runs the queued gate commands. A stand-alone
+`mill task run` starts its own gate executor around its attempt and waits for its task's result there;
+it does not start a scheduler.
+
+The gate slots (`max_parallel_gates`) are shared by all gates on the machine. A queued gate holds a
 priority, and a freed slot goes to the waiter with the highest priority, then to the one that waited
-first. Keeper gate work has a priority above every task gate: the combined check's probes and the gates of
-the keeper's publish, keeper, sync and rebase steps. So a freed slot goes to a waiting keeper gate before
-a new task's first gate. A slot that a running gate holds is not taken away.
+first. A gate command of priority 1 (a re-gate or a combined probe) takes a freed slot before a gate
+of a task that is not verified yet. A gate of a task that is verified or published has the same top slot
+priority, so a freed slot goes to such a gate before a new task's first gate. A slot that a running gate
+holds is not taken away.
+
+The task gate's result is still recorded as the `task-gate` event, unchanged. The re-gate and the probe
+record their results by tree as any gate command does; what follows a result (a fix, a re-publish, the
+combined verdict) is the next pass's decision.
+
+**Migration.** Earlier stores held a keeper-gate kind for a re-gate or a probe. That kind is removed: the
+migration to the command queue ends every queued or running `keeper-gate` command as `skipped`, with the
+outcome `replaced by the gate command; the next pass queues it again`. The next pass queues the gate
+command again, so no gate is lost, and an older mill can still read the result.
 
 The combined check claims the tasks of a probe's branches only once the probe holds its gate slot, and
 releases them when the probe ends. It holds no claim while it waits for a slot, so the branches stay open
@@ -1664,6 +1689,8 @@ are empty and `command` is empty too: the item names no command, and its link is
 ### Keeper work kinds
 
 Keeper work is the work the keeper queues for a worker to run (see the GUIDE's queued keeper work).
+Gates are not keeper work: a re-gate or a combined probe is a gate command (see
+[Gate commands](#gate-commands-gate-slots-and-the-combined-check)), and it has no item here.
 Each item has the fields `id`, `kind`, `task_id`, `reason`, `state` (`queued`, `running`,
 `done` or `failed`), `owner` (the worker that claimed it), `queued_at`, `claimed_at`, `started_at` and
 `ended_at` (zero until the item is claimed, starts and ends), `outcome` and `waiting`. `claimed_at` is
@@ -1673,7 +1700,6 @@ not started has `state` `running`, a set `claimed_at` and a zero `started_at`: i
 for a CI fix. A `running` item with `started_at` set is running. The kinds are:
 
 - `ci-fix`: fix the failing CI of a task's pull request (the CI fixer).
-- `gate`: run the gate of a task, after a restack or in a sync's re-gate.
 - `retry-held`: re-prepare a task that keeps its approval (verified or published): move it onto its
   base, gate it and publish it. `mill run` queues one for each such task a retry request covers,
   with the reason `retry: move and publish`; the task stays blocked, with its approval, until the
