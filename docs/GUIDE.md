@@ -3270,8 +3270,11 @@ The Running now pane lists the commands mill is running or has queued, across ev
 repository. It is the queue that `mill run` works through, so it shows what mill is doing and why
 something waits.
 
-**Placement.** On a wide terminal, Running now sits to the right of Tasks: Tasks takes 2/3 of the width
-and the pane 1/3. On a narrow terminal it sits below Tasks instead.
+**Placement.** On a wide terminal, Running now sits to the right of Tasks. The width is split by content:
+when both panes fit, each gets its natural width (the width of its rows) and the spare columns go to
+Tasks. Otherwise each pane gets at least 30 columns and the rest is split in proportion to how wide
+the rows are, so a short or empty Running now takes little room. The split is recomputed on each
+redraw and moves only in small steps. On a narrow terminal it sits below Tasks instead.
 
 **Rows.** Each row is one command or operation, with its kind, task, holder, elapsed time and, for a
 queued row, why it waits. There are four kinds of row, for example:
