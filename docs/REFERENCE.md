@@ -1858,7 +1858,8 @@ names); its text gives both lengths, the chain as `a -> b -> c` and each such de
 reason. The text is `the longest dependency chain has <n> levels where <m> would do: <a -> b -> c>; unneeded
 dependencies on it: "<task>" on "<dep>" (<reason>), ...; depend only on tasks whose code a task needs`, where
 `<n>` counts the full chain and `<m>` the chain without the unneeded dependencies. `mill plan show` prints it as
-a `warning:` line. `broken-test-owner` fires when a task's spec or
+a `warning:` line. `deep-chain` is one of the warnings sent back to the planner once (see
+[Plans and goals](GUIDE.md#plans-and-goals)). `broken-test-owner` fires when a task's spec or
 acceptance names a `_test.go` file, or a Go test function, that only another task owns: keep the change and
 the update of the test it breaks in one task. `too-big-task` fires for a task that is
 size `M` with complexity `high`, or that has more than 6 acceptance items (exactly 6 is fine; size

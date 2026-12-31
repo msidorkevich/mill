@@ -630,13 +630,23 @@ golden glob into the `owns` of the task that changes the package. Like the other
 needs no profile key, and is sent back to the planner once together with the other warnings (see
 below).
 
-When a plan has such broad-check warnings, `mill plan` sends them back to the planner once, asking
-it to narrow only those checks. The revised plan is kept if it validates; otherwise the first plan
-is kept. Planning cost counts both planner calls. `mill plan` prints `The plan was revised once for
-broad task checks.` when the revised plan is kept, or `The planner's revision for broad task checks
-was rejected; kept the first plan:` followed by the reasons when it is not, and then prints the
-warnings that remain. No revision happens when the plan has no broad-check warnings, or when the
-toolchain keys (`broad_checks` and `covering_checks`) are unset.
+When a plan has such warnings, `mill plan` sends them back to the planner once, in a single revision
+call. The warnings that trigger it are the broad task checks, parallel tasks that share a test
+package, too-big tasks, misplaced golden owners and a `deep-chain` warning. The planner is asked to
+narrow the broad checks, to split the parallel and too-big tasks, to move the golden glob, and to fix
+a deep chain. The revised plan is kept if it validates; otherwise the first plan is kept. Planning
+cost counts both planner calls. `mill plan` prints `The plan was revised once for broad task checks.`
+when the revised plan is kept, or `The planner's revision for broad task checks was rejected; kept the
+first plan:` followed by the reasons when it is not, and then prints the warnings that remain. No
+revision happens when the plan has none of these warnings, or when the toolchain keys (`broad_checks`
+and `covering_checks`) are unset for a broad-check warning.
+
+For a deep chain, the planner is asked to merge the tasks that would own the same files into one
+task, or to give each task its own files (with a small first task that adds the shared types), and to
+drop the dependencies a task does not need for its code. A valid revised plan is kept even if it is
+still deep. A `deep-chain` warning left after the revision is printed as before. The planner's rules
+say that tasks owning the same files run one after another, and that `owns` lists exact files, not
+package-wide globs.
 
 **Small tasks.** The planner prefers tasks of size `S` with one concern each, and a plan has at most
 20 tasks by default. Small tasks are cheaper: a gate run costs CPU, and a failed big attempt costs
@@ -658,7 +668,7 @@ print one `deep-chain` warning that names the chain, for example
 dependencies on it: "c" on "b" (...); depend only on tasks whose code a task needs`. The chain runs from
 the first dependency to the last task, and each unneeded dependency on it is listed with its reason. The
 warning does not stop the plan: remove the dependencies it names, with `mill plan edit <goal>`, to shorten
-the chain.
+the chain. A `deep-chain` warning is one of those that get the single planner revision described above.
 
 `mill plan` and `mill plan show` also warn when a task depends on another task and their `owns`
 overlap only on test files, for example `b depends on a but they share only test files (...)`:
