@@ -66,8 +66,13 @@ func TestDashboardLayoutWidePanesStackedAtFullWidth(t *testing.T) {
 				t.Errorf("%s frame starts at line %d column %d, want line %d column 0:\n%s",
 					name, rows[name], cols[name], want, screen(m))
 			}
-			if l := []rune(lines[rows[name]]); len(l) != width || l[width-1] != '┐' {
-				t.Errorf("%s frame is not %d columns wide: %q", name, width, string(l))
+			// Tasks shares its row with Running now and takes 2/3 of the width.
+			w := width
+			if name == "Tasks" {
+				w = width * 2 / 3
+			}
+			if l := []rune(lines[rows[name]]); len(l) < w || l[w-1] != '┐' {
+				t.Errorf("%s frame is not %d columns wide: %q", name, w, string(l))
 			}
 		}
 		if status := lytStatusRow(lines); status != len(lines)-1 || status != rows["output"]+8 {
@@ -111,15 +116,15 @@ func TestDashboardLayoutWideFrameFocusStyles(t *testing.T) {
 		blur:  lipgloss.NewStyle().SetString("B:"),
 	}
 	body := func(w, h int) string { return "x" }
-	panes := []pane{{title: "Goals", body: body}, {title: "Tasks", body: body}, {title: "Needs you", body: body}}
-	for focus, name := range []string{"Goals", "Tasks", "Needs you"} {
+	panes := []pane{{title: "Goals", body: body}, {title: "Tasks", body: body}, {title: "Needs you", body: body}, {title: "Running now", body: body}}
+	for focus, name := range []string{"Goals", "Tasks", "Needs you", "Running now"} {
 		out := layoutWide(panes, body, nil, 1, focus, 120, 37, st)
 		for _, want := range []string{"F: ┌ " + name + " ", "B: ┌ output "} {
 			if !strings.Contains(out, want) {
 				t.Errorf("focus %s: no %q in\n%s", name, want, out)
 			}
 		}
-		for _, other := range []string{"Goals", "Tasks", "Needs you"} {
+		for _, other := range []string{"Goals", "Tasks", "Needs you", "Running now"} {
 			if other != name && !strings.Contains(out, "B: ┌ "+other+" ") {
 				t.Errorf("focus %s: %s is not blurred in\n%s", name, other, out)
 			}

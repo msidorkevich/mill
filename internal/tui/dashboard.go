@@ -22,6 +22,7 @@ const (
 	paneGoals = iota
 	paneTasks
 	paneNeeds
+	paneRunning
 	paneCount
 )
 
@@ -495,25 +496,40 @@ func wideHeights(goalsRows, needsRows, height int) (goalsH, tasksH, needsH, outp
 	return goalsH, max(1, height-goalsH-needsH-outputH), needsH, outputH
 }
 
-// layoutWide draws panes (Goals, Tasks, Needs you) and the output panel into width x height,
-// for terminals of at least sideBySideWidth columns: stacked in that order, each in a
-// full-width frame, with the heights of wideHeights. Goals is sized to the lines its body
-// draws, so the goal row width the caller passes is not used. needsRows is the number of Needs
-// you rows. The focused pane's frame uses the focus style; output is never focused.
+// layoutWide draws panes (Goals, Tasks, Needs you, Running now) and the output panel into
+// width x height, for terminals of at least sideBySideWidth columns: Goals, the Tasks row,
+// Needs you and output stacked in that order, with the heights of wideHeights. The Tasks row
+// holds Tasks (2/3 of the width, rounded down) and Running now (the rest) side by side, both
+// as tall as the Tasks area. Goals is sized to the lines its body draws, so the goal row width
+// the caller passes is not used. needsRows is the number of Needs you rows. The focused pane's
+// frame uses the focus style; output is never focused.
 func layoutWide(panes []pane, output func(w, h int) string, _ func(titleMax int) int, needsRows, focus, width, height int, st frameStyles) string {
 	goalsRows := strings.Count(strings.TrimRight(panes[paneGoals].body(width-2, height), "\n"), "\n") + 1
 	goalsH, tasksH, needsH, outputH := wideHeights(goalsRows, needsRows, height)
-	return stack(panes, output, []int{goalsH, tasksH, needsH}, outputH, focus, width, st)
-}
-
-// stack draws panes with the given heights and then the output panel, one below the other.
-func stack(panes []pane, output func(w, h int) string, heights []int, outputH, focus, width int, st frameStyles) string {
-	var lines []string
-	for i, h := range heights {
-		lines = append(lines, frameBox(panes[i].title, panes[i].body, width, h, i == focus, st)...)
+	box := func(i, w, h int) []string {
+		return frameBox(panes[i].title, panes[i].body, w, h, i == focus, st)
 	}
+	tasksW := width * 2 / 3
+	lines := box(paneGoals, width, goalsH)
+	lines = append(lines, sideBySide(box(paneTasks, tasksW, tasksH), box(paneRunning, width-tasksW, tasksH))...)
+	lines = append(lines, box(paneNeeds, width, needsH)...)
 	lines = append(lines, frameBox("output", output, width, outputH, false, st)...)
 	return strings.Join(lines, "\n")
+}
+
+// sideBySide joins the lines of two frames of the same height: each left line followed by the
+// right line beside it.
+func sideBySide(left, right []string) []string {
+	out := make([]string, max(len(left), len(right)))
+	for i := range out {
+		if i < len(left) {
+			out[i] = left[i]
+		}
+		if i < len(right) {
+			out[i] += right[i]
+		}
+	}
+	return out
 }
 
 // stackedHeights splits height into Goals, Tasks, Needs you and output: output a quarter (at
@@ -526,12 +542,28 @@ func stackedHeights(height int) (goalsH, tasksH, needsH, outputH int) {
 	return goalsH, max(2, height-outputH-goalsH-needsH), needsH, outputH
 }
 
-// layout draws panes (Goals, Tasks, Needs you) and the output panel into width x height,
-// stacked in that order and each in a full-width frame, for terminals narrower than
-// sideBySideWidth. The focused pane's frame uses the focus style; output is never focused.
+// stackedRunning splits the Tasks share of stackedHeights between Tasks and Running now:
+// Running now a third of it (at least 3 lines), Tasks the rest, which keeps at least its
+// border (2 lines); Running now gives way first.
+func stackedRunning(share int) (tasksH, runningH int) {
+	runningH = max(0, min(max(3, share/3), share-2))
+	return share - runningH, runningH
+}
+
+// layout draws panes (Goals, Tasks, Needs you, Running now) and the output panel into width x
+// height, for terminals narrower than sideBySideWidth: Goals, Tasks, Running now, Needs you
+// and output stacked in that order, each in a full-width frame. Running now takes its height
+// from the Tasks share (stackedRunning). The focused pane's frame uses the focus style; output
+// is never focused.
 func layout(panes []pane, output func(w, h int) string, focus, width, height int, st frameStyles) string {
-	goalsH, tasksH, needsH, outputH := stackedHeights(height)
-	return stack(panes, output, []int{goalsH, tasksH, needsH}, outputH, focus, width, st)
+	goalsH, share, needsH, outputH := stackedHeights(height)
+	tasksH, runningH := stackedRunning(share)
+	var lines []string
+	for _, p := range []struct{ i, h int }{{paneGoals, goalsH}, {paneTasks, tasksH}, {paneRunning, runningH}, {paneNeeds, needsH}} {
+		lines = append(lines, frameBox(panes[p.i].title, panes[p.i].body, width, p.h, p.i == focus, st)...)
+	}
+	lines = append(lines, frameBox("output", output, width, outputH, false, st)...)
+	return strings.Join(lines, "\n")
 }
 
 // lwWrapWaits appends "+ waits for" and names (comma separated) to row, starting

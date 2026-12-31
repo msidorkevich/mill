@@ -132,8 +132,8 @@ func TestPaneFocusMovesWithTabAndArrows(t *testing.T) {
 	steps := []struct {
 		key  string
 		want int
-	}{{"tab", paneTasks}, {"tab", paneNeeds}, {"tab", paneGoals}, {"shift+tab", paneNeeds},
-		{"right", paneGoals}, {"left", paneNeeds}, {"left", paneTasks}}
+	}{{"tab", paneTasks}, {"tab", paneNeeds}, {"tab", paneRunning}, {"tab", paneGoals}, {"shift+tab", paneRunning},
+		{"right", paneGoals}, {"left", paneRunning}, {"left", paneNeeds}, {"left", paneTasks}}
 	for _, s := range steps {
 		m.Update(dashKey(s.key))
 		if m.focus != s.want {

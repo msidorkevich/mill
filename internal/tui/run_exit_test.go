@@ -132,7 +132,7 @@ func TestRunExitAfterApprovingGoalIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	asyncSettle(r.m, r.m.poll())
-	press(r.m, "tab") // back to Goals: g2, the newest goal, is selected
+	press(r.m, "tab", "tab") // past Running now, back to Goals: g2, the newest goal, is selected
 	if g, ok := r.m.goals.selected(); !ok || g.ID != "g2" {
 		t.Fatalf("selected goal = %q, want g2", g.ID)
 	}
