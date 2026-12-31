@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -177,7 +178,7 @@ func TestWatchListsGateStageWithElapsedAndGateLogLastLine(t *testing.T) {
 	}
 	defer s.Close()
 	var b strings.Builder
-	if err := renderWatch(context.Background(), &b, paths, s, "", at.Add(95*time.Second)); err != nil {
+	if err := renderWatch(context.Background(), &b, paths, config.Default(), s, "", at.Add(95*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -201,7 +202,7 @@ func TestWatchListsOtherRunningStages(t *testing.T) {
 	}
 	defer s.Close()
 	var b strings.Builder
-	if err := renderWatch(context.Background(), &b, paths, s, "", at.Add(5*time.Second)); err != nil {
+	if err := renderWatch(context.Background(), &b, paths, config.Default(), s, "", at.Add(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -256,7 +257,7 @@ func TestWatchListsClaimedVerifiedTaskWithHolderActivityAndHeldTime(t *testing.T
 	t.Parallel()
 	paths, s, at := claimRepo(t)
 	var b strings.Builder
-	if err := renderWatch(context.Background(), &b, paths, s, "", at.Add(95*time.Second)); err != nil {
+	if err := renderWatch(context.Background(), &b, paths, config.Default(), s, "", at.Add(95*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -281,7 +282,7 @@ func TestWatchShowsDashForClaimWithoutActivityAndSkipsClaimsOutOfScope(t *testin
 		t.Fatal(err)
 	}
 	var b strings.Builder
-	if err := renderWatch(ctx, &b, paths, s, "g1/b", at.Add(5*time.Second)); err != nil {
+	if err := renderWatch(ctx, &b, paths, config.Default(), s, "g1/b", at.Add(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -308,7 +309,7 @@ func TestWatchDoesNotRepeatClaimOfRunningTask(t *testing.T) {
 		t.Fatalf("claim on g1/a = %+v, %v; want it still held", got, err)
 	}
 	var b strings.Builder
-	if err := renderWatch(ctx, &b, paths, s, "", at.Add(5*time.Second)); err != nil {
+	if err := renderWatch(ctx, &b, paths, config.Default(), s, "", at.Add(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()
@@ -331,7 +332,7 @@ func TestWatchShowsTheLoadAGateWaitsFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b strings.Builder
-	if err := renderWatch(context.Background(), &b, paths, s, "", at.Add(6*time.Minute)); err != nil {
+	if err := renderWatch(context.Background(), &b, paths, config.Default(), s, "", at.Add(6*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	out := b.String()

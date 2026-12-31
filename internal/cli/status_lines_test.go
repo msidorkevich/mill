@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/storetest"
@@ -34,7 +35,7 @@ func cslClaim(t *testing.T, s *store.Store, id, phase, logDir string) {
 func cslRender(t *testing.T, paths project.Paths, s *store.Store) string {
 	t.Helper()
 	var b strings.Builder
-	if err := renderWatch(context.Background(), &b, paths, s, "", time.Now()); err != nil {
+	if err := renderWatch(context.Background(), &b, paths, config.Default(), s, "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return b.String()
@@ -92,7 +93,8 @@ func TestWatchPrintsGateLogOfGateAfterRebase(t *testing.T) {
 	}
 	cslClaim(t, s, "g1/b", store.MovePhaseGating, dir)
 	out := cslRender(t, project.PathsAt(root), s)
-	if want := "gating after rebase: ok  pkg 0.3s (" + log + ")  held "; !strings.Contains(out, want) {
+	// The row cuts the step to its width, which a long log path exceeds.
+	if want := "gating after rebase: ok  pkg 0.3s (" + log[:min(len(log), 20)]; !strings.Contains(out, want) || !strings.Contains(out, "  held ") {
 		t.Errorf("output lacks %q:\n%s", want, out)
 	}
 }
@@ -135,7 +137,7 @@ func TestGoalShowAndWatchPrintWaitReasonOfPendingTask(t *testing.T) {
 	}
 	// Once with something running, once with nothing running.
 	paths := project.PathsAt(root)
-	want := "\n\ng1/b  waiting: " + reason + "\n"
+	want := "\ng1/b  waiting: " + reason + "\n"
 	if out := cslRender(t, paths, s); !strings.Contains(out, want) {
 		t.Errorf("watch lacks %q:\n%s", want, out)
 	}
@@ -149,7 +151,7 @@ func TestGoalShowAndWatchPrintWaitReasonOfPendingTask(t *testing.T) {
 		}
 	}
 	storetest.SetStatus(t, s, "g1/a", store.TaskFailed)
-	if out := cslRender(t, paths, s); !strings.Contains(out, "nothing running"+want) {
+	if out := cslRender(t, paths, s); !strings.Contains(out, "failed\n\n"+want[1:]) || strings.Contains(out, "nothing running") {
 		t.Errorf("idle watch:\n%s", out)
 	}
 }
@@ -182,7 +184,7 @@ func TestGoalShowAndWatchOutputUnchangedWithoutMovePhaseOrWaitReason(t *testing.
 	watch := func(want string) {
 		t.Helper()
 		var b strings.Builder
-		if err := renderWatch(ctx, &b, paths, s, "", started.Add(65*time.Second)); err != nil {
+		if err := renderWatch(ctx, &b, paths, config.Default(), s, "", started.Add(65*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		if got := b.String(); got != want {
@@ -205,12 +207,15 @@ b   blocked (checks)                 0         0       0.00
 	}
 	watch(`all tasks: 1 running, 1 blocked
 
+g1/a  implement #2  running 1m05s
+` + fmt.Sprintf("g1/b  claimed by %s (pid %d): moving it  held 1m00s\n", c.Command, c.PID) +
+		`g1/b  waiting: the operator: the checks failed
+
 TASK  ATTEMPT  ROLE       ELAPSED  TOKENS  COST    LATEST ACTION
 g1/a  #2       implement  1m05s    1,234   ~$0.50  Bash go test ./...
+`)
 
-` + fmt.Sprintf("g1/b  claimed by %s (pid %d): moving it  held 1m00s\n", c.Command, c.PID))
-
-	// Nothing running, with a pending task that has no waiting reason.
+	// Nothing running, with a pending task that has no waiting reason; the blocked task waits.
 	if err := s.ReleaseClaims(ctx, c, []string{"g1/b"}); err != nil {
 		t.Fatal(err)
 	}
@@ -218,5 +223,5 @@ g1/a  #2       implement  1m05s    1,234   ~$0.50  Bash go test ./...
 		t.Fatal(err)
 	}
 	storetest.SetStatus(t, s, "g1/a", store.TaskPending)
-	watch("all tasks: 1 pending, 1 blocked\n\nnothing running\n")
+	watch("all tasks: 1 pending, 1 blocked\n\ng1/b  waiting: the operator: the checks failed\n")
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 )
@@ -95,7 +96,7 @@ func TestGateSlotWatchStageWaitingForGateHasNoGateLogDetail(t *testing.T) {
 	}
 	defer s.Close()
 	var b strings.Builder
-	if err := renderWatch(context.Background(), &b, paths, s, "", at); err != nil {
+	if err := renderWatch(context.Background(), &b, paths, config.Default(), s, "", at); err != nil {
 		t.Fatal(err)
 	}
 	row := gateSlotPipelineRow(b.String(), "g1/a")
