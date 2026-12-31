@@ -18,6 +18,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/nowrun"
 	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -92,6 +93,9 @@ type Options struct {
 	TempDir string
 	// Needs lists the Needs-you items; nil shows none. It must only read.
 	Needs func(ctx context.Context) ([]needs.Item, error)
+	// Running lists what runs now and what waits (nowrun.Rows), for the Running now pane; nil
+	// shows none. It is called when Needs is due. It must only read.
+	Running func(ctx context.Context) ([]nowrun.Row, error)
 	// Waves computes the merge order of a goal (waves.Compute); nil shows it as unavailable.
 	// It must only read.
 	Waves func(ctx context.Context, goalID string) (waves.Doc, error)
@@ -190,20 +194,22 @@ type tickMsg time.Time
 
 // Model is the Bubble Tea model of `mill tui`.
 type Model struct {
-	opts   Options
-	cmds   *commands
-	acts   *taskActions
-	goals  *goalsView
-	tasks  *tasksPane
-	needs  *needsPane
-	review *reviewView
-	detail *detailView
-	merge  *mergeOrderView
+	opts  Options
+	cmds  *commands
+	acts  *taskActions
+	goals *goalsView
+	tasks *tasksPane
+	needs *needsPane
+	// running is the Running now pane.
+	running *runningPane
+	review  *reviewView
+	detail  *detailView
+	merge   *mergeOrderView
 	// gateLog is the combined check's gate log shown in overlayGateLog.
 	gateLog *gateLogView
 	// prc is the comment list of a pr-comments Needs item, shown in overlayPRComments.
 	prc    *prCommentsView
-	focus  int // the focused pane: paneGoals, paneTasks or paneNeeds
+	focus  int // the focused pane: paneGoals, paneTasks, paneNeeds or paneRunning
 	frames frameStyles
 	// overlay is drawn instead of the dashboard; detailFrom is the overlay esc in the
 	// detail returns to.
@@ -301,12 +307,13 @@ func New(opts Options) *Model {
 		}
 	}
 	m := &Model{
-		opts:   opts,
-		cmds:   cmds,
-		frames: newFrameStyles(opts.Renderer),
-		tasks:  newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
-		needs:  &needsPane{color: opts.Getenv("NO_COLOR") == ""},
-		merge:  &mergeOrderView{},
+		opts:    opts,
+		cmds:    cmds,
+		frames:  newFrameStyles(opts.Renderer),
+		tasks:   newTasksPane(opts.Paths, opts.Getenv("NO_COLOR") == ""),
+		needs:   &needsPane{color: opts.Getenv("NO_COLOR") == ""},
+		running: &runningPane{},
+		merge:   &mergeOrderView{},
 		// Unread until readSnapshot clears it, so a redraw during the first read keeps
 		// "loading goals" in every pane handed this snapshot.
 		snap:   snapshot{Unread: true},
@@ -489,6 +496,13 @@ func readSnapshot(ctx context.Context, opts Options, prev snapshot, token int64,
 			}
 		}
 	}
+	if needsDue && opts.Running != nil {
+		rows, err := opts.Running(ctx)
+		next.RunningNowErr = err
+		if err == nil {
+			next.RunningNow = rows
+		}
+	}
 	if tornUnknown(next) {
 		// Also covers Needs kept from prev after Options.Needs failed.
 		next.Needs = tornKnownOnly(next)
@@ -529,6 +543,7 @@ func (m *Model) applySnapshot(ctx context.Context, msg snapshotMsg) tea.Cmd {
 	}
 	cmds := []tea.Cmd{m.goals.Update(next), m.review.Update(next), m.detail.Update(next)}
 	m.needs.set(next)
+	m.running.set(next)
 	if m.overlay == overlayMerge && (msg.full || msg.needsRan) {
 		m.merge.refresh(ctx, m.opts.Waves, mergeItems(next))
 	}
@@ -992,6 +1007,11 @@ func (m *Model) key(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		return m.paneKey(id, m.needs.move, msg)
+	case paneRunning:
+		if msg.String() == "enter" && m.running.SelectedTask() == "" {
+			return nil // a repository command (or no row) has no task detail
+		}
+		return m.paneKey(m.running.SelectedTask(), m.running.move, msg)
 	}
 	cmd := m.goals.Update(msg)
 	m.syncGoal()
@@ -1034,6 +1054,8 @@ func (m *Model) selectedTask() string {
 		return m.tasks.SelectedTask()
 	case paneNeeds:
 		return m.needs.SelectedTask()
+	case paneRunning:
+		return m.running.SelectedTask()
 	}
 	return ""
 }
@@ -1057,7 +1079,7 @@ var (
 
 const helpText = `Keys (actions act on the selection of the focused pane)
   Everywhere
-    tab / shift-tab  move focus between the Goals, Tasks and Needs you panes (also → / ←)
+    tab / shift-tab  move focus between the Goals, Tasks, Needs you and Running now panes (also → / ←)
     ↑ / ↓            move the selection in the focused pane
     v                open the review queue (esc returns)
     w                open the merge order of the selected goal's PRs (esc returns)
@@ -1094,6 +1116,8 @@ const helpText = `Keys (actions act on the selection of the focused pane)
     k                run the goal of a no-watch item in the background; press again to interrupt it
     H                re-run the publish hook of a "PR not opened" item (mill hook run)
     U                push the task of a "no CI run since the push" item again (mill task republish)
+  Running now
+    enter            open the task detail of the selected row (a repository command has none)
   PR comments list
     space            tick or untick the selected comment
     c                send the ticked comments back (mill review changes --comments)
@@ -1212,7 +1236,7 @@ func (m *Model) buildView() string {
 	return b.String()
 }
 
-// dashboard lays out the Goals, Tasks, Needs you and output panes into width x height.
+// dashboard lays out the Goals, Tasks, Needs you, Running now and output panes into width x height.
 func (m *Model) dashboard(width, height int) string {
 	tasksTitle := "Tasks"
 	if m.tasks.goal != "" {
@@ -1230,6 +1254,7 @@ func (m *Model) dashboard(width, height int) string {
 		{title: "Goals", body: m.goals.View},
 		{title: tasksTitle, body: func(w, h int) string { return m.tasks.View(w, h, now) }},
 		{title: needsTitle, body: m.needs.View},
+		{title: fmt.Sprintf("Running now (%d)", len(m.running.rows)), body: func(w, h int) string { return m.running.View(w, h, now) }},
 	}
 	if width >= sideBySideWidth {
 		// The widest line of goalsView.View: its goal rows, the line shown without goals, and

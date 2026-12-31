@@ -166,7 +166,7 @@ func TestDashboardStackedFramesAt100x30(t *testing.T) {
 	}
 	fltCheckFrameLines(t, lines, 100)
 	next := 1 // the line the next frame starts on
-	for _, name := range []string{"Goals", "Tasks", "Needs you", "output"} {
+	for _, name := range []string{"Goals", "Tasks", "Running now", "Needs you", "output"} {
 		row, col := fltFind(t, lines, "┌ "+name+" ")
 		if row != next || col != 0 {
 			t.Errorf("%s frame starts at line %d column %d, want line %d column 0:\n%s", name, row, col, next, screen(m))

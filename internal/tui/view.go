@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/nowrun"
 	"github.com/msidorkevich/mill/internal/store"
 )
 
@@ -47,6 +48,11 @@ type snapshot struct {
 	// (its What is the waiting text, e.g. "waiting: CI running at a807cbcd"), by full task id.
 	// Those items are not in Needs.
 	Waiting map[string]needs.Item
+	// RunningNow are the Running now rows (Options.Running), read when Needs is due;
+	// RunningNowErr is why the last read failed (RunningNow then keeps the previous rows).
+	// Running above is the running attempts.
+	RunningNow    []nowrun.Row
+	RunningNowErr error
 	// Keeper are the keeper watches, read on each full read and at least every NeedsRefresh;
 	// KeeperErr is why the last read of them failed (Keeper then keeps the previous watches).
 	Keeper    []store.KeeperWatch

@@ -17,6 +17,7 @@ import (
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/mergewatch"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/nowrun"
 	"github.com/msidorkevich/mill/internal/planview"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
@@ -62,6 +63,7 @@ func runTUI(ctx context.Context, env Env, args []string) int {
 	opts.Store, opts.Paths, opts.Runner = s, paths, r
 	opts.ShowClosed = showClosed
 	opts.Needs = tuiNeedsEnv(env, s)
+	opts.Running = tuiRunning(s, cfg.MaxParallelGates)
 	opts.Waves = tuiWaves(env, s, cfg.BaseBranch)
 	opts.Planned = tuiPlanned(env, s, cfg)
 	opts.AutoWatch = func(root string) (bool, error) { return tuiAutoWatch(env, root) }
@@ -167,6 +169,17 @@ func tuiNeedsEnv(env Env, s *store.Store) func(ctx context.Context) ([]needs.Ite
 		// The TUI's Needs you pane counts every item it gets: leave out the informational ones,
 		// except the waiting merge items, which the dashboard shows on the Tasks pane rows.
 		return slices.DeleteFunc(items, func(it needs.Item) bool { return it.Info && it.Kind != needs.KindMerge }), err
+	}
+}
+
+// tuiRunning is tui.Options.Running of `mill tui`: the Running now rows of the shared store s
+// (nowrun.Rows), with why each queued command waits judged against maxGates, the root config's
+// max_parallel_gates.
+func tuiRunning(s *store.Store, maxGates int) func(ctx context.Context) ([]nowrun.Row, error) {
+	return func(ctx context.Context) ([]nowrun.Row, error) {
+		return nowrun.Rows(ctx, s, nowrun.Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
+			return s.QueuedCommandWaits(ctx, maxGates)
+		}})
 	}
 }
 
