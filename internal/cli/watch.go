@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/msidorkevich/mill/internal/budget"
+	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/nowrun"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
@@ -43,7 +45,7 @@ func runWatch(ctx context.Context, env Env, args []string) int {
 		fmt.Fprintf(env.Stderr, "mill watch: %v\n", err)
 		return ExitError
 	}
-	paths, _, s, err := openProject(ctx, env)
+	paths, cfg, s, err := openProject(ctx, env)
 	if err != nil {
 		return fail(err)
 	}
@@ -55,7 +57,7 @@ func runWatch(ctx context.Context, env Env, args []string) int {
 	}
 
 	if *once || !isTerminal(env.Stdout) {
-		if err := renderWatch(ctx, env.Stdout, paths, s, sel, time.Now()); err != nil {
+		if err := renderWatch(ctx, env.Stdout, paths, cfg, s, sel, time.Now()); err != nil {
 			return fail(err)
 		}
 		return ExitOK
@@ -67,7 +69,7 @@ func runWatch(ctx context.Context, env Env, args []string) int {
 	defer tick.Stop()
 	for {
 		fmt.Fprint(env.Stdout, "\x1b[H\x1b[2J")
-		if err := renderWatch(ctx, env.Stdout, paths, s, sel, time.Now()); err != nil && ctx.Err() == nil {
+		if err := renderWatch(ctx, env.Stdout, paths, cfg, s, sel, time.Now()); err != nil && ctx.Err() == nil {
 			return fail(err)
 		}
 		select {
@@ -127,7 +129,8 @@ func watchScope(ctx context.Context, s *store.Store, sel string) (label string, 
 	return "task " + sel, statuses, nil
 }
 
-func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, s *store.Store, sel string, now time.Time) error {
+func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, cfg config.Config, s *store.Store, sel string,
+	now time.Time) error {
 	label, statuses, err := watchScope(ctx, s, sel)
 	if err != nil {
 		return err
@@ -178,68 +181,72 @@ func renderWatch(ctx context.Context, w io.Writer, paths project.Paths, s *store
 		}
 		stages = append(stages, r)
 	}
-	shown := map[string]bool{}
+	inTable := map[string]bool{}
 	for _, a := range running {
-		shown[a.TaskID] = true
+		inTable[a.TaskID] = true
 	}
 	for _, r := range stages {
-		shown[r.TaskID] = true
+		inTable[r.TaskID] = true
 	}
-	allClaims, err := s.ClaimedTasks(ctx)
+	claims, err := s.ClaimedTasks(ctx)
 	if err != nil {
 		return err
 	}
 	moves := map[string]store.TaskClaim{} // the claims with a move phase
-	var claims []store.TaskClaim
-	for id, c := range allClaims {
+	for id, c := range claims {
 		if c.MovePhase != "" {
 			moves[id] = c
 		}
-		if _, ok := statuses[id]; ok && !shown[id] {
-			claims = append(claims, c)
-		}
 	}
-	sort.Slice(claims, func(i, j int) bool { return claims[i].TaskID < claims[j].TaskID })
-	pending, err := s.TaskSummaries(ctx, store.TaskPending)
+	rows, err := wrnRows(ctx, cfg, s, sel, statuses)
 	if err != nil {
 		return err
 	}
-	var waiting []store.TaskSummary
-	for _, t := range pending {
-		if _, ok := statuses[t.ID]; ok && t.WaitReason != "" {
-			waiting = append(waiting, t)
+	var lines []string
+	for _, r := range rows {
+		if r.Kind == nowrun.KindOperation {
+			// The table shows the claim of a task it lists through the task's move phase.
+			if inTable[r.TaskID] {
+				continue
+			}
+			if c, ok := claims[r.TaskID]; ok && c.MovePhase != "" {
+				r.State = moveDetail(c)
+			}
 		}
+		lines = append(lines, nowrun.Line(r, now))
 	}
-	if len(running) == 0 && len(stages) == 0 && len(claims) == 0 {
+	if len(lines) == 0 && len(running) == 0 && len(stages) == 0 {
 		fmt.Fprintln(w, "nothing running")
-		renderWaiting(w, waiting)
 		return nil
 	}
-	if len(running) > 0 || len(stages) > 0 {
-		if err := renderRunning(w, paths, running, stages, moves, now); err != nil {
-			return err
-		}
+	for _, l := range lines {
+		fmt.Fprintln(w, l)
 	}
-	if len(claims) > 0 {
-		if len(running) > 0 || len(stages) > 0 {
-			fmt.Fprintln(w)
-		}
-		renderClaims(w, claims, now)
+	if len(running) == 0 && len(stages) == 0 {
+		return nil
 	}
-	renderWaiting(w, waiting)
-	return nil
+	if len(lines) > 0 {
+		fmt.Fprintln(w)
+	}
+	return renderRunning(w, paths, running, stages, moves, now)
 }
 
-// renderWaiting lists the pending tasks a run does not start yet, with why, after a blank
-// line; it prints nothing when there is none.
-func renderWaiting(w io.Writer, waiting []store.TaskSummary) {
-	if len(waiting) == 0 {
-		return
+// wrnRows returns the running now rows of the tasks in statuses, and the repository commands
+// when sel is empty (nothing narrows the watch).
+func wrnRows(ctx context.Context, cfg config.Config, s *store.Store, sel string, statuses map[string]string) ([]nowrun.Row, error) {
+	all, err := nowrun.Rows(ctx, s, nowrun.Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
+		return s.QueuedCommandWaits(ctx, cfg.MaxParallelGates)
+	}})
+	if err != nil {
+		return nil, err
 	}
-	fmt.Fprintln(w)
-	for _, t := range waiting {
-		fmt.Fprintf(w, "%s  waiting: %s\n", t.ID, t.WaitReason)
+	var rows []nowrun.Row
+	for _, r := range all {
+		if _, ok := statuses[r.TaskID]; ok || (r.TaskID == "" && sel == "") {
+			rows = append(rows, r)
+		}
 	}
+	return rows, nil
 }
 
 // moveDetail describes the move phase of claim c; while it gates after a rebase, the newest
@@ -265,26 +272,6 @@ func withMovePhase(c store.TaskClaim, detail string) string {
 		return moveDetail(c)
 	}
 	return moveDetail(c) + ": " + detail
-}
-
-// renderClaims lists tasks a mill command holds a claim on without running them, with the
-// move phase of the task, or else what the holder says it is doing, and how long it has held
-// the claim.
-func renderClaims(w io.Writer, claims []store.TaskClaim, now time.Time) {
-	for _, c := range claims {
-		activity := c.Activity
-		if activity == "" {
-			activity = "-"
-		}
-		if r := []rune(activity); len(r) > maxActionWidth {
-			activity = string(r[:maxActionWidth-1]) + "…"
-		}
-		if c.MovePhase != "" {
-			activity = moveDetail(c)
-		}
-		fmt.Fprintf(w, "%s  claimed by %s (pid %d): %s  held %s\n", c.TaskID, c.Command, c.PID, activity,
-			fmtElapsed(now.Sub(c.ClaimedAt)))
-	}
 }
 
 func renderRunning(w io.Writer, paths project.Paths, running []store.Attempt, stages []store.RunningStage,

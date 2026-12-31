@@ -43,8 +43,9 @@ func TestNeedsMovingBlockedTaskShowsItsPhaseOnly(t *testing.T) {
 	if !strings.Contains(r.stdout, "g1     g1/a no PR yet — rebasing onto main\n") {
 		t.Errorf("needs lacks the move phase of g1/a without a command:\n%s", r.stdout)
 	}
-	if n := strings.Count(r.stdout, "g1/a"); n != 1 {
-		t.Errorf("g1/a is listed %d times, want once:\n%s", n, r.stdout)
+	items, _, _ := strings.Cut(r.stdout, "\nRunning now:\n")
+	if n := strings.Count(items, "g1/a"); n != 1 {
+		t.Errorf("g1/a is listed %d times in the items, want once:\n%s", n, r.stdout)
 	}
 	if n := strings.Count(r.stdout, "fix the cause and retry"); n != 2 {
 		t.Errorf("%d tasks to retry, want 2:\n%s", n, r.stdout)

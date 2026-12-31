@@ -8,11 +8,13 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/needs"
+	"github.com/msidorkevich/mill/internal/nowrun"
 	"github.com/msidorkevich/mill/internal/power"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runlock"
@@ -63,8 +65,34 @@ func runNeeds(ctx context.Context, env Env, args []string) int {
 	if *asJSON {
 		return encodeJSON(env, "mill needs", needsDoc{Schema: schemaNeeds, Items: items})
 	}
+	rows, err := nrnRows(ctx, s, cfg)
+	if err != nil {
+		return fail(err)
+	}
 	printNeeds(env.Stdout, items, needsColor(env))
+	nrnPrint(env.Stdout, rows, env.now())
 	return ExitOK
+}
+
+// nrnRows reads the running now rows of s, with cfg's max_parallel_gates for why queued
+// commands wait.
+func nrnRows(ctx context.Context, s *store.Store, cfg config.Config) ([]nowrun.Row, error) {
+	return nowrun.Rows(ctx, s, nowrun.Options{QueuedWaits: func(ctx context.Context) (map[int64]string, error) {
+		return s.QueuedCommandWaits(ctx, cfg.MaxParallelGates)
+	}})
+}
+
+// nrnPrint prints a blank line, the heading "Running now:" and one indented line per row; it
+// prints nothing when there are no rows.
+func nrnPrint(w io.Writer, rows []nowrun.Row, now time.Time) {
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Running now:")
+	for _, r := range rows {
+		fmt.Fprintf(w, "  %s\n", nowrun.Line(r, now))
+	}
 }
 
 // runNeedsAll lists the items of every repository recorded in the shared store, each with its
@@ -76,8 +104,13 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 		return ExitError
 	}
 	root := ""
+	// The gate limit of why queued commands wait is the current repository's, else the default.
+	gatesCfg := config.Default()
 	if paths, err := project.FindContext(ctx, env.Dir); err == nil {
 		root = paths.Root
+		if cfg, err := loadConfig(env, paths.Config); err == nil {
+			gatesCfg = cfg
+		}
 	}
 	path, err := storePath(env, root)
 	if err != nil {
@@ -128,16 +161,21 @@ func runNeedsAll(ctx context.Context, env Env, goalID string, asJSON bool) int {
 	if asJSON {
 		return encodeJSON(env, "mill needs", needsDoc{Schema: schemaNeeds, Items: items})
 	}
-	if len(items) == 0 && skipped > 0 {
-		fmt.Fprintf(env.Stdout, "Nothing needs you in the repositories read; %d skipped (see the warnings).\n", skipped)
-		return ExitOK
+	// The shared store is not scoped to one repository: its rows cover every repository.
+	rows, err := nrnRows(ctx, s, gatesCfg)
+	if err != nil {
+		return fail(err)
 	}
-	if skipped > 0 && !needsOperator(items) {
+	switch {
+	case len(items) == 0 && skipped > 0:
+		fmt.Fprintf(env.Stdout, "Nothing needs you in the repositories read; %d skipped (see the warnings).\n", skipped)
+	case skipped > 0 && !needsOperator(items):
 		fmt.Fprintf(env.Stdout, "Nothing needs you in the repositories read; %d skipped (see the warnings).\n", skipped)
 		printRepoItems(env.Stdout, items, needsColor(env))
-		return ExitOK
+	default:
+		printNeedsAll(env.Stdout, items, needsColor(env))
 	}
-	printNeedsAll(env.Stdout, items, needsColor(env))
+	nrnPrint(env.Stdout, rows, env.now())
 	return ExitOK
 }
 
