@@ -94,7 +94,7 @@ func TestReopenedTaskRunsAgainInSameRunAndEndsVerified(t *testing.T) {
 	p := newPipeline(t, s, script, out)
 	gateH := make(chan struct{})
 	// h waits until a has been reopened, so the run is still going when a returns to pending.
-	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: heldRun(p.Run, map[string]chan struct{}{h: gateH}),
+	sch := &Scheduler{Store: s, MaxParallel: 2, RunTask: heldRun(p.Run, map[string]chan struct{}{h: gateH}), Gates: pipelineGates(p),
 		Out: out, Sleep: pollSleep}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 
@@ -153,7 +153,7 @@ func TestDependentOfReopenedTaskWaitsForItToBeVerifiedAgain(t *testing.T) {
 	out := &syncBuf{}
 	p := newPipeline(t, s, script, out)
 	gateH := make(chan struct{})
-	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: heldRun(p.Run, map[string]chan struct{}{h: gateH}),
+	sch := &Scheduler{Store: s, MaxParallel: 3, RunTask: heldRun(p.Run, map[string]chan struct{}{h: gateH}), Gates: pipelineGates(p),
 		Out: out, Sleep: pollSleep}
 	ch, ended := swsRunGoal(context.Background(), sch, g, Options{})
 

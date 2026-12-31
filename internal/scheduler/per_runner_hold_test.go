@@ -107,7 +107,7 @@ func prhSetup(t *testing.T, scripts func(a, b string) (impl, ver map[string][]ru
 			runner.RoleVerifier: prhRunner{Fake: runner.NewFake(runner.FakeScript{Tasks: verTasks}), name: "codex", log: log},
 		},
 	}
-	sch = &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 1, RunTask: p.Run, NextRunner: p.NextRunner, Out: out,
+	sch = &Scheduler{Store: s, MaxParallel: 1, MaxInFlight: 1, RunTask: p.Run, Gates: pipelineGates(p), NextRunner: p.NextRunner, Out: out,
 		Now: clock.Now, Sleep: clock.Sleep, LimitPollInterval: clock.limitSlice}
 	return s, goal, a, b, sch, clock, log, out
 }

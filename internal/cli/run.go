@@ -2002,6 +2002,10 @@ func keeperWorkClaimer(command string) store.Claimer {
 // (scheduler.RetryHeldRunner) instead of re-preparing it inline.
 func (w *runCommand) RunsRetryHeld() bool { return true }
 
+// RunsGates reports whether the queue runs gate commands (it has gate deps), so the scheduler
+// starts no gate executor of its own (scheduler.GateRunner).
+func (w *runCommand) RunsGates() bool { return w.gates != nil }
+
 // Run runs the claimed item. What it did, or why it did nothing, is in the run's output.
 func (w *runCommand) Run(ctx context.Context, item store.Command) error {
 	_, err := w.RunOutcome(ctx, item)

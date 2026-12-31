@@ -115,7 +115,7 @@ func TestAuthPauseStopsNewAgentsLetsGatesFinishAndLeavesTasksPending(t *testing.
 		work: map[string]string{a: "a.go", b: "b.go"},
 	}
 	p.Runner = r1
-	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: p.Run, Out: out, Now: clock, Sleep: pollSleep}
+	sch := &Scheduler{Store: s, MaxParallel: 2, MaxInFlight: 3, RunTask: p.Run, Gates: pipelineGates(p), Out: out, Now: clock, Sleep: pollSleep}
 
 	type runOut struct {
 		res Result

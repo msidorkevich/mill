@@ -19,6 +19,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/claimwork"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/graph"
 	"github.com/msidorkevich/mill/internal/host"
@@ -124,6 +125,10 @@ type Scheduler struct {
 	// agents and gates continue; the run asks again at its poll interval. An error is printed
 	// and holds the start too. Nil holds nothing.
 	LoadHold func(ctx context.Context) (bool, error)
+	// Gates, when set, gives the deps of the gate executor Run starts for its lifetime, so the
+	// gate commands its tasks queue are run, unless RunOptions.Commands runs them itself
+	// (GateRunner). Nil starts none: the gate commands are left to another process.
+	Gates func() (gatecmd.Deps, error)
 
 	outMu sync.Mutex
 }
@@ -579,6 +584,18 @@ type Commands interface {
 	Run(ctx context.Context, w store.Command) error
 }
 
+// GateRunner is implemented by a Commands that runs queued gate commands (store.CommandGate)
+// itself. A run whose Commands reports RunsGates true starts no gate executor of its own.
+type GateRunner interface {
+	RunsGates() bool
+}
+
+// runsGates reports whether kw runs queued gate commands itself.
+func runsGates(kw Commands) bool {
+	r, ok := kw.(GateRunner)
+	return ok && r.RunsGates()
+}
+
 // CommandTracker is implemented by a Command that records when a claimed item starts
 // its work and what it waits on before then. A run claims through ClaimPending instead of
 // Claim, so an item's running time does not count while it waits for an agent slot; Waiting
@@ -924,7 +941,47 @@ func (st *runState) inScope(goalID string) bool {
 // when nothing is running and nothing more can start, or after ctx is cancelled and running
 // tasks have finished (the goals it was working on then end blocked as interrupted). A returned
 // error means mill itself failed; running tasks have finished by then.
+//
+// With Gates set and o.Commands not running gate commands itself (GateRunner), Run starts a
+// gatecmd.Executor with its own claimer, polling every o.PollInterval, that runs the queued
+// gate commands while the run lasts; it is stopped and waited for before Run returns. An error
+// of the executor interrupts the run, which then ends with that error.
 func (s *Scheduler) Run(ctx context.Context, o RunOptions) (RunResult, error) {
+	if s.Gates == nil || runsGates(o.Commands) {
+		return s.run(ctx, o)
+	}
+	d, err := s.Gates()
+	if err != nil {
+		return RunResult{}, fmt.Errorf("start the gate executor of the run: %w; check the config and run again", err)
+	}
+	poll := o.PollInterval
+	if poll <= 0 {
+		poll = DefaultPollInterval
+	}
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	execCtx, stopExec := context.WithCancel(ctx)
+	defer stopExec()
+	ex := &gatecmd.Executor{Deps: d, Claimer: store.NewClaimer("gate"), Poll: poll}
+	exDone := make(chan error, 1)
+	go func() {
+		err := ex.Run(execCtx)
+		if err != nil {
+			// No gate command runs any more: the tasks waiting for one would wait forever.
+			cancelRun()
+		}
+		exDone <- err
+	}()
+	res, err := s.run(runCtx, o)
+	stopExec()
+	if exErr := <-exDone; exErr != nil {
+		return RunResult{}, errors.Join(exErr, err)
+	}
+	return res, err
+}
+
+// run is Run without the gate executor.
+func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 	if s.MaxParallel < 1 {
 		return RunResult{}, fmt.Errorf("max_parallel must be >= 1, got %d", s.MaxParallel)
 	}
