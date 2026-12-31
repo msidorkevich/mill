@@ -111,19 +111,33 @@ func pipelineGateExecutor(t testing.TB, p *Pipeline) {
 	t.Cleanup(func() { s.Close() })
 	cfg := p.Cfg
 	ex := &gatecmd.Executor{
-		Deps:    gatecmd.Deps{Store: s, Config: func() config.Config { return cfg }, Paths: p.Paths, Host: p.Host},
+		Deps:    gatecmd.Deps{Store: s, Config: func() config.Config { return cfg }, Paths: p.Paths, Host: pipelineHost{p}},
 		Claimer: store.NewClaimer("run"),
 		Poll:    time.Millisecond,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- ex.Run(ctx) }()
+	end := make(chan struct{}) // closed when the executor returns: the pipeline's GateEnd
+	p.GateEnd = end
+	go func() {
+		defer close(end)
+		done <- ex.Run(ctx)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		if err := testenv.Receive(t, "the gate executor to stop", done); err != nil {
 			t.Errorf("gate executor: %v", err)
 		}
 	})
+}
+
+// pipelineHost is the host of p as it is when a gate command starts, so a test that sets
+// p.Host after setup runs its gate commands on that host too.
+type pipelineHost struct{ p *Pipeline }
+
+func (h pipelineHost) Name() string { return h.p.Host.Name() }
+func (h pipelineHost) Start(ctx context.Context, spec host.ProcSpec) (host.Handle, error) {
+	return h.p.Host.Start(ctx, spec)
 }
 
 // PipelineGateExecutor is pipelineGateExecutor for the files of package pipeline_test, which

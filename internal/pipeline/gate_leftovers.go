@@ -26,23 +26,6 @@ func (p *Pipeline) logGateRunLeftovers(ctx context.Context, taskID, label string
 	}
 }
 
-// gateLeftovers records the leftover processes of the runs of one task gate for
-// gate.Check: the gate's own (step "gate") as the attempt's, whose recording failure fails
-// the gate, and the triage runs' by step, whose recording failure is only a warning.
-type gateLeftovers struct {
-	p      *Pipeline
-	taskID string
-	n      int
-}
-
-func (r gateLeftovers) RecordLeftovers(ctx context.Context, step string, g gate.Result) error {
-	if step == "gate" {
-		return r.p.logGateLeftovers(ctx, r.taskID, r.n, g)
-	}
-	r.p.logGateRunLeftovers(ctx, r.taskID, step, g)
-	return nil
-}
-
 // logGateLeftovers logs and records the processes the gate's commands left running, which
 // the gate killed.
 func (p *Pipeline) logGateLeftovers(ctx context.Context, taskID string, n int, g gate.Result) error {

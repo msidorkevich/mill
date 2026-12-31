@@ -256,7 +256,10 @@ func (s *Store) endCommand(ctx context.Context, verb string, id int64, state, ou
 		state, outcome, resultRef, at.UTC().Format(timeLayout), id); err != nil {
 		return fmt.Errorf("%s command %d: %w; check that the mill database is writable and retry", verb, id, err)
 	}
-	if holder != "" && taskID != "" {
+	// Only a command that took its task's claim releases it: a gate command took none, and its
+	// holder may hold that claim for another running command of the task (the CI fixer whose
+	// pipeline queued the gate), which would otherwise lose it and be queued again as dead.
+	if holder != "" && takesTaskClaim(kind, taskID) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, taskID, holder); err != nil {
 			return fmt.Errorf("%s command %d: release the claim on %s: %w; check that the mill database is writable and retry", verb, id, taskID, err)
 		}
@@ -293,7 +296,7 @@ func (s *Store) RequeueCommand(ctx context.Context, id int64) error {
 		CommandQueued, id); err != nil {
 		return fmt.Errorf("requeue keeper work %d: %w; check that the mill database is writable and retry", id, err)
 	}
-	if owner != "" && taskID != "" {
+	if owner != "" && takesTaskClaim(kind, taskID) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM task_claims WHERE task_id = ? AND owner = ?`, taskID, owner); err != nil {
 			return fmt.Errorf("requeue keeper work %d: release the claim on %s: %w; check that the mill database is writable and retry", id, taskID, err)
 		}

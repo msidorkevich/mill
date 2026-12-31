@@ -49,19 +49,29 @@ func TestGateSlotWatchShowsTaskWaitingForGate(t *testing.T) {
 	s := openTestStore(t, root)
 	r := startRun(t, root, g)
 
-	// Both agents ran; one task holds the only gate slot at its barrier, the other waits.
+	// Both agents ran and queued their gates as gate commands: one runs in the only gate slot
+	// at its barrier, the other is queued, and both tasks wait in phase gate-wait.
 	var holder, waiter string
-	waitSched(t, r, "one task in its gate and the other waiting for a gate slot", func() bool {
-		phases := map[string]string{}
+	waitSched(t, r, "one gate command running and the other queued, both tasks waiting for their gates", func() bool {
 		for _, id := range []string{"g1/a", "g1/b"} {
-			st, ph := statusOf(t, s, id)
-			if st != store.TaskRunning {
+			if st, ph := statusOf(t, s, id); st != store.TaskRunning || ph != store.PhaseGateWait {
 				return false
 			}
-			phases[ph] = id
 		}
-		holder, waiter = phases[store.PhaseGate], phases[store.PhaseGateWait]
-		return holder != "" && waiter != ""
+		cs, err := s.CommandQueue(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		holder, waiter = "", ""
+		for _, c := range cs {
+			switch {
+			case c.Kind == store.CommandGate && c.State == store.CommandRunning:
+				holder = c.TaskID
+			case c.Kind == store.CommandGate && c.State == store.CommandQueued:
+				waiter = c.TaskID
+			}
+		}
+		return holder != "" && waiter != "" && holder != waiter
 	})
 
 	w := run(t, root, nil, "watch", "--once", "--interval", groupBWatchInterval)
@@ -71,8 +81,8 @@ func TestGateSlotWatchShowsTaskWaitingForGate(t *testing.T) {
 	if row := gateSlotPipelineRow(w.stdout, waiter); !strings.Contains(row, "waiting for gate") || !strings.HasSuffix(strings.TrimSpace(row), " -") {
 		t.Errorf("watch row of %s = %q, want stage `waiting for gate` and no detail:\n%s", waiter, row, w.stdout)
 	}
-	if row := gateSlotPipelineRow(w.stdout, holder); strings.Fields(row + " x x x")[2] != store.PhaseGate {
-		t.Errorf("watch row of %s = %q, want stage gate:\n%s", holder, row, w.stdout)
+	if row := gateSlotPipelineRow(w.stdout, holder); !strings.Contains(row, "waiting for gate") {
+		t.Errorf("watch row of %s = %q, want stage `waiting for gate` while its gate command runs:\n%s", holder, row, w.stdout)
 	}
 
 	g.release(t, "gate")

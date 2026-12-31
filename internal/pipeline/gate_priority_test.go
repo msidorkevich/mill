@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/runner"
@@ -20,143 +18,111 @@ import (
 
 const gatePrioPoll = time.Millisecond
 
-// gatePrioSetup is setup with millisecond gate slot polls.
-func gatePrioSetup(t *testing.T, checkCmd string, tweak func(*config.Config)) *env {
-	t.Helper()
-	e := setup(t, checkCmd, runner.Script{}, tweak)
-	e.p.GateSlotPoll = gatePrioPoll
-	return e
-}
-
-// gatePrioHold takes a gate slot as another holder would; release it with the returned func.
-func gatePrioHold(t *testing.T, e *env) func() {
-	t.Helper()
-	release, err := e.p.Store.AcquireGateSlot(context.Background(), store.GateHolder{TaskID: "other", Attempt: 1, PID: os.Getpid()},
-		1, gatePrioPoll, func() { t.Error("the test's own slot had to wait: a slot was left held") })
-	if err != nil {
-		t.Fatal(err)
-	}
-	return func() {
-		if err := release(); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// gatePrioWaitPhase waits until task id is running in phase.
-func gatePrioWaitPhase(t *testing.T, e *env, id, phase string) {
-	t.Helper()
-	testenv.Eventually(t, fmt.Sprintf("%s to run in phase %q", id, phase), func() bool {
-		tk, err := e.p.Store.GetTask(context.Background(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tk.Status == store.TaskRunning && tk.Phase == phase
-	})
-}
-
 type gatePrioResult struct {
 	out Outcome
 	err error
-}
-
-func gatePrioStart(e *env, id string) chan gatePrioResult {
-	done := make(chan gatePrioResult, 1)
-	go func() {
-		out, err := e.p.Run(context.Background(), id)
-		done <- gatePrioResult{out, err}
-	}()
-	return done
 }
 
 func gatePrioImpl(file string) []runner.Step {
 	return []runner.Step{{Files: map[string]string{file: "x\n"}, Output: json.RawMessage(`{"summary":"s","files_changed":[],"notes":""}`)}}
 }
 
-// gatePrioSlotFor is the gate slot request of task id's first attempt.
-func gatePrioSlotFor(t *testing.T, e *env, id string) (*gate.Slot, error) {
+// gatePrioQueued returns the queued or running gate command of task id, if any.
+func gatePrioQueued(t *testing.T, e *env, id string) (store.Command, bool) {
 	t.Helper()
-	tk, err := e.p.Store.GetTask(context.Background(), id)
+	ws, err := e.p.Store.CommandQueue(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return e.p.taskGateSlot(context.Background(), tk, 1, nil)
-}
-
-func TestGatePrioSlotRequestCarriesRemainingDependentChain(t *testing.T) {
-	t.Parallel()
-	e := gatePrioSetup(t, "true", nil)
-	// g1/a has no dependents; g1/b is followed by c and then d; g1/c by d.
-	e.goal(t, []string{}, []string{}, []string{"b"}, []string{"c"})
-	e.task(t, "single")
-	for id, want := range map[string]int{"g1/a": 1, "g1/b": 3, "g1/c": 2, "g1/d": 1, "single": 1} {
-		s, err := gatePrioSlotFor(t, e, id)
-		if err != nil {
-			t.Fatalf("%s: %v", id, err)
-		}
-		if s.Holder.Priority != want || s.Holder.TaskID != id || s.Holder.Attempt != 1 {
-			t.Errorf("%s: holder = %+v, want priority %d", id, s.Holder, want)
+	for _, w := range ws {
+		if w.Kind == store.CommandGate && w.TaskID == id {
+			return w, true
 		}
 	}
+	return store.Command{}, false
 }
 
-func TestGatePrioReadErrorFailsTheGateNamingTheTask(t *testing.T) {
+func TestGateOfAnAttemptIsAQueuedGateCommandTheAttemptWaitsFor(t *testing.T) {
 	t.Parallel()
-	e := gatePrioSetup(t, "true", nil)
-	e.goal(t, []string{}, []string{"a"})
-	tk, err := e.p.Store.GetTask(context.Background(), "g1/b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	head, err := gitx.RevParse(context.Background(), e.root, "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.p.Store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	_, err = e.p.taskGate(context.Background(), tk, 1, head, head, gate.Options{Dir: e.root})
-	if err == nil {
-		t.Fatal("taskGate succeeded although the store could not be read")
-	}
-	if !strings.Contains(err.Error(), "gate slot priority of task g1/b") {
-		t.Fatalf("error = %v, want it to name the task's gate slot priority", err)
-	}
-}
-
-func TestGatePrioOnChainGateRunsBeforeEarlierQueuedOffChainGate(t *testing.T) {
-	t.Parallel()
-	record := filepath.Join(t.TempDir(), "gates")
-	// Each gate appends the task it checks: b's worktree has b.txt.
-	check := "if [ -e b.txt ]; then echo b >> '" + record + "'; else echo a >> '" + record + "'; fi"
-	e := gatePrioSetup(t, check, func(c *config.Config) { c.MaxParallel = 2; c.MaxParallelGates = 1 })
-	pass := []runner.Step{verdict("pass")}
-	e.fake = runner.NewFake(runner.FakeScript{Tasks: map[string]runner.Script{
-		"g1/a": {runner.RoleImplementer: gatePrioImpl("a.txt"), runner.RoleVerifier: pass},
-		"g1/b": {runner.RoleImplementer: gatePrioImpl("b.txt"), runner.RoleVerifier: pass},
-	}})
-	e.p.Runner = e.fake
-	// g1/c depends on g1/b, so b is on a chain of two; a has no dependents.
-	e.goal(t, []string{}, []string{}, []string{"b"})
-
-	release := gatePrioHold(t, e)
-	offChain := gatePrioStart(e, "g1/a")
-	gatePrioWaitPhase(t, e, "g1/a", store.PhaseGateWait)
-	onChain := gatePrioStart(e, "g1/b")
-	gatePrioWaitPhase(t, e, "g1/b", store.PhaseGateWait)
-	release()
-
-	for id, done := range map[string]chan gatePrioResult{"g1/a": offChain, "g1/b": onChain} {
-		r := testenv.Receive(t, "the end of the run of "+id, done)
-		if r.err != nil || r.out.Status != store.TaskVerified {
-			t.Fatalf("%s: %+v, %v\n%s", id, r.out, r.err, e.out)
+	dir := t.TempDir()
+	started, release := filepath.Join(dir, "started"), filepath.Join(dir, "release")
+	check := fmt.Sprintf("touch '%s'; while [ ! -e '%s' ]; do sleep 0.01; done", started, release)
+	e := setup(t, check, runner.Script{
+		runner.RoleImplementer: gatePrioImpl("hello.txt"),
+		runner.RoleVerifier:    []runner.Step{verdict("pass")},
+	}, nil)
+	e.p.GateAwaitPoll = gatePrioPoll
+	e.task(t, "t1")
+	done := make(chan gatePrioResult, 1)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		out, err := e.p.Run(context.Background(), "t1")
+		done <- gatePrioResult{out, err}
+	}()
+	var cmd store.Command
+	testenv.EventuallyUntil(t, "the gate of t1 to run as a gate command", func() bool {
+		if _, err := os.Stat(started); err != nil {
+			return false
 		}
+		var ok bool
+		cmd, ok = gatePrioQueued(t, e, "t1")
+		return ok
+	}, testenv.End{What: "the run of t1 returned", C: ended})
+	if cmd.Priority != 0 {
+		t.Errorf("gate command priority = %d, want 0 for a task never verified", cmd.Priority)
 	}
-	data, err := os.ReadFile(record)
+	tk, err := e.p.Store.GetTask(context.Background(), "t1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(strings.Fields(string(data)), " "); got != "b a" {
-		t.Fatalf("gate order = %q, want the on-chain task b before the earlier-queued a", got)
+	if tk.Status != store.TaskRunning || tk.Phase != store.PhaseGateWait {
+		t.Errorf("task while its gate command runs: %s / %q, want running / %q", tk.Status, tk.Phase, store.PhaseGateWait)
+	}
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := testenv.Receive(t, "the run of t1", done)
+	if r.err != nil || r.out.Status != "verified" {
+		t.Fatalf("run = %+v, %v; want verified", r.out, r.err)
+	}
+	last, ok, err := e.p.Store.LatestEndedCommand(context.Background(), store.CommandGate, "t1")
+	if err != nil || !ok {
+		t.Fatalf("ended gate command of t1: %v, %v", ok, err)
+	}
+	if last.ID != cmd.ID || last.State != store.CommandDone {
+		t.Errorf("ended gate command = %d %s, want %d %s", last.ID, last.State, cmd.ID, store.CommandDone)
+	}
+}
+
+func TestGateOfAVerifiedOrPublishedTaskIsQueuedWithPriorityOne(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{store.TaskVerified, store.TaskPublished} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			e := setup(t, "true", runner.Script{}, nil)
+			e.p.GateAwaitPoll = gatePrioPoll
+			e.task(t, "t1")
+			tk, err := e.p.Store.GetTask(context.Background(), "t1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tk.Status = status
+			head, err := gitx.RevParse(context.Background(), e.root, "HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The task has no branch, so the gate command cannot run; only its row matters.
+			if _, err := e.p.taskGate(context.Background(), tk, 1, head, head, gate.Options{Dir: e.root, Cmds: []string{"true"}}); err == nil {
+				t.Fatal("the gate of a task without a branch succeeded")
+			}
+			w, ok, err := e.p.Store.LatestEndedCommand(context.Background(), store.CommandGate, "t1")
+			if err != nil || !ok {
+				t.Fatalf("ended gate command of t1: %v, %v", ok, err)
+			}
+			if w.Priority != 1 {
+				t.Errorf("gate command priority = %d, want 1", w.Priority)
+			}
+		})
 	}
 }

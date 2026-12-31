@@ -10,8 +10,10 @@ import (
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gate"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // gateScopeCmd copies the gate's changed-files list to <task>.changed in the worktree's
@@ -126,7 +128,8 @@ func TestGateScopeFullPassIsNotReusedByATaskGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := e.p.Store.GetTask(ctx, "b")
+	// Task a gates its own head again: a queued task gate runs on the task's head only.
+	task, err := e.p.Store.GetTask(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,5 +182,63 @@ func TestGateScopeFailingDiffFailsTheGate(t *testing.T) {
 	}
 	if n := len(gateReuseGateEvents(t, e.p.Store, "a")); n != events {
 		t.Fatalf("task-gate events = %d, want %d", n, events)
+	}
+}
+
+func TestFullTaskGateDoesNotJoinAProbesFailingCommandOfTheSameTree(t *testing.T) {
+	t.Parallel()
+	e, counter := gateReuseSetup(t, "true", 1, nil)
+	e.task(t, "a")
+	e.runAll(t, "a")
+	ctx := context.Background()
+	task, err := e.p.Store.GetTask(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	br, err := e.p.Store.GetBranch(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A probe of the task's head with the fingerprint of a full task gate fails once released.
+	barrier := t.TempDir()
+	full := store.GateFingerprint(e.p.Cfg.CheckCmd, task.Checks, e.p.Cfg.GateEnv, e.p.Cfg.TestReports)
+	probe := gatecmd.Input{Commit: br.HeadSHA, Cmds: []string{testenv.WaitForFileUntilGoneScript(barrier, "go") + "; exit 1"},
+		Fingerprint: full, LogDir: t.TempDir(), Root: e.root}
+	probeID, err := gatecmd.Queue(ctx, e.p.Store, probe, 0, "probe", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testenv.Eventually(t, "the probe to run", func() bool {
+		c, err := e.p.Store.CommandByID(ctx, probeID)
+		return err == nil && c.State == store.CommandRunning
+	})
+
+	type result struct {
+		gr  gateRun
+		err error
+	}
+	done := make(chan result, 1)
+	end := make(chan struct{})
+	go func() {
+		defer close(end)
+		gopts := gate.Options{Host: e.p.Host, Dir: br.Worktree, Cmds: []string{e.p.Cfg.CheckCmd}, LogDir: t.TempDir(), Timeout: e.p.Cfg.GateTimeout.Duration}
+		gr, err := e.p.taskGateFull(ctx, task, 2, br.BaseSHA, br.HeadSHA, gopts, "publish")
+		done <- result{gr, err}
+	}()
+	// Joined or not, the task waits for a gate command; joined, it would end with the probe's
+	// failure once the probe is released.
+	testenv.EventuallyUntil(t, "the task to wait for its gate", func() bool {
+		cur, err := e.p.Store.GetTask(ctx, "a")
+		return err == nil && cur.Phase == store.PhaseGateWait
+	}, testenv.End{What: "the task gate returned", C: end})
+	if err := os.WriteFile(filepath.Join(barrier, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := testenv.Receive(t, "the task gate to end", done)
+	if r.err != nil || !r.gr.gate.Passed {
+		t.Fatalf("gate = %+v, %v; want the task's own passing gate, not the probe's failure\n%s", r.gr.gate, r.err, e.out)
+	}
+	if n := gateReuseRuns(t, counter); n != 2 {
+		t.Fatalf("check_cmd ran %d times, want 2 (the attempt's gate and the task's own full gate)\n%s", n, e.out)
 	}
 }

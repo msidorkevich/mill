@@ -67,6 +67,18 @@ func gateSlotPipelineWaitAnyPhase(t *testing.T, e *env, ids []string, phase stri
 	})
 }
 
+// gateSlotPipelineWaitCommand waits until the queued and running commands satisfy ok.
+func gateSlotPipelineWaitCommand(t *testing.T, e *env, ok func([]store.Command) bool) {
+	t.Helper()
+	testenv.Eventually(t, "the gate commands to reach the expected state", func() bool {
+		cs, err := e.p.Store.CommandQueue(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok(cs)
+	})
+}
+
 type gateSlotPipelineResult struct {
 	out Outcome
 	err error
@@ -162,8 +174,10 @@ func TestGateSlotGatesOfConcurrentTasksNeverOverlapWhileAgentsDo(t *testing.T) {
 	if got := strings.Fields(string(data)); strings.Join(got, " ") != "start end start end" {
 		t.Fatalf("gate start/end = %v, want two gates one after the other", got)
 	}
-	if !strings.Contains(e.out.String(), "waiting for a free gate slot") {
-		t.Errorf("no gate waited for a slot:\n%s", e.out)
+	for _, id := range ids {
+		if !strings.Contains(e.out.String(), id+" a1 gate      queued as gate command") {
+			t.Errorf("the gate of %s was not queued as a gate command:\n%s", id, e.out)
+		}
 	}
 	gateSlotPipelineHold(t, e)()
 }
@@ -215,12 +229,20 @@ func TestGateSlotIsReleasedWhenCancelledDuringGate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := gateSlotPipelineStart(e, ctx, "cut")
-	gateSlotPipelineWaitPhase(t, e, "cut", store.PhaseGate)
+	gateSlotPipelineWaitPhase(t, e, "cut", store.PhaseGateWait)
+	gateSlotPipelineWaitCommand(t, e, func(cs []store.Command) bool {
+		return len(cs) == 1 && cs[0].TaskID == "cut" && cs[0].State == store.CommandRunning
+	})
 	cancel()
 	r := gateSlotPipelineWait(t, done)
 	if r.err != nil || r.out.Status != store.TaskBlocked || r.out.Reason != "interrupted" {
 		t.Fatalf("outcome = %+v, %v\n%s", r.out, r.err, e.out)
 	}
+	// The gate command goes on without the task; once it ends its slot is free.
+	if err := os.WriteFile(never, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gateSlotPipelineWaitCommand(t, e, func(cs []store.Command) bool { return len(cs) == 0 })
 	gateSlotPipelineHold(t, e)()
 }
 
@@ -245,6 +267,63 @@ func TestGateSlotWaitEndsWhenCancelled(t *testing.T) {
 	}
 	release()
 	gateSlotPipelineHold(t, e)()
+}
+
+func TestTaskGateWithoutGateEndFailsAndQueuesNothing(t *testing.T) {
+	t.Parallel()
+	e := gateSlotPipelineSetup(t, "true", runner.Script{
+		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
+	}, nil)
+	e.task(t, "orphan")
+	// Every slot is held, so a command the pipeline queued would still be in the queue.
+	release := gateSlotPipelineHold(t, e)
+	defer release()
+	e.p.GateEnd = nil
+	_, err := e.p.Run(context.Background(), "orphan")
+	if err == nil || !strings.Contains(err.Error(), "no GateEnd") {
+		t.Fatalf("Run error = %v, want one saying the pipeline has no GateEnd\n%s", err, e.out)
+	}
+	cs, err := e.p.Store.CommandQueue(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 0 {
+		t.Fatalf("queued commands = %+v, want none: no executor waits for them", cs)
+	}
+	if _, err := e.p.Store.CommandByID(context.Background(), 1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("command 1: err = %v, want not found: nothing was queued", err)
+	}
+	if evs := e.events(t, "orphan", "task-gate"); len(evs) != 0 {
+		t.Fatalf("task-gate events = %v, want none", evs)
+	}
+}
+
+func TestTaskGateWaitEndsWhenGateEndCloses(t *testing.T) {
+	t.Parallel()
+	e := gateSlotPipelineSetup(t, "true", runner.Script{
+		runner.RoleImplementer: {impl(map[string]string{"hello.txt": "hello\n"})},
+	}, nil)
+	e.task(t, "stranded")
+	// Every slot is held, so the queued command stays queued while the executor the task
+	// waits on ends.
+	release := gateSlotPipelineHold(t, e)
+	end := make(chan struct{})
+	e.p.GateEnd = end
+	done := gateSlotPipelineStart(e, context.Background(), "stranded")
+	gateSlotPipelineWaitPhase(t, e, "stranded", store.PhaseGateWait)
+	gateSlotPipelineWaitCommand(t, e, func(cs []store.Command) bool {
+		return len(cs) == 1 && cs[0].TaskID == "stranded" && cs[0].State == store.CommandQueued
+	})
+	close(end)
+	r := gateSlotPipelineWait(t, done)
+	if r.err == nil || !strings.Contains(r.err.Error(), "ended while it is queued") {
+		t.Fatalf("outcome = %+v, %v, want an error saying what runs the gate command ended\n%s", r.out, r.err, e.out)
+	}
+	if evs := e.events(t, "stranded", "task-gate"); len(evs) != 0 {
+		t.Fatalf("task-gate events = %v, want none: the gate never ran", evs)
+	}
+	release()
+	gateSlotPipelineWaitCommand(t, e, func(cs []store.Command) bool { return len(cs) == 0 })
 }
 
 func TestGateSlotHoldersShareTheSlots(t *testing.T) {

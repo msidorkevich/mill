@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,6 +171,81 @@ func TestRunWatchDrainsCommand(t *testing.T) {
 	}
 	g.release(t, "fix")
 	kwrFixed(t, s, r, bare)
+}
+
+// The CI fixer the watch drain runs queues its gate as a gate command: the run's gate worker,
+// with the run's keeper-work claimer, runs it, and no executor of the fixer's own does. While
+// the fixer's gate is queued, the run's gate worker is busy with a held gate command on m, so
+// an executor of the fixer's own would be the only one free to claim it.
+func TestRunWatchDrainRunsFixerGateOnTheRunsGateWorker(t *testing.T) {
+	t.Parallel()
+	g := newGates(t)
+	root, bare, log := kwrRepo(t, g)
+	s := openTestStore(t, root)
+	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "run")
+	ctx := context.Background()
+
+	waitSched(t, r, "p's queued fixer to start", func() bool { return kwrFixerHeld(t, log) })
+	q, err := s.CommandQueue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixer store.Command
+	for _, c := range q {
+		if c.State == store.CommandRunning && c.TaskID == "g1/p" {
+			fixer = c
+		}
+	}
+	if fixer.Kind != store.CommandCIFix || fixer.Holder == "" {
+		t.Fatalf("keeper work = %+v, want a running ci-fix command of g1/p", q)
+	}
+	// The run's gate worker runs a held gate command on m.
+	br, err := s.GetBranch(ctx, "g1/m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := g.hold("blk")
+	blk, err := gatecmd.Queue(ctx, s, gatecmd.Input{Commit: br.HeadSHA, TaskID: "g1/m", Cmds: []string{cmd},
+		Fingerprint: store.GateFingerprint(cmd, nil, nil, nil), Label: "g1/m", LogDir: t.TempDir(), Root: root}, 1, "test hold", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitSched(t, r, "the held gate command on g1/m to run", func() bool {
+		c, err := s.CommandByID(ctx, blk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.State == store.CommandRunning
+	})
+	// The fixer ends its agent and queues its gate.
+	g.release(t, "fix")
+	var gate int64
+	waitSched(t, r, "p's fixer to queue its gate", func() bool {
+		q, err := s.CommandQueue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range q {
+			if c.Kind == store.CommandGate && c.TaskID == "g1/p" && c.ID > fixer.ID {
+				gate = c.ID
+			}
+		}
+		return gate != 0
+	})
+	g.release(t, "blk")
+	kwrFixed(t, s, r, bare)
+	for _, id := range []int64{blk, gate} {
+		c, err := s.CommandByID(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.State != store.CommandDone || c.Holder != fixer.Holder {
+			t.Errorf("gate command %d (%s) = %s, claimed by %q; want done, claimed by the run's gate worker %q", c.ID, c.TaskID, c.State, c.Holder, fixer.Holder)
+		}
+		if want := fmt.Sprintf("%s: gate command %d started", c.TaskID, c.ID); !strings.Contains(r.stdout.String(), want) {
+			t.Errorf("stdout lacks %q: the run's gate worker did not run gate command %d:\n%s", want, c.ID, r.stdout)
+		}
+	}
 }
 
 // A keeper pass waits for the gate commands it queues (a combined check's probe, a re-gate):

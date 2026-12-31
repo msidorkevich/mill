@@ -93,9 +93,10 @@ func TestLoadWaitHoldsTheGateUntilTheLoadDrops(t *testing.T) {
 		t.Fatalf("outcome = %+v, want verified\n%s", out, e.out)
 	}
 	phases := loadWaitPhases(t, e, "hello")
-	wait, run := loadWaitIndex(phases, store.PhaseLoadWait), loadWaitIndex(phases, store.PhaseGate)
+	// The gate is then queued: the task waits for its gate command in PhaseGateWait.
+	wait, run := loadWaitIndex(phases, store.PhaseLoadWait), loadWaitIndex(phases, store.PhaseGateWait)
 	if wait < 0 || run < wait {
-		t.Fatalf("task phases = %q, want %q and then %q", phases, store.PhaseLoadWait, store.PhaseGate)
+		t.Fatalf("task phases = %q, want %q and then %q", phases, store.PhaseLoadWait, store.PhaseGateWait)
 	}
 	log := e.out.String()
 	line := "hello a1 gate      waiting for load (9.50 > gate_max_load 2)"

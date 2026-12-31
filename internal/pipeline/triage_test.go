@@ -13,6 +13,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/gitx"
+	"github.com/msidorkevich/mill/internal/integrate"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/testenv"
@@ -274,6 +275,22 @@ func TestBaseWorktreeFailureFallsBackToGateFindings(t *testing.T) {
 	}
 }
 
+// baseWorktree creates the throwaway worktree at sha under .base/<task> that the triage of a
+// task's gate command (gatecmd) runs the starting point in, and returns its directory and a
+// cleanup that removes it.
+func baseWorktree(ctx context.Context, t *testing.T, p *Pipeline, task store.Task, sha string) (string, func(), error) {
+	parent := filepath.Join(p.Cfg.Worktrees(p.Paths.Root, p.Home), ".base", task.ID)
+	wt, err := integrate.Add(ctx, p.Paths.Root, parent, "gate-", sha, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	return wt.Dir(), func() {
+		if err := wt.Remove(context.WithoutCancel(ctx)); err != nil {
+			t.Errorf("remove the base worktree %s: %v", wt.Dir(), err)
+		}
+	}, nil
+}
+
 func TestBaseWorktreeCreationWaitsForTheRepositorysWorktreeLock(t *testing.T) {
 	t.Parallel()
 	e := setup(t, "true", nil, nil)
@@ -313,12 +330,12 @@ func TestBaseWorktreeCreationWaitsForTheRepositorysWorktreeLock(t *testing.T) {
 	start := func(ctx context.Context) <-chan created {
 		ch := make(chan created, 1)
 		go func() {
-			dir, cleanup, err := e.p.baseWorktree(ctx, task, head)
+			dir, cleanup, err := baseWorktree(ctx, t, e.p, task, head)
 			ch <- created{dir, cleanup, err}
 		}()
 		return ch
 	}
-	// baseWorktree makes its directory under parent before it takes the lock.
+	// integrate.Add makes its directory under parent before it takes the lock.
 	parent := filepath.Join(e.p.Cfg.Worktrees(e.p.Paths.Root, e.p.Home), ".base", task.ID)
 	entries := func() int {
 		list, err := os.ReadDir(parent)
@@ -333,17 +350,24 @@ func TestBaseWorktreeCreationWaitsForTheRepositorysWorktreeLock(t *testing.T) {
 	ended := start(waitCtx)
 	testenv.Eventually(t, "the base worktree directory to be made", func() bool { return entries() > 0 })
 	cancel()
+	// Its cleanup takes the lock too, so it returns once the lock is released.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
 	if r := testenv.Receive(t, "the cancelled base worktree creation to return", ended); r.err == nil {
-		t.Fatalf("base worktree %s created while the worktree lock was held", r.dir)
+		t.Fatalf("base worktree %s created after its wait for the worktree lock was cancelled", r.dir)
 	}
 	if n := worktrees(); n != 1 {
-		t.Fatalf("%d worktrees registered while the worktree lock was held, want only main", n)
+		t.Fatalf("%d worktrees registered after the cancelled wait for the worktree lock, want only main", n)
 	}
 	if n := entries(); n != 0 {
 		t.Fatalf("%d base worktree directories left after the wait ended, want none", n)
 	}
 
 	// A creation started while the lock is held finishes once it is released.
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
 	waiting := start(testenv.HangContext(t))
 	testenv.Eventually(t, "the base worktree directory to be made", func() bool { return entries() > 0 })
 	if n := worktrees(); n != 1 {
@@ -387,7 +411,7 @@ func TestConcurrentBaseWorktreesAreAllAddedAndRemoved(t *testing.T) {
 			defer wg.Done()
 			var task store.Task
 			task.ID = fmt.Sprintf("t%d", i)
-			dir, cleanup, err := e.p.baseWorktree(ctx, task, head)
+			dir, cleanup, err := baseWorktree(ctx, t, e.p, task, head)
 			if err != nil {
 				errs[i] = err
 				return

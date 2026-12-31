@@ -16,6 +16,7 @@ import (
 
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
@@ -406,7 +407,11 @@ func TestTaskRunWaitsForSchedulerHoldingRunLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sch := &scheduler.Scheduler{Store: s, MaxParallel: 1, RunTask: p.Run, Out: &schedOut}
+	// The scheduler's gate executor runs the gate command the task queues.
+	gates := func() (gatecmd.Deps, error) {
+		return gatecmd.Deps{Store: s, Config: func() config.Config { return cfg }, Paths: paths, Host: p.Host}, nil
+	}
+	sch := &scheduler.Scheduler{Store: s, MaxParallel: 1, RunTask: p.Run, Gates: gates, Out: &schedOut}
 	schedDone := make(chan error, 1)
 	go func() {
 		_, err := sch.Run(ctx, scheduler.RunOptions{PollInterval: groupBPoll})

@@ -2010,8 +2010,9 @@ func stepCommand(env Env, s *store.Store, paths project.Paths, step *runKeeperSt
 // their dependents. Gate slots (store.TryGateSlot) bound how many gate commands run at once
 // over both workers. With nothing to claim it polls again every env.SchedulerPoll
 // (scheduler.DefaultPollInterval when unset). A failure to read or write the queue is printed
-// and retried. kw.gates must be set. stop waits for the goroutine to end.
-func drainGates(ctx context.Context, env Env, s *store.Store, kw *runCommand, may func() bool) (stop func()) {
+// and retried. kw.gates must be set. stop waits for the goroutine to end; end is closed when
+// it returns, the gate end (pipeline.WithGateEnd) of the pipelines the run's workers start.
+func drainGates(ctx context.Context, env Env, s *store.Store, kw *runCommand, may func() bool) (stop func(), end <-chan struct{}) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	poll := env.SchedulerPoll
@@ -2046,7 +2047,7 @@ func drainGates(ctx context.Context, env Env, s *store.Store, kw *runCommand, ma
 	return func() {
 		cancel()
 		<-done
-	}
+	}, done
 }
 
 // keeperWorkClaimer is the claimer the queued keeper work of command (run, keep) is claimed
@@ -2096,10 +2097,12 @@ func (w *runCommand) RunResult(ctx context.Context, item store.Command) (string,
 	return "", "", fmt.Errorf("gate %s: %s: %w", o.Status, o.Reason, scheduler.ErrCommandSkipped)
 }
 
-// endedGate tells w.gateEnded that gate command item ended, unless it has no task or ctx
-// ended (an interrupted command stays running).
+// endedGate tells w.gateEnded that gate command item ended, unless it has no task, it is the
+// gate of a task's attempt (the attempt's pipeline acts on its result, and a pass it started
+// would take up work, such as a dependent's restack, that waits for the next merge check) or
+// ctx ended (an interrupted command stays running).
 func (w *runCommand) endedGate(ctx context.Context, item store.Command) {
-	if w.gateEnded != nil && item.TaskID != "" && ctx.Err() == nil {
+	if w.gateEnded != nil && item.TaskID != "" && !gatecmd.AwaitedByAttempt(item) && ctx.Err() == nil {
 		w.gateEnded(ctx)
 	}
 }
@@ -2373,10 +2376,11 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 	mayDrain := func() bool { return !scheduling.Load() }
 	kw := stepCommand(env, s, rs.paths, step, env.Stdout)
 	kw.gates = drainGateDeps(env, s, kw)
-	stop := drainCommand(ctx, env, s, kw, step.slots, mayDrain)
-	defer stop()
-	stopGates := drainGates(ctx, env, s, kw, mayDrain)
+	stopGates, gateEnd := drainGates(ctx, env, s, kw, mayDrain)
 	defer stopGates()
+	// The CI fixers drainCommand runs wait on the gate worker above for their gates.
+	stop := drainCommand(pipeline.WithGateEnd(ctx, gateEnd), env, s, kw, step.slots, mayDrain)
+	defer stop()
 	// runAdded runs the tasks found while watching; stop is true when the watch ends with c.
 	runAdded := func() (c int, stop bool) {
 		scheduling.Store(true)

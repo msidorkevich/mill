@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,9 +45,28 @@ type Input struct {
 	Fingerprint  string   `json:"fingerprint"` // store.GateFingerprint of the gate's inputs
 	Label        string   `json:"label,omitempty"`
 	LogDir       string   `json:"log_dir,omitempty"` // where the command logs go
+	// Triage, when set, triages a failure of the commands inside this gate command, so its
+	// re-runs and its run on the starting point hold the command's gate slot (see gate.Triage):
+	// it replaces the one re-run of failing commands, and the result file holds what it found.
+	Triage *TriageInput `json:"triage,omitempty"`
+	// NarrowFirst is how many of the last Cmds (a task's checks) run first (see
+	// gate.Options.NarrowFirst).
+	NarrowFirst int `json:"narrow_first,omitempty"`
+	// NoRecordPass records no pass for reuse: the task that queued the gate records it once
+	// its worktree is found clean after the gate.
+	NoRecordPass bool `json:"no_record_pass,omitempty"`
+	// NoLoadWait starts the commands without waiting for the load to drop: the task that
+	// queued the gate already waited for it.
+	NoLoadWait bool `json:"no_load_wait,omitempty"`
 	// Root is the repository Queue resolves Commit's tree in. It is not stored: RunQueued
 	// works in Deps.Paths.Root.
 	Root string `json:"-"`
+}
+
+// TriageInput is the triage of a task's gate command: the re-runs follow gate_rerun and rerun,
+// and with gate_check_base the commands that still fail run on Base too.
+type TriageInput struct {
+	Base string `json:"base"` // the task's starting point
 }
 
 // Key is the command key of a gate of tree with fingerprint: one such gate is queued or
@@ -57,7 +77,9 @@ func Key(tree, fingerprint string) string {
 
 // Queue queues a gate command of spec at at, keyed by the tree of spec.Commit (resolved in
 // spec.Root), and returns its id. When a gate of the same key is already queued or running it
-// returns that command's id.
+// returns that command's id. A triaged gate (spec.Triage) is keyed by its task and starting
+// point too: it joins only the same task's triaged gate, never a probe's or another caller's
+// gate of the same tree, whose result carries no triage and whose options are not the task's.
 func Queue(ctx context.Context, s *store.Store, spec Input, priority int, reason string, at time.Time) (int64, error) {
 	if spec.Commit == "" || spec.Fingerprint == "" {
 		return 0, fmt.Errorf("queue gate of %s: the commit and the fingerprint are required; pass both", label(spec))
@@ -73,14 +95,29 @@ func Queue(ctx context.Context, s *store.Store, spec Input, priority int, reason
 	if err != nil {
 		return 0, fmt.Errorf("queue gate of %s: encode the input: %w", label(spec), err)
 	}
+	key := Key(tree, spec.Fingerprint)
+	if spec.Triage != nil {
+		key += " triage " + spec.TaskID + " " + spec.Triage.Base
+	}
 	id, _, err := s.QueueCommand(ctx, store.QueueSpec{
-		Kind: store.CommandGate, TaskID: spec.TaskID, Key: Key(tree, spec.Fingerprint),
+		Kind: store.CommandGate, TaskID: spec.TaskID, Key: key,
 		Input: input, Priority: priority, Reason: reason,
 	}, at)
 	if err != nil {
 		return 0, err
 	}
 	return id, nil
+}
+
+// AwaitedByAttempt reports whether c is the gate command of a task's attempt: one a pipeline
+// queued with its triage (Input.Triage) and waits for itself, acting on its result. A gate
+// command whose input cannot be read counts as not awaited by an attempt.
+func AwaitedByAttempt(c store.Command) bool {
+	var in Input
+	if c.Kind != store.CommandGate || json.Unmarshal(c.Input, &in) != nil {
+		return false
+	}
+	return in.Triage != nil
 }
 
 // Deps is what RunQueued needs.
@@ -172,12 +209,17 @@ func RunQueued(ctx context.Context, d Deps, cmd store.Command) (Outcome, error) 
 	}
 
 	ref := filepath.Join(d.Paths.Runs, "gates", fmt.Sprintf("%d.json", cmd.ID))
-	out, err := RunSpec(ctx, d, in, Hooks{Prefix: fmt.Sprintf("gate %d", cmd.ID), LogID: cmd.ID, Rerun: true})
+	h := Hooks{Prefix: fmt.Sprintf("gate %d", cmd.ID), LogID: cmd.ID, Rerun: true}
+	var left triageLeftovers
+	if in.Triage != nil {
+		h.Triage, h.Leftovers = triage(d, in, cmd.ID), &left
+	}
+	out, err := RunSpec(ctx, d, in, h)
 	if err != nil {
 		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
 	}
 	g := out.Result
-	if err := writeResult(ref, g); err != nil {
+	if err := writeResult(ref, g, out.Ran, out.Triage, left); err != nil {
 		return Outcome{}, fmt.Errorf("run gate command %d: %w", cmd.ID, err)
 	}
 	status, reason := store.CommandFailed, "red: "+failReason(g)
@@ -250,11 +292,14 @@ func run(ctx context.Context, d Deps, cfg config.Config, in Input, h Hooks) (out
 		}
 		d.logf("%s: waiting for load (%.2f > gate_max_load %g)", h.Prefix, l, load.Max)
 	}
+	if in.NoLoadWait {
+		load = nil
+	}
 	req := gate.Request{
 		Options: gate.Options{
 			Host: d.Host, Fallback: host.NewExec(), Dir: dir, Cmds: in.Cmds, ChangedFiles: in.ChangedFiles, LogDir: logDir,
 			Env: env, ExtraEnv: cfg.GateEnv, SpareProcesses: cfg.SpareProcessRegexps(), Timeout: cfg.GateTimeout.Duration,
-			Nice: cfg.GateNice, Label: lbl, TestReports: cfg.TestReports, Probe: probe,
+			Nice: cfg.GateNice, Label: lbl, TestReports: cfg.TestReports, Probe: probe, NarrowFirst: in.NarrowFirst,
 			ReapGrace: d.ReapGrace, ReapPoll: d.ReapPoll,
 		},
 		Now:        d.Now,
@@ -345,9 +390,134 @@ func failReason(g gate.Result) string {
 	return strings.Join(failed, ", ") + " failed"
 }
 
+// triage is the gate.Triage of the gate command id of in: its run on the starting point runs
+// in a throwaway worktree at in.Triage.Base, which it removes.
+func triage(d Deps, in Input, id int64) *gate.Triage {
+	cfg := d.Config()
+	return &gate.Triage{
+		Rerun:     cfg.GateRerun,
+		CheckBase: cfg.GateCheckBase,
+		Narrow:    cfg.Rerun,
+		BaseDir: func(ctx context.Context) (string, func(), error) {
+			if in.Triage.Base == "" {
+				return "", nil, errors.New("the task has no recorded starting point")
+			}
+			home := d.Home
+			if home == "" {
+				var err error
+				if home, err = os.UserHomeDir(); err != nil {
+					return "", nil, fmt.Errorf("no home directory for the default worktree root; set worktree_root: %w", err)
+				}
+			}
+			parent := filepath.Join(cfg.Worktrees(d.Paths.Root, home), ".base", in.TaskID)
+			wt, err := integrate.Add(ctx, d.Paths.Root, parent, fmt.Sprintf("gate-%d-", id), in.Triage.Base, nil)
+			if err != nil {
+				return "", nil, fmt.Errorf("create base worktree: %w", err)
+			}
+			return wt.Dir(), func() {
+				// Remove even when ctx is done, so nothing is left behind.
+				if err := wt.Remove(context.WithoutCancel(ctx)); err != nil {
+					d.logf("gate %d: warning: removing the temporary base worktree failed: %v; run `git worktree remove --force %s`", id, err, wt.Dir())
+				}
+			}, nil
+		},
+	}
+}
+
+// TriageRun is a run of a gate command's triage that left processes behind: its step ("triage
+// rerun", "triage rerun 2" or "triage base") and its result.
+type TriageRun struct {
+	Step   string      `json:"step"`
+	Result gate.Result `json:"result"`
+}
+
+// triageLeftovers keeps the triage runs that left processes behind, for the task to record.
+type triageLeftovers []TriageRun
+
+func (l *triageLeftovers) RecordLeftovers(_ context.Context, step string, g gate.Result) error {
+	if step != "gate" && slices.ContainsFunc(g.Commands, func(c gate.CmdResult) bool { return len(c.Leftover) > 0 }) {
+		*l = append(*l, TriageRun{Step: step, Result: g})
+	}
+	return nil
+}
+
+// resultFile is the result file of a gate command: the gate result with its CPU time, which
+// the gate result's own JSON leaves out, and what its triage found.
+type resultFile struct {
+	gate.Result
+	CPUNanos int64       `json:"cpu_ns,omitempty"`
+	CPUKnown bool        `json:"cpu_known,omitempty"`
+	Triage   *triageFile `json:"triage,omitempty"`
+}
+
+// triageFile is gate.TriageOutcome in a result file, with the gate's first run.
+type triageFile struct {
+	Ran             resultFile                  `json:"ran"`
+	Gate            resultFile                  `json:"gate"`
+	Flaky           []string                    `json:"flaky,omitempty"`
+	FlakyTests      map[string][]string         `json:"flaky_tests,omitempty"`
+	FlakyRuns       []gate.FlakyRun             `json:"flaky_runs,omitempty"`
+	Load            []string                    `json:"load,omitempty"`
+	Failed          []int                       `json:"failed,omitempty"`
+	Unstarted       []int                       `json:"unstarted,omitempty"`
+	RealTests       map[int][]string            `json:"real_tests,omitempty"`
+	Base            resultFile                  `json:"base"`
+	BaseErr         string                      `json:"base_err,omitempty"`
+	TestComparisons map[int]gate.TestComparison `json:"test_comparisons,omitempty"`
+	EnvMissing      *gate.EnvMissing            `json:"env_missing,omitempty"`
+	Leftovers       []TriageRun                 `json:"leftovers,omitempty"`
+}
+
+func newResultFile(g gate.Result) resultFile {
+	return resultFile{Result: g, CPUNanos: int64(g.CPU), CPUKnown: g.CPUKnown}
+}
+
+// result is the gate result f holds, with its CPU time restored.
+func (f resultFile) result() gate.Result {
+	g := f.Result
+	g.CPU, g.CPUKnown = time.Duration(f.CPUNanos), f.CPUKnown
+	return g
+}
+
+// Triaged is what the triage of a gate command (Input.Triage) found.
+type Triaged struct {
+	Ran     gate.Result        // the gate's first run, before its re-runs
+	Outcome gate.TriageOutcome // what triage found; Outcome.Gate is the command's result
+	// Leftovers are the triage runs that left processes behind, in order.
+	Leftovers []TriageRun
+}
+
+// triaged is the Triaged f holds.
+func (f *triageFile) triaged() *Triaged {
+	if f == nil {
+		return nil
+	}
+	to := gate.TriageOutcome{
+		Gate: f.Gate.result(), Flaky: f.Flaky, FlakyTests: f.FlakyTests, FlakyRuns: f.FlakyRuns, Load: f.Load,
+		Failed: f.Failed, Unstarted: f.Unstarted, RealTests: f.RealTests, Base: f.Base.result(),
+		TestComparisons: f.TestComparisons, EnvMissing: f.EnvMissing,
+	}
+	if f.BaseErr != "" {
+		to.BaseErr = errors.New(f.BaseErr)
+	}
+	return &Triaged{Ran: f.Ran.result(), Outcome: to, Leftovers: f.Leftovers}
+}
+
 // writeResult writes g as JSON to path, creating its directory.
-func writeResult(path string, g gate.Result) error {
-	b, err := json.MarshalIndent(g, "", "  ")
+func writeResult(path string, g, ran gate.Result, to *gate.TriageOutcome, left []TriageRun) error {
+	f := newResultFile(g)
+	if to != nil {
+		f.Triage = &triageFile{
+			Ran: newResultFile(ran), Gate: newResultFile(to.Gate), Flaky: to.Flaky, FlakyTests: to.FlakyTests,
+			FlakyRuns: to.FlakyRuns, Load: to.Load, Failed: to.Failed, Unstarted: to.Unstarted, RealTests: to.RealTests,
+			Base: newResultFile(to.Base), TestComparisons: to.TestComparisons, EnvMissing: to.EnvMissing,
+			Leftovers: left,
+		}
+		if to.BaseErr != nil {
+			f.Triage.BaseErr = to.BaseErr.Error()
+		}
+	}
+	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode the gate result: %w", err)
 	}
@@ -377,28 +547,34 @@ func ended(status string) bool {
 // (zero when it was skipped), its status and its reason. A command still queued or running is
 // an error.
 func Result(ctx context.Context, s *store.Store, id int64) (gate.Result, string, string, error) {
+	g, _, state, reason, err := ResultTriaged(ctx, s, id)
+	return g, state, reason, err
+}
+
+// ResultTriaged is Result with what the command's triage found; nil when it did not triage.
+func ResultTriaged(ctx context.Context, s *store.Store, id int64) (gate.Result, *Triaged, string, string, error) {
 	c, err := s.CommandByID(ctx, id)
 	if err != nil {
-		return gate.Result{}, "", "", err
+		return gate.Result{}, nil, "", "", err
 	}
 	if !ended(c.State) {
-		return gate.Result{}, c.State, "", fmt.Errorf("read the result of gate command %d: it is %s, not ended; wait for it with Await", id, c.State)
+		return gate.Result{}, nil, c.State, "", fmt.Errorf("read the result of gate command %d: it is %s, not ended; wait for it with Await", id, c.State)
 	}
 	if c.State == store.CommandSkipped {
-		return gate.Result{}, c.State, c.Outcome, nil
+		return gate.Result{}, nil, c.State, c.Outcome, nil
 	}
 	if c.ResultRef == "" {
-		return gate.Result{}, c.State, c.Outcome, fmt.Errorf("read the result of gate command %d: it ended %s with no result file; queue the gate again", id, c.State)
+		return gate.Result{}, nil, c.State, c.Outcome, fmt.Errorf("read the result of gate command %d: it ended %s with no result file; queue the gate again", id, c.State)
 	}
 	b, err := os.ReadFile(c.ResultRef)
 	if err != nil {
-		return gate.Result{}, c.State, c.Outcome, fmt.Errorf("read the result of gate command %d: %w; queue the gate again", id, err)
+		return gate.Result{}, nil, c.State, c.Outcome, fmt.Errorf("read the result of gate command %d: %w; queue the gate again", id, err)
 	}
-	var g gate.Result
-	if err := json.Unmarshal(b, &g); err != nil {
-		return gate.Result{}, c.State, c.Outcome, fmt.Errorf("read the result of gate command %d: %s is not a gate result: %w; queue the gate again", id, c.ResultRef, err)
+	var f resultFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return gate.Result{}, nil, c.State, c.Outcome, fmt.Errorf("read the result of gate command %d: %s is not a gate result: %w; queue the gate again", id, c.ResultRef, err)
 	}
-	return g, c.State, c.Outcome, nil
+	return f.result(), f.Triage.triaged(), c.State, c.Outcome, nil
 }
 
 // Await waits until the command id ends and returns it, reading it every poll. It fails when

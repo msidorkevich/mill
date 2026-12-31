@@ -3,20 +3,24 @@ package gatecmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/msidorkevich/mill/internal/config"
+	"github.com/msidorkevich/mill/internal/gate"
 	"github.com/msidorkevich/mill/internal/gitx"
 	"github.com/msidorkevich/mill/internal/host"
 	"github.com/msidorkevich/mill/internal/plan"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/strx"
+	"github.com/msidorkevich/mill/internal/sysload"
 	"github.com/msidorkevich/mill/internal/taskspec"
 	"github.com/msidorkevich/mill/internal/testenv"
 )
@@ -475,5 +479,278 @@ func TestAwaitFailsAtOnceWhenEndClosesFirst(t *testing.T) {
 	_, err := Await(ctx, e.s, c.ID, 24*time.Hour, end)
 	if err == nil || !strings.Contains(err.Error(), "ended while it is running") {
 		t.Fatalf("Await = %v; want an error saying what runs it ended", err)
+	}
+}
+
+// base is the task's starting point: the commit its branch was created at.
+func (e *env) base(t *testing.T) string {
+	t.Helper()
+	return git(t, e.root, "rev-parse", "main")
+}
+
+// triagedInput is a task gate input of cmds whose failure is triaged against the task's
+// starting point.
+func (e *env) triagedInput(t *testing.T, cmds ...string) Input {
+	in := e.input(t, cmds...)
+	in.Triage = &TriageInput{Base: e.base(t)}
+	return in
+}
+
+func TestTriagedGateRerunsAndRunsOnTheStartingPointInsideTheCommand(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t)
+	// The command records the content of a.txt: "two" at the head, "one" at the start.
+	cmd := "echo ran-$(cat a.txt) >> " + testenv.Quote(e.counter) + "; exit 1"
+	c := e.queueAndClaim(t, e.triagedInput(t, cmd))
+	out, err := RunQueued(ctx, e.d, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Status != store.CommandFailed {
+		t.Fatalf("outcome = %+v; want failed", out)
+	}
+	lines := readLines(t, e.counter)
+	heads := strings.Count(strings.Join(lines, " "), "ran-two")
+	if heads < 2 || len(lines) != heads+1 || lines[len(lines)-1] != "ran-one" {
+		t.Fatalf("runs = %v; want the head run, its re-run(s), then one run on the starting point", lines)
+	}
+	g, tg, state, _, err := ResultTriaged(ctx, e.s, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != store.CommandFailed || g.Passed {
+		t.Fatalf("result = %+v, %s; want a failed gate", g, state)
+	}
+	if tg == nil {
+		t.Fatal("the result file holds no triage; want what the triage found")
+	}
+	if tg.Ran.Passed || len(tg.Ran.Commands) != 1 || tg.Ran.Commands[0].Cmd != cmd {
+		t.Fatalf("first run = %+v; want the failing command", tg.Ran)
+	}
+	if tg.Outcome.BaseErr != nil || len(tg.Outcome.Base.Commands) != 1 || tg.Outcome.Base.Commands[0].Passed() {
+		t.Fatalf("run on the starting point = %+v (err %v); want the command failing there too", tg.Outcome.Base, tg.Outcome.BaseErr)
+	}
+	if len(tg.Outcome.Flaky) != 0 {
+		t.Fatalf("flaky = %v; want none", tg.Outcome.Flaky)
+	}
+}
+
+func TestTriagedGateRecordsAFlakyCommandWithoutRunningTheStartingPoint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t)
+	marker := filepath.Join(t.TempDir(), "failed-once")
+	cmd := "echo ran-$(cat a.txt) >> " + testenv.Quote(e.counter) + "; if [ -f " + testenv.Quote(marker) + " ]; then exit 0; fi; touch " + testenv.Quote(marker) + "; exit 1"
+	c := e.queueAndClaim(t, e.triagedInput(t, cmd))
+	if _, err := RunQueued(ctx, e.d, c); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(readLines(t, e.counter), " "); got != "ran-two ran-two" {
+		t.Fatalf("runs = %q; want the head run and its passing re-run, none on the starting point", got)
+	}
+	g, tg, _, _, err := ResultTriaged(ctx, e.s, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.Passed || tg == nil || tg.Ran.Passed {
+		t.Fatalf("result = %+v, triage %+v; want a pass after a failed first run", g, tg)
+	}
+	if len(tg.Outcome.Flaky) != 1 || tg.Outcome.Flaky[0] != cmd {
+		t.Fatalf("flaky = %v; want [%s]", tg.Outcome.Flaky, cmd)
+	}
+	if len(tg.Outcome.Base.Commands) != 0 {
+		t.Fatalf("run on the starting point = %+v; want none", tg.Outcome.Base)
+	}
+	// A pass found by triage is never recorded for reuse.
+	if _, ok, err := e.s.PassedGate(ctx, e.tree(t, e.head), c.Key[strings.LastIndex(c.Key, " ")+1:]); err != nil || ok {
+		t.Fatalf("gate_results: ok=%v err=%v; want no pass recorded", ok, err)
+	}
+}
+
+func TestTriagedGateWithNoStartingPointRecordsWhyTheBaseDidNotRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t)
+	cmd, _ := e.gateCmd(t, 1)
+	in := e.input(t, cmd)
+	in.Triage = &TriageInput{}
+	c := e.queueAndClaim(t, in)
+	if _, err := RunQueued(ctx, e.d, c); err != nil {
+		t.Fatal(err)
+	}
+	_, tg, state, _, err := ResultTriaged(ctx, e.s, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != store.CommandFailed || tg == nil || tg.Outcome.BaseErr == nil || !strings.Contains(tg.Outcome.BaseErr.Error(), "no recorded starting point") {
+		t.Fatalf("state %s, triage %+v; want a failure whose base error says there is no starting point", state, tg)
+	}
+}
+
+func TestResultFileRoundTripsWhatTheTriageFound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t)
+	cmd, _ := e.gateCmd(t, 1)
+	c := e.queueAndClaim(t, e.triagedInput(t, cmd))
+	failed := gate.Result{Reason: "failed", Commands: []gate.CmdResult{{Cmd: cmd, Exit: 1, Leftover: []string{"sleep"}}}, CPU: time.Second, CPUKnown: true}
+	passed := gate.Result{Passed: true, Reason: "passed on its re-run", Commands: []gate.CmdResult{{Cmd: cmd}}, CPU: 2 * time.Second, CPUKnown: true}
+	base := gate.Result{Commands: []gate.CmdResult{{Cmd: cmd, Exit: 2}}, CPU: 3 * time.Second, CPUKnown: true}
+	to := gate.TriageOutcome{Gate: passed, Flaky: []string{cmd}, Failed: []int{0}, Base: base, BaseErr: errors.New("create base worktree: boom")}
+	left := []TriageRun{{Step: "triage rerun", Result: failed}}
+	ref := filepath.Join(t.TempDir(), "result.json")
+	if err := writeResult(ref, passed, failed, &to, left); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.FinishCommand(ctx, c.ID, store.CommandDone, "passed", ref, e.clock); err != nil {
+		t.Fatal(err)
+	}
+	g, tg, _, _, err := ResultTriaged(ctx, e.s, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.Passed || g.CPU != 2*time.Second || tg == nil {
+		t.Fatalf("result = %+v, triage %+v; want the passing gate with its CPU time and the triage", g, tg)
+	}
+	if tg.Ran.Passed || tg.Ran.CPU != time.Second || !slices.Equal(tg.Ran.Commands[0].Leftover, []string{"sleep"}) {
+		t.Fatalf("first run = %+v; want the failed run with its CPU time and leftovers", tg.Ran)
+	}
+	if !slices.Equal(tg.Outcome.Flaky, []string{cmd}) || !slices.Equal(tg.Outcome.Failed, []int{0}) || !tg.Outcome.Gate.Passed {
+		t.Fatalf("outcome = %+v; want the flaky command and the passing gate", tg.Outcome)
+	}
+	if tg.Outcome.Base.CPU != 3*time.Second || tg.Outcome.Base.Commands[0].Exit != 2 || tg.Outcome.BaseErr == nil || tg.Outcome.BaseErr.Error() != "create base worktree: boom" {
+		t.Fatalf("base = %+v, err %v; want the run on the starting point and its error", tg.Outcome.Base, tg.Outcome.BaseErr)
+	}
+	if len(tg.Leftovers) != 1 || tg.Leftovers[0].Step != "triage rerun" || !slices.Equal(tg.Leftovers[0].Result.Commands[0].Leftover, []string{"sleep"}) {
+		t.Fatalf("leftovers = %+v; want the re-run's", tg.Leftovers)
+	}
+}
+
+func TestTriageOfAGateCommandHoldsItsGateSlot(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	dir := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "log")
+	// At the head the command fails at once; on the starting point it waits for go-base.
+	triaged := "if grep -q one a.txt; then echo start-base >> " + testenv.Quote(logFile) + "; " +
+		testenv.WaitForFileUntilGoneScript(dir, "go-base") + "; echo end-base >> " + testenv.Quote(logFile) + "; fi; exit 1"
+	first := e.queue(t, e.triagedInput(t, triaged), 0, 0)
+
+	_, _, end := e.startExecutor(t, store.NewClaimer("test"), 1)
+	testenv.EventuallyUntil(t, "the triage to run on the starting point", func() bool {
+		return slices.Contains(readLines(t, logFile), "start-base")
+	}, end)
+
+	other := e.input(t, "echo other >> "+testenv.Quote(logFile))
+	other.TaskID = ""
+	second := e.queue(t, other, 1, 0)
+	if s := e.state(t, second); s != store.CommandQueued {
+		t.Fatalf("second gate command is %s while the triage holds the only slot; want queued", s)
+	}
+	release(t, dir, "go-base")
+	e.waitState(t, first, store.CommandFailed, end)
+	e.waitState(t, second, store.CommandDone, end)
+	if got, want := strings.Join(readLines(t, logFile), " "), "start-base end-base other"; got != want {
+		t.Fatalf("gate log = %q; want %q (the other gate only after the triage ended)", got, want)
+	}
+}
+
+func TestQueueKeysATriagedGateByItsTaskAndStartingPoint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t)
+	cmd, _ := e.gateCmd(t, 1)
+	plain := e.input(t, cmd)
+	probe := plain
+	probe.TaskID = ""
+	probeID, err := Queue(ctx, e.s, probe, 0, "probe", e.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	triagedID, err := Queue(ctx, e.s, e.triagedInput(t, cmd), 0, "task gate", e.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if triagedID == probeID {
+		t.Fatalf("the triaged gate joined command %d of an untriaged gate of the same tree and fingerprint; want its own", probeID)
+	}
+	again, err := Queue(ctx, e.s, e.triagedInput(t, cmd), 0, "task gate", e.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != triagedID {
+		t.Fatalf("the same triaged gate queued command %d; want it to join %d", again, triagedID)
+	}
+}
+
+func TestGateWithNoRecordPassRecordsNoPass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := setup(t)
+	cmd, _ := e.gateCmd(t, 0)
+	in := e.input(t, cmd)
+	in.NoRecordPass = true
+	out, err := RunQueued(ctx, e.d, e.queueAndClaim(t, in))
+	if err != nil || out.Status != store.CommandDone {
+		t.Fatalf("outcome = %+v, %v; want done", out, err)
+	}
+	if _, ok, err := e.s.PassedGate(ctx, e.tree(t, e.head), in.Fingerprint); err != nil || ok {
+		t.Fatalf("gate_results: ok=%v err=%v; want no pass recorded", ok, err)
+	}
+}
+
+// busyProbe reads a load far above any limit.
+type busyProbe struct{}
+
+func (busyProbe) Load1() (float64, error)         { return 1000, nil }
+func (busyProbe) Memory() (sysload.Memory, error) { return sysload.Memory{}, nil }
+func (busyProbe) CPUs() int                       { return 1 }
+
+func TestGateWithNoLoadWaitRunsUnderLoad(t *testing.T) {
+	t.Setenv(config.MaxLoadEnv, "") // the explicit limit applies, not TestMain's override
+	ctx := context.Background()
+	e := setup(t)
+	limit := 1.0
+	e.cfg.GateMaxLoad = &limit
+	e.cfg.GateLoadWait = config.Duration{Duration: commandTimeout}
+	e.d.LoadProbe, e.d.LoadPoll = busyProbe{}, time.Millisecond
+	cmd, _ := e.gateCmd(t, 0)
+	in := e.input(t, cmd)
+	in.NoLoadWait = true
+	waited := false
+	out, err := RunSpec(ctx, e.d, in, Hooks{Prefix: taskID, LogID: 1, OnLoadWait: func(float64) { waited = true }})
+	if err != nil || !out.Result.Passed {
+		t.Fatalf("RunSpec = %+v, %v; want a pass", out, err)
+	}
+	if waited || e.runs(t) != 1 {
+		t.Fatalf("waited for the load = %v, runs = %d; want the command run once without a wait", waited, e.runs(t))
+	}
+}
+
+func TestAwaitedByAttemptIsTrueOnlyForATriagedTaskGate(t *testing.T) {
+	t.Parallel()
+	enc := func(in Input) json.RawMessage {
+		b, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	attempt := enc(Input{Commit: "c", TaskID: "g1/a", Fingerprint: "f", Triage: &TriageInput{Base: "b"}})
+	regate := enc(Input{Commit: "c", TaskID: "g1/a", Fingerprint: "f"})
+	for _, tc := range []struct {
+		name string
+		c    store.Command
+		want bool
+	}{
+		{"attempt gate", store.Command{Kind: store.CommandGate, TaskID: "g1/a", Input: attempt}, true},
+		{"keeper re-gate", store.Command{Kind: store.CommandGate, TaskID: "g1/a", Input: regate}, false},
+		{"unreadable input", store.Command{Kind: store.CommandGate, TaskID: "g1/a", Input: json.RawMessage("{")}, false},
+		{"not a gate", store.Command{Kind: store.CommandCIFix, TaskID: "g1/a", Input: attempt}, false},
+	} {
+		if got := AwaitedByAttempt(tc.c); got != tc.want {
+			t.Errorf("%s: AwaitedByAttempt = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

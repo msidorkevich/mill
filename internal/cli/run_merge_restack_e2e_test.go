@@ -41,7 +41,7 @@ func TestRunMergeCheckPublishesQueuedChildOfLandedParentWhileOtherTaskRuns(t *te
 	})
 
 	// The scheduler still runs q: c published and was queried at a merge check, not after the run.
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Fatalf("g2/q = %s/%s after g1/c published, want running in its gate", st, ph)
 	}
 	if out := r.stdout.String(); strings.Contains(out, "Done:") || strings.Contains(out, "Nothing to run") {
@@ -96,7 +96,7 @@ func TestRunMergeCheckLeavesTaskTheSchedulerHoldsAlone(t *testing.T) {
 	waitStatus(t, s, r, "g1/p", store.TaskLanded)
 	waitSched(t, r, "merge checks after g1/p landed", func() bool { return landedChecks.Load() >= 5 })
 
-	if st, ph := statusOf(t, s, "g1/c"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g1/c"); !inGate(t, s, "g1/c", st, ph) {
 		t.Errorf("g1/c = %s/%s, want still running in its gate", st, ph)
 	}
 	if h, b := rmrHead(t, s, "g1/c"); h != head || b != base {
@@ -334,7 +334,7 @@ func TestRunMergeCheckKeepsOtherGoalsWhileTheRunsGoalRuns(t *testing.T) {
 		return ref != "" && gitC(t, bare, "merge-base", "main", ref) == gitC(t, bare, "rev-parse", "main")
 	})
 	// The run's own goal still runs: g1 was kept by a merge check, not after the run.
-	if st, ph := statusOf(t, s, "g2/q"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q"); !inGate(t, s, "g2/q", st, ph) {
 		t.Fatalf("g2/q = %s/%s after g1/c published, want running in its gate", st, ph)
 	}
 	// Each check's work is printed as a keeper pass prints it: below the goal's header,
@@ -436,7 +436,7 @@ func TestRunMergeCheckKeeperPassOverlapsRunningSchedulerTasks(t *testing.T) {
 		ref := remoteRefs(t, bare)["refs/heads/review/g1/c"]
 		return ref != "" && gitC(t, bare, "merge-base", "main", ref) == gitC(t, bare, "rev-parse", "main")
 	})
-	if st, ph := statusOf(t, s, "g2/q3"); st != store.TaskRunning || ph != store.PhaseGate {
+	if st, ph := statusOf(t, s, "g2/q3"); !inGate(t, s, "g2/q3", st, ph) {
 		t.Errorf("g2/q3 = %s/%s after the pass, want running in its gate", st, ph)
 	}
 	g.release(t, "g2-q3")
