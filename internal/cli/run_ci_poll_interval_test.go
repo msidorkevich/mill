@@ -187,6 +187,8 @@ func TestRunCIPollMarksGreenPRReadyWhileCombinedCheckIsBlocked(t *testing.T) {
 	if err := step.start(scheduler.NewAgentSlots(e.cfg.MaxParallel)); err != nil {
 		t.Fatal(err)
 	}
+	// The combined check's probe is a queued gate command, run as `mill run` runs it.
+	chRunGateQueue(t, ctx, e.s, e.cfg, paths)
 	passEnded := make(chan struct{})
 	go func() {
 		defer close(passEnded)

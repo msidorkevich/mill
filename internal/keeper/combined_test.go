@@ -436,19 +436,21 @@ func TestCombinedRunsAgainWhenReadySetOrBaseChanges(t *testing.T) {
 	cmd, runs := countingGate(t, "true")
 	e := combinedSetup(t, cmd, []string{"a", "b", "c"}, nil)
 	ctx := context.Background()
-	step := func(name string, wantRun bool) {
+	// wantRun says the combined check runs again; wantGate says its gate runs its commands, which
+	// it does not for a merged tree whose pass is already recorded (the gate reuses that pass).
+	step := func(name string, wantRun, wantGate bool) {
 		t.Helper()
 		before := runs()
 		res, err := Combined(ctx, e.o)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if wantRun != (runs() > before) || res.Cached == wantRun {
-			t.Fatalf("%s: result %+v, gate runs %d -> %d, want run=%v", name, res, before, runs(), wantRun)
+		if wantGate != (runs() > before) || res.Cached == wantRun || !res.Ran {
+			t.Fatalf("%s: result %+v, gate runs %d -> %d, want run=%v gate=%v", name, res, before, runs(), wantRun, wantGate)
 		}
 	}
-	step("first", true)
-	step("unchanged", false)
+	step("first", true, true)
+	step("unchanged", false, false)
 
 	// A new commit on a ready branch.
 	br, err := e.o.Store.GetBranch(ctx, e.ids[0])
@@ -461,8 +463,8 @@ func TestCombinedRunsAgainWhenReadySetOrBaseChanges(t *testing.T) {
 	if err := e.o.Store.SaveBranch(ctx, br); err != nil {
 		t.Fatal(err)
 	}
-	step("new head", true)
-	step("unchanged again", false)
+	step("new head", true, true)
+	step("unchanged again", false, false)
 
 	// A branch leaves the ready set.
 	left, err := e.o.Store.GetBranch(ctx, e.ids[2])
@@ -473,21 +475,21 @@ func TestCombinedRunsAgainWhenReadySetOrBaseChanges(t *testing.T) {
 	if err := e.o.Store.SaveBranch(ctx, left); err != nil {
 		t.Fatal(err)
 	}
-	step("branch left", true)
+	step("branch left", true, true)
 
 	// It joins again.
 	left.GateSHA = left.HeadSHA
 	if err := e.o.Store.SaveBranch(ctx, left); err != nil {
 		t.Fatal(err)
 	}
-	step("branch joined", true)
-	step("unchanged third", false)
+	step("branch joined", true, false)
+	step("unchanged third", false, false)
 
 	// A new base tip.
 	writeCommit(t, e.root, "base2.txt", "z\n", "move base")
 	git(t, e.root, "push", "-q", "origin", "main")
 	git(t, e.root, "fetch", "-q", "origin")
-	step("new base", true)
+	step("new base", true, true)
 	_ = orig
 }
 
@@ -536,7 +538,8 @@ func TestCombinedForceRunsDespiteUnchangedFingerprint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Cached || !res.Passed || runs() <= after {
+	// The forced check runs again; its gate reuses the recorded pass of the same merged tree.
+	if res.Cached || !res.Ran || !res.Passed || len(res.Probes) == 0 || runs() != after {
 		t.Fatalf("forced = %+v, gate runs %d -> %d", res, after, runs())
 	}
 }
@@ -558,7 +561,7 @@ func (e *combinedEnv) liveClaims(t *testing.T) map[string]store.TaskClaim {
 	return claims
 }
 
-func TestCombinedClaimsEveryBranchWithCombinedCheckActivity(t *testing.T) {
+func TestCombinedHoldsNoClaimWhileItsGateRuns(t *testing.T) {
 	t.Parallel()
 	l := newClaimActivityLatch(t)
 	e := combinedSetup(t, l.script(), []string{"a", "b"}, nil)
@@ -584,13 +587,10 @@ func TestCombinedClaimsEveryBranchWithCombinedCheckActivity(t *testing.T) {
 	if r.err != nil || !r.res.Ran || !r.res.Passed {
 		t.Fatalf("Combined = %+v, %v\n%s", r.res, r.err, e.out)
 	}
-	if len(claims) != len(e.ids) {
-		t.Fatalf("claims during the combined check = %+v, want one on each of %v", claims, e.ids)
-	}
-	for _, id := range e.ids {
-		if c := claims[id]; c.Command != "keep" || c.Activity != "keep: combined check" || c.ActivitySince.IsZero() {
-			t.Fatalf("claim on %s during the combined check = %+v, want keep: combined check", id, c)
-		}
+	// The probe's gate runs with no task claim held: the check claims the branches only to act
+	// on the verdict.
+	if len(claims) != 0 {
+		t.Fatalf("claims while the combined check's gate runs = %+v, want none", claims)
 	}
 	if after := e.liveClaims(t); len(after) != 0 {
 		t.Fatalf("claims left after the combined check: %+v", after)

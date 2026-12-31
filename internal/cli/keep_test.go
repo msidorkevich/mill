@@ -411,7 +411,8 @@ func TestKeepReusesCombinedResultUnlessCombinedFlagForcesIt(t *testing.T) {
 	if !d.Combined.Ran || d.Combined.Cached {
 		t.Errorf("keep --combined = %+v, want a fresh run", d)
 	}
-	if n := gateRuns(); n <= first {
-		t.Errorf("keep --combined did not run the gate (%d runs)", n)
+	// The forced check's gate reuses the recorded pass of the same merged tree.
+	if n := gateRuns(); n != first {
+		t.Errorf("keep --combined re-ran the commands of a merged tree whose pass is recorded (%d -> %d runs)", first, n)
 	}
 }
