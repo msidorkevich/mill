@@ -5092,18 +5092,20 @@ docs task ticks it and moves it into the goal's section.
   Fixed in g187 (`combined-wait-skips-unmoved`): `combinedWait` does not count a branch that the combined
   check leaves out, and counts it again once it has moved (`combined-wait-skips-unmoved` covers it). Fixed
   in PR #1480 (`combined-wait-skips-unmoved`).
-- [ ] Finding 351: the run does not retry a CI send-back in a goal it only watches.
+- [x] Finding 351: the run does not retry a CI send-back in a goal it only watches.
   `g184/goal-cli-shown-status` was sent back by CI (KP7a) at 21:37 and sat pending for about
   11 hours. `mill needs` said "retry with the findings, or drop -> mill run g184", but the running
   run had taken `g184` up only to watch it ("already done: all tasks verified"), so nothing restarted
   the task until the operator ran `mill run g184`. A send-back is the goal's own work: the run that
   covers the goal should retry it.
-- [ ] Finding 352: a conflict while moving a task onto its changed dependencies at prepare time blocks
+  Fixed in g191 (`run-retry-watched-sendback`, #1507): the run retries CI send-backs in the goals it watches.
+- [x] Finding 352: a conflict while moving a task onto its changed dependencies at prepare time blocks
   without the resolver. `g184/docs-dashboard-truth` blocked with "rebasing onto them failed: moving
   ... onto origin/master conflicts at replaying d5d139c4 in docs/PROGRESS.md; the move was aborted",
   and waited for the operator (`mill run g184 --retry-blocked`). The keeper's restack runs rerere,
   then the resolver agent, then the operator (KP6); the prepare-time move should do the same, since
   a `docs/PROGRESS.md` conflict is routine when every docs task ticks findings.
+  Fixed in g191 (`taskmove-fanin-resolve`, #1531, `e2e-moves-resolve`, #1539): a prepare-time move runs rerere, then the resolver.
 - [ ] Finding 353: two different flaky failures in a row block a task, and a flaky hold in one goal
   stalls another. CI of #1493 (`g189`) failed with `TestHerdrCancelStopsBlockedCall`, and its re-run
   with `TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistory`; neither test
@@ -5121,12 +5123,13 @@ docs task ticks it and moves it into the goal's section.
   [], want a running ci-fix for g1/a") failed CI of #1493 and #1494 and needs its own fix.
   Fixed in g190 (#1494). The flaky CI red visibility test now asserts one typed missing-base reason
   (`remote origin has no branch main`), whichever step finds the base gone.
-- [ ] Finding 355: a blocked task's CI is no longer read, so the advice mill gives cannot work.
+- [x] Finding 355: a blocked task's CI is no longer read, so the advice mill gives cannot work.
   `g189` blocked at 10:06 with "fix them with mill review changes g189/fix-flaky-test or re-run CI
   by hand". The operator re-ran CI and #1493 went green about 10:45, but the last CI status mill
   recorded was the 10:04 failure, so the task stayed blocked until the operator merged the pull
   request by hand. Also, #1494 (`g190`) failed CI on that known flaky test and was sent back to its
   implementer, which wasted an attempt on a failure the change did not cause.
+  Fixed in g191 (`cistatus-poll-ci-blocked`, #1525, `blockclear-ci-green`, #1529): a blocked task's CI is polled, and a CI-failed-twice block clears when CI at that head passes.
 - [ ] Finding 356: two goals' branches that conflict with each other hold both drafts. #1489
   (`g187/remove-keep-watch`) and #1491 (`g188/rename-command-api`) were each green alone (probes 4
   and 5) but conflicted together (`internal/cli/run.go`, `internal/cli/watchall.go`,

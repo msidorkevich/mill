@@ -365,12 +365,19 @@ says that the base moved and that the dependencies are not on it yet, and names
 `mill run <goal> --retry-blocked` to restack them onto the base and retry.
 
 **Conflicts with the base.** `mill sync`, `mill keep`, `mill run <goal> --retry-blocked` and
-`mill task rebase` all move a task's own commits onto its new base the same way. On a conflict
-each runs the resolver agent once: role `resolve`, or `keep-resolve` under `mill keep`. Then the
-gate and the verifier check the result, and the task gets its former status back: verified, or
-published again with a re-publish. Only a resolver or verification failure blocks the task, with
-the resolver's summary as the reason. A resolver run counts against the task's budget, and a
-second conflict in the same move blocks the task. `mill task rebase --no-resolve <id>` does not
+`mill task rebase` all move a task's own commits onto its new base the same way. The moves at prepare
+time (a task moved onto its changed dependencies, and a fan-in task restacked onto its deepest
+dependency) and a keeper re-publish that conflicts with the base do the same. Each conflict goes
+through three steps in order: rerere reuses a recorded resolution where it can, then the resolver
+agent runs once (role `resolve`, or `keep-resolve` under `mill keep`), and only when the resolver
+fails does the operator act: the task blocks with the resolver's summary as the reason, and
+`mill task rebase <id>` or `mill run <goal> --retry-blocked` retries it. Then the gate and the
+verifier check the result, and the task gets its former status back: verified, or published again
+with a re-publish. A gate failure blocks the task with its failing commands. A verifier that rejects
+the result of a move (`mill task rebase`, or a keeper restack) does not block the task: the branch
+stays at its old head and the task goes back to its implementer, pending, with the verifier's
+findings as the reason (`the verifier rejected the rebase onto <base>: <summary>`). A resolver run
+counts against the task's budget, and a second conflict in the same move blocks the task. `mill task rebase --no-resolve <id>` does not
 run the resolver: a conflict aborts, leaves the branch unchanged and lists the conflicting files,
 as it always did.
 
@@ -2029,6 +2036,7 @@ others clear by themselves, and the running `mill run` (or the next `mill run <g
 | `base-moved` | the base branch has moved past the commit the block recorded | mill |
 | `host-works` | the host workers run on works again | mill |
 | `slept` | the machine is awake again (the block came from a run cut off by sleep) | mill |
+| `ci-green` | CI reports success at the head the block recorded (a `CI failed twice` block) | mill |
 | `operator` | you act: fix the cause, then `mill task retry` or `mill run <goal> --retry-blocked` | you |
 
 A block with no recorded condition is an `operator` block, unless the task's data tells the
@@ -2037,6 +2045,11 @@ by a moved base is `base-moved`). A condition that mill cannot decide (a probe f
 as met: the task stays blocked and the failure is printed. The retry of a block marked free costs no
 attempt. Only an `operator` block ends a run's wait: while every block a covered goal has clears by
 itself, `mill run` stays up and applies the clearing.
+
+A task that CI failed twice at the same head (`CI failed twice at <sha>: ...`) is blocked with the
+condition `ci-green`. The run keeps reading CI for it, and when CI at that head passes, the task goes
+back to pending by itself. You need not re-run CI or retry the task. If the failure is the task's
+own, `mill review changes <id>` sends it back to its implementer instead.
 
 **The host hold.** A failure of the machine or host that runs workers (the herdr server is
 unreachable, `herdr tab create` fails, a worker's pane was closed from outside, a user or keychain
@@ -2263,7 +2276,9 @@ other value fails at load. The default is `"auto"`.
   list and hint are omitted, even if the base has moved.
 - `mill review approve g1/a` publishes the task (it is needed only with `publish = "manual"`;
   with `"auto"` it also works, to publish a task by hand). `mill review changes g1/a -m "text"` records
-  your comments (a blank line separates findings) and sends the task back for another attempt.
+  your comments (a blank line separates findings) and sends the task back for another attempt. It
+  accepts a blocked task too, as well as a verified, published, `ci-green` or `ci-red` one; the task
+  goes back to pending with your findings.
   When a `mill run` of every goal, of the task's goal or of that task is running, that scheduler
   takes the task up on its existing branch and the command says so (with its pid); otherwise it
   prints the `mill run <goal>` to run next (after a task-limited scheduler ends; a goal-limited one takes the goal when you run it).
@@ -2499,7 +2514,8 @@ default) does the following:
   gate or fixer does not hold up the pass; see **Queued keeper work** under `mill keep`;
 - starts the pending tasks whose dependencies are done, but only those of the run's goals: with a
   goal argument (`mill run g1`) that goal and the goals joined to it, without one every approved
-  goal.
+  goal. A CI send-back that put a task back to pending in a goal the run only watches is retried by
+  the run too, as if the goal were its own: it is not left for `mill run <goal>`.
 
 The run's agents (task attempts, resolver and fixers of the keeper pass) share the one
 `max_parallel` limit, and gates share `max_parallel_gates`. A keeper pass that finds no free agent
