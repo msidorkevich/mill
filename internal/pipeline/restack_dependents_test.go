@@ -102,6 +102,7 @@ func restackDepsSetup(t *testing.T, order []string, deps map[string][]string, sc
 	clock := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	p := &pipeline.Pipeline{RestackGate: publish.RestackGate, Store: s, Runner: fake, Host: host.NewExec(), Cfg: cfg, Paths: paths, Home: t.TempDir(),
 		Out: out, Now: func() time.Time { return clock }, GateSlotPoll: time.Millisecond, ReapPoll: time.Millisecond}
+	pipeline.PipelineGateExecutor(t, p)
 	return &restackDepsEnv{p: p, s: s, fake: fake, out: out, root: root, goal: g.ID}
 }
 

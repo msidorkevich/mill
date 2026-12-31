@@ -10,6 +10,7 @@ import (
 	"github.com/msidorkevich/mill/internal/budget"
 	"github.com/msidorkevich/mill/internal/config"
 	"github.com/msidorkevich/mill/internal/host"
+	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/runner"
 	"github.com/msidorkevich/mill/internal/store"
 	"github.com/msidorkevich/mill/internal/sysload"
@@ -62,7 +63,9 @@ func TestLiveCfgRunningTaskKeepsItsConfigAndTheNextTaskTakesTheNewOne(t *testing
 
 func TestLiveCfgSnapshotCopiesEveryField(t *testing.T) {
 	t.Parallel()
-	p := &Pipeline{Runner: runner.NewFake(runner.Script{}), Host: host.NewExec(), Out: &strings.Builder{}, LoadProbe: sysload.NewFake(0, sysload.Memory{}, 1)}
+	paths := project.PathsAt(t.TempDir())
+	p := &Pipeline{Store: openGateTestStore(t, paths), Paths: paths, Runner: runner.NewFake(runner.Script{}), Host: host.NewExec(), Out: &strings.Builder{}, LoadProbe: sysload.NewFake(0, sysload.Memory{}, 1)}
+	pipelineGateExecutor(t, p)
 	v := reflect.ValueOf(p).Elem()
 	// Give every field but the lock a non-zero value, so a field snapshot leaves out shows.
 	for i := 0; i < v.NumField(); i++ {

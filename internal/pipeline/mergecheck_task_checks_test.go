@@ -89,6 +89,7 @@ func mctcSetup(t *testing.T, taskChecks bool) *mergeCheckEnv {
 	out := &mergeCheckBuf{}
 	p := &pipeline.Pipeline{Store: s, Runner: runner.NewFake(script), Host: host.NewExec(), Cfg: cfg,
 		Paths: paths, Home: t.TempDir(), Out: out, GateSlotPoll: time.Millisecond}
+	pipeline.PipelineGateExecutor(t, p)
 	return &mergeCheckEnv{p: p, s: s, out: out, root: root, goal: g.ID}
 }
 

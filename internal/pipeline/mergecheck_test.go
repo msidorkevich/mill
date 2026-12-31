@@ -122,6 +122,7 @@ func mergeCheckSetup(t *testing.T, mergeCheckCmd string, script runner.FakeScrip
 	out := &mergeCheckBuf{}
 	p := &pipeline.Pipeline{Store: s, Runner: runner.NewFake(script), Host: host.NewExec(), Cfg: cfg,
 		Paths: paths, Home: t.TempDir(), Out: out, GateSlotPoll: mergeCheckPoll}
+	pipeline.PipelineGateExecutor(t, p)
 	return &mergeCheckEnv{p: p, s: s, out: out, root: root, goal: g.ID}
 }
 
