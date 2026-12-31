@@ -296,6 +296,38 @@ func TestRowsBlockedTaskWaitsOnBudgetOrOperator(t *testing.T) {
 	}
 }
 
+func TestRowsBlockedTaskNamesWhatClearsItWhenSelfClearing(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t)
+	addTasks(t, s, "a", "b", "c")
+	// a clears when g1/x lands; b has a recorded operator-only block; c has no branch and its
+	// reason derives a self-clearing condition (the API and origin being unreachable).
+	for id, reason := range map[string]string{
+		"a": "verifier rejected the change twice",
+		"b": "verifier rejected the change twice",
+		"c": "unreachable: ENOTFOUND; mill resumes when it is reachable",
+	} {
+		if err := s.SetTaskStatus(ctx, id, store.TaskBlocked, "", reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetBlockClear(ctx, "a", store.BlockClear{Kind: store.ClearTaskLands, Ref: "g1/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBlockClear(ctx, "b", store.BlockClear{Kind: store.ClearOperator}); err != nil {
+		t.Fatal(err)
+	}
+	got := lines(rows(t, s, Options{QueuedWaits: noWaits}))
+	want := []string{
+		"a  waiting: clears when g1/x lands",
+		"b  waiting: the operator: verifier rejected the change twice",
+		"c  waiting: clears when the API and origin are reachable",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("lines:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestRowsGateSlotClaimGivesOneWaitRow(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t)
