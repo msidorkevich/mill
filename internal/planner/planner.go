@@ -194,7 +194,8 @@ Rules for the plan:
   a broad check and sent back to be narrowed.
 - Test tasks must use injected millisecond polling intervals (fast polling); never production
   default intervals or sleeps to wait for state.
-- owns lists the files the task may change, as file globs (e.g. "internal/foo/**", "README.md").
+- owns lists the exact files a task changes (e.g. "internal/foo/bar.go", "internal/foo/bar_test.go", "README.md"); never package-wide globs such as internal/tui/*_test.go or internal/foo/**, unless the task creates that package alone. A broad glob makes every other task in that package wait.
+- Tasks that would own the same files can only run one after another; make them one task, or give each task its own files (one file per part, with a small first task that defines the shared types so the rest run in parallel on it).
 - depends_on is only for a task that needs another task's code, never for ordering. A test
   task never depends on another test task ("tests after tests" is wrong), and an e2e test
   never depends on another e2e test. Leave depends_on empty otherwise.
