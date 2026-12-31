@@ -775,7 +775,10 @@ type runState struct {
 	// waits are the wait reasons this run last recorded, per task; a task without one has no
 	// entry.
 	waits map[string]string
-	slots *agentSlots
+	// doneBefore says, for a dependency that is not done, whether it was done before; it is
+	// read from its events once and forgotten when it is done.
+	doneBefore map[string]bool
+	slots      *agentSlots
 	// load is where the run stands with Scheduler.LoadHold.
 	load loadHold
 	// unreach is the hold after a task could not reach the API or origin; nil when none.
@@ -1023,7 +1026,7 @@ func (s *Scheduler) run(ctx context.Context, o RunOptions) (RunResult, error) {
 	st := &runState{o: o, claimer: s.Claimer, running: map[string]store.Task{}, taskSlots: map[string]*taskSlot{}, keeper: map[int64]store.Command{}, keeperNotes: map[int64]string{}, gateSlots: map[int64]func() error{}, stuck: map[string]bool{},
 		cancels: map[string]context.CancelFunc{}, reopened: map[string]string{}, rebase: map[string]bool{}, follow: map[string]string{}, depHeads: map[string][]depHead{}, stackedOn: map[string]string{}, deferred: map[string]string{},
 		baseCheck: map[string]bool{}, upToDate: map[string]bool{}, done: make(chan finished), open: map[string]bool{}, results: map[string]Result{},
-		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, slots: slots,
+		started: map[string]bool{}, marked: map[string]bool{}, busy: map[string]bool{}, waits: map[string]string{}, doneBefore: map[string]bool{}, slots: slots,
 		limits: map[string]*limitHit{}, auth: map[string]bool{}}
 	if st.claimer.Owner == "" {
 		st.claimer = store.NewClaimer("run")
@@ -1433,6 +1436,11 @@ func (s *Scheduler) waitOrPoll(ctx context.Context, done <-chan finished, wake <
 
 // finish records a task that ended and releases its claim.
 func (s *Scheduler) finish(bg context.Context, st *runState, f finished) error {
+	// The run that ended may have made its task done and it may be reopened before a poll
+	// sees that: a remembered "never done" is read again.
+	if !st.doneBefore[f.id] {
+		delete(st.doneBefore, f.id)
+	}
 	if f.work != nil {
 		if f.err != nil && !f.interrupted && errors.Is(f.err, host.ErrHost) && st.o.HostCheck != nil {
 			return s.keeperHostFailed(bg, st, *f.work, f.err)
@@ -1631,6 +1639,9 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 	status := map[string]string{}
 	for _, t := range sch.Tasks {
 		status[t.ID] = t.Status
+		if store.Done(t.Status) {
+			delete(st.doneBefore, t.ID)
+		}
 	}
 	goalStatus := map[string]string{}
 	for _, g := range sch.Goals {
@@ -1695,14 +1706,26 @@ func (s *Scheduler) poll(ctx, bg context.Context, st *runState) (waiting bool, e
 				ds = dt.Status
 				status[d] = ds
 			}
-			if !store.Done(ds) {
+			if store.Done(ds) {
+				delete(st.doneBefore, d)
+			} else {
 				ready = false
 			}
 		}
 		if !ready {
 			// A dependency that is to change again moves the task's base too.
 			delete(st.upToDate, t.ID)
-			if err := s.setWaitReason(bg, st, t, ""); err != nil {
+			reason := ""
+			if t.Status == store.TaskPending {
+				dep, err := s.redoneDep(bg, st, sch.Deps[t.ID], status)
+				if err != nil {
+					return waiting, err
+				}
+				if dep != "" {
+					reason = parentRedoReason(dep)
+				}
+			}
+			if err := s.setWaitReason(bg, st, t, reason); err != nil {
 				return waiting, err
 			}
 			continue
@@ -3312,6 +3335,55 @@ func overlapsRunning(t store.Task, running map[string]store.Task) (glob, with st
 		}
 	}
 	return "", ""
+}
+
+// parentRedoReason is the wait reason of a task whose dependency dep was done before and is
+// being redone.
+func parentRedoReason(dep string) string {
+	return "waiting for " + dep + " to be published again"
+}
+
+// redoneDep returns the first of deps that is not done in status, not dropped, and was done
+// before; "" when none.
+func (s *Scheduler) redoneDep(bg context.Context, st *runState, deps []string, status map[string]string) (string, error) {
+	for _, d := range deps {
+		if store.Done(status[d]) || status[d] == store.TaskDropped {
+			continue
+		}
+		was, ok := st.doneBefore[d]
+		if !ok {
+			var err error
+			if was, err = s.wasDone(bg, d); err != nil {
+				return "", err
+			}
+			st.doneBefore[d] = was
+		}
+		if was {
+			return d, nil
+		}
+	}
+	return "", nil
+}
+
+// wasDone reports whether a task-status event of task id records a status that is done.
+func (s *Scheduler) wasDone(bg context.Context, id string) (bool, error) {
+	evs, err := s.Store.TaskEvents(bg, id)
+	if err != nil {
+		return false, fmt.Errorf("read the events of dependency %s: %w; check that the mill database is readable", id, err)
+	}
+	for _, e := range evs {
+		if e.Kind != "task-status" {
+			continue
+		}
+		var d store.TaskStatusData
+		if err := json.Unmarshal([]byte(e.Data), &d); err != nil {
+			return false, fmt.Errorf("read a task-status event of dependency %s: %w; check the events table of the mill database", id, err)
+		}
+		if store.Done(d.Status) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // setWaitReason records why ready task t, as this poll read it, does not start; "" clears what
