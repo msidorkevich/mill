@@ -514,7 +514,9 @@ step deletes the inline code it replaces**; no step leaves the old path as a fal
    gates, keeper gates and combined probes become `gate <commit>` commands; the combined check
    holds no claims while its probes wait.
 2. **The queue is visible.** The TUI dashboard gets a Running now pane to the right of the
-   Tasks tree (Tasks 2/3 of the width, the pane 1/3; below Tasks when the terminal is narrow). It
+   Tasks tree (the two panes split the width by how wide their rows are: each gets at least 30
+   columns, and a short or empty Running now takes little room; below Tasks when the terminal is
+   narrow). It
    is the queue: every running and queued command of every goal and repository, with kind, task,
    holder, elapsed time and, for a queued one, why it waits (CQ9); enter on a row opens the task.
    `mill watch` and `mill needs` read the queue too. From this step it shows everything mill is
