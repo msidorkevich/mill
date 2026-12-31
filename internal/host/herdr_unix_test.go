@@ -521,7 +521,12 @@ func TestHerdrWaitReturnsAfterCancelWhenExitFileNeverAppears(t *testing.T) {
 	// stopping the worker's tree on cancel leaves the stuck wrapper running.
 	wpid := filepath.Join(fake, "wrapper.pid")
 	stuck := filepath.Join(fake, "stuck-wrapper.sh")
-	body := testenv.PgrunPrefix() + " sleep " + sleepUntilKilled + " & echo \"$! $$\" > \"$1\"\n" + testenv.WaitForFileUntilGoneScript(fake, "never") + "\n"
+	// The worker publishes its own pid from inside its new group, as the real wrapper's inner
+	// copy does: a pid written by this shell right after the fork could name a process that
+	// has not yet left this shell's group, and stopping its group on cancel would kill this
+	// wrapper too.
+	worker := "echo \"$$ $1\" > \"$2.tmp\" && mv \"$2.tmp\" \"$2\"; exec sleep " + sleepUntilKilled
+	body := testenv.PgrunPrefix() + " sh -c " + testenv.Quote(worker) + " sh \"$$\" \"$1\" &\n" + testenv.WaitForFileUntilGoneScript(fake, "never") + "\n"
 	testenv.WriteExecutable(t, stuck, []byte(body))
 	script := "#!/bin/sh\necho \"$*\" >> " + shQuote(log) + "\n" +
 		"case \"$1 $2\" in\n" +
