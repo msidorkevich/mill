@@ -2002,6 +2002,53 @@ func stepCommand(env Env, s *store.Store, paths project.Paths, step *runKeeperSt
 	}, gateEnded: step.gateEnded}
 }
 
+// drainGates runs the queued gate commands of kw (drainGate) on a goroutine of its own beside
+// the worker of drainCommand, until ctx ends or stop is called, while may (when set) allows
+// it. That worker runs one item at a time, and a CI fixer it runs can be held for as long as
+// its agent works: a gate command a keeper pass waits for (a combined check's probe, a
+// re-gate) is run here meanwhile, so the pass ends and the next one lands merges and moves
+// their dependents. Gate slots (store.TryGateSlot) bound how many gate commands run at once
+// over both workers. With nothing to claim it polls again every env.SchedulerPoll
+// (scheduler.DefaultPollInterval when unset). A failure to read or write the queue is printed
+// and retried. kw.gates must be set. stop waits for the goroutine to end.
+func drainGates(ctx context.Context, env Env, s *store.Store, kw *runCommand, may func() bool) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	poll := env.SchedulerPoll
+	if poll <= 0 {
+		poll = scheduler.DefaultPollInterval
+	}
+	go func() {
+		defer close(done)
+		t := time.NewTimer(0)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			ran := false
+			if may == nil || may() {
+				var err error
+				ran, err = drainGate(ctx, env, s, kw)
+				if err != nil && ctx.Err() == nil {
+					fmt.Fprintf(env.Stderr, "mill %s: %v; the gate command worker tries again\n", kw.who, err)
+				}
+			}
+			if ran {
+				t.Reset(0)
+			} else {
+				t.Reset(poll)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 // keeperWorkClaimer is the claimer the queued keeper work of command (run, keep) is claimed
 // and run with. It is the work's own, shared with no pass, sync or scheduler: ClaimCommand
 // takes an item whose task its claimer already holds, and the holder releasing that claim
@@ -2320,12 +2367,16 @@ func runLoop(ctx context.Context, rs runScheduler, goal string, interval time.Du
 		fmt.Fprintln(env.Stdout, "Nothing left to watch: no goal of this repository is published and unlanded.")
 		return finalCode(ctx, rs, code)
 	}
-	// The keeper work the passes queue (CI fixers, gates) while no scheduler runs is run by one
-	// worker of the run's own; while the scheduler runs tasks, it claims that work itself.
+	// The keeper work the passes queue (CI fixers, gates) while no scheduler runs is run by
+	// workers of the run's own; while the scheduler runs tasks, it claims that work itself.
 	var scheduling atomic.Bool
-	stop := drainCommand(ctx, env, s, stepCommand(env, s, rs.paths, step, env.Stdout), step.slots,
-		func() bool { return !scheduling.Load() })
+	mayDrain := func() bool { return !scheduling.Load() }
+	kw := stepCommand(env, s, rs.paths, step, env.Stdout)
+	kw.gates = drainGateDeps(env, s, kw)
+	stop := drainCommand(ctx, env, s, kw, step.slots, mayDrain)
 	defer stop()
+	stopGates := drainGates(ctx, env, s, kw, mayDrain)
+	defer stopGates()
 	// runAdded runs the tasks found while watching; stop is true when the watch ends with c.
 	runAdded := func() (c int, stop bool) {
 		scheduling.Store(true)

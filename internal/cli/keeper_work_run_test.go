@@ -7,9 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/msidorkevich/mill/internal/gatecmd"
 	"github.com/msidorkevich/mill/internal/project"
 	"github.com/msidorkevich/mill/internal/store"
+	"github.com/msidorkevich/mill/internal/testenv"
 )
 
 // These tests queue the gate fixer of a published task (its restack was blocked, and the gate
@@ -164,6 +167,57 @@ func TestRunWatchDrainsCommand(t *testing.T) {
 	waitStatus(t, s, r, "g1/m", store.TaskLanded)
 	if !kwrFixerHeld(t, log) {
 		t.Fatalf("p's fixer is no longer held after m landed:\n%s", r.stdout)
+	}
+	g.release(t, "fix")
+	kwrFixed(t, s, r, bare)
+}
+
+// A keeper pass waits for the gate commands it queues (a combined check's probe, a re-gate):
+// one queued behind a held CI fixer of another task would hold the pass, and with it every
+// later pass, so no merge would land its dependents onto the base.
+func TestRunRunsGateCommandWhileCIFixerHeld(t *testing.T) {
+	t.Parallel()
+	g := newGates(t)
+	root, bare, log := kwrRepo(t, g)
+	s := openTestStore(t, root)
+	r := loopE2EStart(t, root, g, &loopE2EWaits{}, "run")
+
+	waitSched(t, r, "p's queued fixer to start", func() bool { return kwrFixerHeld(t, log) })
+	if got := kwrRunning(t, s); len(got) != 1 || !strings.HasSuffix(got[0], " g1/p") {
+		t.Fatalf("running keeper work = %v, want the queued gate or CI fixer of g1/p", got)
+	}
+	// A gate command on m, queued as a combined check queues its probe, runs while p's fixer is
+	// held.
+	br, err := s.GetBranch(context.Background(), "g1/m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter := filepath.Join(t.TempDir(), "counter")
+	cmd := "echo ran >> " + testenv.Quote(counter)
+	id, err := gatecmd.Queue(context.Background(), s, gatecmd.Input{Commit: br.HeadSHA, TaskID: "g1/m", Cmds: []string{cmd},
+		Fingerprint: store.GateFingerprint(cmd, nil, nil, nil), Label: "g1/m", LogDir: t.TempDir(), Root: root}, 1, "test probe", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c store.Command
+	waitSched(t, r, "the gate command on g1/m to end while p's fixer is held", func() bool {
+		if c, err = s.CommandByID(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+		return c.State != store.CommandQueued && c.State != store.CommandRunning
+	})
+	if c.State != store.CommandDone {
+		t.Fatalf("gate command on g1/m = %+v, want done\n%s", c, r.stdout)
+	}
+	if b, err := os.ReadFile(counter); err != nil || strings.Count(string(b), "ran\n") != 1 {
+		t.Fatalf("check_cmd counter = %q, %v; want one run", b, err)
+	}
+	// The fixer stayed held and keeps its claim on p.
+	if !kwrFixerHeld(t, log) {
+		t.Fatalf("p's fixer is no longer held after the gate command ran:\n%s", r.stdout)
+	}
+	if got := kwrRunning(t, s); len(got) != 1 || !strings.HasSuffix(got[0], " g1/p") {
+		t.Fatalf("running keeper work = %v, want only the fixer of g1/p", got)
 	}
 	g.release(t, "fix")
 	kwrFixed(t, s, r, bare)
