@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +23,9 @@ import (
 // background through the testenv pgrun helper, and a log file of every tmux call, one per
 // line. With startFails, new-window fails the way a tmux server that is gone does, so the
 // host cannot start any window. Each open window is a file in dir/windows, removed when its
-// command ends, as tmux closes a window whose command has ended.
+// command ends, as tmux closes a window whose command has ended. display-message answers
+// #{pid}, which the host asks for only when a window's wrapper is not yet reaped, with the
+// test process, for which the host's SIGCHLD is harmless.
 func gateTmux(t *testing.T, startFails bool) (tm *host.Tmux, log string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -47,6 +51,7 @@ func gateTmux(t *testing.T, startFails bool) (tm *host.Tmux, log string) {
 		"new-window)\n" + fail +
 		"kill-window) rm -f " + testenv.Quote(windows) + "/\"$3\" ;;\n" +
 		"list-windows) ls -1 " + testenv.Quote(windows) + "; exit 0 ;;\n" +
+		"display-message) echo $PPID ;;\n" +
 		"*) echo \"unexpected tmux call: $*\" >&2; exit 2 ;;\n" +
 		"esac\n"
 	bin := filepath.Join(dir, "tmux")
@@ -144,6 +149,17 @@ func TestTmuxGateResultComesFromExitFiles(t *testing.T) {
 	}
 	if got := gateTmuxExitCodes(t, o.LogDir); fmt.Sprint(got) != "[0 4]" {
 		t.Fatalf("exit files = %q, want [0 4] written by the window's wrapper", got)
+	}
+}
+
+// The host asks for the server pid only when a wrapper outlives its exit file, which depends
+// on timing, so the fake's answer is checked here on every run.
+func TestFakeGateTmuxAnswersServerPID(t *testing.T) {
+	t.Parallel()
+	tm, _ := gateTmux(t, false)
+	out, err := exec.Command(tm.Bin, "display-message", "-p", "#{pid}").CombinedOutput()
+	if got := strings.TrimSpace(string(out)); err != nil || got != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("server pid = %q, %v; want %d", got, err, os.Getpid())
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -97,7 +98,8 @@ func TestTaskRunInsideHerdrUsesHerdrFromPath(t *testing.T) {
 }
 
 // fakeTmuxScript is a fake tmux for the cli tests. It logs every call (one per line) to
-// tmux.log next to itself, answers display-message with the session "work", keeps the
+// tmux.log next to itself, answers display-message with the session "work" (for #{pid} with
+// the test process as the server pid, for which the host's SIGCHLD is harmless), keeps the
 // sessions it creates in sessions, and runs the shell command of new-window (its last
 // argument) in the background, printing window ids @1, @2, ...
 const fakeTmuxScript = `#!/bin/sh
@@ -111,7 +113,7 @@ new-window)
   echo "@$n" ;;
 kill-window) ;;
 list-windows) ;;
-display-message) echo work ;;
+display-message) case "$*" in *'#{pid}'*) echo $PPID ;; *) echo work ;; esac ;;
 has-session) grep -qx -- "${3#=}" "$dir/sessions" 2>/dev/null || { echo "can't find session: ${3#=}" >&2; exit 1; } ;;
 new-session) echo "$4" >> "$dir/sessions" ;;
 *) echo "unexpected tmux call: $*" >&2; exit 2 ;;
@@ -136,6 +138,21 @@ func fakeTmuxPath(t *testing.T, bin string, herdrLookPath func(string) (string, 
 		return exec.LookPath(file)
 	}
 	return lookPath, filepath.Join(dir, "tmux.log")
+}
+
+// The host asks for the server pid only when a wrapper outlives its exit file, which depends
+// on timing, so the fake's answer is checked here on every run.
+func TestFakeTmuxAnswersServerPID(t *testing.T) {
+	t.Parallel()
+	lookPath, _ := fakeTmuxPath(t, "tmux", nil)
+	bin, err := lookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "display-message", "-p", "#{pid}").CombinedOutput()
+	if got := strings.TrimSpace(string(out)); err != nil || got != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("server pid = %q, %v; want %d", got, err, os.Getpid())
+	}
 }
 
 // noTmuxPath is a LookPath on which tmux is missing.
