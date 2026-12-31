@@ -862,7 +862,7 @@ added to it with `mill goal add-task` while it runs. A scheduler started with `m
 goal runs every approved goal, so it also picks up goals approved with `mill plan approve`, tasks
 added to any goal with `mill goal add-task` and tasks queued with `mill task run` while it
 runs; `mill task run` joins the scheduler and waits for its task's result (same exit codes as
-before). If no scheduler is running, `mill task run` starts one for that task. The scheduler
+before). If no scheduler is running, `mill task run` runs only its own task and starts a gate executor for that task's gate. The scheduler
 starts a task once all its dependencies are verified, and never runs two tasks whose `owns`
 overlap together; both limits apply across all goals. When several tasks are ready, the one with the
 longest remaining chain of unfinished dependents starts first (the critical path, the same chain
@@ -968,7 +968,9 @@ implementer prompt of a goal task also lists the id and files of the goal's othe
 
 **One gate engine.** Every gate goes through the same engine: the task gate (`mill run`,
 `mill task run`), the merge check, the gates that publishing, `mill sync` and `mill keep` re-run
-after a restack, the gates of `mill task rebase`'s restore, and the `mill keep` combined check.
+after a restack, the gates of `mill task rebase`'s restore, and the `mill keep` combined check. Three
+of them are queued as gate commands: the task gate, the keeper's re-gate and the combined probe under
+`mill run` (see **Gate commands** under Queued keeper work). The others run the same engine in-process.
 The gates of `mill sync` and `mill task rebase`'s restore run on the configured host (`host.kind`),
 as `mill keep`'s do, rather than as plain hidden processes. The engine's steps come in this order:
 reuse (a tree that already passed is not run again), slot (wait for a `max_parallel_gates` slot), run,
@@ -2524,8 +2526,9 @@ default) does the following:
   work (the same pass as `mill keep`: restacks, resolver, fixers, CI, hook retries, re-publish, the
   approval queue and the combined check), including goals the run was not started for and goals
   approved later;
-- runs the keeper work the passes queued (the gates of restacked tasks and the CI fixers), so a slow
-  gate or fixer does not hold up the pass; see **Queued keeper work** under `mill keep`;
+- runs the work the passes queued: the CI fixers (keeper work) and the gate commands (the re-gates of
+  restacked tasks and the combined check's probes), so a slow gate or fixer does not hold up the pass;
+  see **Queued keeper work** under `mill keep`;
 - starts the pending tasks whose dependencies are done, but only those of the run's goals: with a
   goal argument (`mill run g1`) that goal and the goals joined to it, without one every approved
   goal. A CI send-back that put a task back to pending in a goal the run only watches is retried by
@@ -2926,13 +2929,23 @@ longer waits on a base that has turned green. Without a `status` hook nothing is
 A failed fetch fails the merge check and is printed; retry the run once the remote is reachable.
 
 **Queued keeper work.** Under `mill run`, the keeper does not run the work that can be slow inside the
-pass. The gate of a restacked task (`restack_gate = "local"`, or the sync's re-gate) and the CI fixer of a
-task whose CI failed are recorded as keeper work, queued, and the pass returns. The scheduler of `mill run`
-claims each queued item and runs it, so one slow gate or fixer does not hold up the rest of the pass.
-Keeper work gets the free gate slots before a task's first gate: a combined check's probes, the publish,
-keeper, sync and rebase gates are granted a `max_parallel_gates` slot ahead of the gates of tasks that
-have not started (see [REFERENCE.md](REFERENCE.md#keeper-gate-slots-and-the-combined-check)). `mill needs` and the
-dashboard show that work while it is queued or running (see [Needs you](#needs-you-mill-needs)).
+pass. The CI fixer of a task whose CI failed is recorded as keeper work, queued, and the pass returns. The
+gate of a restacked task (`restack_gate = "local"`, or the sync's re-gate) is a gate command, queued with
+priority 1, and the combined check's probes are gate commands too (see **Gate commands** below). The
+scheduler of `mill run` claims each queued item and command and runs it, so one slow gate or fixer does not
+hold up the rest of the pass. A queued gate command gets a free `max_parallel_gates` slot before a task's
+first gate (see [REFERENCE.md](REFERENCE.md#gate-commands-gate-slots-and-the-combined-check)). `mill needs` and
+the dashboard show that work while it is queued or running (see [Needs you](#needs-you-mill-needs)).
+
+**Gate commands.** A gate is a command of kind `gate` in the command queue, keyed `gate <commit>`. Three
+things queue one: the task gate (`mill run` and `mill task run`, priority 0), the re-gate of a restacked task (priority
+1, queued by the keeper's pass, including the sync step it runs under `mill run`), and a combined-check probe (priority 1, on the merge kept alive by
+`refs/mill/combined/<n>`). `mill run` runs the queued gate commands through its scheduler's executor. A
+stand-alone `mill task run` starts its own gate executor around its attempt and runs its task's gate
+through it; when a scheduler runs, the scheduler's executor does. The task gate's result is still the `task-gate`
+event. There is no separate keeper-gate kind: a store that still holds one has its queued or running
+keeper-gate commands ended as skipped by the migration, and the next pass queues them again (see
+[REFERENCE.md](REFERENCE.md#gate-commands-gate-slots-and-the-combined-check)).
 
 A queued CI fix takes the next free agent slot before any task starts (see **CI fixes go first** under
 Scheduling). A claimed CI fix that has no slot yet is shown as waiting, not as running: `mill needs` lists it
@@ -3564,8 +3577,8 @@ repository is the scheduler and the watcher.
 **The keeper's step.** When a keeper watch covers a goal, `mill needs` adds one informational `keeper`
 line for it, which asks nothing of you. `keeper: <step>, waiting on <what> since <hh:mm>` names the
 step the watch is in and what it waits on, for example
-`keeper: combined check, waiting on load (109.0 > 16) since 14:05`. After it come one line per queued or running keeper work of the goal's tasks, such as
-`queued: CI fixer for g1/a` or `running: gate g1/b`. The dashboard's Tasks pane shows the same watch
+`keeper: combined check, waiting on load (109.0 > 16) since 14:05`. After it come one line per queued or running keeper work or gate command of the goal's tasks, such as
+`queued: CI fixer for g1/a`. The dashboard's Tasks pane shows the same watch
 line with the time the step has run (`keeper: <step>, waiting on <what> for 4m`), and one
 `keeper work: <kind> <task>, <state>` row for each queued or running item. `mill needs --json` carries
 the same as `keeper_step`, `keeper_waits_on`, `keeper_step_since` and `keeper_work` (see

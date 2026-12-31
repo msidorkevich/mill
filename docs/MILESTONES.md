@@ -509,7 +509,7 @@ which is this pass.
 The queue is built in steps, each a goal that mill runs on itself while it keeps working. **Each
 step deletes the inline code it replaces**; no step leaves the old path as a fallback.
 
-1. **The queue and gates.** The command table and its executor in `mill run`, the three slot
+1. **The queue and gates (done).** The command table and its executor in `mill run`, the three slot
    classes, priority (CQ4) and start checks (CQ5), with one kind moved: the gate (CQ6). Task
    gates, keeper gates and combined probes become `gate <commit>` commands; the combined check
    holds no claims while its probes wait.
