@@ -5119,7 +5119,8 @@ docs task ticks it and moves it into the goal's section.
   #1493). `g190` fixes it. The flaky
   `TestCIRedVisibilityStaleBaseRerunAndFailedFixAreShownInNeedsAndKeeperHistory` ("keeper work =
   [], want a running ci-fix for g1/a") failed CI of #1493 and #1494 and needs its own fix.
-  Fixed in g190 (#1494).
+  Fixed in g190 (#1494). The flaky CI red visibility test now asserts one typed missing-base reason
+  (`remote origin has no branch main`), whichever step finds the base gone.
 - [ ] Finding 355: a blocked task's CI is no longer read, so the advice mill gives cannot work.
   `g189` blocked at 10:06 with "fix them with mill review changes g189/fix-flaky-test or re-run CI
   by hand". The operator re-ran CI and #1493 went green about 10:45, but the last CI status mill
@@ -5193,11 +5194,11 @@ docs task ticks it and moves it into the goal's section.
   whether the base fails too, each another 20 minutes of full load. A package that timed out is
   not evidence about the change: mill should re-run it once the load is down, and not triage a
   timeout on the base.
-- [ ] Finding 364: a stopped agent's processes keep running. When `g188/pipeline-gate-command`
+- [x] Finding 364: a stopped agent's processes keep running. When `g188/pipeline-gate-command`
   attempt 6 timed out at 13:56, the `go test ./internal/cli/ ./internal/keeper/` it had started kept
   running for 25 more minutes (the operator killed it), next to attempt 7's own tests in the same
   worktree, and test helper shells it had started were left behind with parent 1. Stopping an
-  agent should stop its whole process group.
+  agent should stop its whole process group. Stopping an agent (a timeout or a stopped run) now stops its whole process tree, including groups and sessions it created, with SIGTERM, a short grace, then SIGKILL, on Linux and macOS.
 - [ ] Finding 365: a check on the base that did not finish is read as "the base fails too". When
   the operator stopped two triage checks on the base, mill blocked both tasks with "gate command(s)
   `make check` fail on the task's starting point ... too, so this task did not cause them; fix it
